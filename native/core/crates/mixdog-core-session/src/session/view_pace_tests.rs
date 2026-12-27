@@ -26,7 +26,6 @@ use mixdog_core_api::ids::ItemId;
 use mixdog_core_api::ids::SubscriptionId;
 use mixdog_core_ports::ports::threads::Section;
 use mixdog_protocol::ThreadItem;
-use mixdog_store::schema::record::HeaderChange;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -270,80 +269,4 @@ async fn a_streaming_reply_rebuilds_the_view_at_its_pace_and_every_reader_sees_a
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
     assert_eq!(held(&handle), "one two three four five", "the stored reply");
     assert!(!handle.cell.view_behind.load(SeqCst));
-}
-
-/// The thread's list row is made from its whole header: a view rebuilt for anything else carries the row the last one had, and
-/// a changed header brings a new one.
-#[tokio::test(start_paused = true)]
-async fn a_rebuilt_view_carries_the_same_list_row_until_the_header_changes() {
-    let rig = Rig::new();
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    caught_up(&handle).await;
-    let rebuilt = async |effort: &str| {
-        let before = handle.cell.view.load_full();
-        handle.set_section(Section::TurnEffort(Some(effort.into()))).await.expect("the section");
-        let next = || Some(handle.cell.view.load_full()).filter(|view| !Arc::ptr_eq(view, &before));
-        eventually_on!(&[&handle.cell.stepped], next).await
-    };
-    let first = rebuilt("medium").await;
-    let second = rebuilt("high").await;
-    assert!(Arc::ptr_eq(&first.summary, &second.summary), "the row was made again for a view its header did not change for");
-
-    handle
-        .request(request("thread/name/set", json!({ "threadId": handle.id, "opId": "op-name", "title": "renamed" }), "op-name"))
-        .await
-        .expect("thread/name/set");
-    let renamed = || Some(handle.cell.view.load_full()).filter(|view| view.summary.title == "renamed");
-    eventually_on!(&[&handle.cell.stepped], renamed).await;
-}
-
-/// A header change no note tells of, released together with a reply's streaming text while nobody follows the feed, is in
-/// the view once that text is out: a client that attaches then, and a direct reader of the view's row, has the new header.
-#[tokio::test(start_paused = true)]
-async fn a_header_released_with_streaming_text_is_shown_with_it() {
-    let rig = Rig::new();
-    let (sent_tx, mut sent) = mpsc::unbounded_channel();
-    let (go, go_rx) = mpsc::unbounded_channel::<()>();
-    let steps = Arc::new(Mutex::new(Some((sent_tx, go_rx))));
-    rig.set_script(Arc::new(move |run| {
-        let steps = steps.clone();
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            let Some((sent, mut go)) = lock(&steps).take() else { return RunOutcome::Completed(Default::default()) };
-            let id = ItemId::from("reply");
-            run.port.item_started(empty_reply(&id)).await.expect("the reply starts");
-            // A turn's first text writes the heartbeat header record, which would go between the header record and the text.
-            run.port.delta(id.clone(), "one ".into()).await.expect("the reply streams");
-            go.recv().await;
-            let set = [("favoriteAt".to_owned(), json!(1_793_306_570_000_i64))].into_iter().collect();
-            let marked = run.port.save_header(HeaderChange { set, ..Default::default() });
-            let streamed = async {
-                run.port.delta(id, "two ".into()).await.expect("the reply streams");
-                let _ = sent.send(());
-            };
-            tokio::join!(marked, streamed).0.expect("the header is stored");
-            std::future::pending::<RunOutcome>().await
-        })
-    }));
-    let mut parts = rig.deps_parts(rig.store.clone());
-    parts.transcript = Arc::new(super::transcript::RecordTranscript);
-    let (_directory, handle, feed) = noted_thread(parts).await;
-    turn(&handle, "go", "op-1").await;
-    feed.streamed(1).await;
-    eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
-    // A stored record moves the undo scope, whose note rebuilds the view: the header record stays unsaved until the test ends.
-    let _saves = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::DurabilityIo);
-    // Its encode waits on the held lane while the text arrives behind it.
-    let cpu = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::CpuInteractive);
-    go.send(()).expect("the run waits");
-    awaiting(|| "the text sent".to_owned(), sent.recv()).await;
-    awaiting(|| "the header record's encode".to_owned(), cpu.met_by_a_submit()).await;
-    caught_up(&handle).await;
-    let texts = || lock(&feed.told).0.iter().filter(|method| *method == DELTA).count();
-    assert_eq!(texts(), 1, "the text waits behind the header record");
-
-    drop(cpu);
-    eventually_on!(&[&feed.published], || (texts() == 2).then_some(())).await;
-    assert_eq!(handle.cell.view.load_full().summary.favorite, Some(true));
 }

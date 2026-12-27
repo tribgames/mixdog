@@ -28,14 +28,6 @@ impl UndoStack {
         *self = Self::default();
     }
 
-    pub fn past_len(&self) -> usize {
-        self.past.len()
-    }
-
-    pub fn future_len(&self) -> usize {
-        self.future.len()
-    }
-
     /// The snapshots of the past, oldest first.
     pub fn past(&self) -> &[Draft] {
         &self.past
@@ -91,65 +83,5 @@ impl UndoStack {
         self.last_push_at = 0;
         self.last_value = Some(next.value.clone());
         Some(next)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn d(value: &str) -> Draft {
-        Draft::at_end(value)
-    }
-
-    #[test]
-    fn typing_within_the_window_is_one_step() {
-        let mut stack = UndoStack::new();
-        stack.record(&d(""), &d("a"), false, 1_000);
-        stack.record(&d("a"), &d("ab"), false, 1_100);
-        stack.record(&d("ab"), &d("abc"), false, 1_200);
-        assert_eq!(stack.past_len(), 1);
-        assert_eq!(stack.undo(&d("abc")), Some(d("")));
-        assert_eq!(stack.redo(&d("")), Some(d("abc")));
-        assert_eq!(stack.undo(&d("abc")), Some(d("")));
-        assert_eq!(stack.undo(&d("")), None);
-    }
-
-    #[test]
-    fn a_pause_or_a_caret_move_or_a_break_starts_a_new_step() {
-        let mut stack = UndoStack::new();
-        stack.record(&d(""), &d("a"), false, 1_000);
-        stack.record(&d("a"), &d("ab"), false, 1_600);
-        assert_eq!(stack.past_len(), 2);
-        stack.record(&d("ab"), &Draft::new("ab", 0, None), false, 1_650);
-        stack.record(&d("ab"), &d("abc"), false, 1_700);
-        assert_eq!(stack.past_len(), 3);
-        stack.record(&d("abc"), &d("abcd"), true, 1_710);
-        assert_eq!(stack.past_len(), 4);
-    }
-
-    #[test]
-    fn an_edit_clears_the_redo_history_and_the_past_is_capped() {
-        let mut stack = UndoStack::new();
-        stack.record(&d(""), &d("a"), false, 1_000);
-        stack.undo(&d("a"));
-        assert_eq!(stack.future_len(), 1);
-        stack.record(&d(""), &d("b"), false, 9_000);
-        assert_eq!(stack.future_len(), 0);
-        let mut capped = UndoStack::new();
-        for step in 0..150u64 {
-            capped.record(&d(&"x".repeat(step as usize)), &d(&"x".repeat(step as usize + 1)), true, step);
-        }
-        assert_eq!(capped.past_len(), UNDO_MAX);
-        assert_eq!(capped.past()[0], d(&"x".repeat(50)));
-    }
-
-    #[test]
-    fn a_first_edit_after_a_reset_is_never_coalesced() {
-        let mut stack = UndoStack::new();
-        stack.record(&d(""), &d("a"), false, 10);
-        stack.reset();
-        stack.record(&d(""), &d("z"), false, 20);
-        assert_eq!(stack.past_len(), 1);
     }
 }

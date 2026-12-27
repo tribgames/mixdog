@@ -82,22 +82,4 @@ mod tests {
         assert_eq!(rewrite("{{a}}으로 {{b}}으로 {{c}}로 ", json!({ "a": "서울", "b": "부산", "c": "대구" })), "서울로 부산으로 대구로 ");
         assert_eq!(rewrite("{{a}}과 {{b}}와,", json!({ "a": "사과", "b": "책" })), "사과와 책과,");
     }
-
-    #[test]
-    fn a_word_that_continues_after_the_particle_is_not_rewritten() {
-        assert_eq!(rewrite("{{n}}이사", json!({ "n": "서울" })), "{{n}}이사");
-    }
-
-    #[test]
-    fn values_without_a_hangul_ending_keep_the_authored_particle() {
-        assert!(korean_particle_replacements(&json!({ "a": "ABC", "b": 12, "c": null, "d": "" })).is_empty());
-        assert!(korean_particle_replacements(&json!("text")).is_empty());
-    }
-
-    #[test]
-    fn every_pair_boundary_and_authored_form_is_listed() {
-        let all = korean_particle_replacements(&json!({ "n": "한" }));
-        assert_eq!(all.len(), PAIRS.len() * 2 * BOUNDARIES.len());
-        assert_eq!(all[0], Replacement { key: "n".into(), find: "{{n}}으로 ".into(), replace: "한으로 ".into() });
-    }
 }

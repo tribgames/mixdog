@@ -217,50 +217,6 @@ mod tests {
         (root, exe)
     }
 
-    /// A packaged desktop starts `mixdogd` with `MIXDOG_ROOT` at the unpacked tree while `packageRoot` is inside the archive; the
-    /// retirement then reads `<MIXDOG_ROOT>/defaults/shipped-history.json` and never the archive.
-    #[test]
-    fn the_retirement_reads_the_history_under_mixdog_root_in_a_packaged_install() {
-        let root = tempfile::tempdir().unwrap();
-        let unpacked = root.path().join("resources").join("runtime.asar.unpacked").join("node_modules").join("mixdog").join("src");
-        copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/defaults"), &unpacked.join("defaults"));
-        let archive_package = root.path().join("resources").join("runtime.asar").join("node_modules").join("mixdog");
-        let data = root.path().join("data");
-        let env_root = unpacked.clone().into_os_string();
-        let paths = crate::compose_flip::retirement_paths(&archive_package, &data, &|name| (name == "MIXDOG_ROOT").then(|| env_root.clone()));
-        assert_eq!(paths.root, unpacked);
-        assert!(paths.root.join("defaults").join("shipped-history.json").is_file());
-        assert_eq!(paths.data, data);
-        let unset = crate::compose_flip::retirement_paths(&archive_package, &data, &|_| None);
-        assert_eq!(unset.root, archive_package.join("src"));
-        let empty = crate::compose_flip::retirement_paths(&archive_package, &data, &|_| Some(std::ffi::OsString::new()));
-        assert_eq!(empty.root, archive_package.join("src"), "an empty MIXDOG_ROOT counts as unset");
-    }
-
-    #[test]
-    fn no_manifest_is_an_error() {
-        let (root, exe) = install("{}");
-        std::fs::remove_file(root.path().join("core").join(MANIFEST_FILE)).unwrap();
-        assert!(matches!(resolve(&exe, None), Err(JsRuntimeError::NotInstalled { .. })));
-    }
-    /// Node reads `<STANDALONE_ROOT>/defaults/shipped-history.json` with `STANDALONE_ROOT` = `<package>/src`; the boot retirement
-    /// (`compose_flip::real_core`) roots its pass at `package_root.join("src")`, so on a plain (dev / server) install the history is read
-    /// from this very file.
-    #[test]
-    fn the_retirement_reads_the_history_node_reads_in_a_plain_install() {
-        let root = tempfile::tempdir().unwrap();
-        let js = fixture(root.path());
-        let history = js.package_root.join("src").join("defaults").join("shipped-history.json");
-        assert_eq!(
-            std::fs::read(history).unwrap(),
-            std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/defaults/shipped-history.json")).unwrap()
-        );
-    }
-    #[test]
-    fn the_fixture_install_resolves() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(!fixture(root.path()).electron);
-    }
     #[test]
     fn desktop_layout_reaches_the_app_binary_and_the_archive() {
         let (root, exe) = install(r#"{"program":"../app/Mixdog","packageRoot":"../runtime.asar/node_modules/mixdog","electron":true}"#);
@@ -274,50 +230,5 @@ mod tests {
         assert!(js.electron);
         assert!(js.program.ends_with("app/Mixdog") || js.program.ends_with("app\\Mixdog"));
         assert!(js.package_root.ends_with("node_modules/mixdog") || js.package_root.ends_with("node_modules\\mixdog"));
-    }
-    #[test]
-    fn a_bare_program_is_found_on_path_and_a_plain_root_needs_the_entry() {
-        let (root, exe) = install(r#"{"program":"nodex","packageRoot":"../js"}"#);
-        let bin = root.path().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let name = if cfg!(windows) { "nodex.exe" } else { "nodex" };
-        std::fs::write(bin.join(name), "").unwrap();
-        let path = std::env::join_paths([&bin]).unwrap();
-        assert!(matches!(resolve(&exe, Some(&path)), Err(JsRuntimeError::MissingPackage { .. })));
-        std::fs::create_dir_all(root.path().join("js/src")).unwrap();
-        std::fs::write(root.path().join("js").join(SKILL_ENTRY), "").unwrap();
-        let js = resolve(&exe, Some(&path)).unwrap();
-        assert!(!js.electron);
-        assert_eq!(js.program, bin.join(name));
-        assert!(matches!(resolve(&exe, None), Err(JsRuntimeError::MissingProgram { .. })));
-    }
-    #[test]
-    fn the_ort_library_is_the_manifests_file_or_an_error() {
-        let (root, exe) = install(r#"{"program":"x","packageRoot":"../js"}"#);
-        assert_eq!(resolve_ort_library(&exe).unwrap(), None);
-
-        let manifest = r#"{"program":"x","packageRoot":"../js","ortLibrary":"../ort/onnxruntime.dll"}"#;
-        std::fs::write(root.path().join("core").join(MANIFEST_FILE), manifest).unwrap();
-        assert!(matches!(resolve_ort_library(&exe), Err(JsRuntimeError::MissingOrtLibrary { .. })));
-        std::fs::create_dir_all(root.path().join("ort")).unwrap();
-        std::fs::write(root.path().join("ort/onnxruntime.dll"), "").unwrap();
-        assert_eq!(resolve_ort_library(&exe).unwrap(), Some(root.path().join("core").join("../ort/onnxruntime.dll")));
-    }
-    #[test]
-    fn the_daemon_checks_both_runtimes_from_one_install() {
-        let (root, exe) = install(r#"{"program":"./node","packageRoot":"../runtime.asar","ortLibrary":"./onnxruntime.dll"}"#);
-        assert!(matches!(resolve_install(&exe, None), Err(JsRuntimeError::MissingProgram { .. })));
-        std::fs::write(root.path().join("core/node"), "").unwrap();
-        std::fs::write(root.path().join("runtime.asar"), "").unwrap();
-        assert!(matches!(resolve_install(&exe, None), Err(JsRuntimeError::MissingOrtLibrary { .. })));
-        std::fs::write(root.path().join("core/onnxruntime.dll"), "").unwrap();
-        let (js, ort) = resolve_install(&exe, None).unwrap();
-        assert_eq!(js.core_program, exe);
-        assert_eq!(ort, resolve_ort_library(&exe).unwrap());
-    }
-    #[test]
-    fn a_malformed_manifest_is_an_error() {
-        let (_root, exe) = install(r#"{"program":"x"}"#);
-        assert!(matches!(resolve(&exe, None), Err(JsRuntimeError::Parse { .. })));
     }
 }

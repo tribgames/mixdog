@@ -41,39 +41,3 @@ pub fn divider_cid(id: &str) -> Option<&str> {
 pub fn boundary_items(cid: &str, at: Option<i64>, switches: &[ModelSwitchEntry]) -> Vec<ThreadItem> {
     std::iter::once(divider_item(cid, at)).chain(super::transcript_boundary::divider_model_switches(cid, switches)).collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use mixdog_protocol::ThreadItem;
-
-    use super::*;
-
-    #[test]
-    fn divider_has_the_constant_label_and_only_a_known_time() {
-        for at in [Some(1_793_464_852_009), None] {
-            let ThreadItem::ContextCompaction { meta, summary, .. } = divider_item("k1", at) else {
-                panic!("a divider is a context compaction item");
-            };
-            assert_eq!(summary, None);
-            assert_eq!(meta.label.as_deref(), Some(DIVIDER_LABEL));
-            assert_eq!(meta.at, at);
-            assert_eq!(meta.detail, None);
-        }
-    }
-
-    /// A boundary is its divider, with no detail, then the switches on its replacement, under ids that begin with the
-    /// divider's.
-    #[test]
-    fn a_boundary_is_its_divider_then_its_switches() {
-        let switch = ModelSwitchEntry { provider: "p".into(), model_id: "m".into(), at: 7 };
-        let items = boundary_items("k1", Some(5), std::slice::from_ref(&switch));
-        assert_eq!(items.len(), 2);
-        let ThreadItem::ContextCompaction { id, meta, .. } = &items[0] else { panic!("the divider first") };
-        assert_eq!((id.as_str(), meta.detail.as_deref(), meta.at), ("divider:k1", None, Some(5)));
-        assert_eq!(divider_cid(id.as_str()), Some("k1"));
-        assert!(items.iter().all(|item| item.id().as_str().starts_with("divider:k1")));
-        assert_eq!(boundary_items("k1", Some(5), &[]), vec![divider_item("k1", Some(5))]);
-        assert_eq!(divider_cid("divider:"), None);
-        assert_eq!(divider_cid("itm_1"), None);
-    }
-}

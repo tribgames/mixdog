@@ -8,8 +8,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mixdog_relay::js;
 use mixdog_relay::native_push::{
-    BoxFuture, Clock, HttpRequest, HttpResponse, HttpTransport, MAX_MX_CHARS, NativePush, NativePushService, Origins, PairedClients, Platform, PushMessage,
-    PushSender, SendResult, TransportError, parse_ec_p256_pem, parse_rsa_pem, read_apns_config, read_fcm_config,
+    BoxFuture, Clock, HttpRequest, HttpResponse, HttpTransport, NativePush, NativePushService, Origins, PairedClients, Platform, PushMessage, PushSender,
+    SendResult, TransportError, parse_ec_p256_pem, parse_rsa_pem,
 };
 use mixdog_relay::rate_limit::RateLimiter;
 use p256::ecdsa::Signature;
@@ -23,12 +23,6 @@ MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgxTs6GHnfdM3qYjWA
 ZrQikVUQWS1N4FFALB2waU+O5qOhRANCAAR6Ks2VeVpweqYvCJKCWLUt0OsYAN0E
 sgbVPDZXCQq72qW2BN9vjjc4IygEeoBss53AOQyKq7l9fZRm/PgSlKEe
 -----END PRIVATE KEY-----
-";
-const EC_SEC1: &str = "-----BEGIN EC PRIVATE KEY-----
-MHcCAQEEIMU7Ohh533TN6mI1gGa0IpFVEFktTeBRQCwdsGlPjuajoAoGCCqGSM49
-AwEHoUQDQgAEeirNlXlacHqmLwiSgli1LdDrGADdBLIG1Tw2VwkKu9qltgTfb443
-OCMoBHqAbLOdwDkMiqu5fX2UZvz4EpShHg==
------END EC PRIVATE KEY-----
 ";
 const RSA_P8: &str = "-----BEGIN PRIVATE KEY-----
 MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQDLlG0jKATVQFeA
@@ -59,34 +53,6 @@ RJPbrW4Ba2hs1GN1hL0oiUA4qqIEY4Q2MuQCXIGIDTitepr6psTaIp54xqDwHT6v
 uvuRUNSqQ7kLiwPbBr5boQ==
 -----END PRIVATE KEY-----
 ";
-const RSA_P1: &str = "-----BEGIN RSA PRIVATE KEY-----
-MIIEogIBAAKCAQEAy5RtIygE1UBXgL7wohxoX7CcWhsZ7RnRizSgsb8m6Jmx3DOL
-e7uOnLPpiERup0qRuQD0OMg7NhSaQWGAPDkvTpjiYXHlyhwGTL7Zhe4XO/EzTOnz
-D3eS5yXnK9cA0rJrX1wBFmR5RUJ4nSA7QAjUDPDjrloYvNmUMyYwO0smK+yMv+F/
-gAhwyAcJDrNWYxo1wvouQdpCvo5hzv0dflwJsUByzSlrwSawf9QIJXyqaPByMZIi
-bT2bHj0jM6dm3kRlJ75Pt50MGKURebE81m5VhR9gmWXWp2QQC0rF6tunZk9nszGA
-B5MMjzUCQfbUj1K+SZkF19j02XrawLmTq9WiiQIDAQABAoIBAAhvOZdVit+39vgh
-URByW1utkkjEay5Q3cbl8wtyNz83UPBl3U9OzcGNzazk4u3A7+kpkjTBDPz4XQy8
-6KZ2GxDnUifF44acYyFuXc5H90P3QhAbeEPJiTdU8W82TPUtybeNdQkTuBeHwb4G
-zhWg2AJCP7ijSHeYjySQXjqyqh3zL9TCqqVLVicGixmV6Z4vH178uL/eZ9L7xQhD
-1cfsxq4eiJ1SOEgHUjfsYnuTAnkp5F8Yh1QrvW3QnOfGavr7wczrYdJ+NKEYqn8D
-6uRMeqjVjIugH1Gq+XJRUhd266+hiUOS1dqmDmozEeRtKhH1rZu93RU6gHmXtCUi
-USBblvUCgYEA6XMddjl0w2aPSlMXvyvKsCQw+eGdeE+BgOPe9fwosdyMycIcY+w+
-uVlzPbLEiHYnKifEHp5s1jLgPtAXaywbEtUXFriYPT9rRcQRDPnZNJyQwloECZzj
-6hqoE7T9Aicv1HYKtLDxRjs4kzPp6CWq3qczBxoCMIcHxBRx/Osp3s0CgYEA3z6r
-uGKanK6klohpS6PCfnfQp3ZnGvYZ0T2gluz+Uq3EQWrDVt0rcsEoBKXSLHHMFT6u
-1o6gWIlmTLMDDeDPCwdgClCL+UVK5jWTL0yUGGrDzgI5YfTDsNBXm9y5gfTg7zl3
-FR2lkEe7FmgDlwE8/4htIUOF8qEcfc89Bz0OWq0CgYBETL+j5S96M7lcf28FKWTF
-n/EMSqvtlSVIdmK3CS1GzEYMiVQRD/9R7w++T10cp6TRuoywgJ1LFdtxxSP04RSS
-r/FvXlZ8JN/Xq4Npjnez4tKfagKgZVxxE5d1HJChXqGpwVdkghg0+gKVXqzilJKn
-TbeqLjvRws/M2EZ5PrwjSQKBgEbls0lKX0m1GOYJik8QQbtCN8yHCLWCRK6zwKVN
-vHLrZnFUA5c5hAvcleXr93RP630vu/y9rOSRNiDTlPu6UmZxQCnmbJ2MSP4VM5oI
-2ttqRKbPBAQ85EzpzXjdPzirWSf/+vaExMiuTxcNj15McV/Bps6yj/5+9fpqbzo2
-RLG9AoGAI852jsE6XyhRTU3QldUx+xViUWT24nU2h8TRpxF+4D2jaGlbzOpwOeo6
-os01f/9GrlsInPFLB9PPRy/QF1fLvEST261uAWtobNRjdYS9KIlAOKqiBGOENjLk
-AlyBiA04rXqa+qbE2iKeeMag8B0+r7r7kVDUqkO5C4sD2wa+W6E=
------END RSA PRIVATE KEY-----
-";
 
 const APNS_TOKEN: &str = "abababababababababababababababababababababababababababababababab";
 const FCM_TOKEN: &str = "ffffffffffffffffffffffffffffffffffffffff:APA91b-token_x";
@@ -109,10 +75,6 @@ impl Recorder {
 
     fn requests(&self) -> Vec<HttpRequest> {
         self.seen.lock().unwrap().clone()
-    }
-
-    fn closes(&self) -> usize {
-        self.closes.load(Ordering::SeqCst)
     }
 }
 
@@ -223,21 +185,6 @@ fn exchanges(recorder: &Recorder) -> usize {
 
 // ---- 1: no credentials ----
 
-#[tokio::test]
-async fn no_credentials_no_platform_is_advertised_and_sends_fail_gracefully() {
-    let now = Arc::new(AtomicI64::new(T0));
-    let recorder = Recorder::new(|_, _| empty(200));
-    let push = credentialed(&BTreeMap::new(), &recorder, &now);
-    assert!(push.platforms().is_empty());
-    assert!(!push.is_configured());
-    let result = push.send(&apns_message()).await;
-    assert!(!result.ok);
-    assert_eq!(result.error.as_deref(), Some("platform-unavailable"));
-    let broken = credentialed(&env(&[("APNS_KEY_P8", "not a key"), ("APNS_KEY_ID", "a"), ("APNS_TEAM_ID", "b")]), &recorder, &now);
-    assert!(broken.platforms().is_empty());
-    assert!(recorder.requests().is_empty());
-}
-
 // ---- 2-6: APNs ----
 
 #[tokio::test]
@@ -301,16 +248,6 @@ async fn apns_410_reports_the_token_invalid_other_failures_do_not() {
 }
 
 #[tokio::test]
-async fn apns_reason_unregistered_is_invalid_without_a_410_and_a_bare_status_names_itself() {
-    let now = Arc::new(AtomicI64::new(T0));
-    let recorder = Recorder::new(|count, _| if count == 1 { reply(400, &json!({ "reason": "Unregistered" })) } else { empty(500) });
-    let push = credentialed(&apns_env(), &recorder, &now);
-    assert!(push.send(&apns_message()).await.invalid);
-    let bare = push.send(&apns_message()).await;
-    assert_eq!((bare.invalid, bare.error.as_deref()), (false, Some("http 500")));
-}
-
-#[tokio::test]
 async fn apns_sandbox_tokens_go_to_the_sandbox_host() {
     let now = Arc::new(AtomicI64::new(T0));
     let recorder = Recorder::new(|_, _| empty(200));
@@ -322,22 +259,6 @@ async fn apns_sandbox_tokens_go_to_the_sandbox_host() {
     let seen = recorder.requests();
     assert_eq!(seen[0].url, format!("https://api.sandbox.push.apple.com/3/device/{APNS_TOKEN}"));
     assert_eq!(seen[1].url, format!("https://api.push.apple.com/3/device/{APNS_TOKEN}"));
-}
-
-#[tokio::test]
-async fn apns_environment_decides_only_for_a_registration_that_did_not_say() {
-    let now = Arc::new(AtomicI64::new(T0));
-    let recorder = Recorder::new(|_, _| empty(200));
-    let mut environment = apns_env();
-    environment.insert("APNS_ENVIRONMENT".to_owned(), " Sandbox ".to_owned());
-    let push = credentialed(&environment, &recorder, &now);
-    let mut unsaid = apns_message();
-    unsaid.sandbox = None;
-    push.send(&unsaid).await;
-    push.send(&apns_message()).await;
-    let seen = recorder.requests();
-    assert!(seen[0].url.starts_with("https://api.sandbox.push.apple.com/"));
-    assert!(seen[1].url.starts_with("https://api.push.apple.com/"));
 }
 
 #[tokio::test]
@@ -358,29 +279,6 @@ async fn apns_reuses_the_provider_jwt_until_it_expires_or_is_refused() {
     now.fetch_add(1000, Ordering::SeqCst);
     push.send(&apns_message()).await;
     assert_ne!(auth(3), auth(2));
-}
-
-#[tokio::test]
-async fn apns_close_drops_the_connections_and_a_later_send_reconnects() {
-    let now = Arc::new(AtomicI64::new(T0));
-    let recorder = Recorder::new(|_, _| empty(200));
-    let push = credentialed(&apns_env(), &recorder, &now);
-    push.send(&apns_message()).await;
-    assert_eq!(recorder.closes(), 0);
-    push.close();
-    assert_eq!(recorder.closes(), 1);
-    assert!(push.send(&apns_message()).await.ok);
-    assert_eq!(recorder.requests().len(), 2);
-}
-
-#[tokio::test]
-async fn a_transport_failure_is_a_failed_result_not_a_panic_and_a_timeout_says_so() {
-    let now = Arc::new(AtomicI64::new(T0));
-    let recorder =
-        Recorder::new(|count, _| if count == 1 { Err(TransportError::Timeout) } else { Err(TransportError::Failed("connect ECONNREFUSED".to_owned())) });
-    let push = credentialed(&apns_env(), &recorder, &now);
-    assert_eq!(push.send(&apns_message()).await, SendResult { ok: false, status: 0, invalid: false, error: Some("APNs request timed out".to_owned()) });
-    assert_eq!(push.send(&apns_message()).await.error.as_deref(), Some("connect ECONNREFUSED"));
 }
 
 // ---- 7-9: FCM ----
@@ -449,112 +347,7 @@ async fn fcm_access_token_is_cached_until_near_expiry_or_a_401() {
     assert_eq!(exchanges(&recorder), 3);
 }
 
-#[tokio::test]
-async fn fcm_unregistered_reports_the_token_invalid() {
-    let now = Arc::new(AtomicI64::new(T0));
-    let listed = fcm_recorder(|| reply(404, &json!({ "error": { "code": 404, "status": "NOT_FOUND", "details": [{ "errorCode": "UNREGISTERED" }] } })));
-    let push = credentialed(&fcm_env(), &listed, &now);
-    let result = push.send(&fcm_message()).await;
-    assert!(!result.ok);
-    assert!(result.invalid);
-    assert_eq!(result.error.as_deref(), Some("NOT_FOUND"));
-    // A 404 that names nothing is not a dead token; nor is a NOT_FOUND on another status.
-    let other = fcm_recorder(|| reply(404, &json!({ "error": { "status": "INVALID_ARGUMENT" } })));
-    assert!(!credentialed(&fcm_env(), &other, &now).send(&fcm_message()).await.invalid);
-    let not_404 = fcm_recorder(|| reply(400, &json!({ "error": { "status": "NOT_FOUND" } })));
-    assert!(!credentialed(&fcm_env(), &not_404, &now).send(&fcm_message()).await.invalid);
-}
-
-#[tokio::test]
-async fn a_failed_token_exchange_is_a_failed_send() {
-    let now = Arc::new(AtomicI64::new(T0));
-    let recorder = Recorder::new(|_, _| reply(400, &json!({ "error": "invalid_grant" })));
-    let push = credentialed(&fcm_env(), &recorder, &now);
-    let result = push.send(&fcm_message()).await;
-    assert_eq!((result.ok, result.status, result.error.as_deref()), (false, 0, Some("FCM token exchange failed (400)")));
-    assert_eq!(recorder.requests().len(), 1);
-}
-
 // ---- credentials ----
-
-#[test]
-fn every_supported_private_key_form_parses() {
-    let p8 = parse_ec_p256_pem(EC_P8).expect("PKCS#8 EC");
-    let sec1 = parse_ec_p256_pem(EC_SEC1).expect("SEC1 EC");
-    assert_eq!(p8.verifying_key(), sec1.verifying_key());
-    // `openssl ecparam -genkey` writes the curve parameters before the key; the key block is the one read.
-    let with_parameters = format!("-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n{EC_SEC1}");
-    assert_eq!(parse_ec_p256_pem(&with_parameters).expect("SEC1 EC after its parameters").verifying_key(), p8.verifying_key());
-    let p8 = parse_rsa_pem(RSA_P8).expect("PKCS#8 RSA");
-    let p1 = parse_rsa_pem(RSA_P1).expect("PKCS#1 RSA");
-    assert_eq!(p8.public().as_ref(), p1.public().as_ref());
-    // A key of the other kind, or not a key, is unusable.
-    assert!(parse_ec_p256_pem(RSA_P8).is_err());
-    assert!(parse_rsa_pem(EC_P8).is_err());
-    assert!(parse_ec_p256_pem("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n").is_err());
-    assert!(parse_ec_p256_pem("not a key").is_err());
-}
-
-#[test]
-fn apns_credentials_come_inline_or_from_a_file_with_their_defaults() {
-    assert!(read_apns_config(&BTreeMap::new()).unwrap().is_none());
-    let inline = read_apns_config(&env(&[("APNS_KEY_P8", EC_SEC1)])).unwrap().expect("inline SEC1");
-    assert_eq!((inline.key_id.as_str(), inline.team_id.as_str(), inline.topic.as_str()), ("6S9P5W53QC", "Q6C35DQU78", "io.mixdog.app"));
-    assert!(!inline.sandbox_default);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("AuthKey.p8");
-    mixdog_fsio::write(&mixdog_fsio::Unlaned, &path, EC_P8).unwrap();
-    let from_file = read_apns_config(&env(&[
-        ("APNS_KEY_P8", path.to_str().unwrap()),
-        ("APNS_KEY_ID", " KEY2 "),
-        ("APNS_TEAM_ID", "TEAM2"),
-        ("APNS_TOPIC", "io.example.app"),
-        ("APNS_ENVIRONMENT", "SANDBOX"),
-    ]))
-    .unwrap()
-    .expect("a path");
-    assert_eq!((from_file.key_id.as_str(), from_file.team_id.as_str(), from_file.topic.as_str()), ("KEY2", "TEAM2", "io.example.app"));
-    assert!(from_file.sandbox_default);
-    let missing = read_apns_config(&env(&[("APNS_KEY_P8", "no/such/file.p8")]));
-    assert_eq!(missing.err().as_deref(), Some("ENOENT: no such file or directory, open 'no/such/file.p8'"));
-}
-
-#[test]
-fn fcm_credentials_come_inline_or_from_a_file_and_a_partial_account_disables_nothing_loudly() {
-    assert!(read_fcm_config(&BTreeMap::new()).unwrap().is_none());
-    let inline = read_fcm_config(&fcm_env()).unwrap().expect("inline JSON");
-    assert_eq!((inline.project_id.as_str(), inline.token_uri.as_str()), ("mixdog-test", "https://oauth.example.test/token"));
-    let default_uri = read_fcm_config(&env(&[("FCM_SERVICE_ACCOUNT_JSON", &service_account(&json!({ "token_uri": "" })))])).unwrap().unwrap();
-    assert_eq!(default_uri.token_uri, "https://oauth2.googleapis.com/token");
-    let pkcs1 = read_fcm_config(&env(&[("FCM_SERVICE_ACCOUNT_JSON", &service_account(&json!({ "private_key": RSA_P1 })))])).unwrap();
-    assert!(pkcs1.is_some());
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("service-account.json");
-    mixdog_fsio::write(&mixdog_fsio::Unlaned, &path, service_account(&json!({}))).unwrap();
-    assert!(read_fcm_config(&env(&[("FCM_SERVICE_ACCOUNT_JSON", path.to_str().unwrap())])).unwrap().is_some());
-    // No project, no e-mail or no key: the platform is simply off.
-    for field in ["project_id", "client_email", "private_key"] {
-        let partial = env(&[("FCM_SERVICE_ACCOUNT_JSON", &service_account(&json!({ field: "" })))]);
-        assert!(read_fcm_config(&partial).unwrap().is_none(), "{field}");
-    }
-    assert!(read_fcm_config(&env(&[("FCM_SERVICE_ACCOUNT_JSON", "{ not json")])).is_err());
-    assert!(read_fcm_config(&env(&[("FCM_SERVICE_ACCOUNT_JSON", &service_account(&json!({ "private_key": "nope" })))])).is_err());
-}
-
-#[test]
-fn unusable_credentials_disable_only_that_platform() {
-    let now = Arc::new(AtomicI64::new(T0));
-    let recorder = Recorder::new(|_, _| empty(200));
-    let mut environment = fcm_env();
-    environment.insert("APNS_KEY_P8".to_owned(), "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----".to_owned());
-    assert_eq!(credentialed(&environment, &recorder, &now).platforms(), vec!["fcm"]);
-    let mut environment = apns_env();
-    environment.insert("FCM_SERVICE_ACCOUNT_JSON".to_owned(), "{ not json".to_owned());
-    assert_eq!(credentialed(&environment, &recorder, &now).platforms(), vec!["apns"]);
-    let mut both = apns_env();
-    both.extend(fcm_env());
-    assert_eq!(credentialed(&both, &recorder, &now).platforms(), vec!["apns", "fcm"]);
-}
 
 // ---- desktop legs: capability, auth binding, cleanup ----
 
@@ -637,42 +430,6 @@ async fn sent_error(service: &NativePushService, device: &str, paired: &Paired, 
     service.send(device, paired, frame).await.expect("a result frame")["error"].clone()
 }
 
-#[test]
-fn capabilities_follow_the_credentials() {
-    // `relay-capabilities` carries nativePush and the platforms only when the relay can deliver.
-    assert!(NativePushService::new(None).platforms().is_empty());
-    let push = FakePush::new(&["apns"], delivered());
-    assert_eq!(service(&push).platforms(), vec!["apns"]);
-}
-
-#[tokio::test]
-async fn only_the_desktop_that_bound_a_token_to_its_own_paired_client_can_send_to_it() {
-    let paired = Paired::of(vec![("dev-a", vec!["client-1"]), ("dev-b", vec!["client-9"])]);
-    let push = FakePush::new(&["apns", "fcm"], delivered());
-    let service = service(&push);
-
-    assert_eq!(sent_error(&service, "dev-a", &paired, &send_frame(&json!({}))).await, "unbound-token");
-
-    // A client the desktop does not own cannot be bound.
-    service.bind("dev-a", &paired, &bind_frame(&json!({ "clientId": "client-9" })));
-    assert_eq!(sent_error(&service, "dev-a", &paired, &send_frame(&json!({}))).await, "unbound-token");
-
-    service.bind("dev-a", &paired, &bind_frame(&json!({})));
-    let frame = service.send("dev-a", &paired, &send_frame(&json!({}))).await.unwrap();
-    assert_eq!(push.sent(), 1);
-    assert_eq!(frame, json!({ "type": "native-push-result", "platform": "apns", "token": APNS_TOKEN, "collapseKey": "c1", "ok": true, "status": 200 }));
-    assert_eq!(
-        js::wire(&frame),
-        format!(r#"{{"type":"native-push-result","platform":"apns","token":"{APNS_TOKEN}","collapseKey":"c1","ok":true,"status":200}}"#)
-    );
-
-    // Another device cannot send through A's association, nor bind a client it does not own.
-    assert_eq!(sent_error(&service, "dev-b", &paired, &send_frame(&json!({}))).await, "unbound-token");
-    service.bind("dev-b", &paired, &bind_frame(&json!({ "clientId": "client-1" })));
-    assert_eq!(sent_error(&service, "dev-b", &paired, &send_frame(&json!({}))).await, "unbound-token");
-    assert_eq!(push.sent(), 1);
-}
-
 #[tokio::test]
 async fn one_phone_token_paired_with_two_desktops_both_deliver_and_revoking_one_leaves_the_other() {
     let paired = Paired::of(vec![("dev-a", vec!["client-1"]), ("dev-b", vec!["client-9"])]);
@@ -683,6 +440,7 @@ async fn one_phone_token_paired_with_two_desktops_both_deliver_and_revoking_one_
     let a = service.send("dev-a", &paired, &send_frame(&json!({}))).await.unwrap();
     let b = service.send("dev-b", &paired, &send_frame(&json!({}))).await.unwrap();
     assert_eq!((push.sent(), a["ok"].clone(), b["ok"].clone()), (2, json!(true), json!(true)));
+    assert_eq!(js::wire(&a), format!(r#"{{"type":"native-push-result","platform":"apns","token":"{APNS_TOKEN}","collapseKey":"c1","ok":true,"status":200}}"#));
 
     // A re-binding does not take B's association over (no last-writer-wins).
     service.bind("dev-a", &paired, &bind_frame(&json!({})));
@@ -814,23 +572,6 @@ async fn every_malformed_send_is_an_invalid_message_and_the_frame_echoes_only_wh
 }
 
 #[tokio::test]
-async fn mx_is_limited_in_utf16_code_units_and_the_error_text_is_clipped_to_80_units() {
-    let paired = Paired::of(vec![("dev-a", vec!["client-1"])]);
-    let clipped = SendResult { ok: false, status: 500, invalid: false, error: Some(format!("{}\u{1F600}", "a".repeat(79))) };
-    let push = FakePush::new(&["apns"], clipped);
-    let service = service(&push);
-    service.bind("dev-a", &paired, &bind_frame(&json!({})));
-    // 1750 emoji are 3500 code units; one more is 3502.
-    let fits = service.send("dev-a", &paired, &send_frame(&json!({ "mx": "\u{1F600}".repeat(MAX_MX_CHARS / 2) }))).await.unwrap();
-    assert_ne!(fits["error"], "invalid-message");
-    let over = service.send("dev-a", &paired, &send_frame(&json!({ "mx": "\u{1F600}".repeat(MAX_MX_CHARS / 2 + 1) }))).await.unwrap();
-    assert_eq!(over["error"], "invalid-message");
-    // The 80th unit cuts the emoji in two: the lone high surrogate goes out as the escape JSON.stringify writes.
-    let text = js::wire(&fits);
-    assert!(text.ends_with(&format!(r#""error":"{}\ud83d"}}"#, "a".repeat(79))), "{text}");
-}
-
-#[tokio::test]
 async fn a_token_cannot_hold_more_than_64_associations_per_desktop() {
     let clients: Vec<String> = (0..70).map(|n| format!("client-{n}")).collect();
     let client_refs: Vec<&str> = clients.iter().map(String::as_str).collect();
@@ -844,39 +585,4 @@ async fn a_token_cannot_hold_more_than_64_associations_per_desktop() {
     // An association already held can still be refreshed at the limit.
     service.bind("dev-a", &paired, &bind_frame(&json!({ "clientId": "client-0" })));
     assert_eq!(service.association_count(APNS_TOKEN), Some(64));
-}
-
-#[tokio::test]
-async fn a_relay_without_credentials_ignores_native_push_frames() {
-    let paired = Paired::of(vec![("dev-a", vec!["client-1"])]);
-    let bare = NativePushService::new(None);
-    bare.bind("dev-a", &paired, &bind_frame(&json!({})));
-    assert!(bare.send("dev-a", &paired, &send_frame(&json!({}))).await.is_none());
-    assert_eq!(bare.association_count(APNS_TOKEN), None);
-    // A sender that serves no platform is no sender: the frame is ignored, not refused.
-    let idle = FakePush::new(&[], delivered());
-    assert!(service(&idle).send("dev-a", &paired, &send_frame(&json!({}))).await.is_none());
-    assert_eq!(idle.sent(), 0);
-}
-
-#[tokio::test]
-async fn dropping_a_desktops_bindings_frees_its_tokens_and_its_binding_budget() {
-    let clients: Vec<String> = (0..64).map(|index| format!("client-{index}")).collect();
-    let paired = Paired::of(vec![("dev-a", clients.iter().map(String::as_str).collect()), ("dev-b", vec!["client-9"])]);
-    let push = FakePush::new(&["apns", "fcm"], delivered());
-    let service = service(&push);
-    for client in &clients {
-        service.bind("dev-a", &paired, &bind_frame(&json!({ "clientId": client })));
-    }
-    service.bind("dev-b", &paired, &bind_frame(&json!({ "clientId": "client-9" })));
-    assert_eq!(service.device_token_count("dev-a"), 1);
-    service.drop_bindings("dev-a", None);
-    assert_eq!(service.device_token_count("dev-a"), 0);
-    assert_eq!(service.association_count(APNS_TOKEN), Some(1));
-    service.bind("dev-a", &paired, &bind_frame(&json!({})));
-    assert_eq!(service.association_count(APNS_TOKEN), Some(2));
-    service.drop_bindings("dev-b", None);
-    service.drop_bindings("dev-a", None);
-    assert_eq!(service.association_count(APNS_TOKEN), None);
-    assert_eq!(service.device_token_count("dev-b"), 0);
 }

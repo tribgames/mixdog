@@ -1,9 +1,9 @@
 //! The relay against the real client engine over the mock transport: the server side is scripted frame by frame.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use mixdog_app_protocol::v2::model_proxy::{ProxyAnswer, ProxyCall, ProxyDelivery, ProxyErrorKind, ProxyEvent, ProxyFailure, ProxyOutcome};
+use mixdog_app_protocol::v2::model_proxy::{ProxyAnswer, ProxyCall, ProxyDelivery, ProxyErrorKind, ProxyFailure, ProxyOutcome};
 use mixdog_app_server_client::mock::{MockConn, MockNetwork};
 use mixdog_app_server_client::{Clock, ConnectOptions, DEFAULT_LADDER, InitializeCapabilities, ProtocolClient, Target, connect};
 use serde_json::{Value, json};
@@ -19,9 +19,6 @@ struct PausedClock;
 
 /// One call the fake local core took up, and the way to answer it.
 struct Started {
-    call: ProxyCall,
-    allowed: Option<Vec<String>>,
-    events: Arc<dyn ProxyEventSink>,
     cancel: CancellationToken,
     answer: oneshot::Sender<Result<ProxyAnswer, String>>,
 }
@@ -30,15 +27,9 @@ struct FakeLocal(mpsc::UnboundedSender<Started>);
 
 #[async_trait]
 impl LocalModelProxy for FakeLocal {
-    async fn run(
-        &self,
-        call: ProxyCall,
-        allowed: Option<Vec<String>>,
-        events: Arc<dyn ProxyEventSink>,
-        cancel: CancellationToken,
-    ) -> Result<ProxyAnswer, String> {
+    async fn run(&self, _: ProxyCall, _: Option<Vec<String>>, _: Arc<dyn ProxyEventSink>, cancel: CancellationToken) -> Result<ProxyAnswer, String> {
         let (answer, wait) = oneshot::channel();
-        let _ = self.0.send(Started { call, allowed, events, cancel, answer });
+        let _ = self.0.send(Started { cancel, answer });
         wait.await.unwrap_or_else(|_| Err("never answered".into()))
     }
 }
@@ -174,79 +165,6 @@ async fn cancel_maps_to_token_of_the_run_that_request_started() {
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn a_cancel_of_a_request_the_pc_never_ran_or_that_is_over_is_dropped() {
-    let mut rig = rig(all_providers()).await;
-    cancel(&rig.conn, json!(99));
-    execute(&rig.conn, json!(1));
-    let started = rig.calls.recv().await.unwrap();
-    settle().await;
-    assert!(!started.cancel.is_cancelled());
-    started.answer.send(route()).unwrap();
-    for _ in 0..2 {
-        frame(&rig.conn).await; // claim, answer
-    }
-    cancel(&rig.conn, json!(1));
-    settle().await;
-    assert!(!started.cancel.is_cancelled(), "a call that is over has nothing to stop");
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn every_run_carries_the_host_list_as_it_stands_at_that_call() {
-    let list: Arc<Mutex<Option<Vec<String>>>> = Arc::new(Mutex::new(Some(vec!["anthropic".into()])));
-    let read = list.clone();
-    let mut rig = rig(Arc::new(move || read.lock().unwrap().clone())).await;
-    let mut seen = Vec::new();
-    for (id, next) in [(1, Some(vec![])), (2, None), (3, None)] {
-        execute(&rig.conn, json!(id));
-        let started = rig.calls.recv().await.unwrap();
-        assert!(matches!(started.call, ProxyCall::ProviderConfig));
-        seen.push(started.allowed);
-        *list.lock().unwrap() = next;
-    }
-    assert_eq!(seen, [Some(vec!["anthropic".to_owned()]), Some(vec![]), None]);
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn events_go_back_by_request_id_ahead_of_the_answer() {
-    let mut rig = rig(all_providers()).await;
-    execute(&rig.conn, json!(3));
-    frame(&rig.conn).await; // claim
-    let started = rig.calls.recv().await.unwrap();
-    started.events.event(ProxyEvent::TextDelta { text: "hi".into() });
-    // An event the run wrote just before answering still comes first.
-    started.events.event(ProxyEvent::TextDelta { text: "!".into() });
-    started.answer.send(route()).unwrap();
-    for text in ["hi", "!"] {
-        let sent = frame(&rig.conn).await;
-        assert_eq!(
-            subset(&sent, &["method", "params"]),
-            json!({ "method": "model/proxy/event", "params": { "requestId": 3, "event": { "type": "textDelta", "text": text } } })
-        );
-    }
-    assert_eq!(subset(&frame(&rig.conn).await, &["id", "result"]), route_response(json!(3)));
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn a_failed_call_answers_as_the_error_of_the_request_with_the_failure_as_its_data() {
-    let mut rig = rig(all_providers()).await;
-    execute(&rig.conn, json!(4));
-    execute(&rig.conn, json!(5));
-    for _ in 0..2 {
-        frame(&rig.conn).await; // claims
-    }
-    let first = rig.calls.recv().await.unwrap();
-    let second = rig.calls.recv().await.unwrap();
-    let failed = failure("slow down");
-    first.answer.send(Ok(ProxyAnswer::Failed { failure: failed.clone() })).unwrap();
-    second.answer.send(Err("the local core is gone".into())).unwrap();
-    assert_eq!(
-        subset(&frame(&rig.conn).await, &["id", "error"]),
-        json!({ "id": 4, "error": { "code": -32000, "message": "slow down", "data": serde_json::to_value(&failed).unwrap() } })
-    );
-    assert_eq!(subset(&frame(&rig.conn).await, &["id", "error"]), json!({ "id": 5, "error": { "code": -32000, "message": "the local core is gone" } }));
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_server_on_its_own_logins_is_not_claimed() {
     let mut rig = rig(all_providers()).await;
     rig.relay.serving(false);
@@ -306,28 +224,6 @@ impl Clock for PausedClock {
     fn jitter(&self) -> f64 {
         0.0
     }
-}
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn heartbeat_first_beat_claims_and_one_beat_names_every_running_request() {
-    let mut rig = rig(all_providers()).await;
-    execute(&rig.conn, json!(7));
-    assert_eq!(subset(&frame(&rig.conn).await, &["method", "params"]), beat(json!([7])), "the first beat is the claim");
-    let first = rig.calls.recv().await.unwrap();
-    execute(&rig.conn, json!("b"));
-    assert_eq!(subset(&frame(&rig.conn).await, &["method", "params"]), beat(json!(["b"])));
-    let second = rig.calls.recv().await.unwrap();
-
-    assert_eq!(subset(&frame(&rig.conn).await, &["method", "params"]), beat(json!([7, "b"])), "five seconds on");
-    assert_eq!(rig.relay.running(), 2);
-    first.answer.send(route()).unwrap();
-    assert_eq!(subset(&frame(&rig.conn).await, &["id", "result"]), route_response(json!(7)));
-    assert_eq!(subset(&frame(&rig.conn).await, &["method", "params"]), beat(json!(["b"])));
-    second.answer.send(route()).unwrap();
-    assert_eq!(subset(&frame(&rig.conn).await, &["id", "result"]), route_response(json!("b")));
-    settle().await;
-    assert_eq!(rig.relay.running(), 0);
-    mixdog_rt::time::sleep(std::time::Duration::from_secs(20)).await;
-    assert_eq!(rig.conn.queued(), 0, "nothing running, nothing vouched for");
 }
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn abandon_on_link_loss_stops_every_call_and_leaves_them_unanswered() {

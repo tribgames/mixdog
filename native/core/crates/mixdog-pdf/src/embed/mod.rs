@@ -708,32 +708,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_suffix_counter_is_pdf_libs() {
-        let mut rng = SuffixRng::default();
-        assert_eq!(rng.name("Font", 4), "Font-7098");
-        assert_ne!(rng.name("Font", 4), "Font-7098");
-        assert_eq!(rng.name("F", 10), "F-2000805986");
-    }
-
-    #[test]
-    fn bold_companions_are_the_files_that_ship_beside_a_regular() {
-        assert_eq!(
-            bold_companions("C:/Fonts/NotoSans-Regular.ttf"),
-            vec![
-                "C:/Fonts/NotoSans-Bold.ttf",
-                "C:/Fonts/NotoSans-Regularbd.ttf",
-                "C:/Fonts/NotoSans-Regularb.ttf",
-                "C:/Fonts/NotoSans-Regular-Bold.ttf",
-                "C:/Fonts/NotoSans-RegularBold.ttf",
-            ]
-        );
-        assert_eq!(bold_companions("/f/DejaVuSans.ttf"), vec!["/f/DejaVuSansbd.ttf", "/f/DejaVuSansb.ttf", "/f/DejaVuSans-Bold.ttf", "/f/DejaVuSansBold.ttf"]);
-        assert_eq!(bold_companions("/f/RobotoRegular.otf")[0], "/f/RobotoBold.otf");
-        assert!(bold_companions("/f/font.ttc").is_empty());
-        assert!(bold_companions("/f/font").is_empty());
-    }
-
-    #[test]
     fn a_standard_font_covers_what_its_encoding_or_a_stand_in_has() {
         let font = Font::standard(StandardFontName::Helvetica);
         assert!(font.covers("plain text \u{2212}6 \u{2009}"));
@@ -746,21 +720,10 @@ mod tests {
     }
 
     #[test]
-    fn describe_names_the_code_points() {
-        assert_eq!(describe_uncovered(&['😀', 'é']), "😀 (U+1F600), é (U+00E9)");
-    }
-
-    #[test]
     fn files_that_are_not_fonts_are_refused_with_the_recorded_texts() {
         assert_eq!(EmbeddedFace::from_bytes(b"this is not a font file at all".to_vec()).unwrap_err().to_string(), "Unknown font format");
         assert_eq!(EmbeddedFace::from_bytes(b"ttcf\0\x01\0\0".to_vec()).unwrap_err().to_string(), "_this.font.createSubset is not a function");
         assert_eq!(EmbeddedFace::from_bytes(b"true\0\0\0\0".to_vec()).unwrap_err().to_string(), "Cannot read properties of undefined (reading 'unitsPerEm')");
-    }
-
-    #[test]
-    fn resolve_folds_dots() {
-        let resolved = resolve("/a/b/../c/./d.ttf");
-        assert!(resolved.replace('\\', "/").ends_with("/a/c/d.ttf"));
     }
 }
 

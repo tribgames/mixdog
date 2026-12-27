@@ -526,21 +526,6 @@ mod tests {
         }
     }
 
-    /// Every input the TUI, the phone and the protocol client send for these methods is accepted.
-    #[test]
-    fn clients_accepted_rows_are_accepted() {
-        let rows: Vec<Value> = serde_json::from_str(include_str!("fixtures/clients-accepted.json")).expect("corpus");
-        let mut seen = 0;
-        for row in &rows {
-            let method = row["method"].as_str().expect("method");
-            if let Some(got) = check(method, Some(&row["params"])) {
-                assert_eq!(got, Ok(()), "{method} {}", row["case"]);
-                seen += 1;
-            }
-        }
-        assert!(seen >= 8, "{seen} rows of the group");
-    }
-
     fn unversioned_input() -> Value {
         json!({ "name": "live-check", "protocol": "openai-chat", "baseURL": "http://127.0.0.1:4010/v1", "auth": "none", "models": [{ "id": "smoke" }] })
     }

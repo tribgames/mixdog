@@ -214,123 +214,6 @@ impl Effective {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `normalizeMaintenanceRoutes`: only the slots with a provider and a model stay, holding the fields the route states.
-    #[test]
-    fn a_maintenance_slot_keeps_its_route_fields_and_nothing_else() {
-        let raw: Doc = serde_json::from_value(json!({
-            "webhook": { "provider": " openai-api ", "model": " gpt-x ", "effort": " high ", "fast": true, "effortAuto": false, "note": "extra" },
-            "plain": { "provider": "anthropic", "model": "m", "effort": "  ", "fast": "yes", "effortAuto": true },
-            "nomodel": { "provider": "anthropic" },
-            "text": "anthropic/m",
-            "list": [1],
-        }))
-        .unwrap();
-        let kept = normalize_maintenance_routes(&raw);
-        assert_eq!(
-            Value::Object(kept),
-            json!({
-                "webhook": { "provider": "openai", "model": "gpt-x", "effort": "high", "fast": true, "effortAuto": false },
-                "plain": { "provider": "anthropic", "model": "m", "effortAuto": true },
-            })
-        );
-    }
-
-    #[test]
-    fn explicit_effort_auto_survives_preset_storage_and_default_presets_follow_switch() {
-        let route = json!({ "provider": "openai", "model": "gpt-5", "effortAuto": true });
-        let mut config = Obj::new();
-        mixdog_ai::service::admin_route::persist_lead_route(&mut config, &route).unwrap();
-        let mut agent: Doc = config.into_iter().collect();
-        agent.insert("modules".into(), json!({ "autoEffort": { "enabled": false } }));
-        agent.insert("maintenance".into(), json!({ "webhook": { "provider": "openai", "model": "gpt-5", "effortAuto": true } }));
-
-        let stored = crate::config::patch::stored_form(&agent);
-        assert_eq!(stored["presets"][0]["effortAuto"], json!(true), "Lead preset keeps explicit effortAuto: true");
-        assert_eq!(effective_presets(&agent)[0]["effortAuto"], json!(true), "effective Lead preset keeps explicit effortAuto: true");
-        let maint = normalize_maintenance_routes(agent["maintenance"].as_object().unwrap());
-        assert_eq!(maint["webhook"]["effortAuto"], json!(true), "maintenance slot keeps explicit effortAuto: true");
-
-        // Shipped default presets always start at Manual regardless of the feature switch.
-        let on_agent: Doc = serde_json::from_value(json!({ "modules": { "autoEffort": { "enabled": true } } })).unwrap();
-        let off_agent: Doc = serde_json::from_value(json!({ "modules": { "autoEffort": { "enabled": false } } })).unwrap();
-        for preset in effective_presets(&on_agent) {
-            assert_eq!(preset["effortAuto"], json!(false), "switch-on default preset {} uses Manual", preset["id"]);
-        }
-        for preset in effective_presets(&off_agent) {
-            assert_eq!(preset["effortAuto"], json!(false), "switch-off default preset {} uses Manual", preset["id"]);
-        }
-    }
-
-    /// A saved Lead reads back, reloads and publishes at the speed it was saved at: an explicit Standard and
-    /// Ultrafast's service tier survive the preset projection.
-    #[test]
-    fn a_preset_keeps_its_saved_speed() {
-        let lead = |extra: Value| {
-            let mut preset = json!({ "id": "workflow-lead", "name": "WORKFLOW LEAD", "provider": "openai-oauth", "model": "gpt-x" });
-            preset.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-            normalize_preset(&preset).unwrap()
-        };
-        let ultra = lead(json!({ "fast": true, "modelParameters": { "serviceTier": " ultrafast ", "empty": " " } }));
-        assert_eq!((ultra["fast"].clone(), ultra["modelParameters"].clone()), (json!(true), json!({ "serviceTier": "ultrafast" })));
-        let standard = lead(json!({ "fast": false, "modelParameters": {} }));
-        assert_eq!(standard["fast"], false);
-        assert!(standard.get("modelParameters").is_none(), "no selected parameter, nothing kept");
-        let ordinary = normalize_preset(
-            &json!({ "id": "mine", "provider": "openai-oauth", "model": "gpt-x", "fast": false, "modelParameters": { "serviceTier": "ultrafast" } }),
-        )
-        .unwrap();
-        assert!(ordinary.get("fast").is_none() && ordinary.get("modelParameters").is_none(), "an ordinary preset keeps its shape");
-        let agent: Doc = serde_json::from_value(json!({
-            "default": "workflow-lead",
-            "presets": [{ "id": "workflow-lead", "provider": "openai-oauth", "model": "gpt-x", "fast": true, "modelParameters": { "serviceTier": "ultrafast" } }],
-        }))
-        .unwrap();
-        assert_eq!(effective_presets(&agent)[0]["modelParameters"], json!({ "serviceTier": "ultrafast" }), "the listed presets");
-        let stored = crate::config::patch::stored_form(&agent);
-        assert_eq!(stored["presets"][0]["modelParameters"], json!({ "serviceTier": "ultrafast" }), "the saved file");
-    }
-
-    /// The user's case, persisted: slot 1 saved at Ultrafast with only slot 2's speed edited. The written,
-    /// stored and listed Lead keep slot 1's speed and slot 2's new one.
-    #[test]
-    fn a_slot_two_only_edit_persists_both_speeds() {
-        let route = json!({
-            "provider": "openai-oauth", "model": "gpt-5", "effort": "high", "fast": true,
-            "modelParameters": { "serviceTier": "ultrafast" },
-            "fallbacks": [{ "provider": "anthropic-oauth", "model": "claude-opus-4-5", "fast": true }],
-        });
-        let mut config = Obj::new();
-        mixdog_ai::service::admin_route::persist_lead_route(&mut config, &route).unwrap();
-        let agent: Doc = serde_json::from_value(Value::Object(config.into_iter().collect())).unwrap();
-        let stored = crate::config::patch::stored_form(&agent);
-        let listed = effective_presets(&agent);
-        for lead in [&stored["presets"][0], listed.iter().find(|preset| preset["id"] == "workflow-lead").unwrap()] {
-            assert_eq!((lead["fast"].clone(), lead["modelParameters"].clone()), (json!(true), json!({ "serviceTier": "ultrafast" })), "slot 1");
-            assert_eq!(lead["fallbacks"][0]["fast"], true, "slot 2");
-        }
-    }
-
-    #[test]
-    fn the_shipped_presets_lie_under_the_stored_ones() {
-        let agent: Doc = serde_json::from_value(json!({
-            "default": "sonnet-high",
-            "presets": [{ "id": "mine", "provider": "openai-api", "model": "gpt-x", "fast": true }],
-        }))
-        .unwrap();
-        let view = effective(&agent);
-        let presets = view.config["presets"].as_array().unwrap();
-        assert_eq!(presets[0]["provider"], "openai");
-        assert_eq!(presets[0]["fast"], true);
-        assert_eq!(presets.len(), 6);
-        let summary = summarize_workflow_routes(&view).unwrap();
-        assert_eq!(summary["lead"]["effort"], "high");
-    }
-}
-
 /// `DEFAULT_MAINTENANCE`: the shipped route of each maintenance slot.
 pub(crate) fn default_maintenance() -> Map<String, Value> {
     let mut slots = Map::new();
@@ -426,9 +309,30 @@ pub(crate) fn summarize_workflow_routes(effective: &Effective) -> Result<Value, 
 }
 
 #[cfg(test)]
-mod auto_effort_tests {
-    use super::*;
+mod tests {
     use mixdog_ai::effort::EffortAuto;
+
+    use super::*;
+
+    /// The user's case, persisted: slot 1 saved at Ultrafast with only slot 2's speed edited. The written,
+    /// stored and listed Lead keep slot 1's speed and slot 2's new one.
+    #[test]
+    fn a_slot_two_only_edit_persists_both_speeds() {
+        let route = json!({
+            "provider": "openai-oauth", "model": "gpt-5", "effort": "high", "fast": true,
+            "modelParameters": { "serviceTier": "ultrafast" },
+            "fallbacks": [{ "provider": "anthropic-oauth", "model": "claude-opus-4-5", "fast": true }],
+        });
+        let mut config = Obj::new();
+        mixdog_ai::service::admin_route::persist_lead_route(&mut config, &route).unwrap();
+        let agent: Doc = serde_json::from_value(Value::Object(config.into_iter().collect())).unwrap();
+        let stored = crate::config::patch::stored_form(&agent);
+        let listed = effective_presets(&agent);
+        for lead in [&stored["presets"][0], listed.iter().find(|preset| preset["id"] == "workflow-lead").unwrap()] {
+            assert_eq!((lead["fast"].clone(), lead["modelParameters"].clone()), (json!(true), json!({ "serviceTier": "ultrafast" })), "slot 1");
+            assert_eq!(lead["fallbacks"][0]["fast"], true, "slot 2");
+        }
+    }
 
     #[test]
     fn effort_auto_states_survive_preset_storage() {

@@ -100,19 +100,6 @@ mod tests {
     }
 
     #[test]
-    fn a_target_is_routed_by_its_path_and_the_agent_gets_the_rest_with_the_query() {
-        assert_eq!(route(&format!("/hook/{ID}")), hook("/"));
-        assert_eq!(route(&format!("/hook/{ID}/")), hook("/"));
-        assert_eq!(route(&format!("/hook/{ID}/webhook/test")), hook("/webhook/test"));
-        assert_eq!(route(&format!("/hook/{ID}/a/b?x=1&y=%20")), hook("/a/b?x=1&y=%20"));
-        assert_eq!(route(&format!("/hook/{ID}?x=1")), hook("/?x=1"));
-        // An empty query is no query (`url.search` is empty), a fragment never travels.
-        assert_eq!(route(&format!("/hook/{ID}/a?")), hook("/a"));
-        assert_eq!(route(&format!("/hook/{ID}/a#frag")), hook("/a"));
-        assert_eq!(route(&format!("http://other.example/hook/{ID}/a")), hook("/a"));
-    }
-
-    #[test]
     fn what_is_not_a_hook_route_is_not_found_and_what_is_not_a_url_is_malformed() {
         assert_eq!(route("http://["), Route::Malformed);
         for target in

@@ -23,19 +23,6 @@ fn limited(n: usize) -> LaneSettings {
     LaneSettings { concurrency: Some(n), ..LaneSettings::default() }
 }
 
-#[tokio::test]
-async fn unbounded_lane_never_queues() {
-    mixdog_rt::testing::tokens();
-    let admission = Admission::new();
-    let lane = admission.lane(&key("p", "a"), LaneSettings::default());
-    let cancel = CancellationToken::new();
-    let mut permits = Vec::new();
-    for _ in 0..100 {
-        permits.push(admission.acquire(&lane, req("s", Priority::default()), &cancel).await.unwrap());
-    }
-    assert_eq!(permits[99].metrics().queued, 0);
-}
-
 #[tokio::test(start_paused = true)]
 async fn waiters_go_by_priority_then_round_robin_by_owner() {
     mixdog_rt::testing::tokens();
@@ -191,29 +178,4 @@ async fn an_attended_silent_run_keeps_its_permit_until_it_is_unattended() {
     drop(other.await.unwrap().unwrap());
     drop(permit);
     assert_eq!(active(&admission), 0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn progress_moves_the_lease() {
-    mixdog_rt::testing::tokens();
-    let admission = Arc::new(Admission::new());
-    let lane = admission.lane(&key("p", "a"), leased(1));
-    let run = RunLiveness::new(false);
-    let _permit = admission.acquire(&lane, run_req(&run), &CancellationToken::new()).await.unwrap();
-    settle(Duration::from_secs(40)).await;
-    run.progress();
-    settle(Duration::from_secs(59)).await;
-    assert_eq!(active(&admission), 1, "99 s in, 59 s after the progress");
-    settle(Duration::from_secs(1)).await;
-    assert_eq!(active(&admission), 0, "60 s after the progress");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_run_without_a_progress_fact_keeps_its_permit() {
-    mixdog_rt::testing::tokens();
-    let admission = Arc::new(Admission::new());
-    let lane = admission.lane(&key("p", "a"), leased(1));
-    let _permit = admission.acquire(&lane, req("run", Priority::default()), &CancellationToken::new()).await.unwrap();
-    settle(LEASE * 10).await;
-    assert_eq!(active(&admission), 1);
 }

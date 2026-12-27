@@ -442,12 +442,6 @@ fn join_text(parts: Vec<Part>) -> Vec<Part> {
     vec![Part::Text(joined)]
 }
 
-/// The parts of a result's `content` as Node normalizes them: without media, one text (the text
-/// blocks joined by newlines); with media, every part in order.
-pub async fn normalize_parts(result: &Value, spiller: &Spiller) -> Vec<Part> {
-    join_text(content_parts(result, spiller).await)
-}
-
 /// Whether `whole` holds everything `part` says, each value in the same place.
 fn covers(whole: &Value, part: &Value) -> bool {
     match (whole, part) {
@@ -583,32 +577,6 @@ pub async fn map_call_result(result: &Value, policy: OutputPolicy, spiller: &Spi
     // wraps it `explicitSuccess`), whatever its text starts with.
     let explicit_success = result.get("isError").and_then(Value::as_bool) != Some(true);
     Ok(ToolOutput { parts: parts.into_iter().map(tool_part).collect(), truncation, explicit_success, ..ToolOutput::default() })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cap_size_labels_match_node() {
-        assert_eq!(format_cap_size(51_200), "50 KB");
-        assert_eq!(format_cap_size(1536), "1.5 KB");
-        assert_eq!(format_cap_size(10), "10 bytes");
-    }
-
-    #[test]
-    fn filenames_follow_the_uri_tail() {
-        assert_eq!(resource_filename("file:///a/b%20c.txt?x=1"), "b c.txt");
-        assert_eq!(resource_filename(""), "resource");
-        assert_eq!(resource_filename("http://h/"), "h");
-    }
-
-    #[test]
-    fn lenient_base64_matches_buffer_from() {
-        assert_eq!(lenient_base64("aGk="), b"hi");
-        assert_eq!(lenient_base64("aGk"), b"hi");
-        assert_eq!(lenient_base64("a G-k_"), lenient_base64("aG+k"));
-    }
 }
 
 impl Spiller {

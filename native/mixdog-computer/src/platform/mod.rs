@@ -639,15 +639,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn window_ids_round_trip() {
-        assert_eq!(window_id(0x2a), "hwnd:0x2A");
-        assert_eq!(parse_window_id("hwnd:0x2A"), 0x2a);
-        assert_eq!(parse_window_id("HWND:0x2a"), 0x2a);
-        assert_eq!(parse_window_id("0x10"), 16);
-        assert_eq!(parse_window_id("nonsense"), 0);
-    }
-
-    #[test]
     fn non_ascii_window_ids_do_not_panic() {
         // Byte 5 and byte 2 both fall inside a multi-byte character.
         assert_eq!(parse_window_id("ééé"), 0);

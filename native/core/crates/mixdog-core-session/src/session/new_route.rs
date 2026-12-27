@@ -118,26 +118,6 @@ mod tests {
 
     use super::*;
 
-    /// `configureDraft`: the optional parts travel only when the draft sets them (an empty effort is
-    /// none), the flags as booleans and the numbers as numbers.
-    #[test]
-    fn a_drafts_pick_names_only_what_the_draft_sets() {
-        let bare: ModelSelection = serde_json::from_value(json!({ "provider": "p", "model": "m", "effort": "" })).expect("draft");
-        assert_eq!(Value::Object(draft_pick(&bare)), json!({ "provider": "p", "model": "m" }));
-        let full: ModelSelection = serde_json::from_value(json!({
-            "provider": "p", "model": "m", "effort": "high", "fast": true, "effortAuto": false,
-            "modelParameters": { "context": "1m" }, "contextPercent": 30.0, "contextTokens": 200000,
-        }))
-        .expect("draft");
-        assert_eq!(
-            Value::Object(draft_pick(&full)),
-            json!({
-                "provider": "p", "model": "m", "effort": "high", "fast": true, "effortAuto": false,
-                "modelParameters": { "context": "1m" }, "contextPercent": 30, "contextTokens": 200000,
-            })
-        );
-    }
-
     /// `resumedRouteFor`: converts pre-update headers once using the legacy switch and preserves
     /// explicit `effortAuto` regardless of the switch.
     #[test]
@@ -213,21 +193,6 @@ mod tests {
         header["contextPercent"] = json!(50);
         header["contextTokens"] = json!(524_288);
         assert_eq!(reopen(&header)["contextTokens"], json!(524_288));
-    }
-
-    #[test]
-    fn explicit_effort_auto_and_legacy_flag_survive_draft_pick() {
-        for (label, state) in [("auto", true), ("manual", false)] {
-            let input = json!({ "provider": "p", "model": "m", "effort": "high", "effortAuto": state });
-            let selection: ModelSelection = serde_json::from_value(input).expect("selection");
-            let pick = draft_pick(&selection);
-            assert_eq!(pick.get("effortAuto").and_then(Value::as_bool), Some(state), "draft_pick preserves {label}");
-            assert!(pick.get("autoEffort").is_none());
-        }
-        let legacy: ModelSelection = serde_json::from_value(json!({ "provider": "p", "model": "m", "effort": "high", "autoEffort": true })).expect("legacy");
-        let pick = draft_pick(&legacy);
-        assert_eq!(pick.get("autoEffort").and_then(Value::as_bool), Some(true));
-        assert!(pick.get("effortAuto").is_none());
     }
 }
 

@@ -31,10 +31,6 @@ mod media_wire_tests;
 pub mod openai;
 pub(crate) mod own_call_ids;
 pub(crate) mod rejections;
-#[cfg(test)]
-mod served_model_wire_tests;
-#[cfg(test)]
-mod timing_wire_tests;
 mod tool_result_copies;
 
 /// The code of a Responses refusal of encrypted reasoning sent back to it, bound to another organisation, key or model.

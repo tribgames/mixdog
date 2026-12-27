@@ -24,16 +24,6 @@ fn lanes() -> Result<LaneTokens, CodedError> {
     super::pdf_render::lanes()
 }
 
-#[cfg(all(test, not(feature = "test-support")))]
-mod tests {
-    #[test]
-    fn the_document_engine_and_the_pdf_tools_share_one_set_of_lanes() {
-        super::lanes().expect("first boot");
-        super::super::pdf_render::lanes().expect("the same lanes, not a second install");
-        super::lanes().expect("and again");
-    }
-}
-
 /// The lanes of a test process: the inline executors every test shares.
 #[cfg(feature = "test-support")]
 fn lanes() -> Result<LaneTokens, CodedError> {

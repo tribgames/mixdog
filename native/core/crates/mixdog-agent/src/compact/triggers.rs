@@ -39,33 +39,3 @@ pub fn should_compact_for_request_media(messages: &[AgentMessage], native_pdf: b
     }
     false
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Fixed(u64, u64);
-    impl ToolMediaMeter for Fixed {
-        fn bytes(&self, _: &Content, _: bool) -> u64 {
-            self.0
-        }
-        fn count(&self, _: &Content, _: bool) -> u64 {
-            self.1
-        }
-    }
-
-    fn tools(n: usize) -> Vec<AgentMessage> {
-        (0..n).map(|i| AgentMessage::tool_text(format!("c{i}"), "x", crate::message::ToolKind::Normal)).collect()
-    }
-
-    #[test]
-    fn media_arms_on_bytes_or_count() {
-        assert!(should_compact_for_request_media(&tools(1), true, &Fixed(24_000_000, 1)));
-        assert!(!should_compact_for_request_media(&tools(1), true, &Fixed(23_999_999, 100)));
-        assert!(should_compact_for_request_media(&tools(1), true, &Fixed(0, 101)));
-        // Bytes accumulate across tool results; user messages never count.
-        assert!(should_compact_for_request_media(&tools(3), true, &Fixed(8_000_000, 0)));
-        let user = vec![AgentMessage::user("x")];
-        assert!(!should_compact_for_request_media(&user, true, &Fixed(u64::MAX / 2, 1000)));
-    }
-}

@@ -253,8 +253,6 @@ struct CachedRegistry {
 pub(crate) struct SourceCache {
     trusted: Option<CachedTrusted>,
     registry: Option<CachedRegistry>,
-    #[cfg(test)]
-    pub(crate) source_parses: usize,
 }
 
 impl SourceCache {
@@ -270,10 +268,6 @@ impl SourceCache {
             && cached.settings_stamp.matches(settings_stamp)
         {
             return Arc::clone(&cached.projects);
-        }
-        #[cfg(test)]
-        {
-            self.source_parses += 1;
         }
         let mut projects = HashSet::new();
         for bytes in [config_bytes.as_deref(), settings_bytes.as_deref()].into_iter().flatten() {
@@ -295,10 +289,6 @@ impl SourceCache {
             && cached.stamp.matches(reg_stamp)
         {
             return Ok(cached.entries.iter().filter(|plugin| path_exists(&plugin.root)).cloned().collect());
-        }
-        #[cfg(test)]
-        {
-            self.source_parses += 1;
         }
         if matches!(reg_stamp, FileStamp::Missing) {
             self.registry = Some(CachedRegistry { stamp: reg_stamp, entries: Arc::new(Vec::new()) });

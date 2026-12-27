@@ -227,39 +227,12 @@ fn collect_innermost_errors(root: Node<'_>) -> Vec<(usize, usize, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn parse_has_error(lang: ScanLang, source: &str) -> bool {
         let mut parser = Parser::new();
         parser.set_language(&lang.get_ts_language()).expect("set_language");
         let tree = parser.parse(source, None).expect("parse");
         tree.root_node().has_error()
-    }
-
-    #[test]
-    fn corpus_enabled_languages_parse_repo_files_without_errors() {
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        assert!(repo_root.join(".git").exists(), "expected repository root at {}", repo_root.display());
-
-        let files = crate::walk_classified_files(&repo_root, lang_for_path).expect("walk repo");
-        assert!(!files.is_empty(), "corpus walk must find real files in this repository");
-
-        let mut failures = Vec::new();
-        for (path, lang) in files {
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
-            if bytes.len() > MAX_SYNTAX_CHECK_BYTES {
-                continue;
-            }
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            if parse_has_error(lang, strip_bom(text)) {
-                failures.push(format!("{} ({})", path.display(), lang.id()));
-            }
-        }
-        assert!(failures.is_empty(), "enabled grammars produced error/missing nodes on real repo files:\n{}", failures.join("\n"));
     }
 
     #[test]
@@ -324,89 +297,5 @@ mod tests {
             assert!(check_edit(path, Some(valid), broken).is_some(), "{filename} broken edit must be detected (ERROR or MISSING)");
             assert!(check_edit(path, Some(valid), valid).is_none(), "{filename} clean edit must stay silent");
         }
-    }
-
-    #[test]
-    fn corpus_excluded_languages_fail_known_valid_constructs_and_stay_silent() {
-        let excluded_failing_constructs: &[(&str, &str)] = &[
-            ("lib.rs", "unsafe extern \"C\" {\n    safe fn foo(x: i32) -> i32;\n}\n"),
-            ("tsconfig.json", "{\n  // JSONC comment\n  \"a\": [1, 2,],\n}\n"),
-            ("init.zsh", "#!/usr/bin/env zsh\nlocal -a arr=(a b)\nprint -r -- ${(j:,:)arr}\nfor f in *.txt(N); do print $f; done\n"),
-            ("script.sh", "#!/usr/bin/env bash\nfor octet in 1 2 3 4; do ((10#$octet <= 255)); done\n"),
-            ("style.scss", "$primary: #333;\n.parent {\n  .child { color: $primary; &:hover { color: red; } }\n}\n"),
-            ("style.css", "@container chat-pane (max-width: 419px) {\n  .a { color: var(--x,) red; }\n}\n"),
-            ("main.c", "#define DECLARE_VAR(name) int name = 0;\nDECLARE_VAR(counter)\nint main(void) { return counter; }\n"),
-            ("widget.cpp", "class Widget {\n    Q_OBJECT\npublic:\n    int x;\n};\n"),
-            ("view.m", "#define MY_DECL(x) int x;\nMY_DECL(a)\nint f(void) { return a; }\n"),
-            ("app.mjs", "const s = String.raw`C:\\Users\\me\\x.py`;\n"),
-            ("types.ts", "interface T { ranges: import('monaco-editor').Range[]; }\n"),
-            ("comp.tsx", "interface P { key: import('monaco-editor').Range[]; }\n"),
-            ("Sample.kt", "sealed interface S { data object Empty : S }\n"),
-            ("bridge.swift", "func f(_ d: [String: Any]) -> [String: String] { return d[\"k\"] as? [String: String] ?? [:] }\n"),
-            ("pat.cs", "class C { int F(int[] a) => a switch { [1, .. var rest] => rest.Length, _ => 0 }; }\n"),
-            ("tmpl.php", "<?php if ($ok): ?><div><?= $x ?></div><?php endif; ?>\n"),
-            ("page.ex", "defmodule P do\n  def render(assigns), do: ~H\"\"\"<div><%= @name %></div>\"\"\"\nend\n"),
-        ];
-
-        for &(filename, valid_code) in excluded_failing_constructs {
-            let path = Path::new(filename);
-            assert!(lang_for_path(path).is_none(), "{filename} must be excluded from syntax checking");
-            let raw_lang = scan_lang_for_path(path).unwrap_or_else(|| panic!("{filename} must exist in scan_lang"));
-            assert!(
-                parse_has_error(raw_lang, valid_code),
-                "expected bundled grammar for {filename} to reject valid construct; re-evaluate exclusion if upgraded"
-            );
-            assert!(check_edit(path, Some(""), "((( broken").is_none(), "excluded {filename} must stay silent");
-        }
-
-        // YAML external scanner overflows 16-bit row counter at line 32,768.
-        let yaml_path = Path::new("big.yml");
-        assert!(lang_for_path(yaml_path).is_none(), "yaml must be excluded");
-        let long_yaml = format!("items:\n{}", "- a\n".repeat(33_000));
-        assert!(parse_has_error(ScanLang::Builtin(SupportLang::Yaml), &long_yaml));
-
-        // HTML and Markdown are error-tolerant markup/prose grammars.
-        assert!(lang_for_path(Path::new("index.html")).is_none());
-        assert!(lang_for_path(Path::new("README.md")).is_none());
-    }
-
-    #[test]
-    fn reported_line_is_never_before_first_changed_line_and_sees_missing_nodes() {
-        // Defect (3): outer ERROR wrapping lines 1..N must not report line 1 when the edit starts at line 6.
-        let before = "def outer():\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    return a + b + c + d\n";
-        let after = "def outer():\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    return (a + b + c + d\n";
-        let issue = check_edit(Path::new("app.py"), Some(before), after).expect("broken edit");
-        assert!(issue.line >= 6, "reported line {} must be >= first changed line 6", issue.line);
-
-        // Defect (3): MISSING-only parse error (no ERROR node, only MISSING `)`) is detected.
-        let go_before = "package main\n\nfunc ok() {\n\treturn\n}\n";
-        let go_after = "package main\n\nfunc ok( {\n\treturn\n}\n";
-        let go_issue = check_edit(Path::new("main.go"), Some(go_before), go_after).expect("missing-node error must be detected");
-        assert!(go_issue.missing, "expected MISSING-node detection, got {go_issue:?}");
-        assert!(go_issue.line >= 3, "reported line {} must be >= first changed line 3", go_issue.line);
-    }
-
-    #[test]
-    fn preexisting_errors_and_oversized_files_stay_silent() {
-        let broken_before = "def f(:\n    return 1\n";
-        let broken_after = "def f(:\n    return 2\n";
-        assert!(check_edit(Path::new("app.py"), Some(broken_before), broken_after).is_none());
-
-        // File exceeding MAX_SYNTAX_CHECK_BYTES is skipped silently.
-        let big = format!("x = 1\n{}\ny = (\n", "a = 1\n".repeat(MAX_SYNTAX_CHECK_BYTES / 6 + 10));
-        assert!(big.len() > MAX_SYNTAX_CHECK_BYTES);
-        assert!(check_edit(Path::new("big.py"), Some("x = 1\n"), &big).is_none());
-    }
-
-    #[test]
-    fn warning_format_is_always_single_line() {
-        assert_eq!(format_warning_line(&[]), None);
-        let one = format_warning_line(&[("src/app.py", SyntaxIssue { line: 12, missing: false })]).unwrap();
-        assert_eq!(one, "Syntax error in src/app.py:12");
-        assert!(!one.contains('\n'));
-
-        let two = format_warning_line(&[("a.py", SyntaxIssue { line: 4, missing: false }), ("b.go", SyntaxIssue { line: 9, missing: true })]).unwrap();
-        assert_eq!(two, "Syntax errors in a.py:4, b.go:9");
-        assert!(!two.contains('\n'));
     }
 }

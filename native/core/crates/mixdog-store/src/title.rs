@@ -354,6 +354,15 @@ impl TitleKind {
         }
     }
 
+    /// The English label of the kind, which the title fold holds; a client shows its own language's.
+    pub fn label(self) -> &'static str {
+        match self {
+            TitleKind::Image => "Image",
+            TitleKind::Video => "Video",
+            TitleKind::File => "File",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<TitleKind> {
         match s {
             "image" => Some(TitleKind::Image),
@@ -364,36 +373,12 @@ impl TitleKind {
     }
 }
 
-/// The UI language's labels of the placeholder kinds (renderer `t('Image')` …).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlaceholderLabels {
-    pub image: String,
-    pub video: String,
-    pub file: String,
-}
-
-impl Default for PlaceholderLabels {
-    fn default() -> Self {
-        Self { image: "Image".into(), video: "Video".into(), file: "File".into() }
-    }
-}
-
-impl PlaceholderLabels {
-    pub fn label(&self, kind: TitleKind) -> &str {
-        match kind {
-            TitleKind::Image => &self.image,
-            TitleKind::Video => &self.video,
-            TitleKind::File => &self.file,
-        }
-    }
-}
-
 /// `sessionDisplayTitle(session, '')`: the summary title with a placeholder shown as its
 /// label, and the placeholder kind.
-pub fn session_display_title(title: Option<&str>, preview: Option<&str>, labels: &PlaceholderLabels) -> (String, Option<TitleKind>) {
+pub fn session_display_title(title: Option<&str>, preview: Option<&str>) -> (String, Option<TitleKind>) {
     let summary = session_summary_title(title, preview, "");
     match TitleKind::of(&summary) {
-        Some(kind) => (labels.label(kind).to_owned(), Some(kind)),
+        Some(kind) => (kind.label().to_owned(), Some(kind)),
         None => (summary, None),
     }
 }
@@ -416,28 +401,7 @@ mod tests {
         let korean = "가나다라마바사아자차카타파하";
         assert_eq!(normalize_session_title(&format!("{korean}🚀끝"), "", 16), format!("{korean}…"));
         assert_eq!(normalize_session_title(&format!("{korean}거너더"), "", 16), format!("{korean}거…"));
-        let (shown, kind) =
-            session_display_title(None, Some("[Video #1]"), &PlaceholderLabels { image: "이미지".into(), video: "영상".into(), file: "파일".into() });
-        assert_eq!((shown.as_str(), kind), ("영상", Some(TitleKind::Video)));
-    }
-
-    #[test]
-    fn unchanged_replacements_borrow_without_allocating() {
-        let text = "plain user prompt without injected tags or chips";
-        let same_slice = |out: Cow<'_, str>| matches!(out, Cow::Borrowed(s) if s.as_ptr() == text.as_ptr() && s.len() == text.len());
-        assert!(same_slice(strip_session_envelope(text)));
-        assert!(same_slice(strip_injected_blocks(Cow::Borrowed(text), true)));
-        assert!(same_slice(strip_session_reference(Cow::Borrowed(text))));
-        assert!(same_slice(replace(&PREVIEW_CHIP, Cow::Borrowed(text), " ", true)));
-        assert!(same_slice(replace(&P.reference_files, Cow::Borrowed(text), "", false)));
-        assert!(same_slice(replace(&P.file_block, Cow::Borrowed(text), " ", true)));
-        assert!(same_slice(replace(&P.pasted, Cow::Borrowed(text), " ", true)));
-        assert!(same_slice(replace(&P.media, Cow::Borrowed(text), " ", true)));
-        assert!(same_slice(replace(&P.file_chip, Cow::Borrowed(text), " ", true)));
-
-        let owned = String::from(text);
-        let ptr = owned.as_ptr();
-        let kept = strip_injected_blocks(Cow::Owned(owned), true);
-        assert!(matches!(kept, Cow::Owned(ref s) if s.as_ptr() == ptr));
+        let (shown, kind) = session_display_title(None, Some("[Video #1]"));
+        assert_eq!((shown.as_str(), kind), ("Video", Some(TitleKind::Video)));
     }
 }

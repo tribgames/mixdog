@@ -84,11 +84,6 @@ impl Row {
         let json = serde_json::to_string_pretty(record).expect("serializable launch record").replace('\n', "\n    ");
         Self { page: Page::pack(json.as_bytes()), range: 0..json.len() }
     }
-
-    #[cfg(test)]
-    pub(super) fn same_page(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.page, &other.page)
-    }
 }
 
 /// Sequential reads share the last inflated page, including when a write copies the original JSON forward.

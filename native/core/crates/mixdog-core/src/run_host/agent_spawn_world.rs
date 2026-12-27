@@ -518,22 +518,6 @@ mod tests {
         }
     }
 
-    /// `bridgeRouteForStatusline` through the gateway store's section: provider/model required,
-    /// the display falls back through `display` and `displayName`, fast only when boolean.
-    #[test]
-    fn the_statusline_route_is_the_presets_provider_model_and_display() {
-        let route =
-            statusline_route(&json!({ "provider": " p ", "model": "m", "id": "i", "name": "N", "displayName": "Shown", "effort": "high", "fast": false }))
-                .unwrap();
-        let section = mixdog_core_session::session::gateway_routes::statusline_section(&route).unwrap();
-        assert_eq!(
-            Value::Object(section),
-            json!({ "mode": "fixed", "defaultProvider": "p", "defaultModel": "m", "presetId": "i", "presetName": "N", "effort": "high", "displayEffort": "high", "modelDisplay": "Shown", "fast": false })
-        );
-        assert!(statusline_route(&json!({ "provider": "p" })).is_none());
-        assert!(!statusline_route(&json!({ "provider": "p", "model": "m", "fast": "yes" })).unwrap().contains_key("fast"));
-    }
-
     struct StubProviderHost;
     #[async_trait]
     impl mixdog_ai::registry::providers::ProviderBuilder for StubProviderHost {

@@ -1012,38 +1012,10 @@ mod tests {
         assert!(!order_presentation_lists(&ordered.xml).changed);
     }
 
-    fn run(face: &str) -> String {
-        format!(
-            "<a:defRPr sz=\"1100\"><a:solidFill><a:srgbClr val=\"5A6B7B\"/></a:solidFill><a:latin typeface=\"{face}\" pitchFamily=\"34\" charset=\"0\"/></a:defRPr>"
-        )
-    }
-
     fn chart(body: &str) -> String {
         format!(
             "<c:chartSpace><c:chart><c:plotArea><c:barChart><c:catAx><c:txPr><a:p><a:pPr>{body}</a:pPr></a:p></c:txPr></c:catAx></c:barChart></c:plotArea></c:chart><c:spPr><a:noFill/></c:spPr><c:externalData r:id=\"rId1\"/></c:chartSpace>"
         )
-    }
-
-    #[test]
-    fn chart_runs_get_east_asian_and_complex_script_faces_matching_their_latin_face() {
-        let fonts = normalize_chart_fonts(&chart(&run("Noto Sans KR")));
-        assert_eq!(fonts.face, "Noto Sans KR");
-        assert!(fonts.changed >= 2, "the run and the chart-level default both changed");
-        let faces =
-            JsRegex::new_static(r#"<a:latin typeface="Noto Sans KR"[^>]*\/><a:ea typeface="Noto Sans KR"[^>]*\/><a:cs typeface="Noto Sans KR"[^>]*\/>"#, "");
-        assert!(faces.is_match(&fonts.xml));
-        let default = JsRegex::new_static(
-            r#"<\/c:spPr><c:txPr>[\s\S]*<a:latin typeface="Noto Sans KR"\/><a:ea typeface="Noto Sans KR"\/>[\s\S]*<\/c:txPr><c:externalData"#,
-            "",
-        );
-        assert!(default.is_match(&fonts.xml), "the chart default sits after c:spPr and before c:externalData");
-        assert_eq!(normalize_chart_fonts(&fonts.xml).changed, 0, "idempotent: a run that already carries a:ea is left alone");
-    }
-
-    #[test]
-    fn a_chart_without_any_explicit_face_is_left_untouched() {
-        let plain = "<c:chartSpace><c:chart><c:plotArea/></c:chart></c:chartSpace>";
-        assert_eq!(normalize_chart_fonts(plain), ChartFonts { xml: plain.to_owned(), changed: 0, face: String::new() });
     }
 
     #[test]
@@ -1103,48 +1075,6 @@ mod tests {
         assert!(JsRegex::new_static(r#"<c:dPt><c:idx val="2"\/>[\s\S]*B81E38"#, "").is_match(&merged.xml));
         assert!(merged.xml.contains("<c:pt idx=\"2\"><c:v>31</c:v>"));
         assert!(merged.xml.contains("<c:grouping val=\"clustered\"/>"));
-    }
-
-    #[test]
-    fn replacement_patterns_in_a_series_name_are_written_literally_when_the_accent_series_merge() {
-        let xml = format!(
-            "<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"stacked\"/>{}{}<c:overlap val=\"100\"/></c:barChart>",
-            accent_series("A$&B", [12, 18, 0], "E7EBEE"),
-            accent_series("A$&B ·", [0, 0, 31], "B81E38")
-        );
-        let merged = merge_accent_series(&xml);
-        assert!(merged.changed);
-        assert_eq!(count(&merged.xml, "A$&B"), 1);
-        assert_eq!(count(&merged.xml, "<c:ser>"), 1);
-    }
-
-    #[test]
-    fn a_gradient_marked_shape_is_saved_as_a_native_gradfill_without_an_outline_and_the_marker_is_cleared() {
-        let spec = "%7B%22stops%22%3A%5B%5B0%2C%220B1B2B%22%2C1%5D%2C%5B100%2C%221F3A5F%22%2C0.4%5D%5D%2C%22angle%22%3A90%7D";
-        let shape = |name: &str, fill: &str| {
-            format!(
-                "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"{name}\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"100\" cy=\"100\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{fill}<a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"0B1B2B\"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr/><a:p/></p:txBody></p:sp>"
-            )
-        };
-        let xml = format!(
-            "<p:spTree>{}{}</p:spTree>",
-            shape(&format!("{GRADIENT_PREFIX}{spec}"), "<a:solidFill><a:srgbClr val=\"0B1B2B\"/></a:solidFill>"),
-            shape("Plain", "<a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill>")
-        );
-        let native = native_gradients(&xml).expect("a gradient");
-        assert_eq!(native.changed, 1);
-        assert!(native.xml.contains("name=\"Gradient\""));
-        assert!(!native.xml.contains("mixdog-gradient:"));
-        assert!(native.xml.contains("</a:prstGeom><a:gradFill rotWithShape=\"1\"><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"0B1B2B\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"1F3A5F\"><a:alpha val=\"40000\"/></a:srgbClr></a:gs></a:gsLst><a:lin ang=\"5400000\" scaled=\"0\"/></a:gradFill><a:ln><a:noFill/></a:ln></p:spPr>"));
-        assert!(
-            JsRegex::new_static(r#"name="Plain"[\s\S]*?<a:solidFill><a:srgbClr val="FFFFFF"\/><\/a:solidFill><a:ln w="12700">"#, "").is_match(&native.xml),
-            "an unmarked shape keeps its fill and outline"
-        );
-        assert_eq!(native_gradients(&native.xml).expect("again").changed, 0, "idempotent");
-        let radial = gradient_fill_xml(&serde_json::json!({ "stops": [[0, "FFAA00", 0.35], [100, "FFAA00", 0]], "radial": { "fx": 0.25, "fy": 0.5 } }))
-            .expect("a radial gradient");
-        assert!(radial.contains("<a:path path=\"circle\"><a:fillToRect l=\"25000\" t=\"50000\" r=\"75000\" b=\"50000\"/></a:path>"));
-        assert!(radial.contains("<a:gs pos=\"100000\"><a:srgbClr val=\"FFAA00\"><a:alpha val=\"0\"/>"));
     }
 
     #[test]

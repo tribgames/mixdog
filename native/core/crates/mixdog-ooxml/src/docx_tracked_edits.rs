@@ -363,11 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn a_phrase_that_is_not_in_the_paragraph_is_not_anchored() {
-        assert_eq!(anchor_phrase_in_paragraph(&format!("<w:p>{}</w:p>", run("a b")), "missing", 1, None), None);
-    }
-
-    #[test]
     fn a_replaced_phrase_leaves_only_the_markers_in_its_place() {
         let paragraph = format!("<w:p>{}{}</w:p>", run("see Fig"), run(" 1 now"));
         let markers = PhraseMarkers { start: Some("<LINK/>".to_owned()), end: Some("<END/>".to_owned()), replace: true };

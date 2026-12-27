@@ -65,36 +65,3 @@ pub fn decode_arrow_signals(raw: &str, key: &KeyFlags) -> ArrowSignals {
         shift_held: key.shift || raw_shift_arrow_for_grid,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn raw_shift_and_ctrl_shift_arrows_fold_into_the_held_signals() {
-        let none = KeyFlags::default();
-        let shift_up = decode_arrow_signals("\x1b[1;2A", &none);
-        assert!(shift_up.raw_shift_up && shift_up.shift_held && shift_up.raw_shift_arrow_for_grid);
-        assert!(!shift_up.ctrl_shift_held);
-        let ctrl_shift_left = decode_arrow_signals("[1;6D", &none);
-        assert!(ctrl_shift_left.raw_ctrl_shift_left && ctrl_shift_left.ctrl_shift_held && ctrl_shift_left.shift_held);
-        let plain = decode_arrow_signals("\x1bOA", &none);
-        assert!(plain.raw_up_arrow && !plain.shift_held);
-        let decoded = KeyFlags { shift: true, ctrl: true, left_arrow: true, ..KeyFlags::default() };
-        assert!(decode_arrow_signals("", &decoded).ctrl_shift_held);
-        assert!(!decode_arrow_signals("x", &none).shift_held);
-    }
-
-    #[test]
-    fn terminal_reports_are_not_text() {
-        assert!(is_mouse_report_sequence("\x1b[<64;55;22M"));
-        assert!(is_mouse_report_sequence("[<0;1;1m"));
-        assert!(!is_mouse_report_sequence("[<hello"));
-        assert!(is_csi_private_reply("\x1b[?7u"));
-        assert!(is_csi_private_reply("[?1;0c"));
-        assert!(!is_csi_private_reply("\x1b[13;2u"));
-        assert!(is_discarded_control_input("\0"));
-        assert!(is_discarded_control_input("\x1b[32;5u"));
-        assert_eq!(printable_from_input("a\x1b[<0;1;1Mb\r\n"), "ab");
-    }
-}

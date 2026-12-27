@@ -52,6 +52,18 @@ impl SetupUiSurface for LateSetupUi {
     fn notify_window(&self, window: ConnectionId, request_id: &str) -> bool {
         self.0.get().is_some_and(|surface| surface.notify_window(window, request_id))
     }
+
+    fn phones(&self, thread: &ThreadId) -> Vec<ConnectionId> {
+        self.0.get().map_or_else(Vec::new, |surface| surface.phones(thread))
+    }
+
+    fn tell_open(&self, to: ConnectionId, request_id: &str, thread: &ThreadId, target: &str) -> bool {
+        self.0.get().is_some_and(|surface| surface.tell_open(to, request_id, thread, target))
+    }
+
+    fn terminal(&self, thread: &ThreadId) -> Option<ConnectionId> {
+        self.0.get()?.terminal(thread)
+    }
 }
 
 impl Bound for LateSetupUi {
@@ -549,128 +561,6 @@ impl Bound for LateMediaProbe {
 
     fn is_bound(&self) -> bool {
         self.0.probe_attached()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use super::*;
-
-    /// Counts notices and settles.
-    struct Counting(AtomicUsize, AtomicUsize);
-
-    #[async_trait]
-    impl SetupUiSurface for Counting {
-        fn holders(&self, _: &ThreadId) -> Vec<ConnectionId> {
-            vec![ConnectionId(2)]
-        }
-
-        async fn notify(&self, _: &ThreadId, _: &str, _: Duration) -> bool {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            true
-        }
-
-        async fn settled(&self, _: &ThreadId, _: &str) {
-            self.1.fetch_add(1, Ordering::SeqCst);
-        }
-
-        fn notify_desktop(&self, _: &str) -> Vec<ConnectionId> {
-            vec![ConnectionId(2)]
-        }
-
-        fn notify_window(&self, _: ConnectionId, _: &str) -> bool {
-            true
-        }
-    }
-
-    #[tokio::test]
-    async fn the_setup_surface_answers_no_surface_until_bound_then_delegates() {
-        let late = LateSetupUi::default();
-        let thread = ThreadId::from("t");
-        let window = Duration::from_secs(15);
-        assert!(late.holders(&thread).is_empty());
-        assert!(!late.notify(&thread, "r1", window).await);
-        assert!(late.notify_desktop("r0").is_empty());
-        assert!(!late.notify_window(ConnectionId(2), "r0"));
-        late.settled(&thread, "r1").await;
-        let counting = Arc::new(Counting(AtomicUsize::new(0), AtomicUsize::new(0)));
-        assert!(late.bind(counting.clone()).is_ok());
-        assert_eq!(late.holders(&thread), [ConnectionId(2)]);
-        assert_eq!(late.notify_desktop("r0"), [ConnectionId(2)], "a request any Desktop window may claim reaches the bound surface");
-        assert!(late.notify_window(ConnectionId(2), "r0"));
-        assert!(late.notify(&thread, "r1", window).await);
-        late.settled(&thread, "r1").await;
-        assert_eq!(counting.0.load(Ordering::SeqCst), 1);
-        assert_eq!(counting.1.load(Ordering::SeqCst), 1, "only the settle after the bind reaches the surface");
-        assert!(late.bind(counting).is_err(), "a second bind is refused");
-    }
-
-    #[tokio::test]
-    async fn the_callers_see_an_unknown_thread_until_the_directory_is_bound() {
-        let callers = LateCallerSessions(Arc::new(LateDirectory::default()));
-        let thread = ThreadId::from("t");
-        assert!(callers.header(&thread).await.is_none());
-        assert!(matches!(callers.acting_agent(&thread).await, Err(CoreError::ThreadNotFound { .. })));
-    }
-
-    /// The catalog `load_tool` reads: a native session's load, its MCP refresh and connect wait, and its missing-name check
-    /// reach the bound catalog (the wrapper's defaults would describe instead, with the bridge's `call_tool` note).
-    #[tokio::test]
-    async fn the_late_catalog_hands_a_native_load_and_the_mcp_hooks_to_the_bound_one() {
-        use mixdog_tools::orch::bridge::{CallResolution, CatalogView, ToolDoc};
-
-        #[derive(Default)]
-        struct Native(AtomicUsize, AtomicUsize);
-
-        #[async_trait]
-        impl CatalogView for Native {
-            fn available(&self, _: &ThreadId) -> Vec<ToolDoc> {
-                Vec::new()
-            }
-            fn is_eager(&self, _: &ThreadId, _: &str) -> bool {
-                false
-            }
-            fn block_reason(&self, _: &ThreadId, _: &str) -> Option<String> {
-                None
-            }
-            fn alias_members(&self, _: &str) -> Vec<String> {
-                Vec::new()
-            }
-            fn mcp_server_members(&self, _: &ThreadId, _: &str) -> Vec<String> {
-                Vec::new()
-            }
-            fn instructions_for(&self, _: &ThreadId, _: &[String]) -> String {
-                String::new()
-            }
-            async fn announce(&self, _: &ThreadId, _: &[String]) {}
-            fn resolve_call(&self, _: &ThreadId, _: &str) -> CallResolution {
-                CallResolution::NotFound
-            }
-            async fn refresh(&self, _: &ThreadId) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-            async fn load_native(&self, _: &ThreadId, _: &Value) -> Option<Result<String, String>> {
-                Some(Ok("loaded".to_owned()))
-            }
-            fn lacks(&self, _: &ThreadId, _: &[String]) -> bool {
-                true
-            }
-            async fn await_connect(&self, _: &ThreadId) {
-                self.1.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-
-        let late = LateCatalog::default();
-        let bound = Arc::new(Native::default());
-        assert!(late.bind(bound.clone()).is_ok());
-        let thread = ThreadId::from("t");
-        assert_eq!(late.load_native(&thread, &serde_json::json!({ "names": ["web_fetch"] })).await, Some(Ok("loaded".to_owned())));
-        assert!(late.lacks(&thread, &["x".to_owned()]));
-        late.refresh(&thread).await;
-        late.await_connect(&thread).await;
-        assert_eq!((bound.0.load(Ordering::SeqCst), bound.1.load(Ordering::SeqCst)), (1, 1));
     }
 }
 

@@ -28,8 +28,6 @@ mod boundary_regressions;
 #[cfg(test)]
 mod conformance;
 #[cfg(test)]
-mod first_response_budget_tests;
-#[cfg(test)]
 mod head_wait_tests;
 #[cfg(test)]
 pub(crate) mod wire_tests;

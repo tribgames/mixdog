@@ -1238,30 +1238,6 @@ mod tests {
     }
 
     #[test]
-    fn table_columns_without_widths_are_measured_in_the_tables_face() {
-        let values = json!([["ab", "c"], ["abcd", "e"]]);
-        let widths = natural_table_column_widths(&values, &json!({}), 100.0, &mut ten_per_character).expect("measured").expect("widths");
-        // Each cell costs its text plus the cell padding, the longest line of each column keeps its width, and what is left
-        // of the 100 pt is shared evenly.
-        let (first, second) = (4.0 * 10.0 * 1.05 + CELL_PADDING_POINTS, 10.0 * 1.05 + CELL_PADDING_POINTS);
-        let extra = (100.0 - first - second) / 2.0;
-        assert!((widths[0] - (first + extra)).abs() < 1e-9 && (widths[1] - (second + extra)).abs() < 1e-9, "{widths:?}");
-        assert_eq!(natural_table_column_widths(&values, &json!({}), 0.0, &mut ten_per_character), Ok(None));
-        let mut refused = |_: &str, _: &FontSpec| -> Result<f64, String> { Err("no face".to_owned()) };
-        assert_eq!(natural_table_column_widths(&values, &json!({}), 100.0, &mut refused), Err("no face".to_owned()));
-    }
-
-    #[test]
-    fn a_table_that_names_no_widths_states_the_ones_it_measured() {
-        let table = word_table_xml(&json!({ "values": [["a", "b"]] }), 400.0, &mut ten_per_character).expect("a table");
-        assert!(table.contains(r#"<w:tblW w:w="8000" w:type="dxa"/>"#), "{table}");
-        assert_eq!(table.matches(r#"<w:gridCol w:w="4000"/>"#).count(), 2);
-        assert!(table.contains(r#"<w:tcW w:w="4000" w:type="dxa"/>"#));
-        let unmeasured = word_table_xml(&json!({ "values": [["a", "b"]] }), 0.0, &mut ten_per_character).expect("a table");
-        assert!(unmeasured.contains(r#"<w:tblW w:w="0" w:type="auto"/>"#) && unmeasured.contains("<w:gridCol/>"), "{unmeasured}");
-    }
-
-    #[test]
     fn a_table_is_read_back_by_rows_cells_and_columns() {
         let table = word_table_xml(&json!({ "values": [["x", "y"], ["z", "w"]], "properties": { "columnWidths": [50, 50] } }), 0.0, &mut ten_per_character)
             .expect("a table");

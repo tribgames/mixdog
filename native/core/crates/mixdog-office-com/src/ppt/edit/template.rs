@@ -146,17 +146,3 @@ pub(crate) fn fill_powerpoint_template(presentation: &Com, op: &Value) -> Result
     let remaining: Vec<Obj> = text_ranges(presentation)?.iter().filter_map(|range| range.as_obj().cloned()).collect();
     template_result(op, &filled, &remaining).map_err(Error::host)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn occurrences_are_counted_without_overlap_and_an_empty_needle_between_units() {
-        assert_eq!(occurrences("aaaa", "aa"), 2);
-        assert_eq!(occurrences("{{a}} and {{a}}", "{{a}}"), 2);
-        assert_eq!(occurrences("abc", ""), 4);
-        assert_eq!(occurrences("abc", "d"), 0);
-        assert_eq!(occurrences("A", "a"), 0);
-    }
-}

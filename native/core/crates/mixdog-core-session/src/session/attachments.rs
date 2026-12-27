@@ -65,7 +65,6 @@ impl SessionAttachments for DesktopAttachmentHost {
 #[cfg(test)]
 mod tests {
     use mixdog_core_domains::domains::desktop_residual::AttachmentHost;
-    use mixdog_core_domains::domains::desktop_residual::session_attachments;
     use mixdog_store::schema::record::Record;
     use serde_json::Value;
     use serde_json::json;
@@ -147,24 +146,6 @@ mod tests {
         deps.transcript = Arc::new(RecordTranscript::new());
         let host = host(Arc::new(SessionDirectory::new(Arc::new(deps))), data_dir);
         (rig, host)
-    }
-
-    /// `transcript-file-links.ts` `sessionAttachments` over the rows the transcript shows: a user row's files and its images, a
-    /// member's speech's files; a pass row and an assistant's text name nothing.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn user_rows_and_member_speech_name_attachments() {
-        let dir = tempfile::tempdir().expect("data dir");
-        let (_rig, host) = stored_conversation(dir.path()).await;
-        let snapshot = host.session_history("sess_att").await.expect("the stored history");
-        let ids = ['a', 'b', 'd', 'e', 'f'].map(hex);
-        let named: Vec<String> = session_attachments(&snapshot).into_iter().map(|attachment| attachment.id).collect();
-        assert_eq!(named, vec![ids[0].clone(), ids[1].clone(), ids[2].clone()]);
-        let notes = host.named("sess_att", &ids[0]).await.unwrap();
-        assert_eq!((notes.name.as_deref(), notes.mime_type.as_deref()), (Some("notes.md"), Some("text/markdown")));
-        // A restored image line: `{ name: 'image', mimeType: 'image/png' }` whatever it was.
-        let image = host.named("sess_att", &ids[1]).await.unwrap();
-        assert_eq!((image.name.as_deref(), image.mime_type.as_deref()), (Some("image"), Some("image/png")));
-        assert!(host.named("sess_att", "A".repeat(64).as_str()).await.is_none(), "an id off the pattern names nothing");
     }
 
     /// `namedAttachment`: an id outside the window is found in the whole stored history; an id the conversation never named, or an

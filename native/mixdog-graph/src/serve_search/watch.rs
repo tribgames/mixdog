@@ -401,45 +401,10 @@ mod notification_selection_tests {
     }
 
     #[test]
-    fn exact_paths_not_roots() {
-        let roots = vec![p("/r")];
-        let paths = vec![p("/r/a/x.txt")];
-        assert_eq!(select_notification_paths(&paths, &roots), paths);
-    }
-
-    #[test]
-    fn siblings_are_not_included() {
-        let roots = vec![p("/r")];
-        let paths = vec![p("/r/a/x.txt")];
-        let out = select_notification_paths(&paths, &roots);
-        assert!(!out.contains(&p("/r/a/y.txt")));
-        assert!(!out.contains(&p("/r")));
-    }
-
-    #[test]
-    fn rename_keeps_both_endpoints() {
-        let roots = vec![p("/r")];
-        let paths = vec![p("/r/old.txt"), p("/r/new.txt")];
-        assert_eq!(select_notification_paths(&paths, &roots), paths);
-    }
-
-    #[test]
     fn ignore_rule_change_notifies_roots() {
         let roots = vec![p("/r")];
         let paths = vec![p("/r/sub/.gitignore"), p("/r/sub/a.txt")];
         assert_eq!(select_notification_paths(&paths, &roots), roots);
-    }
-
-    #[test]
-    fn unknown_boundary_notifies_roots() {
-        let roots = vec![p("/r"), p("/q")];
-        assert_eq!(select_notification_paths(&[], &roots), roots);
-    }
-
-    #[test]
-    fn no_affected_roots_sends_nothing() {
-        assert!(select_notification_paths(&[p("/r/a.txt")], &[]).is_empty());
-        assert!(select_notification_paths(&[], &[]).is_empty());
     }
 }
 

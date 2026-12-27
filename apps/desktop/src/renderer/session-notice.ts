@@ -366,6 +366,9 @@ export function sessionNoticeText(notice: SessionNotice): string | null {
     }
     case 'disk-full-stopped':
       return t('The disk is full, so the turn stopped. Unsaved messages are saved once there is room.');
+    case 'worktree-setup':
+      if (params.status === 'cancelled') return t('Installing dependencies was cancelled.');
+      return t('Some dependencies were not installed.');
   }
 }
 

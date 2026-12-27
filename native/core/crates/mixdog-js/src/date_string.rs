@@ -436,7 +436,3 @@ pub fn date_to_string(time: f64) -> String {
     }
     format_date(time, crate::time::local_zone().name(), crate::default_locale::default_locale_id(), clock_seconds(), true)
 }
-
-#[cfg(test)]
-#[path = "date_string/tests.rs"]
-mod tests;

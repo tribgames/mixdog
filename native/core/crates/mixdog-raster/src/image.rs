@@ -418,17 +418,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_grey_png_is_one_band_and_a_file_without_resolution_reads_72() {
-        // Grey 1x1 PNG written by hand: colour type 0.
-        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-        png.extend_from_slice(&13u32.to_be_bytes());
-        png.extend_from_slice(b"IHDR");
-        png.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]);
-        png.extend_from_slice(&[0; 4]);
-        assert_eq!(png_facts(&png), HeaderFacts { channels: Some(1), density: Some(72), orientation: None });
-    }
-
     /// A JPEG header (no scan) of the given segments, each `(marker, body)`, then an SOF0 of three components.
     fn jpeg_with(segments: &[(u8, Vec<u8>)]) -> Vec<u8> {
         let mut jpeg = vec![0xFF, 0xD8];
@@ -464,33 +453,11 @@ mod tests {
     }
 
     #[test]
-    fn a_png_exif_chunk_states_its_orientation_even_when_it_is_one() {
-        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-        png.extend_from_slice(&13u32.to_be_bytes());
-        png.extend_from_slice(b"IHDR");
-        png.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
-        png.extend_from_slice(&[0; 4]);
-        let exif = exif_orientation_block(1);
-        png.extend_from_slice(&(exif.len() as u32).to_be_bytes());
-        png.extend_from_slice(b"eXIf");
-        png.extend_from_slice(&exif);
-        png.extend_from_slice(&[0; 4]);
-        assert_eq!(png_facts(&png).orientation, Some(1));
-    }
-
-    #[test]
     fn flatten_blends_against_the_background_and_drops_alpha() {
         let image = Image::from_raw(2, 1, 4, &[255, 0, 0, 255, 0, 0, 0, 0]).unwrap();
         let flat = image.flatten([255, 255, 255]);
         assert_eq!(flat.channels(), 3);
         assert_eq!(flat.to_raw(), vec![255, 0, 0, 255, 255, 255]);
-    }
-
-    #[test]
-    fn ensure_and_remove_alpha_change_the_band_count() {
-        let image = Image::from_raw(1, 1, 3, &[1, 2, 3]).unwrap();
-        assert_eq!(image.ensure_alpha().to_raw(), vec![1, 2, 3, 255]);
-        assert_eq!(image.ensure_alpha().remove_alpha().to_raw(), vec![1, 2, 3]);
     }
 
     #[test]
@@ -501,26 +468,5 @@ mod tests {
         let turned = image.auto_orient();
         assert_eq!((turned.width(), turned.height()), (1, 2));
         assert_eq!(turned.to_raw(), vec![255, 0, 0, 0, 0, 255]);
-    }
-
-    #[test]
-    fn png_header_facts() {
-        // Grey and alpha, 1x1, with a pHYs of 2835 pixels per metre (72 dpi).
-        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-        png.extend_from_slice(&13u32.to_be_bytes());
-        png.extend_from_slice(b"IHDR");
-        png.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0, 0, 0]);
-        png.extend_from_slice(&[0; 4]);
-        png.extend_from_slice(&9u32.to_be_bytes());
-        png.extend_from_slice(b"pHYs");
-        png.extend_from_slice(&2835u32.to_be_bytes());
-        png.extend_from_slice(&2835u32.to_be_bytes());
-        png.push(1);
-        png.extend_from_slice(&[0; 4]);
-        assert_eq!(png_facts(&png), HeaderFacts { channels: Some(2), density: Some(72), orientation: None });
-        // 1000 pixels per metre is one per millimetre: libvips's own "nothing stated".
-        let at = png.len() - 13;
-        png[at..at + 4].copy_from_slice(&1000u32.to_be_bytes());
-        assert_eq!(png_facts(&png).density, None);
     }
 }

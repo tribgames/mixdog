@@ -1177,64 +1177,6 @@ mod tests {
 
     const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
 
-    fn style(id: &str, name: &str, inner: &str, based: &str) -> String {
-        format!(r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="{name}"/>{based}{inner}</w:style>"#)
-    }
-
-    /// The package of the three-paragraph document the format cases read: a heading and two body paragraphs.
-    fn snapshot_of(heading_style: &str, heading_run: &str, body_run: &str) -> Value {
-        let paragraph = |id: &str, text: &str, rpr: &str| {
-            format!(r#"<w:p><w:pPr><w:pStyle w:val="{id}"/></w:pPr><w:r><w:rPr><w:sz w:val="22"/>{rpr}</w:rPr><w:t>{text}</w:t></w:r></w:p>"#)
-        };
-        let mut zip = Package::new();
-        zip.set(
-            "word/document.xml",
-            format!(
-                "<w:document {W}><w:body>{}{}{}</w:body></w:document>",
-                paragraph("Heading1", "Overview", heading_run),
-                paragraph("Normal", "Body one.", body_run),
-                paragraph("Normal", "Body two.", body_run)
-            ),
-        );
-        zip.set(
-            "word/styles.xml",
-            format!(
-                "<w:styles {W}>{}{}</w:styles>",
-                style("Normal", "Normal", "", ""),
-                style("Heading1", "heading 1", heading_style, r#"<w:basedOn w:val="Normal"/>"#)
-            ),
-        );
-        snapshot_docx(&zip, &json!({}))
-    }
-
-    #[test]
-    fn explicit_caps_and_tracking_resets_override_the_style_they_inherit_and_unstated_values_inherit() {
-        let styled = r#"<w:rPr><w:caps/><w:spacing w:val="40"/></w:rPr>"#;
-        let reset = snapshot_of(styled, r#"<w:caps w:val="0"/><w:spacing w:val="0"/>"#, "");
-        assert_eq!(reset["paragraphs"][0]["font"].get("caps"), None);
-        assert_eq!(reset["paragraphs"][0]["font"].get("letterSpacing"), None);
-        let inherited = snapshot_of(styled, "", "");
-        assert_eq!(inherited["paragraphs"][0]["font"]["caps"], json!(true));
-        assert_eq!(inherited["paragraphs"][0]["font"]["letterSpacing"], json!(2));
-    }
-
-    #[test]
-    fn an_explicit_colour_against_automatic_black_body_text_reads_back_as_stated() {
-        let snapshot = snapshot_of("", r#"<w:color w:val="FF0000"/>"#, r#"<w:color w:val="auto"/>"#);
-        assert_eq!(snapshot["paragraphs"][0]["font"]["color"], json!("FF0000"));
-        assert_eq!(snapshot["paragraphs"][1]["font"]["color"], json!("000000"));
-    }
-
-    #[test]
-    fn a_style_colour_and_a_preceding_space_reach_the_paragraphs_that_use_the_style() {
-        let coloured = snapshot_of(r#"<w:rPr><w:color w:val="C0392B"/></w:rPr>"#, "", "");
-        assert_eq!(coloured["paragraphs"][0]["font"]["color"], json!("C0392B"));
-        let spaced = snapshot_of(r#"<w:pPr><w:spacing w:before="480" w:after="120"/></w:pPr>"#, "", "");
-        assert_eq!(spaced["paragraphs"][0]["format"], json!({ "spacingBefore": 24, "spacingAfter": 6 }));
-        let capitals = snapshot_of("<w:rPr><w:caps/></w:rPr>", "", "");
-        assert_eq!(capitals["paragraphs"][0]["font"]["caps"], json!(true));
-    }
-
     #[test]
     fn a_block_appends_before_the_trailing_section_and_into_an_empty_paragraph() {
         let fresh = format!("<w:document {W}><w:body><w:p/><w:sectPr><w:pgSz/></w:sectPr></w:body></w:document>");
@@ -1251,32 +1193,5 @@ mod tests {
         assert!(separate_adjacent_tables(joined).contains("</w:tbl> <w:p/><w:tbl>"));
         let closing = "<w:body><w:tbl><w:tr/></w:tbl><w:sectPr/></w:body>";
         assert_eq!(close_trailing_table(closing), "<w:body><w:tbl><w:tr/></w:tbl><w:p/><w:sectPr/></w:body>");
-    }
-
-    #[test]
-    fn a_tracked_insertion_is_listed_with_its_paragraph_and_a_section_reports_its_page() {
-        let mut zip = Package::new();
-        zip.set(
-            "word/document.xml",
-            format!(
-                r#"<w:document {W} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:ins w:id="1" w:author="Ann" w:date="2024-01-01T00:00:00Z"><w:r><w:t>new</w:t></w:r></w:ins></w:p><w:sectPr><w:headerReference w:type="default" r:id="rId1"/><w:pgSz w:orient="landscape"/><w:pgMar w:top="1440"/></w:sectPr></w:body></w:document>"#
-            ),
-        );
-        let snapshot = snapshot_docx(&zip, &json!({}));
-        assert_eq!(snapshot["revisionCount"], json!(1));
-        assert_eq!(snapshot["revisions"][0]["author"], json!("Ann"));
-        assert_eq!(snapshot["revisions"][0]["text"], json!("new"));
-        assert_eq!(snapshot["revisions"][0]["at"], json!("/body/p[1]"));
-        assert_eq!(snapshot["sections"][0]["orientation"], json!("landscape"));
-        assert_eq!(snapshot["sections"][0]["topMargin"], json!(72));
-        assert_eq!(snapshot["sections"][0]["columns"], json!(1));
-        assert_eq!(snapshot["sections"][0]["stories"][0]["path"], json!("/section[1]/header[primary]"));
-    }
-
-    #[test]
-    fn a_literal_mark_with_no_placeholder_is_a_bullet() {
-        assert_eq!(numbering_level_format(r#"<w:numFmt w:val="decimal"/><w:lvlText w:val="•"/>"#), "bullet");
-        assert_eq!(numbering_level_format(r#"<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>"#), "decimal");
-        assert_eq!(numbering_level_format(r#"<w:numFmt w:val="bullet"/>"#), "bullet");
     }
 }

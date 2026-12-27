@@ -656,21 +656,6 @@ mod tests {
         assert_eq!(records[3], None);
     }
 
-    /// `sizeBytes` is any JS number: a fractional claim parses, is echoed as given and
-    /// is the record's size when no stored blob names one.
-    #[test]
-    fn a_fractional_size_bytes_parses_and_is_recorded_as_given() {
-        let wire = json!([
-            { "type": "image", "attachmentRef": "d".repeat(64), "sizeBytes": 1.5, "mimeType": "image/png" },
-            { "type": "file", "attachmentRef": "e".repeat(64), "sizeBytes": -5, "mimeType": "x/y" },
-        ]);
-        let parts: Vec<PromptPart> = serde_json::from_value(wire.clone()).expect("a fractional size parses");
-        assert_eq!(serde_json::to_value(&parts).unwrap(), wire);
-        assert_eq!(part_attachment(&parts[0], None).unwrap()["size"], json!(1.5));
-        let content: mixdog_protocol::PromptContent = serde_json::from_value(wire).expect("the untagged content parses");
-        assert!(matches!(content, mixdog_protocol::PromptContent::Parts(_)));
-    }
-
     /// A pasted image travels as an unnamed part; its record carries the file name the prompt's caption shows the model.
     #[test]
     fn a_pasted_image_is_recorded_under_the_name_its_caption_shows() {

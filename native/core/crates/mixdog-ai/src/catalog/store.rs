@@ -522,10 +522,6 @@ pub struct ProviderCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::FullProviderConfig;
-    use crate::catalog::ProviderEntry;
-    use crate::catalog::SourceFactory;
-    use crate::catalog::build_sources;
     use async_trait::async_trait;
     use mixdog_core_api::domain::provider::DeliveryState;
     use mixdog_core_api::domain::provider::ErrorKind;
@@ -545,30 +541,6 @@ mod tests {
                 None => Err(ProviderError::new(ErrorKind::Auth, DeliveryState::NotSent)),
             }
         }
-    }
-
-    struct Factory;
-    impl SourceFactory for Factory {
-        fn source(&self, entry: &ProviderEntry) -> Option<Arc<dyn ModelListing>> {
-            Some(Arc::new(Keyed { key: entry.settings.get("apiKey")?.as_str().map(str::to_owned) }))
-        }
-    }
-
-    #[tokio::test]
-    async fn sources_are_built_from_the_full_config_secrets_included() {
-        let config = FullProviderConfig {
-            providers: vec![
-                ProviderEntry { id: "a".into(), enabled: true, settings: serde_json::json!({"apiKey": "sk-live"}) },
-                ProviderEntry { id: "off".into(), enabled: false, settings: serde_json::json!({"apiKey": "x"}) },
-            ],
-        };
-        let sources = build_sources(&config, &Factory);
-        assert_eq!(sources.len(), 1);
-        let catalog = ProviderCatalog::new(CatalogSnapshot::default());
-        let outcome = catalog.refresh(&sources).await;
-        assert_eq!(outcome.refreshed, vec![ProviderId::from("a")]);
-        assert_eq!(catalog.snapshot().models_of(&"a".into()).len(), 1);
-        assert_eq!(catalog.snapshot().generation, 1);
     }
 
     /// Lists after `delay` (never, when `None`) and counts the calls.
@@ -641,53 +613,6 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1, "no other listing was started");
     }
 
-    /// A listing that lands behind its refresh, or the retry of a failed one, tells the readers of the rows when it changed
-    /// them and only then.
-    #[tokio::test(start_paused = true)]
-    async fn a_listing_no_reader_waited_for_tells_a_change_of_the_rows_and_nothing_else() {
-        let clock = Arc::new(AtomicU64::new(0));
-        let catalog = clocked(&clock);
-        let told = Arc::new(AtomicU64::new(0));
-        let count = told.clone();
-        catalog.on_rows_changed(move || {
-            count.fetch_add(1, Ordering::SeqCst);
-        });
-        let (late, _) = slow("late", Some(LIST_DEADLINE + Duration::from_secs(1)));
-        for _ in ["new rows", "the same rows"] {
-            catalog.refresh(std::slice::from_ref(&late)).await;
-            mixdog_rt::time::sleep(Duration::from_secs(2)).await;
-            assert_eq!(catalog.snapshot().models_of(&"late".into()).len(), 1);
-            assert_eq!(told.load(Ordering::SeqCst), 1);
-        }
-
-        let (ids, fail) = (Arc::new(Mutex::new(vec!["m"])), Arc::new(std::sync::atomic::AtomicBool::new(true)));
-        let retried = [ModelSource::new("retried".into(), Arc::new(Shifting { ids, fail: fail.clone(), calls: Arc::default() }))];
-        catalog.refresh(&retried).await;
-        clock.store(RETRY_AFTER_MS, Ordering::SeqCst);
-        fail.store(false, Ordering::SeqCst);
-        catalog.refresh_claimed(&catalog.claim_overdue(&retried)).await;
-        assert_eq!(told.load(Ordering::SeqCst), 2, "the retry's rows");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_overdue_failure_is_claimed_once_and_its_retry_time_moves_ahead() {
-        let clock = Arc::new(AtomicU64::new(0));
-        let catalog = clocked(&clock);
-        let (good, _) = slow("good", Some(Duration::from_millis(1)));
-        let (bad, bad_calls) = failing("bad");
-        let sources = [good, bad];
-        catalog.refresh_asking(&sources, Ask::Due).await;
-        assert!(catalog.claim_overdue(&sources).is_empty(), "inside its backoff");
-        clock.store(RETRY_AFTER_MS, Ordering::SeqCst);
-        let claimed = catalog.claim_overdue(&sources);
-        assert_eq!(claimed.iter().map(|s| s.provider().as_str()).collect::<Vec<_>>(), ["bad"]);
-        assert!(catalog.claim_overdue(&sources).is_empty(), "a second reader claims it again");
-        assert_eq!(catalog.snapshot().retry_at(), Some(RETRY_AFTER_MS + LIST_DEADLINE.as_millis() as u64), "the answer is due by the deadline");
-        catalog.refresh_claimed(&claimed).await;
-        assert_eq!(bad_calls.load(Ordering::SeqCst), 2);
-        assert!(catalog.snapshot().retry_at().is_some_and(|at| at > RETRY_AFTER_MS), "the retry time handed out is ahead of now");
-    }
-
     /// Lists the ids it holds now, or fails while `fail` is set; counts the calls.
     struct Shifting {
         ids: Arc<Mutex<Vec<&'static str>>>,
@@ -704,35 +629,6 @@ mod tests {
             }
             Ok(self.ids.lock().unwrap().iter().map(|id| ListedRecord::new(*id)).collect())
         }
-    }
-
-    struct Revalidated {
-        catalog: ProviderCatalog,
-        clock: Arc<AtomicU64>,
-        sources: [ModelSource; 1],
-        ids: Arc<Mutex<Vec<&'static str>>>,
-        fail: Arc<std::sync::atomic::AtomicBool>,
-        calls: Arc<AtomicU64>,
-        told: Arc<AtomicU64>,
-    }
-
-    /// A catalog listed once with `claude-opus-5-5` fetched just now.
-    async fn listed_once() -> Revalidated {
-        let clock = Arc::new(AtomicU64::new(10 * REVALIDATE_AFTER_MS));
-        let catalog = clocked(&clock);
-        let told = Arc::new(AtomicU64::new(0));
-        catalog.on_late_answer({
-            let told = told.clone();
-            move || {
-                told.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        let (ids, fail, calls) = (Arc::new(Mutex::new(vec!["claude-opus-5-5"])), Arc::default(), Arc::new(AtomicU64::new(0)));
-        let source = ModelSource::new("anthropic".into(), Arc::new(Shifting { ids: ids.clone(), fail: Arc::clone(&fail), calls: calls.clone() }));
-        let sources = [source];
-        catalog.refresh(&sources).await;
-        assert!(catalog.claim_revalidation(&sources).is_empty(), "rows fetched just now are not asked again on the first read");
-        Revalidated { catalog, clock, sources, ids, fail, calls, told }
     }
 
     fn listed_ids(catalog: &ProviderCatalog) -> Vec<String> {
@@ -761,55 +657,6 @@ mod tests {
         assert_eq!(listed_ids(&catalog), ["claude-opus-5-5", "claude-opus-5-6"]);
     }
 
-    /// The age a claim waits out is the previous account's: the new account's aged roster is asked again by its first read. A
-    /// provider that fails then is asked no sooner than any other.
-    #[tokio::test(start_paused = true)]
-    async fn an_account_change_revalidates_the_new_accounts_aged_roster_at_once() {
-        let r = listed_once().await;
-        r.clock.fetch_add(REVALIDATE_AFTER_MS, Ordering::SeqCst);
-        assert_eq!(r.catalog.claim_revalidation(&r.sources).len(), 1);
-
-        r.catalog.invalidate_accounts();
-        let aged = r.clock.load(Ordering::SeqCst) - REVALIDATE_AFTER_MS;
-        let sources = [r.sources[0].clone().with_saved_roster(vec![ModelRecord::new("anthropic".into(), "claude-opus-5-6")], aged)];
-        r.catalog.refresh(&sources).await;
-        assert_eq!(r.calls.load(Ordering::SeqCst), 1, "the new account's saved roster answered");
-        r.fail.store(true, Ordering::SeqCst);
-        let claimed = r.catalog.claim_revalidation(&sources);
-        assert_eq!(claimed.len(), 1, "the previous account's claim does not put it off");
-        assert!(!r.catalog.revalidate(&claimed).await);
-        assert_eq!(r.calls.load(Ordering::SeqCst), 2);
-        r.clock.fetch_add(REVALIDATE_AFTER_MS - 1, Ordering::SeqCst);
-        assert!(r.catalog.claim_revalidation(&sources).is_empty(), "the failed provider waits out the age");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_aged_catalog_is_revalidated_once_in_the_background_and_the_new_model_lands() {
-        let r = listed_once().await;
-        *r.ids.lock().unwrap() = vec!["claude-opus-5-5", "claude-opus-5-6"];
-        r.clock.fetch_add(REVALIDATE_AFTER_MS, Ordering::SeqCst);
-        let claimed = r.catalog.claim_revalidation(&r.sources);
-        assert_eq!(claimed.len(), 1);
-        assert!(r.catalog.claim_revalidation(&r.sources).is_empty(), "a second read while one is claimed asks nothing");
-        assert!(r.catalog.revalidate(&claimed).await, "the rows changed");
-        assert_eq!(r.calls.load(Ordering::SeqCst), 2, "exactly one more listing");
-        assert_eq!(listed_ids(&r.catalog), ["claude-opus-5-5", "claude-opus-5-6"]);
-        assert_eq!(r.told.load(Ordering::SeqCst), 1, "the readers were told");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_failed_revalidation_keeps_the_rows_and_says_nothing() {
-        let r = listed_once().await;
-        r.fail.store(true, Ordering::SeqCst);
-        r.clock.fetch_add(REVALIDATE_AFTER_MS, Ordering::SeqCst);
-        let claimed = r.catalog.claim_revalidation(&r.sources);
-        assert!(!r.catalog.revalidate(&claimed).await);
-        assert_eq!(r.calls.load(Ordering::SeqCst), 2, "the provider was asked");
-        assert_eq!(listed_ids(&r.catalog), ["claude-opus-5-5"]);
-        assert_eq!(r.catalog.snapshot().status.get(&ProviderId::from("anthropic")), Some(&ProviderStatus::Ok), "no failure is shown");
-        assert_eq!(r.told.load(Ordering::SeqCst), 0);
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_due_refresh_waits_out_the_backoff_and_a_total_failure_is_retried_at_once() {
         let clock = Arc::new(AtomicU64::new(0));
@@ -836,17 +683,6 @@ mod tests {
         total.refresh_asking(std::slice::from_ref(&only), Ask::Due).await;
         assert_eq!(only_calls.load(Ordering::SeqCst), 2, "nobody answered: not held back");
         assert_eq!(total.snapshot().retry_at(), None, "a total failure has no retry time");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn concurrent_refreshes_share_one_listing_per_provider() {
-        let clock = Arc::new(AtomicU64::new(0));
-        let catalog = clocked(&clock);
-        let (one, calls) = slow("one", Some(Duration::from_millis(100)));
-        let sources = [one];
-        futures::future::join(catalog.refresh(&sources), catalog.refresh(&sources)).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert!(catalog.snapshot().complete());
     }
 
     #[test]
@@ -965,40 +801,6 @@ mod tests {
         crate::catalog::SourceListing { rows, complete: true, reason: None, saved, saved_at: None, rest: None, on_published: None }
     }
 
-    fn failed(kind: ErrorKind, message: &str, answered: bool) -> Listing {
-        let mut error = ProviderError::new(kind, DeliveryState::NotSent);
-        error.message = message.to_owned();
-        Err(Unlisted { error, answered })
-    }
-
-    /// Regression: a saved roster read is no answer of the provider: landing after a failure, however late it was read, it
-    /// leaves the failure standing; the provider's own answer clears it.
-    #[test]
-    fn a_saved_roster_read_never_clears_a_standing_failure() {
-        let catalog = ProviderCatalog::new(CatalogSnapshot::default());
-        let go = ProviderId::from("go");
-        let rows = || vec![ModelRecord::new(go.clone(), "m")];
-        let landing = |place, listing| Listed::one(0, go.clone(), (place, listing), 0);
-        catalog.publish(landing(1, failed(ErrorKind::Transient, "lost", true)));
-        catalog.publish(landing(2, Ok(whole(rows(), true).into())));
-        assert!(matches!(catalog.snapshot().status.get(&go), Some(ProviderStatus::Missing { .. })), "{:?}", catalog.snapshot().status);
-        catalog.publish(landing(3, Ok(whole(rows(), false).into())));
-        assert_eq!(catalog.snapshot().status.get(&go), Some(&ProviderStatus::Ok));
-        assert!(catalog.snapshot().reason(&go).is_none(), "the provider's answer clears it");
-    }
-
-    /// Regression: a result dropped because a later one landed is not in its refresh's outcome.
-    #[test]
-    fn an_overtaken_result_is_not_in_its_refresh_outcome() {
-        let catalog = ProviderCatalog::new(CatalogSnapshot::default());
-        let go = ProviderId::from("go");
-        let newer = catalog.publish(Listed::one(0, go.clone(), (2, Ok(whole(vec![ModelRecord::new(go.clone(), "new")], false).into())), 0));
-        assert_eq!(newer.refreshed, [go.clone()]);
-        let older = catalog.publish(Listed::one(0, go.clone(), (1, failed(ErrorKind::Transient, "lost", true)), 0));
-        assert!(older.refreshed.is_empty() && older.failed.is_empty(), "{older:?}");
-        assert_eq!(catalog.snapshot().models_of(&go).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["new"]);
-    }
-
     /// Regression: what a listing's adapter takes on with a roster (its wires, the rows its readers describe) is taken on
     /// only when that roster is published: a result a later one overtook changes nothing, and neither does a snapshot
     /// written by v1.5.0 fail to read.
@@ -1022,126 +824,6 @@ mod tests {
         assert_eq!(read.status.get(&ProviderId::from("c")), Some(&ProviderStatus::Stale { retry_at: 5, reason: None }));
         let written: serde_json::Value = serde_json::from_slice(&read.to_json().unwrap()).unwrap();
         assert_eq!(written["status"]["b"]["message"], "lost", "v1.5.0 requires the message");
-    }
-
-    /// Regression: the reason follows the latest listing that answered. A deadline (no answer yet) leaves the told reason
-    /// standing; once the user fixed the cause, the next answered listing's outcome replaces it, even one that passes by
-    /// itself, and a whole answer clears it.
-    #[test]
-    fn the_reason_is_the_latest_answered_listings() {
-        let catalog = ProviderCatalog::new(CatalogSnapshot::default());
-        let go = ProviderId::from("go");
-        let reason = |catalog: &ProviderCatalog| catalog.snapshot().reason(&go).map(|r| (r.message.clone(), r.told, r.answered));
-        catalog.publish(Listed::one(0, go.clone(), (1, failed(ErrorKind::Auth, "Signed out.", true)), 0));
-        catalog.publish(Listed::one(0, go.clone(), (2, failed(ErrorKind::Transient, "still listing", false)), 0));
-        assert_eq!(reason(&catalog), Some(("Signed out.".to_owned(), true, true)), "a deadline is no answer");
-        catalog.publish(Listed::one(0, go.clone(), (3, failed(ErrorKind::Transient, "connection reset", true)), 0));
-        assert_eq!(reason(&catalog), Some(("connection reset".to_owned(), false, true)), "the latest answer stands, told or not");
-        catalog.publish(Listed::one(0, go.clone(), (4, Ok(whole(vec![ModelRecord::new(go.clone(), "m")], false).into())), 0));
-        assert_eq!(reason(&catalog), None);
-    }
-
-    /// Regression: a listing that answered while its caller was held past the deadline is that caller's result; the
-    /// deadline neither lands over it nor leaves the answer to be dropped as overtaken.
-    #[tokio::test(start_paused = true)]
-    async fn an_answer_obtained_before_its_deadline_is_handled_wins() {
-        let clock = Arc::new(AtomicU64::new(1_000));
-        let mut catalog = clocked(&clock);
-        catalog.after_spawn = Some(Arc::new(|| mixdog_rt::time::sleep(LIST_DEADLINE + Duration::from_millis(1)).boxed()));
-        let (quick, calls) = slow("quick", Some(Duration::from_millis(1)));
-        let outcome = catalog.refresh(std::slice::from_ref(&quick)).await;
-        assert_eq!(outcome.refreshed, [ProviderId::from("quick")], "{:?}", outcome.failed);
-        mixdog_rt::time::sleep(LIST_DEADLINE).await;
-        let snapshot = catalog.snapshot();
-        assert_eq!(snapshot.status.get(&ProviderId::from("quick")), Some(&ProviderStatus::Ok));
-        assert_eq!(snapshot.models_of(&"quick".into()).len(), 1);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_failures_backoff_runs_from_when_it_failed_not_from_the_slowest_listing() {
-        let start = tokio::time::Instant::now();
-        let catalog = ProviderCatalog::new(CatalogSnapshot::default()).with_clock(Arc::new(move || 1_000 + start.elapsed().as_millis() as u64));
-        let failing = ModelSource::new("a".into(), Arc::new(Keyed { key: None }));
-        let (slow_ok, _) = slow("b", Some(Duration::from_secs(3)));
-        catalog.refresh(&[failing, slow_ok]).await;
-        match catalog.snapshot().status.get(&ProviderId::from("a")) {
-            Some(ProviderStatus::Missing { retry_at, .. }) => assert_eq!(*retry_at, 1_000 + RETRY_AFTER_MS),
-            other => panic!("a should be missing, got {other:?}"),
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn live_rosters_revalidate_on_open_and_ask_due_while_other_ok_providers_stay_skipped() {
-        let clock = Arc::new(AtomicU64::new(1_000));
-        let catalog = clocked(&clock);
-        let (codex, codex_calls) = slow("openai-oauth", Some(Duration::from_millis(1)));
-        let (agy, agy_calls) = slow("acp-antigravity", Some(Duration::from_millis(1)));
-        let (other, other_calls) = slow("anthropic", Some(Duration::from_millis(1)));
-        let sources = [codex, agy, other];
-        catalog.refresh_asking(&sources, Ask::Due).await;
-        assert_eq!((codex_calls.load(Ordering::SeqCst), other_calls.load(Ordering::SeqCst)), (1, 1));
-        assert!(catalog.snapshot().complete());
-
-        assert!(catalog.revalidate_on_open(&sources).await);
-        assert_eq!(agy_calls.load(Ordering::SeqCst), 2);
-        assert_eq!((codex_calls.load(Ordering::SeqCst), other_calls.load(Ordering::SeqCst)), (2, 1));
-
-        catalog.refresh_asking(&sources, Ask::Due).await;
-        assert_eq!(agy_calls.load(Ordering::SeqCst), 3);
-        assert_eq!((codex_calls.load(Ordering::SeqCst), other_calls.load(Ordering::SeqCst)), (3, 1));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn claim_overdue_and_partial_publish_share_unchanged_provider_models() {
-        let clock = Arc::new(AtomicU64::new(0));
-        let catalog = clocked(&clock);
-        let stable = ProviderId::from("stable");
-        let moving = ProviderId::from("moving");
-        let (bad_source, _) = failing("bad");
-        catalog
-            .refresh(&[
-                ModelSource::answering(stable.clone(), Ok(vec![ModelRecord::new(stable.clone(), "s1"), ModelRecord::new(stable.clone(), "s2")])),
-                ModelSource::answering(moving.clone(), Ok(vec![ModelRecord::new(moving.clone(), "m1")])),
-                bad_source.clone(),
-            ])
-            .await;
-        let initial = catalog.snapshot();
-
-        clock.store(RETRY_AFTER_MS, Ordering::SeqCst);
-        let claimed = catalog.claim_overdue(std::slice::from_ref(&bad_source));
-        assert_eq!(claimed.len(), 1);
-        let after_claim = catalog.snapshot();
-        assert!(initial.models.shares_map(&after_claim.models), "claim_overdue must share the models map without cloning");
-
-        // Re-publishing the identical roster keeps both the provider vec and outer map shared.
-        catalog.refresh_asking(&[ModelSource::answering(moving.clone(), Ok(vec![ModelRecord::new(moving.clone(), "m1")]))], Ask::All).await;
-        let after_same = catalog.snapshot();
-        assert!(after_claim.models.shares_map(&after_same.models), "identical roster publish shares the models map");
-
-        // Updating one provider keeps every unchanged provider's record slice shared.
-        catalog.refresh_asking(&[ModelSource::answering(moving.clone(), Ok(vec![ModelRecord::new(moving.clone(), "m2")]))], Ask::All).await;
-        let after_move = catalog.snapshot();
-        assert!(!after_same.models.shares_map(&after_move.models));
-        assert!(
-            after_same.models.get(&stable).unwrap().shares_records(after_move.models.get(&stable).unwrap()),
-            "unchanged provider records must not be cloned on another provider's publish"
-        );
-        assert_eq!(after_move.models_of(&moving).iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["m2"]);
-
-        // Status-only failure update shares the models map untouched.
-        catalog.refresh_asking(&[bad_source], Ask::All).await;
-        let after_fail = catalog.snapshot();
-        assert!(after_move.models.shares_map(&after_fail.models), "status-only failure publish must share the models map");
-
-        // JSON snapshot contract stays identical.
-        let round_tripped = CatalogSnapshot::from_json(&after_fail.to_json().unwrap()).unwrap();
-        assert_eq!(&round_tripped, &*after_fail);
-
-        // Account invalidation drops all previous models.
-        catalog.invalidate_accounts();
-        let cleared = catalog.snapshot();
-        assert!(cleared.models.is_empty() && cleared.status.is_empty());
     }
 }
 

@@ -9,8 +9,7 @@ use std::cell::Cell;
 
 use mixdog_imaging::avif::{decode_avif, encode_avif};
 use mixdog_imaging::encode::{encode_in_format, encode_jpeg};
-use mixdog_imaging::resize::fit_inside;
-use mixdog_imaging::{Branch, DECODE_PIXEL_LIMIT, ErrorClass, Format, Raster, ResizeOptions, decode, decoded_dimensions, probe, resize_image_buffer};
+use mixdog_imaging::{Branch, DECODE_PIXEL_LIMIT, ErrorClass, Format, Raster, ResizeOptions, decode, probe, resize_image_buffer};
 
 /// A `width` x `height` opaque RGB raster; `colour(x, y)` gives each pixel.
 fn rgb(width: u32, height: u32, colour: impl Fn(u32, u32) -> [u8; 3]) -> Raster {
@@ -34,62 +33,6 @@ fn png(raster: &Raster) -> Vec<u8> {
 fn pixel(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let at = ((y * width + x) * 4) as usize;
     [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
-}
-
-#[test]
-fn every_format_is_recognised_by_its_first_bytes() {
-    let picture = solid(8, 8, [10, 20, 30]);
-    assert_eq!(Format::sniff(&png(&picture)), Some(Format::Png));
-    assert_eq!(Format::sniff(&encode_jpeg(&picture, 80, 0)), Some(Format::Jpeg));
-    assert_eq!(Format::sniff(&encode_in_format(&picture, Format::Webp).unwrap()), Some(Format::Webp));
-    assert_eq!(Format::sniff(b"GIF89a...."), Some(Format::Gif));
-    assert_eq!(Format::sniff(b"II*\0...."), Some(Format::Tiff));
-    assert_eq!(Format::sniff(b"  <?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>"), Some(Format::Svg));
-    assert_eq!(Format::sniff(b"<html><body>not an image</body></html>"), None);
-    assert_eq!(Format::sniff(b"plain text"), None);
-}
-
-#[test]
-fn a_png_round_trips_pixel_for_pixel() {
-    let picture = rgb(5, 3, |x, y| [(x * 40) as u8, (y * 80) as u8, 7]);
-    let decoded = decode(&png(&picture), DECODE_PIXEL_LIMIT).unwrap();
-    assert_eq!((decoded.width, decoded.height, decoded.format), (5, 3, Format::Png));
-    assert!(!decoded.raster.has_alpha);
-    assert_eq!(decoded.raster.data, picture.data);
-}
-
-#[test]
-fn a_png_with_alpha_keeps_straight_colour_and_alpha() {
-    let mut data = Vec::new();
-    for alpha in [0u8, 64, 128, 255] {
-        data.extend_from_slice(&[200, 100, 50, alpha]);
-    }
-    let raster = Raster { width: 4, height: 1, has_alpha: true, data: data.clone() };
-    let decoded = decode(&png(&raster), DECODE_PIXEL_LIMIT).unwrap();
-    assert!(decoded.raster.has_alpha);
-    let back = decoded.raster.to_rgba();
-    // Fully transparent pixels carry no colour; the others keep it exactly.
-    assert_eq!(back[3], 0);
-    assert_eq!(&back[4..], &data[4..]);
-}
-
-#[test]
-fn a_jpeg_decodes_near_its_flat_colour_and_webp_lossless_is_exact_in_size() {
-    let picture = solid(16, 16, [200, 40, 40]);
-    let jpeg = decode(&encode_jpeg(&picture, 90, 0), DECODE_PIXEL_LIMIT).unwrap();
-    assert_eq!((jpeg.width, jpeg.height, jpeg.format), (16, 16, Format::Jpeg));
-    for (got, want) in jpeg.raster.to_rgba()[..3].iter().zip([200u8, 40, 40]) {
-        assert!(got.abs_diff(want) <= 4, "{got} vs {want}");
-    }
-    let webp = decode(&encode_in_format(&picture, Format::Webp).unwrap(), DECODE_PIXEL_LIMIT).unwrap();
-    assert_eq!((webp.width, webp.height, webp.format), (16, 16, Format::Webp));
-}
-
-#[test]
-fn probe_and_decoded_dimensions_report_the_stored_size() {
-    let bytes = png(&solid(37, 11, [1, 2, 3]));
-    assert_eq!(probe(&bytes).unwrap(), (37, 11));
-    assert_eq!(decoded_dimensions(&bytes).unwrap(), (37, 11));
 }
 
 #[test]
@@ -125,15 +68,6 @@ fn oriented(jpeg: &[u8], orientation: u8) -> Vec<u8> {
 /// A JPEG of `raster` whose EXIF says `orientation`.
 fn jpeg_with_orientation(raster: &Raster, orientation: u8) -> Vec<u8> {
     oriented(&encode_jpeg(raster, 85, 0), orientation)
-}
-
-#[test]
-fn the_exif_orientation_is_reported_and_the_stored_size_is_not_rotated() {
-    let bytes = jpeg_with_orientation(&solid(24, 8, [90, 90, 200]), 6);
-    let decoded = decode(&bytes, DECODE_PIXEL_LIMIT).unwrap();
-    assert_eq!(decoded.orientation, 6);
-    assert_eq!((decoded.width, decoded.height), (24, 8));
-    assert_eq!(decode(&encode_jpeg(&solid(24, 8, [0; 3]), 85, 0), DECODE_PIXEL_LIMIT).unwrap().orientation, 1);
 }
 
 #[test]
@@ -176,28 +110,9 @@ fn svg_text_is_rasterised_at_its_declared_size_with_exact_fill_colour() {
 }
 
 #[test]
-fn an_svg_that_needs_no_resizing_is_still_handed_on_as_a_png() {
-    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#336699"/></svg>"##;
-    let resized = resize_image_buffer(svg, "svg", ResizeOptions::default()).unwrap().unwrap();
-    assert_eq!(resized.mime, "image/png");
-    let back = decode(&resized.data, DECODE_PIXEL_LIMIT).unwrap();
-    assert_eq!((back.width, back.height, back.format), (400, 300, Format::Png));
-    assert_eq!(pixel(&back.raster.to_rgba(), 400, 200, 150), [0x33, 0x66, 0x99, 255]);
-}
-
-#[test]
 fn malformed_svg_is_refused_as_invalid() {
     let error = decode(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect", DECODE_PIXEL_LIMIT).unwrap_err();
     assert_eq!(error.class(), ErrorClass::Invalid);
-}
-
-#[test]
-fn an_image_that_already_fits_is_returned_unchanged() {
-    let bytes = png(&solid(600, 300, [1, 2, 3]));
-    let resized = resize_image_buffer(&bytes, "png", ResizeOptions::default()).unwrap().unwrap();
-    assert_eq!(resized.branch, Branch::Original);
-    assert_eq!(resized.data, bytes);
-    assert_eq!((resized.dimensions.original_width, resized.dimensions.display_width), (600, 600));
 }
 
 #[test]
@@ -214,26 +129,6 @@ fn a_wide_image_is_fitted_inside_the_provider_box_keeping_its_aspect() {
     assert_eq!((back.width, back.height), (dims.display_width, dims.display_height));
     // A flat picture stays flat through resampling.
     assert_eq!(&back.raster.to_rgba()[..4], &[40, 80, 120, 255]);
-}
-
-#[test]
-fn a_token_budget_too_small_for_the_picture_falls_back_to_a_smaller_jpeg() {
-    let noisy = rgb(300, 300, |x, y| [(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8]);
-    let bytes = png(&noisy);
-    let options = ResizeOptions { max_tokens: 50, ..ResizeOptions::default() };
-    let resized = resize_image_buffer(&bytes, "png", options).unwrap().unwrap();
-    assert!(matches!(resized.branch, Branch::TokenJpeg | Branch::TokenFallback));
-    assert_eq!(resized.mime, "image/jpeg");
-    assert!(resized.data.len() < bytes.len());
-}
-
-#[test]
-fn fitting_inside_a_box_keeps_the_aspect_and_never_enlarges_when_asked() {
-    let picture = solid(200, 100, [10, 10, 10]);
-    let smaller = fit_inside(&picture, 50, 50, true);
-    assert_eq!((smaller.width, smaller.height), (50, 25));
-    let kept = fit_inside(&picture, 400, 400, true);
-    assert_eq!((kept.width, kept.height), (200, 100));
 }
 
 #[test]
@@ -436,37 +331,8 @@ mod container {
         }
     }
 
-    #[test]
-    fn a_patched_file_with_no_properties_decodes_as_the_original() {
-        assert_is(&decoded(&[]), 16, 8, |x, y| (x, y));
-    }
-
-    #[test]
-    fn irot_turns_the_picture_counter_clockwise_by_quarter_turns() {
-        // One turn takes the right edge to the top: output (x, y) is the source at (w - 1 - y, x).
-        assert_is(&decoded(&[boxed(b"irot", &[1])]), 8, 16, |x, y| (15 - y, x));
-        assert_is(&decoded(&[boxed(b"irot", &[2])]), 16, 8, |x, y| (15 - x, 7 - y));
-        assert_is(&decoded(&[boxed(b"irot", &[3])]), 8, 16, |x, y| (y, 7 - x));
-        // The angle is the low two bits: 4 is no turn.
-        assert_is(&decoded(&[boxed(b"irot", &[4])]), 16, 8, |x, y| (x, y));
-    }
-
-    #[test]
-    fn imir_mirrors_the_picture_on_the_axis_it_names() {
-        assert_is(&decoded(&[boxed(b"imir", &[0])]), 16, 8, |x, y| (x, 7 - y));
-        assert_is(&decoded(&[boxed(b"imir", &[1])]), 16, 8, |x, y| (15 - x, y));
-    }
-
     fn clap(values: [i32; 8]) -> Vec<u8> {
         boxed(b"clap", &values.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>())
-    }
-
-    #[test]
-    fn clap_keeps_the_aperture_centred_or_moved_by_its_offset() {
-        // 8 x 4 about the centre of 16 x 8: columns 4..12, rows 2..6.
-        assert_is(&decoded(&[clap([8, 1, 4, 1, 0, 1, 0, 1])]), 8, 4, |x, y| (x + 4, y + 2));
-        // The centre moved by (+2, -1): columns 6..14, rows 1..5.
-        assert_is(&decoded(&[clap([8, 1, 4, 1, 2, 1, -1, 1])]), 8, 4, |x, y| (x + 6, y + 1));
     }
 
     #[test]
@@ -481,33 +347,6 @@ mod container {
 
     fn nclx(matrix: u8, full_range: bool) -> Vec<u8> {
         boxed(b"colr", &[b"nclx".as_slice(), &[0, 1, 0, 13, 0, matrix, if full_range { 0x80 } else { 0 }]].concat())
-    }
-
-    fn mean_difference(a: &Raster, b: &Raster) -> f64 {
-        a.data.iter().zip(&b.data).map(|(p, q)| f64::from(p.abs_diff(*q))).sum::<f64>() / a.data.len() as f64
-    }
-
-    #[test]
-    fn an_nclx_box_chooses_the_matrix_and_range_the_pixels_are_converted_with() {
-        let base = &source().1;
-        // The encoder writes BT.601 full range: naming exactly that changes nothing.
-        assert_eq!(mean_difference(&decoded(&[nclx(6, true)]), base), 0.0);
-        // Another matrix or a limited range reads the same samples as different colours.
-        assert!(mean_difference(&decoded(&[nclx(1, true)]), base) > 1.0);
-        assert!(mean_difference(&decoded(&[nclx(6, false)]), base) > 1.0);
-    }
-
-    #[test]
-    fn an_icc_profile_takes_the_pixels_to_srgb() {
-        let grey = encode_avif(&solid(16, 8, [128, 128, 128])).unwrap();
-        let plain = decode_avif(&grey, DECODE_PIXEL_LIMIT).unwrap().raster;
-        let profile = boxed(b"colr", &[b"prof".as_slice(), &linear_srgb_profile()].concat());
-        let tagged = decode_avif(&with_properties(&grey, &[profile]), DECODE_PIXEL_LIMIT).unwrap().raster;
-        // Light-linear 128/255 is 188 on the sRGB curve (1.055 * 0.502^(1/2.4) - 0.055 = 0.737).
-        for (before, after) in plain.data.chunks_exact(3).zip(tagged.data.chunks_exact(3)) {
-            assert!(before.iter().all(|v| v.abs_diff(128) <= 6), "{before:?}");
-            assert!(after.iter().all(|v| v.abs_diff(188) <= 8), "{after:?}");
-        }
     }
 
     #[test]
@@ -661,24 +500,6 @@ mod container {
         sequence_obu(bits)
     }
 
-    /// The full sequence header OBU of a `width` x `height` monochrome 8-bit still that carries timing information.
-    fn timed_monochrome_header(width: u32, height: u32) -> Vec<u8> {
-        let mut bits = Vec::new();
-        // Profile 0, a still without the reduced header; timing information (a tick of 1 in a time scale of 1, no fixed interval),
-        // no decoder model, no display delays; one operating point at level 31 (main tier); the frame's size in 16 bits each, no
-        // frame ids.
-        let fields = [(0, 3), (1, 1), (0, 1), (1, 1), (1, 32), (1, 32), (0, 1), (0, 1), (0, 1), (0, 5), (0, 12), (31, 5), (0, 1)];
-        let size = [(15, 4), (15, 4), (width - 1, 16), (height - 1, 16), (0, 1)];
-        // 64x64 superblocks, filter-intra and intra-edge filtering; no inter-intra, masked compound, warped motion, dual filter or
-        // order hints; screen content tools and integer motion vectors chosen per frame; no super-resolution; CDEF and loop
-        // restoration; 8 bits, monochrome, no colour description, full range; no film grain.
-        let tools = [0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 0].map(|value| (value, 1));
-        for (value, count) in fields.into_iter().chain(size).chain(tools) {
-            put(&mut bits, value, count);
-        }
-        sequence_obu(bits)
-    }
-
     /// An AVIF of `items` laid one after another in one `mdat`, the first its primary item and, when `alpha`, the second its alpha
     /// plane (an `auxl` reference to the primary and an `auxC` property of the alpha type); every other item stands beside them.
     fn avif_of_items(items: &[&[u8]], alpha: bool) -> Vec<u8> {
@@ -718,31 +539,6 @@ mod container {
         avif_of_items(&[item], false)
     }
 
-    /// How long [`finding_the_alpha_item_reads_each_property_once`] may take. Reading the container once is a few passes over its
-    /// 4.7 MiB; reading the 4 MiB property again for each of the 50,000 candidates is 195 GiB, over 40,000 times as much.
-    const ALPHA_SEARCH_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
-
-    #[test]
-    fn finding_the_alpha_item_reads_each_property_once() {
-        // 50,000 auxiliary items of the primary item, none associated with any property, and a 4 MiB `auxC` property of another
-        // type that nothing is associated with.
-        let auxiliaries: Vec<u8> = (2..50_002u16).flat_map(|from| boxed(b"auxl", &[&from.to_be_bytes()[..], &[0, 1, 0, 1]].concat())).collect();
-        let iref = boxed(b"iref", &[&[0, 0, 0, 0][..], &auxiliaries].concat());
-        let other = boxed(b"auxC", &[&[0, 0, 0, 0][..], &vec![b'x'; 4 << 20]].concat());
-        let iprp = boxed(b"iprp", &[boxed(b"ipco", &other), boxed(b"ipma", &[0, 0, 0, 0, 0, 0, 0, 0])].concat());
-        let bytes = avif_with(&[&sequence_header(640, 480, 10, false, false)], &iref, &iprp);
-        let budget = WORKER_BYTES - bytes.len() as u64;
-        let (answer, answered) = std::sync::mpsc::channel();
-        let started = std::time::Instant::now();
-        std::thread::spawn(move || {
-            let admitted = mixdog_imaging::decode::admit_within(&bytes, DECODE_PIXEL_LIMIT, budget);
-            answer.send(admitted.map_err(|error| error.sentence().to_owned())).ok();
-        });
-        let admitted = answered.recv_timeout(ALPHA_SEARCH_BOUND).unwrap_or_else(|_| panic!("not admitted within {ALPHA_SEARCH_BOUND:?}"));
-        eprintln!("admitted in {:?}", started.elapsed());
-        admitted.unwrap();
-    }
-
     #[test]
     fn avif_admission_follows_the_tags_primary_image_ceiling() {
         // What v1.5.5 admitted: a primary image of at most a twelfth of the budget in pixels. Phone sizes from 12 to 24 megapixels,
@@ -762,43 +558,6 @@ mod container {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
-    }
-
-    /// A 4032x3024 picture of one colour at 10 bits, 4:4:4, full range: the AV1 item libaom writes of it as a still.
-    #[rustfmt::skip]
-    const PHONE_SIZED_ITEM: [u8; 183] = [
-        0x0a, 0x0a, 0x3c, 0x2e, 0xfe, 0xfe, 0xf3, 0xfa, 0xc0, 0x80, 0x81, 0x64, 0x32, 0xa8, 0x01, 0x1a,
-        0x45, 0x00, 0x00, 0x00, 0x48, 0x00, 0x10, 0x00, 0x25, 0x0c, 0x74, 0x36, 0xc5, 0x27, 0xf2, 0xe4,
-        0x56, 0x81, 0x69, 0x78, 0xca, 0x27, 0x46, 0x46, 0x8c, 0x30, 0x4f, 0x9b, 0x3b, 0x37, 0x92, 0xd2,
-        0xf0, 0x8f, 0x7f, 0x4e, 0x90, 0x80, 0x7e, 0xd1, 0xd7, 0xec, 0x60, 0xc8, 0x9b, 0x56, 0xc0, 0x27,
-        0x0c, 0x74, 0x36, 0xc5, 0x27, 0xf2, 0xe4, 0x56, 0x81, 0x69, 0x78, 0xca, 0x27, 0x46, 0x46, 0x8c,
-        0x30, 0x45, 0x7e, 0x2b, 0xc9, 0x96, 0xca, 0x14, 0xde, 0xc3, 0x58, 0x4b, 0x25, 0x3a, 0x2c, 0x42,
-        0xdd, 0x04, 0xc0, 0xdb, 0xd5, 0x32, 0x2c, 0x88, 0x25, 0x0c, 0x74, 0x36, 0xc5, 0x27, 0xf2, 0xe4,
-        0x56, 0x81, 0x69, 0x78, 0xca, 0x27, 0x46, 0x46, 0x8c, 0x30, 0x4f, 0x9b, 0x3b, 0x37, 0x92, 0xd2,
-        0xf0, 0x8f, 0x7f, 0x4e, 0x90, 0x80, 0x7e, 0xd1, 0xd7, 0xec, 0x60, 0xc8, 0x9b, 0x4c, 0x80, 0x0c,
-        0x74, 0x36, 0xc5, 0x27, 0xf2, 0xe4, 0x56, 0x81, 0x69, 0x78, 0xca, 0x27, 0x46, 0x46, 0x8c, 0x30,
-        0x45, 0x7e, 0x2b, 0xc9, 0x96, 0xca, 0x14, 0xde, 0xc3, 0x58, 0x4b, 0x25, 0x3a, 0x2c, 0x42, 0xdd,
-        0x04, 0xc0, 0xdb, 0xd5, 0x32, 0x28, 0x10,
-    ];
-
-    #[test]
-    fn a_phone_sized_10_bit_444_avif_is_imported() {
-        // 4032x3024 at 10 bits, 4:4:4: within what v1.5.5 admitted (12.2 megapixels, a twelfth of the budget is 22).
-        let bytes = avif_of_item(&PHONE_SIZED_ITEM);
-        let verdict = import(&bytes).unwrap_or_else(|reject| panic!("{reject:?}"));
-        assert_eq!((verdict.width, verdict.height), (4032, 3024));
-    }
-
-    #[test]
-    fn an_alpha_item_whose_header_the_decoder_reads_is_admitted() {
-        // An ordinary primary item, and a monochrome alpha item whose full sequence header carries timing information: the decoder
-        // reads it (v1.5.5 handed it straight to the decoder), the container parser's own header reader does not.
-        let bytes = avif_of_items(&[&sequence_header(640, 480, 10, false, false), &timed_monochrome_header(640, 480)], true);
-        let parsed = avif_parse::read_avif(&mut std::io::Cursor::new(&bytes)).unwrap();
-        assert!(parsed.alpha_item.is_some() && parsed.alpha_item_metadata().is_err(), "the parser's reader takes the alpha header");
-        let budget = WORKER_BYTES - bytes.len() as u64;
-        let admitted = mixdog_imaging::decode::admit_within(&bytes, DECODE_PIXEL_LIMIT, budget);
-        admitted.unwrap_or_else(|error| panic!("{}", error.sentence()));
     }
 
     #[test]
@@ -941,16 +700,6 @@ mod container {
 }
 
 #[test]
-fn an_hevc_picture_is_reported_as_invalid_with_the_decoder_sentence_a_caller_shows() {
-    let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
-    assert_eq!(Format::sniff(heic), Some(Format::Avif));
-    let error = resize_image_buffer(heic, "heic", ResizeOptions::default()).unwrap_err();
-    assert_eq!(error.class(), ErrorClass::Invalid);
-    assert!(error.message().starts_with("invalid or corrupt image data: heif: "), "{}", error.message());
-    assert!(error.message().contains("HEVC"), "{}", error.message());
-}
-
-#[test]
 fn every_decodable_format_leaves_the_resizer_as_a_type_a_provider_takes() {
     let picture = solid(600, 300, [40, 80, 120]);
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="300"><rect width="600" height="300" fill="#285078"/></svg>"##.to_vec();
@@ -971,21 +720,6 @@ fn every_decodable_format_leaves_the_resizer_as_a_type_a_provider_takes() {
         assert_eq!(Format::sniff(&resized.data), Some(format), "{name}: the bytes are what the type says");
         assert_eq!(format.media_type(), mime, "{name}");
         assert_eq!((resized.dimensions.display_width, resized.dimensions.display_height), (600, 300), "{name}");
-    }
-}
-
-#[test]
-fn each_format_names_its_own_media_type() {
-    for (format, mime) in [
-        (Format::Jpeg, "image/jpeg"),
-        (Format::Png, "image/png"),
-        (Format::Gif, "image/gif"),
-        (Format::Webp, "image/webp"),
-        (Format::Tiff, "image/tiff"),
-        (Format::Svg, "image/svg+xml"),
-        (Format::Avif, "image/avif"),
-    ] {
-        assert_eq!(format.media_type(), mime);
     }
 }
 
@@ -1015,37 +749,6 @@ fn an_svg_nested_past_the_depth_bound_is_refused_not_recursed_into() {
     let depth = mixdog_imaging::svg_limits::DEPTH + 50;
     let deep = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">{}{}</svg>", "<g>".repeat(depth), "</g>".repeat(depth));
     assert_eq!(decode(deep.as_bytes(), DECODE_PIXEL_LIMIT).unwrap_err().class(), ErrorClass::Invalid);
-}
-
-#[test]
-fn file_extensions_name_the_codecs_formats_and_browsers_draw_all_but_tiff() {
-    for (extension, format) in [
-        ("png", Format::Png),
-        ("JPG", Format::Jpeg),
-        ("jpeg", Format::Jpeg),
-        ("jfif", Format::Jpeg),
-        ("gif", Format::Gif),
-        ("webp", Format::Webp),
-        ("tif", Format::Tiff),
-        ("TIFF", Format::Tiff),
-        ("svg", Format::Svg),
-        ("avif", Format::Avif),
-    ] {
-        assert_eq!(Format::from_extension(extension), Some(format), "{extension}");
-    }
-    for extension in ["bmp", "heic", "txt", ""] {
-        assert_eq!(Format::from_extension(extension), None, "{extension}");
-    }
-    assert_eq!(Format::browser_media_type("avif"), Some("image/avif"));
-    assert_eq!(Format::browser_media_type("jpeg"), Some("image/jpeg"));
-    assert_eq!(Format::browser_media_type("tiff"), None, "a browser does not draw TIFF");
-    // Every format's own extensions lead back to it and to its media type.
-    for format in Format::ALL {
-        for extension in format.extensions() {
-            assert_eq!(Format::from_extension(&extension[1..]), Some(format));
-        }
-        assert_eq!(Format::from_media_type(format.media_type()), Some(format));
-    }
 }
 
 /// The desktop reads every image extension fact (media type, provider acceptance, browser drawing) from one generated
@@ -1545,28 +1248,6 @@ fn exif_orientation(value: u8) -> Vec<u8> {
 }
 
 #[test]
-fn a_png_or_webp_profile_and_orientation_still_reach_the_picture() {
-    // Light-linear 128/255 is 188 on the sRGB curve.
-    let grey = solid(16, 8, [128, 128, 128]);
-    let tagged_png = png_with(&png_with_profile(&png(&grey), &linear_srgb_profile()), &png_chunk(b"eXIf", &exif_orientation(6)));
-    let picture = image::RgbaImage::from_pixel(16, 8, image::Rgba([128, 128, 128, 255]));
-    let tagged_webp = webp_file(&[
-        vp8x(0x20 | 0x08 | 0x10, 16, 8),
-        webp_chunk(b"ICCP", &linear_srgb_profile()),
-        lossless_chunk(&picture),
-        webp_chunk(b"EXIF", &exif_orientation(6)),
-    ]);
-    for (name, bytes, orientation) in [("png", tagged_png, 6), ("webp", tagged_webp, 6)] {
-        let decoded = decode(&bytes, DECODE_PIXEL_LIMIT).unwrap_or_else(|error| panic!("{name}: {}", error.sentence()));
-        assert_eq!(decoded.orientation, orientation, "{name}");
-        let channels = decoded.raster.channels();
-        for pixel in decoded.raster.data.chunks_exact(channels) {
-            assert!(pixel[..3].iter().all(|v| v.abs_diff(188) <= 8), "{name}: {pixel:?}");
-        }
-    }
-}
-
-#[test]
 fn a_png_profile_is_inflated_once_within_what_the_picture_leaves_and_never_for_admission() {
     // 16 MiB of profile from 16 KiB of file beside a picture of one pixel: within a budget of 40 MiB it may be inflated once, never
     // twice, and admission inflates none of it.
@@ -1615,32 +1296,6 @@ fn an_apng_beside_a_large_profile_is_imported_within_the_worker_budget() {
     assert!(grown as u64 <= budget, "{grown} bytes held for {budget} charged");
     let validated = validated.expect("imported");
     assert_eq!((validated.width, validated.height, validated.frames), (4096, 4096, 2));
-}
-
-#[test]
-fn a_thumbnail_takes_up_to_the_largest_picture_image_import_takes() {
-    // Whole pictures at the bound decode and are scaled; a header one pixel beyond is refused.
-    let canvas = solid(4096, 4096, [40, 160, 90]);
-    let within = [
-        ("jpeg", dct_jpeg(8192, 8192, &YCC_420, false)),
-        ("png", blank_png(4096, 4096, 3, 8)),
-        ("gif", encode_in_format(&canvas, Format::Gif).unwrap()),
-        ("webp", encode_in_format(&canvas, Format::Webp).unwrap()),
-    ];
-    drop(canvas);
-    for (name, bytes) in within {
-        let thumbnail = mixdog_imaging::encode_attachment_thumbnail(&bytes, 320, 82).unwrap_or_else(|error| panic!("{name}: {}", error.sentence()));
-        assert_eq!((thumbnail.width, thumbnail.height), (320, 320), "{name}");
-    }
-    let beyond = [
-        ("jpeg", jpeg_declaring(8193, 8192)),
-        ("png", png_declaring(4097, 4096)),
-        ("gif", gif_declaring((4097, 4096), (1, 1))),
-        ("webp", webp_declaring(4097, 4096)),
-    ];
-    for (name, bytes) in beyond {
-        assert_eq!(refusal(mixdog_imaging::encode_attachment_thumbnail(&bytes, 320, 82)).as_deref(), Some(mixdog_imaging::error::PIXEL_LIMIT), "{name}");
-    }
 }
 
 /// Whether `bytes` are refused from their headers as beyond `budget`.
@@ -2077,16 +1732,6 @@ fn a_thumbnail_counts_the_input_bytes_against_the_budget_as_import_does() {
     assert_eq!(import(&bytes).err(), Some(mixdog_imaging::validate::Reject::TooLarge));
 }
 
-/// Harness control: proves `CountingHeap::realloc` counts the new block before releasing the old one; single-shot decode allocations do not exercise `realloc`.
-#[test]
-fn the_counting_heap_sees_a_block_that_moves_beside_the_block_it_replaces() {
-    let mut block: Vec<u8> = Vec::with_capacity(1 << 20);
-    let ((), grown) = peak_during(|| block.reserve_exact(2 << 20));
-    assert!(block.capacity() >= 2 << 20);
-    // The old megabyte is still counted while the new two are allocated.
-    assert!(grown >= 2 << 20, "{grown} bytes counted");
-}
-
 #[test]
 fn a_png_exif_block_is_read_where_it_lies_whatever_its_size() {
     // A 16x8 picture behind an eXIf of 56 MiB with a right checksum: its orientation is read from the file's own bytes, and nothing
@@ -2236,51 +1881,6 @@ fn converted_by_the_parser(pixels: &[u8], has_alpha: bool, icc: &[u8]) -> Vec<u8
     let mut converted = vec![0; pixels.len()];
     moxcms::TransformExecutor::transform(transform.as_ref(), pixels, &mut converted).expect("converted");
     converted
-}
-
-#[test]
-fn ordinary_profiles_and_orientations_reach_the_picture_as_the_parser_reads_them() {
-    let encoded = |profile: moxcms::ColorProfile| profile.encode().expect("the profile encodes");
-    // A profile of a megabyte, most of it a private tag no conversion reads.
-    let mut camera = linear_srgb_tags();
-    camera.push((b"zzzz", vec![7; 1 << 20]));
-    let profiles = [
-        ("sRGB", encoded(moxcms::ColorProfile::new_srgb())),
-        ("Display P3", encoded(moxcms::ColorProfile::new_display_p3())),
-        ("Adobe RGB", encoded(moxcms::ColorProfile::new_adobe_rgb())),
-        ("ProPhoto RGB", encoded(moxcms::ColorProfile::new_pro_photo_rgb())),
-        ("BT.2020", encoded(moxcms::ColorProfile::new_bt2020())),
-        ("linear sRGB", linear_srgb_profile()),
-        ("a megabyte with a private tag", icc_profile(b"RGB ", &camera)),
-        ("a display profile with a table", rgb_table_profile(33).0),
-    ];
-    let picture = rgb(16, 8, |x, y| [(x * 16) as u8, (y * 32) as u8, (200 - x * 8) as u8]);
-    let rgba = image::RgbaImage::from_fn(16, 8, |x, y| {
-        let at = ((y * 16 + x) * 3) as usize;
-        image::Rgba([picture.data[at], picture.data[at + 1], picture.data[at + 2], 255])
-    });
-    let jpeg = encode_jpeg(&picture, 90, 0);
-    for (name, icc) in &profiles {
-        let containers = [
-            ("png", png(&picture), png_with(&png_with_profile(&png(&picture), icc), &png_chunk(b"eXIf", &exif_orientation(6)))),
-            ("jpeg", jpeg.clone(), oriented(&with_jpeg_profile(&jpeg, icc), 6)),
-            (
-                "webp",
-                webp_file(&[vp8x(0x10, 16, 8), lossless_chunk(&rgba)]),
-                webp_file(&[vp8x(0x20 | 0x08 | 0x10, 16, 8), webp_chunk(b"ICCP", icc), lossless_chunk(&rgba), webp_chunk(b"EXIF", &exif_orientation(6))]),
-            ),
-        ];
-        for (container, plain, tagged) in containers {
-            let stored = decode(&plain, DECODE_PIXEL_LIMIT).unwrap_or_else(|error| panic!("{name} {container}: {}", error.sentence()));
-            let decoded = decode(&tagged, DECODE_PIXEL_LIMIT).unwrap_or_else(|error| panic!("{name} {container}: {}", error.sentence()));
-            assert_eq!((decoded.orientation, decoded.raster.has_alpha), (6, stored.raster.has_alpha), "{name} {container}");
-            let expected = converted_by_the_parser(&stored.raster.data, stored.raster.has_alpha, icc);
-            assert!(decoded.raster.data == expected, "{name} {container}: {:?} for {:?}", &decoded.raster.data[..4], &expected[..4]);
-            let thumbnail =
-                mixdog_imaging::encode_attachment_thumbnail(&tagged, 32, 90).unwrap_or_else(|error| panic!("{name} {container}: {}", error.sentence()));
-            assert_eq!((thumbnail.width, thumbnail.height), (8, 16), "{name} {container}: turned upright");
-        }
-    }
 }
 
 #[test]

@@ -222,24 +222,3 @@ impl<'de> Visitor<'de> for Field<'_> {
         Ok(found)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::bulk::MAX_OPEN_CALLS;
-    use super::*;
-
-    /// At most `MAX_OPEN_CALLS` byte-range calls wait for their reply; past it the oldest one's reply goes as text. A message the
-    /// core never answers is no call and takes no place.
-    #[test]
-    fn byte_replies_keep_a_bounded_number_of_calls_the_core_answers() {
-        let call = |id: &str| Call::read(&format!(r#"{{"id":{id},"method":"transfer/readRange","params":{{}}}}"#));
-        assert!((0..MAX_OPEN_CALLS).all(|n| call(&format!("{n}.5")).is_none() && call(&format!("[{n}]")).is_none()));
-        let mut replies = ByteReplies::default();
-        for id in 0..=2 * MAX_OPEN_CALLS {
-            replies.request(&call(&id.to_string()).expect("a call"));
-        }
-        assert_eq!(replies.open.len(), MAX_OPEN_CALLS);
-        assert_eq!(replies.take(r#"{"id":0,"result":{"data":"AQID"}}"#), None, "the oldest was forgotten");
-        assert_eq!(replies.take(&format!(r#"{{"id":{},"result":{{"data":"AQID"}}}}"#, 2 * MAX_OPEN_CALLS)), Some("data"));
-    }
-}

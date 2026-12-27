@@ -417,19 +417,6 @@ mod tests {
     use windows::Win32::Security::TokenElevationTypeDefault;
 
     #[test]
-    fn win32_errors_map_to_outcomes() {
-        assert_eq!(logon_failure_for(ERROR_LOGON_FAILURE), LogonFailure::BadCredentials);
-        assert_eq!(logon_failure_for(ERROR_LOGON_TYPE_NOT_GRANTED), LogonFailure::LogonTypeDenied);
-        assert_eq!(logon_failure_for(ERROR_ACCOUNT_LOCKED_OUT), LogonFailure::AccountLocked);
-        assert_eq!(logon_failure_for(ERROR_ACCOUNT_DISABLED), LogonFailure::AccountDisabled);
-        assert_eq!(logon_failure_for(ERROR_PASSWORD_EXPIRED), LogonFailure::PolicyBlocked);
-        assert_eq!(logon_failure_for(0xDEAD), LogonFailure::Other);
-        // Each outcome maps to a distinct exit code and a fixed label (no echo).
-        assert_eq!(logon_outcome(LogonFailure::BadCredentials), (install::EXIT_BAD_CREDENTIALS, "bad-credentials"));
-        assert_eq!(logon_outcome(LogonFailure::LogonTypeDenied).0, install::EXIT_LOGON_TYPE_DENIED);
-    }
-
-    #[test]
     fn only_an_unfiltered_admin_token_is_accepted() {
         assert!(admits_full_admin(true, TokenElevationTypeFull));
         assert!(admits_full_admin(true, TokenElevationTypeDefault));

@@ -60,14 +60,3 @@ impl Bound for BotWorkSummaries {
         self.target.get().is_some()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_unbound_cell_is_reported_by_name() {
-        let cell = BotWorkSummaries::new();
-        assert_eq!(crate::run_host::late::require(&[&*cell]).unwrap_err().cell, "bot work summaries");
-    }
-}

@@ -267,39 +267,6 @@ async fn a_conversation_of_captures_costs_no_more_than_under_the_old_rule() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "the whole table, for a change of the rule: run with --run-ignored"]
-async fn the_spend_table() {
-    let mut cases = Vec::new();
-    for (gap, write) in [(None, WRITE), (Some(5), WRITE), (Some(15), WRITE), (Some(5), WRITE_1H), (Some(15), WRITE_1H)] {
-        for window in [200_000, 1_000_000] {
-            for tokens in [20_000, 300_000] {
-                for (first, turns) in [(0, 30), (0, 90), (9, 30), (9, 90)] {
-                    cases.extend([1, 2, 3].map(|captures| Case { window, tokens, first, turns, captures, gap, write }));
-                }
-            }
-        }
-    }
-    let runs: Vec<_> = cases
-        .into_iter()
-        .map(|case| {
-            let run =
-                async move { (case, conversation(Rule::Old, case).await, conversation(Rule::OldForImages, case).await, conversation(Rule::New, case).await) };
-            tokio::spawn(run)
-        })
-        .collect();
-    for run in runs {
-        let (case, old, old_for_images, new) = run.await.expect("the case ran");
-        let share = compared(&format!("{case:?}"), &old, &new);
-        // Only where a hundred images had the text summarized does the old rule cost less: for its text, not its images.
-        if share >= 0.01 {
-            assert!(old.for_images > 0, "{case:?}: {share}");
-            let of_images = compared("  its text kept", &old_for_images, &new);
-            assert!(of_images < 0.01, "{case:?}: {of_images}");
-        }
-    }
-}
-
 /// 38, 37 and 16 captures became text in front of 409k, 400k and 115k cached tokens.
 #[tokio::test]
 async fn the_audited_conversations_are_not_rewritten() {

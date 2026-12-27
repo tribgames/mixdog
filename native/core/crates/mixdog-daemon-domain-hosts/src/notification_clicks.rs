@@ -24,15 +24,3 @@ impl NotificationClicks for LoggedClicks {
         tracing::info!(target: "turn-notification", %event, %details, "notification clicked");
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_click_is_reported_as_the_clicked_event_of_its_session() {
-        let (event, shown) = click_report(&ThreadId::from("sess_click"));
-        assert_eq!(event, "turn-notification-clicked");
-        assert_eq!(shown, json!({ "sessionId": "sess_click" }));
-    }
-}

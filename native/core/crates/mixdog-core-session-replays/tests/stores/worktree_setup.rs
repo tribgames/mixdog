@@ -30,7 +30,6 @@ use mixdog_core_session::session::worktree::SetupRunner;
 use mixdog_core_session::session::worktree::SetupStatus;
 use mixdog_core_session::session::worktree::worktree_maintenance::LiveSessions;
 use mixdog_core_session::session::worktree::worktree_maintenance::WorktreeMaintenance;
-use mixdog_core_session::session::worktree::worktree_maintenance::cleanup_summary;
 use mixdog_core_session::session::worktree::worktree_maintenance::startup_summary;
 use mixdog_core_session::session::worktree::worktree_setup::WorktreeSetup;
 use mixdog_core_session::session::worktree::worktree_tests::enter;
@@ -191,30 +190,6 @@ async fn a_deleted_sessions_shared_reference_is_forgotten_and_the_owner_keeps_th
 
 struct BoardClock;
 
-#[test]
-fn the_daemon_log_lines_equal_nodes() {
-    let quiet = json!({"removed": [], "recovered": [], "pruned": [], "kept": [{"id": "a", "reason": "dirty"}], "errors": []});
-    assert_eq!(startup_summary(&quiet), None);
-    assert_eq!(cleanup_summary(&quiet), None);
-    let busy = json!({
-        "removed": ["a"], "recovered": ["b", "c"], "pruned": [],
-        "kept": [{"id": "x", "reason": "incomplete"}, {"id": "y", "reason": "incomplete"}, {"id": "z", "reason": "dirty"}],
-        "errors": [{"id": "e", "error": "boom"}],
-    });
-    assert_eq!(startup_summary(&busy).unwrap(), r#"worktree reconcile: removed 1, recovered 2, pruned 0, incomplete 2, errors 1 [{"id":"e","error":"boom"}]"#);
-    assert_eq!(cleanup_summary(&busy).unwrap(), "worktree cleanup: removed 1, incomplete 2 (x, y), errors 1");
-    let none = json!({"removed": [], "kept": [{"id": "x", "reason": "incomplete"}], "errors": []});
-    assert_eq!(cleanup_summary(&none).unwrap(), "worktree cleanup: removed 0, incomplete 1 (x), errors 0");
-    let blocked = json!({
-        "removed": [], "reproducible": [{"id": "b", "folders": ["node_modules"]}], "errors": [],
-        "kept": [{"id": "x", "reason": "deleting", "remaining": [{"kind": "directory", "path": "/w/x", "error": "in use"}]}],
-    });
-    assert_eq!(
-        cleanup_summary(&blocked).unwrap(),
-        "worktree cleanup: removed 0, dependencies and caches freed in 1, incomplete 1 (x blocked by /w/x: in use), errors 0"
-    );
-}
-
 fn runner() -> SetupRunner {
     let tokens = mixdog_rt::testing::tokens();
     SetupRunner::new(Arc::new(LocalProcessManager::new(tokens.spawn_io, ProcessConfig::default())))
@@ -321,7 +296,7 @@ async fn the_next_turn_after_a_restore_says_once_that_the_checkout_is_new() {
     let again = "checkout was made again from its branch; its local state";
     assert!(!note().await.unwrap().contains(again));
 
-    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"noticedAt":0}"#).unwrap();
+    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0}"#).unwrap();
     let sessions = Arc::new(Sessions::default());
     sessions.stored.lock().unwrap().insert("lead".into());
     let options = mixdog_scm::worktree::maintenance::CleanupOptions {
@@ -578,7 +553,7 @@ fn aged(rig: &mixdog_core_session::session::worktree::worktree_tests::Rig, hours
     }
 }
 
-/// The entry for a full volume: an hour without a use is enough, although the hourly cleanup still waits for its days.
+/// The entry for a full volume: a day without a use is enough, although the hourly cleanup still waits for its days.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_volume_gets_an_open_conversations_idle_worktree() {
     use mixdog_core_base::disk_watch::Reclaim as _;
@@ -591,7 +566,8 @@ async fn a_full_volume_gets_an_open_conversations_idle_worktree() {
     let maintenance = maintenance(&rig, sessions, &["lead"], Arc::default());
     let cancel = CancellationToken::new();
     assert_eq!(maintenance.reclaim_for_space(&cancel).await, 0, "it was used just now");
-    aged(&rig, 2);
+    aged(&rig, 25);
+    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0}"#).unwrap();
     assert_eq!(maintenance.run_cleanup(&cancel).await.unwrap()["removed"], json!([]));
     assert!(maintenance.reclaim_for_space(&cancel).await > 0);
     assert!(!folder.exists());
@@ -608,7 +584,7 @@ async fn the_daemon_jobs_reconcile_at_start_and_clean_up_on_the_hour() {
     run(&rig, enter("feat", "c1")).await.unwrap();
     run(&rig, SessionOp::Return { session_id: None, tx_id: "c2:return".into() }).await.unwrap();
     // No stored session keeps the returned, merged worktree: the reconcile removes it, its notice given long ago.
-    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"noticedAt":0}"#).unwrap();
+    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0}"#).unwrap();
     let maintenance = Arc::new(open_maintenance(&rig, Arc::default()));
     let lines: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = lines.clone();

@@ -9,6 +9,7 @@ const MODE_VERB_KEYS: Record<string, string> = {
   compacting: 'Compacting conversation',
   'auto-clear': 'Auto-clearing conversation',
   resuming: 'Resuming conversation',
+  'worktree-setup': 'Installing dependencies',
   'task-wait': 'Waiting for tasks',
 };
 

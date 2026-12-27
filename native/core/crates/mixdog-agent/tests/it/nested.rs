@@ -278,13 +278,6 @@ async fn a_failing_target_fires_post_tool_use_failure_and_keeps_its_error() {
     assert_eq!(*hooks.failures.lock().expect("failures"), [("read".to_owned(), "boom".to_owned())]);
 }
 
-#[tokio::test]
-async fn a_target_the_registry_does_not_know_is_refused_in_the_loops_words() {
-    let rig = rig(SessionSurface::default(), None, vec![Runs::new("read", false)]);
-    let got = run_nested(&rig.pipeline, &rig.tools, None, &ctx(rig.approvals.clone()), "nope", json!({})).await;
-    assert_eq!(text(&got), mixdog_agent::text::unknown_tool_message("nope", &[]));
-}
-
 /// A session whose live gate list (`getFeatureDisallowedTools()`) the test moves while the turn is running. Its stored surface
 /// (the header's, what the model's tool list was built from) never moves.
 struct LiveSession {

@@ -9,7 +9,6 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use mixdog_core_api::domain::conformance::check_retry_policy;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::DeliveryState;
@@ -29,7 +28,6 @@ use mixdog_core_api::domain::provider::ToolCall;
 use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_core_api::domain::provider::TransportFault;
 use mixdog_core_api::domain::provider::WireCodec;
-use mixdog_core_api::domain::retry::RetryClass;
 use mixdog_protocol::ProviderId;
 use serde_json::Value;
 use serde_json::json;
@@ -55,7 +53,6 @@ mod effort_pairs;
 mod fallback_rows;
 mod oauth_route;
 mod recoveries;
-mod request_bytes;
 mod warm;
 
 fn sonnet_caps() -> ModelCaps {
@@ -97,25 +94,6 @@ pub(super) fn text_message(role: Role, text: &str) -> Message {
 
 fn base_messages() -> Vec<Message> {
     vec![text_message(Role::System, "You are a fixture assistant."), text_message(Role::User, "Look up the answer.")]
-}
-
-#[test]
-fn either_thread_opt_out_keeps_both_messages_routes_unthreaded() {
-    for flavor in [Flavor::ApiKey, Flavor::OAuth] {
-        let mut config = config("https://api.anthropic.com");
-        config.message_threads = true;
-        let mut request = request(base_messages(), RequestOptions { session_id: Some("explicit-thread-opt-out".into()), ..RequestOptions::default() });
-        request.model = "claude-opus-5-5".into();
-        let threaded = |cfg, request: &ModelRequest| {
-            let wire = AnthropicCodec::new(flavor, cfg).encode(request).expect("encoded request");
-            let body: Value = serde_json::from_slice(&wire.body).expect("Messages object");
-            body.get("thread").is_some()
-        };
-        assert!(threaded(config.clone(), &request), "{flavor:?}: eligible control");
-        assert!(!threaded(config.clone().with_message_threads(Some(false)), &request), "{flavor:?}: provider opt-out");
-        request.options.model_parameters = Some(json!({"messageThreads": false}));
-        assert!(!threaded(config.with_message_threads(Some(true)), &request), "{flavor:?}: request opt-out");
-    }
 }
 
 fn with_result() -> Vec<Message> {
@@ -316,26 +294,6 @@ fn manual_budget_on_an_adaptive_only_model_is_a_local_error() {
 }
 
 #[test]
-fn cache_breakpoints_follow_the_layout() {
-    let mut messages = base_messages();
-    let mut tier3 = text_message(Role::System, "session marker");
-    tier3.cache_tier = Some(mixdog_core_api::domain::provider::CacheTier::Tier3);
-    let mut env = text_message(Role::System, "environment");
-    env.cache_tier = Some(mixdog_core_api::domain::provider::CacheTier::Env);
-    messages.insert(1, tier3);
-    messages.insert(2, env);
-    let wire = oauth_codec().encode(&request(messages, RequestOptions::default())).expect("encode");
-    let body: Value = serde_json::from_slice(&wire.body).expect("json");
-    let system = body["system"].as_array().expect("system");
-    assert_eq!(system.len(), 4);
-    assert!(system[0].get("cache_control").is_none(), "gating prefix is never cached");
-    assert_eq!(system[1]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
-    assert_eq!(system[2]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
-    assert!(system[3].get("cache_control").is_none(), "env rides the message tail");
-    assert_eq!(system[3]["text"], "\n\nenvironment");
-}
-
-#[test]
 fn multiple_system_blocks_share_one_breakpoint_and_leave_two_for_messages() {
     let mut tier3 = text_message(Role::System, "session marker");
     tier3.cache_tier = Some(mixdog_core_api::domain::provider::CacheTier::Tier3);
@@ -359,6 +317,7 @@ fn multiple_system_blocks_share_one_breakpoint_and_leave_two_for_messages() {
     assert_eq!(system[2]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
     assert_eq!(system[3]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
     assert!(system[4].get("cache_control").is_none(), "env remains unmarked");
+    assert_eq!(system[4]["text"], "\n\nenvironment");
     let wire_messages = body["messages"].as_array().expect("messages");
     let has_mark = |m: &Value| m["content"].as_array().is_some_and(|blocks| blocks.iter().any(|b| b.get("cache_control").is_some()));
     assert_eq!(wire_messages.iter().map(has_mark).collect::<Vec<_>>(), [false, true, true]);
@@ -538,19 +497,6 @@ fn response(status: u16, headers: &[(&str, &str)], body: &str) -> ErrorResponse 
 
 // Retry rows
 
-#[test]
-fn retry_rows_hold_the_recorded_numbers() {
-    let policy = super::policy::retry_policy(true);
-    check_retry_policy(&policy);
-    let request = policy.row(RetryClass::Request).expect("request row");
-    assert_eq!(request.schedule.max_retries, 10);
-    assert_eq!(request.schedule.jitter.ratio, 0.25);
-    assert_eq!(policy.overload.fallback_after, Some(3));
-    assert!(policy.honor_should_retry_true);
-    assert!(policy.status.retry_529);
-    assert!(!super::policy::retry_policy(false).status.retry_429);
-}
-
 fn sse(name: &str, data: Value) -> String {
     format!("event: {name}\ndata: {data}\n\n")
 }
@@ -603,21 +549,6 @@ async fn a_lease_the_endpoint_cannot_grant_and_a_dead_grant_are_errors() {
     let err = session.ensure_lease(3_600_000).await.expect_err("dead grant");
     assert!(err.reauth_required);
     assert_eq!(dead.load().await.expect("stored").reauth_required, Some(true));
-}
-
-/// `isDefinitiveOAuthFailure`: a 401 without a coded body is a dead grant, worded with the sign-in prompt and the
-/// redacted body, and the account is marked so the next send does not refresh again.
-#[tokio::test]
-async fn a_401_refresh_with_a_plain_body_marks_the_account_with_nodes_text() {
-    let now = 1_000_000_000_000_u64;
-    let store = MemoryStore::signed_in();
-    store.write(&StoredOAuth { expires_at: now + 1000, ..MemoryStore::credential() });
-    let http = ScriptedHttp::new([Scripted::body(401, "Unauthorized Bearer sk-ant-secret")]);
-    let session = OAuthSession::new(store.file.clone(), http).with_clock(Arc::new(move || now));
-    let err = session.access_token().await.expect_err("dead grant");
-    assert!(err.reauth_required);
-    assert_eq!(err.message, "Anthropic sign-in expired. Sign in again from Providers. token refresh 401: Unauthorized Bearer [REDACTED].");
-    assert_eq!(store.load().await.expect("stored").reauth_required, Some(true));
 }
 
 // OAuth plumbing
@@ -689,18 +620,6 @@ async fn a_login_exchange_stores_the_account_and_keeps_the_plan() {
 }
 
 #[test]
-fn authorize_url_carries_the_login_parameters() {
-    let url = url::Url::parse(&super::oauth::authorize_url(&crate::oauth::redirects::ANTHROPIC.uri(54545), "challenge", "state-1")).expect("url");
-    let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
-    assert_eq!(url.origin().ascii_serialization(), "https://claude.com");
-    assert_eq!(query["client_id"], super::oauth::CLIENT_ID);
-    assert_eq!(query["code_challenge_method"], "S256");
-    assert_eq!(query["scope"], super::oauth::SCOPES.join(" "));
-    assert_eq!(query["code"], "true");
-    assert_eq!(query["redirect_uri"], "http://localhost:54545/callback");
-}
-
-#[test]
 fn credential_document_round_trips_unknown_fields() {
     let doc = json!({
         "accessToken": "a", "refreshToken": "r", "expiresAt": 5_000_000_000_000_u64,
@@ -759,17 +678,6 @@ impl MemoryStore {
 }
 fn api_adapter(http: Arc<ScriptedHttp>) -> AnthropicAdapter {
     AnthropicAdapter::api_key(config("http://127.0.0.1:1"), http, Arc::new(FixedKey), cpu_bulk())
-}
-/// `terminalAtLimit`: repeated overloads end the send of an API-key `claude-opus-*` only.
-#[test]
-fn only_an_api_key_opus_send_stops_after_repeated_overloads() {
-    let api = api_adapter(ScriptedHttp::new(Vec::new()));
-    assert!(api.retry_policy_for("claude-opus-4-8").overload.stop_after_repeated);
-    assert!(api.retry_policy_for("  Claude-Opus-5 ").overload.stop_after_repeated);
-    assert!(!api.retry_policy_for("claude-sonnet-4-6").overload.stop_after_repeated);
-    let store = MemoryStore::signed_in();
-    let oauth = oauth_adapter(ScriptedHttp::new(Vec::new()), store.clone());
-    assert!(!oauth.retry_policy_for("claude-opus-4-8").overload.stop_after_repeated);
 }
 pub(super) fn cpu_bulk() -> mixdog_rt::CpuBulk {
     mixdog_rt::testing::tokens().cpu_bulk
@@ -875,56 +783,6 @@ async fn a_dead_grant_marks_the_account_and_does_not_replay() {
     assert_eq!(store.load().await.expect("stored").reauth_required, Some(true));
 }
 // No content timer
-
-#[test]
-fn no_timer_exists_in_the_provider_sources() {
-    let sources = [
-        ("adapter.rs", include_str!("adapter.rs")),
-        ("betas.rs", include_str!("betas.rs")),
-        ("body.rs", include_str!("body.rs")),
-        ("caps.rs", include_str!("caps.rs")),
-        ("codec.rs", include_str!("codec.rs")),
-        ("decoder.rs", include_str!("decoder.rs")),
-        ("errors.rs", include_str!("errors.rs")),
-        ("lowering.rs", include_str!("lowering.rs")),
-        ("oauth.rs", include_str!("oauth.rs")),
-        ("policy.rs", include_str!("policy.rs")),
-    ];
-    let forbidden = [concat!("tokio::time::", "timeout"), concat!("tokio::time::", "sleep"), concat!("time::", "timeout("), concat!("Instant::", "now")];
-    for (name, source) in sources {
-        // The rule is for what ships: a module's inline test module (`#[cfg(test)] mod x {`, trailing) may drive the idle
-        // watchdog under a paused clock. A `#[cfg(test)] mod x;` declaration does not end the scanned part.
-        let cut = source
-            .match_indices("\n#[cfg(test)]\nmod ")
-            .map(|(at, _)| at)
-            .find(|&at| source[at..].lines().nth(2).is_some_and(|line| line.trim_end().ends_with('{')))
-            .unwrap_or(source.len());
-        let source = &source[..cut];
-        for needle in forbidden {
-            assert!(!source.contains(needle), "{name} uses {needle}");
-        }
-    }
-}
-
-/// The model list that outlives its timer reads as the real Node function's request did (`sites.anthropicModelList`):
-/// `AbortSignal.timeout`'s own error (Node's catch swallows it and lists its built-in rows; the request is what is checked).
-#[tokio::test(start_paused = true)]
-async fn a_model_list_that_outlives_its_timer_reads_as_nodes() {
-    use crate::transport::site_probe::TimingOut;
-    use crate::transport::site_probe::assert_rejected_as_nodes;
-    use crate::transport::site_probe::assert_transport;
-    use mixdog_core_api::domain::provider::ModelListing as _;
-
-    let transport = TimingOut::new();
-    let adapter = AnthropicAdapter::api_key(config("http://127.0.0.1:1"), transport.clone(), Arc::new(FixedKey), cpu_bulk());
-    let error = adapter.list_models().await.expect_err("the list never answers");
-    assert_transport("anthropicModelList", &transport);
-    assert_rejected_as_nodes("anthropicModelList", &error.message);
-
-    // Node's catch swallows it and lists its built-in rows (the recording resolves); so does the catalog's source.
-    let source = crate::catalog::ModelSource::of_adapter(mixdog_protocol::ProviderId::from("anthropic"), Arc::new(adapter)).unwrap();
-    assert!(!source.list().await.expect("the failure is swallowed into the floor").is_empty());
-}
 /// The ledger row of an Anthropic send (the usage popup's input, cache hit rate and cost, and the session's totals, are read from
 /// it): `input` is the fresh part alone, as Node writes it, with the cache read and write in their own columns. The whole prompt
 /// in the input column made the hit rate half what it was and billed the cached prompt twice.

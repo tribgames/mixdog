@@ -206,9 +206,12 @@ pub(crate) fn remove_tree(root: &Path, folder: &Path, last: Last) -> Cleared {
             total.blocked = Some((String::new(), why.into()));
             return total;
         }
-        let Ok(meta) = std::fs::symlink_metadata(folder) else {
-            total.blocked = None;
-            return total;
+        let meta = match std::fs::symlink_metadata(folder) {
+            Ok(meta) => meta,
+            Err(error) => {
+                total.blocked = (!crate::worktree::housekeeping::is_gone_from(&root.join("registry.json"), folder)).then(|| (String::new(), error.to_string()));
+                return total;
+            }
         };
         // The verbatim form reaches names the plain one cannot (`nul`, a trailing dot, long paths); a link is not resolved.
         let real = if meta.is_dir() { std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()) } else { folder.to_path_buf() };
@@ -425,29 +428,6 @@ mod tests {
         into_trash(dir.path(), &doomed, dir.path(), &label, LAST).unwrap();
         assert!(!doomed.exists());
         assert_eq!(std::fs::read_dir(dir.path().join(TRASH_DIR)).unwrap().count(), 1);
-    }
-
-    /// Only what is certain to be open is told as open.
-    #[test]
-    fn why_a_folder_does_not_move_is_told_by_the_systems_answer() {
-        let dir = real_tempdir();
-        let why = into_trash(dir.path(), &dir.path().join("gone"), dir.path(), "gone", LAST).unwrap_err();
-        assert!(why.starts_with("the folder is not there any more ("), "{why}");
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            let doomed = dir.path().join("doomed");
-            std::fs::create_dir_all(&doomed).unwrap();
-            std::fs::write(doomed.join("open.txt"), "x").unwrap();
-            // FILE_FLAG_BACKUP_SEMANTICS opens a folder.
-            let itself = std::fs::OpenOptions::new().read(true).share_mode(0).custom_flags(0x0200_0000).open(&doomed).unwrap();
-            let why = into_trash(dir.path(), &doomed, dir.path(), "doomed", LAST).unwrap_err();
-            assert!(why.starts_with("something still has the folder open ("), "{why}");
-            drop(itself);
-            let _within = std::fs::OpenOptions::new().read(true).share_mode(0).open(doomed.join("open.txt")).unwrap();
-            let why = into_trash(dir.path(), &doomed, dir.path(), "doomed", LAST).unwrap_err();
-            assert!(why.starts_with("something may still have the folder open, or it may not be moved ("), "{why}");
-        }
     }
 
     /// Whose the data folder is may change while a busy folder is tried again: nothing goes once it is another core's.

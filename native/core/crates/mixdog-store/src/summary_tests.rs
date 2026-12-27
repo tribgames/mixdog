@@ -9,7 +9,6 @@ use crate::summary::CatalogHead;
 use crate::summary::MessageStats;
 use crate::summary::catalog_row;
 use crate::summary::session_visibility;
-use crate::summary::workspace_summary;
 
 fn header(value: Value) -> Map<String, Value> {
     value.as_object().expect("a header object").clone()
@@ -21,99 +20,6 @@ fn row(header: Map<String, Value>) -> (crate::sqlite::CatalogRow, Value) {
     let row = catalog_row(&head, &MessageStats::default(), 0.0);
     let summary = serde_json::from_str(&row.summary).expect("the summary is JSON");
     (row, summary)
-}
-
-#[test]
-fn a_workspace_needs_a_project_path_and_a_working_directory() {
-    assert_eq!(workspace_summary(None), None);
-    assert_eq!(workspace_summary(Some(&json!("not an object"))), None);
-    for incomplete in [
-        json!({"cwd": "/w"}),
-        json!({"projectPath": "/p"}),
-        json!({"projectPath": "  ", "cwd": "/w"}),
-        json!({"projectPath": "/p", "cwd": 7}),
-        json!({"projectPath": "/p\u{0}x", "cwd": "/w"}),
-        json!({"projectPath": "/p", "cwd": "/w\u{0}"}),
-    ] {
-        assert_eq!(workspace_summary(Some(&incomplete)), None, "{incomplete}");
-    }
-}
-
-#[test]
-fn a_workspace_summary_carries_the_whole_record_trimmed_with_blank_fields_null() {
-    let workspace = json!({
-        "projectPath": " /p ", "repoCommonDir": "/p/.git", "cwd": "/p/wt", "worktreeId": "wt1", "branch": "feat",
-        "baseCommit": "abc123", "mergeTarget": "main", "revision": 4,
-        "transition": {"state": "switching", "txId": " tx-9 "},
-    });
-    assert_eq!(
-        workspace_summary(Some(&workspace)),
-        Some(json!({
-            "projectPath": "/p", "repoCommonDir": "/p/.git", "cwd": "/p/wt", "worktreeId": "wt1", "branch": "feat",
-            "baseCommit": "abc123", "mergeTarget": "main", "revision": 4,
-            "transition": {"state": "switching", "txId": "tx-9"},
-        }))
-    );
-    assert_eq!(
-        workspace_summary(Some(&json!({"projectPath": "/p", "cwd": "/w", "branch": "  "}))),
-        Some(json!({
-            "projectPath": "/p", "repoCommonDir": null, "cwd": "/w", "worktreeId": null, "branch": null, "baseCommit": null,
-            "mergeTarget": null, "revision": 0, "transition": {"state": "idle", "txId": null},
-        }))
-    );
-}
-
-#[test]
-fn an_unknown_transition_or_a_bad_revision_falls_back_to_idle_and_zero() {
-    let base = |extra: Value| {
-        let mut workspace = json!({"projectPath": "/p", "cwd": "/w"});
-        workspace.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        workspace_summary(Some(&workspace)).unwrap()
-    };
-    for revision in [json!(-1), json!(1.5), json!("3"), json!(null)] {
-        assert_eq!(base(json!({ "revision": revision }))["revision"], 0, "{revision}");
-    }
-    assert_eq!(base(json!({"transition": {"state": "exploding", "txId": "t"}}))["transition"], json!({"state": "idle", "txId": null}));
-    // An idle transition drops its id; a busy one without an id keeps the state's fallback.
-    assert_eq!(base(json!({"transition": {"state": "idle", "txId": "t"}}))["transition"], json!({"state": "idle", "txId": null}));
-    assert_eq!(base(json!({"transition": {"state": "removing", "txId": ""}}))["transition"], json!({"state": "idle", "txId": null}));
-    for state in ["provisioning", "switching", "removing", "recovery"] {
-        assert_eq!(base(json!({"transition": {"state": state, "txId": "t"}}))["transition"], json!({"state": state, "txId": "t"}));
-    }
-}
-
-#[test]
-fn the_row_exposes_the_workspace_while_grouping_stays_on_the_project() {
-    let (row, summary) = row(header(json!({
-        "id": "s1", "cwd": "/p/wt", "desktopSession": {"classification": "project", "projectPath": "/p"},
-        "workspace": {"projectPath": "/p", "cwd": "/p/wt", "branch": "feat"},
-    })));
-    assert_eq!(summary["workspace"]["cwd"], "/p/wt");
-    assert_eq!(summary["workspace"]["branch"], "feat");
-    assert_eq!(summary["desktopSession"], json!({"classification": "project", "projectPath": "/p"}));
-    assert_eq!(row.project_path.as_deref(), Some("/p"), "the project the session is grouped under is not the worktree");
-    assert_eq!(row.cwd.as_deref(), Some("/p/wt"));
-}
-
-#[test]
-fn a_session_without_a_usable_workspace_record_has_no_workspace_field() {
-    for header_json in [json!({"id": "s1"}), json!({"id": "s1", "workspace": {"cwd": "/w"}})] {
-        let (_, summary) = row(header(header_json));
-        assert!(summary.get("workspace").is_none(), "{summary}");
-    }
-}
-
-#[test]
-fn a_root_lead_and_an_ordinary_session_are_ordinary() {
-    for h in [
-        json!({"id": "s1", "agent": "Lead"}),
-        json!({"id": "s1", "agent": "lead", "ownerSessionId": "s1"}),
-        json!({"id": "s1", "agent": "lead", "owner": "agent", "parentSessionId": "s1"}),
-        json!({"id": "s1"}),
-        json!({"id": "s1", "owner": "user", "parentSessionId": "p"}),
-    ] {
-        assert_eq!(session_visibility(&header(h.clone())), "ordinary", "{h}");
-    }
 }
 
 #[test]

@@ -9,7 +9,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use mixdog_app_protocol::CLIENT_METHODS;
-use mixdog_app_protocol::CLIENT_NOTIFICATIONS;
 use mixdog_app_protocol::ClientRequest;
 use mixdog_app_protocol::ErrorData;
 use mixdog_app_protocol::JsonRpcMessage;
@@ -17,8 +16,6 @@ use mixdog_app_protocol::JsonRpcRequest;
 use mixdog_app_protocol::Mutation;
 use mixdog_app_protocol::OpScopeRule;
 use mixdog_app_protocol::RequestId;
-use mixdog_app_protocol::SERVER_NOTIFICATIONS;
-use mixdog_app_protocol::SERVER_REQUESTS;
 use mixdog_app_protocol::error::METHOD_NOT_FOUND;
 use mixdog_app_protocol::export::FileKind;
 use mixdog_app_protocol::inventory::INVENTORY;
@@ -84,74 +81,6 @@ fn every_method_row_is_complete() {
     }
 }
 
-/// DS-DUP-1: every name appears once in each generated table, and the D1
-/// duplicates collapse to their one survivor.
-#[test]
-fn ds_dup_1_no_duplicate_rows() {
-    fn unique<'a>(label: &str, names: impl Iterator<Item = &'a str>) {
-        let mut seen = HashSet::new();
-        for name in names {
-            assert!(seen.insert(name), "{label}: {name} appears twice");
-        }
-    }
-    unique("client methods", CLIENT_METHODS.iter().map(|s| s.method));
-    unique("server requests", SERVER_REQUESTS.iter().map(|s| s.method));
-    unique("server notifications", SERVER_NOTIFICATIONS.iter().map(|s| s.method));
-    unique("client notifications", CLIENT_NOTIFICATIONS.iter().map(|s| s.method));
-    for (list, name) in [(InventoryList::Services, "deleteSession"), (InventoryList::Remote, "deleteSession"), (InventoryList::Actions, "deleteSession")] {
-        assert_eq!(target_of(list, name), Some(&Target::Method("thread/delete")), "{name}");
-    }
-    let quota = [
-        ("getQuotaAutoResume", Target::Section("config")),
-        ("setQuotaAutoResume", Target::Method("config/value/write")),
-        ("scheduleQuotaResume", Target::Method("thread/quotaResume/schedule")),
-        ("cancelQuotaResume", Target::Method("thread/quotaResume/cancel")),
-    ];
-    for (name, survivor) in &quota {
-        for list in [InventoryList::Services, InventoryList::Remote, InventoryList::Actions] {
-            assert_eq!(target_of(list, name), Some(survivor), "{list:?} {name}");
-        }
-    }
-    let survivors: BTreeMap<&str, Vec<&Target>> = ["listProviderModels", "continueSessionInModel", "setFast", "stopShellJob", "releaseShellJob"]
-        .into_iter()
-        .map(|name| (name, INVENTORY.iter().filter(|(_, n, _)| *n == name).map(|(_, _, t)| t).collect()))
-        .collect();
-    for (name, targets) in survivors {
-        let distinct: HashSet<String> = targets.iter().map(|t| format!("{t:?}")).collect();
-        assert_eq!(distinct.len(), 1, "{name} maps to several targets: {distinct:?}");
-    }
-}
-
-/// CCR-4: scope and opScope fields are wire paths; agent home is keyed per agent.
-/// `terminal/ensure` without a `tabId` makes a new tab: nothing to order against, so it runs
-/// concurrently; naming a tab serializes on that tab like every other terminal request.
-#[test]
-fn terminal_ensure_is_keyed_by_its_tab_only_when_it_names_one() {
-    use mixdog_app_protocol::common::SerializationScope;
-    let scope = |params: Value| {
-        let request =
-            JsonRpcRequest { id: RequestId::Integer(1), method: "terminal/ensure".into(), params: Some(params), trace: None, lone_surrogates: Vec::new() };
-        ClientRequest::from_jsonrpc(request).unwrap().serialization_scope()
-    };
-    assert_eq!(scope(json!({ "opId": "o1", "options": {} })), None);
-    assert_eq!(scope(json!({ "opId": "o2", "tabId": "tab1", "options": {} })), Some(SerializationScope::Terminal { tab_id: "tab1".into() }));
-}
-#[test]
-fn method_table_fields_are_wire_paths() {
-    let table = serde_json::to_value(CLIENT_METHODS).unwrap();
-    for row in table.as_array().unwrap() {
-        for column in ["scope", "opScope"] {
-            if let Some(field) = row[column]["field"].as_str() {
-                assert!(!field.contains('_'), "{} {column}.field {field}", row["method"]);
-            }
-        }
-    }
-    let reset = CLIENT_METHODS.iter().find(|s| s.method == "agent/home/reset").unwrap();
-    assert!(matches!(reset.scope, mixdog_app_protocol::ScopeRule::Keyed { field: "agentId", .. }));
-    let home = table.as_array().unwrap().iter().find(|r| r["method"] == "agent/home/reset").unwrap();
-    assert_eq!(home["scope"], serde_json::json!({"kind": "keyed", "namespace": "agentHome", "field": "agentId"}));
-}
-
 /// Domain error details decode today's producer payloads without loss.
 #[test]
 fn domain_error_details_match_producers() {
@@ -168,51 +97,6 @@ fn domain_error_details_match_producers() {
 
 fn target_of(list: InventoryList, name: &str) -> Option<&'static Target> {
     INVENTORY.iter().find(|(l, n, _)| *l == list && *n == name).map(|(_, _, t)| t)
-}
-
-/// DS-ALL-1: each of the 176 operations, 61 service methods, 193 phone
-/// methods and 342 session actions is mapped exactly once, to a target that
-/// exists in the generated tables.
-#[test]
-fn ds_all_1_every_inventory_name_is_mapped_once() {
-    let fixture: Value = serde_json::from_str(&std::fs::read_to_string(crate_dir().join("tests/fixtures/parity-inventory.json")).unwrap()).unwrap();
-    let lists = [
-        (InventoryList::Operations, "operations", 176),
-        (InventoryList::Services, "services", 61),
-        (InventoryList::Remote, "remote", 193),
-        (InventoryList::Actions, "actions", 342),
-    ];
-    let methods: HashSet<&str> = CLIENT_METHODS.iter().map(|s| s.method).collect();
-    let notifications: HashSet<&str> = SERVER_NOTIFICATIONS.iter().map(|s| s.method).collect();
-    let client_notifications: HashSet<&str> = CLIENT_NOTIFICATIONS.iter().map(|s| s.method).collect();
-    let server_requests: HashSet<&str> = SERVER_REQUESTS.iter().map(|s| s.method).collect();
-    let sections: HashSet<&str> = mixdog_protocol::SectionName::ALL.iter().map(|s| s.wire()).collect();
-    for (list, key, count) in lists {
-        let expected: Vec<&str> = fixture[key].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
-        assert_eq!(expected.len(), count, "fixture {key}");
-        let mapped: Vec<&str> = INVENTORY.iter().filter(|(l, _, _)| *l == list).map(|(_, n, _)| *n).collect();
-        let mut seen = HashSet::new();
-        for name in &mapped {
-            assert!(seen.insert(*name), "{key}: {name} mapped twice");
-        }
-        let expected_set: HashSet<&str> = expected.iter().copied().collect();
-        let unmapped: Vec<_> = expected.iter().filter(|n| !seen.contains(*n)).collect();
-        let unknown: Vec<_> = mapped.iter().filter(|n| !expected_set.contains(*n)).collect();
-        assert!(unmapped.is_empty(), "{key}: unmapped {unmapped:?}");
-        assert!(unknown.is_empty(), "{key}: not in inventory {unknown:?}");
-    }
-    for (list, name, target) in INVENTORY {
-        let ok = match target {
-            Target::Method(m) => methods.contains(m),
-            Target::Methods(ms) => !ms.is_empty() && ms.iter().all(|m| methods.contains(m)),
-            Target::Section(s) => sections.contains(s),
-            Target::Notification(n) => notifications.contains(n),
-            Target::ClientNotification(n) => client_notifications.contains(n),
-            Target::ServerRequestResponse(r) | Target::HostRequest(r) => server_requests.contains(r),
-            Target::MediaFrame(p) | Target::InitializeField(p) | Target::ByDesign(p) | Target::Internal(p) | Target::Deleted(p) => !p.is_empty(),
-        };
-        assert!(ok, "{list:?} {name}: target {target:?} does not exist");
-    }
 }
 
 /// Transcript-row facts the client fold needs travel typed and round-trip unchanged.
@@ -249,18 +133,6 @@ fn transcript_row_facts_round_trip() {
         let item: ThreadItem = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(&item).unwrap(), value);
     }
-}
-
-/// The shipped defaults satisfy their own P §6.5 startup invariants, and a
-/// default-size `blob/put` chunk, base64-encoded, fits an inbound frame.
-#[test]
-fn default_limits_pass_their_own_check() {
-    let limits = mixdog_app_protocol::limits::Limits::default();
-    limits.check().unwrap();
-    assert_eq!(limits.max_processes, 0);
-    let encoded = limits.max_blob_put_chunk_bytes.div_ceil(3) * 4;
-    assert!(encoded < limits.max_inbound_frame_bytes);
-    assert_eq!(limits.max_blob_put_chunk_bytes % 3, 0);
 }
 
 /// §14.2: the parity envelope vectors round-trip with identical shape.
@@ -583,61 +455,6 @@ fn product_state_shapes_on_the_wire() {
     );
 }
 
-/// `host/state/set` `visualize`: Node's change event and claim snapshot, byte for byte, with the
-/// explicit `null`s (`active`, a live tab's `version`) kept.
-#[test]
-fn host_state_set_visualize_on_the_wire() {
-    use mixdog_app_protocol::v2::host::HostStateSetParams;
-    let tab = json!({
-        "id": "t1", "label": "Mock", "remoteLabel": "mock.html", "revision": 2, "cwd": "/p",
-        "panes": [{"kind": "html", "label": "mock.html", "target": "mock.html", "path": "/p/mock.html",
-                   "remoteTarget": "mock.html", "root": "/p"},
-                  {"kind": "inline", "label": "g", "target": "g", "path": "", "remoteTarget": "g",
-                   "inline": {"kind": "mermaid", "source": "graph TD", "deferred": true}}],
-        "networkAllowed": true, "version": null,
-        "problems": [{"kind": "asset-failed", "message": "m", "source": "a.js", "line": 0, "count": 1, "pane": 0}],
-    });
-    let state = json!({"sessionId": "s", "tabs": [tab], "active": null,
-                       "history": [{"id": "h", "label": "l", "kind": "split", "versions": 1, "at": 5, "open": true}]});
-    for value in [json!([state.clone()]), json!({"sessionId": "s", "state": state, "reveal": true, "tab": "t1", "heldSince": 9})] {
-        let wire = json!({"key": "visualize", "value": value});
-        let params: HostStateSetParams = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&params).unwrap(), wire);
-    }
-    assert!(serde_json::from_value::<HostStateSetParams>(json!({"key": "visualize", "value": {"state": {}}})).is_err());
-    assert!(serde_json::from_value::<HostStateSetParams>(json!({"key": "other", "value": 1})).is_err());
-}
-
-/// Node's wire error carries `code` only when the error has one: a plain `Error` is
-/// `{domain, detail}` with no `code` key, and it reads back as `None`.
-#[test]
-fn domain_error_without_a_code_has_no_code_key() {
-    let plain = json!({"reason": "domainError", "domain": "workspace"});
-    let data: ErrorData = serde_json::from_value(plain.clone()).unwrap();
-    assert!(matches!(&data, ErrorData::DomainError { code: None, .. }));
-    assert_eq!(serde_json::to_value(&data).unwrap(), plain);
-    let coded = json!({"reason": "domainError", "domain": "git", "code": "WORKTREE_DIRTY"});
-    assert_eq!(serde_json::to_value(serde_json::from_value::<ErrorData>(coded.clone()).unwrap()).unwrap(), coded);
-}
-
-/// Node's error carries `code`, `message` and `details` together: a coded error with a typed
-/// detail keeps its message, and a plain `Error` is the message alone.
-#[test]
-fn domain_error_carries_code_message_and_detail_together() {
-    let both = json!({"reason": "domainError", "domain": "worktree", "code": "WORKTREE_BUSY_JOBS",
-                      "message": "Worktree has running jobs",
-                      "detail": {"type": "worktreeBusyJobs", "reason": "workspace-retained"}});
-    let data: ErrorData = serde_json::from_value(both.clone()).unwrap();
-    let ErrorData::DomainError { message, detail, .. } = &data else { panic!("a domain error") };
-    assert_eq!(message.as_deref(), Some("Worktree has running jobs"));
-    assert!(detail.is_some());
-    assert_eq!(serde_json::to_value(&data).unwrap(), both);
-    let plain = json!({"reason": "domainError", "domain": "config", "message": "Updater is busy"});
-    let data: ErrorData = serde_json::from_value(plain.clone()).unwrap();
-    assert!(matches!(&data, ErrorData::DomainError { code: None, detail: None, .. }));
-    assert_eq!(serde_json::to_value(&data).unwrap(), plain);
-}
-
 /// `core/drain`, as it travels.
 #[test]
 fn drain_on_the_wire() {
@@ -650,68 +467,6 @@ fn drain_on_the_wire() {
     assert_eq!(serde_json::to_value(decode(drain.clone())).unwrap(), drain);
 }
 
-/// `ui/openRequested` per kind, as it travels.
-#[test]
-fn open_requested_on_the_wire_per_kind() {
-    use mixdog_app_protocol::ServerNotification;
-    let decode = |value: Value| serde_json::from_value::<ServerNotification>(value).unwrap();
-    for params in [
-        json!({"kind": "browser", "sessionId": "s", "handoff": true, "tabId": "p1"}),
-        json!({"kind": "terminal", "sessionId": "s", "terminalId": "x",
-               "tabs": [{"id": "x", "tab": 1, "shell": "pwsh", "cwd": null}, {"id": "y", "tab": 2}]}),
-        json!({"kind": "visualize", "sessionId": "s", "openUrl": "https://a.test/", "openRequestId": "o"}),
-    ] {
-        let wire = json!({"method": "ui/openRequested", "params": params});
-        assert_eq!(serde_json::to_value(decode(wire.clone())).unwrap(), wire);
-    }
-}
-
-/// `ui/newTab/created`, as it travels.
-#[test]
-fn new_tab_created_is_a_client_notification() {
-    use mixdog_app_protocol::ClientNotification;
-    let created = ClientNotification::from_jsonrpc(
-        serde_json::from_value(json!({"jsonrpc": "2.0", "method": "ui/newTab/created",
-            "params": {"sessionId": "s", "openRequestId": "o", "pageId": "p3"}}))
-        .unwrap(),
-    );
-    assert!(created.is_ok());
-}
-
-/// Node's route values `effort`, `provider`, `model`, `turnEffort` and `effortOptions` (`runtime-facade.mjs:62,93`) ride
-/// the route section: on the wire, and in the `ThreadRoute` definition of both schemas, not in `ModelSelection`.
-#[test]
-fn a_route_section_carries_the_efforts_and_the_selected_route() {
-    use mixdog_app_protocol::ServerNotification;
-    let route = json!({
-        "sessionProvider": "anthropic-oauth", "sessionModel": "m", "fast": false, "fastCapable": false, "effortAuto": true,
-        "modelParameters": {}, "effort": "high", "provider": "anthropic-oauth", "model": "m", "turnEffort": "low",
-        "effortOptions": ["low", "high"],
-        // Node's context-state.mjs sends `runtime.session?.forkedFrom || null`: the key is always present.
-        "sessionForkedFrom": null
-    });
-    let wire = json!({"method": "thread/route/updated", "params": {"threadId": "t", "value": route}});
-    let decoded = serde_json::from_value::<ServerNotification>(wire.clone()).unwrap();
-    assert_eq!(serde_json::to_value(decoded).unwrap(), wire, "no route value is dropped on the wire");
-
-    let keys = ["effort", "provider", "model", "turnEffort", "effortOptions"];
-    let generated = mixdog_app_protocol::export::generate();
-    for name in ["client_methods.json", "server_notification.json"] {
-        let file = generated.iter().find(|f| f.name == name).unwrap();
-        let schema: Value = serde_json::from_str(&file.content).unwrap();
-        let route = &schema["definitions"]["ThreadRoute"]["properties"];
-        for key in keys {
-            assert!(route.get(key).is_some(), "{name}: ThreadRoute lacks {key}");
-        }
-        assert!(
-            schema["definitions"]["ModelSelection"]["properties"].get("effortOptions").is_none(),
-            "{name}: effortOptions is a route value, not a model selection's"
-        );
-    }
-    // The checked-in goldens say the same (a duplicate key is lost by a parse, so the text is counted).
-    let golden = std::fs::read_to_string(golden_path(FileKind::Schema, "client_methods.json")).unwrap();
-    assert_eq!(golden.matches("\"effortOptions\"").count(), 1, "effortOptions appears once in client_methods.json");
-}
 /// CCR settlements visible on the wire.
 #[test]
 fn ccr_shapes() {

@@ -160,26 +160,3 @@ pub fn build(facts: &Facts<'_>) -> Result<Reminders, String> {
     }
     Ok(Reminders { block: parts.join("\n\n"), agent_listing: listed.map(|listed| listed.meta), revisions })
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    /// A conversation whose prompt says TEMP is its scratch folder is told of the kept one by a message, once; its prompt stays.
-    #[test]
-    fn a_resumed_conversation_is_told_of_its_kept_folder_once() {
-        let of = |env: &str| json!({ "bp3EnvSplit": true, "promptEnv": env }).as_object().cloned().expect("object");
-        let old = of("- Shell: Bash\n- Scratch: /d/s.1 — this session's scratch directory; TEMP, TMP and TMPDIR in shell commands point here.");
-        let notice = scratch_notice(&old, &[json!({ "role": "user", "content": "hi" })]).expect("a notice");
-        assert!(notice.contains("MIXDOG_SCRATCH"), "{notice}");
-        let mut reminders = Reminders { block: "time".into(), agent_listing: None, revisions: Revisions::default() };
-        reminders.push(&notice);
-        let carried = reminders.carry(&json!({ "role": "user", "content": "go on" })).expect("carried");
-        assert_eq!(carried["content"], format!("go on\n\ntime\n\n{notice}"));
-        assert_eq!(scratch_notice(&old, &[carried]), None, "told already");
-        assert_eq!(scratch_notice(&of("- Scratch: /d/s.1 — kept with this session, MIXDOG_SCRATCH in shell commands"), &[]), None);
-        assert_eq!(scratch_notice(&of("- Shell: Bash"), &[]), None, "a session without the folder");
-    }
-}

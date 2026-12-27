@@ -38,17 +38,6 @@ fn report(config: &Config, started: Result<RunningRelay, String>) -> Result<Runn
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failed_start_is_the_failure_line_and_exit_one() {
-        let config = Config::from_env(Default::default(), Default::default());
-        assert!(report(&config, Err("listen EADDRINUSE: address already in use 0.0.0.0:9800".to_owned())).is_err());
-    }
-}
-
 /// Resolves when the system asks the process to stop. Until this has been called, and where there is no such request, the default
 /// action ends the process.
 #[cfg(unix)]

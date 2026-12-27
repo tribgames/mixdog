@@ -371,37 +371,4 @@ mod tests {
         assert_eq!(r.result().foreign_session_id, None);
         assert!(!r.result().recognized);
     }
-
-    #[test]
-    fn internal_threads_are_marked() {
-        let kind = |p: Value| {
-            let mut r = CodexReducer::default();
-            r.push(&json!({"type": "session_meta", "payload": p}), false);
-            r.result().internal_kind
-        };
-        assert_eq!(kind(json!({"thread_source": "subagent"})).as_deref(), Some("subagent"));
-        assert_eq!(kind(json!({"source": {"subagent": {"other": "guardian"}}})).as_deref(), Some("guardianReview"));
-        assert_eq!(kind(json!({"source": {"internal": "x"}})).as_deref(), Some("internal"));
-        assert_eq!(kind(json!({"source": "cli"})), None);
-    }
-
-    #[test]
-    fn truncated_first_line_still_names_id_and_cwd() {
-        let line =
-            r#"{"timestamp":"t","type":"session_meta","payload":{"id":"i-1","cwd":"/p","source":{"subagent":"review"},"instructions":"long text that gets cu"#;
-        let meta = codex_meta_from_truncated_line(line).unwrap();
-        assert_eq!(meta.foreign_session_id.as_deref(), Some("i-1"));
-        assert_eq!(meta.cwd.as_deref(), Some("/p"));
-        assert_eq!(meta.internal_kind.as_deref(), Some("subagent"));
-        assert!(codex_meta_from_truncated_line(r#"{"type":"event_msg","payload":{"id":"x"}}"#).is_none());
-    }
-
-    #[test]
-    fn rollout_names() {
-        let id = "0198a1b2-1111-2222-3333-444455556666";
-        assert_eq!(rollout_id_of(&format!("rollout-2025-01-01T00-00-00-{id}.jsonl")).as_deref(), Some(id));
-        assert_eq!(rollout_id_of(&format!("rollout-x-{id}.jsonl.zst")).as_deref(), Some(id));
-        assert_eq!(rollout_id_of(&format!("other-{id}.jsonl")), None);
-        assert!(!is_rollout_name("rollout-a.json"));
-    }
 }

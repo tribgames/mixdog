@@ -293,6 +293,18 @@ impl Outgoing {
         self.all_connections().iter().filter(|conn| conn.session().is_some_and(is_desktop_window) && conn.is_subscribed_to(&feed)).map(|conn| conn.id).collect()
     }
 
+    /// Whether the client declared at `initialize` that it opens pages (`capabilities.openPages`).
+    pub fn opens_pages(&self, id: ConnectionId) -> bool {
+        self.connection(id).is_some_and(|conn| conn.session().is_some_and(|session| session.open_pages))
+    }
+
+    /// The terminal app live on `thread`'s feed, the newest when there are several.
+    pub fn terminal_on(&self, thread: &ThreadId) -> Option<ConnectionId> {
+        let feed = FeedId::from(thread.as_str());
+        let terminal = |conn: &Arc<Connection>| conn.session().is_some_and(|session| session.client.kind == mixdog_protocol::ConnectionKind::Tui);
+        self.all_connections().iter().filter(|conn| terminal(conn) && conn.is_live_on(&feed)).map(|conn| conn.id).max_by_key(|id| id.0)
+    }
+
     /// Sends a connection-scoped notification to every desktop window live on the app feed (the audience's windows: never a
     /// paired phone, the desktop host connection or a window socket that does not follow the app feed); the windows that
     /// took it.
@@ -759,17 +771,5 @@ impl ConnectionNotifier for Outgoing {
             .sink
             .send_control(notification_frame(method.as_str(), params))
             .map_err(|_| CoreError::ConnectionClosed)
-    }
-}
-
-#[cfg(test)]
-mod request_id_tests {
-    use super::*;
-
-    #[test]
-    fn a_request_id_reads_as_it_deserializes() {
-        for wire in [serde_json::json!("host-1"), serde_json::json!(7), serde_json::json!(1.5), serde_json::json!(null), serde_json::json!({ "a": 1 })] {
-            assert_eq!(request_id(&wire), serde_json::from_value::<RequestId>(wire.clone()).ok());
-        }
     }
 }

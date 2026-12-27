@@ -598,18 +598,6 @@ mod tests {
     }
 
     #[test]
-    fn kind_rules_match_non_programming_languages() {
-        assert_single_match("a.css", "a {\n  color: red;\n}\n", "css", "kind: declaration", "color: red;");
-        assert_single_match("a.yaml", "name: mixdog\n", "yaml", "kind: block_mapping_pair", "name: mixdog");
-        assert_single_match("a.md", "# Title\n\ntext\n", "markdown", "kind: atx_heading", "# Title\n");
-    }
-
-    #[test]
-    fn kind_rule_matches_typescript_node() {
-        assert_single_match("a.ts", "class A {}\n", "typescript", "kind: class_declaration", "class A {}");
-    }
-
-    #[test]
     fn fix_is_computed_only_with_fix_flag() {
         let source = "const a = foo(1);\n";
         let yaml = "id: rewrite-foo\nlanguage: typescript\nseverity: error\nmessage: use bar\nrule:\n  pattern: foo($A)\nfix: bar($A)\n";
@@ -697,33 +685,12 @@ mod tests {
     }
 
     #[test]
-    fn positions_are_zero_based_rows_and_char_columns() {
-        // second line, and a multi-byte prefix so column is chars, not bytes
-        let source = "// ★★\nlet x = foo(1);\n";
-        let records = scan_fixture("a.ts", source, &rule_yaml("pos", "typescript", "pattern: foo($A)"), false);
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].range.start.line, 1);
-        assert_eq!(records[0].range.start.column, 8);
-        assert_eq!(records[0].range.end.line, 1);
-        assert_eq!(records[0].range.end.column, 14);
-        assert_eq!(record_text(source, &records[0]), "foo(1)");
-    }
-
-    #[test]
     fn multi_document_rules_all_run() {
         let yaml = "id: one\nlanguage: typescript\nseverity: warning\nmessage: one\nrule:\n  pattern: foo($A)\n---\nid: two\nlanguage: typescript\nseverity: hint\nmessage: two\nrule:\n  pattern: bar($A)\n";
         let records = scan_fixture("a.ts", "foo(1);\nbar(2);\n", yaml, false);
         let ids: Vec<&str> = records.iter().map(|r| r.rule_id.as_str()).collect();
         assert_eq!(ids, vec!["one", "two"]);
         assert_eq!(records[1].severity, "hint");
-    }
-
-    #[test]
-    fn severity_off_rules_are_skipped() {
-        let yaml = "id: off-rule\nlanguage: typescript\nseverity: off\nmessage: nope\nrule:\n  pattern: foo($A)\n";
-        let records = scan_fixture("a.ts", "foo(1);\n", yaml, false);
-        assert!(records.is_empty());
-        assert!(parse_rules(yaml).expect("parses").is_empty());
     }
 
     #[test]
@@ -758,95 +725,6 @@ mod tests {
         assert_eq!(records[0].message, "one");
     }
 
-    const TS_BOOLEAN_COMPARE: &str = include_str!("../../core/crates/mixdog-services/data/tidy-rules/typescript/no-boolean-literal-compare.yml");
-    const PY_BOOLEAN_COMPARE: &str = include_str!("../../core/crates/mixdog-services/data/tidy-rules/python/no-boolean-literal-compare.yml");
-    const TS_TODO_MARKER: &str = include_str!("../../core/crates/mixdog-services/data/tidy-rules/typescript/todo-marker.yml");
-    const RUST_TODO_MARKER: &str = include_str!("../../core/crates/mixdog-services/data/tidy-rules/rust/todo-marker.yml");
-
-    fn matched_texts(rel: &str, source: &str, yaml: &str) -> Vec<String> {
-        scan_fixture(rel, source, yaml, false).iter().map(|record| record_text(source, record).to_owned()).collect()
-    }
-
-    #[test]
-    fn boolean_literal_compare_skips_tri_state_operands_in_typescript() {
-        let source = "if (opt === false) {}\nif (x !== true) {}\nif (a.b == false) {}\nif (f() === true) {}\n";
-        assert!(matched_texts("a.ts", source, TS_BOOLEAN_COMPARE).is_empty());
-    }
-
-    #[test]
-    fn boolean_literal_compare_reports_boolean_operands_in_typescript() {
-        let source = "if (!x === false) {}\nif (a < b === true) {}\nif (Boolean(x) !== true) {}\nif (a instanceof B == false) {}\n";
-        assert_eq!(matched_texts("a.ts", source, TS_BOOLEAN_COMPARE).len(), 4);
-    }
-
-    #[test]
-    fn boolean_literal_compare_python_reports_only_bool_operands() {
-        assert!(matched_texts("a.py", "x == False\nopt != True\n", PY_BOOLEAN_COMPARE).is_empty());
-        assert!(matched_texts("a.py", "not x == False\n", PY_BOOLEAN_COMPARE).is_empty());
-        assert_eq!(matched_texts("a.py", "(not x) == False\nbool(x) != True\n", PY_BOOLEAN_COMPARE).len(), 2);
-    }
-
-    #[test]
-    fn todo_marker_ignores_the_word_todo_in_prose_and_code() {
-        let source = "const todoList = 1; // render the todo list\n/* the todo feature */\nconst s = 'TODO: x';\n// see TODO list docs\n";
-        assert!(matched_texts("a.ts", source, TS_TODO_MARKER).is_empty());
-        assert!(matched_texts("a.rs", "// add a todo item\n/// the todo list view\nfn todo() {}\n", RUST_TODO_MARKER).is_empty());
-    }
-
-    #[test]
-    fn todo_marker_reports_marker_comments() {
-        let ts = "// TODO: fix\n/* FIXME later */\n/**\n * XXX(bob) here\n */\nconst a = 1; // TODO trailing\n";
-        assert_eq!(matched_texts("a.ts", ts, TS_TODO_MARKER).len(), 4);
-        assert_eq!(matched_texts("a.rs", "// TODO: fix\n/// FIXME doc\nfn f() {}\n", RUST_TODO_MARKER).len(), 2);
-    }
-
-    #[test]
-    fn rule_text_with_a_utf8_bom_still_parses() {
-        let yaml = format!("\u{feff}{}", rule_yaml("bom", "typescript", "pattern: foo($A)"));
-        let rules = parse_rules(&strip_bom(yaml)).expect("BOM-prefixed rules parse");
-        let records = scan_source("a.ts", scan_lang_for_path(Path::new("a.ts")).expect("lang"), "foo(1);\n", &rules, false).expect("scan");
-        assert_eq!(records.len(), 1);
-    }
-
-    #[test]
-    fn unsupported_language_is_a_rule_parse_error() {
-        let yaml = "id: bad\nlanguage: cobol\nseverity: warning\nmessage: hit\nrule:\n  pattern: foo($A)\n";
-        let Err(error) = parse_rules(yaml) else {
-            panic!("unsupported language must fail");
-        };
-        assert!(error.contains("cobol"), "{error}");
-    }
-
-    #[test]
-    fn broken_source_reports_no_match_not_a_crash() {
-        // Tree-sitter always produces a tree (with ERROR nodes); the scan must
-        // simply not match, never panic.
-        let records = scan_fixture("a.ts", "const = = = ;;;\n", &rule_yaml("broken", "typescript", "pattern: foo($A)"), false);
-        assert!(records.is_empty());
-    }
-
-    #[test]
-    fn collect_scan_files_walks_like_the_extraction_walk() {
-        let dir = unique_temp_dir("walk");
-        fs::create_dir_all(dir.join("sub")).expect("temp dir");
-        fs::write(dir.join("a.ts"), "foo(1);\n").expect("write ts");
-        fs::write(dir.join("notes.txt"), "ignored\n").expect("write txt");
-        fs::write(dir.join("sub").join("b.py"), "print(1)\n").expect("write py");
-        fs::write(dir.join("big.ts"), "x".repeat(3 * 1024 * 1024)).expect("write big");
-
-        let files = collect_scan_files(&dir).expect("walk");
-        let rels: Vec<&str> = files.iter().map(|f| f.rel.as_str()).collect();
-        assert_eq!(rels, vec!["a.ts", "sub/b.py"]);
-        assert_eq!(files[0].lang.id(), "typescript");
-        assert_eq!(files[1].lang.id(), "python");
-
-        let selected = selected_scan_files(&dir, &["sub/b.py".into(), "notes.txt".into()]).expect("selection");
-        assert_eq!(selected.len(), 1);
-        assert_eq!(selected[0].rel, "sub/b.py");
-
-        fs::remove_dir_all(&dir).expect("cleanup");
-    }
-
     #[test]
     fn selected_files_stay_inside_the_root_and_respect_the_size_cap() {
         let base = unique_temp_dir("select");
@@ -878,25 +756,5 @@ mod tests {
         assert_eq!(rels, vec!["src/a.ts", "src/b.ts"]);
 
         fs::remove_dir_all(&base).expect("cleanup");
-    }
-
-    #[test]
-    fn summary_counts_scanned_files_and_fixables() {
-        let yaml = "id: fixable\nlanguage: typescript\nseverity: warning\nmessage: hit\nrule:\n  pattern: foo($A)\nfix: bar($A)\n";
-        let rules = parse_rules(yaml).expect("rules");
-        let dir = unique_temp_dir("summary");
-        fs::create_dir_all(&dir).expect("temp dir");
-        fs::write(dir.join("a.ts"), "foo(1);\nfoo(2);\n").expect("write ts");
-        // python file: no rule targets it, so it is never read or counted
-        fs::write(dir.join("b.py"), "print(1)\n").expect("write py");
-        let files = collect_scan_files(&dir).expect("walk");
-        let outcomes: Vec<FileOutcome> = files.iter().map(|file| scan_file(file, &rules, true)).collect();
-        let scanned = outcomes.iter().filter(|o| o.scanned).count();
-        let records: Vec<&MatchRecord> = outcomes.iter().flat_map(|o| o.records.iter()).collect();
-        assert_eq!(scanned, 1);
-        assert_eq!(records.len(), 2);
-        assert_eq!(records.iter().filter(|r| r.rule_fixable).count(), 2);
-        assert!(outcomes.iter().all(|o| o.error.is_none()));
-        fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

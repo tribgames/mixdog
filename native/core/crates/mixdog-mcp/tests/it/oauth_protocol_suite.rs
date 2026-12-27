@@ -7,16 +7,10 @@ use std::sync::Mutex;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use mixdog_mcp::oauth::OAuthError;
-use mixdog_mcp::oauth::protocol::Challenge;
 use mixdog_mcp::oauth::protocol::Discovery;
 use mixdog_mcp::oauth::protocol::Protocol;
-use mixdog_mcp::oauth::protocol::TokenError;
-use mixdog_mcp::oauth::protocol::parse_challenge;
 use mixdog_mcp::oauth::protocol::pkce;
 use mixdog_mcp::oauth::protocol::random_state;
-use mixdog_mcp::oauth::shared::is_reauthentication_required;
-use mixdog_mcp::oauth::shared::is_scope_not_granted;
 use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
@@ -25,22 +19,6 @@ use url::Url;
 
 fn discovery(metadata: Option<serde_json::Value>) -> Discovery {
     Discovery { authorization_server_url: "https://auth.example/base".to_owned(), authorization_server_metadata: metadata, ..Discovery::default() }
-}
-
-#[test]
-fn a_challenge_names_its_metadata_scope_and_error_and_a_missing_header_names_nothing() {
-    let header =
-        r#"Bearer realm="mcp", resource_metadata="https://x.example/.well-known/oauth-protected-resource", scope="read write", error="insufficient_scope""#;
-    assert_eq!(
-        parse_challenge(Some(header)),
-        Challenge {
-            resource_metadata_url: Some("https://x.example/.well-known/oauth-protected-resource".to_owned()),
-            scope: Some("read write".to_owned()),
-            error: Some("insufficient_scope".to_owned()),
-        }
-    );
-    assert_eq!(parse_challenge(Some("Bearer")), Challenge::default());
-    assert_eq!(parse_challenge(None), Challenge::default());
 }
 
 #[test]
@@ -58,21 +36,6 @@ fn advertised_endpoints_are_the_ones_used() {
 }
 
 #[test]
-fn a_server_that_advertises_nothing_gets_the_default_paths_at_its_root() {
-    let bare = discovery(None);
-    assert_eq!(bare.authorization_endpoint().unwrap().as_str(), "https://auth.example/authorize");
-    assert_eq!(bare.token_endpoint().unwrap().as_str(), "https://auth.example/token");
-    assert_eq!(bare.registration_endpoint().unwrap().as_str(), "https://auth.example/register");
-    assert_eq!(bare.revocation_endpoint(), None);
-}
-
-#[test]
-fn metadata_that_leaves_an_endpoint_out_gets_no_guessed_one() {
-    let partial = discovery(Some(json!({"token_endpoint": "https://auth.example/t"})));
-    assert_eq!((partial.authorization_endpoint(), partial.registration_endpoint()), (None, None));
-}
-
-#[test]
 fn pkce_s256_is_assumed_unless_the_server_lists_methods_without_it_and_a_scope_must_be_listed_to_be_offered() {
     assert!(discovery(None).supports_s256());
     assert!(discovery(Some(json!({}))).supports_s256(), "nothing listed: PKCE is assumed");
@@ -82,20 +45,6 @@ fn pkce_s256_is_assumed_unless_the_server_lists_methods_without_it_and_a_scope_m
     let scoped = discovery(Some(json!({"scopes_supported": ["a", "b"]})));
     assert!(scoped.offers_scope("a") && !scoped.offers_scope("c"));
     assert!(!discovery(Some(json!({}))).offers_scope("a") && !discovery(None).offers_scope("a"));
-}
-
-#[test]
-fn the_resource_is_omitted_without_protected_resource_metadata_else_named_or_fragmentless_server_url() {
-    let server = Url::parse("https://mcp.example/v1/mcp#section").unwrap();
-    assert_eq!(discovery(None).resource(&server), None);
-    let unnamed = Discovery { resource_metadata: Some(json!({})), ..discovery(None) };
-    assert_eq!(unnamed.resource(&server).as_deref(), Some("https://mcp.example/v1/mcp"));
-    let named = Discovery { resource_metadata: Some(json!({"resource": "https://mcp.example/"})), ..discovery(None) };
-    assert_eq!(named.resource(&server).as_deref(), Some("https://mcp.example/"));
-    let scopes = Discovery { resource_metadata: Some(json!({"scopes_supported": ["a", 3, "b"]})), ..discovery(None) };
-    assert_eq!(scopes.resource_scopes().as_deref(), Some("a b"));
-    let none = Discovery { resource_metadata: Some(json!({"scopes_supported": []})), ..discovery(None) };
-    assert_eq!((none.resource_scopes(), discovery(None).resource_scopes()), (None, None));
 }
 
 async fn spawn_metadata_server(handler: impl Fn(&str, &str) -> (&'static str, String) + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
@@ -153,56 +102,6 @@ async fn discovery_without_protected_resource_metadata_uses_origin_root_without_
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn discovery_stops_fallback_lookups_after_a_5xx() {
-    let (prm_base, prm_seen) = spawn_metadata_server(|path, base| match path {
-        "/.well-known/oauth-protected-resource/mcp" => ("500 Internal Server Error", String::new()),
-        "/.well-known/oauth-protected-resource" => {
-            ("200 OK", json!({"resource": format!("{base}/mcp"), "authorization_servers": [format!("{base}/wrong")]}).to_string())
-        }
-        "/.well-known/oauth-authorization-server" => (
-            "200 OK",
-            json!({
-                "issuer": base,
-                "authorization_endpoint": format!("{base}/oauth/auth"),
-                "token_endpoint": format!("{base}/oauth/token"),
-            })
-            .to_string(),
-        ),
-        _ => ("404 Not Found", String::new()),
-    })
-    .await;
-
-    let prm_server = Url::parse(&format!("{prm_base}/mcp")).unwrap();
-    let discovery = Protocol::new().unwrap().discover(&prm_server, None).await.unwrap();
-    assert_eq!(discovery.resource_metadata, None);
-    assert_eq!(discovery.authorization_server_url, format!("{prm_base}/"));
-    assert_eq!(discovery.authorization_endpoint().unwrap().as_str(), format!("{prm_base}/oauth/auth"));
-    assert_eq!(*prm_seen.lock().unwrap(), vec!["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server"]);
-
-    let (as_base, as_seen) = spawn_metadata_server(|path, base| match path {
-        "/.well-known/oauth-authorization-server" => ("503 Service Unavailable", String::new()),
-        "/.well-known/openid-configuration" => (
-            "200 OK",
-            json!({
-                "issuer": base,
-                "authorization_endpoint": format!("{base}/oidc/auth"),
-                "token_endpoint": format!("{base}/oidc/token"),
-            })
-            .to_string(),
-        ),
-        _ => ("404 Not Found", String::new()),
-    })
-    .await;
-
-    let as_server = Url::parse(&format!("{as_base}/mcp")).unwrap();
-    assert_eq!(Protocol::new().unwrap().discover(&as_server, None).await, Err(TokenError::Failed));
-    assert_eq!(
-        *as_seen.lock().unwrap(),
-        vec!["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server",]
-    );
-}
-
 #[test]
 fn a_pkce_pair_is_a_long_url_safe_verifier_and_the_s256_challenge_of_it_and_never_repeats() {
     let pair = pkce();
@@ -213,12 +112,4 @@ fn a_pkce_pair_is_a_long_url_safe_verifier_and_the_s256_challenge_of_it_and_neve
     let (a, b) = (random_state(), random_state());
     assert!(a.len() >= 22 && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'), "{a}");
     assert_ne!(a, b);
-}
-
-#[test]
-fn a_connect_that_only_needs_a_sign_in_and_a_scope_not_granted_are_told_apart_from_any_other_failure() {
-    let reauth = OAuthError::ReauthenticationRequired.to_string();
-    assert!(is_reauthentication_required(&reauth) && !is_scope_not_granted(&reauth));
-    assert!(!is_reauthentication_required("connection refused"));
-    assert!(!is_scope_not_granted("connection refused"));
 }

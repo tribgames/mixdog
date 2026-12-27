@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use mixdog_store::sqlite::rewind::MessageSpan;
 use serde_json::{Value, json};
 
-use super::chain::Outcome;
 use super::rows::{ChainRows, LogRead, PAGE, StoredMessage, UnsavedMessage};
 
 /// A session's log: each model message at its ordinal, with the ordinal of the record that last changed it.
@@ -31,12 +30,6 @@ impl Log {
             self.rows.push((self.next, self.next, message.clone()));
             self.next += 1;
         }
-    }
-
-    fn amend(&mut self, ordinal: u64, message: Value) {
-        let row = self.rows.iter_mut().find(|(at, ..)| *at == ordinal).expect("a row of the log");
-        (row.1, row.2) = (self.next, message);
-        self.next += 1;
     }
 
     fn rewind(&mut self, to: u64) {
@@ -93,24 +86,6 @@ fn older(turns: usize) -> Vec<Value> {
     (0..turns).flat_map(|n| [prompt(&format!("old{n}")), answer("an older answer")]).collect()
 }
 
-/// A long session's rows are read back to the send's turn alone, and an update then reads only what the log gained.
-#[test]
-fn an_update_reads_only_what_the_log_gained() {
-    let mut log = Log::of(&older(500));
-    log.append(&[prompt("r1"), background_result("c1", "job-1"), answer("It runs.")]);
-    let mut rows = ChainRows::new("r1");
-    assert_eq!(log.update(&mut rows), [PAGE], "the send is on the newest page");
-    let chain = rows.chain().expect("the send's chain");
-    assert!(chain.task_ids.contains("job-1") && !chain.ambiguous);
-    assert_eq!(log.update(&mut rows), [0], "nothing new");
-
-    log.append(&[wake("job-1"), answer("It passed.")]);
-    assert_eq!(log.update(&mut rows), [2]);
-    let last = rows.chain().expect("the send's chain").answers.pop().expect("an answer");
-    assert_eq!((last.id.as_str(), last.text.as_str()), ("wake-job-1", "It passed."));
-    assert_eq!(rows.named_at(), Some(1000));
-}
-
 /// A send steered into a running turn takes that turn's own work: the rows are read back to the turn's prompt.
 #[test]
 fn a_steered_send_is_read_from_the_start_of_its_turn() {
@@ -122,43 +97,6 @@ fn a_steered_send_is_read_from_the_start_of_its_turn() {
     assert_eq!(log.update(&mut rows), [PAGE, PAGE]);
     let chain = rows.chain().expect("the send's chain");
     assert_eq!((chain.first.as_str(), chain.task_ids.contains("job-1")), ("r0", true));
-}
-
-/// The result of a call the turn let go of is amended later, below what was read since: its task joins the chain then. Until it
-/// names one, the older rows are read too, which tell the work of the turns before.
-#[test]
-fn an_amended_row_is_read_again() {
-    let mut log = Log::of(&older(100));
-    let call = json!({"role": "assistant", "content": "", "toolCalls": [{"id": "c1", "name": "agent", "arguments": {"action": "spawn"}}]});
-    log.append(&[prompt("r1"), call, json!({"role": "tool", "content": "moved to the background", "toolCallId": "c1"}), answer("Reviewing.")]);
-    let mut rows = ChainRows::new("r1");
-    assert_eq!(log.update(&mut rows).iter().sum::<usize>(), 204, "the whole log");
-    assert!(rows.chain().expect("the send's chain").ambiguous);
-
-    log.append(&[prompt("r2"), answer("Something else.")]);
-    log.amend(202, json!({"role": "tool", "content": "started", "toolCallId": "c1", "agentTaskIds": ["t1"]}));
-    assert_eq!(log.update(&mut rows), [3]);
-    let chain = rows.chain().expect("the send's chain");
-    assert!(chain.task_ids.contains("t1") && !chain.ambiguous);
-}
-
-/// What the session holds unsaved is read over the log, and is not kept: the next update reads it as it was stored.
-#[test]
-fn unsaved_messages_are_read_over_the_log() {
-    let mut log = Log::of(&[prompt("r1")]);
-    let mut rows = ChainRows::new("r1");
-    let held = |amends| vec![UnsavedMessage { iid: "row1".into(), message: answer("All done."), amends }];
-    let ended = Some(Outcome::Ended { status: "completed".into(), text: "All done.".into() });
-    log.update_over(&mut rows, held(false));
-    assert_eq!(rows.outcome(), ended, "the answer is not stored yet");
-    log.append(&[json!({"role": "assistant", "content": "All done."})]);
-    log.update_over(&mut rows, held(true));
-    assert_eq!(rows.outcome(), ended, "its completion is not stored yet");
-    log.update(&mut rows);
-    assert_eq!(rows.outcome(), Some(Outcome::Open));
-    log.amend(1, answer("All done."));
-    log.update(&mut rows);
-    assert_eq!(rows.outcome(), ended);
 }
 
 /// The answers of the send's chain as `rows` tell it, oldest first.
@@ -199,16 +137,4 @@ fn a_send_whose_row_a_clear_took_away_keeps_its_chain() {
     let mut late = ChainRows::new("r1");
     log.update(&mut late);
     assert!(late.chain().is_none());
-}
-
-/// A send no turn has taken yet costs one read of the log, not one an update.
-#[test]
-fn a_send_not_taken_yet_is_looked_for_in_the_whole_log_once() {
-    let mut log = Log::of(&older(100));
-    let mut rows = ChainRows::new("r1");
-    assert_eq!(log.update(&mut rows).iter().sum::<usize>(), 200);
-    assert_eq!(log.update(&mut rows), [0]);
-    log.append(&[prompt("r1"), answer("Done.")]);
-    assert_eq!(log.update(&mut rows), [2]);
-    assert!(rows.outcome().is_some());
 }

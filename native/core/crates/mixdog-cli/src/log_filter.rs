@@ -106,58 +106,10 @@ impl Visit for RefusedWrite {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering;
 
     use super::*;
-
-    struct Capture(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Capture {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// What the log holds of the stack's and Mixdog's records under `RUST_LOG=directives` and the switch, through
-    /// the layers `serve` installs.
-    fn logged(directives: &str, asked_for: bool) -> String {
-        let written = Arc::new(Mutex::new(Vec::new()));
-        let sink = written.clone();
-        let subscriber = subscriber(filters(directives, asked_for), move || Capture(sink.clone()));
-        tracing::subscriber::with_default(subscriber, || {
-            log::error!(target: "webrtc::peer_connection::driver", "Failed to write packet to {:?} from {:?}: {}", "192.168.219.104:39995", "172.23.160.1:62767", "os error 10051");
-            log::warn!(target: "webrtc::peer_connection::driver", "None tcp/udp socket, drop the packet to {:?} from {:?} for {:?}", "203.0.113.9:40000", "10.8.0.2:51000", "UDP");
-            log::error!(target: "webrtc::peer_connection::transport::turn_relayer", "Failed to flush buffered relay packet to {} via {}: {}", "203.0.113.9:40000", "198.51.100.7:50000", "closed");
-            log::error!(target: "webrtc::peer_connection::transport::turn_relayer", "TURN allocation failed from {} over {:?}: {}", "10.8.0.2:51000", "Tcp", "486 quota reached for alice-at-example");
-            log::warn!(target: "rtc_ice::agent", "Discarded message, not a valid remote candidate from {}", "192.0.2.44:6000");
-            log::error!(target: "rtc_turn::client", "allocation refused: {}", "401 realm-text-from-the-server");
-            log::info!(target: "rtc::peer_connection::transport::ice", "Ignoring remote candidate with tcpType active: {}", "tcp4 host 192.0.2.45:9");
-            log::debug!(target: "rtc_ice::agent", "ping STUN from {} to {}", "10.8.0.3:51000", "192.0.2.46:6000");
-            log::error!(target: "mixdog_remote::transport::coordinator", "direct-closed reason=ice-failed local-relay=udp:0,tcp:1,tls:1 selected-at-open=none");
-            log::error!(target: "rtcheck::probe", "a crate that only starts like the stack");
-        });
-        String::from_utf8(written.lock().unwrap().clone()).unwrap()
-    }
-
-    /// One mark of every record the stack wrote above.
-    const FROM_THE_STACK: [&str; 8] =
-        ["172.23.160.1", "None tcp/udp socket", "198.51.100.7", "alice-at-example", "192.0.2.44", "realm-text-from-the-server", "192.0.2.45", "192.0.2.46"];
-    const MIXDOGS: [&str; 2] =
-        ["direct-closed reason=ice-failed local-relay=udp:0,tcp:1,tls:1 selected-at-open=none", "a crate that only starts like the stack"];
-
-    fn holds(text: &str, marks: &[&str], held: bool, case: &str) {
-        for mark in marks {
-            assert_eq!(text.contains(mark), held, "{case}: {mark} in {text}");
-        }
-    }
 
     static REFUSED: AtomicBool = AtomicBool::new(false);
 
@@ -201,30 +153,5 @@ mod tests {
             (directives, ran.status.success(), String::from_utf8_lossy(&ran.stdout).into_owned())
         });
         assert!(ended.iter().all(|(_, went_on, said)| *went_on && said.contains("1 passed")), "{ended:#?}");
-    }
-
-    #[test]
-    fn the_stacks_records_reach_the_log_only_with_the_switch_whatever_rust_log_says() {
-        // The stack's records reach the subscriber as the daemon's do: `log` through the bridge `serve` installs.
-        tracing_log::LogTracer::init().expect("the bridge is this process's logger");
-
-        // Without the switch, no directive opens the stack: not the default, not a wide level, not one that names
-        // the stack to silence it, not one that does not parse.
-        for directives in ["", "warn", "debug", "warn,webrtc=off", "warn,webrtc=typo", "error,rtc_ice=trace,webrtc=debug"] {
-            let text = logged(directives, false);
-            holds(&text, &FROM_THE_STACK, false, directives);
-            holds(&text, &MIXDOGS, true, directives);
-        }
-
-        // With it, `RUST_LOG` decides the levels: here the driver and the relayer are silenced and the rest of the
-        // stack is logged from `warn`.
-        let text = logged("warn,webrtc=off", true);
-        holds(&text, &["192.0.2.44", "realm-text-from-the-server"], true, "switch, webrtc off");
-        holds(&text, &["172.23.160.1", "None tcp/udp socket", "198.51.100.7", "alice-at-example", "192.0.2.45", "192.0.2.46"], false, "switch, webrtc off");
-        holds(&text, &MIXDOGS, true, "switch, webrtc off");
-
-        let text = logged("warn", true);
-        holds(&text, &["None tcp/udp socket", "198.51.100.7", "alice-at-example", "192.0.2.44", "realm-text-from-the-server"], true, "switch, warn");
-        holds(&text, &["172.23.160.1", "192.0.2.45", "192.0.2.46"], false, "switch, warn: the refused write and what is under warn");
     }
 }

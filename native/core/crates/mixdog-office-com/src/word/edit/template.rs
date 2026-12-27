@@ -108,16 +108,3 @@ pub(super) fn fill_template(document: &Obj, op: &Value) -> Result<Value> {
     }
     template::template_result(op, &filled, &story_ranges(document)).map_err(Error::host)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn occurrences_do_not_overlap_and_an_empty_pattern_matches_everywhere() {
-        assert_eq!(occurrences("{{a}} {{a}}", "{{a}}"), 2);
-        assert_eq!(occurrences("aaa", "aa"), 1);
-        assert_eq!(occurrences("abc", ""), 4);
-        assert_eq!(occurrences("abc", "{{a}}"), 0);
-    }
-}

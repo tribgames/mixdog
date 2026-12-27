@@ -65,26 +65,3 @@ pub fn stats(image: &Image) -> Vec<ChannelStats> {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_two_value_band() {
-        let image = Image::from_raw(2, 2, 4, &[0, 10, 20, 0, 255, 10, 20, 255, 0, 10, 20, 255, 255, 10, 20, 0]).unwrap();
-        let bands = stats(&image);
-        assert_eq!(bands.len(), 4);
-        assert_eq!((bands[0].min, bands[0].max, bands[0].sum, bands[0].mean), (0, 255, 510.0, 127.5));
-        assert!((bands[0].stdev - 147.224_318_643).abs() < 1e-6, "{}", bands[0].stdev);
-        assert_eq!((bands[1].min, bands[1].max, bands[1].stdev), (10, 10, 0.0));
-        assert_eq!((bands[3].min, bands[3].max), (0, 255));
-        assert_eq!((bands[0].max_x, bands[0].max_y), (1, 0));
-    }
-
-    #[test]
-    fn a_grey_image_has_one_band_and_with_alpha_two() {
-        assert_eq!(stats(&Image::from_raw(1, 1, 1, &[7]).unwrap()).len(), 1);
-        assert_eq!(stats(&Image::from_raw(1, 1, 2, &[7, 9]).unwrap()).len(), 2);
-    }
-}

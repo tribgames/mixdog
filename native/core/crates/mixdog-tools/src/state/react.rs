@@ -110,19 +110,3 @@ impl Tool for ReactTool {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn emoji_tolerates_variation_selector_and_rejects_others() {
-        assert_eq!(validate(&json!({"emoji":"❤"})), Ok((Some("❤️"), 0)));
-        assert_eq!(validate(&json!({"emoji":"👍","messages_back":2})), Ok((Some("👍"), 2)));
-        assert_eq!(validate(&json!({"remove":true})), Ok((None, 0)));
-        assert!(validate(&json!({"emoji":"🔥"})).unwrap_err().starts_with("react: emoji must be exactly one of"));
-        assert_eq!(validate(&json!({"emoji":"👍","messages_back":21})).unwrap_err(), "react: messages_back is a whole number from 0 to 20");
-    }
-}

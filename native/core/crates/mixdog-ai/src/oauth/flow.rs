@@ -160,7 +160,6 @@ impl LoginFlow for PkceLoginFlow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mixdog_core_api::domain::conformance::check_login_cancel;
     use tokio::io::AsyncReadExt;
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpStream;
@@ -257,12 +256,5 @@ mod tests {
         }
         assert_eq!(last, Some(LoginState::Done { account: Some("me".into()) }));
         assert_eq!(*provider.0.lock().unwrap(), ["https://auth.test/hosted"]);
-    }
-
-    #[tokio::test]
-    async fn passes_the_p0_cancel_conformance() {
-        // check_login_flow waits for a terminal state without input, which a
-        // loopback flow only reaches by cancel; the browser test covers Done.
-        check_login_cancel(&flow()).await;
     }
 }

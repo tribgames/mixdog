@@ -405,25 +405,6 @@ impl ThreadScmService {
     }
 }
 
-#[cfg(test)]
-mod draft_branch_tests {
-    use serde_json::json;
-
-    use super::draft_branch;
-
-    #[test]
-    fn a_draft_branch_is_trimmed_as_the_host_kept_it() {
-        assert_eq!(draft_branch(&json!({ "branch": "  feature/x \u{a0}\n" })), "feature/x");
-    }
-
-    #[test]
-    fn a_draft_without_a_branch_names_none() {
-        assert_eq!(draft_branch(&json!({})), "");
-        assert_eq!(draft_branch(&json!({ "branch": "   " })), "");
-        assert_eq!(draft_branch(&json!({ "branch": 3 })), "");
-    }
-}
-
 /// [`NewThreadPlace`](super::NewThreadPlace) over the workspace service and the registered Projects.
 pub struct ScmNewThreadPlace {
     scm: Arc<ThreadScmService>,

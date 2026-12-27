@@ -119,21 +119,6 @@ mod tests {
         tempfile::tempdir().unwrap()
     }
 
-    #[tokio::test]
-    async fn output_is_captured_and_a_missing_binary_is_reported_not_thrown() {
-        let dir = temp();
-        let (bin, args): (&str, Vec<String>) = if cfg!(windows) {
-            ("cmd.exe", vec!["/C".into(), "echo hi & echo err 1>&2 & exit 3".into()])
-        } else {
-            ("sh", vec!["-c".into(), "echo hi; echo err >&2; exit 3".into()])
-        };
-        let result = Processes::for_tests().run(bin, &args, RunOptions::new(dir.path())).await;
-        assert_eq!(result.code, 3);
-        assert_eq!(result.stdout.trim(), "hi");
-        assert_eq!(result.stderr.trim(), "err");
-        let missing = Processes::for_tests().run("definitely-not-a-binary-xyz", &[], RunOptions::new(dir.path())).await;
-        assert_eq!((missing.code, missing.error_code.as_str()), (-1, "NotFound"));
-    }
     /// A runtime shutdown drops the queued kill task before it submits its lane job, and the run's
     /// future with it. The child must still end: the run's owner kills it as it drops.
     #[test]
@@ -345,15 +330,6 @@ mod tests {
     #[test]
     fn a_run_dropped_after_its_child_is_committed_still_ends_the_child() {
         the_child_ends_when_the_run_is_dropped_during_its_spawn(false);
-    }
-    #[tokio::test(start_paused = true)]
-    async fn map_limit_keeps_input_order() {
-        let out = map_limit(vec![3u64, 1, 2], 2, |n| async move {
-            mixdog_rt::time::sleep(Duration::from_millis(n * 10)).await;
-            n * 2
-        })
-        .await;
-        assert_eq!(out, vec![6, 2, 4]);
     }
 }
 

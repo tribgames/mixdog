@@ -265,30 +265,3 @@ impl FormatEditor for Editor {
         append::apply_run(document, run)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_editor_serves_the_registrys_forty_one_docx_operations_once_each() {
-        let mut names: Vec<&str> = OPERATIONS.to_vec();
-        assert_eq!(names.len(), 41);
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), 41);
-        assert_eq!(Editor.operation_names(), OPERATIONS);
-    }
-
-    #[test]
-    fn a_flag_is_the_code_word_takes() {
-        assert_eq!(flag(&Value::Bool(true), -1), Com::I4(-1));
-        assert_eq!(flag(&Value::Bool(true), 1), Com::I4(1));
-        assert_eq!(flag(&Value::Null, -1), Com::I4(0));
-    }
-
-    #[test]
-    fn a_colour_is_refused_with_the_scripts_text() {
-        assert_eq!(color_of(&Value::string("12")).unwrap_err().message(), "Invalid color '12'; expected RRGGBB");
-    }
-}

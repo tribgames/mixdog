@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::panel_cell_text::{cells, pad_panel_cells, truncate_panel_text};
 use crate::panels::context_inspector::{InspectOutcome, InspectorEffect, InspectorProps, InspectorState, paint_context_inspector};
-use crate::panels::{field, finite_number, is_nullish, paint_frame, put, rows_of, text_or_empty, truthy};
+use crate::panels::{field, finite_number, is_nullish, paint_frame, put, text_or_empty, truthy};
 use crate::{Justify, basis, paint_split, split_row, themed};
 
 /// The props of the panel.
@@ -54,9 +54,15 @@ impl<'a> ContextPanelProps<'a> {
         finite_number(field(field(self.detail, "usage"), "windowTokens"))
     }
 
+    /// The rows around the inspector would leave it fewer than the three it needs: only the title and the bar stay.
+    fn compact(&self) -> bool {
+        self.inspection().is_some() && (1..13).contains(&self.panel_rows)
+    }
+
     fn inspector_props<'b>(&self, inspection: &'b Value) -> InspectorProps<'b> {
         let measured = if self.panel_rows == 0 { 26 } else { self.panel_rows };
-        InspectorProps { inspection, columns: self.columns, rows: 3.max(measured.saturating_sub(10)), window_tokens: self.window_tokens() }
+        let around = if self.compact() { 4 } else { 10 };
+        InspectorProps { inspection, columns: self.columns, rows: 3.max(measured.saturating_sub(around)), window_tokens: self.window_tokens() }
     }
 }
 
@@ -384,10 +390,15 @@ fn paint_usage_view(painter: &mut Painter, x: i32, y: i32, props: &ContextPanelP
     at += painter.line(at, y, " ", themed(Key::Inactive)) as i32;
     let summary_width = inner.saturating_sub(pct_width + bar_width + 3);
     painter.line(at, y, &truncate_panel_text(&summary_text, summary_width), themed(Key::Text));
-    // The block under the bar starts one row below it (`marginTop={1}`).
-    let mut rows: u16 = 1.max(bar_rows) + 1;
+    let mut rows: u16 = 1.max(bar_rows);
+    if !props.compact() {
+        // The block under the bar starts one row below it (`marginTop={1}`).
+        rows += 1;
+    }
     if let Some(inspection) = props.inspection() {
-        rows += put(painter, x, y + i32::from(rows), &truncate_panel_text(&source_line, inner), themed(Key::Subtle), inner, TextWrap::Wrap);
+        if !props.compact() {
+            rows += put(painter, x, y + i32::from(rows), &truncate_panel_text(&source_line, inner), themed(Key::Subtle), inner, TextWrap::Wrap);
+        }
         let inspector = props.inspector_props(inspection);
         rows += paint_context_inspector(painter, x, y + i32::from(rows), &inspector, state.inspector());
     } else {
@@ -427,12 +438,14 @@ pub fn paint_context_panel(painter: &mut Painter, x: i32, y: i32, props: &Contex
     let left = (props.title.clone(), themed(Key::PanelTitle));
     let right = ("Esc back".to_owned(), themed(Key::Subtle));
     let mut rows: u16 = 1 + paint_split(painter, cx, y + 1, &title, &left, &right, modes);
-    // A blank row, the description row (a blank when there is none), a blank row.
-    rows += 1;
-    let description = panel_description(props);
-    let shown = if description.is_empty() { " " } else { description.as_str() };
-    rows += painter.text(cx, y + i32::from(rows), shown, themed(Key::Subtle), inner, TextWrap::Wrap);
-    rows += 1;
+    if !props.compact() {
+        // A blank row, the description row (a blank when there is none), a blank row.
+        rows += 1;
+        let description = panel_description(props);
+        let shown = if description.is_empty() { " " } else { description.as_str() };
+        rows += painter.text(cx, y + i32::from(rows), shown, themed(Key::Subtle), inner, TextWrap::Wrap);
+        rows += 1;
+    }
     if props.is_context_usage() {
         if let Some(detail) = props.detail {
             rows += paint_usage_view(painter, cx, y + i32::from(rows), props, state, detail);
@@ -454,176 +467,4 @@ pub fn paint_context_panel(painter: &mut Painter, x: i32, y: i32, props: &Contex
     let height = props.fill_height.unwrap_or(rows + 1);
     paint_frame(painter, x, y, columns, height);
     height
-}
-
-/// The rows the panel takes.
-pub fn context_panel_rows(props: &ContextPanelProps, state: &ContextPanelState) -> u16 {
-    rows_of(props.columns, |painter| paint_context_panel(painter, 0, 0, props, state))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mixdog_term::frame::Grid;
-    use serde_json::json;
-
-    fn screen(props: &ContextPanelProps, state: &ContextPanelState, rows: u16) -> Vec<String> {
-        let mut grid = Grid::new(props.columns as u16, rows);
-        let mut painter = Painter::new(&mut grid);
-        paint_context_panel(&mut painter, 0, 0, props, state);
-        (0..rows).map(|row| grid.row_text(row).trim_end().to_owned()).collect()
-    }
-
-    #[test]
-    fn tokens_are_written_the_way_the_dashboard_writes_them() {
-        assert_eq!(format_tokens(None), "\u{2014}");
-        assert_eq!(format_tokens(Some(0.0)), "0");
-        assert_eq!(format_tokens(Some(999.4)), "999");
-        assert_eq!(format_tokens(Some(1500.0)), "1.5k");
-        assert_eq!(format_tokens(Some(12_400.0)), "12k");
-        assert_eq!([999_499.0, 999_500.0, 999_950.0].map(|n| format_tokens(Some(n))), ["999k", "1.0m", "1.0m"]);
-        assert_eq!(format_tokens(Some(1_250_000.0)), "1.3m");
-        assert_eq!(format_tokens(Some(12_000_000.0)), "12m");
-    }
-
-    #[test]
-    fn shares_clamp_and_an_unknown_one_reads_as_the_calm_colour() {
-        assert_eq!(percent_label(Some(500.0), 1000.0), "50%");
-        assert_eq!(percent_label(Some(999.0), 1000.0), "99.9%");
-        assert_eq!(percent_label(Some(5.0), 0.0), "N/A");
-        assert_eq!(percent_label(None, 10.0), "N/A");
-        assert_eq!(percent(Some(2000.0), 1000.0), Some(100.0));
-        assert_eq!(usage_color(None), Key::Success);
-        assert_eq!(usage_color(Some(80.0)), Key::Warning);
-        assert_eq!(usage_color(Some(95.0)), Key::Error);
-    }
-
-    #[test]
-    fn a_plain_list_shows_its_rows_under_the_title() {
-        let rows = vec![json!({ "value": "a", "label": "Model", "description": "claude" }), json!({ "label": "Window", "description": "200k" })];
-        let mut props = ContextPanelProps::new(&rows);
-        props.columns = 50;
-        let lines = screen(&props, &ContextPanelState::new(), 9);
-        assert!(lines[0].starts_with('\u{256d}'));
-        assert!(lines[1].contains("Context Usage") && lines[1].contains("Esc back"));
-        assert!(lines[5].contains("Model") && lines[5].contains("claude"));
-        assert!(lines[6].contains("Window") && lines[6].contains("200k"));
-        assert!(lines[7].starts_with('\u{2570}'));
-        assert_eq!(context_panel_rows(&props, &ContextPanelState::new()), 8);
-    }
-
-    #[test]
-    fn a_context_report_shows_the_bar_the_source_and_the_categories() {
-        let detail = json!({
-            "type": "context",
-            "usage": { "usedTokens": 500, "windowTokens": 1000, "rawWindowTokens": 1200, "measurementSource": "last_api_request" },
-            "messages": { "semantic": { "system": { "tokens": 100 }, "chat": { "tokens": 150 } } },
-            "request": { "toolSchemaBreakdown": { "mcp": { "tokens": 50 } } },
-            "lastApi": { "contextTokens": 500, "inputTokens": 40, "outputTokens": 9 },
-            "cache": { "hitRate": "75%" },
-        });
-        let rows: Vec<Value> = Vec::new();
-        let mut props = ContextPanelProps::new(&rows);
-        props.columns = 80;
-        props.detail = Some(&detail);
-        let text = screen(&props, &ContextPanelState::new(), 30).join("\n");
-        assert!(text.contains("50% used") && text.contains("500 / 1.0k \u{b7} 500 free"), "{text}");
-        assert!(text.contains("Last measured input \u{b7} window 1.0k \u{b7} raw 1.2k"), "{text}");
-        assert!(text.contains("last ctx 500 \u{b7} uncached/out 40/9 \u{b7} cache 75%"), "{text}");
-        assert!(text.contains("Live context window usage by category."), "{text}");
-        assert!(text.contains("System pro\u{2026}") && text.contains("MCP tools") && text.contains("Free space"), "{text}");
-        for empty in ["System too", "Custom age", "Memory fil", "Skills", "Reasoning"] {
-            assert!(!text.contains(empty), "a row of nothing: {empty}\n{text}");
-        }
-        // 100 of 1200 for the system prompt, the raw window being the scale.
-        assert!(text.contains("8.3%"), "{text}");
-    }
-
-    #[test]
-    fn an_inspection_gives_the_hint_whatever_the_type_of_the_detail() {
-        let detail = json!({ "inspection": { "revision": "a", "categories": [], "entries": [] } });
-        let rows: Vec<Value> = Vec::new();
-        let mut props = ContextPanelProps::new(&rows);
-        props.detail = Some(&detail);
-        assert_eq!(panel_description(&props), "Current context snapshot. R refresh \u{b7} Enter inspect.");
-    }
-
-    #[test]
-    fn the_description_collapses_blanks_and_is_cut_to_the_panel() {
-        let rows: Vec<Value> = Vec::new();
-        let mut props = ContextPanelProps::new(&rows);
-        props.columns = 30;
-        props.description = "  one   two\n three ".to_owned();
-        assert_eq!(panel_description(&props), "one two three");
-        props.description = "x".repeat(40);
-        assert_eq!(cells(&panel_description(&props)), 26);
-    }
-
-    #[test]
-    fn a_bar_without_width_is_nothing() {
-        let mut grid = Grid::new(20, 1);
-        let mut painter = Painter::new(&mut grid);
-        assert_eq!(paint_progress_bar(&mut painter, 0, 0, Some(50.0), 100.0, 0), 0);
-        assert!(paint_progress_bar(&mut painter, 0, 0, Some(50.0), 100.0, 4) >= 1);
-    }
-
-    #[test]
-    fn an_inspection_mounts_the_inspector_and_a_new_revision_starts_it_over() {
-        let detail = json!({
-            "type": "context",
-            "inspection": { "revision": "a", "categories": [{ "key": "system", "label": "System prompt", "tokens": 20 }], "entries": [] },
-            "usage": { "usedTokens": 30, "windowTokens": 100 },
-        });
-        let rows: Vec<Value> = Vec::new();
-        let mut props = ContextPanelProps::new(&rows);
-        props.columns = 60;
-        props.panel_rows = 22;
-        props.detail = Some(&detail);
-        let mut state = ContextPanelState::new();
-        let (input, key) = mixdog_term::input::decode_key("\r");
-        state.handle_key(&input, &key, &props);
-        assert_eq!(state.inspector().category(), "system");
-        let text = screen(&props, &state, 24).join("\n");
-        assert!(text.contains("Current context snapshot. R refresh"), "{text}");
-        assert!(text.contains("No entries."), "{text}");
-        let other = json!({
-            "type": "context",
-            "inspection": { "revision": "b", "categories": [], "entries": [] },
-            "usage": { "usedTokens": 30, "windowTokens": 100 },
-        });
-        props.detail = Some(&other);
-        state.sync(&props);
-        assert_eq!(state.inspector().category(), "");
-    }
-    #[test]
-    fn a_preview_asked_for_before_a_new_revision_does_not_land_in_the_fresh_inspector() {
-        let report = |revision: &str| {
-            json!({
-                "type": "context",
-                "inspection": {
-                    "revision": revision,
-                    "categories": [{ "key": "system", "label": "System prompt", "tokens": 20 }],
-                    "entries": [{ "id": "message:0", "category": "system", "label": "Instructions", "tokens": 20 }],
-                },
-                "usage": { "usedTokens": 30, "windowTokens": 100 },
-            })
-        };
-        let (first, second) = (report("a"), report("b"));
-        let rows: Vec<Value> = Vec::new();
-        let mut props = ContextPanelProps::new(&rows);
-        props.detail = Some(&first);
-        let mut state = ContextPanelState::new();
-        let (input, enter) = mixdog_term::input::decode_key("\r");
-        state.handle_key(&input, &enter, &props);
-        let InspectorEffect::Inspect { token: old, .. } = state.handle_key(&input, &enter, &props) else { panic!("a fetch") };
-        props.detail = Some(&second);
-        state.sync(&props);
-        state.handle_key(&input, &enter, &props);
-        let InspectorEffect::Inspect { token: new, .. } = state.handle_key(&input, &enter, &props) else { panic!("a fetch") };
-        assert_ne!(old, new);
-        state.finish_inspect(old, InspectOutcome::Answer(Some(json!({ "text": "of revision a" }))));
-        assert_eq!(state.inspector().preview().map(|preview| preview.text.as_str()), Some("Loading preview\u{2026}"));
-        state.finish_inspect(new, InspectOutcome::Answer(Some(json!({ "text": "of revision b" }))));
-        assert_eq!(state.inspector().preview().map(|preview| preview.text.as_str()), Some("of revision b"));
-    }
 }

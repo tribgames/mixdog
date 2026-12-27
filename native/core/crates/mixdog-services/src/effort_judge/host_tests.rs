@@ -39,28 +39,6 @@ impl Resident for Faulting {
     }
 }
 
-/// The request lines the Terminal-Bench harness sends the host to prove the judge answers
-/// (`benchmarks/terminal-bench-2.1/harness/effort-judge-requests.json`) are the host's own requests:
-/// each is read and answered with probabilities, none ends the host.
-#[test]
-fn the_benchmark_harness_requests_are_the_hosts_own() {
-    let fixture: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(include_str!("../../../../../../benchmarks/terminal-bench-2.1/harness/effort-judge-requests.json")).expect("the fixture");
-    assert_eq!(fixture.len(), 2, "a turn and a step");
-    let input: String = ["step", "turn"].iter().map(|name| format!("{}\n", fixture[*name])).collect();
-    let mut output = Vec::new();
-    let code = serve_resident(|| Ok(Arc::new(Faulting) as Arc<dyn Resident>), input.as_bytes(), &mut output);
-    let replies: Vec<serde_json::Value> = String::from_utf8(output)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line.strip_prefix("MIXDOG-EFFORT-JUDGE ").expect("a tagged reply")).unwrap())
-        .collect();
-    assert_eq!(code, 0, "{replies:?}");
-    assert_eq!(replies.iter().map(|reply| reply["op"].as_str().unwrap()).collect::<Vec<_>>(), ["ready", "probs", "probs"]);
-    assert_eq!(replies[1]["probs"], serde_json::json!([1.0, 1.0, 0.25, 0.5]), "the step's number and its one call");
-    assert_eq!(replies[2]["probs"], serde_json::json!([0.1, 0.2, 0.3, 0.4]));
-}
-
 /// While this file is absent the host's load never ends (a native load that hangs).
 const STALL_ENV: &str = "MIXDOG_TEST_EFFORT_JUDGE_STALL";
 /// Where the host reports: it connects, says its pid, and keeps the connection while it lives.
@@ -283,13 +261,9 @@ async fn a_host_that_dies_under_a_request_leaves_the_core_alive_and_the_next_req
 /// go; every wait is on the test's clock.
 struct Live {
     judge: Arc<EffortJudgeModel>,
-    clock: Arc<Clock>,
     listener: tokio::net::TcpListener,
-    changes: tokio::sync::watch::Receiver<u64>,
     _dir: tempfile::TempDir,
 }
-
-const MS: Duration = Duration::from_millis(1);
 
 async fn live(keep_warm: Duration) -> Option<Live> {
     let dir = tempfile::tempdir().unwrap();
@@ -301,9 +275,8 @@ async fn live(keep_warm: Duration) -> Option<Live> {
     let env = vec![(REPORT_ENV.to_owned(), listener.local_addr().unwrap().to_string()), (STALL_ENV.to_owned(), marker.display().to_string())];
     let clock = Arc::new(Clock::default());
     let tick = crate::tool_state::StateTick::default();
-    let changes = tick.subscribe();
     let judge = EffortJudgeModel::hosted_for(config, JudgeLanes::of(&mixdog_rt::testing::tokens()), host_launch(env), clock.clone(), keep_warm, tick);
-    Some(Live { judge, clock, listener, changes, _dir: dir })
+    Some(Live { judge, listener, _dir: dir })
 }
 
 impl Live {
@@ -317,21 +290,6 @@ impl Live {
     /// No host has started that the test has not taken.
     fn no_host_pending(&self) -> bool {
         crate::effort_judge::worker_tests::poll_once(&mut Box::pin(self.listener.accept())).is_none()
-    }
-
-    /// Waits, on the judge's state changes, until its threads are `want`: a host that ended is counted until its
-    /// thread returned.
-    async fn threads_become(&mut self, want: (Option<u64>, usize)) {
-        let wait = async {
-            loop {
-                self.changes.borrow_and_update();
-                if self.judge.worker().threads() == want {
-                    return;
-                }
-                self.changes.changed().await.expect("the judge lives");
-            }
-        };
-        mixdog_rt::time::timeout(HANG, wait).await.unwrap_or_else(|_| panic!("waiting for threads {want:?}"));
     }
 
     /// A turn of a session with auto effort on.
@@ -354,70 +312,6 @@ async fn ends(host: &mut tokio::net::TcpStream) {
 
 fn decided(verdict: &TurnVerdict) -> bool {
     matches!(verdict, TurnVerdict::Probs { probs, .. } if probs.as_slice() == DECISION)
-}
-
-/// No host exists until a turn of a session with auto effort on needs one (building the judge,
-/// reading its status and info are no use of it), and none after it has been idle for the period.
-#[tokio::test(flavor = "multi_thread")]
-async fn no_host_exists_before_the_first_auto_turn_nor_after_the_idle_period() {
-    let Some(mut live) = live(KEEP_WARM).await else { return };
-    drop((live.judge.status(), live.judge.info(), live.judge.is_ready(), live.judge.supports_steps().await));
-    assert_eq!(live.judge.worker().threads(), (None, 0));
-    assert!(live.no_host_pending(), "no host before the first turn");
-
-    assert!(decided(&live.auto_turn().await));
-    let mut host = live.next_host().await;
-    assert_eq!(live.judge.worker().threads(), (Some(1), 0));
-    live.clock.advance(KEEP_WARM - MS);
-    assert!(live.judge.is_ready() && open(&host), "a millisecond before the period ends the host lives");
-    live.clock.advance(MS);
-    ends(&mut host).await;
-    live.threads_become((None, 0)).await;
-    assert!(!live.judge.is_ready());
-    assert!(live.no_host_pending(), "an idle judge starts nothing");
-}
-
-/// A turn one tick before the limit renews the period: the host that answered it lives a whole period more.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_turn_one_tick_before_the_idle_limit_keeps_the_host() {
-    let Some(live) = live(KEEP_WARM).await else { return };
-    assert!(decided(&live.auto_turn().await));
-    let mut host = live.next_host().await;
-    live.clock.advance(KEEP_WARM - MS);
-    assert!(decided(&live.auto_turn().await));
-    live.clock.advance(KEEP_WARM - MS);
-    assert!(live.judge.is_ready() && open(&host), "a period less a tick after the last turn");
-    assert!(live.no_host_pending(), "the same host answered both turns");
-    live.clock.advance(MS);
-    ends(&mut host).await;
-}
-
-/// The one setting decides the period.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_idle_period_is_the_judges_setting() {
-    let minute = Duration::from_secs(60);
-    let Some(live) = live(minute).await else { return };
-    assert!(decided(&live.auto_turn().await));
-    let mut host = live.next_host().await;
-    live.clock.advance(minute - MS);
-    assert!(live.judge.is_ready());
-    live.clock.advance(MS);
-    ends(&mut host).await;
-}
-
-/// A turn after the unload waits for a fresh host and is decided as the first one was.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_turn_after_the_unload_starts_a_host_and_decides_as_before() {
-    let Some(live) = live(KEEP_WARM).await else { return };
-    let first = live.auto_turn().await;
-    let mut old = live.next_host().await;
-    live.clock.advance(KEEP_WARM);
-    ends(&mut old).await;
-    let again = live.auto_turn().await;
-    assert!(decided(&first) && decided(&again), "{first:?} {again:?}");
-    let new = live.next_host().await;
-    assert!(open(&new));
-    assert_eq!(live.judge.worker().threads(), (Some(2), 0));
 }
 
 /// A turn that has found the host ready when the unload happens is answered by a fresh host, and

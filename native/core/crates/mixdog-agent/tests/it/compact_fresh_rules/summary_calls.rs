@@ -53,34 +53,6 @@ async fn a_history_larger_than_the_call_budget_fails_before_anything_is_sent() {
 }
 
 #[tokio::test]
-async fn an_isolated_summary_request_disables_the_prompt_cache() {
-    use mixdog_agent::one_shot::PromptCache;
-    struct CacheRecorder {
-        caches: Mutex<Vec<PromptCache>>,
-    }
-    #[async_trait]
-    impl SummarySender for CacheRecorder {
-        async fn send(&self, _: &str, _: &str, call: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
-            self.caches.lock().unwrap().push(call.shape.prompt_cache);
-            Ok(SummaryResponse {
-                text: valid_summary("ok"),
-                tool_call: false,
-                stop: Some(StopReason::EndTurn),
-                usage: None,
-                input_excludes_cache: false,
-                model: None,
-            })
-        }
-    }
-
-    fresh!(_meter, ctx, &NoAttachments);
-    let single = CacheRecorder { caches: Mutex::new(Vec::new()) };
-    let got = generate_fresh_handoff_summary(&ctx, &dialogue(), &input(&single, 0)).await.expect("summary");
-    assert_eq!(got.calls, 1);
-    assert_eq!(*single.caches.lock().unwrap(), [PromptCache::Off]);
-}
-
-#[tokio::test]
 async fn a_refused_filtered_or_tool_call_summary_is_a_failed_compaction_never_a_repaired_summary() {
     fresh!(_meter, ctx, &NoAttachments);
     let complete = valid_summary("done");

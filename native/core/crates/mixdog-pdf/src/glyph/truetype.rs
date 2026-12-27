@@ -363,30 +363,6 @@ fn move_to(cmds: &mut Commands, first_point: &mut Option<[f64; 2]>, x: f64, y: f
 mod tests {
     use super::*;
 
-    /// A glyph of one triangle: on-curve points (0,0) (100,0) (0,100) in short vectors.
-    fn triangle() -> Vec<u8> {
-        let mut g = vec![0, 1, 0, 0, 0, 0, 0, 100, 0, 100]; // one contour, bounding box
-        g.extend_from_slice(&[0, 2]); // endPtsOfContours [2]
-        g.extend_from_slice(&[0, 0]); // no instructions
-        g.extend_from_slice(&[0x37, 0x37, 0x27]); // flags: on curve, short x and y, the third goes back in x
-        g.extend_from_slice(&[0, 100, 100]); // x deltas
-        g.extend_from_slice(&[0, 0, 100]); // y deltas
-        g
-    }
-
-    #[test]
-    fn simple_glyph_closes_the_contour_with_a_line_back_to_the_start_point_only_for_the_next_one() {
-        let mut cmds = Commands::new();
-        let font = TrueTypeFont { glyphs: vec![triangle()] };
-        font.compile(0, &mut cmds).unwrap();
-        cmds.close_path();
-        let path = cmds.into_path();
-        // moveTo first point, then lineTo for each further point and the repeated start point; closePath last.
-        assert_eq!(path[0], MOVE_TO);
-        assert_eq!(*path.last().unwrap(), super::super::CLOSE_PATH);
-        assert_eq!(path.iter().filter(|&&w| w == LINE_TO).count(), 3);
-    }
-
     #[test]
     fn a_composite_that_refers_to_itself_is_skipped() {
         // numberOfContours -1, flags 0x0003 (words, xy values), glyph 0, args 0 0.

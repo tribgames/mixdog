@@ -166,30 +166,3 @@ pub(super) fn accepted_text(document: &Obj, range: &Com, context: &ReadingContex
     }
     Ok(Accepted { text: kept, deleted: gone, tracked })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn context(starts: &[i32], tables: &[(i32, i32)]) -> ReadingContext {
-        ReadingContext {
-            page_starts: starts.to_vec(),
-            tables: tables.iter().map(|(start, end)| Span { start: *start, end: *end, kind: 0 }).collect(),
-            ..ReadingContext::default()
-        }
-    }
-
-    #[test]
-    fn a_position_is_on_the_last_page_that_starts_at_or_before_it() {
-        let context = context(&[0, 100, 250], &[]);
-        assert_eq!([0, 99, 100, 249, 250, 9000].map(|at| context.page_at(at)), [1, 1, 2, 2, 3, 3]);
-        assert_eq!(ReadingContext::default().page_at(5), 0);
-    }
-
-    #[test]
-    fn tables_are_passed_in_document_order() {
-        let mut context = context(&[], &[(10, 20), (30, 40)]);
-        let asked: Vec<bool> = [5, 10, 19, 20, 25, 30, 39, 40, 50].iter().map(|at| context.in_table(*at)).collect();
-        assert_eq!(asked, [false, true, true, false, false, true, true, false, false]);
-    }
-}

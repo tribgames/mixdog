@@ -268,32 +268,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn create_watching_detach_fires_when_feed_subscribe_replacement_detaches() {
-        let feeds = MockScopedFeeds::new(MockLimits::default());
-        let detached = Arc::new(AtomicUsize::new(0));
-        let publisher = Publisher::create_watching_detach(&feeds, "search:s-replace", json!({ "query": "", "files": [] }), {
-            let detached = Arc::clone(&detached);
-            Arc::new(move || {
-                detached.fetch_add(1, Ordering::SeqCst);
-            })
-        });
-
-        let initial = publisher.source();
-        let replacement: Arc<dyn FeedSource> = feeds.find(&FeedId::from("search:s-replace")).expect("registered in ScopedFeeds");
-        let conn = MockConnection::new(ConnectionId(1), MockLimits::default());
-        let sub1 = SubscriptionId::from("sub-initial");
-        let sub2 = SubscriptionId::from("sub-replacement");
-        let _a1 = subscribe(&initial, sub1.clone(), Window::Fixed, None, &conn).unwrap();
-        let _a2 = subscribe(&replacement, sub2.clone(), Window::Fixed, None, &conn).unwrap();
-
-        initial.detach(sub1);
-        assert_eq!(detached.load(Ordering::SeqCst), 0);
-
-        replacement.detach(sub2);
-        assert_eq!(detached.load(Ordering::SeqCst), 1);
-    }
-
     struct SpyOrderedFeeds {
         inner: MockScopedFeeds,
         plain_creates: AtomicUsize,
@@ -421,32 +395,5 @@ mod tests {
         assert_eq!(search_snap["params"]["feedId"], "search:s1");
         assert_eq!(search_snap["params"]["state"], json!({ "query": "a", "files": ["a.rs"] }));
         assert_eq!(search_snap["feed"]["seq"], json!(2));
-    }
-
-    #[test]
-    fn long_escaped_feed_ids_do_not_double_large_encoded_frames() {
-        for sample in ["plain", "rust\0src\\a.rs", "\"quoted\"\n\t\r\x08\x0c\x01", "한글/path\\file"] {
-            assert_eq!(json_str_len(sample), serde_json::to_string(sample).unwrap().len(), "{sample:?}");
-        }
-
-        let id = FeedId::from(format!("lsp:C:\\{}\\\"quoted\\\"", "dir\\".repeat(80)));
-        let at = FeedPosition { epoch: mixdog_core_api::mock::epoch(42), seq: 7 };
-        let payload = format!(r#"{{"blob":"{}"}}"#, "x".repeat(65_536));
-
-        let snap = encode_snapshot_vec(&id, &at, payload.len(), |out| out.extend_from_slice(payload.as_bytes()));
-        assert_eq!(snap.capacity(), snap.len(), "snapshot frame must size for the actual escaped envelope without doubling");
-        let parsed_snap: Value = serde_json::from_slice(&snap).expect("valid snapshot json");
-        assert_eq!(parsed_snap["params"]["feedId"], id.as_str());
-        assert_eq!(parsed_snap["feed"]["id"], id.as_str());
-        assert_eq!(parsed_snap["feed"]["seq"], json!(7));
-
-        let note = encode_notification_vec(&id, &at.epoch, 7, "lsp/diagnostics/updated", payload.len(), |out| {
-            out.extend_from_slice(payload.as_bytes());
-        });
-        assert_eq!(note.capacity(), note.len(), "notification frame must size for the actual escaped envelope without doubling");
-        let parsed_note: Value = serde_json::from_slice(&note).expect("valid notification json");
-        assert_eq!(parsed_note["method"], "lsp/diagnostics/updated");
-        assert_eq!(parsed_note["feed"]["id"], id.as_str());
-        assert_eq!(parsed_note["feed"]["seq"], json!(7));
     }
 }

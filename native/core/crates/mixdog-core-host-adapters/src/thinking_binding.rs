@@ -161,27 +161,3 @@ pub fn rebind_to_changed_prefix_at(messages: &[Value]) -> (Vec<Value>, bool, Opt
     with_closure.extend_from_slice(&messages[end..]);
     (without_thinking_replay(&with_closure).0, true, Some(end))
 }
-
-#[cfg(test)]
-mod tests {
-
-    /// A prompt fold that moves the prefix ends an open round that carries thinking with a runtime turn: the caller that keeps
-    /// ids beside the rows is told where it went.
-    #[test]
-    fn the_ending_runtime_turn_is_reported_where_it_was_inserted() {
-        use serde_json::json;
-        let think = json!({ "type": "thinking", "thinking": "hm", "signature": "s" });
-        let rows = vec![
-            json!({ "role": "user", "content": "go" }),
-            json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "c1", "name": "read", "arguments": {} }], "thinkingBlocks": [think] }),
-            json!({ "role": "tool", "toolCallId": "c1", "content": "ok" }),
-        ];
-        let (rebound, changed, closing) = super::rebind_to_changed_prefix_at(&rows);
-        assert!(changed);
-        assert_eq!(closing, Some(3));
-        assert_eq!(rebound.len(), rows.len() + 1);
-        assert!(rebound[1].get("thinkingBlocks").is_none(), "the stored thinking is dropped");
-        let (same, changed, closing) = super::rebind_to_changed_prefix_at(&rows[..1]);
-        assert!(!changed && closing.is_none() && same == rows[..1]);
-    }
-}

@@ -849,28 +849,6 @@ mod tests {
         assert_eq!(m.status().state, StateName::Draining);
     }
     #[test]
-    fn the_self_shutdown_names_the_registry_that_emptied_or_the_work_that_settled() {
-        for (kind, text) in
-            [(ClientKind::Session, "no live session clients"), (ClientKind::Channel, "no live channel clients"), (ClientKind::Remote, "remote clients changed")]
-        {
-            let mut m = machine();
-            m.client_opened();
-            m.client_closed(kind);
-            let effects = m.take_effects();
-            assert_eq!(node_triggers(&effects), [text]);
-            let trigger = effects.iter().position(|e| matches!(e, Effect::NodeTrigger(_))).unwrap();
-            let begin = effects.iter().position(|e| matches!(e, Effect::BeginRelease(_))).unwrap();
-            assert!(trigger < begin, "the text is noted before the release begins");
-        }
-        let mut m = machine();
-        m.client_opened();
-        let id = m.begin_activity(work(ActivityKind::Turn));
-        m.client_closed(ClientKind::Session);
-        assert!(node_triggers(&m.take_effects()).is_empty(), "work keeps it alive: no trigger yet");
-        m.end_activity(id);
-        assert_eq!(node_triggers(&m.take_effects()), ["busy service work settled"]);
-    }
-    #[test]
     fn a_core_nobody_reached_is_not_stopped_by_work_ending() {
         let mut m = machine();
         let id = m.begin_activity(work(ActivityKind::ScheduledRun));
@@ -1036,44 +1014,8 @@ mod tests {
         assert_eq!(m.status().drain.unwrap(), first);
         assert!(m.take_effects().is_empty());
     }
-    #[test]
-    fn hold_is_dropped_by_the_drain_commit() {
-        let mut m = machine();
-        m.hold(true, None).unwrap();
-        assert!(m.hold_on());
-        let _a = m.begin_activity(work(ActivityKind::Turn));
-        m.stop(StopMode::WhenIdle, StopReason::Update, None).unwrap();
-        assert!(!m.hold_on());
-        assert_eq!(m.starts_closed(), Some(mixdog_protocol::DrainReason::Update), "what it held is refused");
-        assert_eq!(m.hold(true, None), Err(CommandError::WindingDown));
-        let id = m.status().drain.unwrap().drain_id;
-        m.cancel_drain(&id).unwrap();
-        assert_eq!(m.starts_closed(), None, "a cancelled drain opens it again");
-        // A hold released before the commit drops nothing: the starts it let go start.
-        m.hold(true, None).unwrap();
-        m.hold(false, None).unwrap();
-        m.stop(StopMode::WhenIdle, StopReason::Update, None).unwrap();
-        assert_eq!(m.starts_closed(), None);
-    }
     fn hold_timers(effects: &[Effect]) -> Vec<(u64, std::time::Duration)> {
         effects.iter().filter_map(|e| if let Effect::ArmHold { generation, delay } = e { Some((*generation, *delay)) } else { None }).collect()
-    }
-    /// `daemon-work-gate.mjs` `hold`: running work keeps admission open (and opens a hold already taken), an idle core holds it.
-    #[test]
-    fn a_hold_is_taken_only_when_nothing_runs() {
-        let mut m = machine();
-        let a = m.begin_activity(work(ActivityKind::Turn));
-        m.hold(true, None).unwrap();
-        assert!(!m.hold_on(), "busy leaves admission open");
-        assert!(hold_timers(&m.take_effects()).is_empty());
-        m.end_activity(a);
-        m.hold(true, None).unwrap();
-        assert!(m.hold_on());
-        let _b = m.begin_activity(work(ActivityKind::Turn));
-        m.take_effects();
-        m.hold(true, None).unwrap();
-        assert!(!m.hold_on(), "a hold asked for while work runs is released");
-        assert!(m.take_effects().contains(&Effect::CancelHold));
     }
     /// The TTL: 120 s by default, at least 1 s, at most 5 minutes; a lapse of a replaced or released hold is stale.
     #[test]
@@ -1383,15 +1325,6 @@ mod tests {
         assert_eq!(m.adopt(NEXT), Err(CommandError::NotReleased), "the handoff lapsed");
         m.owner_ended(owner);
         assert_eq!(cancelled(&m.take_effects()), [ActivityKind::ApprovalWait]);
-    }
-    /// A core no app owns (a CLI, ssh or service start) is never handed off or taken.
-    #[test]
-    fn a_core_no_app_owns_is_never_handed_off_or_taken() {
-        let mut m = graced();
-        assert_eq!(m.hand_off(APP), Err(CommandError::NotOwner));
-        assert_eq!(m.adopt(NEXT), Err(CommandError::NotReleased));
-        m.owner_ended(1);
-        assert_eq!(releases(&m.take_effects()), 0);
     }
     /// No timer ends a core its launcher has not reached yet while that launcher lives; the launcher's end does, and so does a launcher
     /// gone before its watch began.

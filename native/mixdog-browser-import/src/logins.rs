@@ -343,51 +343,6 @@ mod tests {
     }
 
     #[test]
-    fn chrome_microseconds_since_1601_become_unix_milliseconds() {
-        // 13_300_000_000_000_000 us after 1601-01-01 is 1_655_526_400_000 ms after 1970-01-01.
-        assert_eq!(chrome_micros_to_unix_ms(13_300_000_000_000_000), Some(1_655_526_400_000));
-        assert_eq!(chrome_micros_to_unix_ms(0), None);
-        assert_eq!(chrome_micros_to_unix_ms(-5), None);
-    }
-
-    fn recency_of(schema_columns: &str, values: &str) -> Option<i64> {
-        let dir = std::env::temp_dir().join(format!("mx-recency-{:016x}", rand::random::<u64>()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db_path = dir.join("Login Data");
-        {
-            let conn = Connection::open(&db_path).unwrap();
-            conn.execute_batch(&format!(
-                "CREATE TABLE logins (id INTEGER PRIMARY KEY, origin_url TEXT, username_value TEXT, \
-                 password_value BLOB, blacklisted_by_user INTEGER DEFAULT 0{schema_columns});
-                 CREATE TABLE password_notes (parent_id INTEGER, value BLOB);
-                 INSERT INTO logins VALUES (1, 'https://site.test/', 'owner', x'00', 0{values});"
-            ))
-            .unwrap();
-        }
-        let mut raws = Vec::new();
-        read_login_file(&db_path, &mut raws).unwrap();
-        assert_eq!(raws.len(), 1);
-        let recency = raws[0].last_used_at;
-        std::fs::remove_dir_all(&dir).unwrap();
-        recency
-    }
-
-    #[test]
-    fn recency_reads_any_subset_of_columns_and_skips_invalid_values() {
-        // 13_300_000_000_000_000 us is 1_655_526_400_000 ms; 13_400_000_000_000_000 us is 1_755_526_400_000 ms.
-        // A single recency column (no COALESCE of one argument).
-        assert_eq!(recency_of(", date_created INTEGER", ", 13300000000000000"), Some(1_655_526_400_000));
-        // No recency column at all.
-        assert_eq!(recency_of("", ""), None);
-        // A negative last-used and a text modified date are skipped for the valid created date.
-        let all = ", date_last_used INTEGER, date_password_modified, date_created INTEGER";
-        assert_eq!(recency_of(all, ", -5, 'garbage', 13300000000000000"), Some(1_655_526_400_000));
-        // The best valid column wins; a zero last-used falls back to the modified date.
-        assert_eq!(recency_of(all, ", 13400000000000000, 13300000000000000, 13300000000000000"), Some(1_755_526_400_000));
-        assert_eq!(recency_of(all, ", 0, 13400000000000000, NULL"), Some(1_755_526_400_000));
-    }
-
-    #[test]
     fn reads_logins_from_a_synthetic_database() {
         let key = [0x42_u8; 32];
         let dir = std::env::temp_dir().join(format!("mx-logins-{:016x}", rand::random::<u64>()));

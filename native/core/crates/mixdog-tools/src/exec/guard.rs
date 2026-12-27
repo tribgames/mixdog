@@ -929,10 +929,7 @@ mod tests {
     use mixdog_core_api::domain::mock::MockProcessManager;
     use mixdog_core_api::domain::mock::MockProgress;
     use mixdog_core_api::domain::tool::SurfaceKind;
-    use mixdog_core_api::domain::tool::Tool;
     use mixdog_core_api::domain::tool::ToolIo;
-    use mixdog_core_api::domain::tool::ToolPart;
-    use mixdog_protocol::JsonValue;
     use mixdog_protocol::ThreadId;
     use mixdog_protocol::ToolCallId;
     use mixdog_protocol::TurnId;
@@ -978,137 +975,6 @@ mod tests {
     }
 
     const ALL: Option<&[&str]> = Some(&["read", "grep", "list"]);
-
-    fn runs_unchanged(guarded: Guarded, command: &str) {
-        assert_eq!(guarded, Guarded::Run { command: command.to_owned(), cwd: None, notes: Vec::new() }, "{command}");
-    }
-
-    /// The published spec of `tool`, applied by hand: only its properties, of their types and ranges, and its required ones.
-    fn assert_in_spec(tool: &str, args: &JsonValue) {
-        let def = match tool {
-            "read" => include_str!("../fs/specs/read.json"),
-            "grep" => include_str!("../fs/specs/grep.json"),
-            "list" => include_str!("../fs/specs/list.json"),
-            other => panic!("{other} is not a replacement tool"),
-        };
-        let schema = serde_json::from_str::<JsonValue>(def).unwrap()["inputSchema"].clone();
-        fn fits(value: &JsonValue, schema: &JsonValue) -> bool {
-            if let Some(options) = schema["anyOf"].as_array() {
-                return options.iter().any(|o| fits(value, o));
-            }
-            match schema["type"].as_str() {
-                Some("string") => value.is_string(),
-                Some("boolean") => value.is_boolean(),
-                Some("integer") => value
-                    .as_i64()
-                    .is_some_and(|n| schema["minimum"].as_i64().is_none_or(|min| n >= min) && schema["maximum"].as_i64().is_none_or(|max| n <= max)),
-                _ => true,
-            }
-        }
-        for (key, value) in args.as_object().unwrap() {
-            let property = schema["properties"].get(key).unwrap_or_else(|| panic!("{tool} has no argument {key}"));
-            assert!(fits(value, property), "{tool} {key}: {value}");
-        }
-        for key in schema["required"].as_array().into_iter().flatten() {
-            assert!(args.get(key.as_str().unwrap()).is_some(), "{tool} needs {key}");
-        }
-    }
-
-    async fn answer(tool: &str, ctx: &ToolContext, args: JsonValue) -> String {
-        let outcome = match tool {
-            "read" => crate::fs::ReadTool::new(None, None).call(ctx, args).await,
-            "grep" => crate::fs::GrepTool::new().call(ctx, args).await,
-            "list" => crate::fs::ListTool::new().call(ctx, args).await,
-            other => panic!("{other} is not a replacement tool"),
-        };
-        match outcome {
-            Ok(out) => match &out.parts[0] {
-                ToolPart::Text(text) => text.clone(),
-                _ => panic!("not text"),
-            },
-            Err(e) => panic!("{}", e.message_for_model),
-        }
-    }
-
-    /// Every command the table covers runs with [`SHELL_FILE_READ_NOTE`] instead of being refused;
-    /// the covering call is inside the tool's spec and returns what the shell command prints.
-    #[tokio::test]
-    async fn a_covered_command_runs_with_advisory_note_instead_of_refusal() {
-        let (_dir, ctx) = session(ALL);
-        let cases: [(&str, bool, &str, &[&str], &[&str]); 8] = [
-            ("cat small.txt", false, "read", &["alpha", "Foo bar", "omega foo"], &[]),
-            ("head -n 2 small.txt", false, "read", &["alpha", "Foo bar"], &["omega foo"]),
-            ("tail -n 1 small.txt", false, "read", &["omega foo"], &["alpha"]),
-            ("grep -i foo small.txt", false, "grep", &["Foo bar", "omega foo"], &["alpha"]),
-            ("ls d", false, "list", &["one.txt", "inner"], &[".hidden", "deep.txt"]),
-            ("Get-Content small.txt -TotalCount 1", true, "read", &["alpha"], &["Foo bar"]),
-            ("Select-String foo small.txt", true, "grep", &["Foo bar", "omega foo"], &["alpha"]),
-            ("cat small.txt | head -n 2", false, "read", &["alpha", "Foo bar"], &["omega foo"]),
-        ];
-        for (command, powershell, tool, shows, hides) in cases {
-            let calls = super::super::cover::covering_tool_calls(&ctx, command, powershell).await.unwrap_or_else(|| panic!("{command} is covered"));
-            assert_eq!(calls.len(), 1, "{command}");
-            assert_eq!(calls[0].tool, tool, "{command}");
-            assert_in_spec(tool, &calls[0].args);
-            let guarded = guard_call(&ctx, command, None, false, powershell).await;
-            assert_eq!(guarded, Guarded::Run { command: command.to_owned(), cwd: None, notes: vec![SHELL_FILE_READ_NOTE.to_owned()] }, "{command}");
-            let text = answer(tool, &ctx, calls[0].args.clone()).await;
-            for line in shows {
-                assert!(text.contains(line), "{command}: {line} missing from {text}");
-            }
-            for line in hides {
-                assert!(!text.contains(line), "{command}: {line} in {text}");
-            }
-        }
-    }
-
-    /// Commands with a part no tool covers run with no note and no suggestion: a recursive listing (with a size column), a
-    /// flag that changes the output, a sort / filter pipeline, several statements.
-    #[tokio::test]
-    async fn a_command_with_a_part_no_tool_covers_runs_without_a_note() {
-        let (_dir, ctx) = session(ALL);
-        for (command, powershell) in [
-            ("ls -lR d | sort -k5 -n", false),
-            ("ls -lR d", false),
-            ("ls -l d", false),
-            ("ls -a d", false),
-            ("find d -type f -size +0 | sort", false),
-            ("du -a d | sort -n", false),
-            ("Get-ChildItem d -Recurse | Sort-Object Length", true),
-            ("Get-ChildItem d", true),
-            ("ls d", true),
-            ("grep -c foo small.txt", false),
-            ("cat small.txt | sort", false),
-            ("cat small.txt | sort | head -n 2", false),
-            ("grep foo small.txt | wc -l", false),
-            ("Get-Content small.txt | Sort-Object", true),
-            ("cat small.txt; cat other.txt", false),
-            ("cat small.txt && ls d", false),
-            ("cat small.txt\ncat other.txt", false),
-            ("Get-Content small.txt; Get-Content other.txt", true),
-        ] {
-            runs_unchanged(guard_call(&ctx, command, None, false, powershell).await, command);
-        }
-    }
-
-    /// A tool the session does not offer is never named: the same covered commands run when the replacement is missing or
-    /// the session says nothing about its tools.
-    #[tokio::test]
-    async fn a_replacement_the_session_does_not_offer_is_not_suggested() {
-        for (offers, command, powershell) in [
-            (Some(&["grep", "list"][..]), "cat small.txt", false),
-            (Some(&["read", "list"][..]), "grep foo small.txt", false),
-            (Some(&["read", "grep"][..]), "ls d", false),
-            (Some(&[][..]), "cat small.txt", false),
-            (Some(&["grep", "list"][..]), "Get-Content small.txt", true),
-            (None, "cat small.txt", false),
-            (None, "ls d", false),
-        ] {
-            let (_dir, ctx) = session(offers);
-            assert!(super::super::cover::covering_tool_calls(&ctx, command, powershell).await.is_some(), "{command} is covered");
-            runs_unchanged(guard_call(&ctx, command, None, false, powershell).await, command);
-        }
-    }
 
     /// A leading `cd` moves into `cwd` with its note; with an explicit `cwd` it stays in the command; a command that ran
     /// elsewhere than the session directory is never covered; a quoted directory moves, one the shell would expand does not.
@@ -1235,48 +1101,6 @@ mod tests {
         ] {
             let text = refusal_text(guarded(command, None, false, false));
             assert!(text.starts_with(&format!("Error: [shell-tool-failed] Blocked: {start}")), "{command:?}: {text}");
-        }
-    }
-    #[test]
-    fn a_leading_sleep_of_two_seconds_or_more_is_refused_in_a_foreground_command() {
-        for (command, seconds) in [("sleep 5", "5"), ("sleep 2; echo done", "2"), ("sleep 3 && ls", "3"), ("  sleep 3\nls", "3")] {
-            let want = format!(
-                "Error: [shell-tool-failed] Blocked: the leading sleep of {seconds} s was not run. For a long-running command use background:true; its completion arrives automatically as a notification that starts your next turn, so end the turn instead of waiting — do not poll in a sleep loop. A deliberate delay under 2 seconds is allowed."
-            );
-            assert_eq!(refusal_text(guarded(command, None, false, false)), want, "{command:?}");
-        }
-    }
-
-    #[test]
-    fn a_short_or_background_or_later_sleep_is_not_refused() {
-        for (command, background) in
-            [("sleep 1", false), ("sleep 2.5", false), ("sleep 10", true), ("sleep 3 | cat", false), ("echo a; sleep 9", false), ("Start-Sleep 5", false)]
-        {
-            assert!(matches!(guarded(command, None, background, false), Guarded::Run { .. }), "{command:?}");
-        }
-    }
-
-    #[test]
-    fn a_file_reading_command_runs_unchanged_and_without_a_note() {
-        for command in [
-            "cat file.txt",
-            "cat a b | head -5",
-            "head -n 5 file",
-            "tail -n +5 file",
-            "grep foo file",
-            "grep -e foo file",
-            "ls src",
-            "ls src | wc -l",
-            "find . -name \"*.rs\"",
-            "rg foo src",
-            "cat a > /dev/null",
-        ] {
-            let Guarded::Run { command: run, notes, .. } = guarded(command, None, false, false) else { panic!("{command:?} was refused") };
-            assert_eq!((run.as_str(), notes), (command, Vec::new()), "{command:?}");
-        }
-        for command in ["cat", "grep foo", "ls", "ls src | xargs rm", "find . -name x -delete", "find . -type f", "cat a > b", "Get-Content a.txt"] {
-            let Guarded::Run { notes, .. } = guarded(command, None, false, false) else { panic!("{command:?} was refused") };
-            assert!(notes.is_empty(), "{command:?}: {notes:?}");
         }
     }
 

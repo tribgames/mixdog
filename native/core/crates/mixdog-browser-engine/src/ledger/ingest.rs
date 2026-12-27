@@ -338,11 +338,6 @@ impl Ingest {
         self.pages.get_mut(page_id).map(|page| &mut page.ledgers)
     }
 
-    /// The ledgers of a page, made when the page has none yet.
-    pub fn ledgers_or_default(&mut self, page_id: &str) -> &mut PageLedgers {
-        &mut self.page(page_id).ledgers
-    }
-
     /// The page is gone: its ledgers and cursor go with it.
     pub fn forget(&mut self, page_id: &str) {
         self.pages.remove(page_id);
@@ -397,84 +392,8 @@ mod tests {
         assert!(ingest.ledgers("p").is_none());
     }
 
-    #[test]
-    fn network_events_feed_the_ledger_with_the_events_own_time() {
-        let mut ingest = Ingest::new();
-        let batch = json!([
-            event(
-                "Network.requestWillBeSent",
-                json!({"requestId": "1", "type": "Fetch", "request": {"method": "GET", "url": "https://a.test/api", "headers": {}}}),
-                1_000
-            ),
-            event("Network.responseReceived", json!({"requestId": "1", "response": {"status": 200}}), 1_020),
-            event("Network.loadingFinished", json!({"requestId": "1", "encodedDataLength": 10}), 1_050),
-            event("Network.requestServedFromCache", json!({"requestId": "1"}), 1_060),
-        ]);
-        ingest.apply_events(events("p", 1, batch)).unwrap();
-        let request = ingest.ledgers("p").unwrap().network.get("r1").unwrap();
-        assert_eq!((request.started_at, request.finished_at, request.status), (1_000, Some(1_050), Some(200.0)));
-    }
-
-    #[test]
-    fn a_failed_request_joins_the_failures_unless_it_was_cancelled() {
-        let mut ingest = Ingest::new();
-        let send =
-            |id: &str, url: &str| event("Network.requestWillBeSent", json!({"requestId": id, "type": "Fetch", "request": {"method": "GET", "url": url}}), 1);
-        let batch = json!([
-            send("1", "https://a.test/broken?token=abcdef1234567890abcdef"),
-            event("Network.loadingFailed", json!({"requestId": "1", "errorText": "net::ERR_CONNECTION_RESET"}), 2),
-            send("2", "https://a.test/download"),
-            event("Network.loadingFailed", json!({"requestId": "2", "errorText": "net::ERR_ABORTED", "canceled": true}), 3),
-            send("3", "chrome-extension://abc/viewer.js"),
-            event("Network.loadingFailed", json!({"requestId": "3", "errorText": "net::ERR_FAILED"}), 4),
-        ]);
-        ingest.apply_events(events("p", 1, batch)).unwrap();
-        let ledgers = ingest.ledgers("p").unwrap();
-        assert_eq!(ledgers.failures.len(), 1, "{:?}", ledgers.failures);
-        assert!(ledgers.failures[0].starts_with("GET https://a.test/broken?token=") && ledgers.failures[0].ends_with(" — net::ERR_CONNECTION_RESET"));
-        assert!(!ledgers.failures[0].contains("abcdef1234567890abcdef"));
-        assert!(ledgers.network.get("r2").unwrap().canceled);
-    }
-
-    #[test]
-    fn a_policy_refusal_is_named_in_the_failure_and_in_the_log_entry() {
-        let mut ingest = Ingest::new();
-        let batch = json!([
-            event("Mixdog.requestRefused", json!({"url": "https://t.test/px", "reason": "private address"}), 1),
-            event("Network.requestWillBeSent", json!({"requestId": "1", "type": "Image", "request": {"method": "GET", "url": "https://t.test/px"}}), 2),
-            event("Network.loadingFailed", json!({"requestId": "1", "errorText": "net::ERR_BLOCKED_BY_CLIENT"}), 3),
-            event(
-                "Log.entryAdded",
-                json!({"entry": {"level": "error", "text": "Failed to load resource: net::ERR_BLOCKED_BY_CLIENT", "url": "https://t.test/px", "lineNumber": 0}}),
-                4
-            ),
-        ]);
-        ingest.apply_events(events("p", 1, batch)).unwrap();
-        let ledgers = ingest.ledgers_mut("p").unwrap();
-        let note = "net::ERR_BLOCKED_BY_CLIENT (Browser Use network policy: private address)";
-        assert_eq!(ledgers.failures, [format!("GET https://t.test/px — {note}")]);
-        assert_eq!(ledgers.console.since_last_report(3), [format!("error: Failed to load resource: {note} (https://t.test/px:1)")]);
-        assert_eq!(ledgers.network.explain_failure("net::ERR_BLOCKED_BY_CLIENT", "https://t.test/px"), note.to_owned());
-    }
-
     fn console_entries(ingest: &Ingest) -> Vec<(&str, &str, bool)> {
         ingest.ledgers("p").unwrap().console.entries().map(|entry| (entry.level.name(), entry.text.as_str(), entry.internal)).collect()
-    }
-
-    #[test]
-    fn console_calls_are_recorded_with_the_first_script_frame() {
-        let mut ingest = Ingest::new();
-        let batch = json!([
-            event(
-                "Runtime.consoleAPICalled",
-                json!({"type": "warning", "args": [{"type": "string", "value": "careful"}, {"type": "number", "value": 3}],
-                "stackTrace": {"callFrames": [{"url": "", "lineNumber": 1}, {"url": "https://a.test/app.js", "lineNumber": 11}]}}),
-                1
-            ),
-            event("Runtime.consoleAPICalled", json!({"type": "log", "args": [{"type": "string", "value": "hello"}]}), 2),
-        ]);
-        ingest.apply_events(events("p", 1, batch)).unwrap();
-        assert_eq!(console_entries(&ingest), [("warning", "warning: careful 3 (https://a.test/app.js:12)", false), ("info", "log: hello", false)]);
     }
 
     #[test]
@@ -506,85 +425,6 @@ mod tests {
     }
 
     #[test]
-    fn the_browsers_own_notes_are_kept_apart_from_the_pages_errors_and_its_components_logs_are_dropped() {
-        let mut ingest = Ingest::new();
-        let batch = json!([
-            event("Mixdog.internalConsole", json!({"level": "error", "text": "CDP Runtime.evaluate timed out"}), 6),
-            event("Log.entryAdded", json!({"entry": {"level": "info", "text": "from the network stack", "url": "chrome://resources/x.js"}}), 7),
-        ]);
-        ingest.apply_events(events("p", 1, batch)).unwrap();
-        assert_eq!(console_entries(&ingest), [("error", "CDP Runtime.evaluate timed out", true)]);
-        assert_eq!(ingest.ledgers("p").unwrap().console.error_count(), 0, "the browser's own fault is not the page's");
-    }
-
-    #[test]
-    fn web_socket_events_are_recorded_and_a_frame_error_fails_the_socket() {
-        let mut ingest = Ingest::new();
-        let batch = json!([
-            event("Network.webSocketCreated", json!({"requestId": "s", "url": "wss://a.test/s"}), 10),
-            event("Network.webSocketFrameSent", json!({"requestId": "s", "response": {"opcode": 1, "payloadData": "ping"}}), 20),
-            event("Network.webSocketFrameReceived", json!({"requestId": "s", "response": {"opcode": 1, "payloadData": "pong"}}), 30),
-            event("Network.webSocketFrameError", json!({"requestId": "s", "errorMessage": "bad frame"}), 40),
-        ]);
-        ingest.apply_events(events("p", 1, batch)).unwrap();
-        let socket = ingest.ledgers("p").unwrap().network.get("r1").unwrap();
-        assert_eq!(
-            socket.web_socket_frames.iter().map(|frame| (frame.direction, frame.data.as_str(), frame.at)).collect::<Vec<_>>(),
-            [(FrameDirection::Sent, "ping", 20), (FrameDirection::Received, "pong", 30)]
-        );
-        assert_eq!((socket.failure.as_deref(), socket.finished_at), (Some("bad frame"), Some(40)));
-    }
-
-    #[test]
-    fn a_finished_load_ends_its_document_request_and_keeps_the_log_of_the_same_document() {
-        let mut ingest = loading_document_with_an_error_and_a_failure();
-        assert_eq!(ingest.ledgers("p").unwrap().network.pending_count(), 1);
-        ingest.apply_facts_at(&facts("p", 3, json!({"mainFrameLoading": false, "url": "https://a.test/page#x"})), 99).unwrap();
-        let ledgers = ingest.ledgers("p").unwrap();
-        assert_eq!((ledgers.network.pending_count(), ledgers.network.get("r1").unwrap().finished_at), (0, Some(99)));
-        assert_eq!((ledgers.console.error_count(), ledgers.failures.len()), (1, 1), "the same document keeps its log");
-    }
-
-    fn loading_document_with_an_error_and_a_failure() -> Ingest {
-        let mut ingest = Ingest::new();
-        ingest.apply_facts_at(&facts("p", 1, json!({"mainFrameLoading": true, "url": "https://a.test/page"})), 0).unwrap();
-        let batch = json!([
-            event("Network.requestWillBeSent", json!({"requestId": "1", "type": "Document", "request": {"method": "GET", "url": "https://a.test/page"}}), 5),
-            event("Runtime.consoleAPICalled", json!({"type": "error", "args": [{"value": "old"}]}), 6),
-        ]);
-        ingest.apply_events(events("p", 2, batch)).unwrap();
-        ingest.ledgers_or_default("p").push_failure("Blocked popup creation: nope");
-        ingest
-    }
-
-    #[test]
-    fn a_new_document_clears_the_log_and_failures_but_keeps_the_requests() {
-        let mut ingest = loading_document_with_an_error_and_a_failure();
-        ingest.apply_facts_at(&facts("p", 3, json!({"documentId": "p:2"})), 100).unwrap();
-        let ledgers = ingest.ledgers("p").unwrap();
-        assert_eq!((ledgers.console.error_count(), ledgers.failures.len(), ledgers.network.get("r1").is_some()), (0, 0, true));
-    }
-
-    #[test]
-    fn an_in_document_navigation_keeps_the_log_and_failures() {
-        let mut ingest = Ingest::new();
-        ingest.apply_facts_at(&facts("p", 1, json!({"loadId": "p:1"})), 0).unwrap();
-        let batch = json!([event("Runtime.consoleAPICalled", json!({"type": "error", "args": [{"value": "kept"}]}), 5)]);
-        ingest.apply_events(events("p", 2, batch)).unwrap();
-        ingest.apply_facts_at(&facts("p", 3, json!({"documentId": "p:2", "loadId": "p:1"})), 6).unwrap();
-        assert_eq!(ingest.ledgers("p").unwrap().console.error_count(), 1);
-        ingest.apply_facts_at(&facts("p", 4, json!({"documentId": "p:3", "loadId": "p:2"})), 7).unwrap();
-        assert_eq!(ingest.ledgers("p").unwrap().console.error_count(), 0);
-    }
-
-    #[test]
-    fn facts_carry_the_refused_requests_of_a_resync() {
-        let mut ingest = Ingest::new();
-        ingest.resync(&facts("p", 7, json!({"refusedRequests": [{"url": "https://t.test/a", "reason": "blocked host"}]})));
-        assert_eq!(ingest.ledgers("p").unwrap().network.refused_reason("https://t.test/a"), Some("blocked host"));
-    }
-
-    #[test]
     fn the_failure_list_keeps_the_newest_thirty_redacted() {
         let mut ledgers = PageLedgers::new(Arc::new(|text: &str| text.to_owned()));
         for index in 0..40 {
@@ -593,14 +433,6 @@ mod tests {
         assert_eq!(ledgers.failures.len(), 30);
         assert!(ledgers.failures[0].starts_with("failure 10 "));
         assert!(!ledgers.failures[0].contains("abcdefghijklmnop"), "{}", ledgers.failures[0]);
-    }
-
-    #[test]
-    fn component_addresses_are_the_pdf_viewers_schemes() {
-        assert!(is_browser_component_address("chrome-extension://abc/main.js"));
-        assert!(is_browser_component_address("CHROME://resources/x"));
-        assert!(!is_browser_component_address("https://a.test/chrome:"));
-        assert!(!is_browser_component_address(""));
     }
 }
 

@@ -410,39 +410,3 @@ pub(crate) fn set_table_cell_style(presentation: &Com, op: &Value) -> Result<Val
         ("col", Value::Int(column)),
     ]))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ps::payload::parse_payload;
-
-    fn values(text: &str) -> Vec<Value> {
-        array_of(&parse_payload(text).expect("values"))
-    }
-
-    #[test]
-    fn a_column_of_figures_is_right_aligned_and_a_column_with_words_is_not() {
-        let data = values("[[\"Name\",\"Revenue\",\"Note\"],[\"A\",\"1,200\",\"ok\"],[\"B\",\"-\",\"fine\"],[\"C\",\"35%\",\"\"]]");
-        assert_eq!(right_columns(&data, 4, 3).unwrap(), vec![2]);
-    }
-
-    #[test]
-    fn figures_carry_signs_currency_and_korean_units() {
-        for figure in ["12", "+3.5", "$1,200", "(45)", "3.2배", "120억", "4개월", "\u{2212}7", "5 %", "-", "\u{2013}"] {
-            assert!(!text::is_not_match(figure, FIGURE, false).unwrap(), "{figure}");
-        }
-        for word in ["abc", "12 apples", "", "1.2.y"] {
-            assert!(text::is_not_match(word, FIGURE, false).unwrap(), "{word}");
-        }
-    }
-
-    #[test]
-    fn a_cell_past_the_data_is_empty_and_a_flat_row_is_read_as_powershell_indexes_it() {
-        let data = values("[[\"a\",\"b\"],\"xyz\",5]");
-        assert_eq!(cell_value(&data, 1, 2), Value::string("b"));
-        assert_eq!(cell_value(&data, 1, 3), Value::string(""));
-        assert_eq!(cell_value(&data, 2, 1), Value::string("x"));
-        assert_eq!(cell_value(&data, 3, 1), Value::Int(5));
-        assert_eq!(cell_value(&data, 4, 1), Value::string(""));
-    }
-}

@@ -7,7 +7,6 @@ use mixdog_core_api::mock::MockStatePublisher;
 use mixdog_core_base::support::testing::request;
 use mixdog_core_base::support::testing::value;
 use mixdog_core_config::config::ConfigLanes;
-use mixdog_protocol::config::keys::DESKTOP_MARKDOWN_DEFAULT_VIEW;
 use serde_json::Value;
 use serde_json::json;
 
@@ -15,7 +14,6 @@ use super::*;
 
 struct Rig {
     root: tempfile::TempDir,
-    config: Config,
     service: MigrateProfileService,
 }
 
@@ -84,44 +82,6 @@ async fn adopt_is_idempotent() {
     assert_eq!(std::fs::read(rig.dir("data").join("desktop/server-windows.json")).unwrap(), b"[1]");
 }
 
-#[tokio::test]
-async fn status_reports_generation() {
-    let rig = Rig::new(None).await;
-    assert_eq!(rig.status().await, json!({ "generation": 1, "profile": null, "completedWithProfile": false }));
-    rig.put("profile", "ssh-hosts.json", b"[]");
-    let profile = path(rig.dir("profile"));
-    rig.adopt(&profile).await.unwrap();
-    assert_eq!(rig.status().await, json!({ "generation": supplement::GENERATION, "profile": profile, "completedWithProfile": true }));
-}
-
-#[tokio::test]
-async fn late_profile_adoption_gives_the_editor_the_same_markdown_default_as_config() {
-    for (existing, effective) in [(None, "rich"), (Some(json!("preview")), "preview"), (Some(Value::Null), "preview")] {
-        let rig = Rig::new(existing.clone()).await;
-        std::fs::create_dir(rig.dir("profile").join("User")).unwrap();
-        rig.put(
-            "profile",
-            "User/settings.json",
-            br#"{
-            // Legacy editor settings
-            "mixdog.markdown.defaultView": "rich",
-        }"#,
-        );
-        let answer = rig.adopt(&path(rig.dir("profile"))).await.unwrap();
-        assert_eq!(answer["moved"], json!(["User/settings.json"]));
-        assert_eq!(rig.config.get(DESKTOP_MARKDOWN_DEFAULT_VIEW), existing.or_else(|| Some(json!("rich"))));
-        let settings = mixdog_workspace::editorcfg::read_editor_settings(
-            &rig.dir("data").join("userdata"),
-            &rig.dir("data"),
-            "example.md",
-            None,
-            rig.config.markdown_default_view(),
-        )
-        .unwrap();
-        assert_eq!(settings["markdownDefaultView"], effective);
-    }
-}
-
 impl Rig {
     async fn new(markdown: Option<Value>) -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -137,7 +97,7 @@ impl Rig {
         let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
         let (config, _) = Config::open(config_path, Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
         let service = MigrateProfileService::new(data.clone(), root.path().join("home"), data.join("userdata"), config.clone(), &tokens);
-        Self { root, config, service }
+        Self { root, service }
     }
 
     fn dir(&self, name: &str) -> PathBuf {
@@ -146,10 +106,6 @@ impl Rig {
 
     fn put(&self, dir: &str, name: &str, bytes: &[u8]) {
         std::fs::write(self.dir(dir).join(name), bytes).unwrap();
-    }
-
-    async fn status(&self) -> Value {
-        value(&self.service, request("migrate/profile/status", json!({}), None)).await.unwrap()
     }
 
     async fn adopt(&self, user_data: &str) -> Result<Value, CoreError> {

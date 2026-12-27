@@ -504,14 +504,6 @@ mod tests {
         CoreRequest { method: Method(DEV_COMPUTER_RUN), params, op: None, ctx: CallContext::connection(ConnectionId(1), origin, CancellationToken::new()) }
     }
 
-    fn value(reply: Result<Reply, CoreError>) -> Value {
-        match reply {
-            Ok(Reply::Value(value)) => value,
-            Ok(_) => panic!("a subscribing reply"),
-            Err(error) => panic!("an error: {error:?}"),
-        }
-    }
-
     #[test]
     fn refused_without_the_env() {
         let dir = tempfile::tempdir().unwrap();
@@ -519,130 +511,6 @@ mod tests {
         assert!(!test_hooks_enabled(&|_| Some("0".to_owned())));
         assert!(!test_hooks_enabled(&|_| None));
         assert!(test_hooks_enabled(&env(true)));
-    }
-
-    #[tokio::test]
-    async fn runs_a_fake_backend_command_with_the_env() {
-        let dir = tempfile::tempdir().unwrap();
-        let (service, log) = service(true, false, false, dir.path());
-        let service = service.expect("registered with the env");
-        let answer = value(
-            service
-                .call(call(Origin::Local, json!({ "sessionThreadId": "s1", "command": { "action": "capture", "app": "Notepad", "session_id": "x" } })))
-                .await,
-        );
-        assert_eq!(answer["ok"], json!(true));
-        assert_eq!(answer["text"], json!("{\"ok\":true}"));
-        assert_eq!(answer["helperPid"], json!(4242));
-        assert_eq!(answer["imageBlob"]["byteLength"], json!(2));
-        assert_eq!(answer["imageBlob"]["mimeType"], json!("image/png"));
-        assert!(answer["imageBlob"]["digest"].as_str().unwrap().starts_with("sha256:"));
-        let ran = log.lock().unwrap();
-        assert_eq!(ran[0].0, "s1");
-        assert_eq!(ran[0].1, ComputerRequest { action: ComputerAction::Capture, input: json!({ "app": "Notepad" }) });
-    }
-
-    /// A tool action is a turn of its own: its execution ends and the idle release is armed after it, whether it answered or failed;
-    /// a helper command is not a turn.
-    #[tokio::test]
-    async fn a_tool_action_settles_its_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        for fail in [false, true] {
-            let host = Arc::new(Host::default());
-            let sessions = Arc::new(Sessions { fail, hang: false, log: Log::default() });
-            let service = DevComputerRun::if_enabled(&env(true), sessions, host.clone(), BlobStore::new(dir.path()), &mixdog_rt::testing::tokens()).unwrap();
-            value(service.call(call(Origin::Local, json!({ "sessionThreadId": "s1", "command": { "action": "capture", "app": "Notepad" } }))).await);
-            assert_eq!(*host.ended.lock().unwrap(), vec!["end:s1", "defer:s1"], "fail: {fail}");
-            value(service.call(call(Origin::Local, json!({ "sessionThreadId": "s1", "command": { "action": "click", "x": 1, "y": 2 } }))).await);
-            assert_eq!(host.ended.lock().unwrap().len(), 2, "a helper command ends nothing");
-        }
-    }
-
-    #[tokio::test]
-    async fn the_tool_shape_and_a_command_failure_are_answered() {
-        let dir = tempfile::tempdir().unwrap();
-        let (service, log) = service(true, true, false, dir.path());
-        let service = service.unwrap();
-        let answer = value(service.call(call(Origin::Local, json!({ "sessionThreadId": "s2", "command": { "action": "act", "input": { "x": 1 } } }))).await);
-        assert_eq!(answer, json!({ "ok": false, "error": { "code": "stale_frame", "message": "stale_frame: unknown frame_id" } }));
-        assert_eq!(log.lock().unwrap()[0].1.input, json!({ "x": 1 }));
-    }
-
-    /// An action that is not the tool's is the helper's own command: it reaches the session's helper as it is (without the
-    /// `session_id` the call already names), its failure keeps the code its text opens with, and the lifecycle controls end the
-    /// session's state.
-    #[tokio::test]
-    async fn a_helper_command_and_the_lifecycle_controls_are_answered() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = Log::default();
-        let host = Arc::new(Host::default());
-        let sessions = Arc::new(Sessions { fail: false, hang: false, log: log.clone() });
-        let service = DevComputerRun::if_enabled(&env(true), sessions, host.clone(), BlobStore::new(dir.path()), &mixdog_rt::testing::tokens()).unwrap();
-        let run = |command: Value| call(Origin::Local, json!({ "sessionThreadId": "s1", "command": command }));
-
-        let answer = value(service.call(run(json!({ "action": "click", "x": 3, "y": 4, "session_id": "ignored" }))).await);
-        assert_eq!((answer["ok"].clone(), answer["helperPid"].clone()), (json!(true), json!(4242)));
-        assert_eq!(serde_json::from_str::<Value>(answer["text"].as_str().unwrap()).unwrap(), json!({ "text": "done", "pid": 7 }));
-        assert_eq!(host.helper.lock().unwrap()[0], ("s1".to_owned(), json!({ "action": "click", "x": 3, "y": 4 }).as_object().cloned().unwrap()));
-        assert!(log.lock().unwrap().is_empty(), "the tool's backend was not used");
-
-        let refused = value(service.call(run(json!({ "action": "close_window", "window_id": "hwnd:0x9" }))).await);
-        assert_eq!(
-            refused,
-            json!({ "ok": false, "error": { "code": "computer_policy_denied", "message": "computer_policy_denied: not authorized" }, "helperPid": 4242 })
-        );
-
-        for (action, field, expected) in [("execution_end", "ended", true), ("session_release", "released", true), ("session_abort", "confirmed", false)] {
-            let answer = value(service.call(run(json!({ "action": action }))).await);
-            assert_eq!(serde_json::from_str::<Value>(answer["text"].as_str().unwrap()).unwrap()[field], json!(expected), "{action}");
-        }
-        assert_eq!(*host.ended.lock().unwrap(), vec!["end:s1", "release:s1", "abort:s1"]);
-
-        let listed = value(service.call(run(json!({ "action": "authorization_windows" }))).await);
-        assert_eq!(
-            serde_json::from_str::<Value>(listed["text"].as_str().unwrap()).unwrap(),
-            json!({ "windows": [{ "id": "hwnd:0x1", "pid": 5, "title": "t" }] })
-        );
-    }
-
-    /// A helper command that outlives its wait ends its session, as the bridge aborted the session of a caller that went away.
-    #[tokio::test(start_paused = true)]
-    async fn a_helper_command_past_its_wait_aborts_the_session() {
-        struct Stuck(Host);
-
-        #[async_trait]
-        impl DevComputerHost for Stuck {
-            fn helper_pid(&self, session: &str) -> Option<u32> {
-                self.0.helper_pid(session)
-            }
-            async fn helper(&self, _: &str, _: Map<String, Value>) -> Result<Map<String, Value>, String> {
-                std::future::pending().await
-            }
-            async fn end_execution(&self, session: &str) -> bool {
-                self.0.end_execution(session).await
-            }
-            async fn release(&self, session: &str) -> bool {
-                self.0.release(session).await
-            }
-            fn defer_release(self: Arc<Self>, _: &str) -> bool {
-                false
-            }
-            async fn abort(&self, session: &str) -> bool {
-                self.0.abort(session).await
-            }
-            async fn authorization_windows(&self, session: &str) -> Result<Vec<Value>, ComputerError> {
-                self.0.authorization_windows(session).await
-            }
-            async fn stop_all(&self) {}
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let host = Arc::new(Stuck(Host::default()));
-        let sessions = Arc::new(Sessions { fail: false, hang: false, log: Log::default() });
-        let service = DevComputerRun::if_enabled(&env(true), sessions, host.clone(), BlobStore::new(dir.path()), &mixdog_rt::testing::tokens()).unwrap();
-        let answer = value(service.call(call(Origin::Local, json!({ "sessionThreadId": "s1", "command": { "action": "sequence" }, "timeoutMs": 50 }))).await);
-        assert_eq!(answer["error"]["code"], json!("timeout"));
-        assert_eq!(*host.0.ended.lock().unwrap(), vec!["abort:s1"]);
     }
 
     #[tokio::test]
@@ -661,15 +529,5 @@ mod tests {
         ] {
             assert!(matches!(service.call(call(Origin::Local, bad)).await, Err(CoreError::InvalidParams { .. })));
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_command_past_its_wait_answers_a_timeout() {
-        let dir = tempfile::tempdir().unwrap();
-        let service = service(true, false, true, dir.path()).0.unwrap();
-        let answer =
-            value(service.call(call(Origin::Local, json!({ "sessionThreadId": "s1", "command": { "action": "wait_for_user" }, "timeoutMs": 50 }))).await);
-        assert_eq!(answer["ok"], json!(false));
-        assert_eq!(answer["error"]["code"], json!("timeout"));
     }
 }

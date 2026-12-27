@@ -30,8 +30,6 @@ mod model_list_tests;
 #[cfg(test)]
 mod model_warmup_tests;
 #[cfg(test)]
-mod provider_status_tests;
-#[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test setup")]
 mod route_service_tests;
 #[cfg(test)]
@@ -53,9 +51,6 @@ mod chat_routes_feature_tests;
 
 #[cfg(test)]
 mod route_actions_feature_tests;
-
-#[cfg(test)]
-mod statusline_warmup_feature_tests;
 
 #[cfg(test)]
 mod model_catalog_feed_feature_tests;

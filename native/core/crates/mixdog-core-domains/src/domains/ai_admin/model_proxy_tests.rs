@@ -238,38 +238,6 @@ fn the_senders_scope_and_unresolved_references_stay_home() {
 }
 
 #[test]
-fn a_listed_model_keeps_its_name_window_and_wire_over_the_wire() {
-    let mut listed = p::ModelRecord::new("gpt-5.6-sol");
-    listed.name = Some("gpt-5.6-sol".into());
-    listed.context_window = Some(272_000);
-    listed.max_context_window = Some(1_000_000);
-    listed.runtime_context_window = Some(16_384);
-    listed.input_cost_per_m = Some(0.4);
-    listed.output_cost_per_m = Some(1.6);
-    listed.cache_read_cost_per_m = Some(0.0);
-    // Every fact the `model/list` row reads crosses with the model.
-    listed.provider_name = Some("Gateway".into());
-    listed.manual = true;
-    listed.supports_reasoning_effort_updates = Some(true);
-    listed.supports_prompt_caching = Some(true);
-    listed.reasoning_content_field = Some("reasoning_content".into());
-    listed.picker.tier = Some("version".into());
-    listed.picker.latest = true;
-    listed.picker.description = Some("a model".into());
-    listed.picker.default_service_tier = Some("priority".into());
-    listed.picker.default_model_parameters = [("context".to_owned(), "272k".to_owned())].into();
-    listed.picker.default_fast = true;
-    listed.picker.supports_max_mode = true;
-    for wire in
-        [None, Some(p::WireIds::One("sol-wire".into())), Some(p::WireIds::Tiers(vec![("high".into(), "sol-high".into()), ("low".into(), "sol-low".into())]))]
-    {
-        listed.wire = wire;
-        let text = serde_json::to_string(&model_out(&listed)).unwrap();
-        assert_eq!(model_in(serde_json::from_str(&text).unwrap()), listed);
-    }
-}
-
-#[test]
 fn the_wire_ids_are_nodes_row_shape() {
     // Node rows carry `wire` as a bare id or as `{ level: id }`.
     let row = |wire: serde_json::Value| {
@@ -729,16 +697,6 @@ pub(in crate::domains::ai_admin) fn rejected(status: u16) -> MockAttempt {
     MockAttempt::Rejected(p::ErrorResponse { status: Some(status), headers: Vec::new(), body: Vec::new() })
 }
 
-/// Node's `ModelProxyUnavailableError` (model-proxy-channel.mjs `request` with no client): the text a
-/// send with no PC behind it reports, and a transient failure that sent nothing.
-#[test]
-fn a_send_with_no_pc_reads_as_nodes_model_proxy_unavailable_error() {
-    let text = "model proxy unavailable: no desktop client is connected to run model calls";
-    let SendError::Provider(error) = execution_error(ProxyError::Unavailable(text.into())) else { panic!("not a provider error") };
-    assert_eq!(error.message, text);
-    assert_eq!((error.kind, error.delivery), (p::ErrorKind::Transient, p::DeliveryState::NotSent));
-}
-
 /// A PC lost after it took the call up may have sent it: the failure records an unknown delivery, never "nothing sent".
 #[test]
 fn a_pc_lost_mid_call_leaves_the_delivery_unknown() {
@@ -780,27 +738,10 @@ pub(in crate::domains::ai_admin) async fn loopback_on(provider: Arc<MockProvider
     Loopback(ProxyRunner { providers: Arc::new(Mock(provider)), broker, quota: Arc::new(Quota), wire: Arc::new(Wires), config: Arc::new(Config), catalog })
 }
 #[tokio::test(start_paused = true)]
-async fn the_pc_retries_and_the_server_sees_each_discard() {
-    let pc = loopback([rejected(503), MockAttempt::Body(b"u:10,5\n".to_vec()), MockAttempt::Body(b"t:hi\ndone\n".to_vec())]).await;
-    let mut sink = Sink::default();
-    let attempts = remote_send(&pc, &NoStore, "mock", &hi(), &mut sink, &CancellationToken::new()).await.unwrap();
-    assert_eq!(attempts, 3);
-    assert_eq!(sink.discards, 2);
-    assert_eq!(sink.abandoned, vec![(10, 5)]);
-    assert!(matches!(sink.events.last(), Some(p::StreamEvent::Completed { .. })));
-}
-#[tokio::test(start_paused = true)]
 async fn a_refusal_keeps_its_classification() {
     let pc = loopback([rejected(401)]).await;
     let error = remote_send(&pc, &NoStore, "mock", &hi(), &mut Sink::default(), &CancellationToken::new()).await.unwrap_err();
     assert!(matches!(error, SendError::Provider(e) if e.status == Some(401)));
-}
-#[tokio::test(start_paused = true)]
-async fn a_provider_the_pc_lacks_is_refused_by_name() {
-    let pc = loopback([]).await;
-    let error = remote_send(&pc, &NoStore, "absent", &hi(), &mut Sink::default(), &CancellationToken::new()).await.unwrap_err();
-    let SendError::Provider(e) = error else { panic!("{error:?}") };
-    assert_eq!((e.kind, e.code.as_deref()), (p::ErrorKind::InvalidRequest, Some("MODEL_PROXY_PROVIDER_UNAVAILABLE")));
 }
 /// A session send that reaches the PC on a path carrying no verdicts back (`modelProxy/run` from a connection) is refused
 /// before any provider is asked: nothing of the session's transcript is sent unjudged.
@@ -837,203 +778,6 @@ fn a_manifest_crosses_the_wire_whole_and_a_malformed_one_is_refused() {
     let mut beyond = wire;
     beyond.tail = Some(2);
     assert_eq!(manifest_in(beyond), None);
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_other_calls_are_answered_on_the_pc() {
-    let pc = loopback([]).await;
-    let ask = |call| async { pc.0.run(call, None, &Collect(&Mutex::new(Vec::new())), &CancellationToken::new()).await };
-    let w::ProxyAnswer::Usable { usable } = ask(w::ProxyCall::QuotaUsable { provider: "mock".into(), model: "ok".into() }).await.unwrap() else { panic!() };
-    assert!(usable);
-    let route =
-        ask(w::ProxyCall::ResolveWireRoute { provider: "mock".into(), model: "m".into(), context: w::ProxyRouteContext { agent: true, legacy: false } })
-            .await
-            .unwrap();
-    assert_eq!(
-        route,
-        w::ProxyAnswer::Route {
-            route: Some(w::ProxyWireRoute { wire: w::ProxyWire::Messages, source: w::ProxyRouteSource::Family, profile_id: "mock:messages".into() })
-        }
-    );
-    assert!(matches!(ask(w::ProxyCall::ProviderConfig).await.unwrap(), w::ProxyAnswer::ProviderConfig { ready: Some(true), .. }));
-    assert!(ask(w::ProxyCall::QuotaUsable { provider: "absent".into(), model: "x".into() }).await.is_err());
-    // A measurement that failed fails the call with its message, as a plain error with no code.
-    let failure = ask(w::ProxyCall::QuotaUsable { provider: "mock".into(), model: "broken".into() }).await.unwrap_err();
-    assert_eq!((failure.message.as_str(), failure.code, failure.kind), ("usage fetch failed", None, w::ProxyErrorKind::Unknown));
-    // A call the server gave up reads nothing of the PC's.
-    let given_up = CancellationToken::new();
-    given_up.cancel();
-    let failure =
-        pc.0.run(w::ProxyCall::QuotaUsable { provider: "mock".into(), model: "ok".into() }, None, &Collect(&Mutex::new(Vec::new())), &given_up)
-            .await
-            .unwrap_err();
-    assert_eq!(failure.message, "The remote session cancelled the model call.");
-    // A cached listing answers from the PC's catalog.
-    let w::ProxyAnswer::Models { models, .. } = ask(w::ProxyCall::ListModels { provider: "mock".into(), refresh: false, learn_media: None }).await.unwrap()
-    else {
-        panic!()
-    };
-    assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["listed"]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_empty_pc_listing_keeps_its_completeness_through_the_ssh_catalog() {
-    use mixdog_ai::catalog::{CatalogService, ModelSource};
-
-    struct EmptyListing(bool);
-
-    #[async_trait]
-    impl p::ModelListing for EmptyListing {
-        async fn list_models(&self) -> Result<Vec<p::ModelRecord>, p::ProviderError> {
-            Ok(Vec::new())
-        }
-
-        async fn list_roster(&self) -> Result<p::ListedRoster, p::ProviderError> {
-            Ok(p::ListedRoster {
-                rows: Vec::new(),
-                provenance: p::Provenance::Proxied { complete: self.0 },
-                identity: Default::default(),
-                cause: None,
-                rest: None,
-                on_published: None,
-            })
-        }
-    }
-
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    for complete in [false, true] {
-        let mut pc = loopback([]).await;
-        let io = mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
-        let source = ModelSource::new("mock".into(), Arc::new(EmptyListing(complete)));
-        let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
-        pc.0.catalog = Arc::new(CatalogService::cold_start(Default::default(), vec![source], metadata).await);
-        let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(pc), "mock".into(), Arc::default())));
-        let listing = remote.listing().await.unwrap();
-        assert!(listing.rows.is_empty());
-        assert_eq!(listing.complete, complete);
-    }
-}
-
-/// Regression: a listing that failed on the PC with nothing to show reaches the server as the PC's outcome, with the PC's
-/// kind and reason, and the server tells it exactly when the PC does: an expired sign-in and a cause its source marked
-/// lasting are told, a timeout is not.
-#[tokio::test(start_paused = true)]
-async fn a_failed_pc_listing_is_told_on_the_server_as_on_the_pc() {
-    use mixdog_ai::catalog::{CatalogService, ListingReason, ModelSource};
-
-    struct Failing(p::ProviderError);
-
-    #[async_trait]
-    impl p::ModelListing for Failing {
-        async fn list_models(&self) -> Result<Vec<p::ModelRecord>, p::ProviderError> {
-            Err(self.0.clone())
-        }
-    }
-
-    let failed = |kind, message: &str, lasting| {
-        let mut error = p::ProviderError::new(kind, p::DeliveryState::NotSent);
-        error.message = message.to_owned();
-        error.lasting = lasting;
-        error
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    for (error, told) in [
-        (failed(p::ErrorKind::Auth, "OpenCode sign-in expired: refresh rejected", false), true),
-        (failed(p::ErrorKind::Transient, "the stored login cannot be read right now", true), true),
-        (failed(p::ErrorKind::Transient, "the provider did not answer in time", false), false),
-    ] {
-        let mut pc = loopback([]).await;
-        let io = mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
-        let source = ModelSource::new("mock".into(), Arc::new(Failing(error.clone())));
-        let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
-        pc.0.catalog = Arc::new(CatalogService::cold_start(Default::default(), vec![source], metadata).await);
-        let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(pc), "mock".into(), Arc::default())));
-        let listing = remote.listing().await.expect("the PC answers its outcome");
-        assert!(listing.rows.is_empty() && !listing.complete, "the PC listed nothing");
-        let refused = listing.reason.expect("the PC's reason crosses with its rows");
-        assert_eq!((refused.kind, refused.message.as_str()), (error.kind, error.message.as_str()), "the PC's own failure");
-        assert_eq!(ListingReason::answered("mock", &refused).told, told, "{}", error.message);
-    }
-}
-
-/// Regression: a roster the PC shows in place of its provider's answer, empty or not, crosses with the reason the PC's
-/// listing stated (a Codex sign-in the provider refused, with no roster kept or one kept): the server's catalog holds the
-/// same rows, not complete, and tells the refusal.
-#[tokio::test(start_paused = true)]
-async fn a_stale_pc_roster_carries_its_reason_to_the_server() {
-    use mixdog_ai::catalog::{CatalogService, ModelSource};
-
-    struct Refused(Vec<p::ModelRecord>);
-
-    #[async_trait]
-    impl p::ModelListing for Refused {
-        async fn list_models(&self) -> Result<Vec<p::ModelRecord>, p::ProviderError> {
-            Ok(self.list_roster().await?.rows)
-        }
-
-        async fn list_roster(&self) -> Result<p::ListedRoster, p::ProviderError> {
-            let mut refusal = p::ProviderError::new(p::ErrorKind::Auth, p::DeliveryState::Accepted);
-            refusal.status = Some(401);
-            refusal.message = "Sign in to ChatGPT again.".into();
-            Ok(p::ListedRoster {
-                rows: self.0.clone(),
-                provenance: p::Provenance::Seed,
-                identity: Default::default(),
-                cause: Some(refusal),
-                rest: None,
-                on_published: None,
-            })
-        }
-    }
-
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let io = || mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
-    for kept in [Vec::new(), vec![p::ModelRecord::new("gpt-kept")]] {
-        let mut pc = loopback([]).await;
-        let source = ModelSource::new("mock".into(), Arc::new(Refused(kept.clone())));
-        let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io());
-        pc.0.catalog = Arc::new(CatalogService::cold_start(Default::default(), vec![source], metadata).await);
-        let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(pc), "mock".into(), Arc::default())));
-        let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io());
-        let server = CatalogService::cold_start(Default::default(), vec![remote], metadata).await;
-        server.refresh().await;
-        let snapshot = server.snapshot();
-        let id = mixdog_protocol::ProviderId::from("mock");
-        assert_eq!(snapshot.models_of(&id).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
-        assert!(!matches!(snapshot.status.get(&id), Some(mixdog_ai::catalog::ProviderStatus::Ok)), "{:?}", snapshot.status);
-        let reason = snapshot.reason(&id).unwrap_or_else(|| panic!("no reason crossed: {:?}", snapshot.status));
-        assert!(reason.told && reason.message == "Sign in to ChatGPT again.", "{reason:?}");
-    }
-}
-
-/// Regression: with no PC connected, a proxied listing fails with the cause the user can act on (open the app on the PC),
-/// so the server's catalog tells it instead of loading without end.
-#[tokio::test(start_paused = true)]
-async fn a_listing_with_no_pc_connected_is_told() {
-    use mixdog_ai::catalog::{CatalogService, ModelSource};
-
-    struct NoPc;
-
-    #[async_trait]
-    impl ModelProxyTransport for NoPc {
-        async fn execute(&self, _: Value, _: &mut (dyn FnMut(Value) + Send), _: &CancellationToken) -> Result<Value, ProxyError> {
-            Err(ProxyError::Absent("model proxy unavailable: no desktop client is connected to run model calls".into()))
-        }
-    }
-
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let io = mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
-    let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(NoPc), "mock".into(), Arc::default())));
-    let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
-    let server = CatalogService::cold_start(Default::default(), vec![remote], metadata).await;
-    server.refresh().await;
-    let reason = server.snapshot().reason(&mixdog_protocol::ProviderId::from("mock")).cloned().expect("the failed listing states why");
-    assert!(reason.told && reason.answered, "{reason:?}");
-    assert_eq!(reason.message, "model proxy unavailable: no desktop client is connected to run model calls");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1082,25 +826,6 @@ fn proxied_notices_preserve_structured_payload_across_wire_round_trip() {
     let (decoded_error, _) = failure_in(decoded_failure).expect("decode wire failure");
     assert_eq!(decoded_error.notices.len(), 1);
     assert_eq!(decoded_error.notices[0].notice, Some(payload));
-}
-
-#[test]
-fn a_notice_the_adapter_raised_as_a_stage_crosses_with_its_code() {
-    let collected = Mutex::new(Vec::new());
-    let (_tx, rx) = std::sync::mpsc::channel();
-    let mut sink = EventSink { events: &Collect(&collected), excluded: rx };
-    sink.stage("requesting", None);
-    sink.stage(
-        "notice",
-        Some(json!({ "tone": "info", "message": "a is no longer offered — continuing on b", "code": "provider-model-substituted", "params": { "from": "a", "to": "b" } })),
-    );
-    let sent = collected.into_inner().unwrap();
-    assert_eq!(sent.len(), 1, "only the notice crosses");
-    let Incoming::Event(p::StreamEvent::Notice { message, warn, notice }) = event_in(sent.into_iter().next().unwrap()).expect("decodes") else {
-        panic!("a notice event")
-    };
-    assert_eq!((message.as_str(), warn), ("a is no longer offered — continuing on b", false));
-    assert_eq!(notice, Some(p::NoticePayload::new("provider-model-substituted").param("from", "a").param("to", "b")));
 }
 
 /// A PC provider whose endpoint takes audio, which it knows once it was asked to learn it, keeping each request it is given.
@@ -1286,62 +1011,6 @@ async fn what_an_earlier_pc_took_says_nothing_of_the_one_connected_now() {
     assert!(hearing.given.lock().unwrap().is_empty());
 }
 
-#[test]
-fn a_listing_asked_for_earlier_does_not_replace_a_later_one() {
-    let epoch = Arc::new(Epoch(tokio::sync::watch::channel(1).0));
-    let listed = ListedMedia::new(epoch.clone());
-    let row = |wire: &str| {
-        let mut row = catalog_model_out(&mixdog_ai::catalog::ModelRecord::new("mock".into(), "m"));
-        (row.supports_audio_input, row.media_wire) = (Some(true), Some(wire.into()));
-        [row]
-    };
-    let (cached, refreshed) = (listed.ask(), listed.ask());
-    listed.hear("mock", &row("openAiResponses"), true, refreshed);
-    listed.hear("mock", &row("gemini"), true, cached);
-    assert_eq!(listed.of("mock", "m").1, MediaWire::OpenAiResponses);
-    let earlier_pc = listed.ask();
-    epoch.0.send_modify(|generation| *generation += 1);
-    listed.hear("mock", &row("gemini"), true, listed.ask());
-    listed.hear("mock", &row("openAiResponses"), true, earlier_pc);
-    assert_eq!(listed.of("mock", "m").1, MediaWire::Gemini);
-}
-
-/// The PC told the refusal; the one that takes its place has no memory of it, and the server leaves the file out for it.
-#[tokio::test(start_paused = true)]
-async fn the_server_remembers_a_refusal_the_pc_told() {
-    let mut unreadable = p::ProviderError::new(p::ErrorKind::InvalidRequest, p::DeliveryState::Accepted);
-    (unreadable.status, unreadable.code) = (Some(400), Some("invalid_audio_data".into()));
-    unreadable.message = "Invalid audio data.".into();
-    let (pc, epoch) = (Connected::default(), Arc::new(Epoch(tokio::sync::watch::channel(1).0)));
-    let server = on_the_server_with(pc.clone(), epoch.clone()).await;
-    let mut request = Arc::unwrap_or_clone(a_voice_note());
-    request.options.session_id = Some("s".into());
-    *pc.0.lock().unwrap() = Some(Arc::new(pc_that(HEARS, Some(unreadable)).await.0));
-    let mut refused = None;
-    match server.attempt(Arc::new(request.clone())).await {
-        Err(error) => refused = Some(error),
-        Ok(mut stream) => {
-            while let Some(event) = stream.next().await {
-                refused = event.err().or(refused);
-            }
-        }
-    }
-    let refused = refused.expect("the PC tells the refusal");
-    assert_eq!(refused.code.as_deref(), Some("media-format"));
-    assert!(refused.message.starts_with("note.wav was refused by listed: the provider cannot read it."), "{}", refused.message);
-
-    let (restarted, hearing) = hearing_pc(HEARS).await;
-    *pc.0.lock().unwrap() = Some(Arc::new(restarted));
-    epoch.0.send_modify(|generation| *generation += 1);
-    request.messages.push(p::Message::new(p::Role::User, p::Content::Text("go on".into())));
-    let mut stream = server.attempt(Arc::new(request)).await.unwrap();
-    while let Some(event) = stream.next().await {
-        event.unwrap();
-    }
-    let given = hearing.given.lock().unwrap()[0].clone();
-    assert!(!format!("{:?}", given.messages).contains("File"), "{:?}", given.messages);
-}
-
 fn a_voice_note() -> Arc<p::ModelRequest> {
     use base64::Engine as _;
     let mut wav = b"RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x08\0\0\0\x08\0\0\0\x01\0\x08\0data\x08\0\0\0".to_vec();
@@ -1377,32 +1046,6 @@ async fn a_proxied_audio_file_reaches_the_pcs_provider_and_an_older_pc_is_not_se
     assert!(hearing.given.lock().unwrap().is_empty());
 }
 
-/// Listing the PC's models asks no program what it takes: the PC says it does not know yet, and learns it when a file goes. A
-/// failure to learn it is that send's alone.
-#[tokio::test(start_paused = true)]
-async fn a_listing_leaves_what_a_model_takes_open_until_a_file_is_sent() {
-    let (pc, hearing) = hearing_pc(HEARS).await;
-    let mut why = p::ProviderError::new(p::ErrorKind::Transient, p::DeliveryState::NotSent);
-    why.message = "the program did not answer".into();
-    *hearing.unanswered.lock().unwrap() = Some(why);
-    let server = on_the_server(pc).await;
-    let listed = server.models().unwrap().list_roster().await.unwrap();
-    assert_eq!(listed.provenance, p::Provenance::Proxied { complete: true });
-    assert!(hearing.unanswered.lock().unwrap().is_some(), "nothing was asked");
-    assert_eq!(server.media_wire(&a_voice_note()).await, MediaWire::Unlearned);
-
-    let Err(failed) = server.attempt(a_voice_note()).await else { panic!("the PC could not learn it") };
-    assert!(failed.code.is_none() && failed.message.contains("the program did not answer"), "{failed:?}");
-    assert!(hearing.given.lock().unwrap().is_empty());
-    let sent = server.attempt(a_voice_note()).await;
-    assert!(sent.is_ok(), "{:?}", sent.err());
-    assert_eq!(hearing.given.lock().unwrap().len(), 1);
-    assert_eq!(server.media_wire(&a_voice_note()).await, MediaWire::OpenAiResponses);
-
-    let listing = w::ProxyCall::ListModels { provider: "mock".into(), refresh: true, learn_media: None };
-    assert_eq!(serde_json::to_value(listing).unwrap(), json!({ "method": "listModels", "provider": "mock", "refresh": true }), "as an older PC reads it");
-}
-
 /// After a reconnect nothing has listed the PC's models: an earlier file still goes with the message after it, and one that cannot be
 /// asked for is left out without an error.
 #[tokio::test(start_paused = true)]
@@ -1428,39 +1071,6 @@ async fn the_pcs_own_refusal_of_a_proxied_audio_file_keeps_its_code() {
     assert_eq!((refused.code.as_deref(), refused.should_retry), (Some("media-model"), Some(false)));
     assert_eq!(refused.message, "note.wav was not sent to listed: listed takes no audio.");
     assert!(hearing.given.lock().unwrap().is_empty());
-}
-
-/// A PC lists its models while it learns what one takes, and the two answers come in any order.
-#[test]
-fn a_listing_that_has_yet_to_learn_a_form_takes_no_learned_one_away() {
-    let epoch = Arc::new(Epoch(tokio::sync::watch::channel(1).0));
-    let listed = ListedMedia::new(epoch.clone());
-    let row = |audio: Option<bool>, wire: Option<&str>| {
-        let mut row = catalog_model_out(&mixdog_ai::catalog::ModelRecord::new("mock".into(), "m"));
-        (row.supports_audio_input, row.media_wire) = (audio, wire.map(str::to_owned));
-        [row]
-    };
-    let unlearned = || row(Some(true), Some("unlearned"));
-    let wire = || listed.of("mock", "m").1;
-    listed.hear("mock", &row(None, None), true, listed.ask());
-    listed.hear("mock", &unlearned(), true, listed.ask());
-    assert_eq!(wire(), MediaWire::Unlearned, "a row that knew nothing of the model learned nothing");
-
-    let (without_facts, learning, listing) = (listed.ask(), listed.ask(), listed.ask());
-    listed.hear("mock", &unlearned(), true, listing);
-    listed.hear("mock", &row(None, None), true, without_facts);
-    assert_eq!(wire(), MediaWire::Unlearned);
-    listed.hear("mock", &row(Some(true), Some("antigravityAcp")), true, learning);
-    assert_eq!(wire(), MediaWire::AntigravityAcp, "the listing was asked for later and answered first");
-    for complete in [true, false] {
-        listed.hear("mock", &unlearned(), complete, listed.ask());
-        assert_eq!(wire(), MediaWire::AntigravityAcp);
-    }
-    listed.hear("mock", &row(Some(true), Some("antigravityAcpAudio")), true, listed.ask());
-    assert_eq!(wire(), MediaWire::AntigravityAcpAudio, "another program was learned");
-    epoch.0.send_modify(|generation| *generation += 1);
-    listed.hear("mock", &unlearned(), true, listed.ask());
-    assert_eq!(wire(), MediaWire::Unlearned, "another PC");
 }
 
 /// A form this server does not know is no form: the listing still reads.

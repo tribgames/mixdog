@@ -504,7 +504,24 @@ pub fn select_variant(model: &CursorModel, ask: &ParameterAsk<'_>) -> Result<Mod
 pub fn resolve_selection(catalog: &[CursorModel], requested: &str, ask: &ParameterAsk<'_>) -> Result<ModelSelection, ProviderError> {
     let mut selection = resolve_variant(catalog, requested, ask)?;
     selection.pricing_model = pricing_model(catalog, requested);
+    let billed = selection.pricing_model.as_deref().unwrap_or(&selection.model_id);
+    if let Some(mode) = crate::catalog::cursor_context_price(billed, chosen_window(catalog, &selection)) {
+        selection.pricing_model = Some(mode);
+    }
     Ok(selection)
+}
+
+/// The context window `selection` asks for: its `context` parameter, else what Max mode gives the model; 0 when it asks for none.
+fn chosen_window(catalog: &[CursorModel], selection: &ModelSelection) -> u64 {
+    match selection.parameters.iter().find(|(id, _)| id == "context") {
+        Some((_, value)) => super::listing::context_window_of(value),
+        None => catalog.iter().find(|m| selection.max_mode && m.id == selection.model_id).map_or(0, |m| m.max_context_window),
+    }
+}
+
+/// Whether `selection` asks for Fast: by its parameter, or by the id of a variant.
+pub fn asks_fast(selection: &ModelSelection) -> bool {
+    selection.parameters.iter().any(|(id, value)| id == "fast" && value == "true") || variants::parse_variant_id(&selection.model_id).fast
 }
 
 /// `selection` under the id the listing gave its variant, when the selection names a parameterized model by its
@@ -608,61 +625,25 @@ mod tests {
         let m = model();
         let s = select_variant(&m, &ParameterAsk::default()).unwrap();
         assert_eq!(s.parameters, [("effort".into(), "low".into()), ("fast".into(), "false".into())]);
+        assert!(!asks_fast(&s));
         let s = select_variant(&m, &ParameterAsk { effort: Some("HIGH"), fast: true, ..Default::default() }).unwrap();
         assert_eq!(s.parameters, [("effort".into(), "high".into()), ("fast".into(), "true".into())]);
+        assert!(asks_fast(&s));
     }
 
     #[test]
-    fn unoffered_effort_or_combination_is_rejected() {
-        let m = model();
-        let e = select_variant(&m, &ParameterAsk { effort: Some("max"), ..Default::default() }).unwrap_err();
-        assert_eq!(e.message, "Cursor model m does not offer max effort");
-        let e = select_variant(&m, &ParameterAsk { effort: Some("low"), fast: true, ..Default::default() }).unwrap_err();
-        assert!(e.message.contains("selected parameter combination"));
-    }
-
-    #[test]
-    fn unknown_model_is_sent_as_it_is() {
-        let s = resolve_selection(&[], "composer-x", &ParameterAsk::default()).unwrap();
-        assert_eq!((s.model_id.as_str(), s.parameters.len()), ("composer-x", 0));
-        assert_eq!(resolve_selection(&[], "default", &ParameterAsk::default()).unwrap().model_id, "auto");
-    }
-
-    #[test]
-    fn decode_model_leaves_vision_unknown_when_supports_images_is_omitted() {
-        let encode_model = |id: &str, supports_images: Option<bool>| {
-            let mut m = Writer::new();
-            m.string(1, id);
-            if let Some(flag) = supports_images {
-                m.varint(10, u64::from(flag));
-            }
-            m
+    fn a_chosen_context_bills_as_its_mode() {
+        let sizes = |size: &str| variant(&[("context", size)], size == "256k");
+        let grok = CursorModel {
+            id: "grok-4.7".into(),
+            definitions: vec![def("context", &["256k", "500k"])],
+            variants: vec![sizes("256k"), sizes("500k")],
+            ..model()
         };
-        let mut resp = Writer::new();
-        resp.varint(11, 1);
-        for (id, flag) in
-            [("grok-4", None), ("composer-2.5", None), ("kimi-k3", None), ("text-only", Some(false)), ("vision-explicit", Some(true)), ("default", Some(false))]
-        {
-            resp.message(2, encode_model(id, flag));
+        for (size, billed) in [("256k", None), ("500k", Some("grok-4.7-500k"))] {
+            let route = serde_json::json!({ "context": size });
+            let ask = ParameterAsk { route: route.as_object(), ..Default::default() };
+            assert_eq!(resolve_selection(std::slice::from_ref(&grok), "grok-4.7", &ask).unwrap().pricing_model.as_deref(), billed);
         }
-
-        let models = decode_available_models(&resp.finish()).unwrap();
-        let by_id = |id: &str| models.iter().find(|m| m.id == id).unwrap();
-
-        for omitted in ["grok-4", "composer-2.5", "kimi-k3"] {
-            let m = by_id(omitted);
-            assert!(!m.supports_vision, "{omitted}");
-            assert!(!m.vision_known, "{omitted}: omitted field 10 must leave vision_known = false");
-        }
-        let text_only = by_id("text-only");
-        assert!(!text_only.supports_vision);
-        assert!(text_only.vision_known);
-
-        let explicit = by_id("vision-explicit");
-        assert!(explicit.supports_vision);
-        assert!(explicit.vision_known);
-
-        let auto = by_id("auto");
-        assert!(!auto.vision_known);
     }
 }

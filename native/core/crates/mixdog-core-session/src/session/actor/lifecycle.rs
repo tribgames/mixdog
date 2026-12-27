@@ -208,15 +208,27 @@ impl SessionActor {
 
     /// `evictable` (`retention.mjs`): unwatched with nothing live ([`Self::quiet`]) and not busy ([`Self::session_busy`]), with no
     /// in-core start waiting out the core's hold on it (`ControlCell::deferring`) or `turn_start` waiting on pre-admission gates,
-    /// and no side question waiting for its answer (an unload cancels it). The background work `sessionBusy` also counts is read
-    /// apart, off the actor ([`Self::on_idle_evict`]).
+    /// no side question waiting for its answer (an unload cancels it), and no request of another session waiting here
+    /// ([`Self::shows_waiting_request`]). The background work `sessionBusy` also counts is read apart, off the actor
+    /// ([`Self::on_idle_evict`]).
     fn evictable(&self) -> bool {
         self.quiet()
             && !self.session_busy()
             && !self.side_asks.in_flight()
+            && !self.shows_waiting_request()
             && self.cell.deferring.load(SeqCst) == 0
             && self.cell.starting_turns.load(SeqCst) == 0
             && !self.cell.retention.held()
+    }
+
+    /// The chat shows a request another session waits on: a question of one it handed work to (its answered copy carries `record`),
+    /// or on a room's log what the room's members wait on.
+    fn shows_waiting_request(&self) -> bool {
+        let sections = &self.projected.sections;
+        let handed = sections.approvals.as_ref().and_then(|approvals| approvals.handoff_questions.as_ref());
+        let room = sections.room_view.as_ref();
+        let members = room.and_then(|view| view.handoff_questions.as_ref());
+        room.is_some_and(|view| view.tool_approval.is_some()) || handed.into_iter().chain(members).flatten().any(|question| question.get("record").is_none())
     }
 
     /// Work that ends by itself is still under way: a delete, a turn's settle, a start, a Goal check, the run, a Project move
@@ -482,6 +494,7 @@ impl SessionActor {
             (!self.restored_queue && self.queue_holds_work(), "queued"),
             (!self.projected.approvals.is_empty(), "approvals"),
             (self.side_asks.in_flight(), "side-question"),
+            (self.shows_waiting_request(), "request-shown"),
             (self.turn_busy(), "turn-busy"),
             (self.pending_undo_blocking(), "pending-undo"),
             (self.goal_scheduled, "goal-scheduled"),

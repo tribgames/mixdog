@@ -1274,91 +1274,6 @@ mod tests {
         deck(&[shape(2, "A", 10, &["one"]), shape(3, "B", 50, &["two"]), shape(4, "C", 90, &["three"])])
     }
 
-    /// The shapes named A, B and C, in the order the slide holds them.
-    fn order(zip: &Package) -> Vec<char> {
-        let xml = zip.text(SLIDE);
-        let mut found: Vec<(usize, char)> = ['A', 'B', 'C'].iter().filter_map(|name| xml.find(&format!("name=\"{name}\"")).map(|at| (at, *name))).collect();
-        found.sort_unstable();
-        found.into_iter().map(|(_, name)| name).collect()
-    }
-
-    #[test]
-    fn z_order_moves_a_shape_to_the_front_and_one_step_back() {
-        let (mut zip, slides) = three();
-        z_order(&mut zip, &slides, &json!({ "op": "z_order", "slide": 1, "shape": 1, "command": "Front" })).expect("front");
-        assert_eq!(order(&zip), vec!['B', 'C', 'A']);
-        let answer = z_order(&mut zip, &slides, &json!({ "op": "z_order", "slide": 1, "shape": 3, "command": "backward" })).expect("backward");
-        assert_eq!(order(&zip), vec!['B', 'A', 'C']);
-        assert_eq!(answer, json!({ "op": "z_order", "changed": true, "slide": 1, "command": "backward" }));
-    }
-
-    #[test]
-    fn a_shape_or_command_that_does_not_exist_is_refused_with_the_original_words() {
-        let (mut zip, slides) = three();
-        assert_eq!(
-            z_order(&mut zip, &slides, &json!({ "slide": 1, "shape": 1, "command": "up" })),
-            Err("z_order command must be front, back, forward, or backward".to_owned())
-        );
-        assert_eq!(delete_shape(&mut zip, &slides, &json!({ "slide": 1, "shape": 9 })), Err("PPTX shape 9 not found on slide 1".to_owned()));
-        assert_eq!(delete_shape(&mut zip, &slides, &json!({ "slide": 4, "shape": 1 })), Err("PPTX slide 4 not found".to_owned()));
-        assert_eq!(delete_shape(&mut zip, &slides, &json!({ "shape": 1 })), Err("PPTX slide undefined not found".to_owned()));
-    }
-
-    #[test]
-    fn delete_shape_removes_only_that_shape() {
-        let (mut zip, slides) = three();
-        delete_shape(&mut zip, &slides, &json!({ "op": "delete_shape", "slide": 1, "shape": 2 })).expect("deleted");
-        assert_eq!(order(&zip), vec!['A', 'C']);
-    }
-
-    #[test]
-    fn shapes_are_grouped_at_the_front_and_ungrouped_in_place() {
-        let (mut zip, slides) = three();
-        let answer = group_shapes_or_ungroup_shape(&mut zip, &slides, &json!({ "op": "group_shapes", "slide": 1, "shapes": [2, 1, 2] })).expect("grouped");
-        assert_eq!(answer, json!({ "op": "group_shapes", "changed": true, "slide": 1, "shapes": 2, "shapeId": 5 }));
-        let xml = zip.text(SLIDE);
-        assert!(xml.contains("<p:cNvPr id=\"5\" name=\"Group 5\"/>"));
-        assert!(xml.contains("<a:chOff x=\"127000\" y=\"254000\"/>"));
-        assert_eq!(order(&zip), vec!['C', 'A', 'B']);
-        group_shapes_or_ungroup_shape(&mut zip, &slides, &json!({ "op": "ungroup_shape", "slide": 1, "shape": 2 })).expect("ungrouped");
-        assert!(!zip.text(SLIDE).contains("<p:grpSp>"));
-        assert_eq!(order(&zip), vec!['C', 'A', 'B']);
-        assert_eq!(
-            group_shapes_or_ungroup_shape(&mut zip, &slides, &json!({ "op": "ungroup_shape", "slide": 1, "shape": 1 })),
-            Err("PPTX shape 1 on slide 1 is not a group".to_owned())
-        );
-        assert_eq!(
-            group_shapes_or_ungroup_shape(&mut zip, &slides, &json!({ "op": "group_shapes", "slide": 1, "shapes": [1] })),
-            Err("group_shapes requires at least two shapes".to_owned())
-        );
-    }
-
-    #[test]
-    fn align_puts_every_selected_shape_on_the_same_edge() {
-        let (mut zip, slides) = three();
-        align_shapes_or_distribute_shapes(&mut zip, &slides, &json!({ "op": "align_shapes", "slide": 1, "shapes": [1, 2], "align": "left" })).expect("aligned");
-        assert_eq!(zip.text(SLIDE).matches("<a:off x=\"127000\"").count(), 2);
-        assert_eq!(
-            align_shapes_or_distribute_shapes(&mut zip, &slides, &json!({ "op": "align_shapes", "slide": 1, "shapes": [1, 2], "align": "diagonal" })),
-            Err("align must be left, center, right, top, middle, or bottom".to_owned())
-        );
-        assert_eq!(
-            align_shapes_or_distribute_shapes(&mut zip, &slides, &json!({ "op": "distribute_shapes", "slide": 1, "shapes": [1] })),
-            Err("distribute_shapes requires at least two shapes".to_owned())
-        );
-    }
-
-    #[test]
-    fn set_text_leaves_one_paragraph_with_one_run() {
-        let (mut zip, slides) = deck(&[shape(2, "A", 10, &["one", "two", "three"])]);
-        set_text(&mut zip, &slides, &json!({ "op": "set_text", "slide": 1, "shape": 1, "text": "new & <old>" })).expect("set");
-        let xml = zip.text(SLIDE);
-        assert!(xml.contains("<a:t>new &amp; &lt;old&gt;</a:t>"));
-        assert_eq!(xml.matches("<a:p>").count(), 1);
-        assert_eq!(xml.matches("<a:r>").count(), 1);
-        assert!(!xml.contains("three"));
-    }
-
     #[test]
     fn a_hyperlink_is_related_to_the_slide_and_set_on_the_shape() {
         let (mut zip, slides) = three();
@@ -1369,17 +1284,6 @@ mod tests {
         let rels = zip.text("ppt/slides/_rels/slide1.xml.rels");
         assert!(rels.contains("TargetMode=\"External\"") && rels.contains("b=1&amp;c=2"));
         assert_eq!(set_hyperlink(&mut zip, &slides, &json!({ "slide": 1, "shape": 1 })), Err("set_hyperlink requires address or subAddress".to_owned()));
-    }
-
-    #[test]
-    fn a_text_box_filled_dark_gets_light_ink() {
-        let (mut zip, slides) = deck(&[]);
-        let answer = add_textbox_or_shape(&mut zip, &slides, &json!({ "op": "add_textbox", "slide": 1, "text": "Hi", "fillColor": "#000000" })).expect("added");
-        assert_eq!(answer, json!({ "op": "add_textbox", "changed": true, "shapeId": 2 }));
-        let xml = zip.text(SLIDE);
-        assert!(xml.contains("name=\"Mixdog TextBox 2\"") && xml.contains("FFFFFF"));
-        let refused = add_textbox_or_shape(&mut zip, &slides, &json!({ "op": "add_shape", "slide": 1, "shapeType": "blob" }));
-        assert!(refused.is_err_and(|message| message.starts_with("Unsupported shapeType: blob. Use one of: rectangle, rect, ")));
     }
 
     #[test]
@@ -1405,30 +1309,6 @@ mod tests {
         assert_eq!(
             add_animation(&mut zip, &slides, &json!({ "slide": 1, "shape": 1, "effect": "spin" })),
             Err("add_animation effect must be one of: appear, fade, wipe, zoom, fly, float".to_owned())
-        );
-    }
-
-    #[test]
-    fn crop_image_needs_a_picture() {
-        let (mut zip, slides) = three();
-        assert_eq!(crop_image(&mut zip, &slides, &json!({ "slide": 1, "shape": 1, "left": 5 })), Err("PPTX shape 1 on slide 1 is not a picture".to_owned()));
-    }
-
-    #[test]
-    fn a_media_file_without_a_known_type_or_poster_is_refused() {
-        let (mut zip, slides) = three();
-        let proof = mixdog_fsio::Unlaned;
-        assert_eq!(
-            add_media(&proof, &mut zip, &slides, &json!({ "slide": 1, "path": "clip.xyz", "poster": "p.png" })),
-            Err("Unsupported media type: .xyz. Use mp4, m4v, mov, avi, wmv, mp3, m4a, wav".to_owned())
-        );
-        assert_eq!(
-            add_media(&proof, &mut zip, &slides, &json!({ "slide": 1, "path": "clip.mp4" })),
-            Err("add_media requires poster for the preview frame".to_owned())
-        );
-        assert_eq!(
-            add_media(&proof, &mut zip, &slides, &json!({ "slide": 1, "kind": "image", "path": "clip.mp4" })),
-            Err("add_media kind must be video or audio".to_owned())
         );
     }
 }

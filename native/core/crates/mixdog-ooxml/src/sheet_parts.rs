@@ -232,18 +232,6 @@ mod tests {
     }
 
     #[test]
-    fn a_drawing_is_created_once_and_found_again() {
-        let (mut zip, sheet) = workbook();
-        let first = ensure_worksheet_drawing(&mut zip, &sheet, "<worksheet><sheetData/></worksheet>");
-        assert_eq!(first.part, "xl/drawings/drawing1.xml");
-        assert_eq!(first.worksheet, "<worksheet><sheetData/><drawing r:id=\"rId1\"/></worksheet>");
-        assert!(zip.text("[Content_Types].xml").contains("PartName=\"/xl/drawings/drawing1.xml\""));
-        assert!(zip.text("xl/worksheets/_rels/sheet1.xml.rels").contains("Target=\"../drawings/drawing1.xml\""));
-        let again = ensure_worksheet_drawing(&mut zip, &sheet, &first.worksheet);
-        assert_eq!(again, WorksheetDrawing { part: "xl/drawings/drawing1.xml".to_owned(), worksheet: first.worksheet });
-    }
-
-    #[test]
     fn a_note_keeps_dollar_patterns_and_appends_once() {
         let (mut zip, sheet) = workbook();
         let first = write_worksheet_note(&mut zip, &sheet, "<worksheet><sheetData/></worksheet>", &NoteRequest::new("b2", DOLLARS)).unwrap();

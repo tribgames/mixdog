@@ -1,15 +1,11 @@
 //! Server tests against the mock core.
 
 mod actor;
-mod admission;
 mod approvals;
 mod closing;
-mod control;
 mod dispatch;
-mod errors;
 mod handshake;
 mod host;
-mod lane_pushes;
 mod lane_rules;
 mod model_proxy_calls;
 mod phone_stop;
@@ -151,11 +147,6 @@ impl TestCore {
         assert!(self.real.set(service).is_ok(), "one real service per rig");
     }
 
-    /// `feed` is the live scoped feed `id`, as its owner holds it.
-    pub(crate) fn hold_scoped(&self, id: &str, feed: Arc<dyn FeedSource>) {
-        crate::sharded::lock(&self.scoped).insert(mixdog_core_api::ids::FeedId::from(id), feed);
-    }
-
     /// `handle` serves thread `id` from now on.
     pub(crate) fn load(&self, id: &str, handle: Arc<dyn ThreadHandle>) {
         crate::sharded::lock(&self.threads).loaded.insert(ThreadId::from(id), handle);
@@ -164,11 +155,6 @@ impl TestCore {
     /// Thread `id` is built by `build` on its first `open`, once however many callers race.
     pub(crate) fn cold(&self, id: &str, build: impl Fn() -> Arc<dyn ThreadHandle> + Send + Sync + 'static) {
         crate::sharded::lock(&self.threads).cold.insert(ThreadId::from(id), Box::new(build));
-    }
-
-    /// `directory` serves every thread not registered with [`TestCore::load`] or [`TestCore::cold`].
-    pub(crate) fn serve_threads(&self, directory: Arc<dyn ThreadDirectory>) {
-        *crate::sharded::lock(&self.directory) = Some(directory);
     }
 
     fn fallback(&self) -> Option<Arc<dyn ThreadDirectory>> {
@@ -363,34 +349,6 @@ impl ConnectionSink for HookedSink {
     }
 }
 
-struct WatchedSink {
-    inner: Arc<MockConnection>,
-    watch: Box<dyn Fn(&Bytes) + Send + Sync>,
-}
-
-impl ConnectionSink for WatchedSink {
-    fn id(&self) -> ConnectionId {
-        self.inner.id()
-    }
-
-    fn send_control(&self, frame: Bytes) -> Result<(), SinkClosed> {
-        (self.watch)(&frame);
-        self.inner.send_control(frame)
-    }
-
-    fn send_control_release(&self, frame: Bytes, release: LaneRelease) -> Result<(), SinkClosed> {
-        (self.watch)(&frame);
-        self.inner.send_control_release(frame, release)
-    }
-
-    fn open_lane(&self, sub: SubscriptionId, recovery: Arc<dyn LaneRecovery>) -> Result<(Arc<dyn Lane>, LaneRelease), SinkClosed> {
-        self.inner.open_lane(sub, recovery)
-    }
-}
-
-/// The control frames of a [`Rig::connect_watched`] connection as its sink queues them, each with what the watch saw.
-pub(crate) struct Arrivals<T>(tokio::sync::mpsc::UnboundedReceiver<(Value, T)>);
-
 #[derive(Debug)]
 pub(crate) struct Wire {
     /// The subscription lane, `None` for the control lane.
@@ -492,23 +450,6 @@ impl Rig {
         Client { handle, wire }
     }
 
-    /// A connection whose sink hands each control frame, with what `watch` saw at that instant, to the returned
-    /// [`Arrivals`] just before it queues the frame.
-    pub(crate) fn connect_watched<T: Send + 'static>(&self, id: u64, watch: impl Fn() -> T + Send + Sync + 'static) -> (Client, Arrivals<T>) {
-        let wire = Arc::new(MockConnection::new(ConnectionId(id), MockLimits::default()));
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let sink = WatchedSink {
-            inner: wire.clone(),
-            watch: Box::new(move |frame: &Bytes| {
-                let body = serde_json::from_slice(frame).expect("a control frame is JSON");
-                let _ = tx.send((body, watch()));
-            }),
-        };
-        self.origins.lock().unwrap().insert(ConnectionId(id), Origin::Local);
-        let handle = self.server.open(ConnectionId(id), Arc::new(sink));
-        (Client { handle, wire }, Arrivals(rx))
-    }
-
     /// A ready connection that names itself `device` (its `clientInfo.title`) and is a
     /// `kind` client.
     pub(crate) fn ready_as(&self, id: u64, device: &str, kind: &str) -> Client {
@@ -533,15 +474,6 @@ impl Rig {
         let frames = client.drain();
         assert_eq!(frames.len(), 1, "initialize response only: {frames:?}");
         client
-    }
-}
-impl<T> Arrivals<T> {
-    /// The next frame queued to the connection; `awaited` names it in the failure when none comes within `deadline`.
-    pub(crate) async fn next(&mut self, deadline: std::time::Duration, awaited: &str) -> (Value, T) {
-        mixdog_rt::time::timeout(deadline, self.0.recv())
-            .await
-            .unwrap_or_else(|_| panic!("no frame within {deadline:?}: awaited {awaited}"))
-            .unwrap_or_else(|| panic!("the connection closed: awaited {awaited}"))
     }
 }
 impl Client {

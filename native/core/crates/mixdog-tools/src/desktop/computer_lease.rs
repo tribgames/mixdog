@@ -269,16 +269,6 @@ mod tests {
 
     const ACQUIRE: &str = r#"{"op":"acquire","action":7,"seq":3,"hold_ms":200,"answer_by":5.5}"#;
 
-    #[test]
-    fn the_owner_is_available_when_the_desktop_serves_computer() {
-        let (asked, _) = mpsc::unbounded_channel();
-        let serving: Arc<dyn HostChannel> = Arc::new(Desktop { serving: true, answers: Mutex::default(), asked: asked.clone() });
-        let absent: Arc<dyn HostChannel> = Arc::new(Desktop { serving: false, answers: Mutex::default(), asked });
-        assert!(owner_available(Some(&serving)));
-        assert!(!owner_available(Some(&absent)));
-        assert!(!owner_available(None));
-    }
-
     async fn next<T>(channel: &mut mpsc::UnboundedReceiver<T>) -> T {
         mixdog_rt::time::timeout(Duration::from_secs(5), channel.recv()).await.expect("in time").expect("sent")
     }

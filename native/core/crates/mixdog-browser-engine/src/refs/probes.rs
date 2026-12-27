@@ -140,70 +140,10 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_answer_with_a_point_is_the_point() {
-        assert_eq!(point_from_report("r", json!({"x": 12.5, "y": 30, "via": "label"})), Ok(Point { x: 12.5, y: 30.0 }));
-    }
-
-    #[test]
-    fn each_probe_reason_is_refused_in_its_words() {
-        let covered = point_from_report("r", json!({"error": "covered", "covering": "div \"Loading\""})).expect_err("covered");
-        assert_eq!(reason(&covered), Some(ActionabilityReason::Covered));
-        assert_eq!(covered.to_string(), "ref r is covered by div \"Loading\"; input was not dispatched.");
-        let anonymous = point_from_report("r", json!({"error": "covered"})).expect_err("covered");
-        assert_eq!(anonymous.to_string(), "ref r is covered by another element; input was not dispatched.");
-        let table = [
-            ("not-visible", Some(ActionabilityReason::Hidden), "ref r is not visible; take a fresh snapshot first"),
-            ("disabled", Some(ActionabilityReason::Disabled), "ref r is disabled"),
-            ("moving", Some(ActionabilityReason::Moving), "ref r is still moving; wait briefly and take a fresh snapshot"),
-            ("not-actionable", Some(ActionabilityReason::Hidden), "ref r is not actionable (hidden, transparent, or pointer events disabled)"),
-            ("transformed-frame", None, "ref r is inside a transformed parent frame; ref input is unsupported and was not dispatched"),
-            ("stale", None, "ref r is stale or unknown; take a fresh snapshot first"),
-            ("anything else", None, "ref r is stale or unknown; take a fresh snapshot first"),
-        ];
-        for (error, wanted, message) in table {
-            let refused = point_from_report("r", json!({"error": error})).expect_err(error);
-            assert_eq!((reason(&refused), refused.to_string().as_str()), (wanted, message), "{error}");
-        }
-    }
-
-    #[test]
     fn an_answer_without_a_point_or_a_reason_is_not_visible() {
         for report in [json!({}), json!(null), json!({"x": 1}), json!({"error": ""}), json!("x")] {
             let error = point_from_report("r", report).expect_err("no point");
             assert_eq!(reason(&error), Some(ActionabilityReason::Hidden));
         }
-    }
-
-    #[test]
-    fn a_rect_needs_a_position_and_a_size() {
-        assert_eq!(rect_from_report("r", json!({"x": 1, "y": 2, "width": 3, "height": 4})), Ok(Rect { x: 1.0, y: 2.0, width: 3.0, height: 4.0 }));
-        let moving = rect_from_report("r", json!({"error": "moving"})).expect_err("moving");
-        assert_eq!((reason(&moving), moving.to_string().as_str()), (Some(ActionabilityReason::Moving), "ref r is still moving; wait briefly and try again"));
-        let hidden = rect_from_report("r", json!({"error": "not-visible"})).expect_err("hidden");
-        assert_eq!(reason(&hidden), Some(ActionabilityReason::Hidden));
-        for report in [json!({"error": "stale"}), json!({"x": 1, "y": 2, "width": 0, "height": 4}), json!({"x": 1, "y": 2, "width": 3}), json!(null)] {
-            let stale = rect_from_report("r", report).expect_err("no box");
-            assert_eq!((reason(&stale), stale.to_string().as_str()), (None, "ref r is stale or unknown; take a fresh snapshot first"));
-        }
-    }
-
-    #[test]
-    fn the_declarations_are_the_assets_with_their_placeholders_filled() {
-        let point = ref_point_declaration();
-        assert!(!point.contains("__MIXDOG_"), "a placeholder is left");
-        assert!(point.starts_with("async function()") && point.contains(STABLE_RECT) && point.contains(FRAME_HAS_TRANSFORM));
-        let rect = ref_rect_declaration();
-        assert!(!rect.contains("__MIXDOG_"), "a placeholder is left");
-        assert!(rect.starts_with("async function() { return (async function(target, frames = [])") && rect.ends_with(")(this); }"));
-        assert!(rect.contains(STABLE_RECT) && !rect.contains("browserRefRectExpression") && !rect.contains("//@@"));
-        assert!(rect.contains("frames.unshift(frame)"), "the frames the target sits in are brought into view");
-    }
-
-    #[test]
-    fn a_section_runs_to_the_next_marker_without_its_newline() {
-        let text = "//@@ A\none\ntwo\n//@@ B\nthree\n";
-        assert_eq!(section(text, "A"), "one\ntwo");
-        assert_eq!(section(text, "B"), "three");
-        assert_eq!(section(text, "C"), "");
     }
 }

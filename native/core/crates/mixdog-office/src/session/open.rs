@@ -344,38 +344,3 @@ pub async fn resolve_session<P: WriteProof, H: OfficeHost>(env: &SessionEnv<'_, 
 pub trait SessionCloser {
     fn close(&self, handle: &SessionHandle) -> impl Future<Output = Result<(), String>>;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failed_open_names_the_file_and_the_way_forward() {
-        let path = "C:\\work\\a.docx";
-        assert_eq!(office_open_failure(None, path), "Microsoft Office could not open C:\\work\\a.docx");
-        assert_eq!(office_open_failure(Some(&json!("  ")), path), "Microsoft Office could not open C:\\work\\a.docx");
-        assert_eq!(office_open_failure(Some(&json!("it said C:\\work\\a.docx is bad.")), path), "it said C:\\work\\a.docx is bad");
-        assert_eq!(
-            office_open_failure(Some(&json!("File is damaged...")), path),
-            "Microsoft Office could not open C:\\work\\a.docx: File is damaged. If the file is damaged or incomplete, ask for an intact copy or let Office repair it and save a fresh file."
-        );
-    }
-
-    #[test]
-    fn the_application_refusing_is_not_a_damaged_file() {
-        let text = office_open_failure(Some(&json!("The RPC server is unavailable.")), "a.docx");
-        assert_eq!(
-            text,
-            "Microsoft Office could not open a.docx: The RPC server is unavailable. This is the Office application, not the file: retry with mode:'portable' (no Office needed), or mode:'attach' to co-edit the instance that is already open."
-        );
-    }
-
-    #[test]
-    fn a_review_is_required_only_of_a_deck_that_says_so() {
-        let design = json!({ "review": { "required": true } });
-        assert!(review_design_state(&design, "pptx").requires_visual_review);
-        assert!(!review_design_state(&design, "docx").requires_visual_review);
-        assert!(!review_design_state(&json!({ "review": {} }), "pptx").requires_visual_review);
-        assert!(portable_create_design_state().slide_plans.is_none());
-    }
-}

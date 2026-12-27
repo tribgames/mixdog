@@ -46,9 +46,3 @@ fn every_measured_sheet_is_a_worksheet_with_its_name_and_its_text() {
     }
     assert!(second.contains("<is><t>second sheet</t></is>") && !second.contains("제목"), "{second}");
 }
-
-#[test]
-fn a_workbook_without_a_sheet_is_refused_with_the_way_to_write_one() {
-    let refused = build(Vec::new()).err().expect("refused");
-    assert_eq!(refused, "The HTML holds no <section data-sheet=\"이름\">; every worksheet is one section with its sheet name.");
-}

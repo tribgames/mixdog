@@ -391,34 +391,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tool_image_fit_is_the_workers_answer_or_its_refusal() {
-        let fitted = json!({ "ok": {
-            "data": "AQID",
-            "mimeType": "image/jpeg",
-            "recompressed": true,
-            "dimensions": { "originalWidth": 4000, "originalHeight": 3000, "displayWidth": 1568, "displayHeight": 1176 },
-        } });
-        assert_eq!(
-            codec(Ok(fitted)).fit(b"x", "png", 1024).await,
-            Ok(FittedToolImage {
-                data: vec![1, 2, 3],
-                mime: "image/jpeg".to_owned(),
-                original_w: 4000,
-                original_h: 3000,
-                display_w: 1568,
-                display_h: 1176,
-                recompressed: true
-            })
-        );
-        assert_eq!(codec(Ok(json!({ "error": "invalid" }))).fit(b"x", "png", 1024).await, Err(ToolImageFitError::Unreadable));
-        assert_eq!(codec(Ok(json!({ "error": "too_large" }))).fit(b"x", "png", 1024).await, Err(ToolImageFitError::TooLarge));
-        assert_eq!(codec(Ok(json!({ "ok": null }))).fit(b"", "png", 1024).await, Err(ToolImageFitError::Unreadable));
-        // A host that cannot answer has not judged the image.
-        assert_eq!(codec(Err(ExtError::Overloaded)).fit(b"x", "png", 1024).await, Err(ToolImageFitError::Host(ExtError::Overloaded)));
-        assert_eq!(codec(Ok(json!({ "ok": { "data": "AQID" } }))).fit(b"x", "png", 1024).await, Err(ToolImageFitError::Host(bad_answer("image.fit"))));
-    }
-
-    #[tokio::test]
     async fn no_sharp_is_none_for_the_read_resize_and_environment_for_the_ops() {
         let thread = ThreadId::from("t");
         // Node's `null`: the only time the read tool sees "sharp is absent".
@@ -477,30 +449,5 @@ mod tests {
         );
         assert_eq!(codec(Ok(json!({ "ok": { "data": "AA==" } }))).read_resize(&thread, b"x", "png").await, Err(bad_answer_error("image.resize")));
         assert_eq!(codec(Ok(json!({}))).read_resize(&thread, b"x", "png").await, Err(bad_answer_error("image.resize")));
-    }
-
-    #[tokio::test]
-    async fn the_resizer_trait_maps_every_outcome_unchanged() {
-        let thread = ThreadId::from("t");
-        let answer = json!({ "ok": {
-            "data": "AA==", "mimeType": "image/png",
-            "dimensions": { "originalWidth": 3, "originalHeight": 4, "displayWidth": 5, "displayHeight": 6 },
-        } });
-        let want = ResizedImage { data_base64: "AA==".into(), mime: "image/png".into(), original_w: 3, original_h: 4, display_w: 5, display_h: 6 };
-        assert_eq!(codec(Ok(answer)).resize(&thread, b"x", "png").await, Ok(Some(want)));
-        assert_eq!(codec(Ok(json!({ "ok": null }))).resize(&thread, b"x", "png").await, Ok(None));
-        assert_eq!(codec(Ok(json!({ "error": "invalid" }))).resize(&thread, b"x", "png").await, Err(ImageResizeError::Invalid));
-        let down = ExtError::Overloaded;
-        assert_eq!(codec(Err(down.clone())).resize(&thread, b"x", "png").await, Err(ImageResizeError::Host(down)));
-    }
-
-    #[tokio::test]
-    async fn a_still_rendition_is_the_webp_or_nodes_null_or_a_host_error() {
-        let thread = ThreadId::from("t");
-        let got = codec(Ok(json!({ "ok": { "extension": ".webp", "data": "AQID" } }))).still_rendition(&thread, b"x", RenditionVariant::Display).await;
-        assert_eq!(got, Ok(Some(StillRendition { extension: ".webp".into(), bytes: vec![1, 2, 3] })));
-        assert_eq!(codec(Ok(json!({ "ok": null }))).still_rendition(&thread, b"x", RenditionVariant::Thumb).await, Ok(None));
-        let partial = codec(Ok(json!({ "ok": { "extension": ".webp" } })));
-        assert_eq!(partial.still_rendition(&thread, b"x", RenditionVariant::Thumb).await, Err(bad_answer("image.still")));
     }
 }

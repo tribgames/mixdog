@@ -441,19 +441,6 @@ impl<V: Clone> Node<V> {
             Slot::Node(next) => next.visit_all(visit),
         })
     }
-
-    #[cfg(test)]
-    fn footprint(&self, of: &impl Fn(&V) -> usize) -> usize {
-        let own = std::mem::size_of::<Self>() + 16 + self.slots.capacity() * std::mem::size_of::<Slot<V>>();
-        own + self
-            .slots
-            .iter()
-            .map(|slot| match slot {
-                Slot::Leaf(_, value) => of(value),
-                Slot::Node(next) => next.footprint(of),
-            })
-            .sum::<usize>()
-    }
 }
 
 impl<V: Clone> Trie<V> {
@@ -523,32 +510,6 @@ impl<V: Clone> Trie<V> {
         }
         false
     }
-
-    #[cfg(test)]
-    fn footprint(&self, of: impl Fn(&V) -> usize) -> usize {
-        self.root.as_deref().map_or(0, |root| root.footprint(&of))
-    }
-
-    /// (nodes, slots allocated, leaves, deepest node).
-    #[cfg(test)]
-    fn shape(&self) -> (usize, usize, usize, u32) {
-        fn walk<V>(node: &Node<V>, depth: u32, out: &mut (usize, usize, usize, u32)) {
-            out.0 += 1;
-            out.1 += node.slots.capacity();
-            out.3 = out.3.max(depth);
-            for slot in &node.slots {
-                match slot {
-                    Slot::Leaf(..) => out.2 += 1,
-                    Slot::Node(next) => walk(next, depth + 1, out),
-                }
-            }
-        }
-        let mut out = (0, 0, 0, 0);
-        if let Some(root) = self.root.as_deref() {
-            walk(root, 0, &mut out);
-        }
-        out
-    }
 }
 
 // The index
@@ -557,12 +518,6 @@ impl<V: Clone> Trie<V> {
 thread_local! {
     /// The index entries this thread made or dropped: what registering a credential cost.
     static TOUCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// The index entries this thread made or dropped so far.
-#[cfg(test)]
-pub(crate) fn touched() -> usize {
-    TOUCHED.with(std::cell::Cell::get)
 }
 
 /// A form found in a view: its start, its end and its kind.
@@ -732,16 +687,6 @@ impl Index {
     /// Whether a form begins with `part` (one to seven bytes).
     fn begins(&self, part: &[u8]) -> bool {
         self.starts.visit_prefixed(pack_left(part), 8 * part.len() as u32, &mut |_, _| true)
-    }
-
-    /// What the index holds in bytes, estimated from its containers: every trie node with its slots, every entry and the
-    /// lengths a fingerprint lists (the credentials' text is the registry's, counted there).
-    #[cfg(test)]
-    fn footprint(&self) -> usize {
-        use std::mem::size_of;
-        self.heads.footprint(|lengths| 16 + lengths.len() * size_of::<(u32, u32)>())
-            + self.forms.footprint(|_| 16 + size_of::<Entry>())
-            + self.starts.footprint(|_| 0)
     }
 
     /// `source` with every form held redacted (see [`Matcher::redact`]).
@@ -1168,14 +1113,6 @@ impl Registry {
     pub fn counts(&self) -> Counts {
         let book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
         Counts { held: book.held.len() - book.retired.live - book.carried.live, retired: book.retired.live, carried: book.carried.live }
-    }
-
-    /// The bytes the registry's index and values hold (an estimate from their containers).
-    #[cfg(test)]
-    pub(crate) fn footprint(&self) -> usize {
-        let book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
-        let values: usize = book.held.keys().map(|value| 16 + value.len() + std::mem::size_of::<Held>() + 16).sum();
-        book.index.footprint() + values
     }
 
     /// Forgets everything (a replay starts as a new process).

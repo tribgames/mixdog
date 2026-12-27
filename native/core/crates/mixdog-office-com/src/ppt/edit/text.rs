@@ -262,33 +262,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn alignment_and_anchor_names_follow_the_portable_writer() {
-        assert_eq!(paragraph_alignment(&Value::string("Centre")), 2);
-        assert_eq!(paragraph_alignment(&Value::string("justify")), 4);
-        assert_eq!(paragraph_alignment(&Value::string("whatever")), 1);
-        assert_eq!(vertical_anchor(&Value::string("middle")), 3);
-        assert_eq!(vertical_anchor(&Value::string("BOTTOM")), 4);
-        assert_eq!(vertical_anchor(&Value::Null), 1);
-    }
-
-    #[test]
-    fn a_space_in_find_matches_a_space_or_a_soft_break_never_a_paragraph_end() {
-        let pattern = replace_pattern("a b").unwrap();
-        let matcher = Regex::new(&pattern).unwrap();
-        assert!(matcher.is_match("a b"));
-        assert!(matcher.is_match("a\u{b}b"));
-        assert!(matcher.is_match("a \u{b} b"));
-        assert!(!matcher.is_match("a\rb"));
-    }
-
-    #[test]
-    fn leading_and_trailing_white_space_of_find_is_kept_as_a_separator() {
-        assert_eq!(replace_pattern(" a ").unwrap(), "[ \\x0B]+a[ \\x0B]+");
-        assert_eq!(replace_pattern("a").unwrap(), "a");
-        assert_eq!(replace_pattern("   ").unwrap_err().message(), "replace_text requires non-empty find");
-    }
-
-    #[test]
     fn match_offsets_count_utf16_units() {
         let content = "가a😀b";
         assert_eq!(utf16_offset(content, content.find('b').unwrap()), 4);

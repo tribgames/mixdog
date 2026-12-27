@@ -345,24 +345,9 @@ async fn run(rig: &Rig, session: &str, cwd: &Path, input: Value) -> String {
     text_of(rig.tool.call(&context(cwd, session, "call1"), input).await)
 }
 
-/// A finished call — whatever it answered — tells the turn review the session's folder.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_finished_worktree_call_notes_the_session_folder_for_the_turn_review() {
-    let tmp = tempfile::tempdir().unwrap();
-    let review = Arc::new(crate::exec::settle::RecordingReview::default());
-    let tool = WorktreeTool::new();
-    let mut c1 = context(tmp.path(), "worker", "c1");
-    c1.review = Some(review.clone());
-    let mut c2 = context(tmp.path(), "worker", "c2");
-    c2.review = Some(review.clone());
-    let _ = tool.call(&c1, json!({"action": "nonsense"})).await;
-    let _ = tool.call(&c2, json!({})).await;
-    let folder = tmp.path().to_string_lossy().into_owned();
-    assert_eq!(*review.notes.lock().unwrap(), vec![Some(vec![folder.clone()]), Some(vec![folder])]);
-}
-
 /// `add` makes a managed branch worktree without moving the session (what `git worktree add -b` reached before), `list`
-/// shows it retained, a dry-run prune would remove nothing, and `remove` by path removes it.
+/// shows it retained, a dry-run prune would remove nothing, and `remove` by path removes it, a leased snapshot too once
+/// its lease is released.
 #[tokio::test]
 async fn a_lead_adds_lists_prunes_dry_and_removes_by_path_on_a_real_repository() {
     let rig = rig();
@@ -387,12 +372,8 @@ async fn a_lead_adds_lists_prunes_dry_and_removes_by_path_on_a_real_repository()
     let removed = parsed(&run(&rig, "lead", &rig.ws, json!({"action": "remove", "path": managed.to_string_lossy()})).await);
     assert_eq!((&removed["ok"], &removed["removed"]), (&json!(true), &json!(true)), "{removed}");
     assert!(!managed.exists());
-}
 
-/// A snapshot is turn-scoped and leased: while a lease is held the ledger refuses its removal; once released it goes.
-#[tokio::test]
-async fn a_snapshot_is_removed_through_its_ledger_once_no_lease_holds_it() {
-    let rig = rig();
+    // A snapshot is turn-scoped and leased: while a lease is held the ledger refuses its removal; once released it goes.
     let snapshot = parsed(&run(&rig, "lead", &rig.ws, json!({"action": "snapshot"})).await);
     assert_eq!((&snapshot["action"], &snapshot["snapshot"]), (&json!("snapshot"), &json!(true)), "{snapshot}");
     let path = PathBuf::from(snapshot["path"].as_str().unwrap());
@@ -411,10 +392,30 @@ async fn a_snapshot_is_removed_through_its_ledger_once_no_lease_holds_it() {
 }
 
 /// A delegated worker lists and makes its own read-only snapshot (held by its session); it creates no branch worktree,
-/// removes nothing, and an unmanaged path is never removed for anyone.
+/// removes nothing, and an unmanaged path is never removed for anyone. Without worktree services (no Lead session at
+/// all) worktrees are only listed.
 #[tokio::test]
 async fn a_worker_lists_and_snapshots_but_changes_nothing_else() {
     let rig = rig();
+    let without = WorktreeTool::new();
+    let go = |input: Value| text_of_session(&without, &rig.ws, "worker", input);
+    let listed = parsed(&go(json!({"action": "list"})).await);
+    assert_eq!(listed["worktrees"].as_array().unwrap().len(), 1);
+    assert_eq!((&listed["worktrees"][0]["branch"], &listed["worktrees"][0]["main"]), (&json!("main"), &json!(true)));
+    assert_eq!(
+        go(json!({"action": "add", "branch": "wt"})).await,
+        "error: worktree add belongs to the Lead session; a delegated worker may only make a read-only snapshot (action:\"snapshot\")"
+    );
+    assert_eq!(
+        go(json!({"action": "prune"})).await,
+        "error: worktree prune belongs to the Lead session; delegated workers cannot create, change or remove worktrees"
+    );
+    assert_eq!(
+        go(json!({"action": "enter", "branch": "feat"})).await,
+        "error: worktree enter belongs to the Lead session; delegated workers cannot create, change or remove worktrees"
+    );
+    assert_eq!(go(json!({"action": "snapshot"})).await, "error: worktree snapshot: managed worktrees are unavailable in this runtime");
+
     let refused = run(&rig, "worker", &rig.ws, json!({"action": "add", "branch": "feat", "create": true})).await;
     assert_eq!(refused, "error: worktree add belongs to the Lead session; a delegated worker may only make a read-only snapshot (action:\"snapshot\")");
     let snap = parsed(&run(&rig, "worker", &rig.ws, json!({"action": "snapshot", "commit": "main"})).await);
@@ -452,30 +453,6 @@ async fn arguments_that_do_not_belong_together_are_refused_naming_them() {
         assert_eq!(run(&rig, "lead", &rig.ws, input.clone()).await, want, "{input}");
     }
     assert_eq!(text_of(rig.tool.call(&context(&rig.ws, "lead", "c"), json!("list")).await), "error: worktree requires an arguments object");
-}
-
-/// Without worktree services (no Lead session at all) worktrees are only listed.
-#[tokio::test]
-async fn without_a_lead_session_worktrees_are_only_listed() {
-    let rig = rig();
-    let tool = WorktreeTool::new();
-    let go = |input: Value| text_of_session(&tool, &rig.ws, "worker", input);
-    let listed = parsed(&go(json!({"action": "list"})).await);
-    assert_eq!(listed["worktrees"].as_array().unwrap().len(), 1);
-    assert_eq!((&listed["worktrees"][0]["branch"], &listed["worktrees"][0]["main"]), (&json!("main"), &json!(true)));
-    assert_eq!(
-        go(json!({"action": "add", "branch": "wt"})).await,
-        "error: worktree add belongs to the Lead session; a delegated worker may only make a read-only snapshot (action:\"snapshot\")"
-    );
-    assert_eq!(
-        go(json!({"action": "prune"})).await,
-        "error: worktree prune belongs to the Lead session; delegated workers cannot create, change or remove worktrees"
-    );
-    assert_eq!(
-        go(json!({"action": "enter", "branch": "feat"})).await,
-        "error: worktree enter belongs to the Lead session; delegated workers cannot create, change or remove worktrees"
-    );
-    assert_eq!(go(json!({"action": "snapshot"})).await, "error: worktree snapshot: managed worktrees are unavailable in this runtime");
 }
 
 #[tokio::test]

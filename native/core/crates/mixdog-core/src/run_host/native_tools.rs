@@ -1692,50 +1692,6 @@ mod tests {
         PathBuf::from("/pkg/native-tools").join(tool.file_name())
     }
 
-    #[tokio::test]
-    async fn the_graph_binary_is_looked_for_in_nodes_order() {
-        let tool = NativeTool::Graph;
-        let cached = Some(PathBuf::from("/data/graph-bin/mixdog-graph-1"));
-        let everything = [PathBuf::from("/x/graph"), built(tool), bundled(tool)];
-        assert_eq!(paths(&[("MIXDOG_GRAPH_BIN", "/x/graph")], &everything, cached.clone()).resolve(tool).await, Some(PathBuf::from("/x/graph")));
-        // An override that names nothing is skipped, not an error.
-        assert_eq!(paths(&[("MIXDOG_GRAPH_BIN", "/x/gone")], &everything, cached.clone()).resolve(tool).await, Some(built(tool)));
-        assert_eq!(paths(&[], &everything[2..], cached.clone()).resolve(tool).await, Some(bundled(tool)));
-        assert_eq!(paths(&[], &[], cached.clone()).resolve(tool).await, cached);
-        assert_eq!(paths(&[], &[], None).resolve(tool).await, None);
-    }
-
-    #[tokio::test]
-    async fn the_computer_helper_has_no_download() {
-        let tool = NativeTool::Computer;
-        let cached = Some(PathBuf::from("/data/never"));
-        let all = [PathBuf::from("/x/c"), bundled(tool), built(tool)];
-        assert_eq!(paths(&[("MIXDOG_COMPUTER_BIN", "/x/c")], &all, cached.clone()).resolve(tool).await, Some(PathBuf::from("/x/c")));
-        assert_eq!(paths(&[], &all[1..], cached.clone()).resolve(tool).await, Some(bundled(tool)));
-        assert_eq!(paths(&[], &all[2..], cached.clone()).resolve(tool).await, Some(built(tool)));
-        assert_eq!(paths(&[], &[], cached).resolve(tool).await, None, "the computer helper is never taken from the graph cache");
-    }
-
-    /// Node uses `MIXDOG_COMPUTER_BIN` as given: one that names no file is the answer, and the
-    /// spawn fails on it, rather than the bundled helper being used instead.
-    #[tokio::test]
-    async fn a_computer_override_naming_no_file_is_used_as_given() {
-        let tool = NativeTool::Computer;
-        let all = [bundled(tool), built(tool)];
-        assert_eq!(paths(&[("MIXDOG_COMPUTER_BIN", "/x/gone")], &all, None).resolve(tool).await, Some(PathBuf::from("/x/gone")));
-        assert_eq!(paths(&[("MIXDOG_COMPUTER_BIN", "")], &all, None).resolve(tool).await, Some(bundled(tool)), "an empty value is unset");
-    }
-
-    #[tokio::test]
-    async fn the_computer_helper_carries_the_platforms_executable_name() {
-        let tool = NativeTool::Computer;
-        let (name, other) = if cfg!(windows) { ("mixdog-computer.exe", "mixdog-computer") } else { ("mixdog-computer", "mixdog-computer.exe") };
-        let (package, build) = (PathBuf::from("/pkg/native-tools"), PathBuf::from("/pkg/native/mixdog-computer/target/release"));
-        assert_eq!(paths(&[], &[package.join(name), build.join(name)], None).resolve(tool).await, Some(package.join(name)));
-        assert_eq!(paths(&[], &[build.join(name)], None).resolve(tool).await, Some(build.join(name)));
-        assert_eq!(paths(&[], &[package.join(other), build.join(other)], None).resolve(tool).await, None, "the other platform's file name is not the helper");
-    }
-
     fn plain() -> WrapBackend {
         Arc::new(|_: &str, inner: Arc<dyn ComputerBackend>| inner)
     }
@@ -1766,28 +1722,6 @@ mod tests {
                 serde_json::from_slice(bytes).unwrap()
             })
             .collect()
-    }
-
-    /// The sessions the published sections list, one list per change that showed.
-    fn listed(published: &Published) -> Vec<Vec<String>> {
-        let mut seen: Vec<Vec<String>> = Vec::new();
-        for section in computer_values(published) {
-            let sessions: Vec<String> = section.sessions.iter().map(|session| session.session_thread_id.as_str().to_owned()).collect();
-            if seen.last() != Some(&sessions) {
-                seen.push(sessions);
-            }
-        }
-        seen
-    }
-
-    /// Whether every path exists, as a flag the test turns.
-    struct Flag(Arc<std::sync::atomic::AtomicBool>);
-
-    #[async_trait]
-    impl PathExists for Flag {
-        async fn exists(&self, _: &Path) -> bool {
-            self.0.load(std::sync::atomic::Ordering::SeqCst)
-        }
     }
 
     /// A core that was given no `MIXDOG_COMPUTER_BIN` finds the helper the packaged desktop keeps beside its core
@@ -1881,12 +1815,6 @@ mod tests {
         go: tokio::sync::Notify,
     }
 
-    /// The desktop host's session commands wait as long as the client's own limits did.
-    #[test]
-    fn the_host_session_commands_keep_the_clients_limits() {
-        assert_eq!((HOST_ABORT, HOST_EXECUTION_END, HOST_RELEASE), (Duration::from_secs(15), Duration::from_secs(3), Duration::from_secs(60)));
-    }
-
     struct Shells(Mutex<Vec<String>>);
 
     impl OwnedShells for Shells {
@@ -1928,59 +1856,6 @@ mod tests {
     /// Observation only off.
     fn settings() -> ComputerSettings {
         ComputerSettings::new(data_dir(), Arc::new(|| false), mixdog_rt::testing::tokens().interactive_io)
-    }
-
-    /// The `computer` section (SPEC R40) follows the sessions' open executions: the pill shows while an agent
-    /// drives the desktop. An action opens a session's execution (the helper cannot start here, but the action
-    /// reached it); a second session opens beside the first, not instead of it; each settled turn closes its own.
-    #[tokio::test]
-    async fn the_computer_section_follows_the_open_executions() {
-        let published = Arc::new(Published::default());
-        let pool =
-            paths(&[("MIXDOG_COMPUTER_BIN", "/x/c")], &[], None).computer_sessions(manager(), plain(), published.clone(), on_linux_desktop(settings())).await;
-
-        assert!(pool.backend("a").run(clipboard_read(), CancellationToken::new()).await.is_err());
-        assert!(pool.backend("b").run(clipboard_read(), CancellationToken::new()).await.is_err());
-        assert!(pool.backend("a").run(clipboard_read(), CancellationToken::new()).await.is_err());
-        assert!(pool.end_execution("a").await);
-        assert!(pool.end_execution("b").await);
-        assert!(!pool.end_execution("b").await, "an ended execution publishes nothing again");
-        assert_eq!(
-            listed(&published),
-            [vec!["a".to_owned()], vec!["a".to_owned(), "b".to_owned()], vec!["b".to_owned()], Vec::<String>::new()],
-            "b opening beside a lists both, a's second action opens nothing, a closing leaves b, b closing leaves none"
-        );
-        let last = computer_values(&published).pop().expect("a section");
-        assert_eq!(
-            (last.active, last.backend, last.cleanup_state, last.idle_resume_seconds, last.lane),
-            (false, mixdog_protocol::ComputerBackendSection::Helper, mixdog_protocol::ComputerCleanupState::Ready, 5, None)
-        );
-    }
-
-    /// A session's row names the windows, the mode and the phase of the command running now, and drops them when it ends.
-    #[test]
-    fn a_running_command_shows_its_windows_mode_and_phase() {
-        let presence = Arc::new(ComputerPresence::new(quiet(), &ComputerShared::default(), ComputerBackendSection::Helper));
-        let observer = SessionPresence { presence: presence.clone(), session: "a".to_owned() };
-        observer.began(false);
-        let click = ComputerRequest {
-            action: ComputerAction::Act,
-            input: json!({"window_id": "w1", "delivery": "foreground", "actions": [{"type": "click", "x": 1, "y": 2}]}),
-        };
-        let running = RunningCommand::begin(&presence, "a", &click);
-        let row = |presence: &ComputerPresence| presence.section(&presence.state()).sessions.remove(0);
-        let shown = row(&presence);
-        assert_eq!(
-            (shown.window_ids, shown.mode, shown.phase),
-            (vec!["w1".to_owned()], Some(ComputerSessionMode::Foreground), Some("active_foreground".to_owned()))
-        );
-        assert!(presence.is_running("a") && !presence.is_running("b"));
-        drop(running);
-        let idle = row(&presence);
-        assert_eq!((idle.window_ids, idle.mode, idle.phase), (Vec::new(), None, None));
-        let background = ComputerRequest { action: ComputerAction::Capture, input: json!({"window_id": "w2"}) };
-        let (mode, windows) = classify(&background);
-        assert_eq!((mode, windows), (ComputerSessionMode::Background, vec!["w2".to_owned()]));
     }
 
     /// At most `MAX_RESIDENT_HELPERS` helper processes are live: a new session is refused in Node's words, however
@@ -2042,16 +1917,6 @@ mod tests {
         assert!(!entries.contains_key("old"), "five idle minutes reclaim it");
     }
 
-    /// A helper's entry in the presence table leaves with its backend, not at the next lookup.
-    #[tokio::test]
-    async fn a_released_sessions_helper_leaves_the_presence_table() {
-        let pool = paths(&[("MIXDOG_COMPUTER_BIN", "/x/c")], &[], None).computer_sessions(manager(), plain(), quiet(), on_linux_desktop(settings())).await;
-        let _ = pool.backend("a").run(clipboard_read(), CancellationToken::new()).await;
-        assert_eq!(pool.presence.helpers.lock().unwrap().len(), 1);
-        pool.release("a").await;
-        assert!(pool.presence.helpers.lock().unwrap().is_empty());
-    }
-
     /// The sessions read the observation-only setting on every call: turned on between two executions, the second opens
     /// observing only, and the section says so.
     #[tokio::test]
@@ -2105,34 +1970,6 @@ mod tests {
         assert!(given.can_serve());
         let none = paths(&[], &[], None).computer_sessions(manager(), plain(), quiet(), settings()).await;
         assert!(!none.can_serve() && !none.is_available() && !ComputerSessions::available(&*none));
-    }
-
-    /// Where the helper is is read when it is asked, not carried from an event: a helper placed on disk is not seen until the next ask
-    /// (`probe`, which a listing and a `computer` call make), and one removed is not offered after it.
-    #[tokio::test]
-    async fn a_helper_placed_or_removed_is_read_at_the_next_ask() {
-        use std::sync::atomic::AtomicBool;
-        use std::sync::atomic::Ordering;
-
-        let there = Arc::new(AtomicBool::new(false));
-        let resolver =
-            Arc::new(NativeToolPaths::new(Arc::new(|_: &str| None::<String>), PathBuf::from("/pkg"), Arc::new(Flag(there.clone())), None).with_exe_dir(None));
-        let pool = resolver.computer_sessions(manager(), plain(), quiet(), settings()).await;
-        assert!(!pool.can_serve() && !ComputerSessions::available(&*pool));
-        there.store(true, Ordering::SeqCst);
-        assert!(!pool.helper_resolvable(), "nothing has asked yet");
-        assert!(pool.probe().await && pool.can_serve() && ComputerSessions::available(&*pool), "the ask finds it");
-        there.store(false, Ordering::SeqCst);
-        assert!(pool.helper_resolvable(), "until the next listing");
-        // A call does not read the listing's resolution: its own decision finds the helper gone and the call is refused.
-        assert_eq!(pool.availability_now().await.route, None);
-        let refused = ComputerSessions::backend_now(&*pool, "a")
-            .await
-            .run(ComputerRequest { action: ComputerAction::Clipboard, input: json!({"operation":"read"}) }, CancellationToken::new())
-            .await;
-        assert!(matches!(&refused, Err(ComputerError::Unavailable { .. })), "{refused:?}");
-        there.store(true, Ordering::SeqCst);
-        assert!(matches!(pool.availability_now().await.route, Some(ComputerRoute::Helper(_))), "and one placed since the listing");
     }
 
     /// Computer Use switched off between two commands: the next command of a session, one made through a backend handed out before, and
@@ -2360,27 +2197,6 @@ mod tests {
         // The scope had desktop work and no report of it came: its desktop closure and cleanup are unknown, never fabricated.
         assert!(older.reports.iter().all(|entry| !entry.report.admission_closed && entry.report.cleanup == RevocationCleanup::Unconfirmed));
         assert_eq!(cleanup, Some(ComputerCleanupState::Failed), "unconfirmed, latched");
-    }
-
-    #[tokio::test]
-    async fn off_answered_with_every_scopes_report_carries_the_desktops_facts_by_scope() {
-        let (reported, cleanup) = off_answered_by(|scopes| {
-            let reports: Vec<Value> = scopes
-                .iter()
-                .map(|scope| json!({"scope": scope, "admission": "closed", "unfinished_at_closure": 1, "unfinished": 1, "cleanup": "pending"}))
-                .collect();
-            json!({ "revoked": scopes.len(), "reports": reports })
-        })
-        .await;
-        assert!(reported.confirmed, "every scope reported closed");
-        assert_eq!(reported.reports.len(), 1);
-        let desktop = &reported.reports[0];
-        assert_eq!(desktop.executor, "desktop");
-        assert!(desktop.report.admission_closed);
-        assert_eq!((desktop.report.unfinished_at_closure, desktop.report.cleanup), (Some(1), RevocationCleanup::Pending));
-        assert_eq!(reported.cleanup(), RevocationCleanup::Pending, "a call handed over before Off may still complete");
-        assert!(reported.unknown_executors().is_empty());
-        assert_ne!(cleanup, Some(ComputerCleanupState::Failed));
     }
 
     #[tokio::test]

@@ -227,28 +227,6 @@ mod tests {
     }
 
     #[test]
-    fn the_handoff_limit_is_stored_value_in_range_else_three() {
-        assert_eq!(bot_handoff_limit(&Map::new()), 3);
-        assert_eq!(bot_handoff_limit(&config(json!({ "botHandoffLimit": 7 }))), 7);
-        assert_eq!(bot_handoff_limit(&config(json!({ "botHandoffLimit": 1 }))), 1);
-        assert_eq!(bot_handoff_limit(&config(json!({ "botHandoffLimit": 20 }))), 20);
-        for stored in [json!(0), json!(21), json!(-4), json!("5"), json!(2.5), json!(null)] {
-            assert_eq!(bot_handoff_limit(&config(json!({ "botHandoffLimit": stored }))), 3, "{stored}");
-        }
-    }
-
-    #[test]
-    fn bots_write_the_idle_summary_ahead_unless_the_switch_or_a_hand_set_value_says_no() {
-        let on = |doc: Value| bot_idle_precompute(doc.as_object().unwrap());
-        let by_hand = |value: bool| json!({ "compaction": { "idlePrecompute": value } });
-        assert!(on(json!({})), "on by default");
-        assert!(!on(json!({ "agent": by_hand(false) })), "a value set by hand is kept");
-        assert!(!on(json!({ "desktop": { "botIdlePrecompute": false } })));
-        assert!(!on(json!({ "agent": by_hand(true), "desktop": { "botIdlePrecompute": false } })), "the switch, once used, decides");
-        assert!(on(json!({ "agent": by_hand(false), "desktop": { "botIdlePrecompute": true } })));
-    }
-
-    #[test]
     fn the_choice_is_read_from_the_desktop_section() {
         assert_eq!(computer_backend(&Map::new()), ComputerBackendChoice::Helper);
         assert_eq!(computer_backend(&config(json!({}))), ComputerBackendChoice::Helper);

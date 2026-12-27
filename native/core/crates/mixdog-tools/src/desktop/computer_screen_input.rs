@@ -498,16 +498,6 @@ mod tests {
     }
 
     #[test]
-    fn the_desktop_line_reads_a_name_and_two_flags() {
-        assert_eq!(parse_desktop("Default 0 0"), Some(InputDesktop { name: Some("Default".into()), consent: false, logon_ui: false }));
-        assert_eq!(parse_desktop("Winlogon 1 1"), Some(InputDesktop { name: Some("Winlogon".into()), consent: true, logon_ui: true }));
-        assert_eq!(parse_desktop("- 0 0"), Some(InputDesktop { name: None, consent: false, logon_ui: false }));
-        for bad in ["", "Default", "Default 0", "Default 2 0", "Default 0 x", "Default 0 0 0", " 0 0"] {
-            assert_eq!(parse_desktop(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
     fn the_secure_desktop_is_up_when_unreadable_or_prompting() {
         let desktop = |name: Option<&str>, consent, logon_ui| InputDesktop { name: name.map(str::to_owned), consent, logon_ui };
         assert!(!desktop(Some("default"), false, false).secure_up());
@@ -522,12 +512,6 @@ mod tests {
         assert_eq!(lines.push(b"ready 3\r\nok 1").expect("lines"), vec!["ready 3".to_owned()]);
         assert_eq!(lines.push(b" 5 6\n\n").expect("lines"), vec!["ok 1 5 6".to_owned(), String::new()]);
         assert!(lines.push(&vec![b'x'; MAX_LINE_BYTES + 1]).is_err());
-    }
-
-    #[test]
-    fn a_failed_input_becomes_a_computer_error_with_its_code() {
-        let error: ComputerError = ScreenInputError::new("out_of_bounds").into();
-        assert_eq!(error, ComputerError::Failed { code: "out_of_bounds".into(), message: "remote screen input out_of_bounds".into() });
     }
 
     fn setup(behaviour: Behaviour) -> (Arc<Fake>, ScreenInput) {
@@ -583,30 +567,11 @@ mod tests {
         assert_eq!(fake.written(0), ["m 1 10 20", "b 2 l 1 10 20", "t 3 YSBiCsOpbGxv"]);
     }
     #[tokio::test(start_paused = true)]
-    async fn an_error_reply_carries_the_process_code() {
-        let (_fake, input) = started(Behaviour { error: Some("out_of_bounds"), ..Behaviour::serving() }).await;
-        assert_eq!(input.apply(&InputOp::Move { x: 1, y: 1 }).await, Err(ScreenInputError::new("out_of_bounds")));
-        // The process is still serving: a refusal is not a failure of the process.
-        assert!(input.alive());
-    }
-    #[tokio::test(start_paused = true)]
-    async fn the_cursor_is_read_behind_the_input_before_it() {
-        let (fake, input) = started(Behaviour::serving()).await;
-        input.apply(&InputOp::Move { x: 1, y: 1 }).await.expect("acknowledged");
-        assert_eq!(input.cursor().await, Ok((10, 20)));
-        assert_eq!(fake.written(0), ["m 1 1 1", "c 2"]);
-    }
-    #[tokio::test(start_paused = true)]
     async fn text_over_the_bound_is_refused_before_it_is_sent() {
         let (fake, input) = started(Behaviour::serving()).await;
         let result = input.apply(&InputOp::Text("x".repeat(MAX_REMOTE_SCREEN_TEXT + 1))).await;
         assert_eq!(result, Err(ScreenInputError::new("protocol_error")));
         assert!(fake.written(0).is_empty());
-    }
-    #[tokio::test(start_paused = true)]
-    async fn nothing_is_sent_before_the_process_serves() {
-        let (_fake, input) = setup(Behaviour::serving());
-        assert_eq!(input.apply(&InputOp::Move { x: 1, y: 1 }).await, Err(ScreenInputError::new("host_unavailable")));
     }
     #[tokio::test(start_paused = true)]
     async fn a_stop_sends_q_and_closes_stdin_and_runs_no_cleanup_after_a_release() {

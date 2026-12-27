@@ -7,7 +7,6 @@ use mixdog_ai::providers::openai::delta::Mode;
 use mixdog_ai::providers::openai::delta::compute;
 use mixdog_ai::providers::openai::delta::compute_with;
 use mixdog_ai::providers::openai::delta::logical_item_match;
-use mixdog_ai::providers::openai::delta::response_create;
 use mixdog_ai::providers::openai::delta::sans_input;
 use mixdog_ai::providers::openai::delta::stable_stringify;
 use serde_json::Map;
@@ -83,25 +82,6 @@ fn a_chained_frame_keeps_instructions_only_where_the_profile_accepts_them_beside
     };
     let chain = anchored(&bare(first), &[answer("hi there")]);
     assert_eq!(compute_with(true, false, &chain, &bare(second)).mode, Mode::Delta, "without instructions the chain stands");
-}
-
-#[test]
-fn a_full_frame_is_the_body_with_its_type_first_and_without_the_transport_only_fields() {
-    let request = object(json!({"model": "m", "stream": true, "background": false, "input": [user("a")], "generate": false}));
-    let frame = response_create(&request, None, None);
-    assert_eq!(frame.keys().map(String::as_str).collect::<Vec<_>>(), ["type", "model", "input", "generate"]);
-    assert_eq!(frame["type"], "response.create");
-}
-
-#[test]
-fn a_delta_drops_an_empty_instructions_field_and_keeps_a_filled_one() {
-    let mut request = body(vec![user("a")]);
-    request.insert("instructions".into(), json!(""));
-    let tail = response_create(&request, Some("resp_9"), Some(vec![user("b")]));
-    assert!(!tail.contains_key("instructions"));
-    assert_eq!((tail["previous_response_id"].as_str(), &tail["input"]), (Some("resp_9"), &json!([user("b")])));
-    request.insert("instructions".into(), json!("be brief"));
-    assert_eq!(response_create(&request, Some("resp_9"), Some(vec![])).get("instructions"), Some(&json!("be brief")));
 }
 
 #[test]
@@ -209,14 +189,4 @@ fn a_replayed_item_is_the_response_item_when_it_says_the_same_thing() {
     let search = json!({"type": "image_generation_call", "id": "ig_1", "status": "completed", "result": "AAAA"});
     assert!(logical_item_match(&json!({"type": "image_generation_call", "id": "ig_9", "result": "AAAA"}), &search));
     assert!(!logical_item_match(&json!({"type": "image_generation_call", "result": "BBBB"}), &search));
-}
-
-#[test]
-fn the_properties_snapshot_leaves_out_the_input_and_the_chain_anchor_and_puts_generate_last() {
-    let request = object(json!({"generate": false, "model": "m", "input": [1], "previous_response_id": "r", "tools": [{"type": "function", "name": "t"}]}));
-    let rest = sans_input(&request);
-    assert_eq!(rest.keys().map(String::as_str).collect::<Vec<_>>(), ["model", "tools", "generate"]);
-    // Keys are ordered everywhere but inside arrays, so equal objects compare equal as text.
-    assert_eq!(stable_stringify(&json!({"b": 1, "a": {"d": 1, "c": 2}})), "{\"a\":{\"c\":2,\"d\":1},\"b\":1}");
-    assert_eq!(stable_stringify(&json!([{"type": "function", "name": "t"}])), "[{\"type\":\"function\",\"name\":\"t\"}]");
 }

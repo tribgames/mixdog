@@ -2,6 +2,7 @@
 
 mod distribution;
 mod edit;
+#[allow(dead_code, reason = "the fixture serves the tests of mixdog-office as well")]
 mod fixture;
 mod names;
 mod order;

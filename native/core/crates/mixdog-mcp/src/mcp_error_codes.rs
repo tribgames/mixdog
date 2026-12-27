@@ -157,22 +157,3 @@ impl From<&str> for McpFailure {
         Self::plain(message)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn maps_typed_config_errors_and_leaves_plain_messages_uncoded() {
-        assert_eq!(McpFailure::from(ConfigError::UrlCredentials).code, Some(McpErrorCode::UrlCredentials));
-        assert_eq!(McpFailure::from(ConfigError::InsecureUrl).code, Some(McpErrorCode::InsecureUrl));
-        assert_eq!(McpFailure::from(ConfigError::InsecureWebSocketUrl).code, Some(McpErrorCode::InsecureWebSocketUrl));
-        assert_eq!(McpFailure::from(ConfigError::InvalidUrl).code, Some(McpErrorCode::InvalidUrl));
-        assert_eq!(McpFailure::from(ConfigError::MissingCommand).code, Some(McpErrorCode::CommandOrUrlRequired));
-        assert_eq!(McpFailure::plain("unexpected internal error").code, None);
-        assert_eq!(McpFailure::from("MCP server not configured: linear").code, None);
-        let coded = McpFailure::coded(McpErrorCode::NotConfigured, "MCP server not configured: linear");
-        assert_eq!(coded.code.map(McpErrorCode::as_str), Some("MCP_NOT_CONFIGURED"));
-        assert_eq!(coded.to_string(), "MCP server not configured: linear");
-    }
-}

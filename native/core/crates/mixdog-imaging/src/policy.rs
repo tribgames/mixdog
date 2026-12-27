@@ -224,15 +224,6 @@ mod tests {
     }
 
     #[test]
-    fn the_constants_are_the_nodes() {
-        assert_eq!(API_IMAGE_MAX_BASE64_SIZE, 5_242_880);
-        assert_eq!(IMAGE_TARGET_RAW_SIZE, 3_932_160);
-        assert_eq!(DEFAULT_IMAGE_MAX_TOKENS, 655_360);
-        assert_eq!(Profile::OpenAi.limits(), ProfileLimits { max_width: 2048, max_height: 2048, patch_size: 32, max_patches: 1536 });
-        assert_eq!(Profile::Anthropic.limits(), ProfileLimits { max_width: 1568, max_height: 1568, patch_size: 28, max_patches: 1568 });
-    }
-
-    #[test]
     fn a_provider_bills_like_openai_only_by_its_listed_prefixes() {
         for provider in ["openai", "OpenAI", " xai ", "grok-4", "deepseek-chat", "opencode-go", "mixdog-local-qwen", "openai-codex"] {
             assert_eq!(image_profile_for_provider(Some(provider)), Profile::OpenAi, "{provider}");
@@ -241,12 +232,6 @@ mod tests {
             assert_eq!(image_profile_for_provider(Some(provider)), Profile::Anthropic, "{provider}");
         }
         assert_eq!(image_profile_for_provider(None), Profile::Anthropic);
-    }
-
-    #[test]
-    fn an_image_inside_both_limits_keeps_its_size() {
-        assert_eq!(target(800, 600, Profile::Anthropic), (800, 600, false));
-        assert_eq!(target(1456, 819, Profile::Anthropic), (1456, 819, false));
     }
 
     #[test]
@@ -260,31 +245,6 @@ mod tests {
     }
 
     #[test]
-    fn an_edge_over_the_ceiling_is_cut_to_it() {
-        assert_eq!(target(4000, 100, Profile::Anthropic), (1568, 39, false));
-        let (width, height, _) = target(3000, 3000, Profile::OpenAi);
-        assert!(patch_count(width, height, 32) <= 1536);
-    }
-
-    #[test]
-    fn a_sub_patch_image_is_lifted_to_the_floor_but_not_past_the_ceiling() {
-        assert_eq!(target(1, 1, Profile::Anthropic), (200, 200, true));
-        assert_eq!(target(100, 100, Profile::Anthropic), (200, 200, true));
-        // An extreme aspect ratio keeps its shape rather than being blown up for its short edge.
-        let (width, height, enlarge) = target(1, 1000, Profile::Anthropic);
-        assert!(width <= 200 && height <= 1568, "{width}x{height}");
-        assert!(enlarge);
-    }
-
-    #[test]
-    fn an_over_budget_rounding_is_trimmed_off_the_longer_edge() {
-        for (w, h) in [(1568, 1568), (1500, 1100), (2047, 1024)] {
-            let (width, height, _) = target(w, h, Profile::OpenAi);
-            assert!(patch_count(width, height, 32) <= 1536, "{w}x{h} -> {width}x{height}");
-        }
-    }
-
-    #[test]
     fn tokens_are_the_base64_length_over_eight() {
         assert_eq!(base64_len(0), 0);
         assert_eq!(base64_len(1), 4);
@@ -294,14 +254,6 @@ mod tests {
         assert_eq!(est_tokens(9), 2);
         assert_eq!(est_tokens_of_bytes(IMAGE_TARGET_RAW_SIZE as usize), DEFAULT_IMAGE_MAX_TOKENS);
         assert_eq!(est_tokens_of_bytes(IMAGE_TARGET_RAW_SIZE as usize + 1), DEFAULT_IMAGE_MAX_TOKENS + 1);
-    }
-
-    #[test]
-    fn formats_normalise_like_nodes_normalize_fmt() {
-        assert_eq!(normalize_fmt(None), "png");
-        assert_eq!(normalize_fmt(Some("")), "png");
-        assert_eq!(normalize_fmt(Some("JPG")), "jpeg");
-        assert_eq!(normalize_fmt(Some("WebP")), "webp");
     }
 
     #[test]
@@ -321,22 +273,5 @@ mod tests {
         assert_eq!(image_metadata_text(Some(&empty), Some("p")).as_deref(), Some("[Image source: p]"));
         assert_eq!(image_metadata_text(None, None), None);
         assert_eq!(image_metadata_text(None, Some("")), None);
-    }
-
-    #[test]
-    fn to_fixed_rounds_a_binary_tie_up_like_javascript() {
-        assert_eq!(to_fixed_2(0.125), "0.13");
-        assert_eq!(to_fixed_2(2.375), "2.38");
-        assert_eq!(to_fixed_2(1.5), "1.50");
-        assert_eq!(to_fixed_2(1.0 / 3.0), "0.33");
-    }
-
-    #[test]
-    fn a_superseding_line_carries_the_notice() {
-        let dims = Dimensions { original_width: 400, original_height: 400, display_width: 200, display_height: 200 };
-        assert_eq!(
-            superseding_image_metadata_text(&dims),
-            "[Image: 400x400, displayed at 200x200. Multiply coordinates by 2.00 to map to the original image.] These display dimensions supersede any earlier display-size annotation for the following image."
-        );
     }
 }

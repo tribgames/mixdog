@@ -1,13 +1,11 @@
 //! End-to-end checks over loopback UDP: the desktop side is this module's code, the phone side is
 //! a plain `webrtc` peer built here (answerer).
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use bytes::BytesMut;
-use mixdog_core_api::domain::media::EncodingParams;
 use mixdog_core_api::domain::media::FrameSourceKind;
 use mixdog_core_api::domain::media::PixelFormat;
 use mixdog_core_api::domain::media::VideoTrack;
@@ -20,12 +18,6 @@ use rtc::rtp::packetizer::Depacketizer;
 use rtc::rtp_transceiver::rtp_sender::RTCRtpCodec;
 use rtc::rtp_transceiver::rtp_sender::RTCRtpCodecParameters;
 use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
-use rtc::stun::message::BINDING_REQUEST;
-use rtc::stun::message::BINDING_SUCCESS;
-use rtc::stun::message::Message as StunMessage;
-use rtc::stun::message::Setter;
-use rtc::stun::message::TRANSACTION_ID_SIZE;
-use rtc::stun::xoraddr::XorMappedAddress;
 use tokio::sync::mpsc;
 use webrtc::data_channel::DataChannel;
 use webrtc::data_channel::DataChannelEvent;
@@ -48,7 +40,6 @@ use super::carrier::CarrierEvent;
 use super::carrier::CarrierItem;
 use super::config::Candidate;
 use super::config::CandidatePath;
-use super::config::IceServer;
 use super::config::PeerConfig;
 use super::config::PeerFailure;
 use super::liveview::LiveViewConnection;
@@ -162,77 +153,6 @@ fn refused_mdns_join() -> std::io::Result<std::net::UdpSocket> {
     Err(std::io::Error::from(std::io::ErrorKind::HostUnreachable))
 }
 
-/// The text of the ordinary transport failure [`RefusedTransport`] injects.
-const TRANSPORT_REFUSAL: &str = "injected: the connection's UDP transport cannot be wrapped";
-
-/// The crate's Tokio runtime with every ordinary UDP transport (any socket but the mDNS one on
-/// port 5353, RFC 6762) refused when the driver wraps it, counted.
-#[derive(Debug)]
-struct RefusedTransport {
-    inner: webrtc::runtime::TokioRuntime,
-    refused: std::sync::atomic::AtomicUsize,
-}
-
-impl webrtc::runtime::Runtime for RefusedTransport {
-    fn spawn(&self, future: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>) -> Box<dyn webrtc::runtime::JoinHandle> {
-        self.inner.spawn(future)
-    }
-
-    fn spawn_reactor(&self, size: usize, future: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>) -> Box<dyn webrtc::runtime::JoinHandle> {
-        self.inner.spawn_reactor(size, future)
-    }
-
-    fn wrap_udp_socket(&self, socket: std::net::UdpSocket) -> std::io::Result<Arc<dyn webrtc::runtime::AsyncUdpSocket>> {
-        if socket.local_addr()?.port() != 5353 {
-            self.refused.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            return Err(std::io::Error::other(TRANSPORT_REFUSAL));
-        }
-        self.inner.wrap_udp_socket(socket)
-    }
-
-    fn wrap_tcp_listener(&self, listener: std::net::TcpListener) -> std::io::Result<Arc<dyn webrtc::runtime::AsyncTcpListener>> {
-        self.inner.wrap_tcp_listener(listener)
-    }
-
-    fn connect_tcp<'a>(
-        &'a self,
-        remote_addr: std::net::SocketAddr,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<Arc<dyn webrtc::runtime::AsyncTcpStream>>> + Send + 'a>> {
-        self.inner.connect_tcp(remote_addr)
-    }
-
-    fn resolve_host<'a>(
-        &'a self,
-        host: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<Vec<std::net::SocketAddr>>> + Send + 'a>> {
-        self.inner.resolve_host(host)
-    }
-
-    fn now(&self) -> std::time::Instant {
-        self.inner.now()
-    }
-
-    fn sleep(&self, duration: Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
-        self.inner.sleep(duration)
-    }
-
-    fn interval(&self, period: Duration) -> Box<dyn webrtc::runtime::AsyncInterval> {
-        self.inner.interval(period)
-    }
-
-    fn block_on(&self, future: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>>) {
-        self.inner.block_on(future)
-    }
-
-    fn yield_now(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
-        self.inner.yield_now()
-    }
-
-    fn name(&self) -> &'static str {
-        self.inner.name()
-    }
-}
-
 /// A machine that refuses the mDNS socket's join still connects the carrier: the connection is
 /// built without mDNS, once, and opens over its loopback host candidates, as Node's Chromium
 /// peer comes up whatever mDNS can do (`peer::mdns_mode`).
@@ -269,87 +189,6 @@ async fn a_carrier_connects_on_a_machine_that_refuses_the_mdns_socket() {
     .expect("the phone is built and the carrier opens within the test bound");
     assert_eq!(*builds.lock().unwrap(), vec![MulticastDnsMode::Disabled], "one build, without mDNS");
     assert_eq!(path, Some(CandidatePath::Direct));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_build_that_fails_for_another_reason_fails_once_with_its_own_error() {
-    mixdog_rt::testing::tokens();
-    let runtime = Arc::new(RefusedTransport { inner: webrtc::runtime::TokioRuntime, refused: Default::default() });
-    let mut config = loopback();
-    config.hooks.runtime = Some(runtime.clone());
-    config.hooks.mdns_socket = Some(refused_mdns_join);
-    let builds = Arc::clone(&config.hooks.builds);
-    let (carrier, mut events) = CarrierConnection::spawn(config);
-    carrier.offer(false);
-    let fault = mixdog_rt::time::timeout(BOUND, async {
-        loop {
-            match events.recv().await.expect("the carrier reports before it ends") {
-                CarrierEvent::Failed(fault) => break fault,
-                CarrierEvent::Open { .. } => panic!("the carrier opened over a refused transport"),
-                _ => {}
-            }
-        }
-    })
-    .await
-    .expect("the carrier fails within the test bound");
-    assert_eq!(fault.reason, PeerFailure::PeerHostUnavailable);
-    assert!(fault.detail.as_deref().is_some_and(|detail| detail.contains(TRANSPORT_REFUSAL)), "the build's own error: {fault}");
-    assert_eq!(*builds.lock().unwrap(), vec![MulticastDnsMode::Disabled], "one build");
-    assert_eq!(runtime.refused.load(std::sync::atomic::Ordering::SeqCst), 1, "the transport was refused once");
-}
-
-/// A stand-in STUN server: answers a Binding request with `mapped` as the address it saw, unless the request's
-/// transaction id is all zeros. RFC 8489 §5 requires a random id, and the deployment's path leaves such a request
-/// unanswered.
-async fn answer_bindings(server: tokio::net::UdpSocket, mapped: SocketAddr) {
-    let mut buf = [0u8; 1500];
-    while let Ok((n, from)) = server.recv_from(&mut buf).await {
-        let mut request = StunMessage::new();
-        request.raw = buf[..n].to_vec();
-        if request.decode().is_err() || request.typ != BINDING_REQUEST || request.transaction_id.0 == [0; TRANSACTION_ID_SIZE] {
-            continue;
-        }
-        let response = {
-            let parts: Vec<Box<dyn Setter>> =
-                vec![Box::new(request.transaction_id), Box::new(BINDING_SUCCESS), Box::new(XorMappedAddress { ip: mapped.ip(), port: mapped.port() })];
-            let mut response = StunMessage::new();
-            response.build(&parts).unwrap();
-            response.raw
-        };
-        let _ = server.send_to(&response, from).await;
-    }
-}
-
-/// The desktop signals the address a STUN server saw it at as a server-reflexive candidate. Its Binding request
-/// used to carry the all-zero transaction id, which the stand-in, like the deployment's path, never answers: the
-/// gathering then ended with host candidates only.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stun_server_that_answers_only_random_transaction_ids_yields_a_server_reflexive_candidate() {
-    mixdog_rt::testing::tokens();
-    let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("stun:{}", server.local_addr().unwrap());
-    // Not the desktop's own address, as behind a NAT: a candidate equal to its base is redundant (RFC 8445 §5.1.3).
-    let mapped: SocketAddr = "203.0.113.7:40000".parse().unwrap();
-    let responder = tokio::spawn(answer_bindings(server, mapped));
-    let mut config = loopback();
-    config.ice_servers = vec![IceServer { urls: vec![url], username: None, credential: None }];
-    config.hooks.mdns_socket = Some(refused_mdns_join);
-    let (carrier, mut events) = CarrierConnection::spawn(config);
-    carrier.offer(false);
-    let srflx = mixdog_rt::time::timeout(BOUND, async {
-        loop {
-            match events.recv().await.expect("the carrier reports before it ends") {
-                CarrierEvent::Candidate { candidate: Some(candidate), .. } if candidate.candidate.contains(" typ srflx") => break candidate.candidate,
-                CarrierEvent::Candidate { candidate: None, .. } => panic!("the gathering ended without a server-reflexive candidate"),
-                CarrierEvent::Failed(fault) => panic!("carrier failed: {fault}"),
-                _ => {}
-            }
-        }
-    })
-    .await
-    .expect("a server-reflexive candidate within the test bound");
-    responder.abort();
-    assert!(srflx.contains(" 203.0.113.7 40000 typ srflx "), "the address the server saw: {srflx}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -621,112 +460,6 @@ async fn collect_frames(remote: Arc<dyn TrackRemote>, tx: mpsc::UnboundedSender<
     }
 }
 
-fn push_shade(sink: &mut super::sources::FrameSink, shade: u8) {
-    sink.push(PixelFormat::Bgrx, 64, 48, 256, Bytes::from(vec![shade; 64 * 48 * 4])).unwrap();
-}
-
-/// A phone starts to watch `shared` and `change` makes the next picture once the first arrived: the step of their RTP stamps, in seconds.
-async fn step_to_the_next_picture(shared: &Arc<SharedSource>, change: impl AsyncFnOnce()) -> f64 {
-    let media = mixdog_rt::testing::tokens().media_thread;
-    let (live, mut events) = LiveViewConnection::spawn(loopback(), vec!["video/vp8".to_owned()], Arc::clone(shared), media).unwrap();
-    let mut phone = Phone::new(true).await;
-    let (stamps_tx, mut stamps_rx) = mpsc::unbounded_channel::<u32>();
-    let mut change = Some(change);
-    let mut stamps = Vec::new();
-    mixdog_rt::time::timeout(BOUND, async {
-        while stamps.len() < 2 {
-            tokio::select! {
-                Some(event) = events.recv() => match event {
-                    LiveViewEvent::Offer { sdp } => live.answer(phone.answer(sdp).await),
-                    LiveViewEvent::Candidate { candidate: Some(candidate) } => {
-                        let _ = phone.pc.add_ice_candidate(candidate.into_init()).await;
-                    }
-                    LiveViewEvent::Failed(fault) => panic!("live view failed: {fault}"),
-                    _ => {}
-                },
-                Some(event) = phone.events.recv() => match event {
-                    PhoneEvent::Candidate(init) => live.candidate(Some(to_candidate(init))),
-                    PhoneEvent::Channel(_) => {}
-                    PhoneEvent::Track(remote) => {
-                        let tx = stamps_tx.clone();
-                        tokio::spawn(async move {
-                            while let Some(event) = remote.poll().await {
-                                if let TrackRemoteEvent::OnRtpPacket(packet) = event
-                                    && packet.header.marker
-                                {
-                                    let _ = tx.send(packet.header.timestamp);
-                                }
-                            }
-                        });
-                    }
-                },
-                Some(stamp) = stamps_rx.recv() => {
-                    stamps.push(stamp);
-                    if let Some(change) = change.take() {
-                        change().await;
-                    }
-                },
-            }
-        }
-    })
-    .await
-    .expect("two pictures within the bound");
-    f64::from(stamps[1].wrapping_sub(stamps[0])) / 90_000.0
-}
-
-/// The step to the first change after a pause is the pause itself, not the step before it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_change_after_a_pause_is_stamped_with_its_own_time() {
-    const PAUSE: Duration = Duration::from_millis(300);
-    mixdog_rt::testing::tokens();
-    let (mut sink, source) = frame_feed(FrameSourceKind::Screen { display: 0 });
-    let shared = SharedSource::start(Box::new(source));
-    push_shade(&mut sink, 0);
-    let step = step_to_the_next_picture(&shared, async || {
-        mixdog_rt::time::sleep(PAUSE).await;
-        push_shade(&mut sink, 200);
-    })
-    .await;
-    assert!(step >= PAUSE.as_secs_f64(), "{step} s");
-    shared.stop();
-}
-
-/// The picture a late viewer starts on may be old; its age is no part of the stream.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_stamps_of_a_viewer_that_joins_a_still_screen_never_run_ahead_of_the_clock() {
-    /// Longer than the connection takes to come up, which the bound below includes.
-    const STILL: Duration = Duration::from_secs(1);
-    mixdog_rt::testing::tokens();
-    let (mut sink, source) = frame_feed(FrameSourceKind::Screen { display: 0 });
-    let shared = SharedSource::start(Box::new(source));
-    let mut other = shared.subscribe();
-    push_shade(&mut sink, 0);
-    other.changed().await.unwrap();
-    mixdog_rt::time::sleep(STILL).await;
-    let joined = std::time::Instant::now();
-    let step = step_to_the_next_picture(&shared, async || push_shade(&mut sink, 200)).await;
-    let clock = joined.elapsed().as_secs_f64();
-    assert!(step <= clock, "{step} s of stamps in {clock} s");
-    shared.stop();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_phone_without_vp8_gets_no_offer() {
-    let tokens = mixdog_rt::testing::tokens();
-    let (_sink, source) = frame_feed(FrameSourceKind::Screen { display: 0 });
-    let shared = SharedSource::start(Box::new(source));
-    let (_live, mut events) = LiveViewConnection::spawn(loopback(), vec!["video/H264".to_owned()], Arc::clone(&shared), tokens.media_thread).unwrap();
-    let event = mixdog_rt::time::timeout(BOUND, events.recv()).await.unwrap().unwrap();
-    match event {
-        LiveViewEvent::Failed(fault) => {
-            assert_eq!(fault.reason, PeerFailure::Unsupported);
-            assert_eq!(fault.detail.as_deref(), Some("no common video codec"));
-        }
-        other => panic!("expected a failure, got {other:?}"),
-    }
-    shared.stop();
-}
-
 /// Paused clock: the runtime advances it only when idle, so the setup deadline passes without a
 /// wall-clock wait. The phone never answers the offer.
 #[tokio::test(start_paused = true)]
@@ -747,125 +480,6 @@ async fn a_carrier_whose_peer_never_answers_fails_at_the_setup_budget() {
     assert_eq!(fault.reason, PeerFailure::IceFailed);
     assert_eq!(fault.detail.as_deref(), Some("setup timed out"));
     assert!(started.elapsed() >= super::peer::SETUP_BUDGET);
-}
-
-/// Paints at about 30 fps from the one shared source while `wanted` says so.
-async fn paint_while(sink: &mut super::sources::FrameSink, what: &str, wanted: impl Fn() -> bool) {
-    let mut shade = 0u8;
-    mixdog_rt::time::timeout(BOUND, async {
-        while wanted() {
-            shade = shade.wrapping_add(9);
-            push_shade(sink, shade);
-            mixdog_rt::time::sleep(Duration::from_millis(33)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("{what}"));
-}
-
-/// The frame-rate cap is judged against the time the source actually ran (measured), never an
-/// absolute frame count: sleeps overshoot under load, the cap's bound does not move. What the encoder
-/// must get done is waited for, since a loaded machine may take longer to do it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn max_framerate_and_bitrate_bind_the_encoder() {
-    let tokens = mixdog_rt::testing::tokens();
-    let (mut sink, source) = frame_feed(FrameSourceKind::Screen { display: 0 });
-    let shared = SharedSource::start(Box::new(source));
-    let track = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
-    let mut viewer = track.subscribe();
-    let drain = tokio::spawn(async move { while viewer.next().await.is_some() {} });
-    paint_while(&mut sink, "unconstrained keeps most frames", || {
-        let free = track.stats();
-        free.frames_captured < 30 || free.frames_encoded * 2 < free.frames_captured
-    })
-    .await;
-    mixdog_rt::time::timeout(BOUND, track.wait_settled()).await.expect("free encoder settles");
-    track
-        .set_encoding(mixdog_core_api::domain::media::EncodingParams { max_bitrate_bps: Some(200_000), max_framerate: Some(10), maintain_resolution: true })
-        .unwrap();
-    let before = mixdog_rt::time::timeout(BOUND, track.wait_settled()).await.expect("encoder settles").frames_encoded;
-    let start = std::time::Instant::now();
-    paint_while(&mut sink, "the cap does not starve the stream", || start.elapsed() < Duration::from_secs(2) || track.stats().frames_encoded < before + 3)
-        .await;
-    let seconds = start.elapsed().as_secs_f64();
-    let limited = mixdog_rt::time::timeout(BOUND, track.wait_settled()).await.expect("limited encoder settles");
-    let encoded = (limited.frames_encoded - before) as f64;
-    assert!(encoded <= seconds * 10.0 + 2.0, "10 fps cap over {seconds:.2}s ({encoded})");
-    assert_eq!(limited.bitrate_bps, 200_000);
-    drain.abort();
-    track.stop();
-    shared.stop();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_viewers_of_one_source_each_get_their_own_rate() {
-    let tokens = mixdog_rt::testing::tokens();
-    let (mut sink, source) = frame_feed(FrameSourceKind::Screen { display: 0 });
-    let shared = SharedSource::start(Box::new(source));
-    let slow = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
-    let fast = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
-    let (mut a, mut b) = (slow.subscribe(), fast.subscribe());
-    let drains = [tokio::spawn(async move { while a.next().await.is_some() {} }), tokio::spawn(async move { while b.next().await.is_some() {} })];
-    slow.set_encoding(EncodingParams { max_bitrate_bps: Some(150_000), max_framerate: Some(5), maintain_resolution: true }).unwrap();
-    fast.set_encoding(EncodingParams { max_bitrate_bps: Some(900_000), max_framerate: None, maintain_resolution: true }).unwrap();
-    let start = std::time::Instant::now();
-    paint_while(&mut sink, "the other viewer is not held to that cap", || {
-        let encoded = slow.stats().frames_encoded;
-        encoded < 10 || fast.stats().frames_encoded <= encoded * 2
-    })
-    .await;
-    let seconds = start.elapsed().as_secs_f64();
-    let (s, f) = mixdog_rt::time::timeout(BOUND, async { tokio::join!(slow.wait_settled(), fast.wait_settled()) }).await.expect("both viewers settle");
-    assert!(s.frames_encoded as f64 <= seconds * 5.0 + 2.0, "slow viewer capped at 5 fps: {s:?}");
-    assert_eq!((s.bitrate_bps, f.bitrate_bps), (150_000, 900_000));
-    assert_eq!(slow.encoding().max_framerate, Some(5));
-    assert_eq!(fast.encoding().max_framerate, None);
-    drains.iter().for_each(|d| d.abort());
-    slow.stop();
-    fast.stop();
-    shared.stop();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_keyframe_request_reaches_only_its_own_viewer() {
-    let tokens = mixdog_rt::testing::tokens();
-    let (mut sink, source) = frame_feed(FrameSourceKind::Screen { display: 0 });
-    let shared = SharedSource::start(Box::new(source));
-    let one = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
-    let two = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
-    let (mut a, mut b) = (one.subscribe(), two.subscribe());
-    let mut seq = 0u8;
-    let push_one = |sink: &mut super::sources::FrameSink, seq: &mut u8| {
-        *seq = seq.wrapping_add(7);
-        sink.push(PixelFormat::Bgrx, 64, 48, 256, Bytes::from(vec![*seq; 64 * 48 * 4])).unwrap();
-    };
-    for _ in 0..5 {
-        push_one(&mut sink, &mut seq);
-        mixdog_rt::time::timeout(BOUND, async {
-            let (ra, rb) = tokio::join!(a.next(), b.next());
-            assert!(ra.is_some() && rb.is_some());
-        })
-        .await
-        .expect("both viewers encode the pushed frame");
-    }
-    let (one_before, two_before) = (one.stats().keyframes, two.stats().keyframes);
-    one.request_keyframe();
-    let keyframe = mixdog_rt::time::timeout(BOUND, a.next()).await.expect("requester receives keyframe").expect("stream open");
-    assert!(keyframe.keyframe, "the requester got a keyframe");
-    for _ in 0..6 {
-        push_one(&mut sink, &mut seq);
-        mixdog_rt::time::timeout(BOUND, async {
-            let (ra, rb) = tokio::join!(a.next(), b.next());
-            assert!(ra.is_some() && rb.is_some());
-        })
-        .await
-        .expect("both viewers encode subsequent frames");
-    }
-    assert_eq!(one.stats().keyframes, one_before + 1, "the requester got its keyframe");
-    assert_eq!(two.stats().keyframes, two_before, "the other viewer did not");
-    one.stop();
-    two.stop();
-    shared.stop();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

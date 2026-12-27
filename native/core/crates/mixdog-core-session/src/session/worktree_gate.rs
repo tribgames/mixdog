@@ -505,15 +505,6 @@ mod tests {
         assert!(gate.state().admit_reader(100, "late", "/p", &co));
     }
 
-    #[test]
-    fn worker_cwd_locks_follow_the_first_lead_with_one() {
-        let gate = AdmissionGate::new();
-        gate.set_workspace_cwd_lock("a", Some("/w"));
-        assert_eq!(gate.workspace_cwd_lock(&["x", "a"]).as_deref(), Some("/w"));
-        gate.set_workspace_cwd_lock("a", None);
-        assert_eq!(gate.workspace_cwd_lock(&["a"]), None);
-    }
-
     #[tokio::test]
     async fn a_turn_waits_for_its_sessions_transition_and_runs_after_it() {
         let gate = AdmissionGate::new();

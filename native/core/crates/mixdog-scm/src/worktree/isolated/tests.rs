@@ -224,7 +224,7 @@ async fn dirty_lead_snapshot_main_linked_worktree_and_subfolder() {
     verify_dirty_snapshot_scenario(&linked_sub, &linked_sub.join("sub/pkg"), &data, "subfolder").await;
 }
 
-/// Whole-patch integrate covers binary edits, renames, deletions, multi-turn commits inside the
+/// Whole-patch integrate covers binary edits, renames, deletions, a file replaced by a directory, multi-turn commits inside the
 /// copy, and no-op integrate when the copy has no effective diff.
 #[tokio::test]
 async fn binary_rename_delete_multiturn_commits_and_noop_integrate() {
@@ -239,6 +239,7 @@ async fn binary_rename_delete_multiturn_commits_and_noop_integrate() {
     write_file(&repo.join("asset.bin"), &bin_v1);
     write_file(&repo.join("old.txt"), "rename me\nline2\n");
     write_file(&repo.join("drop.txt"), "delete me\n");
+    write_file(&repo.join("entry"), "old file\n");
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-m", "base"]);
 
@@ -259,6 +260,8 @@ async fn binary_rename_delete_multiturn_commits_and_noop_integrate() {
     git(&wt1, &["add", "asset.bin"]);
     git(&wt1, &["commit", "-m", "worker intermediate commit"]);
     std::fs::remove_file(wt1.join("drop.txt")).unwrap();
+    std::fs::remove_file(wt1.join("entry")).unwrap();
+    write_file(&wt1.join("entry/child.txt"), "nested\n");
 
     let head_before = rev(&repo, "HEAD");
     let res = iso
@@ -274,6 +277,7 @@ async fn binary_rename_delete_multiturn_commits_and_noop_integrate() {
     assert!(!repo.join("old.txt").exists());
     assert_eq!(std::fs::read_to_string(repo.join("renamed.txt")).unwrap(), "rename me\nline2\n");
     assert!(!repo.join("drop.txt").exists());
+    assert_eq!(std::fs::read_to_string(repo.join("entry/child.txt")).unwrap(), "nested\n", "a file replaced by a directory");
 
     // (b) Worker with no effective diff: integrate removes copy cleanly with empty touched_paths.
     let w2 = iso
@@ -898,6 +902,31 @@ async fn conflicting_later_user_edits_are_refused_atomically_and_preserve_copy()
     let merged_long = std::fs::read_to_string(repo.join("long.txt")).unwrap();
     assert!(merged_long.starts_with("worker-line-1\n"), "worker hunk must land: {merged_long}");
     assert!(merged_long.ends_with("user-later-line-30\n"), "later user save must NEVER be overwritten: {merged_long}");
+
+    // (e) A non-empty directory in Lead's tree where the worker added a file refuses the whole patch: the mergeable edit of
+    // the other file is not written either.
+    let w_dir = iso
+        .create_worker(
+            CreateWorkerRequest { lead_cwd: repo.clone(), owner_session_id: "lead".into(), worker_tag: "w-dir".into(), limits: IsolationLimits::default() },
+            &cancel,
+        )
+        .await
+        .unwrap();
+    let wt_dir = PathBuf::from(&w_dir.effective_cwd);
+    write_file(&wt_dir.join("long.txt"), merged_long.replacen("line-2\n", "worker-line-2\n", 1));
+    write_file(&wt_dir.join("collide"), "worker-file-at-dir\n");
+    let user_dir = merged_long.replacen("line-29\n", "user-unstaged-line-29\n", 1);
+    write_file(&repo.join("long.txt"), &user_dir);
+    write_file(&repo.join("collide/keep.txt"), "important-dir-file\n");
+    let err_dir = iso
+        .integrate_worker(IntegrateWorkerRequest { worker_id: w_dir.id.clone(), lead_cwd: repo.clone(), owner_session_id: Some("lead".into()) }, &cancel)
+        .await
+        .unwrap_err();
+    assert_eq!(err_dir.reason, IsolationReason::PatchMismatch);
+    assert!(err_dir.paths.iter().any(|p| p == "collide"), "must report colliding directory path: {:?}", err_dir.paths);
+    assert_eq!(std::fs::read_to_string(repo.join("long.txt")).unwrap(), user_dir);
+    assert_eq!(std::fs::read_to_string(repo.join("collide/keep.txt")).unwrap(), "important-dir-file\n");
+    assert!(wt_dir.exists(), "copy must be kept on directory collision mismatch");
 }
 
 /// Startup housekeeping never writes to Lead's destination tree even when legacy journal files
@@ -1048,52 +1077,6 @@ async fn racing_integrations_serialize_and_cancelled_integrate_keeps_copy() {
     assert_eq!(err.reason, IsolationReason::Cancelled);
     assert!(!repo.join("extra.txt").exists());
     assert!(Path::new(&w3.worktree_root).exists());
-}
-
-/// Adding a file where a non-empty directory exists in Lead's tree alongside an edit to another
-/// file must refuse with `PatchMismatch` before touching any destination file, preserving Lead's
-/// unstaged edit and keeping the worker copy.
-#[tokio::test]
-async fn directory_collision_mismatch_writes_nothing_and_preserves_user_edits() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    let data = tmp.path().join("data");
-    std::fs::create_dir_all(&repo).unwrap();
-    init_repo(&repo);
-    let long_base: String = (1..=20).map(|i| format!("line-{i}\n")).collect();
-    write_file(&repo.join("other.txt"), &long_base);
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-m", "base"]);
-
-    let iso = make_engine(&data);
-    let cancel = CancellationToken::new();
-    let w = iso
-        .create_worker(
-            CreateWorkerRequest { lead_cwd: repo.clone(), owner_session_id: "lead".into(), worker_tag: "w-dir".into(), limits: IsolationLimits::default() },
-            &cancel,
-        )
-        .await
-        .unwrap();
-    let wt = PathBuf::from(&w.effective_cwd);
-    write_file(&wt.join("other.txt"), long_base.replacen("line-1\n", "worker-line-1\n", 1));
-    write_file(&wt.join("collide"), "worker-file-at-dir\n");
-
-    // Lead has an unstaged edit on a non-overlapping line of `other.txt` AND a non-empty directory `collide/`.
-    let user_other = long_base.replacen("line-20\n", "user-unstaged-line-20\n", 1);
-    write_file(&repo.join("other.txt"), &user_other);
-    write_file(&repo.join("collide/keep.txt"), "important-dir-file\n");
-
-    let err = iso
-        .integrate_worker(IntegrateWorkerRequest { worker_id: w.id.clone(), lead_cwd: repo.clone(), owner_session_id: Some("lead".into()) }, &cancel)
-        .await
-        .unwrap_err();
-    assert_eq!(err.reason, IsolationReason::PatchMismatch);
-    assert!(err.paths.iter().any(|p| p == "collide"), "must report colliding directory path: {:?}", err.paths);
-
-    // Nothing in Lead's tree was written or unlinked, and the worker copy is kept.
-    assert_eq!(std::fs::read_to_string(repo.join("other.txt")).unwrap(), user_other);
-    assert_eq!(std::fs::read_to_string(repo.join("collide/keep.txt")).unwrap(), "important-dir-file\n");
-    assert!(wt.exists(), "copy must be kept on directory collision mismatch");
 }
 
 /// Integration keeps a copy after a clean apply only when copied `.worktreeinclude` files or
@@ -1525,46 +1508,6 @@ async fn replaced_include_link_counts_as_worker_work_and_cleanup_preserves_regul
         .unwrap();
     assert!(res_del.copy_removed, "empty copy with only a deleted include link should be removed");
     assert_eq!(std::fs::read_to_string(repo.join("local.cfg")).unwrap(), "lead-config=1\n");
-}
-
-/// Deleting a tracked file and replacing that path with a directory containing new files in the
-/// same patch passes the post-apply existence check cleanly.
-#[tokio::test]
-async fn integrate_accepts_deleted_file_replaced_by_directory() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    let data = tmp.path().join("data");
-    std::fs::create_dir_all(&repo).unwrap();
-    init_repo(&repo);
-    write_file(&repo.join("entry"), "old file\n");
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-m", "base"]);
-
-    let iso = make_engine(&data);
-    let cancel = CancellationToken::new();
-    let w = iso
-        .create_worker(
-            CreateWorkerRequest {
-                lead_cwd: repo.clone(),
-                owner_session_id: "lead".into(),
-                worker_tag: "w-file-to-dir".into(),
-                limits: IsolationLimits::default(),
-            },
-            &cancel,
-        )
-        .await
-        .unwrap();
-    let wt = PathBuf::from(&w.effective_cwd);
-    std::fs::remove_file(wt.join("entry")).unwrap();
-    write_file(&wt.join("entry/child.txt"), "nested\n");
-
-    let res = iso
-        .integrate_worker(IntegrateWorkerRequest { worker_id: w.id.clone(), lead_cwd: repo.clone(), owner_session_id: Some("lead".into()) }, &cancel)
-        .await
-        .unwrap();
-    assert!(res.copy_removed, "clean file-to-directory integrate should remove the copy");
-    assert!(repo.join("entry").is_dir(), "entry must be a directory after apply");
-    assert_eq!(std::fs::read_to_string(repo.join("entry/child.txt")).unwrap(), "nested\n");
 }
 
 /// A worker copy whose index marks tracked files `assume-unchanged` or `skip-worktree` must never

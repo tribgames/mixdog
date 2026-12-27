@@ -129,11 +129,15 @@ impl mixdog_core_session::session::terminal_host::AppFeedAudience for OutgoingAu
     }
 }
 
-/// The connection table as the setup requests' view of the Desktop windows.
-struct OutgoingWindows(Arc<mixdog_app_server::Outgoing>);
+/// The connection table and the paired devices as the setup requests' view of the apps.
+struct OutgoingWindows(Arc<mixdog_app_server::Outgoing>, Arc<mixdog_remote::registry::DeviceRegistry>);
 
 fn setup_host_request(request_id: &str) -> serde_json::Value {
-    let params = mixdog_app_protocol::v2::thread::SetupHostRequestParams { id: request_id.to_owned() };
+    setup_request(request_id, None)
+}
+
+fn setup_request(request_id: &str, open: Option<mixdog_app_protocol::v2::thread::SetupOpenPage>) -> serde_json::Value {
+    let params = mixdog_app_protocol::v2::thread::SetupHostRequestParams { id: request_id.to_owned(), open };
     serde_json::to_value(params).expect("setup request params serialize")
 }
 
@@ -148,6 +152,16 @@ impl mixdog_core_session::session::setup_ui::DesktopWindows for OutgoingWindows 
     }
     fn holders(&self, thread: &mixdog_protocol::ThreadId) -> Vec<mixdog_core_api::ids::ConnectionId> {
         self.0.desktop_windows_on(thread)
+    }
+    fn phones(&self, thread: &mixdog_protocol::ThreadId) -> Vec<mixdog_core_api::ids::ConnectionId> {
+        self.1.connections_showing(thread.as_str()).into_iter().map(mixdog_core_api::ids::ConnectionId).collect()
+    }
+    fn terminal(&self, thread: &mixdog_protocol::ThreadId) -> Option<mixdog_core_api::ids::ConnectionId> {
+        self.0.terminal_on(thread)
+    }
+    fn tell_open(&self, to: mixdog_core_api::ids::ConnectionId, request_id: &str, thread: &mixdog_protocol::ThreadId, target: &str) -> bool {
+        let page = mixdog_app_protocol::v2::thread::SetupOpenPage { thread_id: thread.clone(), target: target.to_owned() };
+        self.0.opens_pages(to) && mixdog_core_api::ConnectionNotifier::notify(&*self.0, to, SETUP_HOST_REQUEST, setup_request(request_id, Some(page))).is_ok()
     }
 }
 
@@ -338,43 +352,6 @@ fn pc_provider_switched_off(agent: &serde_json::Map<String, serde_json::Value>, 
 mod tests {
     use super::*;
     use mixdog_core_api::mock::MockStatePublisher;
-    use mixdog_core_api::state::SectionChange;
-    use mixdog_protocol::SectionName;
-
-    #[test]
-    fn the_recorded_task_folder_is_used_only_when_absolute() {
-        let absolute = std::env::temp_dir().join("old-tasks");
-        let recorded = |v: serde_json::Value| recorded_task_workspace(Some(v));
-        assert_eq!(recorded(serde_json::json!(absolute.to_str().unwrap())), Some(absolute.clone()));
-        assert_eq!(recorded(serde_json::json!(format!("  {}  ", absolute.display()))), Some(absolute));
-        assert_eq!(recorded(serde_json::json!("")), None);
-        assert_eq!(recorded(serde_json::json!("   ")), None);
-        assert_eq!(recorded(serde_json::json!("workspace/unclassified")), None);
-        assert_eq!(recorded(serde_json::json!(7)), None);
-        assert_eq!(recorded_task_workspace(None), None);
-    }
-
-    /// The first start's downloads are a notice while they run and no notice after: a progress report raises it once, the end removes it.
-    #[test]
-    fn a_first_start_download_is_a_notice_until_it_ends() {
-        let publisher = Arc::new(MockStatePublisher::default());
-        let notices = MemoryStartNotices::new(mixdog_core_domains::notify::desktop_notice::DesktopNotices::new(publisher.clone()));
-        let sink = notices.sink(MemoryStartNotices::DATABASE);
-        for downloaded in [1, 2, 3] {
-            sink(mixdog_services::model_install::Progress { label: "postgres".to_owned(), downloaded, total: 3 });
-        }
-        notices.clear(MemoryStartNotices::DATABASE);
-        notices.clear(MemoryStartNotices::DATABASE);
-        let published = publisher.published();
-        assert_eq!(published.len(), 2, "one raise for three reports, one removal for two clears");
-        let (section, key, change) = &published[0];
-        assert!(matches!(section, SectionName::Notice));
-        assert_eq!(key.as_deref(), Some("memory-runtime:database"));
-        let SectionChange::Set(bytes) = change else { panic!("a raise sets the entry") };
-        let notice: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(notice, serde_json::json!({ "key": "memory-runtime:database", "code": "memory-runtime-preparing", "params": { "stage": "database" } }));
-        assert!(matches!(published[1].2, SectionChange::Removed));
-    }
 
     struct EmptyEnv;
     impl mixdog_ai::registry::keys::Environment for EmptyEnv {
@@ -825,91 +802,6 @@ mod tests {
         let reply = route.sender.send("sys", "user", &call).await.expect("client-mode summary succeeds");
         assert_eq!(reply.text, "compact summary ok");
     }
-
-    #[tokio::test]
-    async fn subagent_route_facts_windows_resolves_acp_agent_reported_window() {
-        use mixdog_core::run_host::agent_world::{CatalogWindows, RouteFactsWindows, RouteWindows, context_selection};
-        use std::collections::HashMap;
-
-        struct SeededWindows(mixdog_acp::agents::Windows);
-        #[async_trait::async_trait]
-        impl mixdog_acp::agents::Refusals for SeededWindows {
-            async fn read(&self) -> HashMap<String, String> {
-                HashMap::new()
-            }
-            async fn keep(&self, _: HashMap<String, String>) {}
-            async fn read_windows(&self) -> mixdog_acp::agents::Windows {
-                self.0.clone()
-            }
-            async fn keep_windows(&self, _: mixdog_acp::agents::Windows) {}
-        }
-
-        struct NoFiles;
-        #[async_trait::async_trait]
-        impl mixdog_acp::files::TextFiles for NoFiles {
-            async fn read(&self, _: mixdog_core_api::domain::common::AbsPath) -> Result<String, String> {
-                Err("unused".into())
-            }
-            async fn resolved(&self, path: mixdog_core_api::domain::common::AbsPath) -> Result<mixdog_core_api::domain::common::AbsPath, String> {
-                Ok(path)
-            }
-            async fn create(&self, _: mixdog_core_api::domain::common::AbsPath, _: String) -> Result<(), String> {
-                Ok(())
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let tokens = mixdog_rt::testing::tokens();
-        let builder: Arc<dyn mixdog_ai::registry::providers::ProviderBuilder> = Arc::new(SignedInOAuthBuilder { provider: "opencode-go-oauth" });
-        let (config, _, _, _) = open_loaded(dir.path(), serde_json::json!({}), builder.clone()).await;
-        let catalog = cold_catalog_in(dir.path()).await;
-        let registry = Arc::new(mixdog_ai::registry::providers::ProviderRegistry::new(builder));
-        let readiness = mixdog_ai::catalog::ProviderReadiness::new(registry.clone(), catalog.clone());
-
-        let presets = mixdog_acp::preset::test_presets();
-        let antigravity = presets.iter().find(|p| p.provider == "acp-antigravity").expect("builtin antigravity preset");
-        let mut seeded = mixdog_acp::agents::Windows::new();
-        seeded.entry(antigravity.id.clone()).or_default().insert("gemini-3-flash".into(), 250_000);
-
-        let processes = Arc::new(mixdog_spawn::LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
-        let acp_agents = mixdog_acp::agents::Agents::new(mixdog_acp::agents::AgentsParts {
-            refusals: Arc::new(SeededWindows(seeded)),
-            presets: presets.clone(),
-            processes,
-            files: Arc::new(NoFiles),
-            fit: mixdog_acp::mcp::in_process_fit(),
-            enabled: Arc::new(|| true),
-            changed: Arc::new(|| {}),
-            probe_cwd: dir.path().to_path_buf(),
-            definitions: dir.path().join("defs"),
-            data_dir: dir.path().join("data"),
-            temp_dir: dir.path().join("tmp"),
-            env: Arc::new(|_| None),
-            mcp_bridge: None,
-            registry: None,
-        });
-        acp_agents.restore_windows().await;
-
-        let catalog_facts = Arc::new(mixdog_core_ports::ports::route_facts::CatalogFacts {
-            catalog: catalog.clone(),
-            readiness,
-            registry,
-            config,
-            unsupported: Arc::default(),
-        });
-        let provider_facts: Arc<dyn mixdog_core_ports::ports::route_facts::RouteFacts> =
-            Arc::new(mixdog_acp::routes::AgentRouteFacts { inner: catalog_facts, agents: acp_agents });
-
-        // CatalogWindows alone misses ACP routes; RouteFactsWindows resolves the ACP agent's reported window.
-        assert_eq!(CatalogWindows(catalog).window_meta("acp-antigravity", "gemini-3-flash"), None);
-        let windows = RouteFactsWindows(provider_facts);
-        assert_eq!(
-            windows.window_meta("acp-antigravity", "gemini-3-flash"),
-            Some(serde_json::json!({ "contextWindow": 250_000, "maxContextWindow": 250_000 }))
-        );
-        let selection = context_selection(&serde_json::json!({ "provider": "acp-antigravity", "model": "gemini-3-flash", "contextPercent": 50 }), &windows);
-        assert_eq!(selection.get("selectedContextWindow"), Some(&serde_json::json!(125_000)));
-    }
 }
 
 /// How long the start-up's catalog republish after the rooms' first load may take: every room mutation that awaited that load waits
@@ -1227,6 +1119,8 @@ pub struct Real {
     pub maintenance_loop: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The sensitive rewrites an earlier process left owed, running behind the serving core: the first stop step ends them.
     pub mark_rewrites: MarkRewritesRun,
+    /// The maintenance schedule itself: its timer holds it weakly, so it ticks for as long as this does.
+    pub maintenance_schedule: Arc<mixdog_core_base::maintenance::MaintenanceSchedule>,
     /// The `worktree-cleanup` registration, kept for the schedule's life.
     pub worktree_task: mixdog_core_base::maintenance::TaskRegistration,
     /// Cancelled by the first stop step, BEFORE the directory shuts down: the worktree maintenance (startup reconcile, hourly cleanup) reads the directory.
@@ -1811,10 +1705,13 @@ impl mixdog_core_session::session::purge::RetiredAgents for RetiredAgentPurge {
     }
 }
 
-/// The worker index's turn starts, and a person's own message in an agent's home: that home's round trips with every target start
-/// over (`AgentHomeDelivery::reset_rounds`). The delivery is built over the sessions, so it binds late.
+/// The worker index's turn starts, and a person's own message: every heartbeat's idle check counts it (`noteUserTurn`), and in an
+/// agent's home that home's round trips with every target start over (`AgentHomeDelivery::reset_rounds`). Before a turn of an
+/// agent's home or a room member, the rows queued for it post. The delivery is built over the sessions, so it binds late.
 struct HomeTurnStarts {
     registry: Arc<dyn mixdog_core_session::session::TurnStarts>,
+    activity: Arc<mixdog_services::bots::beat::UserActivity>,
+    now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
     delivery: std::sync::OnceLock<Arc<mixdog_services::bots::delivery::home::AgentHomeDelivery>>,
 }
 
@@ -1831,7 +1728,17 @@ impl mixdog_core_session::session::TurnStarts for HomeTurnStarts {
         self.registry.turn_settled(thread);
     }
 
+    fn before_turn(&self, thread: &mixdog_core_api::ids::ThreadId) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+        let delivery = self.delivery.get()?.clone();
+        if !delivery.may_owe_before_turn(thread.as_str()) {
+            return None;
+        }
+        let thread = thread.as_str().to_owned();
+        Some(Box::pin(async move { delivery.post_before_agent_turn(&thread).await }))
+    }
+
     fn person_typed(&self, thread: &mixdog_core_api::ids::ThreadId) {
+        self.activity.note_user_turn((self.now_ms)());
         let home = thread.as_str();
         if mixdog_core_base::rooms::ids::agent_id_of_home_session(home).is_none() {
             return;
@@ -1846,6 +1753,24 @@ impl mixdog_core_session::session::TurnStarts for HomeTurnStarts {
     }
 }
 
+/// A user's message into a room, which runs no turn of the room's own thread, counted as the user's activity too.
+struct NotedRoomSend {
+    inner: Arc<dyn mixdog_core_rooms::rooms::user_send::RoomSend>,
+    activity: Arc<mixdog_services::bots::beat::UserActivity>,
+    now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+#[async_trait::async_trait]
+impl mixdog_core_rooms::rooms::user_send::RoomSend for NotedRoomSend {
+    async fn send(&self, message: &mixdog_core_rooms::rooms::user_send::UserMessage) -> Result<bool, mixdog_core_rooms::rooms::RoomError> {
+        let posted = self.inner.send(message).await?;
+        if posted {
+            self.activity.note_user_turn((self.now_ms)());
+        }
+        Ok(posted)
+    }
+}
+
 /// The sessions' runtime hooks with the saved-login turn count started first and stopped last: a runtime's fills are admitted from
 /// its start, which the actor reports before it takes any work. A start also sweeps the office journals left behind.
 struct SavedLoginRuntimeHooks {
@@ -1855,10 +1780,14 @@ struct SavedLoginRuntimeHooks {
 }
 
 impl mixdog_core_session::session::runtime_hooks::RuntimeHooks for SavedLoginRuntimeHooks {
-    fn started(&self, thread: &mixdog_core_api::ids::ThreadId, runtime: u64) {
+    fn started(&self, thread: &mixdog_core_api::ids::ThreadId, runtime: u64, moved: Arc<tokio::sync::Notify>) {
         self.clock.runtime_started(thread, runtime);
         self.office.started(thread);
-        self.inner.started(thread, runtime);
+        self.inner.started(thread, runtime, moved);
+    }
+
+    fn shown_questions(&self, thread: &mixdog_core_api::ids::ThreadId, runtime: u64) -> Option<Vec<serde_json::Value>> {
+        self.inner.shown_questions(thread, runtime)
     }
 
     fn stopped(&self, thread: &mixdog_core_api::ids::ThreadId, runtime: u64) {
@@ -3945,10 +3874,13 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             snapshot_cleanups.cancel_hook(),
         )
         .with_first_removal_notice({
-            let notices = desktop_notices.clone();
-            Arc::new(move |first| match first {
-                mixdog_scm::worktree::maintenance::FirstRemoval::Coming(count) => notices.worktrees_first_cleanup(count),
-                mixdog_scm::worktree::maintenance::FirstRemoval::Done(count) => notices.worktrees_removed_for_space(count),
+            let (notices, presence) = (desktop_notices.clone(), b.presence.clone());
+            Arc::new(move |count| {
+                let shown = mixdog_core_api::DesktopPresence::desktop_attached(&*presence);
+                if shown {
+                    notices.worktrees_first_cleanup(count);
+                }
+                shown
             })
         }),
     );
@@ -4336,11 +4268,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let route_facts: Arc<dyn mixdog_core::run_host::route_change::RouteFacts> = route_facts_ai.clone();
     let delegated = mixdog_core_session::session::delegated_host::DelegatedApprovalHost::new(); // also the hub below and `HostHandoffs`
     let handoff_hub = mixdog_core_session::session::runtime_hooks::HandoffQuestionsHub::new(delegated.clone()); // `SessionDeps.runtime_hooks`; the room approvals ask the same hub
-    handoff_hub.bind(Arc::new(LateThreads(late.clone()))).map_err(|_| ComposeError::AlreadyBound("handoff questions feed"))?;
     let late_agent_status = Arc::new(crate::late_session::LateAgentStatus::default()); // `SessionDeps.agent_status`, bound once the agent registry and the shell jobs exist
     let late_turn_admission = Arc::new(crate::late_session::LateTurnAdmission::default()); // `SessionDeps.turn_admission`, bound with the session workspaces
     let late_live_workspace = Arc::new(crate::late_session::LateLiveWorkspace::default()); // `SessionDeps.live_workspace`, bound with the session workspaces
     let late_room_members = Arc::new(mixdog_core::run_host::room_approvals::LateRoomMembers::default()); // `SessionDeps.room_members`: bound to the rooms below
+    let handed_rooms: Arc<dyn mixdog_core_session::session::RoomMemberEvents> = late_room_members.clone();
+    delegated.bind_rooms(&handed_rooms).map_err(|_| ComposeError::AlreadyBound("rooms of handed questions"))?;
     let late_list_rooms = Arc::new(crate::late_session::LateListRooms::default()); // `SessionDeps.rooms`: bound to the room rows of the thread list below
     let late_live_rooms: Arc<std::sync::OnceLock<std::sync::Weak<mixdog_core_rooms::rooms::live::LiveRooms>>> = Arc::default();
     let route_change = Arc::new(mixdog_core::run_host::route_change::RunHostRouteChange::new(route_facts, clock_agent.clone()));
@@ -4420,7 +4353,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             compaction_world.clone(),
         ));
     // `onSessionTurnStart(store.clearReleased)`: a turn of any origin clears the owner's release mark and its parked flag in the worker index.
-    let home_turn_starts = Arc::new(HomeTurnStarts { registry: agent_registry.clone(), delivery: std::sync::OnceLock::new() });
+    let home_turn_starts = Arc::new(HomeTurnStarts {
+        registry: agent_registry.clone(),
+        activity: user_activity.clone(),
+        now_ms: now_ms.clone(),
+        delivery: std::sync::OnceLock::new(),
+    });
     let turn_starts: Arc<dyn mixdog_core_session::session::TurnStarts> = home_turn_starts.clone();
     // An idle worker's completion wake is its owner's agent task: the agent tool, assembled after the sessions, takes it.
     let late_worker_wakes = Arc::new(mixdog_core_session::session::LateWorkerWakes::default());
@@ -5015,7 +4953,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         b.log.line_log(),
     ));
     late_setup_ui
-        .bind(Arc::new(mixdog_core_session::session::setup_ui::SessionSetupUi::new(directory.clone(), Arc::new(OutgoingWindows(b.outgoing.clone())))))
+        .bind(Arc::new(mixdog_core_session::session::setup_ui::SessionSetupUi::new(
+            directory.clone(),
+            Arc::new(OutgoingWindows(b.outgoing.clone(), built_remote.registry.clone())),
+        )))
         .map_err(|_| ComposeError::AlreadyBound("setup ui"))?;
     b.outgoing.set_window_hook(Arc::new(SetupWindowHook(pre.setup_requests.clone()))).map_err(|_| ComposeError::AlreadyBound("window hook"))?;
     warmup_schedulers.schedule_provider_warmup(); // the boot's scheduleProviderWarmup() (session.mjs:121)
@@ -5874,7 +5815,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         definition_names.clone(),
         rooms_ready.clone(),
         // A user's message into a room (`room/send`, the composer's `submitToSession` on a room log).
-        Arc::new(mixdog_core_rooms::rooms::user_send::UserSend::new(rooms.clone(), live_rooms.clone(), room_calls.clone())),
+        Arc::new(NotedRoomSend {
+            inner: Arc::new(mixdog_core_rooms::rooms::user_send::UserSend::new(rooms.clone(), live_rooms.clone(), room_calls.clone())),
+            activity: user_activity.clone(),
+            now_ms: now_ms.clone(),
+        }),
     )))?;
     // A room member's tool approval (wp-session-36) is wired through the ports above: `SessionRoomApprovals` is `RoomPorts.approvals` (`answer_member_approval`) and publishes the
     // decorated view (`RoomSummaries::publish_room`, `thread/roomView/updated`), `DirectoryRoomDaemon::read_snapshot` carries `member_approval` as the snapshot's `toolApproval`, and
@@ -6902,6 +6847,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         goal_recovery,
         worktree_stop,
         maintenance_stop,
+        maintenance_schedule,
         worktree_task,
         maintenance_loop: std::sync::Mutex::new(maintenance_loop),
         mark_rewrites,

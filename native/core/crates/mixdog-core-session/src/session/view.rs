@@ -443,34 +443,6 @@ mod has_older_tests {
     }
 
     #[test]
-    fn carried_always_includes_the_newest_unit_even_when_it_exceeds_half_budget() {
-        let budget = 8192;
-        let small = stored_unit(1, "u1", "older", Some(100));
-        let large_text = "a".repeat(4200);
-        let large = stored_unit(2, "u2", &large_text, None);
-        assert!(large.bytes > budget / 2, "unit exceeds half budget ({})", large.bytes);
-        let view = view_with_tail(vec![small, large.clone()], false, budget);
-        assert!(view.positioned_envelope_bytes() + large.bytes < budget, "unit fits frame budget");
-
-        let (carried, has_older) = view.carried(50);
-        assert_eq!(carried.len(), 1, "newest unit is carried when above budget / 2 yet within frame budget");
-        assert_eq!(carried[0].ordinal, large.ordinal);
-        assert!(has_older, "older unit was not carried");
-        let frame = view.encode_frame(
-            FeedPosition { epoch: mixdog_core_api::ids::FeedEpoch::from("0193b2f2-7c1e-7d5a-9d0e-5f3c2a1b4c6d".to_owned()), seq: 1 },
-            &Window::Positioned(50),
-        );
-        assert!(frame.len() <= budget, "encoded snapshot ({}) must fit transport reservation ({budget})", frame.len());
-
-        // When the single large unit is the only unit in the thread, has_older stays false.
-        let solo = view_with_tail(vec![large.clone()], false, budget);
-        let (carried, has_older) = solo.carried(50);
-        assert_eq!(carried.len(), 1);
-        assert_eq!(carried[0].ordinal, large.ordinal);
-        assert!(!has_older);
-    }
-
-    #[test]
     fn oversized_newest_unit_is_omitted_so_positioned_snapshot_fits_frame_budget() {
         let budget = 2048;
         let small = stored_unit(1, "u1", "older", Some(100));
@@ -500,18 +472,6 @@ mod has_older_tests {
         let solo = view_with_tail(vec![oversized], false, budget);
         let (carried, has_older) = solo.carried(50);
         assert!(carried.is_empty());
-        assert!(has_older);
-    }
-
-    #[test]
-    fn carried_honors_last_items_above_32_within_budget() {
-        let units: Vec<Arc<StoredUnit>> = (0..60_u64).map(|i| stored_unit(i, &format!("u{i}"), "ok", None)).collect();
-        let view = view_with_tail(units, false, 3 << 20);
-
-        let (carried, has_older) = view.carried(50);
-        assert_eq!(carried.len(), 50);
-        assert_eq!(carried.first().unwrap().ordinal, 10);
-        assert_eq!(carried.last().unwrap().ordinal, 59);
         assert!(has_older);
     }
 

@@ -3253,10 +3253,15 @@ export type HostNotificationClickedParams = { threadId: ThreadId,
 connectionId?: string, };
 
 /**
- * `host/notification/close`: closes the toasts still showing for a server's connection (its notifier ended), so a toast cannot be
- * clicked after the link it is about is gone.
+ * `host/notification/close`: closes the notification of one approval or question (`waitId`) that was answered or withdrawn, or
+ * without one every toast still showing for a server's connection (its notifier ended), so a toast cannot be clicked after what
+ * it is about is gone.
  */
-export type HostNotificationCloseParams = { connectionId: string, };
+export type HostNotificationCloseParams = {
+/**
+ * The server connection the notification is for; none for this PC's own.
+ */
+connectionId?: string, waitId?: string, };
 
 export type HostNotificationShowParams = { title: string, body: string, threadId?: ThreadId, sound?: string, volume?: number,
 /**
@@ -3266,7 +3271,11 @@ connectionId?: string,
 /**
  * The server's name, shown as the notification's source.
  */
-label?: string, };
+label?: string,
+/**
+ * The approval or question the notification tells of: `host/notification/close` names it once nothing waits any more.
+ */
+waitId?: string, };
 
 /**
  * Result of `host/notification/status` (Node's host method `notificationStatus`).
@@ -3458,6 +3467,11 @@ feedRanges?: boolean,
  * value whole.
  */
 sectionPatches?: boolean,
+/**
+ * Opens a page for the person looking at it: answers a `setup/hostRequest` with `open`. A client without it is never sent
+ * one.
+ */
+openPages?: boolean,
 /**
  * What this connection shows of a tool's output (a phone). The core sends the rows of `thread/snapshot`, `thread/window/changed`,
  * `thread/transcript/changed` and the feed's item events with each tool output already cut to it, and says on the row how long
@@ -6315,15 +6329,22 @@ export type SettingsScope = "desktop" | "git" | "permissions" | "notifications" 
 /**
  * `setup/declined`, from a Desktop window: it was told the setup change `id` (its conversation's `setupUiRequest`) but does
  * not show that conversation, so it will not claim it. The core answers the change once every window it told has declined
- * or closed.
+ * or closed. A page to open is declined the same way, from a paired phone too.
  */
 export type SetupDeclinedParams = { id: string, };
 
 /**
  * `setup/hostRequest`, to each Desktop window's own socket and never to a paired phone: a setup `status` read of the
  * Desktop host's own state, which any of those windows may claim (`config/claimSetupRequest`) until its claim window ends.
+ * With `open`, to the apps that show its conversation, a paired phone included: the page the first that claims it opens, and
+ * completes with `{ result: { opened } }`; one that does not show the conversation answers `setup/declined`.
  */
-export type SetupHostRequestParams = { id: string, };
+export type SetupHostRequestParams = { id: string, open?: SetupOpenPage, };
+
+/**
+ * The page `target` (a setup `open` target) for the person who has the conversation `thread_id` on screen.
+ */
+export type SetupOpenPage = { threadId: ThreadId, target: string, };
 
 /**
  * The setup tool's desktop request waiting for a window to claim it (Node's session store

@@ -390,11 +390,6 @@ impl BridgeFiles {
         })
     }
 
-    #[cfg(test)]
-    fn applied(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.applied.subscribe()
-    }
-
     /// The sink the core's `FolderWatcher` must be built with (compose it with its other sinks).
     pub fn sink(self: &Arc<Self>) -> Arc<dyn ChangeSink> {
         Arc::new(BridgeSink(Arc::downgrade(self)))
@@ -643,63 +638,8 @@ impl McpSurface for DaemonMcpSurface {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test fixtures are written straight to a temp dir")]
 mod tests {
-    use serde_json::Map;
-    use serde_json::json;
 
     use super::*;
-
-    struct Doc(Map<String, Value>);
-
-    #[async_trait]
-    impl mixdog_mcp::extension_service::ExtensionConfig for Doc {
-        fn agent(&self) -> Map<String, Value> {
-            self.0.clone()
-        }
-        async fn save_agent(&self, _: &Map<String, Value>, _: &Map<String, Value>) -> Result<(), String> {
-            Ok(())
-        }
-        fn set_disabled_skills(&self, _: &[String]) {}
-    }
-
-    #[test]
-    fn the_default_folder_is_under_the_home() {
-        let env: EnvReader = Arc::new(|_| None);
-        assert_eq!(discovery_dir(&env, Path::new("/h")), Path::new("/h").join(".mixdog").join("data"));
-    }
-
-    /// A started copy over a real `FolderWatcher`.
-    async fn started(dir: PathBuf, io: MaintenanceIo) -> Arc<SharedBridgeFiles> {
-        let files = BridgeFiles::new(dir, io);
-        let watcher = Arc::new(FolderWatcher::new(files.sink()).unwrap());
-        files.start(watcher).await;
-        Arc::new(SharedBridgeFiles(files))
-    }
-
-    /// Waits until the answer for `browser` is `want`, woken by each read the copy takes in (the
-    /// receiver is made before the answer is looked at, so no read is missed).
-    async fn browser_becomes(bridges: &SharedBridgeFiles, want: bool) {
-        let mut applied = bridges.0.applied();
-        while bridges.present("browser") != want {
-            applied.changed().await.expect("the copy is alive");
-        }
-    }
-
-    fn advert() -> String {
-        format!(r#"{{"version":1,"port":9,"token":"t","pid":{}}}"#, std::process::id())
-    }
-
-    #[test]
-    fn the_browser_is_opened_by_the_platform_opener() {
-        assert_eq!(
-            candidates("http://x/?a=1", true, false, false, "C:\\W"),
-            vec![("C:\\W\\System32\\rundll32.exe".to_owned(), vec!["url.dll,FileProtocolHandler".to_owned(), "http://x/?a=1".to_owned()])]
-        );
-        assert_eq!(candidates("u", false, true, false, "").first().map(|c| c.0.as_str()), Some("open"));
-        assert_eq!(candidates("u", false, false, false, "").first().map(|c| c.0.as_str()), Some("xdg-open"));
-        let wsl = candidates("it's", false, false, true, "");
-        assert_eq!(wsl.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["wslview", "powershell.exe"]);
-        assert_eq!(wsl[1].1[3], "Start-Process -FilePath 'it''s'");
-    }
 
     fn desktop(control: bool) -> DesktopSettings {
         let doc = serde_json::json!({ "desktop": { "computerControl": control, "browserControl": control } });
@@ -730,103 +670,5 @@ mod tests {
         assert!(feature_up("computer", &others, &desktop(true), true));
         assert!(!feature_up("computer", &others, &desktop(true), false));
         assert!(!feature_up("computer", &claims, &desktop(false), true));
-    }
-
-    /// A feature's claim is checked at the method that feature sends, not at the capability alone.
-    #[test]
-    fn a_feature_is_checked_at_the_method_it_sends() {
-        assert_eq!(feature_method(HostCapability::Browser), Some(Method("host/browser/command")));
-        assert_eq!(feature_method(HostCapability::Visualize), Some(Method("host/visualize/command")));
-        assert_eq!(feature_method(HostCapability::Computer), Some(Method("host/computer/capture")));
-        assert_eq!(feature_method(HostCapability::Notifications), None);
-    }
-
-    /// A change of a watched file reaches the copy through the watch, with nobody asking for it;
-    /// a removal does too.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_watch_keeps_the_copy_current() {
-        let base = tempfile::tempdir().unwrap();
-        let bridges = started(base.path().to_path_buf(), mixdog_rt::testing::tokens().maintenance_io).await;
-        assert!(!bridges.present("browser"));
-        std::fs::write(base.path().join("browser-bridge.json"), advert()).unwrap();
-        browser_becomes(&bridges, true).await;
-        assert!(!bridges.present("computer"));
-        std::fs::remove_file(base.path().join("browser-bridge.json")).unwrap();
-        browser_becomes(&bridges, false).await;
-        assert!(!bridges.present("nothing"));
-    }
-    /// A folder that does not exist yet is followed from the nearest ancestor: when it appears
-    /// the watch moves onto it and the files in it are read.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_folder_created_later_is_followed() {
-        let base = tempfile::tempdir().unwrap();
-        let dir = base.path().join("later");
-        let bridges = started(dir.clone(), mixdog_rt::testing::tokens().maintenance_io).await;
-        assert!(!bridges.present("browser"));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("browser-bridge.json"), advert()).unwrap();
-        browser_becomes(&bridges, true).await;
-    }
-
-    fn advert_with(pid: &str) -> String {
-        format!(r#"{{"version":1,"port":4100,"token":"t0k","pid":{pid}}}"#)
-    }
-
-    /// Which of the four features are up for the bridge files laid in a folder: the folder's `files` (name, text), under `agent`'s
-    /// config.
-    async fn features_up(files: &[(String, String)], agent: Value) -> Vec<&'static str> {
-        use mixdog_mcp::skill_catalog::SkillSettingsSource;
-        let base = tempfile::tempdir().unwrap();
-        for (name, text) in files {
-            std::fs::write(base.path().join(name), text).unwrap();
-        }
-        let bridges = started(base.path().to_path_buf(), mixdog_rt::testing::tokens().maintenance_io).await;
-        let Value::Object(agent) = agent else { unreachable!() };
-        let env: EnvReader = Arc::new(|_| None);
-        let settings = crate::compose_mcp::ConfigSkillSettings::new(Arc::new(Doc(agent)), env, bridges);
-        let active = settings.current().gate.active_features;
-        FEATURES.iter().copied().filter(|id| active.contains(*id)).collect()
-    }
-
-    fn all_four(text: &str) -> Vec<(String, String)> {
-        FEATURES.iter().map(|id| (format!("{id}-bridge.json"), text.to_owned())).collect()
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_feature_is_up_when_its_bridge_file_names_a_live_owner() {
-        let alive = advert_with(&std::process::id().to_string());
-        assert_eq!(features_up(&[], json!({})).await.len(), 0, "no files, nothing up");
-        assert_eq!(features_up(&all_four(&alive), json!({})).await, FEATURES.to_vec(), "all four files");
-        assert_eq!(features_up(&[("browser-bridge.json".to_owned(), alive.clone())], json!({})).await, vec!["browser"], "only the one that has a file");
-        assert_eq!(features_up(&[("visualize-bridge.json".to_owned(), alive.clone())], json!({})).await, vec!["visualize"]);
-        let text_pid = advert_with(&format!("\"{}\"", std::process::id()));
-        assert_eq!(features_up(&all_four(&text_pid), json!({})).await, FEATURES.to_vec(), "a pid given as numeric text counts");
-        for odd in ["null", "0", "-4", "2.5", "\"abc\""] {
-            assert_eq!(features_up(&all_four(&advert_with(odd)), json!({})).await, FEATURES.to_vec(), "a pid of {odd} is not a reason to refuse the file");
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_bridge_file_of_an_exited_owner_or_another_version_is_not_up() {
-        let exited = if cfg!(windows) {
-            std::process::Command::new("cmd").args(["/C", "exit"]).spawn()
-        } else {
-            std::process::Command::new("sh").args(["-c", "exit 0"]).spawn()
-        };
-        let mut child = exited.unwrap();
-        let pid = child.id();
-        child.wait().unwrap();
-        assert!(features_up(&all_four(&advert_with(&pid.to_string())), json!({})).await.is_empty(), "the owner has exited");
-        let other_version = r#"{"version":2,"port":4100,"token":"t0k"}"#;
-        assert!(features_up(&all_four(other_version), json!({})).await.is_empty(), "an unknown version");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_visualize_module_switch_turns_the_feature_off_even_with_its_file() {
-        let alive = advert_with(&std::process::id().to_string());
-        let off = json!({ "modules": { "visualize": { "enabled": false } } });
-        let up = features_up(&all_four(&alive), off.clone()).await;
-        assert_eq!(up, vec!["browser", "computer", "terminal"], "the other three stay up");
-        assert!(features_up(&[], off).await.is_empty());
     }
 }

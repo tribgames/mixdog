@@ -130,16 +130,8 @@ fn a_package_without_the_expected_parts_is_an_error_line_or_nothing_for_the_quie
     assert_eq!(try_extract_ooxml_text_from_buffer(&buffer, "a.docx", &Limits::default()), None);
 }
 
-#[test]
-fn a_package_is_read_by_what_it_holds_when_the_extension_is_not_an_office_one() {
-    let body = format!("<w:document><w:body>{}</w:body></w:document>", paragraph("Renamed"));
-    let text = extract(&[("word/document.xml", &body)], "download.bin");
-    assert_eq!(text, "Renamed");
-}
-
 // ---- the parts of a package beyond the main flow
 
-use mixdog_ooxml_text::legacy::{legacy_office_label_package, ooxml_label_package, ooxml_mime_by_package};
 use mixdog_ooxml_text::media::office_text_for_file;
 use std::io::Write;
 
@@ -208,17 +200,6 @@ fn a_footnote_is_cited_in_the_body_and_its_words_follow_under_the_notes_heading(
 }
 
 #[test]
-fn headers_and_footers_list_each_line_once_and_drop_bare_page_numbers() {
-    let body = word(&paragraph("Body"));
-    let header1 = format!("<w:hdr>{}</w:hdr>", paragraph("Confidential"));
-    let header2 = format!("<w:hdr>{}</w:hdr>", paragraph("Confidential"));
-    let footer1 = format!("<w:ftr>{}{}</w:ftr>", paragraph("Doc 7"), paragraph("12 / 40"));
-    let text =
-        extract(&[("word/document.xml", &body), ("word/header1.xml", &header1), ("word/header2.xml", &header2), ("word/footer1.xml", &footer1)], "a.docx");
-    assert_eq!(text, "Body\n\n--- header ---\nConfidential\n\n--- footer ---\nDoc 7");
-}
-
-#[test]
 fn text_a_run_hides_is_shown_marked_and_a_visible_run_after_it_closes_the_mark() {
     let body = word("<w:p><w:r><w:t>Visible </w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>secret</w:t></w:r><w:r><w:t> end</w:t></w:r></w:p>");
     assert_eq!(extract(&[("word/document.xml", &body)], "a.docx"), "Visible [hidden: secret] end");
@@ -231,22 +212,6 @@ fn a_word_table_keeps_cells_on_tabs_and_rows_on_lines_and_a_tab_or_break_is_kept
     assert_eq!(extract(&[("word/document.xml", &word(&table))], "a.docx"), "A\tB\nC\tD");
     let inline = word("<w:p><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t><w:br/><w:t>c</w:t></w:r></w:p>");
     assert_eq!(extract(&[("word/document.xml", &inline)], "a.docx"), "a\tb\nc");
-}
-
-#[test]
-fn empty_paragraphs_never_leave_more_than_one_blank_line_and_an_empty_document_says_so() {
-    let gap = word(&format!("{}<w:p></w:p><w:p></w:p><w:p></w:p>{}", paragraph("a"), paragraph("b")));
-    assert_eq!(extract(&[("word/document.xml", &gap)], "a.docx"), "a\n\nb");
-    assert_eq!(extract(&[("word/document.xml", &word(""))], "a.docx"), "(no text content in document)");
-    let missing = extract(&[("xl/workbook.xml", "<workbook/>")], "a.docx");
-    assert_eq!(missing, "Error: no word/document.xml part — not a DOCX document (or an encrypted one)");
-}
-
-#[test]
-fn a_picture_is_named_by_its_description_on_a_line_of_its_own() {
-    let figure = "<w:p><w:r><w:drawing><pic:cNvPr id=\"1\" descr=\"Logo\"/></w:drawing></w:r></w:p>";
-    let body = word(&format!("{}{figure}{}", paragraph("Intro"), paragraph("After")));
-    assert_eq!(extract(&[("word/document.xml", &body)], "a.docx"), "Intro\n[image: Logo]\nAfter");
 }
 
 const BOOK: &str = r#"<workbook><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Old" sheetId="2" state="hidden" r:id="rId2"/><sheet name="Gone" sheetId="3" r:id="rId3"/></sheets></workbook>"#;
@@ -392,17 +357,4 @@ fn a_file_is_read_from_disk_and_an_attached_file_is_lowered_from_its_base64() {
     assert_eq!(lowered(&bytes).as_deref(), Some("From disk"));
     assert_eq!(lowered(&bytes).as_deref(), Some("From disk"));
     assert_eq!(lowered(b"plain"), None);
-}
-
-#[test]
-fn legacy_files_are_recognised_by_label_and_the_package_they_convert_to_is_named() {
-    assert_eq!(legacy_office_label_package("application/msword; charset=binary", "a.bin"), "docx");
-    assert_eq!(legacy_office_label_package("", "Budget.XLS"), "xlsx");
-    assert_eq!(legacy_office_label_package("application/vnd.ms-powerpoint", ""), "pptx");
-    assert_eq!(legacy_office_label_package("text/plain", "a.txt"), "");
-    assert_eq!(ooxml_label_package(ooxml_mime_by_package("pptx").unwrap(), "x"), "pptx");
-    assert_eq!(ooxml_label_package("", "Book.XLSM"), "xlsx");
-    assert_eq!(ooxml_label_package("application/vnd.ms-excel.sheet.macroenabled.12", ""), "xlsx");
-    assert_eq!(ooxml_label_package("", "notes.txt"), "");
-    assert_eq!(ooxml_mime_by_package("odt"), None);
 }

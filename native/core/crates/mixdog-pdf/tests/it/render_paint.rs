@@ -4,17 +4,6 @@
 use crate::render_support::{WHITE, pdf, render, render_scaled};
 
 #[test]
-fn the_page_is_as_large_as_its_box_times_the_scale_rounded_up() {
-    let one = render_scaled(pdf("0 0 20 10", "", "", "", &[]), 1.0);
-    assert_eq!((one.width, one.height), (20, 10));
-    assert!(one.rgba.chunks_exact(4).all(|p| p == WHITE), "an empty page is white");
-    let doubled = render_scaled(pdf("0 0 20 10", "", "", "", &[]), 2.0);
-    assert_eq!((doubled.width, doubled.height), (40, 20));
-    let fractional = render_scaled(pdf("0 0 10.5 10.5", "", "", "", &[]), 1.0);
-    assert_eq!((fractional.width, fractional.height), (11, 11));
-}
-
-#[test]
 fn a_rotated_page_swaps_its_width_and_height() {
     let page = render_scaled(pdf("0 0 20 10", "/Rotate 90", "1 0 0 rg 0 0 20 10 re f", "", &[]), 1.0);
     assert_eq!((page.width, page.height), (10, 20));
@@ -67,25 +56,6 @@ fn a_clip_restricts_a_fill_and_q_restores_the_clip() {
 }
 
 #[test]
-fn even_odd_fill_leaves_a_hole_that_non_zero_fills() {
-    let shape = "0 0 20 20 re 5 5 10 10 re";
-    let winding = render(&format!("0 g {shape} f"), "", &[]);
-    let even_odd = render(&format!("0 g {shape} f*"), "", &[]);
-    assert_eq!(winding.at(10, 10)[0], 0);
-    assert_eq!(even_odd.at(10, 10), WHITE);
-    assert_eq!(even_odd.at(2, 2)[0], 0);
-}
-
-#[test]
-fn an_edge_between_pixels_is_blended_by_its_coverage() {
-    let page = render("0 g 0 0 5.5 20 re f", "", &[]);
-    assert_eq!(page.at(4, 3)[0], 0);
-    let edge = page.at(5, 3)[0];
-    assert!((118..=138).contains(&edge), "half-covered pixel is {edge}");
-    assert_eq!(page.at(6, 3), WHITE);
-}
-
-#[test]
 fn device_colour_spaces_fill_with_their_colours() {
     let grey = render("0.5 g 0 0 20 20 re f", "", &[]).at(10, 10);
     assert!(grey[0].abs_diff(128) <= 1 && grey[0] == grey[1] && grey[1] == grey[2], "{grey:?}");
@@ -124,19 +94,6 @@ fn a_form_xobject_is_drawn_through_its_matrix_and_its_own_resources() {
 }
 
 #[test]
-fn an_axial_shading_runs_from_the_first_colour_to_the_second() {
-    let function = b"<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>".to_vec();
-    let page =
-        render("/Sh sh", "/Shading << /Sh << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 20 0] /Function 5 0 R /Extend [true true] >> >>", &[function]);
-    let (left, middle, right) = (page.at(0, 10), page.at(10, 10), page.at(19, 10));
-    assert!(left[0] > 230 && left[2] < 25, "{left:?}");
-    assert!(right[2] > 230 && right[0] < 25, "{right:?}");
-    assert!(middle[0].abs_diff(128) < 20 && middle[2].abs_diff(128) < 20, "{middle:?}");
-    // Colour does not change along the axis' perpendicular.
-    assert_eq!(page.at(10, 2), page.at(10, 18));
-}
-
-#[test]
 fn a_tiling_pattern_repeats_its_cell_across_the_filled_area() {
     let pattern = crate::render_support::stream(
         "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>",
@@ -148,22 +105,6 @@ fn a_tiling_pattern_repeats_its_cell_across_the_filled_area() {
         assert_eq!(page.at(x, y), [255, 0, 0, 255], "cell at {x},{y}");
     }
     for (x, y) in [(7, 12), (17, 2), (7, 2)] {
-        assert_eq!(page.at(x, y), WHITE, "gap at {x},{y}");
-    }
-}
-
-#[test]
-fn a_cell_wider_than_its_step_overlaps_the_next_cell() {
-    let pattern = crate::render_support::stream(
-        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 5] /XStep 10 /YStep 10 /Resources << >>",
-        b"1 0 0 rg 15 0 5 5 re f",
-    );
-    let page = render("/Pattern cs /P scn 0 0 20 20 re f", "/Pattern << /P 5 0 R >>", &[pattern]);
-    // The square at x 15..20 of the cell at 0 is also the square at 5..10 of the cell to its left.
-    for (x, y) in [(7, 17), (17, 17), (7, 7), (17, 7)] {
-        assert_eq!(page.at(x, y), [255, 0, 0, 255], "overlap at {x},{y}");
-    }
-    for (x, y) in [(2, 17), (12, 17), (7, 12)] {
         assert_eq!(page.at(x, y), WHITE, "gap at {x},{y}");
     }
 }

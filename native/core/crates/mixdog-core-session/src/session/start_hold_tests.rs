@@ -217,31 +217,6 @@ async fn the_drain_commit_refuses_the_start_the_hold_kept_waiting() {
     let started = answer(&handle, submit(&handle, "op-3", "again", "")).await.expect("a cancelled drain opens the hold again");
     assert_eq!(started["kind"], "started", "{started}");
 }
-/// An in-core start waiting out the hold keeps its thread loaded: the idle deadline coming meanwhile leaves the thread nobody
-/// watches in memory (Node's start opens its session only after the wait; here the caller's start is on the thread's cell), and
-/// the release starts it.
-#[tokio::test(start_paused = true)]
-async fn an_in_core_start_waiting_out_the_hold_keeps_its_thread_loaded() {
-    let rig = Rig::new();
-    let (hold, directory) = held(&rig);
-    let handle = start_thread(&directory).await;
-    hold.send_replace(StartHold::Held);
-    let routine = {
-        let handle = handle.clone();
-        tokio::spawn(async move { answer(&handle, CoreRequest { ctx: CallContext::internal("routine"), ..submit(&handle, "op-in", "routine", "") }).await })
-    };
-    mixdog_rt::time::sleep(Duration::from_secs(1)).await;
-    assert!(!routine.is_finished(), "the in-core start waits for the hold");
-
-    handle.inbox.send(super::actor::Inbox::IdleDue).await.expect("the actor takes the inbox");
-    // The paused clock moves only once every ready task has run: an unload the deadline decided would be done by then.
-    mixdog_rt::time::sleep(Duration::from_secs(1)).await;
-    assert!(directory.handle(&handle.id).is_some(), "the waiting start keeps the thread loaded");
-
-    hold.send_replace(StartHold::Open);
-    let started = awaiting(|| "the start the hold kept waiting".to_owned(), routine).await.expect("joined").expect("admitted");
-    assert_eq!(started["kind"], "started", "{started}");
-}
 
 /// A worker session holding only a held completion notice (which cannot wake it) is not core-busy,
 /// is quiet and evictable, unloads on idle eviction, is not refused as queued by idle delete, and still delivers

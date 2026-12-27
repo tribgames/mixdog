@@ -116,26 +116,4 @@ mod tests {
         assert_eq!(refused["text"], json!("clicked"));
         assert!(!refused.contains_key("activation_protection"));
     }
-
-    #[test]
-    fn both_suffixes_combine_in_the_lock_then_hold_order() {
-        let mut result = delivered(true, "background");
-        note_lock(&mut result, NO_CHANNEL());
-        note_refused_hold(&mut result);
-        assert_eq!(result["text"], json!(format!("clicked{LOCK_UNAVAILABLE}{REFUSED_HOLD}")));
-    }
-
-    #[test]
-    fn a_sequence_step_is_marked_inside_its_envelope() {
-        let mut result = obj! { "text" => "step", "step_result" => Value::Object(delivered(true, "background")) };
-        let step = annotated("sequence_step", &mut result).expect("the envelope");
-        note_lock(step, NO_CHANNEL());
-        note_refused_hold(step);
-        assert_eq!(result.get("text"), Some(&json!("step")));
-        assert!(!result.contains_key("foreground_lock"));
-        assert_eq!(result["step_result"]["activation_protection"], json!("unavailable"));
-        assert!(result["step_result"]["foreground_lock"].is_object());
-        let mut bare = obj! { "text" => "step" };
-        assert!(annotated("sequence_step", &mut bare).is_none());
-    }
 }

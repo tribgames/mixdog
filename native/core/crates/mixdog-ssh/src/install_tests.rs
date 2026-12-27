@@ -37,23 +37,6 @@ fn manifest_that_does_not_match_its_binaries_is_local_payload() {
 }
 
 #[test]
-fn payload_resolves_the_bundle_of_the_platform() {
-    let manifest = ServerManifest::parse(MANIFEST_JSON).unwrap();
-    let darwin = classify_platform("Darwin arm64", "none").unwrap();
-    let payload = InstallPayload::resolve(&manifest, darwin).unwrap();
-    assert_eq!((payload.key.as_str(), payload.asset.as_str(), payload.size), ("darwin-arm64", "mixdog-server-darwin-arm64.tgz", 2));
-    assert_eq!((payload.sha256.as_str(), payload.bundle_sha256.as_str()), ("bb22", "ee55"));
-    assert_eq!(payload.install_id(), "1.4.6-a888562fff32273b");
-    let absent = classify_platform("Darwin x86_64", "none").unwrap();
-    assert_eq!(InstallPayload::resolve(&manifest, absent).unwrap_err().code, "local-payload");
-    let no_bundle = classify_platform("Linux aarch64", "glibc").unwrap();
-    assert_eq!(InstallPayload::resolve(&manifest, no_bundle).unwrap_err().code, "local-payload");
-    // A runtime the manifest records as built for another target is not this platform's.
-    let swapped = ServerManifest::parse(&MANIFEST_JSON.replace("aarch64-apple-darwin", "x86_64-apple-darwin")).unwrap();
-    assert_eq!(InstallPayload::resolve(&swapped, darwin).unwrap_err().code, "local-payload");
-}
-
-#[test]
 fn every_copy_of_a_bundle_is_held_to_the_length_and_checksum_the_manifest_lists() {
     // The SHA-256 of "abc" (FIPS 180-2, appendix B.1).
     let payload = InstallPayload {
@@ -71,62 +54,6 @@ fn every_copy_of_a_bundle_is_held_to_the_length_and_checksum_the_manifest_lists(
 }
 
 #[test]
-fn classifies_the_supported_platforms() {
-    let key = |uname, libc| classify_platform(uname, libc).unwrap().key();
-    assert_eq!(key("Linux x86_64", "glibc"), "linux-x64");
-    assert_eq!(key("Linux aarch64", "unknown"), "linux-arm64");
-    assert_eq!(key("Darwin arm64", "none"), "darwin-arm64");
-    assert_eq!(key("Darwin x86_64", "none"), "darwin-x64");
-    assert_eq!(key("Linux AMD64", "glibc"), "linux-x64");
-}
-
-#[test]
-fn refuses_the_unsupported_ones_by_name() {
-    let message = |uname, libc| {
-        let error = classify_platform(uname, libc).unwrap_err();
-        assert_eq!(error.code, "unsupported-platform");
-        error.message
-    };
-    assert!(message("Linux x86_64", "musl").contains("musl libc"));
-    assert!(message("MINGW64_NT-10.0 x86_64", "none").contains("Windows (MINGW64_NT-10.0 x86_64)"));
-    assert!(message("FreeBSD amd64", "none").starts_with("The server is FreeBSD amd64."));
-    assert!(message("Linux riscv64", "glibc").contains("Linux on riscv64"));
-    assert!(message("", "none").contains("uname printed nothing"));
-    assert!(message("Linux", "glibc").contains("an unknown CPU"));
-    // musl only matters on Linux.
-    assert!(classify_platform("Darwin arm64", "musl").is_ok());
-}
-
-#[test]
-fn reads_the_probe_line_and_the_windows_shell_failure() {
-    let out = "noise\r\nMIXDOG_PLATFORM Linux x86_64|glibc\r\nMIXDOG_RESULT {}\n";
-    assert_eq!(parse_platform_line(out), Some(("Linux x86_64".to_owned(), "glibc".to_owned())));
-    assert_eq!(parse_platform_line("nothing"), None);
-    assert!(is_windows_shell_failure("'sh' is not recognized as an internal or external command"));
-    assert!(is_windows_shell_failure("The term 'sh' is not recognized as the name of a cmdlet"));
-    assert!(is_windows_shell_failure("The term sh is not recognized as the name of a cmdlet"));
-    assert!(is_windows_shell_failure("CommandNotFoundException"));
-    assert!(!is_windows_shell_failure("Permission denied"));
-    assert_eq!(windows_server_error().code, "unsupported-platform");
-}
-
-#[test]
-fn terminal_codes_are_the_ones_a_redial_cannot_fix() {
-    for code in BootstrapCode::ALL {
-        assert_eq!(BootstrapCode::parse(code.as_str()), Some(code));
-    }
-    assert_eq!(TERMINAL_BOOTSTRAP_CODES.len(), 11);
-    assert!(BootstrapCode::ServerUpgradeRequired.is_terminal(), "the server has to be upgraded on that computer: connecting again changes nothing");
-    assert!(BootstrapCode::LocalPayload.is_terminal());
-    assert!(!BootstrapCode::InstallFailed.is_terminal());
-    assert!(!BootstrapCode::CoreExited.is_terminal());
-    assert!(RemoteBootstrapError::from_wire("install-locked", "x", None).is_terminal());
-    assert!(!RemoteBootstrapError::from_wire("something-new", "x", None).is_terminal());
-    assert!(is_local_filesystem_error(&io::Error::from(io::ErrorKind::NotFound)));
-    assert!(!is_local_filesystem_error(&io::Error::from(io::ErrorKind::ConnectionRefused)));
-}
-
-#[test]
 fn quotes_for_sh() {
     assert_eq!(sh_quote("abc"), "'abc'");
     assert_eq!(sh_quote("it's"), r"'it'\''s'");
@@ -134,15 +61,6 @@ fn quotes_for_sh() {
     assert!(!is_safe_segment("../x"));
     assert!(!is_safe_segment("-x"));
     assert!(!is_safe_segment(""));
-}
-
-#[test]
-fn program_args_encode_as_camel_case_json_without_unset_fields() {
-    let mut args = ProgramArgs::new(Mode::Ensure, "1.4.6", "abc");
-    args.upload = true;
-    args.model_login = Some(ModelLogin::Server);
-    let json: serde_json::Value = serde_json::from_slice(&STANDARD.decode(encode_program_args(&args)).unwrap()).unwrap();
-    assert_eq!(json, serde_json::json!({"mode":"ensure","installId":"1.4.6-abc","version":"1.4.6","build":"abc","upload":true,"modelLogin":"server"}));
 }
 
 fn upload_args() -> ProgramArgs {

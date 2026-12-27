@@ -675,21 +675,6 @@ impl TransportState {
         self.transitions().contains(&to)
     }
 
-    /// JPEG frames are produced in every live state but `webrtc`.
-    pub fn jpeg_active(self) -> bool {
-        !matches!(self, Self::Webrtc | Self::Closed)
-    }
-
-    /// Which path's page input is dispatched; none while a barrier is open past the point of no
-    /// return (`demoting`) or after close.
-    pub fn input_owner(self) -> Option<&'static str> {
-        match self {
-            Self::Webrtc => Some("channel"),
-            Self::Demoting | Self::Closed => None,
-            _ => Some("relay"),
-        }
-    }
-
     /// Whether the state holds a peer connection.
     pub(super) fn holds_peer(self) -> bool {
         matches!(self, Self::Negotiating | Self::Connected | Self::Promoting | Self::Webrtc)
@@ -902,12 +887,6 @@ impl ClientSignal {
             Self::DemoteAck { .. } => "demote-ack",
             Self::Close { .. } | Self::CancelScreen { .. } => "close",
         }
-    }
-
-    /// The signals whose order against relay input matters: they must reach the viewer behind
-    /// every relay call decoded before them.
-    pub fn is_barrier(&self) -> bool {
-        matches!(self, Self::PromoteAck { .. } | Self::DemoteAck { .. })
     }
 
     pub fn parse(value: &Value) -> Result<Self, Refusal> {

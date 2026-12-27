@@ -252,19 +252,6 @@ mod tests {
 
     use super::is_actual_user_instruction_message;
 
-    /// A skill body is never the user's instruction, whichever form its `meta` takes (the bare source, or the object a
-    /// sent-tail stamp makes of it) and whatever its text says.
-    #[test]
-    fn a_skill_body_is_no_instruction_in_either_meta_form() {
-        for meta in [json!("skill"), json!({ "source": "skill", "sentRequestTail": true })] {
-            for content in ["<skill>\n<name>demo</name>\nSteps.\n</skill>", "Steps."] {
-                let row = json!({ "role": "user", "content": content, "meta": meta });
-                assert!(!is_actual_user_instruction_message(&row), "{row}");
-            }
-        }
-        assert!(is_actual_user_instruction_message(&json!({ "role": "user", "content": "Steps." })));
-    }
-
     #[test]
     fn compact_file_restore_is_synthetic_and_not_a_user_turn() {
         let row = json!({

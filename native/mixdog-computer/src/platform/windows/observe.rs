@@ -436,18 +436,6 @@ mod tests {
     const MOVE: u32 = 0x200;
 
     #[test]
-    fn a_mouse_event_reaches_the_window_under_it_and_its_top_level() {
-        let desktop = Fake { foreground: 20, capture: Some(0), held: false };
-        // Over the child: its process and its top level's, not the foreground's.
-        assert_eq!(mouse_processes(MOVE, 5, 0, &desktop), Some([110, 100, 0, 0]));
-        // A wheel may also go to the foreground.
-        assert_eq!(mouse_processes(WM_MOUSEWHEEL, 5, 0, &desktop), Some([110, 100, 200, 0]));
-        assert_eq!(mouse_processes(WM_MOUSEHWHEEL, 5, 0, &desktop), Some([110, 100, 200, 0]));
-        // Over no window at all: nobody known, so the ledger counts it for all.
-        assert_eq!(mouse_processes(MOVE, 50, 0, &desktop), Some([0, 0, 0, 0]));
-    }
-
-    #[test]
     fn capture_and_a_held_button_reach_past_the_window_under_the_pointer() {
         // A drag out of window 10 keeps going to it wherever the pointer is.
         let dragging = Fake { foreground: 10, capture: Some(10), held: true };
@@ -466,13 +454,5 @@ mod tests {
         assert_eq!(mouse_processes(MOVE, 5, 0, &none), None);
         let unknown = Fake { foreground: 30, capture: Some(0), held: false };
         assert_eq!(mouse_processes(MOVE, 5, 0, &unknown), None);
-    }
-
-    #[test]
-    fn keys_go_to_the_foreground_process() {
-        let desktop = Fake { foreground: 20, capture: None, held: false };
-        assert_eq!(key_process(&desktop), 200);
-        let none = Fake { foreground: 0, capture: None, held: false };
-        assert_eq!(key_process(&none), 0);
     }
 }

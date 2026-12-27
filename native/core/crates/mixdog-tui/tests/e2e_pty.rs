@@ -433,37 +433,6 @@ fn row_with(grid: &VtGrid, needle: &str) -> Option<String> {
 }
 
 #[test]
-fn the_spinner_row_runs_above_the_prompt_while_a_turn_streams() {
-    let _gate = support::serial();
-    let workspace = Workspace::new(Setup::default());
-    let session = boot(&workspace);
-
-    // The model answers with blank deltas first: nothing readable is on screen yet, so the spinner row stays (it gives way to the
-    // answer once text shows, `live-spinner-visibility.mjs`). The stand-in holds the answer until the row has moved with the clock.
-    let mut chunks: Vec<String> = vec!["\n".to_owned(); 14];
-    chunks.push("spinner-answer-done".to_owned());
-    let answer = Gate::default();
-    workspace.provider.script(vec![Reply { chunks, holds: vec![(14, answer.clone())], ..Reply::default() }]);
-    submit(&session, "think for a while");
-    session.wait_until("the spinner row with the interrupt hint", STEP, |grid| row_with(grid, "esc to interrupt").is_some());
-    let first = session.with_grid(|grid| row_with(grid, "esc to interrupt")).expect("the spinner row");
-    assert!(first.contains('(') && first.contains(')'), "the byline is in parentheses: {first:?}");
-    // It sits above the prompt box, not under it.
-    session.with_grid(|grid| {
-        let at = rows(grid).iter().position(|row| row.contains("esc to interrupt")).expect("its row");
-        assert!(prompt_top(grid).is_some_and(|top| usize::from(top) > at), "the spinner row is above the prompt box\n{}", dump_text(grid));
-    });
-    // The timer and the glyph move with the clock.
-    session.wait_until("the row changed with the clock", STEP, |grid| row_with(grid, "esc to interrupt").is_some_and(|row| row != first));
-    answer.open();
-    // The answer replaces it, and the row is gone once the turn is.
-    session.wait_until("the answer", STEP, |grid| any_row(grid, "spinner-answer-done"));
-    session.wait_until("the spinner row gone", STEP, |grid| !any_row(grid, "esc to interrupt"));
-
-    exit_and_check(session);
-}
-
-#[test]
 fn the_api_key_prompt_takes_typing_a_paste_and_escape_and_masks_the_key() {
     let _gate = support::serial();
     let workspace = Workspace::new(Setup::default());

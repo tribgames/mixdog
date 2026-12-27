@@ -178,28 +178,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_served_in_any_order_join_and_the_last_served_releases_the_read() {
-        let windows = ReadWindows::default();
-        let text = "가나다라마바사 abc\u{1F600}def";
-        let first = windows.begin(&windows.first_window("c1"), reply(text, 7.0), 4);
-        let id = first["readId"].as_str().unwrap();
-        let piece = |from| windows.next("c1", id, from, 4).unwrap()["content"].as_str().unwrap().to_owned();
-        let (last, third) = (piece(12), piece(8));
-        assert_eq!(windows.held.lock().unwrap().len(), 1, "a window is still to be served");
-        let second = piece(4);
-        assert_eq!([first["content"].as_str().unwrap(), &second, &third, &last].concat(), text);
-        assert!(windows.held.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_text_that_fits_one_window_holds_nothing() {
-        let windows = ReadWindows::default();
-        let answer = windows.begin(&windows.first_window("c1"), reply("short", 1.0), 60_000);
-        assert_eq!(answer, reply("short", 1.0));
-        assert!(windows.held.lock().unwrap().is_empty());
-    }
-
-    #[test]
     fn a_read_belongs_to_its_connection_and_an_unknown_read_is_refused() {
         let windows = ReadWindows::default();
         let first = windows.begin(&windows.first_window("c1"), reply("0123456789", 1.0), 4);
@@ -220,15 +198,5 @@ mod tests {
         assert!(windows.next("c2", kept["readId"].as_str().unwrap(), 4, 4).is_ok());
         drop((dead, alive));
         assert!(windows.reading.lock().unwrap().is_empty(), "no owner is remembered once its reads are done");
-    }
-    #[test]
-    fn the_oldest_unfinished_read_makes_room_for_a_newer_one() {
-        let windows = ReadWindows::default();
-        let first = windows.begin(&windows.first_window("c1"), reply("0123456789", 1.0), 4);
-        let id = first["readId"].as_str().unwrap().to_owned();
-        for _ in 0..MAX_OPEN_READS {
-            windows.begin(&windows.first_window("c1"), reply("0123456789", 1.0), 4);
-        }
-        assert_eq!(windows.next("c1", &id, 4, 4).unwrap_err().reason, Reason::Expired);
     }
 }

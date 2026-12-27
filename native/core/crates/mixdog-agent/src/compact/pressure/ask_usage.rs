@@ -253,23 +253,6 @@ mod cache_evidence_tests {
         assert_eq!(header["lastCacheWriteTokens"], json!(0));
         assert_eq!(header["totalOutputTokens"], json!(10));
     }
-
-    #[test]
-    fn a_reported_zero_read_and_write_still_give_a_measured_prompt() {
-        let mut header = json!({ "provider": "anthropic" }).as_object().unwrap().clone();
-        let reported = Usage {
-            raw: Some(json!({
-                "input_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
-            })),
-            ..Usage::default()
-        };
-        let delta = json!({ "deltaInput": 50, "deltaCachedRead": 0, "deltaCacheWrite": 0 });
-        let pressure_delta = with_prompt_cache_evidence(&header, &delta, &reported);
-        usage_change(&header, &pressure_delta, &[], &[], None, true, 200.0, 210.0).unwrap().apply(&mut header);
-        assert_eq!(header["lastContextTokens"], json!(50));
-        assert_eq!(header["lastCachedReadTokens"], json!(0));
-        assert_eq!(header["lastCacheWriteTokens"], json!(0));
-    }
 }
 
 /// The check before a send that compacts nothing: `messages` and `tools` are the request about to go

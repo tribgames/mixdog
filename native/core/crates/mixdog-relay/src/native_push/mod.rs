@@ -226,11 +226,6 @@ impl NativePush {
         let transport: Arc<dyn HttpTransport> = Arc::new(ReqwestTransport::new());
         Self::new(env, &transport, &Origins::default(), &system_clock())
     }
-
-    /// The relay offers native push only when a platform can deliver.
-    pub fn is_configured(&self) -> bool {
-        self.apns.is_some() || self.fcm.is_some()
-    }
 }
 
 fn unless_unusable<T>(label: &str, read: Result<Option<T>, String>) -> Option<T> {

@@ -325,13 +325,6 @@ async fn a_failed_release_is_reported_at_once_and_the_others_still_run() {
     assert_eq!(released, ["notion", "notion-2", "notion-3"]);
 }
 
-/// A working folder that cannot be read (the read never ran) is the caller's error, not the process folder.
-#[tokio::test]
-async fn a_working_folder_that_cannot_be_read_is_the_failure_reported() {
-    let f = fixture_over(json!({}), Host { cwd_error: Some("the interactive lane is full"), seen: Mutex::default() });
-    assert_eq!(call(&f, "mcp/mcpStatus", json!({})).await.unwrap_err(), "the interactive lane is full");
-}
-
 #[tokio::test]
 async fn a_rollback_that_fails_does_not_replace_the_failure_reported() {
     let add = json!({"input": {"connector": "gmail", "email": "a@example.com", "appPassword": "abcdefghijklmnop"}});

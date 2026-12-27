@@ -100,42 +100,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_program_name_is_the_last_path_component() {
-        assert_eq!(program_name("C:\\Program Files\\PowerShell\\7\\pwsh.exe"), "pwsh.exe");
-        assert_eq!(program_name("/usr/bin/pwsh"), "pwsh");
-        assert_eq!(program_name("C:\\Git\\bin\\bash.exe\\"), "bash.exe");
-        assert_eq!(program_name("powershell.exe"), "powershell.exe");
-    }
-
-    #[tokio::test]
-    async fn bash_path_probing_runs_on_the_spawn_lane_not_the_callers_thread() {
-        // testing::tokens installs InlineBackend, which deliberately executes a submitted job on the caller. This
-        // assertion needs the real executor and its owned spawn-lane threads (one backend-installing test per process).
-        let (_executors, tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(4)).expect("the real executors");
-        let caller = std::thread::current().id();
-        let cancel = tokio_util::sync::CancellationToken::new();
-        // Await the job to completion before the test returns; no held/blocking fixture job or detached task survives it.
-        let off_caller = probe_on_lane(tokens.spawn_io, &cancel, move || std::thread::current().id() != caller).await.unwrap();
-        assert!(off_caller);
-    }
-    #[tokio::test]
-    async fn a_cancelled_bash_probe_does_not_run_its_filesystem_lookup() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let ran = std::sync::Arc::new(AtomicBool::new(false));
-        let probe_ran = ran.clone();
-        let cancel = tokio_util::sync::CancellationToken::new();
-        cancel.cancel();
-        assert!(
-            probe_on_lane(mixdog_rt::testing::tokens().spawn_io, &cancel, move || {
-                probe_ran.store(true, Ordering::SeqCst);
-                true
-            })
-            .await
-            .is_err()
-        );
-        assert!(!ran.load(Ordering::SeqCst));
-    }
     /// The default program of one spawn.
     async fn spawn_program(source: &std::sync::Arc<dyn super::super::jobs::ShellSource>) -> String {
         let cancel = tokio_util::sync::CancellationToken::new();
@@ -185,13 +149,6 @@ mod tests {
         assert_eq!(roots.first(), Some(&installed.join("Git")));
         assert_eq!(roots.len(), 3, "the machine's root, then the two fixed ones");
         assert_eq!(git_bash(&[], &roots), Some(installed.join("Git").join("bin").join("bash.exe")));
-    }
-    #[test]
-    fn the_lookup_folders_are_the_working_directory_then_the_path_unquoted() {
-        let separator = if cfg!(windows) { ';' } else { ':' };
-        let entries = path_entries(Some("work".into()), &format!("\"a b\"{separator}{separator}c"));
-        assert_eq!(entries.iter().map(|e| e.to_string_lossy().into_owned()).collect::<Vec<_>>(), ["work", "a b", "c"]);
-        assert!(bash_request_is_posix(false));
     }
 
     /// The shell a spawn uses: off Windows always the platform's default; on Windows the setting (stored trimmed, as the

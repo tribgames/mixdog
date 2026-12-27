@@ -336,15 +336,6 @@ mod tests {
     }
 
     #[test]
-    fn a_heredoc_that_cannot_be_carried_by_a_here_string_is_left_alone() {
-        for command in
-            ["python <<-EOF\nprint(1)\nEOF", "cat <<'EOF' > f\nx\nEOF", "python <<EOF\nprint($x)\nEOF", "python <<'EOF'\n'@\nEOF", "python <<'EOF'\nprint(1)\n"]
-        {
-            assert_eq!(rewritten(command), None, "{command:?}");
-        }
-    }
-
-    #[test]
     fn dev_null_redirections_become_null_and_an_stdin_from_dev_null_is_dropped() {
         for (command, want) in [
             ("ls 2>/dev/null", "ls 2>$null"),

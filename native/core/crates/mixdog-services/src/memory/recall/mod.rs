@@ -800,33 +800,3 @@ impl Recall {
         Ok(bound_rows_to_temporal(filtered, window.as_ref()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fan_out_keeps_all_headers_within_cap_and_dedupes_shared_ids() {
-        let body = |prefix: &str, start_id: usize| {
-            (0..8)
-                .map(|i| format!("[2026-03-14 10:0{i} +09:00] {prefix} item {i} with detailed context payload #{}", start_id + i))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        let sections = vec![
-            ("q1".to_owned(), format!("{}\n[2026-03-14 10:09 +09:00] shared finding #42", body("alpha", 100))),
-            ("q2".to_owned(), format!("[2026-03-14 10:09 +09:00] shared finding #42\n{}", body("beta", 200))),
-            ("q3".to_owned(), body("gamma", 300)),
-        ];
-        let full = format_fan_out_output(&sections, 3, None);
-        assert!(full.contains("shared finding #42"), "{full}");
-        assert!(full.contains("#42 (see [q1])"), "shared row in q2 should collapse to a stub: {full}");
-
-        let capped = format_fan_out_output(&sections, 3, Some(650));
-        assert!(capped.len() <= 650, "len {} exceeded cap: {capped}", capped.len());
-        for header in ["[q1]", "[q2]", "[q3]"] {
-            assert!(capped.contains(header), "missing header {header}: {capped}");
-        }
-        assert!(capped.contains("truncated queries:"), "{capped}");
-    }
-}

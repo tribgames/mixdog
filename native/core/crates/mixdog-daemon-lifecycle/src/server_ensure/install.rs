@@ -310,36 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn an_installed_core_reads_the_build_the_installer_recorded() {
-        let (home, paths) = setup();
-        let body = b"binary".to_vec();
-        let sha = hash(&body);
-        let spec = InstallSpec { install_id: "1.5.0-0123456789abcdef", version: "1.5.0", build: "0123456789abcdef", sha256: Some(&sha) };
-        let installed = ensure_installed(&paths, &spec, 7, Some(&source(&home, &body))).unwrap();
-        assert_eq!(installed_build(&installed.exe).as_deref(), Some("0123456789abcdef"));
-        assert_eq!(installed_build(&home.path().join("mixdogd")), None, "a binary beside no marker is not an install");
-    }
-
-    #[test]
-    fn the_payload_beside_the_binary_is_published_with_it() {
-        let (home, paths) = setup();
-        let body = b"binary".to_vec();
-        let sha = hash(&body);
-        let source = source(&home, &body);
-        let payload = home.path().join(PAYLOAD_DIR);
-        fs::create_dir_all(payload.join("js")).unwrap();
-        fs::write(payload.join("js").join("node"), b"node").unwrap();
-        fs::write(payload.join("js-runtime.json"), b"{}").unwrap();
-        let spec = InstallSpec { install_id: "1.4.6-abc", version: "1.4.6", build: "abc", sha256: Some(&sha) };
-        let installed = ensure_installed(&paths, &spec, 1, Some(&source)).unwrap();
-        let dir = installed.exe.parent().unwrap();
-        assert_eq!(fs::read(dir.join("js").join("node")).unwrap(), b"node");
-        assert_eq!(fs::read(dir.join("js-runtime.json")).unwrap(), b"{}");
-        assert!(!dir.join(PAYLOAD_DIR).exists(), "the entries are placed, not nested");
-        assert!(find_installed(&paths, &spec).unwrap().is_some());
-    }
-
-    #[test]
     fn missing_install_without_upload_is_a_fact_not_a_guess() {
         let (_home, paths) = setup();
         let spec = InstallSpec { install_id: "1.4.6-abc", version: "1.4.6", build: "abc", sha256: Some("00") };

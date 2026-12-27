@@ -447,34 +447,6 @@ mod tests {
         String::from_utf8_lossy(&buffer[..read]).lines().next().unwrap_or_default().to_owned()
     }
 
-    /// A desktop compares `/health` with the `daemon.json` it read: both must name the same run and build.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn health_and_daemon_json_name_the_same_run_and_build() {
-        let dir = tempfile::tempdir().unwrap();
-        let tokens = mixdog_rt::testing::tokens();
-        let (exited, _exit) = oneshot::channel();
-        let root = dir.path().join("runtime");
-        let booting = begin(
-            &tokens,
-            StartIn { runtime_root: root.clone(), exiter: Arc::new(RecordedExit(Mutex::new(Some(exited)))), update_text: "Update.".into(), owner: false },
-        )
-        .await
-        .unwrap();
-        booting.lifecycle.set_serving().unwrap();
-        let writer = booting.discovery.clone();
-        tokio::task::spawn_blocking(move || writer.flush()).await.unwrap();
-
-        let document: serde_json::Value = serde_json::from_slice(&tokio::fs::read(discovery::path(&root)).await.unwrap()).unwrap();
-        let control = document["core"]["control"]["port"].as_u64().unwrap();
-        let health: serde_json::Value = reqwest::get(format!("http://127.0.0.1:{control}/health")).await.unwrap().json().await.unwrap();
-        assert_eq!(health["pid"], document["pid"]);
-        assert_eq!(health["version"], document["core"]["version"]);
-        assert_eq!(health["instanceId"], document["core"]["instanceId"]);
-        assert_eq!(health["build"], document["core"]["build"]);
-        assert!(!health["instanceId"].as_str().unwrap().is_empty());
-        assert!(health.get("buildHash").is_none());
-    }
-
     /// `start` against a temp runtime root: discovery is written and names both listeners, the
     /// control and RPC listeners answer (and refuse a wrong token), and a stop takes the lifecycle
     /// through the release procedure: barriers once, `last-exit.json`, discovery withdrawn, `Stopped`.

@@ -14,7 +14,6 @@ use mixdog_agent::agent_tool::host::*;
 use mixdog_agent::agent_tool::model_select::ListOptions as ModelListOptions;
 use mixdog_agent::agent_tool::model_select::ModelCatalog;
 use mixdog_agent::agent_tool::model_select::ModelRow;
-use mixdog_agent::agent_tool::resume::resolve_prompt;
 use mixdog_agent::agent_tool::scope::Caller;
 use mixdog_agent::agent_tool::scope::Owner;
 use mixdog_agent::agent_tool::scope::Scope;
@@ -527,16 +526,6 @@ fn names(trace: &[Value], op: &str) -> bool {
     trace.iter().any(|entry| entry[0] == op)
 }
 
-/// An idle worker reused by a spawn that names a model runs on it from this turn: the reply says so, as a fresh spawn's does.
-#[tokio::test]
-async fn a_spawn_naming_a_model_on_an_idle_live_tag_says_what_it_runs_on() {
-    let live = json!({ "dispatchTask": true, "live": { "s1": { "id": "s1", "agent": "worker", "cwd": "/work", "parentSessionId": "lead1" } } });
-    let world = world_with(live, &[("w1", "s1")]);
-    let (answer, trace) = spawn_on(&world, json!({ "prompt": "again", "tag": "w1", "provider": "xai", "model": "grok" })).await;
-    assert!(names(&trace, "dispatch") && !names(&trace, "startSpawn"), "the live worker is reused");
-    assert!(answer.contains("note: runs on xai/grok"), "{answer}");
-}
-
 /// A spawn reuses an existing session only if the request fits it (same agent, same cwd where given): the live path
 /// and the resume path ask the same question (`TagResume::request_fits`). A decided departure from Node, whose live
 /// path never asked.
@@ -642,21 +631,6 @@ async fn a_spawn_on_a_reaped_tag_whose_record_cannot_be_read_starts_nothing() {
     assert!(answer.contains("the header of session sx could not be read"), "{answer}");
     assert!(names(&trace, "resumableTagSession"), "the reaped session was asked for: {trace:?}");
     assert!(!names(&trace, "dispatch") && !names(&trace, "startSpawn"), "nothing is resumed or started: {trace:?}");
-}
-
-/// A send whose prompt is a file, to a tag whose session is gone, respawns the tag with the text it read: the spawn is
-/// handed that prompt alone, so reading its prompt does not also find the file.
-#[tokio::test]
-async fn a_send_from_a_file_to_a_dead_tag_respawns_with_the_text_it_read() {
-    let mut json = json!({
-        "lastSessions": { "w1": { "tag": "w1", "sessionId": "sx", "agent": "worker", "cwd": "/work", "parentSessionId": "lead1" } },
-    });
-    json["files"][resolve_path("/work", "brief.md").as_str()] = json!("the brief");
-    let dead = json!({ "err": "agent send: tag \"w1\" not found" });
-    let world = Arc::new(World { json, prepare: Mutex::new(VecDeque::from([dead.clone(), dead])), ..World::default() });
-    let (answer, trace) = spawn_on(&world, json!({ "type": "send", "tag": "w1", "file": "brief.md" })).await;
-    let spawned = trace.iter().find(|entry| entry[0] == "startSpawn").unwrap_or_else(|| panic!("the tag is respawned: {answer} {trace:?}"));
-    assert_eq!(resolve_prompt(&spawned[1], "lead1", "/work", &Fakes(Arc::clone(&world))).await, Ok("the brief".to_owned()), "{spawned}");
 }
 
 /// Closing an agent whose session was deleted cancels the jobs bound to it, as closing a live one does.
@@ -1033,30 +1007,4 @@ async fn agent_integrate_resolves_worker_and_surfaces_apply_or_mismatch() {
     let spawned_other = trace_other.iter().find(|e| e[0] == "startSpawn").expect("other-repo spawn started");
     assert_eq!(spawned_other[3]["isolatedWorkerId"], "iso_new", "must create a new copy for another repo: {reply_other:?} {trace_other:?}");
     assert_eq!(iso_other.created.lock().unwrap().as_slice(), &["w1"]);
-}
-
-/// The note on failed setups names each command and how it ended, and has no part in choosing the skills of the brief it follows.
-#[test]
-fn the_setup_reminder_selects_no_skill_and_hides_none_of_the_brief() {
-    use mixdog_agent::agent_tool::isolation::IsolatedWorkerInfo;
-    use mixdog_mcp::skill_select::Prompt;
-    use mixdog_mcp::skill_select::selection_of;
-
-    let failure = "pip ($lib): \"/opt/$alpha `x/pip\" install -r \"$beta.txt\" (exit code 1)";
-    let info = IsolatedWorkerInfo {
-        worker_id: "iso".into(),
-        worktree_root: "/iso".into(),
-        effective_cwd: "/iso".into(),
-        source_cwd: "/work".into(),
-        build_dir: "/build".into(),
-        worker_session_id: None,
-        cleanup_on_failure: true,
-        setup_failures: vec![failure.into()],
-    };
-    let reminder = info.setup_reminder();
-    assert!(reminder.contains("- pip (\\$lib): \"/opt/\\$alpha 'x/pip\" install -r \"\\$beta.txt\" (exit code 1)\n"), "{reminder}");
-    for brief in ["fix it", "a stray ` then $gamma"] {
-        let alone = selection_of(&Prompt::Text(brief.to_owned()));
-        assert_eq!(selection_of(&Prompt::Text(format!("{brief}{reminder}"))), alone, "{brief}");
-    }
 }

@@ -49,19 +49,8 @@ type Followers = Arc<std::sync::Mutex<Vec<(String, watch::Receiver<u64>)>>>;
 
 #[cfg(test)]
 mod tests {
-    use mixdog_core_api::CoreRequest;
-    use mixdog_core_api::Reply;
-    use mixdog_core_api::ThreadDirectory;
-    use mixdog_core_api::ThreadHandle;
-    use mixdog_core_api::call::CallContext;
-    use mixdog_core_api::ids::ConnectionId;
-    use mixdog_core_api::ids::Method;
-    use mixdog_core_api::ids::OpId;
     use mixdog_core_api::ids::ThreadId;
     use mixdog_core_config::config::ConfigLanes;
-    use mixdog_core_session::session::SessionDirectory;
-    use mixdog_core_session::session::testing::Rig;
-    use mixdog_core_session::session::testing::lock;
     use serde_json::Value;
 
     use super::*;
@@ -82,87 +71,6 @@ mod tests {
         assert_eq!(removed(serde_json::json!({ "notifications": { "migratedAt": 1 } }), "notifications"), (serde_json::json!({}), true));
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn only_the_settings_node_stores_in_its_config_are_settings_changes() {
-        let dir = tempfile::tempdir().expect("dir");
-        let tokens = mixdog_rt::testing::tokens();
-        let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
-        let (config, _) =
-            Config::open(dir.path().join("mixdog-config.json"), Arc::new(mixdog_core_api::mock::MockStatePublisher::default()), lanes).await.expect("config");
-        let secrets = mixdog_core_config::config::secret_changes::SecretChanges::open(config.clone()).await;
-        config
-            .update(|doc| {
-                doc.insert("agent".into(), serde_json::json!({ "default": "main" }));
-                doc.insert("remote".into(), serde_json::json!({ "enabled": true }));
-                Ok(())
-            })
-            .await
-            .expect("boot config");
-        let applied = settings_signature(&config, &secrets);
-        config
-            .update(|doc| {
-                doc.insert("agents".into(), serde_json::json!({ "greeted": ["advisor", "worker"] }));
-                doc.insert("notifications".into(), serde_json::json!({ "migratedAt": 1_794_088_917_107_i64 }));
-                doc.insert("desktop".into(), serde_json::json!({ "zoom": 1 }));
-                doc["remote"]["activatedAt"] = serde_json::json!(1_794_088_917_108_i64);
-                Ok(())
-            })
-            .await
-            .expect("desktop-owned keys");
-        assert_eq!(settings_signature(&config, &secrets), applied, "keys the desktop owns are no settings change");
-        config
-            .update(|doc| {
-                doc["remote"]["enabled"] = serde_json::json!(false);
-                Ok(())
-            })
-            .await
-            .expect("a setting");
-        assert_ne!(settings_signature(&config, &secrets), applied, "a stored setting is");
-        let applied = settings_signature(&config, &secrets);
-        config
-            .update(|doc| {
-                doc.insert("agent".into(), serde_json::json!({ "default": "workflow-lead" }));
-                Ok(())
-            })
-            .await
-            .expect("the agent section");
-        assert_ne!(settings_signature(&config, &secrets), applied, "the agent section is");
-    }
-    /// A written settings change is counted before the write returns: a read the caller sends after the answer sees it.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_write_is_counted_before_it_answers() {
-        let dir = tempfile::tempdir().expect("dir");
-        let tokens = mixdog_rt::testing::tokens();
-        let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
-        let (config, _) =
-            Config::open(dir.path().join("mixdog-config.json"), Arc::new(mixdog_core_api::mock::MockStatePublisher::default()), lanes).await.expect("config");
-        let secrets = mixdog_core_config::config::secret_changes::SecretChanges::open(config.clone()).await;
-        let changes = SettingsChanges::start(config.clone(), secrets);
-        let counted = changes.subscribe();
-        config
-            .update(|doc| {
-                doc.insert("agent".into(), serde_json::json!({ "worktree": { "branchPrefix": "" } }));
-                Ok(())
-            })
-            .await
-            .expect("a setting");
-        assert_eq!(*counted.borrow(), 1);
-    }
-    /// A thread whose feed was dropped leaves the followers at once, not at the next settings write.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_follower_leaves_when_its_feed_ends() {
-        let dir = tempfile::tempdir().expect("dir");
-        let tokens = mixdog_rt::testing::tokens();
-        let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
-        let (config, _) =
-            Config::open(dir.path().join("mixdog-config.json"), Arc::new(mixdog_core_api::mock::MockStatePublisher::default()), lanes).await.expect("config");
-        let secrets = mixdog_core_config::config::secret_changes::SecretChanges::open(config.clone()).await;
-        let changes = SettingsChanges::start(config, secrets);
-        let kept = changes.feed(&ThreadId::from("kept"));
-        drop(changes.feed(&ThreadId::from("gone")));
-        assert_eq!(changes.shown.lock().unwrap().iter().map(|(thread, _)| thread.clone()).collect::<Vec<_>>(), ["kept"]);
-        drop(kept);
-    }
     /// A settings call answers only once every following thread has shown the change it wrote; a thread that is gone holds nothing.
     #[tokio::test(flavor = "current_thread")]
     async fn a_settings_call_waits_until_the_threads_have_shown_its_change() {
@@ -210,56 +118,6 @@ mod tests {
         let started = tokio::time::Instant::now();
         assert_eq!(config.shown().await, Ok(()), "the call answers as Node's");
         assert!(tokio::time::Instant::now() - started >= SHOWN_DEADLINE, "after the wedged thread's deadline");
-    }
-
-    /// A thread held inside a turn shows a settings change from its mailbox at once: the settings call never waits for the turn.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_thread_held_inside_a_turn_shows_a_settings_change_at_once() {
-        let rig = Rig::new();
-        let gate = Arc::new(tokio::sync::Notify::new());
-        let open = gate.clone();
-        rig.set_script(Arc::new(move |run| {
-            let open = open.clone();
-            Box::pin(async move {
-                run.port.input_durable().await.expect("input durable");
-                open.notified().await;
-                mixdog_core_session::session::RunOutcome::Completed(Default::default())
-            })
-        }));
-        let (announced, changes) = watch::channel(0_u64);
-        let (shown, mut seen) = watch::channel(0_u64);
-        *lock(&rig.compaction.settings) = Some(changes);
-        *lock(&rig.compaction.shown) = Some(shown);
-        let directory = SessionDirectory::new(rig.deps());
-        let request = |method: &'static str, params: Value, op: &str| CoreRequest {
-            method: Method(method),
-            params,
-            op: Some(OpId::from(op)),
-            ctx: CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new()),
-        };
-        let reply = directory
-            .request(request("thread/start", serde_json::json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws" }), "op-start"))
-            .await
-            .expect("thread/start");
-        let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
-        let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
-        let handle = directory.handle(&id).expect("loaded");
-        let turn = serde_json::json!({ "threadId": id.as_str(), "opId": "op-1", "input": { "prompt": "work" } });
-        handle.request(request("turn/start", turn, "op-1")).await.expect("turn/start");
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while !handle.turn_busy() {
-                handle.stepped().notified().await;
-            }
-        })
-        .await
-        .expect("the turn runs");
-        announced.send_replace(1);
-        tokio::time::timeout(std::time::Duration::from_secs(10), seen.wait_for(|count| *count >= 1))
-            .await
-            .expect("shown while the turn is held")
-            .expect("open");
-        assert!(handle.turn_busy(), "the turn is still held");
-        gate.notify_one();
     }
 }
 

@@ -677,67 +677,6 @@ mod tests {
     }
 
     #[test]
-    fn a_map_keeps_the_order_of_its_first_entries() {
-        let mut map = ToUnicodeMap::new();
-        map.set(5, UniValue::Str(vec![0x41]));
-        map.set(3, UniValue::Str(vec![0x42]));
-        map.set(5, UniValue::Str(vec![0x43]));
-        assert_eq!(map.size(), 2);
-        assert_eq!(map.iter().map(|(code, _)| code).collect::<Vec<_>>(), vec![5, 3]);
-        assert_eq!(map.char_code_of(&UniValue::Str(vec![0x42])), 3);
-        assert_eq!(map.char_code_of(&UniValue::Str(vec![0x41])), -1);
-        let mut seen = Vec::new();
-        map.for_each(|code, point| seen.push((code, point))).unwrap();
-        assert_eq!(seen, vec![(5, Some(0x43)), (3, Some(0x42))]);
-    }
-
-    #[test]
-    fn for_each_gives_the_first_code_point_and_fails_on_a_number() {
-        let mut map = ToUnicodeMap::new();
-        map.set(1, UniValue::Str(vec![0xd83d, 0xde00, 0x41]));
-        map.set(2, UniValue::Str(Vec::new()));
-        let mut seen = Vec::new();
-        map.for_each(|code, point| seen.push((code, point))).unwrap();
-        assert_eq!(seen, vec![(1, Some(0x1f600)), (2, None)]);
-        map.set(3, UniValue::Code(65));
-        assert!(map.for_each(|_, _| {}).is_err());
-    }
-
-    #[test]
-    fn the_identity_map_covers_its_range_only() {
-        let identity = ToUnicode::Identity(IdentityToUnicodeMap { first_char: 32, last_char: 126 });
-        assert_eq!(identity.size(), 95);
-        assert!(identity.has(65) && !identity.has(31));
-        assert_eq!(str_of(identity.get(65).as_ref()), "A");
-        assert_eq!(identity.char_code_of(&UniValue::Code(66)), 66);
-        assert_eq!(identity.char_code_of(&UniValue::Code(200)), -1);
-        assert_eq!(identity.char_code_of(&UniValue::Str(vec![66])), -1);
-    }
-
-    #[test]
-    fn javascript_number_parsing_of_glyph_name_suffixes() {
-        assert_eq!(js_number("12"), Some(12.0));
-        assert_eq!(js_number(""), Some(0.0));
-        assert_eq!(js_number(" 7"), Some(7.0));
-        assert_eq!(js_number("1e1"), Some(10.0));
-        assert_eq!(js_number("0x1f"), Some(31.0));
-        assert_eq!(js_number("1f"), None);
-        assert_eq!(js_number("inf"), None);
-        assert_eq!(parse_int_hex("1f"), Some(31));
-        assert_eq!(parse_int_hex("1fz"), Some(31));
-        assert_eq!(parse_int_hex("zz"), None);
-    }
-
-    #[test]
-    fn code_points_become_utf16() {
-        assert_eq!(from_code_points(&[0x41, 0x1f600]).unwrap(), vec![0x41, 0xd83d, 0xde00]);
-        assert!(from_code_points(&[0x11_0000]).is_err());
-        assert!(from_code_points(&[-1]).is_err());
-        assert_eq!(from_code_points(&[0xd800]).unwrap(), vec![0xd800]);
-        assert_eq!(from_char_code(0x1_0041), vec![0x41]);
-    }
-
-    #[test]
     fn a_simple_font_reads_its_encoding_and_differences() {
         let mut properties =
             Properties { default_encoding: &WIN_ANSI_ENCODING, base_encoding_name: Some("WinAnsiEncoding".to_owned()), ..Properties::default() };

@@ -46,11 +46,6 @@ impl ReviewPatchBudget {
         Self { remaining: total }
     }
 
-    #[cfg(test)]
-    pub fn remaining(&self) -> i64 {
-        self.remaining
-    }
-
     /// Takes a patch of that size from the remaining total, or refuses it.
     pub fn admit(&mut self, bytes: usize) -> bool {
         if bytes > REVIEW_FILE_PATCH_MAX_BYTES || bytes as i64 > self.remaining {

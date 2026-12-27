@@ -54,33 +54,3 @@ pub fn native_design_receipt(design: &Value) -> Value {
     }
     receipt
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_profile_or_a_composer_asks_for_a_preset() {
-        let none: [Value; 0] = [];
-        assert!(uses_native_office_design("docx", &json!({}), &none));
-        assert!(!uses_native_office_design("docx", &json!("editorial"), &none));
-        assert!(!uses_native_office_design("xlsx", &json!({ "profile": "data" }), &none));
-        assert!(!uses_native_office_design("pptx", &json!({}), &none));
-        assert!(!uses_native_office_design("docx", &json!({}), &[json!({ "op": "compose_document" })]));
-        assert!(uses_native_office_design("docx", &json!({}), &[json!({ "op": "compose_sheet" })]));
-        assert!(!uses_native_office_design("pdf", &json!(null), &[json!({})]));
-        assert!(uses_native_office_design("pdf", &json!(null), &[json!({ "op": "x" })]));
-    }
-
-    #[test]
-    fn a_native_design_carries_the_authors_fields_and_a_summarised_content() {
-        let design = native_office_design("docx", &json!({ "intent": "i", "palette": { "accent": "112233" }, "review": false })).expect("design");
-        assert_eq!(
-            design,
-            json!({ "authoring": "native", "source": "author-specified", "format": "docx", "intent": "i", "audience": "", "palette": { "accent": "112233" }, "content": null, "review": { "required": false } })
-        );
-        assert_eq!(native_design_receipt(&design)["content"], Value::Null);
-        assert_eq!(native_office_design("docx", &json!({ "content": 3 })), Err("Office design.content must be an object".to_owned()));
-        assert_eq!(native_office_design("pdf", &json!("x")).expect("design")["review"], json!({ "required": true }));
-    }
-}

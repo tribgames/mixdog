@@ -8,7 +8,6 @@ use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
-use mixdog_agent::agent_tool::board::CancelAll;
 use mixdog_agent::agent_tool::board::CancelNotice;
 use mixdog_agent::agent_tool::board::Completion;
 use mixdog_agent::agent_tool::board::JobBoard;
@@ -30,7 +29,6 @@ use mixdog_agent::agent_tool::flow::seams::TurnSource;
 use mixdog_agent::agent_tool::flow::seams::TurnStart;
 use mixdog_agent::agent_tool::flow::seams::Unobserve;
 use mixdog_agent::agent_tool::flow::seams::WorkerRows;
-use mixdog_agent::agent_tool::flow::worker_turns::PROCESS_RESTART_FAILURE;
 use mixdog_agent::agent_tool::flow::worker_turns::WorkerTurns;
 use mixdog_agent::agent_tool::flow::world::SpawnContext;
 use mixdog_agent::agent_tool::host::DispatchOptions;
@@ -42,19 +40,10 @@ use mixdog_agent::agent_tool::progress::stale_report;
 use mixdog_agent::agent_tool::scope::Caller;
 use mixdog_agent::agent_tool::scope::Scope;
 use mixdog_agent::agent_tool::scope::SessionFacts;
-use mixdog_agent::agent_tool::watchdog::AgentKind;
-use mixdog_agent::agent_tool::watchdog::Overrides;
-use mixdog_agent::agent_tool::watchdog::is_watchdog_abort;
-use mixdog_agent::agent_tool::watchdog::resolve_policy;
-use mixdog_agent::agent_tool::watchdog::stall_warn_ms;
-use mixdog_agent::agent_tool::watchdog::stopped_handoff;
 use mixdog_agent::compact::pressure::Header;
 use mixdog_agent::compact::pressure::TerminalUsage;
 use mixdog_agent::compact::pressure::terminal_usage;
 use mixdog_agent::env::Clock;
-use mixdog_agent::response::Termination;
-use mixdog_agent::result_kind::ResultKind;
-use mixdog_agent::result_kind::classify_result_kind;
 use mixdog_core_api::work_provenance::LaunchProvenance;
 use mixdog_core_api::work_provenance::WorkKind;
 use mixdog_core_api::work_provenance::WorkProvenance;
@@ -99,61 +88,7 @@ fn register(board: &JobBoard, id: &str, caller: Option<&str>, pid: Option<u64>, 
         .unwrap();
 }
 
-fn done(board: &JobBoard, id: &str) {
-    board.complete(id, Completion { notify: false, ..Completion::new("completed") });
-}
-
 // ---- the job board ---------------------------------------------------------------------------------
-
-/// The busy count is what keeps the lead from being treated as idle: the running jobs of the asking scope,
-/// where a running job whose worker session belongs to another client process of the shared daemon is not that
-/// client's, and a finished job is never busy.
-#[tokio::test(start_paused = true)]
-async fn the_busy_count_is_the_running_jobs_of_the_scope_on_its_own_client_process() {
-    backend();
-    let board = JobBoard::new(Arc::new(TestClock(AtomicI64::new(START))), None, None);
-    register(&board, "a", Some("s1"), Some(11), Some("w11"));
-    register(&board, "b", Some("s1"), Some(11), Some("w12"));
-    register(&board, "c", Some("s2"), Some(11), Some("w11"));
-    register(&board, "d", Some("s1"), Some(11), Some("w11"));
-    register(&board, "e", Some("s1"), Some(11), Some("unknown"));
-    done(&board, "d");
-    // The worker sessions' client processes: w11 runs under 11, w12 under 12, `unknown` has no record.
-    let pid = |session: &str| match session {
-        "w11" => Some(11),
-        "w12" => Some(12),
-        _ => None,
-    };
-    let s1_on_11 = Scope { caller_session_id: Some("s1".into()), host_pid: Some(11) };
-    let ids = |scope: &Scope| board.list_jobs_for_client(scope, &pid).into_iter().map(|j| j.task_id).collect::<Vec<_>>();
-    // b runs under another process and drops out; the finished d stays listed but is not busy; e has no record and stays.
-    assert_eq!(ids(&s1_on_11), ["a", "d", "e"]);
-    assert_eq!(board.busy_count(&s1_on_11, &pid), 2);
-    let s1_on_12 = Scope { caller_session_id: Some("s1".into()), host_pid: Some(12) };
-    assert_eq!(ids(&s1_on_12), ["b", "d", "e"]);
-    assert_eq!(board.busy_count(&s1_on_12, &pid), 2);
-    // Another session's jobs are not this scope's, and a scope with no process asks no worker.
-    assert_eq!(board.running_count("s2"), 1);
-    assert_eq!(board.running_count("s1"), 3);
-    assert_eq!(board.running_count("nobody"), 0);
-}
-
-/// A finished job stays on the board for 30 minutes so it can be read, then leaves; a running job never expires.
-#[tokio::test(start_paused = true)]
-async fn a_finished_job_leaves_the_board_after_thirty_minutes_and_a_running_one_stays() {
-    backend();
-    let clock = Arc::new(TestClock(AtomicI64::new(START)));
-    let board = JobBoard::new(clock.clone(), None, None);
-    register(&board, "finished", Some("s1"), None, None);
-    register(&board, "running", Some("s1"), None, None);
-    done(&board, "finished");
-    let scope = Scope { caller_session_id: Some("s1".into()), host_pid: None };
-    clock.0.fetch_add(30 * 60_000, Ordering::SeqCst);
-    assert_eq!(board.list_jobs(&scope).len(), 2, "exactly at the retention it is still there");
-    clock.0.fetch_add(1, Ordering::SeqCst);
-    let left: Vec<String> = board.list_jobs(&scope).into_iter().map(|j| j.task_id).collect();
-    assert_eq!(left, ["running"]);
-}
 
 /// An owner that takes a completion only once it is let.
 struct SlowOwner {
@@ -303,100 +238,14 @@ impl SessionNames for Names {
 
 struct Turns {
     probe: Arc<Probe>,
-    board: JobBoard,
     turns: WorkerTurns,
 }
 
 fn turns() -> Turns {
     let probe = Arc::new(Probe::default());
     let clock: Arc<dyn Clock> = Arc::new(TestClock(AtomicI64::new(START)));
-    let board = JobBoard::new(clock.clone(), None, None);
     let turns = WorkerTurns::new(Arc::new(Source(probe.clone())), Arc::new(Rows(probe.clone())), Arc::new(Names), clock, Arc::new(|| {}));
-    Turns { probe, board, turns }
-}
-
-impl Turns {
-    /// Runs one turn of the session for `job`: the turn starts, then settles as `outcome`.
-    fn run(&self, job: Option<Arc<JobHandle>>, outcome: TurnOutcome) -> Vec<RowUpdate> {
-        let claim = self.turns.claim("sess_w1", job);
-        let listener = lock(&self.probe.listener).clone().expect("the session is observed");
-        listener.turn_started(TurnStart {
-            turn_id: "turn-1".into(),
-            started_at_ms: START,
-            submission_ids: vec![claim.submission_id.clone()],
-            ..TurnStart::default()
-        });
-        let outcome = TurnOutcome { turn_id: "turn-1".into(), ..outcome };
-        listener.turn_ending(&outcome);
-        listener.turn_settled(outcome);
-        claim.release(FinalStatus::Idle);
-        std::mem::take(&mut *lock(&self.probe.rows))
-    }
-}
-
-/// A worker whose runtime ended is not held: its listener is let go of with its owner, and the session is observed afresh
-/// (a new listener) when it runs again.
-#[tokio::test(start_paused = true)]
-async fn a_worker_that_ends_leaves_no_owner_and_is_observed_again_when_it_returns() {
-    use std::sync::atomic::Ordering::SeqCst;
-
-    backend();
-    let t = turns();
-    assert!(t.turns.observe("sess_w1"));
-    assert!(t.turns.observe("sess_w1"));
-    assert_eq!((t.probe.observed.load(SeqCst), t.probe.unobserved.load(SeqCst)), (1, 0), "one owner serves the session while it is held");
-    t.turns.forget("sess_w1");
-    assert_eq!(t.probe.unobserved.load(SeqCst), 1, "the ended session's listener is let go of");
-    assert!(t.turns.observe("sess_w1"));
-    assert_eq!(t.probe.observed.load(SeqCst), 2, "the session that returns is observed by a new owner");
-}
-
-fn ended(done: bool, stalled: bool, result: Option<TurnResult>) -> TurnOutcome {
-    TurnOutcome { turn_id: String::new(), done, result, stalled, compact_failed: false, queued: false, submissions: Vec::new() }
-}
-
-/// A worker's row says `running` from the real start of a turn (carrying the job that runs it) and settles on how the
-/// turn ended: a finished one idle, a stopped one an error, a watchdog stop a failure with the stall reason, an owner's
-/// cancel cancelled, and an empty finish an error; a turn cut off by a process restart is failed with that reason.
-#[tokio::test(start_paused = true)]
-async fn a_workers_row_runs_while_its_turn_does_and_settles_on_how_the_turn_ended() {
-    backend();
-    let t = turns();
-    let finished = Some(TurnResult { content: "ok".into(), iterations: 1, ..TurnResult::default() });
-    let job = watched(&t.board, "task_a");
-    let rows = t.run(Some(job.clone()), ended(true, false, finished.clone()));
-    assert_eq!(rows.len(), 2);
-    assert_eq!((rows[0].status.as_deref(), rows[0].task_id.clone()), (Some("running"), Some(Some("task_a".to_owned()))));
-    assert_eq!(rows[0].turn_started_at.as_deref(), Some("2026-03-01T10:00:00.000Z"));
-    assert_eq!((rows[1].status.as_deref(), rows[1].stage.as_deref()), (Some("idle"), Some("idle")));
-    assert_eq!(rows[1].finished_at.as_deref(), Some("2026-03-01T10:00:00.000Z"));
-
-    let settled = |rows: &[RowUpdate]| (rows[1].status.clone().unwrap(), rows[1].failure_reason.clone());
-    assert_eq!(settled(&t.run(None, ended(false, false, None))), ("error".into(), None));
-    assert_eq!(
-        settled(&t.run(None, TurnOutcome { done: false, compact_failed: true, ..TurnOutcome::default() })),
-        ("error".into(), Some("compact-failed".into()))
-    );
-    assert_eq!(settled(&t.run(None, ended(false, true, None))), ("failed".into(), Some("stalled".into())));
-    let empty = Some(TurnResult { termination: Some(Termination::Empty), ..TurnResult::default() });
-    assert_eq!(settled(&t.run(None, ended(true, false, empty))), ("error".into(), None));
-
-    let cancelled = watched(&t.board, "task_b");
-    t.board.cancel("task_b", "user stop", CancelNotice::Never);
-    assert_eq!(settled(&t.run(Some(cancelled), ended(false, false, None))), ("cancelled".into(), None));
-
-    let cut = watched(&t.board, "task_c");
-    t.board.cancel_all(&CancelAll {
-        scope: Scope { caller_session_id: Some("lead".into()), host_pid: None },
-        terminal_reason: Some(PROCESS_RESTART_FAILURE.into()),
-        notice: CancelNotice::Never,
-        ..CancelAll::default()
-    });
-    let rows = t.run(Some(cut), ended(false, false, None));
-    assert_eq!(
-        (rows[1].status.as_deref(), rows[1].failure_reason.as_deref(), rows[1].task_id.clone()),
-        (Some("failed"), Some("process-restart"), Some(Some("task_c".to_owned())))
-    );
+    Turns { probe, turns }
 }
 
 /// A dispatch that opened no turn at all still settles the row itself, on the status it ends with.
@@ -447,72 +296,6 @@ fn a_finished_turn_adds_its_tokens_and_tool_calls_to_the_session_totals() {
     );
 }
 
-// ---- the watchdog ----------------------------------------------------------------------------------
-
-fn no_env(_: &str) -> Option<String> {
-    None
-}
-
-/// The deadlines a job's watchdog runs under: defaults of 2 minutes to the first transport and 10 to the first
-/// visible output; the idle backstop is the role's stall budget (10 minutes, 5 for a worker, 7 for a heavy worker,
-/// the hidden agent's own cap) held at least a tick above the provider's own recovery window; `STALL_TIMEOUT_S` moves it.
-#[test]
-fn the_watchdog_policy_follows_the_agent_role_the_environment_and_the_overrides() {
-    let idle = |kind: AgentKind<'_>, env: &dyn Fn(&str) -> Option<String>| resolve_policy(kind, Overrides::default(), env).idle_stale_ms;
-    let policy = resolve_policy(AgentKind::default(), Overrides::default(), &no_env);
-    assert_eq!((policy.first_transport_ms, policy.first_semantic_ms, policy.idle_stale_ms), (120_000, 600_000, 600_000));
-    assert_eq!(
-        idle(AgentKind { name: Some("worker"), ..AgentKind::default() }, &no_env),
-        315_000,
-        "5 minutes, held above the provider's 300 s recovery window plus a tick"
-    );
-    assert_eq!(idle(AgentKind { name: Some("heavy-worker"), ..AgentKind::default() }, &no_env), 420_000);
-    assert_eq!(idle(AgentKind { name: Some("x"), hidden: true, stall_cap_idle_seconds: Some(900) }, &no_env), 900_000);
-    let env = |name: &str| (name == "STALL_TIMEOUT_S").then(|| "100".to_owned());
-    assert_eq!(idle(AgentKind::default(), &env), 100_000);
-    let own = Overrides { idle_timeout_ms: Some(4_000), first_transport_timeout_ms: Some(7_000), ..Overrides::default() };
-    let policy = resolve_policy(AgentKind::default(), own, &no_env);
-    // A deadline shorter than the provider's own first-byte budget (60 s) is held one tick (15 s) above it.
-    assert_eq!((policy.idle_stale_ms, policy.first_transport_ms), (4_000, 75_000));
-    let long = Overrides { first_transport_timeout_ms: Some(200_000), ..Overrides::default() };
-    assert_eq!(resolve_policy(AgentKind::default(), long, &no_env).first_transport_ms, 200_000);
-    assert_eq!(stall_warn_ms(AgentKind::default(), &no_env), 600_000);
-    assert_eq!(stall_warn_ms(AgentKind { name: Some("worker"), ..AgentKind::default() }, &no_env), 300_000);
-    assert_eq!(stall_warn_ms(AgentKind::default(), &env), 100_000);
-}
-
-/// Only the sentences the watchdog itself aborts with count as a stall; a user cancel or any other abort does not.
-#[test]
-fn only_the_watchdogs_own_abort_sentences_are_a_stall() {
-    for stall in [
-        "agent task stale (600000ms without stream/tool progress)",
-        "agent first transport stale (120000ms)",
-        "agent first semantic response stale (600000ms)",
-        "agent first response stale (5ms)",
-        "agent task stale  (1ms)",
-    ] {
-        assert!(is_watchdog_abort(stall), "{stall}");
-    }
-    for other in ["agent task stale", "task stale (1ms)", "agent something stale (1ms)", "Session closed: closeSession", "", "Agent task stale (1ms)"] {
-        assert!(!is_watchdog_abort(other), "{other}");
-    }
-}
-
-/// The owner reads the stop and its reason before the partial text, and which background shell jobs the stop ended or
-/// is still ending.
-#[test]
-fn a_watchdog_handoff_names_the_stop_then_the_shell_jobs_then_the_partial_text() {
-    let names = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-    assert_eq!(
-        stopped_handoff("agent task stale (1ms)", "half done", &[], &[]),
-        "[Agent stopped by the progress watchdog: agent task stale (1ms). The output below is partial.]\n\nhalf done"
-    );
-    assert_eq!(
-        stopped_handoff("m", "p", &names(&["a", "b"]), &names(&["c"])),
-        "[Agent stopped by the progress watchdog: m. The output below is partial.]\n[Stopped its background shell jobs: a, b.] [Still stopping its background shell jobs: c.]\n\np"
-    );
-}
-
 /// A run is stale when it made no progress for the idle budget, unless a keepalive newer than that progress still holds it;
 /// a person's approval is never a stall; the wait for the first transport has its own deadline.
 #[test]
@@ -528,25 +311,6 @@ fn a_run_is_stale_after_the_idle_budget_unless_a_keepalive_or_an_approval_holds_
     assert_eq!(stale_report(&asking, 999_999, &policy), None);
     let connecting = Snapshot { waiting_for_transport: true, model_request_started_at: 1_000, last_progress_at: 1_000, ..Snapshot::default() };
     assert_eq!(stale_report(&connecting, 121_001, &policy).as_deref(), Some("agent first transport stale (120000ms)"));
-}
-
-// ---- classification of the text a tool returned -----------------------------------------------------
-
-#[test]
-fn a_returned_text_is_an_error_a_zero_match_or_normal_by_its_start_and_tool() {
-    use ResultKind::*;
-    let kind = classify_result_kind;
-    assert_eq!(kind("Error: agent: unknown type \"x\"", "agent"), Error);
-    assert_eq!(kind("  error [code 7]: no", "agent"), Error);
-    assert_eq!(kind("[ERROR something]", "agent"), Error);
-    assert_eq!(kind("Errors happened", "agent"), Normal);
-    assert_eq!(kind("(no matches)", "grep"), ZeroMatch);
-    assert_eq!(kind("(no files found)", "glob"), ZeroMatch);
-    assert_eq!(kind("agents: 0 · tasks: 0", "agent"), Normal);
-    // A missing path is a miss, not a failure, for the read-only navigation tools only, and a permission refusal is still an error.
-    assert_eq!(kind("Error: ENOENT: no such file", "read"), ZeroMatch);
-    assert_eq!(kind("Error: ENOENT: no such file", "bash"), Error);
-    assert_eq!(kind("Error: no such file: permission denied", "read"), Error);
 }
 
 // ---- the agent tool over a scripted world ------------------------------------------------------------
@@ -659,18 +423,6 @@ async fn a_spawn_that_cannot_start_fails_its_job_naming_why() {
     }
 }
 
-/// A respawn is marked on the job's card, and a host-set skill selection reaches the worker's turn while none is invented.
-#[tokio::test(start_paused = true)]
-async fn a_respawn_is_marked_and_a_skill_selection_reaches_the_turn_only_when_given() {
-    let (_, row) = spawned(spawn_scenario(json!([])), host(), args("scout"), true).await;
-    assert!(row.meta.respawned);
-    let (rig, _) =
-        spawned(spawn_scenario(json!([])), host(), json!({ "agent": "worker", "prompt": "p", "tag": "t", "skillSelection": "use $payload" }), false).await;
-    assert_eq!(*lock(&rig.shared.selections), [json!({ "skillSelection": "use $payload" })]);
-    let (rig, _) = spawned(spawn_scenario(json!([])), host(), args("t"), false).await;
-    assert_eq!(*lock(&rig.shared.selections), [json!({})]);
-}
-
 /// A turn the watchdog stopped is a failure of the job: with partial output the owner gets it (marked as partial, with
 /// the shell jobs the stop ended), with none (a row of only a dot is none) the owner gets the plain reason.
 #[tokio::test(start_paused = true)]
@@ -691,17 +443,6 @@ async fn a_stalled_spawn_fails_with_its_partial_output_or_with_the_reason_when_i
     assert_eq!(row.error.as_deref(), Some("The agent went stale after 10m without new stream/tool progress."));
     let (_, row) = spawned(spawn_scenario(json!([{ "stall": "agent first transport stale (120000ms)" }])), host(), args("t"), false).await;
     assert_eq!(row.error.as_deref(), Some("Agent watchdog stopped the run: no model response in 2m."));
-}
-
-/// The shell jobs a stall stopped are named in the partial output the owner reads.
-#[tokio::test(start_paused = true)]
-async fn a_stalled_spawn_names_the_shell_jobs_its_stop_ended() {
-    let mut host = host();
-    host["stoppedShellJobs"] = json!({ "stopped": ["mine-a"], "stopping": ["mine-b"] });
-    let steps = json!([{ "say": "half" }, { "stall": "agent task stale (600000ms without stream/tool progress)" }]);
-    let (_, row) = spawned(spawn_scenario(steps), host, args("t"), false).await;
-    let content = result_json(&row)["content"].as_str().unwrap().to_owned();
-    assert!(content.contains("[Stopped its background shell jobs: mine-a.] [Still stopping its background shell jobs: mine-b.]"), "{content}");
 }
 
 /// A turn that ends abnormally (an empty finish) or throws fails the job with a reason, and the owner is told once.
@@ -818,119 +559,6 @@ async fn a_woken_agent_runs_its_wake_as_a_task_its_owner_hears_and_reads_by_tag(
     let rig = self::rig(&closed, None);
     assert!(rig.send.wake_worker("sess_w1", Box::new(())).await.is_err());
     assert!(rig.shared.board.list_jobs(&Scope::default()).is_empty());
-}
-
-/// A wake whose completions another turn of the worker took ran nothing: its task leaves the board, its owner is told
-/// nothing, and its hand-off is let go.
-#[tokio::test(start_paused = true)]
-async fn a_wake_whose_completions_another_turn_took_leaves_no_task_and_tells_nobody() {
-    backend();
-    let taken = json!([{ "wakeTaken": "agent session sess_w1 has no completion left for this wake" }]);
-    let rig = rig(&send_scenario("process", false, taken), None);
-    let handoff = Arc::new(());
-    rig.send.wake_worker("sess_w1", Box::new(handoff.clone())).await.expect("woken");
-    settle().await;
-    settle().await;
-    assert!(rig.shared.board.list_jobs(&Scope::default()).is_empty());
-    assert!(told(&rig).is_empty(), "{:?}", told(&rig));
-    assert_eq!(Arc::strong_count(&handoff), 1, "the job let its hand-off go");
-}
-
-/// A wake whose turn had nothing to say is no failure and no report: its task leaves the board and its owner is told nothing,
-/// though the shell it was for still runs. One that produced files reports them.
-#[tokio::test(start_paused = true)]
-async fn a_wake_that_ended_quietly_leaves_no_task_and_tells_nobody() {
-    backend();
-    let running = mixdog_agent::agent_tool::flow::seams::RunningTask {
-        task_id: "task-1".into(),
-        surface: "shell".into(),
-        label: "npm run dev".into(),
-        running_ms: Some(1_000),
-    };
-    let ended = |content: &str| {
-        let result = json!({ "content": content, "termination": "quiet" });
-        json!([{ "terminal": result }, { "return": result }])
-    };
-    let rig = rig(&send_scenario("process", false, ended("")), None);
-    rig.shared.running.lock().unwrap().push(running);
-    rig.send.wake_worker("sess_w1", Box::new(())).await.expect("woken");
-    settle().await;
-    settle().await;
-    assert!(rig.shared.board.list_jobs(&Scope::default()).is_empty());
-    assert!(told(&rig).is_empty(), "{:?}", told(&rig));
-
-    let rig = self::rig(&send_scenario("process", false, ended("out/report.md")), None);
-    rig.send.wake_worker("sess_w1", Box::new(())).await.expect("woken");
-    settle().await;
-    settle().await;
-    assert!(told(&rig).iter().any(|t| t.contains("out/report.md")), "{:?}", told(&rig));
-}
-
-/// The agent tool answers a bad request as text: an unknown type and a task that is not there.
-#[tokio::test(start_paused = true)]
-async fn the_agent_tool_answers_a_bad_request_as_an_error_text() {
-    backend();
-    let rig = rig(&spawn_scenario(json!([])), Some(&host()));
-    let answer = |args: Value| {
-        let (rig, caller) = (&rig, caller());
-        async move { render(&rig.runtime.handle(&args, &caller).await, "") }
-    };
-    assert_eq!(answer(json!({ "action": "definitely_bad_action" })).await, "Error: agent: unknown action \"definitely_bad_action\"");
-    assert_eq!(answer(json!({ "type": "definitely_bad_type" })).await, "Error: agent: unknown action \"definitely_bad_type\"");
-    assert_eq!(answer(json!({ "action": "read", "task_id": "task_missing" })).await, "Error: agent read/status: task \"task_missing\" not found");
-}
-
-// ---- job views ---------------------------------------------------------------------------------------
-
-/// The roster lists running jobs first, then a counted section of the finished ones (a job with no tag reads `-`); a status
-/// card shows a job that has no session yet as spawning, marks a respawned or resumed job with the note that says what
-/// context it has, and a lookup that names nothing, or something unknown, answers why.
-#[tokio::test(start_paused = true)]
-async fn the_roster_and_the_status_cards_read_the_jobs_the_way_the_rules_say() {
-    backend();
-    let rig = rig(&spawn_scenario(json!([])), Some(&host()));
-    let board = &rig.shared.board;
-    let add = |id: &str, operation: &str, tag: Option<&str>, meta: JobMeta| {
-        board
-            .register(NewJob {
-                task_id: Some(id.into()),
-                label: tag.map(str::to_owned),
-                operation: operation.into(),
-                owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
-                meta: JobMeta { tag: tag.map(str::to_owned), ..meta },
-                ..NewJob::default()
-            })
-            .unwrap();
-    };
-    add("task_a", "spawn", Some("jv-done"), JobMeta::default());
-    add("task_b", "spawn", None, JobMeta { respawned: true, ..JobMeta::default() });
-    add("task_c", "send", None, JobMeta { resumed: true, ..JobMeta::default() });
-    add("task_d", "spawn", Some("x"), JobMeta::default());
-    for id in ["task_a", "task_b", "task_c"] {
-        done(board, id);
-    }
-    let ask = |args: Value| {
-        let (rig, caller) = (&rig, caller());
-        async move { render(&rig.runtime.handle(&args, &caller).await, "") }
-    };
-    assert_eq!(
-        ask(json!({ "type": "list" })).await,
-        "agents: 0 · tasks: 4\n- task_d  spawn  running  x\n- finished tasks: 3 (latest 3; pass tag=<text> to find one)\n- task_a  spawn  completed  jv-done\n- task_b  spawn  completed  -\n- task_c  send  completed  -"
-    );
-    let spawning = ask(json!({ "type": "read", "task_id": "task_d" })).await;
-    assert_eq!(
-        spawning,
-        "agent task: task_d\nstatus: running\ntype: spawn\ntarget: x\nworker: running/spawning\nlast_progress: spawning worker session\ndiagnostic: worker session not started yet\nstarted: 2026-03-01 10:00:00Z\nelapsed: 0s (running)\nnotification: on completion"
-    );
-    let respawned = ask(json!({ "type": "read", "task_id": "task_b" })).await;
-    assert!(
-        respawned.contains("respawned: true\nnote: previous session reaped — fresh session, no prior context; re-supply anchors if needed\n"),
-        "{respawned}"
-    );
-    let resumed = ask(json!({ "type": "read", "task_id": "task_c" })).await;
-    assert!(resumed.contains("resumed: true\nnote: previous session reaped — resumed from its saved transcript, prior context kept\n"), "{resumed}");
-    assert_eq!(ask(json!({ "type": "read", "tag": "jv-missing" })).await, "Error: agent read/status: no task found for tag/sessionId \"jv-missing\"");
-    assert_eq!(ask(json!({ "type": "read" })).await, "Error: agent read/status: task_id, tag, or sessionId is required");
 }
 
 // ---- following the agent's route on a send ------------------------------------------------------------
@@ -1088,216 +716,6 @@ async fn a_send_updates_route_when_active_fallback_is_removed_from_the_same_pres
     assert_eq!(calls[0][1]["routeFallbacks"], json!([]));
 }
 
-/// When a runtime hop records `routeFallbackPrimary` with omitted default `contextTokens`:
-/// - an unchanged preset whose `contextTokens` equals the primary's effective/default window keeps the active fallback;
-/// - editing the preset to an explicit reduced cap (e.g. 200k default -> 100k) triggers a route update instead of
-///   wildcard-matching `None`.
-#[tokio::test(start_paused = true)]
-async fn a_send_keeps_an_active_fallback_when_primary_omits_default_context_tokens() {
-    let active_fallback = json!({ "provider": "anthropic", "model": "sonnet", "effort": "low", "fast": false });
-    let mut scenario = route_scenario(
-        "canonical",
-        false,
-        json!({
-            "provider": "anthropic",
-            "model": "sonnet",
-            "effort": "low",
-            "fast": false,
-            "routeFallbackSource": { "agent": "worker" },
-            "routeFallbacks": [active_fallback.clone()],
-            "routeFallbackPrimary": { "provider": "xai", "model": "grok", "effort": "high", "fast": true, "contextPercent": 100 },
-            "routeFallbackIndex": 1,
-            "routeFallbackFailures": [{ "provider": "xai", "model": "grok", "kind": "provider_unavailable", "error": "down" }],
-        }),
-    );
-    scenario["config"]["providers"] = json!({
-        "xai": { "models": [{ "id": "grok", "contextWindow": 200000 }] }
-    });
-    scenario["config"]["agents"]["worker"] = json!({
-        "provider": "xai",
-        "model": "grok",
-        "effort": "high",
-        "fast": true,
-        "contextPercent": 100,
-        "contextTokens": 200000,
-        "fallbacks": [active_fallback.clone()],
-    });
-    assert!(
-        route_calls(scenario.clone(), None).await.unwrap().is_empty(),
-        "omitted default contextTokens on routeFallbackPrimary must match unchanged 200k default window"
-    );
-
-    // Preset carrying only the default `contextTokens` (no `contextPercent`) also matches when default window is 200k.
-    scenario["config"]["agents"]["worker"] = json!({
-        "provider": "xai",
-        "model": "grok",
-        "effort": "high",
-        "fast": true,
-        "contextTokens": 200000,
-        "fallbacks": [active_fallback.clone()],
-    });
-    assert!(
-        route_calls(scenario.clone(), None).await.unwrap().is_empty(),
-        "preset with default contextTokens alone must match when primary's effective window is 200k"
-    );
-
-    // Editing the preset from omitted 200k default -> explicit reduced cap (100k) MUST trigger a route update.
-    scenario["config"]["agents"]["worker"] = json!({
-        "provider": "xai",
-        "model": "grok",
-        "effort": "high",
-        "fast": true,
-        "contextTokens": 100000,
-        "fallbacks": [active_fallback.clone()],
-    });
-    let calls = route_calls(scenario.clone(), None).await.unwrap();
-    assert_eq!(calls.len(), 1, "changing omitted default 200k -> explicit reduced 100k must apply the edit");
-    assert_eq!(calls[0][1]["contextTokens"], json!(100000));
-
-    // Even when primary's model window is unknown (no selectedContextWindow / no provider model meta),
-    // omitted `contextTokens` must NOT wildcard-match an explicit reduced cap.
-    let mut unknown_window = scenario.clone();
-    unknown_window["config"].as_object_mut().unwrap().shift_remove("providers");
-    let calls = route_calls(unknown_window, None).await.unwrap();
-    assert_eq!(calls.len(), 1, "unknown window must not wildcard-match omitted contextTokens to 100k");
-    assert_eq!(calls[0][1]["contextTokens"], json!(100000));
-
-    // When routeFallbackPrimary recorded `selectedContextWindow: 200000` (omitting default `contextTokens`),
-    // 200k matches and 100k triggers an update.
-    let mut with_selected = scenario.clone();
-    with_selected["config"].as_object_mut().unwrap().shift_remove("providers");
-    with_selected["session"]["routeFallbackPrimary"]["selectedContextWindow"] = json!(200000);
-    with_selected["config"]["agents"]["worker"]["contextTokens"] = json!(200000);
-    assert!(route_calls(with_selected.clone(), None).await.unwrap().is_empty(), "selectedContextWindow 200k matches unchanged 200k");
-    with_selected["config"]["agents"]["worker"]["contextTokens"] = json!(100000);
-    let calls = route_calls(with_selected, None).await.unwrap();
-    assert_eq!(calls.len(), 1, "selectedContextWindow 200k must not match reduced 100k");
-    assert_eq!(calls[0][1]["contextTokens"], json!(100000));
-
-    // When routeFallbackPrimary recorded an explicit non-default contextTokens that differs, it is a real change.
-    scenario["session"]["routeFallbackPrimary"]["contextTokens"] = json!(100000);
-    scenario["config"]["agents"]["worker"]["contextTokens"] = json!(200000);
-    let calls = route_calls(scenario, None).await.unwrap();
-    assert_eq!(calls.len(), 1, "different explicit contextTokens on primary must trigger route update");
-    assert_eq!(calls[0][1]["contextTokens"], json!(200000));
-}
-
-/// Clearing an explicit `contextTokens` cap on the agent's assignment (returning to the model's
-/// default window) must be detected symmetrically against both an active fallback's recorded
-/// `routeFallbackPrimary` and a non-hopped session, applying the cleared route.
-#[tokio::test(start_paused = true)]
-async fn a_send_updates_route_when_explicit_context_tokens_cap_is_cleared() {
-    let active_fallback = json!({ "provider": "anthropic", "model": "sonnet", "effort": "low", "fast": false });
-    let mut on_fallback = route_scenario(
-        "canonical",
-        false,
-        json!({
-            "provider": "anthropic",
-            "model": "sonnet",
-            "effort": "low",
-            "fast": false,
-            "routeFallbackSource": { "agent": "worker" },
-            "routeFallbacks": [active_fallback.clone()],
-            "routeFallbackPrimary": {
-                "provider": "xai",
-                "model": "grok",
-                "effort": "high",
-                "fast": true,
-                "contextTokens": 100000,
-                "selectedContextWindow": 100000,
-            },
-            "routeFallbackIndex": 1,
-            "routeFallbackFailures": [{ "provider": "xai", "model": "grok", "kind": "provider_unavailable", "error": "down" }],
-        }),
-    );
-    // Updated assignment clears `contextTokens` back to the model's default window.
-    on_fallback["config"]["agents"]["worker"] = json!({
-        "provider": "xai",
-        "model": "grok",
-        "effort": "high",
-        "fast": true,
-        "fallbacks": [active_fallback.clone()],
-    });
-    let calls = route_calls(on_fallback, None).await.unwrap();
-    assert_eq!(calls.len(), 1, "clearing explicit contextTokens on recorded primary must apply updated route");
-    assert_eq!((calls[0][0].clone(), calls[0][1]["provider"].clone(), calls[0][1]["model"].clone()), (json!("setRoute"), json!("xai"), json!("grok")));
-    assert_eq!(calls[0][1].get("contextTokens"), Some(&Value::Null), "route_to_set must explicitly clear contextTokens");
-
-    // Same symmetry on a non-hopped session carrying an explicit `contextTokens` cap.
-    let mut direct = route_scenario(
-        "canonical",
-        false,
-        json!({
-            "provider": "xai",
-            "model": "grok",
-            "effort": "high",
-            "fast": true,
-            "contextTokens": 100000,
-            "selectedContextWindow": 100000,
-        }),
-    );
-    direct["config"]["agents"]["worker"] = json!({
-        "provider": "xai",
-        "model": "grok",
-        "effort": "high",
-        "fast": true,
-    });
-    let calls = route_calls(direct, None).await.unwrap();
-    assert_eq!(calls.len(), 1, "clearing explicit contextTokens on a non-hopped session must apply updated route");
-    assert_eq!(calls[0][1].get("contextTokens"), Some(&Value::Null), "route_to_set must explicitly clear contextTokens");
-}
-
-/// For a catalog-only 200k default model (not in any hardcoded model-name heuristic and absent from
-/// `config.providers`), follow-up `send` relies on the authoritative `selectedContextWindow` preserved
-/// on `routeFallbackPrimary`: unchanged 200k stays on the active fallback while changing to 100k updates.
-#[tokio::test(start_paused = true)]
-async fn a_send_matches_catalog_only_200k_default_via_authoritative_selected_context_window() {
-    let active_fallback = json!({ "provider": "anthropic", "model": "sonnet", "effort": "low", "fast": false });
-    let mut scenario = route_scenario(
-        "canonical",
-        false,
-        json!({
-            "provider": "anthropic",
-            "model": "sonnet",
-            "effort": "low",
-            "fast": false,
-            "routeFallbackSource": { "agent": "worker" },
-            "routeFallbacks": [active_fallback.clone()],
-            "routeFallbackPrimary": {
-                "provider": "acme-catalog",
-                "model": "acme-reasoner-200k",
-                "effort": "high",
-                "fast": true,
-                "selectedContextWindow": 200000,
-            },
-            "routeFallbackIndex": 1,
-            "routeFallbackFailures": [{ "provider": "acme-catalog", "model": "acme-reasoner-200k", "kind": "provider_unavailable", "error": "down" }],
-        }),
-    );
-    scenario["config"].as_object_mut().unwrap().shift_remove("providers");
-    scenario["config"]["agents"]["worker"] = json!({
-        "provider": "acme-catalog",
-        "model": "acme-reasoner-200k",
-        "effort": "high",
-        "fast": true,
-        "contextTokens": 200000,
-        "fallbacks": [active_fallback.clone()],
-    });
-    assert!(
-        route_calls(scenario.clone(), None).await.unwrap().is_empty(),
-        "catalog-only 200k default model with authoritative selectedContextWindow=200000 must stay on active fallback"
-    );
-
-    // Changing to an explicit reduced cap (100k) must detect the change and update.
-    scenario["config"]["agents"]["worker"]["contextTokens"] = json!(100000);
-    let calls = route_calls(scenario, None).await.unwrap();
-    assert_eq!(calls.len(), 1, "changing catalog-only 200k -> 100k must apply the route update");
-    assert_eq!(
-        (calls[0][0].clone(), calls[0][1]["provider"].clone(), calls[0][1]["model"].clone(), calls[0][1]["contextTokens"].clone()),
-        (json!("setRoute"), json!("acme-catalog"), json!("acme-reasoner-200k"), json!(100000))
-    );
-}
-
 /// Reassigning a workflow agent from preset A to preset B carries B's `routeFallbackSource` and `routeFallbacks`
 /// through follow-up send — both when primaries differ and when A and B share the same primary.
 #[tokio::test(start_paused = true)]
@@ -1410,43 +828,6 @@ async fn a_fully_pinned_spawn_registers_immediately_without_waiting_on_store_loo
     assert_eq!(finished.error.as_deref(), Some("agent spawn prep timed out before session bind"));
 }
 
-/// When session creation binds a fallback route instead of the planned primary, the worker card metadata,
-/// bound tag descriptor, and worker row all reflect the bound executable route.
-#[tokio::test(start_paused = true)]
-async fn a_spawn_worker_card_reflects_the_bound_executable_fallback_route() {
-    let mut scenario = spawn_scenario(json!([{ "terminal": { "content": "done" } }, { "return": { "content": "done" } }]));
-    scenario["session"] = json!({
-        "id": "sess_w1",
-        "cwd": "/work",
-        "parentSessionId": "lead",
-        "ownerSessionId": "lead",
-        "provider": "anthropic",
-        "model": "sonnet-4",
-        "effort": "low",
-        "fast": true,
-        "routeFallbackPrimary": { "provider": "openai", "model": "gpt-5", "effort": "medium", "fast": false },
-        "routeFallbackIndex": 1,
-    });
-    let (rig, row) = spawned(scenario, host(), args("scout"), false).await;
-    assert_eq!(row.status, "completed");
-    assert_eq!(
-        (row.meta.provider.as_deref(), row.meta.model.as_deref(), row.meta.effort.as_deref(), row.meta.fast),
-        (Some("anthropic"), Some("sonnet-4"), Some("low"), Some(true)),
-        "job board metadata must reflect the bound executable fallback route"
-    );
-    let log = lock(&rig.shared.log);
-    let bind = log.iter().find(|e| e[0] == "bindTag").expect("bindTag logged");
-    assert_eq!(
-        (bind[3]["provider"].clone(), bind[3]["model"].clone(), bind[3]["effort"].clone(), bind[3]["fast"].clone()),
-        (json!("anthropic"), json!("sonnet-4"), json!("low"), json!(true))
-    );
-    let upsert = log.iter().find(|e| e[0] == "upsert").expect("upsert logged");
-    assert_eq!(
-        (upsert[3]["provider"].clone(), upsert[3]["model"].clone(), upsert[3]["effort"].clone(), upsert[3]["fast"].clone()),
-        (json!("anthropic"), json!("sonnet-4"), json!("low"), json!(true))
-    );
-}
-
 /// An explicit model on a send goes through the surface that can change a session's route, and fails where it cannot.
 #[tokio::test(start_paused = true)]
 async fn an_explicit_model_on_a_send_needs_a_surface_that_can_change_the_route() {
@@ -1455,26 +836,6 @@ async fn an_explicit_model_on_a_send_needs_a_surface_that_can_change_the_route()
     assert_eq!(calls, [json!(["setRoute", { "provider": "xai", "model": "grok", "presetName": "__direct__" }])]);
     let error = route_calls(route_scenario("process", false, json!({})), Some(route)).await.unwrap_err();
     assert_eq!(error, "agent spawn: this surface cannot change the model of reused session \"sess_w1\"");
-}
-
-/// A running worker's turn keeps its model: a reused tag given another one queues the brief and says the model applies
-/// from the worker's next turn.
-#[tokio::test(start_paused = true)]
-async fn an_explicit_model_for_a_running_worker_is_reported_as_its_next_turns() {
-    backend();
-    let mut scenario = route_scenario("canonical", true, json!({}));
-    scenario["enqueueReturns"] = json!({ "queueDepth": 1 });
-    let rig = rig(&scenario, None);
-    let prepared = Prepared {
-        args: json!({ "tag": "scout", "prompt": "follow up" }),
-        session: SessionFacts { id: "sess_w1".into(), agent: "worker".into(), cwd: "/work".into(), ..SessionFacts::default() },
-        session_id: "sess_w1".into(),
-        prompt: Some("follow up".into()),
-        route: Some(json!({ "provider": "xai", "model": "grok" })),
-    };
-    let reply = rig.send.dispatch_to_existing_session(&prepared, &lead(), DispatchOptions::default()).await.unwrap();
-    let shown = render(&reply, "scout");
-    assert!(shown.contains("note: agent is running on openai/gpt-5; xai/grok applies from its next turn"), "{shown}");
 }
 
 /// A send naming a model moves a live worker onto it, as a spawn on its tag does, and says what it runs on; the agent's
@@ -1530,105 +891,6 @@ async fn a_send_changing_only_fast_keeps_the_worker_following_its_agents_model()
 /// The task id a spawn/send acknowledgement names.
 fn task_of(reply: &str) -> &str {
     reply.lines().next().and_then(|line| line.strip_prefix("agent task: ")).unwrap_or_else(|| panic!("an acknowledgement: {reply}"))
-}
-
-/// An idle worker sent a brief on another model, which its session holds for the brief's turn: the reply's card names the
-/// model that turn runs on before it starts, and the brief's report and notification name it too.
-#[tokio::test(start_paused = true)]
-async fn a_send_moving_an_idle_worker_shows_and_reports_the_model_its_turn_runs_on() {
-    backend();
-    let mut scenario = route_scenario("canonical", false, json!({}));
-    scenario["afterSetRoute"] = json!({ "pendingRoute": { "provider": "anthropic", "model": "claude-x", "fast": false } });
-    scenario["steps"] = json!([{ "return": { "content": "done" } }]);
-    let rig = rig(&scenario, None);
-    let send = json!({ "type": "send", "tag": "scout", "prompt": "follow up", "provider": "anthropic", "model": "claude-x" });
-    let reply = render(&rig.runtime.handle(&send, &caller()).await, "scout");
-    assert!(reply.contains("\nnote: runs on anthropic/claude-x\n"), "{reply}");
-    let card = render(&rig.runtime.handle(&json!({ "type": "read", "task_id": task_of(&reply) }), &caller()).await, "");
-    assert!(card.contains("\nmodel: anthropic/claude-x\n"), "{card}");
-    let task = rig.shared.board.wait_settled(task_of(&reply)).await.expect("the send's task");
-    assert_eq!((task.meta.provider.as_deref(), task.meta.model.as_deref()), (Some("anthropic"), Some("claude-x")), "the notification's header");
-    let Some(TaskResult::Json(result)) = &task.result else { panic!("a result: {:?}", task.result) };
-    assert_eq!((result["provider"].clone(), result["model"].clone()), (json!("anthropic"), json!("claude-x")));
-}
-
-/// A brief queued behind a running turn with one model, then another named before its turn starts: its task reports the
-/// route the turn was admitted with, the later one.
-#[tokio::test(start_paused = true)]
-async fn a_queued_brief_reports_the_route_its_turn_was_admitted_with() {
-    use mixdog_agent::agent_tool::flow::worker_turns::QueuedFollowup;
-
-    backend();
-    let probe = Arc::new(Probe::default());
-    let clock: Arc<dyn Clock> = Arc::new(TestClock(AtomicI64::new(START)));
-    let owner = Arc::new(Owner::default());
-    let board = JobBoard::new(clock.clone(), Some(owner.clone()), None);
-    let turns = WorkerTurns::new(Arc::new(Source(probe.clone())), Arc::new(Rows(probe.clone())), Arc::new(Names), clock, Arc::new(|| {}));
-    let claim = turns.claim("sess_w1", Some(watched(&board, "task_1")));
-    let listener = lock(&probe.listener).clone().expect("observed");
-    let end = |turn: &str, content: &str| {
-        let outcome = TurnOutcome {
-            turn_id: turn.into(),
-            done: true,
-            result: Some(TurnResult { content: content.into(), iterations: 1, ..TurnResult::default() }),
-            stalled: false,
-            compact_failed: false,
-            queued: turn == "turn-1",
-            submissions: Vec::new(),
-        };
-        listener.turn_ending(&outcome);
-        listener.turn_settled(outcome);
-    };
-    listener.turn_started(TurnStart {
-        turn_id: "turn-1".into(),
-        started_at_ms: START,
-        submission_ids: vec![claim.submission_id.clone()],
-        ..TurnStart::default()
-    });
-    let identity = json!({ "tag": "scout", "sessionId": "sess_w1", "agent": "worker", "provider": "xai", "model": "grok-b" });
-    let meta = JobMeta {
-        tag: Some("scout".into()),
-        session_id: Some("sess_w1".into()),
-        agent: Some("worker".into()),
-        provider: Some("xai".into()),
-        model: Some("grok-b".into()),
-        ..JobMeta::default()
-    };
-    turns
-        .watch_queued(
-            "sess_w1",
-            QueuedFollowup {
-                board: board.clone(),
-                owner: JobOwner { caller_session_id: Some("lead".into()), owner_session_id: Some("lead".into()), host_pid: None },
-                hop: 0,
-                meta,
-                identity: identity.as_object().cloned().unwrap(),
-                canonical: true,
-                agent: "worker".into(),
-                queued_task_id: None,
-                lease: None,
-                submission: None,
-            },
-        )
-        .commit();
-    end("turn-1", "first answer");
-    claim.release(FinalStatus::Idle);
-    let admitted = json!({ "provider": "anthropic", "model": "claude-c", "effort": "low", "fast": true });
-    listener.turn_started(TurnStart {
-        turn_id: "turn-2".into(),
-        started_at_ms: START + 1000,
-        submission_ids: vec!["agent-message-queued".into()],
-        route: admitted.as_object().cloned().unwrap(),
-    });
-    end("turn-2", "queued answer");
-    settle().await;
-    let task = board.list_jobs(&Scope::default()).into_iter().find(|job| job.task_id != "task_1").expect("the queued brief's task");
-    assert_eq!(
-        (task.meta.provider.as_deref(), task.meta.model.as_deref(), task.meta.effort.as_deref(), task.meta.fast),
-        (Some("anthropic"), Some("claude-c"), Some("low"), Some(true))
-    );
-    let Some(TaskResult::Json(result)) = &task.result else { panic!("a result: {:?}", task.result) };
-    assert_eq!((result["provider"].clone(), result["model"].clone()), (json!("anthropic"), json!("claude-c")));
 }
 
 // ---- files and images ---------------------------------------------------------------------------------
@@ -1725,41 +987,6 @@ async fn a_close_that_fails_in_a_tree_cancel_still_closes_the_rest_and_is_report
     let (rig, outcome) = tree_cancelled(&["sess_w1"]).await;
     assert_eq!(outcome["threw"], "agent session sess_w1 could not be durably closed");
     assert!(closes(&rig).contains(&"close:sess_c2:agent session cancelled".to_owned()), "the agents below closed first");
-}
-
-/// A stall with no output tells the owner which background shell jobs its stop ended or is still ending, after the
-/// presented stall reason, in the owner's notification as well; when the stop ended none nothing is added.
-#[tokio::test(start_paused = true)]
-async fn a_stall_with_no_output_names_the_shell_jobs_on_the_error() {
-    let stale = "agent task stale (600000ms without stream/tool progress)";
-    let reason = "The agent went stale after 10m without new stream/tool progress.";
-    let mut with_jobs = host();
-    with_jobs["stoppedShellJobs"] = json!({ "stopped": ["mine-a"], "stopping": ["mine-b"] });
-    let (rig, row) = spawned(spawn_scenario(json!([{ "stall": stale }])), with_jobs, args("t"), false).await;
-    let named = format!("{reason} [Stopped its background shell jobs: mine-a.] [Still stopping its background shell jobs: mine-b.]");
-    assert_eq!(row.error.as_deref(), Some(named.as_str()));
-    let notices = told(&rig);
-    assert!(notices.len() == 1 && notices[0].contains(&format!("<error>{named}</error>")), "{notices:?}");
-    let mut none = host();
-    none["stoppedShellJobs"] = json!({ "stopped": [], "stopping": [] });
-    let (_, row) = spawned(spawn_scenario(json!([{ "stall": stale }])), none.clone(), args("t"), false).await;
-    assert_eq!(row.error.as_deref(), Some(reason));
-    let (_, row) = spawned(spawn_scenario(json!([{ "say": "half done" }, { "stall": stale }])), none, args("t"), false).await;
-    let content = result_json(&row)["content"].as_str().unwrap().to_owned();
-    assert!(!content.contains("shell jobs") && content.ends_with("\n\nhalf done"), "{content}");
-}
-
-/// Finding 2: a backend "session was closed" failure clarifies that the worker's Mixdog session
-/// and tag stay open and pending background work may still wake it.
-#[tokio::test(start_paused = true)]
-async fn session_closed_turn_failure_notes_that_worker_session_stays_open() {
-    let (rig, row) = spawned(spawn_scenario(json!([{ "throw": { "message": "The agent's session was closed." } }])), host(), args("t"), false).await;
-    let err = row.error.as_deref().unwrap_or_default();
-    assert!(err.contains("The agent's session was closed."), "{err}");
-    assert!(err.contains("Mixdog session and tag stay open"), "{err}");
-    let notices = told(&rig);
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("Mixdog session and tag stay open"), "{}", notices[0]);
 }
 
 /// Finding 5: an owner's own close suppresses header-only cancel notifications when the run

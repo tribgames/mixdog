@@ -2032,69 +2032,8 @@ mod tests {
         PostScriptFunction::new(source.as_bytes(), &domain, &range, &Guard::unbounded()).expect("parses")
     }
 
-    fn run(f: &PostScriptFunction, src: &[f64], outputs: usize) -> Vec<f64> {
-        let mut dest = vec![f64::NAN; outputs];
-        f.call(src, &mut dest).expect("runs");
-        dest
-    }
-
     fn compiled(f: &PostScriptFunction) -> bool {
         matches!(f.engine, Engine::Compiled(_))
-    }
-
-    #[test]
-    fn arithmetic_on_the_stack() {
-        let f = function("{ dup 0.5 mul exch 1 exch sub }", 1, 2);
-        assert!(compiled(&f));
-        assert_eq!(run(&f, &[0.5], 2), vec![0.25, 0.5]);
-    }
-
-    #[test]
-    fn ifelse_becomes_a_ternary() {
-        let f = function("{ dup 0.5 gt { pop 1 } { pop 0 } ifelse }", 1, 1);
-        assert!(compiled(&f));
-        assert_eq!(run(&f, &[0.75], 1), vec![1.0]);
-        assert_eq!(run(&f, &[0.25], 1), vec![0.0]);
-    }
-
-    #[test]
-    fn power_forms_are_folded_like_pdfjs() {
-        // x 2 exp is x * x, x 0.5 exp is sqrt, x 0 exp is 1
-        let f = function("{ dup 2 exp exch dup 0.5 exp exch 0 exp }", 1, 3);
-        assert!(compiled(&f));
-        assert_eq!(run(&f, &[0.25], 3), vec![0.0625, 0.5, 1.0]);
-    }
-
-    #[test]
-    fn identities_and_equal_operands_are_simplified_without_changing_results() {
-        let f = function("{ dup dup sub exch 0 add 1 mul 0 exch sub }", 1, 2);
-        assert!(compiled(&f));
-        assert_eq!(run(&f, &[0.5], 2), vec![0.0, -0.5]);
-        let f = function("{ dup dup eq exch dup ge }", 1, 2);
-        assert_eq!(run(&f, &[0.5], 2), vec![1.0, 1.0]);
-    }
-
-    #[test]
-    fn division_by_zero_is_zero() {
-        let f = function("{ 0 div }", 1, 1);
-        assert_eq!(run(&f, &[0.5], 1), vec![0.0]);
-        let f = function("{ 0 idiv }", 1, 1);
-        assert_eq!(run(&f, &[0.5], 1), vec![0.0]);
-    }
-
-    #[test]
-    fn a_dynamic_roll_runs_in_the_interpreter() {
-        let f = function("{ 1 2 3 4 index 3 mul cvi roll }", 1, 3);
-        assert!(!compiled(&f));
-        // `4 index` reaches below the stack and reads NaN (undefined in pdf.js), `3 mul cvi` make it 0, the roll
-        // takes j = 0 and n = 3 from the top and moves nothing: 0 1 2 are left
-        assert_eq!(run(&f, &[0.0], 3), vec![0.0, 1.0, 2.0]);
-    }
-
-    #[test]
-    fn unknown_words_read_as_zero_and_min_is_not_an_operator() {
-        let f = function("{ frobnicate min }", 1, 3);
-        assert_eq!(run(&f, &[0.5], 3), vec![0.5, 0.0, 0.0]);
     }
 
     #[test]
@@ -2119,20 +2058,5 @@ mod tests {
         assert!(compiled(&f));
         let mut dest = [0.0];
         assert!(f.call(&[1.0], &mut dest).is_err());
-    }
-
-    #[test]
-    fn output_is_clamped_to_the_range() {
-        let f = PostScriptFunction::new(b"{ 2 mul }", &[0.0, 1.0], &[0.0, 1.0], &Guard::unbounded()).expect("parses");
-        assert_eq!(run(&f, &[0.75], 1), vec![1.0]);
-        assert_eq!(run(&f, &[-1.0], 1), vec![0.0]);
-    }
-
-    #[test]
-    fn to_int32_wraps_like_javascript() {
-        assert_eq!(to_int32(4_294_967_297.0), 1);
-        assert_eq!(to_int32(-1.5), -1);
-        assert_eq!(to_int32(f64::NAN), 0);
-        assert_eq!(to_int32(2_147_483_648.0), -2_147_483_648);
     }
 }

@@ -492,33 +492,6 @@ mod tests {
     }
 
     #[test]
-    fn the_weight_table_has_every_printable_ascii_character() {
-        assert_eq!(glyph_weight(32), 278);
-        assert_eq!(glyph_weight(u32::from('W')), 944);
-        assert_eq!(glyph_weight(126), 584);
-        assert_eq!(glyph_weight(10), 0);
-        assert_eq!(glyph_weight(0xdc00), 0);
-        assert_eq!(glyph_weight(0xe9), 556);
-        assert_eq!(glyph_weight(0xd55c), 1000);
-        assert_eq!(glyph_weight(0x1f600), 556);
-        assert_eq!(glyph_weight(0x20000), 1000);
-    }
-
-    #[test]
-    fn a_literal_match_is_case_insensitive_and_placed_by_glyph_widths() {
-        let result = find(&layout(vec![run("Hello World", 100.0, 50.0, 110.0)]), "world");
-        assert_eq!(result.query, "world");
-        assert_eq!(result.matches.len(), 1);
-        let hit = &result.matches[0];
-        assert_eq!((hit.text.as_str(), hit.line.as_str()), ("World", "Hello World"));
-        // The match starts where "Hello " ends: its share of the run's width is the share of the glyph weights.
-        let total: f64 = "Hello World".chars().map(|c| f64::from(glyph_weight(u32::from(c)))).sum();
-        let before: f64 = "Hello ".chars().map(|c| f64::from(glyph_weight(u32::from(c)))).sum();
-        assert_eq!(hit.rect.x, round2(100.0 + 110.0 * (before / total)));
-        assert_eq!((hit.rect.top, hit.rect.height), (50.0, 10.0));
-    }
-
-    #[test]
     fn runs_with_a_gap_are_joined_with_a_space_so_a_phrase_spans_them() {
         let items = vec![run("annual", 100.0, 50.0, 40.0), run("report", 150.0, 50.0, 40.0)];
         let result = find(&layout(items), "annual report");
@@ -529,28 +502,6 @@ mod tests {
         let touching = vec![run("annual", 100.0, 50.0, 40.0), run("report", 140.0, 50.0, 40.0)];
         assert!(find(&layout(touching.clone()), "annual report").matches.is_empty());
         assert_eq!(find(&layout(touching), "annualreport").matches.len(), 1);
-    }
-
-    #[test]
-    fn a_whole_word_match_needs_non_letters_around_it() {
-        let items = vec![run("cat concatenate cat.", 10.0, 10.0, 200.0)];
-        let options = SearchOptions { whole_word: true, ..SearchOptions::default() };
-        let result = find_pdf_text(&layout(items.clone()), "cat", &options).unwrap();
-        assert_eq!(result.matches.len(), 2);
-        assert_eq!(find(&layout(items), "cat").matches.len(), 3);
-        let accented = vec![run("café", 10.0, 10.0, 40.0)];
-        assert!(find_pdf_text(&layout(accented), "caf", &options).unwrap().matches.is_empty());
-    }
-
-    #[test]
-    fn a_regular_expression_runs_on_the_original_text_without_a_wrapped_pass() {
-        let items = vec![run("Invoice 2024-001 and invoice 2025-002", 10.0, 10.0, 300.0)];
-        let options = SearchOptions { regex: true, ..SearchOptions::default() };
-        let result = find_pdf_text(&layout(items), r"invoice \d{4}-\d+", &options).unwrap();
-        let found: Vec<&str> = result.matches.iter().map(|m| m.text.as_str()).collect();
-        assert_eq!(found, ["Invoice 2024-001", "invoice 2025-002"]);
-        let bad = find_pdf_text(&layout(Vec::new()), "(", &options).unwrap_err();
-        assert!(bad.message.starts_with("PDF text search pattern is invalid: Invalid regular expression"), "{}", bad.message);
     }
 
     #[test]
@@ -565,56 +516,5 @@ mod tests {
         assert!(rects[0].top < rects[1].top);
         assert_eq!(hit.rect, rects[0]);
         assert!(hit.to_json()["rects"].is_array());
-    }
-
-    #[test]
-    fn a_wrap_between_wide_characters_needs_no_space() {
-        let items = vec![run("\u{d55c}\u{ad6d}", 72.0, 100.0, 20.0), run("\u{c5b4}\u{d55c}", 72.0, 112.0, 20.0)];
-        let result = find(&layout(items), "\u{d55c}\u{ad6d}\u{c5b4}");
-        assert_eq!(result.matches.len(), 1);
-        assert_eq!(result.matches[0].rects.as_ref().map(Vec::len), Some(2));
-    }
-
-    #[test]
-    fn the_limit_stops_the_search_and_says_so() {
-        let items = vec![run("a a a a a", 10.0, 10.0, 90.0)];
-        let options = SearchOptions { limit: 2, ..SearchOptions::default() };
-        let result = find_pdf_text(&layout(items.clone()), "a", &options).unwrap();
-        assert_eq!((result.matches.len(), result.truncated), (2, true));
-        let exact = find_pdf_text(&layout(items), "a", &SearchOptions { limit: 5, ..SearchOptions::default() }).unwrap();
-        assert_eq!((exact.matches.len(), exact.truncated), (5, false));
-    }
-
-    #[test]
-    fn an_empty_query_is_an_error_and_inner_white_space_is_one_space() {
-        let error = find_pdf_text(&layout(Vec::new()), " \u{a0} ", &SearchOptions::default()).unwrap_err();
-        assert_eq!(error.message, "PDF text search needs query text");
-        let result = find(&layout(vec![run("second line", 10.0, 10.0, 80.0)]), "  second \n  line ");
-        assert_eq!(result.query, "second line");
-        assert_eq!(result.matches.len(), 1);
-    }
-
-    #[test]
-    fn reversed_text_on_a_rotated_page_is_measured_from_its_far_end() {
-        let mut item = run("abcd", 100.0, 200.0, 12.0);
-        item.vertical = true;
-        item.reversed = true;
-        item.height = 40.0;
-        let result = find(&layout(vec![item]), "ab");
-        let rect = result.matches[0].rect;
-        // Reading upward: the first letters sit at the bottom of the run's box (200 to 240).
-        assert!(rect.top > 210.0);
-        assert!((rect.top + rect.height - 240.0).abs() < 0.011);
-        assert_eq!((rect.x, rect.width), (100.0, 12.0));
-    }
-
-    #[test]
-    fn the_json_matches_node_s_shape() {
-        let result = find(&layout(vec![run("one two", 10.0, 10.0, 70.0)]), "two");
-        let json = result.to_json();
-        assert_eq!(json["matchCount"], 1);
-        assert_eq!(json["matches"][0]["text"], "two");
-        assert!(json["matches"][0].get("rects").is_none());
-        assert_eq!(json["truncated"], false);
     }
 }

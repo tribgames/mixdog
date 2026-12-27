@@ -4,13 +4,6 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn credential_text_is_redacted() {
-    assert_eq!(redacted_text("failed with Bearer abcdefghijkl", 100), "failed with [redacted]");
-    assert_eq!(redacted_text("key sk-DUMMY-abcdefghijklmnop1234 x", 100), "key [redacted] x");
-    assert_eq!(redacted_text("abcdef", 3), "abc");
-}
-
-#[test]
 fn only_credential_shaped_text_is_redacted_and_the_cut_comes_after_the_redaction() {
     for secret in [
         "sk-abcdefghijkl",

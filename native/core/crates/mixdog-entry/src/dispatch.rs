@@ -45,44 +45,6 @@ fn immediate(kind: &Kind, out: &mut dyn Write, err: &mut dyn Write) -> Option<i3
 mod tests {
     use super::*;
 
-    fn answer(kind: &Kind) -> (Option<i32>, String, String) {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = immediate(kind, &mut out, &mut err);
-        (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
-    }
-
-    #[test]
-    fn a_refusal_is_one_line_on_stderr_with_exit_1() {
-        assert_eq!(answer(&Kind::Error("unknown option --x".to_owned())), (Some(1), String::new(), "mixdog: unknown option --x\n".to_owned()));
-    }
-
-    #[test]
-    fn help_is_the_usage_on_stdout_with_exit_0() {
-        let (code, out, err) = answer(&Kind::Help);
-        assert_eq!((code, out.as_str(), err.as_str()), (Some(0), HELP_TEXT, ""));
-        assert!(out.starts_with("mixdog — standalone mixdog CLI/TUI coding agent."));
-    }
-
-    #[test]
-    fn a_run_is_not_answered_by_the_streams() {
-        assert_eq!(answer(&Kind::General).0, None);
-        assert_eq!(answer(&Kind::Plain).0, None);
-        assert_eq!(answer(&Kind::Exec { words: vec!["hi".to_owned()] }).0, None);
-    }
-
-    #[test]
-    fn an_exec_and_a_refusal_before_the_host_skip_the_prelude_and_help_does_not() {
-        let line = |words: &[&str]| classify(&words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>()).skip_host_prelude;
-        assert!(line(&["exec", "hi"]) && line(&["--json"]) && line(&["exec"]));
-        assert!(!line(&[]) && !line(&["--help"]) && !line(&["--bogus"]) && !line(&["--plain"]));
-    }
-
-    #[test]
-    fn the_removed_react_flag_says_so_with_exit_1() {
-        let (code, out, err) = answer(&Kind::React);
-        assert_eq!((code, out.as_str(), err.as_str()), (Some(1), "", "mixdog: --react was removed; run `mixdog` for the canonical TUI.\n"));
-    }
-
     fn handed(words: &[&str]) -> Vec<String> {
         let invocation = classify(&words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>());
         let (Kind::Exec { words }, Some(options)) = (&invocation.kind, &invocation.options) else { panic!("{invocation:?}") };

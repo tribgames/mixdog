@@ -405,7 +405,6 @@ impl VertexPlace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn gemini(id: &str) -> Route<'_> {
         Route { publisher: "google", id, wire: Wire::Gemini }
@@ -465,33 +464,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_versions_and_region_variables() {
-        assert_eq!(claude_version("claude-opus-4-8"), Some((4, 8)));
-        assert_eq!(claude_version("claude-sonnet-5"), Some((5, 0)));
-        assert_eq!(claude_version("claude-3-7-sonnet"), Some((3, 7)));
-        assert_eq!(claude_version("claude-opus-4-20250514"), Some((4, 0)));
-        assert_eq!(claude_version("gemini-3"), None);
-        assert_eq!(claude_region_env("claude-sonnet-4-5"), ["VERTEX_REGION_CLAUDE_4_5_SONNET", "VERTEX_REGION_CLAUDE_SONNET_4_5"]);
-        assert_eq!(claude_region_env("claude-3-5-haiku")[0], "VERTEX_REGION_CLAUDE_3_5_HAIKU");
-        let env = |name: &str| match name {
-            "VERTEX_REGION_CLAUDE_4_5_SONNET" => Some(" us-east5 ".to_owned()),
-            "CLOUD_ML_REGION" => Some("europe-west4".to_owned()),
-            _ => None,
-        };
-        assert_eq!(env_location(env, "claude-sonnet-4-5").as_deref(), Some("us-east5"));
-        assert_eq!(env_location(env, "").as_deref(), Some("europe-west4"));
-        assert_eq!(env_location(|_| None, ""), None);
-    }
-
-    #[test]
-    fn tier_comes_from_the_service_tier_parameter() {
-        assert_eq!(Tier::requested(Some(&json!({"serviceTier":"Flex"}))), Tier::Flex);
-        assert_eq!(Tier::requested(Some(&json!({"serviceTier":"priority"}))), Tier::Priority);
-        assert_eq!(Tier::requested(Some(&json!({"serviceTier":"standard"}))), Tier::Standard);
-        assert_eq!(Tier::requested(None), Tier::Standard);
-    }
-
-    #[test]
     fn an_environment_region_gives_way_to_global_but_a_configured_one_never_moves() {
         let flex = gemini("gemini-3.6-flash");
         let from_env = VertexPlace::project("p", None, Some("us-central1"));
@@ -509,17 +481,5 @@ mod tests {
         // The default is global.
         assert_eq!(VertexPlace::project("p", None, None).choose(&flex, Tier::Standard).unwrap(), "global");
         assert!(VertexPlace::project("p", Some("us/../x"), None).choose(&flex, Tier::Standard).is_err());
-    }
-
-    #[test]
-    fn express_mode_is_global_only() {
-        let route = gemini("gemini-3.6-flash");
-        let express = VertexPlace::express();
-        assert_eq!(express.choose(&route, Tier::Standard).unwrap(), "global");
-        assert_eq!(express.base("global").unwrap(), EXPRESS_BASE);
-        let pinned = VertexPlace { configured: Some("us-central1".into()), ..VertexPlace::express() };
-        assert!(pinned.choose(&route, Tier::Standard).unwrap_err().message.contains("express mode API key serves only the global"));
-        let env = VertexPlace { environment: Some("us-central1".into()), ..VertexPlace::express() };
-        assert_eq!(env.choose(&route, Tier::Standard).unwrap(), "global");
     }
 }

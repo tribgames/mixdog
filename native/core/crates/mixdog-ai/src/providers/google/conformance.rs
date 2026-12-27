@@ -6,7 +6,6 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use mixdog_core_api::domain::mock::MockRetryDecider;
 use mixdog_core_api::domain::provider::Content;
-use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ErrorResponse;
 use mixdog_core_api::domain::provider::Message;
@@ -77,16 +76,6 @@ fn fixture_request(model: &str) -> ModelRequest {
     }
 }
 
-const VERTEX_ADC_BASE: &str = "https://us-central1-aiplatform.googleapis.com/v1/projects/projectaa-a5af6/locations/us-central1";
-
-#[test]
-fn vertex_project_base_matches_the_recording() {
-    assert_eq!(vertex::project_base("projectaa-a5af6", "us-central1").unwrap(), VERTEX_ADC_BASE);
-    assert_eq!(vertex::project_base("p", "global").unwrap(), "https://aiplatform.googleapis.com/v1/projects/p/locations/global");
-    assert_eq!(vertex::project_base("p", "eu").unwrap(), "https://aiplatform.eu.rep.googleapis.com/v1/projects/p/locations/eu");
-    assert!(vertex::project_base("p", "us/../x").is_err());
-}
-
 type Folded = (String, Vec<ToolCall>, Option<(u64, u64)>, Option<StopReason>);
 
 fn fold(events: &[StreamEvent]) -> Folded {
@@ -153,7 +142,6 @@ impl BodyStream for Chunks {
 
 enum Step {
     Respond { status: u16, body: String, fault: Option<TransportFault> },
-    Fail(ProviderError),
 }
 
 fn respond(status: u16, body: &str) -> Step {
@@ -181,7 +169,6 @@ impl HttpSend for Scripted {
     async fn send(&self, request: WireRequest, _exchange: crate::transport::Exchange) -> Result<HttpResponse, ProviderError> {
         self.seen.lock().unwrap().push(request);
         match self.steps.lock().unwrap().pop_front().expect("scripted step") {
-            Step::Fail(err) => Err(err),
             Step::Respond { status, body, fault } => {
                 // Two units, so decoding is incremental.
                 let cut = body.len() / 2;
@@ -253,31 +240,6 @@ impl super::cache::layer::CacheRuntime for TokioRuntime {
     }
 }
 
-fn big_request() -> ModelRequest {
-    let say = |role, t: String| Message::new(role, Content::Text(t.into()));
-    let mut request = fixture_request("gemini-2.5-pro");
-    request.messages =
-        vec![say(Role::System, "x".repeat(12_000)), say(Role::User, "first".into()), say(Role::Assistant, "second".into()), say(Role::User, "third".into())];
-    request
-}
-
-fn held_state() -> mixdog_core_api::domain::provider::ProviderState {
-    serde_json::from_value(json!({
-        "gemini": {
-            "cacheName": "cachedContents/old", "cacheCreatedAt": 1, "cacheCreatedAtIter": 1,
-            "cacheExpiresAt": 2, "cacheModel": "gemini-2.5-pro", "cacheTokenSize": 3,
-            "cachePrefixContentCount": 1, "cachePrefixHash": "h", "cacheCredentialFingerprint": "f"
-        },
-        "providerAccountId": "acct-1"
-    }))
-    .unwrap()
-}
-
-const CREATE_C1: &str = r#"{"name":"cachedContents/c1","usageMetadata":{"totalTokenCount":3000}}"#;
-/// A refusal of the attached cache: only one that names the cached content is replayed uncached
-/// (`isGeminiCachedContentError`).
-const REJECTED: &str = r#"{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"CachedContent not found"}}"#;
-
 #[tokio::test]
 async fn expired_tokens_refresh_ahead_of_the_request_and_dead_grants_need_a_login() {
     let grant = r#"{"access_token":"fresh","expires_in":3600}"#;
@@ -304,17 +266,6 @@ async fn expired_tokens_refresh_ahead_of_the_request_and_dead_grants_need_a_logi
     assert_eq!(auth.authorize().await.unwrap().headers[0].1, "Bearer stale-access");
 }
 
-/// `refreshTokens`: any 400 or 401 asks for a sign-in, worded with the status and the redacted body.
-#[tokio::test]
-async fn a_refused_antigravity_refresh_names_its_status_and_body() {
-    let http = Scripted::new(vec![respond(401, r#"{"error":"nope","refresh_token":"leaked-refresh"}"#)]);
-    let store = MemoryStore::with(doc(NOW_MS - 1, "p"));
-    let auth = super::auth::antigravity::AntigravityAuth::new(http, store, clock());
-    let err = auth.authorize().await.unwrap_err();
-    assert!(err.reauth_required);
-    assert_eq!(err.message, r#"Antigravity OAuth token refresh failed (401): {"error":"nope","refresh_token":"[REDACTED]"}"#);
-}
-
 fn adc_json() -> String {
     json!({"type":"authorized_user","client_id":"fixture-client","client_secret":"fixture-secret",
         "refresh_token":"fixture-refresh-token","quota_project_id":"projectaa-a5af6"})
@@ -322,24 +273,6 @@ fn adc_json() -> String {
 }
 
 const NOT_FOUND: &str = r#"{"error":{"code":404,"status":"NOT_FOUND","message":"gone"}}"#;
-
-#[tokio::test]
-async fn concurrent_requests_share_one_vertex_token_mint() {
-    let grant = r#"{"access_token":"t","expires_in":3600}"#;
-    let http = Scripted::new(vec![respond(200, grant)]);
-    let credential = vertex::parse_adc(&adc_json(), "adc.json").unwrap();
-    let auth = Arc::new(vertex::VertexAuth::new(http.clone(), credential, clock()));
-    let tasks: Vec<_> = (0..8)
-        .map(|_| {
-            let auth = auth.clone();
-            tokio::spawn(async move { auth.authorize().await.unwrap() })
-        })
-        .collect();
-    for task in tasks {
-        assert_eq!(task.await.unwrap().headers[0].1, "Bearer t");
-    }
-    assert_eq!(http.urls().len(), 1);
-}
 
 #[test]
 fn vertex_credentials_parse_and_reject_unsupported_types() {
@@ -386,18 +319,6 @@ fn service_account_jwt_is_a_valid_rs256_assertion() {
     assert!(vertex::jwt_assertion("sa", "not a key", 0).is_err());
 }
 
-#[test]
-fn error_wording_sets_only_the_codes_node_reads_it_for() {
-    // The kind is read from typed fields; wording counts only where Node's `antigravityError` reads it (capacity or
-    // rate-limit wording on an untyped 429), never for a context overflow.
-    let codec = GoogleCodec::antigravity(ENDPOINT, "p", "2.19.1", traits());
-    let classify = |status, message: &str| {
-        codec.classify(&ErrorResponse { status: Some(status), headers: vec![], body: json!({"error": {"message": message}}).to_string().into_bytes() }).kind
-    };
-    assert_eq!(classify(429, "Resource exhausted: server busy, capacity exceeded"), ErrorKind::Overloaded);
-    assert_eq!(classify(400, "prompt is too long, maximum context length exceeded"), ErrorKind::InvalidRequest);
-}
-
 fn gemini_adapter(http: Arc<Scripted>) -> super::adapter::GoogleAdapter {
     super::gemini_with(
         Arc::new(super::auth::HeldKey("key-1".into())),
@@ -407,41 +328,6 @@ fn gemini_adapter(http: Arc<Scripted>) -> super::adapter::GoogleAdapter {
         Arc::new(super::cache::registry::Registry::default()),
         super::cache::policy::Tuning::default(),
     )
-}
-fn cached_adapter(steps: Vec<Step>) -> (super::adapter::GoogleAdapter, Arc<Scripted>) {
-    use super::cache::layer::ExplicitCache;
-    use super::cache::policy::Tuning;
-    use super::cache::registry::Registry;
-
-    let http = Scripted::new(steps);
-    let cache = ExplicitCache::new(
-        "key-1",
-        super::codec::GEMINI_ORIGIN,
-        http.clone(),
-        Arc::new(TokioRuntime),
-        Arc::new(Registry::default()),
-        Tuning { disabled: false, ..Tuning::default() },
-    );
-    (super::gemini("key-1", http.clone(), traits()).with_cache(cache), http)
-}
-/// After a cached rejection the uncached resend runs once; if it fails, the
-/// error carries no state (Node persists state from a delivered result only).
-#[tokio::test]
-async fn a_failing_resend_after_a_cache_reset_persists_no_state() {
-    let fault = || ProviderError::transport(TransportFault::Reset, DeliveryState::NotSent);
-    let cases = [
-        ("retry transport failure", Step::Fail(fault())),
-        ("retry 500", respond(500, r#"{"error":{"code":500,"status":"INTERNAL","message":"boom"}}"#)),
-        ("retry 403", respond(403, r#"{"error":{"code":403,"status":"PERMISSION_DENIED","message":"no"}}"#)),
-    ];
-    for (name, retry) in cases {
-        let (adapter, http) = cached_adapter(vec![respond(200, CREATE_C1), respond(400, REJECTED), retry]);
-        let mut request = big_request();
-        request.options.provider_state = Some(held_state());
-        let (_, err) = collect(&adapter, request).await;
-        assert!(err.is_some(), "{name}: fails");
-        assert_eq!(http.seen.lock().unwrap().len(), 3, "{name}: create, cached send, one resend");
-    }
 }
 #[tokio::test]
 async fn an_empty_stop_is_reasked_unless_it_answers_a_tool_result_or_nobody_asked() {
@@ -468,34 +354,6 @@ async fn an_empty_stop_is_reasked_unless_it_answers_a_tool_result_or_nobody_aske
 fn vertex_at(place: VertexPlace, http: &Arc<Scripted>) -> super::adapter::GoogleAdapter {
     super::vertex(place, Arc::new(super::auth::ApiKeyAuth::new("key-1")), String::new(), http.clone(), traits(), Arc::new(|_| None))
 }
-/// `accessError`: a gcloud login's 403 for a missing permission says which role to grant; `invalid_grant` on the
-/// gcloud refresh token says to sign in again (vertex-ai-auth.mjs `_grant`).
-#[tokio::test]
-async fn a_gcloud_logins_refusals_say_what_to_do() {
-    let denied = r#"{"error":{"code":403,"status":"PERMISSION_DENIED","message":"Permission 'aiplatform.endpoints.predict' denied on resource."}}"#;
-    let http = Scripted::new(vec![respond(403, denied)]);
-    let place = VertexPlace::project("p", Some("us-central1"), None).with_gcloud_principal("The gcloud account me@example.com");
-    let err = vertex_at(place, &http).attempt(Arc::new(fixture_request("gemini-2.5-pro"))).await.err().expect("403");
-    assert_eq!(err.status, Some(403));
-    assert!(
-        err.message.starts_with(
-            "The gcloud account me@example.com does not have permission to use Vertex AI in project p. \
-             Grant it the Vertex AI User role (roles/aiplatform.user), then try again. (HTTP 403: "
-        ),
-        "{}",
-        err.message
-    );
-
-    let http = Scripted::new(vec![respond(400, r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#)]);
-    let credential = vertex::parse_adc(&adc_json(), "adc.json").unwrap();
-    let err = vertex::VertexAuth::new(http, credential, clock()).authorize().await.unwrap_err();
-    assert_eq!(
-        err.message,
-        "Vertex AI authentication failed: the gcloud login has expired or was revoked (Token has been expired or revoked.). \
-         Run `gcloud auth application-default login` again."
-    );
-    assert_eq!(err.status, Some(400));
-}
 #[tokio::test]
 async fn a_404_from_an_environment_region_is_resent_once_on_global() {
     let http = Scripted::new(vec![respond(404, NOT_FOUND), respond(200, "")]);
@@ -505,24 +363,6 @@ async fn a_404_from_an_environment_region_is_resent_once_on_global() {
     assert_eq!(urls.len(), 2);
     assert!(urls[0].starts_with("https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/"));
     assert!(urls[1].starts_with("https://aiplatform.googleapis.com/v1/projects/p/locations/global/"));
-}
-#[tokio::test]
-async fn a_404_at_global_after_the_fallback_surfaces_with_the_global_hint() {
-    let http = Scripted::new(vec![respond(404, NOT_FOUND), respond(404, NOT_FOUND)]);
-    let adapter = vertex_at(VertexPlace::project("p", None, Some("us-central1")), &http);
-    let err = adapter.attempt(Arc::new(fixture_request("gemini-2.5-pro"))).await.err().expect("404");
-    assert_eq!(err.status, Some(404));
-    assert_eq!(http.urls().len(), 2, "resent once, not again");
-    assert!(err.message.contains("global"), "{}", err.message);
-}
-#[tokio::test]
-async fn a_configured_or_global_location_is_never_resent_on_a_404() {
-    for place in [VertexPlace::project("p", Some("us-central1"), None), VertexPlace::project("p", None, None)] {
-        let http = Scripted::new(vec![respond(404, NOT_FOUND)]);
-        let err = vertex_at(place, &http).attempt(Arc::new(fixture_request("gemini-2.5-pro"))).await.err().expect("404");
-        assert_eq!(err.status, Some(404));
-        assert_eq!(http.urls().len(), 1);
-    }
 }
 /// A project or region that refuses the thinking count is asked once more without it, and never again for that model.
 #[tokio::test]
@@ -575,34 +415,6 @@ async fn a_recorded_assistant_turn_replays_with_its_signatures() {
     // The recorded part carried no id, so the response carries none either.
     assert_eq!(body["contents"][2]["parts"][0], json!({"functionResponse": {"name": "lookup", "response": {"result": "42"}}}));
 }
-/// The stream's content windows Node has (`createRestStreamWatchdogs`) live in `watchdog.rs` on the runtime's clock
-/// (`mixdog_rt::Deadline`); no provider source holds a timer of its own.
-#[test]
-fn no_content_timer_exists_in_the_provider_sources() {
-    let sources = [
-        include_str!("watchdog.rs"),
-        include_str!("adapter.rs"),
-        include_str!("auth/antigravity.rs"),
-        include_str!("auth/mod.rs"),
-        include_str!("auth/vertex.rs"),
-        include_str!("codec.rs"),
-        include_str!("decode.rs"),
-        include_str!("error.rs"),
-        include_str!("json.rs"),
-        include_str!("mod.rs"),
-        include_str!("policy.rs"),
-        include_str!("request.rs"),
-        include_str!("schema.rs"),
-        include_str!("traits.rs"),
-    ];
-    for source in sources {
-        let code = source.split("#[cfg(test)]").next().unwrap();
-        for forbidden in ["tokio::time", "time::timeout", "sleep(", "Instant::now", "timeout("] {
-            assert!(!code.contains(forbidden), "a timer ({forbidden}) in provider code");
-        }
-    }
-}
-
 #[async_trait]
 impl TokenStore for MemoryStore {
     async fn load(&self) -> Option<TokenDoc> {

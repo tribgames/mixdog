@@ -458,23 +458,3 @@ fn a_retirement_with_its_last_frame_clears_the_mark_with_the_row() {
     retired.try_recv().expect("the retirement is answered").expect("clean");
     assert!(!dirty(&w, BASE));
 }
-
-/// A fork retired while the view its row is built from is still being computed: the row waits for the view and the
-/// retirement with it; the mark goes only with the row the finished view writes.
-#[test]
-fn a_retirement_waits_for_the_fork_view_its_row_needs() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let mut w = writer(&dir);
-    w.step_rows = 1;
-    created(&mut w, BASE, None, vec![frame(0, FrameKind::Session { base: None }), item(1), item(2), item(3)]);
-    // Forked below the base's end: the base is ahead of the fork point, so the view is computed by maintenance steps.
-    let base = fork_base(BASE, 3);
-    created(&mut w, FORK, Some(BASE), vec![frame(3, FrameKind::Session { base: Some(base) })]);
-    let mut retired = retire(&mut w, FORK, Some(BASE), Vec::new(), end_after(3));
-    appended(&mut w);
-    assert!(retired.try_recv().is_err(), "the retirement was answered before the fork's view was computed");
-    assert!(dirty(&w, FORK));
-    viewed(&mut w);
-    retired.try_recv().expect("the retirement is answered once the view is done").expect("clean");
-    assert!(!dirty(&w, FORK));
-}

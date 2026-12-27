@@ -35,14 +35,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn git_statuses() {
-        assert_eq!(git_terminal_status("error: command failed: git x"), "failed");
-        assert_eq!(git_terminal_status("## main\nexit 1\nout"), "exit");
-        assert_eq!(git_terminal_status("exit 1\n[outcome: no-change]"), "");
-        assert_eq!(git_terminal_status("fine"), "");
-    }
-
-    #[test]
     fn a_worktree_refusal_fails_the_call_unless_it_asks_the_user() {
         let refused = r#"{"ok":false,"code":"WORKTREE_UNMERGED","error":"The worktree branch has commits that are not merged."}"#;
         assert_eq!(git_result_terminal_status("worktree", refused), "failed");

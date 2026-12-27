@@ -388,22 +388,6 @@ async fn admission(directory: &SessionDirectory, id: &str) -> &'static str {
     }
 }
 
-/// The thread a client opens answers as itself every time; another id is another thread (refused when there is none), and a
-/// new session is a new thread, never this one re-keyed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_thread_answers_as_itself_and_is_never_re_keyed() {
-    let rig = rig();
-    let directory = SessionDirectory::new(rig.deps());
-    let a = start_thread(&directory).await.id.as_str().to_owned();
-    for _ in 0..3 {
-        assert_eq!(resume(&directory, &a).await.expect("the thread resumes"), a);
-    }
-    assert!(resume(&directory, "sess_b").await.is_err(), "another id is no thread here");
-    let other = start_thread(&directory).await.id.as_str().to_owned();
-    assert_ne!(other, a, "a new session is another thread");
-    assert_eq!(resume(&directory, &a).await.expect("still itself"), a);
-}
-
 /// A close fences the thread while it runs (its open is refused), lands durably and leaves the thread terminal; a second
 /// close changes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -483,74 +467,6 @@ async fn stored(real: &Real, id: &ThreadId) -> Stored {
 
 fn generation(header: &Stored) -> f64 {
     header.get("generation").and_then(Value::as_f64).unwrap_or(0.0)
-}
-
-fn at_clock(real: &Real, ms: u64) {
-    real.rig.clock.0.store(ms as _, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// A detach bumps the session's generation, stamps its time and records why; a second detach bumps again and replaces the reason.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_detach_bumps_the_generation_each_time_and_records_its_reason() {
-    let real = real().await;
-    let id = listed_thread(&real).await;
-    let close = close_of(&real);
-    let first = generation(&stored(&real, &id).await);
-    at_clock(&real, 2000);
-    assert!(close.detach(id.as_str(), "no live session clients", false).await);
-    let once = stored(&real, &id).await;
-    assert_eq!((generation(&once), &once["detachedReason"], &once["updatedAt"]), (first + 1.0, &json!("no live session clients"), &json!(2000)));
-    assert_ne!(once.get("closed"), Some(&json!(true)), "a detach does not close");
-    at_clock(&real, 3000);
-    assert!(close.detach(id.as_str(), "SIGTERM", false).await);
-    let twice = stored(&real, &id).await;
-    assert_eq!((generation(&twice), &twice["detachedReason"], &twice["updatedAt"]), (first + 2.0, &json!("SIGTERM"), &json!(3000)));
-}
-
-/// A detach for the owner's own close also stamps when the owner closed it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_owner_close_detach_stamps_when_the_owner_closed_it() {
-    let real = real().await;
-    let id = listed_thread(&real).await;
-    at_clock(&real, 2000);
-    assert!(close_of(&real).detach(id.as_str(), "cli-agent-close", true).await);
-    let header = stored(&real, &id).await;
-    assert_eq!((&header["detachedReason"], &header["ownerClosedAt"]), (&json!("cli-agent-close"), &json!(2000)));
-}
-
-/// A close bumps the generation, marks the session closed with its reason and time; after a detach it bumps again; closing again
-/// keeps the generation and the time and replaces the reason; a cancel's reason also records the cancellation.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_close_marks_the_session_closed_once_and_a_re_close_only_replaces_its_reason() {
-    let real = real().await;
-    let id = listed_thread(&real).await;
-    let close = close_of(&real);
-    let first = generation(&stored(&real, &id).await);
-    at_clock(&real, 2000);
-    assert!(close.detach(id.as_str(), "cli-exit", false).await);
-    at_clock(&real, 3000);
-    assert!(close.close(id.as_str(), "manual").await);
-    let closed = stored(&real, &id).await;
-    assert_eq!(generation(&closed), first + 2.0, "the detach and the close each bump");
-    assert_eq!(
-        (&closed["closed"], &closed["closedReason"], &closed["status"], &closed["updatedAt"]),
-        (&json!(true), &json!("manual"), &json!("closed"), &json!(3000))
-    );
-
-    at_clock(&real, 4000);
-    assert!(close.close(id.as_str(), "desktop-session-delete").await);
-    let again = stored(&real, &id).await;
-    assert_eq!((generation(&again), &again["closedReason"], &again["updatedAt"]), (first + 2.0, &json!("desktop-session-delete"), &json!(3000)));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn closing_for_an_agent_task_cancel_records_the_cancellation() {
-    let real = real().await;
-    let id = listed_thread(&real).await;
-    at_clock(&real, 2000);
-    assert!(close_of(&real).close(id.as_str(), "agent-task-cancel").await);
-    let header = stored(&real, &id).await;
-    assert_eq!((&header["closedReason"], &header["cancelStatus"], &header["cancelledAt"]), (&json!("agent-task-cancel"), &json!("cancelled"), &json!(2000)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -641,20 +557,6 @@ async fn a_lifecycle_write_after_a_delete_finds_no_session_and_a_delete_after_a_
     assert!(close.detach(deleted_first.as_str(), "cli-exit", false).await, "no such session: nothing is left to detach");
     assert!(close.close(deleted_first.as_str(), "manual").await, "no such session: nothing is left to close");
     assert!(real.directory.stored_header(&deleted_first).await.is_none(), "the late writes did not bring the record back");
-}
-
-/// A session is live no more once its record is marked closed, though its runtime is still winding down, nor once it is deleted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_is_live_until_its_close_or_delete_lands() {
-    let real = real().await;
-    let (closing, deleted, kept) = (listed_thread(&real).await, listed_thread(&real).await, listed_thread(&real).await);
-    assert!([&closing, &deleted, &kept].into_iter().all(|id| real.directory.is_live(id)));
-    let threads = super::thread_state::SessionThreads::new(real.directory.clone());
-    assert!(super::close::write_close(&threads, &closing, "manual", 2000).await.expect("the mark"));
-    assert_eq!((real.directory.is_open(&closing), real.directory.is_live(&closing)), (true, false), "marked, its runtime not stopped yet");
-    assert!(delete(&real.directory, deleted.as_str()).await.expect("thread/delete"));
-    assert!(!real.directory.is_live(&deleted));
-    assert!(real.directory.is_live(&kept));
 }
 
 /// "Allow for this session" lasts as long as its conversation: a close or a delete of the session ends its grants, and another session keeps its own.

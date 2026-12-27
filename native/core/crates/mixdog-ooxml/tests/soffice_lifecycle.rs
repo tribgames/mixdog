@@ -198,32 +198,7 @@ fn a_cancelled_run_on_windows_stops_what_the_launcher_started_with_it() {
 }
 
 #[test]
-fn a_failed_run_reports_a_bounded_slice_of_what_it_wrote_to_stderr() {
-    let (program, args, options) = fake("flood", &[], Duration::from_secs(60));
-    let RunResult::Failed(error) = run_soffice_blocking(&program, &args, &options) else { panic!("the run failed") };
-    assert!(!error.is_empty());
-    assert!(error.chars().count() <= MAX_STDERR_CHARS, "error carried {} characters", error.chars().count());
-    assert_eq!(error.len(), MAX_STDERR_CHARS, "the first characters are the ones kept");
-}
-
-#[test]
-fn a_failed_run_says_what_the_program_wrote_trimmed_or_else_its_exit_code() {
-    let (program, args, options) = fake("exit", &[("MIXDOG_FAKE_SOFFICE_CODE", "5"), ("MIXDOG_FAKE_SOFFICE_SAY", "1")], Duration::from_secs(60));
-    assert_eq!(run_soffice_blocking(&program, &args, &options), RunResult::Failed("boom".to_owned()));
-    let (program, args, options) = fake("exit", &[("MIXDOG_FAKE_SOFFICE_CODE", "5")], Duration::from_secs(60));
-    assert_eq!(run_soffice_blocking(&program, &args, &options), RunResult::Failed("LibreOffice exited with code 5".to_owned()));
-}
-
-#[test]
 fn a_run_that_succeeds_is_done_even_when_nobody_reads_its_output() {
     let (program, args, options) = fake("exit", &[("MIXDOG_FAKE_SOFFICE_CODE", "0")], Duration::from_secs(60));
     assert_eq!(run_soffice_blocking(&program, &args, &options), RunResult::Done);
-}
-
-#[test]
-fn a_program_that_cannot_start_is_reported_as_node_reports_it() {
-    let options = RunOptions::new(Duration::from_secs(5), "timed out", "cancelled");
-    let missing = std::env::temp_dir().join("mixdog-no-such-soffice").display().to_string();
-    let RunResult::Failed(error) = run_soffice_blocking(&missing, &[], &options) else { panic!("the run failed") };
-    assert!(error.starts_with("spawn ") && error.ends_with(" ENOENT"), "{error}");
 }

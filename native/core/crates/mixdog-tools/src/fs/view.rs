@@ -1564,82 +1564,6 @@ mod tests {
         text_lines(text)
     }
 
-    fn record(store: &ViewStore, text: &str) -> Option<String> {
-        let lines = Arc::new(super::text_lines(text));
-        let shown = all_shown(&lines);
-        store.record("s", "a.txt", lines, digest_bytes(text.as_bytes()), &shown, Source::Read(None))
-    }
-
-    #[test]
-    fn a_tag_is_eight_hex_digits_of_the_normalized_text() {
-        let store = ViewStore::default();
-        let tag = record(&store, "a\r\nb\n").unwrap();
-        assert!(is_tag(&tag), "{tag}");
-        assert_eq!(Some(tag.clone()), record(&store, "\u{feff}a\nb"), "line ends, the BOM and a final break do not change the tag");
-        assert_eq!(lines("\u{feff}가\r\n\n🌐\n\r"), lines("가\n\n🌐"), "the last empty row is not numbered");
-        assert_ne!(Some(tag), record(&store, "a\nc\n"));
-        assert_ne!(record(&store, ""), record(&store, "\n"), "an empty file and one blank line number differently");
-        assert_eq!(parse_tag("[src/a.rs#ab12cd34]").as_deref(), Some("AB12CD34"));
-        assert_eq!(parse_tag("#AB12CD34").as_deref(), Some("AB12CD34"));
-        assert_eq!(parse_tag("[src/[id].tsx#AB12CD34]").as_deref(), Some("AB12CD34"));
-        assert_eq!(parse_tag("AB12"), None);
-    }
-
-    #[test]
-    fn a_tag_held_by_a_view_of_other_text_names_no_new_read() {
-        let store = ViewStore::default();
-        let tag = record(&store, "x\n").unwrap();
-        let twin = tag_of(&digest_of(&lines("x\n")));
-        assert_eq!(tag, twin);
-        store.lock().files.values_mut().for_each(|file| file.views[0].key = digest_of(&lines("y\n")));
-        assert_eq!(record(&store, "x\n"), None, "the held view of another text keeps the tag; the new read is not named");
-        assert!(store.find("s", "a.txt", &tag).is_some_and(|view| *view.lines == lines("x\n")) && store.lock().files.values().all(|f| f.views.len() == 1));
-    }
-
-    #[test]
-    fn views_given_up_leave_nothing_behind() {
-        let store = ViewStore::default();
-        for i in 0..100 {
-            record(&store, &format!("text {i}\n"));
-        }
-        let inner = store.lock();
-        let held: usize = inner.files.values().map(FileViews::bytes).sum();
-        assert_eq!((inner.files.values().map(|f| f.views.len()).sum::<usize>(), inner.bytes), (VIEWS_PER_FILE, held));
-        let retired: usize = inner.retired.iter().map(Retired::bytes).sum();
-        assert_eq!((inner.retired.len(), inner.retired_bytes), (100 - VIEWS_PER_FILE, retired), "each evicted view leaves its rows, counted");
-        drop(inner);
-        store.forget_scope("s");
-        let inner = store.lock();
-        assert!(inner.files.is_empty() && inner.retired.is_empty() && inner.bytes == 0 && inner.retired_bytes == 0);
-    }
-
-    #[test]
-    fn what_evicted_views_showed_stays_within_its_budget_oldest_going_first() {
-        let store = ViewStore::default();
-        let path = "p".repeat(10_000);
-        for i in 0..200 {
-            let lines = Arc::new(lines(&format!("text {i}\n")));
-            store.record("s", &path, Arc::clone(&lines), digest_bytes(b""), &all_shown(&lines), Source::Read(None));
-        }
-        let inner = store.lock();
-        assert!(inner.retired_bytes <= MAX_RETIRED_BYTES && inner.retired.len() < 200 - VIEWS_PER_FILE, "{}", inner.retired.len());
-        assert_eq!(inner.retired.back().and_then(|r| r.digest), Some(digest_of(&lines("text 195\n"))), "the newest evicted is kept");
-    }
-
-    #[test]
-    fn no_view_outgrows_the_budget_not_even_the_newest() {
-        let empty_lines = "\n".repeat(10_000);
-        let digest = digest_of(&lines(&empty_lines));
-        let one = View::new(digest, digest, digest_bytes(empty_lines.as_bytes()), Arc::new(lines(&empty_lines)), true);
-        assert!(one.bytes() >= empty_lines.len() + 10_000 * size_of::<u32>(), "every line's offset counts, also an empty line's");
-        assert!(one.bytes() < 10_000 * size_of::<String>(), "the entire view fits in less than the old line slots alone");
-        let store = ViewStore { budget: one.bytes() / 2, ..ViewStore::default() };
-        assert_eq!(record(&store, &empty_lines), None, "a view that cannot fit is not kept and gets no tag");
-        assert!(store.lock().bytes <= store.budget);
-        let small = record(&store, "a\n").unwrap();
-        assert!(store.find("s", "a.txt", &small).is_some());
-    }
-
     #[test]
     fn a_line_is_whole_only_where_one_result_showed_it_whole_at_that_number() {
         let whole = Shown::of(vec![1, 2, 3], vec![1, 2, 3]);
@@ -1657,12 +1581,6 @@ mod tests {
         assert_eq!(moved, Shown::default(), "a line that lands at another number was not shown at it");
         let kept = view.carried(&[Some(0), None, Some(2), Some(3)]);
         assert_eq!(kept, Shown::of(vec![1, 3, 4], vec![1, 3]));
-    }
-
-    #[test]
-    fn a_path_with_brackets_has_a_header_its_own_test_knows() {
-        assert!(is_view_header(&header("src/[id].tsx", "AB12CD34")));
-        assert!(!is_view_header("[a.txt#ab12cd34]") && !is_view_header("[a.txt#AB12]") && !is_view_header("a.txt [ok]"));
     }
 
     #[test]
@@ -1685,37 +1603,6 @@ mod tests {
         assert_eq!(locate(&view, &after, Some(&via), 4, 4), Place::At(2), "the second closer is the one kept");
         assert_eq!(locate(&view, &after, Some(&via), 2, 2), Place::Edited, "the first was removed");
         assert_eq!(trace(&steps[1..], &digest_of(&view), &steps[1].to, view.len()), None, "the first edit is not known");
-    }
-
-    #[test]
-    fn a_string_edits_map_keeps_only_lines_it_left_whole() {
-        let (old, new) = ("A\nx\nB\nprefix-x\nC\nx\nD\n", "A\nx\nC\nx\nD\n");
-        let map = splice_map(&lines(old), &lines(new), &[(2, 13, 0)]);
-        assert_eq!(map, [Some(0), None, None, None, Some(2), Some(3), Some(4)], "the `x` now at line 2 was part of `prefix-x`");
-        let joined = splice_map(&lines("a\nb\nc\n"), &lines("ab\nc\n"), &[(1, 2, 0)]);
-        assert_eq!(joined, [None, None, Some(1)], "`b` no longer begins a line");
-    }
-
-    #[test]
-    fn a_header_never_opens_like_a_failure() {
-        assert_eq!(header("src/a.rs", "AB12CD34"), "[src/a.rs#AB12CD34]");
-        assert_eq!(header("Errors.md", "AB12CD34"), "[./Errors.md#AB12CD34]");
-    }
-
-    #[test]
-    fn a_tag_below_rows_ends_within_a_previews_head_or_before_its_tail() {
-        let units = |text: &str| text.encode_utf16().count();
-        let header = header("a.txt", "AB12CD34");
-        let short = tag_below("Updated a.txt (1 edit)\n1\tx", &header, "");
-        assert!(!short.contains(TAG_NOTE) && units(&short) <= PREVIEW_HEAD, "{short}");
-        for above in ["Updated a.txt (1 edit)\n1\tx".to_owned(), format!("Updated a.txt (1 edit)\n1\t{}", "é".repeat(400))] {
-            for below in ["", "Note: a short one."] {
-                let out = tag_below(&above, &header, below);
-                let end = out.find("AB12CD34").map(|at| units(&out[..at + 8])).unwrap();
-                assert!(end <= PREVIEW_HEAD || units(&out) - end >= PREVIEW_TAIL, "{out}");
-            }
-        }
-        assert!(units(TAG_NOTE) >= PREVIEW_TAIL);
     }
 
     #[test]

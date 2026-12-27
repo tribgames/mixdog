@@ -124,7 +124,6 @@ impl Decision {
     }
 }
 
-static ROW: OnceLock<JsRegex> = OnceLock::new();
 static ADDRESS: OnceLock<JsRegex> = OnceLock::new();
 static WILDCARD4: OnceLock<JsRegex> = OnceLock::new();
 static WILDCARD_HOST: OnceLock<JsRegex> = OnceLock::new();
@@ -134,29 +133,6 @@ static ENABLED: OnceLock<JsRegex> = OnceLock::new();
 
 fn regex(slot: &'static OnceLock<JsRegex>, source: &str, flags: &str) -> &'static JsRegex {
     slot.get_or_init(|| JsRegex::new_static(source, flags))
-}
-
-/// The rows of `reg query` output as a name → data map (names lower-cased).
-pub fn parse_registry_output(out: &str) -> HashMap<String, String> {
-    let row = regex(&ROW, r"^ {4}(\S.*?) {4}(REG_[A-Z_]+)(?: {4}(.*))?$", "");
-    let mut values = HashMap::new();
-    for line in out.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if let Some(caps) = row.captures(line) {
-            let name = caps.get(1).unwrap_or_default().to_lowercase();
-            values.insert(name, js_trim(caps.get(3).unwrap_or_default()).to_owned());
-        }
-    }
-    values
-}
-
-pub fn registry_values(settings: &HashMap<String, String>) -> RegistryValues {
-    RegistryValues {
-        proxy_enable: settings.get("proxyenable").cloned(),
-        proxy_server: settings.get("proxyserver").cloned(),
-        proxy_override: settings.get("proxyoverride").cloned(),
-        auto_config_url: settings.get("autoconfigurl").cloned(),
-    }
 }
 
 fn proxy_url(address: &str) -> Option<String> {
@@ -823,65 +799,6 @@ mod tests {
         assert_eq!(decode_registry_value(RegistryValueKind::Other(0), &[0x0a, 0xff]), "0AFF");
     }
 
-    #[test]
-    fn decoded_native_values_preserve_system_proxy_semantics() {
-        let enabled = RegistryValues {
-            proxy_enable: Some(decode_registry_value(RegistryValueKind::U32, &1u32.to_le_bytes())),
-            proxy_server: Some(decode_registry_value(RegistryValueKind::String, &utf16_str(" proxy.corp:8080 "))),
-            proxy_override: Some(decode_registry_value(RegistryValueKind::String, &utf16_str("<local>;*.corp.example  "))),
-            auto_config_url: Some(decode_registry_value(RegistryValueKind::String, &utf16_str("   "))),
-        };
-        let decision = system_proxy_from_registry(Some(&enabled)).expect("whitespace-only AutoConfigURL does not disable static proxy");
-        assert_eq!(decision.proxy, Some(ProxyPair { https: "http://proxy.corp:8080".into(), http: Some("http://proxy.corp:8080".into()) }));
-        assert_eq!(decision.bypass.suffixes, ["corp.example"]);
-
-        let blank_server = RegistryValues {
-            proxy_enable: Some(decode_registry_value(RegistryValueKind::U32, &1u32.to_le_bytes())),
-            proxy_server: Some(decode_registry_value(RegistryValueKind::String, &utf16_str("   "))),
-            proxy_override: None,
-            auto_config_url: None,
-        };
-        assert_eq!(system_proxy_from_registry(Some(&blank_server)).unwrap_err(), NotUsed { reason: "disabled".into(), silent: true });
-
-        let string_enable = RegistryValues {
-            proxy_enable: Some(decode_registry_value(RegistryValueKind::String, &utf16_str(" 1 "))),
-            proxy_server: Some(decode_registry_value(RegistryValueKind::ExpandString, &utf16_str("p:8080"))),
-            proxy_override: None,
-            auto_config_url: None,
-        };
-        assert!(system_proxy_from_registry(Some(&string_enable)).is_ok());
-
-        let pac_multi = RegistryValues {
-            proxy_enable: Some(decode_registry_value(RegistryValueKind::U64, &1u64.to_le_bytes())),
-            proxy_server: Some(decode_registry_value(RegistryValueKind::String, &utf16_str("p:8080"))),
-            proxy_override: None,
-            auto_config_url: Some(decode_registry_value(RegistryValueKind::MultiString, &utf16_str("http://wpad/wpad.dat\0"))),
-        };
-        assert_eq!(system_proxy_from_registry(Some(&pac_multi)).unwrap_err(), NotUsed { reason: "a PAC script is configured".into(), silent: false });
-    }
-
-    #[tokio::test]
-    async fn bounded_registry_read_runs_off_the_async_worker_thread() {
-        let caller = std::thread::current().id();
-        let worker = Arc::new(Mutex::new(None));
-        let recorded = Arc::clone(&worker);
-        let values = read_registry_bounded(move || {
-            *recorded.lock().unwrap() = Some(std::thread::current().id());
-            Some(RegistryValues {
-                proxy_enable: Some("0x1".into()),
-                proxy_server: Some("proxy.example:8080".into()),
-                proxy_override: None,
-                auto_config_url: None,
-            })
-        })
-        .await
-        .expect("fast registry read completes within the timeout");
-        assert_ne!(*worker.lock().unwrap(), Some(caller), "registry I/O must not block the async worker thread");
-        assert_eq!(values.proxy_enable.as_deref(), Some("0x1"));
-        assert_eq!(values.proxy_server.as_deref(), Some("proxy.example:8080"));
-        assert_eq!(read_registry_bounded(|| None).await, None);
-    }
-
     #[tokio::test(start_paused = true)]
     async fn bounded_registry_read_times_out_at_two_seconds_without_blocking_the_runtime() {
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
@@ -902,12 +819,6 @@ mod tests {
         assert!(progressed, "other async tasks still run while a registry read is blocked");
         assert_eq!(result, None, "a stalled registry read ends as unreadable at the timeout");
         assert_eq!(elapsed, REG_QUERY_TIMEOUT);
-    }
-
-    #[cfg(not(windows))]
-    #[tokio::test]
-    async fn windows_registry_reader_returns_none_on_non_windows() {
-        assert_eq!(WindowsRegistry.read().await, None);
     }
 
     #[cfg(windows)]

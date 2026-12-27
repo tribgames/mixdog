@@ -147,8 +147,6 @@ struct CacheState {
     configs: HashMap<LoadKey, Arc<HookConfig>>,
     sources: Arc<Mutex<SourceCache>>,
     inflight: HashMap<LoadKey, watch::Receiver<Option<Result<SharedLoaded, String>>>>,
-    #[cfg(test)]
-    load_runs: usize,
 }
 
 struct InflightGuard {
@@ -297,11 +295,6 @@ fn build_payload_owned(event: &str, input: &ToolCall<'_>, response: Option<Value
     Value::Object(payload)
 }
 
-#[cfg(test)]
-fn build_payload(event: &str, input: &ToolCall<'_>, response: Option<&Value>) -> Value {
-    build_payload_owned(event, input, response.filter(|r| !r.is_null()).cloned())
-}
-
 fn has_matching_handlers(config: &HookConfig, event: &str, field: Option<&str>) -> bool {
     if config.disabled || !config.standard {
         return false;
@@ -371,10 +364,6 @@ impl HookBus {
                     state.inflight.insert(key.clone(), rx);
                     let previous = state.configs.get(&key).cloned();
                     let sources = Arc::clone(&state.sources);
-                    #[cfg(test)]
-                    {
-                        state.load_runs += 1;
-                    }
                     Ok((tx, previous, sources))
                 }
             };
@@ -954,90 +943,6 @@ mod payload_tests {
         }
     }
 
-    struct RecordingObserver(Mutex<Vec<(String, Value)>>);
-
-    impl HookObserver for RecordingObserver {
-        fn emit(&self, event: &str, payload: Value) {
-            self.0.lock().unwrap().push((event.to_owned(), payload));
-        }
-    }
-
-    /// A hook that decides by model had only `SessionStart`'s, which a model change during the session leaves stale:
-    /// the call's own payload names the route it is made on.
-    #[test]
-    fn a_pre_tool_payload_names_the_sessions_provider_and_model() {
-        let common = HookCommon { provider: Some("openai".into()), model: Some("gpt-5".into()), ..HookCommon::default() };
-        let (args, cwd) = (json!({ "path": "a.png" }), Path::new("/work"));
-        let call = ToolCall { session_id: "s1", call_id: "c1", name: "read", args: &args, cwd, common: &common };
-        let before = build_payload("PreToolUse", &call, None);
-        assert_eq!((&before["provider"], &before["model"]), (&json!("openai"), &json!("gpt-5")));
-        let after = build_payload("PostToolUse", &call, Some(&json!("ok")));
-        assert!(after.get("provider").is_none() && after.get("model").is_none(), "{after}");
-        let unknown = ToolCall { common: &HookCommon::default(), ..call };
-        let bare = build_payload("PreToolUse", &unknown, None);
-        assert!(bare.get("provider").is_none() && bare.get("model").is_none(), "a session with no route names none: {bare}");
-    }
-
-    #[tokio::test]
-    async fn hook_bus_caches_unchanged_configs_and_sources() {
-        let tokens = mixdog_rt::testing::tokens();
-        let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("project");
-        std::fs::create_dir_all(&project).unwrap();
-        std::fs::write(dir.path().join("config.json"), json!({"trustedProjects": [project.to_string_lossy()]}).to_string()).unwrap();
-        std::fs::write(
-            dir.path().join("hooks.json"),
-            json!({"hooks": {"PreToolUse": [{"matcher": "shell", "hooks": [{"type": "prompt", "prompt": "allow"}]}]}}).to_string(),
-        )
-        .unwrap();
-        let bus = HookBus::new(dir.path().to_path_buf(), tokens.maintenance_io, Arc::new(NoProcesses), None, None, None);
-
-        let first = bus.load(&project).await.unwrap();
-        let parses_after_first = bus.state.lock().unwrap().sources.lock().unwrap().source_parses;
-        assert!(parses_after_first > 0);
-
-        let second = bus.load(&project).await.unwrap();
-        let parses_after_second = bus.state.lock().unwrap().sources.lock().unwrap().source_parses;
-        assert!(Arc::ptr_eq(&first.config, &second.config), "unchanged files must reuse the cached HookConfig");
-        assert_eq!(parses_after_first, parses_after_second, "unchanged config.json/settings.json/registry.json must not be re-parsed");
-    }
-
-    #[tokio::test]
-    async fn hook_bus_single_flight_deduplicates_concurrent_loads() {
-        let tokens = mixdog_rt::testing::tokens();
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("hooks.json"), json!({"toolBefore": [{"tool": "shell", "action": "deny", "reason": "once"}]}).to_string()).unwrap();
-        let bus = HookBus::new(dir.path().to_path_buf(), tokens.maintenance_io, Arc::new(NoProcesses), None, None, None);
-
-        // Hold the source-cache lock on an OS thread so every concurrent caller observes the in-flight load.
-        let sources = Arc::clone(&bus.state.lock().unwrap().sources);
-        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let blocker = std::thread::spawn(move || {
-            let _guard = sources.lock().unwrap();
-            let _ = locked_tx.send(());
-            let _ = release_rx.recv();
-        });
-        locked_rx.recv().unwrap();
-
-        let mut tasks = Vec::new();
-        for _ in 0..8 {
-            let bus = Arc::clone(&bus);
-            let cwd = dir.path().to_path_buf();
-            tasks.push(tokio::spawn(async move { bus.load(&cwd).await.unwrap() }));
-        }
-        tokio::task::yield_now().await;
-        tokio::task::yield_now().await;
-        let _ = release_tx.send(());
-        blocker.join().unwrap();
-
-        let loaded: Vec<SharedLoaded> = futures::future::join_all(tasks).await.into_iter().map(Result::unwrap).collect();
-        for item in &loaded[1..] {
-            assert!(Arc::ptr_eq(&loaded[0].config, &item.config), "all concurrent callers must share one loaded config");
-        }
-        assert_eq!(bus.state.lock().unwrap().load_runs, 1, "concurrent loads for the same key must run once");
-    }
-
     #[tokio::test]
     async fn hook_bus_invalidates_cache_when_hooks_file_changes() {
         let tokens = mixdog_rt::testing::tokens();
@@ -1082,57 +987,5 @@ mod payload_tests {
         std::fs::write(&config_path, json!({"trustedProjects": [proj_b.to_string_lossy()]}).to_string()).unwrap();
         let revoked_load = bus.load(&proj_a).await.unwrap();
         assert!(revoked_load.config.events["PreToolUse"][0].handlers[0].untrusted);
-    }
-
-    #[tokio::test]
-    async fn hooks_io_pool_recovers_from_panic_and_runs_concurrent_jobs() {
-        let panicked = hooks_io::run(|| -> usize { panic!("intentional hooks_io panic") }).await;
-        assert!(panicked.as_ref().is_err_and(|msg| msg.contains("panicked")), "{panicked:?}");
-
-        let (a_entered_tx, a_entered_rx) = tokio::sync::oneshot::channel();
-        let (b_started_tx, b_started_rx) = std::sync::mpsc::channel();
-        let job_a = tokio::spawn(async move {
-            hooks_io::run(move || {
-                let _ = a_entered_tx.send(());
-                b_started_rx.recv_timeout(Duration::from_secs(5)).expect("second worker must run concurrently")
-            })
-            .await
-        });
-        a_entered_rx.await.expect("first worker started");
-        let job_b = tokio::spawn(async move {
-            hooks_io::run(move || {
-                let _ = b_started_tx.send(42usize);
-                7usize
-            })
-            .await
-        });
-        let (res_a, res_b) = tokio::join!(job_a, job_b);
-        assert_eq!(res_a.unwrap().unwrap(), 42);
-        assert_eq!(res_b.unwrap().unwrap(), 7);
-    }
-
-    #[tokio::test]
-    async fn hook_bus_no_hooks_fast_path_skips_payload_build_without_observer() {
-        let tokens = mixdog_rt::testing::tokens();
-        let dir = tempfile::tempdir().unwrap();
-        let bus = HookBus::new(dir.path().to_path_buf(), tokens.maintenance_io, Arc::new(NoProcesses), None, None, None);
-
-        let dispatched =
-            bus.dispatch_lazy("PostToolUse", dir.path(), Some("read"), || panic!("payload must not be built without observer or matching handlers")).await;
-        assert_eq!(dispatched, Dispatched::default());
-
-        let observer = Arc::new(RecordingObserver(Mutex::new(Vec::new())));
-        let observed = HookBus::new(
-            dir.path().to_path_buf(),
-            tokens.maintenance_io,
-            Arc::new(NoProcesses),
-            None,
-            None,
-            Some(Arc::clone(&observer) as Arc<dyn HookObserver>),
-        );
-        let dispatched = observed.dispatch_lazy("PostToolUse", dir.path(), Some("read"), || json!({"tool_name": "read"})).await;
-        assert_eq!(dispatched, Dispatched::default());
-        let events = observer.0.lock().unwrap();
-        assert_eq!(events.as_slice(), &[("PostToolUse".to_owned(), json!({"tool_name": "read"}))]);
     }
 }

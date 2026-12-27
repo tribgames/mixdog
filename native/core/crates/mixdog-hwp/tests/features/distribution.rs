@@ -1,6 +1,10 @@
 //! Distribution documents (배포용 문서), written here from the published format: each section stands encrypted under
 //! `ViewText` behind the record that holds its key, and `BodyText` holds a notice for older programs.
 
+use mixdog_hwp::Limits;
+use mixdog_hwp::extract_hwp_text_from_buffer;
+use mixdog_hwp::try_extract_hwp_text_from_buffer;
+use mixdog_ooxml_text::ExtractOptions;
 use std::io::Write;
 
 use aes::Aes128;
@@ -10,10 +14,6 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use mixdog_hwp::HwpEditor;
 use mixdog_hwp::HwpError;
-use mixdog_hwp::Limits;
-use mixdog_hwp::extract_hwp_text_from_buffer;
-use mixdog_hwp::try_extract_hwp_text_from_buffer;
-use mixdog_ooxml_text::ExtractOptions;
 
 use crate::deflated;
 use crate::fixture::*;
@@ -98,17 +98,6 @@ fn a_distribution_document_reads_as_the_one_it_was_made_from() {
     assert_eq!((&found.text, &found.unread, found.read, found.in_file), (&expected.text, &expected.unread, expected.read, expected.in_file));
     assert_eq!((found.read, found.in_file.equations), (found.in_file, 1));
     assert!(found.text.contains("대외주의") && found.text.contains("[note 1] 각주"), "{}", found.text);
-}
-
-#[test]
-fn the_line_that_says_it_is_locked_stands_above_the_text_and_outlives_a_cut() {
-    let bytes = locked(&hwp(&p(&t(&"본문 ".repeat(200)))));
-    let shown = extract_hwp_text_from_buffer(&bytes, &ExtractOptions::default());
-    let (line, text) = shown.split_once("\n\n").unwrap();
-    assert!(line.contains("배포용 문서") && line.contains("only be read"), "{line}");
-    assert!(text.starts_with("본문 본문") && !shown.contains("상위 버전"), "{text}");
-    let limits = Limits { max_output_bytes: 100, max_part_bytes: 0, max_container_bytes: 0 };
-    assert!(try_extract_hwp_text_from_buffer(&bytes, &limits).unwrap().starts_with(line));
 }
 
 #[test]

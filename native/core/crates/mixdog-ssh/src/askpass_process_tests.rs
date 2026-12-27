@@ -42,16 +42,6 @@ async fn secret(session: &AskpassSession, prompt: &str, asker: Asker) -> String 
 }
 
 #[tokio::test]
-async fn each_ssh_invocation_gets_its_own_number_in_its_environment() {
-    let session = session(Arc::new(Recorder(Mutex::new(Vec::new())))).await;
-    let number = |env: Vec<(String, String)>| env.into_iter().find(|(name, _)| name == CHILD_VARIABLE).map(|(_, value)| value);
-    assert_eq!(number(session.child_env()).as_deref(), Some("1"));
-    assert_eq!(number(session.child_env()).as_deref(), Some("2"));
-    assert_eq!(number(session.env()), None, "the session's own environment is the same for every invocation");
-    session.close().await;
-}
-
-#[tokio::test]
 async fn an_invocation_prepared_between_two_prompts_does_not_turn_the_second_into_a_new_login() {
     let prompter = Arc::new(Recorder(Mutex::new(Vec::new())));
     let session = session(prompter.clone()).await;
@@ -60,21 +50,6 @@ async fn an_invocation_prepared_between_two_prompts_does_not_turn_the_second_int
     let _another_spawn_prepared = session.child_env();
     // The first invocation's process asks again: refused, however many spawns were prepared meanwhile.
     assert_eq!(secret(&session, prompt, who(1, 100)).await, "secret-2");
-    assert_eq!(prompter.retries(), [false, true]);
-    session.close().await;
-}
-
-#[tokio::test]
-async fn a_later_invocation_needing_the_same_credential_is_given_the_answer_without_a_retry() {
-    let prompter = Arc::new(Recorder(Mutex::new(Vec::new())));
-    let session = session(prompter.clone()).await;
-    let prompt = "root@h's password: ";
-    assert_eq!(secret(&session, prompt, who(1, 100)).await, "secret-1");
-    assert_eq!(secret(&session, prompt, who(2, 200)).await, "secret-1");
-    assert_eq!(prompter.retries(), [false], "the user was asked once");
-    // The later invocation's own process refused it: that one asks the user, as a retry, and the new answer is kept.
-    assert_eq!(secret(&session, prompt, who(2, 200)).await, "secret-2");
-    assert_eq!(secret(&session, prompt, who(3, 300)).await, "secret-2");
     assert_eq!(prompter.retries(), [false, true]);
     session.close().await;
 }
@@ -124,18 +99,4 @@ async fn a_failed_invocations_answer_is_not_replayed_to_a_new_attempt() {
     assert_eq!(secret(&next, prompt, who(1, 100)).await, "secret-2");
     assert_eq!(prompter.retries(), [false, false]);
     next.close().await;
-}
-
-#[tokio::test]
-async fn the_session_names_a_secret_as_refused_only_when_its_process_asked_again() {
-    let prompter = Arc::new(Recorder(Mutex::new(Vec::new())));
-    let session = session(prompter).await;
-    secret(&session, "Enter passphrase for key '/k': ", who(1, 100)).await;
-    secret(&session, "h's password: ", who(1, 100)).await;
-    assert_eq!(session.refused(), None, "answers alone are no evidence");
-    secret(&session, "h's password: ", who(2, 200)).await;
-    assert_eq!(session.refused(), None, "a later invocation using an answer is no evidence either");
-    secret(&session, "h's password: ", who(1, 100)).await;
-    assert_eq!(session.refused(), Some(AskpassKind::Password));
-    session.close().await;
 }

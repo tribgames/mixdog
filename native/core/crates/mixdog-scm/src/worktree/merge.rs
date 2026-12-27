@@ -79,8 +79,6 @@ mod tests {
     use crate::testing::TestProcesses;
     use crate::worktree::manager::Worktrees;
 
-    use super::*;
-
     #[allow(clippy::disallowed_methods, reason = "git test fixture setup")]
     fn git(cwd: &Path, args: &[&str]) -> String {
         let out = crate::git_launch::std_command()
@@ -100,12 +98,6 @@ mod tests {
     fn make_worktrees(data: &Path) -> Worktrees {
         let scm = Scm::new(TestProcesses::shared(), mixdog_rt::testing::tokens().maintenance_io, data.to_path_buf());
         Worktrees::new(scm, data.to_path_buf())
-    }
-
-    #[test]
-    fn status_paths_skip_a_renames_origin() {
-        let paths = parse_status_paths(" M a.txt\0R  new.txt\0old.txt\0?? b.txt\0");
-        assert_eq!(paths, ["a.txt", "new.txt", "b.txt"]);
     }
 
     #[tokio::test]

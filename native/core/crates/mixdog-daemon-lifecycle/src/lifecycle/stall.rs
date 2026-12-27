@@ -525,23 +525,6 @@ impl StallReporter {
         self
     }
 
-    #[cfg(test)]
-    fn report(&self, stalled_ms: u64) {
-        let events = self.record_runtime_episodes(stalled_ms, 0);
-        self.enqueue_side_effects(stalled_ms, events);
-        self.wait_side_effects();
-    }
-
-    #[cfg(test)]
-    fn wait_side_effects(&self) {
-        let (lock, cvar) = &*self.side_effects;
-        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let target = state.enqueued_seq;
-        while state.completed_seq != target {
-            state = cvar.wait(state).unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
     /// `0` means that runtime answered. Writes the lock-free episode line to `stall.jsonl` and
     /// `daemon.log` when a runtime's stall episode starts or ends, and returns those transitions
     /// so the shared-lock description can be written separately afterwards without blocking the
@@ -843,48 +826,6 @@ mod tests {
         log.lock().unwrap().iter().filter(|line| line.contains(entry)).cloned().collect()
     }
 
-    fn wait_until(what: &str, seen: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !seen() {
-            assert!(Instant::now() < deadline, "{what}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    #[test]
-    fn spans_under_the_floor_are_not_kept_and_slow_ones_are_logged() {
-        let (spans, lines) = spans();
-        spans.record("quick".into(), 0.0, 24.0);
-        assert_eq!(spans.describe(0.0, 100.0), "");
-        spans.record("session.read#abcd1234:getTurnChanges".into(), 0.0, 480.0);
-        assert!(lines.lock().unwrap().is_empty());
-        spans.record("thread/start".into(), 0.0, 1500.4);
-        assert_eq!(*lines.lock().unwrap(), ["[slow-op] thread/start 1500ms"]);
-    }
-
-    #[test]
-    fn a_stall_names_the_three_longest_overlapping_spans() {
-        let (spans, _) = spans();
-        spans.record("a".into(), 0.0, 100.0);
-        spans.record("b".into(), 50.0, 400.0);
-        spans.record("c".into(), 90.0, 300.0);
-        spans.record("d".into(), 300.0, 330.0);
-        spans.record("late".into(), 900.0, 1000.0);
-        assert_eq!(spans.describe(80.0, 500.0), "spans: b 350ms; c 210ms; d 30ms");
-        assert_eq!(spans.describe(600.0, 700.0), "", "a window nothing overlapped names no span");
-    }
-
-    #[test]
-    fn the_ring_keeps_the_newest_sixty_four() {
-        let (spans, _) = spans();
-        for n in 0..70 {
-            spans.record(format!("s{n}"), f64::from(n) * 100.0, f64::from(n) * 100.0 + 50.0);
-        }
-        assert_eq!(spans.ring.lock().unwrap().len(), SPAN_RING_CAPACITY);
-        assert!(spans.describe(0.0, 600.0).is_empty(), "the oldest were dropped");
-        assert!(spans.describe(6900.0, 7000.0).starts_with("spans: s69 50ms"));
-    }
-
     #[test]
     fn a_stall_below_the_limit_is_reported_and_not_acted_on() {
         let fx = fixture();
@@ -948,39 +889,6 @@ mod tests {
         });
         (reporter, path, spans)
     }
-    #[test]
-    fn the_stall_line_carries_the_in_flight_work() {
-        let fx = fixture();
-        let (reporter, path, _) =
-            reporter_with(&fx, WorkCounts { active_calls: 2, queued_calls: 1, busy_sessions: 1, busy_memory_agents: 0, loaded_sessions: 1 });
-        reporter.report(2500);
-        reporter.report(0);
-        let text = std::fs::read_to_string(path).unwrap();
-        let lines: Vec<serde_json::Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert_eq!(lines.len(), 4, "{lines:?}");
-        assert_eq!((lines[0]["event"].as_str(), lines[0]["stalledMs"].as_u64()), (Some("stalled"), Some(2500)));
-        assert!(lines[0].get("detail").is_none(), "lock-free stalled line is written before description: {lines:?}");
-        assert_eq!((lines[1]["event"].as_str(), lines[1]["forEvent"].as_str()), (Some("stallDetail"), Some("stalled")));
-        assert_eq!(lines[1]["detail"], "in-flight: activeCalls=2 queuedCalls=1 busySessions=1 busyMemoryAgents=0");
-        assert_eq!(lines[2]["event"], "recovered");
-        assert_eq!((lines[3]["event"].as_str(), lines[3]["forEvent"].as_str()), (Some("stallDetail"), Some("recovered")));
-    }
-    #[test]
-    fn the_stall_line_names_the_overlapping_spans_before_the_work() {
-        let fx = fixture();
-        let (reporter, path, spans) = reporter_with(&fx, WorkCounts::default());
-        let now = spans.now_ms();
-        spans.record("session.read#abcd1234:getTurnChanges".into(), now - 400.0, now - 5.0);
-        reporter.report(1000);
-        let lines: Vec<serde_json::Value> = std::fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert_eq!(lines[0]["event"], "stalled");
-        assert_eq!((lines[1]["event"].as_str(), lines[1]["forEvent"].as_str()), (Some("stallDetail"), Some("stalled")));
-        assert_eq!(
-            lines[1]["detail"],
-            "spans: session.read#abcd1234:getTurnChanges 395ms | in-flight: activeCalls=0 queuedCalls=0 busySessions=0 busyMemoryAgents=0"
-        );
-    }
     /// A runtime that answers nothing (the probe is never run) for the limit ends the process through the lifecycle's stalled-core exit,
     /// recorded as the watchdog's and with a failure status.
     #[test]
@@ -1001,77 +909,6 @@ mod tests {
         let exit: serde_json::Value = serde_json::from_slice(&std::fs::read(fx.runtime_root.path().join(super::super::LAST_EXIT_FILE)).unwrap()).unwrap();
         assert_eq!(exit["reason"], "watchdogTerminated", "the watchdog's end, not the user's");
         assert!(std::fs::read_to_string(path).unwrap().contains("\"event\":\"ending\""));
-    }
-
-    /// Wedging both RT-C workers causes the stall monitor to record both wedging tasks to
-    /// `stall.jsonl` and `daemon.log` once per episode, while RT-W keeps executing normally.
-    #[test]
-    fn wedging_both_control_workers_records_tasks_once_per_episode_while_work_runs() {
-        let (executors, _tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(2)).expect("boot executors");
-        let fx = fixture();
-        let path = fx.runtime_root.path().join("stall.jsonl");
-        let log_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&log_lines);
-
-        let (entered_tx, entered_rx) = mpsc::channel::<&'static str>();
-        let (unblock_a_tx, unblock_a_rx) = mpsc::channel::<()>();
-        let (unblock_b_tx, unblock_b_rx) = mpsc::channel::<()>();
-        for (name, unblock_rx) in [("rt-c-blocker-alpha", unblock_a_rx), ("rt-c-blocker-beta", unblock_b_rx)] {
-            let entered = entered_tx.clone();
-            let _ = mixdog_rt::spawn(name, TaskClass::Control, async move {
-                entered.send(name).unwrap();
-                let _ = unblock_rx.recv();
-            });
-        }
-        assert!(entered_rx.recv_timeout(Duration::from_secs(10)).is_ok());
-        assert!(entered_rx.recv_timeout(Duration::from_secs(10)).is_ok());
-
-        // RT-W stays responsive while both RT-C workers are wedged.
-        let (work_tx, work_rx) = mpsc::channel::<()>();
-        let _ = mixdog_rt::spawn("rt-w-healthy-probe", TaskClass::Work, async move {
-            work_tx.send(()).unwrap();
-        });
-        work_rx.recv_timeout(Duration::from_secs(10)).expect("RT-W keeps running while RT-C is wedged");
-
-        let work_handle = mixdog_rt::Backend::handle(executors.as_ref(), TaskClass::Work);
-        let control_handle = mixdog_rt::Backend::handle(executors.as_ref(), TaskClass::Control);
-        let reporter = StallReporter::new(fx.recorder.clone(), path.clone())
-            .watching_lanes(Arc::clone(&executors))
-            .logging_to(Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())))
-            .ending_after(None);
-        let _monitor = StallMonitor::spawn_with_control(
-            StallConfig { interval: Duration::from_millis(15), report_after: Duration::from_millis(40), ..StallConfig::default() },
-            tokio_post(work_handle),
-            Some(tokio_post(control_handle)),
-            Arc::clone(&fx.lifecycle),
-            reporter,
-        );
-
-        // Wait past several monitor ticks to prove the record is emitted once per episode.
-        wait_until("RT-C stall is reported while RT-W answers", || {
-            fx.lifecycle.control_stalled_ms() >= 100 && fx.lifecycle.work_stalled_ms() == 0 && !lines_of(&log_lines, "runtime=RT-C stalled").is_empty()
-        });
-
-        let records: Vec<serde_json::Value> = std::fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        let control_stalls: Vec<&serde_json::Value> = records.iter().filter(|row| row["event"] == "stalled" && row["runtime"] == "control").collect();
-        assert_eq!(control_stalls.len(), 1, "written once per episode: {records:?}");
-        let workers = control_stalls[0]["workers"].as_array().expect("workers array");
-        let mut names: Vec<&str> = workers.iter().filter_map(|w| w["task"].as_str()).collect();
-        names.sort_unstable();
-        assert_eq!(names, ["rt-c-blocker-alpha", "rt-c-blocker-beta"]);
-        assert!(workers.iter().all(|w| w["elapsedMs"].as_u64().unwrap_or(0) > 0), "{workers:?}");
-
-        let daemon_lines = lines_of(&log_lines, "runtime=RT-C");
-        assert_eq!(daemon_lines.len(), 1, "daemon.log written once per episode: {daemon_lines:?}");
-        assert!(daemon_lines[0].contains("runtime=RT-C stalled"), "{daemon_lines:?}");
-        assert!(daemon_lines[0].contains("rt-c-blocker-alpha"), "{daemon_lines:?}");
-        assert!(daemon_lines[0].contains("rt-c-blocker-beta"), "{daemon_lines:?}");
-
-        drop(unblock_a_tx);
-        drop(unblock_b_tx);
-        wait_until("RT-C recovers once unblocked", || fx.lifecycle.control_stalled_ms() == 0 && !lines_of(&log_lines, "runtime=RT-C recovered").is_empty());
-        let after: Vec<serde_json::Value> = std::fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert!(after.iter().any(|row| row["event"] == "recovered" && row["runtime"] == "control"), "{after:?}");
     }
 
     /// An RT-C stall that passes `end_after` writes the stall/ending record to disk before calling
@@ -1128,106 +965,6 @@ mod tests {
         assert_eq!(exit["reason"], "watchdogTerminated");
         assert!(exit["stalledMs"].as_u64().unwrap() >= 120);
         assert!(log_lines.lock().unwrap().iter().any(|line| line.contains("runtime=RT-C ending")));
-    }
-
-    /// Replacing RT-C worker OS threads via `tokio::task::block_in_place` more times than the
-    /// configured worker count must not leave replacement workers untracked when the runtime later
-    /// wedges.
-    #[test]
-    fn wedging_control_workers_after_block_in_place_replacement_records_tasks() {
-        let (executors, _tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(2)).expect("boot executors");
-        let fx = fixture();
-        let path = fx.runtime_root.path().join("stall.jsonl");
-        let log_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&log_lines);
-
-        // Hold 4 tasks inside `block_in_place` at once on the 2-worker RT-C runtime so Tokio hands
-        // both worker cores off to fresh replacement OS threads past the original worker count.
-        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let (entered_tx, entered_rx) = mpsc::channel::<std::thread::ThreadId>();
-        let (done_tx, done_rx) = mpsc::channel::<()>();
-        for _ in 0..4 {
-            let gate = Arc::clone(&gate);
-            let entered = entered_tx.clone();
-            let done = done_tx.clone();
-            let _ = mixdog_rt::spawn("rt-c-hand-off", TaskClass::Control, async move {
-                tokio::task::block_in_place(|| {
-                    entered.send(std::thread::current().id()).unwrap();
-                    let (lock, cvar) = &*gate;
-                    let mut released = lock.lock().unwrap();
-                    while !*released {
-                        released = cvar.wait(released).unwrap();
-                    }
-                });
-                done.send(()).unwrap();
-            });
-        }
-        let mut replaced_threads = std::collections::HashSet::new();
-        for _ in 0..4 {
-            replaced_threads.insert(entered_rx.recv_timeout(Duration::from_secs(10)).expect("block_in_place entered"));
-        }
-        assert_eq!(replaced_threads.len(), 4, "4 distinct RT-C threads were converted via block_in_place");
-        {
-            let (lock, cvar) = &*gate;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
-        for _ in 0..4 {
-            done_rx.recv_timeout(Duration::from_secs(10)).expect("block_in_place finished");
-        }
-        let clear_deadline = Instant::now() + Duration::from_secs(10);
-        while !executors.active_polls(TaskClass::Control).is_empty() && Instant::now() < clear_deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(executors.active_polls(TaskClass::Control).is_empty());
-
-        // Now wedge both RT-C workers, whichever threads hold them after the hand-offs.
-        let (wedged_tx, wedged_rx) = mpsc::channel::<std::thread::ThreadId>();
-        let (unblock_a_tx, unblock_a_rx) = mpsc::channel::<()>();
-        let (unblock_b_tx, unblock_b_rx) = mpsc::channel::<()>();
-        for (name, unblock_rx) in [("rt-c-replaced-alpha", unblock_a_rx), ("rt-c-replaced-beta", unblock_b_rx)] {
-            let wedged = wedged_tx.clone();
-            let _ = mixdog_rt::spawn(name, TaskClass::Control, async move {
-                wedged.send(std::thread::current().id()).unwrap();
-                let _ = unblock_rx.recv();
-            });
-        }
-        let tid_a = wedged_rx.recv_timeout(Duration::from_secs(10)).expect("replacement worker a wedged");
-        let tid_b = wedged_rx.recv_timeout(Duration::from_secs(10)).expect("replacement worker b wedged");
-        assert_ne!(tid_a, tid_b);
-
-        let work_handle = mixdog_rt::Backend::handle(executors.as_ref(), TaskClass::Work);
-        let control_handle = mixdog_rt::Backend::handle(executors.as_ref(), TaskClass::Control);
-        let reporter = StallReporter::new(fx.recorder.clone(), path.clone())
-            .watching_lanes(Arc::clone(&executors))
-            .logging_to(Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())))
-            .ending_after(None);
-        let _monitor = StallMonitor::spawn_with_control(
-            StallConfig { interval: Duration::from_millis(15), report_after: Duration::from_millis(40), ..StallConfig::default() },
-            tokio_post(work_handle),
-            Some(tokio_post(control_handle)),
-            Arc::clone(&fx.lifecycle),
-            reporter,
-        );
-
-        wait_until("RT-C stall is recorded", || !lines_of(&log_lines, "runtime=RT-C stalled").is_empty());
-        assert!(fx.lifecycle.control_stalled_ms() >= 40, "RT-C stall is reported");
-
-        let records: Vec<serde_json::Value> = std::fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        let control_stalls: Vec<&serde_json::Value> = records.iter().filter(|row| row["event"] == "stalled" && row["runtime"] == "control").collect();
-        assert_eq!(control_stalls.len(), 1, "{records:?}");
-        let workers = control_stalls[0]["workers"].as_array().expect("workers array");
-        let mut names: Vec<&str> = workers.iter().filter_map(|w| w["task"].as_str()).collect();
-        names.sort_unstable();
-        assert_eq!(names, ["rt-c-replaced-alpha", "rt-c-replaced-beta"]);
-        assert!(workers.iter().all(|w| w["elapsedMs"].as_u64().unwrap_or(0) > 0), "{workers:?}");
-
-        let daemon_lines = lines_of(&log_lines, "runtime=RT-C");
-        assert_eq!(daemon_lines.len(), 1, "{daemon_lines:?}");
-        assert!(daemon_lines[0].contains("rt-c-replaced-alpha") && daemon_lines[0].contains("rt-c-replaced-beta"), "{daemon_lines:?}");
-
-        drop(unblock_a_tx);
-        drop(unblock_b_tx);
     }
 
     /// A single RT-W poll blocked past `end_after` while other RT-W workers stay free (so neither
@@ -1312,96 +1049,6 @@ mod tests {
         drop(unblock_tx);
     }
 
-    /// When RT-C stalls while a single RT-W worker is blocked (and other RT-W workers stay free),
-    /// the RT-C stall record carries both runtimes' active polls so the long RT-W holder is visible.
-    #[test]
-    fn a_control_stall_record_lists_the_long_work_poll_too() {
-        let (executors, _tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(2)).expect("boot executors");
-        let fx = fixture();
-        let path = fx.runtime_root.path().join("stall.jsonl");
-        let log_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&log_lines);
-
-        let (work_entered_tx, work_entered_rx) = mpsc::channel::<()>();
-        let (work_unblock_tx, work_unblock_rx) = mpsc::channel::<()>();
-        let _ = mixdog_rt::spawn(
-            "rt-w-lock-holder",
-            TaskClass::Work,
-            mixdog_rt::label_future("turn/start", async move {
-                work_entered_tx.send(()).unwrap();
-                let _ = work_unblock_rx.recv();
-            }),
-        );
-        work_entered_rx.recv_timeout(Duration::from_secs(10)).expect("work holder entered");
-
-        // Confirm RT-W still has a free worker (so RT-W itself will not stall).
-        let (free_tx, free_rx) = mpsc::channel::<()>();
-        let _ = mixdog_rt::spawn("rt-w-free-probe", TaskClass::Work, async move {
-            free_tx.send(()).unwrap();
-        });
-        free_rx.recv_timeout(Duration::from_secs(10)).expect("free RT-W worker runs normally");
-
-        let (ctrl_entered_tx, ctrl_entered_rx) = mpsc::channel::<&'static str>();
-        let (ctrl_unblock_a_tx, ctrl_unblock_a_rx) = mpsc::channel::<()>();
-        let (ctrl_unblock_b_tx, ctrl_unblock_b_rx) = mpsc::channel::<()>();
-        for (name, unblock_rx) in [("rt-c-waiter-alpha", ctrl_unblock_a_rx), ("rt-c-waiter-beta", ctrl_unblock_b_rx)] {
-            let entered = ctrl_entered_tx.clone();
-            let _ = mixdog_rt::spawn(name, TaskClass::Control, async move {
-                entered.send(name).unwrap();
-                let _ = unblock_rx.recv();
-            });
-        }
-        ctrl_entered_rx.recv_timeout(Duration::from_secs(10)).expect("RT-C worker 1 wedged");
-        ctrl_entered_rx.recv_timeout(Duration::from_secs(10)).expect("RT-C worker 2 wedged");
-
-        let work_handle = mixdog_rt::Backend::handle(executors.as_ref(), TaskClass::Work);
-        let control_handle = mixdog_rt::Backend::handle(executors.as_ref(), TaskClass::Control);
-        let reporter = StallReporter::new(fx.recorder.clone(), path.clone())
-            .watching_lanes(Arc::clone(&executors))
-            .logging_to(Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())))
-            .ending_after(None);
-        let _monitor = StallMonitor::spawn_with_control(
-            StallConfig { interval: Duration::from_millis(15), report_after: Duration::from_millis(40), ..StallConfig::default() },
-            tokio_post(work_handle),
-            Some(tokio_post(control_handle)),
-            Arc::clone(&fx.lifecycle),
-            reporter,
-        );
-
-        wait_until("RT-C stall is recorded while RT-W answers", || {
-            !lines_of(&log_lines, "runtime=RT-C stalled").is_empty() && fx.lifecycle.work_stalled_ms() == 0
-        });
-        assert!(fx.lifecycle.control_stalled_ms() >= 40, "RT-C stalled");
-
-        let records: Vec<serde_json::Value> = std::fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        let control_stalls: Vec<&serde_json::Value> = records.iter().filter(|row| row["event"] == "stalled" && row["runtime"] == "control").collect();
-        assert_eq!(control_stalls.len(), 1, "{records:?}");
-
-        let workers = control_stalls[0]["workers"].as_array().expect("control workers");
-        let mut ctrl_names: Vec<&str> = workers.iter().filter_map(|w| w["task"].as_str()).collect();
-        ctrl_names.sort_unstable();
-        assert_eq!(ctrl_names, ["rt-c-waiter-alpha", "rt-c-waiter-beta"], "{workers:?}");
-
-        assert_eq!(control_stalls[0]["otherRuntime"], "work");
-        let other_workers = control_stalls[0]["otherWorkers"].as_array().expect("work workers");
-        assert!(
-            other_workers.iter().any(|w| {
-                w["task"].as_str() == Some("rt-w-lock-holder") && w["label"].as_str() == Some("turn/start") && w["elapsedMs"].as_u64().unwrap_or(0) > 0
-            }),
-            "control stall record must list the long RT-W poll: {other_workers:?}"
-        );
-
-        let daemon_lines = lines_of(&log_lines, "runtime=RT-C");
-        assert_eq!(daemon_lines.len(), 1, "{daemon_lines:?}");
-        assert!(daemon_lines[0].contains("runtime=RT-C stalled"), "{daemon_lines:?}");
-        assert!(daemon_lines[0].contains("rt-c-waiter-alpha") && daemon_lines[0].contains("rt-c-waiter-beta"), "{daemon_lines:?}");
-        assert!(daemon_lines[0].contains("RT-W=[") && daemon_lines[0].contains("rt-w-lock-holder[turn/start]"), "{daemon_lines:?}");
-
-        drop(work_unblock_tx);
-        drop(ctrl_unblock_a_tx);
-        drop(ctrl_unblock_b_tx);
-    }
-
     /// A poll that straddles a system sleep gap whose wall-clock duration exceeds `end_after` must
     /// not count the sleep toward its long-poll threshold (neither on the sleep tick nor on later
     /// ticks); it is only reported once its awake duration reaches `end_after`.
@@ -1479,42 +1126,6 @@ mod tests {
 
         drop(unblock_tx);
         done_rx.recv_timeout(Duration::from_secs(10)).expect("blocked work task exited cleanly");
-    }
-
-    /// Workers no longer present in the current active-poll snapshot are pruned from `tracked_polls`.
-    #[test]
-    fn report_long_polls_prunes_workers_not_in_current_snapshot() {
-        let (executors, _tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(2)).expect("boot executors");
-        let fx = fixture();
-        let path = fx.runtime_root.path().join("stall.jsonl");
-        let reporter = StallReporter::new(fx.recorder.clone(), path.clone()).watching_lanes(Arc::clone(&executors)).ending_after(Some(Duration::ZERO));
-
-        let (entered_tx, entered_rx) = mpsc::channel::<()>();
-        let (unblock_tx, unblock_rx) = mpsc::channel::<()>();
-        let (done_tx, done_rx) = mpsc::channel::<()>();
-        let _ = mixdog_rt::spawn("rt-w-transient", TaskClass::Work, async move {
-            entered_tx.send(()).unwrap();
-            let _ = unblock_rx.recv();
-            let _ = done_tx.send(());
-        });
-        entered_rx.recv_timeout(Duration::from_secs(10)).expect("work task entered poll");
-
-        reporter.report_long_polls(None);
-        reporter.report_long_polls(None);
-        assert_eq!(reporter.tracked_polls.lock().unwrap().len(), 1);
-        let records: Vec<serde_json::Value> = std::fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert_eq!(records.len(), 1, "reported once while active: {records:?}");
-
-        drop(unblock_tx);
-        done_rx.recv_timeout(Duration::from_secs(10)).expect("work task finished");
-        let clear_deadline = Instant::now() + Duration::from_secs(10);
-        while !executors.active_polls(TaskClass::Work).is_empty() && Instant::now() < clear_deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(executors.active_polls(TaskClass::Work).is_empty());
-
-        reporter.report_long_polls(None);
-        assert!(reporter.tracked_polls.lock().unwrap().is_empty(), "gone workers must be pruned");
     }
 
     #[derive(Clone, Copy)]

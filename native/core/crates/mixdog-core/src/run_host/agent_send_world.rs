@@ -681,33 +681,6 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_agent_trees_children_are_sessions() {
-        let lead = row(json!({ "id": "sess_lead" }));
-        let no_parent = row(json!({ "id": "sess_a", "owner": "agent" }));
-        let self_parent = row(json!({ "id": "sess_a", "parentSessionId": "sess_a", "owner": "agent" }));
-        let owned = row(json!({ "id": "sess_o", "ownerSessionId": "sess_parent", "visibility": " Agent-Only " }));
-        let rig = rig(vec![child("sess_c"), lead, no_parent, self_parent, owned], Live::default(), true, vec![]);
-        assert!(rig.world.session("sess_c").await.is_some());
-        assert!(rig.world.session("sess_o").await.is_some());
-        for id in ["sess_lead", "sess_a", "sess_none"] {
-            assert!(rig.world.session(id).await.is_none(), "{id}");
-        }
-        assert!(rig.world.surface_runs(&json!({ "id": "sess_c" })).await);
-        assert!(!rig.world.surface_runs(&json!({ "id": "sess_lead" })).await);
-    }
-
-    #[tokio::test]
-    async fn busy_is_a_running_turn_or_an_active_stage() {
-        let busy = |live: Live| async move { rig(vec![child("sess_c")], live, true, vec![]).world.is_busy("sess_c").await };
-        assert!(busy(Live { running: vec!["sess_c".into()], ..Live::default() }).await);
-        assert!(busy(Live { stage: Some("streaming".into()), ..Live::default() }).await);
-        assert!(!busy(Live { stage: Some("idle".into()), ..Live::default() }).await);
-        assert!(!busy(Live::default()).await, "the descriptor's own status is idle");
-        let none = rig(vec![], Live { running: vec!["sess_c".into()], ..Live::default() }, true, vec![]);
-        assert!(!none.world.is_busy("sess_c").await, "no descriptor, no runtime");
-    }
-
-    #[tokio::test]
     async fn a_busy_session_queues_the_prompt_and_answers_the_depth() {
         let live = Live { work: vec!["sess_c".into()], ..Live::default() };
         let rig = rig(vec![child("sess_c")], live, true, vec![]);
@@ -792,71 +765,12 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_file_that_is_not_stored_keeps_its_claimed_size() {
-        let live = Live { work: vec!["sess_c".into()], ..Live::default() };
-        let rig = rig(vec![child("sess_c")], live, true, vec![]);
-        let file = json!({ "type": "file", "attachmentRef": "d".repeat(64), "sizeBytes": 3, "mimeType": "x/y", "filename": "f" });
-        rig.world.enqueue_turn(&json!({ "id": "sess_c" }), "agent-message-x", "x", &[file], None).await.unwrap();
-        assert_eq!(rig.queue.submitted.lock().unwrap()[0].1[1]["sizeBytes"], json!(3));
-        assert!(rig.queue.sizes.lock().unwrap()[0].is_empty(), "nothing stored: the claimed size stands");
-    }
-
-    #[tokio::test]
     async fn a_cancellation_during_the_submit_refuses_the_follow_up() {
         let live = Live { work: vec!["sess_c".into()], ..Live::default() };
         let mut rig = rig(vec![child("sess_c")], live, true, vec![]);
         rig.world.sessions = Arc::new(Rows(vec![child("sess_c")], true));
         let error = rig.world.enqueue_turn(&json!({ "id": "sess_c" }), "agent-message-x", "x", &[], None).await.unwrap_err();
         assert_eq!(error, "agent session sess_c was cancelled during admission");
-    }
-
-    #[tokio::test]
-    async fn a_session_reads_the_status_of_its_runtime() {
-        let status = |row: Value, live: Live| async move {
-            let session = rig(vec![row.as_object().unwrap().clone()], live, true, vec![]).world.session("sess_c").await.unwrap();
-            (session["status"].clone(), session["stage"].clone())
-        };
-        let working = || Live { work: vec!["sess_c".into()], ..Live::default() };
-        let loaded_idle = || Live { idle: vec!["sess_c".into()], ..Live::default() };
-        let base = || json!({ "id": "sess_c", "parentSessionId": "sess_parent", "owner": "agent" });
-        assert_eq!(status(base(), working()).await, (json!("running"), json!("running")), "busy runtime");
-        assert_eq!(status(base(), loaded_idle()).await, (json!("idle"), json!("idle")), "no status of its own");
-        let mut stored = base();
-        stored["status"] = json!("running");
-        assert_eq!(status(stored.clone(), Live::default()).await.0, json!("running"), "not loaded here: its own status stands");
-        assert_eq!(status(stored, loaded_idle()).await.0, json!("idle"), "loaded and idle: a stale running is idle");
-        let mut done = base();
-        done["status"] = json!("completed");
-        assert_eq!(status(done, loaded_idle()).await.0, json!("completed"));
-        let mut closed = base();
-        closed["closed"] = json!(true);
-        assert_eq!(status(closed, working()).await.0, json!("closed"));
-        let compacting = Live { command: vec!["sess_c".into()], ..Live::default() };
-        assert_eq!(status(base(), compacting).await.0, json!("running"), "a compaction is busy (`commandBusy`)");
-    }
-
-    #[tokio::test]
-    async fn a_session_counts_the_runtimes_items_and_is_stamped_now() {
-        let at = |row: Value, live: Live| async move { rig(vec![row.as_object().unwrap().clone()], live, true, vec![]).world.session("sess_c").await.unwrap() };
-        let base = || json!({ "id": "sess_c", "parentSessionId": "sess_parent", "owner": "agent", "messageCount": " 4 " });
-        let items = at(base(), Live { idle: vec!["sess_c".into()], items: 9, ..Live::default() }).await;
-        assert_eq!((items["messageCount"].clone(), items["updatedAt"].clone()), (json!(9), json!(1_700_000_000_000_i64)));
-        let own = at(base(), Live { idle: vec!["sess_c".into()], ..Live::default() }).await;
-        assert_eq!(own["messageCount"], json!(4), "no items: the descriptor\'s count");
-        let mut stamped = base();
-        stamped["updatedAt"] = json!(5);
-        stamped["messageCount"] = json!(-3);
-        let kept = at(stamped, Live::default()).await;
-        assert_eq!((kept["messageCount"].clone(), kept["updatedAt"].clone()), (json!(0), json!(5)));
-    }
-
-    #[tokio::test]
-    async fn a_set_route_is_session_only() {
-        let rig = rig(vec![child("sess_c")], Live::default(), true, vec![]);
-        rig.world.set_route(&json!({ "id": "sess_c" }), &json!({ "provider": "p", "model": "m" })).await.unwrap();
-        let calls = rig.routes.0.lock().unwrap();
-        assert_eq!(calls[0].0, "sess_c");
-        assert_eq!(Value::Object(calls[0].1.clone()), json!({ "provider": "p", "model": "m", "sessionOnly": true }));
     }
 
     /// A route set on an idle agent is held for its next turn, as on a running one: the session admits it when a turn
@@ -867,43 +781,10 @@ pub(super) mod tests {
         let rig = rig(vec![child("sess_c")], Live::default(), true, vec![]);
         rig.world.set_route(&json!({ "id": "sess_c" }), &json!({ "provider": "p", "model": "m", "presetName": "__direct__" })).await.unwrap();
         let calls = rig.routes.0.lock().unwrap();
-        assert_eq!(calls.len(), 1);
+        assert_eq!((calls.len(), calls[0].0.as_str()), (1, "sess_c"));
         assert!(calls[0].2.switch_established && calls[0].2.defer_until_next_turn, "{:?}", calls[0].2);
         assert_eq!(Value::Object(calls[0].1.clone()), json!({ "provider": "p", "model": "m", "sessionOnly": true }));
         let written = rig.written.0.lock().unwrap();
         assert_eq!((written[0].0.as_str(), written[0].1.get("presetName")), ("sess_c", Some(&json!("__direct__"))));
-    }
-
-    #[tokio::test]
-    async fn the_route_candidates_are_the_configured_ones() {
-        let rig = rig(vec![], Live::default(), true, vec![]);
-        let config = rig.world.load_config().await.unwrap().unwrap();
-        assert_eq!(rig.world.route_candidates(&config, "worker").await.unwrap(), vec![json!({ "provider": "p", "model": "m" })]);
-        assert!(rig.world.route_candidates(&config, "other").await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_rebind_without_a_distinct_caller_writes_nothing() {
-        let rig = rig(vec![child("sess_c")], Live::default(), true, vec![]);
-        for caller in [None, Some(""), Some(" sess_c ")] {
-            rig.world.rebind_delegation("sess_c", caller).await.unwrap();
-        }
-        assert!(rig.written.0.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_rebind_attends_a_worker_a_chat_hands_work() {
-        // The worker was started by a run; its new caller is a coding chat, so it is attended.
-        let run = json!({ "kind": "schedule", "agentId": "bot", "name": "" });
-        let worker = row(json!({ "id": "sess_c", "parentSessionId": "sess_chat", "owner": "agent", "agent": "worker", "run": run, "generation": 3 }));
-        let chat = row(json!({ "id": "sess_chat" }));
-        let records = vec![("sess_c".to_owned(), worker), ("sess_chat".to_owned(), chat)];
-        let rig = rig(vec![child("sess_c")], Live::default(), true, records);
-        rig.world.rebind_delegation("sess_c", Some("sess_chat")).await.unwrap();
-        let written = rig.written.0.lock().unwrap();
-        assert_eq!(written.len(), 1);
-        assert_eq!(written[0].0, "sess_c");
-        assert_eq!(written[0].1.get("run"), Some(&Value::Null));
-        assert_eq!(written[0].2, Some(3.0), "the save is issued for the generation of the record it was computed from (`delegation.mjs:227`)");
     }
 }

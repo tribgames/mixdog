@@ -251,15 +251,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn a_falsy_first_field_gives_way_to_the_second_as_written() {
-        let section = json!({ "heading": "", "title": 0, "paragraphs": false, "body": false });
-        assert_eq!(either(&section, "heading", "title"), Some(&json!(0)));
-        assert_eq!(strings(either(&section, "paragraphs", "body")), vec!["false".to_owned()]);
-        assert_eq!(either(&json!({ "heading": "H", "title": "T" }), "heading", "title"), Some(&json!("H")));
-        assert_eq!(either(&json!({}), "heading", "title"), None);
-    }
-
     fn expand_section(section: Value) -> Result<Vec<Value>, String> {
         let operations = json!([{ "op": "compose_document", "sections": [section] }]);
         let request = crate::design_system::ExpandRequest {

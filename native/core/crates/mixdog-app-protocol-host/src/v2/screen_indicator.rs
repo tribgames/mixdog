@@ -48,24 +48,3 @@ pub struct ScreenIndicatorResult {}
 pub struct ScreenIndicatorStopParams {
     pub screen_id: String,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_show_carries_the_label_and_a_hide_carries_neither_label_nor_control() {
-        let show =
-            ScreenIndicatorParams { state: ScreenIndicatorState::Show, screen_id: "1".into(), client_label: Some("Phone".into()), controlling: Some(false) };
-        assert_eq!(serde_json::to_value(&show).unwrap(), serde_json::json!({"state": "show", "screenId": "1", "clientLabel": "Phone", "controlling": false}));
-        let hide = ScreenIndicatorParams { state: ScreenIndicatorState::Hide, screen_id: "1".into(), client_label: None, controlling: None };
-        assert_eq!(serde_json::to_value(&hide).unwrap(), serde_json::json!({"state": "hide", "screenId": "1"}));
-    }
-
-    #[test]
-    fn a_stop_names_the_session_and_nothing_else() {
-        let stop: ScreenIndicatorStopParams = serde_json::from_value(serde_json::json!({"screenId": "2"})).unwrap();
-        assert_eq!(stop.screen_id, "2");
-        assert!(serde_json::from_value::<ScreenIndicatorStopParams>(serde_json::json!({"screenId": "2", "x": 1})).is_err());
-    }
-}

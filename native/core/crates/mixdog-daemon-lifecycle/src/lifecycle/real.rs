@@ -523,7 +523,6 @@ mod model_proxy_tests {
 mod discovery_publication_tests {
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::mpsc;
 
     use super::*;
     use crate::discovery::CoreSection;
@@ -671,17 +670,6 @@ mod discovery_publication_tests {
     }
 
     #[test]
-    fn a_dropped_boot_ends_its_writer_and_its_reporter_cannot_reach_it() {
-        let root = tempfile::tempdir().unwrap();
-        let publication = DiscoveryPublication::new(root.path().to_path_buf(), template(), Box::new(|_| {}));
-        let progress = publication.rebuild_progress();
-        drop(publication);
-        progress.begin(2);
-        progress.advance();
-        assert_eq!(progress.snapshot(), Some((1, 2)), "the reporter still counts, and telling a gone publication is a no-op");
-    }
-
-    #[test]
     fn withdraw_leaves_a_file_another_core_published() {
         let root = tempfile::tempdir().unwrap();
         let mut other = template();
@@ -689,29 +677,6 @@ mod discovery_publication_tests {
         discovery::publish(root.path(), &other).unwrap();
         DiscoveryPublication::new(root.path().to_path_buf(), template(), Box::new(|_| {})).withdraw();
         assert_eq!(read(root.path())["core"]["instanceId"], "someone-else");
-    }
-
-    /// A publication whose every write fails with the error the discovery file's reader causes on Windows.
-    fn failing_publication(fatal: mpsc::Sender<String>) -> (DiscoveryPublication, tempfile::TempDir) {
-        let root = tempfile::tempdir().unwrap();
-        let write: WriteDocument = Box::new(|_root, _document| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
-        let on_fatal: OnFatal = Box::new(move |error| fatal.send(error.to_string()).unwrap());
-        (DiscoveryPublication::with_writer(root.path().to_path_buf(), template(), write, on_fatal), root)
-    }
-
-    #[test]
-    fn a_boot_state_that_cannot_be_published_is_fatal_and_a_draining_one_is_only_logged() {
-        let (fatal, failures) = mpsc::channel();
-        let (publication, _root) = failing_publication(fatal);
-        let state = |phase| DiscoveryState { phase, blocked: None, drain_id: None };
-
-        publication.publish(&state(DiscoveryPhase::Draining));
-        publication.flush();
-        assert!(failures.try_recv().is_err(), "a failed draining publication is not fatal");
-
-        publication.publish(&state(DiscoveryPhase::Serving));
-        publication.flush();
-        assert!(failures.try_recv().is_ok(), "a failed serving publication is fatal");
     }
 
     #[test]

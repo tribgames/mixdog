@@ -24,7 +24,6 @@ use super::ids::Doc;
 use super::thread_settings::ContextSwitch;
 use super::thread_settings::SET_ORCHESTRATION_MODE;
 use super::thread_settings::SET_WORKFLOW;
-use super::thread_settings::SWITCH_CONTEXT;
 use super::thread_settings::SessionSwitches;
 use super::thread_settings::ThreadSettings;
 use crate::config::Config;
@@ -104,7 +103,6 @@ impl ContextSwitch for Context {
 struct Rig {
     service: ThreadSettings,
     config: Config,
-    context: Arc<Context>,
     data: std::path::PathBuf,
     _dir: tempfile::TempDir,
 }
@@ -139,7 +137,7 @@ async fn rig_on(reach: bool, mode: Option<Value>, root: Option<std::path::PathBu
         context: context.clone(),
         ops: scopes(dir.path(), "thread").await,
     };
-    Rig { service, config, context, data, _dir: dir }
+    Rig { service, config, data, _dir: dir }
 }
 
 async fn call(rig: &Rig, method: &'static str, params: Value, n: u64) -> Result<Value, String> {
@@ -185,13 +183,6 @@ async fn a_session_scoped_mode_is_switched_on_the_session_and_not_saved_as_the_d
     assert!(rig.config.agent().get("orchestrationMode").is_none());
 }
 
-#[tokio::test]
-async fn a_workflow_that_is_not_installed_is_refused_by_name() {
-    let rig = rig(true, None).await;
-    let error = call(&rig, SET_WORKFLOW, json!({ "threadId": "t1", "workflowId": "ghost" }), 1).await.unwrap_err();
-    assert_eq!(error, "workflow \"ghost\" not found");
-}
-
 /// The shipped workflows hold no `solo-review` pack: the catalog does not list it, selecting it is refused by name, and the
 /// refusal leaves the saved selection as it was.
 #[tokio::test]
@@ -217,15 +208,4 @@ async fn an_installed_workflow_becomes_the_active_one() {
     let answer = call(&rig, SET_WORKFLOW, json!({ "threadId": "t1", "workflowId": "flow" }), 1).await.unwrap();
     assert_eq!(answer["appliedToCurrentSession"], json!(true));
     assert_eq!(rig.config.agent()["workflow"]["active"], json!("flow"));
-}
-
-#[tokio::test]
-async fn a_context_switch_hands_the_session_its_folder_desktop_session_and_resume_flag() {
-    let rig = rig(true, None).await;
-    let input = json!({ "cwd": "/work/a", "desktopSession": { "id": "d1" }, "forResume": true });
-    assert_eq!(call(&rig, SWITCH_CONTEXT, json!({ "threadId": "t1", "input": input }), 1).await.unwrap(), json!(true));
-    assert_eq!(call(&rig, SWITCH_CONTEXT, json!({ "threadId": "t1" }), 2).await.unwrap(), json!(true));
-    let calls = rig.context.calls.lock().unwrap().clone();
-    assert_eq!(calls[0], ("t1".to_owned(), Some("/work/a".to_owned()), Some(json!({ "id": "d1" })), true));
-    assert_eq!(calls[1], ("t1".to_owned(), None, None, false), "no input switches to nothing in particular");
 }

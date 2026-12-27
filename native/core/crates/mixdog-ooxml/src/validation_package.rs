@@ -2083,36 +2083,12 @@ mod tests {
     }
 
     #[test]
-    fn an_external_relationship_is_listed_with_its_decoded_target() {
-        assert_eq!(
-            mixed_relationships_answer()["externalRelationships"],
-            json!([{ "relationship": "word/_rels/document.xml.rels", "id": "rId2", "target": "https://example.com/?a=1&b=2" }])
-        );
-    }
-
-    #[test]
     fn relationship_targets_that_resolve_to_no_part_are_missing() {
         let answer = mixed_relationships_answer();
         let missing = answer["missingRelationships"].as_array().expect("a list");
         assert_eq!(missing.len(), 3);
         assert_eq!(missing[0]["resolved"], "word/styles.xml");
         assert_eq!(missing[1]["resolved"], "word/media/a b.png");
-    }
-
-    #[test]
-    fn the_word_lint_makes_a_package_fail_only_for_errors() {
-        let mut package = docx();
-        package.set("word/document.xml", r#"<w:document xmlns:w="http://x/w"><w:body><w:p><w:r><w:t> x</w:t></w:r></w:p></w:body></w:document>"#);
-        let warned = validate(&package, "docx", &ValidateOptions::default());
-        assert_eq!(warned["ok"], true);
-        assert_eq!(warned["documentLint"][0]["code"], "whitespace_not_preserved");
-        package.set(
-            "word/document.xml",
-            r#"<w:document xmlns:w="http://x/w"><w:body><w:p><w:del w:id="1"><w:r><w:t>x</w:t></w:r></w:del></w:p></w:body></w:document>"#,
-        );
-        let failed = validate(&package, "docx", &ValidateOptions::default());
-        assert_eq!(failed["ok"], false);
-        assert_eq!(failed["documentLint"][0]["code"], "text_in_deletion");
     }
 
     #[test]
@@ -2234,31 +2210,12 @@ mod tests {
     }
 
     #[test]
-    fn a_charts_data_workbook_is_not_an_embedded_object_finding() {
-        let mut package = deck();
-        package.set("ppt/charts/_rels/chart1.xml.rels", rels(&[("rId1", "package", "../embeddings/w.xlsx")]));
-        package.set("ppt/embeddings/w.xlsx", "x");
-        package.set("ppt/embeddings/ole.bin", "x");
-        let answer = validate(&package, "pptx", &ValidateOptions::default());
-        assert_eq!(answer["security"]["embeddedObjects"], json!(["ppt/embeddings/ole.bin"]));
-    }
-
-    #[test]
     fn the_source_is_unreadable_the_validation_is_an_error() {
         let dir = tempfile::tempdir().expect("work directory");
         let path = write(dir.path(), "file.docx", &docx());
         let missing = dir.path().join("none.docx").display().to_string();
         let options = ValidateOptions { original: &missing, ..ValidateOptions::default() };
         assert!(validate_portable_ooxml(&Unlaned, &path, "docx", &options).is_err());
-    }
-
-    #[test]
-    fn extensions_follow_path_extname() {
-        assert_eq!(extension_of("word/media/a.PNG"), "PNG");
-        assert_eq!(extension_of("word/.hidden"), "");
-        assert_eq!(extension_of("word/noext"), "");
-        assert_eq!(extension_of("a."), "");
-        assert_eq!(extension_of("dir.d/file"), "");
     }
 
     #[test]

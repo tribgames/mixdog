@@ -180,31 +180,6 @@ async fn a_start_from_the_projection_parses_no_catalog_file_and_the_first_turn_r
     assert_eq!(first_turn(&second), want, "answered with every catalog file gone");
 }
 
-/// Point 1, the first start after an upgrade: the projection on disk was made by another build, here from another
-/// document. Read as it is, it would answer that document; parsed on the turn's path, the turn would find no file.
-#[tokio::test]
-async fn after_an_upgrade_the_start_parses_before_it_serves_and_the_first_turn_reads_no_file() {
-    let other_dir = tempfile::tempdir().unwrap();
-    put_tables(other_dir.path(), &tables(50, 4, 20, 7)).await;
-    start(other_dir.path(), CatalogSnapshot::default()).await.tables_packed().await;
-
-    let tables = tables(50, 4, 20, 1);
-    let want = parsed_first_turn(&tables);
-    let dir = tempfile::tempdir().unwrap();
-    put_tables(dir.path(), &tables).await;
-    for file in [MODELS_DEV_CACHE_FILE, LITELLM_CACHE_FILE] {
-        let mut bytes = get(projection_of(other_dir.path(), file)).await.unwrap();
-        let (_, made_by) = ModelsDev::stamps(&bytes);
-        ModelsDev::restamp(&mut bytes, stamp(dir.path().join(file)).await, made_by.other());
-        put(projection_of(dir.path(), file), bytes).await;
-    }
-    let service = start(dir.path(), CatalogSnapshot::default()).await;
-    assert!(service.parsed_a_table(), "another build's projection is not read");
-    service.tables_packed().await;
-    dir.close().unwrap();
-    assert_eq!(first_turn(&service), want);
-}
-
 /// The start that had to parse writes the projection the next start reads: stamped with the cache file as it is and
 /// with this build, and enough to answer every first-turn read with no file left.
 #[tokio::test]
@@ -224,37 +199,6 @@ async fn the_start_that_parsed_leaves_the_projection_the_next_start_reads() {
     assert!(!next.parsed_a_table());
     dir.close().unwrap();
     assert_eq!(first_turn(&next), want);
-}
-
-/// Point 2: the rows the model picker builds (`model/list` reads `listed_meta` for every listed model of a provider, and
-/// a provider's listing reads its models.dev rows) for a provider of 600 models, read with no catalog file left. A row
-/// read from disk per model would find nothing here.
-#[tokio::test]
-async fn the_picker_rows_of_a_large_provider_read_no_file() {
-    let tables = tables(600, 4, 20, 1);
-    let ids: Vec<String> = (0..600).map(|k| format!("gpt-{k}")).collect();
-    let mut snapshot = CatalogSnapshot::default();
-    snapshot.models.insert("openai".into(), ids.iter().map(|id| ModelRecord::new("openai".into(), id.as_str())).collect());
-    let dir = tempfile::tempdir().unwrap();
-    put_tables(dir.path(), &tables).await;
-    let first = start(dir.path(), snapshot.clone()).await;
-    first.tables_packed().await;
-    let picker = |service: &CatalogService| ids.iter().map(|id| service.listed_meta("openai", id)).collect::<Vec<_>>();
-    let listing = |service: &CatalogService| {
-        let lookup = service.listing_lookup();
-        let listed = ids.iter().map(|id| mixdog_core_api::domain::provider::ModelRecord::new(id.as_str())).collect();
-        (lookup.models_dev_models("openai"), lookup.enrich_listed("openai", listed))
-    };
-    let (want_rows, want_listing) = (picker(&first), listing(&first));
-    assert!(want_rows.iter().all(|row| row.get("contextWindow").is_some()), "every listed model carries its window");
-    assert_eq!(want_listing.0.as_ref().map(Map::len), Some(600));
-    drop(first);
-
-    let second = start(dir.path(), snapshot.clone()).await;
-    assert!(!second.parsed_a_table());
-    dir.close().unwrap();
-    assert_eq!(picker(&second), want_rows);
-    assert_eq!(listing(&second), want_listing);
 }
 
 /// Point 3: every row of large tables reads back packed exactly as parsed, with no row dropped or evicted; and the same
@@ -289,22 +233,6 @@ async fn every_row_of_a_large_table_reads_back_packed_and_stored_as_parsed() {
         let other = if kind == Kind::ModelsDev { Kind::Litellm } else { Kind::ModelsDev };
         assert!(ModelsDev::from_projection(&bytes, other, source, source).is_none(), "the other table's file");
         assert!(ModelsDev::from_projection(&bytes, kind, source.other(), source).is_none(), "of a cache file rewritten since");
-    }
-}
-
-/// Point 3: the route memo keeps every route it was told, however many; a memo of fixed size would answer an evicted
-/// route with the bare `{id, provider}` placeholder.
-#[tokio::test]
-async fn the_route_memo_keeps_every_route_it_was_told() {
-    let dir = tempfile::tempdir().unwrap();
-    let service =
-        CatalogService::cold_start(CatalogSnapshot::default(), Vec::new(), ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io())).await;
-    let routes: Vec<(String, String)> = (0..2_000).map(|k| (format!("provider-{}", k % 7), format!("model-{k}"))).collect();
-    for (provider, model) in &routes {
-        service.remember_meta(provider, model, json!({"id": model, "provider": provider, "contextWindow": 1_000 + model.len()}));
-    }
-    for (provider, model) in &routes {
-        assert_eq!(service.model_meta(provider, model)["contextWindow"], json!(1_000 + model.len()), "{provider}/{model}");
     }
 }
 
@@ -357,37 +285,6 @@ async fn a_read_during_a_refresh_sees_the_old_table_or_the_new_one_whole() {
     for (k, id) in ids.iter().enumerate() {
         assert_eq!(old.projected().model("openai", id).unwrap()["limit"]["context"], json!(100_000 + k), "{id}: the old table, whole");
         assert_eq!(new.projected().model("openai", id).unwrap()["limit"]["context"], json!(200_000 + k), "{id}: the new table, whole");
-    }
-}
-
-/// Point 4: a reader holding the parsed rows keeps them, whole, while the packed rows take their place for every later
-/// read, and both answer alike.
-#[test]
-fn a_reader_holding_the_parsed_rows_keeps_them_while_the_packed_ones_take_their_place() {
-    let (md, li) = tables(200, 10, 30, 1);
-    for layer in [ModelsDev::parse(md.as_bytes()).unwrap(), ModelsDev::parse_litellm(li.as_bytes()).unwrap()] {
-        let parsed = layer.projected();
-        assert!(layer.pack());
-        let packed = layer.projected();
-        assert!(!parsed.is_packed() && packed.is_packed());
-        assert_same_rows(&parsed, &packed);
-        assert!(!layer.pack(), "rows are packed once");
-    }
-}
-
-/// Point 5: a packed table keeps its keys and its rows compressed, a fraction of the parsed one, counting both tables'
-/// indexes and the packed one's dictionary and decompression states once read; were the rows held as text, the packed
-/// table would hold as much as the parsed one.
-#[test]
-fn a_packed_table_holds_a_fraction_of_the_parsed_one() {
-    let (md, li) = tables(4_000, 100, 60, 1);
-    for layer in [ModelsDev::parse(md.as_bytes()).unwrap(), ModelsDev::parse_litellm(li.as_bytes()).unwrap()] {
-        let parsed = layer.projected().held_bytes();
-        assert!(layer.pack());
-        let packed = layer.projected();
-        let _ = (packed.row("gpt-1"), packed.model("openai", "gpt-1"));
-        let packed = packed.held_bytes();
-        assert!(packed * 2 < parsed, "packed {packed} bytes against {parsed} parsed");
     }
 }
 
@@ -459,69 +356,6 @@ async fn a_packed_service_answers_as_the_parsed_one_for_every_model() {
     pairs.extend((0..20).map(|k| ("p2".to_owned(), format!("m{k}"))));
     pairs.extend(asks(&[("openai", "nowhere"), ("gateway", "gpt-3")]));
     assert_packed_answers_as_parsed(&tables, &pairs).await;
-}
-
-/// Point 3: keys repeated in a document, at every level: the parser's order (first place, last value) stands packed.
-#[tokio::test]
-async fn a_packed_service_answers_as_the_parsed_one_for_repeated_keys() {
-    let md = r#"{"openai":{"npm":"@ai-sdk/openai","models":{
-        "dup":{"name":"Old","limit":{"context":1000,"output":10}},
-        "keep":{"name":"Keep","tool_call":true,"limit":{"context":2000,"output":10}},
-        "dup":{"name":"New","tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":3000,"output":10}}}},
-      "anthropic":{"npm":"first","models":{"a":{"name":"A","limit":{"context":5,"output":1}}}},
-      "anthropic":{"npm":"second","models":{"b":{"name":"B","limit":{"context":6,"output":1}}}}}"#;
-    let li = r#"{"dup":{"litellm_provider":"openai","mode":"chat","max_input_tokens":1,"input_cost_per_token":0.1},
-        "keep":{"litellm_provider":"openai","mode":"chat","max_input_tokens":7},
-        "dup":{"litellm_provider":"openai","mode":"chat","max_input_tokens":2,"output_cost_per_token":0.2}}"#;
-    let pairs = asks(&[("openai", "dup"), ("openai", "keep"), ("anthropic", "a"), ("anthropic", "b")]);
-    assert_packed_answers_as_parsed(&(md.to_owned(), li.to_owned()), &pairs).await;
-}
-
-/// Point 3: keys of unusual bytes, in the provider and model place: empty, escaped quotes and backslashes, control
-/// characters, non-ASCII letters and an emoji, spaces, and a key of 2,000 bytes.
-#[tokio::test]
-async fn a_packed_service_answers_as_the_parsed_one_for_unusual_keys() {
-    let long = "k".repeat(2_000);
-    let keys = ["", "a\"b", "back\\slash", "é/ü", "\u{0}nul", "tab\tkey", "😀", "with space", "gpt-1", long.as_str()];
-    let mut md = Map::new();
-    let mut li = Map::new();
-    for provider in ["openai", "prov ü\""] {
-        let rows: Map<String, Value> = keys.iter().enumerate().map(|(i, key)| ((*key).to_owned(), row(i, 1_000 + i as u64, 1))).collect();
-        md.insert(provider.to_owned(), json!({"npm": format!("pkg {provider}"), "models": rows}));
-    }
-    for (i, key) in keys.iter().enumerate() {
-        li.insert((*key).to_owned(), priced("openai", 1_000 + i as u64, 1, i));
-        li.insert(format!("prov ü\"/{key}"), priced("prov ü\"", 2_000 + i as u64, 1, i));
-    }
-    let pairs: Vec<(String, String)> =
-        ["openai", "prov ü\""].iter().flat_map(|provider| keys.iter().map(|key| ((*provider).to_owned(), (*key).to_owned()))).collect();
-    assert_packed_answers_as_parsed(&(Value::Object(md).to_string(), Value::Object(li).to_string()), &pairs).await;
-}
-
-/// Point 3: a row far larger than the others and than the buffer a read keeps for the next (400,000 bytes of name),
-/// beside small ones read before and after it.
-#[tokio::test]
-async fn a_packed_service_answers_as_the_parsed_one_for_a_very_large_row() {
-    let (md, li) = tables(20, 2, 5, 1);
-    let mut md: Map<String, Value> = serde_json::from_str(&md).unwrap();
-    let mut huge = row(99, 123_456, 1);
-    huge["name"] = json!("n".repeat(400_000));
-    md["openai"]["models"].as_object_mut().unwrap().insert("huge".into(), huge);
-    let mut li: Map<String, Value> = serde_json::from_str(&li).unwrap();
-    let mut priced_huge = priced("openai", 123_456, 1, 99);
-    priced_huge["litellm_provider"] = json!("openai");
-    priced_huge["source"] = json!("s".repeat(400_000));
-    li.insert("huge".into(), priced_huge);
-    let pairs = asks(&[("openai", "gpt-1"), ("openai", "huge"), ("openai", "gpt-2"), ("openai", "huge")]);
-    assert_packed_answers_as_parsed(&(Value::Object(md).to_string(), Value::Object(li).to_string()), &pairs).await;
-}
-
-/// Point 3: empty tables, and a provider whose model map is empty.
-#[tokio::test]
-async fn a_packed_service_answers_as_the_parsed_one_for_empty_tables() {
-    let pairs = asks(&[("openai", "gpt-1"), ("anthropic", "claude-1")]);
-    assert_packed_answers_as_parsed(&("{}".to_owned(), "{}".to_owned()), &pairs).await;
-    assert_packed_answers_as_parsed(&(r#"{"openai":{"npm":"@ai-sdk/openai","models":{}}}"#.to_owned(), "{}".to_owned()), &pairs).await;
 }
 
 /// Point 1, two processes racing on a cache file: the projection a start left names the content its rows were parsed

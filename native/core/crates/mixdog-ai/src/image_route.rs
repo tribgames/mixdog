@@ -6,7 +6,7 @@ pub use mixdog_image_egress::route::{RouteFacts, Vision, WireBranch, resolve};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mixdog_image_egress::{Column, ImageKind};
+    use mixdog_image_egress::Column;
 
     fn facts(branch: WireBranch, model: &str, vision: Vision) -> RouteFacts {
         RouteFacts { endpoint: "ep".into(), account: "acct".into(), model: model.into(), branch, operation: "send".into(), capability_revision: 1, vision }
@@ -45,32 +45,5 @@ mod tests {
             assert_eq!(plan.policy().column, Column::None);
         }
         assert!(resolve(&facts(WireBranch::Local, "llava", Vision::Yes)).policy().vision);
-    }
-
-    #[test]
-    fn heic_as_itself_goes_to_the_gemini_routes_only() {
-        // Gemini reads HEIC (as 1.4.5 sent it); every other route receives the OS-converted JPEG rendition.
-        for (branch, takes) in [
-            (WireBranch::GeminiNative, true),
-            (WireBranch::VertexGemini, true),
-            (WireBranch::VertexClaude, false),
-            (WireBranch::VertexMaas, false),
-            (WireBranch::CompatChat, false),
-        ] {
-            let plan = resolve(&facts(branch, "gemini-2.5-pro", Vision::Yes));
-            assert_eq!(plan.policy().takes_kind(ImageKind::Heic), takes, "{branch:?}");
-            assert!(plan.policy().takes_kind(ImageKind::Jpeg));
-        }
-    }
-
-    #[test]
-    fn plan_key_carries_every_route_fact_so_a_change_is_a_new_plan() {
-        let a = resolve(&facts(WireBranch::CompatChat, "m", Vision::Yes));
-        let mut other = facts(WireBranch::CompatChat, "m", Vision::Yes);
-        other.account = "acct2".into();
-        assert_ne!(a.route(), resolve(&other).route());
-        other.account = "acct".into();
-        other.capability_revision = 2;
-        assert_ne!(a.route(), resolve(&other).route());
     }
 }

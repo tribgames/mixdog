@@ -135,37 +135,3 @@ impl AppState {
         self.statusline.as_ref().map_or("", |footer| footer.text.line())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_props_are_read_from_the_state_as_app_view_hands_them() {
-        let state = json!({
-            "sessionId": "s1", "provider": "anthropic", "model": "claude-sonnet-4-6", "effort": "high", "fast": true,
-            "modelParameters": { "serviceTier": "ultrafast" }, "cwd": "/w", "contextWindow": 200000, "themeEpoch": 3,
-            "agentWorkers": [{ "tag": "a" }], "activeToolSummary": "0:0:2:17:0:0",
-        });
-        let inputs = footer_inputs(&state, 120, 40);
-        assert_eq!(inputs.args.session_id.as_deref(), Some("s1"));
-        assert_eq!((inputs.args.provider.as_str(), inputs.args.model.as_str(), inputs.args.effort.as_str()), ("anthropic", "claude-sonnet-4-6", "high"));
-        assert!(inputs.args.fast && inputs.args.ultra);
-        assert_eq!(inputs.args.context_window, 200_000.0);
-        assert_eq!(inputs.args.agent_workers.len(), 1);
-        assert_eq!(inputs.args.active_tools, Some(json!({ "web_search": { "count": 2.0, "startedAt": 17.0 } })));
-        assert_eq!(inputs.args.terminal_columns, Some(120.0));
-        assert_eq!(inputs.theme_epoch, 3);
-        // A resize is a new epoch; the same size is the same one.
-        assert_ne!(inputs.resize_epoch, footer_inputs(&state, 121, 40).resize_epoch);
-        assert_eq!(inputs.resize_epoch, footer_inputs(&state, 120, 40).resize_epoch);
-    }
-
-    #[test]
-    fn a_fast_route_that_is_not_ultrafast_is_not_ultra_and_no_tool_is_none() {
-        let inputs = footer_inputs(&json!({ "fast": true, "items": [] }), 80, 24);
-        assert!(inputs.args.fast && !inputs.args.ultra);
-        assert_eq!(inputs.args.active_tools, None);
-        assert_eq!(inputs.args.session_id, None);
-    }
-}

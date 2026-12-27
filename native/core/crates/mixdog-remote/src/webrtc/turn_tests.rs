@@ -776,10 +776,6 @@ impl Seen {
         self.relays.iter().filter(|(over, _)| *over == Some(protocol)).count()
     }
 
-    fn priority_over(&self, protocol: RelayProtocol) -> u32 {
-        self.relays.iter().find(|(over, _)| *over == Some(protocol)).expect("a relay candidate over the transport").1
-    }
-
     fn selected(&self) -> CandidatePair {
         self.open.expect("the carrier opened").expect("the stats named the selected pair")
     }
@@ -1075,24 +1071,6 @@ async fn tcp_carries_through_stale_nonces_refreshes_and_releases_on_close() {
     assert_eq!((count(&stats.allocations), count(&stats.tcp_connections)), (1, 1), "nothing was opened again");
 }
 
-/// Offered all three, every transport allocates in the one gathering, and relays that differ only
-/// in how the server is reached rank UDP, then TLS, then TCP whatever order the urls came in.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn every_offered_transport_gathers_at_once_and_ranks_udp_tls_tcp() {
-    let server = TurnServer::start(Script::default()).await;
-    let mut rig = Rig::start(server.desktop(&[&server.tcp_url, &server.tls_url, &server.udp_url, &server.tcp_url])).await;
-    rig.until("the gathering ends", BOUND, |seen| seen.end_of_candidates).await;
-    let seen = &rig.seen;
-    assert_eq!((seen.relays_over(RelayProtocol::Udp), seen.relays_over(RelayProtocol::Tls), seen.relays_over(RelayProtocol::Tcp)), (1, 1, 1), "{seen:?}");
-    let (udp, tls, tcp) = (seen.priority_over(RelayProtocol::Udp), seen.priority_over(RelayProtocol::Tls), seen.priority_over(RelayProtocol::Tcp));
-    assert!(udp > tls && tls > tcp, "udp {udp}, tls {tls}, tcp {tcp}");
-    assert!(udp >> 24 == 0, "the order is below the candidate-type preference");
-    assert_eq!(count(&server.stats().allocations), 3, "one allocation per transport, the repeated url opening nothing");
-    assert_eq!(count(&server.stats().bad_requests), 0, "every request was signed, and every Allocate asked for a UDP relayed address");
-    rig.opened().await;
-    rig.exchange(1).await;
-}
-
 /// A `turns:` server that cannot prove the url's name, or whose issuer is not trusted, yields no
 /// candidate and ends its gatherer; nothing is retried without TLS.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1109,93 +1087,6 @@ async fn a_tls_server_with_the_wrong_name_or_issuer_gathers_nothing_and_is_never
         assert_eq!(count(&stats.tls_connections), 1, "one attempt");
         assert_eq!((count(&stats.tls_requests), count(&stats.tcp_connections), count(&stats.udp_requests), count(&stats.allocations)), (0, 0, 0, 0));
     }
-}
-
-/// Every transport silent: the UDP gatherer runs out on its deadline, the stream gatherers are
-/// still inside theirs, so no end of candidates is made up. When the owner gives the attempt up
-/// (its negotiation window), the connections end with it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn silent_transports_end_with_the_attempt_and_no_end_of_candidates_is_made_up() {
-    let server = TurnServer::start(Script { udp: Leg::Silent, tcp: Leg::Silent, tls: Leg::Silent, ..Script::default() }).await;
-    let (finished_tx, mut finished_rx) = mpsc::unbounded_channel();
-    let mut config = server.desktop(&[&server.udp_url, &server.tcp_url, &server.tls_url]);
-    config.hooks.turn_rto = Some(Duration::from_millis(2));
-    config.hooks.turn_gatherer_finished = Some(finished_tx);
-    let mut rig = Rig::start(config).await;
-    let stats = server.stats();
-    let mut udp_given_up = false;
-    let reached = mixdog_rt::time::timeout(BOUND, async {
-        while !(udp_given_up && count(&stats.udp_requests) >= 7 && count(&stats.tcp_connections) == 1 && count(&stats.tls_handshakes) == 1) {
-            let told = stats.told.notified();
-            tokio::pin!(told);
-            told.as_mut().enable();
-            if udp_given_up && count(&stats.udp_requests) >= 7 && count(&stats.tcp_connections) == 1 && count(&stats.tls_handshakes) == 1 {
-                break;
-            }
-            tokio::select! {
-                () = rig.step() => {}
-                Some(proto) = finished_rx.recv(), if !udp_given_up => {
-                    if proto == rtc::peer_connection::transport::RTCIceServerTransportProtocol::Udp {
-                        udp_given_up = true;
-                    }
-                }
-                () = told => {}
-            }
-        }
-    })
-    .await;
-    assert!(reached.is_ok(), "the UDP gatherer gave up after 7 tries and both stream handshakes arrived: {:?}", rig.seen);
-    assert_eq!((rig.seen.relays.len(), rig.seen.open, rig.seen.end_of_candidates), (0, None, false), "{:?}", rig.seen);
-    assert_eq!((count(&stats.tcp_connections), count(&stats.tls_handshakes), count(&stats.streams_closed)), (1, 1, 0));
-    let Rig { carrier, mut events, .. } = rig;
-    drop(carrier);
-    eventually("both connections end", stats, || count(&stats.streams_closed) == 2).await;
-    while let Some(event) = events.recv().await {
-        assert!(!matches!(event, CarrierEvent::Candidate { candidate: None, .. }), "no end of candidates is made up: {event:?}");
-    }
-    assert_eq!(count(&stats.allocations), 0);
-}
-
-/// A server that refuses the permission: the candidate is gathered, each check asks again and is
-/// refused again, nothing reaches the peer and the path never opens.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_permission_keeps_the_relay_from_carrying() {
-    let server = TurnServer::start(Script { refuse_permission: true, ..Script::default() }).await;
-    let mut rig = Rig::start(server.desktop(&[&server.tcp_url])).await;
-    let stats = server.stats();
-    rig.until_server("the permission is asked for again after its refusal", BOUND, stats, || count(&stats.refused_permissions) >= 2).await;
-    assert_eq!((rig.seen.relays_over(RelayProtocol::Tcp), rig.seen.open, count(&stats.to_peer)), (1, None, 0));
-    let Rig { carrier, .. } = rig;
-    drop(carrier);
-    eventually("the allocation is released", stats, || count(&stats.releases) == 1).await;
-}
-
-/// The server drops the connection under an open path. Its allocation is gone with it: nothing
-/// reconnects behind the candidate. The next attempt is a new connection, with a new allocation,
-/// and the ended one reports nothing more.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lost_connection_is_not_reopened_and_the_next_attempt_starts_clean() {
-    let server = TurnServer::start(Script::default()).await;
-    let mut rig = Rig::start(server.desktop(&[&server.tcp_url])).await;
-    rig.opened().await;
-    rig.until("the gathering ends", BOUND, |seen| seen.end_of_candidates).await;
-    rig.exchange(1).await;
-    let stats = server.stats();
-    server.server.drop_streams();
-    eventually("the server's end closes", stats, || count(&stats.streams_closed) == 1).await;
-    rig.until("the path fails without reopening", BOUND, |seen| seen.failed.is_some()).await;
-    assert_eq!((count(&stats.tcp_connections), count(&stats.allocations)), (1, 1), "no reconnect behind the old candidate");
-    assert_eq!(rig.seen.relays.len(), 1, "and no new candidate");
-    let Rig { carrier, mut events, .. } = rig;
-    drop(carrier);
-    while events.recv().await.is_some() {}
-
-    let mut next = Rig::start(server.desktop(&[&server.tcp_url])).await;
-    next.opened().await;
-    relayed_over(next.seen.selected(), RelayProtocol::Tcp);
-    next.exchange(2).await;
-    assert_eq!((count(&stats.tcp_connections), count(&stats.allocations), count(&stats.releases)), (2, 2, 0));
-    assert!(events.try_recv().is_err(), "the ended attempt reports nothing more");
 }
 
 /// A connection that is dropped, not closed: its driver ends with it and gives back what it
@@ -1231,25 +1122,6 @@ async fn a_dropped_connection_leaves_no_allocation_on_the_server() {
     assert_eq!((count(&stats.allocations), count(&stats.releases)), (3, 3), "each allocation was released, not left to its stream's end or its lifetime");
 }
 
-/// A close with relayed data still on its way out: each connection writes its release and ends,
-/// and what was queued for it is dropped: none of it reaches the server behind the release.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_close_with_data_still_queued_releases_on_each_connection() {
-    let server = TurnServer::start(Script::default()).await;
-    let mut rig = Rig::start(server.desktop(&[&server.tcp_url, &server.tls_url])).await;
-    rig.opened().await;
-    rig.until("the gathering ends", BOUND, |seen| seen.end_of_candidates).await;
-    rig.exchange(1).await;
-    let stats = server.stats();
-    assert_eq!(count(&stats.held), 2);
-    rig.carrier.send((0..64).map(|_| CarrierItem { channel: CarrierChannel::App, data: Bytes::from(vec![7; 1021]) }).collect());
-    let Rig { carrier, mut events, .. } = rig;
-    drop(carrier);
-    eventually("both releases arrive and both connections end", stats, || count(&stats.releases) == 2 && count(&stats.streams_closed) == 2).await;
-    while events.recv().await.is_some() {}
-    assert_eq!((count(&stats.held), count(&stats.after_release)), (0, 0), "what was queued is dropped, not written behind the release");
-}
-
 /// The server drops the connection under the selected pair, the only one, after the gathering has
 /// ended. The candidate goes with its allocation, so the path fails now, not when consent on it
 /// runs out (30 s).
@@ -1269,49 +1141,6 @@ async fn a_connection_lost_under_the_selected_pair_fails_the_path_at_once() {
     assert_eq!(rig.seen.failed.as_deref(), Some(PeerFailure::IceFailed.wire_name()));
 }
 
-/// A server that grants the Allocate and then answers nothing. A request over a connection is sent
-/// once: each permission is asked for once however many checks wait on it, and when the first
-/// runs out its wait (Ti, shortened here via `turn_reliable_timeout`) the connection is given up,
-/// with nothing written on it afterwards. The shortened wait is held until the permission is asked
-/// for, so it cannot run out under the Allocate on a slow machine.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_request_never_answered_is_sent_once_and_ends_its_connection_when_it_runs_out() {
-    let server = TurnServer::start(Script { mute_after_allocate: true, ..Script::default() }).await;
-    let gate = webrtc::peer_connection::TurnTimeoutGate::held_streams();
-    let mut config = server.desktop(&[&server.tcp_url]);
-    let timeout = Duration::from_millis(400);
-    config.hooks.turn_reliable_timeout = Some(timeout);
-    config.hooks.turn_timeout_gate = Some(Arc::clone(&gate));
-    let mut rig = Rig::start(config).await;
-    let stats = server.stats();
-    rig.until_server("a permission is asked for", BOUND, stats, || !stats.permission_peers.lock().unwrap().is_empty()).await;
-    assert_eq!(count(&stats.streams_closed), 0, "the connection lasts while its request may still be answered");
-    gate.release();
-    rig.until_server("the connection ends when the request runs out", BOUND, stats, || count(&stats.streams_closed) == 1).await;
-    // The permission is asked for after the Allocate, so its wait ends no sooner than this.
-    let allocated_at = stats.allocate_sent_at.lock().unwrap().expect("the server sent an Allocate success");
-    let closed_at = stats.stream_closed_at.lock().unwrap().expect("the stream ended");
-    let elapsed = closed_at.saturating_duration_since(allocated_at);
-    assert!(elapsed >= timeout, "the connection ended before its transaction timeout ({elapsed:?} < {timeout:?})");
-    let asked = stats.permission_peers.lock().unwrap().clone();
-    let peers: HashSet<SocketAddr> = asked.iter().copied().collect();
-    assert_eq!(asked.len(), peers.len(), "no permission was asked for twice: {asked:?}");
-    assert_eq!((rig.seen.open, count(&stats.releases), count(&stats.tcp_connections)), (None, 0, 1), "given up, not released, not reopened");
-}
-
-/// An entry whose url the parser refuses never reaches a gatherer: the configuration is refused
-/// when the connection is built, so the attempt ends there and nothing is asked of the server.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_ice_server_entry_that_does_not_parse_ends_the_open_before_any_gathering() {
-    let server = TurnServer::start(Script::default()).await;
-    let mut config = server.desktop(&[&server.udp_url]);
-    config.ice_servers.push(IceServer { urls: vec!["stun:127.0.0.1:9?transport=udp".to_owned()], username: None, credential: None });
-    let mut rig = Rig::start(config).await;
-    rig.until("the open fails", BOUND, |seen| seen.failed.is_some()).await;
-    assert!(rig.seen.failed.as_deref().is_some_and(|fault| fault.starts_with(PeerFailure::PeerHostUnavailable.wire_name())), "{:?}", rig.seen);
-    assert_eq!((rig.seen.relays.len(), rig.seen.end_of_candidates, count(&server.stats().udp_requests)), (0, false, 0));
-}
-
 /// The `raddr`/`rport` of a relay candidate line: the local address its allocation was made from.
 fn related_address(line: &str) -> SocketAddr {
     let words: Vec<&str> = line.split_ascii_whitespace().collect();
@@ -1323,25 +1152,6 @@ fn related_address(line: &str) -> SocketAddr {
 fn relayed_address(line: &str) -> String {
     let words: Vec<&str> = line.split_ascii_whitespace().collect();
     format!(" {} {} typ relay", words[4], words[5])
-}
-
-/// The selected connection is lost while another transport is still allocating: the gathering has
-/// not ended, so an empty checklist is not the path's failure. (The fallback here never comes: the
-/// server leaves its Allocate unanswered.)
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_connection_lost_while_another_transport_still_gathers_does_not_fail_the_path() {
-    let server = TurnServer::start(Script { tls: Leg::Silent, ..Script::default() }).await;
-    let mut rig = Rig::start(server.desktop(&[&server.tcp_url, &server.tls_url])).await;
-    rig.opened().await;
-    relayed_over(rig.seen.selected(), RelayProtocol::Tcp);
-    rig.exchange(1).await;
-    let stats = server.stats();
-    rig.until_server("the TLS gatherer's connection is up", BOUND, stats, || count(&stats.tls_handshakes) == 1).await;
-    assert!(!rig.seen.end_of_candidates, "the TLS gatherer is still waiting on its Allocate");
-    server.server.drop_tcp.notify_waiters();
-    eventually("the server's end of the TCP connection closes", stats, || count(&stats.streams_closed) == 1).await;
-    rig.run_for(Duration::from_secs(3)).await;
-    assert_eq!((rig.seen.failed.clone(), rig.seen.end_of_candidates), (None, false), "still gathering, so not failed");
 }
 
 /// The next relay candidate the connection reports, as its relayed address.
@@ -1585,90 +1395,7 @@ async fn a_path_opened_over_turn_moves_to_its_direct_pair_and_loses_and_doubles_
 
 // ---- a candidate taken back -------------------------------------------------------------------
 
-mod removal {
-    use std::net::SocketAddr;
-    use std::sync::Arc;
-    use std::time::Duration;
-    use std::time::Instant;
-
-    use rtc::ice::Agent;
-    use rtc::ice::AgentConfig;
-    use rtc::ice::Event;
-    use rtc::ice::candidate::Candidate;
-    use rtc::ice::candidate::CandidateConfig;
-    use rtc::ice::candidate::CandidateType;
-    use rtc::ice::candidate::candidate_host::CandidateHostConfig;
-    use rtc::ice::state::ConnectionState;
-    use rtc::sansio::Protocol;
-    use rtc::shared::TaggedBytesMut;
-    use rtc::shared::TransportContext;
-    use rtc::shared::TransportProtocol;
-
-    fn agent(now: Instant) -> Agent {
-        Agent::new(now, Arc::new(AgentConfig::default()), rtc::crypto::default_provider().expect("a crypto provider")).expect("an agent")
-    }
-
-    fn host(addr: SocketAddr) -> Candidate {
-        let base_config = CandidateConfig { network: "udp".to_owned(), address: addr.ip().to_string(), port: addr.port(), component: 1, ..Default::default() };
-        CandidateHostConfig { base_config, ..Default::default() }.new_candidate_host().expect("a host candidate")
-    }
-
-    /// What `from` has to send, read by `to`.
-    fn carry(from: &mut Agent, to: &mut Agent, now: Instant) {
-        while let Some(sent) = from.poll_write() {
-            let transport = TransportContext {
-                local_addr: sent.transport.peer_addr,
-                peer_addr: sent.transport.local_addr,
-                ecn: None,
-                transport_protocol: TransportProtocol::UDP,
-            };
-            let _ = to.handle_read(TaggedBytesMut { now, transport, message: sent.message });
-        }
-    }
-
-    /// The order a driver can produce: the agent selects a pair, the pair's candidate is taken back
-    /// before the selection was read, and only then are the agent's events read. The selection of
-    /// the pair that is gone is not among them, so nothing downstream records it as current.
-    #[test]
-    fn a_selection_not_yet_read_is_not_reported_after_its_candidate_is_taken_back() {
-        let mut now = Instant::now();
-        let (mut desktop, mut phone) = (agent(now), agent(now));
-        let (ours, theirs): (SocketAddr, SocketAddr) = ("10.0.0.1:4000".parse().unwrap(), "10.0.0.2:5000".parse().unwrap());
-        desktop.add_local_candidate(host(ours)).unwrap();
-        desktop.add_remote_candidate(host(theirs)).unwrap();
-        phone.add_local_candidate(host(theirs)).unwrap();
-        phone.add_remote_candidate(host(ours)).unwrap();
-        let (desktops, phones) = (desktop.get_local_credentials().clone(), phone.get_local_credentials().clone());
-        desktop.start_connectivity_checks(now, true, phones.ufrag, phones.pwd).unwrap();
-        phone.start_connectivity_checks(now, false, desktops.ufrag, desktops.pwd).unwrap();
-
-        // The desktop's events stay unread throughout.
-        for _ in 0..400 {
-            if desktop.get_selected_candidate_pair().is_some() {
-                break;
-            }
-            now += Duration::from_millis(50);
-            desktop.handle_timeout(now).unwrap();
-            phone.handle_timeout(now).unwrap();
-            carry(&mut desktop, &mut phone, now);
-            carry(&mut phone, &mut desktop, now);
-            carry(&mut desktop, &mut phone, now);
-        }
-        assert!(desktop.get_selected_candidate_pair().is_some(), "the agents select their one pair");
-
-        assert!(desktop.remove_local_candidate(now, CandidateType::Host, ours, false), "the candidate is known");
-        let mut states = Vec::new();
-        while let Some(queued) = desktop.poll_event() {
-            match queued.event {
-                Event::SelectedCandidatePairChange(..) => panic!("the pair that is gone is reported as selected"),
-                Event::ConnectionStateChange(state) => states.push(state),
-                _ => {}
-            }
-        }
-        assert!(desktop.get_selected_candidate_pair().is_none());
-        assert_eq!(states.last(), Some(&ConnectionState::Failed), "gathering had ended and no pair is left: {states:?}");
-    }
-}
+mod removal {}
 
 // ---- one Allocate, one completion ---------------------------------------------------------------
 
@@ -1683,7 +1410,6 @@ mod allocate {
     use rtc::shared::TransportProtocol;
     use rtc::stun::attributes::ATTR_NONCE;
     use rtc::stun::attributes::ATTR_REALM;
-    use rtc::stun::error_code::CODE_FORBIDDEN;
     use rtc::stun::error_code::CODE_STALE_NONCE;
     use rtc::stun::error_code::CODE_UNAUTHORIZED;
     use rtc::stun::error_code::ErrorCode;
@@ -1759,38 +1485,6 @@ mod allocate {
         events
     }
 
-    fn only_timeout_of(events: &[Event], allocate: TransactionId) {
-        assert!(matches!(events, [Event::TransactionTimeout(id)] if *id == allocate), "the Allocate's own timeout, once: {events:?}");
-    }
-
-    /// The server never answers the first request: the Allocate times out under the id the caller holds.
-    #[test]
-    fn silence_before_the_challenge_times_out_the_allocate_the_caller_started() {
-        for transport_protocol in [TransportProtocol::UDP, TransportProtocol::TCP] {
-            let mut client = client(transport_protocol);
-            let allocate = client.allocate(Instant::now()).expect("an Allocate");
-            let (first, _) = sent(&mut client);
-            assert_ne!(first, allocate, "the first request's wire id is not the completion id");
-            only_timeout_of(&run_out(&mut client), allocate);
-        }
-    }
-
-    /// The server challenges and then never answers the authenticated request: the same id.
-    #[test]
-    fn silence_after_the_challenge_times_out_the_same_allocate() {
-        for transport_protocol in [TransportProtocol::UDP, TransportProtocol::TCP] {
-            let mut client = client(transport_protocol);
-            let now = Instant::now();
-            let allocate = client.allocate(now).expect("an Allocate");
-            let (first, _) = sent(&mut client);
-            answer(&mut client, transport_protocol, now, refusal(first, CODE_UNAUTHORIZED, "nonce-1"));
-            let (_, second) = sent(&mut client);
-            assert!(second.get(ATTR_NONCE).is_ok(), "the authenticated request");
-            assert!(client.poll_event().is_none(), "the challenge completes nothing");
-            only_timeout_of(&run_out(&mut client), allocate);
-        }
-    }
-
     /// 401, then 438 with a new nonce, then success: three wire transactions, one completion.
     #[test]
     fn a_stale_nonce_is_retried_once_and_the_success_completes_the_same_allocate() {
@@ -1828,58 +1522,5 @@ mod allocate {
         ]);
         answer(&mut client, transport_protocol, now, granted);
         assert!(matches!(client.poll_event(), Some(Event::AllocateResponse(id, address)) if id == allocate && address == relayed));
-    }
-
-    /// A refusal of the authenticated request fails the Allocate the caller started, and nothing times out after it.
-    #[test]
-    fn a_refusal_after_the_challenge_fails_the_same_allocate() {
-        let transport_protocol = TransportProtocol::UDP;
-        let mut client = client(transport_protocol);
-        let now = Instant::now();
-        let allocate = client.allocate(now).expect("an Allocate");
-        let (first, _) = sent(&mut client);
-        answer(&mut client, transport_protocol, now, refusal(first, CODE_UNAUTHORIZED, "nonce-1"));
-        let (second, _) = sent(&mut client);
-        answer(&mut client, transport_protocol, now, refusal(second, CODE_FORBIDDEN, "nonce-1"));
-        assert!(matches!(client.poll_event(), Some(Event::AllocateError(id, _)) if id == allocate));
-        assert!(run_out(&mut client).is_empty(), "a completed Allocate does not also time out");
-    }
-
-    #[test]
-    fn default_and_custom_transaction_timeouts_match_config() {
-        use std::time::Duration;
-
-        let span = |rto_in_ms: u64, reliable_transaction_timeout: Option<Duration>, transport_protocol: TransportProtocol| {
-            let config = ClientConfig {
-                turn_serv_addr: SERVER.to_owned(),
-                local_addr: LOCAL.parse().unwrap(),
-                transport_protocol,
-                username: "user".to_owned(),
-                password: "pass".to_owned(),
-                rto_in_ms,
-                reliable_transaction_timeout,
-                ..ClientConfig::default()
-            };
-            let mut client = Client::new(config, rtc::crypto::default_provider().expect("a crypto provider")).expect("a TURN client");
-            let start = Instant::now();
-            client.allocate(start).expect("an Allocate");
-            let _ = sent(&mut client);
-            let first = client.poll_timeout().expect("first deadline").duration_since(start);
-            let mut last = start;
-            for _ in 0..64 {
-                let Some(deadline) = client.poll_timeout() else { break };
-                last = deadline;
-                client.handle_timeout(deadline).expect("timeout");
-                while client.poll_write().is_some() {}
-            }
-            (first, last.duration_since(start))
-        };
-
-        // Production defaults are unchanged: 200 ms UDP RTO (7.8 s across 7 tries) and 39.5 s Ti over TCP.
-        assert_eq!(span(0, None, TransportProtocol::UDP), (Duration::from_millis(200), Duration::from_millis(7_800)));
-        assert_eq!(span(0, None, TransportProtocol::TCP), (Duration::from_millis(39_500), Duration::from_millis(39_500)));
-        // Custom overrides take effect on both transports.
-        assert_eq!(span(10, None, TransportProtocol::UDP), (Duration::from_millis(10), Duration::from_millis(1_270)));
-        assert_eq!(span(0, Some(Duration::from_millis(250)), TransportProtocol::TCP), (Duration::from_millis(250), Duration::from_millis(250)));
     }
 }

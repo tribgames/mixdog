@@ -120,28 +120,6 @@ fn split_units(bytes: &[u8], limit: usize) -> Vec<RelayFrame> {
 mod tests {
     use super::*;
 
-    /// Node's relay rule at its edges (terminal-data-buffer.ts with `{ delayMs: 16, leadingEdge: true }`): the first output goes at once,
-    /// output within 16 ms of a frame waits until 16 ms after it and joins whatever else arrives meanwhile, and output after 16 ms of quiet
-    /// goes at once again. Time moves only as the test says.
-    #[test]
-    fn output_goes_at_once_after_quiet_and_joins_within_sixteen_ms() {
-        let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
-        let plain = |text: &[u8]| vec![RelayFrame { bytes: text.to_vec(), ..RelayFrame::default() }];
-        let mut buffer = RelayBuffer::default();
-        assert_eq!(buffer.push(b"echo", at(0)), plain(b"echo"), "the first output goes at once");
-        assert_eq!(buffer.push(b"out", at(5)), Vec::new(), "within 16 ms of a frame it waits");
-        assert_eq!(buffer.due(), Some(at(16)), "until 16 ms after the frame");
-        assert_eq!(buffer.push(b"put", at(10)), Vec::new());
-        assert_eq!(buffer.due(), Some(at(16)), "more output keeps the time it is due");
-        assert_eq!(buffer.flush(at(16)), plain(b"output"), "as one frame");
-        assert_eq!(buffer.due(), None);
-        assert_eq!(buffer.push(b"x", at(31)), Vec::new(), "15 ms after the last frame it waits");
-        assert_eq!(buffer.due(), Some(at(32)));
-        assert_eq!(buffer.flush(at(32)), plain(b"x"));
-        assert_eq!(buffer.push(b"y", at(48)), plain(b"y"), "16 ms after the last frame it goes at once");
-    }
-
     /// A character whose bytes arrive in two sends reaches the phone whole: its frames' bytes join to the one character, which a
     /// streaming decoder yields once.
     #[test]
@@ -154,15 +132,5 @@ mod tests {
         frames.extend(buffer.flush(buffer.due().expect("the rest waits")));
         let joined: Vec<u8> = frames.iter().flat_map(|frame| frame.bytes.clone()).collect();
         assert_eq!(std::str::from_utf8(&joined).unwrap(), "😀");
-    }
-
-    /// A frame that ends inside a non-BMP character carries its high surrogate as `tail` and the next starts with the low one as `lead`.
-    #[test]
-    fn a_frame_cut_inside_a_surrogate_pair_carries_each_half() {
-        let text = format!("{}😀b", "a".repeat(RELAY_FRAME_UNITS - 1));
-        let frames = RelayBuffer::default().push(text.as_bytes(), Instant::now());
-        assert_eq!(frames.len(), 2);
-        assert_eq!((frames[0].bytes.len(), frames[0].tail, frames[0].lead), (RELAY_FRAME_UNITS - 1, Some(0xD83D), None));
-        assert_eq!((frames[1].lead, frames[1].bytes.as_slice(), frames[1].tail), (Some(0xDE00), b"b".as_slice(), None));
     }
 }

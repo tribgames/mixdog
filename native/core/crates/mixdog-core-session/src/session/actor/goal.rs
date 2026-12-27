@@ -179,14 +179,7 @@ impl SessionActor {
         self.goal_call(Box::pin(async move {
             let mut end = end;
             #[cfg(any(test, feature = "test-support"))]
-            if let Some(fault) = super::super::goal_lane::decision_hold(thread.as_str()).await {
-                match fault {
-                    super::super::goal_lane::DecisionFault::Fail => {
-                        end.0 = None;
-                        return JobDone::GoalDecision(None);
-                    }
-                }
-            }
+            super::super::goal_lane::decision_hold(thread.as_str()).await;
             let input = super::super::goal_lane::continuation_input(&*deps.todos, &*deps.work, &thread).await;
             let decision = deps.goals.continuation(&thread, input).await.ok();
             end.0 = None;

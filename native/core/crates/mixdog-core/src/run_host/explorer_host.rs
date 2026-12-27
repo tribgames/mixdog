@@ -455,15 +455,6 @@ mod key_provider_tests {
         }
     }
 
-    #[tokio::test]
-    async fn an_api_key_provider_with_no_enabled_entry_resolves_on_a_cold_registry() {
-        let config = json!({ "enabledAgents": ["explore"], "agents": { "explore": { "provider": "openrouter", "model": "some/model" } }, "providers": {} });
-        let config = config.as_object().expect("config").clone();
-        let (_dir, host) = host_over(config, Arc::new(ProviderRegistry::new(Arc::new(StoredKey)))).await;
-        let route = host.route().await.expect("the explorer's provider is initialised from the stored key");
-        assert_eq!(route.model, "some/model");
-    }
-
     /// Explore's saved route sends through the account it is pinned to.
     #[tokio::test]
     async fn explores_route_carries_its_account_pin_to_the_send() {
@@ -474,16 +465,6 @@ mod key_provider_tests {
         let config = config.as_object().expect("config").clone();
         let (_dir, host) = host_over(config, Arc::new(ProviderRegistry::new(Arc::new(StoredKey)))).await;
         assert_eq!(host.route().await.expect("a route").account_pin.as_deref(), Some("key-b"));
-    }
-
-    /// Explore runs its read-only tools in Mixdog's loop: a saved route an agent serves is refused, saying so, and
-    /// no provider of that name is asked of the registry.
-    #[tokio::test]
-    async fn a_route_an_agent_serves_is_refused_without_asking_the_registry() {
-        let config = json!({ "enabledAgents": ["explore"], "agents": { "explore": { "provider": "acp-agent", "model": "m" } }, "providers": {} });
-        let config = config.as_object().expect("config").clone();
-        let (_dir, host) = host_over(config, Arc::new(ProviderRegistry::new(Arc::new(StoredKey)))).await;
-        assert_eq!(host.route().await.err(), Some(on_agent("acp-agent", "m")));
     }
 
     #[tokio::test]

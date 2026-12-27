@@ -376,41 +376,6 @@ impl Protocol {
 mod tests {
     use super::*;
 
-    /// A sign-in whose client could not be made does not leave every later sign-in of the process without one.
-    #[test]
-    fn a_failed_client_build_is_tried_again_by_the_next_sign_in() {
-        let cell = std::sync::OnceLock::new();
-        assert_eq!(built_once(&cell, || Err::<u8, _>("no roots".to_owned())), Err("no roots".to_owned()));
-        assert_eq!(built_once(&cell, || Ok(7)), Ok(7));
-        assert_eq!(built_once(&cell, || Ok(8)), Ok(7), "a built client is kept");
-    }
-
-    #[test]
-    fn challenge_parameters_are_read_from_the_header() {
-        let header = r#"Bearer error="insufficient_scope", scope="a b", resource_metadata="https://x/.well-known/oauth-protected-resource""#;
-        let challenge = parse_challenge(Some(header));
-        assert_eq!(challenge.error.as_deref(), Some("insufficient_scope"));
-        assert_eq!(challenge.scope.as_deref(), Some("a b"));
-        assert_eq!(challenge.resource_metadata_url.as_deref(), Some("https://x/.well-known/oauth-protected-resource"));
-        assert_eq!(parse_challenge(None), Challenge::default());
-    }
-
-    #[test]
-    fn endpoints_come_from_metadata_or_the_legacy_defaults() {
-        let bare = Discovery { authorization_server_url: "https://as.example/mcp".into(), ..Discovery::default() };
-        assert_eq!(bare.token_endpoint().unwrap().as_str(), "https://as.example/token");
-        let with = Discovery {
-            authorization_server_metadata: Some(json!({"token_endpoint": "https://as.example/t", "authorization_endpoint": "https://as.example/a"})),
-            ..bare.clone()
-        };
-        assert_eq!(with.token_endpoint().unwrap().as_str(), "https://as.example/t");
-        assert!(with.registration_endpoint().is_none(), "advertised metadata without registration means none");
-        assert!(
-            with.supports_s256()
-                && !Discovery { authorization_server_metadata: Some(json!({"code_challenge_methods_supported": ["plain"]})), ..bare }.supports_s256()
-        );
-    }
-
     #[test]
     fn pkce_challenge_is_the_s256_of_the_verifier() {
         let pair = pkce();

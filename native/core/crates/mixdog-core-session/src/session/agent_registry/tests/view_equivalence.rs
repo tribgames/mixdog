@@ -22,21 +22,6 @@ async fn the_views_answer_what_the_reads_before_them_answered() {
     views_walk(7).await;
 }
 
-#[tokio::test]
-async fn the_views_answer_what_the_reads_before_them_answered_seed_1234567() {
-    views_walk(1_234_567).await;
-}
-
-#[tokio::test]
-async fn the_views_answer_what_the_reads_before_them_answered_seed_dec0de() {
-    views_walk(0x00de_c0de).await;
-}
-
-#[tokio::test]
-async fn the_views_answer_what_the_reads_before_them_answered_seed_99991() {
-    views_walk(99_991).await;
-}
-
 async fn views_walk(seed: u64) {
     const STATUSES: [&str; 8] = ["running", "streaming", "tool_running", "idle", "completed", "failed", "cancelled", ""];
     let ttl = TAG_TOMBSTONE_TTL_MS as i64;

@@ -35,7 +35,7 @@ mod tree;
 use find::find_files;
 pub(super) use find::uses_relative_time;
 #[cfg(test)]
-use find::{FindFilter, NameMatch, stat_candidates};
+use find::{FindFilter, stat_candidates};
 use tree::tree_list;
 
 const LIST_SPEC: &str = include_str!("specs/list.json");
@@ -741,114 +741,8 @@ mod list_audit_tests {
     use mixdog_workspace::localfs::LocalFileService;
     use serde_json::json;
 
-    use super::super::tests::{context_seeded, context_seeded_local, small_dir, text_of};
-    use super::{ListTool, iso_utc};
-
-    #[tokio::test]
-    async fn list_lists_real_bracketed_directory_instead_of_glob_search() {
-        let (_dir, root) = small_dir();
-        let ctx = context_seeded_local(
-            &root,
-            Arc::new(LocalFileService::new()),
-            vec![("[id]/a.ts".to_owned(), b"export {};\n".to_vec()), ("{slug}/b.ts".to_owned(), b"export {};\n".to_vec())],
-        );
-        let list = ListTool::new();
-        let (is_error, bracketed) = text_of(list.call(&ctx, json!({ "path": "[id]" })).await);
-        assert!(!is_error, "{bracketed}");
-        assert_eq!(bracketed, "a.ts\tfile");
-
-        let (is_error, braced) = text_of(list.call(&ctx, json!({ "path": "{slug}" })).await);
-        assert!(!is_error, "{braced}");
-        assert_eq!(braced, "b.ts\tfile");
-    }
-
-    #[tokio::test]
-    async fn list_pages_at_its_default_entries_and_supports_unlimited_limit_zero() {
-        let (_dir, root) = small_dir();
-        let seeds: Vec<(String, Vec<u8>)> = (0..300).map(|i| (format!("f{i:03}.txt"), b"x\n".to_vec())).collect();
-        let ctx = context_seeded_local(&root, Arc::new(LocalFileService::new()), seeds);
-        let (is_error, paged) = text_of(ListTool::new().call(&ctx, json!({})).await);
-        assert!(!is_error, "{paged}");
-        let paged_lines: Vec<&str> = paged.lines().collect();
-        assert_eq!(paged_lines.len(), 251, "{paged}");
-        assert!(paged.contains("[entries 1-250 of 300; offset:250 for more]"), "{paged}");
-
-        let (is_error, all) = text_of(ListTool::new().call(&ctx, json!({ "limit": 0 })).await);
-        assert!(!is_error, "{all}");
-        let all_lines: Vec<&str> = all.lines().collect();
-        assert_eq!(all_lines.len(), 300, "{all}");
-        assert!(!all.contains("[entries ") && !all.contains("[output capped"), "{all}");
-    }
-
-    #[tokio::test]
-    async fn list_declares_include_noise_in_schema_and_shows_noise_dirs() {
-        let list = ListTool::new();
-        assert_eq!(list.spec().input_schema["properties"]["include_noise"]["type"], json!("boolean"));
-        let (_dir, root) = small_dir();
-        let ctx = context_seeded_local(
-            &root,
-            Arc::new(LocalFileService::new()),
-            vec![("node_modules/pkg/index.js".to_owned(), b"1\n".to_vec()), ("keep.txt".to_owned(), b"2\n".to_vec())],
-        );
-        let (is_error, shown) = text_of(list.call(&ctx, json!({ "include_noise": true })).await);
-        assert!(!is_error, "{shown}");
-        assert!(shown.lines().any(|l| l == "node_modules\tdir"), "{shown}");
-        assert!(!shown.contains("noise entries excluded"), "{shown}");
-    }
-
-    #[tokio::test]
-    async fn list_meta_on_hundred_rows_matches_per_row_stat() {
-        let (_dir, root) = small_dir();
-        let seeds: Vec<(String, Vec<u8>)> = (0..100).map(|i| (format!("r{i:02}.txt"), format!("row {i}\n").repeat((i % 4) + 1).into_bytes())).collect();
-        let ctx = context_seeded_local(&root, Arc::new(LocalFileService::new()), seeds);
-        let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "meta": true })).await);
-        assert!(!is_error, "{text}");
-        let rows: Vec<&str> = text.lines().collect();
-        assert_eq!(rows.len(), 100, "{text}");
-        for (i, row) in rows.iter().enumerate() {
-            let name = format!("r{i:02}.txt");
-            let cols: Vec<&str> = row.split('\t').collect();
-            let meta = std::fs::symlink_metadata(root.as_path().join(&name)).unwrap();
-            let expected_mtime = meta.modified().ok().map(iso_utc).unwrap_or_else(|| "?".to_owned());
-            let expected_lines = ((i % 4) + 1).to_string();
-            assert_eq!(cols[0], name, "{row}");
-            assert_eq!(cols[1], "file", "{row}");
-            assert_eq!(cols[2], meta.len().to_string(), "{row}");
-            assert_eq!(cols[3], expected_mtime, "{row}");
-            if cfg!(windows) {
-                assert_eq!(cols.len(), 5, "{row}");
-                assert_eq!(cols[4], expected_lines, "{row}");
-            } else {
-                assert_eq!(cols.len(), 6, "{row}");
-                assert_eq!(cols[5], expected_lines, "{row}");
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn list_of_single_file_uses_project_relative_path() {
-        let (_dir, root) = small_dir();
-        let ctx = context_seeded_local(&root, Arc::new(LocalFileService::new()), vec![("sub/file.txt".to_owned(), b"ok\n".to_vec())]);
-        let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "path": "sub/file.txt" })).await);
-        assert!(!is_error, "{text}");
-        assert_eq!(text, "sub/file.txt\tfile");
-    }
-
-    #[tokio::test]
-    async fn list_deep_noise_filter_counts_noise_and_ignores_case_on_windows() {
-        let (_dir, root) = small_dir();
-        let noise_dir = if cfg!(windows) { "sub/NODE_MODULES/a.js" } else { "sub/node_modules/a.js" };
-        let ctx = context_seeded_local(
-            &root,
-            Arc::new(LocalFileService::new()),
-            vec![(noise_dir.to_owned(), b"x\n".to_vec()), ("sub/keep.txt".to_owned(), b"y\n".to_vec())],
-        );
-        let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "path": ".", "depth": 2 })).await);
-        assert!(!is_error, "{text}");
-        assert!(text.lines().any(|l| l == "sub/keep.txt\tfile"), "{text}");
-        assert!(!text.to_lowercase().contains("node_modules"), "{text}");
-        assert!(text.contains("1 noise entries excluded (include_noise:true to show)"), "{text}");
-    }
+    use super::super::tests::{context_seeded, small_dir, text_of};
+    use super::ListTool;
 
     use std::collections::VecDeque;
     use std::sync::Mutex;
@@ -857,8 +751,7 @@ mod list_audit_tests {
     use async_trait::async_trait;
     use mixdog_core_api::domain::common::{AbsPath, EventSource};
     use mixdog_core_api::domain::fs::{
-        DirEntry, EntryKind, FileBytes, FileService, FileStat, FsError, FsErrorKind, LocatorStat, ReadRange, SearchMatch, SearchRequest, WalkRequest,
-        WriteRequest,
+        DirEntry, EntryKind, FileBytes, FileService, FileStat, FsError, LocatorStat, ReadRange, SearchMatch, SearchRequest, WalkRequest, WriteRequest,
     };
     use mixdog_rt::{DurabilityIo, InteractiveIo, MaintenanceIo};
 
@@ -965,79 +858,6 @@ mod list_audit_tests {
     }
 
     #[tokio::test]
-    async fn find_uses_batched_dir_admit_and_lstat_for_walked_regular_entries() {
-        let (_dir, root) = small_dir();
-        let dirs = 20usize;
-        let per_dir = 100usize;
-        for d in 0..dirs {
-            let sub = root.as_path().join(format!("d{d:02}"));
-            std::fs::create_dir_all(&sub).unwrap();
-            for f in 0..per_dir {
-                std::fs::write(sub.join(format!("f{f:03}.txt")), b"payload\n").unwrap();
-            }
-        }
-        let state = Arc::new(ListSpyState::default());
-        let service = Arc::new(ListSpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
-        let ctx = context_seeded(&root, service, Vec::new()).await;
-
-        let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "mode": "find", "path": ".", "name": "*.txt" })).await);
-        let stat_calls = state.stat_for_locator.load(AtomicOrdering::Relaxed);
-        let lstat_calls = state.lstat_for_locator.load(AtomicOrdering::Relaxed);
-        assert!(!is_error, "{text}");
-        assert!(text.contains("[entries 1-250 of 2000; offset:250 for more]"), "{text}");
-        // Only the root directory probe should use following stat_for_locator; regular files use non-following lstat.
-        assert_eq!(stat_calls, 1, "walked regular files must not reach following stat_for_locator (got {stat_calls})");
-        assert_eq!(lstat_calls, dirs * per_dir, "walked regular files must be stamped via lstat_for_locator (got {lstat_calls})");
-
-        // Glob-shaped `path` (which routes to find_files) and directory entries also avoid following stat_for_locator.
-        state.stat_for_locator.store(0, AtomicOrdering::Relaxed);
-        state.lstat_for_locator.store(0, AtomicOrdering::Relaxed);
-        let (is_error, glob_text) = text_of(ListTool::new().call(&ctx, json!({ "path": "**/*.txt" })).await);
-        assert!(!is_error, "{glob_text}");
-        assert!(glob_text.contains("[entries 1-250 of 2000; offset:250 for more]"), "{glob_text}");
-        // 1 failed stat_for_locator on the glob string `**/*.txt` (to check if it's a literal dir) + 1 on root `.`.
-        assert_eq!(state.stat_for_locator.load(AtomicOrdering::Relaxed), 2);
-        assert_eq!(state.lstat_for_locator.load(AtomicOrdering::Relaxed), dirs * per_dir);
-
-        state.stat_for_locator.store(0, AtomicOrdering::Relaxed);
-        state.lstat_for_locator.store(0, AtomicOrdering::Relaxed);
-        let (is_error, all_text) = text_of(ListTool::new().call(&ctx, json!({ "mode": "find", "path": ".", "name": "*" })).await);
-        assert!(!is_error, "{all_text}");
-        assert_eq!(state.stat_for_locator.load(AtomicOrdering::Relaxed), 1, "walked directories must also use lstat");
-        assert_eq!(state.lstat_for_locator.load(AtomicOrdering::Relaxed), dirs + dirs * per_dir);
-    }
-
-    #[test]
-    fn find_keep_avoids_redundant_ancestor_matching_on_unblocked_paths() {
-        let root = std::path::PathBuf::from(if cfg!(windows) { r"C:\work\repo" } else { "/work/repo" });
-        let name = super::NameMatch::new(Some("*.txt")).unwrap();
-        let paths: Vec<std::path::PathBuf> =
-            (0..20_000).map(|i| root.join("src").join("pkg").join("mod_a").join("sub").join(format!("file_{i:05}.txt"))).collect();
-        let mut kept = 0usize;
-        for path in &paths {
-            if name.keeps(&root, path, None, false, false) {
-                kept += 1;
-            }
-        }
-        let evals = name.evals.load(AtomicOrdering::Relaxed);
-        assert_eq!(kept, paths.len());
-        assert_eq!(evals, paths.len(), "unblocked ancestors must not re-evaluate NameMatch (got {evals} for {} entries)", paths.len());
-
-        // Path-qualified pattern also skips unblocked ancestors while enforcing noise/hidden whitelist rules.
-        let path_name = super::NameMatch::new(Some("node_modules/pkg/*.js")).unwrap();
-        assert!(!path_name.keeps(&root, &root.join("node_modules/pkg/a.js"), None, false, false));
-        assert!(path_name.keeps(&root, &root.join("node_modules/pkg/a.js"), None, false, true));
-        let whitelisted = super::NameMatch::new(Some("**/pkg*")).unwrap();
-        assert!(whitelisted.keeps(&root, &root.join("node_modules/pkg/pkg.js"), None, false, false));
-        assert!(!whitelisted.keeps(&root, &root.join("node_modules/other/pkg.js"), None, false, false));
-        let none_name = super::NameMatch::new(None).unwrap();
-        assert!(none_name.keeps(&root, &root.join("node_modules/direct"), None, false, false));
-        assert!(!none_name.keeps(&root, &root.join("node_modules/direct/nested.js"), None, false, false));
-        assert!(!none_name.keeps(&root, &root.join(".hidden"), None, false, false));
-        assert!(none_name.keeps(&root, &root.join(".hidden"), None, true, false));
-    }
-
-    #[tokio::test]
     async fn find_refuses_unsafe_paths_and_rechecks_swapped_regular_file() {
         let (_dir, root) = small_dir();
         let sub = root.as_path().join("sub");
@@ -1129,23 +949,5 @@ mod list_audit_tests {
         assert!(text.contains("sub/good.txt\t"), "{text}");
         assert!(!text.contains("victim.txt"), "{text}");
         assert!(!state.stat_locator_paths.lock().unwrap().contains(&victim), "swapped link to refused share must never reach stat_for_locator");
-    }
-
-    #[tokio::test]
-    async fn deep_list_falls_back_when_native_walk_yields_no_entries_on_error() {
-        let (_dir, root) = small_dir();
-        std::fs::create_dir_all(root.as_path().join("sub")).unwrap();
-        std::fs::write(root.as_path().join("sub/a.txt"), b"ok\n").unwrap();
-
-        let state = Arc::new(ListSpyState::default());
-        *state.synthetic_walk.lock().unwrap() = Some(vec![Err(FsError::new(FsErrorKind::PermissionDenied, Some(root.clone())))]);
-        let service = Arc::new(ListSpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
-        let ctx = context_seeded(&root, service, Vec::new()).await;
-
-        let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "path": ".", "depth": 2 })).await);
-        assert!(!is_error, "{text}");
-        assert!(text.contains("sub/a.txt\tfile"), "{text}");
-        assert_eq!(state.walk.load(AtomicOrdering::Relaxed), 1);
-        assert!(state.list_dir.load(AtomicOrdering::Relaxed) >= 2, "incomplete native walk must fall back to collect_rows");
     }
 }

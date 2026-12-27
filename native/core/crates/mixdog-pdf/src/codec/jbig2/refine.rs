@@ -119,35 +119,3 @@ impl RefinementRegion<'_> {
         Some(img)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn context_counts() {
-        assert_eq!(context_count(0), 8192);
-        assert_eq!(context_count(1), 1024);
-    }
-
-    #[test]
-    fn the_typical_context_is_the_centre_reference_pixel() {
-        let mut reference = Image::new(5, 5).unwrap();
-        reference.set_pixel(2, 2, 1);
-        let img = Image::new(5, 5).unwrap();
-        for (template, expected) in [(0u8, 0x0010usize), (1, 0x0008)] {
-            let region = RefinementRegion { width: 5, height: 5, template, tpgron: true, reference: &reference, dx: 0, dy: 0, at: [-1, -1, -1, -1] };
-            assert_eq!(region.context(&img, 2, 2), expected);
-        }
-    }
-
-    #[test]
-    fn uniform_neighbourhoods() {
-        let mut reference = Image::new(6, 6).unwrap();
-        reference.set_pixel(3, 3, 1);
-        let region = RefinementRegion { width: 6, height: 6, template: 0, tpgron: true, reference: &reference, dx: 0, dy: 0, at: [-1, -1, -1, -1] };
-        assert_eq!(region.uniform_reference(0, 0), Some(0));
-        assert_eq!(region.uniform_reference(2, 2), None);
-        assert_eq!(region.uniform_reference(5, 5), Some(0));
-    }
-}

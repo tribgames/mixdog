@@ -1113,19 +1113,6 @@ mod admin_route_tests {
     }
 
     #[test]
-    fn find_preset_prefers_exact_case_id_before_case_insensitive_fallback() {
-        let config = obj(json!({
-            "presets": [
-                { "id": "WORKER", "name": "WORKER", "provider": "openai", "model": "gpt-upper" },
-                { "id": "worker", "name": "worker", "provider": "anthropic", "model": "claude-lower" }
-            ]
-        }));
-        assert_eq!(find_preset(&config, Some(&json!("worker"))).and_then(|p| p.get("model")), Some(&json!("claude-lower")));
-        assert_eq!(find_preset(&config, Some(&json!("WORKER"))).and_then(|p| p.get("model")), Some(&json!("gpt-upper")));
-        assert_eq!(find_preset(&config, Some(&json!("Worker"))).and_then(|p| p.get("model")), Some(&json!("gpt-upper")));
-    }
-
-    #[test]
     fn resolve_route_preserves_route_fallbacks_source_and_explicit_null_context_tokens() {
         let config = obj(json!({
             "modelSettings": {

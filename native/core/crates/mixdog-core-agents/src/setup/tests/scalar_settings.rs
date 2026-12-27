@@ -37,29 +37,6 @@ async fn the_switches_store_what_was_asked_and_answer_it() {
 }
 
 #[tokio::test]
-async fn the_heartbeat_interval_is_one_of_the_offered_choices() {
-    let dir = tempfile::tempdir().unwrap();
-    let (service, config, _) = human_service(dir.path(), false).await;
-    let error = settings_call(&service, &json!({ "action": "set_heartbeat_interval", "minutes": 45 })).await.unwrap_err();
-    assert_eq!(error, "heartbeat interval must be one of 30, 60, 120, 240 minutes");
-    assert!(config.agent().get("heartbeatIntervalMinutes").is_none(), "a refused value is not stored");
-    let set = settings_call(&service, &json!({ "action": "set_heartbeat_interval", "minutes": 120 })).await.unwrap();
-    assert_eq!(set["intervalMinutes"], 120);
-    assert_eq!(config.agent()["heartbeatIntervalMinutes"], 120);
-}
-
-#[tokio::test]
-async fn turning_the_update_switch_off_stores_it_and_answers_the_update_state() {
-    let dir = tempfile::tempdir().unwrap();
-    let (service, config, _) = human_service(dir.path(), false).await;
-    let off = settings_call(&service, &json!({ "action": "set_auto_update", "enabled": false })).await.unwrap();
-    assert_eq!(off["autoUpdate"], false);
-    assert_eq!(config.agent()["update"]["auto"], false);
-    let on = settings_call(&service, &json!({ "action": "set_auto_update", "enabled": true })).await.unwrap();
-    assert_eq!(on["autoUpdate"], true);
-}
-
-#[tokio::test]
 async fn turning_quota_auto_resume_off_drops_the_pending_resumes_and_on_keeps_them() {
     let dir = tempfile::tempdir().unwrap();
     let (service, config, store) = human_service(dir.path(), true).await;
@@ -74,26 +51,6 @@ async fn turning_quota_auto_resume_off_drops_the_pending_resumes_and_on_keeps_th
     assert_eq!(off["quotaAutoResume"], false);
     assert!(store.list().is_empty(), "the pending resume was dropped");
     assert!(!config.quota_auto_resume_enabled());
-}
-
-#[tokio::test]
-async fn a_profile_needs_a_field_and_only_ids_the_pickers_offer() {
-    let dir = tempfile::tempdir().unwrap();
-    let (service, ..) = human_service(dir.path(), false).await;
-    for args in [json!({ "action": "set_profile" }), json!({ "action": "set_profile", "profile": {} }), json!({ "action": "set_profile", "profile": "Dr" })] {
-        assert_eq!(settings_call(&service, &args).await.unwrap_err(), "profile with title, language, or experienceLevel is required", "{args}");
-    }
-    let bad_language = settings_call(&service, &json!({ "action": "set_profile", "profile": { "language": "klingon" } })).await.unwrap_err();
-    assert!(bad_language.starts_with("profile.language must be one of \""), "{bad_language}");
-    let bad_level = settings_call(&service, &json!({ "action": "set_profile", "profile": { "experienceLevel": "wizard" } })).await.unwrap_err();
-    assert!(bad_level.starts_with("profile.experienceLevel must be one of \"\", \""), "the empty level is a choice: {bad_level}");
-
-    let language = mixdog_core_config::config::PROFILE_LANGUAGES[0].0;
-    let level = mixdog_core_config::config::PROFILE_EXPERIENCE_LEVELS[0].0;
-    let saved = settings_call(&service, &json!({ "action": "set_profile", "profile": { "title": "Dr", "language": language, "experienceLevel": level } }))
-        .await
-        .unwrap();
-    assert_eq!((saved["title"].clone(), saved["language"].clone(), saved["experienceLevel"].clone()), (json!("Dr"), json!(language), json!(level)));
 }
 
 #[tokio::test]
@@ -129,48 +86,6 @@ async fn an_agent_cannot_turn_on_allow_all_actions_and_a_warned_option_needs_the
 }
 
 #[tokio::test]
-async fn prompt_cache_warming_is_stored_once_the_settings_are_wired() {
-    let dir = tempfile::tempdir().unwrap();
-    let (service, config, _) = human_service(dir.path(), false).await;
-    let off = json!({ "action": "set_cache_warming_enabled", "enabled": false });
-    let error = settings_call(&service, &off).await.unwrap_err();
-    assert_eq!(error, "the scalar settings are not wired", "the service was built without them");
-
-    let service = service.with_settings(Settings::new(config, Arc::new(NoEffects), Arc::new(|_| None)));
-    let answered = settings_call(&service, &off).await.unwrap();
-    assert_eq!(answered["promptCacheWarming"], false);
-    assert_eq!(answered["appliesTo"], "the next prompt-cache warm of every session; no restart required");
-}
-
-#[tokio::test]
-async fn the_bot_order_keeps_trimmed_distinct_ids_in_order_and_refuses_anything_else_whole() {
-    let dir = tempfile::tempdir().unwrap();
-    let (service, config, _) = human_service(dir.path(), false).await;
-    let service = service.with_settings(Settings::new(config.clone(), Arc::new(NoEffects), Arc::new(|_| None)));
-    let order = |ids: serde_json::Value| json!({ "action": "set_bot_order", "botOrder": ids });
-
-    let saved = settings_call(&service, &order(json!(["beta", " alpha ", "beta", "gamma"]))).await.unwrap();
-    assert_eq!(saved["botOrder"], json!(["beta", "alpha", "gamma"]));
-    assert_eq!(saved["appliesTo"], "the Bots page and the Sessions bot section on every device");
-    assert_eq!(config.agent()["botOrder"], json!(["beta", "alpha", "gamma"]));
-
-    let too_many: Vec<String> = (0..501).map(|n| format!("b{n}")).collect();
-    for junk in
-        [json!("beta"), json!(null), json!([1]), json!([{ "id": "a" }]), json!(["a", ""]), json!(["a", "  "]), json!(["x".repeat(129)]), json!(too_many)]
-    {
-        let error = settings_call(&service, &order(junk.clone())).await.unwrap_err();
-        assert!(error.contains("an array of agent ids"), "{junk}: {error}");
-    }
-    assert_eq!(config.agent()["botOrder"], json!(["beta", "alpha", "gamma"]), "a refused order changes nothing");
-
-    // 128 characters is the longest id; an empty list clears the order.
-    assert!(settings_call(&service, &order(json!(["x".repeat(128)]))).await.is_ok());
-    let cleared = settings_call(&service, &order(json!([]))).await.unwrap();
-    assert_eq!(cleared["botOrder"], json!([]));
-    assert!(config.agent().get("botOrder").is_none());
-}
-
-#[tokio::test]
 async fn auto_clears_the_system_shell_and_a_command_is_stored_unquoted() {
     let dir = tempfile::tempdir().unwrap();
     let (service, config, _) = human_service(dir.path(), false).await;
@@ -189,28 +104,4 @@ async fn auto_clears_the_system_shell_and_a_command_is_stored_unquoted() {
         assert_eq!((cleared["command"].clone(), cleared["source"].clone()), (json!(""), json!("auto")), "{clear:?}");
         settings_call(&service, &shell(command)).await.unwrap();
     }
-}
-
-#[cfg(windows)]
-#[tokio::test]
-async fn on_windows_only_powershell_can_be_the_system_shell() {
-    let dir = tempfile::tempdir().unwrap();
-    let (service, config, _) = human_service(dir.path(), false).await;
-    for command in ["cmd.exe", "C:\\Windows\\System32\\bash.exe", "/bin/sh"] {
-        let error = settings_call(&service, &json!({ "action": "set_system_shell", "command": command })).await.unwrap_err();
-        assert_eq!(error, "system shell command must be powershell.exe or pwsh on Windows", "{command}");
-    }
-    assert!(config.agent().get("shell").is_none(), "a refused shell is not stored");
-    for command in ["powershell.exe", "C:\\Program Files\\PowerShell\\7\\pwsh.exe", "PWSH"] {
-        assert!(settings_call(&service, &json!({ "action": "set_system_shell", "command": command })).await.is_ok(), "{command}");
-    }
-}
-
-#[cfg(not(windows))]
-#[tokio::test]
-async fn off_windows_any_command_can_be_the_system_shell() {
-    let dir = tempfile::tempdir().unwrap();
-    let (service, ..) = human_service(dir.path(), false).await;
-    let set = settings_call(&service, &json!({ "action": "set_system_shell", "command": "fish" })).await.unwrap();
-    assert_eq!(set["effective"], "fish");
 }

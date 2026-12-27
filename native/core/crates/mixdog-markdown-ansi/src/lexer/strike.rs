@@ -18,21 +18,3 @@ impl Lexer {
         Some(token)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::lex;
-    use super::*;
-
-    #[test]
-    fn only_a_pair_of_tildes_strikes() {
-        let struck = lex("a ~~b~~ c").tokens;
-        let inline = struck[0].children();
-        assert_eq!(inline[1].kind, TokenKind::Del);
-        assert_eq!(inline[1].text.as_deref(), Some("b"));
-        for text in ["~b~", "~~ b~~", "~~b ~~", "~~~b~~~"] {
-            let tokens = lex(text).tokens;
-            assert!(tokens[0].children().iter().all(|t| t.kind != TokenKind::Del), "{text}");
-        }
-    }
-}

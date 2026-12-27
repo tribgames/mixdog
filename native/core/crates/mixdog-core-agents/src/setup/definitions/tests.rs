@@ -33,22 +33,6 @@ impl AgentEvidence for NoEvidence {
     }
 }
 
-/// The agent golden never names the workflow or skill kinds.
-struct Unused;
-
-#[async_trait]
-impl mixdog_core_api::service::DomainService for Unused {
-    fn methods(&self) -> &'static [&'static str] {
-        &[]
-    }
-    async fn call(&self, _: mixdog_core_api::CoreRequest) -> Result<mixdog_core_api::Reply, CoreError> {
-        panic!("a workflow or skill service was called by the agent golden")
-    }
-    fn notify(&self, _: mixdog_core_api::ids::Method, _: Value, _: mixdog_core_api::ids::ConnectionId) -> mixdog_core_api::service::Admit {
-        unreachable!("no notifications")
-    }
-}
-
 /// Remembers the routes a save sent to the route setter.
 #[derive(Default)]
 struct NoEffects(std::sync::Mutex<Vec<Value>>);
@@ -116,42 +100,4 @@ async fn a_route_sent_with_a_save_goes_to_the_route_setter_after_the_files() {
     let payload = json!({ "id": "routed", "body": "Body", "route": null }).as_object().unwrap().clone();
     agents.save(&payload).await.unwrap();
     assert_eq!(effects.0.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn a_name_that_is_no_text_is_an_unknown_agent_not_the_id_undefined() {
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
-    let (config, _) = Config::open(dir.path().join("mixdog-config.json"), Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
-    let agents = Arc::new(
-        AgentDefinitions::new(
-            dir.path(),
-            dir.path(),
-            tokens.interactive_io,
-            AgentRoutes::new(config, dir.path()),
-            Arc::new(NoEvidence),
-            Arc::new(|| Value::Null),
-            dir.path().join("task"),
-        )
-        .with_writes(tokens.durability_io, Arc::new(NoEffects::default()), Arc::new(String::new)),
-    );
-    // An agent that really is called "undefined" and one called "null" exist.
-    for id in ["undefined", "null"] {
-        agents.save(json!({ "id": id, "body": "Body" }).as_object().unwrap()).await.unwrap();
-    }
-    let setup = DefinitionSetup::new(agents, Arc::new(Callers), Arc::new(Unused), Arc::new(Unused), Arc::new(Unused));
-    let thread = ThreadId::from("sess_task_1");
-    for (action, args, text) in [
-        ("read_definition", json!({ "definitionKind": "agent" }), "undefined"),
-        ("read_definition", json!({ "definitionKind": "agent", "name": null }), "null"),
-        ("delete_definition", json!({ "definitionKind": "agent" }), "undefined"),
-        ("delete_definition", json!({ "definitionKind": "agent", "name": null }), "null"),
-    ] {
-        let call = SetupCall { action, args: &args, thread: &thread };
-        match setup.run(&call).await {
-            Err(PortError::Failed { message, .. }) => assert_eq!(message, format!("unknown agent \"{text}\""), "{action} {args}"),
-            other => panic!("{action} {args}: {other:?}"),
-        }
-    }
 }

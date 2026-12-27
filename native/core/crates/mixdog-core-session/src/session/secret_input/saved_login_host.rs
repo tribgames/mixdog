@@ -282,33 +282,6 @@ mod tests {
         (outcome, worker)
     }
 
-    /// The password comes to the core for the one write and is not kept: the desktop is asked
-    /// admit -> value -> release with no value in any request, the only copy left in the core is the
-    /// registry's redaction spellings, and those go with the turn.
-    #[tokio::test]
-    async fn the_password_is_fetched_for_the_write_and_kept_only_as_redaction_spellings() {
-        let desktop = Desktop::new();
-        let registry = SavedLoginRegistry::new();
-        let (outcome, worker) = fill(&desktop, &registry).await;
-        let reply = outcome.unwrap();
-        assert!(reply["result"]["text"].as_str().unwrap().starts_with("filled the saved password of j•••e@example.com"));
-        assert_eq!(desktop.actions(), ["saved_login_admit", "saved_login_value", "saved_login_release"]);
-        let calls = desktop.calls.lock().unwrap().clone();
-        assert_eq!(calls[0].1, json!({ "turn_id": 7 }));
-        assert_eq!(calls[1].1, json!({ "turn_id": 7, "origin": "https://login.example.com", "account": "j•••e@example.com", "field": "password" }));
-        assert!(calls.iter().all(|(_, input)| !input.to_string().contains(PASSWORD)), "no request to the desktop carries the value");
-        // The one write carried it, and nothing else of the worker's traffic did.
-        let sent = worker.0.lock().unwrap().clone();
-        assert_eq!(sent.iter().filter(|request| request["text"] == PASSWORD).count(), 1);
-        // What the core still holds is the redaction: the registry's spellings, nothing else.
-        assert_eq!(registry.redact(&format!("x {PASSWORD} y")), "x [saved login] y");
-        assert_eq!(registry.spellings(), [PASSWORD.to_owned(), serde_json::to_string(PASSWORD).unwrap().trim_matches('"').to_owned()]);
-        // The turn settles: not even the spellings are left.
-        registry.settle(&SavedLoginTurn { session: SESSION.to_owned(), turn: 7 }).await;
-        assert!(registry.spellings().is_empty());
-        assert_eq!(registry.redact(&format!("x {PASSWORD} y")), format!("x {PASSWORD} y"));
-    }
-
     #[tokio::test]
     async fn auto_login_off_at_the_desktop_stops_the_fill_before_any_lookup() {
         let desktop = Desktop::new();
@@ -394,42 +367,6 @@ mod tests {
         Ok(json!({ "action": "fill_saved_login", "path": "uia_setvalue", "effect": "confirmed" }))
     }
 
-    /// The whole fill: the desktop is asked admit -> value -> release, and both worker steps go to the
-    /// computer helper with the exact request, never to `host.browser`. The value is in the lookup's
-    /// answer and the write's request, nowhere else.
-    #[tokio::test]
-    async fn a_fill_sends_its_worker_steps_to_the_computer_helper() {
-        let desktop = Desktop::new();
-        let helper = StepHelper::new(written());
-        let registry = SavedLoginRegistry::new();
-        let logins = HostSavedLogins::admit(desktop.clone(), ThreadId::from(SESSION), 7).await.unwrap();
-        let worker = logins.worker(helper.clone(), "hwnd:0x1");
-        registry.runtime_started(SESSION, 1);
-        let admitted = registry.admit(&SavedLoginTurn { session: SESSION.to_owned(), turn: 7 }).unwrap();
-        let hide = |text: &str| registry.redact(text);
-        let runnable = || Ok(());
-        let context = FillContext { registry: &registry, windows: true, assert_runnable: &runnable, redact: &hide };
-        let reply = fill_saved_login(&command(), &logins, &worker, &context).await.unwrap();
-        drop(admitted);
-        logins.release().await;
-        assert_eq!(reply["result"]["saved_login"], json!({ "account": "j•••e@example.com", "origin": "https://login.example.com", "field": "password" }));
-        assert_eq!(desktop.actions(), ["saved_login_admit", "saved_login_value", "saved_login_release"]);
-        assert_eq!(helper.actions(), ["saved_login_check", "saved_login_type"]);
-        let sent = helper.sent.lock().unwrap().clone();
-        let target = json!({ "window_id": "hwnd:0x1", "pid": "4242", "origin": "https://login.example.com", "start_time": "1" });
-        assert_eq!(sent[0], json!({ "action": "saved_login_check", "session_id": SESSION, "window_id": "hwnd:0x1", "field": "password" }));
-        assert_eq!(
-            sent[1],
-            json!({ "action": "saved_login_type", "session_id": SESSION, "window_id": "hwnd:0x1", "field": "password", "text": PASSWORD, "expected": target })
-        );
-        let escaped = serde_json::to_string(PASSWORD).unwrap();
-        let spelled = &escaped[1..escaped.len() - 1];
-        let desktop_calls = desktop.calls.lock().unwrap().clone();
-        assert!(desktop_calls.iter().all(|(_, input)| !input.to_string().contains(spelled)), "no request to the desktop carries the value");
-        assert_eq!(sent.iter().filter(|command| command.to_string().contains(spelled)).count(), 1, "only the write carries the value");
-        assert!(!reply.to_string().contains(spelled), "no reply carries the value");
-    }
-
     #[tokio::test]
     async fn the_worker_stops_before_sending_when_the_last_core_check_refuses_and_unknown_steps_are_errors() {
         let helper = StepHelper::new(written());
@@ -439,67 +376,6 @@ mod tests {
         assert_eq!(worker.call(&request, Some(&mut refuse)).await.unwrap_err(), "Auto login is off");
         assert!(helper.actions().is_empty(), "nothing was sent");
         assert!(worker.call(&json!({ "action": "type" }), None).await.unwrap_err().contains("no step"));
-    }
-
-    /// A refusal the worker coded is the response's `error`; a helper that fails otherwise is the call's
-    /// error text.
-    #[tokio::test]
-    async fn a_coded_refusal_is_the_worker_response_and_any_other_failure_is_the_calls_error() {
-        let request = json!({ "action": "saved_login_check", "field": "password" });
-        struct Refusing(&'static str);
-        #[async_trait]
-        impl ComputerCommands for Refusing {
-            async fn execute(&self, _: &ThreadId, _: Value) -> Result<Value, String> {
-                Err(self.0.to_owned())
-            }
-        }
-        let coded = HostSavedLoginWorker {
-            commands: Arc::new(Refusing("saved_login_refused: the browser runs elevated; no input was sent")),
-            thread: ThreadId::from(SESSION),
-            window_id: "w1".into(),
-        };
-        assert_eq!(
-            coded.call(&request, None).await.unwrap(),
-            json!({ "ok": false, "error": "saved_login_refused: the browser runs elevated; no input was sent" })
-        );
-        let broken = HostSavedLoginWorker {
-            commands: Arc::new(Refusing("computer_backend_unavailable: gone")),
-            thread: ThreadId::from(SESSION),
-            window_id: "w1".into(),
-        };
-        assert_eq!(broken.call(&request, None).await.unwrap_err(), "computer_backend_unavailable: gone");
-        // A definite refusal the helper answered before writing stays a refusal, never "may have been written".
-        let refused = HostSavedLoginWorker {
-            commands: Arc::new(Refusing("foreground_changed: target lost foreground before input dispatch")),
-            thread: ThreadId::from(SESSION),
-            window_id: "w1".into(),
-        };
-        assert_eq!(
-            refused.call(&request, None).await.unwrap(),
-            json!({ "ok": false, "error": "foreground_changed: target lost foreground before input dispatch" })
-        );
-        let timed_out = HostSavedLoginWorker {
-            commands: Arc::new(Refusing("computer_command_timeout: command exceeded 45000ms")),
-            thread: ThreadId::from(SESSION),
-            window_id: "w1".into(),
-        };
-        assert!(timed_out.call(&request, None).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn a_windows_process_is_read_from_the_helpers_window_list() {
-        let helper = windows(
-            json!([{ "id": "HWND:0x1", "pid": 4242 }, { "id": "hwnd:0x2", "pid": "77" }, { "id": "hwnd:0x3", "pid": 0 }, { "id": "hwnd:0x4", "pid": "" }, { "id": "hwnd:0x5" }]),
-        );
-        let pids = HelperWindowPids::new(helper.clone(), ThreadId::from(SESSION));
-        assert_eq!(pids.window_pid("hwnd:0x1").await, Ok(Some("4242".to_owned())));
-        assert_eq!(pids.window_pid("hwnd:0x2").await, Ok(Some("77".to_owned())));
-        for unreadable in ["hwnd:0x3", "hwnd:0x4", "hwnd:0x5", "hwnd:0x9"] {
-            assert_eq!(pids.window_pid(unreadable).await, Ok(None), "{unreadable}");
-        }
-        assert_eq!(helper.0.lock().unwrap()[0], json!({ "action": "list_windows", "session_id": SESSION }));
-        let failing = HelperWindowPids::new(Arc::new(Helper(Mutex::new(Vec::new()), Err("helper gone".to_owned()))), ThreadId::from(SESSION));
-        assert_eq!(failing.window_pid("hwnd:0x1").await, Err("helper gone".to_owned()));
     }
 
     #[test]

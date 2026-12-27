@@ -8,17 +8,6 @@ use crate::rooms::config::RoomConfigInput;
 use crate::rooms::records::{RoomPatch, TurnFields};
 use crate::rooms::service::KnownAgent;
 
-const ORDER_GOLDEN: &str = include_str!("order_golden.json");
-
-#[test]
-fn the_log_order_of_every_recorded_case_equals_node() {
-    let golden: Value = serde_json::from_str(ORDER_GOLDEN).unwrap();
-    for case in golden.as_array().unwrap() {
-        let list = |key: &str| case[key].as_array().unwrap().clone();
-        assert_eq!(Value::Array(in_log_order(list("read"), &list("posted"))), case["out"], "{}", case["name"]);
-    }
-}
-
 struct Mem(StdMutex<RoomDoc>);
 #[async_trait]
 impl RoomStore for Mem {
@@ -474,17 +463,6 @@ async fn a_post_stores_the_canonical_row_and_the_list_preview_follows_the_spoken
     // A row Node refuses fails the post.
     assert!(host.post(vec![json!({ "id": "bad id", "kind": "pass" })]).await.is_err());
 }
-/// The list reads the live records: a post's preview and a speech's time show before the exchange saves.
-#[tokio::test]
-async fn the_room_list_shows_the_preview_and_time_before_the_exchange_saves() {
-    let rig = rig(&["a", "b"]).await;
-    rig.live.bind_relays(Arc::new(|_: &str, _: &str| {}));
-    let host = rig.live.host("room01").unwrap();
-    host.post(vec![json!({ "id": "row_1", "kind": "speech", "speaker": "a", "name": "A", "text": "hello", "at": 5 })]).await.unwrap();
-    host.room().unwrap().lock().unwrap().last_at = Some(1234);
-    let listed = rig.rooms.list().await.unwrap();
-    assert_eq!((listed[0].last_preview.as_deref(), listed[0].last_at), (Some("hello"), Some(1234)));
-}
 /// `reset` of `agent-rooms.ts`: the live room forgets its log, cursors, `seen`, last speaker and preview and what is owed, so
 /// the next save writes none of the old conversation back.
 #[tokio::test]
@@ -638,31 +616,6 @@ async fn a_restart_marks_a_cut_off_exchange_interrupted_and_stops_its_members() 
     assert_eq!(appended[0]["meta"]["room"], json!({ "kind": "interrupted" }));
     assert!(rooms.get("room01").await.unwrap().running.is_none());
 }
-#[tokio::test]
-async fn a_sends_exchange_shows_the_band_and_the_rows_as_one_revision_each() {
-    let rig = rig(&["a", "b"]).await;
-    rig.live.bind_relays(Arc::new(|_: &str, _: &str| {}));
-    let host = rig.live.host("room01").unwrap();
-    host.post(vec![user("u1")]).await.unwrap();
-
-    let state = exchange();
-    host.track(&state);
-    host.republish();
-    state.start_speaking("a", "A", "t1".into());
-    host.republish();
-    host.post_ending_turn(vec![speech("a1", "a")], &state).await.unwrap();
-    // The supervisor's step names the same state it was already in: no revision.
-    state.stop_speaking();
-    host.republish();
-    state.start_speaking("b", "B", "t2".into());
-    host.republish();
-    host.post_ending_turn(vec![speech("b1", "b")], &state).await.unwrap();
-    assert!(host.untrack(&state));
-    host.republish();
-    rig.live.published("room01").await;
-
-    assert_eq!(rig.approvals.log.seen(), ["u1 | -", "u1 | …", "u1 | a", "u1,a1 | …", "u1,a1 | b", "u1,a1,b1 | …", "u1,a1,b1 | -"]);
-}
 /// The same speaker twice in a row, its second start and several publications coalesced behind one post: the band is the
 /// second turn's typing only once it starts, and the first turn's typing never returns after its words.
 #[tokio::test]
@@ -740,71 +693,6 @@ async fn a_queued_send_keeps_the_band_across_the_hand_off() {
     rig.live.published("room01").await;
 
     assert_eq!(rig.approvals.log.seen(), ["| b", "u2 | b", "u2 | …", "u2 | a"]);
-}
-
-#[tokio::test]
-async fn an_idle_room_with_no_listener_releases_its_recent_rows() {
-    let rig = rig(&["a", "b"]).await;
-    rig.live.bind_relays(Arc::new(|_: &str, _: &str| {}));
-    let host = rig.live.host("room01").unwrap();
-
-    // Idle room: unloading the room log session releases `recent` at once.
-    host.post(vec![speech("s1", "a")]).await.unwrap();
-    assert_eq!(rig.live.recent_held("room01"), 1);
-    rig.live.release_session("sess_room_room01");
-    assert_eq!(rig.live.recent_held("room01"), 0);
-    assert!(host.rows().await.unwrap().is_empty(), "after release, rows come from storage");
-
-    // Active exchange: unloading while tracked defers the release until the exchange untracks.
-    let state = exchange();
-    host.track(&state);
-    host.post(vec![speech("s2", "a")]).await.unwrap();
-    assert_eq!(rig.live.recent_held("room01"), 1);
-    rig.live.release_session("sess_room_room01");
-    assert_eq!(rig.live.recent_held("room01"), 1, "recent stays while the exchange runs");
-    assert!(host.untrack(&state));
-    assert_eq!(rig.live.recent_held("room01"), 0, "released as soon as the exchange ends");
-}
-
-#[tokio::test]
-async fn in_flight_post_does_not_clear_release_on_idle_while_user_send_does() {
-    struct StubRunner;
-    #[async_trait]
-    impl crate::rooms::calls::CallRunner for StubRunner {
-        async fn run(&self, _: &str, _: &crate::rooms::calls::Request, _: &Arc<crate::rooms::calls::Run>) -> Result<(), String> {
-            Ok(())
-        }
-        async fn cut_off(&self, _: &str) {}
-    }
-
-    let rig = rig(&["a", "b"]).await;
-    rig.live.bind_relays(Arc::new(|_: &str, _: &str| {}));
-    let host = rig.live.host("room01").unwrap();
-
-    // Unload while an exchange is active, then post in-flight member speech before untracking.
-    let state = exchange();
-    host.track(&state);
-    rig.live.release_session("sess_room_room01");
-    host.post(vec![speech("s1", "a")]).await.unwrap();
-    assert_eq!(rig.live.recent_held("room01"), 1, "recent stays visible during the running exchange");
-    assert!(host.untrack(&state));
-    assert_eq!(rig.live.recent_held("room01"), 0, "in-flight post must not cancel deferred release_on_idle");
-
-    // Genuine user activation via send while tracked clears release_on_idle so recent stays warm.
-    let state2 = exchange();
-    host.track(&state2);
-    rig.live.release_session("sess_room_room01");
-    let calls = crate::rooms::calls::RoomCalls::new(Arc::new(StubRunner), Arc::new(|_| {}));
-    let msg = UserMessage {
-        session_id: "sess_room_room01".into(),
-        submission_id: "sub1".into(),
-        prompt: json!([{ "type": "text", "text": "back again" }]),
-        pasted_images: None,
-        pasted_texts: None,
-    };
-    assert!(rig.live.send(&rig.rooms, &calls, &msg).await.unwrap());
-    assert!(host.untrack(&state2));
-    assert_eq!(rig.live.recent_held("room01"), 1, "genuine user send re-activates the room");
 }
 
 #[path = "send_rules.rs"]

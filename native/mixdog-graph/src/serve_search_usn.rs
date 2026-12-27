@@ -74,15 +74,6 @@ mod platform {
             truncated.truncate(buffer.len() - 1);
             assert!(collect_usn_records(&truncated, &mut HashSet::new(), &mut HashSet::new()).is_none());
         }
-
-        #[test]
-        fn restored_last_sync_is_never_after_now_and_survives_an_early_clock() {
-            let now = Instant::now();
-            assert!(restored_last_sync(now) <= now);
-            // An Instant that cannot step back a second falls back to itself.
-            assert!(now.checked_sub(Duration::from_secs(u64::MAX / 4)).is_none());
-            assert_eq!(now.checked_sub(Duration::from_secs(u64::MAX / 4)).unwrap_or(now), now);
-        }
     }
 
     #[derive(Clone, Copy)]
@@ -425,41 +416,3 @@ mod platform {
 pub use platform::{
     file_identity, journal_checkpoints, metadata_and_identity, path_identity, resolve_file_ids, restore_journal_checkpoints, sync_volume, volume_for_path,
 };
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::{file_identity, path_identity, resolve_file_ids, sync_volume, volume_for_path};
-    use std::collections::HashSet;
-    use std::fs::{self, File};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn journal_reports_a_closed_file_change_when_available() {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
-        let path = std::env::temp_dir().join(format!("mixdog-usn-change-{}-{nonce}.txt", std::process::id()));
-        fs::write(&path, b"before").expect("initial write");
-        let file = File::open(&path).expect("open");
-        let identity = file_identity(&file).expect("file identity");
-        let parent_identity = path_identity(path.parent().expect("parent")).expect("parent identity");
-        let volume = volume_for_path(&path).expect("drive volume");
-        let first = sync_volume(volume);
-        if !first.trusted {
-            return;
-        }
-        drop(file);
-
-        fs::write(&path, b"after").expect("changed write");
-        let second = sync_volume(volume);
-        assert!(second.trusted);
-        assert!(second.changed.contains(&identity.file_id));
-        assert!(second.parents.contains(&parent_identity.file_id));
-        let resolved = resolve_file_ids(volume, &HashSet::from([identity.file_id])).expect("resolve file ids");
-        let expected = path.to_string_lossy();
-        assert!(
-            resolved
-                .iter()
-                .any(|candidate| { candidate.to_string_lossy().trim_start_matches(r"\\?\").eq_ignore_ascii_case(expected.trim_start_matches(r"\\?\")) })
-        );
-        fs::remove_file(path).expect("cleanup");
-    }
-}

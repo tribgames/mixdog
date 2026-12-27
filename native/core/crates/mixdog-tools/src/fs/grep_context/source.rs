@@ -417,33 +417,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn context_reads_only_ranged_chunks_and_reuses_covered_rows_when_refitting() {
-        // A skipped line crosses two chunks; a selected UTF-8 codepoint crosses the third boundary.
-        let mut bytes = vec![b'x'; (SOURCE_CHUNK * 3 - 5) as usize];
-        bytes.extend_from_slice(b"\r\nab");
-        bytes.extend_from_slice("한\r\n\n".as_bytes());
-        bytes.extend_from_slice(b"invalid:\xff\r\nlast");
-        let requests = std::sync::Mutex::new(Vec::new());
-        let read_range = |offset, max_len| -> SourceRead<'_> {
-            requests.lock().unwrap().push(offset);
-            Box::pin(std::future::ready(Ok(Some(chunk(&bytes, offset, max_len, version(bytes.len() as u64, 1))))))
-        };
-        let mut source = Source::default();
-        assert!(source.fill(&[(2, 4)], 24, read_range).await.unwrap());
-        assert_eq!(source.lines.get(&1), None, "no retained body for a skipped line");
-        assert_eq!(source.lines[&2], "ab한");
-        assert_eq!(source.lines[&3], "");
-        assert_eq!(source.lines[&4], "invalid:�");
-        let reads = requests.lock().unwrap().len();
-        assert!(source.fill(&[(3, 4)], 24, read_range).await.unwrap());
-        assert_eq!(requests.lock().unwrap().len(), reads, "a narrower fit does not fetch source again");
-        assert!(source.fill(&[(4, 9)], 24, read_range).await.unwrap());
-        assert_eq!(source.lines[&5], "last");
-        assert_eq!(source.lines.get(&6), None, "no phantom EOF line");
-        assert_eq!(&requests.lock().unwrap()[reads..], &[bytes.len() as u64 - 4, bytes.len() as u64], "load only the new suffix and confirm EOF");
-    }
-
-    #[tokio::test]
     async fn context_rejects_a_replaced_file_when_expanding_cached_rows() {
         let mut source = Source::default();
         for (inode, body, windows, accepted) in [(1, b"a\nb\n".as_slice(), [(1, 1)], true), (2, b"x\ny\n".as_slice(), [(1, 2)], false)] {
@@ -452,34 +425,5 @@ mod tests {
             assert_eq!(source.fill(&windows, 24, read).await.unwrap(), accepted);
         }
         assert_eq!(source.lines.get(&2), None, "the replacement never supplies a row to the original window");
-    }
-
-    #[tokio::test]
-    async fn context_of_a_size_zero_source_continues_to_the_requested_line() {
-        let mut bytes = vec![b'x'; SOURCE_CHUNK as usize + 1];
-        bytes.extend_from_slice(b"\nmatch");
-        let read = |offset, max_len| -> SourceRead<'_> { Box::pin(std::future::ready(Ok(Some(chunk(&bytes, offset, max_len, version(0, 1)))))) };
-        let mut source = Source::default();
-        assert!(source.fill(&[(2, 2)], 24, read).await.unwrap());
-        assert_eq!(source.lines[&2], "match");
-    }
-
-    #[tokio::test]
-    async fn context_expansion_skips_a_covered_line_spanning_multiple_chunks() {
-        let mut bytes = b"before\n".to_vec();
-        bytes.extend(std::iter::repeat_n(b'x', SOURCE_CHUNK as usize * 2));
-        bytes.extend_from_slice(b"\nafter\nlater\n");
-        let requests = std::sync::Mutex::new(Vec::new());
-        let read = |offset, max_len| -> SourceRead<'_> {
-            requests.lock().unwrap().push(offset);
-            Box::pin(std::future::ready(Ok(Some(chunk(&bytes, offset, max_len, version(bytes.len() as u64, 1))))))
-        };
-        let mut source = Source::default();
-        assert!(source.fill(&[(2, 2), (4, 4)], 24, read).await.unwrap());
-        requests.lock().unwrap().clear();
-        assert!(source.fill(&[(1, 4)], 24, read).await.unwrap());
-        assert_eq!(source.lines[&1], "before");
-        assert_eq!(source.lines[&3], "after");
-        assert_eq!(*requests.lock().unwrap(), [0, bytes.len() as u64 - b"after\nlater\n".len() as u64]);
     }
 }

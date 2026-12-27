@@ -51,13 +51,13 @@ const LIST_LINE = 51;
 
 /** 효율: a tile for each provider, what its best plan gives as a column, its plans beneath. */
 export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(opened: OpenedValue): void }) {
-  const { phone, tight, width, height } = useStatsLayout();
+  const { phone, small, tight, width, height } = useStatsLayout();
   const scroller = useContext(ScrollerContext);
   const page = useRef<HTMLDivElement>(null);
   const [door, setDoor] = useState<HTMLElement | null>(null);
   const all = valuesOf(figures);
   if (!all.length) return collecting();
-  const across = tight ? 3 : 6;
+  const across = small ? 2 : tight ? 3 : 6;
   const stacked = tight || all.length > across;
   const most = all[0]?.plans[0]?.factor || 1;
   // As wide as a full line has them, however few there are.

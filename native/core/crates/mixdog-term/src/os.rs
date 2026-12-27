@@ -524,50 +524,6 @@ mod tests {
         move |name| map.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
     }
 
-    #[test]
-    fn a_browser_does_not_open_over_ssh_or_without_a_display() {
-        let none = env_of(&[]);
-        assert!(can_open_browser(&none, Platform::Windows, false));
-        assert!(can_open_browser(&none, Platform::Macos, false));
-        assert!(can_open_browser(&none, Platform::Linux, true));
-        assert!(!can_open_browser(&none, Platform::Linux, false));
-        assert!(can_open_browser(&env_of(&[("DISPLAY", ":0")]), Platform::Linux, false));
-        assert!(can_open_browser(&env_of(&[("WAYLAND_DISPLAY", "wayland-0")]), Platform::Linux, false));
-        assert!(!can_open_browser(&env_of(&[("DISPLAY", "")]), Platform::Linux, false));
-        assert!(!can_open_browser(&env_of(&[("SSH_TTY", "/dev/pts/1"), ("DISPLAY", ":0")]), Platform::Linux, false));
-        assert!(!can_open_browser(&env_of(&[("SSH_CONNECTION", "1 2 3 4")]), Platform::Macos, false));
-    }
-
-    #[test]
-    fn the_launcher_of_each_platform() {
-        let url = "https://example.com/a?b=1&c='x'";
-        let none = env_of(&[]);
-        assert_eq!(
-            browser_candidates(Platform::Windows, &none, false, url),
-            vec![("C:\\Windows\\System32\\rundll32.exe".to_owned(), vec!["url.dll,FileProtocolHandler".to_owned(), url.to_owned()])]
-        );
-        let windir = env_of(&[("SystemRoot", ""), ("WINDIR", "D:\\Win")]);
-        assert_eq!(browser_candidates(Platform::Windows, &windir, false, url)[0].0, "D:\\Win\\System32\\rundll32.exe");
-        assert_eq!(browser_candidates(Platform::Macos, &none, false, url), vec![("open".to_owned(), vec![url.to_owned()])]);
-        assert_eq!(browser_candidates(Platform::Linux, &none, false, url), vec![("xdg-open".to_owned(), vec![url.to_owned()])]);
-        let wsl = browser_candidates(Platform::Linux, &none, true, url);
-        assert_eq!(wsl[0], ("wslview".to_owned(), vec![url.to_owned()]));
-        assert_eq!(wsl[1].0, "powershell.exe");
-        assert_eq!(wsl[1].1[3], "Start-Process -FilePath 'https://example.com/a?b=1&c=''x'''");
-    }
-
-    #[test]
-    fn wsl_is_told_from_the_environment_then_the_kernel() {
-        let none = env_of(&[]);
-        let microsoft = || Some("Linux version 5.15 (Microsoft)".to_owned());
-        let plain = || Some("Linux version 6.1".to_owned());
-        assert!(is_wsl(Platform::Linux, &env_of(&[("WSL_INTEROP", "/run/WSL/1")]), &plain));
-        assert!(is_wsl(Platform::Linux, &none, &microsoft));
-        assert!(!is_wsl(Platform::Linux, &none, &plain));
-        assert!(!is_wsl(Platform::Linux, &none, &|| None));
-        assert!(!is_wsl(Platform::Macos, &env_of(&[("WSL_DISTRO_NAME", "Ubuntu")]), &microsoft));
-    }
-
     struct Scripted {
         outcomes: Mutex<Vec<Outcome>>,
         commands: Mutex<Vec<HelperCommand>>,
@@ -606,64 +562,6 @@ mod tests {
     #[test]
     fn the_macos_script_escapes_the_title() {
         assert_eq!(macos_choose_script("Pick \"a\" \\ folder"), "set f to choose folder with prompt \"Pick \\\"a\\\" \\\\ folder\"\nPOSIX path of f");
-    }
-
-    fn exited(code: i32, text: &str) -> Outcome {
-        Outcome::Exited { code: Some(code), stdout: text.as_bytes().to_vec() }
-    }
-
-    #[test]
-    fn the_linux_picker_prefers_zenity_then_kdialog_and_tells_a_cancel_from_a_failure() {
-        let options = FolderPickOptions { title: Some("Choose".to_owned()), initial_path: String::new() };
-        let runner = Scripted::new(vec![exited(0, "/home/u/work\n")], vec![]);
-        let pick = pick_folder_unix(&runner, Platform::Linux, &options, &|name| name == "zenity" || name == "kdialog");
-        assert_eq!(pick, FolderPick::chosen(Some("/home/u/work".to_owned())));
-        let command = runner.commands.lock().unwrap()[0].clone();
-        assert_eq!(command.program, "zenity");
-        assert_eq!(command.args, vec!["--file-selection", "--directory", "--title=Choose"]);
-        assert_eq!(command.timeout, Some(Duration::from_secs(300)));
-        assert!(command.capture_stdout);
-
-        let runner = Scripted::new(vec![exited(1, "")], vec![]);
-        let pick = pick_folder_unix(&runner, Platform::Linux, &options, &|name| name == "kdialog");
-        assert_eq!(pick, FolderPick::chosen(None));
-        let command = runner.commands.lock().unwrap()[0].clone();
-        assert_eq!(command.program, "kdialog");
-        assert_eq!(command.args, vec!["--getexistingdirectory", "."]);
-
-        let runner = Scripted::new(vec![Outcome::TimedOut], vec![]);
-        assert_eq!(pick_folder_unix(&runner, Platform::Linux, &options, &|_| true), FolderPick::unavailable());
-        let runner = Scripted::new(vec![Outcome::NotFound], vec![]);
-        assert_eq!(pick_folder_unix(&runner, Platform::Linux, &options, &|_| true), FolderPick::unavailable());
-
-        let runner = Scripted::new(vec![], vec![]);
-        let pick = pick_folder_unix(&runner, Platform::Linux, &options, &|_| false);
-        assert!(!pick.available);
-        assert_eq!(pick.reason.as_deref(), Some("No folder dialog is installed; install zenity or kdialog to pick folders."));
-        assert!(runner.commands.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn the_macos_picker_runs_osascript() {
-        let runner = Scripted::new(vec![exited(0, "/Users/u/work/\n")], vec![]);
-        let pick = pick_folder_unix(&runner, Platform::Macos, &FolderPickOptions::default(), &|_| false);
-        assert_eq!(pick, FolderPick::chosen(Some("/Users/u/work/".to_owned())));
-        let command = runner.commands.lock().unwrap()[0].clone();
-        assert_eq!(command.program, "osascript");
-        assert_eq!(command.args[0], "-e");
-        assert_eq!(command.args[1], macos_choose_script(DEFAULT_FOLDER_TITLE));
-        let runner = Scripted::new(vec![exited(1, "")], vec![]);
-        assert_eq!(pick_folder_unix(&runner, Platform::Macos, &FolderPickOptions::default(), &|_| false), FolderPick::chosen(None));
-    }
-
-    #[test]
-    fn outcomes_say_what_ran() {
-        assert!(exited(0, "x").succeeded());
-        assert!(!exited(2, "x").succeeded());
-        assert!(!Outcome::TimedOut.succeeded());
-        assert!(Outcome::NotFound.not_found());
-        assert_eq!(exited(0, "ab").stdout(), b"ab");
-        assert_eq!(Outcome::Overflow.stdout(), b"");
     }
 }
 

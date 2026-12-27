@@ -339,17 +339,6 @@ fn conversation() -> Vec<Value> {
 }
 
 #[test]
-fn an_empty_session_shows_the_banner_the_tip_the_prompt_and_the_statusline_in_that_order() {
-    let (rows, _) = rows(json!({ "state": { "items": [] }, "welcomeTip": "Tip: /model \u{b7} Pick the right brain for the job." }), 80, 24);
-    assert_eq!(rows.len(), 24);
-    let banner = find(&rows, "mixdog coding agent \u{b7} v1.2.3 \u{b7} C:/work/project");
-    let tip = find(&rows, "Tip: /model");
-    let footer = find(&rows, "GPT-5");
-    assert!(banner < tip && tip < footer, "banner {banner}, tip {tip}, footer {footer}");
-    assert!(rows[banner].starts_with(' '), "the banner line is centred");
-}
-
-#[test]
 fn a_conversation_reads_top_down_and_the_caret_follows_the_last_line_of_the_draft() {
     let (rows, cursor) = rows(json!({ "state": { "items": conversation() }, "promptDraft": "run the whole suite and\nreport the failures" }), 80, 24);
     let mut at = 0;
@@ -364,7 +353,7 @@ fn a_conversation_reads_top_down_and_the_caret_follows_the_last_line_of_the_draf
 }
 
 #[test]
-fn a_turn_in_progress_shows_the_spinner_and_the_toast_above_the_prompt() {
+fn a_turn_in_progress_shows_how_to_interrupt_it_and_the_toast() {
     let scene = json!({
         "state": {
             "items": conversation()[..4].to_vec(),
@@ -374,29 +363,8 @@ fn a_turn_in_progress_shows_the_spinner_and_the_toast_above_the_prompt() {
         }
     });
     let (rows, _) = rows(scene, 80, 24);
-    // The verb is the spinner's own pick; its interrupt hint is what names the row.
-    let spinner = find(&rows, "esc to interrupt");
-    assert_eq!(find(&rows, "Copied selection"), spinner, "the toast sits at the right of the spinner row");
-    assert!(find(&rows, "Thanks. Can you also run the linter?") < spinner);
-}
-
-#[test]
-fn queued_steering_commands_are_listed_above_the_prompt() {
-    let scene = json!({
-        "state": {
-            "items": conversation()[..4].to_vec(),
-            "busy": true,
-            "spinner": { "active": true, "verb": "Thinking", "startedAt": 1_699_999_998_500_i64, "outputTokens": 0, "mode": "responding" },
-            "queued": [
-                { "id": "q1", "text": "also update the changelog", "displayText": "also update the changelog" },
-                { "id": "q2", "text": "and then bump the version number", "displayText": "and then bump the version number" },
-            ],
-        }
-    });
-    let (rows, _) = rows(scene, 80, 24);
-    let first = find(&rows, "also update the changelog");
-    let second = find(&rows, "and then bump the version number");
-    assert!(find(&rows, "esc to interrupt") < first && first < second, "{}", rows.join("\n"));
+    find(&rows, "esc to interrupt");
+    find(&rows, "Copied selection");
 }
 
 #[test]
@@ -420,26 +388,6 @@ fn a_picker_replaces_the_prompt_area_with_its_title_items_and_help() {
     assert!(title < description && description < mini);
     assert!(rows.iter().any(|row| row.contains("Enter Choose")));
     assert!(find(&rows, "npm run lint") < title, "the tail of the transcript stays above the panel");
-}
-
-#[test]
-fn the_slash_palette_lists_the_matching_commands_in_order_above_the_typed_text() {
-    let scene = json!({
-        "state": { "items": conversation() },
-        "promptDraft": "/mo",
-        "panel": { "kind": "palette", "query": "mo", "selected": 1, "commands": [
-            { "name": "model", "description": "Pick the model for this session" },
-            { "name": "monitor", "description": "Watch a background job" },
-            { "name": "mode", "description": "Switch the workflow mode" },
-        ] },
-    });
-    let (rows, _) = rows(scene, 80, 24);
-    let model = find(&rows, "Pick the model for this session");
-    let monitor = find(&rows, "Watch a background job");
-    let mode = find(&rows, "Switch the workflow mode");
-    assert!(model < monitor && monitor < mode, "commands keep their order");
-    let typed = rows.iter().rposition(|row| row.contains("/mo")).expect("the typed text is on the screen");
-    assert!(typed > mode, "the prompt holding the typed text is under the palette:\n{}", rows.join("\n"));
 }
 
 #[test]

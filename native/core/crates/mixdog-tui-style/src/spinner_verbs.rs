@@ -202,10 +202,11 @@ pub const SPINNER_FRAMES: [&str; 5] = ["\u{25c7}", "\u{25c6}", "\u{25c8}", "\u{2
 
 /// Modes that describe a state rather than ongoing work, with the phrase that replaces the pool phrase while the mode
 /// lasts. `reconnecting` is absent on purpose: the engine authors that text itself (the retry countdown).
-pub const SPINNER_MODE_OVERRIDE_VERBS: [(&str, &str); 5] = [
+pub const SPINNER_MODE_OVERRIDE_VERBS: [(&str, &str); 6] = [
     ("compacting", "Compacting conversation"),
     ("auto-clear", "Auto-clearing conversation"),
     ("resuming", "Resuming conversation"),
+    ("worktree-setup", "Installing dependencies"),
     ("task-wait", "\u{c791}\u{c5c5} \u{b300}\u{ae30} \u{c911}"),
     ("model-thinking", "Model thinking"),
 ];
@@ -271,14 +272,6 @@ fn verb_index(started_at: f64, now: f64, len: usize) -> usize {
 /// `spinnerVerbFor(startedAt, now)`: the phrase of the common pool for a turn at a point in time.
 pub fn spinner_verb_for(started_at: f64, now: f64) -> &'static str {
     SPINNER_VERBS[verb_index(started_at, now, SPINNER_VERBS.len())]
-}
-
-/// `spinnerVerbFor(startedAt, now, pool)`: the phrase of a caller's pool; an empty pool is the common one.
-pub fn spinner_verb_in<S: AsRef<str>>(started_at: f64, now: f64, pool: &[S]) -> String {
-    if pool.is_empty() {
-        return spinner_verb_for(started_at, now).to_owned();
-    }
-    pool[verb_index(started_at, now, pool.len())].as_ref().to_owned()
 }
 
 /// The phrase that replaces the pool phrase while a state mode lasts (`SPINNER_MODE_OVERRIDE_VERBS[mode]`).

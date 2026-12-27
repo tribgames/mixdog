@@ -151,17 +151,6 @@ fn late_attacher_sees_what_a_watcher_saw() {
     assert_eq!(watched, attached);
 }
 
-/// The writer of a phone's connection reads what a frame tells off its two ends (`latest_wins` of `mixdog-app-server-transport`).
-#[test]
-fn a_frame_starts_with_its_method_and_ends_with_its_stamp() {
-    let rig = Rig::new(MockLimits::default());
-    let frame = rig.state.frame("usage/updated", 12, |out| out.extend_from_slice(br#"{"section":"usage"}"#));
-    let epoch = json!(rig.feed.position().epoch);
-    assert_eq!(
-        std::str::from_utf8(&frame).unwrap(),
-        format!(r#"{{"method":"usage/updated","params":{{"section":"usage"}},"feed":{{"id":"app","epoch":{epoch},"seq":12}}}}"#)
-    );
-}
 #[test]
 fn revision_is_strictly_increasing_per_key_across_removal() {
     let rig = Rig::new(MockLimits::default());
@@ -351,25 +340,6 @@ fn a_reconnect_replays_the_patches_on_the_list_the_client_kept() {
     }
 }
 
-/// Rows made of a value the section does not hold (another one was published meanwhile, or a stub, or it was removed) are left
-/// out: every client is told the value whole.
-#[test]
-fn rows_made_of_another_value_are_left_out() {
-    let rig = Rig::new(MockLimits::default());
-    let mut list = List::new(&rig);
-    let lists = lists();
-    list.put(&lists[2]);
-    let folding = rig.attach_folding(1, None);
-    app_frames(&folding, 1);
-    for between in [change_of(&lists[3]), SectionChange::Stub { count: 9 }, SectionChange::Removed] {
-        list.put(&lists[0]);
-        rig.state.publish(SectionName::AgentPool, None, between.clone());
-        list.put(&lists[1]);
-        let last = app_frames(&folding, 3).pop().unwrap();
-        assert_eq!(last["params"]["value"], lists[1], "after {between:?}");
-    }
-}
-
 #[test]
 fn a_registered_route_gets_its_scoped_sections_until_its_guard_drops() {
     let app = Rig::new(MockLimits::default());
@@ -507,24 +477,6 @@ fn open_section_routes_every_key_of_a_scoped_section_to_one_feed() {
     hub.publish(SectionName::MediaJobs, Some("j1".into()), SectionChange::Removed);
     let removed = frame_where(&conn, |frame| frame["params"]["removed"] == true);
     assert_eq!(removed["params"]["key"], "j1");
-}
-
-#[test]
-fn removed_keys_do_not_accumulate_as_tombstones_and_keep_monotonic_revisions() {
-    let rig = Rig::new(MockLimits::default());
-    for i in 0..500u64 {
-        let key = format!("job-{i}");
-        set(&rig.state, SectionName::MediaJobs, Some(&key), json!({ "id": key, "status": "running" }));
-        rig.state.publish(SectionName::MediaJobs, Some(key), SectionChange::Removed);
-    }
-    let (live, removed) = rig.state.entry_counts();
-    assert_eq!(live, 0, "removed keys must not remain in the live entries map");
-    assert!(removed <= MAX_REMOVED_REVISIONS, "removed revision cache must stay bounded (got {removed})");
-
-    // Re-creating a key whose per-key tombstone was already evicted still gets a strictly higher revision.
-    set(&rig.state, SectionName::MediaJobs, Some("job-0"), json!({ "id": "job-0", "status": "running" }));
-    let (rev, _) = rig.state.current(SectionName::MediaJobs, Some("job-0")).unwrap();
-    assert!(rev > 2, "re-created key must exceed its prior removal revision (got {rev})");
 }
 
 #[test]

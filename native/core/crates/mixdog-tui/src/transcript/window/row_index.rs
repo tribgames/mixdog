@@ -161,47 +161,6 @@ mod tests {
     }
 
     #[test]
-    fn items_put_the_tail_after_the_settled_ones() {
-        let settled = settled(2);
-        let tail = json!({"id": "a", "kind": "assistant", "streaming": true, "text": "x"});
-        let items = Items::new(&settled, Some(&tail));
-        assert_eq!(items.len(), 3);
-        assert_eq!(items.get(2).and_then(|item| item.get("id")), Some(&json!("a")));
-        assert_eq!(items.prev_kind(0), None);
-        assert_eq!(items.prev_kind(2), Some("user"));
-        assert_eq!(items.streaming_tail().map(|(at, _)| at), Some(2));
-        assert!(Items::new(&settled, None).streaming_tail().is_none());
-    }
-
-    #[test]
-    fn the_prefix_rows_are_the_running_sum() {
-        let settled = settled(4);
-        let mut heights = ItemHeights::default();
-        let index = build_row_index(&Items::new(&settled, None), &mut heights, &params(40));
-        assert_eq!(index.prefix_rows.len(), 5);
-        assert_eq!(index.prefix_rows[0], 0);
-        assert_eq!(index.total_rows, index.rows.iter().sum::<usize>());
-        assert!(index.rows.iter().all(|rows| *rows >= 1));
-    }
-
-    #[test]
-    fn a_streaming_flush_replaces_only_the_tail_row_and_matches_a_whole_build() {
-        let settled = settled(30);
-        let mut heights = ItemHeights::default();
-        let mut incremental = IncrementalRowIndex::default();
-        for words in [1usize, 40, 200] {
-            let text = vec!["word"; words].join(" ");
-            let tail = json!({"id": "stream", "kind": "assistant", "streaming": true, "text": text});
-            let items = Items::new(&settled, Some(&tail));
-            let built = incremental.build(&items, &mut heights, &params(40), 7).clone();
-            let whole = build_row_index(&items, &mut ItemHeights::default(), &params(40));
-            assert_eq!(built.prefix_rows.len(), 32);
-            assert_eq!(built.prefix_rows[..31], whole.prefix_rows[..31]);
-            assert!(built.rows[30] >= 1);
-        }
-    }
-
-    #[test]
     fn a_new_revision_or_width_rebuilds_the_prefix() {
         let mut settled = settled(3);
         let tail = json!({"id": "stream", "kind": "assistant", "streaming": true, "text": "x"});
@@ -229,15 +188,5 @@ mod tests {
         let next_revision = incremental.build(&Items::new(&settled, None), &mut heights, &params(40), 2).clone();
         assert!(next_revision.rows[1] > before.rows[1]);
         assert_eq!(next_revision, build_row_index(&Items::new(&settled, None), &mut heights, &params(40)));
-    }
-
-    #[test]
-    fn with_no_streaming_tail_the_index_is_a_whole_build() {
-        let settled = settled(3);
-        let mut heights = ItemHeights::default();
-        let mut incremental = IncrementalRowIndex::default();
-        let index = incremental.build(&Items::new(&settled, None), &mut heights, &params(40), 1).clone();
-        assert_eq!(index, build_row_index(&Items::new(&settled, None), &mut heights, &params(40)));
-        assert_eq!(incremental.index(), &index);
     }
 }

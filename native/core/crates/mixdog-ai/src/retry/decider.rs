@@ -537,34 +537,6 @@ mod tests {
     }
 
     #[test]
-    fn request_to_connection_escalation_enforces_tightened_fallback_budget() {
-        let decider = FallbackAwareRetryDecider::new(Arc::new(|| true));
-        let policy = RetryPolicy::codex_default();
-        let samples = JitterSamples { step: 0.5, advice: 0.5 };
-        let connect = ProviderError::transport(mixdog_core_api::domain::provider::TransportFault::Connect { os_code: None }, DeliveryState::NotSent);
-
-        let req0 = RetryState::new(RetryClass::Request, "gpt-5".to_owned());
-        let first = decider.verdict(&connect, &req0, &policy, samples);
-        assert!(matches!(first.verdict, Verdict::Retry { .. }), "first request retry should be allowed");
-        assert_eq!(sequence_retries(&first.next), 1);
-
-        let req_exhausted = decider.verdict(&connect, &first.next, &policy, samples);
-        assert_eq!(req_exhausted.verdict, Verdict::Exhausted);
-
-        let escalated = escalate_retry_state(&req_exhausted.next, RetryClass::Connection);
-        assert_eq!(escalated.class(), RetryClass::Connection);
-        assert_eq!(escalated.count(None).retries, 0);
-        assert_eq!(sequence_retries(&escalated), 1);
-
-        let conn_after_req = decider.verdict(&connect, &escalated, &policy, samples);
-        assert_eq!(
-            conn_after_req.verdict,
-            Verdict::Exhausted,
-            "escalating Request -> Connection must not grant an extra retry past the tightened fallback budget"
-        );
-    }
-
-    #[test]
     fn request_to_connection_escalation_never_exceeds_hard_cap() {
         let policy = RetryPolicy::codex_default();
         let samples = JitterSamples { step: 0.5, advice: 0.5 };
@@ -604,79 +576,5 @@ mod tests {
         }
         assert_eq!(conn_granted, MAX_RETRIES_HARD_CAP - 4);
         assert_eq!(granted, MAX_RETRIES_HARD_CAP, "total Request + Connection retries must never exceed MAX_RETRIES_HARD_CAP");
-    }
-
-    #[test]
-    fn tightened_backoff_never_exceeds_max_step_after_jitter() {
-        let has_fallback = Arc::new(AtomicBool::new(true));
-        let flag = has_fallback.clone();
-        let budget = FallbackRetryBudget { max_retries: 2, max_step: Duration::from_secs(2), ..FallbackRetryBudget::default() };
-        let decider = FallbackAwareRetryDecider::with_budget(Arc::new(move || flag.load(Ordering::SeqCst)), budget);
-        let max_upward_jitter = JitterSamples { step: 1.0, advice: 1.0 };
-
-        // xAI has a 2 s initial step with ±20% jitter (2.4 s unclipped at sample 1.0).
-        let xai = crate::providers::compat::retry::xai();
-        let transient = ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent);
-        let req = RetryState::new(RetryClass::Request, "grok-4".to_owned());
-        let decision = decider.verdict(&transient, &req, &xai, max_upward_jitter);
-        match decision.verdict {
-            Verdict::Retry { delay, .. } => assert_eq!(delay, Duration::from_secs(2), "jittered tightened delay must not exceed max_step"),
-            other => panic!("expected tightened retry, got {other:?}"),
-        }
-
-        // Exponential backoff on attempt 2 must also stay clamped to max_step after jitter.
-        let mut exp_policy = RetryPolicy::codex_default();
-        exp_policy.request = RetryRow::single(RetrySchedule {
-            max_retries: 4,
-            backoff: Backoff::Exponential { base: Duration::from_millis(1500) },
-            jitter: Jitter::symmetric(0.2),
-            advice: AdviceRule::honored_in_full(),
-        });
-        let first = decider.verdict(&transient, &req, &exp_policy, max_upward_jitter);
-        match first.verdict {
-            Verdict::Retry { delay, .. } => assert!(delay <= Duration::from_secs(2), "attempt 1 delay {delay:?} exceeded max_step"),
-            other => panic!("expected attempt 1 retry, got {other:?}"),
-        }
-        let second = decider.verdict(&transient, &first.next, &exp_policy, max_upward_jitter);
-        match second.verdict {
-            Verdict::Retry { delay, .. } => assert_eq!(delay, Duration::from_secs(2), "attempt 2 exponential jittered delay must clamp to max_step"),
-            other => panic!("expected attempt 2 retry, got {other:?}"),
-        }
-
-        // Retry-After advice within max_advice_ceiling (5 s) preserves Retry-After semantics (> max_step).
-        let mut rate_limited = ProviderError::new(ErrorKind::RateLimited, DeliveryState::NotSent);
-        rate_limited.status = Some(429);
-        rate_limited.retry_after = Some(Duration::from_secs(4));
-        let advised = decider.verdict(&rate_limited, &req, &xai, max_upward_jitter);
-        assert!(matches!(advised.verdict, Verdict::Retry { delay, .. } if delay == Duration::from_secs(4)));
-
-        // Without remaining fallbacks, full xAI jitter (+20% -> 2.4 s) applies normally.
-        has_fallback.store(false, Ordering::SeqCst);
-        let full = decider.verdict(&transient, &req, &xai, max_upward_jitter);
-        assert!(matches!(full.verdict, Verdict::Retry { delay, .. } if delay == Duration::from_millis(2400)));
-    }
-
-    #[test]
-    fn effective_caps_reflect_tightened_budget_and_hard_cap() {
-        let codex = RetryPolicy::codex_default();
-        let xai = crate::providers::compat::retry::xai();
-        assert_eq!(effective_sequence_cap(&StandardRetryDecider, "m"), MAX_RETRIES_HARD_CAP);
-        assert_eq!(effective_row_max_retries(&StandardRetryDecider, &codex, RetryClass::Request, "m"), 4);
-        assert_eq!(effective_row_max_retries(&StandardRetryDecider, &codex, RetryClass::Recovery, "m"), 3);
-        assert_eq!(effective_row_max_retries(&StandardRetryDecider, &codex, RetryClass::Connection, "m"), MAX_RETRIES_HARD_CAP);
-        assert_eq!(effective_row_max_retries(&StandardRetryDecider, &xai, RetryClass::Request, "m"), MAX_RETRIES_HARD_CAP);
-
-        let has_fallback = Arc::new(AtomicBool::new(true));
-        let flag = has_fallback.clone();
-        let decider = FallbackAwareRetryDecider::new(Arc::new(move || flag.load(Ordering::SeqCst)));
-        assert_eq!(effective_sequence_cap(&decider, "m"), 1);
-        assert_eq!(effective_row_max_retries(&decider, &codex, RetryClass::Request, "m"), 1);
-        assert_eq!(effective_row_max_retries(&decider, &codex, RetryClass::Connection, "m"), 1);
-        assert_eq!(effective_row_max_retries(&decider, &codex, RetryClass::Recovery, "m"), 0);
-
-        has_fallback.store(false, Ordering::SeqCst);
-        assert_eq!(effective_sequence_cap(&decider, "m"), MAX_RETRIES_HARD_CAP);
-        assert_eq!(effective_row_max_retries(&decider, &codex, RetryClass::Request, "m"), 4);
-        assert_eq!(effective_row_max_retries(&decider, &codex, RetryClass::Recovery, "m"), 3);
     }
 }

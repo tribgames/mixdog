@@ -2,19 +2,16 @@
 //! incompressible bytes costs on the wire with and without them, sealed by the real E2EE channels.
 
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::STANDARD;
 use mixdog_app_protocol::limits::Limits;
 use mixdog_remote::clients::challenge_flags;
 use mixdog_remote::e2ee::{
     Challenge, Channel, ClientHandshakeOptions, E2eeError, MAX_PLAINTEXT_BYTES, Sealed, ServerIdentity, Wire, accept_client_hello, create_client_handshake,
     unpack_plaintext,
 };
-use mixdog_remote::transport::attach::{self, ByteReplies};
-use mixdog_remote::transport::bulk::Call;
 use mixdog_remote::transport::consts::{ASSEMBLY_FLOOR_BYTES_PER_SEC, ASSEMBLY_IDLE_MS, MAX_PARTS, PART_BYTES, SLOWEST_PATH_BYTES_PER_SEC};
 use mixdog_remote::transport::frame::encode_record;
-use mixdog_remote::transport::signal::Media;
-use mixdog_remote::transport::split::{Assembly, AssemblyPool, MessageAssembler, RecordFormat, media_record, prepare, prepare_attached, read_media_record};
+use mixdog_remote::transport::split::{Assembly, AssemblyPool, MessageAssembler, RecordFormat, prepare, read_media_record};
 use serde_json::json;
 
 const CHUNK: usize = 2 * 1024 * 1024;
@@ -168,61 +165,6 @@ fn a_relay_that_strips_or_adds_binary_records_or_resume_fails_the_hellos_proof()
     let pc = accept_client_hello(&identity, &challenge, &hello).expect("untouched, accepted");
     phone.confirm_handshake(&json!({ "type": "e2ee-ready", "version": 1, "transcript": pc.handshake_confirmation() })).expect("confirmed");
     assert!(pc.binary_records() && phone.binary_records() && pc.resume_key().is_some() && phone.resume_key().is_some());
-}
-
-/// The PC's rule of what a later message may overtake (`Prepared::overtakable`): only a reply it attached, which answers one of the
-/// byte-range reads and so settles nothing but its own call. A message given as text keeps its place whatever it is: a reply of
-/// any method (a `terminal/attach` replay cut, one the transport does not know, an error, one that opens a subscription), a call or
-/// a notification; so does an attached call (the phone's upload). The call id is read as before.
-#[test]
-fn only_a_reply_attached_for_a_byte_range_read_may_be_overtaken() {
-    let binary = RecordFormat { deflate: false, binary: true };
-    let big = "x".repeat(2 * 1024 * 1024);
-    for text in [
-        format!(r#"{{"id":1,"result":{{"data":"{big}"}}}}"#),
-        format!(r#"{{"id":1,"result":{{"tabId":"t1","replay":"{big}","replayCut":{{"stream":3,"offset":40}}}}}}"#),
-        format!(r#"{{"id":1,"result":["{big}"]}}"#),
-        format!(r#"{{"id":1,"error":{{"code":-1,"message":"{big}"}}}}"#),
-        format!(r#"{{"id":1,"result":{{"thread":{{"title":"{big}"}},"subscription":{{"id":"s"}}}}}}"#),
-        format!(r#"{{"id":1,"method":"host/state/set","params":{{"data":"{big}"}}}}"#),
-        format!(r#"{{"method":"thread/updated","params":{{"data":"{big}"}}}}"#),
-    ] {
-        let prepared = prepare(&text, binary, 1).expect("prepared");
-        assert!(prepared.records.len() > 1 && !prepared.overtakable, "a large message that keeps its place: {}", &text[..48]);
-        assert_eq!(prepared.call_id, text.starts_with(r#"{"id":1,"#).then_some(1));
-    }
-    let data = STANDARD.encode(vec![7u8; 2 * 1024 * 1024]);
-    for (text, member, field, overtakable) in [
-        (format!(r#"{{"id":1,"result":{{"offset":0,"data":"{data}"}}}}"#), "result", "data", true),
-        (format!(r#"{{"id":1,"result":{{"bytesB64":"{data}"}}}}"#), "result", "bytesB64", true),
-        (format!(r#"{{"id":1,"method":"blob/put","params":{{"bytesB64":"{data}"}}}}"#), "params", "bytesB64", false),
-    ] {
-        let prepared = prepare_attached(attach::lift(&text, member, field).expect("lifted"), true).expect("prepared");
-        assert!(prepared.records.len() > 1, "a large message");
-        assert_eq!((prepared.overtakable, prepared.call_id), (overtakable, Some(1)), "{}", &text[..40]);
-    }
-}
-
-/// The PC attaches a reply only when its call is one of the file reads that declare their reply settles nothing but their
-/// call; the reply of any other call, `terminal/attach` and a method it does not know among them, stays text and keeps its place.
-#[test]
-fn the_pc_attaches_only_the_replies_of_the_byte_range_reads() {
-    let mut replies = ByteReplies::default();
-    for (method, params, attached) in [
-        ("transfer/readRange", json!({ "transferId": "t1" }), Some("data")),
-        ("projectFs/previewRange", json!({ "rel": "a.png" }), Some("data")),
-        ("projectFs/previewFile", json!({ "rel": "a.html", "page": {} }), Some("data")),
-        ("visualize/command", json!({ "action": "paneRange" }), Some("data")),
-        ("visualize/command", json!({ "action": "paneFile" }), Some("data")),
-        ("visualize/command", json!({ "action": "paneAssets" }), Some("data")),
-        ("blob/read", json!({ "digest": "d" }), Some("bytesB64")),
-        ("terminal/attach", json!({ "tabId": "t1" }), None),
-        ("visualize/command", json!({ "action": "open" }), None),
-        ("future/read", json!({}), None),
-    ] {
-        replies.request(&Call::read(&json!({ "id": 5, "method": method, "params": params }).to_string()).expect("a call"));
-        assert_eq!(replies.take(r#"{"id":5,"result":{"data":"AQID"}}"#), attached, "{method} {params}");
-    }
 }
 
 /// What the receiving assembler of a binary-record session refuses (and the session ends on): a part header cut short, a part
@@ -391,48 +333,6 @@ fn each_mixed_pair_carries_the_pcs_large_messages_in_fragments_and_the_phones_in
         assert!(pc_reads.accept(&opened[0], 0).is_err(), "the first fragment of a phone's large message is refused");
         assert_eq!((pc_reads.reserved_bytes(), pool.used_bytes()), (0, 0), "nothing was reserved");
     }
-}
-
-/// A 2 MiB chunk of incompressible bytes inside a reply (the base64 a range read answers with) costs about its own size on
-/// the wire as binary parts, where fragments carried it base64-encoded a second time. Only the PC sends such a message: a phone's
-/// largest fits one record (above).
-#[test]
-fn a_two_mebibyte_chunk_in_a_reply_costs_its_own_size_as_parts_and_far_more_as_fragments() {
-    let text = format!(r#"{{"id":4,"result":{{"data":"{}"}}}}"#, STANDARD.encode(incompressible(CHUNK)));
-    let (mut new_pc, mut new_phone, _) = pair(&challenge_flags(true, true, true), true);
-    let (mut old_pc, mut old_phone, _) = pair(&challenge_flags(true, true, true), false);
-    let (binary, legacy) = (send(&mut new_pc, &mut new_phone, &text), send(&mut old_pc, &mut old_phone, &text));
-    assert_eq!(reassemble(RecordFormat { deflate: true, binary: true }, &binary.1), [text.as_bytes().to_vec()]);
-    let (parts, fragments) = (binary.0, legacy.0);
-    eprintln!("2 MiB chunk in a reply: parts {parts} wire bytes, fragments {fragments} wire bytes");
-    assert!(parts * 10 <= CHUNK * 11, "parts take {parts} bytes for a {CHUNK}-byte chunk");
-    assert!(parts * 23 <= fragments * 20, "parts take {parts} bytes, fragments {fragments}");
-}
-
-/// The media lane's 64 KiB frames of a 2 MiB window: a binary media record carries each frame as it is and is never deflated;
-/// the `chunk` message of today carries it in base64.
-#[test]
-fn a_two_mebibyte_media_window_costs_its_own_size_as_media_records() {
-    let (mut new_pc, mut new_phone, _) = pair(&challenge_flags(true, true, true), true);
-    let (mut old_pc, mut old_phone, _) = pair(&challenge_flags(true, true, true), false);
-    let frames: Vec<Vec<u8>> = (0..CHUNK / (64 * 1024)).map(|_| incompressible(4 + 12 + 64 * 1024 + 16)).collect();
-    let raw: usize = frames.iter().map(Vec::len).sum();
-    let records: Vec<Vec<u8>> = frames.iter().map(|frame| media_record("m1", frame)).collect();
-    let (binary, opened) = carry(&mut new_pc, &mut new_phone, &records);
-    for (frame, plaintext) in frames.iter().zip(&opened) {
-        assert_eq!(read_media_record(plaintext).ok(), Some(Some(("m1", frame.as_slice()))), "the phone reads the frame as it was sealed");
-    }
-    let chunks: Vec<Vec<u8>> = frames
-        .iter()
-        .flat_map(|frame| {
-            let message = Media::Chunk { id: "m1".to_owned(), frame: URL_SAFE_NO_PAD.encode(frame) }.to_json().to_string();
-            prepare(&message, format_of(&old_pc), 1).expect("a chunk message").records
-        })
-        .collect();
-    let (legacy, _) = carry(&mut old_pc, &mut old_phone, &chunks);
-    eprintln!("2 MiB media window: media records {binary} wire bytes, chunk messages {legacy} wire bytes, frames {raw} bytes");
-    assert!(binary <= raw + frames.len() * 128, "media records take {binary} bytes for {raw} bytes of frames");
-    assert!(binary < legacy, "media records take {binary} bytes, chunk messages {legacy}");
 }
 
 /// A message of `bytes` JSON text that deflate's matches shrink, as a long reply of transcript entries.

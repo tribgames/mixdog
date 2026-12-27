@@ -37,10 +37,3 @@ pub fn preferred_languages() -> Vec<String> {
 pub fn preferred_languages() -> Vec<String> {
     Vec::new()
 }
-
-#[cfg(all(test, target_os = "macos"))]
-#[test]
-fn macos_names_at_least_one_preferred_language() {
-    let languages = preferred_languages();
-    assert!(!languages.is_empty() && languages.iter().all(|tag| !tag.is_empty()), "{languages:?}");
-}

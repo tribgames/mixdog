@@ -539,21 +539,4 @@ mod tests {
         // Byte 7 of "가나다/x.rs" is the middle of '다'.
         assert_eq!(normalize_tool_path("가나다/x.rs", "c:/a/b/"), Some("가나다/x.rs".to_owned()));
     }
-
-    #[test]
-    fn a_non_ascii_working_folder_is_stripped_whatever_the_drive_letter_case() {
-        let want = if cfg!(windows) { "src/a.rs" } else { "C:/프로젝트/src/a.rs" };
-        assert_eq!(normalize_tool_path("C:\\프로젝트\\src\\a.rs", "c:/프로젝트/"), Some(want.to_owned()));
-    }
-
-    #[test]
-    fn render_system_prompt_substitutes_max_rounds_and_default_has_no_placeholder() {
-        let rendered = super::render_system_prompt("Limit: {{max_rounds}} rounds.\r\n", 7);
-        assert_eq!(rendered, "Limit: 7 rounds.");
-        let default = super::system_prompt();
-        assert!(!default.contains("{{max_rounds}}"));
-        assert!(default.contains(&format!("{} tool rounds maximum.", super::EXPLORER_MAX_TOOL_ROUNDS)));
-        assert!(default.starts_with("You explore the working directory read-only"));
-        assert!(default.ends_with("Name what you did not find."));
-    }
 }

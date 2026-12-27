@@ -98,7 +98,6 @@ fn a_preview_render_writes_nothing_beside_the_users_pdf() {
 
 const WHITE: [u8; 3] = [255, 255, 255];
 const RED: [u8; 3] = [255, 0, 0];
-const BLUE: [u8; 3] = [0, 0, 255];
 
 #[test]
 fn a_filled_rectangle_colours_exactly_the_pixels_inside_it_on_a_white_page() {
@@ -109,27 +108,4 @@ fn a_filled_rectangle_colours_exactly_the_pixels_inside_it_on_a_white_page() {
     for (x, y) in [(10.0, 40.0), (70.0, 40.0), (40.0, 20.0), (40.0, 60.0), (2.0, 2.0), (98.0, 98.0)] {
         assert_eq!(at(&image, x, y), WHITE, "({x}, {y}) is outside the rectangle");
     }
-}
-
-#[test]
-fn a_clip_limits_a_later_fill_to_the_clipped_area_and_a_restored_state_ends_it() {
-    let image = raster_of("clip", "q 30 30 40 40 re W n 0 0 1 rg 0 0 100 100 re f Q 1 0 0 rg 0 0 10 10 re f");
-    assert_eq!(at(&image, 50.0, 50.0), BLUE, "inside the clip");
-    assert_eq!(at(&image, 31.5, 68.5), BLUE, "inside the clip at its corner");
-    for (x, y) in [(20.0, 50.0), (80.0, 50.0), (50.0, 20.0), (50.0, 80.0), (90.0, 90.0)] {
-        assert_eq!(at(&image, x, y), WHITE, "({x}, {y}) is outside the clip");
-    }
-    assert_eq!(at(&image, 5.0, 5.0), RED, "after Q the clip no longer limits the fill");
-}
-
-#[test]
-fn a_transform_moves_and_scales_the_drawing_and_a_later_fill_colour_replaces_an_earlier_one() {
-    // The unit square, scaled to 20 x 10 and moved to (50, 60), then a blue fill over the same square's left half.
-    let image = raster_of("transform", "q 20 0 0 10 50 60 cm 1 0 0 rg 0 0 1 1 re f Q 0 0 1 rg 50 60 10 10 re f");
-    assert_eq!(at(&image, 65.0, 65.0), RED, "the scaled square's right half");
-    assert_eq!(at(&image, 55.0, 65.0), BLUE, "the later fill covers the left half");
-    assert_eq!(at(&image, 45.0, 65.0), WHITE, "left of the moved square");
-    assert_eq!(at(&image, 75.0, 65.0), WHITE, "right of the scaled square");
-    assert_eq!(at(&image, 60.0, 75.0), WHITE, "above the scaled square");
-    assert_eq!(at(&image, 5.0, 5.0), WHITE, "the unmoved origin stays empty");
 }

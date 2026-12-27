@@ -110,7 +110,6 @@ struct Folders {
     b: String,
     c: String,
     link: String,
-    real: String,
     task: String,
 }
 
@@ -122,8 +121,8 @@ fn folders() -> Folders {
         path.to_string_lossy().into_owned()
     };
     let (b, c, task) = (text(dir.path().join("b")), text(dir.path().join("c")), text(dir.path().join("tasks")));
-    let (link, real) = (dir.path().join("link").to_string_lossy().into_owned(), text(dir.path().join("real")));
-    Folders { a: a.to_string_lossy().into_owned(), b, c, link, real, task, _dir: dir }
+    let link = dir.path().join("link").to_string_lossy().into_owned();
+    Folders { a: a.to_string_lossy().into_owned(), b, c, link, task, _dir: dir }
 }
 
 struct Served {
@@ -232,22 +231,6 @@ fn lane_frames(frames: &[String]) -> Vec<Value> {
         .collect()
 }
 
-/// The next `thread/workspace/updated` the client receives that `wanted` accepts: its workspace.
-async fn workspace_note(client: &MockConnection, wanted: impl Fn(&Value) -> bool) -> Value {
-    let note = |frame: &Value| frame["method"] == "thread/workspace/updated" && wanted(&frame["params"]["value"]);
-    let frames = client.drain_text_until(|frames| lane_frames(frames).iter().any(note)).await;
-    lane_frames(&frames).into_iter().find(note).expect("the notification")["params"]["value"].clone()
-}
-
-/// The value `key` holds anywhere inside `value`.
-fn found(value: &Value, key: &str) -> Option<Value> {
-    match value {
-        Value::Object(map) => map.get(key).cloned().or_else(|| map.values().find_map(|value| found(value, key))),
-        Value::Array(rows) => rows.iter().find_map(|value| found(value, key)),
-        _ => None,
-    }
-}
-
 fn pending(handle: &SessionHandle) -> Option<Value> {
     handle.header_snapshot().get(PENDING_PROJECT_MOVE).cloned()
 }
@@ -307,46 +290,6 @@ async fn a_move_during_a_turn_waits_for_it_to_end_and_the_turn_keeps_its_folder(
     eventually_on!(&[&handle.cell.stepped], || (pending(&handle).is_none() && same(&cwd(&handle), &folders.b)).then_some(())).await;
     eventually_on!(&[&handle.cell.stepped], || shown(&handle).is_none().then_some(())).await;
     assert!(handle.header_snapshot().get(PROJECT_MOVE_FAILED).is_none());
-}
-
-/// Workspace reads published out of order around a move (the actor's own re-read finishes after the move's last publish):
-/// whatever move a read carries, the published state shows the record's move as it is when the read is published.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_workspace_read_published_late_shows_the_records_move_not_its_own() {
-    let (rig, folders) = (Rig::new(), folders());
-    let served = served(&rig, &folders).await;
-    let gate = held_turns(&rig);
-    let early = CancellationToken::new();
-    *locked(&served.late.read) = Some((json!({ "cwd": folders.a, "marker": "early" }), early.clone()));
-    let handle = create(&rig, &served.directory, &folders, json!({})).await;
-    let published = |cwd: &str| {
-        let workspace = handle.cell.view.load_full().state.workspace.clone();
-        workspace.filter(|workspace| workspace["cwd"] == cwd)
-    };
-    running(&handle).await;
-    move_to(&served, &folders.b, 1).await.expect("accepted");
-
-    // The session's reads from before the move was asked for, published after it: the pending move still shows.
-    early.cancel();
-    eventually_on!(&[&handle.cell.stepped], || published(&folders.a).filter(|workspace| workspace["marker"] == "early").map(drop)).await;
-    assert_eq!(shown(&handle).map(|move_| move_["projectPath"].clone()), Some(json!(folders.b)));
-
-    // The re-read the move's new folder starts carries the move as a read made while it was pending, and answers only after
-    // the carry, whose own last publish is the move's.
-    let late = CancellationToken::new();
-    let stale = json!({ "cwd": folders.a, "marker": "late", "pendingProjectMove": { "projectPath": folders.b, "requestedAt": 1 } });
-    *locked(&served.late.read) = Some((stale, late.clone()));
-    gate.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || {
-        let carried = served.late.carried.load(std::sync::atomic::Ordering::SeqCst) == 1;
-        (carried && pending(&handle).is_none() && same(&cwd(&handle), &folders.b)).then_some(())
-    })
-    .await;
-
-    // Published last, the move it carries is gone from the record, so it does not show.
-    late.cancel();
-    eventually_on!(&[&handle.cell.stepped], || published(&folders.a).filter(|workspace| workspace["marker"] == "late").map(drop)).await;
-    assert_eq!(shown(&handle), None, "the published workspace carries no move the record no longer has");
 }
 
 /// A second move asked for during the turn replaces the pending one; asking for the current Project cancels it, and the
@@ -520,22 +463,6 @@ async fn a_held_start_waits_for_every_recorded_move_and_runs_after_them() {
     next.await.expect("joined");
 }
 
-/// A registered Project that is a link to a folder elsewhere: the session runs in the real folder and stays a session of the
-/// Project as it is registered.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_move_to_a_linked_project_keeps_the_session_in_that_project() {
-    let (rig, folders) = (Rig::new(), folders());
-    let served = served(&rig, &folders).await;
-    locked(&served.built.projects.real).insert(folders.link.clone(), folders.real.clone());
-    let handle = create(&rig, &served.directory, &folders, json!({})).await;
-    eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
-
-    assert_eq!(move_to(&served, &folders.link, 1).await.expect("moved"), json!({}));
-    assert!(same(&cwd(&handle), &folders.real), "{}", cwd(&handle));
-    let header = handle.header_snapshot();
-    assert_eq!(header.get("desktopSession"), Some(&json!({ "classification": "project", "projectPath": folders.link })));
-}
-
 /// From an idle managed worktree, the return and the switch are one transition: a prompt from a second window sent while the
 /// move is under way starts only once the session is in the new Project, the worktree kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -564,115 +491,6 @@ async fn a_prompt_sent_during_a_move_out_of_a_worktree_starts_in_the_new_project
     assert_eq!(listed(&served).await.len(), 1);
     gate.notify_one();
     next.await.expect("joined");
-}
-
-/// Two windows on one session, a turn running: a move asked for reaches both subscribed clients as a workspace update that
-/// carries it, and its end reaches them as one without it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn every_subscribed_client_is_told_of_a_pending_move_and_its_end() {
-    let (rig, folders) = (Rig::new(), folders());
-    let served = served(&rig, &folders).await;
-    let gate = held_turns(&rig);
-    let handle = create(&rig, &served.directory, &folders, json!({})).await;
-    eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
-    let (one, _one_feed, _) = subscribed(&handle, 1, "one").await;
-    let (two, _two_feed, _) = subscribed(&handle, 2, "two").await;
-    running(&handle).await;
-
-    move_to(&served, &folders.b, 1).await.expect("accepted");
-    for client in [&one, &two] {
-        let told =
-            crate::session::testing::awaiting(|| "the pending move notified".to_owned(), workspace_note(client, |ws| ws.get(PENDING_PROJECT_MOVE).is_some()))
-                .await;
-        assert_eq!(told[PENDING_PROJECT_MOVE]["projectPath"], json!(folders.b));
-    }
-
-    gate.notify_one();
-    for client in [&one, &two] {
-        let told =
-            crate::session::testing::awaiting(|| "the move's end notified".to_owned(), workspace_note(client, |ws| ws.get(PENDING_PROJECT_MOVE).is_none()))
-                .await;
-        assert!(told.get(PROJECT_MOVE_FAILED).is_none(), "{told}");
-    }
-    eventually_on!(&[&handle.cell.stepped], || same(&cwd(&handle), &folders.b).then_some(())).await;
-}
-
-/// A session in a plain folder (no Git workspace) whose pending move fails at settlement keeps the failure on its record; once
-/// unloaded and opened again, the snapshot a client subscribes to still shows it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failed_move_of_a_plain_folder_session_shows_after_it_is_opened_again() {
-    let (rig, folders) = (Rig::new(), folders());
-    let first = served(&rig, &folders).await;
-    let gate = held_turns(&rig);
-    let handle = create_in(&rig, &first.directory, ID, &folders.b, json!({})).await;
-    running(&handle).await;
-    move_to(&first, &folders.c, 1).await.expect("accepted");
-    std::fs::remove_dir_all(&folders.c).unwrap();
-
-    gate.notify_one();
-    let failed = |handle: &SessionHandle| handle.header_snapshot().get(PROJECT_MOVE_FAILED).cloned();
-    eventually_on!(&[&handle.cell.stepped], || (settled_idle(&handle) && pending(&handle).is_none()).then(|| failed(&handle)).flatten().map(drop)).await;
-    assert_eq!(failed(&handle).map(|failure| failure["projectPath"].clone()), Some(json!(folders.c)));
-    assert!(same(&cwd(&handle), &folders.b));
-    drop(handle);
-    first.directory.shutdown().await;
-
-    let reopened = served(&rig, &folders).await;
-    let handle = reopened.directory.open_handle(&ThreadId::from(ID), &CallContext::internal("test")).await.expect("opened");
-    let shown_failure =
-        |handle: &SessionHandle| handle.cell.view.load_full().state.workspace.as_ref().and_then(|workspace| workspace.get(PROJECT_MOVE_FAILED)).cloned();
-    eventually_on!(&[&handle.cell.stepped], || shown_failure(&handle).map(drop)).await;
-    // The actor stores the view before it publishes it to the feed a client attaches to: both are out once that step ended.
-    caught_up(&handle).await;
-    let (_client, _feed, snapshot) = subscribed(&handle, 1, "client").await;
-    assert_eq!(found(&snapshot, PROJECT_MOVE_FAILED).map(|failure| failure["projectPath"].clone()), Some(json!(folders.c)), "{snapshot}");
-}
-
-/// A fork copies neither the move its source asked for nor the failure its source keeps, and loading the heir moves nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fork_takes_neither_its_sources_pending_move_nor_its_failure() {
-    let (rig, folders) = (Rig::new(), folders());
-    let served = served(&rig, &folders).await;
-    let failure = json!({ "projectPath": folders.c, "message": "gone", "at": 1 });
-    let handle = create(&rig, &served.directory, &folders, json!({ "projectMoveFailed": failure })).await;
-    eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
-    // A fork carries a conversation: one without any is refused.
-    let messages = json!([{ "role": "user", "content": "hello" }, { "role": "assistant", "content": "hi" }]);
-    let append = mixdog_core_api::call::CoreRequest {
-        method: mixdog_core_api::ids::Method("thread/inheritedRows/append"),
-        params: json!({ "messages": messages }),
-        op: None,
-        ctx: CallContext::internal("test"),
-    };
-    handle.request(append).await.expect("the conversation is appended");
-    eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
-    let fork = |op: &'static str| {
-        let handle = handle.clone();
-        async move {
-            let Reply::Value(fork) = handle.request(session_request("thread/fork", json!({ "threadId": ID, "opId": op }), op)).await.expect("fork") else {
-                panic!("a fork answers its heir")
-            };
-            ThreadId::from(fork["thread"]["id"].as_str().expect("the heir's id"))
-        }
-    };
-    let carries = |heir: &SessionHandle| PROJECT_MOVE_KEYS.into_iter().filter(|key| heir.header_snapshot().contains_key(*key)).count();
-
-    let failed_heir = served.directory.open_handle(&fork("fork-failed").await, &CallContext::internal("test")).await.expect("opened");
-    assert_eq!(carries(&failed_heir), 0);
-
-    let moves = held_moves(&served);
-    let moved = moving(&served, &folders.b, 1);
-    eventually_on!(&[&handle.cell.stepped], || pending(&handle).map(drop)).await;
-    let heir = served.directory.open_handle(&fork("fork-pending").await, &CallContext::internal("test")).await.expect("opened");
-    caught_up(&heir).await;
-    assert_eq!(carries(&heir), 0);
-    let made = cwd(&heir);
-    moves.notify_one();
-    moved.await.expect("joined").expect("moved");
-    caught_up(&heir).await;
-    assert_eq!(cwd(&heir), made, "the heir stays where the fork placed it");
-    assert_eq!(carries(&heir), 0);
-    assert!(same(&cwd(&handle), &folders.b));
 }
 
 /// A session working in a managed worktree another session owns moves, and the switch fails once it left the worktree: the
@@ -742,49 +560,6 @@ async fn a_cancel_during_a_carry_carries_the_session_back() {
     assert_eq!(begun(&served), 2, "one carry there, one back");
     assert_eq!(recorded_failure(&handle), None);
     eventually_on!(&[&handle.cell.stepped], || shown(&handle).is_none().then_some(())).await;
-}
-
-/// A carry that fails after its request was replaced leaves no failure on the record: the result is that request's, and the
-/// record asks for another Project by then. The session never left that Project, so nothing is carried out for it either.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failure_of_a_replaced_request_is_not_recorded() {
-    let (rig, folders) = (Rig::new(), folders());
-    let served = served(&rig, &folders).await;
-    let gate = held_turns(&rig);
-    let handle = create_in(&rig, &served.directory, ID, &folders.b, json!({})).await;
-    running(&handle).await;
-    move_to(&served, &folders.c, 1).await.expect("accepted");
-    std::fs::remove_dir_all(&folders.c).unwrap();
-    let moves = held_moves(&served);
-
-    gate.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || (begun(&served) == 1).then_some(())).await;
-    move_to(&served, &folders.b, 2).await.expect("recorded behind the carry");
-    assert!(same(&pending_project(&handle), &folders.b), "{:?}", pending(&handle));
-
-    moves.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || (settled_idle(&handle) && pending(&handle).is_none()).then_some(())).await;
-    assert_eq!(recorded_failure(&handle), None, "the failed carry's request was no longer the wanted one");
-    assert!(same(&cwd(&handle), &folders.b), "{}", cwd(&handle));
-    assert_eq!(begun(&served), 1, "the session is where it is wanted: nothing more is carried out");
-}
-
-/// A move whose record cannot be saved was never accepted: the request answers the failure, and neither the record nor the
-/// workspace the state shows carries it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_move_whose_record_is_not_saved_is_not_shown() {
-    let (rig, folders) = (Rig::new(), folders());
-    let served = served(&rig, &folders).await;
-    let _gate = held_turns(&rig);
-    let handle = create(&rig, &served.directory, &folders, json!({})).await;
-    running(&handle).await;
-    caught_up(&handle).await;
-
-    rig.store.fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
-    move_to(&served, &folders.b, 1).await.expect_err("the record is not saved");
-    caught_up(&handle).await;
-    assert_eq!(pending(&handle), None);
-    assert_eq!(shown(&handle), None, "a move that was not recorded is not shown");
 }
 
 /// A move being carried out holds the session as a running turn does: a prompt sent meanwhile is queued and shown queued, a

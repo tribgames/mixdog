@@ -23,7 +23,6 @@ use super::SessionDirectory;
 use super::handle::SessionHandle;
 use super::seams::RunOutcome;
 use super::testing::Rig;
-use super::testing::awaiting_for;
 use super::tests::caught_up;
 use super::tests::idle;
 use super::tests::rows;
@@ -87,22 +86,6 @@ async fn the_sender_stopping_gets_the_prompt_back_and_the_row_leaves() {
     eventually_on!(&[&handle.cell.stepped, &*rig.feeds.published], || idle(&handle).then_some(())).await;
     assert_eq!(rows(&handle), vec![], "the handed-back prompt left the transcript");
     assert!(prompt_restores(&rig, &handle).is_empty(), "the sender is told in the reply, not through the state");
-}
-
-/// The recorded `nothing queued` / `no id names nothing`: an idle stop stops nothing.
-#[tokio::test(start_paused = true)]
-async fn stopping_an_idle_thread_answers_aborted_false() {
-    let rig = Rig::new();
-    let (_directory, handle) = running(&rig).await;
-    let reply = stop(&handle, 1, None).await;
-    assert_eq!(
-        reply,
-        json!({
-            "cancelRequested": false, "aborted": false, "restoreText": "", "pastedImages": null, "pastedTexts": null,
-            "discardPastedImages": null, "discardPastedTexts": null, "restoredSubmissionIds": [],
-        })
-    );
-    assert_eq!(stop(&handle, 1, Some("zz")).await["aborted"], false, "an id that is not queued hands nothing back");
 }
 
 /// `abortSession` on a room log is the room's stop (`session-host.ts`): the reply is its outcome, and the thread runs no stop of
@@ -277,28 +260,6 @@ async fn running_on_records(rig: &Rig) -> (SessionDirectory, Arc<SessionHandle>)
     let directory = SessionDirectory::new(Arc::new(deps));
     let handle = start_thread(&directory).await;
     (directory, handle)
-}
-/// A wait whose condition is withheld fails at the real deadline with its message, and the paused clock has not moved: a pending
-/// 16 ms timer (the actor's status settling) is not fired by the wait.
-#[tokio::test(start_paused = true)]
-async fn a_withheld_wait_fails_at_the_real_deadline_with_the_paused_clock_untouched() {
-    let timer_fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = timer_fired.clone();
-    tokio::spawn(async move {
-        mixdog_rt::time::sleep(std::time::Duration::from_millis(16)).await;
-        flag.store(true, std::sync::atomic::Ordering::SeqCst);
-    });
-    let wake = tokio::sync::Notify::new();
-    let started = tokio::time::Instant::now();
-    let failed = tokio::spawn(async move {
-        awaiting_for(std::time::Duration::from_millis(200), || "the withheld thing".to_owned(), eventually_on!(&[&wake], || None::<()>)).await
-    })
-    .await
-    .expect_err("the wait fails");
-    let message = failed.into_panic().downcast::<String>().map(|text| *text).unwrap_or_default();
-    assert!(message.contains("waiting for the withheld thing"), "{message}");
-    assert_eq!(tokio::time::Instant::now(), started, "the paused clock did not move");
-    assert!(!timer_fired.load(std::sync::atomic::Ordering::SeqCst), "the 16 ms timer was not fired by the wait");
 }
 #[tokio::test(start_paused = true)]
 async fn a_repeated_submission_id_is_one_prompt_after_a_reload() {

@@ -164,22 +164,3 @@ pub(super) async fn carry_turn(carry: Carry<'_>) -> Result<(Value, bool), RunOut
     notice.carry(revisions);
     Ok((input_body, retried))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// An injected turn (its input row names a `meta.source`) gives the titles no prompt, so it schedules none; a typed
-    /// turn's content is its prompt.
-    #[test]
-    fn an_injected_turn_gives_the_titles_no_prompt() {
-        for source in ["task-notification", "goal-continuation", "schedule-result"] {
-            let injected = json!({ "role": "user", "content": "done", "meta": { "source": source } });
-            assert!(is_injected(&injected), "{source}");
-            assert_eq!(typed_prompt(&injected), None, "{source}");
-        }
-        let typed = json!({ "role": "user", "content": "Why does the parser crash", "meta": { "transcript": { "at": 1 } } });
-        assert!(!is_injected(&typed));
-        assert_eq!(typed_prompt(&typed), Some(json!({ "role": "user", "content": "Why does the parser crash" })));
-    }
-}

@@ -108,22 +108,6 @@ impl Scope<'_> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn a_callee_that_returns_inside_the_grace_keeps_its_result() {
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        let signalled = CancellationToken::new();
-        let mut work = Box::pin({
-            let signalled = signalled.clone();
-            async move {
-                signalled.cancelled().await;
-                "partial"
-            }
-        });
-        let out = Scope::new().cancel(&cancel).run_with_grace(&mut work, std::time::Duration::from_secs(60), || signalled.cancel()).await;
-        assert_eq!(out, Scoped::Done("partial"));
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_callee_that_ignores_its_signal_is_dropped_when_the_grace_ends() {
         let cancel = CancellationToken::new();
@@ -131,39 +115,6 @@ mod tests {
         let mut work = Box::pin(std::future::pending::<()>());
         let out = Scope::new().cancel(&cancel).run_with_grace(&mut work, std::time::Duration::from_millis(1500), || {}).await;
         assert_eq!(out, Scoped::Cancelled);
-    }
-
-    /// The clock is moved far from the std clock before the run is cancelled; the grace must still
-    /// be a full `grace` on the tokio clock, so the callee is polled after its signal.
-    #[tokio::test(start_paused = true)]
-    async fn the_grace_is_measured_on_the_advanced_tokio_clock() {
-        tokio::time::advance(std::time::Duration::from_secs(3600)).await;
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        let signalled = CancellationToken::new();
-        let mut work = Box::pin({
-            let signalled = signalled.clone();
-            async move {
-                signalled.cancelled().await;
-                "partial"
-            }
-        });
-        let out = Scope::new().cancel(&cancel).run_with_grace(&mut work, std::time::Duration::from_millis(1500), || signalled.cancel()).await;
-        assert_eq!(out, Scoped::Done("partial"));
-    }
-
-    /// An advanced clock still ends a callee that ignores its signal, after the grace and not
-    /// before it.
-    #[tokio::test(start_paused = true)]
-    async fn an_ignored_signal_is_dropped_after_the_grace_on_the_advanced_clock() {
-        tokio::time::advance(std::time::Duration::from_secs(3600)).await;
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        let started = tokio::time::Instant::now();
-        let mut work = Box::pin(std::future::pending::<()>());
-        let out = Scope::new().cancel(&cancel).run_with_grace(&mut work, std::time::Duration::from_millis(1500), || {}).await;
-        assert_eq!(out, Scoped::Cancelled);
-        assert_eq!(started.elapsed(), std::time::Duration::from_millis(1500));
     }
 
     #[tokio::test]

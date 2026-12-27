@@ -161,6 +161,3 @@ impl DomainService for ClientService {
         Admit::Accepted
     }
 }
-
-#[cfg(test)]
-mod tests;

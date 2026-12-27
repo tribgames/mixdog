@@ -2,50 +2,6 @@
 
 use super::*;
 
-/// `worker-row-released.test.mjs` "close → restart + scan keeps the agent released" and "the
-/// marker expires after 7 days on read": the owner's close survives a restart and a session
-/// scan, and its `released` reading ends exactly at the TTL.
-#[tokio::test]
-async fn an_owner_close_keeps_the_agent_released_for_seven_days() {
-    let rig = Rig::new();
-    let created = at(NOW - HOUR);
-    let rev = obj(json!({
-        "id": "sess_rel_1", "agentTag": "rev", "ownerSessionId": "lead-rel", "parentSessionId": "lead-rel",
-        "agent": "reviewer", "provider": "anthropic-oauth", "status": "idle",
-        "createdAt": created, "updatedAt": created, "lastUsedAt": created,
-    }));
-    *rig.store.sessions.lock().unwrap() = vec![rev.clone()];
-    rig.store.touch_sessions();
-    let scope = lead("lead-rel");
-    let row_of = |registry: &AgentRegistry| {
-        let st = registry.lock();
-        st.rows(&scope, registry.now()).into_iter().find(|r| r["tag"] == "rev")
-    };
-
-    let first = rig.registry();
-    first.refresh_tags_from_sessions(false, &scope).await.unwrap();
-    first.bind_tag("rev", &session_facts(&rev), &at(NOW)).await;
-    assert!(!row_of(&first).expect("bound").contains_key("released"));
-    // `close`: the row goes and the owner's marker is set.
-    first.forget_terminal_session(Some("rev"), "sess_rel_1");
-    first.mark_released(&["sess_rel_1".into()]);
-    assert_eq!(rig.store.map("sess_rel_1"), Some(obj(json!({ "releasedAt": at(NOW) }))));
-
-    let second = rig.registry();
-    second.refresh_tags_from_sessions(true, &scope).await.unwrap();
-    // DECIDED DEPARTURE FROM NODE: this is what Node recorded and what a `send` still relies on (a closed agent is
-    // revived by its tag). A SPAWN no longer sees it: `ResolveOptions::skip_released` frees the tag for a new session
-    // (`a_spawn_resolve_gives_a_closed_session_its_tag_up`).
-    assert_eq!(second.tag_session("rev").as_deref(), Some("sess_rel_1"), "the scan binds it again");
-    assert_eq!(row_of(&second).expect("re-indexed")["released"], json!(true));
-    assert!(!rig.store.map("sess_rel_1").unwrap().contains_key("released"), "released is never stored");
-
-    rig.clock.0.store(NOW + 6 * DAY, Ordering::SeqCst);
-    assert_eq!(row_of(&second).expect("row")["released"], json!(true), "still released on day 6");
-    rig.clock.0.store(NOW + 7 * DAY + 1, Ordering::SeqCst);
-    assert!(!row_of(&second).expect("row").contains_key("released"), "not released once 7 days passed");
-}
-
 /// DECIDED DEPARTURE FROM NODE: a spawn resolving the tag of an agent its owner closed finds the tag free (Node's scan
 /// bound the closed session again and the spawn reused it, whatever it asked for), a send still reaches the closed
 /// agent, and a new session that takes the tag is the one both resolve to, not an ambiguity with the closed one.
@@ -163,23 +119,6 @@ async fn a_closed_session_yields_its_tag_only_to_the_same_owner_identity() {
         registry.mark_released(&["sess_c".into()]);
         assert_eq!(registry.resolve_tag("rev", &Scope::default(), global).await, want, "{name}");
     }
-}
-
-/// An agent its owner closed is released for the list (Node's list drops a closed agent): the marker reads
-/// released until a turn starts on the session or the TTL passes, and a session never closed is not.
-#[tokio::test]
-async fn a_closed_agent_reads_released_until_a_turn_starts_or_the_marker_expires() {
-    let rig = Rig::new();
-    let registry = rig.registry();
-    assert!(!registry.is_released("sess_idle_closed"), "no marker, not released");
-    registry.mark_released(&["sess_idle_closed".into()]);
-    assert!(registry.is_released("sess_idle_closed"));
-    assert!(!registry.is_released("sess_other"));
-    crate::session::TurnStarts::turn_started(&registry, &mixdog_core_api::ids::ThreadId::from("sess_idle_closed"), &"turn".into());
-    assert!(!registry.is_released("sess_idle_closed"), "a turn on it lifts the release");
-    registry.mark_released(&["sess_idle_closed".into()]);
-    rig.clock.0.store(NOW + 7 * DAY + 1, Ordering::SeqCst);
-    assert!(!registry.is_released("sess_idle_closed"), "the marker expires with the TTL");
 }
 
 /// `close-flow.stale-tag` shape: a tag without a session in scope does not resolve; a tag

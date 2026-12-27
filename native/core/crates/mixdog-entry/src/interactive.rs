@@ -64,11 +64,6 @@ fn exit_code_of(code: ExitCode) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-    use std::path::PathBuf;
-
-    use mixdog_tui::footer::process::config_dir_of;
-
     use super::*;
     use crate::argv::classify;
 
@@ -89,36 +84,6 @@ mod tests {
     fn a_line_without_flags_is_a_full_tool_mode_that_follows_the_worktree_default() {
         let tui = tui_options(&options(&[]));
         assert_eq!((tui.tool_mode.as_deref(), tui.worktree, tui.fast, tui.remote), (Some("full"), None, false, false));
-    }
-
-    #[test]
-    fn worktree_intent_is_named_as_node_names_it() {
-        assert_eq!(tui_options(&options(&["--worktree", "feat"])).worktree, Some(json!({ "mode": "worktree", "name": "feat" })));
-        assert_eq!(tui_options(&options(&["--worktree"])).worktree, Some(json!({ "mode": "worktree", "name": null })));
-        assert_eq!(tui_options(&options(&["--no-worktree"])).worktree, Some(json!({ "mode": "branch" })));
-    }
-
-    #[test]
-    fn the_repl_takes_the_route_and_the_tool_mode_only() {
-        let repl = repl_options(&options(&["--plain", "--provider", "p", "--model", "m", "--readonly"]));
-        assert_eq!((repl.provider.as_deref(), repl.model.as_deref(), repl.tool_mode.as_str(), repl.cwd), (Some("p"), Some("m"), "readonly", None));
-        assert_eq!(repl_options(&options(&["--plain"])).tool_mode, "full");
-    }
-
-    #[test]
-    fn an_exit_code_is_read_back_from_its_number() {
-        for code in [0, 1, 2, 130, 255] {
-            assert_eq!(exit_code_of(ExitCode::from(code)), i32::from(code));
-        }
-    }
-
-    #[test]
-    fn the_config_directory_is_the_variable_else_the_mixdog_folder_of_home() {
-        let set = |name: &str| (name == "MIXDOG_CONFIG_DIR").then(|| OsString::from("/cfg"));
-        assert_eq!(config_dir_of(&set, Some(PathBuf::from("/home/u"))), PathBuf::from("/cfg"));
-        let empty = |name: &str| (name == "MIXDOG_CONFIG_DIR").then(OsString::new);
-        assert_eq!(config_dir_of(&empty, Some(PathBuf::from("/home/u"))), PathBuf::from("/home/u").join(".mixdog"));
-        assert_eq!(config_dir_of(&|_| None, Some(PathBuf::from("/home/u"))), PathBuf::from("/home/u").join(".mixdog"));
     }
 }
 

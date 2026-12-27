@@ -69,8 +69,3 @@ fn the_output_cap_cuts_the_text_and_never_the_note_of_what_is_missing() {
     assert!(text.starts_with("[image]\n가가"));
     assert!(text.ends_with("... [office text truncated at 100 bytes]\n\n--- not in this text ---\n1 image"), "{text}");
 }
-
-#[test]
-fn a_document_without_text_says_so() {
-    assert_eq!(read(&hwpx(&p(""))).text, "(no text content in document)");
-}

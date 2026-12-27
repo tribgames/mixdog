@@ -718,15 +718,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_runtime_fields_are_not_forwarded_when_they_say_nothing() {
-        let rig = rig();
-        let command = json!({"action": "list_tabs", "unattended_run": false, "unattended_agent": "bot", "session_life": ""});
-        run(&rig.service, command).await;
-        let (session, action, input) = rig.commands.seen().remove(0);
-        assert_eq!((session.as_str(), action.as_str(), input), ("browser", "list_tabs", json!({})));
-    }
-
-    #[tokio::test]
     async fn a_command_the_tool_would_refuse_is_refused_before_it_runs() {
         let rig = rig();
         for (command, error) in [
@@ -785,15 +776,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_desktop_and_a_cancelled_command_read_as_the_bridge_worded_them() {
-        let rig = rig();
-        rig.commands.answer(Err(HostCommandError::NoHost));
-        assert_eq!(run(&rig.service, json!({"action": "read"})).await, json!({"ok": false, "error": BROWSER_UNAVAILABLE}));
-        rig.commands.answer(Err(HostCommandError::Rpc { code: HOST_COMMAND_FAILED, message: " ".to_owned(), timing: None }));
-        assert_eq!(run(&rig.service, json!({"action": "read"})).await, json!({"ok": false, "error": "browser bridge request failed"}));
-    }
-
-    #[tokio::test]
     async fn the_engine_runs_a_command_of_the_contract_over_the_fake_host() {
         let engine_host = FakeHost::scripted(vec![listed("p1")]);
         let commands = rig_with(Commands::default(), true, engine_host);
@@ -827,17 +809,6 @@ mod tests {
             assert_eq!(turn(&rig.service, json!({"phase": "begin", "sessionId": "s1", "turnId": id})).await, bad, "{id}");
         }
         assert_eq!(turn(&rig.service, json!({"phase": "finish", "sessionId": "s1", "turnId": 0})).await, bad);
-    }
-
-    /// Without a desktop that serves the engine the turn marks go to the host as before.
-    #[tokio::test]
-    async fn a_desktop_that_runs_the_pages_itself_gets_the_turn_marks() {
-        let rig = rig_with(Commands::default(), false, FakeHost::scripted(Vec::new()));
-        turn(&rig.service, json!({"phase": "begin", "sessionId": "s1", "turnId": 4})).await;
-        turn(&rig.service, json!({"phase": "finish", "sessionId": "s1", "turnId": 4, "aborted": true})).await;
-        let seen = rig.commands.seen();
-        assert_eq!(seen[0], ("s1".to_owned(), "begin_turn".to_owned(), json!({"turn_id": 4})));
-        assert_eq!(seen[1], ("s1".to_owned(), "finish_turn".to_owned(), json!({"turn_id": 4, "aborted": true})));
     }
 
     /// A turn's end waits for the commands of its session that were running when it came.

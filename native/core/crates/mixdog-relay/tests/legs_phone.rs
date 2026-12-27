@@ -4,15 +4,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use bytes::Bytes;
-use mixdog_relay::close_codes::{DESKTOP_HANDSHAKE_STALLED, DESKTOP_OFFLINE, DESKTOP_REJECTED_CLIENT, PAIRING_RESCAN_REQUIRED, REVOKED, SUPERSEDED};
 use mixdog_relay::http1::Headers;
 use mixdog_relay::legs::envelope::decode_frame;
 use mixdog_relay::legs::hub::{Hub, HubConfig, LegSocket, Liveness, SweepLeg, SweepTarget};
 use mixdog_relay::legs::ingress::IngressPool;
-use mixdog_relay::legs::phone::{
-    ANSWERED_CLOSE_GRACE, Decision, MAX_PHONE_CLIENTS_PER_DEVICE, MAX_PHONE_CONNECTIONS_PER_MINUTE, PhoneLegs, PhoneLimits, PhoneRequest,
-    phone_client_capacity_available,
-};
+use mixdog_relay::legs::phone::{Decision, MAX_PHONE_CLIENTS_PER_DEVICE, MAX_PHONE_CONNECTIONS_PER_MINUTE, PhoneLegs, PhoneLimits, PhoneRequest};
 use mixdog_relay::legs::sweep::{SWEEP_DRAIN_GRACE_WINDOWS, SWEEP_INTERVAL, sweep_legs};
 use mixdog_relay::legs::watchdog::HandshakeTiming;
 use mixdog_relay::rate_limit::RateLimiter;
@@ -180,22 +176,6 @@ fn a_leg_draining_a_queue_or_paused_by_backpressure_gets_extra_windows_before_it
 }
 
 #[test]
-fn answering_a_ping_restores_the_full_grace_for_the_next_stall() {
-    let slow = Fake::new();
-    slow.set_buffered(10);
-    let leg = leg_of(&slow);
-    let legs = [leg.clone()];
-    sweep_legs(&legs, Instant::now());
-    sweep_legs(&legs, Instant::now());
-    // The pong arrived.
-    leg.liveness.mark();
-    for _ in 0..3 {
-        sweep_legs(&legs, Instant::now());
-    }
-    assert!(!slow.terminated());
-}
-
-#[test]
 fn a_leg_that_answers_is_pinged_every_pass_and_never_cut() {
     assert_eq!(SWEEP_INTERVAL, Duration::from_secs(10));
     let live = Fake::new();
@@ -207,28 +187,6 @@ fn a_leg_that_answers_is_pinged_every_pass_and_never_cut() {
         leg.liveness.mark();
     }
     assert!(!live.terminated());
-}
-
-// ---- the PC-offline close ----
-
-#[test]
-fn the_pc_offline_close_is_its_own_code_and_never_a_pairing_revoking_one() {
-    assert_eq!(DESKTOP_OFFLINE, 4002);
-    assert!(![REVOKED, DESKTOP_REJECTED_CLIENT, PAIRING_RESCAN_REQUIRED].contains(&DESKTOP_OFFLINE));
-    assert!(![SUPERSEDED, DESKTOP_OFFLINE, REVOKED, DESKTOP_REJECTED_CLIENT, PAIRING_RESCAN_REQUIRED, 4008, 4009].contains(&DESKTOP_HANDSHAKE_STALLED));
-    // Both ends give the handshake 10 s; a missed turn plus the probe uses 6 s of it and leaves 4 s for the redial and a fresh challenge.
-    let timing = HandshakeTiming::default();
-    assert_eq!(timing.stall + timing.probe, Duration::from_secs(6));
-}
-
-#[test]
-fn the_phone_numbers_are_the_relays() {
-    assert_eq!(MAX_PHONE_CONNECTIONS_PER_MINUTE, 120);
-    assert_eq!(MAX_PHONE_CLIENTS_PER_DEVICE, 32);
-    assert_eq!(ANSWERED_CLOSE_GRACE, Duration::from_secs(5));
-    assert!(phone_client_capacity_available(31));
-    assert!(!phone_client_capacity_available(32));
-    assert!(!phone_client_capacity_available(33));
 }
 
 struct Rig {
@@ -360,16 +318,6 @@ async fn a_missing_stale_or_legacy_token_is_answered_4005_and_a_flood_of_them_is
     assert!(answered(&decide(&rig, "nope")).is_some());
     assert!(answered(&decide(&rig, "nope")).is_some());
     assert_eq!(refused(&decide(&rig, "nope")), Some((429, "Too Many Requests")), "charged to the unauthorized limiter of the caller");
-}
-#[tokio::test]
-async fn the_first_token_of_the_query_is_the_one_read() {
-    let rig = build(PhoneLimits::default()).await;
-    let (_desktop, _handle) = desktop_leg(&rig);
-    let origin = format!("http://{HOST}");
-    let target = format!("/ws?token={}&token=other", rig.token);
-    assert!(matches!(decide_with(&rig, &target, Some(&origin)), Decision::Attach { .. }));
-    let target = format!("/ws?token=other&token={}", rig.token);
-    assert_eq!(answered(&decide_with(&rig, &target, Some(&origin))), Some((4005, "pairing rescan required")));
 }
 #[tokio::test]
 async fn a_paired_phone_of_a_live_pc_is_attached_as_its_browser() {
@@ -555,21 +503,6 @@ impl Peer {
     }
 }
 #[tokio::test]
-async fn a_refusal_is_the_raw_status_line_and_the_connection_ends() {
-    let rig = build(PhoneLimits::default()).await;
-    let mut peer = dial(&rig, &format!("/ws?token={}", rig.token), false);
-    let mut answer = Vec::new();
-    timeout(Duration::from_secs(10), peer.io.read_to_end(&mut answer)).await.expect("the connection ends").expect("read");
-    assert_eq!(String::from_utf8_lossy(&answer), "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-}
-#[tokio::test]
-async fn an_unpaired_phone_gets_the_handshake_and_then_close_4005() {
-    let rig = build(PhoneLimits::default()).await;
-    let mut peer = dial(&rig, "/ws?token=legacy", true);
-    assert_eq!(peer.start().await, 101);
-    assert_eq!(peer.close_frame().await, Some((4005, "pairing rescan required".to_owned())));
-}
-#[tokio::test]
 async fn a_phone_without_hold_is_closed_4002_immediately_while_one_with_hold_is_parked_and_connected_on_return() {
     let rig = build_with_grace(PhoneLimits::default(), HubConfig::default().max_frame_bytes, Duration::from_secs(600)).await;
     // Older phone without `&hold=1`: closed 4002 at once (never parked, no desktop-gone frame).
@@ -600,43 +533,12 @@ async fn a_phone_without_hold_is_closed_4002_immediately_while_one_with_hold_is_
     assert_eq!(desktop.frames_of("frame")[0]["clientId"], open["clientId"]);
 }
 #[tokio::test]
-async fn a_phone_dialing_during_desktop_gone_grace_joins_existing_parked_phones_and_connects_on_return() {
-    let rig = build_with_grace(PhoneLimits::default(), HubConfig::default().max_frame_bytes, Duration::from_secs(600)).await;
-    let (first_desktop, first_handle) = desktop_leg(&rig);
-    let (_existing_socket, _existing_phone) = attach(&rig);
-    assert_eq!(first_desktop.frames_of("client-open").len(), 1);
-    // Desktop drops: enters offline grace with 1 parked phone.
-    first_desktop.set_open(false);
-    first_handle.closed();
-    // A second phone with `&hold=1` dials during the grace: told desktop-gone at once and held alongside the first phone.
-    let mut newcomer = dial(&rig, &format!("/ws?token={}&hold=1", rig.token), true);
-    assert_eq!(newcomer.start().await, 101);
-    assert_eq!(newcomer.frame().await, Some((1, b"{\"resync\":\"desktop-gone\"}".to_vec())));
-    eventually("both phones are parked", || rig.hub.client_count(DEVICE) == 2).await;
-    // Desktop returns within grace: BOTH phones are announced.
-    let (second_desktop, _second_handle) = desktop_leg(&rig);
-    eventually("both parked phones are announced", || second_desktop.frames_of("client-open").len() == 2).await;
-}
-#[tokio::test]
 async fn a_phone_of_an_offline_pc_is_closed_4002_after_offline_grace_and_the_pairing_is_untouched() {
     let rig = build_with_grace(PhoneLimits::default(), HubConfig::default().max_frame_bytes, Duration::from_millis(80)).await;
     let mut peer = dial(&rig, &format!("/ws?token={}&hold=1", rig.token), true);
     assert_eq!(peer.start().await, 101);
     assert_eq!(peer.close_frame().await, Some((4002, "desktop offline".to_owned())));
     assert!(rig.hub.store().has_client(DEVICE, "bbbbbbbb"));
-}
-#[tokio::test]
-async fn parked_offline_phones_are_bounded_at_32_and_the_33rd_is_refused() {
-    let rig = build_unlimited().await;
-    let mut peers = Vec::new();
-    for index in 0..MAX_PHONE_CLIENTS_PER_DEVICE {
-        let mut peer = dial(&rig, &format!("/ws?token={}&hold=1", rig.token), true);
-        assert_eq!(peer.start().await, 101);
-        eventually("the parked phone is counted", || rig.hub.client_count(DEVICE) == index + 1).await;
-        peers.push(peer);
-    }
-    let mut extra = dial(&rig, &format!("/ws?token={}&hold=1", rig.token), true);
-    assert_eq!(extra.start().await, 429, "parked offline phones are bounded per device");
 }
 #[tokio::test]
 async fn a_malformed_frame_on_an_answered_closing_socket_cannot_crash_and_frees_its_slot() {

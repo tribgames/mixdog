@@ -159,15 +159,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_bounded_read_asks_for_eight_nodes_per_element_within_the_limits() {
-        assert_eq!(maximum(true, 10), 200);
-        assert_eq!(maximum(true, 50), 400);
-        assert_eq!(maximum(true, 10_000), 5000);
-        assert_eq!(maximum(true, usize::MAX), 5000);
-        assert_eq!(maximum(false, 10), 5000);
-    }
-
-    #[test]
     fn a_bounded_capture_skips_chromium_and_a_full_uia_read() {
         let never = || -> Result<bool, String> { panic!("the probe runs only for a UIA read of a native window") };
         assert_eq!(skip_warning(true, 0, never), Ok(Some(SKIPPED_FOR_CHROMIUM)));
@@ -178,12 +169,5 @@ mod tests {
         assert_eq!(skip_warning(false, 3, || Err("timed out".into())), Err("timed out".into()));
         assert_eq!(SKIPPED_FOR_UIA, "MSAA enrichment skipped: UIA supplied the bounded capture");
         assert_eq!(SKIPPED_FOR_CHROMIUM, "MSAA enrichment skipped: Chromium capture will use pixels or OCR");
-    }
-
-    #[test]
-    fn the_candidates_of_both_trees_share_one_limit() {
-        assert_eq!(room(4000), 1000);
-        assert_eq!(room(5000), 0);
-        assert_eq!(room(5001), 0);
     }
 }

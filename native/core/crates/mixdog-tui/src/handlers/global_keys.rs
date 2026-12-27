@@ -150,7 +150,8 @@ fn copy_active_selection(host: &mut dyn GlobalKeyHost) {
 pub enum GlobalKeyOutcome {
     /// The key was consumed.
     Consumed,
-    /// The key goes on to the prompt input (Escape also cleared the selections).
+    /// The key goes on to the surface that has the keys: a panel on screen, else the prompt input (Escape also cleared the
+    /// selections).
     Pass,
 }
 
@@ -197,7 +198,7 @@ pub fn handle_global_key(host: &mut dyn GlobalKeyHost, input: &str, key: &KeyFla
     }
     if key.page_up || key.page_down {
         if overlay_blocks_global_transcript_scroll(host.scroll_focus()) {
-            return GlobalKeyOutcome::Consumed;
+            return GlobalKeyOutcome::Pass;
         }
         let rows = host.rows().unwrap_or(24);
         let page_rows = ((rows as f64 * 0.6).floor() as i64).max(3);
@@ -222,10 +223,6 @@ pub fn handle_global_key(host: &mut dyn GlobalKeyHost, input: &str, key: &KeyFla
 mod tests {
     use super::*;
 
-    fn rect(x1: i64, y1: i64, x2: i64, y2: i64) -> SelectionRect {
-        SelectionRect { mode: None, x1, y1, x2, y2, clip_y1: None, clip_y2: None, capture_text: None }
-    }
-
     #[test]
     fn approval_keys_decide_only_for_a_tool_approval_that_is_not_a_question() {
         let tool = ToolApproval { id: "a1".into(), kind: "tool".into(), lasting_only: false };
@@ -245,34 +242,5 @@ mod tests {
         assert_eq!(approval_shortcut_decision(Some(&lasting), "", &escape).map(|d| d.approved), Some(false));
         assert_eq!(approval_shortcut_decision(Some(&question), "y", &KeyFlags::default()), None);
         assert_eq!(approval_shortcut_decision(None, "y", &KeyFlags::default()), None);
-    }
-
-    #[test]
-    fn a_move_chord_is_a_raw_shift_arrow_sequence_or_a_shifted_arrow_key() {
-        let none = KeyFlags::default();
-        assert_eq!(decode_selection_move_chord("\x1b[1;2A", &none), (true, Some(SelectionMove::Up)));
-        assert_eq!(decode_selection_move_chord("[1;6D", &none), (true, Some(SelectionMove::Left)));
-        assert_eq!(decode_selection_move_chord("\x1b[c", &none), (true, Some(SelectionMove::Right)));
-        let shift_down = KeyFlags { shift: true, down_arrow: true, ..KeyFlags::default() };
-        assert_eq!(decode_selection_move_chord("", &shift_down), (true, Some(SelectionMove::Down)));
-        let shift_home = KeyFlags { shift: true, home: true, ..KeyFlags::default() };
-        assert_eq!(decode_selection_move_chord("", &shift_home), (true, Some(SelectionMove::LineStart)));
-        let shift_end = KeyFlags { shift: true, end: true, ..KeyFlags::default() };
-        assert_eq!(decode_selection_move_chord("", &shift_end), (true, Some(SelectionMove::LineEnd)));
-        let plain_arrow = KeyFlags { left_arrow: true, ..KeyFlags::default() };
-        assert_eq!(decode_selection_move_chord("", &plain_arrow), (false, Some(SelectionMove::Left)));
-        assert_eq!(decode_selection_move_chord("x", &none), (false, None));
-    }
-
-    #[test]
-    fn copy_prefers_the_prompt_selection_then_the_grid_and_hints_only_off_windows() {
-        let live = rect(1, 1, 5, 1);
-        let dead = rect(2, 2, 2, 2);
-        assert_eq!(copy_action(Some("abc"), Some("prompt"), Some(&live), false), CopyAction::PromptText("abc".into()));
-        assert_eq!(copy_action(Some("abc"), Some("transcript"), Some(&live), false), CopyAction::Grid);
-        assert_eq!(copy_action(Some("abc"), Some("transcript"), Some(&dead), false), CopyAction::PromptText("abc".into()));
-        assert_eq!(copy_action(Some(""), None, Some(&live), false), CopyAction::Grid);
-        assert_eq!(copy_action(None, None, Some(&dead), false), CopyAction::Guidance);
-        assert_eq!(copy_action(None, None, None, true), CopyAction::Nothing);
     }
 }

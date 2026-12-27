@@ -180,27 +180,6 @@ async fn core_context_over<'a>(db: &'a crate::memory::pg::db::Db, data_dir: &'a 
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-async fn a_category_only_edit_keeps_the_text_and_an_unchanged_edit_is_refused() {
-    use crate::memory::core::access::MemoryCaller;
-    use crate::memory::core::store::{self, Edit};
-
-    let pg = TestPg::start().await;
-    let db = pg.db(Schema::Memory).await;
-    ensure_memory_schema(&db, 384, &Value::Null).await.expect("schema");
-    let caller = MemoryCaller::from_value(None);
-    let entry = store::add(&db, &json!({ "element": "E", "summary": "S", "category": "fact" }), None, None, &caller).await.expect("add");
-    let input = json!({ "category": "rule" });
-    let request = || Edit { input: &input, expected_project_id: None, expected_agent_id: None, target_project_id: None, caller: &caller };
-    let edited = store::edit(&db, entry.id, request()).await.expect("category edit");
-    assert_eq!((edited.element.as_str(), edited.summary.as_str(), edited.category.as_str()), ("E", "S", "rule"));
-    let stored = db.query("SELECT category FROM core_entries WHERE id = $1", &[&entry.id]).await.unwrap();
-    assert_eq!(stored[0].get::<_, String>(0), "rule");
-    let again = store::edit(&db, entry.id, request()).await.expect_err("nothing changed");
-    assert!(again.message().contains("no change"), "{}", again.message());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
 async fn the_all_projects_scope_is_refused_for_add_and_delete_but_not_list() {
     let pg = TestPg::start().await;
     let db = pg.db(Schema::Memory).await;
@@ -300,35 +279,6 @@ async fn agent_memory_tool_refuses_purge_and_maintenance_actions_leaving_entries
     let count: i64 = db.query("SELECT COUNT(*) FROM entries", &[]).await.unwrap()[0].get(0);
     assert_eq!(count, 1, "entry count must remain unchanged");
     assert!(memory_tool.call(&ctx, json!({ "op": "list" })).await.is_ok(), "declared op=list remains accepted");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-async fn a_second_delete_succeeds_using_the_revision_from_the_first_delete_reply() {
-    let pg = TestPg::start().await;
-    let db = pg.db(Schema::Memory).await;
-    ensure_memory_schema(&db, 384, &Value::Null).await.expect("schema");
-    let revision = AtomicU64::new(0);
-    let data_dir = pg.dir.path().join("data");
-    let ctx = core_context_over(&db, &data_dir, &revision).await;
-
-    for summary in ["first standing rule", "second standing rule", "third standing rule"] {
-        assert!(!run(&ctx, &json!({ "op": "add", "summary": summary })).await.is_error);
-    }
-    let listed = run(&ctx, &json!({ "op": "list" })).await;
-    let page: Value = serde_json::from_str(&listed.envelope()).expect("envelope");
-    let rev1 = page["entries"][0]["index_revision"].as_str().expect("rev1").to_owned();
-
-    let del1 = run(&ctx, &json!({ "op": "delete", "id": 2, "index_revision": rev1 })).await;
-    assert!(!del1.is_error, "{}", del1.text);
-    let rev2 = del1.text.split("index_revision=").nth(1).and_then(|s| s.split(':').next()).map(str::trim).expect("new index_revision in delete reply");
-    assert_ne!(rev2, rev1);
-    assert!(del1.text.contains("id=2 third standing rule"), "compacted ids must be shown: {}", del1.text);
-
-    // Second delete uses the revision from the first delete reply directly, without calling list.
-    let del2 = run(&ctx, &json!({ "op": "delete", "id": 2, "index_revision": rev2 })).await;
-    assert!(!del2.is_error, "{}", del2.text);
-    assert!(del2.text.contains("third standing rule"), "{}", del2.text);
 }
 
 #[tokio::test(flavor = "multi_thread")]

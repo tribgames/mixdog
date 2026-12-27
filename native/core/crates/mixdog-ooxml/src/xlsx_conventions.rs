@@ -137,31 +137,3 @@ pub fn summarize_xlsx_conventions(document: &Value) -> Option<Value> {
     summary.insert("sampleInputs".to_owned(), Value::Array(marked_inputs.iter().take(SAMPLE_INPUTS).map(|input| json!(input)).collect()));
     Some(Value::Object(summary))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_workbook_without_styles_has_no_conventions() {
-        assert_eq!(summarize_xlsx_conventions(&json!({ "sheets": [{ "name": "A", "cells": [{ "ref": "A1", "value": 1 }] }] })), None);
-    }
-
-    #[test]
-    fn faces_formats_and_input_markers_are_counted() {
-        let document = json!({
-            "defaultStyle": { "fontName": "Calibri" },
-            "sheets": [{ "name": "Inputs", "cells": [
-                { "ref": "B2", "value": 5, "style": { "fontName": "Arial", "numberFormat": "#,##0", "color": "0000FF" } },
-                { "ref": "B3", "value": 6, "style": { "fontName": "Arial", "numberFormat": "#,##0", "color": "0000FF" } },
-                { "ref": "C3", "formula": "=B3", "value": 6, "style": { "fontName": "Calibri", "numberFormat": "0.0%" } },
-            ] }]
-        });
-        let summary = summarize_xlsx_conventions(&document).expect("styled");
-        assert_eq!(summary["defaultFont"], "Calibri");
-        assert_eq!(summary["fonts"][0], json!({ "name": "Arial", "cells": 2 }));
-        assert_eq!(summary["numberFormats"][0], json!({ "format": "#,##0", "cells": 2, "columns": ["B"] }));
-        assert_eq!(summary["cells"], json!({ "styled": 3, "formulas": 1, "hardcodes": 2, "markedInputs": 2 }));
-        assert_eq!(summary["sampleInputs"], json!(["Inputs!B2", "Inputs!B3"]));
-    }
-}

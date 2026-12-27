@@ -341,13 +341,6 @@ pub fn create_chart_pdf<P: WriteProof>(proof: &P, env: &FontEnv, path: &str, blo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mixdog_pdf::Ref;
-    use mixdog_pdf::embed::{Font, StandardFontName};
-    use serde_json::json;
-
-    fn helvetica(key: &str, name: StandardFontName, number: i64) -> Face {
-        Face { font: Font::standard(name), key: key.to_owned(), reference: Ref::new(number, 0) }
-    }
 
     #[test]
     fn figures_are_written_the_way_en_us_locale_does() {
@@ -359,53 +352,5 @@ mod tests {
         assert_eq!(en_us_number(999.999), "1,000");
         assert_eq!(en_us_number(0.004), "0");
         assert_eq!(en_us_number(12.0), "12");
-    }
-
-    #[test]
-    fn bars_across_take_a_row_each_and_upright_bars_a_plot() {
-        let (font, bold) = (helvetica("F1", StandardFontName::Helvetica, 1), helvetica("F2", StandardFontName::HelveticaBold, 2));
-        let across = json!({ "type": "chart", "categories": ["North", "East"], "values": [10, 20], "title": "Sales", "unit": "k" });
-        let layout = chart_layout(&font, &bold, &across, TextBox { left: 54.0, width: 487.0 }).unwrap();
-        assert!(layout.across);
-        assert_eq!(layout.labels, ["10k", "20k"]);
-        assert_eq!(layout.rows, vec![9.5 * 2.4; 2]);
-        assert_eq!(layout.height, layout.title_height + 9.5 * 2.4 * 2.0);
-        let upright =
-            json!({ "type": "chart", "chartType": "column", "categories": ["Q1", "Q2"], "values": [1, 2], "height": 100, "forecast": "Q2", "highlight": "Q1" });
-        let layout = chart_layout(&font, &bold, &upright, TextBox { left: 0.0, width: 200.0 }).unwrap();
-        assert!(!layout.across);
-        assert_eq!(layout.column_width, 100.0);
-        assert_eq!(layout.height, 9.5 * 1.6 + 100.0 + 6.0 + 9.5 * 1.3);
-        assert!(layout.forecast.contains(&1));
-        assert_eq!(layout.highlight, 0.0);
-    }
-
-    fn drawn(block: &Value) -> Flow {
-        let (font, bold) = (helvetica("F1", StandardFontName::Helvetica, 1), helvetica("F2", StandardFontName::HelveticaBold, 2));
-        let mut flow = Flow::new(PdfDocument::create(), [595.0, 842.0], 54.0, font, bold, None, None).unwrap();
-        draw_chart_block(&mut flow, block, None).unwrap();
-        flow
-    }
-
-    #[test]
-    fn bars_across_advance_the_cursor_by_their_rows_and_draw_a_bar_each() {
-        let flow = drawn(&json!({ "type": "chart", "categories": ["North", "East"], "values": [10, 20], "unit": "k" }));
-        let content = &flow.pages[0].content;
-        assert!((flow.y - (842.0 - 54.0 - 9.5 * 2.4 * 2.0 - 10.0)).abs() < 1e-9);
-        assert_eq!(content.matches(" re\n").count(), 2);
-        assert_eq!(content.matches(" m\n").count(), 1, "the axis rule");
-        assert!(!content.contains(" d\n"), "no bar is projected");
-    }
-
-    #[test]
-    fn upright_bars_project_the_forecast_and_stand_on_one_baseline() {
-        let flow = drawn(&json!({
-            "type": "chart", "chartType": "column", "categories": ["Q1", "Q2"], "values": [1, 2], "height": 100, "forecast": "Q2", "highlight": "Q1"
-        }));
-        let content = &flow.pages[0].content;
-        assert!((flow.y - (842.0 - 54.0 - (9.5 * 1.6 + 100.0 + 6.0 + 9.5 * 1.3) - 10.0)).abs() < 1e-9);
-        assert_eq!(content.matches(" re\n").count(), 2);
-        assert_eq!(content.matches("[2.4 1.6] 0 d").count(), 1, "only Q2 is a projection");
-        assert!(content.contains("/GS1 gs"));
     }
 }

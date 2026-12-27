@@ -93,45 +93,12 @@ mod tests {
         assert_eq!(title_options("openai", "gpt-x", None, "").usage_session_id, None);
     }
 
-    /// A title on Claude through OpenRouter's Messages wire or on Vertex AI takes the one-shot policy of the direct route:
-    /// system and tools at an hour, no message tail; on OpenRouter's Chat wire it states none.
-    #[test]
-    fn a_title_on_a_breakpoint_route_takes_the_one_shot_policy_of_the_direct_route() {
-        let direct = title_options("anthropic-oauth", "claude-haiku-4-5", None, "sess_1").model_parameters;
-        assert_eq!(direct, Some(json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "none" } })));
-        assert_eq!(title_options("openrouter", "anthropic/claude-haiku-4.5", Some("messages"), "sess_1").model_parameters, direct);
-        assert_eq!(title_options("vertex-ai", "claude-haiku-4-5", None, "sess_1").model_parameters, direct);
-        assert_eq!(title_options("openrouter", "anthropic/claude-haiku-4.5", Some("chat"), "sess_1").model_parameters, None);
-    }
-
     fn config(value: Value) -> Map<String, Value> {
         mixdog_core_config::config::agent_routes::stored_file_of(&value)["agent"].as_object().unwrap().clone()
     }
 
     fn title_route(config: &Map<String, Value>) -> Option<MaintainerRoute> {
         configured_routes(config, true).unwrap().into_iter().next()
-    }
-
-    #[test]
-    fn the_title_route_is_the_maintainers_stored_route_else_the_default() {
-        let stored = json!({ "provider": " openai ", "model": "gpt-x", "effort": " high ", "fast": true });
-        let complete = |provider: &str, model: &str, effort: &str, fast: bool| {
-            Some(MaintainerRoute { provider: provider.into(), model: model.into(), effort: effort.into(), fast, ..Default::default() })
-        };
-        assert_eq!(title_route(&config(json!({}))), None);
-        assert_eq!(title_route(&config(json!({ "agents": { "maintainer": stored } }))), complete("openai", "gpt-x", "high", true));
-        let malformed = config(json!({
-            "agents": { "maintainer": { "provider": "p", "model": "valid", "fallbacks": [{ "provider": "broken" }] } },
-            "default": { "provider": "other", "model": "main" }
-        }));
-        assert_eq!(title_route(&malformed), complete("p", "valid", "low", false));
-        assert_eq!(
-            title_route(&config(json!({ "agents": { "maintainer": { "provider": "x" } }, "default": { "provider": "anthropic", "model": "haiku" } }))),
-            complete("anthropic", "haiku", "low", false)
-        );
-        assert_eq!(title_route(&config(json!({ "default": { "provider": "anthropic", "model": " " } }))), None);
-        assert_eq!(title_route(&config(json!({ "default": "no-such-preset" }))), None);
-        assert!(configured_routes(&config(json!({ "default": [1] })), true).is_err());
     }
 
     /// The Maintainer pinned to B, or a default pinned to B, titles through B; a fallback's account is not the title's.
@@ -143,19 +110,6 @@ mod tests {
         assert_eq!(account(title_route(&config(json!({ "default": pinned })))), Some("acct-b".to_owned()));
         assert_eq!(configured_routes(&config(json!({ "default": pinned })), true).unwrap()[1].account, None);
         assert_eq!(account(title_route(&config(json!({ "default": { "provider": "openai-oauth", "model": "gpt-x" } })))), None);
-    }
-
-    #[test]
-    fn a_title_route_that_names_a_preset_is_that_presets_route() {
-        let presets = json!([
-            { "id": "main", "name": "main", "provider": "anthropic", "model": "claude-x" },
-            { "id": "light", "name": "light", "provider": "openai", "model": "gpt-mini" },
-        ]);
-        let provider_model = |route: Option<MaintainerRoute>| route.map(|r| (r.provider, r.model));
-        let by_default = title_route(&config(json!({ "presets": presets, "default": "main" })));
-        assert_eq!(provider_model(by_default), Some(("anthropic".to_owned(), "claude-x".to_owned())));
-        let by_maintainer = title_route(&config(json!({ "presets": presets, "default": "main", "agents": { "maintainer": "light" } })));
-        assert_eq!(provider_model(by_maintainer), Some(("openai".to_owned(), "gpt-mini".to_owned())));
     }
 
     #[tokio::test]

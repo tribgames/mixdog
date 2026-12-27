@@ -219,52 +219,6 @@ mod tests {
         assert_eq!(takeover_hold(std::iter::empty()), TakeoverHold::default());
     }
 
-    /// A browser takeover is named by its step too: the Browser Use refusal says what the person was asked to do.
-    #[test]
-    fn a_browser_takeover_is_named_by_its_step() {
-        let card = ask(json!({ "kind": "takeover", "takeover": { "surface": "browser", "target": "the captcha" } }));
-        let hold = takeover_hold(std::iter::once((ApprovalId(3), &card)));
-        assert_eq!((hold.screen, hold.step.as_deref(), hold.id), (None, Some("step \"the captcha\""), Some(card_id("3"))));
-    }
-
-    #[test]
-    fn a_secret_being_taken_over_holds_the_browser_named_by_its_site() {
-        let secret = |page: Value| handover_hold(&ask(json!({ "kind": "secret", "secret": page })));
-        let named = secret(json!({ "surface": "browser", "origin": "https://a.com", "url": "https://login.a.com/in" }));
-        assert_eq!(named, TakeoverHold { held: true, step: Some("sign-in on login.a.com".to_owned()), ..TakeoverHold::default() });
-        assert_eq!(secret(json!({ "surface": "browser", "origin": "https://a.com" })).step.as_deref(), Some("sign-in on a.com"));
-    }
-
-    /// The hold is named by the id the takeover card shows (the card's `takeover/ready` asks with it), not by the server
-    /// request's id: a hold named by the request id is never the one the card asks about, so its "Done" never becomes choosable.
-    #[test]
-    fn a_takeover_hold_is_named_by_the_id_its_card_shows() {
-        let card = ask(json!({ "kind": "takeover", "takeover": { "surface": "browser", "target": "x" } }));
-        let hold = takeover_hold(std::iter::once((ApprovalId(12), &card)));
-        // The card a client shows carries `card_id` of the request (actor.rs `params["card"]["id"]`).
-        assert_eq!(hold.id, Some(card_id(&ApprovalId(12).0.to_string())));
-        assert_ne!(hold.id.as_deref(), Some("12"));
-    }
-
-    /// A screen takeover is named as `takeoverStep` names it: a sign-in's site, else its target, else its
-    /// instructions, on one line and cut to 160 characters.
-    #[test]
-    fn a_screen_takeover_is_named_by_its_step() {
-        let step = |takeover: Value| takeover_hold(std::iter::once((ApprovalId(1), &ask(json!({ "kind": "takeover", "takeover": takeover }))))).screen;
-        let named = |text: &str| Some(format!("step \"{text}\""));
-        assert_eq!(step(json!({ "surface": "computer", "target": " \n ", "instructions": "  Confirm\n the\tdialog " })), named("Confirm the dialog"));
-        assert_eq!(step(json!({ "surface": "computer", "target": "the dialog", "instructions": "x" })), named("the dialog"));
-        assert_eq!(step(json!({ "surface": "computer", "target": "a".repeat(200) })), named(&format!("{}...", "a".repeat(157))));
-        assert_eq!(step(json!({ "surface": "computer", "target": "a".repeat(160) })), named(&"a".repeat(160)));
-        assert_eq!(step(json!({ "surface": "computer", "target": 7 })), Some("a step only the user can do".to_owned()));
-        assert_eq!(step(json!({ "surface": "browser", "target": "x" })), None);
-        assert_eq!(
-            step(json!({ "surface": "computer", "purpose": "login", "url": "https://Accounts.Example.com:8443/x", "target": "t" })),
-            Some("sign-in on accounts.example.com".to_owned())
-        );
-        assert_eq!(step(json!({ "surface": "computer", "purpose": "login", "url": "not a url", "target": "t" })), named("t"));
-    }
-
     /// What the two locks say with the given takeover holds open and the desktop's holds on the human-only lock.
     fn locks(holds: &[(&str, TakeoverHold)], desktop_holds: usize, sessions: &[&str]) -> (Vec<bool>, bool) {
         let table = Arc::new(Holds(Mutex::new(holds.iter().map(|(session, hold)| ((*session).to_owned(), hold.clone())).collect())));

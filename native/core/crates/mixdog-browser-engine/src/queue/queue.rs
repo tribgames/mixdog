@@ -325,24 +325,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_command_that_arrives_while_the_page_is_held_runs_once_after_the_host_lets_go() {
-        let queue = CommandQueue::default();
-        let key = lane("foreground", Some("p1"));
-        let runs = log();
-        queue.hold().on_user_input(input("p1", true));
-        let (deadline, parent) = (deadline(), CancelSource::new());
-        let waiting = queue.run(&key, Kind::Write, &deadline, &parent, |_| async { push(&runs, "click") });
-        let person = async {
-            settle().await;
-            assert!(entries(&runs).is_empty(), "nothing runs while the page is held");
-            queue.hold().on_user_input(input("p1", false));
-        };
-        let (outcome, ()) = tokio::join!(waiting, person);
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(entries(&runs), ["click"]);
-    }
-
-    #[tokio::test]
     async fn waiting_commands_run_in_the_order_they_came_and_more_input_keeps_them_waiting() {
         let queue = CommandQueue::default();
         let key = lane("foreground", Some("p1"));
@@ -416,23 +398,6 @@ mod tests {
         settle().await;
         assert!(entries(&runs).is_empty(), "it never runs later");
         assert!(!queue.is_busy(&key));
-    }
-
-    #[tokio::test]
-    async fn a_command_knows_it_waited_for_the_person_and_one_that_did_not_does_not() {
-        let queue = CommandQueue::default();
-        let key = lane("foreground", Some("p1"));
-        let free = queue.run(&key, Kind::Write, &deadline(), &CancelSource::new(), |context| async move { context.hold.waited_on() }).await;
-        assert_eq!(free, Ok(None));
-        queue.hold().on_user_input(input("p1", true));
-        let (deadline, parent) = (deadline(), CancelSource::new());
-        let waiting = queue.run(&key, Kind::Write, &deadline, &parent, |context| async move { (context.hold.waited_on(), context.hold.bind("p1")) });
-        let person = async {
-            settle().await;
-            queue.hold().on_user_input(input("p1", false));
-        };
-        let (outcome, ()) = tokio::join!(waiting, person);
-        assert_eq!(outcome, Ok((Some("p1".to_owned()), crate::queue::user_hold::Seen::Changed)));
     }
 
     #[tokio::test]

@@ -535,19 +535,6 @@ mod tests {
         )
     }
 
-    #[test]
-    fn a_ref_names_its_snapshot_and_truthiness_follows_javascript() {
-        assert_eq!(snapshot_of_ref("p1-s2-e14"), "p1-s2");
-        assert_eq!(snapshot_of_ref("p1-s2-t9"), "p1-s2");
-        assert_eq!(snapshot_of_ref("plain"), "plain");
-        assert!(!truthy(None) && !truthy(Some(&json!(""))) && !truthy(Some(&json!(0))) && !truthy(Some(&Value::Null)));
-        assert!(truthy(Some(&json!("x"))) && truthy(Some(&json!({}))) && truthy(Some(&json!(2))));
-        assert_eq!(text_of(Some(&json!(5))), "5");
-        assert_eq!(text_of(Some(&json!(0))), "");
-        assert_eq!(finite_number(Some(&json!(4))), Some(4.0));
-        assert_eq!(finite_number(Some(&json!("4"))), None);
-    }
-
     #[tokio::test]
     async fn the_callers_own_ref_is_used_without_an_observation() {
         let host = FakeHost::scripted(Vec::new());

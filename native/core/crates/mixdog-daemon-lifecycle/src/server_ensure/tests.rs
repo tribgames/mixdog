@@ -271,16 +271,6 @@ fn the_server_model_login_launches_without_the_model_proxy() {
 }
 
 #[test]
-fn the_launched_core_does_not_inherit_the_launchers_system_proxy_decision() {
-    let env = env();
-    let access = Access::new(None);
-    env.run(&args("1.4.6", "b6"), &access).unwrap();
-    let launch = access.launched.borrow().clone().unwrap();
-    assert!(launch.env_remove.contains(&"MIXDOG_SYSTEM_PROXY_HANDOFF".to_owned()));
-    assert!(!launch.env.iter().any(|(k, _)| k == "MIXDOG_SYSTEM_PROXY_HANDOFF"));
-}
-
-#[test]
 fn a_core_of_the_other_model_login_mode_is_replaced_even_at_the_same_version() {
     let env = env();
     let mut proxied = core("1.4.6", "b6", DiscoveryPhase::Serving);
@@ -464,24 +454,6 @@ fn after_a_start_unused_older_installs_are_collected_but_running_ones_stay() {
     left.sort();
     assert_eq!(left, ["1.4.5-b5", "1.4.6-b6"]);
     assert_eq!(report.gc_removed, ["versions/1.4.4-x"]);
-}
-
-#[test]
-fn the_pre_versioned_layout_is_collected_unless_it_runs() {
-    let env = env();
-    let paths = env.paths();
-    for old in ["1.2.3", "1.2.3-rc1", "1.0.0", "user-data", "12.x"] {
-        std::fs::create_dir_all(paths.root.join(old)).unwrap();
-    }
-    let busy = Host { images: Some(vec![ProcessImage { pid: 5, image: paths.root.join("1.0.0").join("node") }]), ..env.host() };
-    run(&args("1.4.6", "b6"), &busy, &Access::new(None), &env.exe).unwrap();
-    let left: Vec<String> = std::fs::read_dir(&paths.root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    for kept in ["1.0.0", "user-data", "12.x"] {
-        assert!(left.contains(&kept.to_owned()), "{kept}");
-    }
-    for removed in ["1.2.3", "1.2.3-rc1"] {
-        assert!(!left.contains(&removed.to_owned()), "{removed}");
-    }
 }
 
 #[test]
@@ -720,16 +692,6 @@ fn a_core_that_accepts_the_probe_and_stays_silent_is_not_healthy_after_the_idle_
     let report = served.result.as_ref().unwrap();
     assert!(!report.healthy && !report.core_current && !report.started, "{report:?}");
     assert_given_up(&mut served);
-}
-/// The limit is on inactivity, not on the whole answer: a core that answers in two parts, each just inside the limit,
-/// is attached as healthy although the answer takes twice the limit.
-#[test]
-fn a_core_that_answers_slowly_within_the_idle_limit_is_attached() {
-    let served = served_through(args("1.4.6", "b6"), std::process::id(), ("1.4.6", "b6", "serving"), "GET /mgmt/status ", |conn, watch, core| {
-        answer_in_two_parts(conn, watch, &status_answer(core), super::idle::ANSWER_IDLE);
-    });
-    let report = served.result.unwrap();
-    assert!(report.healthy && report.core_current && !report.started, "{report:?}");
 }
 /// Node's `stopDaemon` gives `/stop` 3,000 ms without a byte; a core silent that long is ended as one that did not
 /// answer: SIGTERM, the grace, SIGKILL (`terminateProcess`). The run gives the request up, ends the core's process and

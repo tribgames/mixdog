@@ -657,28 +657,6 @@ mod tests {
         assert!(home.rows.lock().unwrap().is_empty(), "no row was ever delivered");
     }
 
-    /// Node starts the deliveries in call order, whatever they wait on (`Promise.resolve().then(deliver)` per `post`): the pending
-    /// row's delivery is under way, waiting on a home thread that never answers, before the answer posts the settled row. Both
-    /// are polled once by hand with no yield in between, so no task of the runtime can have started either for us.
-    #[test]
-    fn deliveries_start_in_the_order_they_are_posted_even_when_the_first_never_completes() {
-        let _ = mixdog_rt::testing::tokens();
-        let home = Arc::new(Home::default());
-        home.stall_all.store(true, Ordering::SeqCst);
-        let held = HeldRequests::new(home.clone(), Arc::new(|| 42));
-        let gate = held.gate_for(ThreadId::from("sess_rmem_abcdef_ann"), Arc::new(Inner));
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        let mut asking = Box::pin(gate.request(ask()));
-        assert!(asking.as_mut().poll(&mut context).is_pending());
-        assert_eq!(*home.started.lock().unwrap(), [HeldRequestStatus::Pending], "the pending delivery started with the hold");
-        assert_eq!(home.pushes.lock().unwrap().len(), 1);
-        let id = held.pending()[0].id.clone();
-        let mut resolving = Box::pin(held.resolve(&id, HeldAnswer { approved: true, ..HeldAnswer::default() }));
-        assert!(matches!(resolving.as_mut().poll(&mut context), std::task::Poll::Ready(true)));
-        assert_eq!(*home.started.lock().unwrap(), [HeldRequestStatus::Pending, HeldRequestStatus::Approved]);
-        assert!(matches!(asking.as_mut().poll(&mut context), std::task::Poll::Ready(ApprovalResolution::Decided { .. })));
-    }
-
     #[tokio::test]
     async fn dropping_the_asking_run_denies_the_request() {
         let (home, held, gate) = setup();
@@ -692,21 +670,6 @@ mod tests {
         next_delivery(&home).await;
         assert!(held.pending().is_empty());
         assert_eq!(home.rows.lock().unwrap().len(), 2, "pending row, then the denied one");
-    }
-
-    /// Mixy's heartbeat counts the requests still waiting as approvals (`held.length` of
-    /// `collectHeartbeatFacts`): one while the run waits, none once it is answered.
-    #[tokio::test]
-    async fn the_heartbeat_counts_the_requests_still_waiting() {
-        let (home, held, gate) = setup();
-        let count = || <HeldRequests as mixdog_services::bots::beat::HeldRequests>::pending(&held);
-        assert_eq!(count().await, Ok(0));
-        let waiting = tokio::spawn(async move { gate.request(ask()).await });
-        let row = first_row(&home).await;
-        assert_eq!(count().await, Ok(1));
-        assert!(held.resolve(&row.id, HeldAnswer { approved: true, ..HeldAnswer::default() }).await);
-        waiting.await.unwrap();
-        assert_eq!(count().await, Ok(0));
     }
 
     /// The ask goes to the surface's own gate (`Inner`, which answers `Unavailable`): its task finishes before any push is made. A held

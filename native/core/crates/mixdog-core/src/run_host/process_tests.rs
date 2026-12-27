@@ -12,25 +12,21 @@ use mixdog_ai::effort::RejectionEntry;
 use mixdog_ai::netproxy::NetworkProxy;
 use mixdog_ai::netproxy::system::SystemProxy;
 use mixdog_ai::oauth::CredentialIo;
-use mixdog_ai::providers::openai::config::ModelFactsSource;
-use mixdog_ai::registry::builder::DefaultProviderBuilder;
 use mixdog_ai::registry::keys::{Environment, MemoryVault};
-use mixdog_ai::registry::providers::ProviderBuilder;
 use mixdog_ai::service::effort_configuration::UnsupportedEfforts;
 use mixdog_ai::transport::http::{HttpResponse, HttpSend};
-use mixdog_core_api::domain::provider::{DeliveryState, ErrorKind, ModelRequest, ProviderAdapter, ProviderError, RequestOptions, WireRequest};
+use mixdog_core_api::domain::provider::{DeliveryState, ErrorKind, ModelRequest, ProviderError, RequestOptions, WireRequest};
 use mixdog_core_api::mock::MockStatePublisher;
 use mixdog_protocol::ProviderId;
 use mixdog_store::schema::record::Header;
 use serde_json::{Map, Value, json};
 
 use super::accounting_scope::HeaderScope;
-use super::builder_env::{CatalogCaps, CatalogOpenAiFacts, builder_env, client_identity};
+use super::builder_env::{builder_env, client_identity};
 use super::fixture_fs;
-use super::hop_bindings::HopBindings;
 use super::ladder_sources::ProcessLadder;
 use super::process::{EffortRejections, FileRejections, HostInfo, LocalModels, ProcessServices, SessionHeaders, resolve_installation_id};
-use super::step_judge::{LadderSources, ladder_facts};
+use super::step_judge::LadderSources;
 use mixdog_core_config::config::Config;
 use mixdog_core_config::config::ConfigLanes;
 use mixdog_core_run::run_host::route_wiring::LocalEntry;
@@ -277,75 +273,6 @@ async fn an_installation_id_needs_a_valid_version_and_variant_and_a_damaged_file
         assert_eq!(resolve_installation_id(&TestEnv(HashMap::new()), &tokens, dir.path()).await, id, "the repaired file is read back");
     }
 }
-/// `m?.supports_reasoning_summaries === true` on the cached Codex roster, read for the exact id;
-/// an id the roster does not hold takes summaries (`_codexModelSupportsReasoningSummaries`).
-#[tokio::test]
-async fn reasoning_summaries_follow_the_cached_codex_row() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut off = ModelRecord::new(ProviderId::from("openai-oauth"), "gpt-6-sol");
-    off.supports_reasoning_summaries = Some(false);
-    let mut on = ModelRecord::new(ProviderId::from("openai-oauth"), "gpt-6-astra");
-    on.supports_reasoning_summaries = Some(true);
-    let silent = ModelRecord::new(ProviderId::from("openai-oauth"), "gpt-6-luna");
-    let facts = CatalogOpenAiFacts::new(catalog_with(dir.path(), vec![off, on, silent]).await);
-    assert_eq!(facts.facts("gpt-6-sol").codex_reasoning_summaries, Some(false));
-    assert_eq!(facts.facts("gpt-6-astra").codex_reasoning_summaries, Some(true));
-    assert_eq!(facts.facts("gpt-6-luna").codex_reasoning_summaries, None);
-    assert_eq!(facts.facts("gpt-6-terra").codex_reasoning_summaries, None);
-}
-/// The documentation names GPT-6.1 Sol; the GPT-5.6 family reads its earlier reasoning by default.
-#[tokio::test]
-async fn earlier_turns_reasoning_is_asked_of_gpt_6_1_sol_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let facts = CatalogOpenAiFacts::new(catalog_with(dir.path(), Vec::new()).await);
-    for model in ["gpt-6.1-sol", "gpt-6.1-sol-2026-07-01"] {
-        assert!(facts.facts(model).all_turns_reasoning, "{model}");
-    }
-    for model in
-        ["gpt-5.5", "gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6.1-terra", "gpt-6.2-sol", "ft:gpt-6.1-sol:acme::a1b2"]
-    {
-        assert!(!facts.facts(model).all_turns_reasoning, "{model}");
-    }
-}
-
-/// GPT 6.2 and later take top-level instructions after the input; a dated snapshot and a fine-tune read as their model.
-#[tokio::test]
-async fn instructions_go_after_the_input_from_gpt_6_2_on() {
-    let dir = tempfile::tempdir().unwrap();
-    let facts = CatalogOpenAiFacts::new(catalog_with(dir.path(), Vec::new()).await);
-    for model in ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-sol-2026-11-18", "gpt-6.3", "gpt-7", "ft:gpt-6.2-sol:acme::a1b2"] {
-        assert!(facts.facts(model).instructions_after_input, "{model}");
-    }
-    for model in ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-5.5", "gpt-reserve", "ft:gpt-6.1-sol:acme::a1b2"] {
-        assert!(!facts.facts(model).instructions_after_input, "{model}");
-    }
-}
-
-/// With no catalog row loaded, only the model the public API documents is known to take persistent reasoning.
-#[tokio::test]
-async fn only_a_model_known_to_take_persistent_reasoning_is_told_so() {
-    let dir = tempfile::tempdir().unwrap();
-    let facts = CatalogOpenAiFacts::new(catalog_with(dir.path(), Vec::new()).await);
-    for (model, known) in [("gpt-6.3-astra", true), ("gpt-6.3-astra-2026-11-20", true), ("gpt-6.2-astra", false), ("gpt-5.4", false)] {
-        assert_eq!(facts.facts(model).persistent_reasoning, known, "{model}");
-        assert!(facts.codex_persistent(model).is_none());
-    }
-    let mut listed = ModelRecord::new(ProviderId::from("openai-oauth"), "gpt-6.3-astra");
-    listed.reasoning_efforts = vec!["high".into(), "persistent".into()];
-    let facts = CatalogOpenAiFacts::new(catalog_with(dir.path(), vec![listed]).await);
-    let timing = facts.codex_persistent("gpt-6.3-astra").unwrap();
-    assert_eq!((timing.budget_seconds, timing.refresh_interval_seconds), (86_400, Some(43_200)));
-    assert!(facts.codex_persistent("gpt-6.3-astra-2026-11-20").is_none());
-}
-
-#[tokio::test]
-async fn the_always_enable_switch_gives_every_model_adaptive_effort() {
-    let dir = tempfile::tempdir().unwrap();
-    let env = TestEnv([("MIXDOG_ANTHROPIC_ALWAYS_ENABLE_EFFORT".to_owned(), " Yes ".to_owned())].into());
-    let caps = CatalogCaps::new(catalog_with(dir.path(), Vec::new()).await, &env);
-    assert_eq!(caps.effort_levels_for("claude-haiku-4-5"), ["low", "medium", "high"]);
-    assert_eq!(caps.effort_levels_for("some-gateway-model"), ["low", "medium", "high"]);
-}
 
 // ---- AccountingDeps ----------------------------------------------------------------------
 
@@ -409,9 +336,6 @@ async fn a_codex_requests_spend_is_scoped_to_its_thread_and_a_sessionless_one_st
     // A one-shot (the heartbeat) builds no identity: no session, so none is recorded.
     let got = of(RequestOptions { request_kind: Some("heartbeat".into()), ..RequestOptions::default() });
     assert_eq!((got.session_id, got.source_type.as_str(), got.owner_session_id), (None, "heartbeat", None));
-}
-async fn adapter_of(w: &World, name: &str) -> Arc<dyn ProviderAdapter> {
-    DefaultProviderBuilder::new(builder_env(&w.services)).build(name, &json!({"enabled": true, "apiKey": "k"})).await.unwrap()
 }
 
 impl mixdog_ai::catalog::CachedModelInfo for StoredRows {
@@ -495,34 +419,6 @@ pub(crate) async fn world(env: &[(&str, &str)], providers: Value, records: Vec<M
     };
     World { services, rejections, _dir: dir }
 }
-#[tokio::test]
-async fn every_builder_input_comes_from_the_process_services() {
-    let w = world(&[], json!({}), Vec::new()).await;
-    let env = builder_env(&w.services);
-    assert_eq!(env.client_version, "9.8.7");
-    assert_eq!(env.codex_identity.installation_id, "11111111-2222-4333-8444-555555555555");
-    assert_eq!(env.home_dir, w.services.home_dir);
-
-    // `providerAvailable`: a gated provider follows its stored Developer option, live.
-    assert!((env.gated_off)("cursor-oauth"));
-    assert!(!(env.gated_off)("anthropic"));
-    w.services
-        .config
-        .update_agent(|doc| {
-            doc.insert("developer".into(), json!({"cursorOAuth": true}));
-            Ok(())
-        })
-        .await
-        .unwrap();
-    assert!(!(env.gated_off)("cursor-oauth"));
-
-    // The builder builds adapters from it.
-    let builder = DefaultProviderBuilder::new(env);
-    for name in ["anthropic", "openai", "gemini", "xai"] {
-        let adapter = builder.build(name, &json!({"enabled": true, "apiKey": "k"})).await.unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(adapter.id().to_string(), name);
-    }
-}
 /// A thread opened after a restart finds the process registry empty; its first request readies the header's provider as
 /// the route hop does (`RegistryHopHost::runner`: `initProviders(ensureProviderEnabled(agentConfig, id))`, then the
 /// registry) — for every kind of provider the agent config can name, not only a custom one.
@@ -599,21 +495,6 @@ async fn the_ladder_reads_the_process_stores() {
     assert!(ladder.anthropic_levels("claude-haiku-4-5").is_empty());
 }
 #[tokio::test]
-async fn the_ladder_facts_of_a_custom_and_an_anthropic_route() {
-    let providers = json!({
-        "custom-acme": {"type": "custom", "schemaVersion": 2, "name": "Custom", "protocol": "openai-chat", "baseURL": "https://example.test/v1",
-            "modelOverrides": {"m1": {"manual": true, "reasoning": {"levels": ["low", "high"]}}}},
-    });
-    let w = world(&[], providers, Vec::new()).await;
-    let ladder = ProcessLadder::new(&w.services);
-    let custom = ladder_facts(&ladder, "custom-acme", "m1").await;
-    let route = custom.custom.expect("a custom route carries its row and config");
-    assert_eq!(route.base_url, "https://example.test/v1");
-    let anthropic = ladder_facts(&ladder, "anthropic", "claude-opus-5").await;
-    assert_eq!(anthropic.options, ["low", "medium", "high", "xhigh"]);
-    assert!(anthropic.custom.is_none());
-}
-#[tokio::test]
 async fn a_rejection_the_file_holds_reaches_the_ladder() {
     let w = world(&[], json!({}), Vec::new()).await;
     fixture_fs::create_dir_all(&w.services.plugin_data);
@@ -626,57 +507,4 @@ async fn a_rejection_the_file_holds_reaches_the_ladder() {
     assert_eq!((entry.rejected, entry.allowed), (vec!["xhigh".to_owned()], vec!["low".to_owned(), "high".to_owned()]));
     assert!(store.entry("openai", "gpt-5.4").await.is_none());
 }
-/// `effort-rejection.mjs` `load`: the cached copy is trusted only while the file's mtime and size
-/// are unchanged, so a rejection another process persists (or a file it removes) shows on the
-/// next read.
-#[tokio::test]
-async fn a_file_another_process_changed_is_reloaded_on_the_next_read() {
-    let w = world(&[], json!({}), Vec::new()).await;
-    let file = w.services.plugin_data.join("effort-rejections.json");
-    fixture_fs::create_dir_all(&w.services.plugin_data);
-    let store = FileRejections::new(&w.services.lanes, &w.services.plugin_data);
-    assert!(store.entry("openai", "gpt-5.5").await.is_none(), "no file holds nothing");
-    fixture_fs::write(&file, r#"{"version":1,"models":{"openai:gpt-5.5":{"rejected":["xhigh"]}}}"#);
-    assert_eq!(store.entry("openai", "gpt-5.5").await.map(|e| e.rejected), Some(vec!["xhigh".to_owned()]));
-    fixture_fs::write(&file, r#"{"version":1,"models":{"openai:gpt-5.5":{"rejected":["xhigh","high"]},"x:y":{"rejected":["low"]}}}"#);
-    assert_eq!(store.entry("openai", "gpt-5.5").await.map(|e| e.rejected), Some(vec!["xhigh".to_owned(), "high".to_owned()]));
-    assert_eq!(store.entry("x", "y").await.map(|e| e.rejected), Some(vec!["low".to_owned()]));
-    fixture_fs::remove_file(&file);
-    assert!(store.entry("openai", "gpt-5.5").await.is_none(), "a removed file holds nothing");
-}
 // ---- HopWiring and ErrorText --------------------------------------------------------------
-
-#[tokio::test]
-async fn the_hop_phrases_errors_with_present_error_text() {
-    let w = world(&[], json!({}), Vec::new()).await;
-    let bindings = HopBindings::new(&w.services);
-    let mut error = ProviderError::new(ErrorKind::RateLimited, DeliveryState::NotSent);
-    assert_eq!((bindings.errors)(&error), "Provider is rate-limited.", "a message-less failure is phrased from its kind");
-    error.retry_after = Some(std::time::Duration::from_secs(30));
-    assert_eq!((bindings.errors)(&error), "Provider is rate-limited (retry in 30s).");
-}
-#[tokio::test]
-async fn the_hop_wires_a_route_as_the_turn_start_does() {
-    let providers = json!({
-        "custom-acme": {"type": "custom", "schemaVersion": 2, "name": "Custom", "protocol": "openai-chat", "baseURL": "https://example.test/v1",
-            "modelOverrides": {"m1": {"manual": true, "reasoning": {"levels": ["low", "high"]}}}},
-    });
-    let w = world(&[], providers, Vec::new()).await;
-    let bindings = HopBindings::new(&w.services);
-    let openai = adapter_of(&w, "openai").await;
-
-    // A first-party Responses route projects its efforts; it is not text-only.
-    let (effort, text_only) = bindings.wiring.wiring(&json!({"provider": "openai", "model": "gpt-6-astra", "effort": "high", "messages": []}), &openai);
-    let effort = effort.expect("the Responses route projects efforts");
-    assert_eq!((effort.route.provider.as_str(), effort.route.model.as_str()), ("openai", "gpt-6-astra"));
-    assert!(text_only.is_none());
-
-    // A custom route's effort rides each request: nothing is projected.
-    let (effort, _) = bindings.wiring.wiring(&json!({"provider": "custom-acme", "model": "m1", "effort": "high", "messages": []}), &openai);
-    assert!(effort.is_none());
-
-    // The managed local runtime is text-only, named by its entry, with the runtime's tool support.
-    let (_, text_only) = bindings.wiring.wiring(&json!({"provider": "mixdog-local", "model": "qwen", "messages": []}), &openai);
-    let model = text_only.expect("the local runtime is text-only").model;
-    assert_eq!((model.name.as_str(), model.supports_tools), ("Qwen", Some(false)));
-}

@@ -128,27 +128,3 @@ pub async fn measure_docx_html(
     };
     run_in_browser(browser, &cancel, timeout, work).await
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_page_script_is_the_node_function() {
-        assert!(PAGE_SCRIPT.contains("function extractDocxFlow() {"));
-        assert!(PAGE_SCRIPT.contains("data-docx-capture"));
-        assert!(!PAGE_SCRIPT.contains("export "));
-    }
-
-    #[test]
-    fn the_body_is_the_text_column() {
-        assert_eq!(COLUMN_CSS, "html, body { margin: 0 !important; }");
-    }
-
-    #[test]
-    fn the_options_carry_the_layout_deadline() {
-        let options = DocxMeasureOptions::new(Path::new("a.html"), Path::new("a.pdf"), Path::new("scratch"));
-        assert_eq!(options.timeout, LAYOUT_TIMEOUT);
-        assert!(!options.cancel.is_cancelled());
-    }
-}

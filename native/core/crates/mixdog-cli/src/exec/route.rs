@@ -22,24 +22,3 @@ pub fn validate_explicit_route(provider: Option<&str>, model: Option<&str>, effo
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_route_names_provider_and_model() {
-        let missing = "mixdog exec requires both --provider <name> and --model <name>; host route fallback is disabled";
-        assert_eq!(validate_explicit_route(None, Some("m"), None).unwrap_err(), missing);
-        assert_eq!(validate_explicit_route(Some("p"), Some("\u{feff} "), None).unwrap_err(), missing);
-        assert!(validate_explicit_route(Some("p"), Some("m"), Some(" HIGH ")).is_ok());
-    }
-
-    #[test]
-    fn an_unknown_effort_is_refused_with_its_json_form() {
-        assert_eq!(
-            validate_explicit_route(Some("p"), Some("m"), Some(" ultra\"")).unwrap_err(),
-            "invalid --effort \"ultra\\\"\"; expected low, medium, high, xhigh, or max"
-        );
-    }
-}

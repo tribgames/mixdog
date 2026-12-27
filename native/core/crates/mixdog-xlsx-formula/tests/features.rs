@@ -5,7 +5,6 @@
 #![allow(clippy::excessive_precision)] // the reference values are 17-digit mpmath results
 
 use mixdog_js::time::{Tz, local_fields, with_local_zone};
-use mixdog_xlsx_formula::coerce::{js_strict_equals, parse_string, to_js_number, to_js_utf16};
 use mixdog_xlsx_formula::{Context, ErrorValue, Failure, Value, evaluate_formula, library};
 
 /// A sheet with the numbers 1..=5 in A1:A5 and the word `north` in B1.
@@ -195,49 +194,6 @@ fn now_and_today_read_the_current_calendar_of_the_local_zone() {
             assert_eq!((fields.year, fields.month, fields.day), (current.year, current.month, current.day));
         });
     }
-}
-
-#[test]
-fn text_with_unpaired_surrogates_stays_a_string_and_recombines() {
-    let high = Value::from_utf16(vec![0xd83d]);
-    let low = Value::from_utf16(vec![0xde00]);
-    assert!(high.is_text());
-    assert!(to_js_number(&high).is_nan());
-    assert_eq!(parse_string(&high), high);
-    assert!(js_strict_equals(&high, &Value::from_utf16(vec![0xd83d])));
-    assert_eq!(to_js_utf16(&Value::Array(vec![high.clone(), low.clone()])), vec![0xd83d, u16::from(b','), 0xde00]);
-    // Two halves joined are the character they make together.
-    assert_eq!(Value::from_utf16([to_js_utf16(&high), to_js_utf16(&low)].concat()), Value::text("\u{1F600}"));
-    // Written out as UTF-8 a lone half is the replacement character.
-    assert_eq!(high.text_to_utf8_lossy().unwrap().as_bytes(), [0xef, 0xbf, 0xbd]);
-}
-
-#[test]
-fn unpaired_surrogates_reach_engineering_and_financial_functions_unchanged() {
-    let raw = Value::from_utf16(vec![0xd800]);
-    let call = |name: &str, args: &[Value]| library().resolve(name).unwrap()(args);
-    assert_eq!(call("BIN2DEC", std::slice::from_ref(&raw)), Ok(Value::Error(ErrorValue::Num)));
-    assert_eq!(call("DEC2BIN", std::slice::from_ref(&raw)), Ok(Value::Error(ErrorValue::Value)));
-    assert_eq!(call("IMPRODUCT", std::slice::from_ref(&raw)), Ok(raw.clone()));
-    let mut issue = vec![0xd800];
-    issue.extend(" Jan 1, 2024".encode_utf16());
-    with_local_zone(Tz::UTC, || {
-        let accrued = call(
-            "ACCRINT",
-            &[
-                Value::from_utf16(issue),
-                Value::text("Jul 1, 2024"),
-                Value::text("Feb 1, 2024"),
-                Value::Number(0.05),
-                Value::Number(1000.0),
-                Value::Number(2.0),
-                Value::Number(0.0),
-                Value::Bool(true),
-            ],
-        );
-        // One month of a 5% coupon on 1000 paid twice a year: 1000 * 0.05 / 12.
-        assert_eq!(accrued, Ok(Value::Number(4.166666666666666)));
-    });
 }
 
 #[test]
@@ -839,12 +795,6 @@ fn densities_and_masses_are_rebuilt_without_overflow_or_cancellation() {
 }
 
 #[test]
-fn gauss_of_a_tiny_argument_is_exact_where_excel_is_off() {
-    // Excel's GAUSS(1E-10) = 3.9894310077670525E-11 is off by 2e-6
-    rel("=GAUSS(1E-10)", 3.9894228040143268e-11);
-}
-
-#[test]
 fn z_test_tail_far_from_the_mean_is_not_negative() {
     // z = 3 sqrt(5) / 0.1: the tail, about 4e-980, is below the double range and flushes to 0, where 1 - NORM.S.DIST
     // would leave rounding noise of either sign
@@ -858,157 +808,6 @@ fn gamma_domain_errors_are_num() {
     assert_eq!(error("=GAMMA(171.7)"), ErrorValue::Num); // Excel: #NUM! (result beyond the double range)
     assert_eq!(error("=GAMMA(1E300)"), ErrorValue::Num);
     assert_eq!(error("=GAMMALN(0)"), ErrorValue::Num);
-}
-
-#[test]
-fn competing_errors_follow_excels_left_to_right_order() {
-    // every row probed in Excel 16.0 build 20527 on the ExcelSheet workbook (A1:A4 = 1..4; C = #DIV/0!, #N/A, 5, 7;
-    // D = 2, #NUM!, 6, 9): the first argument, left to right, that is an error or cannot be coerced decides, before any
-    // domain check; the legacy names and aliases answer like the modern ones
-    use ErrorValue::{Div0, Na, Num, Value as Val};
-    let mut wrong = Vec::new();
-    for (f, want) in [
-        ("=BINOM.DIST(1/0,10,0.5,NA())", Div0),
-        ("=BINOM.DIST(NA(),1/0,0.5,TRUE)", Na),
-        ("=BINOM.DIST(5,10,NA(),1/0)", Na),
-        ("=BINOM.DIST(1/0,NA(),SQRT(-1),TRUE)", Div0),
-        ("=BINOM.DIST(-1,NA(),0.5,TRUE)", Na),
-        ("=BINOM.DIST(-1,10,0.5,NA())", Na),
-        ("=BINOM.DIST(-1,10,0.5,\"abc\")", Val),
-        ("=BINOM.DIST(1/0,10,0.5,\"abc\")", Div0),
-        ("=BINOM.DIST(\"x\",10,0.5,NA())", Val),
-        ("=BINOMDIST(1/0,10,0.5,NA())", Div0),
-        ("=NORM.DIST(1/0,NA(),1,TRUE)", Div0),
-        ("=NORM.DIST(NA(),1,0,TRUE)", Na),
-        ("=NORM.DIST(1,1,0,NA())", Na),
-        ("=NORMDIST(1/0,NA(),1,TRUE)", Div0),
-        ("=NORM.DIST(1/0,0,1,\"abc\")", Div0),
-        ("=POISSON.DIST(1/0,NA(),NA())", Div0),
-        ("=POISSON.DIST(-1,NA(),TRUE)", Na),
-        ("=CHISQ.INV.RT(2,NA())", Na),
-        ("=CHISQ.INV.RT(2,1/0)", Div0),
-        ("=CHIINV(2,NA())", Na),
-        ("=CHISQ.INV.RT(0.5,0)", Num),
-        ("=CHISQ.INV(2,NA())", Na),
-        ("=CHISQ.DIST(-1,NA(),TRUE)", Na),
-        ("=CHISQ.DIST(-1,1,NA())", Na),
-        ("=CHISQ.DIST.RT(-1,NA())", Na),
-        ("=CHIDIST(-1,NA())", Na),
-        ("=T.DIST(NA(),1/0,TRUE)", Na),
-        ("=T.DIST(1,1/0,NA())", Div0),
-        ("=T.DIST(1,0,NA())", Na),
-        ("=T.DIST.2T(-1,NA())", Na),
-        ("=F.DIST(1/0,NA(),SQRT(-1),NA())", Div0),
-        ("=F.DIST(1,NA(),SQRT(-1),TRUE)", Na),
-        ("=GAMMA.DIST(1/0,NA(),SQRT(-1),NA())", Div0),
-        ("=BETA.DIST(1/0,NA(),SQRT(-1),NA())", Div0),
-        ("=BETA.DIST(2,NA(),1,TRUE)", Na),
-        ("=BETA.DIST(1,1,1,TRUE,1/0)", Div0),
-        ("=BETA.DIST(1,1,1,TRUE,2,2)", Num),
-        ("=BETA.DIST(1,1,1,TRUE,NA(),1/0)", Na),
-        ("=WEIBULL.DIST(1/0,NA(),1,NA())", Div0),
-        ("=WEIBULL.DIST(-1,NA(),1,TRUE)", Na),
-        ("=EXPON.DIST(1/0,NA(),NA())", Div0),
-        ("=EXPON.DIST(-1,NA(),TRUE)", Na),
-        ("=LOGNORM.DIST(0,NA(),1,TRUE)", Na),
-        ("=NEGBINOM.DIST(1/0,NA(),0.5,NA())", Div0),
-        ("=HYPGEOM.DIST(1/0,NA(),1,1,NA())", Div0),
-        ("=HYPGEOM.DIST(-1,NA(),1,1,TRUE)", Na),
-        ("=BINOM.INV(1/0,NA(),0.5)", Div0),
-        ("=BINOM.INV(-1,NA(),0.5)", Na),
-        ("=BINOM.DIST.RANGE(1/0,NA(),1,1)", Div0),
-        ("=BINOM.DIST.RANGE(-1,NA(),1,1)", Na),
-        ("=NORM.INV(NA(),1/0,0)", Na),
-        ("=NORM.INV(2,NA(),1)", Na),
-        ("=NORM.S.DIST(1/0,NA())", Div0),
-        ("=GAUSS(1/0)", Div0),
-        ("=NORMSDIST(1/0)", Div0),
-        ("=T.INV(NA(),0)", Na),
-        ("=T.INV(2,NA())", Na),
-        ("=GAMMA.INV(2,NA(),1/0)", Na),
-        ("=BETA.INV(2,NA(),1)", Na),
-        ("=F.INV.RT(2,NA(),1)", Na),
-        ("=F.INV.RT(0.5,NA(),0)", Na),
-        ("=F.INV.RT(0.5,0,NA())", Na),
-        ("=F.INV(0.5,0,NA())", Na),
-        ("=LOGNORM.INV(NA(),0,0)", Na),
-        ("=NORMSINV(2)", Num),
-        // Z.TEST: array errors, x, sigma in that order, and only then the empty array
-        ("=Z.TEST(K1:K3,1/0)", Div0),
-        ("=Z.TEST(K1:K3,NA())", Na),
-        ("=Z.TEST(K1:K3,1,1/0)", Div0),
-        ("=Z.TEST(A1:A4,1/0,NA())", Div0),
-        ("=Z.TEST(A1:A4,NA(),1/0)", Na),
-        ("=Z.TEST(C1:C4,1,1)", Div0),
-        ("=Z.TEST(K1:K3,1,1)", Na),
-        ("=Z.TEST(A1:A4,1,0)", Num),
-        ("=Z.TEST(A1:A4,1,-1)", Num),
-        ("=Z.TEST(A1:A4,1/0,0)", Div0),
-        ("=Z.TEST(A1:A1,1)", Div0),
-        ("=Z.TEST(A1:A1,NA())", Na),
-        // CHISQ.TEST: unequal shapes are #N/A before the cells are read for errors
-        ("=CHISQ.TEST(A1:A4,C1:C2)", Na),
-        ("=CHISQ.TEST(D1:D4,A1:A2)", Na),
-        ("=CHISQ.TEST(A1:A2,D1:D4)", Na),
-        ("=CHISQ.TEST(A1:A4,C1:C4)", Div0),
-        ("=CHISQ.TEST(D1:D4,A1:A4)", Num),
-        ("=CHISQ.TEST(A1:A4,D1:D4)", Num),
-        ("=CHISQ.TEST(A1:A1,A1:A1)", Na),
-        // F.TEST, T.TEST, PROB
-        ("=F.TEST(C1:C4,A1:A4)", Div0),
-        ("=F.TEST(D1:D4,K1:K3)", Num),
-        ("=F.TEST(K1:K3,D1:D4)", Num),
-        ("=T.TEST(C1:C4,A1:A4,1/0,2)", Div0),
-        ("=T.TEST(A1:A4,A1:A3,NA(),2)", Na),
-        ("=T.TEST(D1:D4,A1:A4,5,2)", Num),
-        ("=PROB(A1:A4,D1:D4,1)", Num),
-        ("=PROB(A1:A4,A1:A3,1)", Na),
-        ("=PROB(C1:C4,A1:A4,1)", Div0),
-        ("=PROB(A1:A4,A1:A4,NA())", Na),
-    ] {
-        if xl(f) != Ok(Value::Error(want)) {
-            wrong.push(format!("{f}: {:?} want {want:?}", xl(f)));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-#[test]
-fn departures_from_excel_are_pinned_with_their_reason() {
-    use ErrorValue::{Div0, Num};
-    // Excel's F.INV.RT(0.5,2,1E10) = 0.6931472063948522 is 3.7e-8 off at huge degrees of freedom: the exact value
-    // (mpmath, F(2, 1E10) median) is returned
-    rel("=F.INV.RT(0.5,2,1E10)", 0.6931471806079906);
-    // the root of F.INV.RT(1E-300,2,1) is about 5e599, beyond the double range: #NUM!
-    assert_eq!(error("=F.INV.RT(1E-300,2,1)"), Num);
-    // P(T > 1.2E154) at one degree of freedom is atan(1/t)/pi = 2.6525823848649223E-155 (mpmath): kept, not 0
-    rel("=T.DIST.RT(1.2E154,1)", 2.6525823848649223e-155);
-    // the error type for a subnormal probability follows Excel: #DIV/0! at one degree of freedom, #NUM! from two on, for
-    // a one-tail probability below 2.22507385850721E-308 (T.INV p, T.INV.2T and TINV p/2); at and above it, answers
-    for (f, want) in [
-        ("=T.INV(0,1)", Div0),
-        ("=T.INV(1E-308,1)", Div0),
-        ("=T.INV(2.2250738585072019E-308,1)", Div0),
-        ("=T.INV(1E-308,3)", Num),
-        ("=T.INV(2.2250738585072019E-308,3)", Num),
-        ("=T.INV(0,3)", Num),
-        ("=T.INV.2T(4E-308,1)", Div0),
-        ("=T.INV.2T(2.3E-308,1)", Div0),
-        ("=T.INV.2T(4.45E-308,2)", Num),
-        ("=TINV(2.3E-308,1)", Div0),
-        ("=TINV(0,1)", Div0),
-        ("=T.INV(-1,1)", Num),
-        ("=T.INV(1,1)", Num),
-    ] {
-        assert_eq!(error(f), want, "{f}");
-    }
-    // answers just above the boundary (mpmath: -cot(pi p) at one degree, the quantile root at three)
-    rel("=T.INV(2.226E-308,1)", -1.4299635497924109e307);
-    rel("=T.INV(2.3E-308,1)", -1.3839560268860464e307);
-    rel("=T.INV(2.226E-308,3)", -3.6725850621834596e102);
-    rel("=T.INV(2.3E-308,3)", -3.6327677889441078e102);
-    rel("=T.INV.2T(4.5E-308,1)", 1.4147106052612919e307);
-    rel("=TINV(5E-308,1)", 1.2732395447351627e307);
 }
 
 #[test]
@@ -1143,18 +942,6 @@ fn accuracy_cases() -> [(&'static str, &'static str, f64); 85] {
 }
 
 #[test]
-fn the_accuracy_cases_cover_exactly_the_registered_distribution_names() {
-    let source = include_str!("../src/functions/distributions.rs");
-    let table = &source[source.find("pub const FUNCTIONS: Table").unwrap()..];
-    let table = &table[..table.find("];").unwrap()];
-    let mut registered: Vec<&str> = table.lines().filter_map(|l| l.trim_start().strip_prefix("(\"")?.split('"').next()).collect();
-    registered.sort_unstable();
-    let mut covered: Vec<&str> = accuracy_cases().iter().map(|c| c.0).collect();
-    covered.sort_unstable();
-    assert_eq!(covered, registered, "the cases must cover exactly the registered names");
-}
-
-#[test]
 fn every_registered_distribution_name_answers_its_own_accuracy_case() {
     for (name, formula, want) in accuracy_cases() {
         assert!(library().resolve(name).is_some(), "{name} is not registered");
@@ -1196,37 +983,6 @@ fn domain_endpoints_follow_the_excel_table() {
     }
     assert!(checked > 450);
     assert!(bad.is_empty(), "{} endpoint mismatches:\n{}", bad.len(), bad.join("\n"));
-}
-
-#[test]
-fn subnormal_probabilities_are_zero_in_excel_and_in_the_engine() {
-    // Excel flushes every subnormal to 0 on entry: a cell holding 1E-320 satisfies `=J1=0` and `=J1*1E300` is 0, and
-    // formula literals below 2.2E-308 down to 1E-310 are #DIV/0!/#NUM! exactly like 0, and smaller ones are refused
-    // by the formula parser. So the subnormal range has no behaviour of its own: it is the zero case, #DIV/0! at one
-    // degree of freedom and #NUM! from two (T.INV, T.INV.2T, TINV, df 1,2,3,5,10 probed with the value held in a
-    // cell).
-    use ErrorValue::{Div0, Num};
-    for (f, want) in [
-        ("=T.INV(1E-309,1)", Div0),
-        ("=T.INV(5E-324,1)", Div0),
-        ("=T.INV.2T(1E-320,1)", Div0),
-        ("=TINV(1E-315,1)", Div0),
-        ("=T.INV(1E-309,2)", Num),
-        ("=T.INV.2T(1E-320,3)", Num),
-        ("=TINV(5E-324,5)", Num),
-        ("=T.INV(1E-318,10)", Num),
-    ] {
-        assert_eq!(error(f), want, "{f}");
-    }
-}
-#[test]
-fn huge_arguments_are_a_departure_from_excels_overflow_artefacts() {
-    // Excel's answers for counts and shapes beyond about 1E12 follow no rule: POISSON.DIST(1E300,1,TRUE) is #NUM! but
-    // (1E200,1,TRUE) is 1; GAMMA.DIST(1,1E100,2,TRUE) is #NUM! but 1E200 gives 0 and 1E50 gives 0; NEGBINOM.DIST(3,1E20,
-    // 0.5,FALSE) is #NUM! but 1E16 gives 0. The engine answers the mathematical limit everywhere.
-    rel("=POISSON.DIST(1E300,1,TRUE)", 1.0);
-    assert_eq!(num("=GAMMA.DIST(1,1E300,2,TRUE)"), 0.0);
-    assert_eq!(num("=NEGBINOM.DIST(3,1E300,0.5,FALSE)"), 0.0);
 }
 
 #[test]

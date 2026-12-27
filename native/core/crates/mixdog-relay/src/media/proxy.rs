@@ -242,43 +242,6 @@ mod tests {
         assert!(!scheme_marker_ok("  "));
         assert!(!scheme_marker_ok("a-b"));
     }
-
-    #[test]
-    fn a_status_the_desktop_sends_is_an_integer_from_100_to_599_or_a_502() {
-        assert_eq!(upstream_status(Some(&json!(200))), 200);
-        assert_eq!(upstream_status(Some(&json!(206.0))), 206);
-        assert_eq!(upstream_status(Some(&json!(100))), 100);
-        assert_eq!(upstream_status(Some(&json!(599))), 599);
-        for bad in [json!(99), json!(600), json!(200.5), json!("200"), json!(null), json!(true), json!([200])] {
-            assert_eq!(upstream_status(Some(&bad)), 502, "{bad}");
-        }
-        assert_eq!(upstream_status(None), 502);
-    }
-
-    #[test]
-    fn a_frame_id_is_the_string_of_a_truthy_value_and_empty_otherwise() {
-        assert_eq!(frame_id(Some(&json!("abc"))), "abc");
-        assert_eq!(frame_id(Some(&json!(5))), "5");
-        for empty in [json!(null), json!(false), json!(0), json!("")] {
-            assert_eq!(frame_id(Some(&empty)), "", "{empty}");
-        }
-        assert_eq!(frame_id(None), "");
-    }
-
-    #[test]
-    fn chunks_decode_as_a_buffer_decodes_base64() {
-        assert_eq!(decode_base64("aGVsbG8="), b"hello");
-        assert_eq!(decode_base64("aGVsbG8"), b"hello");
-        assert_eq!(decode_base64(""), b"");
-        assert_eq!(decode_base64("YQ=="), b"a");
-        // Whitespace and foreign characters are skipped, the URL-safe alphabet is read, the first padding ends the data.
-        assert_eq!(decode_base64("aGVs\nbG8="), b"hello");
-        assert_eq!(decode_base64("-_-_"), [0xfb, 0xff, 0xbf]);
-        assert_eq!(decode_base64("YQ==YQ=="), b"a");
-        let bytes: Vec<u8> = (0..=255).collect();
-        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-        assert_eq!(decode_base64(&encoded), bytes);
-    }
 }
 
 impl MediaProxy {

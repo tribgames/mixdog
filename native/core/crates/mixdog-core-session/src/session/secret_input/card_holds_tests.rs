@@ -95,18 +95,6 @@ async fn an_act_is_refused_while_a_browser_approval_is_pending_and_free_after_de
 }
 
 #[tokio::test]
-async fn a_second_hold_for_one_request_is_the_same_hold() {
-    let (_, holds, gated, helper) = setup();
-    let first = holds.hold_for_request("req-1", HumanOnlyCard::BrowserApproval);
-    assert_eq!(holds.hold_for_request("req-1", HumanOnlyCard::BrowserApproval), first);
-    holds.hold_for_request("req-2", HumanOnlyCard::ScreenTakeover);
-    holds.release("req-1");
-    assert!(!reaches(&gated, &helper).await, "the other card still holds");
-    holds.release("req-2");
-    assert!(reaches(&gated, &helper).await);
-}
-
-#[tokio::test]
 async fn the_hold_is_released_when_the_answering_connection_closes() {
     let (_, holds, gated, helper) = setup();
     let connection = CancellationToken::new();

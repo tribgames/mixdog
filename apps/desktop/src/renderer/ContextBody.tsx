@@ -111,7 +111,7 @@ function SessionUsageFooter({ usage, compactions }: { usage: unknown; compaction
   // A floor of nothing is no figure, as for the tokens.
   const cost = costFloor && !(statsNumber(totals.costUsd) > 0) ? '—' : statsMoney(totals);
   const figures: [string, string, string | undefined][] = [
-    marked(t('Est. value'), cost, costFloor),
+    marked(t('API value'), cost, costFloor),
     [t('Cache hit rate'), hit, floor && hit !== '—' ? hitRateNote() : undefined],
     marked(t('Input'), statsTokens(totals.input, floor)),
     marked(t('Output'), statsTokens(totals.output, floor)),

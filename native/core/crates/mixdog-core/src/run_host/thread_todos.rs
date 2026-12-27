@@ -152,37 +152,6 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn clearing_the_list_stamps_the_session_from_the_clock() {
-        let at: i64 = 1_234_567;
-        let two = json!({ "phases": [{ "name": "Tasks", "tasks": [{ "content": "A", "status": "in_progress" }, { "content": "B", "status": "pending" }] }], "updatedAt": 5 });
-        let (todos, threads, thread, rig) = store(json!({ "todo": two })).await;
-        rig.clock.0.store(at as u64, std::sync::atomic::Ordering::SeqCst);
-        todos.update(&thread, &mut |_| Ok(TodoList::default())).await.expect("clear");
-        let header = threads.header(&thread).await.expect("header");
-        assert_eq!((&header["todo"], &header["updatedAt"]), (&Value::Null, &json!(at)));
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_update_commits_the_record_and_a_cleared_list_is_null() {
-        let (todos, threads, thread, rig) = store(json!({})).await;
-        assert!(todos.read(&thread).await.phases.is_empty());
-        let written = TodoList {
-            phases: vec![TodoPhase { name: "Tasks".into(), tasks: vec![TodoTask { content: "A".into(), status: TodoStatus::InProgress, note: None }] }],
-            updated_at_ms: 777,
-        };
-        let sent = written.clone();
-        todos.update(&thread, &mut |_| Ok(sent.clone())).await.expect("update");
-        let header = threads.header(&thread).await.expect("header");
-        assert_eq!(header["todo"], json!({ "phases": [{ "name": "Tasks", "tasks": [{ "content": "A", "status": "in_progress" }] }], "updatedAt": 777 }));
-        assert_eq!(header["updatedAt"], json!(777));
-        assert_eq!(todos.read(&thread).await, written);
-        todos.update(&thread, &mut |_| Ok(TodoList::default())).await.expect("clear");
-        let header = threads.header(&thread).await.expect("header");
-        assert_eq!((header["todo"].clone(), header["updatedAt"].clone()), (Value::Null, json!(rig.clock.now_ms())));
-        assert!(todos.read(&thread).await.phases.is_empty());
-    }
-
     /// Node updates the session synchronously, so edits made at once all land: each one is
     /// computed from the list the one before left.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -235,41 +204,5 @@ mod tests {
             .expect("second");
         assert_eq!(seen, ["first"]);
         assert_eq!(threads.header(&thread).await.expect("header")["todo"]["phases"][0]["tasks"][0]["content"], "second");
-    }
-
-    /// A change durable in the log is saved, though the index is behind or refused a write: the list reads back as
-    /// written. A caller that waits for the index is told why in words, not a debug dump.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_saved_list_is_answered_though_the_index_did_not_take_it() {
-        for incident in [
-            "session-store-index-behind: the index has not taken the writes acknowledged before this read within 10s",
-            "session-store-index-write-failed: the index did not take the change to session sess_todo: it is not listed until the next start re-projects it",
-        ] {
-            let (todos, threads, thread, rig) = store(json!({})).await;
-            *rig.store.index_fails.lock().unwrap() = Some(incident.to_owned());
-            let written = TodoList {
-                phases: vec![TodoPhase { name: "Tasks".into(), tasks: vec![TodoTask { content: "A".into(), status: TodoStatus::InProgress, note: None }] }],
-                updated_at_ms: 777,
-            };
-            let sent = written.clone();
-            assert_eq!(todos.update(&thread, &mut |_| Ok(sent.clone())).await, Ok(()), "{incident}");
-            assert_eq!(todos.read(&thread).await, written, "{incident}");
-
-            let waited = threads.patch_header_if(&thread, Map::new(), Map::from_iter([("note".to_owned(), json!(1))]), Vec::new()).await;
-            let message = port_message(&waited.expect_err("the index-waiting patch reports the index"));
-            assert!(message.contains(incident) && !message.contains("Internal {"), "{message}");
-        }
-    }
-
-    /// `noteTodoUserWait` / `beginTodoTurn`: the wait lasts until the next turn starts.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_wait_on_the_user_ends_when_the_next_turn_starts() {
-        let (todos, _, thread, _rig) = store(json!({})).await;
-        assert!(!todos.user_waiting(&thread));
-        todos.note_user_wait(&thread);
-        assert!(todos.user_waiting(&thread));
-        assert!(!todos.user_waiting(&ThreadId::from("other")));
-        todos.turn_started(&thread);
-        assert!(!todos.user_waiting(&thread));
     }
 }

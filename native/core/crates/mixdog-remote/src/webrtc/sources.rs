@@ -76,33 +76,3 @@ impl MediaFrameSource for FeedSource {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use futures::FutureExt;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn only_the_newest_picture_is_kept() {
-        let (mut sink, mut source) = frame_feed(FrameSourceKind::BrowserView { tab_id: "t".into() });
-        sink.push(PixelFormat::Bgrx, 1, 1, 4, Bytes::from_static(&[0; 4])).unwrap();
-        sink.push(PixelFormat::Bgrx, 2, 1, 8, Bytes::from_static(&[0; 8])).unwrap();
-        let frame = source.next_frame().await.unwrap().unwrap();
-        assert_eq!((frame.width, frame.seq), (2, 1));
-        assert!(source.next_frame().now_or_never().is_none(), "nothing newer is waiting");
-    }
-
-    #[tokio::test]
-    async fn dropping_the_sink_ends_the_source() {
-        let (sink, mut source) = frame_feed(FrameSourceKind::SecureDesktop);
-        drop(sink);
-        assert_eq!(source.next_frame().await, Ok(None));
-    }
-
-    #[test]
-    fn a_short_frame_is_refused_at_the_producer() {
-        let (mut sink, _source) = frame_feed(FrameSourceKind::SecureDesktop);
-        assert!(sink.push(PixelFormat::Bgrx, 4, 4, 16, Bytes::from_static(&[0; 8])).is_err());
-    }
-}

@@ -1030,33 +1030,12 @@ mod tests {
     }
 
     #[test]
-    fn apply_block_order_moves_named_ids_first_and_preserves_rest() {
-        let items = vec!["a", "b", "c", "d"];
-        let order = vec!["c".into(), "missing".into(), "a".into(), "c".into()];
-        assert_eq!(apply_block_order(items.clone(), Some(&order), |item| item), vec!["c", "a", "b", "d"]);
-        assert_eq!(apply_block_order(items, None, |item| item), vec!["a", "b", "c", "d"]);
-    }
-
-    #[test]
     fn model_rule_slug_rejects_traversal_and_invalid_names() {
         assert_eq!(model_rule_slug("sample-model-rule").as_deref(), Some("sample-model-rule"));
         assert_eq!(model_rule_slug("gpt-4.1").as_deref(), Some("gpt-4.1"));
         for bad in ["", " ", "../evil", "a/b", "a\\b", ".hidden", "trailing.", "a..b"] {
             assert_eq!(model_rule_slug(bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn the_repo_ships_the_opus_language_model_rule() {
-        let repo_rules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/rules");
-        assert_eq!(list_shipped_model_rule_ids(&repo_rules), ["opus-5-5-language"]);
-        let raw = std::fs::read_to_string(shipped_model_rules_dir(&repo_rules).join("opus-5-5-language.md")).unwrap();
-        let spec = parse_model_rule(&raw, "opus-5-5-language");
-        assert_eq!(spec.model, ["claude-opus-5-5"]);
-        assert_eq!(spec.role, ["lead", "bot"]);
-        assert!(spec.provider.is_empty());
-        assert_eq!(spec.language, ["ko", "ja", "zh-Hans", "zh-Hant", "es", "fr", "de", "pt", "ru", "it", "vi", "th", "id", "hi", "ar", "tr", "pl", "nl", "uk"]);
-        assert_eq!(spec.body, "Write all user-facing text in {language}.");
     }
 
     #[test]

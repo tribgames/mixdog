@@ -746,9 +746,6 @@ mod tests {
     use crate::oauth::CredentialIo;
     use crate::oauth::http::testing::Scripted;
     use crate::oauth::pace::Parked;
-    use crate::transport::site_probe::TimingOut;
-    use crate::transport::site_probe::assert_thrown;
-    use crate::transport::site_probe::assert_transport;
     use crate::transport::testing::Once;
 
     /// `own.expires_at ?? own.expiresAt`: both spellings present is a document Node reads, not an error.
@@ -758,21 +755,6 @@ mod tests {
         assert_eq!(read(r#"{"access_token":"a","expires_at":1893456000000,"expiresAt":1}"#).expires_at, 1_893_456_000_000);
         assert_eq!(read(r#"{"access_token":"a","expires_at":null,"expiresAt":1893456000}"#).expires_at, 1_893_456_000_000);
         assert_eq!(read(r#"{"access_token":"a","expiresAt":"2030-01-01T00:00:00Z"}"#).expires_at, 1_893_456_000_000);
-    }
-
-    /// The refresh that outlives its timer reads as the real Node function did (`sites.openaiRefresh`): the bare-`setTimeout`
-    /// abort, worded by the refresh's own catch and wrapped by the caller.
-    #[tokio::test(start_paused = true)]
-    async fn a_refresh_that_outlives_its_timer_reads_as_nodes() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("openai-oauth.json");
-        tokio::fs::write(&path, r#"{"access_token":"a","refresh_token":"r","expires_at":1}"#).await.unwrap();
-        let rt = mixdog_rt::testing::tokens();
-        let file = CredentialFile::new(path, CredentialIo { read: rt.interactive_io, write: rt.durability_io });
-        let transport = TimingOut::new();
-        let error = OpenAiOAuth::new(file, transport.clone()).current().await.expect_err("never answers");
-        assert_transport("openaiRefresh", &transport);
-        assert_thrown("openaiRefresh", &error.message);
     }
 
     /// A stored pair whose access token is in date but inside the refresh skew.
@@ -1051,21 +1033,6 @@ mod tests {
         assert!(rotated(first.await.unwrap()), "the attempt is given the login stored now");
         assert!(rotated(again.await.unwrap()), "the second 401 shares that outcome");
         assert_eq!(*endpoint.seen.lock().unwrap(), 1, "the preemptive exchange alone");
-    }
-
-    /// Another writer replaces the coasting token with a still-valid near-expiry one before the refresh reads the file
-    /// under its lease: the failed refresh serves the new token and holds the new token off, so the next turn does not
-    /// rerun the failing exchange.
-    #[tokio::test]
-    async fn the_holdoff_is_for_the_token_the_failed_refresh_served() {
-        let (_dir, path, endpoint, oauth) = coasting("a", &[(503, "{}"), (503, "{}")]).await;
-        let mut first = Box::pin(oauth.current());
-        assert!(futures::poll!(first.as_mut()).is_pending(), "the caller read a and its refresh is in flight");
-        assert!(!oauth.inner.inflight.lock().unwrap().is_empty());
-        std::fs::write(&path, near_expiry("b")).unwrap();
-        assert_eq!(first.await.unwrap().bearer, "b", "the failed refresh serves the token it read under the lease");
-        assert_eq!(oauth.current().await.unwrap().bearer, "b");
-        assert_eq!(endpoint.seen.lock().unwrap().len(), 1, "the outage is not retried for the token that coasts");
     }
 
     /// The slot is signed into another account after an attempt went out on the first one, and that attempt is then

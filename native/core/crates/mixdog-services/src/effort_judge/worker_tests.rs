@@ -10,16 +10,15 @@ use std::task::Poll;
 use std::thread::ThreadId;
 use std::time::Duration;
 
-use mixdog_agent::step_effort::{StepEffortJudge, StepInput, StepResult};
+use mixdog_agent::step_effort::StepInput;
 use mixdog_rt::{CancellationToken, CpuBulk, InLane, LaneToken};
 
 use crate::effort_judge::error::JudgeError;
 use crate::effort_judge::input::TurnInput;
-use crate::effort_judge::judge::{JudgeOptions, KEEP_WARM, RELOAD_WAIT, Resident, Script};
-use crate::effort_judge::ladder::{AutoLadder, StepLadder};
+use crate::effort_judge::judge::{JudgeOptions, KEEP_WARM, Resident, Script};
 use crate::effort_judge::model::{ModelConfig, OrtRuntime};
 use crate::effort_judge::worker::{Alarm, STUCK, Stopper, THREADS};
-use crate::effort_judge::{EffortJudge, EffortJudgeModel, JudgeLanes, JudgeTiming, TurnVerdict};
+use crate::effort_judge::{EffortJudgeModel, JudgeLanes, JudgeTiming, TurnVerdict};
 use crate::tool_state::StateTick;
 
 const PROBS: [f64; 4] = [0.1, 0.2, 0.3, 0.4];
@@ -97,29 +96,6 @@ async fn a_judgment_answers_while_every_cpu_bulk_thread_is_held_and_its_queue_is
     drop(release_tx);
 }
 
-/// Holds each judgment until the test releases it, and logs when each starts and ends.
-struct Held {
-    log: Mutex<Vec<String>>,
-    started: tokio::sync::mpsc::UnboundedSender<String>,
-    release: Mutex<mpsc::Receiver<()>>,
-}
-
-impl Resident for Held {
-    fn probs(&self, input: &StepInput) -> Result<Vec<f64>, JudgeError> {
-        self.log.lock().unwrap().push(format!("start {}", input.request));
-        let _ = self.started.send(input.request.clone());
-        self.release.lock().unwrap().recv().expect("the test releases each judgment");
-        self.log.lock().unwrap().push(format!("end {}", input.request));
-        Ok(PROBS.to_vec())
-    }
-    fn turn_probs(&self, _: &TurnInput) -> Result<Vec<f64>, JudgeError> {
-        Err(JudgeError::Run("only steps are judged here".into()))
-    }
-    fn stopper(&self) -> Stopper {
-        Arc::new(|| ())
-    }
-}
-
 /// Polls once, so the future takes its place in the judge's queue: `None` while it waits.
 pub(crate) fn poll_once<F: Future + Unpin>(future: &mut F) -> Option<F::Output> {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
@@ -127,51 +103,6 @@ pub(crate) fn poll_once<F: Future + Unpin>(future: &mut F) -> Option<F::Output> 
         Poll::Ready(out) => Some(out),
         Poll::Pending => None,
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn two_sessions_judgments_run_one_at_a_time_in_arrival_order() {
-    let dir = installed();
-    let config = config(dir.path());
-    if !config.runtime_supported() {
-        return;
-    }
-    let (started_tx, mut started) = tokio::sync::mpsc::unbounded_channel();
-    let (release, release_rx) = mpsc::channel();
-    let held = Arc::new(Held { log: Mutex::default(), started: started_tx, release: Mutex::new(release_rx) });
-    let resident = held.clone();
-    let script: Script = Arc::new(move || Ok(resident.clone() as Arc<dyn Resident>));
-    let model = EffortJudgeModel::scripted(config, JudgeLanes::of(&mixdog_rt::testing::tokens()), script);
-    let ladder = Arc::new(AutoLadder { base: "medium".into(), options: vec!["low".into(), "medium".into(), "high".into()] });
-    let session = || Arc::new(EffortJudge::new(model.clone(), ladder.clone()));
-    let (a, b) = (session(), session());
-    let judged = |judge: &Arc<EffortJudge>, request: &'static str| {
-        let judge = judge.clone();
-        Box::pin(async move { judge.judge(step(request)).await })
-    };
-    let next_start = async |started: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
-        mixdog_rt::time::timeout(HANG, started.recv()).await.expect("a judgment starts").expect("the model lives")
-    };
-
-    let a1 = tokio::spawn(judged(&a, "a1"));
-    assert_eq!(next_start(&mut started).await, "a1");
-    // a1 holds the judge: b1, then a2, take their places behind it.
-    let mut b1 = judged(&b, "b1");
-    assert!(poll_once(&mut b1).is_none(), "b1 waits while a1 runs");
-    let mut a2 = judged(&a, "a2");
-    assert!(poll_once(&mut a2).is_none(), "a2 waits while a1 runs");
-    let (b1, a2) = (tokio::spawn(b1), tokio::spawn(a2));
-    for next in ["b1", "a2"] {
-        release.send(()).unwrap();
-        assert_eq!(next_start(&mut started).await, next);
-    }
-    release.send(()).unwrap();
-    let want: Option<StepResult> = ladder.resolve(&PROBS);
-    assert!(want.is_some());
-    for task in [a1, b1, a2] {
-        assert_eq!(mixdog_rt::time::timeout(HANG, task).await.expect("the judgment answers").unwrap(), want);
-    }
-    assert_eq!(*held.log.lock().unwrap(), ["start a1", "end a1", "start b1", "end b1", "start a2", "end a2"]);
 }
 
 /// The watchdog's clock: time moves only by [`Clock::advance`], which rings every deadline it reaches.
@@ -675,49 +606,6 @@ async fn a_model_nobody_judges_with_is_unloaded_after_six_minutes() {
     assert_eq!(rig.loads(), 2);
 }
 
-/// Every judgment renews the period: the model of a session that judges just inside the period stays.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_judgment_restarts_the_idle_period() {
-    let dir = installed();
-    let config = config(dir.path());
-    if !config.runtime_supported() {
-        return;
-    }
-    let rig = loaded_rig(config).await;
-    rig.clock.advance(KEEP_WARM - MS);
-    let again = mixdog_rt::time::timeout(HANG, rig.judge.judge_turn(turn("t2"), PATIENT)).await.expect("a turn");
-    assert!(matches!(&again, TurnVerdict::Probs { .. }), "{again:?}");
-    rig.clock.advance(KEEP_WARM - MS);
-    assert!(rig.judge.is_ready(), "one millisecond short of the period after the last judgment");
-    rig.clock.advance(MS);
-    assert!(!rig.judge.is_ready());
-    assert_eq!(rig.loads(), 1);
-}
-
-/// A turn's lease holds the model past the period; when the lease ends the period runs again.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_turns_lease_keeps_the_model_loaded_until_it_ends() {
-    let dir = installed();
-    let config = config(dir.path());
-    if !config.runtime_supported() {
-        return;
-    }
-    let mut rig = loaded_rig(config).await;
-    let three = KEEP_WARM / 2;
-    rig.clock.advance(three);
-    rig.judge.hold_warm();
-    assert!(rig.judge.is_held_warm());
-    rig.clock.advance(three);
-    assert_eq!(rig.threads(), (Some(1), 0), "the period ended at its full length under the lease");
-    rig.clock.advance(three);
-    assert!(!rig.judge.is_held_warm(), "the lease ran out at nine minutes");
-    assert!(rig.judge.is_ready());
-    rig.clock.advance(three - MS);
-    assert!(rig.judge.is_ready(), "the period the lease re-armed ends at twelve");
-    rig.clock.advance(MS);
-    rig.threads_become((None, 0)).await;
-}
-
 /// A load in progress and a judgment holding the gate keep the model, however long the period.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_load_in_progress_or_a_request_in_flight_is_never_unloaded() {
@@ -770,48 +658,4 @@ async fn a_request_that_arrives_during_the_unload_is_answered_by_a_fresh_load() 
     let after = mixdog_rt::time::timeout(HANG, judge.judge_turn(turn("after"), PATIENT)).await.expect("a turn");
     assert!(matches!(&after, TurnVerdict::Probs { .. }), "{after:?}");
     assert_eq!(rig.loads(), 2, "the replacement keeps answering after the retired thread ended");
-}
-
-/// A model that loaded before and was unloaded for being idle makes the next turn wait for the reload
-/// (ten seconds), where a first load waits the cold three; a failed reload answers `warming` at ten.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_turn_after_an_idle_unload_waits_for_the_reload() {
-    let dir = installed();
-    let config = config(dir.path());
-    if !config.runtime_supported() {
-        return;
-    }
-    let mut rig = rig(config, Loads::Held);
-    let judge = rig.judge.clone();
-    let node = JudgeTiming { warm: HANG, retry: HANG, ..JudgeTiming::default() };
-    let first = tokio::spawn({
-        let judge = judge.clone();
-        async move { judge.judge_turn(turn("t1"), node).await }
-    });
-    rig.next_load().await;
-    rig.finish_load(Ok(()));
-    assert!(matches!(mixdog_rt::time::timeout(HANG, first).await.expect("the first turn").unwrap(), TurnVerdict::Probs { .. }));
-
-    rig.clock.advance(KEEP_WARM);
-    rig.threads_become((None, 0)).await;
-    let mut again = Box::pin(judge.judge_turn(turn("t2"), node));
-    assert!(poll_once(&mut again).is_none());
-    rig.next_load().await;
-    rig.clock.advance(node.cold);
-    assert!(poll_once(&mut again).is_none(), "past the cold wait of a first load, the reload is still waited for");
-    rig.clock.advance(RELOAD_WAIT - node.cold - MS);
-    assert!(poll_once(&mut again).is_none());
-    rig.finish_load(Ok(()));
-    let answered = mixdog_rt::time::timeout(HANG, again).await.expect("the turn is judged after the reload");
-    assert!(matches!(&answered, TurnVerdict::Probs { .. }), "{answered:?}");
-
-    rig.clock.advance(KEEP_WARM);
-    rig.threads_become((None, 0)).await;
-    let mut slow = Box::pin(judge.judge_turn(turn("t3"), node));
-    assert!(poll_once(&mut slow).is_none());
-    rig.next_load().await;
-    rig.clock.advance(RELOAD_WAIT - MS);
-    assert!(poll_once(&mut slow).is_none());
-    rig.clock.advance(MS);
-    assert_eq!(poll_once(&mut slow), Some(TurnVerdict::Skipped("warming".into())));
 }

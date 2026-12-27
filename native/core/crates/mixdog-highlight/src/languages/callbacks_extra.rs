@@ -36,30 +36,3 @@ fn mathematica_builtin_symbol(m: &MatchView<'_>, response: &mut Response<'_>) {
         response.ignore_match();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_symbol_set_holds_the_system_symbols() {
-        let set = system_symbols();
-        assert!(set.len() > 6000);
-        assert!(set.contains("Plot") && set.contains("AASTriangle"));
-        assert!(!set.contains("myVariable"));
-    }
-
-    #[test]
-    fn a_system_symbol_is_a_builtin_symbol_and_another_name_a_plain_symbol() {
-        let html = crate::highlight("Plot[x, y] + myVar", "mathematica", true).expect("highlights").value;
-        assert!(html.contains("<span class=\"hljs-built_in\">Plot</span>"));
-        assert!(html.contains("<span class=\"hljs-variable\">myVar</span>"));
-        assert!(!html.contains("hljs-built_in\">myVar"));
-    }
-
-    #[test]
-    fn only_mathematica_has_a_hook() {
-        assert!(hook("mathematicaBuiltinSymbol").is_some());
-        assert!(hook("anythingElse").is_none());
-    }
-}

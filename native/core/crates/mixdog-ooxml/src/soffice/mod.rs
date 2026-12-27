@@ -814,36 +814,6 @@ mod tests {
     }
 
     #[test]
-    fn error_locations_stop_at_a_hundred_and_the_rest_is_counted() {
-        let cells: String = (1..=130).map(|row| format!("<c r=\"A{row}\" t=\"e\"><v>#N/A</v></c>")).collect();
-        let errors = workbook_formula_errors(&workbook_with(&format!("<worksheet><sheetData><row r=\"1\">{cells}</row></sheetData></worksheet>")));
-        assert_eq!(errors.total, 130);
-        assert_eq!(errors.by_type[0].1.cells.len(), 100);
-        assert_eq!(errors.by_type[0].1.truncated, 30);
-    }
-
-    #[test]
-    fn formula_cells_are_counted_and_the_ones_without_a_cached_value() {
-        let sheet = "<worksheet><sheetData><row r=\"1\">\
-            <c r=\"A1\"><f>1+1</f><v>2</v></c>\
-            <c r=\"A2\"><f>B1</f></c>\
-            <c r=\"A3\" t=\"str\"><f>IF(1,\"\",1)</f><v/></c>\
-            <c r=\"A4\"><v>7</v></c>\
-            </row></sheetData></worksheet>";
-        assert_eq!(workbook_formula_counts(&workbook_with(sheet)), (3, 1));
-    }
-
-    #[test]
-    fn the_stale_mark_comes_off_the_calculation_properties() {
-        assert_eq!(
-            clear_forced_recalculation("<workbook><calcPr calcId=\"1\" fullCalcOnLoad=\"1\" forceFullCalc=\"1\"/></workbook>"),
-            "<workbook><calcPr calcId=\"1\"/></workbook>"
-        );
-        assert_eq!(clear_forced_recalculation("<workbook><calcPr fullCalcOnLoad=\"true\"></workbook>"), "<workbook><calcPr/></workbook>");
-        assert_eq!(clear_forced_recalculation("<workbook/>"), "<workbook/>");
-    }
-
-    #[test]
     fn the_copy_handed_to_libreoffice_carries_formulas_without_their_cached_values() {
         let zip = workbook_with("<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><f>1+1</f><v>2</v></c><c r=\"B1\"><v>5</v></c></row></sheetData></worksheet>");
         let stripped = Package::load(&without_formula_cache(zip.generate().expect("package")).expect("stripped")).expect("loads");

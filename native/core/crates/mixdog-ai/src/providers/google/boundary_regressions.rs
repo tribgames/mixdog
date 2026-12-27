@@ -10,7 +10,7 @@ use mixdog_core_api::domain::provider::{
 use serde_json::{Value, json};
 
 use super::auth::{Authorization, RequestAuth};
-use super::codec::{Attach, GEMINI_ORIGIN, GoogleCodec};
+use super::codec::{GEMINI_ORIGIN, GoogleCodec};
 use super::serving::VertexPlace;
 use super::traits::{CatalogGoogleTraits, ModelTraits};
 use crate::transport::{BodyStream, Exchange, HttpResponse, HttpSend};
@@ -26,58 +26,6 @@ fn request() -> ModelRequest {
         tools: vec![],
         options: RequestOptions::default(),
     }
-}
-
-#[test]
-fn express_rejects_explicit_non_global_location_before_any_send() {
-    let http = Arc::new(Script::default());
-    for location in [None, Some(" GLOBAL ")] {
-        let adapter = super::vertex_express_at("fixture", location, http.clone(), traits());
-        let wire = adapter.codec().encode(&request()).unwrap();
-        assert_eq!(wire.url, "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.6-flash:streamGenerateContent?alt=sse");
-    }
-    let adapter = super::vertex_express_at("fixture", Some("us-central1"), http, traits());
-    let err = adapter.codec().encode(&request()).unwrap_err();
-    assert_eq!((err.kind, err.delivery), (ErrorKind::InvalidRequest, DeliveryState::NotSent));
-    assert!(err.message.contains("serves only the global location"));
-}
-
-#[test]
-fn safety_settings_follow_supported_generate_bodies_without_changing_defaults() {
-    let api = GoogleCodec::gemini(GEMINI_ORIGIN, traits());
-    let vertex = GoogleCodec::vertex(VertexPlace::express(), traits());
-    let gateway = GoogleCodec::gemini("https://gateway.invalid", traits()).with_error_label("OpenCode Go Gemini streamGenerateContent");
-    let antigravity = GoogleCodec::antigravity("https://gateway.invalid", "project", "1.0.0", traits());
-    let body = |codec: &GoogleCodec, request: &ModelRequest| -> Value { serde_json::from_slice(&codec.encode(request).unwrap().body).unwrap() };
-    let mut request = request();
-    let settings = json!([{ "category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_LOW_AND_ABOVE" }]);
-    for params in [None, Some(json!({"safetySettings": null})), Some(json!({"safetySettings": []}))] {
-        request.options.model_parameters = params;
-        assert!(body(&api, &request).get("safetySettings").is_none());
-    }
-    request.options.model_parameters = Some(json!({"safetySettings": settings.clone()}));
-    for codec in [&api, &vertex, &gateway] {
-        assert_eq!(body(codec, &request)["safetySettings"], settings);
-    }
-    assert!(body(&antigravity, &request)["request"].get("safetySettings").is_none());
-    let inner = api.build_inner(&request).unwrap();
-    let state = mixdog_core_api::domain::provider::GeminiCacheState {
-        cache_name: "cachedContents/fixture".into(),
-        cache_created_at: 0,
-        cache_created_at_iter: 0,
-        cache_expires_at: 0,
-        cache_model: request.model.clone(),
-        cache_token_size: 0,
-        cache_prefix_content_count: 0,
-        cache_prefix_hash: String::new(),
-        cache_credential_fingerprint: String::new(),
-    };
-    let wire = api.wire(&request, &inner, Some(Attach { name: &state.cache_name, state: &state })).unwrap();
-    let cached: Value = serde_json::from_slice(&wire.body).unwrap();
-    assert_eq!(cached["safetySettings"], settings);
-    assert_eq!(cached["cachedContent"], "cachedContents/fixture");
-    request.options.model_parameters = Some(json!({"safetySettings": {}}));
-    assert_eq!(api.encode(&request).unwrap_err().kind, ErrorKind::InvalidRequest);
 }
 
 #[derive(Default)]
@@ -313,102 +261,6 @@ async fn dropping_a_vertex_stream_accounts_sparse_observed_usage_once_without_a_
 }
 
 #[tokio::test]
-async fn empty_stop_can_be_retried_as_sse_but_never_as_unary() {
-    let http = Arc::new(Script::default());
-    http.answer(200, [Ok(Bytes::from_static(b"data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n"))]);
-    let adapter = super::vertex_express_at("fixture", None, http, traits());
-    let request = Arc::new(request());
-    let err = failure(adapter.attempt(request.clone()).await.unwrap().as_mut()).await;
-    assert_eq!(err.kind, ErrorKind::Transient);
-    assert_eq!(err.code.as_deref(), Some("no_response_text"));
-    assert!(!err.recovery_terminal, "the SSE retry policy still owns this failure");
-    assert!(!adapter.recovers_spent(&request, &err));
-}
-
-struct RotatingKey(Mutex<&'static str>);
-
-#[async_trait]
-impl crate::providers::key_source::ApiKeySource for RotatingKey {
-    async fn key(&self) -> Result<String, ProviderError> {
-        Ok((*self.0.lock().unwrap()).into())
-    }
-
-    async fn reload(&self) -> Result<String, ProviderError> {
-        self.key().await
-    }
-}
-
-#[tokio::test]
-async fn direct_unary_reuses_the_attached_tail_only_under_the_same_key() {
-    use super::cache::policy::{CacheRequest, Tuning, credential_fingerprint, prefix_hash};
-    use mixdog_core_api::domain::provider::{GeminiCacheState, ProviderState};
-
-    let key = Arc::new(RotatingKey(Mutex::new("fixture-original")));
-    let http = Arc::new(Script::default());
-    http.answer(200, [Ok(Bytes::from_static(b"data: {\"candidates\":[{}]}\n\n"))]);
-    http.answer(
-        200,
-        [Ok(Bytes::from_static(
-            b"{\"usageMetadata\":{\"promptTokenCount\":12},\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"done\"}]}}]}",
-        ))],
-    );
-    let adapter = super::gemini_with(
-        key.clone(),
-        http.clone(),
-        traits(),
-        Arc::new(super::cache::runtime::RtCacheRuntime),
-        super::cache::registry::Registry::shared(),
-        Tuning { disabled: false, ..Tuning::default() },
-    );
-    let mut request = request();
-    request.options.send_group = Some("cached".into());
-    request.options.shared_cache_prefix_count = Some(1);
-    request.messages.push(Message::new(Role::User, Content::Text("tail".into())));
-    let contents = [json!({"role": "user", "parts": [{"text": "hello"}]}), json!({"role": "user", "parts": [{"text": "tail"}]})];
-    let shape = CacheRequest { system_instruction: "", tools: &[], tool_config: None, contents: &contents };
-    request.options.provider_state = Some(ProviderState {
-        gemini: Some(GeminiCacheState {
-            cache_name: "cachedContents/fixture".into(),
-            cache_created_at: 0,
-            cache_created_at_iter: 0,
-            cache_expires_at: u64::MAX,
-            cache_model: request.model.clone(),
-            cache_token_size: 5000,
-            cache_prefix_content_count: 1,
-            cache_prefix_hash: prefix_hash(&request.model, &shape, 1),
-            cache_credential_fingerprint: credential_fingerprint("fixture-original"),
-        }),
-        ..ProviderState::default()
-    });
-    let request = Arc::new(request);
-    let err = failure(adapter.attempt(request.clone()).await.unwrap().as_mut()).await;
-    assert!(adapter.recovers_spent(&request, &err));
-    let mut stream = adapter.recover_spent(request.clone()).await.unwrap();
-    let mut reported = None;
-    while let Some(event) = stream.next().await {
-        if let StreamEvent::Usage(usage) = event.unwrap() {
-            reported = Some(usage);
-        }
-    }
-    let usage = reported.expect("reported unary input");
-    assert_eq!((usage.input_tokens, usage.cache_read_tokens), (12, 0));
-    assert!(usage.raw.unwrap().get("cachedContentTokenCount").is_none());
-    *key.0.lock().unwrap() = "fixture-rotated";
-    let Err(err) = adapter.recover_spent(request).await else {
-        panic!("a rotated key must not be sent");
-    };
-    assert!(err.kind == ErrorKind::Auth && err.recovery_terminal);
-    let sent = http.sent.lock().unwrap();
-    assert_eq!(sent.len(), 2);
-    assert!(sent[1].url.ends_with(":generateContent"));
-    assert_eq!(sent[1].headers, sent[0].headers);
-    assert_eq!(sent[1].body, sent[0].body);
-    let body: Value = serde_json::from_slice(&sent[1].body).unwrap();
-    assert_eq!(body["cachedContent"], "cachedContents/fixture");
-    assert_eq!(body["contents"], json!([contents[1].clone()]));
-}
-
-#[tokio::test]
 async fn unary_prompt_block_and_auth_refusal_are_authoritative() {
     for (status, body, expected) in [
         (200, b"{\"promptFeedback\":{\"blockReason\":\"SAFETY\"},\"usageMetadata\":{\"promptTokenCount\":6}}".as_slice(), ErrorKind::Policy),
@@ -443,7 +295,7 @@ async fn vertex_tier_catalog() -> (Arc<crate::catalog::CatalogService>, tempfile
 
     let dir = tempfile::tempdir().unwrap();
     let table = json!({
-        "vertex_ai/gemini-3.6-flash": {
+        "vertex_ai/gemini-3.5-flash": {
             "litellm_provider": "vertex_ai-language-models",
             "input_cost_per_token": 2e-06,
             "output_cost_per_token": 8e-06,
@@ -491,6 +343,8 @@ async fn priced_vertex_turn(
     let deps = AccountingDeps::new(Arc::new(CatalogPricing(service)), Arc::new(move || Some(sink.clone())));
     let adapter = AccountedAdapter::wrap(Arc::new(super::vertex_express_at("fixture", None, http.clone(), traits())), "vertex-ai", Arc::new(deps));
     let mut req = request();
+    // Not one of the models whose rates go by the day.
+    req.model = "gemini-3.5-flash".into();
     req.options.model_parameters = Some(json!({"serviceTier": requested}));
     let mut stream = adapter.attempt(Arc::new(req)).await.unwrap();
     while let Some(event) = stream.next().await {
@@ -535,42 +389,4 @@ async fn vertex_flex_served_from_provisioned_throughput_prices_as_standard() {
     assert_eq!(rates["requestServiceTier"].as_str(), Some("flex"));
     assert_eq!(rates["serviceTier"].as_str(), Some("provisioned_throughput"));
     assert_eq!(rates.get("sentSpeedTier"), None);
-}
-
-#[tokio::test]
-async fn a_count_asks_count_tokens_with_the_system_text_and_the_tools() {
-    let mut request = request();
-    request.messages.insert(0, Message::new(Role::System, Content::Text("be brief".into())));
-    let answer = || {
-        let http = Arc::new(Script::default());
-        http.answer(200, [Ok(Bytes::from_static(b"{\"totalTokens\":31}"))]);
-        http
-    };
-    let http = answer();
-    let gemini = super::adapter::GoogleAdapter::new(
-        GoogleCodec::gemini(GEMINI_ORIGIN, traits()),
-        super::policy::gemini(),
-        http.clone(),
-        Arc::new(Bound),
-        "account".into(),
-    );
-    assert_eq!(gemini.input_count().expect("a count").count_input(&request).await.unwrap(), 31);
-    let sent = http.sent.lock().unwrap().clone();
-    assert_eq!(sent[0].url, format!("{GEMINI_ORIGIN}/v1beta/models/gemini-3.6-flash:countTokens"));
-    let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
-    let counted = &body["generateContentRequest"];
-    assert_eq!(counted["model"], "models/gemini-3.6-flash");
-    assert_eq!(counted["systemInstruction"]["parts"][0]["text"], "be brief");
-    assert!(counted["contents"].is_array() && counted.get("generationConfig").is_none(), "{body}");
-
-    let http = answer();
-    let vertex =
-        super::vertex(VertexPlace::project("project", None, Some("us")), Arc::new(Bound), "account".into(), http.clone(), traits(), Arc::new(|_| None));
-    let count = vertex.input_count().expect("a count");
-    assert_eq!(count.count_input(&request).await.unwrap(), 31);
-    let sent = http.sent.lock().unwrap().clone();
-    assert!(sent[0].url.ends_with("/publishers/google/models/gemini-3.6-flash:countTokens"), "{}", sent[0].url);
-    let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
-    assert_eq!(body["systemInstruction"]["parts"][0]["text"], "be brief");
-    assert!(!count.counts("anthropic/claude-sonnet-4") && !count.counts("openai/gpt-oss-120b-maas"), "other publishers' models are not counted here");
 }

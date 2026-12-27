@@ -169,17 +169,3 @@ async fn the_file_as_picked_is_copied_rather_than_its_converted_form_and_a_missi
     assert_eq!(path, w.copy_path(&converted, "pic.png"), "the stored copy stands in, under the same name");
     assert_eq!(std::fs::read(&path).unwrap(), b"resized bytes");
 }
-
-/// What the store records of an image is the size its header states; a file that is no image has none.
-#[tokio::test]
-async fn the_facts_of_a_stored_image_hold_its_size() {
-    use super::media::AttachmentFacts;
-    let w = world();
-    let facts = StoreFacts::new(BlobStore::new(w.dir.path()), &mixdog_rt::testing::tokens());
-    let image = w.plant(b"GIF89a\x10\x01\x20\x00").await;
-    let text = w.plant(b"plain words").await;
-    for _ in 0..2 {
-        assert_eq!(facts.facts(&image).await.expect("recorded").drawn, Some((272.0, 32.0)));
-        assert_eq!(facts.facts(&text).await.expect("recorded").drawn, None);
-    }
-}

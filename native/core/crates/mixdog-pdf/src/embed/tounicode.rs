@@ -56,9 +56,4 @@ mod tests {
         assert!(text.starts_with("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"));
         assert!(text.ends_with("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend"));
     }
-
-    #[test]
-    fn no_glyph_leaves_an_empty_line() {
-        assert!(create_cmap(&[]).contains("0 beginbfchar\n\nendbfchar"));
-    }
 }

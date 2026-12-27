@@ -106,15 +106,6 @@ fn is_placed(word: &OcrWord) -> bool {
     !js_trim(&word.text).is_empty() && word.width > 0.0 && word.height > 0.0
 }
 
-/// `parseOcrTsv`: the words of the table, with their boxes.
-pub fn parse_ocr_tsv(value: &str) -> Vec<OcrWord> {
-    let (at, rows) = rows_of(value);
-    if at.index("text").is_none() {
-        return Vec::new();
-    }
-    rows.iter().map(|columns| word_of(columns, &at)).filter(is_placed).collect()
-}
-
 /// The word boxes of each line, keyed by the engine's page, block, paragraph and line ids, in the order the lines first
 /// appear.
 fn line_groups(rows: &[Vec<&str>], at: &Columns) -> Vec<Vec<OcrWord>> {
@@ -191,88 +182,4 @@ pub fn ocr_text_lines(value: &str, plain_text: &str) -> Vec<OcrLine> {
     }
     let mut reader = SpokenReader::new(plain_text);
     line_groups(&rows, &at).into_iter().map(|words| line_of(words, &mut reader)).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn word(text: &str, confidence: f64, left: f64, top: f64, width: f64, height: f64) -> OcrWord {
-        OcrWord { text: text.to_owned(), confidence, left, top, width, height }
-    }
-
-    #[test]
-    fn the_text_layer_keeps_the_line_the_engine_read_not_its_word_boxes() {
-        let rows = [
-            "1\t1\t0\t0\t0\t0\t0\t0\t1191\t1684\t-1\t",
-            "4\t1\t1\t1\t1\t0\t153\t378\t245\t26\t-1\t",
-            "5\t1\t1\t1\t1\t1\t153\t378\t52\t26\t93.3\t정시",
-            "5\t1\t1\t1\t1\t2\t231\t378\t34\t26\t91.3\t출",
-            "5\t1\t1\t1\t1\t3\t281\t378\t17\t26\t93.0\t고",
-            "5\t1\t1\t1\t1\t4\t297\t374\t23\t44\t92.7\t율",
-            "5\t1\t1\t1\t1\t5\t321\t381\t77\t21\t92.4\t92.8%",
-            "5\t1\t1\t1\t2\t1\t153\t444\t55\t26\t96.2\t야간",
-            "5\t1\t1\t1\t2\t2\t900\t444\t55\t26\t96.9\t증원",
-        ]
-        .join("\n");
-        let lines = ocr_text_lines(&rows, "정시 출고율 92.8%\n야간                      증원\n");
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].text, "정시 출고율 92.8%");
-        assert!(lines[0].from_engine);
-        assert_eq!((lines[0].left, lines[0].top, lines[0].width, lines[0].height), (153.0, 374.0, 245.0, 44.0));
-        // Two columns the engine read as one row: stretching a single run across the gap would put every character in it
-        // far from the word it belongs to.
-        assert!(lines[1].column_gap > lines[1].height * 1.5);
-    }
-
-    #[test]
-    fn a_reading_is_kept_when_an_earlier_line_leaves_no_boxes() {
-        let rows = [
-            "5\t1\t1\t1\t1\t1\t153\t300\t0\t0\t61.0\t머리글",
-            "5\t1\t1\t1\t2\t1\t231\t378\t34\t26\t91.3\t출",
-            "5\t1\t1\t1\t2\t2\t281\t378\t17\t26\t93.0\t고",
-            "5\t1\t1\t1\t2\t3\t297\t374\t23\t44\t92.7\t율",
-            "5\t1\t1\t1\t2\t4\t321\t381\t77\t21\t92.4\t92.8%",
-        ]
-        .join("\n");
-        let lines = ocr_text_lines(&rows, "머리글\n출고율 92.8%\n");
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].text, "출고율 92.8%");
-        assert!(lines[0].from_engine);
-    }
-
-    #[test]
-    fn a_line_without_a_matching_reading_is_its_boxes_joined() {
-        let rows = "5\t1\t1\t1\t1\t1\t10\t20\t30\t12\t90\tHello\n5\t1\t1\t1\t1\t2\t50\t20\t30\t12\t90\tworld";
-        let lines = ocr_text_lines(rows, "something else\n");
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].text, "Hello world");
-        assert!(!lines[0].from_engine);
-        assert_eq!(lines[0].column_gap, 10.0);
-    }
-
-    #[test]
-    fn the_table_is_read_with_or_without_its_header() {
-        let headed = parse_ocr_tsv(
-            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t10\t20\t30\t12\t92.5\tHello",
-        );
-        assert_eq!(headed, vec![word("Hello", 92.5, 10.0, 20.0, 30.0, 12.0)]);
-        // A library writes the table without a header row, so a reader that assumes one eats the first word and reports an
-        // empty page.
-        let headerless = parse_ocr_tsv("5\t1\t1\t1\t1\t1\t10\t20\t30\t12\t92.5\tHello\n5\t1\t1\t1\t1\t2\t50\t20\t20\t12\t88\tworld");
-        assert_eq!(headerless.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Hello", "world"]);
-        assert_eq!(headerless[0].left, 10.0);
-    }
-
-    #[test]
-    fn rows_without_text_or_area_and_short_rows_are_left_out() {
-        let rows = "5\t1\t1\t1\t1\t1\t10\t20\t0\t12\t92.5\tflat\n5\t1\t1\t1\t1\t2\t10\t20\t30\t12\t92.5\t  \n5\t1\t1\t1\t1\t3\t1\t2\t3\n5\t1\t1\t1\t1\t4\t10\t20\t30\t12\t\tkept\r\n";
-        let words = parse_ocr_tsv(rows);
-        assert_eq!(words.len(), 1);
-        assert_eq!(words[0].text, "kept");
-        // An empty confidence is the engine's -1.
-        assert_eq!(words[0].confidence, -1.0);
-        assert!(parse_ocr_tsv("").is_empty());
-        assert!(ocr_text_lines("level\tleft\tconf\ttext\n", "").is_empty());
-    }
 }

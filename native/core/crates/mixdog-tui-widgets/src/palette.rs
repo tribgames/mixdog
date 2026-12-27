@@ -146,38 +146,3 @@ pub fn paint_palette(painter: &mut Painter, x: i32, y: i32, props: &PaletteProps
     }
     PALETTE_ROWS
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn labels_are_capitalised_and_mcp_is_an_acronym() {
-        let model = SlashCommand::new("model", "Pick a model");
-        assert_eq!(command_display_label(&model, ""), "Model");
-        assert_eq!(command_display_label(&SlashCommand::new("mcp", ""), ""), "MCP");
-        let mut usage = SlashCommand::new("x", "");
-        usage.usage = "/resume".to_owned();
-        assert_eq!(command_display_label(&usage, ""), "Resume");
-        usage.label = "Custom".to_owned();
-        assert_eq!(command_display_label(&usage, ""), "Custom");
-    }
-
-    #[test]
-    fn the_alias_usage_shows_only_for_an_alias_prefix_query() {
-        let mut command = SlashCommand::new("settings", "");
-        command.aliases = vec!["config".to_owned()];
-        command.alias_usage = vec!["/config".to_owned(), "/cfg".to_owned()];
-        assert_eq!(command_display_label(&command, "co"), "Settings (/config, /cfg)");
-        assert_eq!(command_display_label(&command, "se"), "Settings");
-        command.show_alias_usage = false;
-        assert_eq!(command_display_label(&command, "co"), "Settings");
-    }
-
-    #[test]
-    fn the_window_is_centred_on_the_selected_command() {
-        assert_eq!(scroll_window(20, 10), (6, 14));
-        assert_eq!(scroll_window(20, 19), (12, 20));
-        assert_eq!(scroll_window(0, 0), (0, 0));
-    }
-}

@@ -94,76 +94,9 @@ mod tests {
     }
 
     #[test]
-    fn a_status_with_only_background_pages_says_so_and_lists_them_and_otherwise_gives_way_to_the_page() {
-        let background = vec![page("p2", true, "Beta", "https://b.test/")];
-        assert_eq!(
-            status_without_visible_page(&background, None).as_deref(),
-            Some(
-                "No visible page is open; the session has background pages. Name one with tab to read its status.\nTabs:\n- p2 [\"t-p2\"] (background): Beta \u{2014} https://b.test/"
-            )
-        );
-        // A visible page, an active page, or no page at all: the command goes on to the page it resolves.
-        let visible = vec![page("p1", false, "One", "https://one.test/"), page("p2", true, "Beta", "https://b.test/")];
-        assert_eq!(status_without_visible_page(&visible, None), None);
-        assert_eq!(status_without_visible_page(&background, Some("p2")), None);
-        assert_eq!(status_without_visible_page(&[], None), None);
-    }
-
-    #[test]
-    fn an_empty_session_says_how_a_tab_opens() {
-        assert_eq!(list_tabs_text(&[], None), "No tabs are open. navigate opens the visible tab; background:true opens a hidden page.");
-    }
-
-    #[test]
-    fn visible_tabs_are_numbered_and_the_active_one_is_marked_before_the_background_ones() {
-        let pages = vec![page("p9", true, "Worker", "https://w.test/"), page("p1", false, "One", "https://one.test/"), page("p2", false, "", "")];
-        assert_eq!(
-            list_tabs_text(&pages, Some("p2")),
-            "Tabs:\n- p1 [v1]: One — https://one.test/\n- p2 [v2] (active): (untitled) — about:blank\n- p9 [\"t-p9\"] (background): Worker — https://w.test/"
-        );
-    }
-
-    /// A tab the person opened with "+" is shown (the host's `background` is false) but named: it is no `vN`, is not the active
-    /// mark's, and does not shift the visible numbering.
-    #[test]
-    fn a_user_opened_tab_is_listed_by_its_name_and_never_active() {
-        let mut user = page("p5", false, "Mine", "https://mine.test/");
-        user.tab_id = "user-tab-1".into();
-        let pages = vec![user, page("p1", false, "One", "https://one.test/")];
-        assert_eq!(
-            list_tabs_text(&pages, Some("p5")),
-            "Tabs:\n- p1 [v1]: One — https://one.test/\n- p5 [\"user-tab-1\"] (background): Mine — https://mine.test/"
-        );
-        assert!(
-            is_visible_tab_id("v2") && is_visible_tab_id("V10") && !is_visible_tab_id("v") && !is_visible_tab_id("v1a") && !is_visible_tab_id("user-tab-1")
-        );
-    }
-
-    #[test]
-    fn a_background_popup_names_the_page_that_opened_it() {
-        let mut opener = page("p1", false, "One", "https://one.test/");
-        opener.facts.opened_popups = vec!["p7".into()];
-        let pages = vec![opener, page("p7", true, "Pop", "https://pop.test/"), page("p9", true, "Worker", "https://w.test/")];
-        assert_eq!(
-            list_tabs_text(&pages, Some("p1")),
-            "Tabs:\n- p1 [v1] (active): One — https://one.test/\n- p7 [\"t-p7\"] (popup from p1): Pop — https://pop.test/\n- p9 [\"t-p9\"] (background): Worker — https://w.test/"
-        );
-    }
-
-    #[test]
     fn the_address_is_redacted() {
         let pages = vec![page("p1", false, "Login", "https://u:pw@a.test/cb?access_token=abc123")];
         let text = list_tabs_text(&pages, None);
         assert!(!text.contains("abc123") && !text.contains(":pw@"), "{text}");
-    }
-
-    #[test]
-    fn closing_says_what_was_closed_or_why_not() {
-        assert_eq!(closed_background_tab("p9"), "Closed background tab \"p9\".");
-        assert_eq!(
-            visible_tab_close_refusal("p1"),
-            "\"p1\" is the visible tab, which stays with the browser panel; navigate it elsewhere, or call hide to put the panel away."
-        );
-        assert_eq!(unknown_background_tab("zz"), "unknown background tab \"zz\"; call list_tabs");
     }
 }

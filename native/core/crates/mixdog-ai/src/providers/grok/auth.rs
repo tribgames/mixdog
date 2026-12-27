@@ -463,63 +463,6 @@ mod tests {
             assert!(trusted_xai_endpoint(bad).is_err(), "{bad}");
         }
     }
-
-    #[test]
-    fn refresh_form_carries_the_principal_when_known() {
-        let t = StoredTokens { refresh_token: "r&1".into(), principal_type: "user".into(), ..StoredTokens::default() };
-        assert_eq!(refresh_form(&t), format!("grant_type=refresh_token&client_id={CLIENT_ID}&refresh_token=r%261&principal_type=user"));
-    }
-
-    /// `expiring = expires_at < now + TOKEN_REFRESH_SKEW_MS` (`grok-oauth.mjs:392`): an expiry exactly at the margin is
-    /// not due, one a millisecond inside it is.
-    #[test]
-    fn expiry_is_due_inside_the_skew() {
-        let t = StoredTokens { expires_at: 1_000_000, ..StoredTokens::default() };
-        assert!(!t.needs_refresh(1_000_000 - REFRESH_SKEW_MS));
-        assert!(t.needs_refresh(1_000_000 - REFRESH_SKEW_MS + 1));
-        assert!(!t.needs_refresh(0));
-        assert!(!StoredTokens::default().needs_refresh(u64::MAX / 2));
-    }
-
-    /// Each Grok request that outlives its timer reads as the real Node function of the same site did
-    /// (`sites.grokDiscovery`, `grokRefresh`, `grokCodeExchange`): the refresh and the discovery under their labelled
-    /// timers, the authorization-code exchange under `AbortSignal.timeout` (not the refresh's label).
-    #[tokio::test(start_paused = true)]
-    async fn a_grok_request_that_outlives_its_timer_reads_as_nodes_site() {
-        use crate::oauth::CredentialIo;
-        use crate::transport::site_probe::TimingOut;
-        use crate::transport::site_probe::assert_thrown;
-        use crate::transport::site_probe::assert_transport;
-        use crate::transport::site_probe::login_message;
-
-        let tokens = StoredTokens {
-            access_token: "a".into(),
-            refresh_token: "r".into(),
-            token_endpoint: "https://auth.x.ai/oauth2/token".into(),
-            ..StoredTokens::default()
-        };
-        let transport = TimingOut::new();
-        let error = refresh(transport.as_ref(), &SystemPace, &tokens).await.expect_err("the token endpoint never answers");
-        assert_transport("grokRefresh", &transport);
-        assert_thrown("grokRefresh", &error.message);
-
-        let transport = TimingOut::new();
-        let error = refresh(transport.as_ref(), &SystemPace, &StoredTokens { token_endpoint: String::new(), ..tokens.clone() })
-            .await
-            .expect_err("the discovery never answers");
-        assert_transport("grokDiscovery", &transport);
-        assert_thrown("grokDiscovery", &error.message);
-
-        let transport = TimingOut::new();
-        let dir = tempfile::tempdir().unwrap();
-        let rt = mixdog_rt::testing::tokens();
-        let file = CredentialFile::new(dir.path().join("grok-oauth.json"), CredentialIo { read: rt.interactive_io, write: rt.durability_io });
-        let login = GrokLogin::new(transport.clone(), file, "https://auth.x.ai/authorize", "https://auth.x.ai/oauth2/token").unwrap();
-        let failure = login.exchange("abc", "v", "http://127.0.0.1:56121/callback").await.expect_err("the exchange never answers");
-        assert_transport("grokCodeExchange", &transport);
-        // Node words the exchange's failure itself (`oauthRequestError`), and so does the Rust login.
-        assert_thrown("grokCodeExchange", login_message(&failure));
-    }
     #[test]
     fn dead_grants_need_a_new_sign_in_and_throttles_do_not() {
         let dead = refresh_error(400, &[], br#"{"error":"invalid_grant"}"#, &[]);

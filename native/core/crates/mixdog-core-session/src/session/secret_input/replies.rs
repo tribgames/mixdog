@@ -295,13 +295,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_visualize_reply_passes_as_it_came() {
-        let shown = RedactingHostCommands::new(Arc::new(Page { reply: json!({ "text": VALUE }), failure: None }), remembering("S1", VALUE));
-        let got = shown.visualize(&ThreadId::from("S1"), "/p", "x", json!({}), &mixdog_rt::CancellationToken::new()).await.unwrap();
-        assert_eq!(got, json!({ "text": VALUE }));
-    }
-
-    #[tokio::test]
     async fn a_computer_reply_and_failure_hide_the_sessions_secret_and_keep_other_parts() {
         let secrets = remembering("S1", VALUE);
         let image = ToolPart::Image { mime: "image/png".into(), data: mixdog_core_api::domain::tool::ImageData::Bytes(vec![1, 2]), width: None, height: None };

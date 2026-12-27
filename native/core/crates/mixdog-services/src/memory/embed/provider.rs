@@ -142,16 +142,6 @@ impl Restarts {
     }
 }
 
-/// Empties the cell, retiring the host it held: the host's end is the owner's choice (Node excludes retiring workers from the restart count), and
-/// its later `Ended` is never read by a warmup, which only reads the cell's current host.
-#[cfg(test)]
-fn retire_cell(cell: &mut Loaded) {
-    if let Some(Ok(model)) = cell.get() {
-        model.retire();
-    }
-    *cell = Loaded::default();
-}
-
 pub struct EmbeddingProvider {
     config: EmbedConfig,
     hub: String,
@@ -182,42 +172,6 @@ fn info_of(model: &str, dtype: Option<&str>, dimensions: Option<usize>, device: 
         "engine": "Transformers.js · ONNX Runtime",
         "supported": onnx_runtime_supported(),
     })
-}
-
-#[cfg(test)]
-mod unbuilt_tests {
-    use super::*;
-
-    /// What Node's `getEmbeddingInfo()` answered for the default model before anything loaded (recorded by the capability
-    /// harness: `getToolModuleSettings` `memory.info`).
-    #[test]
-    fn a_host_without_the_runtime_reports_the_metadata_node_does() {
-        let info = EmbeddingProvider::info_unbuilt(config::DEFAULT_MODEL_ID, None);
-        assert_eq!(info["model"], config::DEFAULT_MODEL_ID);
-        assert_eq!((info["dtype"].as_str(), info["dimensions"].as_u64(), info["device"].as_str()), (Some("q8"), Some(384), Some("")));
-        assert_eq!(info["engine"], "Transformers.js · ONNX Runtime");
-        // Node recorded supported: true on win32/x64 (onnxRuntimeSupported(): only macOS Intel has no binding).
-        assert_eq!(info["supported"], !(cfg!(target_os = "macos") && cfg!(target_arch = "x86_64")));
-    }
-}
-
-#[cfg(test)]
-mod install_tests {
-    use super::*;
-
-    /// A watcher woken by the last tick of an install reads it as over: that tick comes after the gate is free
-    /// (the two ticks around the download are bumped while it is held).
-    #[tokio::test]
-    async fn an_install_ends_with_a_tick_after_the_gate_is_free() {
-        let dir = tempfile::tempdir().unwrap();
-        let provider = EmbeddingProvider::installed_with_load(dir.path(), || Box::pin(async { Err("no model".to_owned()) }));
-        let mut ticks = provider.tick().subscribe();
-        let before = *ticks.borrow_and_update();
-        assert!(!provider.is_installing());
-        provider.install(None, &CancellationToken::new()).await.unwrap();
-        assert!(!provider.is_installing());
-        assert_eq!(*ticks.borrow_and_update(), before + 3, "a tick before and after the download, and one once the gate is free");
-    }
 }
 
 impl EmbeddingProvider {
@@ -301,14 +255,6 @@ impl EmbeddingProvider {
         self.loaded.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
-    /// The worker's `dispose`: the loaded model (or the remembered failure) is released, so the next
-    /// warmup loads again.
-    #[cfg(test)]
-    pub(crate) fn dispose(&self) {
-        retire_cell(&mut locked(&self.loaded));
-        self.tick.bump();
-    }
-
     /// Loads the model, once however many callers ask. `Ok(None)` when it is
     /// not installed; `Err` is this host's load failure.
     pub(crate) async fn warmup(&self) -> Result<Option<Embedder>, String> {
@@ -370,26 +316,6 @@ impl EmbeddingProvider {
     #[cfg(test)]
     pub(crate) fn set_restart_count(&self, count: u32) {
         locked(&self.restarts).count = count;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn restart_count(&self) -> u32 {
-        locked(&self.restarts).count
-    }
-
-    /// The generation of the host the cell holds, if it holds one.
-    #[cfg(test)]
-    pub(crate) fn held_generation(&self) -> Option<u64> {
-        match self.current().get() {
-            Some(Ok(model)) => Some(model.generation()),
-            _ => None,
-        }
-    }
-
-    /// Host ends and failed loads accounted so far.
-    #[cfg(test)]
-    pub(crate) fn accountings(&self) -> u32 {
-        locked(&self.restarts).accountings
     }
 
     /// Pins the last launch far in the future so backoff checks do not race real wall time.

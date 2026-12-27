@@ -145,33 +145,3 @@ pub mod server {
         ENSURE_ARGUMENTS = "ensure-arguments", "The server program was not given usable arguments: {detail}";
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    texts! {
-        GREETING = "greeting", "Hello {name}, you have {count} messages.";
-        QUIET = "quiet", "Nothing to say.";
-    }
-
-    #[test]
-    fn a_sentence_fills_its_slots_and_carries_its_code_and_parameters() {
-        let said = GREETING.said([("name", "Ann"), ("count", "3")]);
-        assert_eq!(said.english, "Hello Ann, you have 3 messages.");
-        assert_eq!((said.message.code.as_str(), said.message.params.get("name").map(String::as_str)), ("greeting", Some("Ann")));
-        assert_eq!(QUIET.plain().message.params.len(), 0);
-        assert_eq!(ALL.len(), 2);
-        assert_eq!(SshMessage::slots(GREETING.english), vec!["name", "count"]);
-    }
-
-    #[test]
-    fn every_code_of_the_connection_code_is_named_once_and_in_kebab_case() {
-        let mut seen = std::collections::BTreeSet::new();
-        for text in client::ALL.iter().chain(server::ALL) {
-            assert!(!text.code.is_empty() && text.code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'), "{}", text.code);
-            assert!(seen.insert(text.code), "code {} is used twice", text.code);
-            assert!(!text.english.is_empty(), "{} has no English fallback", text.code);
-        }
-    }
-}

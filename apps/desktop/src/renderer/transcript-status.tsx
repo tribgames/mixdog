@@ -647,7 +647,7 @@ function ContextUsagePopover({
       </div>
       {cost > 0 && (
         <div>
-          <span>{t('Cost')}</span>
+          <span>{t('API value')}</span>
           <b>{uiCurrency(cost, cost >= 1 ? 2 : 3)}</b>
         </div>
       )}

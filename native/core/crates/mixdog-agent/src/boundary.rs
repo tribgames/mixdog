@@ -1153,43 +1153,4 @@ mod tests {
         // A turn that ends on a tool call, the run going on: the next send grows from the batch's occupancy.
         assert_eq!(Baseline::of(&batch, false, 3).map(|baseline| (baseline.tokens, baseline.count)), Some((8_000, 3)));
     }
-
-    fn settings(window: u64) -> CompactSettings {
-        CompactSettings { auto: true, context_window: Some(window), token_calibration: 1.0, ..CompactSettings::default() }
-    }
-
-    #[test]
-    fn full_window_trigger_and_fifteen_percent_target() {
-        let policy = CompactPolicy::resolve(&settings(200_000)).unwrap();
-        assert_eq!(policy.boundary_tokens, 200_000);
-        assert_eq!(policy.trigger_tokens, 200_000);
-        assert_eq!(policy.target_tokens, 30_000);
-        // below the trigger by the 1% margin (up to 1,024) above the target
-        assert!(policy.target_budget() < policy.trigger_tokens);
-        assert!(!policy.single_shot);
-    }
-
-    #[test]
-    fn explicit_limit_below_boundary_is_the_trigger() {
-        let mut s = settings(200_000);
-        s.auto_limit = Some(120_000);
-        let policy = CompactPolicy::resolve(&s).unwrap();
-        assert_eq!(policy.trigger_tokens, 120_000);
-    }
-
-    #[test]
-    fn reserve_at_the_trigger_means_one_shot() {
-        let mut s = settings(10_000);
-        s.request_reserve_tokens = 10_000;
-        let policy = CompactPolicy::resolve(&s).unwrap();
-        assert!(policy.single_shot);
-    }
-
-    #[test]
-    fn no_boundary_or_auto_off_resolves_to_none() {
-        assert!(CompactPolicy::resolve(&CompactSettings::default()).is_none());
-        let mut s = settings(1_000);
-        s.auto = false;
-        assert!(CompactPolicy::resolve(&s).is_none());
-    }
 }

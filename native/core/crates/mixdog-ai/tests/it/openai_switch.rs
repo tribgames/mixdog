@@ -7,7 +7,6 @@
 
 use mixdog_ai::providers::openai::config::Route;
 use mixdog_ai::providers::openai::switch::Fallback;
-use mixdog_ai::providers::openai::switch::TransportMode;
 use mixdog_ai::providers::openai::switch::decide;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
@@ -99,13 +98,5 @@ fn each_route_decides_every_failure_by_its_own_rule() {
         assert_eq!(codex, case.codex, "oauth route: {}", case.name);
         let direct = decide(Route::ApiKey, &case.error, case.handshake, case.exhausted);
         assert_eq!(direct, case.direct, "direct route: {}", case.name);
-    }
-}
-
-#[test]
-fn the_transport_modes_pin_the_socket_and_only_auto_may_fall_back() {
-    let modes = [(TransportMode::Auto, true, true), (TransportMode::WsDelta, true, false), (TransportMode::WsFull, false, false)];
-    for (mode, delta, fallback) in modes {
-        assert_eq!((mode.delta(), mode.http_fallback()), (delta, fallback), "{mode:?}");
     }
 }

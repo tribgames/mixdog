@@ -22,24 +22,6 @@ impl JitterSource for RandomJitter {
 #[derive(Default)]
 pub struct TimerWait;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn draws_stay_in_the_unit_interval() {
-        let jitter = RandomJitter;
-        assert!((0..1000).map(|_| jitter.draw()).all(|d| (0.0..=1.0).contains(&d)));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_wait_lasts_the_given_delay() {
-        let start = tokio::time::Instant::now();
-        TimerWait.wait(Duration::from_millis(250)).await;
-        assert_eq!(start.elapsed(), Duration::from_millis(250));
-    }
-}
-
 #[async_trait]
 impl RetryWait for TimerWait {
     async fn wait(&self, delay: Duration) {

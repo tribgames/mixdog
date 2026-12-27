@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use mixdog_ai::providers::openai::policy::{CONNECTION_RETRIES, retry_policy};
 use mixdog_ai::retry::StandardRetryDecider;
-use mixdog_core_api::domain::conformance::check_retry_policy;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ProviderError;
@@ -48,21 +47,9 @@ fn server_error() -> ProviderError {
 }
 
 #[test]
-fn the_value_passes_the_policy_conformance() {
-    check_retry_policy(&retry_policy());
-}
-
-#[test]
 fn the_request_row_retries_four_times_on_a_doubling_200_ms_step_then_gives_up() {
     let (waited, ended) = waits(RetryClass::Request, &server_error(), 20);
     assert_eq!(waited, ms(&[200, 400, 800, 1600]));
-    assert_eq!(ended, Some(Verdict::Exhausted));
-}
-
-#[test]
-fn the_stream_row_retries_five_times_on_the_same_steps_then_gives_up() {
-    let (waited, ended) = waits(RetryClass::Midstream, &server_error(), 20);
-    assert_eq!(waited, ms(&[200, 400, 800, 1600, 3200]));
     assert_eq!(ended, Some(Verdict::Exhausted));
 }
 

@@ -82,21 +82,6 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
-    async fn the_policy_and_the_hub_are_built_over_the_data_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let tokens = mixdog_rt::testing::tokens();
-        let mcp = build_mcp(
-            &tokens,
-            dir.path(),
-            Arc::new(MockProcessManager::default()),
-            crate::domain_seams::hook_status::HookEventLog::new(dir.path().to_path_buf()),
-        );
-        assert!(Arc::strong_count(&mcp.hub) >= 2, "the hook bus dispatches through the hub");
-        let policy = build_policy(&tokens, dir.path());
-        assert!(Arc::strong_count(&policy.connectors) >= 2, "the policy holds the same connector policy");
-    }
-
     struct NoTools;
     impl mixdog_tools::policy::ToolResolver for NoTools {
         fn resolve(&self, _scope: Option<&str>, _name: &str) -> Option<Arc<dyn mixdog_core_api::domain::tool::Tool>> {

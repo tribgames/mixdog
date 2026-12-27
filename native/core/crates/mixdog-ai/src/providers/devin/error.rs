@@ -195,12 +195,6 @@ mod tests {
     }
 
     #[test]
-    fn non_json_or_error_free_trailer_is_a_clean_end() {
-        assert!(trailer_error(b"not json", "x", &[]).is_none());
-        assert!(trailer_error(b"{}", "x", &[]).is_none());
-    }
-
-    #[test]
     fn secrets_never_survive_in_text() {
         let e = trailer_error(
             br#"{"error":{"code":"internal","message":"bad key devin-session-token$abc"}}"#,

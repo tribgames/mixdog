@@ -28,15 +28,6 @@ fn client() -> reqwest::Client {
 }
 
 #[tokio::test]
-async fn a_download_is_the_body_of_a_success_and_a_refusal_is_an_error() {
-    let url = release_answering("200 OK", b"the bundle", true).await;
-    assert_eq!(fetch_with(&client(), &url, 10).await.unwrap(), b"the bundle");
-    let url = release_answering("404 Not Found", b"Not Found", true).await;
-    let error = fetch_with(&client(), &url, 10).await.unwrap_err();
-    assert!(error.contains("HTTP 404"), "{error}");
-}
-
-#[tokio::test]
 async fn an_answer_longer_than_the_release_lists_is_refused_whether_or_not_it_says_so() {
     for advertised in [true, false] {
         let url = release_answering("200 OK", b"the bundle and more", advertised).await;

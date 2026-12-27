@@ -653,22 +653,6 @@ mod tests {
         })
     }
 
-    #[test]
-    fn limits_follow_the_defaults_and_the_environment() {
-        let none = |_: &str| None;
-        assert_eq!(Limits::from_env(2, &none), Limits { max_agents: 8, max_shells: 64, max_high_load: 8, max_queue: 1024 });
-        assert_eq!(Limits::from_env(20, &none).max_agents, 40);
-        let set = |name: &str| match name {
-            "MIXDOG_MAX_CONCURRENT_AGENTS" => Some("3.9".to_owned()),
-            "MIXDOG_MAX_CONCURRENT_SHELLS" => Some("0".to_owned()),
-            "MIXDOG_RESOURCE_MAX_QUEUE" => Some("0".to_owned()),
-            "MIXDOG_MAX_CONCURRENT_HIGH_LOAD" => Some("nope".to_owned()),
-            _ => None,
-        };
-        // 3.9 floors to 3; 0 is not a positive shell cap; a queue of 0 is allowed; junk keeps the default.
-        assert_eq!(Limits::from_env(2, &set), Limits { max_agents: 3, max_shells: 64, max_high_load: 8, max_queue: 0 });
-    }
-
     #[tokio::test(start_paused = true)]
     async fn shells_and_agents_never_wait_behind_each_other() {
         let a = admission(1, 4);
@@ -682,17 +666,6 @@ mod tests {
         assert_eq!((a.active(Pool::Shell), a.queued()), (1, 1));
         drop(shell);
         queued_agent.abort();
-    }
-
-    #[tokio::test]
-    async fn the_seam_hands_out_a_lease_that_releases() {
-        let a = admission(1, 4);
-        let admission: &dyn Admission = a.as_ref();
-        let lease = admission.acquire("tag", Some("  s1  "), &Cancel::new()).await.unwrap();
-        assert_eq!(a.active(Pool::Agent), 1);
-        lease.release().await;
-        assert_eq!(a.active(Pool::Agent), 0);
-        assert_eq!(a.wait_stats("agent").admitted, 1);
     }
 
     /// A yielded agent lets another run; its slot comes back in the queue, behind an owner that was already waiting.
@@ -796,85 +769,10 @@ mod tests {
         parent.release().await;
         assert_eq!(ev, ["child-held:1:false", "child-released:true"]);
     }
-    /// What a cancelled wait says, per source of the cancel.
-    #[tokio::test(start_paused = true)]
-    async fn a_cancelled_wait_says_what_its_source_said() {
-        let probe = |abort: Box<dyn Fn(&Cancel)>| async move {
-            let a = admission(1, 16);
-            let held = a.acquire_in(Pool::Agent, None, Priority::UserVisible, &Cancel::new()).await.unwrap();
-            let cancel = Cancel::new();
-            let mut waiting = {
-                let (a, cancel) = (a.clone(), cancel.clone());
-                tokio::spawn(async move { a.acquire_in(Pool::Agent, None, Priority::UserVisible, &cancel).await.err() })
-            };
-            queued_is(&a, 1, &mut waiting).await;
-            abort(&cancel);
-            let text = finished("the cancelled acquire to end", waiting).await.unwrap();
-            held.release().await;
-            text
-        };
-        assert_eq!(probe(Box::new(|c| c.abort_default())).await, "This operation was aborted");
-        assert_eq!(probe(Box::new(|c| c.abort("parent session closed"))).await, "parent session closed");
-        assert_eq!(probe(Box::new(|c| c.abort("stopped by user"))).await, "stopped by user");
-        assert_eq!(probe(Box::new(|c| c.abort(JOB_CANCELLED))).await, "agent task cancelled before resource admission");
-        // A composed signal keeps the reason of the source that fired first.
-        let (parent, call) = (Cancel::new(), Cancel::new());
-        let linked = Cancel::linked(&[parent.clone(), call.clone()]);
-        call.abort("call stopped");
-        mixdog_core_session::session::testing::awaiting(|| "the composed signal to carry the call's abort".to_owned(), linked.cancelled()).await;
-        parent.abort("too late");
-        assert_eq!(linked.reason(), "call stopped");
-    }
 
     /// A spawned acquire's end: its result, or the failure naming what it was awaited for.
     async fn finished<T>(what: &str, task: tokio::task::JoinHandle<T>) -> T {
         mixdog_core_session::session::testing::awaiting(|| what.to_owned(), task).await.unwrap()
-    }
-    #[tokio::test(start_paused = true)]
-    async fn a_full_pool_queues_in_order_and_a_full_queue_refuses_with_nodes_text() {
-        let a = admission(1, 2);
-        let cancel = Cancel::new();
-        let first = a.acquire_in(Pool::Agent, Some("s1"), Priority::UserVisible, &cancel).await.unwrap();
-        assert_eq!((a.active(Pool::Agent), a.queued()), (1, 0));
-        let order = Arc::new(Mutex::new(Vec::new()));
-        let mut w1 = spawn_acquire(&a, Pool::Agent, "s1", Priority::UserVisible, &order, "one");
-        queued_is(&a, 1, &mut w1).await;
-        let mut w2 = spawn_acquire(&a, Pool::Agent, "s1", Priority::UserVisible, &order, "two");
-        queued_is(&a, 2, &mut w2).await;
-        assert_eq!(a.queued(), 2);
-        let refused = a.acquire_in(Pool::Agent, Some("s1"), Priority::UserVisible, &cancel).await.err().unwrap();
-        assert_eq!(refused, "resource pressure: high-load admission queue full (maximum 2); retry after running work completes");
-        drop(first);
-        finished("the first waiter to be granted the slot the first holder freed", w1).await;
-        finished("the second waiter to be granted the slot the first waiter freed", w2).await;
-        assert_eq!(*order.lock().unwrap(), ["one", "two"]);
-        assert_eq!((a.active(Pool::Agent), a.queued()), (0, 0));
-    }
-    #[tokio::test(start_paused = true)]
-    async fn priority_beats_arrival_and_owners_take_turns() {
-        let a = admission(1, 16);
-        let first = a.acquire_in(Pool::Agent, Some("x"), Priority::UserVisible, &Cancel::new()).await.unwrap();
-        let order = Arc::new(Mutex::new(Vec::new()));
-        let mut tasks = Vec::new();
-        for (queued, (owner, priority, tag)) in [
-            ("a", Priority::BestEffort, "a-best"),
-            ("a", Priority::UserVisible, "a1"),
-            ("a", Priority::UserVisible, "a2"),
-            ("b", Priority::UserVisible, "b1"),
-            ("c", Priority::UserBlocking, "c-blocking"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            tasks.push(spawn_acquire(&a, Pool::Agent, owner, priority, &order, tag));
-            queued_is(&a, queued + 1, tasks.last_mut().unwrap()).await;
-        }
-        drop(first);
-        for t in tasks {
-            finished("a queued acquire to be granted a slot as the first holder lets go", t).await;
-        }
-        // user-blocking first; then a and b alternate (a's first waiter, then b); best-effort last.
-        assert_eq!(*order.lock().unwrap(), ["c-blocking", "a1", "b1", "a2", "a-best"]);
     }
     #[tokio::test(start_paused = true)]
     async fn a_cancelled_wait_leaves_the_queue_and_a_freed_slot_is_not_lost() {

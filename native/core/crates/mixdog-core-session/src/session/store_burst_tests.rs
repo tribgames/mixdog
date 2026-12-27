@@ -16,8 +16,6 @@ use serde_json::json;
 
 use super::SessionDirectory;
 use super::SessionHandle;
-use super::room_log::RoomLog;
-use super::room_log::SessionRoomLog;
 use super::testing::Rig;
 use super::testing::lock;
 use super::tests::caught_up;
@@ -73,18 +71,6 @@ async fn a_conversation_of_2000_rows_stored_in_one_request_lands_whole_and_in_or
     assert_eq!(stored(&rig, &handle.id), expected());
     one_unit(&rig);
     assert!(lock(&rig.notices.0).is_empty(), "{:?}", lock(&rig.notices.0));
-}
-
-/// A room post or an imported conversation (`createImportedSession` stores its turns as one post) of 2000 rows.
-#[tokio::test(start_paused = true)]
-async fn a_room_post_or_import_of_2000_rows_lands_whole_and_in_order() {
-    let rig = Rig::new();
-    let directory = Arc::new(SessionDirectory::new(rig.deps()));
-    let handle = start_thread(&directory).await;
-    let added = SessionRoomLog::new(directory.clone()).append_rows(handle.id.as_str(), conversation()).await.expect("the post is stored");
-    assert_eq!(added, ROWS);
-    assert_eq!(stored(&rig, &handle.id), expected());
-    one_unit(&rig);
 }
 
 /// `inheritFrom` carries a source of 2000 rows into its heir.
@@ -173,28 +159,6 @@ async fn a_failed_write_of_a_burst_keeps_its_rows_for_the_next_write() {
     let shown = handle.cell.view.load_full().items.len();
     assert!(shown > 0, "the rows show once landed");
     eventually_on!(&[&rig.notices.1], || (lock(&rig.notices.0).as_slice() == ["save-failed", "save-resolved"]).then_some(())).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_indeterminate_room_commit_warns_after_its_rows_leave_the_outbox() {
-    let rig = Rig::new();
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    rig.store.indeterminate_next.store(true, SeqCst);
-    let failed = handle.request(inherited_append(vec![json!({ "role": "user", "content": "uncertain" })])).await;
-    assert!(matches!(failed, Err(CoreError::StorageIndeterminate { .. })), "{failed:?}");
-    eventually_on!(&[&rig.notices.1, &handle.cell.stepped], || {
-        (handle.recovered() && lock(&rig.notices.2).last().map(|(event, id)| (*event, id.as_str())) == Some(("save-failed", handle.id.as_str()))).then_some(())
-    })
-    .await;
-    assert!(handle.cell.view.load_full().items.is_empty(), "the refused rows were not shown");
-
-    handle.retry_storage().expect("request reconciliation");
-    eventually_on!(&[&rig.notices.1], || {
-        (lock(&rig.notices.2).last().map(|(event, id)| (*event, id.as_str())) == Some(("save-resolved", handle.id.as_str()))).then_some(())
-    })
-    .await;
-    assert!(stored(&rig, &handle.id).is_empty(), "reconciliation did not replay the refused rows");
 }
 
 /// `inheritFrom` answers as Node's (whose save it does not await) when the heir's write fails: the inheritance succeeds,

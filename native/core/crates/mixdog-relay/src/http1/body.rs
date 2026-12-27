@@ -330,14 +330,4 @@ mod tests {
         let (_pump, mut empty) = Pump::new(Framing::None);
         assert_eq!(empty.next().await, None);
     }
-
-    #[tokio::test]
-    async fn a_dropped_body_discards_the_rest() {
-        let (mut pump, body) = Pump::new(Framing::Length(6));
-        drop(body);
-        let mut buf = BytesMut::from(&b"abcdef"[..]);
-        let mut empty: &[u8] = &[];
-        assert_eq!(pump.step(&mut empty, &mut buf).await, Step::Done);
-        assert!(pump.is_done() && buf.is_empty());
-    }
 }

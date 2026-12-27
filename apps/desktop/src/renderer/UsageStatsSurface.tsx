@@ -142,7 +142,7 @@ function UsesCard({ uses }: { uses: Row[] }) {
       <header>
         <h4>{t('Usage purpose')}</h4>
         <span>
-          {t('Cost')} {moneyOf(uses)}
+          {t('API value')} {moneyOf(uses)}
         </span>
       </header>
       <div className="stats-mix-bar" role="img" aria-label={t('Usage purpose')}>
@@ -248,7 +248,7 @@ export function figureName(figures: boolean | undefined, label: string, value: s
 function priceNote(route: Row): string | undefined {
   const missing = unpricedTurns(route);
   if (missing <= 0) return undefined;
-  return missing >= statsNumber(route.turns) ? t('Price unavailable') : t('Partial cost');
+  return missing >= statsNumber(route.turns) ? t('Price unavailable') : t('Partial API value');
 }
 
 export function RouteCells({
@@ -298,7 +298,7 @@ export function RouteCells({
         className="stats-cost-cell"
         data-price={priceUnavailable ? 'unavailable' : undefined}
         title={priceTitle}
-        aria-label={figureName(figures, t('Est. value'), cost)}
+        aria-label={figureName(figures, t('API value'), cost)}
       >
         {cost}
       </td>
@@ -546,7 +546,7 @@ function routeColumns(name: string): TableColumn<RouteLine, RouteColumn>[] {
     {
       id: 'costUsd',
       kind: 'figure',
-      label: t('Cost'),
+      label: t('API value'),
       sort: true,
       strong: true,
       value: (line) => statsMoney(line.route),
@@ -654,9 +654,6 @@ export function UsageStatsBody({
   const providerOrder = [...providerRows]
     .sort((a, b) => statsNumber(b.tokens) - statsNumber(a.tokens))
     .map((row) => String(row.provider || ''));
-  const subscriptionRows = providers.filter(
-    (row) => statsPlan(String(row.provider || ''), String(row.providerKind || '')) === 'subscription'
-  );
   const apiRows = providers.filter(
     (row) => statsPlan(String(row.provider || ''), String(row.providerKind || '')) === 'api'
   );
@@ -666,7 +663,7 @@ export function UsageStatsBody({
   const partialDays = statsNumber(coverage.partialDays);
   const incomplete = statsNumber(totals.unmeasuredTurns) > 0;
   let historyNote = '';
-  if (historyDays > 0) historyNote = t('Some historical days use estimated token counts, dates and costs.');
+  if (historyDays > 0) historyNote = t('Some historical days use estimated token counts, dates and API values.');
   else if (partialDays > 0) historyNote = t('Historical records may be incomplete; only surviving usage is counted.');
   const tokenInfo = [t('Input, output and cache hits combined.'), historyNote].filter(Boolean).join('\n');
   const waiting = busy || loading;
@@ -706,8 +703,8 @@ export function UsageStatsBody({
       />
       <div className="stats-cards">
         <StatCard
-          label={t('Est. value')}
-          value={moneyOf(subscriptionRows)}
+          label={t('API value')}
+          value={statsMoney(totals)}
           detail={t('OAuth values use list prices. API costs may be estimates; neither is an invoice.')}
           loading={loading}
         />

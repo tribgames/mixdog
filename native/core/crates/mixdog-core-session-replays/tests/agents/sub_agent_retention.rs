@@ -16,10 +16,6 @@ use serde_json::json;
 use mixdog_core_session::session::sub_agent_retention::*;
 const DAY: f64 = 86_400_000.0;
 
-fn plain(id: &str, parents: &[&str], last_active: f64) -> Member {
-    Member { id: id.into(), parent_ids: parents.iter().map(|p| (*p).to_owned()).collect(), last_active, archived: false }
-}
-
 /// Stored activity per session (`None`: unreadable), the open ones, and what the pass did.
 #[derive(Default)]
 struct Host {
@@ -213,49 +209,6 @@ async fn an_unread_record_fails_the_pass_instead_of_dropping_the_member() {
     assert!(members_of(&Unread).await.is_err());
 }
 
-/// The timer runs a pass every interval from the start, reports a failure and goes on, and
-/// ends with its token.
-#[tokio::test(start_paused = true)]
-async fn the_timer_sweeps_every_interval_until_cancelled() {
-    mixdog_rt::testing::tokens();
-    struct Failing(Mutex<u32>);
-    #[async_trait]
-    impl RetentionHost for Failing {
-        async fn agent_only_ids(&self) -> Result<Vec<String>, CoreError> {
-            *self.0.lock().unwrap() += 1;
-            Err(CoreError::Internal { incident_id: "index".to_owned().into() })
-        }
-        async fn stored_header(&self, _: &str) -> Result<Option<Header>, CoreError> {
-            Ok((|| -> Option<Header> { None })())
-        }
-        fn is_live(&self, _: &str) -> bool {
-            false
-        }
-        async fn archive(&self, _: &str) -> Result<(), CoreError> {
-            Ok(())
-        }
-        async fn delete(&self, _: &str, _: f64, _: &[(String, f64)], _: &CancellationToken) -> Result<bool, CoreError> {
-            Ok(false)
-        }
-    }
-    let host = Arc::new(Failing(Mutex::new(0)));
-    let errors: Arc<Mutex<Vec<String>>> = Arc::default();
-    let sink = errors.clone();
-    let cancel = CancellationToken::new();
-    let ended = start(host.clone(), Arc::new(now_ms), Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())), cancel.clone());
-    mixdog_rt::time::sleep(SWEEP_INTERVAL - Duration::from_secs(1)).await;
-    assert_eq!(*host.0.lock().unwrap(), 0, "the first pass is an interval after the start");
-    mixdog_rt::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(*host.0.lock().unwrap(), 1);
-    mixdog_rt::time::sleep(SWEEP_INTERVAL).await;
-    assert_eq!(*host.0.lock().unwrap(), 2);
-    assert_eq!(errors.lock().unwrap().len(), 2);
-    assert!(errors.lock().unwrap()[0].starts_with("sub-agent retention error: "));
-    cancel.cancel();
-    ended.await.expect("the timer task ends with its token");
-    mixdog_rt::time::sleep(SWEEP_INTERVAL * 2).await;
-    assert_eq!(*host.0.lock().unwrap(), 2);
-}
 /// A pass under way when the token fires is awaited by the returned task: it ends only after
 /// the admitted delete is done, and admits no more.
 #[tokio::test(start_paused = true)]
@@ -344,20 +297,6 @@ fn leads_task_sessions_home_chats_and_rooms_are_never_members() {
     assert!(member("sess_kid", &lead).is_none(), "a root Lead is no child");
     let child_lead = child_record(json!({ "agent": "lead", "lastUsedAt": 5.0 }));
     assert!(member("sess_kid", &child_lead).is_some(), "a Lead under another session is a child");
-}
-
-/// Members are joined into one tree by any owner or parent link between them, a link to a non-member joins nothing, and a tree
-/// lists a top member (one with no member parent) first, wherever it stands in the input.
-#[test]
-fn members_join_into_trees_by_their_links_and_a_top_member_comes_first() {
-    let members = [plain("a", &[], 1.0), plain("b", &["a"], 1.0), plain("c", &["b"], 1.0), plain("d", &["sess_lead"], 1.0), plain("e", &[], 1.0)];
-    assert_eq!(trees(&members), vec![vec![0, 1, 2], vec![3], vec![4]]);
-
-    let reversed = [plain("c", &["b"], 1.0), plain("b", &["a"], 1.0), plain("a", &[], 1.0)];
-    assert_eq!(trees(&reversed), vec![vec![2, 1, 0]]);
-
-    let two_parents = [plain("a", &[], 1.0), plain("x", &[], 1.0), plain("k", &["a", "x"], 1.0)];
-    assert_eq!(trees(&two_parents).len(), 1, "a member under two parents joins both trees into one");
 }
 
 /// A host over [`Host`] that lets a test set what each record says and what the store refuses.

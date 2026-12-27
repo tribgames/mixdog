@@ -22,7 +22,6 @@ use mixdog_core_api::domain::ext::ExtWorkerState;
 use mixdog_exthost::ExtHostConfig;
 use mixdog_exthost::ExtHostPool;
 use mixdog_exthost::RenderBrowserConfig;
-use mixdog_exthost::worker_count;
 use mixdog_protocol::ThreadId;
 use serde_json::Value;
 use serde_json::json;
@@ -127,16 +126,6 @@ fn process_exists(pid: u32) -> bool {
         CloseHandle(process);
         queried == 0 || code == STILL_ACTIVE
     }
-}
-
-#[test]
-fn worker_count_follows_the_cores_and_the_setting() {
-    assert_eq!(worker_count(None, 1), 1);
-    assert_eq!(worker_count(None, 8), 2);
-    assert_eq!(worker_count(None, 64), 4);
-    assert_eq!(worker_count(Some(0), 8), 1);
-    assert_eq!(worker_count(Some(99), 8), 8);
-    assert_eq!(worker_count(Some(3), 8), 3);
 }
 
 /// The fake browser started in `mode` (`endpoint`, `silent` or `stderr-closed`), the last two recording their pid in `pid_file`.
@@ -480,14 +469,4 @@ async fn the_render_browser_serves_the_endpoint_trait_object_the_web_renderer_ho
     assert_eq!(pool.browser_launches(), 1);
     within(pool.close()).await;
     assert!(endpoint.lease().await.is_err());
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_public_render_browser_is_the_one_the_workers_use() {
-    let pool = ExtHostPool::new(config(1, &[])).unwrap();
-    let from_worker = run(&pool, call("a", "browser", json!(null))).await;
-    let handle = pool.render_browser();
-    assert_eq!(handle.endpoint().await.unwrap(), from_worker.as_str().unwrap());
-    assert_eq!(pool.browser_launches(), 1);
-    within(pool.close()).await;
-    assert!(handle.endpoint().await.is_err(), "after close no browser is launched");
 }

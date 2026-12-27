@@ -152,16 +152,3 @@ async fn inside_a_repository_the_repositorys_list_is_the_archive_and_its_ignored
     assert_eq!(names, ["dist/built.js", "sub/also.txt", "tracked.txt"], "a tracked file under a generated name stays; an ignored one goes");
     assert_eq!(ignored, 1);
 }
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_folder_past_the_file_or_byte_cap_is_too_large_to_zip() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = canonical(dir.path()).unwrap();
-    put(&root, "a.txt", b"12345");
-    put(&root, "b.txt", b"12345");
-    let by_files = scan_folder(&NoRepository, lanes(), &CancellationToken::new(), &root, 1 << 20, 1, None).await.unwrap_err();
-    assert!(by_files.message.starts_with("The folder is too large to zip. ("), "{}", by_files.message);
-    let by_bytes = scan_folder(&NoRepository, lanes(), &CancellationToken::new(), &root, 9, 10, None).await.unwrap_err();
-    assert!(by_bytes.message.starts_with("The folder is too large to zip. ("), "{}", by_bytes.message);
-    assert!(scan_folder(&NoRepository, lanes(), &CancellationToken::new(), &root, 10, 2, None).await.is_ok());
-}

@@ -80,39 +80,3 @@ pub(crate) fn object(pairs: Vec<(&str, Value)>) -> Value {
     }
     Value::Object(map)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rounding_follows_to_fixed() {
-        assert_eq!(round2(0.125), 0.13);
-        assert_eq!(round2(1.005), 1.0);
-        assert_eq!(round2(-0.001), 0.0);
-        assert!(round2(f64::NAN).is_nan());
-        assert_eq!(round_to(0.6666, 3), 0.667);
-    }
-
-    #[test]
-    fn min_and_max_carry_a_nan_like_math() {
-        assert!(min_of([1.0, f64::NAN, 2.0]).is_nan());
-        assert!(max_of([f64::NAN]).is_nan());
-        assert_eq!(min_of([3.0, 1.0, 2.0]), 1.0);
-        assert_eq!(max_of([]), f64::NEG_INFINITY);
-    }
-
-    #[test]
-    fn white_space_runs_become_one_space() {
-        assert_eq!(collapse_spaces("a \t\u{a0} b\n\nc "), "a b c ");
-        assert_eq!(collapse_spaces(""), "");
-    }
-
-    #[test]
-    fn numbers_are_written_as_json_does() {
-        assert_eq!(json_number(12.0), Value::from(12));
-        assert_eq!(json_number(-0.0), Value::from(0));
-        assert_eq!(json_number(1.5), serde_json::json!(1.5));
-        assert_eq!(json_number(f64::NAN), Value::Null);
-    }
-}

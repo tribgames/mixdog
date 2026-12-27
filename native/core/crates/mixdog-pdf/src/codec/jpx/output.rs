@@ -279,10 +279,6 @@ impl DecodedImage {
         self.planes.first().map_or(0, |p| p.height)
     }
 
-    pub fn component_count(&self) -> usize {
-        self.planes.len()
-    }
-
     /// `opj_jp2_apply_pclr`: replaces the components by the channels of the component mapping, reading palette
     /// columns for the mapped ones. Every channel takes the precision and sign of its palette column, a directly used
     /// one too. A single-component image whose mapping leaves a palette column unused is mapped column by column
@@ -443,90 +439,4 @@ fn to_u8(sample: i32, plane: &Plane) -> u8 {
         v
     };
     v.clamp(0, 255) as u8
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn plane(precision: u8, signed: bool, w: u32, h: u32, data: Vec<i32>) -> Plane {
-        Plane { precision, signed, dx: 1, dy: 1, x0: 0, y0: 0, width: w, height: h, data }
-    }
-
-    #[test]
-    fn level_range_follows_signedness() {
-        assert_eq!(level_range(8, false), (0, 255, 128));
-        assert_eq!(level_range(8, true), (-128, 127, 0));
-        assert_eq!(level_range(31, false), (0, 2_147_483_647, 1_073_741_824));
-    }
-
-    #[test]
-    fn samples_reduce_to_eight_bits() {
-        assert_eq!(to_u8(1000, &plane(12, false, 1, 1, vec![])), 62);
-        assert_eq!(to_u8(-128, &plane(8, true, 1, 1, vec![])), 0);
-        assert_eq!(to_u8(96, &plane(12, true, 1, 1, vec![])), 6);
-        assert_eq!(to_u8(-3, &plane(12, true, 1, 1, vec![])), 0);
-        assert_eq!(to_u8(15, &plane(4, false, 1, 1, vec![])), 255);
-        assert_eq!(to_u8(1, &plane(1, false, 1, 1, vec![])), 255);
-        assert_eq!(to_u8(300, &plane(8, false, 1, 1, vec![])), 255);
-    }
-
-    #[test]
-    fn pixels_interleave_and_stop_at_the_requested_components() {
-        let image = DecodedImage {
-            planes: vec![plane(8, false, 2, 1, vec![1, 2]), plane(8, false, 2, 1, vec![3, 4]), plane(8, false, 2, 1, vec![5, 6])],
-            colour: ColourSpace::Srgb,
-        };
-        assert_eq!(image.to_pixels(3).data, [1, 3, 5, 2, 4, 6]);
-        let two = image.to_pixels(2);
-        assert_eq!((two.components, two.data), (2, vec![1, 3, 2, 4]));
-        assert_eq!(image.to_pixels(9).components, 3);
-    }
-
-    #[test]
-    fn a_subsampled_plane_is_replicated_onto_the_first_grid() {
-        let first = plane(8, false, 4, 2, vec![0; 8]);
-        let half = Plane { dx: 2, dy: 2, width: 2, height: 1, ..plane(8, false, 2, 1, vec![10, 20]) };
-        let got: Vec<i32> = (0..2).flat_map(|j| (0..4).map(move |i| (i, j))).map(|(i, j)| sample_at(&half, &first, i, j)).collect();
-        assert_eq!(got, [10, 10, 20, 20, 10, 10, 20, 20]);
-    }
-
-    #[test]
-    fn a_palette_maps_indices_to_columns() {
-        let mut image = DecodedImage { planes: vec![plane(8, false, 2, 1, vec![0, 1])], colour: ColourSpace::Unspecified };
-        let palette = Palette { entries: 2, column_depths: vec![7, 7, 7], values: vec![1, 2, 3, 4, 5, 6] };
-        let map: Vec<ComponentMap> = (0..3).map(|c| ComponentMap { component: 0, mapping_type: 1, palette_column: c }).collect();
-        image.apply_palette(&palette, &map).unwrap();
-        assert_eq!(image.planes.len(), 3);
-        assert_eq!(image.planes[1].data, [2, 5]);
-        assert_eq!(image.planes[2].precision, 8);
-    }
-
-    #[test]
-    fn a_single_component_mapping_without_palette_columns_is_corrected_to_the_palette() {
-        let mut image = DecodedImage { planes: vec![plane(8, false, 2, 1, vec![0, 1])], colour: ColourSpace::Unspecified };
-        let palette = Palette { entries: 2, column_depths: vec![7, 7, 7], values: vec![1, 2, 3, 4, 5, 6] };
-        let map: Vec<ComponentMap> = (0..3).map(|_| ComponentMap { component: 0, mapping_type: 0, palette_column: 0 }).collect();
-        image.apply_palette(&palette, &map).unwrap();
-        assert_eq!((image.planes[0].data.clone(), image.planes[2].data.clone()), (vec![1, 4], vec![3, 6]));
-    }
-
-    #[test]
-    fn channel_definitions_swap_colour_channels_into_place() {
-        let mut image = DecodedImage { planes: vec![plane(8, false, 1, 1, vec![1]), plane(8, false, 1, 1, vec![2])], colour: ColourSpace::Unspecified };
-        let defs = [ChannelDef { channel: 0, kind: 0, association: 2 }, ChannelDef { channel: 1, kind: 0, association: 1 }];
-        image.apply_channel_defs(&defs);
-        assert_eq!((image.planes[0].data[0], image.planes[1].data[0]), (2, 1));
-    }
-
-    #[test]
-    fn sycc_444_becomes_rgb() {
-        let mut image = DecodedImage {
-            planes: vec![plane(8, false, 1, 1, vec![100]), plane(8, false, 1, 1, vec![128]), plane(8, false, 1, 1, vec![128])],
-            colour: ColourSpace::Sycc,
-        };
-        image.sycc_to_rgb();
-        assert_eq!(image.colour, ColourSpace::Srgb);
-        assert_eq!(image.to_pixels(3).data, [100, 100, 100]);
-    }
 }

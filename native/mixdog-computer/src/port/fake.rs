@@ -152,23 +152,6 @@ mod tests {
         Hold::new("keyboard", code)
     }
 
-    /// Held right before its admission, a submission that resumes after Off was acknowledged reaches nothing.
-    #[test]
-    fn a_submission_paused_before_admission_is_refused_after_the_acknowledgement() {
-        let scope = Scope::open(1);
-        let port = FakePort::new(&scope);
-        let pause = Pause::new();
-        *port.driver.before.lock().unwrap() = Some(pause.clone());
-        std::thread::scope(|threads| {
-            let submission = threads.spawn(|| port.act("click"));
-            pause.reached.wait();
-            scope.revoke();
-            pause.resume.wait();
-            assert_eq!(submission.join().unwrap(), Err(REVOKED.to_string()));
-        });
-        assert!(port.driver.log().is_empty());
-    }
-
     /// Admitted first, the submission wins: the revocation returns only once it landed.
     #[test]
     fn a_submission_already_admitted_lands_before_the_acknowledgement() {

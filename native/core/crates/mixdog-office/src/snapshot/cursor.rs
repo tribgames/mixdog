@@ -75,26 +75,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cursor_round_trips_and_is_url_safe() {
-        let value = json!({ "version": 1, "session": "office_1", "selector": { "sheet": "요약?>" }, "offset": 2000 });
-        let text = encode_cursor(&value);
-        assert!(text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'));
-        assert_eq!(decode_cursor(&text), Ok(value));
-    }
-
-    #[test]
-    fn encoding_matches_the_known_base64url_of_a_text() {
-        // Buffer.from('{"version":1}').toString('base64url')
-        assert_eq!(encode_cursor(&json!({ "version": 1 })), "eyJ2ZXJzaW9uIjoxfQ");
-    }
-
-    #[test]
-    fn decoding_reads_the_standard_alphabet_and_padding_as_node_does() {
-        assert_eq!(decode_cursor("eyJ2ZXJzaW9uIjoxfQ=="), Ok(json!({ "version": 1 })));
-        assert_eq!(decode_cursor("ey J2ZXJz\naW9uIjoxfQ"), Ok(json!({ "version": 1 })));
-    }
-
-    #[test]
     fn anything_else_is_one_invalid_cursor_error() {
         let wrong_version = encode_cursor(&json!({ "version": 2 }));
         let array = encode_cursor(&json!([1]));

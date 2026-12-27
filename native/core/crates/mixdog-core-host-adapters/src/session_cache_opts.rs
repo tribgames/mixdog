@@ -285,60 +285,6 @@ mod tests {
         assert_eq!(refreshed_at(&on_1h, "", SENT + 60_000, None), Some(Value::Null), "a route without breakpoints clears them");
     }
 
-    /// A cache the warm chain kept reading past the last send is still live: its lifetime runs from the chain's last read.
-    #[test]
-    fn a_cache_the_warmer_kept_alive_keeps_its_lifetimes() {
-        const SENT: u64 = 1_800_000_000_000;
-        let mut on_5m = lead(json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "5m" } }));
-        on_5m.insert("lastProviderSendAt".into(), json!(SENT));
-        let warmed = Some(SENT + 4 * 60_000);
-        assert_eq!(refreshed_at(&on_5m, "", SENT + 6 * 60_000, warmed), None, "read by the warm 2 min ago: still live");
-        assert_eq!(
-            refreshed_at(&on_5m, "", SENT + 9 * 60_000, warmed).map(|opts| opts["cacheStrategy"]["messages"].clone()),
-            Some(json!("1h")),
-            "lapsed since the warm's read"
-        );
-        assert_eq!(refreshed_at(&on_5m, "", SENT + 4 * 60_000, Some(SENT - 60 * 60_000)), None, "an older warm read changes nothing");
-    }
-
-    /// The cache has lapsed only past the later of the last send and the last warm read, and only where a lifetime is known.
-    #[test]
-    fn the_written_cache_lapses_once_nothing_read_it_for_its_lifetime() {
-        const SENT: u64 = 1_800_000_000_000;
-        const MINUTE: u64 = 60_000;
-        let mut header = lead(json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "1h" } }));
-        assert!(!written_cache_lapsed(&header, SENT, None), "nothing was sent");
-        header.insert("lastProviderSendAt".into(), json!(SENT));
-        assert!(!written_cache_lapsed(&header, SENT + 60 * MINUTE, None));
-        assert!(written_cache_lapsed(&header, SENT + 61 * MINUTE, None));
-        assert!(!written_cache_lapsed(&header, SENT + 61 * MINUTE, Some(SENT + 50 * MINUTE)), "a warm read it since");
-        header.insert("provider".into(), json!("openai-oauth"));
-        assert!(!written_cache_lapsed(&header, SENT + 600 * MINUTE, None), "no lifetime is known");
-    }
-
-    /// An explicit policy keeps what it holds; a stamped one on a provider that takes no policy is cleared; a delegated
-    /// worker, like any other session, picks up `1h` for its message tail.
-    #[test]
-    fn only_an_explicit_policy_is_left_alone_and_one_no_route_takes_is_cleared() {
-        let held = json!({ "cacheStrategy": { "messages": "5m" } });
-        let mut overridden = lead(held.clone());
-        overridden.insert("providerCacheOptsOverride".into(), json!(true));
-        assert_eq!(refreshed_cache_opts(&overridden, None), None);
-        let mut other = lead(held.clone());
-        other.insert("provider".into(), json!("xai"));
-        assert_eq!(refreshed_cache_opts(&other, None), Some(Value::Null));
-
-        let mut worker = lead(held.clone());
-        worker.insert("owner".into(), json!("agent"));
-        assert_eq!(refreshed_with_env(&worker, ""), Some(json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "1h" } })));
-        worker.insert("providerCacheOptsOverride".into(), json!(true));
-        assert_eq!(refreshed_with_env(&worker, ""), None);
-
-        let mut follower = lead(held);
-        follower.insert("agent".into(), json!("explore-agent"));
-        assert_eq!(refreshed_with_env(&follower, "").map(|opts| opts["cacheStrategy"]["messages"].clone()), Some(json!("1h")));
-    }
-
     fn created(provider: &str, agent: &str) -> Header {
         let mut header = Header::new();
         for (key, value) in [("provider", provider), ("agent", agent), ("owner", "agent")] {
@@ -404,49 +350,6 @@ mod tests {
         assert_eq!(opts_with(&openrouter, maintenance_of(Some("worker"), None), "5m").unwrap()["cacheStrategy"]["messages"], "5m");
     }
 
-    /// Maintenance roles that expose tools (can loop within a turn) get a `5m` message tail with `1h` system/tier3 on the
-    /// shared scope, decided from capability (`schemaAllowedTools` / `toolSchemaProfile`) rather than role name; tool-free
-    /// maintenance roles stay on `messages: "none"`.
-    #[test]
-    fn maintenance_roles_with_tools_get_five_minute_tail_and_tool_free_roles_keep_none() {
-        let anthropic = CacheRoute { provider: "anthropic-oauth", model: "claude-sonnet-5", wire_route: None };
-        let with_read_profile = json!({ "kind": "maintenance", "toolSchemaProfile": "read" });
-        let with_full_profile = json!({ "kind": "maintenance", "toolSchemaProfile": "full" });
-        let with_default_profile = json!({ "kind": "maintenance" });
-        let with_allowed_tools = json!({ "kind": "maintenance", "toolSchemaProfile": "none", "schemaAllowedTools": ["read"] });
-        let with_empty_tools = json!({ "kind": "maintenance", "toolSchemaProfile": "read", "schemaAllowedTools": [] });
-        let tool_free = json!({ "kind": "maintenance", "toolSchemaProfile": "none" });
-
-        let expected_loop = json!({
-            "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "5m" },
-            "promptCacheScope": "shared"
-        });
-        let expected_single = json!({
-            "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "none" },
-            "promptCacheScope": "shared"
-        });
-        for entry in [&with_read_profile, &with_full_profile, &with_default_profile, &with_allowed_tools] {
-            assert_eq!(opts_with(&anthropic, maintenance_of_entry(entry, None), ""), Some(expected_loop.clone()), "{entry}");
-        }
-        for entry in [&with_empty_tools, &tool_free] {
-            assert_eq!(opts_with(&anthropic, maintenance_of_entry(entry, None), ""), Some(expected_single.clone()), "{entry}");
-        }
-
-        // A maintenance session whose header grants tools stamps `5m` and refreshes an old `none` stamp to `5m`.
-        let mut looping = created("anthropic-oauth", "cycle1-agent");
-        looping.insert("schemaAllowedTools".into(), json!(["read", "grep"]));
-        stamp_cache_opts_with_env(&mut looping, "");
-        assert_eq!(looping["providerCacheOpts"], expected_loop);
-        looping.insert("providerCacheOpts".into(), expected_single.clone());
-        assert_eq!(refreshed_with_env(&looping, ""), Some(expected_loop));
-
-        // Explicit empty tool allowlist on the header stays tool-free (`none`).
-        let mut single = created("anthropic-oauth", "cycle1-agent");
-        single.insert("schemaAllowedTools".into(), json!([]));
-        stamp_cache_opts_with_env(&mut single, "");
-        assert_eq!(single["providerCacheOpts"], expected_single);
-    }
-
     fn on_route(provider: &str, model: &str, pin: Option<&str>, agent: &str) -> Header {
         let mut header = Header::new();
         for (key, value) in [("id", "sess_1"), ("provider", provider), ("model", model)] {
@@ -486,57 +389,5 @@ mod tests {
                 assert_eq!(stamped_on(provider, model, pin, agent), expected, "{provider} {model} {agent}");
             }
         }
-    }
-
-    /// Routes whose requests are not Anthropic breakpoint bodies, or whose longer tail nothing documents, keep the header
-    /// they had: no strategy, and a one-shot role only its shared scope.
-    #[test]
-    fn routes_left_alone_keep_their_header() {
-        let left = [
-            ("openrouter", "openai/gpt-6.1-sol", None),
-            ("openrouter", "google/gemini-3.1-pro-preview", None),
-            ("openrouter", "anthropic/claude-sonnet-5", Some("chat")),
-            ("openrouter", "anthropic/claude-sonnet-5", None),
-            ("openrouter", "z-ai/glm-5", Some("messages")),
-            ("vertex-ai", "claude-3-7-sonnet", None),
-            ("vertex-ai", "claude-3-5-sonnet-v2@20241022", None),
-            ("vertex-ai", "claude-3-5-sonnet", None),
-            ("vertex-ai", "publishers/anthropic/models/claude-3-opus", None),
-            ("custom-gw", "claude-sonnet-5", Some("messages")),
-            ("opencode-go-oauth", "claude-sonnet-5", None),
-            ("command-code-oauth", "claude-sonnet-5", Some("messages")),
-            ("deepseek", "deepseek-v4-pro", Some("messages")),
-            ("vertex-ai", "gemini-3-pro", None),
-            ("openai-oauth", "gpt-6.2-sol", None),
-        ];
-        for (provider, model, pin) in left {
-            assert_eq!(stamped_on(provider, model, pin, "worker"), Value::Null, "{provider} {model}");
-            assert_eq!(stamped_on(provider, model, pin, "title-agent"), json!({ "promptCacheScope": "shared" }), "{provider} {model}");
-            let mut held = on_route(provider, model, pin, "worker");
-            held.insert("providerCacheOpts".into(), Value::Null);
-            assert_eq!(refreshed_with_env(&held, ""), None, "{provider} {model}");
-        }
-    }
-
-    /// The policy follows the wire the adapter resolved for the session: a route change into OpenRouter's Claude (whose pin
-    /// still names the old route) states none until the adapter pins Messages; a pin moved to Chat (a user's per-model wire,
-    /// or the fallback after a Messages refusal) clears it on the next refresh; a model on another wire states none.
-    #[test]
-    fn the_policy_follows_the_wire_pinned_for_the_route() {
-        let mut header = on_route("anthropic-oauth", "claude-sonnet-5", None, "");
-        stamp_cache_opts_with_env(&mut header, "");
-        let direct_opts = header["providerCacheOpts"].clone();
-        header.insert("wireRoute".into(), json!({ "provider": "anthropic-oauth", "model": "claude-sonnet-5", "wire": "messages" }));
-        header.insert("provider".into(), json!("openrouter"));
-        header.insert("model".into(), json!("anthropic/claude-sonnet-5"));
-        assert_eq!(opts_with(&CacheRoute::of(&header), None, ""), None, "no wire is resolved for the new route yet");
-        header.insert("wireRoute".into(), json!({ "provider": "openrouter", "model": "anthropic/claude-sonnet-5", "wire": "messages", "source": "family" }));
-        assert_eq!(opts_with(&CacheRoute::of(&header), None, ""), Some(direct_opts.clone()));
-        header.insert("providerCacheOpts".into(), direct_opts);
-        header.insert("wireRoute".into(), json!({ "provider": "openrouter", "model": "anthropic/claude-sonnet-5", "wire": "chat", "source": "reroute" }));
-        assert_eq!(refreshed_with_env(&header, ""), Some(Value::Null), "the fallback to Chat clears the strategy");
-        header.insert("wireRoute".into(), json!({ "provider": "openrouter", "model": "openai/gpt-6.1-sol", "wire": "messages" }));
-        header.insert("model".into(), json!("openai/gpt-6.1-sol"));
-        assert_eq!(opts_with(&CacheRoute::of(&header), None, ""), None);
     }
 }

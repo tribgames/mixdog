@@ -13,44 +13,38 @@ import { installFocusModality } from '../../focus-modality';
 import { usePhoneSurfaceMarked } from '../../mobile-surface';
 import { TooltipLayer } from '../../TooltipLayer';
 import { type RoomEdges, StatsTools, useStatsContent } from '../stats-content';
-import { MENU, type PageId } from '../stats-menu';
+import { type PageId, PAGES } from '../stats-menu';
+import { EmptyMarkContext } from '../stats-parts';
 import { Published, publishedFigures, usePublishedFigures } from './published';
 import './page.css';
 
 /** Its rooms are as wide and as high as the page around them makes its own; page.css has the edges. */
-const EDGES: RoomEdges = { beside: 80, wide: 1120, high: 872 };
+const EDGES: RoomEdges = { beside: 80, besidePhone: 24, small: 360, wide: 1120, high: 872 };
 
 interface Around {
   /** Where the choices go, at the end of the title's line. */
   tools: HTMLElement;
   /** Another page is opened from one of the pages. */
   onPage(page: PageId): void;
-  /** The pages that have figures, whenever that changes. */
-  onOffered(pages: PageId[]): void;
 }
 
-function Statistics({ page, tools, onPage, onOffered }: Around & { page: PageId }) {
+function Statistics({ page, tools, onPage }: Around & { page: PageId }) {
   const phone = usePhoneSurfaceMarked();
   const stats = useStatsContent({ first: page, phone, useFigures: usePublishedFigures, edges: EDGES, onPage });
   // biome-ignore lint/correctness/useExhaustiveDependencies: only when it is chosen from outside
   useLayoutEffect(() => {
     if (page !== stats.page) stats.goTo(page);
   }, [page]);
-  // Before the first report all of them stay in the menu, and each says so.
-  const offered = MENU.flatMap(({ pages }) =>
-    pages.filter((one) => stats.isCollecting || stats.isOffered(one)).map(({ id }) => id)
-  );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the same pages are no news
-  useLayoutEffect(() => onOffered(offered), [offered.join()]);
 
   // The periods keep the end of the line; the rest has it before them, or a line of its own.
-  const rest = stats.choices.filter((one) => one !== 'period');
+  const rest = stats.isEmpty ? [] : stats.choices.filter((one) => one !== 'period');
   const ownLine = rest.length > (phone || stats.size === 'tight' ? 0 : 3);
   const choices = (
     <StatsTools line={ownLine}>
       {rest.map((one) => stats.choose(one, { width: phone ? (rest.length > 2 ? 72 : undefined) : 132 }))}
     </StatsTools>
   );
+  const { icon: Icon } = PAGES[stats.page];
   return (
     <>
       {createPortal(
@@ -62,7 +56,9 @@ function Statistics({ page, tools, onPage, onOffered }: Around & { page: PageId 
       )}
       <div className="pubstats-window" data-fill={phone ? '' : undefined}>
         {ownLine && choices}
-        {stats.room}
+        <EmptyMarkContext.Provider value={<Icon size={28} strokeWidth={1.25} aria-hidden="true" />}>
+          {stats.room}
+        </EmptyMarkContext.Provider>
       </div>
       <TooltipLayer />
     </>
@@ -82,7 +78,7 @@ function followDevice(narrow: MediaQueryList) {
   installFocusModality();
 }
 
-/** `room`: where the pages go; `narrow`: where the page around has no menu beside them. `ask` looks for the newest figures
+/** `room`: where the pages go; `narrow`: where the page around leaves them a phone's room. `ask` looks for the newest figures
  *  of what is in sight, and tells when they were read if the server is out of reach; `onWanted` is called when that is due
  *  at once. */
 export function createStatistics({

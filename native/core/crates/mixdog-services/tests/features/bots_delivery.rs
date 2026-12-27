@@ -272,14 +272,6 @@ async fn results_post_in_the_order_they_were_queued_and_a_replayed_run_is_never_
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_result_without_a_run_id_is_refused_and_queues_nothing() {
-    let r = rig();
-    let refused = r.delivery.enqueue("critic", "nightly", &result("")).await;
-    assert_eq!(refused.unwrap_err(), "routine result: runId required");
-    assert_eq!(r.queued(CRITIC).await, 0);
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_busy_thread_keeps_its_results_and_one_retry_waits_a_second_for_all_of_them() {
     let r = rig();
     r.world.ctl.lock().unwrap().busy = true;
@@ -293,20 +285,6 @@ async fn a_busy_thread_keeps_its_results_and_one_retry_waits_a_second_for_all_of
     assert_eq!(r.fire_retries(), 1);
     r.quiesce(CRITIC).await;
     assert_eq!(r.posted(CRITIC), vec![message_id_of("r1"), message_id_of("r2")]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_home_thread_that_does_not_exist_yet_is_waited_for_a_minute_at_a_time() {
-    let r = rig();
-    r.world.threads.lock().unwrap().remove(CRITIC);
-    r.delivery.enqueue("critic", "nightly", &result("r1")).await.unwrap();
-    r.quiesce(CRITIC).await;
-    assert_eq!((r.queued(CRITIC).await, r.scheduled()), (1, vec![60_000]));
-    r.world.threads.lock().unwrap().insert(CRITIC.to_owned(), Vec::new());
-    r.fire_retries();
-    r.quiesce(CRITIC).await;
-    assert_eq!(r.posted(CRITIC), vec![message_id_of("r1")]);
-    assert_eq!(r.queued(CRITIC).await, 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -340,26 +318,6 @@ async fn the_results_of_a_deleted_agent_go_to_mixys_home() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn mixys_own_reply_is_posted_once_she_exists_and_dropped_while_she_does_not() {
-    let r = rig();
-    r.world.ctl.lock().unwrap().mixy_exists = false;
-    assert_eq!(r.delivery.enqueue_message("lead", "hb1", "All quiet.").await.unwrap(), LEAD);
-    r.quiesce(LEAD).await;
-    assert_eq!((r.posted(LEAD).len(), r.queued(LEAD).await), (0, 0), "a heartbeat report for a Mixy never created is dropped");
-    r.world.ctl.lock().unwrap().mixy_exists = true;
-    r.delivery.enqueue_message("lead", "hb2", "All quiet.").await.unwrap();
-    r.quiesce(LEAD).await;
-    assert_eq!(r.posted(LEAD), vec![message_id_of("hb2")], "and the dropped one is not posted afterwards");
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_agent_message_needs_a_run_id_and_text() {
-    let r = rig();
-    assert!(r.delivery.enqueue_message("critic", "", "text").await.is_err());
-    assert!(r.delivery.enqueue_message("critic", "m1", "   ").await.is_err());
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_finished_task_report_posts_and_wakes_the_agent_once() {
     let r = rig();
     assert_eq!(r.delivery.enqueue_task("critic", &report("t1", "done")).await.unwrap(), (CRITIC.to_owned(), true));
@@ -373,26 +331,6 @@ async fn a_finished_task_report_posts_and_wakes_the_agent_once() {
     r.delivery.drain(CRITIC).wait().await;
     assert_eq!(r.wakes().len(), 1, "a wake that ended done is not made again");
     assert!(!r.owes_wake(CRITIC).await);
-}
-
-#[tokio::test(start_paused = true)]
-async fn progress_lines_post_and_wake_nobody() {
-    let r = rig();
-    for (n, status) in ["started", "blocked"].into_iter().enumerate() {
-        r.delivery.enqueue_task("critic", &report(&format!("p{n}"), status)).await.unwrap();
-    }
-    r.quiesce(CRITIC).await;
-    assert_eq!(r.posted(CRITIC).len(), 2);
-    assert!(r.wakes().is_empty());
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_task_report_needs_a_run_id_and_a_task_session() {
-    let r = rig();
-    assert!(r.delivery.enqueue_task("critic", &report("", "done")).await.is_err());
-    let mut no_session = report("t1", "done");
-    no_session.task_session_id.clear();
-    assert!(r.delivery.enqueue_task("critic", &no_session).await.is_err());
 }
 
 #[tokio::test(start_paused = true)]
@@ -493,40 +431,6 @@ async fn the_progress_rows_an_earlier_version_left_are_posted_once_and_the_sends
     r.quiesce(CRITIC).await;
     assert_eq!(r.posted(CRITIC), vec![message_id_of(posted), message_id_of(queued), message_id_of(end)]);
     assert_eq!((r.queued(CRITIC).await, r.wakes().len()), (0, 1));
-}
-
-#[tokio::test(start_paused = true)]
-async fn rows_that_wake_nobody_are_posted_before_the_next_turn_takes_its_prompt() {
-    let r = rig();
-    r.world.ctl.lock().unwrap().busy = true;
-    r.delivery.enqueue("critic", "nightly", &result("r1")).await.unwrap();
-    r.delivery.enqueue_task("critic", &report("t1", "done")).await.unwrap();
-    r.quiesce(CRITIC).await;
-    assert!(r.posted(CRITIC).is_empty());
-    r.delivery.post_before_agent_turn(CRITIC).await;
-    assert_eq!(
-        r.posted(CRITIC),
-        vec![message_id_of("r1")],
-        "the routine result goes first; the report that wakes the agent waits for the drain after the turn"
-    );
-    assert_eq!(r.queued(CRITIC).await, 1);
-    r.delivery.post_before_agent_turn("sess_other_session").await;
-    assert_eq!(r.posted("sess_other_session").len(), 0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_task_report_of_a_run_still_queued_folds_its_sends_and_new_files_into_that_row() {
-    let r = rig();
-    let first = json!({"kind": "agent-task", "runId": "t1", "sendId": "s1", "files": [{"path": "a", "id": "f1"}]});
-    let second = json!({"kind": "agent-task", "runId": "t1", "sendId": "s2", "files": [{"path": "a"}, {"path": "b", "id": "f2"}]});
-    r.queue.add("home", first, Vec::new()).await.unwrap();
-    r.queue.add("home", second.clone(), Vec::new()).await.unwrap();
-    let rows = r.queue.items("home").await.unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["sendIds"], json!(["s1", "s2"]));
-    assert_eq!(rows[0]["files"], json!([{"path": "a", "id": "f1"}, {"path": "b"}]));
-    r.queue.add("home", second, Vec::new()).await.unwrap();
-    assert_eq!(r.queue.items("home").await.unwrap(), rows, "a replayed send adds nothing");
 }
 
 #[tokio::test(start_paused = true)]

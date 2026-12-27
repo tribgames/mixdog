@@ -75,7 +75,7 @@ test('subscription values distinguish recorded money, inferred outside use and t
   const amount = Number(cards[3].querySelector('b').textContent.replace(/[^0-9.]/g, ''));
   assert.ok(amount > 95 && amount < 105, 'before 100%, the card shows the full-limit estimate');
   assert.equal(cards[3].querySelector('em').textContent, `${t('Per 1%')} ${usageMoney(1)}`);
-  assert.ok(cards[3].querySelector('b').title.includes(`${t('Recorded value')}: ${usageMoney(30)}`));
+  assert.ok(cards[3].querySelector('b').title.includes(`${t('API value')} — Mixdog: ${usageMoney(30)}`));
   const outside = [...document.querySelectorAll('.quota-table .stats-model-row')].find(
     (row) => row.firstElementChild.textContent === t('Outside Mixdog')
   );

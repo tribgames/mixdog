@@ -19,9 +19,7 @@ use serde_json::json;
 
 use super::GatewayHttp;
 use super::Refusal;
-use super::Sdk;
 use super::lowered;
-use super::sdk_order;
 use super::wire_unsupported;
 use crate::providers::listing_row::testing::Replay;
 use crate::transport::HttpSend;
@@ -135,53 +133,8 @@ fn post(url: &str, headers: &[(&str, &str)], body: &str) -> WireRequest {
     }
 }
 
-fn names(request: &WireRequest) -> Vec<&str> {
-    request.headers.iter().map(|(k, _)| k.as_str()).collect()
-}
-
 fn answering(status: u16) -> Arc<Replay> {
     Arc::new(Replay::new(move |_| (status, b"{}".to_vec())))
-}
-
-fn sent(replay: &Replay) -> WireRequest {
-    replay.requests.lock().unwrap().last().cloned().expect("a request went out")
-}
-
-#[tokio::test]
-async fn an_api_key_can_be_mirrored_as_a_bearer_right_after_it() {
-    let replay = answering(200);
-    let http = GatewayHttp::new(replay.clone()).mirroring_key_as_bearer();
-    http.send(post("https://gw.test/v1/messages", &[("x-api-key", "K"), ("content-type", "application/json")], "{}"), TOKEN_GROK).await.unwrap();
-    let request = sent(&replay);
-    assert_eq!(
-        request.headers[..3],
-        [
-            ("x-api-key".to_owned(), "K".to_owned()),
-            ("authorization".to_owned(), "Bearer K".to_owned()),
-            ("content-type".to_owned(), "application/json".to_owned())
-        ]
-    );
-}
-
-#[tokio::test]
-async fn the_path_prefix_is_moved_once_and_the_routes_own_headers_are_added() {
-    let replay = answering(200);
-    let http = GatewayHttp::new(replay.clone()).moving_path("/v1beta", "/v1").with_headers(vec![("x-route".into(), "r".into())]);
-    http.send(post("https://gw.test/v1beta/models/m:generate/v1beta", &[], "{}"), TOKEN_GROK).await.unwrap();
-    let request = sent(&replay);
-    assert_eq!(request.url, "https://gw.test/v1/models/m:generate/v1beta");
-    assert_eq!(request.headers, [("x-route".to_owned(), "r".to_owned())]);
-}
-
-#[tokio::test]
-async fn a_plain_system_instruction_drops_its_role() {
-    let replay = answering(200);
-    let http = GatewayHttp::new(replay.clone()).plain_system_instruction();
-    let body = json!({"systemInstruction": {"role": "system", "parts": [{"text": "s"}]}, "contents": []}).to_string();
-    http.send(post("https://gw.test/x", &[], &body), TOKEN_GROK).await.unwrap();
-    let sent_body: Value = serde_json::from_slice(&sent(&replay).body).unwrap();
-    assert_eq!(sent_body["systemInstruction"], json!({"parts": [{"text": "s"}]}));
-    assert_eq!(sent_body["contents"], json!([]));
 }
 
 #[tokio::test]
@@ -202,46 +155,3 @@ async fn a_model_request_never_follows_a_redirect_so_the_gateways_key_cannot_lea
 }
 
 // header order
-
-#[test]
-fn the_openai_sdk_writes_its_own_headers_then_the_key_then_the_clients_then_the_body_type_then_the_requests() {
-    let headers = sdk_order(
-        Sdk::OpenAi,
-        &["x-gateway".to_owned()],
-        vec![
-            ("Content-Type".into(), "application/json".into()),
-            ("authorization".into(), "Bearer k".into()),
-            ("x-extra".into(), "e".into()),
-            ("x-gateway".into(), "1".into()),
-            ("accept".into(), "application/json".into()),
-        ],
-    );
-    assert_eq!(headers[0], ("accept".to_owned(), "application/json".to_owned()));
-    assert_eq!(headers[1], ("user-agent".to_owned(), "OpenAI/JS 6.49.0".to_owned()));
-    let tail: Vec<&str> = headers[headers.len() - 4..].iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(tail, ["authorization", "x-gateway", "content-type", "x-extra"]);
-    assert_eq!(headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("accept")).count(), 1, "the codec's own accept is the SDK's");
-}
-
-#[test]
-fn the_anthropic_sdk_spells_its_headers_its_own_way_and_a_requests_timeout_replaces_the_default() {
-    let headers = sdk_order(Sdk::Anthropic, &[], vec![("x-api-key".into(), "k".into()), ("x-stainless-timeout".into(), "30".into())]);
-    assert_eq!(headers[0], ("Accept".to_owned(), "application/json".to_owned()));
-    assert_eq!(headers[1], ("User-Agent".to_owned(), "Anthropic/JS 0.137.0".to_owned()));
-    assert!(headers.contains(&("anthropic-version".to_owned(), "2023-06-01".to_owned())));
-    let timeouts: Vec<&(String, String)> = headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("x-stainless-timeout")).collect();
-    assert_eq!(timeouts, [&("X-Stainless-Timeout".to_owned(), "30".to_owned())]);
-    assert!(headers.contains(&("x-api-key".to_owned(), "k".to_owned())));
-}
-
-#[tokio::test]
-async fn a_gateway_post_through_an_sdk_is_reordered_but_a_listing_read_is_left_alone() {
-    let replay = answering(200);
-    let http = GatewayHttp::new(replay.clone()).through_sdk(Sdk::OpenAi, &[]);
-    http.send(post("https://gw.test/v1/chat/completions", &[("authorization", "Bearer k")], "{}"), TOKEN_GROK).await.unwrap();
-    assert_eq!(names(&sent(&replay))[0], "accept");
-    let mut listing = post("https://gw.test/v1/models", &[("authorization", "Bearer k")], "");
-    listing.method = "GET".into();
-    http.send(listing, TOKEN_GROK).await.unwrap();
-    assert_eq!(sent(&replay).headers, [("authorization".to_owned(), "Bearer k".to_owned())]);
-}

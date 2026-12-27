@@ -235,7 +235,8 @@ crate::notification_definitions! {
     ConnectionsNotice => "connections/notice" (ConnectionsNoticeParams) @connection,
     /// To the main window's subscribers: a server window needs the user's connect attempt.
     ConnectionsSignIn => "connections/signIn" (ConnectionsSignInParams) @connection,
-    /// To each Desktop window, never a paired phone: a setup status read any of them may claim.
+    /// To each Desktop window, never a paired phone: a setup status read any of them may claim. With `open`, to the apps
+    /// that show the conversation: a page to open.
     SetupHostRequest => "setup/hostRequest" (SetupHostRequestParams) @connection,
     /// The host is actively transcribing the caller's audio (`voice/transcribeAudio` in flight).
     VoiceTranscriptionProgress => "voice/transcription/progress" (VoiceTranscriptionProgressParams) @connection,

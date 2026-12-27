@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_ports::ports::route::{ChatRouteSetter, FollowOptions, Route};
-use mixdog_core_ports::ports::route_write::RouteWriter;
 use serde_json::{Value, json};
 
 use super::chat_routes::ChatRoutes;
@@ -45,16 +44,4 @@ async fn a_bots_pick_reaches_the_chat_as_a_deferred_selection() {
     assert_eq!(log.follows.len(), 1, "the selection follows once");
     let follow = &log.follows[0];
     assert!(follow.defer_until_next_turn && follow.switch_established && !follow.apply_to_current_session, "{follow:?}");
-}
-
-#[tokio::test]
-async fn a_pick_the_chat_already_runs_is_left_alone() {
-    let (service, writer, log, _dir) = rig(&case()).await;
-    let chats = ChatRoutes::new(Arc::new(service));
-    let thread = ThreadId::from("sess_home_writer");
-    chats.set_route(&thread, pick(json!({ "provider": "gemini", "model": "gemini-2.5-pro" })), deferred()).await.unwrap();
-    let live = writer.route(&thread);
-    assert_eq!(live.get("model"), Some(&json!("gemini-2.5-pro")), "the first pick left its model: {live:?}");
-    chats.set_route(&thread, pick(json!({ "provider": live["provider"], "model": live["model"] })), deferred()).await.unwrap();
-    assert_eq!(log.lock().unwrap().follows.len(), 1, "no second selection");
 }

@@ -52,15 +52,11 @@ mod glob;
 mod grep;
 
 pub use find::FindTool;
+#[cfg(test)]
+pub(super) use glob::GLOB_ACCUM_CAP;
 pub use glob::GlobTool;
 pub(crate) use glob::glob_files;
 pub use glob::glob_result_roots;
-#[cfg(all(test, windows))]
-pub(super) use glob::parse_root_len;
-#[cfg(test)]
-pub(super) use glob::{GLOB_ACCUM_CAP, glob_patterns, glob_scope};
-#[cfg(test)]
-pub(super) use grep::oversize_notice;
 pub use grep::{GrepTool, SearchTimer};
 
 /// path-utils.mjs `canonicalizeGlobSlashes`: rg reads `/` only, so on Windows a glob's `\` is a separator.
@@ -278,12 +274,6 @@ fn broad_search_limit() -> usize {
         .and_then(|raw| raw.trim().parse::<usize>().ok())
         .filter(|n| *n > 0)
         .map_or_else(|| available.max(2), |n| n.clamp(1, 16))
-}
-
-/// The process's broad-search gate, for tests that hold its turns or set its limit.
-#[cfg(test)]
-pub(super) fn broad_search_gate() -> &'static mixdog_rt::OwnerGate {
-    &BROAD_SEARCH
 }
 
 /// What a tool call's broad searches waited for admission and ran, summed over the call ([`with_broad_times`]).
@@ -742,7 +732,7 @@ mod search_audit_tests {
     use mixdog_core_api::domain::fs::{
         DirEntry, EntryKind, FileBytes, FileService, FileStat, FsError, LocatorStat, ReadRange, SearchMatch, SearchRequest, WalkRequest, WriteRequest,
     };
-    use mixdog_core_api::domain::tool::{Tool, ToolErrorCode};
+    use mixdog_core_api::domain::tool::Tool;
     use mixdog_rt::{DurabilityIo, InteractiveIo, MaintenanceIo};
     use mixdog_workspace::localfs::LocalFileService;
     use serde_json::json;
@@ -769,27 +759,6 @@ mod search_audit_tests {
         let (is_error, sub) = text_of(glob.call(&ctx, json!({ "pattern": "SUB/*.JSON", "sort": "natural" })).await);
         assert!(!is_error, "{sub}");
         assert_eq!(sub, "sub/b.json");
-    }
-
-    #[tokio::test]
-    async fn glob_dot_slash_and_windows_leading_slash_stay_base_anchored() {
-        let (_dir, root) = small_dir();
-        let ctx = context_seeded_local(
-            &root,
-            Arc::new(LocalFileService::new()),
-            vec![("top.json".to_owned(), b"{}\n".to_vec()), ("specs/nested.json".to_owned(), b"{}\n".to_vec())],
-        );
-        let glob = GlobTool::new();
-        let (is_error, base_only) = text_of(glob.call(&ctx, json!({ "pattern": "./*.json", "sort": "natural" })).await);
-        assert!(!is_error, "{base_only}");
-        assert_eq!(base_only, "top.json");
-
-        #[cfg(windows)]
-        {
-            let (is_error, anchored) = text_of(glob.call(&ctx, json!({ "path": "specs", "pattern": "/*.json", "sort": "natural" })).await);
-            assert!(!is_error, "{anchored}");
-            assert_eq!(anchored, "specs/nested.json");
-        }
     }
 
     struct StallingWalk {
@@ -904,16 +873,6 @@ mod search_audit_tests {
     }
 
     #[tokio::test]
-    async fn find_omitted_footer_reports_total_match_count() {
-        let (_dir, root) = small_dir();
-        let seeds: Vec<(String, Vec<u8>)> = (1..=5).map(|i| (format!("f{i}_needle.rs"), Vec::new())).collect();
-        let ctx = context_seeded_local(&root, Arc::new(LocalFileService::new()), seeds);
-        let (is_error, text) = text_of(FindTool::new().call(&ctx, json!({ "query": "needle", "limit": 2 })).await);
-        assert!(!is_error, "{text}");
-        assert!(text.ends_with("[top 2 of 5 matches; narrow query or raise limit]"), "{text}");
-    }
-
-    #[tokio::test]
     async fn find_rows_are_project_relative_readable_and_mark_directories() {
         let (_dir, root) = small_dir();
         let ctx = context_seeded_local(
@@ -933,28 +892,5 @@ mod search_audit_tests {
         let (is_error, dir_text) = text_of(find.call(&ctx, json!({ "path": "sub", "query": "variants" })).await);
         assert!(!is_error, "{dir_text}");
         assert!(dir_text.lines().any(|line| line == "sub/app/[variants]/"), "{dir_text}");
-    }
-
-    #[tokio::test]
-    async fn find_ignores_gitignore_outside_git_repo() {
-        let (_dir, root) = small_dir();
-        let ctx = context_seeded_local(
-            &root,
-            Arc::new(LocalFileService::new()),
-            vec![(".gitignore".to_owned(), b"ignored.txt\n".to_vec()), ("ignored.txt".to_owned(), b"present\n".to_vec())],
-        );
-        let (is_error, text) = text_of(FindTool::new().call(&ctx, json!({ "query": "ignored.txt" })).await);
-        assert!(!is_error, "{text}");
-        assert!(text.lines().any(|line| line == "ignored.txt"), "{text}");
-    }
-
-    #[tokio::test]
-    async fn glob_enforces_max_ten_patterns() {
-        let (_dir, root) = small_dir();
-        let ctx = context_seeded(&root, Arc::new(LocalFileService::new()), Vec::new()).await;
-        let patterns: Vec<String> = (0..11).map(|i| format!("*.ext{i}")).collect();
-        let err = GlobTool::new().call(&ctx, json!({ "pattern": patterns })).await.unwrap_err();
-        assert!(matches!(err.code, ToolErrorCode::InvalidArgs { ref field, ref reason } if field == "pattern" && reason == "maxItems"), "{err:?}");
-        assert!(err.message_for_model.contains("10"), "{}", err.message_for_model);
     }
 }

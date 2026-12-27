@@ -239,11 +239,6 @@ fn parse_notice_line(lines: &[&str]) -> Option<mixdog_app_protocol::v2::connecti
     serde_json::from_str::<mixdog_app_protocol::v2::connections::SshMessage>(json).ok().filter(|message| !message.code.is_empty())
 }
 
-/// The report of a server run's stdout (tests and callers that ran the program themselves).
-pub fn parse_remote_report(stdout: &str) -> Result<RemoteReport, RemoteBootstrapError> {
-    Ok(report_of(&parse_remote_output(stdout)?.value))
-}
-
 // ---------------------------------------------------------------------------------------------
 // The release this desktop uploads
 // ---------------------------------------------------------------------------------------------
@@ -455,10 +450,6 @@ pub struct BootstrapOptions<'a> {
     pub progress: &'a (dyn Fn(BootstrapPhase) + Sync),
 }
 
-#[cfg(test)]
-#[path = "bootstrap_ready_tests.rs"]
-mod bootstrap_ready_tests;
-
 /// Whether the core can be attached to over SSH: serving, healthy, the intended identity and mode, and an SSH listener published.
 /// The one check of both the fast path and the ensure result. A core that is not serving or not the intended one is the
 /// ensure run's to fix (it replaces or starts it); a serving core of the intended build without the SSH listener is final.
@@ -530,3 +521,7 @@ pub async fn bootstrap(env: &SshEnv, context: &AttemptContext, target: &SshTarge
     }
     ready(report)
 }
+
+#[cfg(test)]
+#[path = "bootstrap_ready_tests.rs"]
+mod bootstrap_ready_tests;

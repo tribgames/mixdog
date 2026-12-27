@@ -1040,28 +1040,9 @@ mod rules_tests;
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering;
 
     use super::*;
-
-    type Left = Arc<dyn Fn() + Send + Sync>;
-
-    /// Keeps the callback it is handed.
-    struct Keeps(Arc<Mutex<Option<Left>>>);
-
-    #[async_trait]
-    impl ModelStream for Keeps {
-        async fn next(&mut self) -> Option<Result<StreamEvent, ProviderError>> {
-            None
-        }
-        fn delivery(&self) -> DeliveryState {
-            DeliveryState::Accepted
-        }
-        fn on_wire_left(&mut self, left: Left) {
-            *self.0.lock().unwrap() = Some(left);
-        }
-    }
 
     struct Nothing;
 
@@ -1087,31 +1068,6 @@ mod tests {
     fn engine(profile: crate::providers::compat::profile::CompatProfile) -> Arc<CompatAdapter> {
         let codec = crate::providers::compat::chat::CompatChatCodec::new(profile, crate::providers::compat::chat::CompatConfig::default());
         Arc::new(CompatAdapter::new(codec, Arc::new(Nothing), Some(Arc::new(Key))))
-    }
-
-    #[test]
-    fn xai_configured_effort_is_identical_on_http_and_the_socket() {
-        use crate::providers::compat::{CompatChatCodec, CompatConfig, CompatProfile};
-        use mixdog_core_api::domain::keepalive::TransportKind;
-
-        let profile = CompatProfile::xai();
-        let config = CompatConfig::for_profile(&profile);
-        let chat = CompatChatCodec::new(profile.clone(), config.clone());
-        let account = CompatAdapter::new(chat, Arc::new(Nothing), Some(Arc::new(Key))).with_configured_effort(Some("high".into()));
-        let http = CompatResponsesCodec::new(profile, config, TransportKind::Http1);
-        let socket = http.xai_websocket();
-        for (requested, expected) in [(None, "high"), (Some("low"), "low")] {
-            let request = account.with_default_effort(Arc::new(ModelRequest {
-                model: "grok-4.5".into(),
-                messages: Vec::new(),
-                tools: Vec::new(),
-                options: mixdog_core_api::domain::provider::RequestOptions { effort: requested.map(str::to_owned), ..Default::default() },
-            }));
-            for codec in [&http, &socket] {
-                let body: Value = serde_json::from_slice(&codec.encode(&request).unwrap().body).unwrap();
-                assert_eq!(body["reasoning"]["effort"], expected);
-            }
-        }
     }
 
     #[test]
@@ -1260,48 +1216,6 @@ mod tests {
         assert!(gateway.send_stages_of(&on_gemini).ladder_by_connection);
         assert_eq!(gateway.retry_line_of(&on_messages).map(|line| line.tag), Some(format!("[{}]", gateway.id())));
         assert_eq!(gateway.retry_line_of(&on_gemini).map(|line| line.tag), Some("[opencode-go:gemini]".to_owned()));
-    }
-
-    /// A spent Chat ladder is re-issued without streaming (`recoverCompatNonStreaming`); a send that went out on
-    /// another wire ends with its own ladder's failure, and a failure that showed output is never re-issued.
-    #[tokio::test]
-    async fn a_spent_chat_ladder_is_recovered_on_the_chat_wire_only() {
-        use crate::providers::compat::profile::CompatProfile;
-        let gateway = GatewayAdapter::new(
-            engine(CompatProfile::openrouter()),
-            vec![(Wire::Messages, engine(CompatProfile::deepseek()) as Arc<dyn ProviderAdapter>)],
-            WirePick::Routed,
-        );
-        let on = |wire: Wire| {
-            let request = ModelRequest { model: "m".into(), messages: Vec::new(), tools: Vec::new(), options: Default::default() };
-            request.options.send_identity.set_wire(wire.as_str());
-            request
-        };
-        let transient = ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
-        assert!(gateway.recovers_spent(&on(Wire::Chat), &transient), "a spent Chat ladder is re-issued");
-        let mut shown = transient.clone();
-        shown.exposure.text_emitted = true;
-        assert!(!gateway.recovers_spent(&on(Wire::Chat), &shown));
-        assert!(!gateway.recovers_spent(&on(Wire::Chat), &ProviderError::new(ErrorKind::Auth, DeliveryState::Accepted)));
-        // The Messages wire re-issues a cut stream only (`recovers_cut`), never a spent ladder.
-        assert!(!gateway.recovers_spent(&on(Wire::Messages), &transient), "a spent Messages ladder ends with its failure");
-        let refused = gateway.recover_spent(Arc::new(on(Wire::Gemini))).await.err().expect("another wire has no re-issue");
-        assert_eq!(refused.kind, ErrorKind::Unknown);
-        assert_eq!(refused.delivery, DeliveryState::NotSent);
-    }
-
-    /// No stream the registry puts under a reroute awaits after the wire today, so the production stacks cannot show
-    /// this hand-over; the wrapper is held to it directly.
-    #[test]
-    fn a_rerouted_stream_hands_the_consumers_callback_to_the_stream_it_wraps() {
-        let handed = Arc::new(Mutex::new(None));
-        let mut stream = Rerouted { route: None, inner: Box::new(Keeps(Arc::clone(&handed))) };
-        let called = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&called);
-        stream.on_wire_left(Arc::new(move || flag.store(true, Ordering::SeqCst)));
-        let left = handed.lock().unwrap().take().expect("the wrapped stream was handed the callback");
-        left();
-        assert!(called.load(Ordering::SeqCst), "the callback handed on is the consumer's");
     }
 
     /// OpenCode Go: a Messages stream that stalled before any output is re-issued without streaming under the

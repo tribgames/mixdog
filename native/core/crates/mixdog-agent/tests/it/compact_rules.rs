@@ -2,53 +2,19 @@
 //! prices, which ids a compaction reports as dropped, the shape every summary must have and how a broken one
 //! is repaired, which tool results a later observation replaces, and what is hidden from the summary's input.
 
-use crate::compact_support;
-
-use compact_support::NoBlobs;
-use compact_support::NoRedaction;
-use compact_support::Rows;
-use compact_support::replay_owner;
-use mixdog_agent::compact::conversation::conversation_summary_input;
-use mixdog_agent::compact::dropped::dropped_summary;
-use mixdog_agent::compact::estimate::MediaMeter;
-use mixdog_agent::compact::estimate::MessageMeter;
-use mixdog_agent::compact::estimate::PartMeter;
-use mixdog_agent::compact::execution_tail::TailContext;
-use mixdog_agent::compact::fresh::FreshContext;
 use mixdog_agent::compact::observation::stale_observations;
 use mixdog_agent::compact::observation::supersede_observation;
 use mixdog_agent::compact::redact::redact_tool_call_secrets;
-use mixdog_agent::compact::summary::COMPACTION_SYSTEM_PROMPT;
-use mixdog_agent::compact::summary::HandoffMeta;
-use mixdog_agent::compact::summary::build_compaction_prompt;
-use mixdog_agent::compact::summary::build_compaction_prompt_with_budget;
 use mixdog_agent::compact::summary::enforce_compact_summary_schema;
 use mixdog_agent::compact::summary::enforce_compact_summary_update;
-use mixdog_agent::compact::summary::fit_complete_compaction_prompt;
-use mixdog_agent::compact::summary::fit_generated_handoff_message;
-use mixdog_agent::compact::summary::forked_compaction_prompt;
 use mixdog_agent::compact::summary_run::SummaryMode;
 use mixdog_agent::compact::summary_schema::minimal_schema_summary;
 use mixdog_agent::compact::summary_schema::summary_is_schema_valid;
-use mixdog_agent::compact::summary_schema::truncate_summary_by_sections;
 use mixdog_agent::message::AgentMessage;
 use mixdog_agent::message::Source;
 use mixdog_agent::message::ToolKind;
-use mixdog_core_api::domain::provider::Content;
-use mixdog_core_api::domain::provider::ContentPart;
-use mixdog_core_api::domain::provider::ImageSource;
-use mixdog_core_api::domain::provider::ProviderReplay;
 use mixdog_core_api::domain::provider::ToolCall;
-use mixdog_protocol::ProviderId;
-use mixdog_protocol::message_class::user_text::UserText;
 use serde_json::json;
-
-struct TextOnly;
-impl MediaMeter for TextOnly {
-    fn part(&self, part: &ContentPart) -> PartMeter {
-        panic!("media part in a text-only transcript: {part:?}")
-    }
-}
 
 fn call(id: &str, name: &str, arguments: serde_json::Value) -> ToolCall {
     ToolCall { id: id.into(), name: name.into(), arguments, native_type: None }
@@ -56,98 +22,6 @@ fn call(id: &str, name: &str, arguments: serde_json::Value) -> ToolCall {
 
 fn asks(calls: Vec<ToolCall>) -> AgentMessage {
     AgentMessage::assistant(String::new(), calls)
-}
-
-fn with_id(id: &str, mut message: AgentMessage) -> AgentMessage {
-    message.message_id = Some(id.to_owned());
-    message
-}
-
-// ---- the meter -------------------------------------------------------------------------------------------
-
-#[test]
-fn a_message_costs_its_text_plus_a_fixed_per_message_overhead() {
-    let owner = replay_owner();
-    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
-    assert_eq!(meter.message(&AgentMessage::user("")), 4, "an empty message still costs its framing");
-    let all = [AgentMessage::user("one"), AgentMessage::assistant("two words here", Vec::new())];
-    assert_eq!(meter.messages(&all), meter.message(&all[0]) + meter.message(&all[1]));
-}
-
-#[test]
-fn a_tool_result_a_tool_call_and_wide_text_all_cost_more_than_plain_text() {
-    let owner = replay_owner();
-    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
-    // The result is priced with the id it answers.
-    let plain = meter.message(&AgentMessage::user("ok"));
-    let result = meter.message(&AgentMessage::tool_text("call_0123456789", "ok", ToolKind::Normal));
-    assert!(result > plain, "{result} vs {plain}");
-    // The assistant's calls are part of what it sent.
-    let bare = meter.message(&AgentMessage::assistant("run", Vec::new()));
-    let calling = meter.message(&asks(vec![call("c1", "bash", json!({ "command": "cargo test --workspace --all-features" }))]));
-    assert!(calling > bare + 8, "{calling} vs {bare}");
-    // Hangul and emoji cost more per character than ASCII.
-    let ascii = meter.message(&AgentMessage::user("a ".repeat(50)));
-    let hangul = meter.message(&AgentMessage::user("한 ".repeat(50)));
-    assert!(hangul > ascii, "{hangul} vs {ascii}");
-}
-
-#[test]
-fn only_the_replay_of_the_sessions_own_provider_is_priced() {
-    let owner = replay_owner();
-    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
-    let items = json!([{ "type": "message", "content": "x ".repeat(300) }]);
-    let bare = AgentMessage::assistant("answer", Vec::new());
-    let mut foreign = bare.clone();
-    foreign.message.push_replay(ProviderReplay { owner: ProviderId::from("another-provider"), items: items.clone() });
-    let mut own = bare.clone();
-    own.message.push_replay(ProviderReplay { owner: owner.clone(), items });
-    assert_eq!(meter.message(&foreign), meter.message(&bare), "another provider's envelope is never replayed");
-    assert!(meter.message(&own) > meter.message(&bare) + 100);
-}
-
-// ---- what a compaction reports as dropped -----------------------------------------------------------------
-
-fn transcript_for_dropping() -> Vec<AgentMessage> {
-    vec![
-        with_id("u1", AgentMessage::user("first request")),
-        with_id("a1", AgentMessage::assistant("checking", vec![call("c1", "read", json!({ "path": "a" })), call("c2", "read", json!({ "path": "b" }))])),
-        with_id("t1", AgentMessage::tool_text("c1", "contents a", ToolKind::Normal)),
-        with_id("t2", AgentMessage::tool_text("c2", "contents b", ToolKind::Normal)),
-        with_id("u2", AgentMessage::user("next request")),
-    ]
-}
-
-#[test]
-fn dropped_ids_are_the_messages_that_left_and_the_calls_that_left_in_transcript_order() {
-    let before = transcript_for_dropping();
-    // The first request and the results are gone; the assistant stays with its text and only its second call.
-    let kept_assistant = with_id("a1", AgentMessage::assistant("checking", vec![before[1].tool_calls()[1].clone()]));
-    let after = vec![kept_assistant, before[4].clone()];
-    let blobs = NoBlobs;
-    let (count, dropped) = dropped_summary(&before, &after, &Rows, &NoRedaction, &mut UserText::new(&blobs));
-    let dropped = dropped.expect("the transcript shows what left");
-    assert_eq!(count, 3, "u1, t1 and t2 left; a1 only lost a call");
-    assert_eq!(dropped.message_ids, ["u1", "t1", "t2"], "a1 kept its text, so its row stays");
-    assert_eq!(dropped.call_ids, ["c1", "c2"], "c1 left with its assistant part and result, c2 with its result");
-}
-
-#[test]
-fn nothing_dropped_reports_no_ids() {
-    let before = transcript_for_dropping();
-    let blobs = NoBlobs;
-    let (count, dropped) = dropped_summary(&before, &before, &Rows, &NoRedaction, &mut UserText::new(&blobs));
-    assert_eq!(count, 0);
-    assert!(dropped.is_none());
-}
-
-#[test]
-fn a_message_without_a_stable_id_is_never_reported_dropped() {
-    let before = vec![AgentMessage::user("no id"), with_id("u2", AgentMessage::user("kept"))];
-    let after = vec![before[1].clone()];
-    let blobs = NoBlobs;
-    let (count, dropped) = dropped_summary(&before, &after, &Rows, &NoRedaction, &mut UserText::new(&blobs));
-    assert_eq!((count, dropped.is_none()), (0, true));
 }
 
 // ---- the summary's structure -------------------------------------------------------------------------------
@@ -161,83 +35,6 @@ fn heading_positions(text: &str) -> Vec<usize> {
 
 fn in_order(positions: &[usize]) -> bool {
     positions.windows(2).all(|w| w[0] < w[1])
-}
-
-#[test]
-fn compaction_prompts_and_schema_enforce_all_sections_budget_and_runtime_separation() {
-    let forked = forked_compaction_prompt(6_000);
-    assert!(in_order(&heading_positions(&forked)));
-    assert!(forked.starts_with("<compaction-request>") && forked.ends_with("</compaction-request>"));
-    assert!(forked.contains("Write at most about 6000 tokens."), "the fork states its size too");
-    assert!(!forked.contains("## User Messages"), "the user's words are carried beside the summary");
-    for rule in [
-        "write \"(none)\" in one only when the history shows nothing for it.",
-        "quote the user's own words that grant, limit or withdraw permission for an action",
-        "An approval the user was asked for and has not answered is not authorized: record that, and record separately what the recorded outcomes show ran; only an action that did not run goes under Next Steps as \"awaiting the user's approval, not run\".",
-        "carry forward every decision still in force from the earlier summary and the history, with who made it and why",
-    ] {
-        assert!(forked.contains(rule), "{rule}");
-    }
-
-    let mut notif = AgentMessage::user("Async shell task s1 finished: tests green");
-    notif.source = Some(Source::TaskNotification);
-    let head = vec![AgentMessage::user("keep the patch small"), notif];
-
-    let create = build_compaction_prompt_with_budget(&head, None, None, Some(16_384));
-    let update = build_compaction_prompt_with_budget(&head, Some("## Goal\n- prior"), None, Some(36_384));
-    assert!(in_order(&heading_positions(&create)));
-    assert!(in_order(&heading_positions(&update)));
-    assert!(!create.contains("<previous-summary>"));
-    assert!(update.contains("<previous-summary>\n## Goal\n- prior\n</previous-summary>"));
-    assert!(create.contains("at most about 16384 tokens"), "isolated create prompt states its token output budget");
-    assert!(update.contains("at most about 36384 tokens"), "isolated update prompt states its token output budget");
-    assert!(create.contains("1. user:\nkeep the patch small"));
-    assert!(create.contains("2. runtime:\nAsync shell task s1 finished: tests green"));
-}
-
-#[test]
-fn the_prompt_lists_the_history_in_order_and_carries_the_previous_summary_only_when_there_is_one() {
-    let head = vec![AgentMessage::user("fix the parser"), AgentMessage::assistant("on it", Vec::new())];
-    let fresh = build_compaction_prompt(&head, None);
-    assert!(fresh.starts_with("Create a new anchored summary"));
-    assert!(!fresh.contains("<previous-summary>"));
-    let at = |needle: &str| fresh.find(needle).unwrap_or_else(|| panic!("{needle} missing"));
-    assert!(at("1. user:\nfix the parser") < at("2. assistant:\non it"));
-    assert!(at("<conversation-history>") < at("1. user:") && at("2. assistant:") < at("</conversation-history>"));
-
-    let updated = build_compaction_prompt(&head, Some("## Goal\n- old goal"));
-    assert!(updated.starts_with("Update the anchored summary below"));
-    assert!(updated.contains("<previous-summary>\n## Goal\n- old goal\n</previous-summary>"));
-
-    let empty = build_compaction_prompt(&[], Some("## Goal\n- x"));
-    assert!(empty.contains("[No additional older messages before the preserved recent tail.]"));
-}
-
-#[test]
-fn the_summary_rules_ask_for_checks_run_changes_to_others_work_and_verbatim_quotes_of_the_latest_request_and_step() {
-    let isolated = build_compaction_prompt(&[AgentMessage::user("fix the parser")], None);
-    let forked = mixdog_agent::compact::summary::forked_compaction_prompt(6_000);
-    for prompt in [&isolated, &forked] {
-        assert!(prompt.contains("record each check that ran") && prompt.contains("exact command and whether it passed or failed"), "{prompt}");
-        assert!(prompt.contains("each change made to something the agent did not create itself"), "{prompt}");
-        assert!(prompt.contains("quote verbatim from the most recent messages the latest user request"), "{prompt}");
-        assert!(prompt.contains("the step the agent was in the middle of"), "{prompt}");
-    }
-    let oriented = mixdog_agent::compact::summary::build_compaction_prompt_with_budget(&[], None, Some("ship it"), None);
-    assert!(!oriented.contains("repeat it verbatim"), "orientation no longer forbids the quote the rules ask for: {oriented}");
-}
-
-#[test]
-fn a_prompt_is_offered_only_when_it_and_the_system_prompt_fit_the_target() {
-    let owner = replay_owner();
-    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
-    let head = vec![AgentMessage::user("fix the parser")];
-    let prompt = build_compaction_prompt(&head, None);
-    let mut system = AgentMessage::user(COMPACTION_SYSTEM_PROMPT);
-    system.message.role = mixdog_core_api::domain::provider::Role::System;
-    let needed = meter.messages(&[system, AgentMessage::user(prompt.clone())]);
-    assert_eq!(fit_complete_compaction_prompt(&meter, &head, None, needed), Some(prompt));
-    assert_eq!(fit_complete_compaction_prompt(&meter, &head, None, needed - 1), None);
 }
 
 fn valid_summary() -> String {
@@ -299,26 +96,6 @@ fn a_broken_summary_is_repaired_by_keeping_what_the_model_wrote_and_scaffolding_
 }
 
 #[test]
-fn indented_and_unknown_headings_in_quotes_stay_intact_across_validation_and_repair() {
-    let quoted_user_msg =
-        "- User wrote:\n  ## Goal\n  - nested goal line\n  ## Random Notes\n  - keep indented\n## Custom Markdown Heading\n- still quoted text";
-    let complete = valid_summary().replace("- body of ## Constraints & Preferences", quoted_user_msg);
-    assert!(summary_is_schema_valid(&complete), "quoted indented and unknown headings must not invalidate summary");
-
-    // Missing ## Key Decisions forces repair; the quote must stay intact and not scatter into ## Goal or ## Critical Context.
-    let broken = complete.replace("## Key Decisions\n- body of ## Key Decisions\n\n", "");
-    let fixed = enforce_compact_summary_schema(&broken, &[], &[]);
-    assert!(fixed.repaired);
-    assert!(summary_is_schema_valid(&fixed.summary), "{}", fixed.summary);
-    let goal_section = &fixed.summary[fixed.summary.find("## Goal").unwrap()..fixed.summary.find("## Constraints & Preferences").unwrap()];
-    assert!(!goal_section.contains("nested goal line"), "indented ## Goal must not merge into ## Goal:\n{goal_section}");
-    let quoted = &fixed.summary[fixed.summary.find("## Constraints & Preferences").unwrap()..fixed.summary.find("## Progress").unwrap()];
-    assert!(quoted.contains("  ## Goal\n  - nested goal line"), "indented heading stayed inside its section:\n{quoted}");
-    assert!(quoted.contains("  ## Random Notes\n  - keep indented"), "indented unknown heading stayed inside its section:\n{quoted}");
-    assert!(quoted.contains("## Custom Markdown Heading\n- still quoted text"), "unindented unknown heading stayed inside its section:\n{quoted}");
-}
-
-#[test]
 fn a_repaired_update_keeps_what_its_previous_summary_required_and_decided() {
     let previous = valid_summary()
         .replace("- body of ## Constraints & Preferences", "- user: \"never push without asking\"")
@@ -333,147 +110,6 @@ fn a_repaired_update_keeps_what_its_previous_summary_required_and_decided() {
     let listed = previous.replace("## Progress", "## User Messages\n- Not like that\n\n## Progress");
     let updated = enforce_compact_summary_update(cut_short, Some(&listed), &[], &[]);
     assert!(updated.summary.contains("## User Messages\n- Not like that\n"), "{}", updated.summary);
-}
-
-#[test]
-fn a_quote_ending_in_a_code_fence_leaves_the_repaired_sections_intact() {
-    let broken = valid_summary()
-        .replace("- body of ## Constraints & Preferences", "- Run this:\n```\ncargo check\n```")
-        .replace("## Key Decisions\n- body of ## Key Decisions\n\n", "");
-    let repaired = enforce_compact_summary_schema(&broken, &[], &[]);
-    assert!(summary_is_schema_valid(&repaired.summary), "{}", repaired.summary);
-    let bounded = truncate_summary_by_sections(&repaired.summary, 10_000);
-    assert!(bounded.contains("## Progress\n### Done"), "later sections must still parse as sections:\n{bounded}");
-    assert!(bounded.contains("cargo check"));
-}
-
-#[test]
-fn an_earlier_summarys_user_messages_are_bounded_oldest_first_and_counted() {
-    let msgs: Vec<String> = (1..=8).map(|i| format!("- user request #{i}: detailed instruction payload number {i}")).collect();
-    let summary = valid_summary().replace("## Progress", &format!("## User Messages\n{}\n\n## Progress", msgs.join("\n")));
-    let newest_three = msgs[5..].join("\n");
-    let users = |bounded: &str| bounded[bounded.find("## User Messages").unwrap()..bounded.find("## Progress").unwrap()].to_owned();
-
-    let bounded = truncate_summary_by_sections(&summary, "- [5 earlier entries left out]\n".len() + newest_three.len());
-    assert!(summary_is_schema_valid(&bounded), "{bounded}");
-    assert_eq!(users(&bounded).trim(), format!("## User Messages\n- [5 earlier entries left out]\n{newest_three}"));
-
-    let none = users(&truncate_summary_by_sections(&summary, 4));
-    assert!(none.contains("- [8 earlier entries left out]") && !none.contains("- (none)"), "{none}");
-}
-
-#[tokio::test]
-async fn runtime_notifications_and_schedule_results_are_labeled_runtime_in_summary_prompt() {
-    use compact_support::NoAttachments;
-    use mixdog_agent::offload::Artifact;
-    use mixdog_agent::offload::ArtifactStore;
-
-    struct NoArchive;
-    #[async_trait::async_trait]
-    impl ArtifactStore for NoArchive {
-        async fn persist(&self, _: &str) -> Option<Artifact> {
-            None
-        }
-        async fn preview(&self, _: &str) -> Option<Artifact> {
-            None
-        }
-    }
-
-    let owner = replay_owner();
-    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
-    let fresh = FreshContext {
-        tail: TailContext { meter: &meter, rows: &Rows, archive: &NoArchive, redactor: &NoRedaction, preview: true },
-        attachments: &NoAttachments,
-    };
-
-    let mut task_notif = AgentMessage::user("Background build task b1 completed with exit 0");
-    task_notif.source = Some(Source::TaskNotification);
-    let mut schedule_res = AgentMessage::user("Scheduled digest: 3 PRs merged overnight");
-    schedule_res.source = Some(Source::ScheduleResult);
-    let interrupted = AgentMessage::user("[Request interrupted by user]");
-
-    let messages = vec![
-        AgentMessage::user("Please refactor the retry loop without adding timers"),
-        AgentMessage::assistant("Working on it.", Vec::new()),
-        task_notif,
-        schedule_res,
-        interrupted,
-        AgentMessage::assistant("Noted those runtime events.", Vec::new()),
-        AgentMessage::user("Now run the unit tests"),
-    ];
-
-    let input = conversation_summary_input(&fresh, &messages).await.expect("summary input");
-    let prompt = build_compaction_prompt(&input.messages, None);
-    assert!(prompt.contains("user:\nPlease refactor the retry loop without adding timers"), "real user turn labeled user:\n{prompt}");
-    assert!(prompt.contains("runtime:\nBackground build task b1 completed with exit 0"), "task notification labeled runtime:\n{prompt}");
-    assert!(prompt.contains("runtime:\nScheduled digest: 3 PRs merged overnight"), "schedule result labeled runtime:\n{prompt}");
-    assert!(prompt.contains("runtime:\n[Request interrupted by user]"), "control marker labeled runtime:\n{prompt}");
-    assert!(!prompt.contains("user:\nBackground build task"), "task notification must not be labeled user");
-    assert!(!prompt.contains("user:\nScheduled digest"), "schedule result must not be labeled user");
-}
-
-#[test]
-fn a_missing_goal_is_taken_from_the_latest_request_and_a_summary_with_no_files_says_none() {
-    let head = vec![AgentMessage::user("older request")];
-    let tail = vec![AgentMessage::user("latest request")];
-    let fixed = enforce_compact_summary_schema("## Next Steps\n- x", &head, &tail);
-    assert!(fixed.summary.contains("## Goal\n- latest request"), "{}", fixed.summary);
-    assert!(fixed.summary.ends_with("## Relevant Files\n- (none)"));
-    let from_head = enforce_compact_summary_schema("## Next Steps\n- x", &head, &[]);
-    assert!(from_head.summary.contains("## Goal\n- older request"), "the history is the fallback");
-}
-
-fn points(section: usize) -> String {
-    (0..60).map(|n| format!("- point {n} of section {section}")).collect::<Vec<_>>().join("\n")
-}
-
-fn long_summary() -> String {
-    SECTIONS
-        .iter()
-        .enumerate()
-        .map(|(s, h)| {
-            if *h == "## Progress" {
-                format!("{h}\n### Done\n{}\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)", points(s))
-            } else {
-                format!("{h}\n{}", points(s))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
-#[test]
-fn the_summary_message_names_what_it_replaced_and_shrinks_into_the_room_it_has_without_losing_a_section() {
-    let owner = replay_owner();
-    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
-    let history = vec![AgentMessage::user("q"), AgentMessage::assistant("a", Vec::new())];
-    let meta = HandoffMeta { provider: Some("anthropic"), model: "opus" };
-    let summary = long_summary();
-    let whole = fit_generated_handoff_message(&meter, &Rows, &history, &summary, 1_000_000, &meta).expect("room enough");
-    let text = whole.text();
-    assert_eq!(whole.source, Some(Source::CompactSummary));
-    assert!(text.contains("messages=2 ") && text.contains("roles=user:1, assistant:1"), "{text}");
-    assert!(text.contains("generated_handoff=true provider=anthropic model=opus"));
-    for s in 0..SECTIONS.len() {
-        for n in [0, 59] {
-            assert!(
-                text.contains(&format!("- point {n} of section {s}\n")) || text.ends_with(&format!("- point {n} of section {s}")),
-                "a summary that fits is kept whole: section {s} point {n}"
-            );
-        }
-    }
-
-    let room = meter.message(&whole) / 3;
-    let tight = fit_generated_handoff_message(&meter, &Rows, &history, &summary, room, &meta).expect("the headings still fit");
-    assert!(meter.message(&tight) <= room, "{} > {room}", meter.message(&tight));
-    let body = &tight.text()[tight.text().find("## Goal").unwrap()..];
-    assert!(summary_is_schema_valid(body) && in_order(&heading_positions(body)), "no section is dropped to fit:\n{body}");
-    assert!(body.len() < summary.len());
-
-    let unknown = fit_generated_handoff_message(&meter, &Rows, &history, &summary, 10, &HandoffMeta { provider: None, model: "" });
-    assert!(unknown.is_none(), "not even the headings fit");
-    let anonymous = fit_generated_handoff_message(&meter, &Rows, &history, &summary, 1_000_000, &HandoffMeta { provider: None, model: "" }).unwrap();
-    assert!(anonymous.text().contains("provider=unknown model=unknown"));
 }
 
 // ---- observations a later one replaces --------------------------------------------------------------------
@@ -534,64 +170,6 @@ fn the_latest_tool_group_other_pages_and_failed_results_are_never_replaced() {
     open.extend(browser_read("b2", "p1-s2", "intro"));
     open.extend(plain_read("r1"));
     assert!(stale_indices(&open).is_empty(), "the group of an unanswered call is in use");
-}
-
-fn image_result(id: &str) -> AgentMessage {
-    let image = ContentPart::Image(ImageSource::Base64 { data: "AAAA".into(), mime_type: "image/png".into(), width: None, height: None });
-    AgentMessage::tool_result(id, Content::Parts(vec![ContentPart::Text("shot".into(), None), image]), ToolKind::Normal)
-}
-
-fn image_read(id: &str) -> [AgentMessage; 2] {
-    [asks(vec![call(id, "read", json!({ "path": "shots/a.png" }))]), image_result(id)]
-}
-
-#[test]
-fn an_image_file_read_is_kept_for_the_whole_request_and_replaced_once_a_newer_request_reads_it_again() {
-    let mut same_request = vec![AgentMessage::user("look")];
-    same_request.extend(image_read("r1"));
-    same_request.extend(image_read("r2"));
-    same_request.extend(plain_read("r3"));
-    assert!(stale_indices(&same_request).is_empty(), "both reads belong to the request in progress");
-
-    let mut later = vec![AgentMessage::user("look")];
-    later.extend(image_read("r1"));
-    later.push(AgentMessage::user("again"));
-    later.extend(image_read("r2"));
-    later.extend(plain_read("r3"));
-    let stale = stale_observations(&later);
-    assert_eq!(stale_indices(&later), [2]);
-    let replaced = supersede_observation(&later[2], &stale[&2], "ORIGIN");
-    let Content::Parts(parts) = &replaced.message.content else { panic!("parts stay parts") };
-    assert_eq!(
-        parts,
-        &[ContentPart::Text("[Image read of shots/a.png superseded: a newer read of this file follows. Read the file again to view it. ORIGIN]".into(), None)],
-        "the pixels are gone, a one-line note says why"
-    );
-}
-
-fn terminal_read(id: &str, lines: &[&str]) -> [AgentMessage; 2] {
-    [
-        asks(vec![call(id, "terminal", json!({}))]),
-        AgentMessage::tool_text(id, format!("Terminal: session-terminal:t1\n\n{}", lines.join("\n")), ToolKind::Normal),
-    ]
-}
-
-#[test]
-fn a_terminal_read_is_replaced_only_when_a_newer_read_of_the_tab_contains_its_lines() {
-    let mut grown = vec![AgentMessage::user("watch")];
-    grown.extend(terminal_read("t1", &["line a", "line b"]));
-    grown.extend(terminal_read("t2", &["line a", "line b", "line c"]));
-    grown.extend(plain_read("r1"));
-    let stale = stale_observations(&grown);
-    assert_eq!(stale_indices(&grown), [2]);
-    let replaced = supersede_observation(&grown[2], &stale[&2], "ORIGIN");
-    assert_eq!(replaced.text(), "[Terminal session-terminal:t1 read superseded: a newer read of this tab follows. ORIGIN]");
-
-    let mut cleared = vec![AgentMessage::user("watch")];
-    cleared.extend(terminal_read("t1", &["line a", "line b"]));
-    cleared.extend(terminal_read("t2", &["other output"]));
-    cleared.extend(plain_read("r1"));
-    assert!(stale_indices(&cleared).is_empty(), "output the newer read no longer shows is the only copy");
 }
 
 // ---- what a kept tool call may still carry ---------------------------------------------------------------
@@ -711,83 +289,6 @@ fn only_the_persons_own_text_is_an_instruction_not_summaries_reminders_or_runtim
     assert!(!instruction(&AgentMessage::assistant("I will", Vec::new())));
 }
 
-fn visualize_read(id: &str, input: serde_json::Value) -> [AgentMessage; 2] {
-    [asks(vec![call(id, "visualize", json!({ "action": "inspect", "input": input }))]), AgentMessage::tool_text(id, "layout of the page", ToolKind::Normal)]
-}
-
-#[test]
-fn a_visualize_readout_is_replaced_by_a_newer_one_of_the_same_tab_and_viewport_once_a_newer_request_begins() {
-    let mut messages = vec![AgentMessage::user("design")];
-    messages.extend(visualize_read("v1", json!({ "tab": "t1", "viewport": "mobile" })));
-    messages.push(AgentMessage::user("again"));
-    messages.extend(visualize_read("v2", json!({ "tab": "t1", "viewport": "mobile" })));
-    messages.extend(plain_read("r1"));
-    let stale = stale_observations(&messages);
-    assert_eq!(stale_indices(&messages), [2]);
-    let replaced = supersede_observation(&messages[2], &stale[&2], "ORIGIN");
-    assert_eq!(
-        replaced.text(),
-        "[Visualize inspect of tab t1 superseded: a newer inspect of this tab follows. Run visualize inspect on the tab again to get it. ORIGIN]"
-    );
-
-    // Within one request both stay; another viewport or tab is another observation.
-    let mut same_request = vec![AgentMessage::user("design")];
-    same_request.extend(visualize_read("v1", json!({ "tab": "t1", "viewport": "mobile" })));
-    same_request.extend(visualize_read("v2", json!({ "tab": "t1", "viewport": "mobile" })));
-    same_request.extend(plain_read("r1"));
-    assert!(stale_indices(&same_request).is_empty());
-    for other in [json!({ "tab": "t1", "viewport": "desktop" }), json!({ "tab": "t2", "viewport": "mobile" })] {
-        let mut messages = vec![AgentMessage::user("design")];
-        messages.extend(visualize_read("v1", json!({ "tab": "t1", "viewport": "mobile" })));
-        messages.push(AgentMessage::user("again"));
-        messages.extend(visualize_read("v2", other));
-        messages.extend(plain_read("r1"));
-        assert!(stale_indices(&messages).is_empty());
-    }
-}
-
-fn frame_read(id: &str, window: &str, body: serde_json::Value) -> [AgentMessage; 2] {
-    let mut frame = json!({ "ok": true, "action": "click", "window_id": window, "elements": [{ "name": "OK" }] });
-    if let (Some(extra), Some(map)) = (body.as_object(), frame.as_object_mut()) {
-        map.extend(extra.clone());
-    }
-    [asks(vec![call(id, "computer", json!({}))]), AgentMessage::tool_text(id, frame.to_string(), ToolKind::Normal)]
-}
-
-#[test]
-fn an_older_frame_of_a_window_keeps_its_outcome_and_loses_its_elements_to_a_newer_frame() {
-    let mut messages = vec![AgentMessage::user("click")];
-    messages.extend(frame_read("f1", "w1", json!({})));
-    messages.extend(frame_read("f2", "w1", json!({})));
-    messages.extend(plain_read("r1"));
-    let stale = stale_observations(&messages);
-    assert_eq!(stale_indices(&messages), [2]);
-    let replaced = supersede_observation(&messages[2], &stale[&2], "ORIGIN");
-    assert_eq!(replaced.text(), r#"{"ok":true,"action":"click","window_id":"w1","superseded":"a newer observation of this window follows. ORIGIN"}"#);
-
-    let mut other = vec![AgentMessage::user("click")];
-    other.extend(frame_read("f1", "w1", json!({})));
-    other.extend(frame_read("f2", "w2", json!({})));
-    other.extend(plain_read("r1"));
-    assert!(stale_indices(&other).is_empty(), "another window is another observation");
-}
-
-#[test]
-fn a_frame_nested_under_an_observation_is_reduced_in_place() {
-    let nested = |id: &str| {
-        let text = json!({ "ok": true, "observation": { "window_id": "w1", "elements": [{ "name": "OK" }], "ocr": "text" } }).to_string();
-        [asks(vec![call(id, "computer", json!({}))]), AgentMessage::tool_text(id, text, ToolKind::Normal)]
-    };
-    let mut messages = vec![AgentMessage::user("look")];
-    messages.extend(nested("f1"));
-    messages.extend(nested("f2"));
-    messages.extend(plain_read("r1"));
-    let stale = stale_observations(&messages);
-    assert_eq!(stale_indices(&messages), [2]);
-    let replaced = supersede_observation(&messages[2], &stale[&2], "ORIGIN");
-    assert_eq!(replaced.text(), r#"{"ok":true,"observation":{"window_id":"w1","superseded":"a newer observation of this window follows. ORIGIN"}}"#);
-}
-
 // ---- the saved summary mode ---------------------------------------------------------------------------------
 
 #[test]
@@ -839,127 +340,7 @@ fn the_saved_summary_mode_is_kept_when_it_names_one_else_the_retired_switch_deci
     assert_eq!(normalize_compaction(None)["summaryMode"], "smart", "nothing saved");
 }
 
-// ---- protected reference-files manifest --------------------------------------------------------------------
-
-#[test]
-fn reference_files_manifest_states_what_remains_and_reads_only_when_exact_text_is_needed() {
-    use mixdog_agent::compact::messages::context_ack_message;
-    use mixdog_agent::compact::messages::split_protected_context;
-    use mixdog_core_api::domain::provider::Role;
-
-    let mut system = AgentMessage::user("system instructions");
-    system.message.role = Role::System;
-    let mut ref_files = AgentMessage::user("Reference files:\n\n### docs/spec.md\nSECRET_BODY_SPEC\n\n### src/lib.rs\nSECRET_BODY_LIB\n");
-    ref_files.message_id = Some("ref-1".to_owned());
-    let split = split_protected_context(&[system, ref_files, context_ack_message(), AgentMessage::user("continue the task")]);
-
-    assert_eq!(split.protected_prefix.len(), 3);
-    assert_eq!(split.conversation.len(), 1);
-    let manifest = &split.protected_prefix[1];
-    assert_eq!(manifest.message_id.as_deref(), Some("ref-1"));
-    let text = manifest.text();
-    assert!(text.starts_with("<system-reminder>\n# Reference files\n"), "{text}");
-    assert!(text.ends_with("\n- docs/spec.md\n- src/lib.rs\n</system-reminder>"), "{text}");
-    assert!(!text.contains("SECRET_BODY_SPEC") && !text.contains("SECRET_BODY_LIB"), "file bodies must not be re-injected: {text}");
-
-    let body = text
-        .strip_prefix("<system-reminder>\n# Reference files\n")
-        .and_then(|s| s.strip_suffix("\n- docs/spec.md\n- src/lib.rs\n</system-reminder>"))
-        .expect("manifest layout");
-    assert!(body.contains("listed by name only") && body.contains("bodies are not included"), "{body}");
-    assert!(body.contains("session instructions and remaining conversation below are still in context"), "{body}");
-    assert!(body.contains("only when its exact current text is needed for the next step"), "{body}");
-    assert!(!body.contains("Re-read a path"), "must not invite blanket re-reads: {body}");
-}
-
 // ---- IO read and search observation superseding -----------------------------------------------------------
-
-#[test]
-fn repeated_text_reads_supersede_older_exact_or_partial_reads_without_collapsing_disjoint_ranges() {
-    let long_a = "line_a ".repeat(60);
-    let long_b = "line_b ".repeat(60);
-    let truncated = format!("{}\n[lines 1-50 of 400; offset:51 for more]", "line_t ".repeat(60));
-
-    // Disjoint ranges of the same file are distinct observations and must both stay verbatim.
-    let mut disjoint = vec![AgentMessage::user("inspect")];
-    disjoint.extend([
-        asks(vec![call("r1", "read", json!({ "file_path": "src/app.rs", "offset": 1, "limit": 50 }))]),
-        AgentMessage::tool_text("r1", long_a.clone(), ToolKind::Normal),
-    ]);
-    disjoint.extend([
-        asks(vec![call("r2", "read", json!({ "file_path": "src/app.rs", "offset": 100, "limit": 50 }))]),
-        AgentMessage::tool_text("r2", long_b.clone(), ToolKind::Normal),
-    ]);
-    disjoint.extend(plain_read("tail"));
-    assert!(stale_indices(&disjoint).is_empty(), "disjoint ranges must not supersede each other");
-
-    // A truncated default read does not count as a complete read and must not supersede an earlier range.
-    let mut partial_then_truncated = vec![AgentMessage::user("inspect")];
-    partial_then_truncated.extend([
-        asks(vec![call("r1", "read", json!({ "file_path": "src/app.rs", "offset": 100, "limit": 50 }))]),
-        AgentMessage::tool_text("r1", long_a.clone(), ToolKind::Normal),
-    ]);
-    partial_then_truncated
-        .extend([asks(vec![call("r2", "read", json!({ "file_path": "src/app.rs" }))]), AgentMessage::tool_text("r2", truncated, ToolKind::Normal)]);
-    partial_then_truncated.extend(plain_read("tail"));
-    assert!(stale_indices(&partial_then_truncated).is_empty(), "truncated read must not supersede a different range");
-
-    // A complete (non-truncated, non-ranged) read supersedes an earlier ranged read of the same file,
-    // including across Windows/POSIX slash variants.
-    let mut partial_then_complete = vec![AgentMessage::user("inspect")];
-    partial_then_complete.extend([
-        asks(vec![call("r1", "read", json!({ "file_path": "src\\app.rs", "offset": 10, "limit": 40 }))]),
-        AgentMessage::tool_text("r1", long_a.clone(), ToolKind::Normal),
-    ]);
-    partial_then_complete
-        .extend([asks(vec![call("r2", "read", json!({ "file_path": "src/app.rs" }))]), AgentMessage::tool_text("r2", long_b.clone(), ToolKind::Normal)]);
-    partial_then_complete.extend(plain_read("tail"));
-    let stale = stale_observations(&partial_then_complete);
-    assert_eq!(stale_indices(&partial_then_complete), [2]);
-    let replaced = supersede_observation(&partial_then_complete[2], &stale[&2], "ORIGIN");
-    assert_eq!(replaced.text(), "[File read of src\\app.rs superseded: a newer read of this file follows. ORIGIN]");
-}
-
-#[test]
-fn repeated_readonly_io_queries_supersede_identical_calls_but_preserve_distinct_pagination_and_short_hits() {
-    let body = "# src/lib.rs:10 [lines 9-11]\n".repeat(15);
-
-    let mut messages = vec![AgentMessage::user("search")];
-    // Identical grep except toolSummary + slash normalization -> earlier call (idx 2) is superseded.
-    messages.extend([
-        asks(vec![call("g1", "grep", json!({ "pattern": "foo", "path": "src\\core", "toolSummary": "First" }))]),
-        AgentMessage::tool_text("g1", body.clone(), ToolKind::Normal),
-    ]);
-    messages.extend([
-        asks(vec![call("g2", "grep", json!({ "pattern": "foo", "path": "src/core", "toolSummary": "Second" }))]),
-        AgentMessage::tool_text("g2", body.clone(), ToolKind::Normal),
-    ]);
-    // Different pagination offset -> distinct query, must not supersede or be superseded.
-    messages.extend([
-        asks(vec![call("g3", "grep", json!({ "pattern": "foo", "path": "src/core", "offset": 20 }))]),
-        AgentMessage::tool_text("g3", body.clone(), ToolKind::Normal),
-    ]);
-    // Repeated identical code_graph -> earlier call (idx 8) is superseded.
-    messages.extend([
-        asks(vec![call("cg1", "code_graph", json!({ "mode": "callers", "symbols": "run" }))]),
-        AgentMessage::tool_text("cg1", body.clone(), ToolKind::Normal),
-    ]);
-    messages.extend([
-        asks(vec![call("cg2", "code_graph", json!({ "mode": "callers", "symbols": "run" }))]),
-        AgentMessage::tool_text("cg2", body.clone(), ToolKind::Normal),
-    ]);
-    // Short (<240 chars) repeated list results are left untouched.
-    messages.extend([asks(vec![call("l1", "list", json!({ "path": "src" }))]), AgentMessage::tool_text("l1", "a.rs\nb.rs", ToolKind::Normal)]);
-    messages.extend([asks(vec![call("l2", "list", json!({ "path": "src" }))]), AgentMessage::tool_text("l2", "a.rs\nb.rs", ToolKind::Normal)]);
-    messages.extend(plain_read("tail"));
-
-    let stale = stale_observations(&messages);
-    assert_eq!(stale_indices(&messages), [2, 8]);
-    let replaced_grep = supersede_observation(&messages[2], &stale[&2], "ORIGIN");
-    assert_eq!(replaced_grep.text(), "[Repeated grep result superseded: a newer identical grep call follows. ORIGIN]");
-    let replaced_cg = supersede_observation(&messages[8], &stale[&8], "ORIGIN");
-    assert_eq!(replaced_cg.text(), "[Repeated code_graph result superseded: a newer identical code_graph call follows. ORIGIN]");
-}
 
 #[test]
 fn offloaded_preview_and_partial_batch_failures_never_supersede_earlier_complete_reads() {

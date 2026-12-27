@@ -36,6 +36,10 @@ use crate::worktree::carry::SnapshotStatus;
 use crate::worktree::dependencies::PlanInput;
 use crate::worktree::dependencies::SetupCommand;
 use crate::worktree::dependencies::plan_dependency_setup;
+use crate::worktree::housekeeping::is_gone_from;
+use crate::worktree::housekeeping::isolated_mark;
+use crate::worktree::housekeeping::prune_own_registrations;
+use crate::worktree::housekeeping::prune_registration;
 use crate::worktree::include;
 use crate::worktree::include::IncludeItem;
 use crate::worktree::names::slug_from_hint;
@@ -50,6 +54,7 @@ use super::IsolationError;
 use super::IsolationReason;
 use super::map_scm_error;
 use super::now_ms;
+use super::store::REPO_MARKER;
 use super::store::run_lane;
 use super::store::sha256_hex;
 
@@ -166,7 +171,7 @@ impl IsolatedWorkers {
                     return Err(IsolationError::new(IsolationReason::Internal, format!("{} is already there", taken.display())));
                 }
                 std::fs::create_dir_all(&parent).map_err(|e| IsolationError::new(IsolationReason::Internal, format!("mkdir {}: {e}", parent.display())))?;
-                let _ = std::fs::write(parent.join(".repo-common-dir"), common_marker.as_bytes());
+                let _ = std::fs::write(parent.join(REPO_MARKER), common_marker.as_bytes());
                 super::store::create_build_dirs(&build)?;
                 Ok(())
             })
@@ -267,8 +272,8 @@ impl IsolatedWorkers {
     pub(crate) async fn worker_is_unchanged(&self, worker: &IsolatedWorkerRecord, cancel: &CancellationToken) -> Result<bool, IsolationError> {
         let worktree_root = PathBuf::from(&worker.worktree_root);
         let probe = worktree_root.clone();
-        let exists = run_lane(self.store.lane(), cancel, move || Ok(probe.exists())).await?;
-        if !exists {
+        let gone = run_lane(self.store.lane(), cancel, move || Ok(is_gone_from(&isolated_mark(&probe), &probe))).await?;
+        if gone {
             return Ok(true);
         }
         let linked: Vec<&str> = worker.include_links.iter().map(|link| link.rel.as_str()).collect();
@@ -692,10 +697,10 @@ impl IsolatedWorkers {
                         format!("refused to remove isolated checkout because link(s) could not be unlinked: {}", list.join(", ")),
                     ));
                 }
-                if root.exists() {
+                if !is_gone_from(&isolated_mark(&root), &root) {
                     std::fs::remove_dir_all(&root)
                         .map_err(|e| IsolationError::new(IsolationReason::Internal, format!("remove isolated checkout {}: {e}", root.display())))?;
-                    if root.exists() {
+                    if !is_gone_from(&isolated_mark(&root), &root) {
                         return Err(IsolationError::new(
                             IsolationReason::Internal,
                             format!("isolated checkout still exists after removal: {}", root.display()),
@@ -706,10 +711,8 @@ impl IsolatedWorkers {
             })
             .await?;
             if common_dir.exists() {
-                let _ = self.unlock_worktree_admin_for_path(&common_dir, &worktree_root, cancel).await;
+                let _ = self.forget_registration(&common_dir, &worktree_root, cancel).await;
                 let _ = self.delete_ref_in_git_dir(&common_dir, &worker.base_ref, cancel).await;
-                let git_dir = path_text(&common_dir);
-                let _ = self.worktrees.scm().git.outcome(cancel, &common_dir, &["--git-dir", &git_dir, "worktree", "prune"], &RunOptions::default()).await;
             }
         }
         let build_dir = PathBuf::from(&worker.build_dir);
@@ -746,8 +749,9 @@ impl IsolatedWorkers {
         let mut surviving_worker_ids: HashSet<String> = HashSet::new();
         let mut live_base_refs: HashSet<String> = HashSet::new();
         for w in &workers {
-            let wt_exists = Path::new(&w.worktree_root).exists();
-            if !wt_exists {
+            // One that cannot be looked at is not missing: its changes are not known either, which keeps it.
+            let root = Path::new(&w.worktree_root);
+            if is_gone_from(&isolated_mark(root), root) {
                 let _ = self.remove_worker(&w.id, cancel).await;
                 cleaned += 1;
                 continue;
@@ -761,7 +765,7 @@ impl IsolatedWorkers {
             }
         }
 
-        // Read repo markers only to discover common_dirs for git worktree prune / ref cleanup;
+        // Read repo markers only to discover common_dirs for registration / ref cleanup;
         // never delete unrecorded checkout directories that could hold work.
         let checkouts_base = self.store.checkouts_base_dir();
         discovered_common_dirs.extend(run_lane(self.store.lane(), cancel, move || repo_markers(&checkouts_base)).await?);
@@ -773,14 +777,14 @@ impl IsolatedWorkers {
         let builds_removed = run_lane(self.store.lane(), cancel, move || remove_orphan_builds(&data, &builds_base, &keep_builds)).await?;
         cleaned += builds_removed;
 
-        // Prune already-missing git worktree admin entries and delete unreferenced base refs.
+        // Drop the registrations of Mixdog's own checkouts that are gone and delete unreferenced base refs.
         for common_dir in discovered_common_dirs {
             if !common_dir.exists() {
                 continue;
             }
             let git_dir = path_text(&common_dir);
-            let _ = self.worktrees.scm().git.outcome(cancel, &common_dir, &["--git-dir", &git_dir, "worktree", "prune"], &RunOptions::default()).await;
-
+            let (common, data) = (common_dir.clone(), self.worktrees.data_dir().to_path_buf());
+            run_lane(self.store.lane(), cancel, move || Ok(prune_own_registrations(&common, &data))).await?;
             let refs_out = self
                 .worktrees
                 .scm()
@@ -800,6 +804,16 @@ impl IsolatedWorkers {
         }
 
         Ok(cleaned)
+    }
+
+    /// Drops git's registration of a checkout that was just deleted, and of no other.
+    async fn forget_registration(&self, common_dir: &Path, checkout: &Path, cancel: &CancellationToken) -> Result<(), IsolationError> {
+        let (common_dir, checkout) = (common_dir.to_path_buf(), checkout.to_path_buf());
+        run_lane(self.store.lane(), cancel, move || {
+            prune_registration(&isolated_mark(&checkout), &common_dir, &checkout, true);
+            Ok(())
+        })
+        .await
     }
 
     async fn unlock_worktree_admin_for_path(&self, common_dir: &Path, worktree_path: &Path, cancel: &CancellationToken) -> Result<(), IsolationError> {
@@ -886,7 +900,7 @@ impl IsolatedWorkers {
         }
         let path = worktree_path.to_path_buf();
         run_lane(self.store.lane(), cancel, move || {
-            if path.exists() {
+            if !is_gone_from(&isolated_mark(&path), &path) {
                 std::fs::remove_dir_all(&path).map_err(|e| {
                     let git_detail = match &git_rm {
                         Ok(out) if !out.success() && !out.stderr_text().trim().is_empty() => format!(" (git: {})", out.stderr_text().trim()),
@@ -895,7 +909,7 @@ impl IsolatedWorkers {
                     };
                     IsolationError::new(IsolationReason::Internal, format!("failed to remove isolated checkout {}: {e}{git_detail}", path.display()))
                 })?;
-                if path.exists() {
+                if !is_gone_from(&isolated_mark(&path), &path) {
                     return Err(IsolationError::new(IsolationReason::Internal, format!("isolated checkout still exists after removal: {}", path.display())));
                 }
             }
@@ -903,7 +917,7 @@ impl IsolatedWorkers {
         })
         .await?;
         if !git_removed {
-            let _ = self.worktrees.scm().git.outcome(cancel, repo_cwd, &["worktree", "prune"], &RunOptions::default()).await;
+            let _ = self.forget_registration(common_dir, worktree_path, cancel).await;
         }
         Ok(())
     }
@@ -1034,7 +1048,7 @@ fn repo_markers(checkouts_base: &Path) -> Result<Vec<PathBuf>, IsolationError> {
         if !repo_dir.is_dir() {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(repo_dir.join(".repo-common-dir")) else { continue };
+        let Ok(text) = std::fs::read_to_string(repo_dir.join(REPO_MARKER)) else { continue };
         let trimmed = text.trim();
         if !trimmed.is_empty() {
             markers.push(PathBuf::from(trimmed));

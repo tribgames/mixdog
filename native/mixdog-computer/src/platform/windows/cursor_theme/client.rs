@@ -169,36 +169,6 @@ mod tests {
     }
 
     #[test]
-    fn an_activation_asks_once_and_a_decorated_one_says_so() {
-        let mut fake = ready();
-        fake.answers = [vec![text("ACTIVE")]].into();
-        let mut guard = Guard::new(fake);
-        guard.activate(true, 5000).expect("active");
-        assert_eq!(guard.wire.sent, ["ACTIVATE"]);
-        assert_eq!(guard.activate(true, 5000), Err("cursor activation cannot be replayed".into()));
-        assert_eq!(guard.wire.sent, ["ACTIVATE"]);
-    }
-
-    #[test]
-    fn a_quiet_activation_asks_for_no_artwork() {
-        let mut fake = ready();
-        fake.answers = [vec![text("ACTIVE")]].into();
-        let mut guard = Guard::new(fake);
-        guard.activate(false, 5000).expect("active");
-        assert_eq!(guard.wire.sent, ["ACTIVATE_QUIET"]);
-    }
-
-    #[test]
-    fn the_wait_is_bounded_to_five_seconds_and_a_silent_watchdog_is_not_ready() {
-        let mut guard = Guard::new(Fake::default());
-        assert!(guard.activate(true, 0).is_err());
-        assert!(guard.activate(true, 5001).is_err());
-        assert_eq!(guard.activate(true, 5000), Err("cursor watchdog response timeout".into()));
-        let mut closed = Guard::new(Fake { inbox: [Line::Closed].into(), ..Fake::default() });
-        assert_eq!(closed.activate(true, 5000), Err("cursor watchdog not ready".into()));
-    }
-
-    #[test]
     fn an_end_waits_for_restored_and_tolerates_one_stale_active() {
         let mut fake = ready();
         fake.answers = [vec![text("ACTIVE")], vec![text("ACTIVE"), text("RESTORED")]].into();

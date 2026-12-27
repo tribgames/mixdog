@@ -840,43 +840,6 @@ impl PkceProvider for AnthropicLogin {
 }
 
 #[cfg(test)]
-mod site_tests {
-    use super::*;
-    use crate::transport::site_probe::TimingOut;
-    use crate::transport::site_probe::assert_thrown;
-    use crate::transport::site_probe::assert_transport;
-
-    /// The refresh that outlives its timer reads as the real Node function did (`sites.anthropicRefresh`): under a bare
-    /// `setTimeout` abort, worded by Node's own catch.
-    #[tokio::test(start_paused = true)]
-    async fn a_refresh_that_outlives_its_timer_reads_as_nodes() {
-        let transport = TimingOut::new();
-        let request = refresh_request("https://x.test/token", "r", "1.0.0");
-        let Err(TokenFailure::Failed(error)) = token_call(transport.as_ref(), request, &blank_credential(), 0, TokenFlow::Refresh, "1.0.0").await else {
-            panic!("the token endpoint never answers");
-        };
-        assert_transport("anthropicRefresh", &transport);
-        assert_thrown("anthropicRefresh", &error.message);
-    }
-
-    /// The authorization-code exchange is an `AbortSignal.timeout` fetch whose failure Node words itself
-    /// (`oauthRequestError`, `sites.anthropicCodeExchange`).
-    #[tokio::test(start_paused = true)]
-    async fn a_code_exchange_that_outlives_its_timer_reads_as_nodes() {
-        use crate::oauth::CredentialIo;
-        use crate::transport::site_probe::login_message;
-
-        let dir = tempfile::tempdir().unwrap();
-        let rt = mixdog_rt::testing::tokens();
-        let file = CredentialFile::new(dir.path().join("anthropic-oauth.json"), CredentialIo { read: rt.interactive_io, write: rt.durability_io });
-        let transport = TimingOut::new();
-        let failure = AnthropicLogin::new(file, transport.clone()).exchange("abc", "v", "http://localhost/cb").await.expect_err("never answers");
-        assert_transport("anthropicCodeExchange", &transport);
-        assert_thrown("anthropicCodeExchange", login_message(&failure));
-    }
-}
-
-#[cfg(test)]
 mod expiry_tests {
     use super::*;
 

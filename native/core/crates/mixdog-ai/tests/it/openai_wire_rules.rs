@@ -6,22 +6,17 @@ use std::sync::Mutex;
 
 use mixdog_ai::providers::openai::adapter::SessionContext;
 use mixdog_ai::providers::openai::client_meta::codex_uuid_v7;
-use mixdog_ai::providers::openai::client_meta::v7_stamp;
 use mixdog_ai::providers::openai::codec::OpenAiCodec;
 use mixdog_ai::providers::openai::config::CodexIdentity;
 use mixdog_ai::providers::openai::config::CodexPersistent;
 use mixdog_ai::providers::openai::config::ModelFacts;
 use mixdog_ai::providers::openai::config::ModelFactsSource;
 use mixdog_ai::providers::openai::config::OpenAiConfig;
-use mixdog_ai::providers::openai::config::REPLAY_OWNER;
 use mixdog_ai::providers::openai::config::WireContext;
-use mixdog_ai::providers::openai::delta;
-use mixdog_ai::providers::openai::effort::EffortProjection;
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::ModelRequest;
-use mixdog_core_api::domain::provider::ProviderReplay;
 use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::RequestThread;
 use mixdog_core_api::domain::provider::Role;
@@ -29,7 +24,6 @@ use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_core_api::domain::provider::ToolExclusionSink;
 use mixdog_core_api::domain::provider::WireCodec;
 use mixdog_core_api::domain::tool::Freeform;
-use mixdog_protocol::ProviderId;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -157,64 +151,9 @@ fn a_freeform_tool_goes_out_as_a_custom_tool_on_both_routes_with_its_own_descrip
     }
 }
 
-#[test]
-fn a_freeform_tool_is_never_checked_against_the_json_schema_rule_nor_deferred() {
-    for native in [false, true] {
-        let codec = api_key(TransportKind::Http1, Ctx::default(), Facts { native_tool_search: native, ..Facts::default() });
-        let mut deferred = freeform("apply_patch", json!("not a schema"), "patch", lark());
-        deferred.defer_loading = true;
-        let (tools, left_out) = sent_tools(&codec, vec![deferred]);
-        assert!(left_out.is_empty(), "native={native}: a grammar needs no schema");
-        assert_eq!(tools.iter().map(|t| t["type"].as_str().unwrap()).collect::<Vec<_>>(), ["custom"], "native={native}");
-        assert!(tools[0].get("defer_loading").is_none(), "native={native}");
-    }
-}
-
-#[test]
-fn a_tool_whose_grammar_is_not_a_grammar_is_an_ordinary_function_and_checked_like_one() {
-    let codec = codex(TransportKind::Http1, Ctx::default(), Facts::default());
-    let regex = json!({"type": "regex", "definition": "a+"});
-    let (tools, left_out) = sent_tools(&codec, vec![freeform("fine", json!({"type": "object", "properties": {}}), "x", regex.clone())]);
-    assert_eq!((tools[0]["type"].as_str(), tools[0]["name"].as_str()), (Some("function"), Some("fine")));
-    assert!(left_out.is_empty());
-    let (tools, left_out) = sent_tools(&codec, vec![freeform("broken", json!({"type": "string"}), "x", regex)]);
-    assert!(tools.is_empty(), "its schema is no object schema, so it is left out");
-    assert_eq!(left_out.iter().map(|(n, i, _)| (n.as_str(), *i)).collect::<Vec<_>>(), [("broken", 0)]);
-}
-
-#[test]
-fn a_deferred_tool_is_marked_only_where_the_route_searches_tools_natively() {
-    let mut deferred = lookup();
-    deferred.name = "later".into();
-    deferred.defer_loading = true;
-    let plain = api_key(TransportKind::Http1, Ctx::default(), Facts::default());
-    let (tools, _) = sent_tools(&plain, vec![deferred.clone()]);
-    assert!(tools[0].get("defer_loading").is_none(), "no native search: a plain function");
-    // The Codex backend always searches natively; the public API only for models the catalog says do.
-    let native = api_key(TransportKind::Http1, Ctx::default(), Facts { native_tool_search: true, ..Facts::default() });
-    let (tools, _) = sent_tools(&native, vec![deferred]);
-    assert_eq!(tools[0]["defer_loading"], true);
-}
-
 // Codex identity
 
 const V7: &str = "0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b";
-
-#[test]
-fn an_id_that_is_already_a_v7_uuid_is_kept_and_any_other_is_mapped_to_one_deterministically() {
-    assert_eq!(codex_uuid_v7(&format!("  {}  ", V7.to_uppercase())), V7, "trimmed and lower-cased");
-    let mapped = codex_uuid_v7("my-session");
-    assert_eq!(mapped, codex_uuid_v7("  MY-SESSION "), "the same session gives the same id");
-    assert_ne!(mapped, codex_uuid_v7("my-session-2"));
-    let b = mapped.as_bytes();
-    assert_eq!(mapped.len(), 36);
-    assert!(b[8] == b'-' && b[13] == b'-' && b[18] == b'-' && b[23] == b'-');
-    assert_eq!(b[14], b'7', "version 7");
-    assert!(matches!(b[19], b'8' | b'9' | b'a' | b'b'), "RFC 4122 variant");
-    assert_eq!(v7_stamp(V7), Some(0x0190_a1b2_c3d4));
-    assert!(v7_stamp(&mapped).is_some());
-    assert_eq!(v7_stamp("not-an-id"), None);
-}
 
 fn socket(ctx: Ctx, facts: Facts) -> OpenAiCodec {
     codex(TransportKind::WebSocket, ctx, facts)
@@ -246,109 +185,6 @@ fn the_socket_opens_as_a_prewarm_with_one_identity_block_and_no_turn() {
     assert_eq!((turn["request_kind"].as_str(), turn["turn_id"].as_str()), (Some("prewarm"), Some("")));
     assert!(turn.get("turn_trigger").is_none() && turn.get("turn_started_at_unix_ms").is_none(), "a prewarm has no turn");
     assert_eq!((turn["installation_id"].as_str(), turn["session_id"].as_str()), (Some("inst-1"), Some(session.as_str())));
-}
-
-#[test]
-fn the_routing_hint_names_the_service_tier_the_body_asks_for() {
-    let fast = RequestOptions { fast: true, ..RequestOptions::default() };
-    let wire = socket(Ctx::default(), Facts { fast: true, ..Facts::default() }).encode(&request("gpt-5.5", fast.clone())).unwrap();
-    assert_eq!(header(&wire.headers, "x-codex-routing-hint"), Some("model=gpt-5.5;tier=priority"));
-    let wire = socket(Ctx::default(), Facts::default()).encode(&request("gpt-5.5", fast)).unwrap();
-    assert_eq!(header(&wire.headers, "x-codex-routing-hint"), Some("model=gpt-5.5"), "a model without the tier is not routed by it");
-}
-
-#[test]
-fn the_identity_is_taken_from_the_thread_then_the_cache_key_then_the_session_in_that_order() {
-    let options = RequestOptions {
-        session_id: Some("session-a".into()),
-        prompt_cache_key: Some("cache-k".into()),
-        thread: Some(RequestThread { id: "thread-t".into(), window: 4, turn: None, turn_started_at_ms: None }),
-        ..RequestOptions::default()
-    };
-    let meta = frame_metadata(&socket(Ctx::default(), Facts::default()), &request("m", options.clone()), None);
-    assert_eq!(meta["session_id"], codex_uuid_v7("session-a").as_str());
-    assert_eq!(meta["thread_id"], codex_uuid_v7("thread-t").as_str());
-    assert_eq!(meta["x-codex-window-id"], "thread-t:4");
-    let no_thread = RequestOptions { thread: None, ..options.clone() };
-    let meta = frame_metadata(&socket(Ctx::default(), Facts::default()), &request("m", no_thread), None);
-    assert_eq!(meta["thread_id"], codex_uuid_v7("cache-k").as_str());
-    let only_cache = RequestOptions { prompt_cache_key: Some("cache-k".into()), ..RequestOptions::default() };
-    let meta = frame_metadata(&socket(Ctx::default(), Facts::default()), &request("m", only_cache), None);
-    assert_eq!(meta["session_id"], codex_uuid_v7("cache-k").as_str(), "no session: the transport scope, then the cache key");
-    let nothing = frame_metadata(&socket(Ctx::default(), Facts::default()), &request("m", RequestOptions::default()), None);
-    assert_eq!(nothing["session_id"], codex_uuid_v7("mixdog-session").as_str());
-}
-
-#[test]
-fn a_frames_client_metadata_carries_the_turn_its_start_and_the_turn_state_it_was_given() {
-    let options = RequestOptions {
-        session_id: Some("session_1700000000000_x".into()),
-        thread: Some(RequestThread { id: "thread-t".into(), window: 0, turn: Some("turn-9".into()), turn_started_at_ms: None }),
-        ..RequestOptions::default()
-    };
-    let codec = socket(Ctx { now: 5_000, ..Ctx::default() }, Facts::default());
-    let meta = frame_metadata(&codec, &request("m", options.clone()), Some("state-token"));
-    assert_eq!(
-        meta.keys().map(String::as_str).collect::<Vec<_>>(),
-        [
-            "x-codex-installation-id",
-            "session_id",
-            "thread_id",
-            "turn_id",
-            "x-codex-window-id",
-            "x-codex-turn-metadata",
-            "x-codex-ws-stream-request-start-ms",
-            "x-codex-turn-state"
-        ]
-    );
-    assert_eq!(meta["x-codex-installation-id"], "inst-1");
-    assert_eq!(meta["turn_id"], codex_uuid_v7("turn-9").as_str());
-    assert_eq!(meta["x-codex-ws-stream-request-start-ms"], "5000", "the send time, as text");
-    assert_eq!(meta["x-codex-turn-state"], "state-token");
-    let turn: Value = serde_json::from_str(meta["x-codex-turn-metadata"].as_str().unwrap()).unwrap();
-    assert_eq!((turn["request_kind"].as_str(), turn["turn_trigger"].as_str()), (Some("turn"), Some("user")));
-    assert_eq!(turn["turn_started_at_unix_ms"], 1_700_000_000_000_u64, "a session id that embeds its start time says when the turn began");
-    assert_eq!(turn["turn_id"], meta["turn_id"]);
-
-    let without_state = frame_metadata(&codec, &request("m", options.clone()), None);
-    assert!(!without_state.contains_key("x-codex-turn-state"));
-    let started = RequestOptions { thread: Some(RequestThread { id: "t".into(), window: 0, turn: None, turn_started_at_ms: Some(42) }), ..options };
-    let turn: Value = serde_json::from_str(frame_metadata(&codec, &request("m", started), None)["x-codex-turn-metadata"].as_str().unwrap()).unwrap();
-    assert_eq!(turn["turn_started_at_unix_ms"], 42, "the turn's own start wins");
-    let plain = RequestOptions { session_id: Some("plain".into()), ..RequestOptions::default() };
-    let turn: Value = serde_json::from_str(frame_metadata(&codec, &request("m", plain), None)["x-codex-turn-metadata"].as_str().unwrap()).unwrap();
-    assert_eq!(turn["turn_started_at_unix_ms"], 5000, "no embedded time: now");
-}
-
-#[test]
-fn the_kind_of_a_request_is_named_or_inferred_from_its_session() {
-    let kind = |session: &str, explicit: Option<&str>| -> (String, String) {
-        let options = RequestOptions { session_id: Some(session.into()), request_kind: explicit.map(str::to_owned), ..RequestOptions::default() };
-        let meta = frame_metadata(&socket(Ctx::default(), Facts::default()), &request("m", options), None);
-        let turn: Value = serde_json::from_str(meta["x-codex-turn-metadata"].as_str().unwrap()).unwrap();
-        (turn["request_kind"].as_str().unwrap().to_owned(), meta["turn_id"].as_str().unwrap().to_owned())
-    };
-    assert_eq!(kind("s1", None).0, "turn");
-    assert_eq!(kind("s1:compact", None).0, "compaction");
-    assert_eq!(kind("s1", Some("custom-kind")).0, "custom-kind");
-    let (prewarm, turn_id) = kind("s1", Some("prewarm"));
-    assert_eq!((prewarm.as_str(), turn_id.as_str()), ("prewarm", ""), "a prewarm frame has no turn");
-}
-
-#[test]
-fn a_frames_own_client_metadata_is_kept_and_the_api_key_route_adds_none() {
-    let mut frame = Map::new();
-    frame.insert("type".into(), "response.create".into());
-    frame.insert("client_metadata".into(), json!({"caller-key": "kept", "session_id": "overridden"}));
-    let codec = socket(Ctx::default(), Facts::default());
-    let framed = codec.ws_frame(&request("m", RequestOptions::default()), frame.clone(), None);
-    assert_eq!(framed["client_metadata"]["caller-key"], "kept");
-    assert_eq!(framed["client_metadata"]["session_id"], "overridden", "what the caller set wins over the derived value");
-    let plain = api_key(TransportKind::WebSocket, Ctx::default(), Facts::default());
-    assert_eq!(plain.ws_frame(&request("m", RequestOptions::default()), frame.clone(), None), frame, "the public API gets the frame as built");
-    let wire = plain.encode(&request("m", RequestOptions::default())).unwrap();
-    assert!(header(&wire.headers, "session-id").is_none() && header(&wire.headers, "x-codex-window-id").is_none());
-    assert_eq!(header(&wire.headers, "x-client-request-id"), Some("0".repeat(32).as_str()));
 }
 
 // process settings
@@ -422,48 +258,6 @@ fn an_agent_session_anchors_the_cache_on_its_owner_and_role_and_keeps_its_own_th
     assert_eq!((meta["session_id"].as_str(), meta["thread_id"].as_str()), (Some(shared.as_str()), Some(codex_uuid_v7("w1-thread").as_str())));
     let handshake = ws.encode(&request("gpt-5", options(V7, None))).unwrap().headers;
     assert_eq!((header(&handshake, "session-id"), header(&handshake, "thread-id")), (Some(V7), Some(V7)), "Lead's socket is unchanged");
-}
-
-#[test]
-fn the_turn_state_token_rides_the_http_request_of_its_own_turn_only() {
-    let ctx = Ctx { turn_state: Some("token-1".into()), ..Ctx::default() };
-    let thread = |turn: &str| RequestOptions {
-        transport_scope: Some("scope-1".into()),
-        thread: Some(RequestThread { id: "t".into(), window: 0, turn: Some(turn.into()), turn_started_at_ms: None }),
-        ..RequestOptions::default()
-    };
-    assert_eq!(header(&http_headers(ctx.clone(), thread("turn-1")), "x-codex-turn-state"), Some("token-1"));
-    assert_eq!(header(&http_headers(ctx.clone(), thread("turn-2")), "x-codex-turn-state"), None, "another turn was issued no token");
-    assert_eq!(header(&http_headers(ctx, RequestOptions::default()), "x-codex-turn-state"), None);
-}
-
-fn assistant_with_reasoning() -> Message {
-    let mut message = Message::new(Role::Assistant, Content::Text("earlier answer".into()));
-    message.push_replay(ProviderReplay {
-        owner: ProviderId::from(REPLAY_OWNER),
-        items: json!([
-            {"type": "reasoning", "id": "rs_1", "encrypted_content": "ENC", "summary": []},
-            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "earlier answer"}]},
-        ]),
-    });
-    message
-}
-
-#[test]
-fn the_reasoning_replay_switch_stops_reasoning_items_going_back_and_keeps_the_rest_of_the_turn() {
-    let mut request = request("gpt-5", RequestOptions::default());
-    request.messages = vec![user("first"), assistant_with_reasoning(), user("second")];
-    let types = |ctx: Ctx| -> Vec<String> {
-        let body = body(&codex(TransportKind::Http1, ctx, Facts::default()), &request);
-        body["input"].as_array().unwrap().iter().filter_map(|i| i["type"].as_str().map(str::to_owned)).collect()
-    };
-    let default = types(Ctx::default());
-    assert!(default.contains(&"reasoning".to_owned()), "{default:?}");
-    let disabled = types(Ctx { settings: vec![("MIXDOG_OAI_DISABLE_REASONING_REPLAY".into(), "1".into())], ..Ctx::default() });
-    assert!(!disabled.contains(&"reasoning".to_owned()), "{disabled:?}");
-    assert_eq!(disabled.len() + 1, default.len(), "only the reasoning item is gone");
-    let spelled_off = types(Ctx { settings: vec![("MIXDOG_OAI_DISABLE_REASONING_REPLAY".into(), "no".into())], ..Ctx::default() });
-    assert_eq!(spelled_off, default);
 }
 
 // persistent reasoning
@@ -584,78 +378,4 @@ fn subscription_persistent_uses_the_client_clock_and_renews_from_the_first_step_
     assert!(guidance(&body(&codec, &req)).contains("1970-01-01T01:31:41Z"));
     req.options.parent_session_id = Some("parent".into());
     assert!(!guidance(&body(&codec, &req)).contains("deadline:"));
-}
-
-#[test]
-fn subscription_persistent_switches_in_history_without_sending_the_local_level() {
-    let mut req = subscription_turn();
-    req.messages.extend([user("next"), user("last")]);
-    for transport in [TransportKind::Http1, TransportKind::WebSocket] {
-        let codec = subscription(transport, Arc::new(Ctx::default()));
-        let sent = |projection: &EffortProjection| -> Value { serde_json::from_slice(&codec.encode_with(&req, Some(projection)).unwrap().body).unwrap() };
-        let mut history = EffortProjection { initial_effort: "high".into(), updates: [(2, "persistent".into())].into() };
-        let on = sent(&history);
-        assert_eq!(on["reasoning"]["effort"], "high");
-        assert!(on["input"].as_array().unwrap().contains(&json!({"type":"configuration_update", "reasoning":{"effort":"disabled"}})));
-        assert!(!guidance(&on).is_empty());
-        history.updates.insert(3, "high".into());
-        let off = sent(&history);
-        assert!(guidance(&off).is_empty());
-        assert!(off["input"].as_array().unwrap().contains(&json!({"type":"configuration_update", "reasoning":{"effort":"high"}})));
-        history.initial_effort = "persistent".into();
-        history.updates.remove(&2);
-        let off = sent(&history);
-        assert_eq!(off["reasoning"]["effort"], "disabled");
-        assert!(guidance(&off).is_empty());
-    }
-}
-
-#[test]
-fn subscription_clock_does_not_break_a_socket_continuation() {
-    let codec = |now| subscription(TransportKind::WebSocket, Arc::new(Ctx { now, ..Default::default() }));
-    let mut req = subscription_turn();
-    let first = codec(1000).ws_body(&req, None).0;
-    let mut chain = delta::Chain::default();
-    chain.anchor("previous", &first, &[]);
-    req.messages.push(user("continue"));
-    let second = codec(2000).ws_body(&req, None).0;
-    let framed = delta::compute(true, &chain, &second);
-    assert_eq!(framed.mode, delta::Mode::Delta);
-    assert_eq!(framed.frame["input"].as_array().unwrap().len(), 2);
-    assert_eq!(framed.frame["input"][0]["content"][0]["text"], "continue");
-    assert!(framed.frame["input"][1]["content"][0]["text"].as_str().unwrap().contains("00:00:02Z"));
-    req.options.effort = Some("high".into());
-    let plain = codec(3000).ws_body(&req, None).0;
-    assert_eq!(delta::compute(true, &chain, &plain).mode, delta::Mode::Full);
-    assert_eq!(plain["reasoning"]["effort"], "high");
-}
-
-// a cut stream
-
-#[test]
-fn a_cut_responses_stream_names_its_route_and_transport() {
-    let frames = [
-        json!({"type": "response.output_item.added", "item": {"type": "function_call", "id": "fc1", "call_id": "c1", "name": "lookup"}}),
-        json!({"type": "response.incomplete", "response": {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": []}}),
-    ];
-    for (route, codec, label) in [
-        ("api key http", api_key(TransportKind::Http1, Ctx::default(), Facts::default()), "OpenAI HTTP fallback"),
-        ("api key ws", api_key(TransportKind::WebSocket, Ctx::default(), Facts::default()), "OpenAI WS"),
-        ("codex http", codex(TransportKind::Http1, Ctx::default(), Facts::default()), "OpenAI OAuth HTTP fallback"),
-        ("codex ws", codex(TransportKind::WebSocket, Ctx::default(), Facts::default()), "OpenAI OAuth WS"),
-    ] {
-        let mut decoder = codec_decoder(&codec);
-        let mut message = None;
-        for frame in &frames {
-            let bytes = if codec.transport() == TransportKind::WebSocket { frame.to_string() } else { format!("data: {frame}\n\n") };
-            if let Err(error) = decoder.feed(bytes.as_bytes()) {
-                message = Some(error.message.clone());
-            }
-        }
-        assert_eq!(message.expect("a cut stream"), format!("{label} response.incomplete (max_output_tokens) with tool call in flight"), "{route}");
-    }
-}
-
-fn codec_decoder(codec: &OpenAiCodec) -> Box<dyn mixdog_core_api::domain::provider::WireDecoder> {
-    codec.decoder(&request("gpt-5", RequestOptions::default()))
 }

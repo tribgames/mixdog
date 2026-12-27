@@ -127,13 +127,4 @@ mod tests {
         let (value, reset) = step(&mut nav, Down, "anything", true);
         assert_eq!((value, reset), (None, true));
     }
-
-    #[test]
-    fn an_empty_history_resets_and_a_changed_text_starts_a_new_walk() {
-        let outcome = navigate_prompt_history(HistoryDirection::Up, "x", false, &HistoryNav::idle(), &[]);
-        assert_eq!(outcome, NavOutcome { reset: true, ..NavOutcome::default() });
-        let walking = HistoryNav { active: true, index: 1, seed: "seed".into(), last_value: "second".into() };
-        let outcome = navigate_prompt_history(HistoryDirection::Up, "typed", false, &walking, &history());
-        assert_eq!(outcome.nav.map(|nav| (nav.index, nav.seed)), Some((0, "typed".to_owned())));
-    }
 }

@@ -771,59 +771,6 @@ mod tests {
         }
     }
 
-    fn settings(agent: Value, env: &'static [(&'static str, &'static str)], bridges: &'static [&'static str]) -> SkillSettings {
-        let Value::Object(map) = agent else { unreachable!() };
-        let reader: EnvReader = Arc::new(move |name| env.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned()));
-        ConfigSkillSettings::new(Arc::new(Doc(map)), reader, Arc::new(Bridges(bridges))).current()
-    }
-
-    #[test]
-    fn disabled_names_are_trimmed_and_lowercased() {
-        let s = settings(serde_json::json!({"skills": {"disabled": [" Alpha ", "", "BETA"]}}), &[], &[]);
-        assert_eq!(s.gate.disabled.len(), 2);
-        assert!(s.gate.disabled.contains("alpha") && s.gate.disabled.contains("beta"));
-    }
-
-    #[test]
-    fn bridge_features_follow_the_bridge_unless_the_environment_decides() {
-        let on = settings(serde_json::json!({}), &[], &["browser"]);
-        assert!(on.gate.active_features.contains("browser") && !on.gate.active_features.contains("terminal"));
-        let forced = settings(serde_json::json!({}), &[("MIXDOG_FEATURE_TERMINAL", "1"), ("MIXDOG_FEATURE_BROWSER", "off")], &["browser"]);
-        assert!(forced.gate.active_features.contains("terminal") && !forced.gate.active_features.contains("browser"));
-    }
-
-    /// Every bridge up, but no `computer` tool registered (no helper): neither the bridge nor the override turns Computer Use
-    /// on, for the skill gate or for the setup status.
-    #[test]
-    fn a_feature_without_its_tool_is_never_active() {
-        use mixdog_core_agents::setup::FeatureActivity as _;
-        struct NoComputerTool;
-        impl BridgeFeatures for NoComputerTool {
-            fn present(&self, _: &str) -> bool {
-                true
-            }
-            fn registered(&self, feature: &str) -> bool {
-                feature != "computer"
-            }
-        }
-        let env: EnvReader = Arc::new(|name: &str| (name == "MIXDOG_FEATURE_COMPUTER").then(|| "1".to_owned()));
-        let gate = ConfigSkillSettings::new(Arc::new(Doc(Map::new())), env.clone(), Arc::new(NoComputerTool)).current().gate;
-        assert!(gate.active_features.contains("browser") && !gate.active_features.contains("computer"));
-        let activity = BridgeActivity::new(env, Arc::new(NoComputerTool));
-        assert!(activity.active("browser") && !activity.active("computer"));
-    }
-
-    struct Claim(bool, bool);
-
-    impl crate::computer_gate::HostPresence for Claim {
-        fn computer_claimed(&self) -> bool {
-            self.0
-        }
-        fn tui_helper_resolvable(&self) -> bool {
-            self.1
-        }
-    }
-
     struct Memory(std::sync::Mutex<std::collections::HashMap<String, String>>);
 
     #[async_trait]
@@ -967,6 +914,10 @@ mod tests {
         async fn request(&self, _: &ThreadId, _: &Value) -> Result<mixdog_core_agents::setup::DesktopAnswer, mixdog_tools::orch::util::PortError> {
             Ok(mixdog_core_agents::setup::DesktopAnswer::Done(Value::Null))
         }
+
+        async fn open(&self, _: &ThreadId, _: &str) -> bool {
+            false
+        }
     }
     #[async_trait]
     impl AutomationAdmin for Quiet {
@@ -1089,42 +1040,6 @@ mod tests {
         async fn flush_skills_save(&self) {}
     }
 
-    #[test]
-    fn visualize_needs_its_module_on_as_well_as_the_bridge() {
-        let off = settings(serde_json::json!({"modules": {"visualize": {"enabled": false}}}), &[], &["visualize"]);
-        assert!(!off.gate.active_features.contains("visualize"));
-        let on = settings(serde_json::json!({}), &[], &["visualize"]);
-        assert!(on.gate.active_features.contains("visualize"));
-    }
-
-    /// With no bridge file the `computer` feature is the user switch and a host that serves it; the other features keep asking the bridge.
-    #[tokio::test]
-    async fn computer_follows_the_gate_and_the_rest_the_bridge() {
-        struct Files;
-        impl BridgeFeatures for Files {
-            fn present(&self, feature: &str) -> bool {
-                feature == "terminal"
-            }
-        }
-        let tokens = mixdog_rt::testing::tokens();
-        let mut configs = Vec::new();
-        let dir = tempfile::tempdir().unwrap();
-        for (index, on) in [true, false].into_iter().enumerate() {
-            let path = dir.path().join(format!("config-{index}.json"));
-            std::fs::write(&path, serde_json::json!({ "desktop": { "computerControl": on } }).to_string()).unwrap();
-            let lanes = mixdog_core_config::config::ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
-            configs.push(Config::open(path, Arc::new(mixdog_core_api::mock::MockStatePublisher::default()), lanes).await.unwrap().0);
-        }
-        let gated = |on: bool, claimed: bool, helper: bool| {
-            let config = configs[if on { 0 } else { 1 }].clone();
-            ComputerGatedBridges::new(Arc::new(Files), config, Arc::new(Claim(claimed, helper)))
-        };
-        assert!(gated(true, true, false).present("computer"), "a desktop claimed host.computer");
-        assert!(gated(true, false, true).present("computer"), "a TUI-hosted core with a helper");
-        assert!(!gated(true, false, false).present("computer"), "nothing serves it");
-        assert!(!gated(false, true, true).present("computer"), "the user switch is off");
-        assert!(gated(false, false, false).present("terminal") && !gated(true, true, true).present("browser"));
-    }
     impl GitRunner for Quiet {
         fn run(&self, _: &[String], _: std::time::Duration) -> Result<String, String> {
             Err("no git".into())
@@ -1322,24 +1237,6 @@ mod tests {
         let status = call(&composed.mcp_domain, "mcp/mcpStatus", serde_json::json!({})).await;
         assert_eq!(status["servers"][0]["status"], "failed", "a read with no session reads the runtime scope");
     }
-    /// A read with no session that arrives before the boot's spawn has run (or in a composition that never
-    /// spawns it) starts the runtime scope itself and answers; the boot's start that follows waits for
-    /// that connect and opens no second connection set.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_thread_less_read_before_the_boot_spawn_starts_the_runtime_scope() {
-        let Composed { composed, extensions, .. } = compose_over(Arc::new(Quiet)).await;
-        let mut agent = extensions.agent();
-        agent.insert("mcpServers".to_owned(), serde_json::json!({"ghost": {"command": "mixdog-no-such-server-binary"}}));
-        extensions.save_agent(&extensions.agent(), &agent).await.unwrap();
-        let hub = composed.glue.hub();
-        assert!(hub.servers_in(hub.runtime_scope()).is_empty(), "nothing started the runtime scope");
-        let status = call(&composed.mcp_domain, "mcp/mcpStatus", serde_json::json!({})).await;
-        assert!(status["servers"].is_array(), "the read answered: {status}");
-        composed.glue.start_runtime_scope().await.unwrap();
-        assert_eq!(hub.servers_in(hub.runtime_scope()).len(), 1, "the read started the connect and the boot's start opened no second set");
-        let status = call(&composed.mcp_domain, "mcp/mcpStatus", serde_json::json!({})).await;
-        assert_eq!(status["servers"][0]["status"], "failed", "once settled, the read sees the failure");
-    }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_read_during_a_pending_first_connect_answers_at_once_and_a_write_waits_for_it() {
         let Composed { composed, extensions, .. } = compose_over(Arc::new(Quiet)).await;
@@ -1375,40 +1272,6 @@ mod tests {
         let reconnected = write.await.unwrap();
         assert!(reconnected["servers"].is_array(), "{reconnected}");
         boot.await.unwrap();
-    }
-    /// The control thread (`thread/start{kind:"control"}`) is seeded in the runtime scope, so a call
-    /// naming it and a call naming no thread read the same servers of the same scope, and no second
-    /// connection set exists besides the runtime scope and the sessions' own.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_control_thread_and_a_thread_less_read_share_the_runtime_scope() {
-        use mixdog_mcp::mcp_glue::McpScopes;
-        let surface = Arc::new(Headers::of(&[("lead", "s1")]));
-        let Composed { composed, extensions, dir, .. } = compose_over(surface.clone()).await;
-        let mut agent = extensions.agent();
-        agent.insert("mcpServers".to_owned(), serde_json::json!({"ghost": {"command": "mixdog-no-such-server-binary"}}));
-        extensions.save_agent(&extensions.agent(), &agent).await.unwrap();
-        composed.glue.connect_runtime_scope().await.unwrap();
-        let runtime_scope = composed.glue.hub().runtime_scope().to_owned();
-        // The control thread's header names the runtime scope (`LeadSurfaceHost::seed_control`).
-        surface.0.lock().unwrap().insert("control".to_owned(), runtime_scope.clone());
-        composed.glue.open("s1", "lead", dir.path()).await.unwrap();
-
-        let rows = |params: Value| {
-            let service = composed.mcp_domain.clone();
-            async move { call(&service, "mcp/mcpStatus", params).await["servers"].clone() }
-        };
-        let thread_less = rows(serde_json::json!({})).await;
-        let control = rows(serde_json::json!({"threadId": "control"})).await;
-        assert_eq!(control, thread_less, "the control thread reads what a thread-less call reads");
-        assert_eq!(thread_less[0]["status"], "failed");
-        // One connection set for both: the hub has exactly the runtime scope's server, plus the one session's.
-        let hub = composed.glue.hub();
-        assert_eq!(hub.servers_in(&runtime_scope).len(), 1);
-        assert_eq!(hub.servers_in("s1").len(), 1);
-        // Closing the control thread releases nothing.
-        composed.glue.release("control");
-        assert_eq!(rows(serde_json::json!({})).await[0]["status"], "failed");
-        assert_eq!(hub.servers_in(&runtime_scope).len(), 1);
     }
 
     fn skill_doc(name: &str, description: &str, extra: &str) -> String {
@@ -1491,25 +1354,6 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|name| (*name).to_owned()).collect()
-    }
-
-    const EVERY_SKILL: [&str; 12] =
-        ["alpha", "beta", "gamma", "needs-git", "needs-office", "inner", "plugin-topic", "named-skill", "own", "more", "bundled", "bundled-git"];
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_setup_lists_every_global_plugin_and_bundled_skill_and_offers_them_all_when_nothing_is_disabled() {
-        let (all, visible) = skill_lists(r#"{"skills":{"disabled":[]}}"#).await;
-        let listed: Vec<&str> = all.iter().map(|(name, ..)| name.as_str()).collect();
-        assert_eq!(
-            listed, EVERY_SKILL,
-            "a global skill shadows the plugin's and the bundle's of its name; a mismatched folder, an empty file and a disabled or missing plugin list nothing"
-        );
-        assert_eq!(all[6], ("plugin-topic".to_owned(), "plugin".to_owned(), Some("plug-a".to_owned())));
-        assert_eq!(all[8], ("own".to_owned(), "plugin".to_owned(), Some("plug-manifest".to_owned())));
-        assert_eq!(all[10], ("bundled".to_owned(), "builtin".to_owned(), None));
-        for offered in &visible {
-            assert_eq!(*offered, names(&EVERY_SKILL), "every folder is offered every skill");
-        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

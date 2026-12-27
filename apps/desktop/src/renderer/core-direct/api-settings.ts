@@ -14,6 +14,7 @@ import {
   requiredNotificationVolume,
   requiredSessionRetentionSetting,
 } from '../../shared/settings-input';
+import { SETUP_HOST_REQUEST_METHOD, setupOpenRequestOf, type SetupOpenRequest } from '../../shared/setup-open-request';
 import { shownOncePath } from '../../shared/shown-once';
 import { windowOfReply } from './client.ts';
 import type { DirectContext } from './context.ts';
@@ -64,10 +65,17 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
   // subscribes: the reads told while nobody listened go to the first subscriber.
   const hostRequestListeners = new Set<(requestId: string) => void>();
   const unheardHostRequests: string[] = [];
+  const openRequestListeners = new Set<(request: SetupOpenRequest) => void>();
   connection.onEvent((event) => {
     if (event.type !== 'notification') return;
     const { method, params } = (event as { notification: { method: string; params?: { id?: unknown } } }).notification;
-    if (method !== 'setup/hostRequest' || typeof params?.id !== 'string' || !params.id) return;
+    if (method !== SETUP_HOST_REQUEST_METHOD || typeof params?.id !== 'string' || !params.id) return;
+    const open = setupOpenRequestOf(params, connection.notify);
+    if (open) {
+      if (openRequestListeners.size === 0) open.decline();
+      for (const listener of [...openRequestListeners]) listener(open);
+      return;
+    }
     if (hostRequestListeners.size === 0) unheardHostRequests.push(params.id);
     for (const listener of [...hostRequestListeners]) listener(params.id);
   });
@@ -165,6 +173,10 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
       hostRequestListeners.add(listener);
       for (const requestId of unheardHostRequests.splice(0)) listener(requestId);
       return () => void hostRequestListeners.delete(listener);
+    },
+    subscribeSetupOpenRequests: (listener) => {
+      openRequestListeners.add(listener);
+      return () => void openRequestListeners.delete(listener);
     },
     getRemoteConnectionState: () =>
       withDirectErrors(ctx.call('remoteAccess/state', {}) as Promise<DesktopRemoteConnectionState>),

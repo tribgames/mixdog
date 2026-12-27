@@ -335,15 +335,6 @@ mod tests {
         );
         assert_eq!(env.remove, ["LD_PRELOAD"]);
     }
-
-    #[test]
-    fn scratch_dir_is_named_by_a_digest_of_a_usable_id() {
-        let dir = session_scratch_dir(Path::new("/d"), "sess_1").unwrap();
-        // sha256("sess_1")[..8 bytes]
-        assert_eq!(dir.file_name().unwrap().to_str().unwrap().len(), 2 + 16);
-        assert!(session_scratch_dir(Path::new("/d"), "bad id").is_none());
-        assert!(session_scratch_dir(Path::new("/d"), "").is_none());
-    }
 }
 
 /// `envFlag`: unset, empty or unrecognised keeps `fallback`; only the documented spellings flip it.

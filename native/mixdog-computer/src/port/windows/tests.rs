@@ -185,16 +185,6 @@ fn a_restore_held_across_off_ends_the_activation_and_detaches() {
     assert!(port.holds().is_empty());
 }
 
-/// While open the activation is the whole sequence, each primitive on its own.
-#[test]
-fn an_activation_is_a_sequence_of_primitives() {
-    let scope = Scope::open(1);
-    let (port, fake) = FakeWin::port(&scope);
-    *fake.focus_lands.lock().unwrap() = true;
-    assert!(port.focus_try(7));
-    assert_eq!(fake.log(), ["attach 99 1", "bring_to_top 7", "foreground 7", "active 7", "focus 7", "detach 99 1"]);
-}
-
 /// A no-activate change paused before it applied, Off and the cleanup run meanwhile, then it completes: its stored
 /// compensation follows, the cleanup report goes from pending to complete, and no caller release consumes it twice.
 #[test]

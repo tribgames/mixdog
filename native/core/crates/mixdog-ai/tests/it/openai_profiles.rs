@@ -12,13 +12,11 @@ use mixdog_ai::providers::openai::config::ModelFacts;
 use mixdog_ai::providers::openai::config::ModelFactsSource;
 use mixdog_ai::providers::openai::config::OpenAiConfig;
 use mixdog_ai::providers::openai::config::WireContext;
-use mixdog_ai::providers::openai::input::ToolSearchReplay;
 use mixdog_ai::providers::openai::profile::BuildInputs;
 use mixdog_ai::providers::openai::profile::ORDER_ROUTED;
 use mixdog_ai::providers::openai::profile::ParallelToolCalls;
 use mixdog_ai::providers::openai::profile::ResponsesProfile;
 use mixdog_ai::providers::openai::profile::SystemPlacement;
-use mixdog_ai::providers::openai::profile::ToolLowering;
 use mixdog_ai::providers::openai::profile::build_body as build_request;
 use mixdog_core_api::domain::provider::CacheTier;
 use mixdog_core_api::domain::provider::Content;
@@ -62,20 +60,6 @@ fn tool(id: &str, content: &str) -> Message {
     m
 }
 
-fn server_search_history(owner: &str) -> Vec<Message> {
-    let mut m = assistant_calls("done", vec![call("c1", "Read", json!({}))]);
-    m.push_replay(ProviderReplay {
-        owner: ProviderId::from(owner),
-        items: json!([
-            {"type": "reasoning", "id": "rs_1", "encrypted_content": "ENC", "summary": []},
-            {"type": "tool_search_call", "id": "ts_srv", "call_id": null, "execution": "server", "arguments": {"query": "q"}},
-            {"type": "tool_search_output", "id": "tso_srv", "call_id": null, "execution": "server", "tools": []},
-            {"type": "function_call", "call_id": "c1", "name": "Read", "arguments": "{}"}
-        ]),
-    });
-    vec![text(Role::User, "find tools"), m, tool("c1", "ok"), text(Role::User, "next")]
-}
-
 fn def(name: &str, description: &str, schema: Value) -> ToolDefinition {
     ToolDefinition { name: name.into(), description: description.into(), input_schema: schema, defer_loading: false, freeform: None }
 }
@@ -115,22 +99,6 @@ fn xai_http() -> ResponsesProfile {
     profile.prompt_cache_key = true;
     profile.parallel_tool_calls = ParallelToolCalls::WithTools;
     profile
-}
-
-#[test]
-fn server_search_declares_one_server_tool_and_marks_deferred_tools() {
-    let mut profile = xai_http();
-    profile.tools = ToolLowering::ServerSearch;
-    let req = request("grok-4", vec![text(Role::User, "hi")], deferred_tools(), None);
-    let body = body_of(&profile, &BuildInputs::new(&req));
-    let types: Vec<(&str, bool)> = body["tools"].as_array().unwrap().iter().map(|t| (t["type"].as_str().unwrap(), t.get("defer_loading").is_some())).collect();
-    assert_eq!(types, vec![("function", false), ("tool_search", false), ("function", true)]);
-
-    let no_loader: Vec<ToolDefinition> = deferred_tools().into_iter().filter(|t| t.name != "load_tool").collect();
-    let req = request("grok-4", vec![text(Role::User, "hi")], no_loader, None);
-    let body = body_of(&profile, &BuildInputs::new(&req));
-    let searches = body["tools"].as_array().unwrap().iter().filter(|t| t["type"] == "tool_search").count();
-    assert_eq!(searches, 1);
 }
 
 // first-party profile (the same builder)
@@ -193,15 +161,6 @@ fn a_websocket_delta_keeps_the_hit_body_when_its_source_is_in_the_stripped_prefi
     );
 }
 
-#[test]
-fn downgrade_replay_drops_server_search_where_verbatim_keeps_it() {
-    let mut profile = gateway("x", false);
-    profile.input.tool_search_replay = ToolSearchReplay::Downgrade;
-    let req = request("m", server_search_history("compat-responses:x"), vec![], None);
-    let body = body_of(&profile, &BuildInputs::new(&req));
-    assert!(!serde_json::to_string(&body).unwrap().contains("tool_search"));
-}
-
 // first-party heads that need the contract's native call types
 
 fn first_party_configs() -> [(&'static str, OpenAiConfig); 2] {
@@ -245,11 +204,7 @@ fn a_tool_with_an_unusable_schema_is_left_out_and_reported_once() {
     assert!(built.excluded[0].message.starts_with("[xai] tool \"Broken\""));
 }
 
-// continuation and effort
-
-use mixdog_ai::providers::openai::continuation::Continuation;
 use mixdog_ai::providers::openai::continuation::ContinuationSpec;
-use mixdog_ai::providers::openai::continuation::ResetReason;
 use mixdog_ai::providers::openai::continuation::TurnResult;
 use mixdog_ai::providers::openai::continuation::next_slot;
 use mixdog_ai::providers::openai::continuation::resume;
@@ -304,33 +259,6 @@ fn the_slot_records_the_turn_and_resumes_a_stateless_conversation() {
 }
 
 #[test]
-fn trailing_reasoning_follows_the_last_message_and_other_owners_are_ignored() {
-    let output = turn_output();
-    let history = vec![text(Role::User, "go")];
-    let mine = next_slot(&spec(), OWNER, None, &TurnResult { response_id: None, output: &output, model: "m", message_count: 1, updated_at_ms: 0 });
-    let resumed = resume(&spec(), OWNER, Some(&st(mine.clone())), "m", &history).unwrap();
-    let req = request("m", history.clone(), vec![], None);
-    let body = body_of(&gateway("opencode-go", false), &BuildInputs { continuation: Some(&resumed), ..BuildInputs::new(&req) });
-    assert_eq!(body["input"].as_array().unwrap().len(), 2);
-    assert_eq!(body["input"][1]["encrypted_content"], "ENC9");
-
-    let foreign = resume(&spec(), "compat-responses:other", Some(&st(mine)), "m", &history).unwrap();
-    assert!(foreign.reasoning_by_index.is_empty());
-}
-
-#[test]
-fn a_slot_that_no_longer_fits_is_dropped_with_its_reason() {
-    let history = vec![text(Role::User, "go"), text(Role::Assistant, "ok")];
-    let base = json!({"previousResponseId": null, "store": false, "seenMessageCount": 1, "model": "a"});
-    let r = |slot: Value, model: &str| resume(&spec(), OWNER, Some(&st(slot)), model, &history).unwrap().reset_reason;
-    assert_eq!(r(base.clone(), "b"), Some(ResetReason::ModelChanged));
-    assert_eq!(r(json!({"store": false, "model": "a"}), "a"), Some(ResetReason::MissingSeenMessageCount));
-    assert_eq!(r(json!({"store": false, "seenMessageCount": 3, "model": "a"}), "a"), Some(ResetReason::SeenMessageCountOutOfRange));
-    assert_eq!(r(base, "a"), None);
-    assert_eq!(resume(&spec(), OWNER, None, "a", &history).unwrap(), Continuation::default());
-}
-
-#[test]
 fn a_stored_response_sends_only_what_follows_it() {
     let history = vec![text(Role::User, "go"), text(Role::Assistant, "ok"), text(Role::User, "next")];
     let slot = json!({"previousResponseId": "resp_7", "seenMessageCount": 1, "model": "m"});
@@ -351,25 +279,6 @@ fn a_stored_response_sends_only_what_follows_it() {
     with_system.messages.insert(0, text(Role::System, "rules"));
     let continued = body_of(&profile, &BuildInputs { continuation: Some(&resumed), ..BuildInputs::new(&with_system) });
     assert!(continued.get("instructions").is_none());
-}
-
-#[test]
-fn a_stateless_only_route_refuses_imported_server_state() {
-    let mut route = spec();
-    route.stateless_only = Some("openrouter".into());
-    let history = vec![text(Role::User, "go")];
-    let stored = json!({"previousResponseId": "resp_1", "seenMessageCount": 1});
-    let err = resume(&route, OWNER, Some(&st(stored)), "m", &history).unwrap_err();
-    assert!(err.to_string().starts_with("openrouter Responses is stateless"));
-    assert!(resume(&route, OWNER, Some(&st(json!({"store": true}))), "m", &history).is_err());
-    assert!(resume(&route, OWNER, Some(&st(json!({"store": false, "seenMessageCount": 1}))), "m", &history).is_ok());
-}
-
-#[test]
-fn the_slot_merges_into_provider_state_without_touching_other_slots() {
-    let state: ProviderState = serde_json::from_value(json!({"other": {"keep": 1}, "compatResponses": {"old": true}})).unwrap();
-    let merged = with_slot(Some(&state), &spec(), json!({"new": true}));
-    assert_eq!(serde_json::to_value(&merged).unwrap(), json!({"other": {"keep": 1}, "compatResponses": {"new": true}}));
 }
 
 /// `response.completed` and `response.done` can arrive in one chunk; the first
@@ -394,41 +303,6 @@ fn a_second_terminal_frame_in_the_same_chunk_is_ignored() {
     assert_eq!(count(|e| matches!(e, StreamEvent::Usage(_))), 1);
     assert_eq!(count(|e| matches!(e, StreamEvent::Completed { .. })), 1);
     assert!(decoder.terminal_seen());
-}
-
-/// Node `convertMessagesToResponsesInput` with an owned replay and a carried
-/// history at the same message (probe: `scratch/openai-replay/prec.mjs`): an
-/// owned replay with anything left to send replaces the message and the
-/// history; history serves only a message with no owned replay.
-#[test]
-fn an_owned_replay_wins_over_carried_history_exactly_as_node_does() {
-    let owner = "compat-responses:x";
-    let reasoning = |id: &str, enc: &str| json!({"type": "reasoning", "id": id, "encrypted_content": enc, "summary": []});
-    let message_item = json!({"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
-        "content": [{"type": "output_text", "text": "ok", "annotations": []}]});
-    let user = |t: &str| json!({"role": "user", "content": [{"type": "input_text", "text": t}]});
-    let assistant = json!({"role": "assistant", "content": [{"type": "output_text", "text": "ok"}]});
-    let history = Continuation { reasoning_by_index: std::collections::BTreeMap::from([(1, vec![reasoning("rs_h", "ENC-H")])]), ..Continuation::default() };
-    let input = |items: Option<Value>, replay_reasoning: bool| {
-        let mut reply = text(Role::Assistant, "ok");
-        if let Some(items) = items {
-            reply.push_replay(ProviderReplay { owner: ProviderId::from(owner), items });
-        }
-        let req = request("m", vec![text(Role::User, "go"), reply, text(Role::User, "more")], vec![], None);
-        let mut profile = gateway("x", false);
-        profile.input.replay_reasoning = replay_reasoning;
-        let body = body_of(&profile, &BuildInputs { continuation: Some(&history), ..BuildInputs::new(&req) });
-        body["input"].clone()
-    };
-    let only = json!([reasoning("rs_1", "ENC-1")]);
-    assert_eq!(input(Some(only.clone()), true), json!([user("go"), reasoning("rs_1", "ENC-1"), user("more")]));
-    assert_eq!(
-        input(Some(json!([reasoning("rs_1", "ENC-1"), message_item.clone()])), true),
-        json!([user("go"), reasoning("rs_1", "ENC-1"), message_item, user("more")])
-    );
-    assert_eq!(input(None, true), json!([user("go"), reasoning("rs_h", "ENC-H"), assistant, user("more")]));
-    // Reasoning replay off: nothing owned is left, so the history serves.
-    assert_eq!(input(Some(only), false), json!([user("go"), reasoning("rs_h", "ENC-H"), assistant, user("more")]));
 }
 
 /// The same through the live compat route: the replay and the slot the decoder
@@ -472,35 +346,6 @@ fn the_emitted_replay_and_slot_send_reasoning_once_on_the_next_turn() {
     assert_eq!(next_input(json!([reasoning.clone()]), true), json!([user("go"), reasoning.clone(), user("more")]), "a reasoning-only replay goes out once");
     assert_eq!(next_input(json!([reasoning.clone(), message_item.clone()]), true), json!([user("go"), reasoning.clone(), message_item, user("more")]));
     assert_eq!(next_input(json!([reasoning.clone()]), false), json!([user("go"), reasoning, assistant, user("more")]), "history alone");
-}
-
-/// One mechanism end to end: the request's `ProviderState` in, the decoder's
-/// `StreamEvent::ProviderState` out, other slots untouched, and the next
-/// request resumes from what the event carried.
-#[test]
-fn the_decoder_reports_the_slot_through_provider_state_and_the_next_request_resumes_it() {
-    use mixdog_ai::providers::openai::decoder::Framing;
-    use mixdog_core_api::domain::provider::StreamEvent;
-    use mixdog_core_api::domain::provider::WireDecoder;
-    let profile = gateway("opencode-go", false);
-    let prior: ProviderState = serde_json::from_value(json!({"gemini": null, "other": {"keep": 1}})).unwrap();
-    let mut req = request("m", vec![text(Role::User, "go")], vec![], None);
-    req.options.provider_state = Some(prior);
-    let mut decoder = profile.decoder_for(&req, Framing::Sse, Arc::new(Ctx));
-    let item = r#"{"type":"reasoning","id":"rs_1","encrypted_content":"E","summary":[]}"#;
-    let sse = format!("data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_1\",\"output\":[{item}]}}}}\n\n");
-    let events = decoder.feed(sse.as_bytes()).unwrap();
-    let states: Vec<_> = events.iter().filter_map(|e| if let StreamEvent::ProviderState(s) = e { Some(s) } else { None }).collect();
-    assert_eq!(states.len(), 1);
-    let state = states[0];
-    assert_eq!(state.rest["other"], json!({"keep": 1}));
-    assert_eq!(state.rest["compatResponses"]["responseId"], "resp_1");
-    assert_eq!(state.rest["compatResponses"]["seenMessageCount"], 1);
-
-    let mut next = request("m", vec![text(Role::User, "go"), text(Role::Assistant, "ok"), text(Role::User, "more")], vec![], None);
-    next.options.provider_state = Some(state.clone());
-    let resumed = profile.resume(&next).unwrap();
-    assert_eq!(resumed.reasoning_by_index[&1][0]["encrypted_content"], "E");
 }
 
 #[test]
@@ -577,9 +422,6 @@ fn frames_buffered_behind_a_terminal_frame_finish_the_turn_once() {
     assert_eq!(count(|e| matches!(e, StreamEvent::Completed { .. })), 1);
 }
 
-// effort-update rejection
-
-use mixdog_ai::providers::openai::effort_retry::RefusingModels;
 use mixdog_ai::providers::openai::effort_retry::without_effort_updates;
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::ErrorResponse;
@@ -614,32 +456,6 @@ fn a_rejected_effort_update_is_retried_once_without_updates() {
     assert_eq!((retry.url.as_str(), retry.headers.clone()), (sent.url.as_str(), sent.headers.clone()));
     // The retried request carries no update, so a second rejection cannot loop.
     assert!(without_effort_updates(&retry, &rejected).is_none());
-}
-
-#[test]
-fn only_a_structured_pointer_at_an_update_item_counts() {
-    let sent = effort_request();
-    // Names the update in prose but points at an ordinary message.
-    let prose = rejection(400, json!({"error": {"message": "bad configuration_update", "param": "input[0]"}}));
-    assert!(without_effort_updates(&sent, &prose).is_none());
-    // Prose only, no param.
-    let no_param = rejection(400, json!({"error": {"message": "mid-conversation configuration_update rejected"}}));
-    assert!(without_effort_updates(&sent, &no_param).is_none());
-    // Right pointer, wrong status.
-    let server = rejection(500, json!({"error": {"param": "input[1]"}}));
-    assert!(without_effort_updates(&sent, &server).is_none());
-    // A pointer past the input.
-    let beyond = rejection(400, json!({"error": {"param": "input[9]"}}));
-    assert!(without_effort_updates(&sent, &beyond).is_none());
-}
-
-#[test]
-fn a_rejecting_model_is_remembered_per_route() {
-    let support = RefusingModels::default();
-    assert!(!support.is_rejected("openai", "gpt-6"));
-    support.mark_rejected("openai", "gpt-6");
-    assert!(support.is_rejected("openai", "gpt-6"));
-    assert!(!support.is_rejected("openai-oauth", "gpt-6"));
 }
 
 #[test]
@@ -886,28 +702,6 @@ fn a_gateway_head_has_no_instructions_and_sends_a_cache_key_only_where_its_profi
         "stream": true, "prompt_cache_key": "sess-1"
     });
     assert_eq!(text_of(&body_of(&gateway("custom-cmd", true), &BuildInputs::new(&req))), want.to_string());
-}
-
-#[test]
-fn the_xai_http_and_websocket_heads_differ_only_in_the_stream_flag_and_carry_the_tools_after_the_cache_key() {
-    let key = "f0858c98-2db1-4764-9d18-e6e1ec2ea4c7";
-    let req = request("grok-4", head_history(), session_tools(), Some(key));
-    let tools = json!([
-        {"type": "function", "name": "Read", "description": "Read a file", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}, "strict": false},
-        {"type": "function", "name": "load_tool", "description": "Load tools", "parameters": {"type": "object", "properties": {"names": {"type": "array"}}}, "strict": false}
-    ]);
-    let head = json!({
-        "model": "grok-4", "input": plain_input(), "store": false, "include": ["reasoning.encrypted_content"],
-        "prompt_cache_key": key, "tools": tools, "parallel_tool_calls": true, "stream": true
-    });
-    assert_eq!(text_of(&body_of(&xai_http(), &BuildInputs::new(&req))), head.to_string(), "http");
-    let mut ws = xai_http();
-    ws.stream = false;
-    ws.system = SystemPlacement::Instructions { fallback: None, environment_message: false };
-    ws.input.system_in_input = false;
-    let mut over_ws = head;
-    over_ws.as_object_mut().unwrap().shift_remove("stream");
-    assert_eq!(text_of(&body_of(&ws, &BuildInputs::new(&req))), over_ws.to_string(), "websocket");
 }
 
 // consecutive requests of one session

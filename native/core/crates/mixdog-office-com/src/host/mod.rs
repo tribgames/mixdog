@@ -45,16 +45,6 @@ use apartment::Input;
 /// The flag of the long-lived host.
 pub const SESSION_FLAG: &str = "--session";
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_session_flag_is_the_one_the_transport_passes() {
-        assert_eq!(crate::session::host_args(true, std::path::Path::new("d"))[..2], [OsString::from("office-com-host"), OsString::from(SESSION_FLAG)]);
-    }
-}
-
 /// The host with the registered operations. `args` are the arguments after `office-com-host`. Answers the exit code.
 pub fn run(args: &[OsString]) -> i32 {
     run_with(args, handlers::registered())

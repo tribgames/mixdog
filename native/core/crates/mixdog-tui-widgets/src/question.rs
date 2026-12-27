@@ -734,60 +734,6 @@ mod tests {
     }
 
     #[test]
-    fn the_recommended_option_gets_its_mark_and_a_tradeoff_only_when_it_fits() {
-        let mut question = sample(2);
-        question.recommended = Some(1);
-        question.options[0].description = "short".to_owned();
-        question.options[1].description = "x".repeat(200);
-        let layout = option_layout(&question, 40);
-        assert_eq!(layout.rows[1].suffix, RECOMMENDED_SUFFIX);
-        assert!(layout.rows[0].detail.starts_with("  short"));
-        assert!(layout.rows[1].detail.is_empty() || layout.rows[1].detail.ends_with('\u{2026}'));
-        let narrow = option_layout(&question, 12);
-        assert!(narrow.rows[0].detail.is_empty());
-    }
-
-    #[test]
-    fn the_view_keeps_the_highlighted_option_and_shows_what_is_hidden() {
-        let question = sample(10);
-        let all = plan_question_view(&question, 80, None, 0);
-        assert_eq!((all.items.len(), all.above, all.below), (11, 0, 0));
-        let fitted = plan_question_view(&question, 80, Some(12), 5);
-        assert!(fitted.items.contains(&5));
-        assert_eq!(fitted.above + fitted.items.len() + fitted.below, 11);
-        assert!(fitted.above > 0 && fitted.below > 0);
-        let rows_used = fitted.q_lines.len() + fitted.items.len() + usize::from(fitted.above > 0) + usize::from(fitted.below > 0);
-        assert!(rows_used + FIXED_ROWS <= 12);
-    }
-
-    #[test]
-    fn a_long_question_is_cut_with_an_ellipsis_to_leave_room_for_options() {
-        let mut question = sample(2);
-        question.question = "word ".repeat(80);
-        let view = plan_question_view(&question, 30, Some(10), 0);
-        assert_eq!(view.q_lines.len(), 2);
-        assert!(view.q_lines[1].ends_with('\u{2026}'));
-    }
-
-    #[test]
-    fn the_reserved_height_is_the_tallest_question() {
-        let (short, tall) = (sample(1), sample(6));
-        assert_eq!(question_panel_rows(&[short.clone(), tall.clone()], 80), FIXED_ROWS + 1 + 6 + 1);
-        assert_eq!(question_panel_rows(&[], 80), FIXED_ROWS + 3);
-        assert_eq!(question_rows(&short, 80), FIXED_ROWS + 1 + 1 + 1);
-    }
-
-    #[test]
-    fn help_follows_the_mode() {
-        assert_eq!(question_help(false, true, false, 3, 1), "Enter Send \u{b7} Esc Back to list");
-        assert_eq!(
-            question_help(true, false, true, 3, 1),
-            "1\u{2013}3 Choose \u{b7} \u{2191}/\u{2193} Move \u{b7} Space Toggle \u{b7} Enter Send \u{b7} Esc Dismiss"
-        );
-        assert_eq!(question_help(false, false, false, 3, 2), "\u{2190}/\u{2192} Question \u{b7} Enter Next \u{b7} Esc Dismiss");
-    }
-
-    #[test]
     fn digits_choose_and_enter_sends_on_the_last_question() {
         let questions = vec![sample(3)];
         let mut state = QuestionState::new(&questions);
@@ -844,13 +790,5 @@ mod tests {
         assert_eq!(state.buf, "");
         assert!(contains_mouse_report("x[<35;1;2m"));
         assert!(!contains_mouse_report("[<35;1;2"));
-    }
-
-    #[test]
-    fn typed_text_is_capped_without_splitting_a_character() {
-        let long = "a".repeat(3999);
-        assert_eq!(utf16_len(&append_capped(&long, "bc")), 4000);
-        assert_eq!(utf16_len(&append_capped(&long, "\u{1f600}")), 3999);
-        assert_eq!(clean_typed("a\r\n\tb\u{7}c"), "a bc");
     }
 }

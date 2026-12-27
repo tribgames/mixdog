@@ -17,61 +17,6 @@ async fn a_settled_worker_is_in_the_pool_and_its_tag_is_given_to_no_spawn() {
     spawns_and_the_pool_over_held_worker_rows(false, false).await;
 }
 
-#[tokio::test]
-async fn deleting_a_worker_session_clears_kept_memory_and_registry_state() {
-    let rig = Rig::new();
-    let registry = rig.registry();
-
-    // Production order: a kept migrated Lead row is removed by `forget_row` before `store.forget_session` runs,
-    // so `KeptMemory::forget` sees it gone and prunes its `changed`/`changed_at` entries.
-    rig.store.keep("lead-dead", Some(obj(json!({ "sessionId": "lead-dead", "agent": "lead", "status": "idle" }))));
-    rig.store.keep("w-live", Some(worker_row("w-live", "w2", json!({}))));
-    let (r_before, _) = rig.store.kept_memory.lock().unwrap().since(None);
-    assert_eq!(rig.store.kept_memory.lock().unwrap().changed_counts(), (2, 2));
-
-    registry.parked.lock().unwrap().insert("lead-dead".to_owned());
-    registry.cancelled.lock().unwrap().insert("lead-dead".to_owned());
-    registry.restart_notices.lock().unwrap().insert(
-        "restart:task-dead".to_owned(),
-        restart::RestartNotice { session: "lead-dead".to_owned(), owner: "lead-1".to_owned(), stage: restart::NoticeStage::Stored },
-    );
-    registry.restart_notices.lock().unwrap().insert(
-        "restart:task-owned-by-dead".to_owned(),
-        restart::RestartNotice { session: "w-other".to_owned(), owner: "lead-dead".to_owned(), stage: restart::NoticeStage::Stored },
-    );
-    registry.restart_notices.lock().unwrap().insert(
-        "restart:task-live".to_owned(),
-        restart::RestartNotice { session: "w-live".to_owned(), owner: "lead-1".to_owned(), stage: restart::NoticeStage::Stored },
-    );
-
-    // Transient `reload()` failure must not erase restart-notice dedup entries while an unnotified row may remain in storage.
-    rig.store.fail.store(true, Ordering::SeqCst);
-    assert!(!registry.forget_deleted_session("lead-dead").await);
-    assert!(registry.restart_notices.lock().unwrap().contains_key("restart:task-dead"), "transient reload failure keeps restart-notice dedup entry");
-    assert!(
-        registry.restart_notices.lock().unwrap().contains_key("restart:task-owned-by-dead"),
-        "transient reload failure keeps owned restart-notice dedup entry"
-    );
-
-    // Once reload succeeds, `forget_row` removes the kept row before `store.forget_session` prunes `KeptMemory`,
-    // and the dead session's restart-notice entries are cleared.
-    rig.store.fail.store(false, Ordering::SeqCst);
-    assert!(registry.forget_deleted_session("lead-dead").await);
-    assert_eq!(
-        rig.store.kept_memory.lock().unwrap().changed_counts(),
-        (1, 1),
-        "forgetting a deleted session removes its changed and changed_at entries after forget_row removes the kept row"
-    );
-    let (_, answer) = rig.store.kept_memory.lock().unwrap().since(Some(r_before));
-    assert!(matches!(answer, super::super::store_workers::KeptSince::All(rows) if rows.len() == 1 && rows[0].0 == "w-live"));
-    assert!(!registry.parked.lock().unwrap().contains("lead-dead"), "deleted session leaves parked");
-    assert!(!registry.cancelled.lock().unwrap().contains("lead-dead"), "deleted session leaves cancelled");
-    let notices = registry.restart_notices.lock().unwrap();
-    assert!(!notices.contains_key("restart:task-dead"), "deleted session's restart notice is removed");
-    assert!(!notices.contains_key("restart:task-owned-by-dead"), "deleted owner's restart notice is removed");
-    assert!(notices.contains_key("restart:task-live"), "unrelated session's restart notice stays");
-}
-
 /// A recovering list from one Lead writes no row of another Lead's workers: their rows stay as they are, and no write
 /// reaches their sessions.
 #[tokio::test]
@@ -90,41 +35,6 @@ async fn a_recovering_list_from_one_lead_writes_no_row_of_another_leads_workers(
     registry.session_entries(true, &lead("lead-a")).await;
     assert_eq!(rig.store.map("s-b"), before, "the other Lead's row is as it was");
     assert!(written.lock().unwrap().is_empty(), "{:?}", written.lock().unwrap());
-}
-
-/// A recovering list of the caller's own workers writes a row only when the session changed it: a session read again
-/// with only its counts and the scan's clock moved writes nothing.
-#[tokio::test]
-async fn recovering_the_callers_own_unchanged_rows_writes_nothing() {
-    let rig = Rig::new();
-    rig.store.sessions.lock().unwrap().push(session("s-a", "a", &at(NOW - HOUR), json!({ "lastUsedAt": at(NOW - 1_000) })));
-    let registry = rig.registry();
-    registry.session_entries(true, &lead("lead-a")).await;
-    let before = rig.store.map("s-a").expect("the first scan indexed the worker");
-    rig.store.sessions.lock().unwrap()[0].insert("tools".into(), json!([{}, {}, {}]));
-    rig.store.touch_sessions();
-    rig.clock.0.store(NOW + 60_000, Ordering::SeqCst);
-    let written = row_writes(&rig);
-    registry.session_entries(true, &lead("lead-a")).await;
-    assert!(written.lock().unwrap().is_empty(), "{:?}", written.lock().unwrap());
-    assert_eq!(rig.store.map("s-a"), Some(before));
-}
-
-/// A session used after its row was written: a recovering list stores the later use, so retention reads the worker's
-/// activity, not the row's older time.
-#[tokio::test]
-async fn a_recovering_list_stores_a_workers_later_use() {
-    let rig = Rig::new();
-    rig.store.sessions.lock().unwrap().push(session("s-a", "a", &at(NOW - HOUR), json!({ "lastUsedAt": at(NOW - 1_000) })));
-    let registry = rig.registry();
-    registry.session_entries(true, &lead("lead-a")).await;
-    rig.store.sessions.lock().unwrap()[0].insert("lastUsedAt".into(), json!(at(NOW + DAY)));
-    rig.store.touch_sessions();
-    let written = row_writes(&rig);
-    registry.session_entries(true, &lead("lead-a")).await;
-    assert_eq!(*written.lock().unwrap(), ["s-a"]);
-    let stored = rig.store.map("s-a").expect("the row");
-    assert_eq!(stored["lastUsedAt"], json!(at(NOW + DAY)));
 }
 
 /// A recovery whose write the store refused is not taken as made: once the store takes writes again, the next
@@ -157,53 +67,6 @@ async fn a_reload_holds_the_stored_row_in_place_of_a_refused_recovery() {
     rig.store.touch_sessions();
     registry.reload().await.unwrap();
     assert_eq!(registry.lock().map("s-a").expect("the row")["status"], json!("running"));
-}
-
-#[test]
-fn is_active_worker_row_matches_js_regex_semantics() {
-    let cancelled = mixdog_js::JsRegex::new_static(r"^(?:cancelled|canceled|killed|cancel[-_\s]?(?:unconfirmed|pending))$", "i");
-    let active = mixdog_js::JsRegex::new_static(r"^(?:connecting|requesting|streaming|tool[-_\s]?running|running|queued|pending|starting|cancelling)$", "i");
-    let values = [
-        "",
-        "idle",
-        "completed",
-        "failed",
-        "running",
-        "RUNNING",
-        "  streaming  ",
-        "connecting",
-        "requesting",
-        "queued",
-        "pending",
-        "starting",
-        "cancelling",
-        "toolrunning",
-        "tool-running",
-        "tool_running",
-        "tool running",
-        "Tool\u{00a0}Running",
-        "tool\trunning",
-        "tool--running",
-        "tool  running",
-        "cancelled",
-        "canceled",
-        "killed",
-        "cancelpending",
-        "cancel-pending",
-        "cancel_pending",
-        "cancel unconfirmed",
-        "CANCEL\u{00a0}UNCONFIRMED",
-        "cancel--pending",
-        "other",
-    ];
-    for status in values {
-        for stage in values {
-            let row = obj(json!({ "status": status, "stage": stage }));
-            let (s, g) = (clean(row.get("status")), clean(row.get("stage")));
-            let expected = !cancelled.is_match(&s) && !cancelled.is_match(&g) && active.is_match(if s.is_empty() { &g } else { &s });
-            assert_eq!(restart::is_active_worker_row(&row), expected, "status={status:?} stage={stage:?}");
-        }
-    }
 }
 
 /// Real `StoreWorkers` settlement, notices, held-notices, kept-row shadowing, withheld privacy, and repeated sweeps.

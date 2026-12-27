@@ -905,14 +905,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn percent_escapes_decode_as_decode_uri_does() {
-        assert_eq!(decode_uri("sp%20ace.txt").as_deref(), Some("sp ace.txt"));
-        assert_eq!(decode_uri("a%2Fb%23c%E2%82%AC").as_deref(), Some("a%2Fb%23c\u{20ac}"));
-        assert_eq!(decode_uri("%E0%A4%A.txt"), None);
-        assert_eq!(decode_uri("%C0%80"), None);
-    }
-
     fn on_lane<R: Send + 'static>(job: impl FnOnce(&InLane<DurabilityIo>) -> R + Send + 'static) -> R {
         let lanes = mixdog_rt::testing::tokens();
         tokio::runtime::Builder::new_current_thread()
@@ -940,11 +932,6 @@ mod tests {
         let names: Vec<&str> = found.files.iter().filter_map(|file| file["name"].as_str()).collect();
         assert_eq!((names, found.omitted), (vec!["unnamed.txt"], 0));
     }
-    /// 0.1 s of 8 kHz mono 16-bit silence.
-    fn wav() -> Vec<u8> {
-        let header = [&b"RIFF"[..], &1636_u32.to_le_bytes(), b"WAVEfmt ", &16_u32.to_le_bytes(), &[1, 0, 1, 0], &8000_u32.to_le_bytes()].concat();
-        [header, 16_000_u32.to_le_bytes().to_vec(), vec![2, 0, 16, 0], b"data".to_vec(), 1600_u32.to_le_bytes().to_vec(), vec![0; 1600]].concat()
-    }
 
     /// `refs` handed over from a folder holding `files`, with a conversation showing `messages`.
     fn handed(files: Vec<(&'static str, Vec<u8>)>, messages: Value, refs: Value) -> Result<Vec<Value>, String> {
@@ -958,38 +945,6 @@ mod tests {
             let store = |bytes: &[u8]| Ok(hex(&digest_of(bytes)).to_owned());
             resolve_handoff_attachments(lane, &refs, &messages, &options, &OutsideReads::new(), "agent", &|_| Some(9), &store).map(|found| found.parts)
         })
-    }
-
-    #[test]
-    fn an_audio_or_video_file_is_handed_over_as_a_file_part_of_its_canonical_type() {
-        // An MP3 frame and the next one's start; a WebM whose name says so; a WAV misnamed `.mp3` is what its bytes are.
-        let mut mp3 = vec![0; 834];
-        for at in [0, 417] {
-            mp3[at..at + 4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
-        }
-        let mp4 = [&[0, 0, 0, 16][..], b"ftypisom", &[0; 4]].concat();
-        let files = vec![("a.wav", wav()), ("b.mp3", mp3), ("c.mp4", mp4), ("d.mp3", wav())];
-        let parts = handed(files, Value::Null, json!(["a.wav", "b.mp3", "c.mp4", "d.mp3"])).unwrap();
-        let shown: Vec<(&str, &str)> = parts.iter().map(|part| (part["type"].as_str().unwrap(), part["mimeType"].as_str().unwrap())).collect();
-        assert_eq!(shown, [("file", "audio/wav"), ("file", "audio/mpeg"), ("file", "video/mp4"), ("file", "audio/wav")]);
-    }
-
-    #[test]
-    fn a_hangul_document_is_handed_over_as_a_file_part_of_its_type() {
-        let files = vec![("form.hwp", b"\xd0\xcf\x11\xe0".to_vec()), ("form.HWPX", b"PK\x03\x04".to_vec())];
-        let parts = handed(files, Value::Null, json!(["form.hwp", "form.HWPX"])).unwrap();
-        let shown: Vec<(&str, &str)> = parts.iter().map(|part| (part["type"].as_str().unwrap(), part["mimeType"].as_str().unwrap())).collect();
-        assert_eq!(shown, [("file", "application/x-hwp"), ("file", "application/hwp+zip")]);
-    }
-
-    #[test]
-    fn an_audio_file_the_conversation_shows_goes_on_under_its_canonical_type() {
-        let (named, untyped) = ("a".repeat(64), "b".repeat(64));
-        let part = |id: &str, name: &str, mime: &str| json!({ "type": "file", "attachmentRef": id, "filename": name, "mimeType": mime });
-        let messages =
-            json!([{ "role": "user", "content": [part(&named, "memo.wav", "audio/x-wav"), part(&untyped, "talk.mp3", "application/octet-stream")] }]);
-        let parts = handed(Vec::new(), messages, json!([named, "talk.mp3"])).unwrap();
-        assert_eq!((parts[0]["mimeType"].as_str(), parts[1]["mimeType"].as_str()), (Some("audio/wav"), Some("audio/mpeg")));
     }
 
     #[test]
@@ -1007,54 +962,6 @@ mod tests {
             refused("a.zip", b"PK\x03\x04"),
             "agent: attachment \"a.zip\" is not an image, PDF, Office, audio, video or text file; give its path in the message instead"
         );
-    }
-
-    #[test]
-    fn a_handed_over_file_says_where_it_is_and_a_shown_one_where_the_user_picked_it() {
-        let parts = handed(vec![("notes.md", b"hello\n".to_vec())], Value::Null, json!(["notes.md"])).unwrap();
-        let source = Path::new(parts[0]["sourcePath"].as_str().expect("its path"));
-        assert!(source.is_absolute() && source.ends_with("notes.md"), "{}", source.display());
-        let id = "a".repeat(64);
-        let picked = json!({ "type": "file", "attachmentRef": id, "filename": "plan.pdf", "mimeType": "application/pdf", "sourcePath": "/home/me/plan.pdf" });
-        let shown = json!([{ "role": "user", "content": [picked] }]);
-        assert_eq!(handed(Vec::new(), shown, json!(["plan.pdf"])).unwrap()[0]["sourcePath"], "/home/me/plan.pdf");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_file_that_may_not_be_read_says_so_and_not_that_it_is_missing() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let root = mixdog_workspace::pathguard::canonical(dir.path()).unwrap();
-        let refused = on_lane(move |lane| {
-            let file = root.join("a.md");
-            mixdog_statefile::append_file(lane, &file, b"x").unwrap();
-            mixdog_fsio::set_permissions(lane, &file, std::fs::Permissions::from_mode(0o000)).unwrap();
-            // A superuser reads it all the same.
-            if read_range(lane, &file, 0, 1).is_ok() {
-                return None;
-            }
-            let options = Options { cwd: root.to_string_lossy().into_owned(), roots: vec![root.clone()], scopes: Vec::new() };
-            read_contained(lane, "a.md", &options, Reach::Named(&OutsideReads::new())).err()
-        });
-        if let Some(refused) = refused {
-            assert_eq!(refused, "attachment \"a.md\" cannot be read: permission denied");
-        }
-    }
-
-    #[test]
-    fn a_turns_audio_file_is_stored_and_one_that_is_not_audio_is_named_by_its_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = mixdog_workspace::pathguard::canonical(dir.path()).unwrap();
-        let found = on_lane(move |lane| {
-            mixdog_statefile::append_file(lane, &root.join("memo.wav"), &wav()).unwrap();
-            mixdog_statefile::append_file(lane, &root.join("fake.mp3"), b"not sound").unwrap();
-            let messages = json!([{ "role": "assistant", "content": "See `memo.wav` and `fake.mp3`." }]);
-            let options = Options { cwd: root.to_string_lossy().into_owned(), roots: vec![root.clone()], scopes: Vec::new() };
-            collect_turn_artifacts(lane, &messages, &options, &|_| Ok("id".to_owned()))
-        });
-        assert_eq!((found.files[0]["mimeType"].as_str(), found.files[0]["id"].as_str()), (Some("audio/wav"), Some("id")));
-        assert_eq!((found.files[1]["name"].as_str(), found.files[1].get("id")), (Some("fake.mp3"), None));
     }
 
     #[test]

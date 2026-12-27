@@ -885,15 +885,22 @@
       "type": "object"
     },
     "HostNotificationCloseParams": {
-      "description": "`host/notification/close`: closes the toasts still showing for a server's connection (its notifier ended), so a toast cannot be clicked after the link it is about is gone.",
+      "description": "`host/notification/close`: closes the notification of one approval or question (`waitId`) that was answered or withdrawn, or without one every toast still showing for a server's connection (its notifier ended), so a toast cannot be clicked after what it is about is gone.",
       "properties": {
         "connectionId": {
-          "type": "string"
+          "description": "The server connection the notification is for; none for this PC's own.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "waitId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
-      "required": [
-        "connectionId"
-      ],
       "type": "object"
     },
     "HostNotificationShowParams": {
@@ -934,6 +941,13 @@
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "waitId": {
+          "description": "The approval or question the notification tells of: `host/notification/close` names it once nothing waits any more.",
+          "type": [
+            "string",
             "null"
           ]
         }
@@ -4289,14 +4303,40 @@
       "type": "string"
     },
     "SetupHostRequestParams": {
-      "description": "`setup/hostRequest`, to each Desktop window's own socket and never to a paired phone: a setup `status` read of the Desktop host's own state, which any of those windows may claim (`config/claimSetupRequest`) until its claim window ends.",
+      "description": "`setup/hostRequest`, to each Desktop window's own socket and never to a paired phone: a setup `status` read of the Desktop host's own state, which any of those windows may claim (`config/claimSetupRequest`) until its claim window ends. With `open`, to the apps that show its conversation, a paired phone included: the page the first that claims it opens, and completes with `{ result: { opened } }`; one that does not show the conversation answers `setup/declined`.",
       "properties": {
         "id": {
           "type": "string"
+        },
+        "open": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SetupOpenPage"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "id"
+      ],
+      "type": "object"
+    },
+    "SetupOpenPage": {
+      "description": "The page `target` (a setup `open` target) for the person who has the conversation `thread_id` on screen.",
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "threadId"
       ],
       "type": "object"
     },
@@ -10065,7 +10105,7 @@
       "type": "object"
     },
     {
-      "description": "To each Desktop window, never a paired phone: a setup status read any of them may claim.",
+      "description": "To each Desktop window, never a paired phone: a setup status read any of them may claim. With `open`, to the apps that show the conversation: a page to open.",
       "properties": {
         "method": {
           "enum": [

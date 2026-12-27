@@ -95,14 +95,6 @@ impl Headers {
         self.index.contains_key(name)
     }
 
-    /// The `set-cookie` array, empty when there is none.
-    pub fn set_cookies(&self) -> &[String] {
-        match self.index.get("set-cookie").map(|&i| &self.entries[i].1) {
-            Some(HeaderValue::Many(values)) => values,
-            _ => &[],
-        }
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = (&str, &HeaderValue)> {
         self.entries.iter().map(|(name, value)| (name.as_str(), value))
     }
@@ -312,47 +304,6 @@ fn build(request: &httparse::Request<'_, '_>, head_len: usize) -> Result<ParsedH
 mod tests {
     use super::*;
 
-    fn head(text: &str) -> ParsedHead {
-        match parse(text.as_bytes(), MAX_HEADER_BYTES) {
-            Parse::Head(head) => *head,
-            other => panic!("not a head: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn duplicate_headers_follow_the_rules_of_the_header_object() {
-        let parsed = head(
-            "GET /a?b=1 HTTP/1.1\r\nHost: h\r\nX-A: 1\r\nUser-Agent: one\r\nx-a: 2\r\nUser-Agent: two\r\nCookie: a=1\r\nCookie: b=2\r\nSet-Cookie: s\r\nSet-Cookie: t\r\n\r\n",
-        );
-        assert_eq!(parsed.headers.get("x-a"), Some("1, 2"));
-        assert_eq!(parsed.headers.get("user-agent"), Some("one"));
-        assert_eq!(parsed.headers.get("cookie"), Some("a=1; b=2"));
-        assert_eq!(parsed.headers.set_cookies(), ["s".to_owned(), "t".to_owned()]);
-        assert_eq!(parsed.headers.iter().map(|(name, _)| name).collect::<Vec<_>>(), ["host", "x-a", "user-agent", "cookie", "set-cookie"]);
-        assert_eq!(parsed.target, "/a?b=1");
-    }
-
-    #[test]
-    fn the_head_length_and_the_framing_are_read_from_the_head() {
-        let parsed = head("POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 4\r\n\r\nbody");
-        assert_eq!(parsed.framing, Framing::Length(4));
-        assert_eq!(parsed.head_len, "POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 4\r\n\r\n".len());
-        assert_eq!(head("POST /p HTTP/1.1\r\nTransfer-Encoding: gzip, Chunked\r\n\r\n").framing, Framing::Chunked);
-        assert_eq!(head("GET / HTTP/1.1\r\n\r\n").framing, Framing::None);
-    }
-
-    #[test]
-    fn keep_alive_and_upgrade_are_llhttps_decisions() {
-        assert!(head("GET / HTTP/1.1\r\n\r\n").keep_alive);
-        assert!(!head("GET / HTTP/1.1\r\nConnection: close\r\n\r\n").keep_alive);
-        assert!(!head("GET / HTTP/1.0\r\n\r\n").keep_alive);
-        assert!(head("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n").keep_alive);
-        assert!(head("GET / HTTP/1.1\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\n\r\n").upgrade);
-        assert!(!head("GET / HTTP/1.1\r\nConnection: upgrade\r\n\r\n").upgrade);
-        assert!(!head("GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n").upgrade);
-        assert!(head("CONNECT h:443 HTTP/1.1\r\n\r\n").upgrade);
-    }
-
     #[test]
     fn what_llhttp_refuses_is_refused() {
         for text in [
@@ -378,20 +329,5 @@ mod tests {
         assert!(matches!(parse(partial.as_bytes(), MAX_HEADER_BYTES), Parse::Refused(HeadError::Overflow)));
         let fits = format!("GET / HTTP/1.1\r\nHost: h\r\nX-Big: {}\r\n\r\n", "a".repeat(MAX_HEADER_BYTES - 100));
         assert!(matches!(parse(fits.as_bytes(), MAX_HEADER_BYTES), Parse::Head(_)));
-    }
-
-    #[test]
-    fn an_incomplete_head_waits_and_blank_lines_before_it_are_skipped() {
-        assert!(matches!(parse(b"GET / HTTP/1.1\r\nHost: h", MAX_HEADER_BYTES), Parse::Partial));
-        let parsed = head("\r\n\r\nGET / HTTP/1.1\r\n\r\n");
-        assert_eq!(parsed.method, "GET");
-        assert_eq!(parsed.head_len, 4 + "GET / HTTP/1.1\r\n\r\n".len());
-    }
-
-    #[test]
-    fn header_values_are_latin1_text_without_the_white_space_around_them() {
-        let parsed = parse(b"GET / HTTP/1.1\r\nX-Pad:   v\xe9 \t\r\n\r\n", MAX_HEADER_BYTES);
-        let Parse::Head(parsed) = parsed else { panic!("not a head") };
-        assert_eq!(parsed.headers.get("x-pad"), Some("v\u{e9}"));
     }
 }

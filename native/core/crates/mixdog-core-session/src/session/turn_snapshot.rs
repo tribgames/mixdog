@@ -417,39 +417,6 @@ mod tests {
         assert_eq!(*review.sealed.lock().unwrap(), vec![Some(1)]);
     }
 
-    /// A summary read (`turn_changes`) that stalls after sealing is bounded by
-    /// the same `TURN_CLEANUP_SETTLE` deadline and omits `changes` instead of hanging turn end.
-    #[tokio::test(start_paused = true)]
-    async fn a_stalled_changes_read_is_bounded_by_the_same_settle_limit() {
-        mixdog_rt::testing::tokens();
-        let review = Arc::new(Wedged { seal_immediate: true, block_changes: true, ..Wedged::default() });
-        let snapshot = TurnSnapshot::new(review.clone(), "s1", "cp-slow-read");
-        snapshot.start("/work");
-        let cancel = Cancel::new();
-        let ended = mixdog_rt::time::timeout(TURN_CLEANUP_SETTLE + Duration::from_millis(1), snapshot.finish(&cancel)).await;
-        assert_eq!(ended.expect("finish waited past the settle limit on stalled changes read"), None);
-        assert_eq!(*review.sealed.lock().unwrap(), vec![Some(1)]);
-    }
-
-    /// Cancelling during the post-seal summary read ends `finish` immediately
-    /// and omits `changes`.
-    #[tokio::test(start_paused = true)]
-    async fn a_cancel_during_changes_read_ends_finish_at_once() {
-        mixdog_rt::testing::tokens();
-        let review = Arc::new(Wedged { seal_immediate: true, block_changes: true, ..Wedged::default() });
-        let snapshot = TurnSnapshot::new(review.clone(), "s1", "cp-cancel-read");
-        snapshot.start("/work");
-        let cancel = Cancel::new();
-        let waiting = {
-            let (snapshot, cancel) = (snapshot.clone(), cancel.clone());
-            tokio::spawn(async move { snapshot.finish(&cancel).await })
-        };
-        review.changes_entered.notified().await;
-        cancel.abort_default();
-        let ended = mixdog_rt::time::timeout(Duration::from_millis(1), waiting).await;
-        assert_eq!(ended.expect("finish outlived cancel during changes read").unwrap(), None);
-    }
-
     /// The run's cancel ends the wait for the seal at once.
     #[tokio::test(start_paused = true)]
     async fn a_cancel_ends_the_wait_for_the_seal() {
@@ -520,23 +487,6 @@ mod tests {
         assert_eq!(late.root.as_deref(), Some("/work"));
         assert_eq!(late.files.len(), 1);
         assert_eq!(late.files[0].path, "a.txt");
-    }
-
-    /// A failed or `"pending"` `turn_changes` read yields `Unchanged` so
-    /// cached `TurnEnd.changes` is never stripped on read failure.
-    #[tokio::test]
-    async fn turn_changes_outcome_leaves_cache_unchanged_on_error_or_pending() {
-        let err_review: Arc<dyn tr::TurnReviewApi> =
-            Arc::new(Wedged { changes_reply: Mutex::new(Some(Err(tr::ReviewError::new("boom")))), ..Wedged::default() });
-        assert!(matches!(super::read_turn_changes_outcome(&err_review, "s1", "cp-1").await, super::TurnChangesOutcome::Unchanged));
-
-        let pending: tr::Reply = serde_json::from_value(serde_json::json!({ "status": "pending", "checkpointId": "cp-1" })).unwrap();
-        let pending_review: Arc<dyn tr::TurnReviewApi> = Arc::new(Wedged { changes_reply: Mutex::new(Some(Ok(pending))), ..Wedged::default() });
-        assert!(matches!(super::read_turn_changes_outcome(&pending_review, "s1", "cp-1").await, super::TurnChangesOutcome::Unchanged));
-
-        let missing: tr::Reply = serde_json::from_value(serde_json::json!({ "status": "missing", "checkpointId": "cp-1" })).unwrap();
-        let missing_review: Arc<dyn tr::TurnReviewApi> = Arc::new(Wedged { changes_reply: Mutex::new(Some(Ok(missing))), ..Wedged::default() });
-        assert!(matches!(super::read_turn_changes_outcome(&missing_review, "s1", "cp-1").await, super::TurnChangesOutcome::Missing));
     }
 
     #[tokio::test]

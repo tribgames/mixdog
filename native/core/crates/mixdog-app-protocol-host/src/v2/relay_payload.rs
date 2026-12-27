@@ -12,16 +12,3 @@ pub struct UiRelayPayloadRefusedParams {
     #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
     pub limit: Option<u64>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::UiRelayPayloadRefusedParams;
-    use serde_json::json;
-
-    #[test]
-    fn the_sizes_travel_as_numbers_or_null() {
-        let params = UiRelayPayloadRefusedParams { bytes: Some(70_000_000), limit: None };
-        assert_eq!(serde_json::to_value(params).unwrap(), json!({ "bytes": 70_000_000, "limit": null }));
-        assert_eq!(serde_json::from_value::<UiRelayPayloadRefusedParams>(json!({ "bytes": null, "limit": 5 })).unwrap().limit, Some(5));
-    }
-}

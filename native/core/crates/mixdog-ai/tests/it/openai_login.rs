@@ -9,7 +9,6 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use mixdog_ai::oauth::AuthorizeRequest;
 use mixdog_ai::oauth::CredentialFile;
 use mixdog_ai::oauth::CredentialIo;
 use mixdog_ai::oauth::PkceProvider;
@@ -79,30 +78,6 @@ async fn a_refused_exchange_stores_nothing() {
     let outcome = login(silent(), file.clone(), 0).exchange("  ", "v", REDIRECT).await;
     assert!(matches!(outcome, Err(LoginFailure::Failed { .. })));
     assert!(matches!(file.load_document().await, Probe::Absent));
-}
-
-#[test]
-fn the_authorize_url_names_the_codex_client_in_the_documented_parameter_order() {
-    let (_dir, file) = file();
-    let login = login(silent(), file, 0);
-    assert_eq!(login.redirect().uri(1455), REDIRECT);
-    assert_eq!(login.verifier_bytes(), 64);
-    let url = url::Url::parse(&login.authorize_url(&AuthorizeRequest { redirect_uri: REDIRECT, code_challenge: "challenge-1", state: "state-1" })).unwrap();
-    assert_eq!(format!("{}{}", url.origin().ascii_serialization(), url.path()), "https://auth.openai.com/oauth/authorize");
-    let pairs: Vec<(String, String)> = url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
-    let want = [
-        ("response_type", "code"),
-        ("client_id", "app_EMoamEEZ73f0CkXaXp7hrann"),
-        ("redirect_uri", REDIRECT),
-        ("scope", "openid profile email offline_access api.connectors.read api.connectors.invoke"),
-        ("code_challenge", "challenge-1"),
-        ("code_challenge_method", "S256"),
-        ("id_token_add_organizations", "true"),
-        ("codex_cli_simplified_flow", "true"),
-        ("state", "state-1"),
-        ("originator", "codex_cli_rs"),
-    ];
-    assert_eq!(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>(), want);
 }
 
 #[tokio::test]

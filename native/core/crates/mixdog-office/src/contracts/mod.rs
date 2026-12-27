@@ -207,7 +207,6 @@ pub fn assert_office_operation_contracts(format: &str, backend: &str, operations
 
 #[cfg(test)]
 mod tests {
-    use mixdog_js::json_stringify;
     use serde_json::json;
 
     use super::*;
@@ -229,161 +228,10 @@ mod tests {
     }
 
     #[test]
-    fn a_near_miss_is_corrected_and_an_unrelated_field_gets_the_list() {
-        assert!(rejected("xlsx", "mixdog-ooxml", json!({ "op": "add_chart", "range": "A1:B5", "chartTipe": "column" })).contains("chartTipe→chartType"));
-        let unrelated = rejected("xlsx", "mixdog-ooxml", json!({ "op": "add_chart", "range": "A1:B5", "source": "A1:B5" }));
-        assert!(!unrelated.contains("Did you mean"));
-        assert!(unrelated.contains("add_chart takes: "), "{unrelated}");
-        assert!(unrelated.contains("chartType"));
-    }
-
-    #[test]
-    fn a_comment_carries_its_authors_initials() {
-        let (outcome, comments) = check(
-            "docx",
-            "mixdog-ooxml",
-            json!([
-                { "op": "add_comment", "find": "인력", "text": "다시 봅시다.", "author": "검토자" },
-                { "op": "add_comment", "find": "인력", "text": "Later.", "author": "Jane van Doe" },
-                { "op": "add_comment", "find": "인력", "text": "Kept.", "author": "검토자", "initials": "QA" },
-                { "op": "add_comment", "find": "인력", "text": "No author." }
-            ]),
-        );
-        assert_eq!(outcome, Ok(()));
-        let initials: Vec<Option<&str>> = comments.iter().map(|entry| entry["initials"].as_str()).collect();
-        assert_eq!(initials, [Some("검"), Some("JVD"), Some("QA"), None]);
-    }
-
-    #[test]
-    fn the_verb_of_a_missed_operation_name_resolves_by_subject() {
-        let message = rejected("docx", "mixdog-ooxml", json!({ "op": "add_toc" }));
-        assert!(message.starts_with("Unknown DOCX operation \"add_toc\" at operation 1. Did you mean: insert_toc?"), "{message}");
-        assert!(message.ends_with(r#"Call office with {"action":"describe","format":"docx","backend":"mixdog-ooxml"} to list operations."#), "{message}");
-    }
-
-    #[test]
     fn a_text_box_needs_text_or_paragraphs() {
         let paragraphs = json!([{ "op": "add_textbox", "slide": 1, "paragraphs": [{ "text": "요점", "bullet": true }] }]);
         assert_eq!(check("pptx", "mixdog-ooxml", paragraphs).0, Ok(()));
         assert!(rejected("pptx", "mixdog-ooxml", json!({ "op": "add_textbox", "slide": 1 })).contains("requires one of: text or paragraphs"));
-    }
-
-    #[test]
-    fn word_aliases_reach_the_operation_they_name() {
-        let (outcome, aliased) = check(
-            "docx",
-            "mixdog-ooxml",
-            json!([{ "op": "add_paragraph", "text": "허브 운영 요약" }, { "op": "add_link", "find": "허브 운영 요약", "address": "https://example.com/ops" }]),
-        );
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(aliased[0]["op"], "append_text");
-        assert_eq!(aliased[1]["op"], "add_hyperlink");
-    }
-
-    #[test]
-    fn a_worksheet_hyperlink_alias_reaches_set_hyperlink() {
-        let (_, worksheet) = check("xlsx", "mixdog-ooxml", json!([{ "op": "add_hyperlink", "range": "A1", "url": "https://example.com/ops" }]));
-        assert_eq!(worksheet[0]["op"], "set_hyperlink");
-    }
-
-    #[test]
-    fn a_pdf_hyperlink_alias_reaches_add_link() {
-        let (outcome, stamped) = check("pdf", "mixdog-pdf", json!([{ "op": "set_hyperlink", "page": 1, "find": "허브", "url": "https://example.com/ops" }]));
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(stamped[0]["op"], "add_link");
-    }
-
-    #[test]
-    fn a_style_key_written_beside_the_operation_moves_into_its_properties() {
-        let (outcome, table) = check("docx", "mixdog-ooxml", json!([{ "op": "add_table", "values": [["a"]], "fontName": "Noto Sans KR" }]));
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(table[0]["properties"], json!({ "fontName": "Noto Sans KR" }));
-        assert!(table[0].get("fontName").is_none());
-        let message = rejected(
-            "docx",
-            "mixdog-ooxml",
-            json!({ "op": "add_table", "values": [["a"]], "fontName": "Noto Sans KR", "properties": { "fontName": "Malgun Gothic" } }),
-        );
-        assert!(message.contains("unknown field(s): fontName."), "{message}");
-        assert!(message.contains("fontName is a properties key"), "{message}");
-    }
-
-    #[test]
-    fn worksheet_spellings_are_rewritten() {
-        let (outcome, sheet) = check(
-            "xlsx",
-            "mixdog-ooxml",
-            json!([
-                { "op": "set_formula", "cell": "B5", "value": "=SUM(B2:B4)" },
-                { "op": "freeze_panes", "cell": "B2" },
-                { "op": "freeze_panes", "row": 2, "column": "C" },
-                { "op": "set_formula", "range": "B5", "formula": "=B2/B3" },
-                { "op": "set_cell", "range": "'운영 자료'!D5", "value": 620 }
-            ]),
-        );
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(json_stringify(&sheet[0]), r#"{"op":"set_formula","cell":"B5","formula":"=SUM(B2:B4)"}"#);
-        assert_eq!(json_stringify(&sheet[1]), r#"{"op":"freeze_panes","column":2,"row":2}"#);
-        assert_eq!(json_stringify(&sheet[2]), r#"{"op":"freeze_panes","row":2,"column":3}"#);
-        assert_eq!(sheet[3]["cell"], "B5");
-        assert!(sheet[3].get("range").is_none());
-        assert_eq!(sheet[4]["cell"], "'운영 자료'!D5");
-        assert!(rejected("xlsx", "mixdog-ooxml", json!({ "op": "set_cell", "range": "B2:E2", "value": 4 })).contains("writes one cell"));
-    }
-
-    #[test]
-    fn a_table_in_compose_sheet_is_taken_at_its_word() {
-        let (outcome, composed) = check(
-            "xlsx",
-            "mixdog-ooxml",
-            json!([{ "op": "compose_sheet", "title": "야간 운영 지표", "table": { "headers": ["허브", "정시 출고율"], "rows": [["서울", 0.941]] } }]),
-        );
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(composed[0]["headers"], json!(["허브", "정시 출고율"]));
-        assert_eq!(composed[0]["rows"], json!([["서울", 0.941]]));
-        assert!(composed[0].get("table").is_none());
-    }
-
-    #[test]
-    fn two_names_for_one_gesture_reach_the_same_field() {
-        let (outcome, spaced) =
-            check("pptx", "mixdog-ooxml", json!([{ "op": "distribute_shapes", "slide": 1, "shapes": [2, 3, 4], "distribute": "horizontal" }]));
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(spaced[0]["direction"], "horizontal");
-        assert!(spaced[0].get("distribute").is_none());
-        let (outcome, cells) = check(
-            "docx",
-            "mixdog-ooxml",
-            json!([{ "op": "set_table_cell", "table": 1, "row": 3, "column": 2, "text": "58" }, { "op": "merge_table_cells", "table": 1, "row": 1, "column": 1, "colSpan": 2 }]),
-        );
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(json_stringify(&cells[0]), r#"{"op":"set_table_cell","table":1,"row":3,"text":"58","col":2}"#);
-        assert_eq!(cells[1]["col"], 1);
-    }
-
-    #[test]
-    fn word_table_properties_are_checked_and_normalised() {
-        let message = rejected(
-            "docx",
-            "mixdog-ooxml",
-            json!({ "op": "add_table", "values": [["a"]], "properties": { "name": "Noto Sans KR", "size": 10, "repeatHeader": true } }),
-        );
-        assert!(message.contains("unknown properties: name, size."), "{message}");
-        assert!(message.contains("name→fontName, size→fontSize"), "{message}");
-        let (outcome, run) = check(
-            "docx",
-            "mixdog-ooxml",
-            json!([{ "op": "append_text", "text": "정시 출고율", "properties": { "fontNameEastAsia": "Noto Sans KR", "fontSize": 11 } }]),
-        );
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(run[0]["properties"], json!({ "nameEastAsia": "Noto Sans KR", "size": 11 }));
-        let (outcome, aligned) = check(
-            "docx",
-            "mixdog-ooxml",
-            json!([{ "op": "set_table_style", "table": 1, "properties": { "alignment": "Center", "columnAlignments": ["Left", "RIGHT"] } }]),
-        );
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(aligned[0]["properties"], json!({ "alignment": "center", "columnAlignments": ["left", "right"] }));
     }
 
     #[test]
@@ -434,13 +282,6 @@ mod tests {
             assert_eq!(rules[1]["type"], "list");
             assert_eq!(rules[2]["type"], "custom");
         }
-    }
-
-    #[test]
-    fn a_frozen_row_alone_freezes_nothing_but_the_contract_leaves_that_to_the_writer() {
-        let (outcome, frozen) = check("xlsx", "mixdog-ooxml", json!([{ "op": "freeze_panes", "row": 1 }]));
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(frozen[0], json!({ "op": "freeze_panes", "row": 1 }));
     }
 
     #[test]

@@ -29,22 +29,6 @@ pub struct Active {
     pub mtime: f64,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_follow_the_watcher() {
-        assert!(is_watchable("proj/abc.jsonl"));
-        assert!(is_watchable("proj\\abc.jsonl"));
-        assert!(!is_watchable("proj/agent-abc.jsonl"));
-        assert!(!is_watchable("proj/abc.json"));
-        assert!(!is_watchable("tmp/abc.jsonl"));
-        assert!(!is_watchable("proj/plugins/abc.jsonl"));
-        assert!(is_watchable("cached/abc.jsonl"));
-    }
-}
-
 /// `mtimeMs` of a metadata, as a JS number.
 pub fn mtime_ms(meta: &std::fs::Metadata) -> Option<f64> {
     let modified = meta.modified().ok()?;

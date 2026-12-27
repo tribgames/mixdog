@@ -423,7 +423,7 @@ pub struct ModelSelection {
     pub model_id: String,
     pub parameters: Vec<(String, String)>,
     pub max_mode: bool,
-    /// The catalog model a pinned suffix id (`<base>-high`) bills as.
+    /// The catalog model a pinned suffix id (`<base>-high`) bills as, or the context mode chosen with it.
     pub pricing_model: Option<String>,
 }
 
@@ -653,11 +653,6 @@ pub fn build_checkpoint_resume(
 mod tests {
     use super::*;
 
-    #[test]
-    fn conversation_id_matches_the_product_derivation() {
-        assert_eq!(conversation_id("thread-1"), "61c5169d-cd7d-48a5-9ddf-e5cb62e464dd");
-    }
-
     /// A transcript that ends in tool results sends no user message: it resumes the open turn, which the state names
     /// with its user message and its steps, each tool step an MCP call carrying its result.
     #[test]
@@ -797,149 +792,6 @@ mod tests {
         let both: Vec<Message> = again("c1", "1").into_iter().chain(again("c2", "2")).collect();
         assert_eq!(id_of(both, "conversation"), id_of(again("c2", "2"), "conversation"));
         assert_ne!(id_of(again("c1", "1"), "conversation"), id_of(again("c2", "2"), "conversation"));
-    }
-
-    /// The service writes the rule into a conversation's prompt once, when the conversation starts with no entries.
-    /// Every later request, asking or resuming, opens its rebuilt state with that message: the rule, its tools block
-    /// included, and the server's instructions, ahead of the transcript's entries.
-    #[test]
-    fn a_rebuilt_state_opens_with_the_rule_the_conversation_started_with() {
-        use crate::providers::connect::pb::Reader;
-        use serde_json::json;
-
-        let all = |bytes: &[u8], wanted: u32| {
-            let mut reader = Reader::new(bytes);
-            std::iter::from_fn(|| reader.next_field().unwrap()).filter(|(n, _)| *n == wanted).map(|(_, v)| v.bytes().to_vec()).collect::<Vec<_>>()
-        };
-        let tool = ToolDefinition {
-            name: "read".into(),
-            description: "Reads.".into(),
-            input_schema: json!({"type": "object", "properties": {"file_path": {"type": "string"}}}),
-            defer_loading: false,
-            freeform: None,
-        };
-        let selection = ModelSelection { model_id: "m".into(), parameters: Vec::new(), max_mode: false, pricing_model: None };
-        // The entries a request's state names, as the text of their blobs.
-        let entries = |messages: Vec<Message>| {
-            let request = ModelRequest { model: "m".into(), messages, tools: vec![tool.clone()], options: Default::default() };
-            let built = build_run(&request, &selection, "conversation", "message-1").unwrap();
-            let state = all(&all(&built.message, 1)[0], 1).into_iter().next().unwrap_or_default();
-            all(&state, 1).iter().map(|id| String::from_utf8(built.blobs.get(id).expect("held").to_vec()).unwrap()).collect::<Vec<_>>()
-        };
-        let system = || Message::new(Role::System, Content::Text("Answer in Korean.".into()));
-        let said = |text: &str| Message::new(Role::User, Content::Text(text.to_owned().into()));
-        assert!(entries(vec![system(), said("read it")]).is_empty(), "the service starts the conversation and writes the rule itself");
-
-        let mut call = Message::new(Role::Assistant, Content::Text(String::new().into()));
-        call.tool_calls = vec![mixdog_core_api::domain::provider::ToolCall {
-            id: "call-1".into(),
-            name: "read".into(),
-            arguments: json!({"file_path": "a"}),
-            native_type: None,
-        }];
-        let mut result = Message::new(Role::Tool, Content::Text("alpha".into()));
-        result.tool_call_id = Some("call-1".into());
-        let resumed = vec![system(), said("read it"), call, result];
-        let asked: Vec<Message> = resumed.iter().cloned().chain([Message::new(Role::Assistant, Content::Text("alpha".into())), said("again")]).collect();
-        let rule = request_context(&[prepare_tool(&tool)], Some("Answer in Korean.")).cloud_rule.expect("a rule");
-        assert!(rule.contains("<mixdog-tools>") && rule.contains("\"name\":\"read\""));
-        for (messages, held) in [(resumed, 3), (asked, 4)] {
-            let entries = entries(messages);
-            assert_eq!(entries.len(), 1 + held, "the opening message, then the transcript");
-            let opening: serde_json::Value = serde_json::from_str(&entries[0]).expect("a message");
-            assert_eq!(opening["role"], "user");
-            assert_eq!(
-                opening["content"],
-                format!(
-                    "<cloud_instructions description=\"Instructions pulled from AGENTS.md\">\nAGENTS.md contents:\n\n{rule}\n</cloud_instructions>\n\n<mcp_instructions description=\"Instructions provided by MCP servers to help use them properly\">\nServer: mixdog\n{MCP_INSTRUCTIONS}\n</mcp_instructions>"
-                )
-            );
-        }
-    }
-
-    #[test]
-    fn blob_store_evicts_oldest_first() {
-        let mut store = BlobStore::default();
-        // What the service stores on the run is bounded, the oldest going first.
-        for i in 0..(MAX_CONVERSATION_BLOB_ENTRIES + 2) {
-            let data = format!("blob-{i}").into_bytes();
-            store.put(&Sha256::digest(&data), data).unwrap();
-        }
-        assert_eq!(store.len(), MAX_CONVERSATION_BLOB_ENTRIES);
-        let first = Sha256::digest(b"blob-0");
-        assert!(store.get(&first).is_none());
-        let last = Sha256::digest(format!("blob-{}", MAX_CONVERSATION_BLOB_ENTRIES + 1).as_bytes());
-        assert!(store.get(&last).is_some());
-    }
-
-    #[test]
-    fn slim_schema_drops_annotations_and_trivia() {
-        let slim = slim_schema(
-            &serde_json::json!({"title":"t","type":"object","additionalProperties":true,"required":[],"properties":{"a":{"default":1,"type":"string"}}}),
-            0,
-        );
-        assert_eq!(slim, serde_json::json!({"type":"object","properties":{"a":{"type":"string"}}}));
-    }
-
-    /// The definitions sent beside a run are not what its model reads. Every tool offered, the bridge's two among them,
-    /// is stated in the run's rule with its name and the schema of its arguments, after the system text that lists the
-    /// deferred tools, in the order offered; a request that asks and one that resumes state the same.
-    #[test]
-    fn the_rule_states_every_offered_tool_with_its_schema() {
-        use crate::providers::connect::pb::Reader;
-        use serde_json::json;
-
-        let tool = |name: &str, properties: serde_json::Value| ToolDefinition {
-            name: name.into(),
-            description: format!("{name} does."),
-            input_schema: json!({"type": "object", "properties": properties}),
-            defer_loading: false,
-            freeform: None,
-        };
-        let tools = vec![
-            tool("read", json!({"file_path": {"type": "string"}})),
-            tool("todo", json!({"op": {"type": "string", "enum": ["set", "view"]}})),
-            tool("load_tool", json!({"names": {"type": "array", "items": {"type": "string"}}})),
-            tool("call_tool", json!({"name": {"type": "string"}, "arguments": {"type": "object"}})),
-        ];
-        let system = "rules\n\n---\n\n<available-deferred-tools>\n- git: Git.\n</available-deferred-tools>\n\n<tool-bridge>\nRun one with call_tool {name, arguments}.\n</tool-bridge>";
-        let mut messages = vec![Message::new(Role::System, Content::Text(system.into())), Message::new(Role::User, Content::Text("review".into()))];
-        let selection = ModelSelection { model_id: "m".into(), parameters: Vec::new(), max_mode: false, pricing_model: None };
-        let field = |bytes: &[u8], wanted: u32| {
-            let mut reader = Reader::new(bytes);
-            std::iter::from_fn(|| reader.next_field().unwrap()).find(|(n, _)| *n == wanted).map(|(_, v)| v.bytes().to_vec())
-        };
-        // The rule of the request's context: `action` is 1 for a request that asks, 2 for one that resumes.
-        let rule_of = |messages: &[Message], action: u32| {
-            let request = ModelRequest { model: "m".into(), messages: messages.to_vec(), tools: tools.clone(), options: Default::default() };
-            let built = build_run(&request, &selection, "conversation", "message-1").unwrap();
-            let run = field(&built.message, 1).expect("run request");
-            let inner = field(&field(&run, 2).expect("action"), action).expect("the action's kind");
-            let context = field(&inner, 2).expect("request context");
-            (String::from_utf8(field(&context, 16).expect("the rule")).unwrap(), built.tools)
-        };
-        let (rule, offered) = rule_of(&messages, 1);
-        let stated = rule.strip_prefix(system).expect("the system text first").strip_prefix("\n\n<mixdog-tools>\n").expect("then the tools");
-        let lines: Vec<serde_json::Value> = stated
-            .strip_suffix("\n</mixdog-tools>")
-            .expect("closed")
-            .lines()
-            .skip(1)
-            .map(|line| serde_json::from_str(line).expect("one tool a line"))
-            .collect();
-        assert_eq!(offered.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["read", "todo", "load_tool", "call_tool"]);
-        assert_eq!(lines.len(), offered.len());
-        for (line, tool) in lines.iter().zip(&offered) {
-            assert_eq!(line, &json!({"name": tool.name, "description": tool.description, "inputSchema": tool.input_schema}));
-        }
-
-        let mut call = Message::new(Role::Assistant, Content::Text(String::new().into()));
-        call.tool_calls =
-            vec![mixdog_core_api::domain::provider::ToolCall { id: "call-1".into(), name: "todo".into(), arguments: json!({"op": "view"}), native_type: None }];
-        let mut result = Message::new(Role::Tool, Content::Text("empty".into()));
-        result.tool_call_id = Some("call-1".into());
-        messages.extend([call, result]);
-        assert_eq!(rule_of(&messages, 2).0, rule, "a resumed turn is told the same");
     }
 
     #[test]

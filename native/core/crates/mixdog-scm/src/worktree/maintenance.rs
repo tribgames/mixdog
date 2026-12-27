@@ -2,8 +2,8 @@
 //! ([`select_worktree_cleanup`], pure), and the pass itself. A clean worktree whose branch is
 //! merged goes once nothing used it for `unused_days`, or after a day while there are more of
 //! them than the limit allows; its conversation keeps the branch and makes the checkout again when
-//! it goes on. A worktree with work in it only loses its reproducible folders. The session layer
-//! supplies activity and favorites. The first removal on a data directory is announced and waits.
+//! it goes on. One with work in it stays whole, unless a person who cleans up lets its reproducible folders go. The session layer
+//! supplies activity and favorites. The first removal on a data directory is announced and waits a day.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "every blocking std::fs call in this module is the body of a lane job")]
 
@@ -24,7 +24,6 @@ use crate::worktree::housekeeping::remnant;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::manager::is_pinned;
 use crate::worktree::manager::is_snapshot;
-use crate::worktree::prune::Pruned;
 use crate::worktree::reconcile::CleanupRules;
 use crate::worktree::reconcile::ReconcileOptions;
 use crate::worktree::reconcile::ReconcileReport;
@@ -41,17 +40,12 @@ use crate::worktree::removal::Judged;
 use crate::worktree::removal::RemoveRequest;
 use crate::worktree::settings::WorktreeSettings;
 
-/// A worktree used within this time is never cleaned up automatically: the archive rules ask for no more, and a volume that
-/// runs out of space for no more than this.
-pub const CLEANUP_MIN_AGE_MS: i64 = 60 * 60_000;
-/// At most this many count/age removals per pass.
+/// At most this many removals per pass and rule.
 pub const CLEANUP_MAX_REMOVALS: usize = 20;
-/// A worktree with work in it loses its reproducible folders after this long.
+/// A person who cleans up frees the reproducible folders of a worktree that rested this long.
 const PRUNE_IDLE_MS: i64 = 7 * DAY_MS;
+/// A worktree used within this time is never cleaned up automatically, on a full volume neither.
 const DAY_MS: i64 = 24 * 60 * 60_000;
-/// The first removal waits this long after its notice: longer than the two passes of a start are apart, short of the hour to the
-/// next one.
-const NOTICE_WAIT_MS: i64 = 50 * 60_000;
 const NOTICE_FILE: &str = "first-cleanup.json";
 
 /// One managed worktree as the policy sees it (an inspected list row, `in_use` added).
@@ -266,15 +260,6 @@ struct Choice {
     recalled: bool,
 }
 
-/// What the user is told once per data directory of the removals nobody asked for, with how many worktrees it is about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FirstRemoval {
-    /// They go at the next hourly pass.
-    Coming(usize),
-    /// A volume about to be full could not wait: they are gone.
-    Done(usize),
-}
-
 /// What the idle rules of one pass read and how far they go.
 struct IdlePass<'a> {
     sessions: &'a Arc<dyn SessionSource>,
@@ -397,7 +382,7 @@ mod tests {
             potential: false,
             repo_common_dir: None,
             max_removals: 20,
-            idle_ms: Some(CLEANUP_MIN_AGE_MS),
+            idle_ms: Some(DAY_MS),
         };
         // Over the count limit, past the age limit and short of space at once: still only the idle, clean one.
         let picked = select_worktree_cleanup(&rows, &settings(1, 1), &options);
@@ -462,8 +447,8 @@ pub struct CleanupOptions {
     pub settings: Option<WorktreeSettings>,
     pub current_live: Arc<dyn Fn() -> HashSet<String> + Send + Sync>,
     pub final_check_timeout: Option<std::time::Duration>,
-    /// Told once per data directory, of its very first automatic removal.
-    pub notice: Arc<dyn Fn(FirstRemoval) + Send + Sync>,
+    /// Tells the user how many worktrees the first automatic cleanup is about. Whether an app that shows it has it.
+    pub notice: Arc<dyn Fn(usize) -> bool + Send + Sync>,
 }
 impl Default for CleanupOptions {
     fn default() -> Self {
@@ -475,7 +460,7 @@ impl Default for CleanupOptions {
             settings: None,
             current_live: Arc::new(HashSet::new),
             final_check_timeout: None,
-            notice: Arc::new(|_| {}),
+            notice: Arc::new(|_| false),
         }
     }
 }
@@ -610,13 +595,13 @@ impl Worktrees {
         Ok(chosen)
     }
 
-    /// Takes the reproducible folders of what stays because it holds work, once nothing used it for a week.
+    /// Takes the reproducible folders of what stays, once nothing used it for a week.
     async fn prune_idle(&self, pass: &IdlePass<'_>, report: &mut ReconcileReport, cancel: &CancellationToken) -> Result<Vec<Value>, ScmFailure> {
         let mut pruned = Vec::new();
         if pass.settings.unused_days == 0 {
             return Ok(pruned);
         }
-        let before = pass.options.now - pass.idle_ms.unwrap_or(PRUNE_IDLE_MS);
+        let before = pass.options.now - PRUNE_IDLE_MS;
         let scope = pass.options.repo_common_dir.as_deref().map(|dir| path_key(Path::new(dir)));
         let Choice { rows, records, activity, .. } = self.choice(pass, cancel).await?;
         for (row, record) in rows.iter().zip(&records) {
@@ -624,23 +609,14 @@ impl Worktrees {
                 return Err(ScmFailure::Cancelled);
             }
             let elsewhere = scope.as_ref().is_some_and(|scope| path_key(Path::new(&row.repo_common_dir)) != *scope);
-            let used_at = row_activity(row, &activity);
-            if elsewhere || !pickable_when_clean(row, &pass.select(&activity, usize::MAX)) || used_at > before {
-                continue;
-            }
-            let mark = self.mark(record, cancel).await?;
-            if pass.recalls() && self.looked().rests(record, mark.as_ref(), used_at, before, pass.options.now) {
+            if elsewhere || !pickable_when_clean(row, &pass.select(&activity, usize::MAX)) || row_activity(row, &activity) > before {
                 continue;
             }
             match self.prune_reproducible(record, &pass.removal(before), cancel).await {
                 Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
                 Err(error) => report.errors.push(json!({ "id": record.id, "error": describe(&error) })),
-                Ok(Pruned { folders, until }) => {
-                    self.looked().found_rest(record, mark, used_at, until, pass.options.now);
-                    if !folders.is_empty() {
-                        pruned.push(json!({ "id": record.id, "folders": folders }));
-                    }
-                }
+                Ok(folders) if folders.is_empty() => {}
+                Ok(folders) => pruned.push(json!({ "id": record.id, "folders": folders })),
             }
         }
         Ok(pruned)
@@ -657,7 +633,7 @@ impl Worktrees {
         self.settle_attempts(cancel).await
     }
 
-    /// When the notice before the first automatic removal on this data directory was given.
+    /// When an app got the notice before the first automatic removal on this data directory.
     async fn first_notice(&self, cancel: &CancellationToken) -> Result<Option<i64>, ScmFailure> {
         let file = self.data_dir().join(STORE_DIR).join(NOTICE_FILE);
         let text = on_lane(self.scm().lane, cancel, move || match std::fs::read_to_string(file) {
@@ -666,27 +642,40 @@ impl Worktrees {
             Err(error) => Err(ScmFailure::from(error)),
         })
         .await??;
-        // A damaged one tells of no notice: it is given again.
-        Ok(text.and_then(|text| serde_json::from_str::<Value>(&text).ok()?["noticedAt"].as_i64()))
+        // A damaged one tells of no notice, nor does an earlier version's `noticedAt`: that one was of fewer removals.
+        Ok(text.and_then(|text| serde_json::from_str::<Value>(&text).ok()?["toldAt"].as_i64()))
     }
 
-    /// Writes down that the notice was given at `at`.
+    /// Writes down that an app got the notice at `at`.
     async fn note_first_notice(&self, at: i64, cancel: &CancellationToken) -> Result<(), ScmFailure> {
         let store = self.data_dir().join(STORE_DIR);
-        let text = json!({ "noticedAt": at }).to_string();
+        let text = json!({ "toldAt": at }).to_string();
         on_lane(self.scm().lane, cancel, move || std::fs::create_dir_all(&store).and_then(|()| std::fs::write(store.join(NOTICE_FILE), text))).await??;
         Ok(())
     }
 
-    /// Tells it once, and writes down when.
-    async fn give_notice(&self, options: &CleanupOptions, told: FirstRemoval, cancel: &CancellationToken) -> Result<(), ScmFailure> {
-        let written = self.note_first_notice(options.now, cancel).await;
-        (options.notice)(told);
-        written
+    /// Whether no worktree goes yet: until a day after an app got the notice, which is given here once something would go. A clock
+    /// set back only adds to that day.
+    async fn waits(
+        &self,
+        options: &CleanupOptions,
+        pass: Option<&IdlePass<'_>>,
+        reconcile: Option<&ReconcileOptions>,
+        cancel: &CancellationToken,
+    ) -> Result<bool, ScmFailure> {
+        if let Some(at) = self.first_notice(cancel).await? {
+            return Ok(options.now.saturating_sub(at) < DAY_MS);
+        }
+        let going = self.going(pass, reconcile, cancel).await?;
+        if going > 0 && (options.notice)(going) {
+            // The look before it can have taken minutes.
+            self.note_first_notice(options.now.max(now_ms()), cancel).await?;
+        }
+        Ok(true)
     }
 
     /// How many worktrees a pass removes: what the limits choose (`pass`, when they apply) and what `reconcile` gives up.
-    async fn going(&self, pass: Option<&IdlePass<'_>>, options: &ReconcileOptions, cancel: &CancellationToken) -> Result<usize, ScmFailure> {
+    async fn going(&self, pass: Option<&IdlePass<'_>>, options: Option<&ReconcileOptions>, cancel: &CancellationToken) -> Result<usize, ScmFailure> {
         let mut ids = HashSet::new();
         if let Some(pass) = pass {
             let mut choice = self.choice(pass, cancel).await?;
@@ -700,6 +689,7 @@ impl Worktrees {
                 ids.remove(&record.id);
                 continue;
             }
+            let Some(options) = options else { continue };
             let retained = record.owner_session_id.as_ref().is_some_and(|id| options.retained.contains(id));
             let open = record.owner_session_id.as_ref().is_some_and(|id| options.live.contains(id)) || self.lease_alive(&record, cancel).await?;
             let given_up = record.state == "ready" && !is_snapshot(&record) && !is_pinned(&record) && record.shared_session_ids.is_empty() && !open;
@@ -708,7 +698,7 @@ impl Worktrees {
             }
             match self.checkout_keep(&record, None, cancel).await {
                 Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
-                Ok(Judged { keep: None, .. }) => {
+                Ok(Judged { keep: None, .. }) if !retained || self.merged_checkout(&record, cancel).await?.is_some() => {
                     ids.insert(record.id);
                 }
                 _ => {}
@@ -762,7 +752,7 @@ impl Worktrees {
             reconcile.rules = CleanupRules {
                 selected: limits.selected.iter().map(|s| s.id.clone()).collect(),
                 favorites: limits.favorites.clone(),
-                min_age_ms: CLEANUP_MIN_AGE_MS,
+                min_age_ms: DAY_MS,
                 now: options.now,
                 cleanup_archived: settings.cleanup_archived && limits.state == "applied",
             };
@@ -824,11 +814,11 @@ impl Worktrees {
     /// "Clean up now". Always the bookkeeping: the reconcile, what earlier removals left behind,
     /// and the retired worktrees of deleted conversations. With autoCleanup on (or `explicit`) the
     /// removal of clean, merged worktrees no stored session retains, and with autoCleanup on the
-    /// archive rules, what the idle limits choose and the reproducible folders of what stays.
+    /// archive rules and what the idle limits choose; with both also the reproducible folders of what stays.
     /// Never removed: dirty or unmerged work, a folder something works in, a favorite's, one the
     /// user keeps, one used within the day, a shared one. Unknown favorites skip the limits
     /// (`limits: favorites-unknown`). The first automatic pass on a data directory that would
-    /// remove any only says so; the removal waits for the next hourly one.
+    /// remove any only says so, and none goes before a day has passed over that.
     pub async fn run_worktree_cleanup(
         &self,
         sessions: &Arc<dyn SessionSource>,
@@ -854,6 +844,7 @@ impl Worktrees {
         let mut reconcile = self.reconcile_options(&live, &retained, &settings, &limits, options);
         reconcile.preserve_branch = !settings.delete_branch;
         reconcile.max_removals = CLEANUP_MAX_REMOVALS;
+        reconcile.idle = Some(Idle { before: options.now - DAY_MS, sessions: sessions.clone() });
         reconcile.in_use = Arc::new(JobsInUse { sessions: sessions.clone(), live: live.clone(), current_live: options.current_live.clone() });
         if let Some(timeout) = options.final_check_timeout {
             reconcile.final_check_timeout = timeout;
@@ -867,29 +858,16 @@ impl Worktrees {
             idle_ms: None,
             max_removals: CLEANUP_MAX_REMOVALS,
         });
-        let waits = !options.explicit
-            && match self.first_notice(cancel).await? {
-                // The clock went back: how much of the wait is over is not known, so it begins again.
-                Some(at) if options.now < at => {
-                    self.note_first_notice(options.now, cancel).await?;
-                    true
-                }
-                Some(at) => options.now - at < NOTICE_WAIT_MS,
-                None => {
-                    let going = self.going(pass.as_ref(), &reconcile, cancel).await?;
-                    if going > 0 {
-                        self.give_notice(options, FirstRemoval::Coming(going), cancel).await?;
-                    }
-                    going > 0
-                }
-            };
+        let waits = !options.explicit && self.waits(options, pass.as_ref(), Some(&reconcile), cancel).await?;
         reconcile.remove_orphans = !waits;
         let mut report = self.reconcile(&reconcile, cancel).await?;
         report.kept.append(&mut left_behind.kept);
         let (mut selected, mut pruned) = (Vec::new(), Vec::new());
         if let Some(pass) = pass.as_ref().filter(|_| !waits) {
             selected = self.reap_idle(pass, &mut report, cancel).await?;
-            pruned = self.prune_idle(pass, &mut report, cancel).await?;
+            if options.explicit {
+                pruned = self.prune_idle(pass, &mut report, cancel).await?;
+            }
         }
         let mut report = report.to_json();
         report["selected"] = json!(
@@ -907,10 +885,9 @@ impl Worktrees {
         Ok(report)
     }
 
-    /// Makes room on a volume that runs out of it: what the idle limits and the week of an
-    /// unmerged worktree would free, after one hour without a use. The bytes freed. Off with
-    /// autoCleanup, and like every pass nothing without the favorites. A volume about to be full
-    /// cannot wait an hour: a first removal is done, and told then.
+    /// Makes room on a volume that runs out of it: what the idle limits would take, after a day
+    /// without a use. The bytes freed. Off with
+    /// autoCleanup, and like every pass nothing without the favorites nor before the first notice's day.
     pub async fn reclaim_idle_worktrees(
         &self,
         sessions: &Arc<dyn SessionSource>,
@@ -930,21 +907,15 @@ impl Worktrees {
                 options,
                 favorites: &limits.favorites,
                 retained: &retained,
-                idle_ms: Some(CLEANUP_MIN_AGE_MS),
+                idle_ms: Some(DAY_MS),
                 max_removals: usize::MAX,
             };
             // A pass stopped half way has freed what it freed.
-            let done = async {
-                let first = self.first_notice(cancel).await?.is_none();
-                let reaped = self.reap_idle(&pass, &mut report, cancel).await;
-                if first
-                    && !report.removed.is_empty()
-                    && let Err(error) = self.give_notice(options, FirstRemoval::Done(report.removed.len()), &CancellationToken::new()).await
-                {
-                    tracing::warn!("worktree space: the first notice was not written down: {error}");
+            let done: Result<(), ScmFailure> = async {
+                if !self.waits(options, Some(&pass), None, cancel).await? {
+                    self.reap_idle(&pass, &mut report, cancel).await?;
                 }
-                reaped?;
-                self.prune_idle(&pass, &mut report, cancel).await
+                Ok(())
             }
             .await;
             if let Err(error) = done

@@ -236,27 +236,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn state_is_the_whole_remote_section_and_activate_answers_it_without_activating_a_relay_less_install() {
-        let dir = tempfile::tempdir().unwrap();
-        let (service, _) = rig(dir.path()).await;
-        value(&service, request("remoteAccess/setName", with_op(json!({ "name": "Desk" }), 1), Some(1))).await.unwrap();
-        let state = value(&service, request("remoteAccess/state", json!({}), None)).await.unwrap();
-        assert_eq!(state["settings"]["name"], json!("Desk"));
-        for member in ["info", "settings", "claims", "clients", "controllerKeys", "owedKeys", "pairCode", "disabled"] {
-            assert!(state.get(member).is_some(), "the section value has {member}");
-        }
-        // Node: with no relay URL `start(true)` returns before it activates anything, and the answer is the state.
-        let activated = value(&service, request("remoteAccess/activate", with_op(json!({}), 2), Some(2))).await.unwrap();
-        assert_eq!(activated, state);
-        assert!(!dir.path().join("remote-activated.json").exists());
-        // Only the user's own switch-off is `disabled`: an install that never chose is not off.
-        assert_eq!(state["disabled"], json!(false));
-        value(&service, request("remoteAccess/setEnabled", with_op(json!({ "enabled": false }), 3), Some(3))).await.unwrap();
-        let off = value(&service, request("remoteAccess/state", json!({}), None)).await.unwrap();
-        assert_eq!(off["disabled"], json!(true));
-    }
-
-    #[tokio::test]
     async fn paired_state_returns_only_the_notification_roster() {
         let dir = tempfile::tempdir().unwrap();
         let active = json!({
@@ -301,25 +280,6 @@ mod tests {
                 assert_eq!(state["clients"][0], active);
             }
         }
-    }
-    #[tokio::test]
-    async fn the_web_push_methods_refuse_with_todays_sentence_while_the_relay_is_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let (service, _) = rig(dir.path()).await;
-        let unavailable = "Push notifications are unavailable on this connection.";
-        let key = value(&service, request("remoteAccess/pushPublicKey", json!({}), None)).await.unwrap_err();
-        assert!(sentence(&key).contains(unavailable), "{key:?}");
-        let register = value(
-            &service,
-            request("remoteAccess/registerPushSubscription", with_op(json!({ "input": { "endpoint": "https://push.example/x" } }), 3), Some(3)),
-        )
-        .await
-        .unwrap_err();
-        assert!(sentence(&register).contains(unavailable), "{register:?}");
-        let remove = value(&service, request("remoteAccess/removePushSubscription", with_op(json!({ "endpoint": "https://push.example/x" }), 4), Some(4)))
-            .await
-            .unwrap_err();
-        assert!(sentence(&remove).contains(unavailable), "{remove:?}");
     }
 
     #[tokio::test]

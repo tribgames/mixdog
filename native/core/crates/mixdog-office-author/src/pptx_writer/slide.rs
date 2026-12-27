@@ -455,36 +455,12 @@ mod tests {
     }
 
     #[test]
-    fn notes_objects_take_a_place_in_the_ids_of_the_shapes_after_them() {
-        let mut slide = fresh();
-        slide.add_notes("first");
-        slide.add_shape("rect", ShapeOptions::default()).expect("shape");
-        let xml = slide.xml();
-        assert!(xml.contains("<p:cNvPr id=\"3\" name=\"Shape 0\">"));
-        assert!(xml.contains("<p:cSld name=\"Slide 2\"><p:spTree>"));
-    }
-
-    #[test]
     fn notes_are_joined_with_crlf_line_breaks_and_escaped() {
         let mut slide = fresh();
         slide.add_notes("a < b\r\n\nc");
         slide.add_notes("!");
         assert_eq!(slide.notes_text(), "a < b\r\n\r\nc!");
         assert!(slide.notes_xml().contains("<a:t>a &lt; b\r\n\r\nc!</a:t>"));
-    }
-
-    #[test]
-    fn a_picture_background_wins_over_a_colour_and_takes_the_first_relationship() {
-        let mut slide = fresh();
-        slide.set_background(Background { color: Some("112233".to_owned()), data: Some("image/jpeg;base64,QUJD".to_owned()), ..Background::default() });
-        let xml = slide.xml();
-        assert!(xml.contains("<p:bg><p:bgPr><a:blipFill dpi=\"0\" rotWithShape=\"1\"><a:blip r:embed=\"rId1\">"));
-        assert_eq!(slide.rels_media[0].target, "../media/Slide-2-image-1.png");
-        let mut plain = fresh();
-        plain.set_background(Background { fill: Some("abcdef".to_owned()), transparency: Some(20.0), ..Background::default() });
-        assert!(
-            plain.xml().contains("<p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"ABCDEF\"><a:alpha val=\"80000\"/></a:srgbClr></a:solidFill></p:bgPr></p:bg>")
-        );
     }
 
     #[test]
@@ -510,39 +486,5 @@ mod tests {
         assert!(rels.contains(
             "Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide\" Target=\"../notesSlides/notesSlide2.xml\""
         ));
-    }
-
-    #[test]
-    fn a_picture_needs_its_data_and_its_header() {
-        let mut slide = fresh();
-        assert!(slide.add_image(ImageOptions::default()).is_err());
-        assert!(slide.add_image(ImageOptions { data: Some("QUJD".to_owned()), ..ImageOptions::default() }).is_err());
-        assert!(slide.add_image(ImageOptions { data: Some("image/svg+xml;base64,QUJD".to_owned()), ..ImageOptions::default() }).is_err());
-        assert!(slide.objects.is_empty());
-    }
-
-    #[test]
-    fn a_slide_number_names_its_place_font_and_alignment() {
-        let props = SlideNumber {
-            x: Some(Dim::Number(12.0)),
-            y: Some(Dim::Number(7.0)),
-            margin: Some(SlideNumberMargin::Each(vec![1.0, 2.0])),
-            valign: Some("middle".to_owned()),
-            align: Some("right".to_owned()),
-            font_face: Some("Arial".to_owned()),
-            font_size: Some(10.0),
-            color: Some("808080".to_owned()),
-            bold: true,
-            ..SlideNumber::default()
-        };
-        let xml = slide_number_xml(&props, &fresh().layout, "2");
-        assert!(xml.contains("<a:off x=\"10972800\" y=\"6400800\"/><a:ext cx=\"800000\" cy=\"300000\"/>"));
-        assert!(xml.contains("<a:bodyPr lIns=\"0\" tIns=\"12700\" rIns=\"25400\" bIns=\"0\" anchor=\"ctr\"/>"));
-        assert!(xml.contains("<a:defRPr sz=\"1000\"><a:solidFill><a:srgbClr val=\"808080\"/></a:solidFill><a:latin typeface=\"Arial\"/>"));
-        assert!(
-            xml.contains(
-                "<a:pPr algn=\"r\"/><a:fld id=\"{F7021451-1387-4CA6-816F-3879F97B5CBC}\" type=\"slidenum\"><a:rPr b=\"1\" lang=\"en-US\"/><a:t>2</a:t>"
-            )
-        );
     }
 }

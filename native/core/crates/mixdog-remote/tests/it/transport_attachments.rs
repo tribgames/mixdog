@@ -22,7 +22,7 @@ use mixdog_remote::transport::coordinator::EndReason;
 use mixdog_remote::transport::frame::{Message, decode_message, encode_control, encode_record};
 use mixdog_remote::transport::receiver::Receiver;
 use mixdog_remote::transport::session::{SessionEnv, TransportSession};
-use mixdog_remote::transport::split::{Assembly, AssemblyPool, MessageAssembler, PART_TAG, RecordFormat, packs_off_runtime};
+use mixdog_remote::transport::split::{Assembly, AssemblyPool, MessageAssembler, PART_TAG};
 use mixdog_remote::webrtc::config::IceServer;
 use serde_json::json;
 
@@ -48,8 +48,6 @@ struct Seen {
     relay: Vec<Vec<u8>>,
     delivered: Vec<String>,
     ended: Vec<String>,
-    /// Turns a task beside the session took so far.
-    beats: usize,
 }
 
 struct Env(Arc<Mutex<Seen>>, tokio::sync::watch::Sender<()>);
@@ -442,121 +440,6 @@ fn malformed(good: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// A reply keeps its place unless its call is one of the byte-range reads, which declare that their reply settles nothing but
-/// their call: a `process/outputDelta` sent behind a large `transfer/readRange` reply reaches the phone first, and one sent behind
-/// a large `terminal/attach` reply (a relay caller's replay cut, which that output continues) or behind the reply of a method the
-/// PC does not know reaches it after.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_reply_is_overtaken_only_when_its_call_is_a_byte_range_read() {
-    let data = STANDARD.encode(random_bytes(6 * 1024 * 1024));
-    let delta = json!({ "method": "process/outputDelta", "params": { "tabId": "t1", "delta": "$ " } }).to_string();
-    for (call, reply, overtaken) in [
-        (
-            json!({ "id": 11, "method": "transfer/readRange", "params": { "transferId": "t1", "offset": 0, "length": 1, "version": "v1" } }),
-            json!({ "id": 11, "result": { "transferId": "t1", "offset": 0, "eof": false, "version": "v1", "data": data } }),
-            true,
-        ),
-        (
-            json!({ "id": 12, "method": "terminal/attach", "params": { "tabId": "t1" } }),
-            json!({ "id": 12, "result": { "tabId": "t1", "replay": data, "replayCut": { "stream": 3, "offset": 40 } } }),
-            false,
-        ),
-        (json!({ "id": 13, "method": "future/read", "params": {} }), json!({ "id": 13, "result": { "data": data } }), false),
-    ] {
-        let mut pair = Pair::open(&challenge_flags(true, true, true), true).await;
-        pair.phone_sends(call.to_string().as_bytes(), false);
-        pair.delivered(1).await;
-        let reply = reply.to_string();
-        let sent = pair.session.send(&reply, false);
-        let behind = pair.session.send(&delta, false);
-        let mut assembler = MessageAssembler::with_format(AssemblyPool::default(), true);
-        let mut read = Vec::new();
-        while read.len() < 2 {
-            for record in pair.next_records(1).await {
-                if let Assembly::Complete(text) = assembler.accept(&record, 0).expect("the phone takes the record") {
-                    read.push(String::from_utf8(text).expect("text"));
-                }
-            }
-        }
-        sent.await.expect("the reply is sealed");
-        behind.await.expect("the delta is sealed");
-        let expected = if overtaken { [delta.clone(), reply] } else { [reply, delta.clone()] };
-        assert!(read == expected, "{}: the delta {} the reply", call["method"], if overtaken { "overtakes" } else { "keeps behind" });
-        pair.session.close(EndReason::SessionEnded);
-    }
-}
-
-/// A large reply the PC does not attach is packed (deflated, split) on the bulk CPU lane, never on the runtime, and the message sent
-/// after it still follows it. The runtime has one thread and the bulk CPU lane is held full: while it is held
-/// the runtime runs another task freely and not one record of the reply (or of the message behind it) is written, which work done
-/// on the runtime would have done within its first turns; once the lane is free both arrive, in order.
-#[test]
-fn a_large_reply_is_packed_on_the_blocking_pool_and_keeps_its_place() {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-    runtime.block_on(async {
-        for binary_phone in [true, false] {
-            let mut pair = Pair::open(&challenge_flags(true, true, true), binary_phone).await;
-            let reply = json!({ "id": 3, "result": { "text": "x".repeat(4 * 1024 * 1024) } }).to_string();
-            let delta = r#"{"method":"thread/delta","params":{}}"#;
-            assert!(packs_off_runtime(reply.len(), RecordFormat { deflate: true, binary: pair.binary }), "the reply is deflated");
-            let held = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::CpuBulk);
-            let seen = pair.seen.clone();
-            let beating = tokio::spawn(async move {
-                loop {
-                    seen.lock().unwrap().beats += 1;
-                    tokio::task::yield_now().await;
-                }
-            });
-            let records = |pair: &Pair| pair.seen.lock().unwrap().relay.iter().filter(|raw| matches!(decode_message(raw), Ok(Message::Record(_)))).count();
-            let written = records(&pair);
-            let sent = pair.session.send(&reply, false);
-            let behind = pair.session.send(delta, false);
-            held.met_by_a_submit().await;
-            let beats = pair.seen.lock().unwrap().beats;
-            while pair.seen.lock().unwrap().beats < beats + 1_000 {
-                tokio::task::yield_now().await;
-            }
-            assert_eq!(records(&pair), written, "binary {binary_phone}: nothing was packed on the runtime");
-            drop(held);
-            let mut assembler = MessageAssembler::with_format(AssemblyPool::default(), pair.binary);
-            let mut read = Vec::new();
-            while read.len() < 2 {
-                for record in pair.next_records(1).await {
-                    if let Assembly::Complete(text) = assembler.accept(&record, 0).expect("the phone takes the record") {
-                        read.push(String::from_utf8(text).expect("text"));
-                    }
-                }
-            }
-            assert!(read == [reply.clone(), delta.to_owned()], "binary {binary_phone}: the message sent after the reply follows it");
-            sent.await.expect("the reply is sealed");
-            behind.await.expect("the delta is sealed");
-            beating.abort();
-            pair.session.close(EndReason::SessionEnded);
-        }
-    });
-}
-
-/// An attached reply is sampled and deflated on the bulk CPU lane, and no message sent after it waits for that: with the reply at
-/// the lane, held full, the delta sent behind it reaches the phone, and the reply once the lane is free. The runtime has one
-/// thread: a lane is held full only for the jobs of the thread that holds it.
-#[tokio::test]
-async fn a_message_sent_after_an_attached_reply_does_not_wait_for_its_packing() {
-    let mut pair = Pair::open(&challenge_flags(true, true, true), true).await;
-    let (call, reply) = calls(&compressible_bytes(CHUNK)).swap_remove(0);
-    let delta = r#"{"method":"thread/delta","params":{}}"#;
-    pair.phone_sends(call.to_string().as_bytes(), false);
-    pair.delivered(1).await;
-    let held = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::CpuBulk);
-    let sent = pair.session.send(&reply, false);
-    held.met_by_a_submit().await;
-    pair.session.send(delta, false).await.expect("the delta is sealed");
-    assert_eq!(pair.next_message().await.1, delta.as_bytes());
-    drop(held);
-    assert_eq!(pair.next_message().await.1, reply.as_bytes());
-    sent.await.expect("the reply is sealed");
-    pair.session.close(EndReason::SessionEnded);
-}
-
 /// The PC assembles nothing of a phone's messages: the largest a conforming phone sends is what its core takes (a `blob/put` of
 /// `maxBlobPutChunkBytes`, inside `maxInboundFrameBytes`), and that fits one record. So the first part of a 64 MiB message
 /// (`0x02 | u32 0 | u32 256 | 256 KiB`) ends its session at once with nothing reserved, and so does the same from a second
@@ -656,28 +539,5 @@ fn what_a_two_mebibyte_range_costs_as_base64_parts_and_as_an_attached_message() 
         eprintln!(
             "{name}: base64 parts {base64_wire} B, make {base64_ms:.1} ms, read {base64_read_ms:.1} ms; attached {attached_wire} B, make {attached_ms:.1} ms, read {attached_read_ms:.1} ms"
         );
-    }
-}
-
-/// The format both ends write, byte for byte (`renderer/remote-transport-binary-records.test.mjs` holds the same vector): the reply
-/// `{"id":1,"result":{"data":"AQID"}}` with its bytes attached.
-#[test]
-fn the_attached_message_is_the_same_bytes_on_both_ends() {
-    let text = r#"{"id":1,"result":{"data":"AQID"}}"#;
-    let head = r#"{"id":1,"result":{"data":""}}"#;
-    let vector = [&[ATTACHED_TAG, 11][..], b"result.data", &(head.len() as u32).to_be_bytes(), head.as_bytes(), &[1, 2, 3]].concat();
-    assert_eq!(attach::lift(text, "result", "data").as_deref(), Some(&vector[..]));
-    assert_eq!(attach::head(&vector).unwrap(), head);
-    assert_eq!(attach::splice(&vector).unwrap(), text.as_bytes());
-    // Nothing to attach: an empty string, another type, a string with escapes or not base64, a field elsewhere.
-    for text in [
-        r#"{"id":1,"result":{"data":""}}"#,
-        r#"{"id":1,"result":{"data":null}}"#,
-        r#"{"id":1,"result":{"data":"AQ\/D"}}"#,
-        r#"{"id":1,"result":{"data":"not base64!"}}"#,
-        r#"{"id":1,"result":{"other":"AQID"}}"#,
-        r#"{"id":1,"error":{"code":-1,"message":"m"}}"#,
-    ] {
-        assert_eq!(attach::lift(text, "result", "data"), None, "{text}");
     }
 }

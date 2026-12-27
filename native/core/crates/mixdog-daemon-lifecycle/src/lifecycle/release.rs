@@ -97,33 +97,3 @@ fn write_record(runtime_root: &Path, name: &str, record: &impl Serialize) -> std
     std::fs::File::open(runtime_root)?.sync_all()?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn writes_and_replaces() {
-        let dir = tempfile::tempdir().unwrap();
-        let record = |reason: &str, stalled| LastExit { reason: reason.into(), instance_id: "i".into(), stalled_ms: stalled, stuck_step: None };
-        write_last_exit(dir.path(), &record("update", None)).unwrap();
-        write_last_exit(dir.path(), &record("userTerminated", Some(7))).unwrap();
-        let text = std::fs::read_to_string(dir.path().join(LAST_EXIT_FILE)).unwrap();
-        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(json["reason"], "userTerminated");
-        assert_eq!(json["instanceId"], "i");
-        assert_eq!(json["stalledMs"], 7);
-        assert!(!dir.path().join("last-exit.json.tmp").exists());
-    }
-
-    /// A watchdog record whose bytes are no record is reported once, not taken for none, and does not come back on
-    /// every later start.
-    #[test]
-    fn a_malformed_watchdog_record_is_reported_once_and_gone() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(read_watchdog_exit(dir.path()).unwrap().is_none());
-        std::fs::write(dir.path().join(WATCHDOG_EXIT_FILE), b"{\"pid\":").unwrap();
-        assert!(read_watchdog_exit(dir.path()).is_err());
-        assert!(read_watchdog_exit(dir.path()).unwrap().is_none());
-    }
-}

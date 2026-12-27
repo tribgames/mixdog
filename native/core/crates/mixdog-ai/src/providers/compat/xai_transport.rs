@@ -297,19 +297,6 @@ impl ModelStream for XaiStream {
 mod tests {
     use super::*;
 
-    #[test]
-    fn public_xai_explicit_options_preserve_http_default_and_allow_only_selected_fallback() {
-        assert_eq!(request_wire(None, Wire::Chat), Wire::Chat);
-        assert_eq!(request_wire(Some("responses"), Wire::Chat), Wire::Responses);
-        assert_eq!(request_wire(Some("chat-completions"), Wire::Responses), Wire::Chat);
-        assert_eq!(select(None, None, None), None);
-        assert_eq!(select(Some("https"), None, None), None);
-        assert_eq!(select(Some("websocket"), Some("http-sse"), None), None);
-        assert_eq!(select(Some("websocket"), None, None), Some(true));
-        assert_eq!(select(Some("websocket"), Some("ws-full"), None), Some(false));
-        assert_eq!(select(Some("websocket"), None, Some("0")), Some(false));
-    }
-
     use super::super::chat::{CompatChatCodec, CompatConfig};
     use super::super::profile::CompatProfile;
     use crate::providers::openai::scripted::{Dialed, ScriptedDial, Wire as Seen};

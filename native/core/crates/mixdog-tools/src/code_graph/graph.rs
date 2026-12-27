@@ -505,12 +505,6 @@ impl Node {
     }
 }
 impl Graph {
-    /// The tokens still held by some record, as text.
-    #[cfg(test)]
-    pub(super) fn live_words(&self) -> Vec<String> {
-        self.with_words(|words| words.iter().filter(|w| !w.is_empty()).map(str::to_owned).collect())
-    }
-
     /// Borrows the live word table under a shared read lock without cloning its buffers.
     pub(super) fn with_words<R>(&self, f: impl FnOnce(&Words) -> R) -> R {
         let words = self.origin.words_read();

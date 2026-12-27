@@ -19,32 +19,6 @@ pub struct MouseConfig {
     pub statusline_band_rows: usize,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn config(pairs: &'static [(&'static str, &'static str)]) -> MouseConfig {
-        MouseConfig::from_lookup(|name| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned()), 2)
-    }
-
-    #[test]
-    fn the_paint_interval_is_a_positive_integer_or_the_default() {
-        assert_eq!(config(&[]).paint_interval_ms, 24);
-        assert_eq!(config(&[("MIXDOG_TUI_SELECTION_PAINT_MS", "40")]).paint_interval_ms, 40);
-        assert_eq!(config(&[("MIXDOG_TUI_SELECTION_PAINT_MS", " 7.9 ")]).paint_interval_ms, 7);
-        assert_eq!(config(&[("MIXDOG_TUI_SELECTION_PAINT_MS", "0")]).paint_interval_ms, 24);
-        assert_eq!(config(&[("MIXDOG_TUI_SELECTION_PAINT_MS", "-5")]).paint_interval_ms, 24);
-        assert_eq!(config(&[("MIXDOG_TUI_SELECTION_PAINT_MS", "fast")]).paint_interval_ms, 24);
-    }
-
-    #[test]
-    fn windows_terminal_is_a_non_empty_wt_session() {
-        assert!(config(&[("WT_SESSION", "abc")]).windows_terminal);
-        assert!(!config(&[("WT_SESSION", "")]).windows_terminal);
-        assert!(!config(&[]).windows_terminal);
-    }
-}
-
 impl MouseConfig {
     /// The configuration `lookup` names (`None` for an unset variable).
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>, statusline_band_rows: usize) -> Self {

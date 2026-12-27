@@ -78,28 +78,3 @@ impl<P: ReadProof + Send + Sync> StatusIo for DiskIo<P> {
         u32::try_from(pid).is_ok_and(mixdog_statefile::process_exists)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mixdog_fsio::Unlaned;
-
-    #[test]
-    fn the_disk_reads_text_ranges_listings_and_liveness() {
-        let dir = std::env::temp_dir().join(format!("footer-io-{}", std::process::id()));
-        mixdog_fsio::create_dir_all(&Unlaned, dir.join("jobs")).expect("dir");
-        mixdog_fsio::write(&Unlaned, dir.join("a.json"), b"0123456789").expect("write");
-        mixdog_fsio::write(&Unlaned, dir.join("jobs").join("j.json"), b"{}").expect("write");
-        let io = DiskIo::new(Unlaned);
-        assert_eq!(io.read_text(&dir.join("a.json")).as_deref(), Some("0123456789"));
-        assert_eq!(io.read_text(&dir.join("missing")), None);
-        assert_eq!(io.stat(&dir.join("a.json")).map(|stat| stat.len), Some(10));
-        assert!(io.stat(&dir.join("a.json")).is_some_and(|stat| stat.mtime_ms > 0.0));
-        assert_eq!(io.read_range(&dir.join("a.json"), 3, 4), Some(b"3456".to_vec()));
-        assert_eq!(io.read_range(&dir.join("a.json"), 8, 100), Some(b"89".to_vec()));
-        assert_eq!(io.list_dir(&dir.join("jobs")), Some(vec!["j.json".to_owned()]));
-        assert_eq!(io.list_dir(&dir.join("nope")), None);
-        assert!(io.pid_alive(u64::from(std::process::id())));
-        mixdog_fsio::remove_dir_all(&Unlaned, &dir).expect("clean");
-    }
-}

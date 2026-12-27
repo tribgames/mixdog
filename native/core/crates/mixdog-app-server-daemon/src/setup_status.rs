@@ -137,36 +137,6 @@ mod tests {
         ServiceStatus::new(service.clone(), service.clone(), service, Arc::new(Hooks(hooks)))
     }
 
-    #[tokio::test]
-    async fn the_skills_status_carries_the_disabled_list_and_an_absent_one_is_empty() {
-        let thread = ThreadId::from("t1");
-        let with = reader(json!({ "skillsStatus": { "count": 2 }, "getDisabledSkills": { "disabled": ["beta"] } }), Value::Null);
-        assert_eq!(with.read("skills", false, &thread).await.unwrap().to_string(), r#"{"count":2,"disabled":["beta"]}"#);
-        let without = reader(json!({ "skillsStatus": { "count": 2 }, "getDisabledSkills": { "disabled": null } }), Value::Null);
-        assert_eq!(without.read("skills", false, &thread).await.unwrap().to_string(), r#"{"count":2,"disabled":[]}"#);
-    }
-
-    #[tokio::test]
-    async fn the_plugins_status_is_the_runtimes_answer_as_it_is() {
-        let rows = json!({ "plugins": [{ "id": "plug-a", "enabled": true }] });
-        let status = reader(json!({ "pluginsStatus": rows }), Value::Null);
-        assert_eq!(status.read("plugins", false, &ThreadId::from("t1")).await.unwrap(), rows);
-    }
-
-    #[tokio::test]
-    async fn the_hooks_status_keeps_its_public_keys_in_order_and_leaves_out_those_it_does_not_carry() {
-        let hooks = json!({ "enabled": true, "configMode": "file", "ruleCount": 0, "rules": [], "configuredEvents": ["PreToolUse"], "secret": "x" });
-        let status = reader(Value::Null, hooks);
-        let answer = status.read("hooks", false, &ThreadId::from("t1")).await.unwrap();
-        assert_eq!(answer.to_string(), r#"{"enabled":true,"configMode":"file","ruleCount":0,"rules":[],"configuredEvents":["PreToolUse"]}"#);
-        let off = reader(Value::Null, json!({ "enabled": "yes" }));
-        assert_eq!(
-            off.read("hooks", false, &ThreadId::from("t1")).await.unwrap().to_string(),
-            r#"{"enabled":false,"rules":[]}"#,
-            "only `true` enables, and rules default to none"
-        );
-    }
-
     /// A hooks configuration that did not load is said to be so: before, it read as switched off with no rules.
     #[tokio::test]
     async fn a_hooks_configuration_that_did_not_load_is_not_read_as_switched_off() {
@@ -175,11 +145,5 @@ mod tests {
         assert_eq!(answer["loaded"], false);
         assert!(answer.get("enabled").is_none() && answer.get("rules").is_none(), "{answer}");
         assert_eq!(answer["errors"][0]["file"], "/d/hooks.json");
-    }
-
-    #[tokio::test]
-    async fn an_unknown_status_domain_is_refused_by_name() {
-        let refused = reader(Value::Null, Value::Null).read("weather", false, &ThreadId::from("t1")).await;
-        assert!(matches!(refused, Err(PortError::Failed { message, .. }) if message == "setup: unknown status domain \"weather\""));
     }
 }

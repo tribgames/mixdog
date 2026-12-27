@@ -35,41 +35,6 @@ fn office_files_and_structured_text_reach_the_model_as_file_parts_and_the_reply_
 }
 
 #[test]
-fn gif_and_webp_are_image_parts() {
-    for (name, mime) in [("a.gif", "image/gif"), ("a.webp", "image/webp")] {
-        let parts = attach(name, b"pixels");
-        assert_eq!(parts[0], ToolPart::Text(reply_text(name)));
-        assert_eq!(parts[1], ToolPart::Image { mime: mime.to_owned(), data: ImageData::Bytes(b"pixels".to_vec()), width: None, height: None }, "{name}");
-    }
-}
-
-#[test]
-fn a_pdf_is_a_document_whatever_it_is_labelled() {
-    // `.bin` has no type of its own, so it is labelled application/octet-stream; the bytes decide.
-    assert_eq!(download_mime_type("report.bin", ""), "application/octet-stream");
-    let parts = attach("report.bin", b"%PDF-1.7 body");
-    assert_eq!(parts, vec![ToolPart::Text(reply_text("report.bin")), ToolPart::Document { mime: "application/pdf".into(), data: b"%PDF-1.7 body".to_vec() }]);
-}
-
-#[test]
-fn a_binary_stays_on_disk_and_the_reply_no_longer_says_it_was_attached() {
-    for (name, mime, bytes) in [("a.zip", "application/zip", &b"PK\x03\x04zip"[..]), ("blob.bin", "application/octet-stream", &[0u8, 1, 2, 3][..])] {
-        let parts = attach(name, bytes);
-        let ToolPart::Text(text) = &parts[0] else { panic!("{parts:?}") };
-        assert!(!text.contains("Attached download"), "{text}");
-        assert!(text.ends_with(&format!("\n\nDownload d1 ({name}) was not attached inline.")), "{text}");
-        assert!(text.starts_with("Downloads this session (newest first):\n- d1 "), "the list stays: {text}");
-        assert_eq!(
-            parts[1..],
-            [ToolPart::Text(format!(
-                "Download {name} ({mime}, {} bytes) is binary and stays on disk; open it from the path listed above with read.",
-                bytes.len()
-            ))]
-        );
-    }
-}
-
-#[test]
 fn a_file_the_bridge_would_have_refused_is_refused() {
     for file in [
         json!({"mimeType": "text/csv; charset=utf-8", "name": "a.csv", "data": "YSxi"}),

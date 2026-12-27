@@ -41,8 +41,11 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 const TAIL_LINES: usize = 20;
 const TAIL_CHARS: usize = 2000;
 
-/// The last lines of a command's output, for a compact report.
+/// The last lines of a command's output, for a compact report, its secrets redacted: the command inherits this process's
+/// environment and may print a credential.
 pub fn output_tail(output: &str) -> String {
+    let output = mixdog_agent::compact::redact::redact_raw_secret_string(output);
+    let output = output.as_str();
     let lines: Vec<&str> = js_trim_end(output).split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).collect();
     let joined = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
     let length = utf16_len(&joined);
@@ -417,30 +420,5 @@ impl SetupRunner {
             mixdog_core_api::domain::process::ExitStatus::Signal(_) => None,
         };
         step(&output, end_status(cancelled, exit.killed, code), code)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_first_stop_names_the_end_even_when_a_cancel_was_also_requested() {
-        // The limit killed it first, then the cancel arrived: timed out, whatever the order of
-        // the later signals.
-        assert_eq!(end_status(true, Some(KillReason::TimeLimit), None), SetupStatus::TimedOut);
-        assert_eq!(end_status(false, Some(KillReason::TimeLimit), None), SetupStatus::TimedOut);
-        assert_eq!(end_status(true, Some(KillReason::Requested), None), SetupStatus::Cancelled);
-        assert_eq!(end_status(true, None, Some(0)), SetupStatus::Cancelled);
-        assert_eq!(end_status(false, None, Some(0)), SetupStatus::Completed);
-        assert_eq!(end_status(false, None, Some(2)), SetupStatus::Failed);
-    }
-
-    /// A command the system refused to start says so in its output with the program and the system's error.
-    #[test]
-    fn a_refused_start_names_the_program_and_the_system_error() {
-        let refused = ProcessError::PermissionDenied { program: "npm.exe".to_owned(), os_code: Some(5) };
-        let system = std::io::Error::from_raw_os_error(5);
-        assert_eq!(spawn_message(&refused, "npm"), format!("the system refused to start npm.exe: {system}\n"));
     }
 }

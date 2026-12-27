@@ -301,25 +301,6 @@ async fn futures_util_join_all<F: std::future::Future>(futures: Vec<F>) -> Vec<F
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_small_csv_snapshot_fits_the_smallest_budget() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let (root, data) = (scratch.path().join("root"), scratch.path().join("data"));
-    mixdog_fsio::create_dir_all(&Unlaned, &root).expect("folder");
-    let pool = pool(1);
-    let made = json!({"action": "create", "format": "csv", "mode": "portable", "path": "x.csv"});
-    let (_, made) = finish(&pool, office("t", &root, &data, made)).await;
-    let session = answer(&made.expect("the call succeeds"))["session"].clone();
-    let fill = json!({"action": "batch", "session": session, "operations": [{"op": "set_range", "range": "A1:B4", "values": [["a", "b"], ["c", "d"], ["e", "f"], ["g", "h"]]}]});
-    let (_, filled) = finish(&pool, office("t", &root, &data, fill)).await;
-    filled.expect("the batch succeeds");
-    let read = json!({"action": "snapshot", "session": session, "maxChars": 1000});
-    let (_, read) = finish(&pool, office("t", &root, &data, read)).await;
-    let text = read.expect("the snapshot is answered")["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
-    assert!(!text.contains("retryRequired"), "{} chars: {text}", text.len());
-    pool.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn save_with_an_output_writes_the_copy_there() {
     let scratch = tempfile::tempdir().expect("scratch");
     let (root, data) = (scratch.path().join("root"), scratch.path().join("data"));

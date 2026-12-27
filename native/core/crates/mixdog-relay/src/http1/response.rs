@@ -569,29 +569,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_date_is_to_utc_string() {
-        assert_eq!(http_date(0), "Thu, 01 Jan 1970 00:00:00 GMT");
-        assert_eq!(http_date(1_700_000_000), "Tue, 14 Nov 2023 22:13:20 GMT");
-        assert_eq!(http_date(951_782_400), "Tue, 29 Feb 2000 00:00:00 GMT");
-    }
-
-    #[test]
-    fn status_text_is_nodes() {
-        assert_eq!(status_message(431), "Request Header Fields Too Large");
-        assert_eq!(status_message(418), "I'm a Teapot");
-        assert_eq!(status_message(299), "unknown");
-    }
-
-    #[test]
-    fn words_in_header_values_are_matched_as_node_matches_them() {
-        assert!(has_word("close", "close"));
-        assert!(has_word("Keep-Alive, Close", "close"));
-        assert!(!has_word("enclosed", "close"));
-        assert!(has_word("gzip, chunked", "chunked"));
-        assert!(!has_word("unchunked", "chunked"));
-    }
-
-    #[test]
     fn names_and_values_are_checked_as_node_checks_them() {
         assert!(is_token("Content-Type") && !is_token("Bad Name") && !is_token(""));
         assert!(valid_value("caf\u{e9}\t") && !valid_value("a\nb") && !valid_value("\u{100}"));

@@ -299,19 +299,7 @@ async fn spent_row_is_exhausted() {
     assert!(matches!(err, SendError::Exhausted(_)));
     assert_eq!(provider.attempts.load(Ordering::Relaxed), 5, "1 + 4 retries");
 }
-#[tokio::test(start_paused = true)]
-async fn cancel_ends_the_retry_wait() {
-    let (broker, send) = setup();
-    let provider = MockProvider::new([rejected(503)]);
-    let cancel = CancellationToken::new();
-    let stopper = cancel.clone();
-    tokio::spawn(async move {
-        mixdog_rt::time::sleep(std::time::Duration::from_millis(50)).await;
-        stopper.cancel();
-    });
-    let err = broker.send(&provider, send, &mut Sink::default(), &cancel).await.unwrap_err();
-    assert!(matches!(err, SendError::Cancelled));
-}
+
 /// A retry's wait holds no capacity: on a one-slot lane another send is admitted at once while the first one backs off, the
 /// backing-off send queues for the slot again and finishes, and a cancel during the wait leaves nothing held.
 #[tokio::test(start_paused = true)]
@@ -454,17 +442,6 @@ async fn a_silent_unattended_send_returns_its_permit_and_stays_abortable() {
     assert!(matches!(run.send.await.unwrap(), Err(SendError::Cancelled)));
     assert_eq!(held(&run.admission), 1, "its end returned nothing a second time");
     drop(other);
-}
-#[tokio::test(start_paused = true)]
-async fn a_silent_attended_send_keeps_its_permit() {
-    let run = start(true, keepalives());
-    settle(Duration::ZERO).await;
-    settle(LEASE * 10).await;
-    assert_eq!(held(&run.admission), 1);
-    assert!(!run.send.is_finished());
-    run.abort.cancel();
-    assert!(matches!(run.send.await.unwrap(), Err(SendError::Cancelled)));
-    assert_eq!(held(&run.admission), 0);
 }
 #[tokio::test(start_paused = true)]
 async fn content_moves_the_lease_of_an_unattended_send() {

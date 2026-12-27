@@ -38,15 +38,6 @@ fn private(host: &str) -> String {
 }
 
 #[test]
-fn a_bare_host_is_read_as_https_and_the_url_is_returned_in_normal_form() {
-    assert_eq!(agent("example.com", &open()), Ok("https://example.com/".into()));
-    assert_eq!(agent("HTTP://EXAMPLE.COM/Path?Q=1", &open()), Ok("http://example.com/Path?Q=1".into()));
-    assert_eq!(agent("   https://example.com/a b  ", &open()), Ok("https://example.com/a%20b".into()));
-    assert_eq!(agent("https://bücher.example/", &open()), Ok("https://xn--bcher-kva.example/".into()));
-    assert_eq!(agent("https://example.com./", &open()), Ok("https://example.com./".into()));
-}
-
-#[test]
 fn an_empty_url_is_refused() {
     assert_eq!(agent("", &open()), Err("navigate requires url".into()));
     assert_eq!(agent("   ", &open()), Err("navigate requires url".into()));

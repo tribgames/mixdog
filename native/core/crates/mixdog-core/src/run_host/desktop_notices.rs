@@ -45,6 +45,3 @@ impl SignInNotices for ConnectorDesktopNotices {
         self.0.connector_sign_in_restored(server);
     }
 }
-
-#[cfg(test)]
-mod tests {}

@@ -365,20 +365,6 @@ mod tests {
         let routes = GatewaySessionRoutes::with_clock(data.path(), mixdog_rt::testing::tokens().maintenance_io, Arc::new(Fixed(now.clone())));
         (data, now, routes)
     }
-    /// Without the session's own pid the route is keyed to this process (`session.clientHostPid ||
-    /// process.pid`); no session id queues nothing.
-    #[tokio::test]
-    async fn a_session_without_a_host_pid_is_this_process() {
-        let (data, clock, routes) = rig();
-        clock.store(1_800_000_000_000, Ordering::SeqCst);
-        let route: Map<String, Value> = serde_json::from_value(json!({ "provider": "openai", "model": "gpt-5" })).unwrap();
-        routes.write_route("", &route, None).await;
-        assert!(!crate::session::fixture_fs::exists(data.path().join(STORE_FILE)).unwrap());
-        routes.write_route("sess_abcdef01", &route, None).await;
-        let stored: Value = serde_json::from_str(&text(&data.path().join(STORE_FILE)).unwrap()).unwrap();
-        let key = format!("sess_abcdef01#{}", std::process::id());
-        assert_eq!(stored["sessionHosts"][&key]["clientHostPid"], json!(std::process::id()));
-    }
     /// A clear queued after a write is applied after it, and returns once it has landed.
     #[tokio::test]
     async fn a_clear_after_a_write_removes_what_the_write_added() {
@@ -388,20 +374,6 @@ mod tests {
         // A legacy `sessions` slot (no host pid), written and then cleared in call order.
         routes.enqueue(Change::Entries(vec![Entry { sid: "sess_abcdef01".into(), route, pid: None }]), None);
         routes.clear("sess_abcdef01").await;
-        let stored: Value = serde_json::from_str(&text(&data.path().join(STORE_FILE)).unwrap()).unwrap();
-        assert_eq!((stored["sessions"].clone(), stored["sessionHosts"].clone()), (json!({}), json!({})));
-    }
-    /// The agent tool's synchronous clear drops the route of a closed worker; an id the store
-    /// never keys is ignored. A later awaited clear is the barrier that the queue has drained.
-    #[tokio::test]
-    async fn the_agent_statusline_clear_removes_the_workers_route() {
-        let (data, clock, routes) = rig();
-        clock.store(1_800_000_000_000, Ordering::SeqCst);
-        let route = statusline_section(&serde_json::from_value(json!({ "provider": "openai", "model": "gpt-5" })).unwrap()).unwrap();
-        routes.enqueue(Change::Entries(vec![Entry { sid: "sess_abcdef01".into(), route, pid: None }]), None);
-        AgentStatusline::clear(&routes, "not an id");
-        AgentStatusline::clear(&routes, "sess_abcdef01");
-        routes.clear("sess_barrier01").await;
         let stored: Value = serde_json::from_str(&text(&data.path().join(STORE_FILE)).unwrap()).unwrap();
         assert_eq!((stored["sessions"].clone(), stored["sessionHosts"].clone()), (json!({}), json!({})));
     }

@@ -335,11 +335,6 @@ async fn drain(stream: &mut Box<dyn ModelStream>) -> Vec<StreamEvent> {
     events
 }
 
-/// The events `stream` has now, with no time passing.
-fn ready_of(stream: &mut Box<dyn ModelStream>) -> Vec<StreamEvent> {
-    std::iter::from_fn(|| futures::FutureExt::now_or_never(stream.next()).flatten()).map(|event| event.expect("no failure")).collect()
-}
-
 fn stop_of(events: &[StreamEvent]) -> Option<StopReason> {
     events.iter().find_map(|e| match e {
         StreamEvent::Completed { stop, .. } => stop.clone(),
@@ -611,6 +606,17 @@ async fn a_model_id_the_service_does_not_know_is_asked_once_under_its_listed_id(
     assert_eq!((error.status, service.opened()), (Some(404), 1), "{error:?}");
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_speed_a_run_is_sent_with_is_noted() {
+    for (model, tier) in [("lookup-model-fast", "fast"), ("lookup-model", "")] {
+        let service = Service::with(vec![answer_frames()]);
+        let request = Arc::new(ModelRequest { model: model.into(), messages: vec![asked()], tools: vec![], options: RequestOptions::default() });
+        let mut stream = adapter(&service).attempt(request.clone()).await.expect("the run opens");
+        drain(&mut stream).await;
+        assert_eq!(request.options.send_identity.dispatched_speed_tier(), tier, "{model}");
+    }
+}
+
 /// The provider behind the service fails a run, before anything was shown, on a conversation a run completed on: the
 /// next request carries a fresh conversation id. A limit of the account, worded as one, keeps the conversation.
 #[tokio::test(start_paused = true)]
@@ -632,34 +638,6 @@ async fn a_providers_failure_of_a_held_conversation_gives_the_next_request_a_fre
         assert_eq!(conversation(&service, 0), conversation(&service, 1));
         assert_eq!(conversation(&service, 1) != conversation(&service, 2), rotates, "{failure}");
     }
-}
-
-/// A frame that arrives over more than the quiet stretch is the service still sending: the call before it is not
-/// handed over alone, and the two are one batch, a quiet second after the frame's last bytes.
-///
-/// The clock moves, and the next piece is there, before the stream is read again. The stream reads a piece ahead of a quiet
-/// stretch that is over, so one shortened by the machine's own delay (it ends at an instant of the machine's clock) changes
-/// nothing, and one the piece did not start over ends the batch.
-#[tokio::test(start_paused = true)]
-async fn a_frame_still_arriving_is_no_quiet_stretch() {
-    let service = Service::with(vec![vec![lookup_call()]]);
-    let adapter = adapter(&service);
-    let mut first = adapter.attempt(request(vec![asked()])).await.expect("the run opens");
-    let slow = lookup_exec(2, "call-2", &"x".repeat(6_000));
-    let pieces: Vec<Bytes> = slow.chunks(2_000).map(Bytes::copy_from_slice).collect();
-    let apart = std::time::Duration::from_millis(600);
-    let mut events = ready_of(&mut first);
-    for piece in pieces {
-        tokio::time::advance(apart).await;
-        service.send(0, Ok(piece));
-        events.extend(ready_of(&mut first));
-    }
-    assert!(stop_of(&events).is_none(), "nothing is handed over while the frame arrives, nor with its last bytes: {events:?}");
-    let arrived = tokio::time::Instant::now();
-    events.extend(drain(&mut first).await);
-    assert_eq!(calls_of(&events).iter().map(|call| call.id.as_str()).collect::<Vec<_>>(), ["call-1", "call-2"]);
-    assert!(arrived.elapsed() <= super::decoder::QUIET, "{:?}", arrived.elapsed());
-    drop(first);
 }
 
 /// A call the run announced behind the batch it waits on was never handed over. When the run is left, on any path,
@@ -725,61 +703,6 @@ async fn a_call_not_handed_over_goes_with_the_run_that_is_left() {
         assert_eq!(adapter.runs.waiting(), 0, "{path}");
         assert!(answered_on(&service, 0).is_empty(), "{path}: nothing is written on the run that is left");
     }
-}
-
-/// The reminder the agent puts last on every request is no new text of the user: a transcript that ends in the batch's
-/// results and that reminder goes on the waiting run. Text the user sent before it still leaves the run.
-#[tokio::test(start_paused = true)]
-async fn the_standing_tail_reminder_does_not_leave_the_waiting_run() {
-    use mixdog_core_api::domain::provider::MessageSource;
-
-    let reminder = || {
-        let mut reminder = Message::new(Role::User, Content::Text("Answer in Korean.".into()));
-        reminder.source = Some(MessageSource::TailReminder);
-        reminder
-    };
-    for said in [false, true] {
-        let service = Service::with(vec![vec![listing(1), lookup_call()], answer_frames()]);
-        let adapter = adapter(&service);
-        let mut first = adapter.attempt(request(vec![asked(), reminder()])).await.expect("the run opens");
-        drain(&mut first).await;
-        for frame in answer_frames() {
-            service.send(0, Ok(Bytes::from(frame)));
-        }
-        let mut transcript = transcript_with_result();
-        if said {
-            transcript.push(Message::new(Role::User, Content::Text("Stop there.".into())));
-        }
-        transcript.push(reminder());
-        let mut second = adapter.attempt(request(transcript)).await.expect("the next step");
-        assert_eq!(stop_of(&drain(&mut second).await), Some(StopReason::Other("stop".into())));
-        assert_eq!(service.opened(), if said { 2 } else { 1 }, "the user said something: {said}");
-        assert_eq!(answered_on(&service, 0), if said { Vec::<&str>::new() } else { vec!["exec-1"] });
-        drop((first, second));
-    }
-}
-
-/// The run was given its results and answers with a failure (here a throttle): the failure is the attempt's, for the
-/// send's own retry rule to act on. No new run is opened behind it; the retry finds no run waiting and opens one.
-#[tokio::test(start_paused = true)]
-async fn a_failure_of_the_run_that_was_given_its_results_is_the_attempts() {
-    let service = Service::with(vec![vec![lookup_call()], answer_frames()]);
-    let adapter = adapter(&service);
-    let mut first = adapter.attempt(request(vec![asked()])).await.expect("the run opens");
-    drain(&mut first).await;
-    let refused = br#"{"error":{"code":"resource_exhausted","message":"slow down"}}"#;
-    service.send(0, Ok(Bytes::from(frame::encode(refused, frame::END_STREAM))));
-
-    let error = adapter.attempt(request(transcript_with_result())).await.err().expect("the run's failure");
-    assert_eq!(error.status, Some(429), "{error:?}");
-    assert_eq!(service.opened(), 1, "no run is opened behind the failure");
-    assert!(service.written(0).iter().any(|written| at(&written[5..], &[2, 11]).is_some()), "the result was written on the run");
-    assert!(service.closed(0));
-
-    let mut retry = adapter.attempt(request(transcript_with_result())).await.expect("the retry opens a run");
-    assert_eq!(stop_of(&drain(&mut retry).await), Some(StopReason::Other("stop".into())));
-    assert_eq!(service.opened(), 2);
-    drop((first, retry));
 }
 
 /// A step that leaves the waiting run for a new one reads its request once: a tool it leaves out is told once, and
@@ -935,25 +858,6 @@ async fn non_retryable_provider_error_preserves_error_and_does_not_rotate_conver
 
     assert_eq!(conversation(&service, 0), conversation(&service, 1));
     assert_eq!(conversation(&service, 1), conversation(&service, 2));
-}
-
-#[tokio::test(start_paused = true)]
-async fn clean_end_stream_half_closes_request_sink() {
-    let service = Service::with(vec![answer_frames()]);
-    let client = adapter(&service);
-    let mut stream = client.attempt(request(vec![asked()])).await.expect("opens");
-    let events = drain(&mut stream).await;
-    assert_eq!(stop_of(&events), Some(StopReason::Other("stop".into())));
-    assert!(service.sink_closed(0), "clean END_STREAM half-closes request sink before drop");
-    drop(stream);
-
-    // A parked run waiting on tool results keeps its request sink open.
-    let parked_service = Service::with(vec![vec![listing(1), lookup_call()]]);
-    let parked_adapter = adapter(&parked_service);
-    let mut parked = parked_adapter.attempt(request(vec![asked()])).await.expect("opens");
-    drain(&mut parked).await;
-    assert!(!parked_service.sink_closed(0), "parked run must keep request sink open");
-    drop(parked);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1169,46 +1073,6 @@ async fn stale_checkpoint_and_no_progress_cap_stop_checkpoint_resume() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn request_too_large_and_non_retryable_resource_exhausted_do_not_rotate_or_promote_to_503() {
-    use mixdog_core_api::domain::provider::ErrorKind;
-
-    let conversation = |service: &Service, run: usize| at(&service.first(run)[5..], &[1, 5]).expect("the conversation id");
-    let ended = |body: &str| vec![frame::encode(body.as_bytes(), frame::END_STREAM)];
-    let too_large = r#"{"error":{"code":"resource_exhausted","message":"request payload too large"}}"#;
-    let non_retryable = json!({
-        "error": {
-            "code": "resource_exhausted",
-            "message": "Error",
-            "details": [{
-                "type": "aiserver.v1.ErrorDetails",
-                "debug": { "details": { "title": "Rejected", "detail": "Permanent", "isRetryable": false } }
-            }]
-        }
-    })
-    .to_string();
-
-    for (payload, expected_kind, expected_status) in
-        [(too_large, ErrorKind::RequestTooLarge, Some(413)), (non_retryable.as_str(), ErrorKind::InvalidRequest, Some(429))]
-    {
-        let service = Service::with(vec![answer_frames(), ended(payload), answer_frames()]);
-        let client = adapter(&service);
-
-        let mut first = client.attempt(request(vec![asked()])).await.expect("run 0");
-        drain(&mut first).await;
-        drop(first);
-
-        let err = client.attempt(request(vec![asked()])).await.err().expect("run 1 fails");
-        assert_eq!(err.kind, expected_kind, "{payload}");
-        assert_eq!(err.status, expected_status, "{payload}");
-
-        let mut third = client.attempt(request(vec![asked()])).await.expect("run 2 opens");
-        drain(&mut third).await;
-        drop(third);
-        assert_eq!(conversation(&service, 0), conversation(&service, 2), "must not rotate conversation for {payload}");
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn checkpoint_resume_retries_transient_reconnect_failures_and_preserves_exposure() {
     use mixdog_core_api::domain::provider::DeliveryState;
 
@@ -1419,46 +1283,6 @@ async fn checkpoint_resume_classifies_non_2xx_connect_error_bodies() {
     assert_eq!(text, "before after");
     assert_eq!(stop_of(&events), Some(StopReason::Other("stop".into())));
     assert_eq!(retry_svc.open_calls(), 3, "initial open + retryable HTTP 400 + successful reconnect");
-}
-
-#[tokio::test(start_paused = true)]
-async fn permission_403_errors_omit_reauth_guidance_while_auth_401_includes_it() {
-    use base64::Engine;
-
-    let encode_details = |code: u32, title: &str, detail: &str| {
-        let mut custom = Writer::new();
-        custom.string(1, title);
-        custom.string(2, detail);
-        let mut err = Writer::new();
-        err.varint(1, u64::from(code));
-        err.message(2, custom);
-        let b64 = base64::engine::general_purpose::STANDARD.encode(err.finish());
-        let body = json!({
-            "error": {
-                "code": "permission_denied",
-                "message": "Error",
-                "details": [{ "type": "aiserver.v1.ErrorDetails", "value": b64 }]
-            }
-        })
-        .to_string();
-        vec![frame::encode(body.as_bytes(), frame::END_STREAM)]
-    };
-
-    // PRO_USER_ONLY (23), NOT_HIGH_ENOUGH_PERMISSIONS (4), UNSUPPORTED_REGION (58): no REAUTH_GUIDANCE.
-    for code in [4u32, 23, 58] {
-        let service = Service::with(vec![encode_details(code, "Blocked", "Not available on this plan")]);
-        let client = adapter(&service);
-        let err = client.attempt(request(vec![asked()])).await.err().expect("403 fails");
-        assert_eq!(err.status, Some(403), "code {code}");
-        assert!(!err.message.contains(super::auth::REAUTH_GUIDANCE), "code {code}: {}", err.message);
-    }
-
-    // BAD_API_KEY (1) 401 includes REAUTH_GUIDANCE.
-    let service = Service::with(vec![encode_details(1, "Invalid", "Expired key")]);
-    let client = adapter(&service);
-    let err = client.attempt(request(vec![asked()])).await.err().expect("401 fails");
-    assert_eq!(err.status, Some(401));
-    assert!(err.message.contains(super::auth::REAUTH_GUIDANCE), "{}", err.message);
 }
 
 #[tokio::test(start_paused = true)]

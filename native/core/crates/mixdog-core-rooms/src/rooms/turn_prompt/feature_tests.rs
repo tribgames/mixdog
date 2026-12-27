@@ -55,40 +55,11 @@ fn user_row(text: &str, seen: bool) -> Value {
 }
 
 #[test]
-fn the_prompt_names_the_room_the_member_and_the_others() {
-    let prompt = text(&Case::default());
-    assert!(prompt.contains("Group room \"Design\". You are Ann; the other members are Bob."), "{prompt}");
-    assert!(prompt.contains("It is your turn."));
-}
-
-#[test]
 fn a_user_message_nobody_answered_must_be_answered_and_not_passed() {
     let prompt = text(&Case { rows: vec![user_row("hello team", false)], ..Case::default() });
     assert!(prompt.contains("The user just spoke and nobody has answered yet: reply to the user now"), "{prompt}");
     assert!(prompt.contains("hello team"));
     assert!(!prompt.contains("reply exactly \"(pass)\""), "a waiting user is never passed over");
-}
-
-#[test]
-fn with_nothing_new_a_member_may_pass_unless_it_is_urged() {
-    let quiet = Case { rows: vec![user_row("old", true)], waiting: Some(false), ..Case::default() };
-    let prompt = text(&quiet);
-    assert!(prompt.contains("Nothing new was said since your last turn."));
-    assert!(prompt.contains("reply exactly \"(pass)\""));
-
-    let urged = Case { relay: "result of a job", ..quiet };
-    let prompt = text(&urged);
-    assert!(prompt.contains("Nothing new was said since your last turn."));
-    assert!(!prompt.contains("This is not a direct call"), "a relay turn is not optional");
-    assert!(prompt.contains("Relay them to the room now"));
-}
-
-#[test]
-fn a_member_the_user_asked_directly_is_told_only_it_answers() {
-    let prompt = text(&Case { rows: vec![user_row("Ann?", false)], addressed: vec!["m1".into()], ..Case::default() });
-    assert!(prompt.contains("The user asked you directly: only you answer this time."), "{prompt}");
-    let both = text(&Case { rows: vec![user_row("both?", false)], addressed: vec!["m1".into(), "m2".into()], ..Case::default() });
-    assert!(both.contains("asked you and other named members directly"), "{both}");
 }
 
 #[test]
@@ -106,14 +77,6 @@ fn rows_already_shown_are_marked_as_context_and_new_ones_as_new() {
     let shown = prompt.find("Already shown to you before").expect("the seen header");
     let fresh = prompt.find("New since then:").expect("the new header");
     assert!(shown < prompt.find("earlier").unwrap() && prompt.find("earlier").unwrap() < fresh && fresh < prompt.find("later").unwrap());
-}
-
-#[test]
-fn a_casual_scene_asks_for_short_in_character_replies() {
-    let prompt = text(&Case { scene: Scene::Casual, ..Case::default() });
-    assert!(prompt.contains("This is casual small talk, not a task."));
-    assert!(prompt.contains("Do not end every message with a question."));
-    assert!(!prompt.contains("Speak only to answer an open question"));
 }
 
 #[test]

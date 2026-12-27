@@ -1,12 +1,12 @@
 //! The question copies a chat's approval queue holds for the sessions it handed work to
-//! (`tui/session/tool-approval.mjs` `handoffQuestions` / `handoffRecords`), published as the
-//! approvals section's `handoffQuestions`.
+//! (`tui/session/tool-approval.mjs` `handoffQuestions` / `handoffRecords`), which the chat's actor
+//! shows as the approvals section's `handoffQuestions`: told that they moved, it reads them here.
 //!
-//! A copy is `{ id, request, mirror }`: shown at its hand-off line for the user alone, outside the
-//! queue of the chat's own requests, several at once. Answered here, the answer goes to the asking
-//! session's queue. The last settled copy per asking session stays as an answered record (its
-//! request with `record`, the result its `ask_user` call returned) until that session asks again;
-//! a record is never answered here.
+//! A copy is `{ id, request }`: shown at its hand-off line for the user alone, outside the
+//! queue of the chat's own requests, several at once. An answer given here is taken to the asking
+//! session by the host that offered the copy. The last settled copy per asking session stays as an
+//! answered record (its request with `record`, the result its `ask_user` call returned) until that
+//! session asks again.
 //!
 //! This is the question half of Node's queue. The chat's own approvals and the mirrored cards of
 //! other kinds belong to the approval book and are not held here: [`ApprovalQueue::offer`] and
@@ -15,58 +15,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use mixdog_app_protocol::v2::thread::ThreadApprovals;
-use mixdog_core_api::ids::ThreadId;
-use mixdog_core_ports::ports::threads::{Section, ThreadState};
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 
-use super::delegated_host::{Answer, ApprovalQueue, Delegated};
-
-/// Where the questions go: the approvals section of the holding thread.
-pub trait QuestionPublisher: Send + Sync {
-    /// `set({ handoffQuestions })`: the records, then the questions, each as its request.
-    fn publish(&self, questions: Vec<Value>);
-}
-
-/// Publishes through the thread's section feed, in the order it was asked.
-pub struct SectionPublisher {
-    queue: mpsc::UnboundedSender<Vec<Value>>,
-}
-
-impl SectionPublisher {
-    /// Needs a tokio runtime: one task per holding thread drains the publications in order.
-    pub fn spawn(threads: Arc<dyn ThreadState>, thread: ThreadId) -> Self {
-        Self::start(threads, thread).0
-    }
-
-    /// [`Self::spawn`], with the drain task's handle for the tests to await.
-    pub(crate) fn start(threads: Arc<dyn ThreadState>, thread: ThreadId) -> (Self, tokio::task::JoinHandle<()>) {
-        let (queue, mut inbox) = mpsc::unbounded_channel::<Vec<Value>>();
-        let task = tokio::spawn(async move {
-            while let Some(questions) = inbox.recv().await {
-                let section = Section::Approvals(ThreadApprovals { handoff_questions: Some(questions), ..ThreadApprovals::default() });
-                if let Err(error) = threads.publish(&thread, section).await {
-                    tracing::warn!(thread = thread.as_str(), ?error, "handoff questions were not published");
-                }
-            }
-        });
-        (Self { queue }, task)
-    }
-}
-
-impl QuestionPublisher for SectionPublisher {
-    fn publish(&self, questions: Vec<Value>) {
-        // The task ends with the thread's feed: a closed channel means nobody shows them.
-        let _ = self.queue.send(questions);
-    }
-}
+use super::delegated_host::{ApprovalQueue, Delegated};
 
 struct Held {
     id: String,
     request: Value,
-    /// The copy as the host offered it: the answer goes through it. A record has none.
-    mirror: Option<Delegated>,
 }
 
 #[derive(Default)]
@@ -76,9 +32,9 @@ struct Lists {
 }
 
 pub struct HandoffQuestions {
-    /// `state.sessionId`, read when asked: a runtime's session id can change.
-    session_id: Arc<dyn Fn() -> String + Send + Sync>,
-    publisher: Arc<dyn QuestionPublisher>,
+    session_id: String,
+    /// Wakes the runtime these copies are of.
+    moved: Arc<Notify>,
     lists: Mutex<Lists>,
     disposed: AtomicBool,
 }
@@ -93,17 +49,18 @@ fn asking_session(request: &Value) -> String {
 }
 
 impl HandoffQuestions {
-    pub fn new(session_id: Arc<dyn Fn() -> String + Send + Sync>, publisher: Arc<dyn QuestionPublisher>) -> Arc<Self> {
-        Arc::new(Self { session_id, publisher, lists: Mutex::default(), disposed: AtomicBool::new(false) })
+    pub fn new(session_id: String, moved: Arc<Notify>) -> Arc<Self> {
+        Arc::new(Self { session_id, moved, lists: Mutex::default(), disposed: AtomicBool::new(false) })
     }
 
     fn lists(&self) -> MutexGuard<'_, Lists> {
         self.lists.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// `publishHandoffQuestions`.
-    fn publish(&self, lists: &Lists) {
-        self.publisher.publish(lists.records.iter().chain(&lists.questions).map(|held| held.request.clone()).collect());
+    /// The records, then the questions, each as its request.
+    pub fn shown(&self) -> Vec<Value> {
+        let lists = self.lists();
+        lists.records.iter().chain(&lists.questions).map(|held| held.request.clone()).collect()
     }
 
     /// `dropHandoffRecordOf(sessionId)`.
@@ -111,13 +68,6 @@ impl HandoffQuestions {
         if let Some(at) = lists.records.iter().position(|held| asking_session(&held.request) == session_id) {
             lists.records.remove(at);
         }
-    }
-
-    /// The question branch of `finishToolApproval`: the user answers copy `id` here through what this returns. The copy stays until
-    /// the owner settles the question and withdraws it, which is what keeps it as the answered record. `None`: no such copy is held
-    /// (a record is never answered here).
-    pub fn answer_of(&self, id: &str) -> Option<Answer> {
-        self.lists().questions.iter().find(|held| held.id == id)?.mirror.as_ref().map(|mirror| mirror.answer.clone())
     }
 
     /// The closing branch of `denyAllToolApprovals`: the copies and records are dropped unanswered
@@ -132,7 +82,7 @@ impl HandoffQuestions {
 
 impl ApprovalQueue for HandoffQuestions {
     fn session_id(&self) -> String {
-        (self.session_id)()
+        self.session_id.clone()
     }
 
     fn disposed(&self) -> bool {
@@ -141,7 +91,7 @@ impl ApprovalQueue for HandoffQuestions {
 
     /// `offerDelegatedApproval`, question branch.
     fn offer(&self, delegated: &Delegated) {
-        if self.disposed() || delegated.session_id != (self.session_id)() {
+        if self.disposed() || delegated.session_id != self.session_id {
             return;
         }
         if delegated.request.get("kind").and_then(Value::as_str) != Some("question") {
@@ -152,8 +102,8 @@ impl ApprovalQueue for HandoffQuestions {
             return;
         }
         Self::drop_record_of(&mut lists, &asking_session(&delegated.request));
-        lists.questions.push(Held { id: delegated.id.clone(), request: delegated.request.clone(), mirror: Some(delegated.clone()) });
-        self.publish(&lists);
+        lists.questions.push(Held { id: delegated.id.clone(), request: delegated.request.clone() });
+        self.moved.notify_one();
     }
 
     /// `withdrawDelegatedCopy`, question branch: the owner settled `id`. `result.record` (the
@@ -169,8 +119,8 @@ impl ApprovalQueue for HandoffQuestions {
             Self::drop_record_of(&mut lists, &asking_session(&held.request));
             let mut request = held.request.clone();
             request["record"] = Value::String(record.to_owned());
-            lists.records.push(Held { id: id.to_owned(), request, mirror: None });
+            lists.records.push(Held { id: id.to_owned(), request });
         }
-        self.publish(&lists);
+        self.moved.notify_one();
     }
 }

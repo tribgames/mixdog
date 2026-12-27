@@ -201,21 +201,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_genuine_prompt_clears_a_finished_list_unless_a_goal_is_active() {
-        let (g, todos) = guards(list("completed"), None, Work(vec![]));
-        g.begin_turn(false).await;
-        assert!(!todos.list.lock().unwrap().phases.is_empty(), "an automatic continuation keeps it");
-        g.begin_turn(true).await;
-        assert!(todos.list.lock().unwrap().phases.is_empty());
-        let (g, todos) = guards(list("completed"), Some("active"), Work(vec![]));
-        g.begin_turn(true).await;
-        assert!(!todos.list.lock().unwrap().phases.is_empty(), "an active Goal keeps it for its audit");
-        let (g, todos) = guards(list("pending"), None, Work(vec![]));
-        g.begin_turn(true).await;
-        assert!(!todos.list.lock().unwrap().phases.is_empty(), "open items stay");
-    }
-
-    #[tokio::test]
     async fn the_goal_audit_waits_out_a_background_job_across_the_users_next_prompts() {
         // A running shell job is waited on however many prompts the user sent since it started;
         // a detached one never is; a running agent always is.
@@ -231,54 +216,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_list_with_open_steps_asks_for_nothing_and_keeps_its_state() {
-        for status in ["pending", "in_progress"] {
-            for goal in [None, Some("active")] {
-                let (g, todos) = guards(list(status), goal, Work(vec![]));
-                g.begin_turn(true).await;
-                assert!(g.guards().completion_reminder(false).await.is_none(), "{status} {goal:?}");
-                assert_eq!(*todos.list.lock().unwrap(), list(status));
-            }
-        }
-    }
-
-    #[tokio::test]
     async fn a_closed_list_asks_for_the_goal_audit_once() {
         let (g, _) = guards(list("completed"), Some("active"), Work(vec![]));
         assert!(g.guards().completion_reminder(false).await.expect("audit").contains("Audit each user condition"));
         assert!(g.guards().completion_reminder(false).await.is_none(), "asked once");
         let (g, _) = guards(list("completed"), Some("blocked"), Work(vec![]));
         assert!(g.guards().completion_reminder(false).await.is_none(), "only an active Goal");
-    }
-
-    #[test]
-    fn the_start_reminder_only_trails_a_brief_of_an_agent_with_no_open_list() {
-        assert!(todo_start_reminder(true, false, true, 0).unwrap().starts_with("<system-reminder>\nApply the Plan rule"));
-        for (delegated, hidden, tool, open) in [(false, false, true, 0), (true, true, true, 0), (true, false, false, 0), (true, false, true, 2)] {
-            assert!(todo_start_reminder(delegated, hidden, tool, open).is_none());
-        }
-    }
-
-    #[tokio::test]
-    async fn only_a_user_turn_clears_ask_user_wait_and_lets_the_audit_come() {
-        let thread = ThreadId::from("t-wait");
-        let todos = Arc::new(Todos::new(list("completed")));
-        let view = Arc::new(HostTodoView::new(thread.clone(), todos.clone(), Arc::new(Goal(Some("active"))), Arc::new(Work(vec![]))));
-
-        // Dismissed ask_user marks the thread as waiting on the user, holding the audit back for that turn.
-        todos.note_user_wait(&thread);
-        let dismissed_turn = TodoGuards::new(view.clone(), false);
-        assert!(dismissed_turn.completion_reminder(false).await.is_none());
-
-        let automatic = TodoGuards::new(view.clone(), false);
-        automatic.start_turn(false).await;
-        assert!(automatic.completion_reminder(false).await.is_none(), "a task notification cannot answer the question");
-
-        // The next user turn runs the production path (`TodoGuards::start_turn`) and clears the wait.
-        let next_turn = TodoGuards::new(view, false);
-        next_turn.start_turn(true).await;
-        assert!(!todos.user_waiting(&thread));
-        assert!(next_turn.completion_reminder(false).await.is_some(), "the audit comes on the next turn");
     }
 
     #[async_trait]

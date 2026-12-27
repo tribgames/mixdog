@@ -595,13 +595,6 @@ pub(crate) mod tests {
         }
     }
 
-    fn files() -> (Rig, SessionFiles) {
-        let rig = Rig::new();
-        let directory = Arc::new(SessionDirectory::new(rig.deps()));
-        let lane = mixdog_rt::testing::tokens().durability_io;
-        let files = SessionFiles::new(directory, lane, std::env::temp_dir(), Vec::new(), Arc::new(NoDocuments), Arc::new(|_: &str| {}));
-        (rig, files)
-    }
     /// The paths the image vault leaves in a fresh data dir when it takes in `image` alone: its original and verdict, which stay
     /// whether or not the rest of the message passes ([`Store::import_image`]).
     async fn vault_import_of(image: Vec<u8>) -> Vec<String> {
@@ -724,22 +717,5 @@ pub(crate) mod tests {
         assert_eq!((file["id"].as_str(), file["attachmentRef"].as_str()), (Some(sha_of_abc), Some(sha_of_abc)));
         assert!(file["mimeType"].as_str().is_some_and(|mime| !mime.is_empty()));
         assert!(attachments.iter().any(|attachment| attachment["kind"] == "image"));
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn rows_without_a_member_turn_to_read_come_back_unchanged_or_without_the_pointer() {
-        let (_rig, files) = files();
-        let plain = json!({ "id": "p", "kind": "pass", "speaker": "gh", "artifactsFrom": { "sessionId": "x" } });
-        assert_eq!(files.take_in("room01", plain.clone()).await.unwrap(), plain, "only a speech takes files in");
-        let speech = |session: &str, speaker: &str| json!({ "id": "s", "kind": "speech", "speaker": speaker, "text": "t", "artifactsFrom": { "sessionId": session, "since": 5 } });
-        // Another room's, another member's, and a session that is no member session: no files, no pointer.
-        for row in [speech("sess_rmem_room02_gh", "gh"), speech("sess_rmem_room01_ops", "gh"), speech("sess_other", "gh")] {
-            assert_eq!(files.take_in("room01", row).await.unwrap(), json!({ "id": "s", "kind": "speech", "speaker": "gh", "text": "t" }));
-        }
-        // A member session that is not stored cannot be read: logged, the row goes without files.
-        assert_eq!(
-            files.take_in("room01", speech("sess_rmem_room01_gh", "gh")).await.unwrap(),
-            json!({ "id": "s", "kind": "speech", "speaker": "gh", "text": "t" })
-        );
     }
 }

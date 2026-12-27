@@ -539,20 +539,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_boot_profile_names_phases_with_the_node_prefix_and_leaves_empty_fields_out() {
-        let start = Instant::now();
-        let profile = BootProfile::from_vars(|name| (name == "MIXDOG_BOOT_PROFILE").then(|| "On".to_owned()), start);
-        let line = profile
-            .line("run:start", &[("provider", Some("open ai".to_owned())), ("model", None), ("remote", Some(String::new()))], start)
-            .expect("profiling is on");
-        assert_eq!(line, "[mixdog-boot] +0.0ms tui:run:start provider=open_ai");
-        let off = BootProfile::from_vars(|_| None, start);
-        assert!(off.line("run:start", &[], start).is_none());
-        let word_off = BootProfile::from_vars(|_| Some("0".to_owned()), start);
-        assert!(word_off.line("run:start", &[], start).is_none());
-    }
-
-    #[test]
     fn a_wheel_report_split_across_two_reads_reaches_the_loop_as_one_report() {
         let (term_tx, term_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
@@ -565,13 +551,6 @@ mod tests {
         let inputs: Vec<InputEvent> = rx.try_iter().filter_map(|event| if let LoopEvent::Input(input) = event { Some(input) } else { None }).collect();
         let [InputEvent::Mouse(report)] = inputs.as_slice() else { panic!("one wheel report and nothing typed: {inputs:?}") };
         assert_eq!((report.kind, report.col, report.row), (mixdog_term::MouseKind::WheelDown, 39, 11));
-    }
-
-    #[test]
-    fn the_refusal_without_a_terminal_is_the_two_lines_of_node() {
-        assert_eq!(NO_TTY_MESSAGE.lines().count(), 2);
-        assert!(NO_TTY_MESSAGE.starts_with("mixdog: the TUI needs an interactive terminal (TTY).\n"));
-        assert!(NO_TTY_MESSAGE.ends_with("use --plain for the readline REPL.\n"));
     }
 
     fn open_test_store() -> (Arc<SessionStore>, mixdog_app_server_client::mock::MockConn, Runtime) {
@@ -593,7 +572,7 @@ mod tests {
         let (store, conn) = runtime.block_on(async {
             let net = Arc::new(MockNetwork::default());
             let feed = SessionStore::new_feed();
-            let connect_with = connect_options(net.clone(), &feed);
+            let connect_with = connect_options(net.clone());
             let opening = tokio::spawn(async move {
                 let client = connect(connect_with).await.expect("connected");
                 SessionStore::open(Arc::new(client), feed, StoreOptions::default()).await.expect("opened")

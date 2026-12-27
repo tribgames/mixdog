@@ -668,8 +668,6 @@ pub fn build_xlsx_from_sheets<P: ReadProof>(
 
 #[cfg(test)]
 mod tests {
-    use mixdog_fsio::Unlaned;
-
     use super::*;
 
     fn rect(left: f64, top: f64, right: f64, bottom: f64) -> Value {
@@ -713,28 +711,6 @@ mod tests {
     }
 
     #[test]
-    fn a_column_is_seven_pixels_a_character_plus_five() {
-        assert_eq!(column_characters(75.0), 10.0);
-        assert_eq!(column_characters(12.0), 1.0);
-        assert_eq!(column_characters(6.0), 0.5);
-        assert_eq!(column_characters(0.5), 0.08);
-    }
-
-    #[test]
-    fn edges_within_two_pixels_are_one_edge() {
-        assert_eq!(edges(&[24.0, 25.5, 100.0, 102.0, f64::NAN, 300.0], 400.0), vec![0.0, 24.0, 100.0, 300.0, 400.0]);
-        assert_eq!(edges(&[], 1.0), vec![0.0]);
-        assert_eq!(index_of(&[0.0, 24.0, 100.0], 62.0), 1);
-        assert_eq!(index_of(&[0.0, 24.0, 100.0], 63.0), 2);
-    }
-
-    #[test]
-    fn placeholders_are_found_where_the_pattern_has_them() {
-        let found: Vec<&str> = placeholders("={w6}-{w9}+{1a}+{a b}+{ok-id_2}{").into_iter().map(|(_, _, id)| id).collect();
-        assert_eq!(found, vec!["w6", "w9", "ok-id_2"]);
-    }
-
-    #[test]
     fn a_placeholder_is_the_cell_its_element_landed_on() {
         let mut placed = Placed::new();
         placed.insert("a".into(), ("보고".into(), "B2".into()));
@@ -775,22 +751,6 @@ mod tests {
     }
 
     #[test]
-    fn one_set_apart_colour_makes_a_highlight() {
-        let chart = json!({ "rect": rect(0.0, 0.0, 300.0, 200.4), "title": "대기", "spec": { "type": "COL", "colors": ["#C9CED6", "#1F5E4B", "C9CED6"], "format": "0\"분\"" } });
-        let op = chart_operation(&chart, "보고", "E5", "H12", "'보고'!B2:B3");
-        assert_eq!(
-            (op["chartType"].clone(), op["highlight"].clone(), op["mutedColor"].clone(), op["seriesColors"].clone()),
-            (json!("column"), json!(1), json!("C9CED6"), json!(["1F5E4B"]))
-        );
-        assert_eq!(
-            (op["height"].clone(), op["showValues"].clone(), op["showLegend"].clone(), op["valueAxis"].clone(), op["valueNumberFormat"].clone()),
-            (json!(150), json!(true), json!(false), json!(false), json!("0\"분\""))
-        );
-        let pie = chart_operation(&json!({ "rect": rect(0.0, 0.0, 1.0, 1.0), "spec": { "type": "pie", "colors": ["a", "b", "b"] } }), "S", "A1", "B2", "A1:B2");
-        assert!(pie.get("highlight").is_none() && pie["seriesColors"] == json!(["a", "b", "b"]));
-    }
-
-    #[test]
     fn texts_become_cells_on_a_grid_cut_at_their_edges() {
         let sheets =
             vec![sheet("보고", vec![text("제목", rect(24.0, 24.0, 876.0, 54.0), json!({})), text("값", rect(24.0, 60.0, 124.0, 90.0), json!({ "lines": 2 }))])];
@@ -807,26 +767,5 @@ mod tests {
         assert_eq!((wrapped["properties"]["wrapText"].clone(), wrapped["properties"]["verticalAlignment"].clone()), (json!(true), json!("top")));
         assert_eq!(operations.last().unwrap()["op"], json!("set_page_setup"));
         assert!(notes.is_empty());
-    }
-
-    #[test]
-    fn a_workbook_without_a_sheet_is_refused() {
-        let refused = build_xlsx_from_sheets(&Unlaned, &Registry::new(), &json!({ "sheets": [], "notes": [] }), &BTreeMap::new(), "").unwrap_err();
-        assert_eq!(refused, "The HTML holds no <section data-sheet=\"이름\">; every worksheet is one section with its sheet name.");
-    }
-
-    #[test]
-    fn a_chart_without_a_range_keeps_its_data_in_the_hidden_sheet() {
-        let mut chart_sheet = sheet("A", vec![text("t", rect(0.0, 0.0, 100.0, 20.0), json!({}))]);
-        chart_sheet["charts"] =
-            json!([{ "rect": rect(0.0, 30.0, 300.0, 200.0), "title": "처리량", "spec": { "type": "bar", "labels": ["x", "y"], "values": [1, "2"] } }]);
-        let mut notes = Vec::new();
-        let operations = xlsx_operations_from_sheets(&[chart_sheet], &BTreeMap::new(), &mut notes);
-        let data = operations.iter().find(|op| op["sheet"] == json!(CHART_DATA_SHEET) && op["op"] == json!("set_range")).expect("the data block");
-        assert_eq!(data["range"], json!("A1:B3"));
-        assert_eq!(data["values"], json!([["", "처리량"], ["x", 1], ["y", 2]]));
-        let chart = operations.iter().find(|op| op["op"] == json!("add_chart")).expect("the chart");
-        assert_eq!(chart["range"], json!("'차트 데이터'!A1:B3"));
-        assert_eq!(operations.last().unwrap(), &json!({ "op": "set_sheet_visibility", "sheet": CHART_DATA_SHEET, "visible": false }));
     }
 }

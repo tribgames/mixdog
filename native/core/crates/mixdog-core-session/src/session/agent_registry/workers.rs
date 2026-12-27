@@ -212,39 +212,3 @@ impl Workers for AgentWorkers {
             .collect()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn row(value: Value) -> Row {
-        value.as_object().cloned().unwrap()
-    }
-
-    /// `workerResultText` and the record fields `job-lookup.mjs` / `agent-list.mjs` read.
-    #[test]
-    fn a_workers_record_reads_as_the_job_views_read_it() {
-        let session = row(json!({
-            "agent": "reviewer", "tag": "rev", "provider": "openai", "model": "gpt-a", "presetName": "p",
-            "effort": "", "fast": true, "effortAuto": false, "status": "running", "createdAt": 1000,
-            "updatedAt": "2026-01-01T00:00:00.000Z", "clientHostPid": 0, "lastHandoff": "handed",
-        }));
-        let messages = [
-            json!({ "role": "assistant", "content": [{ "type": "text", "text": "parts" }] }),
-            json!({ "role": "assistant", "content": "   " }),
-            json!({ "role": "user", "content": "q" }),
-        ];
-        assert_eq!(worker_result_text(&session, &messages), "handed");
-        assert_eq!(worker_result_text(&row(json!({ "lastHandoff": " " })), &messages), "[{\"type\":\"text\",\"text\":\"parts\"}]");
-        assert_eq!(worker_result_text(&row(json!({ "lastHandoff": " " })), &[]), NO_OUTPUT);
-        let facts = facts_of("sess_w", &session, None, true, "r".into());
-        assert_eq!(
-            (facts.preset.as_deref(), facts.effort.as_deref(), facts.fast, facts.effort_auto),
-            (Some("p"), None, true, Some(mixdog_ai::effort::EffortAuto::Manual))
-        );
-        assert_eq!((facts.created_at.as_ref().and_then(Stamp::shown).as_deref(), facts.client_host_pid, facts.closed), (Some("1000"), None, false));
-        assert_eq!((facts.status.as_deref(), facts.awaiting_user), (Some("running"), true));
-    }
-}

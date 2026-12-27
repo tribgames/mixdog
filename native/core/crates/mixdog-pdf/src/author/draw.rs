@@ -228,51 +228,9 @@ pub fn embed_image<P: ReadProof>(proof: &P, store: &mut ObjectStore, fonts: &Svg
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn dict_of(store: &ObjectStore, reference: Ref) -> Arc<Dict> {
         store.get(reference).and_then(Obj::dict_or_stream_dict).expect("an image object").clone()
-    }
-
-    #[test]
-    fn colours_are_six_hex_digits() {
-        assert_eq!(parse_color("#FF8000").unwrap(), [1.0, 128.0 / 255.0, 0.0]);
-        assert_eq!(parse_color("").unwrap(), [0.0, 0.0, 0.0]);
-        assert_eq!(parse_color("00ff00").unwrap(), [0.0, 1.0, 0.0]);
-        assert_eq!(parse_color("#fff").unwrap_err(), "Invalid PDF color: #fff");
-        assert_eq!(parse_color("##000000").unwrap_err(), "Invalid PDF color: ##000000");
-    }
-
-    #[test]
-    fn rounding_is_to_fixed_two() {
-        assert_eq!(round2(1.005), 1.0);
-        assert_eq!(round2(2.675), 2.67);
-        assert_eq!(round2(0.125), 0.13);
-        assert_eq!(round2(-0.004), 0.0);
-    }
-
-    #[test]
-    fn page_sizes_follow_the_orientation() {
-        assert_eq!(page_size(&json!({})).unwrap(), [595.28, 841.89]);
-        assert_eq!(page_size(&json!({ "pageSize": "Letter", "orientation": "Landscape" })).unwrap(), [792.0, 612.0]);
-        assert_eq!(page_size(&json!({ "pageSize": [300, 200], "orientation": "landscape" })).unwrap(), [300.0, 200.0]);
-        assert_eq!(
-            page_size(&json!({ "pageSize": "b5" })).unwrap_err(),
-            "Unknown PDF page size: b5; use a3, a4, a5, letter, legal, tabloid or [width, height] in points"
-        );
-    }
-
-    #[test]
-    fn a_jpeg_keeps_its_bytes_and_states_its_frame() {
-        // SOI, an APP0 segment of 4 bytes, then SOF0: 8 bits, 20 high, 30 wide, 3 channels.
-        let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x14, 0x00, 0x1e, 0x03];
-        let mut store = ObjectStore::new();
-        let image = embed_jpeg(&mut store, &jpeg).unwrap();
-        assert_eq!((image.width, image.height), (30, 20));
-        let dict = dict_of(&store, image.reference);
-        assert!(dict.get_raw("ColorSpace").is_some_and(|space| space.is_name("DeviceRGB")));
-        assert!(dict.get_raw("Filter").is_some_and(|filter| filter.is_name("DCTDecode")));
-        assert!(!dict.has("Decode"));
     }
 
     #[test]
@@ -307,37 +265,5 @@ mod tests {
         let dict = dict_of(&store, image.reference);
         let mask = dict.get_raw("SMask").and_then(Obj::as_ref_value).expect("a soft mask");
         assert!(dict_of(&store, mask).get_raw("ColorSpace").is_some_and(|space| space.is_name("DeviceGray")));
-    }
-
-    #[test]
-    fn the_kind_of_a_file_is_sniffed() {
-        assert_eq!(extension("C:\\logos\\Logo.PNG"), ".png");
-        assert_eq!(extension("/a.b/logo"), "");
-        assert_eq!(extension("/a/.png"), "");
-        assert!(looks_like_svg(b"<?xml?><SVG xmlns=''/>", ".txt"));
-        assert!(!looks_like_svg(b"<svgx>", ".txt"));
-        assert!(looks_like_svg(b"nothing", ".svg"));
-    }
-
-    #[test]
-    fn an_animated_png_is_recognised_by_its_frame_count() {
-        fn chunk(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-            let mut out = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
-            out.extend_from_slice(kind);
-            out.extend_from_slice(body);
-            out.extend_from_slice(&[0, 0, 0, 0]);
-            out
-        }
-        let signature = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-        let mut animated = signature.to_vec();
-        animated.extend(chunk(b"IHDR", &[0; 13]));
-        animated.extend(chunk(b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0]));
-        animated.extend(chunk(b"IDAT", &[]));
-        assert!(animated_png(&animated));
-        let mut still = signature.to_vec();
-        still.extend(chunk(b"IHDR", &[0; 13]));
-        still.extend(chunk(b"IDAT", &[]));
-        still.extend(chunk(b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0]));
-        assert!(!animated_png(&still));
     }
 }

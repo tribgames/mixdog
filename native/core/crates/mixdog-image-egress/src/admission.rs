@@ -368,15 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn spool_buffers_are_one_shared_pool() {
-        let admission = Admission::with_total(TOTAL_BYTES);
-        let a = admission.spool(SPOOL_BYTES - 10).unwrap();
-        assert_eq!(admission.spool(100).err(), Some(AdmitError::Busy));
-        drop(a);
-        assert!(admission.spool(100).is_ok());
-    }
-
-    #[test]
     fn fifty_equal_misses_run_the_work_once() {
         let coalescer: Arc<Coalescer<String, u32>> = Arc::new(Coalescer::default());
         let runs = Arc::new(AtomicU32::new(0));

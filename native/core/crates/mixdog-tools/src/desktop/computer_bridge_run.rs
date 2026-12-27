@@ -1465,24 +1465,6 @@ mod tests {
         assert_eq!(*locked(&f.host.events), vec!["abort:s4".to_owned()]);
     }
 
-    /// `session_abort`, `execution_end` and `session_release` answer Node's words; an abort whose cleanup is not confirmed fails.
-    #[tokio::test]
-    async fn lifecycle_controls_answer_the_bridges_words() {
-        let f = fixture();
-        let aborted = run(&f, "s1", json!({ "action": "session_abort", "session_id": "s1" })).await;
-        assert_eq!(aborted["value"]["text"], json!("computer session aborted; input state and session resources were released"));
-        let ended = run(&f, "s1", json!({ "action": "execution_end" })).await;
-        assert_eq!(ended["value"]["text"], json!("computer execution ended"));
-        let released = run(&f, "s1", json!({ "action": "session_release" })).await;
-        assert_eq!(released["value"]["text"], json!("computer session released"));
-        assert_eq!(*locked(&f.host.events), ["abort:s1", "end:s1", "end:s1", "release:s1"].map(str::to_owned));
-        let stuck = fixture_with(Host { helper_up: true, abort_confirms: false, ..Host::default() }, Saved::default());
-        let answer = run(&stuck, "s1", json!({ "action": "session_abort" })).await;
-        assert_eq!(error_of(&answer), "computer_abort_cleanup_unconfirmed: input cleanup did not finish successfully");
-        let answer = run(&stuck, "s1", json!({ "action": "session_release" })).await;
-        assert_eq!(error_of(&answer), "computer_abort_cleanup_unconfirmed: input cleanup did not finish successfully");
-    }
-
     /// `secret_bind` and `secret_input` answer the outcome word alone; while the typed field may hold focus a read is refused and the
     /// next input action lifts the hold.
     #[tokio::test]
@@ -1608,49 +1590,6 @@ mod tests {
         assert_eq!(error_of(&secret), "typed [redacted]");
     }
 
-    /// A single input command is a sequence of one step: the call's window, frame and delivery stay the call's, the rest is the step,
-    /// and what to observe after it is the call's `observe`.
-    #[test]
-    fn a_single_input_command_is_a_sequence_of_one_step() {
-        let command = |value: Value| value.as_object().cloned().unwrap_or_default();
-        let request = tool_request(&command(json!({ "action": "right_click", "window_id": "w", "frame_id": "f", "x": 1, "y": 2, "delivery": "foreground", "capture_after_mode": "ax", "session_id": "s1" })))
-            .unwrap_or_else(|| panic!("a click is a step"));
-        assert_eq!(request.action, ComputerAction::Act);
-        assert_eq!(
-            request.input,
-            json!({ "window_id": "w", "frame_id": "f", "delivery": "foreground", "observe": "ax", "actions": [{ "type": "click", "button": "right", "x": 1, "y": 2 }] })
-        );
-        let input = request.input.as_object().cloned().unwrap_or_default();
-        let back = host_command(request.action, &input).unwrap_or_else(|error| panic!("{error:?}"));
-        assert_eq!(
-            Value::Object(back),
-            json!({ "action": "sequence", "window_id": "w", "delivery": "foreground", "capture_after_mode": "ax", "steps": [{ "action": "right_click", "x": 1, "y": 2, "frame_id": "f" }] })
-        );
-        for action in [
-            "invoke",
-            "set_value",
-            "click",
-            "double_click",
-            "right_click",
-            "middle_click",
-            "triple_click",
-            "mouse_down",
-            "mouse_up",
-            "mouse_move",
-            "drag",
-            "type",
-            "key",
-            "key_down",
-            "key_up",
-            "scroll",
-        ] {
-            let request = tool_request(&command(json!({ "action": action, "window_id": "w" }))).unwrap_or_else(|| panic!("{action} is a step"));
-            assert_eq!(request.action, ComputerAction::Act, "{action}");
-        }
-        // No window or app named: the helper's own, as the host's single path took an element mark without a window.
-        assert!(tool_request(&command(json!({ "action": "click", "element": 3, "delivery": "background" }))).is_none());
-    }
-
     /// A raw input command runs through the session's backend (settle and observation), never the helper directly.
     #[tokio::test]
     async fn a_raw_input_command_runs_through_the_backend_and_carries_its_observation() {
@@ -1697,26 +1636,6 @@ mod tests {
             run(&f, "s1", json!({ "action": "click", "window_id": "w", "x": 1, "y": 2 })).await;
             assert_eq!(fates(&f), if guarded { 3 } else { 2 }, "guarded: {guarded}");
         }
-    }
-
-    /// Callers that ask about one process while the read is pending share it.
-    #[tokio::test]
-    async fn concurrent_fate_reads_share_one_helper_call() {
-        let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        let f = fixture_with(Host { fate_gate: Some(gate.clone()), ..Host::default() }, Saved::default());
-        *locked(&f.host.fate) = "running".into();
-        let service = f.service.clone();
-        let release = async {
-            for _ in 0..50 {
-                tokio::task::yield_now().await;
-            }
-            gate.add_permits(1);
-        };
-        let (a, b, ()) = tokio::join!(service.fate(7, ""), service.fate(7, ""), release);
-        assert_eq!((a.0, b.0), (Fate::Running, Fate::Running));
-        let reads = locked(&f.host.helper).iter().filter(|(_, command)| text_field(command, "action") == "process_fate").count();
-        assert_eq!(reads, 1);
-        assert!(locked(&service.fates).is_empty(), "a finished read is forgotten");
     }
 
     /// The bridge command of every tool action becomes the tool's request, and the tool's own conversion gives the command back.

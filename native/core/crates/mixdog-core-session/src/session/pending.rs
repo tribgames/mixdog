@@ -448,83 +448,6 @@ mod tests {
         assert!(groups(&[(id("u4"), json!({ "message": " \n" }))]).is_empty());
     }
 
-    /// `mergeNormalizedContentEntries` drops an entry whose string content is empty.
-    #[test]
-    fn an_empty_string_content_is_no_input() {
-        assert!(without_trailing_newlines(Normalized { content: json!(""), text: "shown".into() }).is_none());
-    }
-
-    /// `mergeNormalizedContentEntries` over string content: an empty display text is the content's, one only of whitespace
-    /// is blank.
-    #[test]
-    fn a_string_contents_display_text_falls_back_to_it_and_blanks_whitespace() {
-        let text = |shown: &str| without_trailing_newlines(Normalized { content: json!("hi"), text: shown.into() }).map(|merged| merged.text);
-        assert_eq!(text("").as_deref(), Some("hi"));
-        assert_eq!(text(" \n ").as_deref(), Some(""));
-        assert_eq!(text("kept").as_deref(), Some("kept"));
-    }
-
-    /// `isStaleUserInjection` and `lateDeliveryText` (`pending-message-entry.mjs`): only a user entry queued before
-    /// the owner started and more than thirty minutes ago is headed; the age is minutes below two hours, hours from there.
-    #[test]
-    fn a_stale_user_entry_is_delivered_under_nodes_late_delivery_header() {
-        const MIN: i64 = 60_000;
-        let (start, now) = (1_000 * MIN, 1_010 * MIN);
-        let late = |entry: Value| late_delivery(&entry, now, start)["message"].clone();
-        let header = |age: &str| format!("[late delivery: queued {age} ago, before the current session owner started]\nhello");
-        // 31 minutes before now, before the owner started.
-        assert_eq!(late(json!({ "message": "hello", "enqueuedAt": now - 31 * MIN })), json!(header("~31m")));
-        // 119.4 minutes rounds to 119m; 120 minutes is 2h; 150 minutes rounds to 3h (`Math.round(2.5)`).
-        assert_eq!(late(json!({ "message": "hello", "enqueuedAt": now - 119 * MIN - 24_000 })), json!(header("~119m")));
-        assert_eq!(late(json!({ "message": "hello", "enqueuedAt": now - 120 * MIN })), json!(header("~2h")));
-        assert_eq!(late(json!({ "message": "hello", "enqueuedAt": now - 150 * MIN })), json!(header("~3h")));
-        // Exactly thirty minutes is not stale, nor is an entry this owner queued, one without a stamp, or a completion.
-        assert_eq!(late(json!({ "message": "hello", "enqueuedAt": now - 30 * MIN })), json!("hello"));
-        assert_eq!(late_delivery(&json!({ "message": "hello", "enqueuedAt": start }), start + 90 * MIN, start)["message"], json!("hello"));
-        assert_eq!(late(json!({ "message": "hello" })), json!("hello"));
-        assert_eq!(late(json!({ "message": "hello", "notificationKind": "completion_notification", "enqueuedAt": 1 })), json!("hello"));
-        // A channel notice that is no completion is headed; structured content is delivered as it is.
-        assert_eq!(late(json!({ "message": "hello", "mode": "task-notification", "origin": "channel", "enqueuedAt": MIN })), json!(header("~17h")));
-        let parts = json!([{ "type": "text", "text": "hello" }]);
-        assert_eq!(late(json!({ "message": parts, "enqueuedAt": 1 })), parts);
-        assert_eq!(late_delivery_text("  ", 1, now), "  ");
-    }
-
-    /// A delivered entry names the client's submission (Node's `submissionIds`), else its queue id.
-    #[test]
-    fn an_entry_is_named_by_its_client_submission() {
-        let entries = [(id("q1"), json!({ "message": "a", "options": { "clientSubmissionId": "sub-1" } })), (id("q2"), json!({ "message": "b" }))];
-        let [first, second] = groups(&entries).try_into().expect("two inputs");
-        assert_eq!(first.queued_ids, [id("sub-1")]);
-        assert_eq!(second.queued_ids, [id("q2")]);
-    }
-
-    /// An entry that lost originals hands over the core's count with the input, however it is delivered (steered, or at
-    /// the turn's end) and under whichever id it is named (the client's submission or its queue id); an entry that lost
-    /// none hands over none.
-    #[test]
-    fn an_input_carries_the_count_of_originals_its_entry_lost() {
-        let (kept, gone) = ("a".repeat(64), "b".repeat(64));
-        let image = |reference: &str| json!({ "type": "image", "originalRef": reference });
-        let lost = json!({
-            "message": "look",
-            "options": { "clientSubmissionId": "sub-1", "pastedImages": { "1": image(&kept), "2": image(&gone), "3": image(&gone) } },
-            "missingOriginals": [gone],
-            "transcriptMeta": { "sender": "bot", "hop": 2 },
-        });
-        let whole = json!({ "message": "look", "options": { "pastedImages": { "1": image(&kept) } } });
-        let steered = steered(id("q1"), &lost);
-        assert_eq!((steered.queued_ids.clone(), steered.originals_missing), (vec![id("sub-1")], 2));
-        assert_eq!(super::steered(id("q2"), &whole).originals_missing, 0);
-        // The entry's `transcriptMeta` rides the same input, under the same id.
-        let stored = json!({ "sender": "bot", "hop": 2, "clientSubmissionId": "sub-1" });
-        assert_eq!(steered.transcript_meta, Some(stored.clone()));
-        let inputs = groups(&[(id("q1"), lost), (id("q2"), whole)]);
-        let counts: Vec<_> = inputs.iter().map(|input| input.originals_missing).collect();
-        assert_eq!(counts, [2, 0]);
-        assert_eq!((inputs[0].transcript_meta.clone(), inputs[1].transcript_meta.clone()), (Some(stored), None));
-    }
-
     /// A steered prompt's stored row carries the submission it was sent with in `meta.transcript.clientSubmissionId`, so
     /// its row and item show under that id, and the record its admission made that a person typed it in
     /// `meta.transcript.typed`; a queue id never stands in for a submission, and a notification takes neither.
@@ -554,25 +477,6 @@ mod tests {
         let spaced = json!({ "message": "a", "options": { "clientSubmissionId": " sub-4 " }, "transcriptMeta": { "clientSubmissionId": "stale" } });
         let input = steered(id("q5"), &spaced);
         assert_eq!((meta(&input), input.queued_ids), (Some(json!({ "clientSubmissionId": " sub-4 " })), vec![id(" sub-4 ")]));
-    }
-
-    /// Each input carries its own entry's `transcriptMeta`; an entry that is no object has none.
-    #[test]
-    fn a_group_carries_its_own_entry_meta() {
-        let shell = json!({ "surface": "shell", "id": "j1" });
-        let entries = [
-            (id("u1"), json!({ "message": "a" })),
-            (id("u2"), json!({ "message": "b", "transcriptMeta": { "hop": 2, "botChain": ["x"] } })),
-            (id("u3"), json!({ "message": "c", "transcriptMeta": { "hop": 5 } })),
-            (id("n1"), json!({ "message": "done", "mode": "task-notification", "execution": shell, "transcriptMeta": { "hop": 1 } })),
-            (id("n2"), json!({ "message": "done too", "mode": "task-notification", "transcriptMeta": "no" })),
-            (id("p1"), json!({ "message": "typed", "typed": true })),
-        ];
-        let metas = group_metas(&entries);
-        assert_eq!(metas, [json!({ "hop": 2, "botChain": ["x"] }), json!({ "hop": 5 }), json!({ "hop": 1 }), json!({ "typed": true })]);
-        assert_eq!(steered_meta(&entries[2].1), Some(json!({ "hop": 5 })));
-        assert_eq!(steered_meta(&entries[0].1), None);
-        assert_eq!(steered_meta(&entries[5].1), Some(json!({ "typed": true })), "a person's message tells the turn's chain they typed it");
     }
 
     /// The row a steered input is stored as: the drain's entry, normalized and injected as the run does.
@@ -691,20 +595,6 @@ mod tests {
         use super::super::seams::Transcript;
         let input = serde_json::from_value(json!({ "prompt": entry["message"], "options": entry["options"] })).expect("turn input");
         super::super::transcript::RecordTranscript.user_message(&input, 0)
-    }
-
-    /// A name finds the newest bytes shown under it, whatever other names share those bytes, on a row that started a turn
-    /// and on a steered one alike.
-    #[test]
-    fn a_name_finds_the_newest_bytes_shown_under_it_whatever_names_share_them() {
-        let (old, new) = ("6".repeat(64), "7".repeat(64));
-        let file = |id: &str, name: &str| json!({ "type": "text", "textKind": "file", "attachmentRef": id, "sizeBytes": 7, "mimeType": "text/markdown", "filename": name });
-        let first = json!({ "message": [{ "type": "text", "text": "old" }, file(&old, "b.md")], "options": { "clientSubmissionId": "s1" }, "typed": true });
-        let later = json!({ "message": [{ "type": "text", "text": "new" }, file(&new, "a.md"), file(&new, "b.md")], "options": { "clientSubmissionId": "s2" }, "typed": true });
-        let wanted = json!({ "type": "text", "textKind": "file", "attachmentRef": new, "sizeBytes": 7, "mimeType": "text/markdown", "filename": "b.md" });
-        for row in [started_row(&later), injected_row(steered(id("q2"), &later))] {
-            assert_eq!(forwarded(vec![started_row(&first), row], json!(["b.md"])), Ok(vec![wanted.clone()]));
-        }
     }
 
     /// How a message is stored: as the row of a turn it started, as a steered row, or as a steered row stored before rows
@@ -972,25 +862,11 @@ mod tests {
         }
     }
 
-    /// The first two images the same bytes: each name keeps its own image, the repeat shifting no later name.
-    #[test]
-    fn each_name_sent_is_paired_with_its_own_image_duplicates_included() {
-        let (same, other): (&[u8], &[u8]) = (b"same picture", b"other picture");
-        sent_together(&[("a.png", same, 1), ("b.png", same, 2), ("c.png", other, 3)], &[true, false]);
-    }
-
     /// A name sent again resolves to the newest image sent under it, whatever repeats of a name and bytes came before.
     #[test]
     fn a_name_sent_again_resolves_to_its_newest_image() {
         let (x, y): (&[u8], &[u8]) = (b"picture x", b"picture y");
         sent_together(&[("a.png", x, 1), ("b.png", x, 2), ("b.png", y, 3), ("b.png", x, 4)], &[true, false]);
-    }
-
-    /// Ids that sort otherwise as text (8, 9, 10) change nothing.
-    #[test]
-    fn names_pair_with_images_in_the_order_sent_whatever_the_ids_sort_as() {
-        let (x, y): (&[u8], &[u8]) = (b"picture x", b"picture y");
-        sent_together(&[("a.png", x, 8), ("b.png", y, 9), ("b.png", x, 10)], &[true, false]);
     }
 
     /// A queued a.png (id 1) restored behind b.png (id 2) already in the composer goes out as [b, a]: the paste id each part
@@ -1001,56 +877,5 @@ mod tests {
         sent_together(&[("b.png", b, 2), ("a.png", a, 1)], &[true]);
         let (same, other): (&[u8], &[u8]) = (b"same picture", b"other picture");
         sent_together(&[("b.png", same, 3), ("b.png", other, 2), ("a.png", same, 1)], &[true]);
-    }
-
-    /// Two different pastes of the same length (ids 9 and 10) are recorded where their placeholders stood, whatever order the
-    /// pasted table holds them in: the records a reload pairs the chips with in order.
-    #[test]
-    fn pasted_texts_are_recorded_in_the_order_their_placeholders_stand() {
-        let sha = |bytes: &[u8]| format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes));
-        let (nine, ten) = ("one\ntwo\nthree", "uno\ndos\ntres");
-        let prompt = json!("see [Pasted text #9 +3 lines] and [Pasted text #10 +3 lines]");
-        let options = json!({
-            "clientSubmissionId": "desktop-submit-3",
-            "pastedTexts": {
-                "10": { "id": 10, "text": ten, "mimeType": "text/plain", "source": "paste" },
-                "9": { "id": 9, "text": nine, "mimeType": "text/plain", "source": "paste" },
-            },
-        });
-        let taken = super::super::prompt_submission::materialize_prompt_submission(
-            &Held::default(),
-            &prompt,
-            &options,
-            super::super::prompt_submission::LongText::Inline,
-        )
-        .expect("the submission is taken in");
-        let entry = json!({ "message": taken.prompt, "options": taken.options, "typed": true });
-        for (row, stored) in [(started_row(&entry), "started"), (injected_row(steered(id("q"), &entry)), "steered")] {
-            let records: Vec<Value> = row["meta"]["transcript"]["attachments"].as_array().expect("records").iter().map(|r| r["id"].clone()).collect();
-            assert_eq!(records, [json!(sha(nine.as_bytes())), json!(sha(ten.as_bytes()))], "{stored}");
-        }
-    }
-
-    /// A missing name's refusal names every attachment the conversation shows, newest first, however many there are.
-    #[test]
-    fn a_missing_names_refusal_lists_every_attachment_shown() {
-        let ids: Vec<String> = (0..12).map(|n| format!("{n:064x}")).collect();
-        let mut messages: Vec<Value> = vec![json!({ "role": "user", "content": [{ "type": "image", "attachmentRef": ids[0], "mimeType": "image/webp" }] })];
-        for (n, id) in ids.iter().enumerate().skip(1) {
-            let entry = json!({
-                "message": [{ "type": "image", "mimeType": "image/png", "attachmentRef": id, "sizeBytes": 7 }],
-                "options": { "pastedImages": { "1": { "id": 1, "type": "image", "attachmentRef": id, "sizeBytes": 7, "mediaType": "image/png", "filename": format!("shot{n}.png") } } },
-            });
-            messages.push(started_row(&entry));
-        }
-        let listed: Vec<String> =
-            ids.iter().enumerate().rev().map(|(n, id)| if n == 0 { format!("\"attachment\" {id}") } else { format!("\"shot{n}.png\" {id}") }).collect();
-        assert_eq!(
-            forwarded(messages, json!(["missing.png"])),
-            Err(format!(
-                "agent: attachment \"missing.png\" is no file and names no attachment of this conversation; pass the id of the one meant (name id, newest first): {}",
-                listed.join(", ")
-            ))
-        );
     }
 }

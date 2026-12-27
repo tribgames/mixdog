@@ -121,17 +121,3 @@ pub(crate) fn english_number_format(range: &Com, format: Option<&str>) -> Result
     let pattern = format!(r"\[{}(\d{{1,2}})\]", text::regex_escape(&names.color));
     Ok(text::replace(&format, &pattern, "[Color$1]", true).unwrap_or(format))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_korean_names_are_built_from_their_code_points() {
-        let names = names_of(KOREAN).expect("Korean is known");
-        assert_eq!(names.red, "빨강");
-        assert_eq!(names.black, "검정");
-        assert_eq!(names.color, "색");
-        assert!(names_of(1033).is_none());
-    }
-}

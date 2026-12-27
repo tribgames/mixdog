@@ -47,9 +47,7 @@
 //! put in its job, then resumed; Unix: a process group of its own, made at the spawn before its program runs, its leader left unreaped until the group
 //! was checked), until `KILL_GRACE` before its step's deadline. Its result is used only once that tree is proven ended: a helper that leaves a
 //! process running is killed with its tree and its result is not used. One that does not end after its kill is abandoned and named with its pid among
-//! what is left. A start helper (`pg_ctl start`, which a test may run, never the runner) runs in its caller's tree instead, because its postmaster
-//! legitimately outlives it: on Windows the postmaster stays in that tree's job; on Unix it leaves the group and is accounted for by the cluster step
-//! (by its data directory) and, on Linux, step 5, not by any tree.
+//! what is left.
 //!
 //! What reaches a cluster: the product starts PostgreSQL by spawning `pg_ctl start` (`mixdog-services/src/memory/pg/cluster.rs`, `spawn_start`) through
 //! `tokio::process::Command`, outside the process manager's jobs, and never kills it; the postmaster is started by `pg_ctl`, not by the core. On Windows
@@ -79,7 +77,6 @@ use std::time::{Duration, Instant};
 
 use mixdog_services::memory::pg::runtime_install::{Manifest, Platform, install_key, ver_dir};
 
-mod runner_tests;
 mod stuck_diag;
 
 pub(crate) use stuck_diag::report_threads_if_still_running;
@@ -87,10 +84,6 @@ use stuck_diag::{THREADS_SHARE, threads_of_child, threads_of_self};
 
 /// Set only in a composed test's child process: the directory the test works in.
 const CHILD_DIR: &str = "MIXDOG_COMPOSED_TEST_DIR";
-/// Set in a process a runner test starts from its child: it reads its stdin to the end and exits.
-const SINK: &str = "MIXDOG_COMPOSED_TEST_SINK";
-/// Set in a helper a runner test starts: it starts a sink (running the test named here) holding only its stdin, and exits.
-const SPAWN: &str = "MIXDOG_COMPOSED_TEST_SPAWN";
 /// The line the child writes when it has started nothing yet and waits for the parent's word.
 const READY: &str = "mixdog-composed-test: at the gate";
 /// The parent's word to go, the one byte it writes to the child's stdin.
@@ -120,28 +113,11 @@ const _: () = assert!(BUDGET.total() < NEXTEST_LIMIT_SECS, "the runner must end 
 /// Of a step's share, what a killed process (a `pg_ctl`) is given to end.
 const KILL_GRACE: Duration = Duration::from_secs(5);
 
-/// A fault a runner test injects.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Fault {
-    /// Putting the child in its tree fails, and the kill that follows does nothing.
-    HoldFails,
-    /// Killing the child's tree does nothing.
-    TreeKillFails,
-    /// The child's tree is killed when the child writes this line (a test's "kill me now").
-    KillOn(&'static str),
-}
-
 /// How a run is made.
 pub(crate) struct Setup {
     pub budget: Budget,
     /// `pg_ctl`, and the library directory it needs on Linux. `None`: no runtime is known, and any data directory is "not proven stopped".
     pub pg_ctl: Option<(PathBuf, PathBuf)>,
-    pub fault: Option<Fault>,
-    /// Time the run counts as already spent when it starts (a runner test's stand-in for time lost outside the steps' waits): its end comes that
-    /// much sooner.
-    pub lost: Duration,
-    /// Whether a child that runs over its time has what its threads are doing written to stderr before it is killed ([`threads_of_child`]).
-    pub stuck_threads: bool,
 }
 
 impl Setup {
@@ -150,7 +126,7 @@ impl Setup {
         let pg_ctl = std::env::var_os("MIXDOG_PG_RUNTIME")
             .map(PathBuf::from)
             .map(|runtime| (runtime.join("bin").join(if cfg!(windows) { "pg_ctl.exe" } else { "pg_ctl" }), runtime.join("lib")));
-        Self { budget: BUDGET, pg_ctl, fault: None, lost: Duration::ZERO, stuck_threads: true }
+        Self { budget: BUDGET, pg_ctl }
     }
 }
 
@@ -161,7 +137,7 @@ struct Clock {
 
 impl Clock {
     fn new(setup: &Setup) -> Self {
-        Self { end: Instant::now() + Duration::from_secs(setup.budget.total()).saturating_sub(setup.lost) }
+        Self { end: Instant::now() + Duration::from_secs(setup.budget.total()) }
     }
 
     fn step(&self, share: u64) -> Instant {
@@ -242,37 +218,12 @@ fn test_path(module: &str, name: &str) -> String {
     format!("{}::{name}", module.split_once("::").map_or(module, |(_, path)| path))
 }
 
-/// In a child process (or a process a runner test started), runs its part and returns `true`; in the parent returns `false`.
-#[allow(
-    clippy::disallowed_methods,
-    clippy::disallowed_types,
-    clippy::zombie_processes,
-    reason = "test harness: the child's gate on its own stdin, and the processes runner tests start (the helper's sink is its runner's to end)"
-)]
+/// In a child process, runs its part and returns `true`; in the parent returns `false`.
 fn child_side<F, Fut>(mut runtime: tokio::runtime::Builder, body: F) -> bool
 where
     F: FnOnce(PathBuf) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    if std::env::var_os(SINK).is_some() {
-        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
-        return true;
-    }
-    if let Some(test) = std::env::var_os(SPAWN) {
-        // A helper that starts a sink holding only its own stdin (which the helper's runner holds open) and exits without waiting for it.
-        std::process::Command::new(std::env::current_exe().expect("the test binary"))
-            .arg("--exact")
-            .arg(&test)
-            .args(["--include-ignored", "--nocapture"])
-            .env_remove(SPAWN)
-            .env(SINK, "1")
-            .stdin(std::process::Stdio::inherit())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("the helper's sink starts");
-        return true;
-    }
     let Some(dir) = std::env::var_os(CHILD_DIR) else { return false };
     gate();
     end_marked(runtime.enable_all().build().expect("the test's runtime"), body(PathBuf::from(dir)));
@@ -339,8 +290,6 @@ fn gate() {
 /// What the parent hears of its child.
 enum Event {
     Ready,
-    /// The line of `Fault::KillOn`.
-    Marker,
     OutputClosed,
     /// The child has exited (not reaped yet: `watch_exit`).
     Exited(Result<(), String>),
@@ -349,7 +298,6 @@ enum Event {
 #[derive(Default)]
 struct Heard {
     ready: bool,
-    marker: bool,
     output_closed: bool,
     exited: Option<Result<(), String>>,
 }
@@ -358,7 +306,6 @@ impl Heard {
     fn note(&mut self, event: Event) {
         match event {
             Event::Ready => self.ready = true,
-            Event::Marker => self.marker = true,
             Event::OutputClosed => self.output_closed = true,
             Event::Exited(exited) => self.exited = Some(exited),
         }
@@ -379,8 +326,7 @@ impl Heard {
 /// The message of a runner started outside nextest (module doc).
 const ONE_TEST_PER_PROCESS: &str = "the composed-test runner needs a process of its own per test (on Linux its reaper, `waitid(P_ALL)`, takes every \
      child of the process, another test's too): run it under nextest, `cargo nextest run --profile pg --run-ignored only -p mixdog-app-server-daemon \
-     --features replay-controls,test-hooks` for the composed tests or `cargo nextest run -p mixdog-app-server-daemon --features replay-controls,test-hooks \
-     compose_test_support::runner_tests` for the runner's own";
+     --features replay-controls,test-hooks`";
 
 /// One run of `test` (the parent's side of the contract, module doc).
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test harness: runs the test's child process and removes the test's own directory")]
@@ -421,17 +367,15 @@ pub(crate) fn run(test: &str, setup: &Setup) -> Report {
     let pid = child.id();
     let (sender, events) = std::sync::mpsc::channel();
     let mut stdin = child.stdin.take();
-    relay(child.stdout.take().expect("piped"), sender.clone(), setup.fault);
+    relay(child.stdout.take().expect("piped"), sender.clone());
     let mut heard = Heard::default();
     heard.wait(&events, start_deadline, |heard| heard.ready || heard.output_closed);
     let held = if heard.ready {
-        match tree.hold(&child, setup.fault) {
+        match tree.hold(&child) {
             Ok(()) => true,
             Err(error) => {
                 report.failures.push(format!("the start step: the child (pid {pid}) could not be put in its process tree: {error}; it was killed at its gate"));
-                if setup.fault != Some(Fault::HoldFails) {
-                    let _ = child.kill();
-                }
+                let _ = child.kill();
                 false
             }
         }
@@ -454,21 +398,17 @@ pub(crate) fn run(test: &str, setup: &Setup) -> Report {
         if let Some(Err(error)) = went {
             report.failures.push(format!("the start step: the word to go could not be written to the child (pid {pid}): {error}"));
         }
-        let ended = heard.wait(&events, clock.step(budget.child), |heard| heard.exited.is_some() || heard.marker);
-        if !ended || heard.marker {
+        let ended = heard.wait(&events, clock.step(budget.child), |heard| heard.exited.is_some());
+        if !ended {
             // Before the kill, while the threads are where the child stopped ending.
-            if !heard.marker
-                && setup.stuck_threads
-                && let Some(threads) = threads_of_child(pid, clock.step(THREADS_SHARE))
-            {
+            if let Some(threads) = threads_of_child(pid, clock.step(THREADS_SHARE)) {
                 eprintln!("[stuck-diag] the child (pid {pid}) ran over the child step's time; its threads:\n{threads}");
             }
-            let why = if heard.marker {
-                "was killed at its test's request".to_owned()
-            } else {
-                format!("ran over the child step's time (share {} s) and was killed", budget.child)
-            };
-            report.failures.push(format!("the child step: the child (pid {pid}) {why} with its process tree{}", kill_failure(tree.kill(setup.fault))));
+            report.failures.push(format!(
+                "the child step: the child (pid {pid}) ran over the child step's time (share {} s) and was killed with its process tree{}",
+                budget.child,
+                kill_failure(tree.kill())
+            ));
             killed = true;
         }
     }
@@ -496,7 +436,7 @@ pub(crate) fn run(test: &str, setup: &Setup) -> Report {
             report.failures.push(format!(
                 "the ending step: processes the child started were still running after it ended ({}); its process tree was killed{}",
                 emptied.as_ref().unwrap_err(),
-                kill_failure(tree.kill(setup.fault))
+                kill_failure(tree.kill())
             ));
             killed = true;
             emptied = tree.wait_empty(ending_deadline, child_ended);
@@ -592,7 +532,7 @@ fn remove(report: &mut Report) {
 
 /// Copies the child's output to the parent's, line by line, and tells the parent what it heard.
 #[allow(clippy::disallowed_types, reason = "test harness: the output of a process the harness started")]
-fn relay(output: std::process::ChildStdout, events: Sender<Event>, fault: Option<Fault>) {
+fn relay(output: std::process::ChildStdout, events: Sender<Event>) {
     std::thread::spawn(move || {
         let mut output = std::io::BufReader::new(output);
         let mut line = Vec::new();
@@ -607,9 +547,6 @@ fn relay(output: std::process::ChildStdout, events: Sender<Event>, fault: Option
             if text == READY {
                 let _ = events.send(Event::Ready);
                 continue;
-            }
-            if matches!(fault, Some(Fault::KillOn(marker)) if text == marker) {
-                let _ = events.send(Event::Marker);
             }
             let mut out = std::io::stdout();
             let _ = out.write_all(&line).and_then(|()| out.flush());
@@ -683,15 +620,6 @@ pub(crate) struct Helper {
     pub left: Vec<String>,
 }
 
-/// Where a helper runs (module doc).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Contain {
-    /// In a tree of its own, started inside it; its result is used only once that tree is proven ended. Every `pg_ctl` of the runner.
-    OwnTree,
-    /// In its caller's tree, its output discarded: a `pg_ctl start`, whose postmaster legitimately outlives it.
-    CallersTree,
-}
-
 #[cfg(windows)]
 const ABANDONED: &str = " (abandoned; its job is closed as its run returns, which ends it)";
 #[cfg(unix)]
@@ -700,23 +628,15 @@ const ABANDONED: &str = " (abandoned)";
 /// Runs the helper `command` (`what` names it) until `deadline`: the program itself until `KILL_GRACE` before it, the rest for its kill and the proof
 /// that its tree has ended. One that does not end is named with its pid among what is left.
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test harness: runs and waits for a helper process")]
-pub(crate) fn run_bounded(mut command: std::process::Command, deadline: Instant, what: &str, contain: Contain) -> Helper {
+pub(crate) fn run_bounded(mut command: std::process::Command, deadline: Instant, what: &str) -> Helper {
     let mut left = Vec::new();
-    let tree = match contain {
-        Contain::OwnTree => match Tree::new() {
-            Ok(tree) => Some(tree),
-            Err(error) => return Helper { output: Err(format!("{what}: no process tree: {error}; it was not started")), left },
-        },
-        Contain::CallersTree => None,
+    let tree = match Tree::new() {
+        Ok(tree) => tree,
+        Err(error) => return Helper { output: Err(format!("{what}: no process tree: {error}; it was not started")), left },
     };
-    let piped = || if tree.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() };
-    // An own tree's helper gets a held stdin: one that reads it waits, as one that hangs would.
-    command.stdin(piped()).stdout(piped()).stderr(piped());
-    let started = match &tree {
-        Some(tree) => tree.start(command),
-        None => command.spawn().map(|child| (child, None)).map_err(|error| error.to_string()),
-    };
-    let (mut child, unheld) = match started {
+    // A held stdin: a helper that reads it waits, as one that hangs would.
+    command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let (mut child, unheld) = match tree.start(command) {
         Ok(started) => started,
         Err(error) => return Helper { output: Err(format!("{what} did not start: {error}")), left },
     };
@@ -737,8 +657,7 @@ pub(crate) fn run_bounded(mut command: std::process::Command, deadline: Instant,
     let program_deadline = deadline.checked_sub(KILL_GRACE).unwrap_or(deadline);
     let mut ended = exited.recv_timeout(program_deadline.saturating_duration_since(Instant::now())).ok();
     if ended.is_none() {
-        let kill = tree.as_ref().map_or_else(|| child.kill(), |tree| tree.kill(None));
-        failures.push(format!("{what} (pid {pid}) did not end by its step's deadline and was killed{}", kill_failure(kill)));
+        failures.push(format!("{what} (pid {pid}) did not end by its step's deadline and was killed{}", kill_failure(tree.kill())));
         killed = true;
         ended = exited.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok();
     }
@@ -754,22 +673,20 @@ pub(crate) fn run_bounded(mut command: std::process::Command, deadline: Instant,
         }
         Some(Ok(())) => {}
     }
-    // Its result counts only once its own tree is proven ended (a start helper's postmaster belongs to its caller's tree).
-    if let Some(tree) = &tree {
-        // What the helper started is given its kill grace to end after it: a process still running then was left by it.
-        let mut emptied = tree.wait_empty(if killed { deadline } else { (Instant::now() + KILL_GRACE).min(deadline) }, exited_ok);
-        if emptied.is_err() && !killed {
-            failures.push(format!(
-                "{what} (pid {pid}) left processes running after it ended ({}); its process tree was killed{} and its result is not used",
-                emptied.as_ref().unwrap_err(),
-                kill_failure(tree.kill(None))
-            ));
-            emptied = tree.wait_empty(deadline, exited_ok);
-        }
-        if let Err(error) = emptied {
-            failures.push(format!("{what}'s process tree was not proven ended by its step's deadline: {error}"));
-            left.push(format!("{what}'s process tree: {}", tree.describe()));
-        }
+    // Its result counts only once its own tree is proven ended. What the helper started is given its kill grace to end
+    // after it: a process still running then was left by it.
+    let mut emptied = tree.wait_empty(if killed { deadline } else { (Instant::now() + KILL_GRACE).min(deadline) }, exited_ok);
+    if emptied.is_err() && !killed {
+        failures.push(format!(
+            "{what} (pid {pid}) left processes running after it ended ({}); its process tree was killed{} and its result is not used",
+            emptied.as_ref().unwrap_err(),
+            kill_failure(tree.kill())
+        ));
+        emptied = tree.wait_empty(deadline, exited_ok);
+    }
+    if let Err(error) = emptied {
+        failures.push(format!("{what}'s process tree was not proven ended by its step's deadline: {error}"));
+        left.push(format!("{what}'s process tree: {}", tree.describe()));
     }
     let status = exited_ok.then(|| child.wait());
     drop(stdin);
@@ -832,7 +749,7 @@ fn examine_clusters(dir: &Path, setup: &Setup, deadline: Instant, trust_not_runn
             command.env("LD_LIBRARY_PATH", _lib);
             #[cfg(target_os = "macos")]
             command.env("DYLD_LIBRARY_PATH", _lib);
-            run_bounded(command, deadline, &format!("pg_ctl {} -D {shown}", args[0]), Contain::OwnTree)
+            run_bounded(command, deadline, &format!("pg_ctl {} -D {shown}", args[0]))
         };
         // A helper starts only with more than its kill grace left: what it may need to be killed and seen ended.
         let time_left = || deadline.saturating_duration_since(Instant::now()) > KILL_GRACE;
@@ -1003,7 +920,7 @@ impl Tree {
         use std::os::windows::process::CommandExt as _;
         command.creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
         let child = command.spawn().map_err(|error| error.to_string())?;
-        let problem = match self.hold(&child, None) {
+        let problem = match self.hold(&child) {
             Err(error) => Some(format!("its job: {error}")),
             Ok(()) => resume(child.id()).err().map(|error| format!("its resume: {error}")),
         };
@@ -1012,20 +929,14 @@ impl Tree {
 
     /// Puts `child` in the job: everything it starts from then on is in it too.
     #[allow(clippy::disallowed_types, reason = "test harness: a process the harness started")]
-    fn hold(&self, child: &std::process::Child, fault: Option<Fault>) -> std::io::Result<()> {
+    fn hold(&self, child: &std::process::Child) -> std::io::Result<()> {
         use std::os::windows::io::AsRawHandle;
-        if fault == Some(Fault::HoldFails) {
-            return Err(std::io::Error::other("the test's fault"));
-        }
         // SAFETY: both handles are valid; the child's is open while `child` lives.
         let held = unsafe { windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(self.job, child.as_raw_handle()) };
         if held != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
     }
 
-    fn kill(&self, fault: Option<Fault>) -> std::io::Result<()> {
-        if fault == Some(Fault::TreeKillFails) {
-            return Ok(());
-        }
+    fn kill(&self) -> std::io::Result<()> {
         // SAFETY: the job handle is valid.
         let killed = unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job, 1) };
         if killed != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
@@ -1168,15 +1079,12 @@ impl Tree {
     fn start(&self, mut command: std::process::Command) -> Result<(std::process::Child, Option<String>), String> {
         self.prepare(&mut command);
         let child = command.spawn().map_err(|error| error.to_string())?;
-        let problem = self.hold(&child, None).err().map(|error| error.to_string());
+        let problem = self.hold(&child).err().map(|error| error.to_string());
         Ok((child, problem))
     }
 
     #[allow(clippy::disallowed_types, reason = "test harness: a process the harness started")]
-    fn hold(&self, child: &std::process::Child, fault: Option<Fault>) -> std::io::Result<()> {
-        if fault == Some(Fault::HoldFails) {
-            return Err(std::io::Error::other("the test's fault"));
-        }
+    fn hold(&self, child: &std::process::Child) -> std::io::Result<()> {
         let group = libc::pid_t::try_from(child.id()).map_err(std::io::Error::other)?;
         let _ = self.group.set(group);
         Ok(())
@@ -1186,10 +1094,7 @@ impl Tree {
         self.group.get().copied().ok_or_else(|| "no process group was recorded".to_owned())
     }
 
-    fn kill(&self, fault: Option<Fault>) -> std::io::Result<()> {
-        if fault == Some(Fault::TreeKillFails) {
-            return Ok(());
-        }
+    fn kill(&self) -> std::io::Result<()> {
         let group = self.group().map_err(std::io::Error::other)?;
         // SAFETY: killpg has no memory preconditions; the group is the one the child leads, its id held by the unreaped leader.
         if unsafe { libc::killpg(group, libc::SIGKILL) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }

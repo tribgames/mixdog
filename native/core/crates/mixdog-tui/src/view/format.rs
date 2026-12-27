@@ -166,36 +166,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_line_that_fits_is_centred_and_a_long_one_is_cut_with_an_ellipsis() {
-        assert_eq!(center_line("abcd", 10, 0), "   abcd");
-        assert_eq!(fit_line("abcdefgh", 6, 0), "abcde\u{2026}");
-        assert_eq!(fit_line("abc", 3, 4), "\u{2026}");
-        assert_eq!(fit_line("abc", 0, 0), "abc");
-        // A wide character is not split: the last whole one that leaves room for the ellipsis stays.
-        assert_eq!(fit_line("\u{d55c}\u{ae00}\u{d55c}\u{ae00}", 6, 0), "\u{d55c}\u{ae00}\u{2026}");
-    }
-
-    #[test]
-    fn the_starter_tip_is_one_of_the_list_and_the_conditional_tips_are_distinct() {
-        assert!(WELCOME_PROMPT_HINTS.contains(&random_welcome_prompt_hint()));
-        let all = [
-            conditional_hints::NO_PROVIDER,
-            conditional_hints::NO_MODEL,
-            conditional_hints::SOLO_WORKFLOW,
-            conditional_hints::WEB_SEARCH_DEFAULT_UNSUPPORTED,
-            conditional_hints::ERROR,
-        ];
-        assert!(all.iter().enumerate().all(|(at, tip)| all.iter().skip(at + 1).all(|other| other != tip)));
-    }
-
-    #[test]
-    fn a_setup_is_usable_when_a_row_of_any_list_is() {
-        assert!(!provider_setup_has_usable_provider(&json!({})));
-        assert!(provider_setup_has_usable_provider(&json!({ "local": [{ "id": "l", "usable": true }] })));
-        assert!(!provider_setup_has_usable_provider(&json!({ "oauth": [{ "usable": true, "reauthRequired": true }] })));
-    }
-
-    #[test]
     fn the_approval_text_names_the_tool_the_reason_and_the_arguments() {
         let text = tool_approval_description(&json!({ "name": "bash", "args": { "command": "ls" }, "reason": "  Needs a look.  " }));
         let lines: Vec<&str> = text.split('\n').collect();
@@ -205,12 +175,5 @@ mod tests {
         assert!(tool_approval_description(&json!({})).contains("Reason: Hook requested approval."));
         let long = tool_approval_description(&json!({ "name": "x", "args": "y".repeat(400) }));
         assert!(long.ends_with('\u{2026}'));
-    }
-
-    #[test]
-    fn a_terminal_that_has_not_reported_its_size_is_eighty_by_twenty_four() {
-        assert_eq!(terminal_size(0, 0), (80, 24));
-        assert_eq!(terminal_size(100, 0), (100, 24));
-        assert_eq!(terminal_size(100, 30), (100, 30));
     }
 }

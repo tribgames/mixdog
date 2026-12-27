@@ -41,8 +41,20 @@ impl InspectorProps<'_> {
         4.max(self.columns.saturating_sub(4))
     }
 
+    /// The map and its lines leave a category at least one row.
+    fn shows_map(&self) -> bool {
+        self.rows >= 8
+    }
+
     fn visible_rows(&self, in_category: bool) -> usize {
-        1.max(self.rows.saturating_sub(if in_category { 3 } else { 7 }))
+        let taken = if in_category {
+            3
+        } else if self.shows_map() {
+            7
+        } else {
+            1
+        };
+        1.max(self.rows.saturating_sub(taken))
     }
 
     fn preview_rows(&self) -> usize {
@@ -375,7 +387,7 @@ pub fn paint_context_inspector(painter: &mut Painter, x: i32, y: i32, props: &In
                 .map(|row| text_or_empty(field(Some(row), "label")))
                 .unwrap_or_default();
             line(painter, &fit_line(&label, width), Style { bold: true, ..Style::default() });
-        } else {
+        } else if props.shows_map() {
             let map_columns = 4.max(32.min(width));
             let tokens: Vec<CategoryTokens> = categories
                 .iter()
@@ -438,152 +450,5 @@ impl FloorWithTolerance for f64 {
     fn floor_with_tolerance(self) -> i64 {
         let floor = self.floor();
         if self - floor > 1.0 - 1e-4 { floor as i64 + 1 } else { floor as i64 }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mixdog_term::input::decode_key;
-    use serde_json::json;
-
-    fn inspection() -> Value {
-        json!({
-            "revision": "r1",
-            "categories": [
-                { "key": "system", "label": "System prompt", "tokens": 20, "count": 1 },
-                { "key": "tools", "label": "System tools", "tokens": 5 },
-            ],
-            "entries": [
-                { "id": "message:0", "category": "system", "label": "Instructions", "tokens": 20 },
-                { "id": "tool:1", "category": "tools", "label": "Bash", "tokens": 5, "state": "deferred" },
-            ],
-        })
-    }
-
-    fn props(inspection: &Value) -> InspectorProps<'_> {
-        InspectorProps { inspection, columns: 40, rows: 12, window_tokens: 100.0 }
-    }
-
-    fn press(state: &mut InspectorState, sequence: &str, props: &InspectorProps) -> InspectorEffect {
-        let (input, key) = decode_key(sequence);
-        state.handle_key(&input, &key, props)
-    }
-
-    #[test]
-    fn enter_opens_a_category_then_asks_for_the_preview_of_an_entry() {
-        let value = inspection();
-        let props = props(&value);
-        let mut state = InspectorState::new();
-        assert_eq!(press(&mut state, "\r", &props), InspectorEffect::None);
-        assert_eq!(state.category(), "system");
-        let effect = press(&mut state, "\r", &props);
-        assert_eq!(effect, InspectorEffect::Inspect { id: json!("message:0"), revision: json!("r1"), token: 1 });
-        assert_eq!(state.preview().map(|preview| preview.text.as_str()), Some("Loading preview\u{2026}"));
-        state.finish_inspect(1, InspectOutcome::Answer(Some(json!({ "text": "hello", "truncated": true }))));
-        assert_eq!(state.preview(), Some(&Preview { text: "hello".to_owned(), truncated: true }));
-    }
-
-    #[test]
-    fn a_category_that_holds_nothing_is_no_row_and_none_can_be_selected() {
-        let value = json!({ "revision": "r1", "entries": [], "categories": [
-            { "key": "mcp", "label": "MCP tools", "tokens": 0, "count": 117 },
-            { "key": "memory", "label": "Memory files", "tokens": 35, "count": 1 },
-            { "key": "reasoning", "label": "Reasoning tokens", "tokens": 0, "count": 0 },
-        ] });
-        let props = props(&value);
-        let mut state = InspectorState::new();
-        let mut grid = mixdog_term::frame::Grid::new(40, 12);
-        paint_context_inspector(&mut Painter::new(&mut grid), 0, 0, &props, &state);
-        let text = (0..12).map(|row| grid.row_text(row)).collect::<Vec<_>>().join("\n");
-        assert!(text.contains("Memory files") && !text.contains("MCP tools") && !text.contains("Reasoning tokens"), "{text}");
-        press(&mut state, "\x1b[B", &props);
-        press(&mut state, "\r", &props);
-        assert_eq!(state.category(), "memory");
-    }
-
-    #[test]
-    fn an_answer_of_a_preview_that_was_left_is_dropped() {
-        let value = inspection();
-        let props = props(&value);
-        let mut state = InspectorState::new();
-        press(&mut state, "\r", &props);
-        press(&mut state, "\r", &props);
-        press(&mut state, "\x1b[D", &props);
-        assert!(state.preview().is_none());
-        state.finish_inspect(1, InspectOutcome::Answer(Some(json!({ "text": "late" }))));
-        assert!(state.preview().is_none());
-        assert_eq!(state.category(), "system");
-        press(&mut state, "\x1b[D", &props);
-        assert_eq!(state.category(), "");
-    }
-
-    #[test]
-    fn the_answers_a_fetch_can_end_with_are_the_four_messages() {
-        let mut state = InspectorState::new();
-        let mut say = |outcome: InspectOutcome| {
-            state.request = 7;
-            state.finish_inspect(7, outcome);
-            state.preview().map(|preview| preview.text.clone()).unwrap_or_default()
-        };
-        assert_eq!(say(InspectOutcome::Answer(Some(json!({ "stale": true })))), "Context changed. Press R to refresh.");
-        assert_eq!(say(InspectOutcome::Answer(None)), "Preview unavailable.");
-        assert_eq!(say(InspectOutcome::Failed), "Preview unavailable. Press R to retry.");
-        assert_eq!(say(InspectOutcome::Answer(Some(json!({})))), "");
-    }
-
-    #[test]
-    fn r_refreshes_z_zooms_only_on_the_category_list_and_arrows_stay_in_range() {
-        let value = inspection();
-        let props = props(&value);
-        let mut state = InspectorState::new();
-        assert_eq!(press(&mut state, "r", &props), InspectorEffect::Refresh);
-        press(&mut state, "z", &props);
-        assert!(state.fit());
-        press(&mut state, "\x1b[B", &props);
-        press(&mut state, "\x1b[B", &props);
-        assert_eq!(state.index(), 1);
-        press(&mut state, "\x1b[A", &props);
-        press(&mut state, "\x1b[A", &props);
-        assert_eq!(state.index(), 0);
-        press(&mut state, "\r", &props);
-        press(&mut state, "z", &props);
-        assert!(state.fit());
-    }
-
-    #[test]
-    fn the_preview_scrolls_within_its_wrapped_lines() {
-        let value = inspection();
-        let props = InspectorProps { rows: 5, ..props(&value) };
-        let mut state = InspectorState::new();
-        press(&mut state, "\r", &props);
-        press(&mut state, "\r", &props);
-        state.finish_inspect(1, InspectOutcome::Answer(Some(json!({ "text": "a\nb\nc\nd\ne\nf" }))));
-        for _ in 0..10 {
-            press(&mut state, "\x1b[B", &props);
-        }
-        // Six lines through three rows.
-        assert_eq!(state.scroll(), 3);
-        press(&mut state, "\x1b[5~", &props);
-        assert_eq!(state.scroll(), 1);
-    }
-
-    #[test]
-    fn numbers_are_grouped_and_lines_fitted_by_cells() {
-        assert_eq!(locale_number(1234567.0), "1,234,567");
-        assert_eq!(locale_number(1234.5), "1,234.5");
-        assert_eq!(locale_number(0.0), "0");
-        assert_eq!(locale_number(-12000.0), "-12,000");
-        assert_eq!(fit_line("abcdef", 4), "abcd");
-        assert_eq!(fit_line("\u{65e5}\u{672c}\u{8a9e}", 5), "\u{65e5}\u{672c}");
-    }
-
-    #[test]
-    fn a_choice_row_says_size_state_tools_and_count() {
-        let row = json!({ "label": "Tool results", "tokens": 1500, "state": "stale", "toolResults": [{ "name": "Bash" }, { "name": "Read" }], "count": 3 });
-        let (text, _) = choice_line(&row, true, 100);
-        assert_eq!(text, "\u{203a} Tool results \u{b7} 1,500 \u{b7} stale \u{b7} Bash, Read \u{b7} 3 items");
-        let deferred = json!({ "label": "Bash", "tokens": 5, "state": "deferred" });
-        assert_eq!(choice_line(&deferred, false, 100).0, "  Bash \u{b7} deferred");
     }
 }

@@ -28,8 +28,8 @@ pub mod context_refresh;
 pub mod doctor;
 pub mod usage;
 
-/// The context panel the surface holds (`{ kind: 'context', title, detail, rows }`; its `onInspect` is
-/// [`context::inspect_preview`] and its `onRefresh` is [`context::open_context_panel`]).
+/// The context panel the surface holds (`{ kind: 'context', title, detail, rows }`; its `onRefresh` is
+/// [`context::open_context_panel`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextPanel {
     pub title: String,

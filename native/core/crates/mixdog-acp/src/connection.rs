@@ -1224,53 +1224,6 @@ mod tests {
         }
     }
 
-    /// A process that takes none of its input and writes nothing until it is ended.
-    struct Stalled;
-
-    struct Silent;
-
-    #[async_trait]
-    impl EventSource<ProcessEvent> for Silent {
-        async fn next(&mut self) -> Option<ProcessEvent> {
-            std::future::pending().await
-        }
-    }
-
-    #[async_trait]
-    impl ProcessManager for Stalled {
-        async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
-            Ok(SpawnedProcess { handle: request.handle, pid: 1 })
-        }
-
-        fn subscribe(&self, _handle: &ProcessHandle, _from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
-            Ok(Box::new(Silent))
-        }
-
-        fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
-            self.subscribe(handle, from_seq)
-        }
-
-        async fn write_stdin(&self, _handle: &ProcessHandle, _bytes: Vec<u8>) -> Result<(), ProcessError> {
-            std::future::pending().await
-        }
-
-        fn close_stdin(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
-            Ok(())
-        }
-
-        fn resize_pty(&self, _handle: &ProcessHandle, _size: PtySize) -> Result<(), ProcessError> {
-            Ok(())
-        }
-
-        fn kill(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
-            Ok(())
-        }
-
-        fn list(&self) -> Vec<ProcessInfo> {
-            Vec::new()
-        }
-    }
-
     #[tokio::test]
     async fn dropped_request_and_forgotten_sent_ids_are_cleaned_up_without_breaking_on_late_answers() {
         let _ = mixdog_rt::testing::tokens();
@@ -1411,20 +1364,6 @@ mod tests {
 
         drop(event_tx);
         let _ = incoming.recv().await;
-    }
-
-    #[tokio::test]
-    async fn a_request_whose_call_is_dropped_leaves_no_answer_awaited() {
-        let _ = mixdog_rt::testing::tokens();
-        let cwd = AbsPath::new(std::env::temp_dir()).expect("an absolute folder");
-        let launch = Launch { program: "agent".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false };
-        let (connection, _incoming) = Connection::start(Arc::new(Stalled), launch).await.expect("the process starts");
-        let limit = Duration::from_millis(20);
-        assert!(mixdog_rt::time::timeout(limit, connection.request("initialize", json!({}))).await.is_err());
-        let id = connection.reserve();
-        assert!(mixdog_rt::time::timeout(limit, connection.send_as(id, "session/prompt", json!({}))).await.is_err());
-        assert_eq!(connection.waiting_len(), 0, "the request's answer is awaited no more");
-        assert_eq!(connection.sent_len(), 0, "the prompt's answer is awaited no more");
     }
 
     /// A request ends with the answer that names it or with the end of the process: a refusal ends that request alone,

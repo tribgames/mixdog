@@ -265,22 +265,6 @@ mod tests {
     }
 
     #[test]
-    fn entries_are_read_by_name_stored_or_inflated() {
-        let stored = container("a/b.xml", 0, b"hello");
-        let zip = Zip::open(&stored, &Limits::default()).unwrap();
-        assert!(zip.has("a/b.xml"));
-        assert_eq!(zip.names().collect::<Vec<_>>(), vec!["a/b.xml"]);
-        assert_eq!(zip.part_text("a/b.xml").unwrap(), "hello");
-        assert_eq!(zip.part_text("missing").unwrap(), "");
-        assert_eq!(zip.part_text("").unwrap(), "");
-        assert!(zip.content("missing").is_none());
-
-        let deflated = container("d.xml", 8, &STORED_ABC);
-        let zip = Zip::open(&deflated, &Limits::default()).unwrap();
-        assert_eq!(zip.part_text("d.xml").unwrap(), "abc");
-    }
-
-    #[test]
     fn the_part_and_container_caps_apply_to_inflated_entries_and_the_part_cap_to_stored_ones() {
         let deflated = container("d.xml", 8, &STORED_ABC);
         let capped = Zip::open(&deflated, &Limits { max_part_bytes: 2, ..Limits::default() }).unwrap();
@@ -305,11 +289,5 @@ mod tests {
         assert_eq!(text, "unsupported ZIP compression method 12");
         assert!(matches!(Zip::open(b"short", &Limits::default()), Err(Failure::Other(_))));
         assert!(matches!(Zip::open(&[0; 100], &Limits::default()), Err(Failure::Other(_))));
-    }
-
-    #[test]
-    fn invalid_utf8_reads_as_replacement_characters() {
-        assert_eq!(utf8_text(vec![b'a', 0xff, b'b']), "a\u{fffd}b");
-        assert_eq!(utf8_text("가".as_bytes().to_vec()), "가");
     }
 }

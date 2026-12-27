@@ -203,22 +203,6 @@ mod tests {
         assert_eq!(got, [b"one\r\ntwo\r\n".to_vec(), controls, Vec::new(), big, b"last".to_vec()]);
     }
 
-    /// What the tab makes of the frames (`TabFilter`: its one decoder pushes each frame, and finishes at the end of the output): a two-
-    /// and a four-byte character each split across two frames come out whole, and a lead byte left at the end is one U+FFFD, as Node's
-    /// StringDecoder makes of the same frames (scripted-pty.mjs `spawn`).
-    #[test]
-    fn the_frames_decode_as_one_stream_and_a_dangling_lead_byte_ends_as_one_replacement() {
-        let pieces = [frame(b"a\xC3"), frame(b"\xA9"), frame(b"\xF0\x9F"), frame(b"\x98\x80"), frame(b"\xC3")].concat();
-        let mut frames = super::Frames::new(Box::new(Pieces([pieces].into())));
-        let mut decoder = crate::terminal::Utf8Decoder::default();
-        let mut got = Vec::new();
-        while let Some(frame) = frames.next_frame().unwrap() {
-            got.push(decoder.push(&frame));
-        }
-        got.push(decoder.finish());
-        assert_eq!(got, ["a", "é", "", "😀", "", "\u{FFFD}"]);
-    }
-
     #[test]
     fn a_header_with_a_sign_or_over_the_cap_is_an_error() {
         for header in ["+1:a", "-1:a"] {

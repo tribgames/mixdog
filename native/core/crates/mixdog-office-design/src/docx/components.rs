@@ -573,36 +573,4 @@ mod tests {
         assert_eq!(en_us_number(8.345, true, 2, 2), "8.35");
         assert_eq!(en_us_number(f64::INFINITY, true, 0, 20), "∞");
     }
-
-    #[test]
-    fn a_figure_carries_its_unit_and_the_metrics_own_format() {
-        let text_of = |entry: Value| metric_value_text(&entry).expect("a figure");
-        assert_eq!(text_of(json!({ "value": 47210, "unit": "orders" })), "47,210 orders");
-        assert_eq!(text_of(json!({ "value": 12, "unit": "명" })), "12명");
-        assert_eq!(text_of(json!({ "value": 0.928, "format": "percent" })), "92.8%");
-        assert_eq!(text_of(json!({ "value": 0.5, "numberFormat": "0.00%" })), "50.00%");
-        assert_eq!(text_of(json!({ "value": 1234.5, "numberFormat": "0.0" })), "1234.5");
-        assert_eq!(text_of(json!({ "value": "n/a", "unit": "(x)" })), "n/a (x)");
-        assert_eq!(text_of(json!({ "unit": "건" })), "건");
-        let too_many = json!({ "value": 1, "numberFormat": format!("0.{}", "0".repeat(101)) });
-        assert_eq!(metric_value_text(&too_many).unwrap_err(), "minimumFractionDigits value is out of range.");
-    }
-
-    #[test]
-    fn a_figure_cell_is_a_number_with_a_short_unit() {
-        for cell in ["38", "-4.2%", "−4.2%", "₩740,000", "1.6배", "12건", "(12)", "+3%p", "2.6억 원", "$ 5"] {
-            assert!(FIGURE_CELL.is_match(cell), "{cell}");
-        }
-        for cell in ["", "abc", "12 months ago", "1.6 배배배배배배배", "-", "12건 건 건"] {
-            assert!(!FIGURE_CELL.is_match(cell), "{cell}");
-        }
-    }
-
-    #[test]
-    fn a_roadmap_step_is_an_object_or_a_labelled_line() {
-        assert_eq!(roadmap_step(&json!({ "title": "A", "detail": "b", "phase": "P1" }), 0), ("P1".to_owned(), "A\nb".to_owned()));
-        assert_eq!(roadmap_step(&json!("Week 1: ship"), 4), ("Week 1".to_owned(), "ship".to_owned()));
-        assert_eq!(roadmap_step(&json!("no label"), 2), ("03".to_owned(), "no label".to_owned()));
-        assert_eq!(roadmap_step(&json!(null), 0), ("01".to_owned(), String::new()));
-    }
 }

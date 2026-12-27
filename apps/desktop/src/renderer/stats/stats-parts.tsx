@@ -20,6 +20,8 @@ import { makerMark, type Move, statsInk, statsModelName } from './stats-figures'
 
 export interface StatsLayout {
   phone: boolean;
+  /** A phone that has the menu beside the page. */
+  small: boolean;
   /** No room for a name and its effort on one line: a phone, or a window of about 800 px. */
   tight: boolean;
   /** A window of about 990 px. */
@@ -31,6 +33,7 @@ export interface StatsLayout {
 
 export const LayoutContext = createContext<StatsLayout>({
   phone: false,
+  small: false,
   tight: false,
   slim: false,
   width: 710,
@@ -188,9 +191,13 @@ export function Act({
   );
 }
 
+/** What stands above the word of a page without figures, where that page alone fills the window (web/). */
+export const EmptyMarkContext = createContext<ReactNode>(null);
+
 export function Empty({ text, action, onAction }: { text: string; action?: string; onAction?(): void }) {
   return (
     <div className="pubstats-empty">
+      {useContext(EmptyMarkContext)}
       <p>{text}</p>
       {action && (
         <Button variant="quiet" size="sm" onClick={onAction}>

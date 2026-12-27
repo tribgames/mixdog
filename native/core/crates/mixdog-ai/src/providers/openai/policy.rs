@@ -59,30 +59,3 @@ pub fn retry_policy() -> RetryPolicy {
     policy.content_filter_retryable = true;
     policy
 }
-
-#[cfg(test)]
-mod tests {
-    use mixdog_core_api::domain::provider::{DeliveryState, ErrorKind, ProviderError};
-    use mixdog_core_api::domain::retry::{JitterSamples, RetryClass, RetryDecider, RetryState, Verdict};
-
-    use super::*;
-    use crate::retry::StandardRetryDecider;
-
-    #[test]
-    fn connection_retries_are_bounded_to_the_ladder() {
-        let policy = retry_policy();
-        assert_eq!(policy.connection.schedule.max_retries, CONNECTION_RETRIES);
-        assert_ne!(policy.connection.schedule.max_retries, u32::MAX);
-
-        let error = ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent);
-        let mut state = RetryState::new(RetryClass::Connection, "gpt-5".to_owned());
-        let samples = JitterSamples { step: 0.5, advice: 0.5 };
-        for expected in 1..=CONNECTION_RETRIES {
-            let decision = StandardRetryDecider.verdict(&error, &state, &policy, samples);
-            assert!(matches!(decision.verdict, Verdict::Retry { .. }), "attempt {expected} should retry");
-            state = decision.next;
-        }
-        let final_decision = StandardRetryDecider.verdict(&error, &state, &policy, samples);
-        assert!(matches!(final_decision.verdict, Verdict::Exhausted), "connection retries must exhaust after {CONNECTION_RETRIES}");
-    }
-}

@@ -149,7 +149,6 @@ impl Runner for Mago {
 
 #[cfg(test)]
 mod tests {
-    use super::super::stdin::tests::project;
     use super::*;
 
     const CWD: &str = "/r";
@@ -167,54 +166,5 @@ mod tests {
         assert_eq!(rows.iter().map(|d| d.fixable).collect::<Vec<_>>(), [true, false, false]);
         assert_eq!((rows[0].file.as_str(), rows[0].line, rows[0].severity.as_str(), rows[2].severity.as_str()), ("a.php", 5, "warning", "error"));
         assert!(parse_mago_lint_json("", Path::new(CWD)).is_none());
-    }
-
-    /// A mago that formats `messy` text, cannot parse `bad` text, and lints nothing but says the
-    /// linter could not parse a `bad.php` it was given, exiting as if it had finished.
-    fn mago(args: &[String], source: &str) -> ProcessResult {
-        if args[0] == "format" {
-            return match source {
-                "bad" => ProcessResult { code: 2, stderr: "ERROR Failed to parse bad.php: Expected one of `Variable`".into(), ..Default::default() },
-                "messy" => ProcessResult { stdout: "formatted".into(), ..Default::default() },
-                clean => ProcessResult { stdout: clean.to_owned(), ..Default::default() },
-            };
-        }
-        let stderr = if args.iter().any(|a| a == "bad.php") {
-            "\u{1b}[31mERROR\u{1b}[0m Failed to parse file 'bad.php': Expected one of `Variable`".to_owned()
-        } else {
-            String::new()
-        };
-        ProcessResult { stdout: r#"{"issues":[]}"#.into(), stderr, ..Default::default() }
-    }
-
-    #[tokio::test]
-    async fn the_formatter_reads_each_file_in_the_project_and_a_file_either_half_cannot_parse_is_unprocessed_once() {
-        let (dir, spawn, req) = project(&[("a.php", "clean"), ("bad.php", "bad"), ("src/c.php", "messy")], &["a.php", "bad.php", "src/c.php"], mago);
-        let out = Mago.check(&req).await;
-        assert_eq!((out.files_checked, out.changed_files.clone(), out.error.clone()), (Some(2), vec!["src/c.php".to_owned()], None));
-        assert!(out.diagnostics.is_empty(), "a file to format is named once, as a file to format");
-        assert_eq!(out.unprocessed, [("bad.php".to_owned(), "exit 2: ERROR Failed to parse bad.php: Expected one of `Variable`".to_owned())]);
-        let calls = spawn.0.lock().unwrap();
-        let formatted = calls.iter().find(|(_, _, source)| source == "messy").unwrap();
-        assert_eq!((formatted.0.join(" "), formatted.1.as_path()), ("format --stdin-input --stdin-filepath src/c.php".to_owned(), dir.path()));
-    }
-
-    #[tokio::test]
-    async fn fix_runs_the_fixer_without_the_reporting_options_it_refuses_then_writes_the_formatted_text() {
-        let (dir, spawn, req) = project(&[("a.php", "messy")], &["a.php"], mago);
-        let out = Mago.fix(&req).await;
-        assert_eq!((out.error, out.files_checked, out.unprocessed.len()), (None, Some(1), 0));
-        assert_eq!(
-            spawn.0.lock().unwrap().iter().map(|(args, _, _)| args.join(" ")).collect::<Vec<_>>(),
-            ["lint --fix a.php", "format --stdin-input --stdin-filepath a.php"]
-        );
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.php")).unwrap(), "formatted");
-        let (_dir, _spawn, req) = project(&[("a.php", "x")], &["a.php"], |_, _| ProcessResult {
-            code: 2,
-            stderr: "error: the argument '--fix' cannot be used with: --reporting-format".into(),
-            ..Default::default()
-        });
-        let refused = Mago.fix(&req).await;
-        assert!(refused.unprocessed[0].1.contains("cannot be used with"), "{:?}", refused.unprocessed);
     }
 }

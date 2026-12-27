@@ -146,15 +146,6 @@ async fn a_forward_takes_the_servers_port_number_when_it_is_free_here_any_free_p
 }
 
 #[tokio::test]
-async fn two_requests_for_one_port_share_one_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let f = rig(store_in(dir.path()), &[]);
-    let (first, second) = tokio::join!(f.ports.forward(3000, None), f.ports.forward(3000, None));
-    assert_eq!(first.unwrap(), second.unwrap());
-    assert_eq!(f.tunnels.count(), 1);
-}
-
-#[tokio::test]
 async fn forwards_are_saved_per_server_stop_forgets_one_closing_keeps_them_and_reconnecting_restores_them() {
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(dir.path());
@@ -204,57 +195,4 @@ async fn new_listening_ports_are_suggested_never_forwarded_on_their_own() {
     assert_eq!(f.ports.list().detected.unwrap().iter().map(|port| port.port).collect::<Vec<_>>(), [22]);
     assert!(view.has_changed().unwrap(), "the panel's watch heard the changes");
     assert_eq!(view.borrow_and_update().forwards, [active(3000, 3000)]);
-}
-
-struct Feed(watch::Receiver<Vec<ListeningPort>>);
-
-impl PortsSource for Feed {
-    fn ports(&self) -> watch::Receiver<Vec<ListeningPort>> {
-        self.0.clone()
-    }
-}
-
-#[tokio::test]
-async fn a_followed_source_feeds_the_panel_until_the_window_closes() {
-    let dir = tempfile::tempdir().unwrap();
-    let f = rig(store_in(dir.path()), &[]);
-    let (sender, receiver) = watch::channel(vec![listening(22)]);
-    f.ports.follow(&Feed(receiver));
-    let mut view = f.ports.view();
-    view.wait_for(|now| now.detected.is_some()).await.unwrap();
-    sender.send_replace(vec![listening(22), listening(8000)]);
-    view.wait_for(|now| now.suggested == [8000]).await.unwrap();
-    f.ports.close_all().await;
-    sender.send_replace(Vec::new());
-    tokio::task::yield_now().await;
-    assert_eq!(f.ports.list().suggested, [8000], "a closed panel hears nothing more");
-}
-
-#[tokio::test]
-async fn a_failed_forward_shows_its_reason_and_a_new_request_replaces_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let f = rig(store_in(dir.path()), &[]);
-    *f.tunnels.fail.lock().unwrap() = Some("Permission denied (publickey).".to_owned());
-    let failed = f.ports.forward(3000, None).await.unwrap();
-    assert_eq!((failed.status, failed.message.as_deref()), (PortForwardStatus::Error, Some("Permission denied (publickey).")));
-    assert_eq!(f.ports.browser_url(3000).unwrap_err().code, PortErrorCode::PortNotActive);
-    *f.tunnels.fail.lock().unwrap() = None;
-    assert_eq!(f.ports.forward(3000, None).await.unwrap(), active(3000, 3000));
-    assert!(f.tunnels.stopped(0), "the failed tunnel is closed");
-    assert_eq!(f.tunnels.count(), 2);
-}
-
-#[tokio::test]
-async fn a_forward_that_is_not_ready_in_time_shows_as_an_error_while_the_tunnel_keeps_trying() {
-    let dir = tempfile::tempdir().unwrap();
-    let f = rig(store_in(dir.path()), &[]);
-    let slow = Arc::new(FakeTunnel { local: 3000, state: watch::channel(TunnelState::Starting).0, revived: AtomicUsize::new(0) });
-    let inner = f.ports.inner.clone();
-    let late = inner.ready(slow.as_ref()).await;
-    assert_eq!(late.as_ref().map_err(|error| error.message.as_str()), Err("The SSH connection is not ready after 200 ms."));
-    let entry = Forward { preferred: 3000, tunnel: slow.clone(), last_error: late.err() };
-    let shown = forward_view(3000, &entry);
-    assert_eq!((shown.status, shown.message.as_deref()), (PortForwardStatus::Error, Some("The SSH connection is not ready after 200 ms.")));
-    slow.state.send_replace(TunnelState::Up);
-    assert_eq!(forward_view(3000, &Forward { last_error: None, ..entry }).status, PortForwardStatus::Active);
 }

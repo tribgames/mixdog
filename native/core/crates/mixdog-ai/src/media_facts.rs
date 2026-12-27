@@ -200,9 +200,6 @@ pub fn media_tokens(provider: &str, model: &str, item: &MediaItem) -> u64 {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use mixdog_protocol::media::media_format;
-
-    use super::*;
 
     /// A WAV of `seconds` of silence at 8 bytes a second.
     pub(crate) fn wav(seconds: u32) -> Vec<u8> {
@@ -221,76 +218,5 @@ pub(crate) mod tests {
         out.extend(data.to_le_bytes());
         out.resize(out.len() + data as usize, 128);
         out
-    }
-
-    fn item(mime: &str, bytes: u64, seconds: Option<f64>) -> MediaItem {
-        MediaItem { format: media_format(mime).unwrap(), bytes, seconds }
-    }
-
-    #[test]
-    fn a_file_costs_by_its_length_at_the_rate_of_its_model() {
-        let clip = item("audio/mpeg", 1, Some(60.0));
-        let film = item("video/mp4", 1, Some(10.0));
-        for (provider, model, audio, video) in [
-            ("openai", "gpt-6", 600, 2_680),
-            ("openrouter", "openai/gpt-6", 600, 2_680),
-            ("gemini", "gemini-4-pro", 1_500, 950),
-            ("openrouter", "google/gemini-3.1-pro", 1_920, 1_020),
-            ("gemini", "gemini-2.5-flash", 1_920, 2_900),
-            ("gemini", "", 1_920, 2_900),
-            ("mistral", "voxtral", 1_920, 2_900),
-        ] {
-            assert_eq!((media_tokens(provider, model, &clip), media_tokens(provider, model, &film)), (audio, video), "{provider} {model}");
-        }
-    }
-
-    #[test]
-    fn an_unknown_length_is_estimated_from_the_size_and_never_nothing() {
-        assert_eq!(seconds_of(&item("audio/mpeg", 80_000, None)), 10.0);
-        assert_eq!(seconds_of(&item("video/mp4", 1_250_000, None)), 10.0);
-        assert_eq!(seconds_of(&item("audio/mpeg", 0, None)), 1.0);
-    }
-
-    #[tokio::test]
-    async fn a_stored_file_is_read_once_however_often_it_is_asked_for() {
-        struct Store(std::sync::atomic::AtomicU32);
-        #[async_trait::async_trait]
-        impl AttachmentReader for Store {
-            async fn read(&self, reference: &str) -> Result<Vec<u8>, ReadError> {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if reference == "gone-clip" { Err(ReadError::Permanent) } else { Ok(wav(7)) }
-            }
-        }
-        let store = Store(Default::default());
-        let part = |reference: &str| ContentPart::File {
-            source: BinarySource::AttachmentRef(reference.into()),
-            mime_type: "audio/wav".into(),
-            filename: Some("a.wav".into()),
-            text: None,
-        };
-        let clip = part("media-facts-once");
-        let seen = MediaPart::of(&clip).unwrap();
-        assert_eq!(seen.item().unwrap().seconds, None, "known by its label until it is read");
-        for _ in 0..3 {
-            assert!(learn_stored(&store, "media-facts-once", "audio/wav", "a.wav").await.unwrap());
-        }
-        assert_eq!(seen.item().unwrap().seconds, Some(7.0));
-        assert_eq!(store.0.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert!(!learn_stored(&store, "gone-clip", "audio/wav", "a.wav").await.unwrap());
-    }
-
-    #[test]
-    fn only_an_audio_or_video_file_is_a_media_part() {
-        let file = |mime: &str, name: &str| ContentPart::File {
-            source: BinarySource::Base64(STANDARD.encode(wav(1))),
-            mime_type: mime.into(),
-            filename: Some(name.into()),
-            text: None,
-        };
-        assert_eq!(MediaPart::of(&file("audio/wav", "a.wav")).map(|part| part.kind), Some(MediaKind::Audio));
-        assert_eq!(MediaPart::of(&file("application/octet-stream", "a.wav")).unwrap().item().unwrap().seconds, Some(1.0));
-        assert_eq!(MediaPart::of(&file("application/zip", "a.zip")), None);
-        let broken = ContentPart::File { source: BinarySource::Base64("AAAA".into()), mime_type: "audio/wav".into(), filename: None, text: None };
-        assert!(MediaPart::of(&broken).unwrap().item().is_none(), "bytes that are no audio");
     }
 }

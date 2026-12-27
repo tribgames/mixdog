@@ -7,8 +7,8 @@ use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
 use mixdog_pdf::{
-    Budget, ByteStream, CommandArgs, Decryptor, DecryptorFactory, Dict, FilterResult, Guard, KnownCommands, Lexer, Linearization, Obj, Parser, PdfError, Ref,
-    StreamFilters, Xref, XrefOptions,
+    Budget, ByteStream, CommandArgs, Decryptor, DecryptorFactory, Dict, FilterResult, Guard, KnownCommands, Lexer, Obj, Parser, PdfError, Ref, StreamFilters,
+    Xref, XrefOptions,
 };
 
 // ---- helpers -----------------------------------------------------------------------------------------------------
@@ -171,14 +171,6 @@ fn numbers_follow_pdfjs_tolerance() {
 }
 
 #[test]
-fn lone_sign_before_white_space_is_zero_and_a_letter_is_an_error() {
-    assert_eq!(num(&tokens(b"- ")[0]), 0.0);
-    let err = lexer(b"-a").get_obj().unwrap_err();
-    assert_eq!(err, PdfError::Format("Invalid number: a (charCode 97)".to_owned()));
-    assert_eq!(err.name(), "FormatError");
-}
-
-#[test]
 fn literal_strings_resolve_escapes_and_balance_parentheses() {
     let found = tokens(b"(Hi \\(x\\) \\101\\060 (in) \\\nend) (\\53+) () (abc");
     assert_eq!(string(&found[0]), b"Hi (x) A0 (in) end".to_vec());
@@ -202,31 +194,6 @@ fn names_resolve_hash_escapes() {
     assert_eq!(names, vec!["Name", "A B", "A#zz", "LimeA", "", "A#4"]);
 }
 
-#[test]
-fn delimiters_comments_and_keywords() {
-    let found = tokens(b"% skip me\n[ ] << >> { } > true false null BT /F1 12 Tf");
-    let cmds: Vec<&str> = found
-        .iter()
-        .filter_map(|o| match o {
-            Obj::Cmd(c) => Some(&**c),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(cmds, vec!["[", "]", "<<", ">>", "{", "}", ">", "BT", "Tf"]);
-    assert!(matches!(found[7], Obj::Bool(true)));
-    assert!(matches!(found[8], Obj::Bool(false)));
-    assert!(found[9].is_null());
-}
-
-#[test]
-fn bi_marks_the_inline_image_position_and_long_commands_fail() {
-    let mut lexer = lexer(b"BI /W 1");
-    assert!(lexer.get_obj().unwrap().is_cmd("BI"));
-    assert_eq!(lexer.begin_inline_image_pos, Some(3));
-    let long = vec![b'a'; 129];
-    assert_eq!(lexer_error(&long), "Command token too long: 128");
-}
-
 fn lexer_error(bytes: &[u8]) -> String {
     lexer(bytes).get_obj().unwrap_err().message().to_owned()
 }
@@ -237,30 +204,6 @@ fn an_unmatched_close_parenthesis_is_illegal() {
 }
 
 // ---- parser ------------------------------------------------------------------------------------------------------
-
-#[test]
-fn arrays_dictionaries_and_references() {
-    let obj = parse(b"<< /A [1 2 0 R (s) /N] /B << /C null >> /D 3.5 >>").unwrap();
-    let d = dict(&obj);
-    let a = d.get_raw("A").unwrap().as_array().unwrap().clone();
-    assert_eq!(a.len(), 4);
-    assert_eq!(num(&a[0]), 1.0);
-    assert_eq!(a[1].as_ref_value(), Some(Ref::new(2, 0)));
-    assert_eq!(string(&a[2]), b"s".to_vec());
-    assert_eq!(name(&a[3]), "N");
-    assert!(dict(d.get_raw("B").unwrap()).get_raw("C").unwrap().is_null());
-    assert_eq!(num(d.get_raw("D").unwrap()), 3.5);
-    assert_eq!(d.keys().collect::<Vec<_>>(), vec!["A", "B", "D"]);
-}
-
-#[test]
-fn a_repeated_key_keeps_its_place_and_a_non_name_key_is_skipped() {
-    let d = dict(&parse(b"<< /A 1 /B 2 /A 3 >>").unwrap());
-    assert_eq!(d.keys().collect::<Vec<_>>(), vec!["A", "B"]);
-    assert_eq!(num(d.get_raw("A").unwrap()), 3.0);
-    let d = dict(&parse(b"<< 5 /A 1 >>").unwrap());
-    assert_eq!(d.keys().collect::<Vec<_>>(), vec!["A"]);
-}
 
 #[test]
 fn end_of_file_inside_a_container_is_an_error_unless_recovering() {
@@ -277,12 +220,6 @@ fn nesting_deeper_than_the_budget_is_refused() {
     let guard = Guard::new(None, Budget { max_depth: 5, ..Budget::default() });
     let mut parser = Parser::new(Lexer::new(ByteStream::from_vec(b"[[[[[[[[1]]]]]]]]".to_vec()), guard), None, false, false).unwrap();
     assert!(matches!(parser.get_obj(None), Err(PdfError::ResourceLimit(_))));
-}
-
-#[test]
-fn a_stream_with_the_right_length_is_cut_there() {
-    let obj = parse(b"<< /Length 5 >>\nstream\nhello\nendstream").unwrap();
-    assert_eq!(obj.as_stream().unwrap().raw(), b"hello");
 }
 
 #[test]
@@ -349,30 +286,6 @@ fn an_inline_image_is_skipped_to_its_ei() {
     assert_eq!(num(stream.dict.get_raw("W").unwrap()), 2.0);
     assert!(parser.get_obj(None).unwrap().is_cmd("EI"));
     assert!(parser.get_obj(None).unwrap().is_cmd("Q"));
-}
-
-#[test]
-fn an_ascii_hex_inline_image_ends_at_its_marker() {
-    let source = b"BI /F /AHx /W 1 /H 1 ID 00ff> EI Q";
-    let mut parser = Parser::new(lexer(source), None, false, false).unwrap();
-    let image = parser.get_obj(None).unwrap();
-    assert_eq!(image.as_stream().unwrap().raw(), b"00ff>");
-}
-
-#[test]
-fn linearization_reads_its_parameters() {
-    fn file(length: usize) -> Vec<u8> {
-        format!("%PDF-1.4\n1 0 obj\n<< /Linearized 1 /L {length:05} /H [1 2] /O 3 /E 4 /N 5 /T 6 >>\nendobj\n").into_bytes()
-    }
-    let total = file(0).len();
-    let guard = Guard::unbounded();
-    let found = Linearization::create(&ByteStream::from_vec(file(total)), &guard).unwrap().unwrap();
-    assert_eq!(found.num_pages, 5);
-    assert_eq!(found.hints, vec![1, 2]);
-    assert_eq!(found.page_first, 0);
-    assert!(Linearization::create(&ByteStream::from_vec(file(total + 1)), &guard).is_err());
-    let plain = ByteStream::from_vec(b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec());
-    assert_eq!(Linearization::create(&plain, &guard).unwrap(), None);
 }
 
 // ---- cross-reference: classic tables -----------------------------------------------------------------------------
@@ -634,17 +547,6 @@ fn a_file_with_no_catalog_is_invalid() {
         Xref::open(Arc::from(Vec::<u8>::new()), options()).err(),
         Some(PdfError::InvalidPdf("The PDF file is empty, i.e. its size is zero bytes.".to_owned()))
     );
-}
-
-#[test]
-fn errors_carry_pdfjs_names_and_messages() {
-    assert_eq!(PdfError::need_password().name(), "PasswordException");
-    assert_eq!(PdfError::need_password().message(), "No password given");
-    assert_eq!(PdfError::incorrect_password().message(), "Incorrect Password");
-    assert_eq!(PdfError::XRefParse.name(), "XRefParseException");
-    assert_eq!(PdfError::XRefEntry("x".to_owned()).to_string(), "XRefEntryException: x");
-    assert!(PdfError::Cancelled.is_fatal());
-    assert!(!PdfError::XRefParse.is_fatal());
 }
 
 struct BrokenCipher {

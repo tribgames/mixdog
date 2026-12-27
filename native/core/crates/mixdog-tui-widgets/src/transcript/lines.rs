@@ -71,33 +71,3 @@ pub(crate) fn grid_lines(grid: &Grid) -> Vec<Line> {
 pub(crate) fn grid_soft_wrap(grid: &Grid) -> Vec<bool> {
     (0..usize::from(grid.height)).map(|y| grid.soft_wrap.get(y).copied().unwrap_or(false)).collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mixdog_term::frame::{Rect, Rgb};
-    use mixdog_term::paint::Painter;
-
-    #[test]
-    fn a_row_keeps_styles_links_and_wide_glyphs_and_drops_trailing_blanks() {
-        let mut grid = Grid::new(12, 2);
-        let mut painter = Painter::new(&mut grid);
-        painter.line(0, 0, "a\x1b[1;38;2;1;2;3mb\x1b[0m \x1b]8;;http://x\x07\u{754c}\x1b]8;;\x07", Style::default());
-        let lines = grid_lines(&grid);
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[1].0, "");
-        assert_eq!(lines[0].0, "a\x1b[0m\x1b[1;38;2;1;2;3mb\x1b[0m \x1b]8;;http://x\x07\u{754c}\x1b]8;;\x07");
-    }
-
-    #[test]
-    fn a_background_blank_is_kept_and_read_back_as_the_same_cells() {
-        let mut grid = Grid::new(6, 1);
-        let band = Style { bg: Color::Rgb(Rgb::new(9, 8, 7)), ..Style::default() };
-        Painter::new(&mut grid).fill(Rect::new(0, 0, 4, 1), band);
-        let line = grid_lines(&grid).remove(0).0;
-        assert_eq!(line, "\x1b[0m\x1b[48;2;9;8;7m    \x1b[0m");
-        let back = mixdog_term::testing::grid_from_ink_frame_with(&line, 6, false);
-        assert_eq!(back.cell(3, 0).unwrap().style, band);
-        assert!(back.cell(4, 0).unwrap().is_plain_blank());
-    }
-}

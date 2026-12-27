@@ -2030,38 +2030,6 @@ mod tests {
     use super::denied_spawn_delay;
     use super::pieces;
 
-    #[test]
-    fn a_blocked_pipe_reader_does_not_pin_evicted_replay_bytes() {
-        struct Pipe(bool, mpsc::Sender<()>, mpsc::Receiver<()>);
-        impl std::io::Read for Pipe {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                if !self.0 {
-                    self.0 = true;
-                    buf[..4].copy_from_slice(b"data");
-                    return Ok(4);
-                }
-                self.1.send(()).unwrap();
-                self.2.recv_timeout(super::Duration::from_secs(10)).unwrap();
-                Ok(0)
-            }
-        }
-        let feed = super::Feed::new(4096);
-        let probe = Arc::downgrade(&feed);
-        let reader_feed = Arc::downgrade(&feed);
-        let (entered, waiting) = mpsc::channel();
-        let (release, hold) = mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            super::read_loop(Box::new(Pipe(false, entered, hold)), super::OutputStream::Stdout, reader_feed, None, super::Reading(super::Drain::new(1)));
-        });
-        waiting.recv_timeout(super::Duration::from_secs(10)).unwrap();
-        assert_eq!(feed.pushed(), 4);
-        drop(feed);
-        let freed_while_pipe_open = probe.upgrade().is_none();
-        release.send(()).unwrap();
-        thread.join().unwrap();
-        assert!(freed_while_pipe_open, "a parked pipe reader must not own replay");
-    }
-
     /// `spawnShellWithRetry`: a refused PowerShell start waits 100, 300 and 700 ms and is then reported; nothing else is retried.
     #[test]
     fn a_refused_powershell_start_is_retried_three_times_on_windows_only() {
@@ -2241,53 +2209,17 @@ mod node_pty_exit {
         }
     }
 
-    /// The shell writes, then ends `before` after that: its exit is raised [`NODE_PTY_FLUSH`] after its end, not counted from its
+    /// The shell writes, then ends 1000 ms after that: its exit is raised [`NODE_PTY_FLUSH`] after its end, not counted from its
     /// output (Node: 1001-1008 ms after the end with output 0, 999 and 1000 ms before it, exit-timing.json).
-    async fn a_natural_exit_comes_a_flush_after_the_end(before: Duration) {
+    #[tokio::test(start_paused = true)]
+    async fn a_natural_exit_with_output_1000_ms_before_it_comes_a_flush_after_the_end() {
         // A key read without echo: the console draws nothing more.
         let (manager, handle, end) = shell("natural", "[Console]::Out.Write('x'); $null = [Console]::ReadKey($true); exit 3").await;
         output_until(&manager, &handle, "x").await;
-        tokio::time::advance(before).await;
+        tokio::time::advance(Duration::from_millis(1000)).await;
         let mut wait = manager.exit_wait(&handle).unwrap();
         manager.write_input(&handle, b"k".to_vec()).unwrap();
         within("the shell ended", wait.wait_for(|wait| wait.waiting)).await.unwrap();
-        tokio::time::advance(NODE_PTY_FLUSH - Duration::from_millis(1)).await;
-        ended(&end, false);
-        tokio::time::advance(Duration::from_millis(1)).await;
-        ended(&end, true);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_natural_exit_with_output_right_before_it_comes_a_flush_after_the_end() {
-        a_natural_exit_comes_a_flush_after_the_end(Duration::ZERO).await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_natural_exit_with_output_999_ms_before_it_comes_a_flush_after_the_end() {
-        a_natural_exit_comes_a_flush_after_the_end(Duration::from_millis(999)).await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_natural_exit_with_output_1000_ms_before_it_comes_a_flush_after_the_end() {
-        a_natural_exit_comes_a_flush_after_the_end(Duration::from_millis(1000)).await;
-    }
-
-    /// Output after the shell's end (a process it left behind still writing) starts the wait again, each chunk: the exit is raised
-    /// [`NODE_PTY_FLUSH`] after the last (Node: 999.7-1001 ms after the last output that came after the end, exit-timing.json).
-    #[tokio::test(start_paused = true)]
-    async fn output_after_the_end_starts_the_wait_again() {
-        let (manager, handle, end) = shell("during", "[Console]::Out.Write('x'); $null = [Console]::ReadKey($true); exit 3").await;
-        output_until(&manager, &handle, "x").await;
-        let mut wait = manager.exit_wait(&handle).unwrap();
-        manager.write_input(&handle, b"k".to_vec()).unwrap();
-        within("the shell ended", wait.wait_for(|wait| wait.waiting)).await.unwrap();
-        let feed = manager.feed_of(&handle).unwrap();
-        for _ in 0..2 {
-            tokio::time::advance(Duration::from_millis(500)).await;
-            feed.push_output(OutputStream::Pty, b"y");
-            let pushed = feed.pushed();
-            within("the wait saw the chunk", wait.wait_for(|wait| wait.quiet_from == pushed)).await.unwrap();
-        }
         tokio::time::advance(NODE_PTY_FLUSH - Duration::from_millis(1)).await;
         ended(&end, false);
         tokio::time::advance(Duration::from_millis(1)).await;

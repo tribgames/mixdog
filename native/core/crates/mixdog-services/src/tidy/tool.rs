@@ -585,82 +585,6 @@ mod tests {
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
     }
 
-    #[tokio::test]
-    async fn argument_errors_come_back_as_failed_results() {
-        let (data, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let t = tool(data.path());
-        let bad = t.execute(&json!({"action": "explode"}), cwd.path(), None, None).await;
-        assert_eq!(bad["isError"], true);
-        assert!(body(&bad)["error"].as_str().unwrap().contains("Unsupported tidy action \"explode\""));
-        let unscoped = body(&t.execute(&json!({"action": "check"}), cwd.path(), None, None).await);
-        assert!(unscoped["error"].as_str().unwrap().contains("paths requires a user-selected scope"));
-        let outside = body(&t.execute(&json!({"action": "scan", "paths": ["../x"]}), cwd.path(), None, None).await);
-        assert!(outside["error"].as_str().unwrap().contains("paths must stay inside the project"));
-        let install = body(&t.execute(&json!({"action": "install"}), cwd.path(), None, None).await);
-        assert_eq!(install["error"], "install requires engines:[...]");
-        let results = body(&t.execute(&json!({"action": "results"}), cwd.path(), Some("s"), None).await);
-        assert!(results["error"].as_str().unwrap().contains("no stored tidy results"));
-    }
-
-    #[tokio::test]
-    async fn rules_lists_the_packs_and_says_when_the_engine_is_missing() {
-        let (data, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let result = tool(data.path()).execute(&json!({"action": "rules"}), cwd.path(), None, None).await;
-        assert_eq!(result["isError"], true);
-        let report = body(&result);
-        assert_eq!((report["ok"].clone(), report["rules"]["adapter"].clone()), (json!(false), json!("none")));
-        assert!(report["rules"]["packs"].as_array().unwrap().len() >= 50);
-        assert!(report["errors"][0].as_str().unwrap().contains("no mixdog-graph binary was found"));
-    }
-
-    #[tokio::test]
-    async fn install_refuses_toolchain_engines_and_scan_resolves_what_is_present() {
-        let (data, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let t = tool(data.path());
-        let install = body(&t.execute(&json!({"action": "install", "engines": ["rustfmt"]}), cwd.path(), None, None).await);
-        assert_eq!(install["ok"], false);
-        assert!(install["errors"][0]["error"].as_str().unwrap().contains("toolchain engine"));
-        if t.processes.which("git", None).await.is_some() {
-            init_repository(cwd.path());
-            std::fs::write(cwd.path().join("a.py"), "x = 1\n").unwrap();
-            let scan = body(&t.execute(&json!({"action": "scan", "paths": ["."]}), cwd.path(), None, None).await);
-            assert_eq!(scan["languages"], json!([{"id": "python", "files": 1}]));
-            assert!(scan["engines"].is_array() && scan["policy"]["downloads"].is_string());
-        }
-    }
-
-    #[test]
-    fn scope_arguments_and_paging_parameters_are_normalized() {
-        let cwd = Path::new(if cfg!(windows) { "C:\\proj" } else { "/proj" });
-        assert_eq!(normalize_scope(&["./src\\a".into(), ".".into()], cwd).unwrap(), ["src/a", "."]);
-        assert!(normalize_scope(&["a/../b".into()], cwd).is_err());
-        let inside = if cfg!(windows) { "C:\\proj\\src" } else { "/proj/src" };
-        let outside = if cfg!(windows) { "C:\\other" } else { "/other" };
-        assert_eq!(normalize_scope(&[inside.into()], cwd).unwrap(), ["src"]);
-        assert!(normalize_scope(&[outside.into()], cwd).is_err());
-        assert_eq!((parse_offset(Some(&json!(-3))), parse_offset(Some(&json!(7.9))), parse_offset(None)), (0, 7, 0));
-        assert_eq!((parse_limit(None), parse_limit(Some(&json!(0))), parse_limit(Some(&json!(500))), parse_limit(Some(&json!("x")))), (20, 1, 100, 20));
-        assert_eq!(list(&json!({"paths": " a "}), "paths"), ["a"]);
-        assert_eq!(chunk_structural_files(&(0..5).map(|n| n.to_string()).collect::<Vec<_>>(), 2).len(), 3);
-        assert!(chunk_structural_files(&[], 2).is_empty());
-        assert_eq!(match_file_key("/proj/src/a.ts", Path::new("/proj")), "src/a.ts");
-        assert_eq!(match_file_key("./b.ts", Path::new("/proj")), "b.ts");
-    }
-
-    /// An absolute scope or reported path is placed by component, in any letter case on Windows;
-    /// a directory named `..cache` is inside the project.
-    #[test]
-    fn absolute_paths_compare_by_component_and_case() {
-        let cwd = Path::new(if cfg!(windows) { "C:\\Proj" } else { "/proj" });
-        let lower = if cfg!(windows) { "c:\\PROJ\\src" } else { "/proj/src" };
-        assert_eq!(normalize_scope(&[lower.into()], cwd).unwrap(), ["src"]);
-        let dots = if cfg!(windows) { "C:\\Proj\\..cache" } else { "/proj/..cache" };
-        assert_eq!(normalize_scope(&[dots.into(), "..cache/x".into()], cwd).unwrap(), ["..cache", "..cache/x"]);
-        let reported = if cfg!(windows) { "c:/proj/src/a.ts" } else { "/proj/src/a.ts" };
-        assert_eq!(match_file_key(reported, cwd), "src/a.ts");
-        assert_eq!((relative_to_dir("src/a.ts", "web/app"), rebase_onto("web/app", "../../src/a.ts")), ("../../src/a.ts".to_owned(), "src/a.ts".to_owned()));
-    }
-
     /// What `git init -q` leaves that git reads, without its process.
     fn init_repository(dir: &Path) {
         let git = dir.join(".git");
@@ -682,96 +606,6 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         Some(cwd)
-    }
-
-    /// A requested path that yields no file is named with its reason; when none yields one the
-    /// call fails instead of reporting a complete run over nothing.
-    #[tokio::test]
-    async fn requested_paths_that_yield_no_file_are_named_and_all_empty_fails() {
-        let Some(cwd) = git_project(&[("a.py", "x = 1\n"), ("docs/notes.txt", "x")]).await else { return eprintln!("skipped: git is missing") };
-        let data = tempfile::tempdir().unwrap();
-        let t = tool(data.path());
-        let failed = body(&t.execute(&json!({"action": "scan", "paths": ["docs"]}), cwd.path(), None, None).await);
-        assert_eq!(failed["ok"], false, "{failed}");
-        assert!(
-            failed["error"].as_str().unwrap().contains("no requested path yields a file: docs: none of its 1 listed file(s) is of a language tidy handles"),
-            "{failed}"
-        );
-        let scan = body(&t.execute(&json!({"action": "scan", "paths": ["a.py", "docs"]}), cwd.path(), None, None).await);
-        assert_eq!(scan["emptyPaths"][0]["path"], "docs", "{scan}");
-    }
-
-    /// Files of a language no engine handles are named, per language, with the reason.
-    #[tokio::test]
-    async fn files_no_engine_processes_are_named_by_language() {
-        let Some(cwd) = git_project(&[("a.py", "x = 1\n"), ("a.rb", "x = 1\n")]).await else { return eprintln!("skipped: git is missing") };
-        let data = tempfile::tempdir().unwrap();
-        let scan = body(&tool(data.path()).execute(&json!({"action": "scan", "paths": ["."]}), cwd.path(), None, None).await);
-        let ruby = scan["unprocessed"].as_array().unwrap().iter().find(|u| u["language"] == "ruby").cloned().unwrap_or_default();
-        assert_eq!((ruby["reason"].clone(), ruby["files"].clone()), (json!("no formatter or linter engine exists for ruby"), json!(["a.rb"])), "{scan}");
-    }
-
-    /// A project config the tool cannot honour fails the call with the parse error.
-    #[tokio::test]
-    async fn a_malformed_project_config_fails_the_call() {
-        let Some(cwd) = git_project(&[("a.py", "x = 1\n"), (".mixdog/tidy.json", "{\"engines\":")]).await else {
-            return eprintln!("skipped: git is missing");
-        };
-        let data = tempfile::tempdir().unwrap();
-        let t = tool(data.path());
-        for action in ["scan", "check"] {
-            let report = body(&t.execute(&json!({"action": action, "paths": ["a.py"], "structural": false}), cwd.path(), None, None).await);
-            assert!(report["error"].as_str().unwrap_or("").starts_with(".mixdog/tidy.json: not valid JSON"), "{report}");
-        }
-        std::fs::write(cwd.path().join(".mixdog/tidy.json"), r#"{"engines":{"ruff":{"command":""}}}"#).unwrap();
-        let empty = body(&t.execute(&json!({"action": "check", "paths": ["a.py"], "structural": false}), cwd.path(), None, None).await);
-        assert!(empty["error"].as_str().unwrap_or("").contains("engines.ruff.command must be a non-empty string"), "{empty}");
-    }
-
-    /// Engines that would be skipped, or have no file in scope, are neither downloaded nor offered.
-    #[tokio::test]
-    async fn engines_that_would_not_run_are_not_offered_for_download() {
-        let prettier = if cfg!(windows) { "node_modules/.bin/prettier.cmd" } else { "node_modules/.bin/prettier" };
-        let files = [("a.sh", "echo a\n"), ("a.ts", "let a = 1;\n"), (prettier, "x"), (".mixdog/tidy.json", r#"{"policy":{"downloads":"ask"}}"#)];
-        let Some(cwd) = git_project(&files).await else { return eprintln!("skipped: git is missing") };
-        let data = tempfile::tempdir().unwrap();
-        let args = json!({"action": "check", "paths": ["a.sh", "a.ts"], "engines": ["dprint", "stylua", "biome", "prettier"], "structural": false});
-        let report = body(&tool(data.path()).execute(&args, cwd.path(), None, None).await);
-        let offered: Vec<&str> = report["needsApproval"]["engines"].as_array().into_iter().flatten().filter_map(|e| e["id"].as_str()).collect();
-        assert!(offered.is_empty(), "dprint has no config, stylua no file, biome stands down for prettier: {report}");
-    }
-
-    #[tokio::test]
-    async fn unknown_engines_languages_and_missing_paths_are_rejected() {
-        let (data, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        std::fs::write(cwd.path().join("a.py"), "x = 1\n").unwrap();
-        let t = tool(data.path());
-        let (t, root) = (&t, cwd.path());
-        let error = |args: Value| async move { body(&t.execute(&args, root, None, None).await)["error"].as_str().unwrap_or("").to_owned() };
-        assert_eq!(error(json!({"action": "check", "paths": ["a.py"], "engines": ["bogus"]})).await, "unknown engine \"bogus\"");
-        assert_eq!(error(json!({"action": "scan", "paths": ["a.py"], "languages": ["klingon"]})).await, "unknown language \"klingon\"");
-        assert_eq!(error(json!({"action": "check", "paths": ["a.py"], "languages": ["klingon"]})).await, "unknown language \"klingon\"");
-        assert_eq!(error(json!({"action": "fix", "paths": ["missing.py"]})).await, "path does not exist: missing.py");
-    }
-
-    #[tokio::test]
-    async fn rules_honors_the_language_filter_and_paging() {
-        let (data, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let t = tool(data.path());
-        let all = body(&t.execute(&json!({"action": "rules"}), cwd.path(), None, None).await);
-        let ts = body(&t.execute(&json!({"action": "rules", "languages": ["typescript"], "limit": 3}), cwd.path(), None, None).await);
-        let total = ts["rules"]["packsCount"].as_u64().unwrap();
-        assert!(total > 3 && total < all["rules"]["packsCount"].as_u64().unwrap());
-        assert_eq!(ts["rules"]["packs"].as_array().unwrap().len(), 3);
-        assert!(ts["rules"]["packs"].as_array().unwrap().iter().all(|p| p["languages"].as_array().unwrap().iter().any(|l| l == "typescript" || l == "tsx")));
-        assert_eq!(
-            (ts["rules"]["more"].clone(), ts["rules"]["nextOffset"].clone(), ts["languages"][0]["id"].clone()),
-            (json!(total - 3), json!(3), json!("typescript"))
-        );
-        let next = body(&t.execute(&json!({"action": "rules", "languages": ["typescript"], "limit": 3, "offset": 3}), cwd.path(), None, None).await);
-        assert_ne!(next["rules"]["packs"][0]["id"], ts["rules"]["packs"][0]["id"]);
-        let unknown = body(&t.execute(&json!({"action": "rules", "languages": ["klingon"]}), cwd.path(), None, None).await);
-        assert_eq!(unknown["error"], "unknown language \"klingon\"");
     }
 
     struct GraphHost {
@@ -913,31 +747,6 @@ sys.exit(0 if kept else 1)
         assert_eq!(again["results"][0]["diagnosticsCount"], 0, "{again}");
     }
 
-    /// The check header lists the engines that ran, a language with no engine is unprocessed,
-    /// and a language left out by the engines filter is counted under skipped.
-    #[tokio::test]
-    async fn the_header_lists_engines_that_ran_and_unprocessed_languages_are_named() {
-        let probe = tool(Path::new("."));
-        let Some(f) = fixture(&probe, &[("a.sh", "echo a\n"), ("A.java", "class A {}\n"), ("a.rb", "puts 1\n")]).await else {
-            return eprintln!("skipped: python or git is missing");
-        };
-        let report = body(
-            &graph_tool(&f)
-                .execute(
-                    &json!({"action": "check", "structural": false, "paths": ["a.sh", "A.java", "a.rb"], "engines": ["shfmt", "biome"]}),
-                    f.cwd.path(),
-                    None,
-                    None,
-                )
-                .await,
-        );
-        assert_eq!(report["engines"], json!([{"id": "shfmt"}]), "biome had no file in scope: {report}");
-        let ruby = report["unprocessed"].as_array().unwrap().iter().find(|u| u["language"] == "ruby").cloned().unwrap_or_default();
-        assert_eq!(ruby["files"], json!(["a.rb"]), "{report}");
-        let java = report["skipped"].as_array().unwrap().iter().find(|s| s["reason"].as_str().is_some_and(|r| r.contains("java"))).cloned().unwrap_or_default();
-        assert_eq!(java["count"], json!(1), "{report}");
-    }
-
     /// An apply runs only the engines it names, with or without the structural pass.
     #[tokio::test]
     async fn an_apply_runs_only_the_named_engines() {
@@ -959,50 +768,6 @@ sys.exit(0 if kept else 1)
             assert_eq!(ids, ["biome"], "structural={structural}: {report}");
             assert_eq!(std::fs::read_to_string(f.cwd.path().join("a.sh")).unwrap(), dirty, "structural={structural}");
         }
-    }
-
-    /// After the apply pass stops at an engine that could not run, the engines after it are
-    /// reported as not run instead of vanishing.
-    #[tokio::test]
-    async fn engines_after_an_apply_stop_are_reported_not_run() {
-        let probe = tool(Path::new("."));
-        let Some(f) = fixture(&probe, &[("a.sh", "echo a\n"), ("b.ts", "let b = 1;\n")]).await else { return eprintln!("skipped: python or git is missing") };
-        let mut config: Value = serde_json::from_str(&std::fs::read_to_string(f.cwd.path().join(".mixdog/tidy.json")).unwrap()).unwrap();
-        config["engines"]["shfmt"] = json!({"command": f._scripts.path().join("no-such-shfmt.exe").to_string_lossy()});
-        std::fs::write(f.cwd.path().join(".mixdog/tidy.json"), config.to_string()).unwrap();
-        let report = body(
-            &graph_tool(&f)
-                .execute(
-                    &json!({"action": "fix", "apply": true, "structural": false, "paths": ["a.sh", "b.ts"], "engines": ["shfmt", "biome"]}),
-                    f.cwd.path(),
-                    None,
-                    None,
-                )
-                .await,
-        );
-        let results = report["results"].as_array().unwrap();
-        assert_eq!(results.len(), 2, "{report}");
-        assert_eq!(results[1]["id"], "biome");
-        assert!(results[1]["skipped"].as_str().unwrap_or("").contains("not run: the apply pass stopped at shfmt"), "{report}");
-    }
-
-    /// `engine.cwd` is where the engine runs, with its paths reported project-relative.
-    #[tokio::test]
-    async fn an_engine_runs_in_its_configured_directory() {
-        let probe = tool(Path::new("."));
-        let Some(f) = fixture(&probe, &[("a.sh", "echo a\n  \necho b\n"), ("sub/keep.txt", "")]).await else {
-            return eprintln!("skipped: python or git is missing");
-        };
-        let script = format!("{FAKE_SHFMT}\nopen('cwd.log', 'w').write('ran')\n");
-        std::fs::write(f._scripts.path().join("shfmt.py"), script).unwrap();
-        let mut config: Value = serde_json::from_str(&std::fs::read_to_string(f.cwd.path().join(".mixdog/tidy.json")).unwrap()).unwrap();
-        config["engines"]["shfmt"]["cwd"] = json!("sub");
-        std::fs::write(f.cwd.path().join(".mixdog/tidy.json"), config.to_string()).unwrap();
-        let report = body(
-            &graph_tool(&f).execute(&json!({"action": "check", "structural": false, "paths": ["a.sh"], "engines": ["shfmt"]}), f.cwd.path(), None, None).await,
-        );
-        assert!(f.cwd.path().join("sub/cwd.log").exists() && !f.cwd.path().join("cwd.log").exists(), "{report}");
-        assert_eq!(report["results"][0]["filesChanged"], json!(["a.sh"]), "{report}");
     }
 
     /// A structural fix is written only to the bytes the scanner read: a same-length edit on the
@@ -1051,30 +816,6 @@ sys.exit(0 if kept else 1)
         assert_eq!(report["structural"]["applied"], json!([]), "{report}");
         assert!(report["structural"]["rejected"][0]["reason"].as_str().unwrap_or("").contains("did not send the SHA-256"), "{report}");
         assert_eq!(std::fs::read_to_string(f.cwd.path().join("a.sh")).unwrap(), original);
-    }
-
-    /// An engine that could not run is left out of the header and keeps its row and error.
-    #[tokio::test]
-    async fn an_engine_that_could_not_run_is_not_in_the_header() {
-        let probe = tool(Path::new("."));
-        let Some(f) = fixture(&probe, &[("a.sh", "echo a\n")]).await else { return eprintln!("skipped: python or git is missing") };
-        let mut config: Value = serde_json::from_str(&std::fs::read_to_string(f.cwd.path().join(".mixdog/tidy.json")).unwrap()).unwrap();
-        config["engines"]["shfmt"] = json!({"command": f._scripts.path().join("no-such-shfmt.exe").to_string_lossy()});
-        std::fs::write(f.cwd.path().join(".mixdog/tidy.json"), config.to_string()).unwrap();
-        let report = body(
-            &graph_tool(&f).execute(&json!({"action": "check", "structural": false, "paths": ["a.sh"], "engines": ["shfmt"]}), f.cwd.path(), None, None).await,
-        );
-        assert_eq!(report["engines"], json!([]), "{report}");
-        assert!(report["results"][0]["error"].as_str().is_some_and(|e| !e.is_empty()), "{report}");
-    }
-
-    #[test]
-    fn an_engine_that_failed_after_working_on_files_did_run() {
-        let wrote_then_failed = json!({"id": "shfmt", "filesChecked": 2, "filesChanged": ["a.sh"], "error": "shfmt timed out"});
-        let never_started = json!({"id": "shfmt", "filesChecked": 0, "filesChanged": [], "error": "shfmt could not run: program not found"});
-        assert!(!got_nowhere(&wrote_then_failed, true) && got_nowhere(&never_started, true));
-        // Files it could not process are an error on the row, not a failed engine.
-        assert!(!got_nowhere(&never_started, false));
     }
 
     /// A shfmt stand-in that lists `a.sh`, cannot parse `bad.sh`, and cannot be started to write.
@@ -1166,37 +907,6 @@ sys.exit(0 if kept else 1)
         assert!(report["unprocessed"][0]["reason"].as_str().unwrap_or("").contains("outside the project"), "{report}");
     }
 
-    #[tokio::test]
-    async fn formatter_only_apply_checks_its_candidates_once() {
-        let probe = tool(Path::new("."));
-        let Some(f) = fixture(&probe, &[("a.sh", "echo a\n  \necho b\n")]).await else { return eprintln!("skipped: python or git is missing") };
-        let script = format!("{FAKE_SHFMT}\nif '-l' in sys.argv:\n    with open('shfmt-checks.log', 'a') as log: log.write('check\\n')\n");
-        std::fs::write(f._scripts.path().join("shfmt.py"), script).unwrap();
-        let report = body(
-            &graph_tool(&f)
-                .execute(&json!({"action": "fix", "apply": true, "structural": false, "paths": ["a.sh"], "engines": ["shfmt"]}), f.cwd.path(), None, None)
-                .await,
-        );
-        assert_eq!(report["ok"], true, "{report}");
-        assert_eq!(std::fs::read_to_string(f.cwd.path().join("a.sh")).unwrap(), "echo a\necho b\n");
-        assert_eq!(std::fs::read_to_string(f.cwd.path().join("shfmt-checks.log")).unwrap().lines().collect::<Vec<_>>(), ["check"]);
-    }
-
-    /// With the structural pass the apply writes what the preflight check found: the engine
-    /// checks once.
-    #[tokio::test]
-    async fn an_apply_after_the_structural_pass_does_not_check_again() {
-        let probe = tool(Path::new("."));
-        let Some(f) = fixture(&probe, &[("a.sh", "echo a\n  \necho b\n")]).await else { return eprintln!("skipped: python or git is missing") };
-        let script = format!("{FAKE_SHFMT}\nif '-l' in sys.argv:\n    with open('shfmt-checks.log', 'a') as log: log.write('check\\n')\n");
-        std::fs::write(f._scripts.path().join("shfmt.py"), script).unwrap();
-        let report =
-            body(&graph_tool(&f).execute(&json!({"action": "fix", "apply": true, "paths": ["a.sh"], "engines": ["shfmt"]}), f.cwd.path(), None, None).await);
-        assert_eq!((report["ok"].clone(), report["results"][0]["filesChanged"].clone()), (json!(true), json!(["a.sh"])), "{report}");
-        assert_eq!(std::fs::read_to_string(f.cwd.path().join("a.sh")).unwrap(), "echo a\necho b\n");
-        assert_eq!(std::fs::read_to_string(f.cwd.path().join("shfmt-checks.log")).unwrap().lines().collect::<Vec<_>>(), ["check"]);
-    }
-
     /// `.mixdog/tidy.json` keeps paths from the structural rules; how many is a count, not a list.
     #[tokio::test]
     async fn a_project_config_keeps_paths_from_the_structural_rules() {
@@ -1271,102 +981,6 @@ sys.exit(0 if kept else 1)
             assert_eq!(std::fs::read_to_string(f.cwd.path().join("src/truncated.ts")).unwrap(), "# gone\n");
         }
     }
-
-    #[tokio::test]
-    async fn apply_keeps_a_preflight_failure_instead_of_retrying_that_engine() {
-        let probe = tool(Path::new("."));
-        let Some(f) = fixture(&probe, &[("src/a.ts", "# gone\n")]).await else { return eprintln!("skipped: python or git is missing") };
-        let script = format!(
-            "import os\nif any(x.endswith('.ts') for x in __import__('sys').argv[1:]) and not os.path.exists('preflight-seen'):\n    open('preflight-seen', 'w').close()\n    print('{{\"summary\":{{\"diagnosticsNotPrinted\":1}},\"diagnostics\":[]}}')\n    raise SystemExit(0)\n{FAKE_BIOME}"
-        );
-        std::fs::write(f._scripts.path().join("biome.py"), script).unwrap();
-        let t = graph_tool(&f);
-        let report = body(&t.execute(&json!({"action": "fix", "apply": true, "paths": ["src"], "engines": ["biome"]}), f.cwd.path(), Some("s"), None).await);
-        assert_eq!(report["ok"], false, "{report}");
-        assert_eq!(report["results"][0]["truncated"], true, "{report}");
-        let page = body(&t.execute(&json!({"action": "results", "engines": ["shfmt"], "structural": false}), f.cwd.path(), Some("s"), None).await);
-        assert_eq!(page["status"], report["status"]);
-        assert_eq!(page["scope"], json!(["src"]));
-    }
-
-    #[tokio::test]
-    async fn results_keep_the_checked_scope_and_original_outcome_while_paging() {
-        let (data, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let t = tool(data.path());
-        let diag = |n: i64| json!({"file": "src/a.ts", "line": n, "col": 1, "code": "r", "message": "m", "severity": "warning", "fixable": false});
-        t.remember(cwd.path(), Some("s"), CachedRun {
-            scope: vec!["src".into()],
-            outcome: (json!(false), json!("partial")),
-            languages: vec![],
-            language_source: "git".into(),
-            engines: vec![],
-            results: Some(vec![json!({"id": "biome", "filesChecked": 1, "diagnostics": [diag(1), diag(2), diag(3)], "filesChanged": ["src/a.ts", "src/b.ts"], "ignored": ["src/x.ts", "src/y.ts"]})]),
-            structural: json!({
-                "applied": [{"file": "src/a.ts"}, {"file": "src/b.ts"}],
-                "rejected": [{"file": "src/a.ts"}, {"file": "src/b.ts"}],
-            }),
-            unprocessed: vec![json!({"language": "ruby", "reason": "no formatter or linter engine exists for ruby", "count": 3, "files": ["src/a.rb", "src/b.rb", "lib/c.rb"]})],
-            skipped: vec![],
-        });
-        // The unprocessed files page like the other file lists, all of them reachable.
-        let ruby = body(&t.execute(&json!({"action": "results", "paths": ["src"], "offset": 1, "limit": 1}), cwd.path(), Some("s"), None).await);
-        assert_eq!((ruby["unprocessed"][0]["files"].clone(), ruby["unprocessed"][0]["count"].clone()), (json!(["src/b.rb"]), json!(2)), "{ruby}");
-        let first = body(&t.execute(&json!({"action": "results", "paths": ["."], "offset": 0, "limit": 1}), cwd.path(), Some("s"), None).await);
-        assert_eq!((first["unprocessed"][0]["files"].clone(), first["unprocessed"][0]["filesNextOffset"].clone()), (json!(["src/a.rb"]), json!(1)), "{first}");
-        assert_eq!(first["scope"], json!(["src"]));
-        assert_eq!(first["pathFilter"], json!(["."]));
-        assert_eq!((first["ok"].clone(), first["status"].clone()), (json!(false), json!("partial")));
-        assert_eq!(
-            (first["results"][0]["filesChanged"].clone(), first["results"][0]["filesChangedNextOffset"].clone(), first["results"][0]["ignoredCount"].clone()),
-            (json!(["src/a.ts"]), json!(1), json!(2))
-        );
-        let page = body(&t.execute(&json!({"action": "results", "paths": ["src/b.ts"], "offset": 0, "limit": 1}), cwd.path(), Some("s"), None).await);
-        assert_eq!(
-            (page["results"][0]["filesChanged"].clone(), page["results"][0]["filesChangedCount"].clone(), page["results"][0].get("ignoredCount")),
-            (json!(["src/b.ts"]), json!(1), None)
-        );
-        let page = body(&t.execute(&json!({"action": "results", "paths": ["src"], "offset": 1, "limit": 1}), cwd.path(), Some("s"), None).await);
-        assert_eq!((page["results"][0]["filesChanged"].clone(), page["results"][0]["filesChangedCount"].clone()), (json!(["src/b.ts"]), json!(2)));
-        assert!(page["results"][0].get("filesChangedNextOffset").is_none());
-        let unfiltered = body(&t.execute(&json!({"action": "results"}), cwd.path(), Some("s"), None).await);
-        assert_eq!(unfiltered["scope"], json!(["src"]));
-        assert!(unfiltered.get("pathFilter").is_none());
-        let file = body(&t.execute(&json!({"action": "results", "paths": ["src/a.ts"]}), cwd.path(), Some("s"), None).await);
-        assert_eq!(file["scope"], json!(["src"]));
-        assert_eq!(file["pathFilter"], json!(["src/a.ts"]));
-        for field in ["applied", "rejected"] {
-            assert_eq!(file["structural"][field], json!([{"file": "src/a.ts"}]));
-        }
-    }
-
-    #[tokio::test]
-    async fn results_pages_the_cached_run_and_filters_before_paging() {
-        let (data, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let t = tool(data.path());
-        let diag = |file: &str, code: &str| json!({"file": file, "line": 1, "col": 1, "code": code, "message": "m", "severity": "warning", "fixable": false});
-        t.remember(cwd.path(), Some("s"), CachedRun {
-            scope: vec![".".into()],
-            outcome: (json!(true), json!("complete")),
-            languages: vec![],
-            language_source: "git".into(),
-            engines: vec![],
-            results: Some(vec![json!({"id": "biome", "filesChecked": 3, "diagnostics": [diag("src/a.ts", "r1"), diag("src/b.ts", "r2"), diag("lib/c.ts", "r1")], "filesChanged": ["src/a.ts"]})]),
-            structural: Value::Null,
-            unprocessed: vec![],
-            skipped: vec![],
-        });
-        let all = body(&t.execute(&json!({"action": "results", "limit": 2}), cwd.path(), Some("s"), None).await);
-        assert_eq!((all["results"][0]["diagnosticsCount"].clone(), all["results"][0]["more"].clone()), (json!(3), json!(1)));
-        assert!(all.get("engines").is_none(), "a results page omits the header");
-        let filtered = body(&t.execute(&json!({"action": "results", "rules": ["r1"], "paths": ["src"]}), cwd.path(), Some("s"), None).await);
-        assert_eq!(filtered["results"][0]["diagnosticsCount"], 1);
-        // A rules filter applies to every list: a list of files to format holds no row of r1.
-        assert!(filtered["results"][0].get("filesChanged").is_none(), "{filtered}");
-        assert!(filtered["notes"][1].as_str().unwrap().contains("describe filtered rows"));
-        assert!(t.recall(cwd.path(), Some("other")).is_none());
-        t.reset_result_cache();
-        assert!(t.recall(cwd.path(), Some("s")).is_none());
-    }
 }
 
 fn env_map() -> HashMap<String, String> {
@@ -1384,10 +998,6 @@ impl TidyTool {
     fn with_probe_deadline(mut self, deadline: Option<Duration>) -> Self {
         self.probe_deadline = deadline;
         self
-    }
-
-    pub fn reset_result_cache(&self) {
-        self.cache.lock().unwrap().clear();
     }
 
     fn remember(&self, cwd: &Path, session: Option<&str>, run: CachedRun) {

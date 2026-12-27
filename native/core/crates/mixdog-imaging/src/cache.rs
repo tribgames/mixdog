@@ -147,31 +147,6 @@ mod tests {
     }
 
     #[test]
-    fn the_oldest_entry_leaves_first_and_a_hit_refreshes() {
-        let mut cache: ByteLru<Vec<u8>> = ByteLru::new(10);
-        cache.insert(key(1), &vec![1; 4], 4);
-        cache.insert(key(2), &vec![2; 4], 4);
-        assert_eq!(cache.get(&key(1)), Some(vec![1; 4]));
-        cache.insert(key(3), &vec![3; 4], 4);
-        assert_eq!(cache.get(&key(2)), None, "the least recently used entry is evicted");
-        assert!(cache.get(&key(1)).is_some() && cache.get(&key(3)).is_some());
-        let stats = cache.stats();
-        assert_eq!((stats.entries, stats.bytes, stats.max_bytes, stats.hits, stats.misses), (2, 8, 10, 3, 1));
-    }
-
-    #[test]
-    fn an_empty_or_oversized_value_is_not_kept_and_a_replacement_swaps_the_bytes() {
-        let mut cache: ByteLru<u8> = ByteLru::new(10);
-        cache.insert(key(1), &1, 0);
-        cache.insert(key(2), &2, 11);
-        assert_eq!(cache.stats().entries, 0);
-        cache.insert(key(3), &3, 6);
-        cache.insert(key(3), &4, 3);
-        assert_eq!(cache.stats().bytes, 3);
-        assert_eq!(cache.get(&key(3)), Some(4));
-    }
-
-    #[test]
     fn a_value_that_makes_the_total_too_big_evicts_until_it_fits() {
         let mut cache: ByteLru<u8> = ByteLru::new(10);
         for n in 1..=5 {

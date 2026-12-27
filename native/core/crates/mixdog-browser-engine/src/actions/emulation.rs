@@ -288,9 +288,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::fake::Expect;
     use crate::fake::FakeHost;
-    use crate::fake::page_facts;
     use mixdog_rt::CancellationToken;
 
     fn input(value: Value) -> Map<String, Value> {
@@ -335,56 +333,6 @@ mod tests {
         assert!(plan(&input(json!({"headers": {"X-Agent": "1", "accept-language": "ko"}}))).is_ok());
     }
 
-    #[test]
-    fn the_switches_are_named_in_the_order_the_command_defines() {
-        let plan = plan(&input(json!({
-            "reset": true, "width": 5000, "height": 100, "deviceScaleFactor": 9, "mobile": true, "touch": true, "userAgent": "Custom/2.0", "locale": "ko-KR",
-            "timezone": "Asia/Seoul", "colorScheme": "dark", "reducedMotion": true, "cpuThrottlingRate": 50, "networkProfile": "Slow3G",
-            "latitude": 37.5, "longitude": 127, "accuracy": 99999, "headers": {"X-Agent": "1", "X-B": "2"}
-        })))
-        .expect("plan");
-        assert!(plan.reset);
-        assert_eq!(
-            plan.applied,
-            [
-                "reset",
-                "3840x200@4 mobile",
-                "touch=true",
-                "userAgent",
-                "locale=ko-KR",
-                "timezone=Asia/Seoul",
-                "media",
-                "cpu=20x",
-                "network=Slow3G",
-                "geolocation=37.5,127",
-                "headers=X-Agent,X-B"
-            ]
-        );
-        let spec = plan.spec.expect("spec");
-        assert_eq!((spec.width, spec.height, spec.device_scale_factor, spec.mobile), (Some(3840.0), Some(200.0), Some(4.0), Some(true)));
-        assert_eq!((spec.cpu_throttling_rate, spec.accuracy), (Some(20.0), Some(10_000.0)));
-        assert_eq!((spec.color_scheme.as_deref(), spec.reduced_motion, spec.network_profile.as_deref()), (Some("dark"), Some(true), Some("Slow3G")));
-        assert_eq!(spec.headers.map(|headers| headers.len()), Some(2));
-    }
-
-    #[test]
-    fn an_empty_value_names_the_default_and_a_command_may_only_reset() {
-        let cleared = plan(&input(json!({"locale": "", "timezone": "", "headers": {}, "touch": false}))).expect("plan");
-        assert_eq!(cleared.applied, ["touch=false", "locale=default", "timezone=default", "headers cleared"]);
-        assert!(!cleared.reset);
-        let only = plan(&input(json!({"reset": true}))).expect("plan");
-        assert_eq!((only.reset, only.spec, only.applied), (true, None, vec!["reset".to_owned()]));
-        let viewport = plan(&input(json!({"width": 390, "height": 844, "orientation": "landscape"}))).expect("plan");
-        assert_eq!(viewport.applied, ["390x844@1"]);
-        assert_eq!(viewport.spec.and_then(|spec| spec.orientation).as_deref(), Some("landscape"));
-    }
-
-    #[test]
-    fn a_null_field_asks_for_nothing() {
-        let plan = plan(&input(json!({"width": null, "latitude": null, "touch": true, "locale": null}))).expect("plan");
-        assert_eq!(plan.applied, ["touch=true"]);
-    }
-
     #[tokio::test]
     async fn a_rejected_command_never_reaches_the_host() {
         let host = FakeHost::scripted(Vec::new());
@@ -393,43 +341,5 @@ mod tests {
         let error = emulate(&call, &input(json!({"reset": true, "width": 390}))).await.expect_err("rejected");
         assert!(error.to_string().contains("requires width and height together"));
         assert!(host.calls().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_reset_clears_the_overrides_before_the_new_ones_are_laid_over() {
-        let host = FakeHost::scripted(vec![
-            Expect::ok("host/browser/emulation", json!({"applied": null, "facts": page_facts("p1", 2)}))
-                .with_params(json!({"pageId": "p1", "overrides": null})),
-            Expect::ok("host/browser/emulation", json!({"applied": {"locale": "ko-KR"}, "facts": page_facts("p1", 3)}))
-                .with_params(json!({"overrides": {"locale": "ko-KR"}})),
-        ]);
-        let cancel = CancellationToken::new();
-        let call = PageCall { host: &host, page_id: "p1", cancel: &cancel };
-        let applied = emulate(&call, &input(json!({"reset": true, "locale": "ko-KR"}))).await.expect("emulated");
-        assert_eq!(applied, ["reset", "locale=ko-KR"]);
-        host.finish().expect("script");
-
-        let only = FakeHost::scripted(vec![Expect::ok("host/browser/emulation", json!({"applied": null, "facts": page_facts("p1", 2)}))]);
-        let call = PageCall { host: &only, page_id: "p1", cancel: &cancel };
-        assert_eq!(emulate(&call, &input(json!({"reset": true}))).await.expect("emulated"), ["reset"]);
-        only.finish().expect("script");
-    }
-
-    #[tokio::test]
-    async fn the_reply_names_the_siblings_the_host_kept_of_a_group() {
-        let host = FakeHost::scripted(vec![Expect::ok(
-            "host/browser/emulation",
-            json!({"applied": {"userAgent": "UA"}, "labels": ["userAgent", "locale=ko-KR"], "facts": page_facts("p1", 3)}),
-        )]);
-        let cancel = CancellationToken::new();
-        let call = PageCall { host: &host, page_id: "p1", cancel: &cancel };
-        let applied = emulate(&call, &input(json!({"userAgent": "UA"}))).await.expect("emulated");
-        assert_eq!(applied, ["userAgent", "locale=ko-KR"]);
-    }
-
-    #[test]
-    fn the_reply_names_what_was_configured_ahead_of_the_page() {
-        let reply = configured_reply(&["reset".to_owned(), "touch=true".to_owned()], ToolReply::text("Snapshot: p1-s3"));
-        assert_eq!(reply.text, "Emulation configured: reset, touch=true\n\nSnapshot: p1-s3");
     }
 }

@@ -127,17 +127,17 @@ const ModelCell = ({ row, opens }: { row: { model: string; maker: string; effort
 );
 
 export function SharePage({ view }: { view: StatsView }) {
-  const { phone, tight } = useStatsLayout();
+  const { phone, small, tight } = useStatsLayout();
   const all = sharesOf(view.figures, view.filter);
   if (!all.length) return nothing(view);
-  const wide = phone ? 32 : tight ? 88 : 168;
+  const wide = small ? 28 : phone ? 32 : tight ? 88 : 168;
   // A single day has no course.
   const course = all.some((row) => row.course);
   return (
     <div className="pubstats-page">
       <StatsList
         label={t('Model share')}
-        cols={`${phone ? 54 : 64}px minmax(0,1fr) ${course ? `${wide}px ` : ''}${phone ? 60 : tight ? 96 : 104}px`}
+        cols={`${small ? 32 : phone ? 54 : 64}px minmax(0,1fr) ${course ? `${wide}px ` : ''}${small ? 50 : phone ? 60 : tight ? 96 : 104}px`}
         heads={
           <>
             <Head>{t('Rank')}</Head>
@@ -489,7 +489,7 @@ export function PlansPage({ view: { figures } }: { view: StatsView }) {
 }
 
 export function MixPage({ view: { figures } }: { view: StatsView }) {
-  const { phone, tight } = useStatsLayout();
+  const { phone, small, tight } = useStatsLayout();
   const all = figures.mix;
   if (!all.length) return collecting();
   const providers = [
@@ -500,13 +500,13 @@ export function MixPage({ view: { figures } }: { view: StatsView }) {
     <div className="pubstats-page pubstats-mix">
       <StatsList
         label={t('Plan combinations')}
-        cols={`${phone ? 52 : 64}px repeat(${providers.length},minmax(0,1fr)) ${phone ? 60 : 76}px`}
+        cols={`${small ? 32 : phone ? 52 : 64}px repeat(${providers.length},minmax(0,1fr)) ${small ? 50 : phone ? 60 : 76}px`}
         heads={
           <>
             <Head>{t('Rank')}</Head>
             {providers.map((id) => {
               const { name, icon } = subscriptionOf(id);
-              const size = named ? 14 : 18;
+              const size = named || small ? 14 : 18;
               return (
                 <Head key={id} className="pubstats-mix-head">
                   {icon && <ProviderIcon provider={icon} width={size} height={size} />}

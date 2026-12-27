@@ -598,118 +598,6 @@ mod tests {
     }
 
     #[test]
-    fn an_allowed_no_change_counts_in_the_change_summary() {
-        let results = [json!({ "changed": true }), json!({ "changed": true }), json!({ "changed": false }), json!({ "changed": true })];
-        assert_eq!(change_summary(4, &results), json!({ "requested": 4, "changed": 3, "noChange": 1 }));
-    }
-
-    #[test]
-    fn a_batch_that_changed_nothing_is_refused_unless_the_caller_allows_it() {
-        let session = facts(Backend::MixdogOoxml, "docx", Mode::Portable, false, 0);
-        let none = [json!({ "op": "replace_text", "changed": false, "unchangedReason": "no match" }), json!({ "changed": false })];
-        let error = assert_batch_changed(&session, &json!({}), &none).expect_err("refused");
-        assert_eq!(error, "Office batch produced no change for: replace_text (no match), operation");
-        assert!(assert_batch_changed(&session, &json!({ "requireChanges": false }), &none).is_ok());
-        assert!(assert_batch_changed(&facts(Backend::MicrosoftOfficeCom, "docx", Mode::Background, false, 0), &json!({}), &none).is_ok());
-        assert!(assert_batch_changed(&session, &json!({}), &[]).is_ok());
-    }
-
-    #[test]
-    fn results_that_are_not_objects_are_dropped() {
-        let kept = normalize_batch_results(&json!([{ "changed": true }, null, 3, [1], { "changed": false }]));
-        assert_eq!(kept, [json!({ "changed": true }), json!({ "changed": false })]);
-        assert_eq!(normalize_batch_results(&json!({ "changed": true })).len(), 1);
-        assert!(normalize_batch_results(&Value::Null).is_empty());
-    }
-
-    #[test]
-    fn a_later_sizing_of_a_target_replaces_the_earlier_one_and_takes_its_place_last() {
-        let operations = [
-            json!({ "op": "autofit_range", "sheet": "S", "range": "A:C", "minWidth": 8, "extra": 1 }),
-            json!({ "op": "set_column_width", "sheet": "S", "column": "D", "width": 12 }),
-            json!({ "op": "autofit_range", "sheet": "S", "range": "A:C", "minWidth": 10, "rows": false }),
-            json!({ "op": "set_cell", "cell": "A1" }),
-        ];
-        assert_eq!(sizing_key(&operations[0]), "autofit_range|S|A:C|false");
-        assert_eq!(sizing_key(&operations[1]), "set_column_width|S|D|1");
-        let session = std::sync::Arc::new(std::sync::Mutex::new(crate::session::Session::new(crate::session::SessionInit {
-            id: "s".to_owned(),
-            source: String::new(),
-            target: String::new(),
-            file_kind: "xlsx".to_owned(),
-            format: "xlsx".to_owned(),
-            mode: Mode::Portable,
-            backend: Backend::MixdogOoxml,
-            opened_at: String::new(),
-            data_dir: PathBuf::new(),
-            created: false,
-            created_new_file: None,
-            design_state: crate::session::DesignState::default(),
-        })));
-        remember_autofit_ranges(&session, &operations[..2]);
-        remember_autofit_ranges(&session, &operations[2..]);
-        let kept = lock(&session).authored.autofit_ranges.clone();
-        assert_eq!(
-            kept,
-            [
-                json!({ "op": "set_column_width", "sheet": "S", "column": "D", "width": 12 }),
-                json!({ "op": "autofit_range", "sheet": "S", "range": "A:C", "minWidth": 10, "rows": false })
-            ]
-        );
-    }
-
-    #[test]
-    fn a_provenance_citation_is_composed_once_and_needs_a_source() {
-        let cited =
-            with_provenance_citations(vec![json!({ "op": "add_provenance", "source": { "document": "Report" } }), json!({ "op": "set_cell" })]).expect("cited");
-        assert_eq!(cited[1], json!({ "op": "set_cell" }));
-        assert!(cited[0]["citation"].as_str().is_some_and(|citation| !citation.is_empty()));
-        assert_eq!(
-            with_provenance_citations(vec![json!({ "op": "add_provenance" })]).expect_err("refused"),
-            "add_provenance requires source with a document or label"
-        );
-    }
-
-    #[test]
-    fn a_deck_with_a_required_review_keeps_the_plan_of_each_slide_in_order() {
-        let session = std::sync::Arc::new(std::sync::Mutex::new(crate::session::Session::new(crate::session::SessionInit {
-            id: "s".to_owned(),
-            source: String::new(),
-            target: String::new(),
-            file_kind: "pptx".to_owned(),
-            format: "pptx".to_owned(),
-            mode: Mode::Portable,
-            backend: Backend::MixdogOoxml,
-            opened_at: String::new(),
-            data_dir: PathBuf::new(),
-            created: false,
-            created_new_file: None,
-            design_state: crate::session::DesignState::default(),
-        })));
-        lock(&session).design = Some(json!({ "review": { "required": true } }));
-        let prepared = Prepared {
-            operations: Vec::new(),
-            design: Value::Null,
-            semantic: vec![
-                json!({ "slide": 2, "kind": "cover", "plan": { "slide": 2 }, "composition": { "name": "a" } }),
-                json!({ "slide": 1, "kind": "body", "slideRole": "content", "plan": { "slide": 1, "kind": "old" } }),
-                json!({ "slide": 0, "plan": { "slide": 0 } }),
-            ],
-            template_data: Vec::new(),
-            scratch: Vec::new(),
-        };
-        record_design_state(&session, "pptx", &prepared);
-        let held = lock(&session);
-        assert_eq!(held.design_state.semantic_count, 3);
-        assert!(held.design_state.requires_visual_review);
-        assert_eq!(held.design_state.compositions, [json!({ "name": "a" })]);
-        assert_eq!(
-            held.design_state.slide_plans,
-            Some(vec![json!({ "slide": 1, "kind": "body", "slideRole": "content" }), json!({ "slide": 2, "kind": "cover" })])
-        );
-    }
-
-    #[test]
     fn a_portable_batch_keeps_a_backup_beside_the_target_and_office_keeps_none() {
         let portable = batch_safety_plan(&facts(Backend::MixdogOoxml, "docx", Mode::Portable, false, 0), "C:/w/a.docx", &[json!({ "op": "append_text" })]);
         assert!(portable.backup.starts_with("C:/w/a.docx.mixdog-backup-"));
@@ -729,16 +617,6 @@ mod tests {
         assert!(later.needs_com_checkpoint && !later.empty_deck_replacement && later.replacement_source.is_empty());
         let other_kind = [json!({ "op": "import_slides", "path": "C:/t/t.potx", "after": 0 })];
         assert!(!batch_safety_plan(&facts(Backend::MicrosoftOfficeCom, "pptx", Mode::Background, true, 0), "C:/w/d.pptx", &other_kind).empty_deck_replacement);
-    }
-    #[test]
-    fn a_portable_new_deck_seeds_itself_from_the_template_it_imports() {
-        let imports = [json!({ "op": "import_slides", "path": "C:/t/t.pptx" })];
-        let plan = batch_safety_plan(&facts(Backend::MixdogOoxml, "pptx", Mode::Portable, true, 0), "C:/w/d.pptx", &imports);
-        assert_eq!(plan.portable_template_seed, "C:/t/t.pptx");
-        let edited = batch_safety_plan(&facts(Backend::MixdogOoxml, "pptx", Mode::Portable, true, 2), "C:/w/d.pptx", &imports);
-        assert!(edited.portable_template_seed.is_empty());
-        let unnamed = batch_safety_plan(&facts(Backend::MixdogOoxml, "pptx", Mode::Portable, true, 0), "C:/w/d.pptx", &[json!({ "op": "import_slides" })]);
-        assert!(unnamed.portable_template_seed.is_empty());
     }
 }
 

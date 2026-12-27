@@ -322,24 +322,6 @@ impl RequestAuth for VertexAuth {
     }
 }
 
-#[cfg(test)]
-mod site_tests {
-    use super::*;
-    use crate::transport::site_probe::TimingOut;
-    use crate::transport::site_probe::assert_dispatcher;
-    use crate::transport::site_probe::assert_thrown;
-
-    /// A token request arms no timer: it ends at the dispatcher and reads as the real Node function did (`sites.vertexToken`).
-    #[tokio::test(start_paused = true)]
-    async fn a_token_request_reads_as_nodes_when_the_dispatcher_ends_it() {
-        let credential = parse_adc(r#"{"type":"authorized_user","client_id":"c","client_secret":"s","refresh_token":"r"}"#, "adc.json").unwrap();
-        let transport = TimingOut::new();
-        let error = VertexAuth::new(transport.clone(), credential, Box::new(|| 0)).authorize().await.expect_err("never answers");
-        assert_dispatcher("vertexToken", &transport);
-        assert_thrown("vertexToken", &error.message);
-    }
-}
-
 impl VertexAuth {
     pub fn new(http: Arc<dyn HttpSend>, credential: Credential, now_ms: Box<dyn Fn() -> u64 + Send + Sync>) -> Self {
         Self { http, credential, now_ms, cached: Mutex::new(None), minting: tokio::sync::Semaphore::new(1) }

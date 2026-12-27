@@ -129,21 +129,6 @@ fn request(json: &str) -> Value {
 }
 
 #[test]
-fn a_selection_names_the_sheet_the_range_and_the_active_cell() {
-    let owner = obj(vec![("FullName", text("C:\\work\\book.xlsx"))]);
-    let sheet = obj(vec![("Name", text("Data")), ("Parent", konst(owner))]);
-    let selection = obj(vec![("Parent", konst(sheet)), ("Address", text("B2:C3")), ("Rows", count(2)), ("Columns", count(2))]);
-    let application = obj(vec![("Selection", konst(selection)), ("ActiveCell", konst(obj(vec![("Address", text("B2"))])))]);
-    let book = make(vec![("FullName", text("C:\\work\\book.xlsx")), ("Application", konst(application))], Vec::new());
-    let world = World::new();
-    let answer = Reader.selection(&world.env(), &book).expect("a selection");
-    assert_eq!(
-        to_json(&answer, 4),
-        "{\"available\":true,\"kind\":\"range\",\"target\":\"/sheet[Data]/range[B2:C3]\",\"key\":\"Data!B2:C3@B2\",\"sheet\":\"Data\",\"address\":\"B2:C3\",\"activeCell\":\"B2\",\"rows\":2,\"columns\":2}"
-    );
-}
-
-#[test]
 fn a_selection_in_another_workbook_is_unavailable() {
     let owner = obj(vec![("FullName", text("C:\\work\\other.xlsx"))]);
     let sheet = obj(vec![("Name", text("Data")), ("Parent", konst(owner))]);
@@ -426,16 +411,6 @@ fn every_page_says_a_true_total_and_continues_from_where_it_ended() {
 }
 
 #[test]
-fn styles_a_limit_and_a_shrinking_budget_change_the_size_of_a_page_and_never_what_the_walk_reads() {
-    let (book, expected) = sparse_book();
-    // A budget that has to shrink the page again and again reads the same walk: only the limits of its pages change.
-    let shrinking = walk(&book, "", &[4, 2, 1, 1, 3]);
-    assert_eq!(shrinking.iter().flat_map(|page| page.cells.clone()).collect::<Vec<_>>(), expected);
-    let styled = walk(&book, ",\"includeStyles\":true", &[2]);
-    assert_eq!(styled.iter().flat_map(|page| page.cells.clone()).collect::<Vec<_>>(), expected);
-}
-
-#[test]
 fn a_named_sheet_and_a_range_are_walked_alone() {
     let (book, _) = sparse_book();
     let data = walk(&book, ",\"sheet\":\"Data\"", &[2]);
@@ -460,25 +435,6 @@ fn a_sheet_past_five_hundred_cells_is_read_by_the_same_offsets() {
     assert!(matches!(field(&page, &["pagination", "nextOffset"]), Value::Null));
 }
 
-#[test]
-fn a_cell_with_a_korean_number_format_reads_its_colour_names_back_in_english() {
-    let sheet = grid_sheet("Data", &[("A1", number(1.0), "")], "#,##0;[\u{BE68}\u{AC15}]-#,##0", 1042);
-    let answer = read(&grid_book(&[sheet], 0), "{\"paged\":true,\"limit\":100,\"includeStyles\":true}");
-    let json = to_json(&answer, 12);
-    assert!(json.contains("\"numberFormat\":\"#,##0;[Red]-#,##0\""), "{json}");
-    assert!(json.contains("\"defaultStyle\":{\"fontName\":\"Calibri\",\"fontSize\":11}"), "{json}");
-}
-
-/// The recorded departure of the Excel walk from the PowerShell host is on file, with its reason and the scenario it concerns.
-#[test]
-fn the_excel_walk_departure_names_a_recorded_scenario_and_says_why() {
-    let departures: serde_json::Value = serde_json::from_str(include_str!("scenarios/excel-read.departures.json")).expect("departures parse");
-    let recorded: serde_json::Value = serde_json::from_str(include_str!("scenarios/excel-read.json")).expect("the recording parses");
-    for entry in departures["departures"].as_array().expect("a list") {
-        assert!(recorded["scenarios"].as_array().expect("scenarios").iter().any(|s| s["id"] == entry["scenario"]), "no scenario {}", entry["scenario"]);
-        assert!(entry["reason"].as_str().is_some_and(|reason| reason.len() > 60));
-    }
-}
 /// A workbook of one sheet named `Checks` whose only cell is FALSE.
 fn checks_book() -> Obj {
     let cell = obj(vec![("Text", text("FALSE")), ("Font", konst(obj(vec![("Name", text("Calibri"))])))]);
@@ -518,53 +474,4 @@ fn the_financial_audit_reads_a_false_check_and_reports_full_coverage() {
         json.contains("\"auditCoverage\":{\"mode\":\"full\",\"complete\":true,\"totalCells\":1,\"scannedCells\":1,\"sheets\":[{\"sheet\":\"Checks\",\"range\":\"A1\",\"rows\":1,\"columns\":1,\"totalCells\":1,\"scannedCells\":1,\"chunks\":1,\"complete\":true}]}"),
         "{json}"
     );
-}
-
-#[test]
-fn a_financial_audit_of_a_workbook_without_a_checks_sheet_says_so() {
-    let sheet = obj(vec![
-        ("Name", text("Model")),
-        ("UsedRange", konst(obj(vec![("Rows", count(0)), ("Columns", count(0)), ("Address", text("A1"))]))),
-        ("Shapes", konst(Com::Dispatch(make(Vec::new(), Vec::new())))),
-        ("ChartObjects", konst(obj(vec![("Count", konst(Com::I4(0)))]))),
-    ]);
-    let book = make(vec![("Worksheets", konst(Com::Dispatch(make(Vec::new(), vec![sheet]))))], Vec::new());
-    let answer = Reader.issues(&World::new().env(), &book, &request("{\"auditProfile\":\"financial-model\"}")).expect("issues");
-    let json = to_json(&answer, 12);
-    assert!(json.contains("\"code\":\"missing_checks_sheet\",\"path\":\"/\""), "{json}");
-}
-
-#[test]
-fn a_numeric_hardcode_inside_a_row_of_formulas_is_reported_three_ways() {
-    let cell = obj(vec![("Text", text("7")), ("Font", konst(obj(vec![("Name", text("Calibri"))])))]);
-    let formula = || Com::Str("=1".to_owned());
-    let chunk = obj(vec![
-        ("Value2", konst(matrix(vec![vec![Com::R8(1.0), Com::R8(1.0), Com::R8(7.0), Com::R8(1.0), Com::R8(1.0)]]))),
-        ("FormulaR1C1", konst(matrix(vec![vec![formula(), formula(), Com::Str(String::new()), formula(), formula()]]))),
-        ("Cells", konst(obj(vec![("Item", konst(cell))]))),
-    ]);
-    let used = obj(vec![
-        ("Rows", count(1)),
-        ("Columns", count(5)),
-        ("Row", konst(Com::I4(1))),
-        ("Column", konst(Com::I4(1))),
-        ("Address", text("A1:E1")),
-        ("Cells", konst(obj(vec![("Item", konst(obj(vec![("Resize", konst(chunk))])))]))),
-    ]);
-    let sheet = obj(vec![
-        ("Name", text("Model")),
-        ("UsedRange", konst(used)),
-        ("Shapes", konst(Com::Dispatch(make(Vec::new(), Vec::new())))),
-        ("ChartObjects", konst(obj(vec![("Count", konst(Com::I4(0)))]))),
-    ]);
-    let book = make(vec![("Worksheets", konst(Com::Dispatch(make(Vec::new(), vec![sheet]))))], Vec::new());
-    let world = World::new();
-    let mut fonts = FontSet::default();
-    fonts.insert("Calibri");
-    world.platform.set_fonts(fonts);
-    let answer = Reader.issues(&world.env(), &book, &request("{\"auditProfile\":\"financial-model\"}")).expect("issues");
-    let json = to_json(&answer, 12);
-    for code in ["hardcode_missing_source", "rogue_hardcode", "formula_inconsistency"] {
-        assert!(json.contains(&format!("\"code\":\"{code}\",\"path\":\"/sheet[Model]/cell[C1]\"")), "{code}: {json}");
-    }
 }

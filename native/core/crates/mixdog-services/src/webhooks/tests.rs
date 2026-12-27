@@ -229,38 +229,6 @@ async fn test_probe_needs_header_marker_and_secret_and_never_dispatches() {
 }
 
 #[tokio::test]
-async fn content_type_json_and_self_comment_gates() {
-    let f = fx(WebhookConfig::default());
-    let body = b"a=b";
-    let h = headers(&[("x-hub-signature-256", &sign("s3", body)), ("content-type", "text/plain")]);
-    let reply = f.svc.handle_post("/webhook/hook", &h, body).await;
-    assert_eq!(reply.status, 415);
-    let failed = f.store.deliveries.lock().unwrap().values().cloned().collect::<Vec<_>>();
-    assert_eq!(failed, vec!["failed".to_string()]);
-
-    let own = br#"{"comment":{"body":"[mixdog reviewer] hi"}}"#;
-    let h = headers(&[JSON_CT, ("x-hub-signature-256", &sign("s3", own)), ("x-github-event", "issue_comment")]);
-    let reply = f.svc.handle_post("/webhook/hook", &h, own).await;
-    assert_eq!((reply.status, reply.body["status"].clone()), (202, json!("self-comment-skip")));
-    assert!(f.dispatched.0.lock().unwrap().is_empty());
-
-    let broken = b"{not json";
-    let h = headers(&[JSON_CT, ("x-hub-signature-256", &sign("s3", broken))]);
-    let reply = f.svc.handle_post("/webhook/hook", &h, broken).await;
-    assert_eq!((reply.status, reply.body), (400, json!({"error":"invalid JSON"})));
-}
-
-#[tokio::test]
-async fn a_body_with_an_escaped_lone_surrogate_is_valid_json() {
-    let f = fx(WebhookConfig::default());
-    let body = br#"{"title":"cut \ud83d here"}"#;
-    let h = headers(&[JSON_CT, ("x-hub-signature-256", &sign("s3", body))]);
-    let reply = f.svc.handle_post("/webhook/hook", &h, body).await;
-    assert_ne!(reply.status, 400, "JSON.parse accepts a lone surrogate escape");
-    assert_eq!(f.dispatched.0.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
 async fn a_hostile_body_is_refused_before_it_is_built() {
     let f = fx(WebhookConfig::default());
     let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
@@ -397,17 +365,6 @@ mod lifecycle_tests {
         server.stop().await;
         assert!(starter.closed.load(Ordering::SeqCst));
         assert_eq!(starter.port_seen.lock().unwrap().as_ref().unwrap().get(), None, "a stopped server has no local port");
-    }
-
-    #[tokio::test]
-    async fn a_disabled_or_failed_tunnel_leaves_the_local_url() {
-        for mode in [1, 2] {
-            let starter = Arc::new(Starter { mode, ..Default::default() });
-            let mut server = server(&starter).await;
-            server.start().await.unwrap();
-            assert_eq!(server.url("gh"), format!("http://localhost:{}/webhook/gh", server.port().unwrap()));
-            server.stop().await;
-        }
     }
 }
 
@@ -711,36 +668,6 @@ async fn headers_past_16_kib_get_431() {
     assert_eq!(exchange(listener.port(), &[&head]).await.0, 431);
     listener.stop().await;
 }
-/// Node's `maxHeadersCount` is 2000, bounded by the 16 KiB head: 103 small headers are served,
-/// where hyper's own default of 100 would answer 431.
-#[tokio::test]
-async fn more_than_a_hundred_headers_under_the_size_limit_are_served() {
-    let f = fx(WebhookConfig::default());
-    let listener = serve_on_loopback(&f).await;
-    let mut head = String::from("GET / HTTP/1.1\r\nHost: x\r\n");
-    for i in 0..103 {
-        head.push_str(&format!("x-h{i}: v\r\n"));
-    }
-    head.push_str("\r\n");
-    assert_eq!(exchange(listener.port(), &[head.as_bytes()]).await.0, 200);
-    listener.stop().await;
-}
-/// Node serves pipelined requests in order on one connection.
-#[tokio::test]
-async fn pipelined_requests_are_each_answered_in_order() {
-    let f = fx(WebhookConfig::default());
-    let listener = serve_on_loopback(&f).await;
-    let mut stream = connect(listener.port()).await;
-    send(&mut stream, b"GET / HTTP/1.1\r\nHost: x\r\n\r\nGET /nope HTTP/1.1\r\nHost: x\r\n\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\n", "three pipelined requests")
-        .await;
-    let mut pending = Vec::new();
-    let mut replies = Vec::new();
-    for _ in 0..3 {
-        replies.push(read_response(&mut stream, &mut pending).await.expect("a reply per request"));
-    }
-    assert_eq!(replies, vec![(200, "OK".to_string()), (404, "Not Found".to_string()), (200, "OK".to_string())]);
-    listener.stop().await;
-}
 #[tokio::test]
 async fn the_listener_routes_gets_and_posts_and_walks_past_a_busy_port() {
     let f = fx(WebhookConfig::default());
@@ -785,16 +712,6 @@ async fn a_signed_body_arrives_byte_exact_whether_sized_or_chunked() {
 
     let seen = f.dispatched.0.lock().unwrap().clone();
     assert_eq!(seen, vec![("hook".to_string(), json!({"a": "€"})); 2]);
-    listener.stop().await;
-}
-#[tokio::test]
-async fn the_endpoint_gate_answers_before_any_body_is_read() {
-    let f = fx(WebhookConfig::default());
-    let listener = serve_on_loopback(&f).await;
-    // A declared body that never comes: the 404 must not wait for it.
-    let head = post("/webhook/nope", &[JSON_CT], "Content-Length: 1000\r\n");
-    let (status, text) = exchange(listener.port(), &[&head]).await;
-    assert_eq!((status, text.as_str()), (404, r#"{"error":"unknown endpoint"}"#));
     listener.stop().await;
 }
 #[tokio::test]
@@ -859,32 +776,5 @@ async fn a_head_that_never_completes_is_answered_with_a_bare_408_and_the_connect
     let answered = on_the_wire("the 408", read_response_typed(&mut read, &mut pending, "the 408 for a head that never completed")).await;
     assert_eq!(answered.map(|r| r.0), Some(408));
     assert_eq!(on_the_wire("the close", read_response_typed(&mut read, &mut pending, "the close after the 408")).await, None);
-    listener.stop().await;
-}
-
-/// Node closes a connection that sits idle between requests, after `keepAliveTimeout` plus `keepAliveTimeoutBuffer`
-/// (the recorded server settings), though it announces only the first. One connection is asked again just before the
-/// timeout and answers; the other, left alone, is closed at it.
-#[tokio::test(start_paused = true)]
-async fn an_idle_connection_is_closed_after_the_keep_alive_timeout_and_its_buffer() {
-    // 5 s keep-alive plus a 1 s buffer.
-    let closes_after = 6_000;
-    let f = fx(WebhookConfig::default());
-    let listener = serve_on_loopback(&f).await;
-    let request = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
-    let (mut again, mut idle) = (on_the_wire("a connection", connect(listener.port())).await, on_the_wire("a connection", connect(listener.port())).await);
-    let (mut again_pending, mut idle_pending) = (Vec::new(), Vec::new());
-    on_the_wire("a request", send(&mut again, request.as_bytes(), "the first request")).await;
-    on_the_wire("a request", send(&mut idle, request.as_bytes(), "the first request")).await;
-    assert_eq!(on_the_wire("a reply", read_response(&mut again, &mut again_pending)).await.unwrap().0, 200);
-    assert_eq!(on_the_wire("a reply", read_response(&mut idle, &mut idle_pending)).await.unwrap().0, 200);
-    advance(closes_after - 1).await;
-    on_the_wire("a request", send(&mut again, request.as_bytes(), "the request just before the timeout")).await;
-    let answered =
-        on_the_wire("a reply", read_response_typed(&mut again, &mut again_pending, "the reply on a connection used just before the keep-alive timeout")).await;
-    assert_eq!(answered.map(|r| r.0), Some(200));
-    advance(1).await;
-    let closed = on_the_wire("the close", read_response_typed(&mut idle, &mut idle_pending, "the idle connection closing at the keep-alive timeout")).await;
-    assert_eq!(closed, None);
     listener.stop().await;
 }

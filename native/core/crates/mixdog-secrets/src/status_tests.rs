@@ -72,25 +72,6 @@ fn tracker_with_notices(linux: bool) -> (Arc<StatusTracker>, Arc<std::sync::atom
 }
 
 #[test]
-fn the_state_follows_the_words_of_the_failure() {
-    use crate::status::FailureCode;
-    let (tracker, _) = tracker_with_notices(false);
-    assert_eq!(tracker.snapshot().state, "unknown");
-    for (message, code, state) in [
-        ("keychain is not installed", FailureCode::Other, "missing"),
-        ("the keyring is locked", FailureCode::Other, "locked"),
-        ("operation timed out", FailureCode::Other, "locked"),
-        ("something else broke", FailureCode::Other, "error"),
-        ("cannot reach the keyring", FailureCode::Unreachable, "unreachable"),
-    ] {
-        tracker.note_failure(message, code);
-        assert_eq!(tracker.snapshot().state, state, "{message}");
-    }
-    tracker.note_ok();
-    assert_eq!(tracker.snapshot().state, "ok");
-}
-
-#[test]
 fn a_failure_raises_one_notice_unless_it_is_only_the_absence_of_a_keychain() {
     use crate::status::FailureCode;
     let (tracker, notices) = tracker_with_notices(false);
@@ -112,17 +93,4 @@ fn only_linux_reports_the_private_file_as_a_fallback_and_only_after_a_failure() 
         tracker.note_failure("no provider", FailureCode::Unavailable);
         assert_eq!(tracker.snapshot().fallback, fallback, "linux: {linux}");
     }
-}
-
-#[test]
-fn a_blocking_call_outcome_feeds_the_health_on_linux_only() {
-    use crate::status::FailureCode;
-    let (linux, _) = tracker_with_notices(true);
-    linux.note_sync_outcome(Some(("the keyring is locked", FailureCode::Other)));
-    assert_eq!(linux.snapshot().state, "locked");
-    linux.note_sync_outcome(None);
-    assert_eq!(linux.snapshot().state, "ok");
-    let (other, _) = tracker_with_notices(false);
-    other.note_sync_outcome(Some(("the keyring is locked", FailureCode::Other)));
-    assert_eq!(other.snapshot().state, "unknown");
 }

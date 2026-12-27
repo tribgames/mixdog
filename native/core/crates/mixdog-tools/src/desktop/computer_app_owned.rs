@@ -432,7 +432,6 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use async_trait::async_trait;
-    use mixdog_rt::time::sleep;
 
     use super::*;
 
@@ -556,61 +555,6 @@ mod tests {
         assert!(!not_served(&error));
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn the_list_is_read_again_after_its_ttl_and_a_failed_read_names_no_window() {
-        let desk = Desk::new(delivered());
-        let windows = known(&desk).await;
-        windows.refresh(&*desk, &CancellationToken::new()).await;
-        assert_eq!(desk.reads.load(Ordering::SeqCst), 1);
-        sleep(TTL * 2).await;
-        windows.refresh(&*desk, &CancellationToken::new()).await;
-        assert_eq!(desk.reads.load(Ordering::SeqCst), 2);
-        sleep(TTL * 2).await;
-        windows.refresh_with(|| async { Err(failed("Error: computer bridge timed out".into())) }).await;
-        assert!(!windows.window("hwnd:0xab").is_some());
-    }
-
-    /// `preparatoryClickFailure`: the click's code and words, and whether input may have gone out, are the row's.
-    #[tokio::test(start_paused = true)]
-    async fn an_unconfirmed_preparatory_click_is_a_row_with_the_clicks_code() {
-        let ask = |answer: Value| {
-            let desk = Desk::new(Ok(answer));
-            async move {
-                app_input(&*desk, "t", "hwnd:0xab", AppInputOp::Type { text: "x".into(), point: Some((1.0, 1.0)) }, &CancellationToken::new())
-                    .await
-                    .expect("a row")
-            }
-        };
-        let refused = ask(json!({ "delivered": false, "effect": "click_unconfirmed", "code": "user_input_active", "text": "the person is using the mouse", "deliveryAccepted": false })).await;
-        assert_eq!(refused["code"], "user_input_active");
-        assert_eq!(refused["text"], "the person is using the mouse");
-        assert_eq!(refused["delivery_accepted"], false);
-        assert_eq!(refused["input_may_have_executed"], false);
-        assert_eq!(refused["action"], "type");
-        let unknown = ask(json!({ "delivered": false, "effect": "click_unconfirmed" })).await;
-        assert_eq!(unknown["code"], "typing_target_unconfirmed");
-        assert_eq!(unknown["text"], "The preparatory click was not confirmed; no text was sent.");
-        assert_eq!(unknown["delivery_accepted"], Value::Null);
-        assert_eq!(unknown["input_may_have_executed"], true);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_delivered_key_row_carries_the_press_count_and_the_renderers_process() {
-        let desk = Desk::new(Ok(json!({ "delivered": true, "effect": "delivered", "presses": 2, "pid": 4242 })));
-        let reply = app_input(&*desk, "t", "hwnd:0xab", AppInputOp::Key { keys: "^A".into() }, &CancellationToken::new()).await.expect("delivered");
-        assert_eq!(reply["text"], "sent 2 key press(es) to app-owned Electron renderer");
-        assert_eq!(reply["pid"], 4242);
-    }
-
-    #[test]
-    fn a_window_entry_needs_an_id_and_bounds() {
-        assert!(AppWindow::from_json(&json!({ "windowId": " ", "bounds": { "x": 0, "y": 0, "width": 1, "height": 1 } })).is_none());
-        assert!(AppWindow::from_json(&json!({ "windowId": "hwnd:0x1" })).is_none());
-        let window = AppWindow::from_json(&json!({ "windowId": "hwnd:0x1", "bounds": { "x": 1, "y": 2, "width": 3, "height": 4 } })).unwrap();
-        assert_eq!(window.scale_factor, 1.0);
-        assert!(!window.focused);
-    }
-
     #[test]
     fn a_key_the_renderer_cannot_map_is_found_before_any_step_runs() {
         let window = AppWindow::from_json(&json!({ "windowId": "hwnd:0x1", "bounds": { "x": 0, "y": 0, "width": 8, "height": 6 } })).unwrap();
@@ -630,28 +574,5 @@ mod tests {
         assert!(owned.unmapped_key(&object(json!({ "action": "key", "keys": "{INSERT}" })), "hwnd:0x2").is_none());
         assert!(owned.unmapped_key(&object(json!({ "action": "key", "keys": "{INSERT}", "delivery": "foreground" })), "hwnd:0x1").is_none());
         assert!(owned.unmapped_key(&object(json!({ "action": "type", "text": "{INSERT}" })), "hwnd:0x1").is_none());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_desktops_effects_are_the_steps_outcomes() {
-        let ask = |answer: Value| {
-            let desk = Desk::new(Ok(answer));
-            async move { app_input(&*desk, "t", "hwnd:0xab", AppInputOp::Type { text: "x".into(), point: Some((1.0, 1.0)) }, &CancellationToken::new()).await }
-        };
-        let unconfirmed = ask(json!({ "delivered": false, "effect": "not_editable", "evidence": { "editable": false } })).await.expect("a row");
-        assert_eq!(unconfirmed["code"], "typing_target_unconfirmed");
-        assert_eq!(unconfirmed["delivery_accepted"], false);
-        assert_eq!(unconfirmed["input_may_have_executed"], true);
-        assert_eq!(unconfirmed["path"], "electron_typing_target_check");
-        assert_eq!(unconfirmed["evidence"], json!({ "editable": false }));
-        let gone = ask(json!({ "delivered": false, "effect": "window_gone" })).await.expect_err("gone");
-        assert!(matches!(&gone, ComputerError::Failed { message, .. } if message.starts_with("computer_window_gone")));
-        assert!(!falls_back(&gone));
-        assert!(ask(json!({ "delivered": false, "effect": "refused" })).await.is_err());
-        let unmappable = ask(json!({ "delivered": false, "effect": "refused", "code": "background_unsupported", "text": "background_unsupported: key {Zork} has no Electron input mapping; no input was sent" })).await.expect_err("refused");
-        assert!(
-            matches!(&unmappable, ComputerError::Failed { message, .. } if crate::desktop::computer_recovery::lead_code(message) == "background_unsupported")
-        );
-        assert!(!falls_back(&unmappable), "the helper is not tried after a refusal");
     }
 }

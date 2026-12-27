@@ -7,6 +7,9 @@ use mixdog_term::frame::{CursorPos, Grid, Style};
 use mixdog_term::paint::Painter;
 use mixdog_tui_widgets::Line;
 use mixdog_tui_widgets::palette::SlashCommand as WidgetCommand;
+use mixdog_tui_widgets::panels::btw_panel::BtwPanelState;
+use mixdog_tui_widgets::panels::context_panel::ContextPanelState;
+use mixdog_tui_widgets::panels::usage_panel::UsagePanelState;
 use mixdog_tui_widgets::sign_in_url::CopyStatus;
 use serde_json::{Map, Value, json};
 
@@ -25,8 +28,11 @@ use crate::transcript::window::heights::{HeightParams, item_id, item_kind};
 use crate::transcript::window::render_window::{RenderWindow, WindowTuning, transcript_render_window};
 use crate::transcript::window::row_index::Items;
 use crate::transcript::window::visible_items::{overlay_hint_placement, visible_transcript_items};
-use crate::view::panel::{PaletteSlot, PanelSlots, PickerSlot, TextEntrySlot, ToolApprovalSlot, fit_picker, settings_entry_layout_rows};
-use crate::view::rows::{LiveWindow, MountInput, MountedRows, mount_rows};
+use crate::view::panel::{
+    BtwSlot, ContextSlot, PaletteSlot, PanelSlots, PickerSlot, TextEntrySlot, ToolApprovalSlot, UsageSlot, btw_props, context_props, fit_picker,
+    settings_entry_layout_rows,
+};
+use crate::view::rows::{MountInput, MountedRows, mount_rows};
 use crate::view::{AppFrame, AppViewProps, render_app};
 
 fn active(value: &Value, key: &str) -> bool {
@@ -245,11 +251,6 @@ impl AppState {
         Some(self.lines_text(&rendered, 0, lo, hi))
     }
 
-    /// The live window of the last frame: the streaming message it rendered the end of, if it did.
-    pub fn shown_live_window(&self) -> Option<LiveWindow> {
-        self.shown.rows.live_window
-    }
-
     /// Paints the application for a terminal of `columns` by `rows`: the grid and where the hardware cursor goes.
     pub fn render_frame(&mut self, columns: u16, rows: u16) -> (Grid, Option<CursorPos>) {
         let state = self.store.state();
@@ -299,6 +300,18 @@ impl AppState {
         self.shell_refs.frame_rows = rows_used;
         let layout = compute_shell_layout(&input, &mut self.shell_refs);
         self.picker_visible_rows = layout.picker_visible_rows;
+        self.floating_panel_rows = layout.floating_panel_rows;
+        match self.surface.context() {
+            Some(panel) => self.context_state.sync(&context_props(panel, frame_columns, layout.floating_panel_rows)),
+            None => self.context_state = ContextPanelState::default(),
+        }
+        if self.surface.usage().is_none() {
+            self.usage_state = UsagePanelState::default();
+        }
+        match &btw_panel {
+            Some(panel) => self.btw_state.sync(&btw_props(panel, frame_columns, layout.floating_panel_rows)),
+            None => self.btw_state = BtwPanelState::default(),
+        }
 
         let window = self.commit_transcript_window(&state, &list, &layout, frame_columns);
         let rendered = visible_transcript_items(&list, &window);
@@ -359,7 +372,12 @@ impl AppState {
             version: &self.options.version,
             transcript: &mounted,
             overlay: &overlay,
-            panels,
+            panels: PanelSlots {
+                context: self.surface.context().map(|panel| ContextSlot { panel, state: &self.context_state }),
+                usage: self.surface.usage().map(|dashboard| UsageSlot { dashboard, state: &self.usage_state, now_ms: mixdog_rt::time::now_ms_f64() }),
+                btw: btw_panel.as_ref().map(|panel| BtwSlot { panel, state: &self.btw_state }),
+                ..panels
+            },
             draft: &self.draft,
             exiting: self.prompt.exit.requested(),
             tui_ready: self.chrome.is_ready(),

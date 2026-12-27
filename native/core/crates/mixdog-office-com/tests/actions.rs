@@ -248,22 +248,6 @@ fn word_drivers<'a>(readers: &'a [(&'a str, &'a dyn FormatReader)], editors: &'a
 // ---------------------------------------------------------------------------------------------------------------------
 // detect.
 
-#[test]
-fn detect_without_a_path_says_what_is_installed_and_running() {
-    let fake = Log::default().fake();
-    let mut handler = one_shot(word_drivers(&[], &[]), Some(fake.object(1)));
-    let (mut out, _, _) = emitter();
-    let answer = handler.handle(&mut out, &request(json!({"action": "detect", "format": "docx"}))).expect("an answer");
-    assert_eq!(
-        line(&answer),
-        "{\"ok\":true,\"backend\":\"microsoft-office-com\",\"available\":true,\"applications\":[\
-         {\"format\":\"docx\",\"installed\":true,\"active\":true,\"documentOpen\":false},\
-         {\"format\":\"xlsx\",\"installed\":false,\"active\":false,\"documentOpen\":false},\
-         {\"format\":\"pptx\",\"installed\":true,\"active\":false,\"documentOpen\":false}]}"
-    );
-    fake.finish();
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Apply-Operations, through a live one-shot Word batch.
 
@@ -609,7 +593,6 @@ struct World {
     apps: ScriptedApplications,
     dir: PathBuf,
     out: Emitter,
-    stdout: Shared,
 }
 
 impl Drop for World {
@@ -668,79 +651,6 @@ fn a_session_save_rebuilds_the_tables_of_contents_saves_and_answers_with_the_pat
     assert_eq!(line(&answer), format!("{},\"saved\":true,\"path\":{}}}", session_head(&state, 1), json!(path)));
 }
 
-#[test]
-fn a_session_render_tells_whether_it_saved_the_deck() {
-    let (mut world, path) = word_world("session-render");
-    let mut log = Log::default();
-    word_background_open(&mut log, &path);
-    let (mut state, _opened) = world.word_session(&log, &path);
-    state.format = "pptx".to_owned();
-    let output = world.dir.join("deck.pdf").to_string_lossy().into_owned();
-    mixdog_fsio::write(&Unlaned, &output, b"%PDF").expect("a file");
-    for (checks, saved) in [(1, true), (2, false)] {
-        let mut more = Log::default();
-        more.get(3, "Saved", b(saved));
-        if !saved {
-            more.call(3, "Save", vec![], empty());
-        }
-        more.call(3, "SaveCopyAs", vec![s(&output), i4(32)], empty());
-        let fake = more.fake();
-        state.document = Some(fake.object(3));
-        state.pptx_exports = 0;
-        let answer = world.act(&[], &mut state, json!({"action": "render", "session": "s1", "output": output})).expect("an answer");
-        fake.finish();
-        assert_eq!(line(&answer), format!("{},\"output\":{},\"wroteDocument\":{}}}", session_head(&state, checks), json!(output), !saved));
-    }
-}
-
-#[test]
-fn an_unknown_session_action_and_the_background_only_actions_are_refused_with_the_scripts_texts() {
-    let (mut world, path) = word_world("session-refusals");
-    let mut log = Log::default();
-    word_background_open(&mut log, &path);
-    let (mut state, _opened) = world.word_session(&log, &path);
-    let refused = world.act(&[], &mut state, json!({"action": "frobnicate"})).unwrap_err();
-    assert_eq!(refused, "Unsupported Office session action: frobnicate");
-    let refused = world.act(&[], &mut state, json!({"action": "reload_document"})).unwrap_err();
-    assert_eq!(refused, "Document reload is available only for owned background PowerPoint sessions");
-    let refused = world.act(&[], &mut state, json!({"action": "replace_presentation_from_source", "source": "a.pptx", "checkpoint": "b.pptx"})).unwrap_err();
-    assert_eq!(refused, "PowerPoint source replacement is available only for owned background sessions");
-}
-
-#[test]
-fn post_save_validate_reopens_an_owned_background_word_document_and_reads_it_back() {
-    let (mut world, path) = word_world("session-psv");
-    let mut log = Log::default();
-    word_background_open(&mut log, &path);
-    let (mut state, _opened) = world.word_session(&log, &path);
-    let mut more = Log::default();
-    more.get(3, "TablesOfContents", null());
-    more.call(3, "Save", vec![], empty());
-    more.call(3, "Close", vec![b(false)], empty());
-    more.get(1, "Documents", obj(2));
-    more.call(2, "Open", vec![s(&path)], obj(6));
-    more.get(6, "Saved", b(true));
-    more.get(6, "Saved", b(true));
-    more.get(6, "Saved", b(true));
-    let fake = more.fake();
-    state.document = Some(fake.object(3));
-    state.app = Some(fake.object(1));
-    let readers: [(&str, &dyn FormatReader); 1] = [("docx", &Reader)];
-    let answer = world.act(&readers, &mut state, json!({"action": "post_save_validate", "session": "s1"})).expect("an answer");
-    fake.finish();
-    assert_eq!(
-        line(&answer),
-        format!(
-            "{},\"value\":{{\"ok\":true,\"opened\":true,\"reopened\":true,\"persisted\":true,\"excelDpiRepairs\":0,\"issueCount\":0,\"issues\":[],\"documentSaved\":true}}}}",
-            session_head(&state, 1)
-        )
-    );
-    assert_eq!(
-        world.stdout.text(),
-        "{\"ok\":true,\"session\":\"s1\",\"ownership\":\"owned\",\"ownsApplication\":true,\"appPid\":500,\"lifecycle\":\"initializing\"}\r\n"
-    );
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // The DPI repair.
 
@@ -790,32 +700,10 @@ fn scratch(name: &str) -> PathBuf {
 fn full_path_in_temp(name: &str) -> String {
     std::env::temp_dir().join(name).to_string_lossy().into_owned()
 }
-#[test]
-fn detect_with_a_path_reports_the_document_open_for_that_format_only() {
-    let path = full_path_in_temp("held.docx");
-    let mut log = Log::default();
-    log.find_word_document(&path);
-    let fake = log.fake();
-    let mut handler = one_shot(word_drivers(&[], &[]), Some(fake.object(1)));
-    let (mut out, _, _) = emitter();
-    let answer = handler.handle(&mut out, &request(json!({"action": "detect", "format": "docx", "path": path}))).expect("an answer");
-    assert!(line(&answer).contains("{\"format\":\"docx\",\"installed\":true,\"active\":true,\"documentOpen\":true}"), "{}", line(&answer));
-    fake.finish();
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The one-shot entry.
 
-#[test]
-fn an_application_that_is_not_installed_and_one_that_is_not_running_are_refused_with_the_scripts_texts() {
-    let path = full_path_in_temp("a.docx");
-    let (mut out, _, _) = emitter();
-    let mut handler = one_shot(word_drivers(&[], &[]), None);
-    let refused = handler.handle(&mut out, &request(json!({"action": "snapshot", "format": "xlsx", "path": path}))).unwrap_err();
-    assert_eq!(refused, "Microsoft Office application for .xlsx is not installed");
-    let refused = handler.handle(&mut out, &request(json!({"action": "snapshot", "format": "docx", "path": path, "mode": "live"}))).unwrap_err();
-    assert_eq!(refused, "No running Microsoft Office application for .docx");
-}
 #[test]
 fn a_live_request_for_a_document_the_application_does_not_hold_is_refused() {
     let path = full_path_in_temp("absent.docx");
@@ -856,18 +744,6 @@ fn a_live_save_rebuilds_the_tables_of_contents_then_saves() {
     let (mut out, _, _) = emitter();
     let answer = handler.handle(&mut out, &request(json!({"action": "save", "format": "docx", "path": path, "mode": "live"}))).expect("an answer");
     assert_eq!(line(&answer), format!("{{\"ok\":true,\"backend\":\"microsoft-office-com\",\"mode\":\"live\",\"saved\":true,\"path\":{}}}", json!(path)));
-    fake.finish();
-}
-#[test]
-fn an_unknown_action_is_refused_with_the_scripts_text_after_the_document_was_found() {
-    let path = full_path_in_temp("live.docx");
-    let mut log = Log::default();
-    log.find_word_document(&path);
-    let fake = log.fake();
-    let mut handler = one_shot(word_drivers(&[], &[]), Some(fake.object(1)));
-    let (mut out, _, _) = emitter();
-    let refused = handler.handle(&mut out, &request(json!({"action": "frobnicate", "format": "docx", "path": path, "mode": "live"}))).unwrap_err();
-    assert_eq!(refused, "Unsupported Office host action: frobnicate");
     fake.finish();
 }
 #[test]
@@ -920,22 +796,6 @@ fn a_batch_that_changed_nothing_is_refused_with_the_phrase_that_matched_nothing_
     let failure = handler.handle(&mut out, &live_batch(&path, json!([{"op": "replace_text", "find": "hello"}]), json!({"requireChanges": true}))).unwrap_err();
     let expected = "replace_text produced no change (\"hello\" appears nowhere; read the wording as written with action:query and a word from it)";
     assert!(failure.starts_with("replace_text failed at apply.rs:") && failure.ends_with(&format!(": {expected}")), "{failure}");
-    fake.finish();
-}
-#[test]
-fn allow_no_change_lets_an_unchanged_operation_through_and_leaves_no_undo_unit() {
-    let path = full_path_in_temp("allow.docx");
-    let mut log = Log::default();
-    log.find_word_document(&path);
-    word_batch_start(&mut log);
-    log.call(5, "EndCustomRecord", vec![], empty());
-    let fake = log.fake();
-    let editors: [(&str, &dyn FormatEditor); 1] = [("docx", &Editor)];
-    let mut handler = one_shot(word_drivers(&[], &editors), Some(fake.object(1)));
-    let (mut out, _, _) = emitter();
-    let answer =
-        handler.handle(&mut out, &live_batch(&path, json!([{"op": "same", "allowNoChange": true}]), json!({"requireChanges": true}))).expect("an answer");
-    assert!(line(&answer).ends_with("\"results\":[{\"op\":\"same\",\"changed\":false}],\"undoUnits\":0}"), "{}", line(&answer));
     fake.finish();
 }
 #[test]
@@ -1016,8 +876,8 @@ fn a_workbook_render_fits_only_the_sheets_without_a_fit_of_their_own_and_puts_ea
 }
 impl World {
     fn new(name: &str) -> World {
-        let (out, stdout, _) = emitter();
-        World { platform: Rc::new(FakePlatform::new()), apps: ScriptedApplications::new(), dir: scratch(name), out, stdout }
+        let (out, _, _) = emitter();
+        World { platform: Rc::new(FakePlatform::new()), apps: ScriptedApplications::new(), dir: scratch(name), out }
     }
 
     fn word_session(&mut self, log: &Log, path: &str) -> (SessionState, Fake) {

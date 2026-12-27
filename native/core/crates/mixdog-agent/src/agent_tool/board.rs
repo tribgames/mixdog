@@ -1050,11 +1050,6 @@ impl JobBoard {
             .filter(|t| matches!(t.status.as_str(), "starting" | "spawning" | "queued" | "pending" | "running"))
             .count() as u64
     }
-    /// [`JobBoard::busy_count`] for the session's own scope (its session id, no process, so no
-    /// worker is asked).
-    pub fn running_count(&self, session_id: &str) -> u64 {
-        self.busy_count(&Scope { caller_session_id: Some(session_id.to_owned()), host_pid: None }, &|_| None)
-    }
     /// `activeBackgroundTaskSessionIds({ surface: 'agent' })`: the owner (caller, else routing)
     /// of every running job, from one pass; a job with no session adds nothing.
     pub fn running_owners(&self) -> std::collections::HashSet<String> {

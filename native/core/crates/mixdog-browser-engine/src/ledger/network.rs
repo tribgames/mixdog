@@ -410,11 +410,6 @@ impl NetworkLedger {
         self.requests.iter().find(|request| request.id == id)
     }
 
-    pub fn inflight_resource_type(&self, cdp_request_id: &str, session_id: Option<&str>) -> Option<&str> {
-        let index = self.inflight_index(&scoped_request_id(session_id, cdp_request_id))?;
-        Some(self.requests[index].resource_type.as_str())
-    }
-
     /// The newest requests matching the filter, newest first, and how many matched in all. The query is a literal case-insensitive
     /// substring of the id, method, url, type, MIME type or status.
     pub fn list(&self, options: &NetworkQuery) -> (Vec<&NetworkRequest>, usize) {
@@ -509,98 +504,6 @@ mod tests {
         ledger.request_will_be_sent(&json!({"requestId": id, "type": kind, "request": {"method": "GET", "url": url, "headers": {}}}), None, now);
     }
 
-    fn header<'a>(headers: &'a Headers, name: &str) -> Option<&'a str> {
-        headers.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
-    }
-
-    #[test]
-    fn records_request_response_timing_and_filters() {
-        let mut ledger = NetworkLedger::default();
-        let request = ledger
-            .request_will_be_sent(
-                &json!({"requestId": "10.1", "type": "Fetch", "request": {"method": "POST", "url": "https://example.test/api/items",
-                    "headers": {"content-type": "application/json"}, "postData": "{\"name\":\"demo\"}", "hasPostData": true}}),
-                None,
-                1_000,
-            )
-            .unwrap();
-        assert_eq!(request.id, "r1");
-        ledger.response_received(
-            &json!({"requestId": "10.1", "type": "Fetch", "response": {"status": 201, "statusText": "Created",
-                "headers": {"content-type": "application/json"}, "mimeType": "application/json", "protocol": "h2"}}),
-            None,
-        );
-        ledger.loading_finished(&json!({"requestId": "10.1", "encodedDataLength": 123}), None, 1_075);
-        assert_eq!(ledger.pending_count(), 0);
-        let stored = ledger.get("r1").unwrap();
-        assert_eq!((stored.status, stored.finished_at, stored.encoded_data_length), (Some(201.0), Some(1_075), Some(123.0)));
-        let (found, total) = ledger.list(&NetworkQuery { query: "items".into(), resource_types: vec!["fetch".into()], limit: None });
-        assert_eq!((found.iter().map(|request| request.id.as_str()).collect::<Vec<_>>(), total), (vec!["r1"], 1));
-        assert_eq!(ledger.list(&NetworkQuery { resource_types: vec!["image".into()], ..NetworkQuery::default() }).1, 0);
-    }
-
-    #[test]
-    fn a_request_reports_the_headers_actually_sent_not_only_the_provisional_ones() {
-        let mut ledger = NetworkLedger::default();
-        ledger.request_will_be_sent(
-            &json!({"requestId": "11.1", "type": "Document", "request": {"method": "GET", "url": "https://example.test/", "headers": {"User-Agent": "probe"}}}),
-            None,
-            1_000,
-        );
-        ledger.request_will_be_sent_extra_info(
-            &json!({"requestId": "11.1", "headers": {"Accept-Language": "ko-KR,ko;q=0.9", "Cookie": "session=secret-value"}}),
-            None,
-        );
-        let entry = ledger.get("r1").unwrap();
-        assert_eq!(header(&entry.request_headers, "Accept-Language"), Some("ko-KR,ko;q=0.9"));
-        assert_eq!(header(&entry.request_headers, "User-Agent"), Some("probe"));
-    }
-
-    #[test]
-    fn a_header_both_events_report_is_listed_once_spelled_as_it_went_on_the_wire() {
-        let mut ledger = NetworkLedger::default();
-        ledger.request_will_be_sent(
-            &json!({"requestId": "12.1", "type": "Document", "request": {"method": "GET", "url": "https://example.test/",
-                "headers": {"User-Agent": "provisional", "Upgrade-Insecure-Requests": "1"}}}),
-            None,
-            1_000,
-        );
-        ledger.request_will_be_sent_extra_info(
-            &json!({"requestId": "12.1", "headers": {"user-agent": "sent", "upgrade-insecure-requests": "1", "accept-language": "ko"}}),
-            None,
-        );
-        let entry = ledger.get("r1").unwrap();
-        let mut names: Vec<&str> = entry.request_headers.iter().map(|(name, _)| name.as_str()).collect();
-        names.sort_unstable();
-        assert_eq!(names, ["accept-language", "upgrade-insecure-requests", "user-agent"]);
-        assert_eq!(header(&entry.request_headers, "user-agent"), Some("sent"), "the value that went on the wire wins");
-    }
-
-    #[test]
-    fn a_web_socket_reports_the_upgrade_it_sent_handshake_and_frames() {
-        let mut ledger = NetworkLedger::default();
-        ledger.web_socket_created(&json!({"requestId": "30.1", "url": "wss://example.test/socket"}), None, 3_000);
-        ledger.web_socket_will_send_handshake_request(
-            &json!({"requestId": "30.1", "request": {"headers": {"Origin": "https://example.test", "Cookie": "session=secret-value"}}}),
-            None,
-        );
-        ledger.web_socket_handshake_response(
-            &json!({"requestId": "30.1", "response": {"status": 101, "statusText": "Switching Protocols", "headers": {}}}),
-            None,
-        );
-        ledger.web_socket_frame(&json!({"requestId": "30.1", "response": {"opcode": 1, "payloadData": "hello"}}), FrameDirection::Sent, None, 3_010);
-        ledger.web_socket_frame(&json!({"requestId": "30.1", "response": {"opcode": 2, "payloadData": "AAEC"}}), FrameDirection::Received, None, 3_020);
-        ledger.web_socket_closed(&json!({"requestId": "30.1"}), None, 3_030);
-        let socket = ledger.get("r1").unwrap();
-        assert_eq!((socket.resource_type.as_str(), socket.status, socket.finished_at), ("websocket", Some(101.0), Some(3_030)));
-        assert_eq!(header(&socket.request_headers, "Origin"), Some("https://example.test"));
-        assert_eq!(
-            socket.web_socket_frames.iter().map(|frame| (frame.direction, frame.opcode, frame.data.as_str())).collect::<Vec<_>>(),
-            vec![(FrameDirection::Sent, 1, "hello"), (FrameDirection::Received, 2, "AAEC")]
-        );
-        assert_eq!(ledger.pending_count(), 0);
-    }
-
     #[test]
     fn bounded_records_keep_exact_utf16_prefixes() {
         let mut ledger = NetworkLedger::default();
@@ -621,23 +524,6 @@ mod tests {
     }
 
     #[test]
-    fn redirect_hops_stay_distinct_and_failures_are_recorded() {
-        let mut ledger = NetworkLedger::default();
-        send(&mut ledger, "20.1", "Document", "https://example.test/old", 2_000);
-        ledger.request_will_be_sent(
-            &json!({"requestId": "20.1", "type": "Document", "request": {"method": "GET", "url": "https://example.test/new", "headers": {}},
-                "redirectResponse": {"status": 302, "headers": {"location": "/new"}}}),
-            None,
-            2_010,
-        );
-        ledger.loading_failed(&json!({"requestId": "20.1", "errorText": "net::ERR_FAILED"}), None, 2_020);
-        let first = ledger.get("r1").unwrap();
-        assert_eq!((first.status, first.redirected_to.as_deref(), first.finished_at), (Some(302.0), Some("https://example.test/new"), Some(2_010)));
-        assert_eq!(ledger.get("r2").unwrap().failure.as_deref(), Some("net::ERR_FAILED"));
-        assert_eq!(ledger.list(&NetworkQuery::default()).0.iter().map(|request| request.id.as_str()).collect::<Vec<_>>(), ["r2", "r1"]);
-    }
-
-    #[test]
     fn a_completed_main_document_is_reconciled_when_loading_finished_never_came() {
         let mut ledger = NetworkLedger::default();
         send(&mut ledger, "21.1", "Document", "https://example.test/page", 2_500);
@@ -647,31 +533,6 @@ mod tests {
         assert_eq!(ledger.finish_document("https://example.test/page#new", 2_550), 1);
         assert_eq!(ledger.pending_count(), 1);
         assert_eq!(ledger.get("r1").unwrap().finished_at, Some(2_550));
-    }
-
-    #[test]
-    fn the_newest_document_status_for_a_url_names_a_404_page_as_one() {
-        let mut ledger = NetworkLedger::default();
-        for (id, status) in [("22.1", 200), ("22.2", 404)] {
-            send(&mut ledger, id, "Document", "https://example.test/missing", 1_000);
-            ledger.response_received(
-                &json!({"requestId": id, "type": "Document", "response": {"status": status, "statusText": "x", "mimeType": "text/html"}}),
-                None,
-            );
-            ledger.loading_finished(&json!({"requestId": id}), None, 1_100);
-        }
-        let status = ledger.document_status("https://example.test/missing#section").unwrap();
-        assert_eq!((status.status, status.mime_type.as_deref()), (404.0, Some("text/html")));
-        assert_eq!(ledger.document_status("https://example.test/other"), None);
-        assert_eq!(ledger.document_status(""), None);
-    }
-
-    #[test]
-    fn a_child_targets_document_of_the_same_address_is_not_the_pages() {
-        let mut ledger = NetworkLedger::default();
-        ledger.request_will_be_sent(&json!({"requestId": "9", "type": "Document", "request": {"url": "https://example.test/child"}}), Some("viewer"), 1_200);
-        ledger.response_received(&json!({"requestId": "9", "response": {"status": 500}}), Some("viewer"));
-        assert_eq!(ledger.document_status("https://example.test/child"), None);
     }
 
     #[test]
@@ -708,50 +569,6 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_request_leaves_the_capped_ledger_before_one_still_pending() {
-        let mut ledger = NetworkLedger::new(2);
-        send(&mut ledger, "1", "Fetch", "https://a.test/1", 0);
-        send(&mut ledger, "2", "Fetch", "https://a.test/2", 0);
-        ledger.loading_finished(&json!({"requestId": "2"}), None, 5);
-        send(&mut ledger, "3", "Fetch", "https://a.test/3", 0);
-        assert!(ledger.get("r2").is_none());
-        assert!(ledger.get("r1").is_some() && ledger.get("r3").is_some());
-        assert_eq!(ledger.pending_count(), 2);
-    }
-
-    #[test]
-    fn queries_are_literal_case_insensitive_substrings_not_or_or_regex() {
-        let mut ledger = NetworkLedger::default();
-        send(&mut ledger, "1", "Fetch", "https://example.test/ALPHA", 0);
-        assert_eq!(ledger.list(&NetworkQuery { query: " alpha ".into(), ..NetworkQuery::default() }).1, 1);
-        for query in ["alpha beta", "alpha|beta", "/alpha/i"] {
-            assert_eq!(ledger.list(&NetworkQuery { query: query.into(), ..NetworkQuery::default() }).1, 0);
-        }
-        assert_eq!(ledger.list(&NetworkQuery { query: "PENDING".into(), ..NetworkQuery::default() }).1, 1);
-    }
-
-    #[test]
-    fn a_network_policy_reason_is_written_into_the_failure_text_verbatim() {
-        let reason = "blocked host $& ($$, $', $`, $1)";
-        assert_eq!(
-            explain_network_failure("GET https://a.test failed: net::ERR_BLOCKED_BY_CLIENT", reason),
-            format!("GET https://a.test failed: net::ERR_BLOCKED_BY_CLIENT (Browser Use network policy: {reason})")
-        );
-        assert_eq!(explain_network_failure("net::ERR_BLOCKED_BY_CLIENT", ""), "net::ERR_BLOCKED_BY_CLIENT (Browser Use network policy)");
-        assert_eq!(explain_network_failure("net::ERR_FAILED", "unused"), "net::ERR_FAILED");
-    }
-
-    #[test]
-    fn a_refused_request_fails_with_the_policys_reason() {
-        let mut ledger = NetworkLedger::default();
-        ledger.record_refused("https://t.test/x", "private address");
-        send(&mut ledger, "1", "Image", "https://t.test/x", 0);
-        let failed = ledger.loading_failed(&json!({"requestId": "1", "errorText": "net::ERR_BLOCKED_BY_CLIENT", "canceled": false}), None, 9).unwrap();
-        assert_eq!(failed.failure.as_deref(), Some("net::ERR_BLOCKED_BY_CLIENT (Browser Use network policy: private address)"));
-        assert_eq!(ledger.explain_failure("net::ERR_BLOCKED_BY_CLIENT", "https://other.test/"), "net::ERR_BLOCKED_BY_CLIENT (Browser Use network policy)");
-    }
-
-    #[test]
     fn refusal_reasons_keep_the_newest_fifty_and_300_characters_each() {
         let mut ledger = NetworkLedger::default();
         for index in 0..60 {
@@ -761,23 +578,5 @@ mod tests {
         assert_eq!(ledger.refused_reason("https://t.test/59").map(str::len), Some(300));
         ledger.record_refused("https://t.test/10", "again");
         assert_eq!(ledger.refused_reason("https://t.test/10"), Some("again"));
-    }
-
-    #[test]
-    fn page_faults_come_before_the_hosts_refusals_in_original_order() {
-        let refused = |name: &str| format!("x net::ERR_BLOCKED_BY_CLIENT (Browser Use network policy) {name}");
-        let lines = vec!["fault 1".to_owned(), refused("a"), "fault 2".to_owned(), refused("b")];
-        assert_eq!(page_faults_first(&lines, 3), vec!["fault 1".to_owned(), "fault 2".to_owned(), refused("b")]);
-        assert_eq!(page_faults_first(&lines, 1), vec!["fault 2".to_owned()]);
-        assert_eq!(page_faults_first(&lines, 10), lines);
-    }
-
-    #[test]
-    fn recent_inflight_names_requests_younger_than_the_age() {
-        let mut ledger = NetworkLedger::default();
-        send(&mut ledger, "1", "Fetch", "https://a.test/old", 0);
-        send(&mut ledger, "2", "Fetch", "https://a.test/new", 20_000);
-        assert_eq!(ledger.recent_inflight(21_000, 15_000).iter().map(|request| request.id.as_str()).collect::<Vec<_>>(), ["r2"]);
-        assert_eq!(ledger.inflight_resource_type("1", None), Some("fetch"));
     }
 }

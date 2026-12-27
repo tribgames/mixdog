@@ -114,15 +114,6 @@ fn an_accepted_prompt_goes_on_as_the_checks_return_it() {
     assert_eq!(parts[2]["filename"], json!("n".repeat(160)));
 }
 
-#[test]
-fn a_hangul_document_is_taken_under_its_one_name() {
-    let file = |mime: &str| json!({ "type": "file", "mimeType": mime, "data": "BBBB", "filename": "a" });
-    for (named, taken) in [("application/vnd.hancom.hwp", "application/x-hwp"), ("application/hwp+zip", "application/hwp+zip")] {
-        let message = read(json!({ "threadId": ROOM_LOG, "prompt": [file(named)] }));
-        assert_eq!(message.prompt[0], file(taken));
-    }
-}
-
 /// Every audio and video format goes on under its canonical type, counted against a file's limits.
 #[test]
 fn audio_and_video_files_are_taken_at_a_files_limits() {

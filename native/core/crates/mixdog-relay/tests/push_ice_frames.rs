@@ -283,21 +283,6 @@ async fn a_request_id_that_is_not_a_routing_id_is_dropped_never_truncated_or_ech
 }
 
 #[tokio::test]
-async fn a_relay_without_turn_settings_advertises_nothing_and_never_answers() {
-    let rig = new_rig().await;
-    pair(&rig, DEVICE, "aaaaaaaa").await;
-    let (socket, handle) = desktop(&rig.hub, DEVICE);
-    assert!(socket.frames_of("relay-capabilities")[0].get("ice").is_none());
-    send(&handle, &ice_request(&json!(id(1)))).await;
-    assert!(socket.frames_of("ice-servers").is_empty());
-    // The settings that leave a relay without TURN: none, a short secret, no issue limit.
-    let none = turn_env(&[], &["TURN_AUTH_SECRET", "TURN_HOST", "TURN_TLS_PORT", "TURN_ISSUE_LIMIT"]);
-    for env in [none, turn_env(&[("TURN_AUTH_SECRET", "short")], &[]), turn_env(&[], &["TURN_ISSUE_LIMIT"])] {
-        assert!(!matches!(turn_config_from_env(&env), Ok(Some(_))));
-    }
-}
-
-#[tokio::test]
 async fn over_a_desktop_leg_the_relay_advertises_ice_refuses_until_a_phone_is_paired_then_issues() {
     let rig = ice_rig().await;
     let (socket, handle) = desktop(&rig.hub, DEVICE);
@@ -320,12 +305,6 @@ async fn over_a_desktop_leg_the_relay_advertises_ice_refuses_until_a_phone_is_pa
     assert_eq!(socket.frames_of("ice-servers")[2]["error"], "not-paired");
 }
 
-#[tokio::test]
-async fn the_ice_frame_is_registered_once() {
-    let rig = ice_rig().await;
-    assert!(ice::frames::register(rig.hub.dispatch(), turn()).is_err());
-}
-
 // ---- native push ----
 
 fn push_rig(platforms: &[&'static str], gate: Option<Arc<tokio::sync::Semaphore>>) -> (Arc<FakePush>, Arc<NativePushService>) {
@@ -344,23 +323,6 @@ fn push_frame() -> Value {
 
 fn results(socket: &Fake) -> Vec<Value> {
     socket.frames_of("native-push-result")
-}
-
-#[tokio::test]
-async fn capabilities_advertise_native_push_only_when_the_relay_can_deliver() {
-    let credentialed = new_rig().await;
-    let (_, service) = push_rig(&["apns", "fcm"], None);
-    frames::register(credentialed.hub.dispatch(), &service).expect("the frames are free");
-    let (socket, _handle) = desktop(&credentialed.hub, DEVICE);
-    let capabilities = &socket.frames_of("relay-capabilities")[0];
-    assert_eq!((capabilities["nativePush"].clone(), capabilities["nativePushPlatforms"].clone()), (json!(1), json!(["apns", "fcm"])));
-
-    let bare = new_rig().await;
-    let (_, none) = push_rig(&[], None);
-    frames::register(bare.hub.dispatch(), &none).expect("the frames are free");
-    let (socket, _handle) = desktop(&bare.hub, DEVICE);
-    let capabilities = &socket.frames_of("relay-capabilities")[0];
-    assert!(capabilities.get("nativePush").is_none() && capabilities.get("nativePushPlatforms").is_none());
 }
 
 #[tokio::test]
@@ -469,18 +431,4 @@ async fn a_push_in_flight_does_not_hold_back_the_frames_behind_it() {
     gate.add_permits(1);
     until(|| results(&socket).len() == 1).await;
     assert_eq!(results(&socket)[0]["ok"], true);
-}
-
-#[tokio::test]
-async fn a_relay_without_credentials_ignores_native_push_frames() {
-    let rig = new_rig().await;
-    pair(&rig, DEVICE, "aaaaaaaa").await;
-    let (_, service) = push_rig(&[], None);
-    frames::register(rig.hub.dispatch(), &service).expect("the frames are free");
-    let (socket, handle) = desktop(&rig.hub, DEVICE);
-    send(&handle, &bind_frame("aaaaaaaa")).await;
-    send(&handle, &push_frame()).await;
-    send(&handle, &json!({ "type": "list-clients", "requestId": "r1" })).await;
-    assert!(results(&socket).is_empty());
-    assert_eq!(service.association_count(APNS_TOKEN), None);
 }

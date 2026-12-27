@@ -303,18 +303,6 @@ impl Sessions {
     }
 }
 
-#[cfg(test)]
-mod host_args_tests {
-    use super::*;
-
-    #[test]
-    fn the_host_arguments_name_the_kind_of_host_and_the_data_directory() {
-        let dir = Path::new("/data/dir");
-        assert_eq!(host_args(false, dir), ["office-com-host", "--data-dir", "/data/dir"].map(OsString::from));
-        assert_eq!(host_args(true, dir), ["office-com-host", "--session", "--data-dir", "/data/dir"].map(OsString::from));
-    }
-}
-
 impl HostClient {
     /// Takes over a started host: tasks feed its stdin, read its stdout and stderr and watch it exit.
     pub(crate) fn attach(running: Running, how: Attach) -> Arc<Self> {

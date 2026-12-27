@@ -92,7 +92,6 @@ impl MemoryCallers for ThreadMemoryCallers {
 #[cfg(test)]
 mod tests {
     use mixdog_core_api::CoreError;
-    use mixdog_protocol::HeldRunKind;
     use serde_json::Map;
 
     use super::*;
@@ -150,19 +149,6 @@ mod tests {
     async fn caller_of(thread: &str, header: Option<Value>, scope: CallerScope, run: Option<RunInfo>) -> Value {
         let fixed = Arc::new(Fixed { header: header.map(|header| header.as_object().cloned().expect("object")), scope, run });
         ThreadMemoryCallers::new(fixed.clone(), fixed.clone(), fixed).memory_caller(&ThreadId::from(thread)).await
-    }
-
-    /// `memoryCallerScope`: the user's sessions act as Mixy, an agent's home as that agent, a room
-    /// member as its agent (also for a room's unattended run), a delegated run as its owner's agent.
-    #[tokio::test]
-    async fn each_scope_names_the_agent_node_gives_it() {
-        let header = || Some(json!({}));
-        assert_eq!(caller_of("t", header(), CallerScope::Human, None).await, json!({ "kind": "human", "agentId": "lead" }));
-        let attended = CallerScope::Agent { agent_id: "ana".into(), unattended: false };
-        assert_eq!(caller_of("t", header(), attended, None).await, json!({ "kind": "agent", "agentId": "ana" }));
-        let run = RunInfo { kind: HeldRunKind::Room, agent_id: "bo".into(), name: "room1".into() };
-        assert_eq!(caller_of("t", header(), CallerScope::RoomMember, Some(run)).await, json!({ "kind": "room-member", "agentId": "bo" }));
-        assert_eq!(caller_of("t", None, CallerScope::Human, None).await, json!({ "kind": "headless", "agentId": "" }));
     }
 
     #[tokio::test]

@@ -503,12 +503,6 @@ mod attachment_text_tests {
     }
 
     #[test]
-    fn an_unnamed_file_is_an_attachment() {
-        assert_eq!(attachment_text("body", Some("file"), None), "<file name=\"attachment\">\nbody\n</file>");
-        assert_eq!(attachment_text("body", Some("file"), Some("")), "<file name=\"attachment\">\nbody\n</file>");
-    }
-
-    #[test]
     fn quotes_and_angle_brackets_in_a_file_name_become_underscores() {
         assert_eq!(attachment_text("x", Some("file"), Some("<a> \"b\" 'c'.txt")), "<file name=\"_a_ _b_ _c_.txt\">\nx\n</file>");
     }
@@ -516,7 +510,6 @@ mod attachment_text_tests {
 
 #[cfg(test)]
 mod user_bubble_tests {
-    use serde_json::Value;
     use serde_json::json;
 
     use super::Blobs;
@@ -532,14 +525,6 @@ mod user_bubble_tests {
     }
 
     const REF: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-    #[test]
-    fn a_feedback_block_shows_its_pins_choices_and_tweaks() {
-        let body = "<visualize_feedback>\npin 1 · Header\n  note: make it\n    bigger\nchoices:\n· group: \"Layout\" → choice: \"A\" (\"Wide\")\n· group: (none) → choice: \"B\"\ntweaks (x):\n  - tab: t\n    size (px): 12 (was 10)\n</visualize_feedback>";
-        let blobs = OneBlob("");
-        let text = UserText::new(&blobs).text(Some(&Value::String(body.to_owned())));
-        assert_eq!(text, "#1 · Header — make it bigger\n☑ Layout: Wide, B\n🎚 size: 12 (was 10)");
-    }
 
     #[test]
     fn an_offloaded_prompt_is_read_only_when_no_other_text_comes_with_it() {

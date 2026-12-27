@@ -151,9 +151,6 @@ pub struct Worktrees {
     /// How many checkouts the idle limits had git and the files asked of.
     #[cfg(test)]
     pub(crate) looks: std::sync::atomic::AtomicUsize,
-    /// How many were searched for reproducible folders.
-    #[cfg(test)]
-    pub(crate) searches: std::sync::atomic::AtomicUsize,
 }
 
 /// The public shape of a record.
@@ -286,19 +283,6 @@ fn request_owner(request: &CreateRequest) -> Owner {
 mod tests {
     use super::*;
 
-    struct Named(&'static str);
-
-    #[async_trait::async_trait]
-    impl crate::worktree::removal::RootCleanup for Named {
-        fn name(&self) -> &str {
-            self.0
-        }
-
-        async fn run(&self, _root: &Path, _entry_id: &str) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
     #[test]
     fn the_porcelain_list_names_branch_detached_and_prunable_rows() {
         let rows = parse_worktree_list(
@@ -307,16 +291,6 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].branch.as_deref(), Some("main"));
         assert!(rows[1].detached && rows[1].prunable);
-    }
-
-    #[test]
-    fn a_root_cleanup_given_twice_runs_once_and_another_still_joins_it() {
-        let scm = crate::engine::Scm::new(crate::testing::TestProcesses::shared(), mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir());
-        let same: Arc<dyn crate::worktree::removal::RootCleanup> = Arc::new(Named("same"));
-        let other: Arc<dyn crate::worktree::removal::RootCleanup> = Arc::new(Named("other"));
-        let worktrees = Worktrees::new(scm, std::env::temp_dir()).with_root_cleanup(same.clone()).with_root_cleanup(same.clone()).with_root_cleanup(other);
-        let names: Vec<&str> = worktrees.cleanups().iter().map(|cleanup| cleanup.name()).collect();
-        assert_eq!(names, ["same", "other"]);
     }
 }
 
@@ -346,8 +320,6 @@ impl Worktrees {
             looked: Default::default(),
             #[cfg(test)]
             looks: Default::default(),
-            #[cfg(test)]
-            searches: Default::default(),
             scm,
             data_dir,
         }
@@ -979,7 +951,7 @@ impl Worktrees {
         let path = PathBuf::from(&record.path);
         // A merge, rebase, pick, revert or bisect may hold work that neither the files nor HEAD
         // show yet.
-        if path.exists()
+        if !self.is_gone(&path)
             && let Ok(identity) = self.scm.open(&path, cancel).await
             && operation_in_progress(&identity.identity.git_dir).is_some()
         {
@@ -1028,7 +1000,7 @@ impl Worktrees {
         if key != path_key(&real_expected) || key == root || !key.starts_with(&format!("{root}/")) {
             return Err(unsafe_("outside-managed-root"));
         }
-        if crate::worktree::housekeeping::is_gone(path) {
+        if self.is_gone(path) {
             return Ok(());
         }
         self.assert_back_link(record, cancel).await

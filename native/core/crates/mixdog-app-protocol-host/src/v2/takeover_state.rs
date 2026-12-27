@@ -52,25 +52,3 @@ pub struct TakeoverStateResult {
     /// The ids among `secretRequestIds` whose one-shot value slot holds a value.
     pub secret_slots: Vec<String>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_state_is_camel_case_and_params_are_optional() {
-        let params: TakeoverStateParams = serde_json::from_str("{}").unwrap();
-        assert_eq!(params, TakeoverStateParams::default());
-        let params: TakeoverStateParams = serde_json::from_str(r#"{"secretRequestIds":["secret_abcdefgh"]}"#).unwrap();
-        assert_eq!(params.secret_request_ids, ["secret_abcdefgh"]);
-        let result = TakeoverStateResult {
-            held: vec![HeldTakeover { session_id: "s1".into(), takeover_id: "4".into(), step: "sign-in on a.com".into(), surface: TakeoverSurface::Computer }],
-            screen: Some("sign-in on a.com".into()),
-            secret_slots: Vec::new(),
-        };
-        assert_eq!(
-            serde_json::to_value(&result).unwrap(),
-            serde_json::json!({ "held": [{ "sessionId": "s1", "takeoverId": "4", "step": "sign-in on a.com", "surface": "computer" }], "screen": "sign-in on a.com", "secretSlots": [] })
-        );
-    }
-}

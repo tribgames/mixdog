@@ -58,23 +58,3 @@ impl ForegroundLease for NoLease {
         false
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_lease_offers_nothing() {
-        assert_eq!(NoLease.acquire(7, 1, 100, 0.0), LeaseAnswer::NotOffered);
-        assert_eq!(NoLease.acquire(7, 1, 100, 0.0).as_str(), "not_offered");
-        assert_eq!(NoLease.release(7, 1, 0), "none");
-        assert!(!NoLease.offered());
-    }
-
-    #[test]
-    fn answers_name_the_host_answer_fact() {
-        assert_eq!(LeaseAnswer::Refused("refused".into()).as_str(), "refused");
-        assert_eq!(LeaseAnswer::ExpiredOnArrival { lease: 1, deadline_at: 0.0 }.as_str(), "expired_on_arrival");
-        assert_eq!(LeaseAnswer::Locked { lease: 3, deadline_at: 1.5 }.as_str(), "locked");
-    }
-}

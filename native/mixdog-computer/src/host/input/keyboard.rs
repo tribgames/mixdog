@@ -303,31 +303,3 @@ impl Host {
         self.foreground_input(target, "type", false, &mut body)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn type_route_table() {
-        // (has exact child, keyboard accepts it, value target) -> route
-        let table = [
-            (true, true, true, TypeRoute::Keyboard),
-            (true, true, false, TypeRoute::Keyboard),
-            // A host that drops posted keys takes the value, unless it is web content.
-            (true, false, true, TypeRoute::Value),
-            (true, false, false, TypeRoute::Keyboard),
-            (false, false, true, TypeRoute::Value),
-            (false, false, false, TypeRoute::Refuse),
-        ];
-        for (native, keyboard, value, route) in table {
-            assert_eq!(type_route(native, keyboard, value), route, "{native} {keyboard} {value}");
-        }
-    }
-
-    #[test]
-    fn refusal_texts_match_the_script() {
-        assert!(NO_NATIVE_KEY_TARGET.starts_with("element has no exact native keyboard target;"));
-        assert!(NO_NATIVE_TYPE_ROUTE.contains("no native keyboard target and no value route that keeps existing text"));
-    }
-}

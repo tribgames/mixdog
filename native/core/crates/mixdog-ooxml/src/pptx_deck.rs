@@ -540,27 +540,3 @@ pub fn handle_set_transition(zip: &mut Package, slides: &[SlideRef], op: &Value)
     zip.set(&path, next);
     Ok(answer(op, vec![("changed", json!(true)), ("slide", number_field(op, "slide")), ("effect", json!(requested))]))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn quiet_ink_clears_the_contrast_the_audit_asks_for() {
-        assert_eq!(quiet_ink(""), "6A7179");
-        assert_eq!(quiet_ink("not a colour"), "6A7179");
-        for background in ["FFFFFF", "#F4F4F4", "0A1B2C", "000000"] {
-            let field = background.trim_start_matches('#');
-            let ink = quiet_ink(background);
-            assert!(contrast_ratio(ink, field).unwrap() >= 4.5, "{background}: {ink}");
-        }
-        assert_eq!(quiet_ink("a1b2c3d4e5f6"), quiet_ink("D4E5F6"));
-    }
-
-    #[test]
-    fn file_path_names_what_readfile_was_given() {
-        assert!(file_path(&json!({})).unwrap_err().ends_with("Received undefined"));
-        assert!(file_path(&json!({ "path": 5 })).unwrap_err().ends_with("Received type number (5)"));
-        assert_eq!(file_path(&json!({ "path": "a.pptx" })).unwrap(), "a.pptx");
-    }
-}

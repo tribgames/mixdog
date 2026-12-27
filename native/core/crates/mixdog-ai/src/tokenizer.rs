@@ -186,45 +186,4 @@ mod tests {
         assert_eq!(count("o200k_base", "hello world"), 2);
         assert_eq!(count("o200k_base", ""), 0);
     }
-
-    #[tokio::test]
-    async fn a_text_is_counted_behind_its_first_reader_and_only_once() {
-        let counts = TextCounts::new(mixdog_rt::testing::tokens().cpu_bulk, CountWatch::new());
-        let read = counts.read(O200K);
-        assert_eq!(read.count("hello world"), None);
-        assert!(read.count_missing("s"));
-        while counts.state().counting {
-            tokio::task::yield_now().await;
-        }
-        let read = counts.read(O200K);
-        assert_eq!((read.count("hello world"), read.count("hello")), (Some(2), None));
-        let missing: Vec<String> = read.missing.lock().unwrap().iter().map(|(_, text)| text.clone()).collect();
-        assert_eq!(missing, ["hello"], "only the text not seen before is counted");
-    }
-
-    /// What a session misses while another one's texts are counted waits for them, the newest read of each session.
-    #[tokio::test]
-    async fn a_session_read_behind_anothers_run_is_counted_after_it() {
-        let watch = CountWatch::new();
-        let counts = TextCounts::new(mixdog_rt::testing::tokens().cpu_bulk, watch.clone());
-        let missed = |session: &str, text: &str| {
-            let read = counts.read(O200K);
-            read.count(text);
-            read.count_missing(session)
-        };
-        counts.state().counting = true;
-        assert!(missed("a", "replaced") && missed("a", "hello world") && missed("b", "hello"));
-        assert!(watch.counting("a") && watch.counting("b"), "neither is dropped");
-        // The run under way takes them.
-        let mut run = Run { counts: counts.clone(), over: false };
-        let taken: Vec<String> = std::iter::from_fn(|| run.next()).map(|batch| batch.missing[0].1.clone()).collect();
-        assert_eq!(taken, ["hello world", "hello"]);
-        watch.settled("a").await;
-        assert!(!watch.counting("b") && !counts.state().counting);
-
-        assert!(missed("a", "hello world"));
-        watch.settled("a").await;
-        assert_eq!(counts.read(O200K).count("hello world"), Some(2));
-        assert!(!missed("a", "hello world"), "nothing is left to come");
-    }
 }

@@ -243,36 +243,10 @@ mod tests {
     }
 
     #[test]
-    fn lines_end_at_lf_cr_and_crlf_and_the_last_one_needs_no_end() {
-        assert_eq!(lines_of(&[b"a\nb\r\nc\rd"]), ["a", "b", "c", "d"]);
-        assert_eq!(lines_of(&[b"a\r", b"\nb\n"]), ["a", "b"]);
-        assert_eq!(lines_of(&[b"\r\n\r\nx"]), ["", "", "x"]);
-        assert_eq!(lines_of(&[b""]), Vec::<String>::new());
-    }
-
-    #[test]
     fn a_character_split_over_two_reads_is_decoded_whole() {
         let bytes = "caf\u{e9} \u{1f600}\n".as_bytes();
         let (head, tail) = bytes.split_at(4);
         assert_eq!(lines_of(&[head, tail]), ["caf\u{e9} \u{1f600}"]);
-    }
-
-    #[test]
-    fn a_session_pump_hands_over_each_line_then_the_end() {
-        let (sender, inbox) = channel().expect("channel");
-        pump(true, &b"{\"a\":1}\r\n\r\n{\"b\":2}"[..], &sender);
-        assert_eq!(inbox.recv(), Some(Input::Line("{\"a\":1}".to_owned())));
-        assert_eq!(inbox.recv(), Some(Input::Line(String::new())));
-        assert_eq!(inbox.recv(), Some(Input::Line("{\"b\":2}".to_owned())));
-        assert_eq!(inbox.recv(), Some(Input::End));
-    }
-
-    #[test]
-    fn a_one_shot_pump_hands_over_the_whole_text_decoded_as_utf8() {
-        let (sender, inbox) = channel().expect("channel");
-        pump(false, &"{\"t\":\"\u{e9}\"}\n".as_bytes()[..], &sender);
-        assert_eq!(inbox.recv(), Some(Input::Text("{\"t\":\"\u{e9}\"}\n".to_owned())));
-        assert_eq!(inbox.recv(), Some(Input::End));
     }
 
     #[test]

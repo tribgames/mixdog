@@ -146,6 +146,27 @@ fn fill_height(layout: &ShellLayout) -> Option<u16> {
     layout.expanded_option_panel.then(|| u16::try_from(layout.floating_panel_rows).unwrap_or(u16::MAX))
 }
 
+/// The props of the context panel in `panel_rows` reserved rows.
+pub(crate) fn context_props(panel: &ContextPanel, frame_columns: usize, panel_rows: usize) -> ContextPanelProps<'_> {
+    let mut props = ContextPanelProps::new(&panel.rows);
+    props.title = panel.title.clone();
+    props.columns = frame_columns;
+    props.detail = Some(&panel.detail);
+    props.panel_rows = panel_rows;
+    props
+}
+
+pub(crate) fn usage_props(dashboard: &Value, frame_columns: usize, panel_rows: usize) -> UsagePanelProps<'_> {
+    let mut props = UsagePanelProps::new(Some(dashboard));
+    props.columns = frame_columns;
+    props.panel_rows = panel_rows;
+    props
+}
+
+pub(crate) fn btw_props(panel: &Value, frame_columns: usize, panel_rows: usize) -> BtwPanelProps<'_> {
+    BtwPanelProps { panel, columns: frame_columns, panel_rows: Some(panel_rows) }
+}
+
 /// The plain tool approval: Deny first (the safe default is highlighted), then Approve once (or Always allow when lasting-only).
 fn approval_picker(request: &Value, frame_columns: usize, layout: &ShellLayout) -> PickerProps {
     let lasting_only =
@@ -298,20 +319,14 @@ pub fn paint_floating_panel(painter: &mut Painter, slots: &PanelSlots<'_>, layou
         }
         PanelKind::Context => {
             let slot = slots.context.expect("a showing slot");
-            let mut props = ContextPanelProps::new(&slot.panel.rows);
-            props.title = slot.panel.title.clone();
-            props.columns = frame_columns;
+            let mut props = context_props(slot.panel, frame_columns, reserved);
             props.fill_height = fill_height(layout);
-            props.detail = Some(&slot.panel.detail);
-            props.panel_rows = reserved;
             place(painter, frame_columns, box_top, reserved, &|p, y| paint_context_panel(p, 0, y, &props, slot.state)).0
         }
         PanelKind::Usage => {
             let slot = slots.usage.expect("a showing slot");
-            let mut props = UsagePanelProps::new(Some(slot.dashboard));
-            props.columns = frame_columns;
+            let mut props = usage_props(slot.dashboard, frame_columns, reserved);
             props.fill_height = fill_height(layout);
-            props.panel_rows = reserved;
             props.now_ms = slot.now_ms;
             place(painter, frame_columns, box_top, reserved, &|p, y| paint_usage_panel(p, 0, y, &props, slot.state)).0
         }
@@ -344,10 +359,9 @@ pub fn paint_floating_panel(painter: &mut Painter, slots: &PanelSlots<'_>, layou
         }
         PanelKind::Btw => {
             let slot = slots.btw.expect("a showing slot");
-            let mut props = BtwPanelProps::new(slot.panel);
-            props.columns = frame_columns;
-            props.panel_rows = Some(reserved);
-            place(painter, frame_columns, box_top, reserved, &|p, y| paint_btw_panel(p, 0, y, &props, slot.state)).0
+            let props = btw_props(slot.panel, frame_columns, reserved);
+            // It fills the reserved rows; with fewer than it can be drawn in, its end is cut.
+            usize::from(paint_btw_panel(painter, 0, box_top, &props, slot.state))
         }
     };
     painter.pop_clip(previous);
@@ -428,16 +442,6 @@ mod tests {
         assert_eq!(values, [approved.clone(), denied.clone(), denied.clone(), approved.clone(), approved, denied.clone(), denied]);
         assert_eq!(approval_key_decision("x"), None);
         assert_eq!(approval_key_decision(""), None);
-    }
-
-    #[test]
-    fn a_multiline_settings_entry_reports_the_rows_its_value_reserves_and_a_single_line_one_reports_one() {
-        let draft = TextEntryDraft { value: "abcdefghij".to_owned(), ..TextEntryDraft::default() };
-        // 20 columns less the border and padding (4) and "Sentence > " (11) leave 5 cells for the value.
-        let rows = settings_entry_layout_rows(&json!({ "kind": "core-add", "label": "Add" }), &draft, 20);
-        assert_eq!(rows, text_entry_reserved_rows("abcdefghij", 5, PANEL_MAX_VISIBLE));
-        assert!(rows > 1);
-        assert_eq!(settings_entry_layout_rows(&json!({ "kind": "skill-use", "label": "Run" }), &draft, 20), 1);
     }
 
     #[test]

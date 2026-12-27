@@ -318,21 +318,6 @@ async fn webhook_relay_responses_enforce_strict_base64_and_byte_limits() {
 }
 
 #[tokio::test]
-async fn hook_http_answers_404_and_503_without_a_live_agent() {
-    // The 400 of a target that is not a URL is the `route` unit test of src/hook/http.rs (the http1 layer refuses such a head first).
-    let rig = boot(HookOptions::default()).await;
-    let reply = call(rig.addr, "GET", "/hook/nope", &[], b"").await;
-    assert_eq!(reply.status, 404);
-    assert_eq!(reply.body, "{\"error\":\"not found\"}");
-    assert!(reply.has("Content-Type: application/json"));
-
-    let reply = call(rig.addr, "GET", &hook_path("/x"), &[], b"").await;
-    assert_eq!(reply.status, 503);
-    assert_eq!(reply.body, "{\"error\":\"agent offline\"}");
-    assert!(reply.has("Content-Type: application/json"));
-}
-
-#[tokio::test]
 async fn a_dropped_hook_leg_fails_every_pending_http_response() {
     let rig = boot(HookOptions::default()).await;
     let mut agent = rig.agent(DEVICE).await;

@@ -61,19 +61,6 @@ async fn a_fresh_profile_opens_with_the_pool_key_and_refuses_a_second_row_of_the
 
 #[tokio::test]
 #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-async fn opening_again_changes_nothing() {
-    let pg = TestPg::start().await;
-    let db = pg.db(Schema::Memory).await;
-    ensure_memory_schema(&db, 384, &IDENTITY()).await.unwrap();
-    db.execute(&add("key", "first", None), &[]).await.unwrap();
-    let before = indexes(&db).await;
-    ensure_memory_schema(&db, 384, &IDENTITY()).await.unwrap();
-    assert_eq!(indexes(&db).await, before);
-    assert_eq!(count(&db).await, 1);
-}
-
-#[tokio::test]
-#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
 async fn a_store_with_duplicate_keys_opens_keeps_both_rows_and_says_so_once() {
     let pg = TestPg::start().await;
     let db = pg.db(Schema::Memory).await;

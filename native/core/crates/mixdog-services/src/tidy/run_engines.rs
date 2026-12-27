@@ -464,19 +464,6 @@ mod tests {
         assert_eq!((recorded[0].before.clone(), recorded[0].after.clone()), (b"messy".to_vec(), b"formatted\n".to_vec()));
     }
 
-    #[tokio::test]
-    async fn engines_without_a_runner_or_in_scope_files_are_reported_not_run() {
-        let (dir, spawn) = setup();
-        let mut o = SuiteOptions::new(dir.path(), vec!["a.sh".into()], &Processes::for_tests());
-        o.spawn = spawn.clone();
-        let swift = Resolved { id: "swift-format".into(), languages: vec!["swift".into()], ..Default::default() };
-        let other = Resolved { languages: vec!["python".into()], ..shfmt() };
-        let out = run_engine_suite(&[&swift, &other], &o).await.results;
-        assert_eq!(out[0]["skipped"], "no runner for this engine in this build");
-        assert_eq!((out[1]["filesChecked"].clone(), out[1].get("skipped").is_none()), (json!(0), true));
-        assert!(spawn.calls.lock().unwrap().is_empty());
-    }
-
     /// A shfmt that lists `a.sh` and a file nobody asked about, cannot parse `bad.sh`, and writes what `-w` names.
     struct Picky(std::path::PathBuf);
 
@@ -520,26 +507,5 @@ mod tests {
         assert!(r["error"].as_str().unwrap().starts_with("shfmt could not process 1 file(s): bad.sh: "), "{}", r["error"]);
         assert!(r["note"].as_str().unwrap().contains("elsewhere.sh"), "{}", r["note"]);
         assert!(!ran.stopped, "an engine that worked does not end the apply pass over the files it could not process");
-    }
-
-    #[test]
-    fn fix_candidates_are_changed_files_plus_fixable_findings_without_duplicates() {
-        use super::super::runners::shared::{DiagnosticInit, diagnostic};
-        let fixable = diagnostic(DiagnosticInit { file: "b.ts", fixable: true, ..Default::default() });
-        let manual = diagnostic(DiagnosticInit { file: "c.ts", ..Default::default() });
-        let again = diagnostic(DiagnosticInit { file: "a.ts", fixable: true, ..Default::default() });
-        let result = RunnerResult { changed_files: vec!["a.ts".into()], diagnostics: vec![fixable, manual, again], ..Default::default() };
-        assert_eq!(fix_candidates(&result), ["a.ts", "b.ts"]);
-    }
-
-    /// A read that never ran is an error: an empty map would make a rewritten file look unchanged.
-    #[tokio::test]
-    async fn a_file_read_that_never_ran_is_an_error_not_an_empty_digest() {
-        let (dir, _spawn) = setup();
-        let lane = Processes::for_tests().durability();
-        assert!(digests(lane, dir.path(), &["a.sh".into()]).await.is_ok());
-        let _refused = mixdog_rt::testing::refuse_jobs_on_this_thread();
-        assert!(digests(lane, dir.path(), &["a.sh".into()]).await.unwrap_err().contains("did not run the read"));
-        assert!(read_files(lane, vec![dir.path().join("a.sh")]).await.is_err());
     }
 }

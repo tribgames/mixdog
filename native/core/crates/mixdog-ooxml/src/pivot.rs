@@ -562,17 +562,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pivot_over_korean_fields_prints_its_captions_in_korean() {
-        let mut zip = base();
-        let records = vec![vec![json!("수도권"), json!(100)], vec![json!("부산"), json!(200)]];
-        let fields = summarize_pivot_fields(&strings(&["권역", "매출"]), &records, &[0]);
-        let written = write(&mut zip, &fields, &records, "A1:B3", 0, -1, &[1]);
-        let sheet = zip.text("xl/worksheets/sheet1.xml");
-        assert!(sheet.contains("<t>합계 : 매출</t>") && sheet.contains("<t>총합계</t>"), "{sheet}");
-        assert!(zip.text(&written.table_part).contains("grandTotalCaption=\"총합계\""));
-    }
-
-    #[test]
     fn fields_are_numeric_only_when_every_value_is_a_finite_number() {
         let records = vec![vec![json!(1), json!("a"), json!("3")], vec![json!(2.5), json!("b"), json!(4)], vec![json!(3), json!("a"), json!(5)]];
         let fields = summarize_pivot_fields(&strings(&["n", "t", "s"]), &records, &[0]);

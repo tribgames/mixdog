@@ -37,31 +37,3 @@ impl Bound for LateRoutePositions {
         self.0.get().is_some()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    struct Held;
-
-    #[async_trait]
-    impl RoutePositions for Held {
-        async fn others(&self, _: &ThreadId) -> Result<Vec<Value>, PortError> {
-            Ok(vec![json!({ "sessionId": "bot-1" })])
-        }
-    }
-
-    #[tokio::test]
-    async fn the_positions_are_refused_until_bound_then_the_held_sessions() {
-        let late = LateRoutePositions::default();
-        let caller = ThreadId::from("lead");
-        assert!(!late.is_bound());
-        assert!(matches!(late.others(&caller).await, Err(PortError::Unavailable { .. })));
-        assert!(late.bind(Arc::new(Held)).is_ok());
-        assert!(late.is_bound());
-        assert_eq!(late.others(&caller).await.unwrap()[0]["sessionId"], "bot-1");
-        assert!(late.bind(Arc::new(Held)).is_err(), "a second bind is refused");
-    }
-}

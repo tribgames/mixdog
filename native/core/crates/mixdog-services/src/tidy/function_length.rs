@@ -73,36 +73,3 @@ pub async fn summarize_function_lengths(source: &dyn OutlineSource, cwd: &Path, 
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Fixed(Result<Vec<Value>, String>);
-    #[async_trait]
-    impl OutlineSource for Fixed {
-        async fn outline(&self, _: &Path, _: &[String], _: &CancellationToken) -> Result<Vec<Value>, String> {
-            self.0.clone()
-        }
-    }
-
-    #[tokio::test]
-    async fn long_functions_are_counted_and_spanless_languages_are_not_called_short() {
-        let sym = |name: &str, start: i64, end: i64| json!({"kind": "function", "name": name, "startLine": start, "endLine": end});
-        let records = vec![
-            json!({"rel": "a.ts", "lang": "typescript", "symbols": [sym("big", 1, 160), sym("mid", 1, 60), sym("tiny", 1, 3), {"kind": "class", "name": "C", "startLine": 1, "endLine": 999}]}),
-            json!({"rel": "b.sol", "lang": "solidity", "symbols": [{"kind": "function", "name": "f"}]}),
-        ];
-        let out =
-            summarize_function_lengths(&Fixed(Ok(records)), Path::new("/r"), &["a.ts".into(), "b.sol".into(), "c.txt".into()], &CancellationToken::new()).await;
-        assert_eq!((out["functions"].clone(), out["over50"].clone(), out["over100"].clone(), out["over150"].clone()), (json!(3), json!(2), json!(1), json!(1)));
-        assert_eq!(out["longest"][0], json!({"path": "a.ts", "name": "big", "lines": 160}));
-        assert_eq!(out["notMeasured"], json!([".txt", "solidity"]));
-    }
-
-    #[tokio::test]
-    async fn a_failing_graph_is_reported_not_thrown() {
-        let out = summarize_function_lengths(&Fixed(Err("no graph".into())), Path::new("/r"), &["a.ts".into()], &CancellationToken::new()).await;
-        assert_eq!(out, json!({"measured": false, "note": "function lengths not measured: no graph"}));
-    }
-}

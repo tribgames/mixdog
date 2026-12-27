@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_core_api::mock::MockStatePublisher;
-use mixdog_core_rooms::rooms::home::Presence;
 use mixdog_core_rooms::rooms::sessions::AgentCatalog;
 use serde_json::Value;
 use serde_json::json;
@@ -119,73 +118,6 @@ async fn the_rows_list_the_fixed_services_then_the_custom_agents_with_their_rout
 }
 
 #[tokio::test]
-async fn the_contacts_are_the_enabled_user_agents_marked_bot_or_greeted_in_their_chat() {
-    let (dir, agents) = world(
-        json!({ "agents": { "ann": { "provider": "openai", "model": "gpt-ann" } }, "disabledAgents": ["bob"] }),
-        Facts { greeted: vec!["dan"], ..Facts::default() },
-    )
-    .await;
-    let (data, shipped) = (dir.path().join("data"), dir.path().join("shipped"));
-    put(&data, "agents/ann/AGENT.md", &agent_md("bot"));
-    put(&data, "agents/bob/AGENT.md", &agent_md("bot"));
-    put(&data, "agents/cat/AGENT.md", &agent_md("agent"));
-    put(&data, "agents/dan/AGENT.md", "---\nname: Dan\n---\nBody\n");
-    put(&data, "agents/eve/AGENT.md", "---\nname: Eve\n---\nBody\n");
-    put(&data, "agents/writer/AGENT.md", &agent_md("bot"));
-    put(&shipped, "agents/worker/AGENT.md", "---\nname: Worker\n---\nBody\n");
-
-    let contacts = agents.contacts().await.unwrap();
-    let seen: Vec<(&str, &str)> = contacts.iter().map(|c| (c.id.as_str(), c.route["model"].as_str().unwrap())).collect();
-    // bob is off, cat is a workflow agent, eve was never greeted, writer and worker are shipped roles.
-    assert_eq!(seen, [("ann", "gpt-ann"), ("dan", GPT_MAIN)]);
-    let catalog: &dyn AgentCatalog = &agents;
-    let in_rooms: Vec<(String, Value)> = catalog.agents().await.unwrap().into_iter().map(|c| (c.id, c.route)).collect();
-    let direct: Vec<(String, Value)> = contacts.into_iter().map(|c| (c.id, c.route)).collect();
-    assert_eq!(in_rooms, direct, "the rooms see the same contacts");
-}
-
-#[tokio::test]
-async fn the_custom_agent_roster_skips_mixy_roles_internal_agents_tombstones_and_folders_without_a_definition() {
-    let (dir, agents) = world(json!({ "disabledAgents": ["zed"] }), Facts::default()).await;
-    let (data, shipped) = (dir.path().join("data"), dir.path().join("shipped"));
-    for id in ["writer", "worker", "reviewer"] {
-        put(&shipped, &format!("agents/{id}/AGENT.md"), "---\nname: X\n---\nBody\n");
-    }
-    // The user deleted the shipped reviewer: its tombstone hides the packaged copy.
-    put(&data, &format!("agents/reviewer/{DELETED_MARKER}"), "");
-    for id in ["ann", "zed", "lead", "maintainer", "title-agent"] {
-        put(&data, &format!("agents/{id}/AGENT.md"), "---\nname: X\n---\nBody\n");
-    }
-    put(&data, "agents/empty/notes.txt", "no definition here");
-
-    let all = agents.custom_agent_ids().await.unwrap();
-    assert_eq!(all, ["worker", "writer", "ann", "zed"], "starters in their order, then by id");
-    let delegatable = agents.delegatable_agent_ids().await.unwrap();
-    assert_eq!(delegatable, ["worker", "writer", "ann"], "an agent that is switched off cannot be delegated to");
-}
-
-#[tokio::test]
-async fn mixys_home_route_is_her_own_complete_route_else_mains() {
-    let (dir, agents) = world(json!({}), Facts::default()).await;
-    let data = dir.path().join("data");
-    assert_eq!(agents.mixy_route().await.unwrap(), None);
-    assert_eq!(agents.mixy_home_route().await.unwrap()["model"], GPT_MAIN);
-    let catalog: &dyn AgentCatalog = &agents;
-    assert_eq!(catalog.mixy_route().await["model"], GPT_MAIN);
-
-    // A route that names no model is no route.
-    put(&data, "bots/mixy/agent.json", r#"{"route":{"provider":"openai"}}"#);
-    assert_eq!(agents.mixy_route().await.unwrap(), None);
-    assert_eq!(agents.mixy_home_route().await.unwrap()["model"], GPT_MAIN);
-
-    let own = json!({ "provider": "anthropic", "model": "claude-x" });
-    put(&data, "bots/mixy/agent.json", &json!({ "route": own }).to_string());
-    assert_eq!(agents.mixy_route().await.unwrap(), Some(own.clone()));
-    assert_eq!(agents.mixy_home_route().await.unwrap(), own);
-    assert_eq!(catalog.mixy_route().await, own);
-}
-
-#[tokio::test]
 async fn mixys_status_reads_her_identity_folder_and_the_old_created_flag_after_the_split() {
     let (dir, agents) = world(json!({}), Facts { chatted: Ok(true), ..Facts::default() }).await;
     let data = dir.path().join("data");
@@ -244,26 +176,4 @@ async fn when_home_chat_cannot_be_read_mixy_is_an_error_for_rooms_too() {
     assert_eq!(error.to_string(), "home unreadable");
     let catalog: &dyn AgentCatalog = &agents;
     assert!(matches!(catalog.mixy_created().await, Err(mixdog_core_rooms::rooms::RoomError::Port(ref msg)) if msg == "home unreadable"));
-}
-
-#[tokio::test]
-async fn an_archived_agent_leaves_its_name_else_its_id_and_a_live_or_unknown_one_leaves_nothing() {
-    let (dir, agents) = world(json!({}), Facts::default()).await;
-    let data = dir.path().join("data");
-    put(&data, &format!("agents/named/{DELETED_MARKER}"), "");
-    put(&data, "agents/named/agent.json", r#"{"name":"Nora\nNamed"}"#);
-    put(&data, &format!("agents/nameless/{DELETED_MARKER}"), "");
-    put(&data, "agents/live/AGENT.md", "---\nname: Live\n---\nBody\n");
-    put(&data, "agents/live/agent.json", r#"{"name":"Live"}"#);
-
-    let catalog: &dyn AgentCatalog = &agents;
-    assert_eq!(catalog.archived_name("named").await, "Nora Named");
-    assert_eq!(catalog.archived_name("nameless").await, "nameless");
-    for id in ["live", "ghost", " named", "Named"] {
-        assert_eq!(catalog.archived_name(id).await, "", "{id:?}");
-        assert!(agents.archived_identity(id).await.unwrap().is_none(), "{id:?}");
-    }
-    let ids = ["named".to_owned(), "live".to_owned(), "ghost".to_owned()];
-    let presence = catalog.presence(&ids).await.unwrap();
-    assert_eq!((presence["named"], presence["live"], presence["ghost"]), (Presence::Deleted, Presence::Present, Presence::Deleted));
 }

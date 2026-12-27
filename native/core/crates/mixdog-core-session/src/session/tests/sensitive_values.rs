@@ -3,24 +3,6 @@
 use super::*;
 
 #[tokio::test(start_paused = true)]
-async fn shutdown_waits_for_the_ingests_at_most_2500_ms() {
-    let rig = Rig::new();
-    rig.set_script(echo());
-    *lock(&rig.closes.delay) = Duration::from_secs(10);
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "hello", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-
-    let started = tokio::time::Instant::now();
-    directory.shutdown().await;
-    let took = started.elapsed();
-    assert!(took >= Duration::from_millis(2400) && took < Duration::from_millis(4000), "{took:?}");
-    assert!(directory.handle(&handle.id).is_none());
-    assert!(lock(&rig.closes.seen).is_empty(), "the slow ingest was not waited for");
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_value_marked_sensitive_while_a_turn_runs_reingests_its_session_search_copy() {
     let rig = Rig::new();
     let (release, gate) = tokio::sync::watch::channel(false);

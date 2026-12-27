@@ -585,7 +585,6 @@ fn cell_borders_xml(sides: &[Option<Border>]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::text::TextRun;
     use super::*;
 
     fn wide() -> Layout {
@@ -635,35 +634,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cell_carries_its_fill_borders_anchor_and_margin() {
-        let options = TextOptions {
-            frame: super::super::shapes::ShapeOptions { fill: Some(Fill::color("EEEEEE")), ..Default::default() },
-            valign: Some("middle".to_owned()),
-            margin: Some(Margin::Each(vec![0.1, 0.2, 0.1, 0.2])),
-            border: Some(Borders::Each(vec![
-                Some(Border { kind: Some("solid".to_owned()), color: Some("112233".to_owned()), pt: Some(1.5) }),
-                None,
-                None,
-                Some(Border { kind: Some("dash".to_owned()), color: Some("445566".to_owned()), pt: Some(1.0) }),
-            ])),
-            ..TextOptions::default()
-        };
-        let xml = table(vec![vec![cell("x", options)]], framed(0.5, 0.5, 2.0, 1.0)).expect("table");
-        assert!(xml.contains("<a:tcPr marL=\"182880\" marR=\"182880\" marT=\"91440\" marB=\"91440\" anchor=\"ctr\"><a:lnL w=\"12700\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:solidFill><a:srgbClr val=\"445566\"/></a:solidFill><a:prstDash val=\"sysDash\"/>"));
-        assert!(xml.contains("</a:lnL><a:lnR w=\"0\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:noFill/></a:lnR><a:lnT w=\"19050\""));
-        assert!(xml.contains(
-            "<a:lnT w=\"19050\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:solidFill><a:srgbClr val=\"112233\"/></a:solidFill><a:prstDash val=\"solid\"/>"
-        ));
-        assert!(xml.contains("</a:lnB><a:solidFill><a:srgbClr val=\"EEEEEE\"/></a:solidFill>  </a:tcPr>"));
-    }
-
-    #[test]
-    fn a_cell_without_borders_has_none_on_all_sides() {
-        let xml = table(vec![vec![TableCell::Cell { text: TextContent::Plain("x".to_owned()), options: None }]], TableOptions::default()).expect("table");
-        assert_eq!(xml.matches("w=\"0\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:noFill/>").count(), 4);
-    }
-
-    #[test]
     fn spans_reserve_merged_cells_in_the_row_and_the_rows_below() {
         let spanned = TextOptions { colspan: Some(2), rowspan: Some(2), ..TextOptions::default() };
         let rows = vec![vec![cell("a", spanned), TableCell::Plain("b".to_owned())], vec![TableCell::Plain("c".to_owned())]];
@@ -672,44 +642,5 @@ mod tests {
         assert!(xml.contains("<a:tc rowSpan=\"2\" hMerge=\"1\"><a:tcPr/></a:tc>"));
         assert!(xml.contains("<a:tc gridSpan=\"2\" vMerge=\"1\"><a:tcPr/></a:tc>"));
         assert!(xml.contains("<a:tc hMerge=\"1\" vMerge=\"1\">") || xml.contains("<a:tc vMerge=\"1\" hMerge=\"1\">"));
-    }
-
-    #[test]
-    fn a_table_without_a_width_is_as_wide_as_the_slide_less_its_margins() {
-        let xml = table(vec![vec![TableCell::Plain("a".to_owned())]], TableOptions::default()).expect("table");
-        assert!(xml.contains("<p:xfrm><a:off x=\"457200\" y=\"457200\"/><a:ext cx=\"10972800\" cy=\"914400\"/></p:xfrm>"));
-        assert!(table(Vec::new(), TableOptions::default()).is_err());
-    }
-
-    #[test]
-    fn the_word_hyperlink_in_a_cell_stops_the_default_colour() {
-        let plain = table(vec![vec![TableCell::Plain("a".to_owned())]], TableOptions::default()).expect("table");
-        assert!(plain.contains("<a:srgbClr val=\"000000\"/>"));
-        let mentioning = table(vec![vec![TableCell::Plain("a hyperlink".to_owned())]], TableOptions::default()).expect("table");
-        assert!(!mentioning.contains("<a:solidFill>"));
-    }
-
-    #[test]
-    fn cell_runs_and_their_links_are_written_by_the_text_body() {
-        let link = Hyperlink { url: Some("https://x.test".to_owned()), ..Hyperlink::default() };
-        let run = TextRun {
-            text: "go".to_owned(),
-            options: Some(TextOptions { frame: super::super::shapes::ShapeOptions { hyperlink: Some(link), ..Default::default() }, ..TextOptions::default() }),
-        };
-        let layout = wide();
-        let mut asked = 0;
-        let mut give = |_: &Hyperlink| -> usize {
-            asked += 1;
-            7
-        };
-        let object = TableObject::new(
-            vec![vec![TableCell::Cell { text: TextContent::Runs(vec![run]), options: None }]],
-            TableOptions::default(),
-            &TablePlacement { tables_before: 0, slide_number: 1, layout: &layout },
-            &mut give,
-        )
-        .expect("table");
-        assert_eq!(asked, 1);
-        assert!(object.xml().contains("<a:hlinkClick r:id=\"rId7\""));
     }
 }

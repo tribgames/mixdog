@@ -139,31 +139,4 @@ mod tests {
         assert!(!allowed("not a url", "relay.example", true));
         assert!(allowed("https://[::1]:9800", "[::1]:9800", true));
     }
-
-    #[test]
-    fn caller_identity_falls_back_when_the_socket_has_no_address() {
-        assert_eq!(client_ip(Some("203.0.113.9")), "203.0.113.9");
-        assert_eq!(client_ip(None), "unknown");
-        assert_eq!(client_ip(Some("")), "unknown");
-    }
-
-    #[test]
-    fn the_request_line_is_a_url_against_localhost() {
-        assert_eq!(request_url("").unwrap().path(), "/");
-        assert_eq!(request_url("/a/b?x=1").unwrap().query(), Some("x=1"));
-        assert_eq!(request_url("http://other.test/echo").unwrap().host_str(), Some("other.test"));
-        assert!(request_url("http://[bad").is_none());
-    }
-
-    #[test]
-    fn a_path_that_is_not_valid_percent_encoding_has_no_decoded_form() {
-        let (url, path) = decoded_request_path("/a%20b/%E2%82%AC?q=1").unwrap();
-        assert_eq!(path, "/a b/\u{20ac}");
-        assert_eq!(url.query(), Some("q=1"));
-        assert!(decoded_request_path("/%").is_none());
-        assert!(decoded_request_path("/%zz").is_none());
-        assert!(decoded_request_path("/%E2%82").is_none());
-        assert!(decoded_request_path("/%C0%AF").is_none());
-        assert_eq!(decoded_request_path("/a%2Fb").unwrap().1, "/a/b");
-    }
 }

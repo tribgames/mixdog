@@ -444,11 +444,6 @@ impl QuotaResumeScheduler {
         self.pass.joined.notified().await;
     }
 
-    /// The delay the one timer would wait now, or none when nothing is queued.
-    pub fn armed_ms(&self) -> Option<u64> {
-        self.pass.arm()
-    }
-
     /// `tick()`: runs every due entry now (joining the pass already running, if any), and answers
     /// the delay the timer re-arms for. After `stop` it runs nothing and answers none.
     pub async fn tick(&self) -> Option<u64> {

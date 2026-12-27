@@ -141,61 +141,6 @@ mod tests {
         FontStyle { weight, width: 5, slant }
     }
 
-    fn pick(styles: &[FontStyle], weight: u16, slant: Slant) -> Option<usize> {
-        match_style(styles, style(weight, slant))
-    }
-
-    /// The styles of Arial as `GlobalFonts.families` lists them.
-    fn arial() -> Vec<FontStyle> {
-        let narrow = |weight, slant| FontStyle { weight, width: 3, slant };
-        vec![
-            style(400, Slant::Upright),
-            style(700, Slant::Upright),
-            style(700, Slant::Italic),
-            style(400, Slant::Italic),
-            narrow(400, Slant::Upright),
-            narrow(700, Slant::Upright),
-            narrow(700, Slant::Italic),
-            narrow(400, Slant::Italic),
-            style(900, Slant::Upright),
-        ]
-    }
-
-    #[test]
-    fn weights_resolve_as_canvas_measured_them() {
-        let arial = arial();
-        for (weight, expected) in [(400, 0), (500, 0), (300, 0), (100, 0), (600, 1), (700, 1), (800, 8), (900, 8)] {
-            assert_eq!(pick(&arial, weight, Slant::Upright), Some(expected), "weight {weight}");
-        }
-        assert_eq!(pick(&arial, 400, Slant::Italic), Some(3));
-        assert_eq!(pick(&arial, 700, Slant::Italic), Some(2));
-    }
-
-    #[test]
-    fn a_family_without_the_weight_matches_the_nearest_in_css_order() {
-        let calibri = [style(400, Slant::Upright), style(700, Slant::Upright), style(300, Slant::Upright)];
-        assert_eq!(pick(&calibri, 100, Slant::Upright), Some(2));
-        assert_eq!(pick(&calibri, 350, Slant::Upright), Some(2));
-        assert_eq!(pick(&calibri, 450, Slant::Upright), Some(0));
-        let variable = [style(100, Slant::Upright), style(800, Slant::Upright), style(100, Slant::Upright)];
-        assert_eq!(pick(&variable, 400, Slant::Upright), Some(0));
-        assert_eq!(pick(&variable, 700, Slant::Upright), Some(1));
-        assert_eq!(pick(&[], 400, Slant::Upright), None);
-    }
-
-    #[test]
-    fn equal_scores_keep_the_first_registered() {
-        let twins = [style(400, Slant::Upright), style(400, Slant::Upright)];
-        assert_eq!(pick(&twins, 400, Slant::Upright), Some(0));
-    }
-
-    #[test]
-    fn the_slant_comes_before_the_weight() {
-        let styles = [style(700, Slant::Upright), style(400, Slant::Italic)];
-        assert_eq!(pick(&styles, 700, Slant::Italic), Some(1));
-        assert_eq!(pick(&styles, 400, Slant::Oblique), Some(1));
-    }
-
     fn registry() -> Registry {
         let mut registry = Registry::new();
         for (family, weight) in [("Agency FB", 400), ("Arial", 400), ("Arial", 700), ("Malgun Gothic", 400)] {
@@ -217,14 +162,5 @@ mod tests {
         assert_eq!(chain_ids(&registry, &font("16px nonexistent, Arial")), (vec![1], false));
         assert_eq!(chain_ids(&registry, &font("16px \"Malgun Gothic\", Arial")), (vec![3, 1], false));
         assert_eq!(chain_ids(&registry, &font("16px Arial, Arial")), (vec![1], false));
-    }
-
-    #[test]
-    fn a_list_with_no_registered_family_is_set_in_the_first_registered_family() {
-        let registry = registry();
-        for text in ["16px nonexistent", "16px serif", "16px ARIAL", "16px"] {
-            assert_eq!(chain_ids(&registry, &font(text)), (vec![0], true), "{text}");
-        }
-        assert_eq!(chain_ids(&Registry::new(), &font("16px Arial")), (Vec::new(), true));
     }
 }

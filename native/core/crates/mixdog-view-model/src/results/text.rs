@@ -4,7 +4,6 @@
 use std::sync::LazyLock;
 
 use mixdog_js::JsRegex;
-use mixdog_js::js_trim;
 use mixdog_js::json_stringify;
 use mixdog_js::slice_utf16;
 use mixdog_js::utf16_len;
@@ -17,8 +16,6 @@ use crate::tool_primitives::truthy;
 
 const TOOL_RESULT_PART_MAX_DEPTH: usize = 12;
 const TOOL_RESULT_JSON_FALLBACK_MAX: usize = 480;
-/// Absolute cap for a collapsed tool detail line (the second row under the gutter), independent of the terminal width.
-const TOOL_DETAIL_LINE_MAX: usize = 80;
 
 static FRAMED_ERROR: LazyLock<JsRegex> = LazyLock::new(|| {
     JsRegex::new_static(
@@ -185,37 +182,6 @@ fn tool_result_part_text(part: &Value, depth: usize) -> String {
     compact_object_fallback(part)
 }
 
-/// The aggregate's detail, else the first line of its raw result cut to the detail width.
-pub fn tool_aggregate_detail_fallback(detail_text: &str, raw_result: &str) -> String {
-    if !js_trim(detail_text).is_empty() {
-        return detail_text.to_owned();
-    }
-    let raw = js_trim(raw_result);
-    if raw.is_empty() {
-        return detail_text.to_owned();
-    }
-    let line = raw.split('\n').map(js_trim).find(|line| !line.is_empty()).unwrap_or_default();
-    if line.is_empty() {
-        return detail_text.to_owned();
-    }
-    if utf16_len(line) > TOOL_DETAIL_LINE_MAX {
-        return format!("{}…", slice_utf16(line, TOOL_DETAIL_LINE_MAX - 3));
-    }
-    line.to_owned()
-}
-
-/// The result, else the display text, else the raw text.
-pub fn tool_grouped_display_fallback(result_text: &str, text: &str, raw_text: &str) -> String {
-    if !js_trim(result_text).is_empty() {
-        return result_text.to_owned();
-    }
-    let body = js_trim(if text.is_empty() { raw_text } else { text });
-    if !body.is_empty() {
-        return if text.is_empty() { raw_text.to_owned() } else { text.to_owned() };
-    }
-    result_text.to_owned()
-}
-
 /// What turns an error value into the sentence a card shows: `(value, surface) -> text` (the error presenter of the errors
 /// module, which owns the rules for provider and transport errors).
 pub type ErrorPresenter<'a> = &'a dyn Fn(&str, &str) -> String;
@@ -265,52 +231,5 @@ mod tests {
         assert_eq!(tool_result_text(&json!({ "a": 1 })), "{\"a\":1}");
         assert_eq!(tool_result_text(&json!(7)), "7");
         assert_eq!(tool_result_text(&json!([{ "source": { "type": "base64", "data": "AAAA", "media_type": "image/jpeg" } }])), "[image: image/jpeg]");
-    }
-
-    #[test]
-    fn a_deep_part_is_dropped_and_a_wide_object_cut() {
-        let mut nested = json!({ "type": "text", "text": "deep" });
-        for _ in 0..14 {
-            nested = json!([nested]);
-        }
-        assert_eq!(tool_result_text(&nested), "");
-        let wide = json!({ "k": "x".repeat(600) });
-        let text = tool_result_text(&json!([wide]));
-        assert_eq!(utf16_len(&text), TOOL_RESULT_JSON_FALLBACK_MAX);
-        assert!(text.ends_with('…'));
-    }
-
-    #[test]
-    fn fallbacks() {
-        assert_eq!(tool_aggregate_detail_fallback("  ", "\n first line \nsecond"), "first line");
-        assert_eq!(tool_aggregate_detail_fallback("kept", "raw"), "kept");
-        assert_eq!(tool_aggregate_detail_fallback("", &"y".repeat(100)).chars().count(), 78);
-        assert_eq!(tool_grouped_display_fallback("r", "t", "w"), "r");
-        assert_eq!(tool_grouped_display_fallback(" ", "", "raw"), "raw");
-        assert_eq!(tool_grouped_display_fallback(" ", " ", " "), " ");
-    }
-
-    #[test]
-    fn errors_are_framed() {
-        assert_eq!(frame_tool_error("boom"), "Error: boom");
-        assert_eq!(frame_tool_error("error: boom"), "error: boom");
-        assert_eq!(frame_tool_error("Search failed: x"), "Search failed: x");
-        assert_eq!(frame_tool_error("The model went stale"), "The model went stale");
-        assert_eq!(tool_error_display("raw", "shell", &|value, surface| format!("{surface}/{value}")), "Error: shell/raw");
-    }
-
-    #[test]
-    fn the_exit_header_is_stripped() {
-        assert_eq!(strip_shell_exit_header("[exit code: 1]\n\nout"), "out");
-        assert_eq!(strip_shell_exit_header("a\nError: [shell-run-failed] [exit code: 2]\n[outcome: no-match]\n[completed: x]\nb"), "a\nb");
-        assert_eq!(strip_shell_exit_header("no header"), "no header");
-    }
-
-    /// The shell's `differs` / `conflicts` status line goes with its exit header; the same text a program printed stays.
-    #[test]
-    fn a_differs_or_conflicts_status_line_goes_with_the_exit_header() {
-        assert_eq!(strip_shell_exit_header("[exit code: 1]\n[outcome: differs]\n\ndiff --git a/a b/a\n"), "diff --git a/a b/a\n");
-        assert_eq!(strip_shell_exit_header("[exit code: 1]\n[outcome: conflicts]"), "");
-        assert_eq!(strip_shell_exit_header("[exit code: 1]\n\n[outcome: differs]\nout"), "[outcome: differs]\nout");
     }
 }

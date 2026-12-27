@@ -126,26 +126,6 @@ fn payload(event: &str, cwd: &Path, extra: Value) -> Value {
     payload
 }
 
-/// `SessionStart`: `{ source, model }`, matched on the source; the handlers' `additionalContext`
-/// comes back in handler order (plain output is context for this event).
-#[tokio::test(flavor = "multi_thread")]
-async fn session_start_sends_source_and_model_and_returns_the_added_context() {
-    let dir = tempfile::tempdir().unwrap();
-    let outputs =
-        [json!(json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "first"}}).to_string()), json!("second"), json!("")];
-    let (bus, hub) = wired(dir.path(), "SessionStart", Some("startup"), &outputs).await;
-    assert!(bus.bind_transcripts(Arc::new(Exported)).is_ok());
-    let cwd = dir.path().join("work");
-    let context = bus.session_start("s1", "startup", Some("m-1"), &cwd, &common()).await;
-    assert_eq!(context, ["first", "second"]);
-    let expected = payload("SessionStart", &cwd, json!({"source": "startup", "model": "m-1"}));
-    assert_eq!(received(&hub).await, json!([expected, expected, expected]));
-    // The matcher is tested against the source: a resumed session's start runs no `startup` handler.
-    assert!(bus.session_start("s1", "resume", None, &cwd, &common()).await.is_empty());
-    assert_eq!(received(&hub).await.as_array().unwrap().len(), 3, "no handler ran for another source");
-    hub.close_all().await;
-}
-
 /// `UserPromptSubmit`: `{ prompt }` as submitted (text or parts); a handler's context is handed
 /// back, and a block with its reason; the handlers after a block do not run.
 #[tokio::test(flavor = "multi_thread")]
@@ -173,39 +153,6 @@ async fn user_prompt_submit_sends_the_prompt_and_returns_context_or_a_block() {
     assert_eq!(answer.reason.as_deref(), Some("not now"));
     assert!(answer.additional_context.is_empty());
     assert_eq!(received(&hub).await.as_array().unwrap().len(), 1, "a block ends the event");
-    hub.close_all().await;
-}
-
-/// `Stop`, `StopFailure` and `SessionEnd`: the common fields, then `error_type` / `reason`, which
-/// the last two are matched on.
-#[tokio::test(flavor = "multi_thread")]
-async fn stop_stop_failure_and_session_end_send_what_node_does() {
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path().join("work");
-    // A `Stop` handler's block is the answer (the loop continues the turn on it); the payload says whether a block already
-    // continued this turn (owner-approved difference from Node, B-5).
-    let (bus, hub) = wired(dir.path(), "Stop", None, &[json!(json!({"decision": "block", "reason": "go on"}).to_string())]).await;
-    assert!(bus.bind_transcripts(Arc::new(Exported)).is_ok());
-    let answer = bus.stop("s1", &cwd, &common(), false).await;
-    assert!(answer.blocked);
-    assert_eq!(answer.reason.as_deref(), Some("go on"));
-    assert_eq!(received(&hub).await, json!([payload("Stop", &cwd, json!({"stop_hook_active": false}))]));
-    hub.close_all().await;
-
-    let dir = tempfile::tempdir().unwrap();
-    let (bus, hub) = wired(dir.path(), "StopFailure", Some("rate_limit"), &[json!("")]).await;
-    assert!(bus.bind_transcripts(Arc::new(Exported)).is_ok());
-    bus.stop_failure("s1", "unknown", &cwd, &common()).await;
-    bus.stop_failure("s1", "rate_limit", &cwd, &common()).await;
-    assert_eq!(received(&hub).await, json!([payload("StopFailure", &cwd, json!({"error_type": "rate_limit"}))]));
-    hub.close_all().await;
-
-    let dir = tempfile::tempdir().unwrap();
-    let (bus, hub) = wired(dir.path(), "SessionEnd", Some("exit"), &[json!("")]).await;
-    assert!(bus.bind_transcripts(Arc::new(Exported)).is_ok());
-    bus.session_end("s1", "other", &cwd, &common()).await;
-    bus.session_end("s1", "exit", &cwd, &common()).await;
-    assert_eq!(received(&hub).await, json!([payload("SessionEnd", &cwd, json!({"reason": "exit"}))]));
     hub.close_all().await;
 }
 

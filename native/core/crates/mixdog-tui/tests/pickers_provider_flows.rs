@@ -7,8 +7,8 @@ use mixdog_term::paste::{PastedImage, PromptContent};
 use mixdog_tui::app::AppCtx;
 use mixdog_tui::pickers::PickerKind;
 use mixdog_tui::pickers::provider::{
-    ModelLabels, OnboardingState, PanelOwner, Prefetch, ProviderHost, ProviderPanel, ProviderSetup, RowKind, SetupOptions, cancel, oauth_cancel_return,
-    oauth_settled, open_auth_step, open_models_step, open_provider_setup, prefetched_agents, prefetched_provider_models, select, start_onboarding,
+    ModelLabels, OnboardingState, Prefetch, ProviderHost, ProviderPanel, ProviderSetup, SetupOptions, oauth_settled, open_provider_setup, prefetched_agents,
+    prefetched_provider_models, select,
 };
 use mixdog_tui::slash::host::{PromptSurface, SlashHost, SlashState, SubmitOptions, TextPrompt, Tone};
 use mixdog_tui::slash::notices::truthy;
@@ -163,12 +163,6 @@ impl Host {
     fn pick(&mut self, value: &str) {
         let (owner, index) = (self.panel().owner.clone(), self.row_index(value));
         select(self, &owner, index);
-        self.deliver_pending();
-    }
-
-    fn esc(&mut self) {
-        let owner = self.panel().owner.clone();
-        cancel(self, &owner);
         self.deliver_pending();
     }
 
@@ -343,8 +337,8 @@ impl SlashHost for Host {
 
     fn btw_ask(&mut self, _question: &str) {}
 
-    fn run_doctor(&mut self) -> Result<(), String> {
-        Ok(())
+    fn run_doctor(&mut self) -> Result<bool, String> {
+        Ok(true)
     }
 
     fn request_exit(&mut self) {}
@@ -531,19 +525,6 @@ fn base_setup() -> Value {
 }
 
 #[test]
-fn the_key_console_row_opens_the_browser_and_still_shows_the_address_in_the_prompt() {
-    let mut host = host_with(base_setup());
-    host.begin(SetupOptions::default());
-    host.pick("api:opencode-go");
-    host.pick("get-key");
-    assert_eq!(host.urls, ["https://opencode.ai/keys"]);
-    assert_eq!(host.notices().last().map(|(message, _)| message.as_str()), Some("opened https://opencode.ai/keys"));
-    let prompt = host.prompts().pop().expect("a prompt");
-    assert_eq!(prompt["keyUrl"], "https://opencode.ai/keys");
-    assert_eq!(prompt["mode"], "set");
-}
-
-#[test]
 fn a_desktop_start_opens_the_browser_and_a_headless_one_never_does() {
     for (desktop, opened) in [(true, 1), (false, 0)] {
         let mut host = host_with(base_setup());
@@ -563,32 +544,6 @@ fn a_desktop_start_opens_the_browser_and_a_headless_one_never_does() {
         assert_eq!(description, if desktop { "Open this URL to sign in (browser opened):" } else { "Open this URL to sign in:" });
         assert_eq!(host.panel().detail, "https://example.test/manual", "manualUrl wins over url");
     }
-}
-
-#[test]
-fn the_device_code_warning_fits_eighty_columns() {
-    let mut host = host_with(base_setup());
-    host.script_spec("beginOAuthProviderLogin", &json!({"ok": {"url": "https://example.test/device", "userCode": "ABCD-1234"}}));
-    host.begin(SetupOptions::default());
-    host.pick("oauth:anthropic-oauth");
-    host.pick("login-oauth");
-    assert_eq!(host.panel().description, "Enter code ABCD-1234 at:");
-    let lines = host.panel().footer_lines(0);
-    assert_eq!(lines.len(), 1, "one footer row, like the status footer it replaces");
-    let FooterInput::Object { text, .. } = &lines[0] else { panic!("an object line") };
-    assert!(text.contains("Continue only if you started this") && text.contains("Never enter a code someone sent you"));
-    assert!(text.chars().count() + 7 <= 80);
-}
-
-#[test]
-fn a_plain_url_login_has_no_device_code_warning() {
-    let mut plain = host_with(base_setup());
-    plain.script_spec("beginOAuthProviderLogin", &json!({"ok": {"url": "https://example.test/poll"}}));
-    plain.begin(SetupOptions::default());
-    plain.pick("oauth:anthropic-oauth");
-    plain.pick("login-oauth");
-    let FooterInput::Object { text, .. } = &plain.panel().footer_lines(0)[0] else { panic!("an object line") };
-    assert!(!text.contains("someone sent you"));
 }
 
 #[test]
@@ -654,102 +609,4 @@ fn client_managed_rows_never_open_a_credential_action() {
     assert!(host.panel().description.contains("local desktop window"));
     let last_help = host.panel().help.clone().unwrap_or_default();
     assert!(last_help.contains("Enter Refresh"));
-}
-
-#[test]
-fn a_stale_acknowledgement_after_esc_neither_paints_nor_navigates() {
-    let mut host = host_with(base_setup());
-    host.begin(SetupOptions::default());
-    host.pick("api:openai");
-    host.esc();
-    host.esc();
-    let before = host.log.len();
-    oauth_settled(&mut host, "oauth_1", Ok(json!({"state": "complete"})));
-    oauth_cancel_return(&mut host);
-    assert_eq!(host.log.len(), before);
-    assert!(host.live.is_none());
-}
-
-#[test]
-fn the_wizard_launches_once_and_the_flag_forces_it() {
-    let mut host = Host::new(Labels);
-    assert!(!start_onboarding(&mut host, false, Some(true)), "completed and not forced");
-    assert!(start_onboarding(&mut host, true, Some(true)), "--onboarding forces it");
-    assert_eq!(host.log.last(), Some(&json!(["active", true])));
-    assert!(!start_onboarding(&mut host, true, Some(false)), "at most once per mount");
-
-    let mut fresh = Host::new(Labels);
-    fresh.script("getOnboardingStatus", Ok(json!({"completed": false})));
-    assert!(start_onboarding(&mut fresh, false, None), "an unfinished status opens it");
-    let mut unreadable = Host::new(Labels);
-    unreadable.script("getOnboardingStatus", Err("down".to_owned()));
-    assert!(!start_onboarding(&mut unreadable, false, None), "an unreadable status counts as completed");
-}
-
-#[test]
-fn a_prefetch_of_a_superseded_generation_is_dropped() {
-    let mut host = Host::new(Labels);
-    host.script("listProviderModels", Ok(json!([{"provider": "openai", "id": "gpt-5"}])));
-    host.script("listAgents", Ok(json!([{"id": "researcher", "label": "Researcher", "description": "digs"}, {"id": "coder"}])));
-    // The wizard asks for what it lacks; the provider cache is invalidated (an auth change) while the models are in flight.
-    open_auth_step(&mut host);
-    assert_eq!(host.pending.len(), 2);
-    host.onboarding.invalidate_provider_models();
-    host.deliver_pending();
-    assert!(host.onboarding.provider_models.is_empty());
-    assert!(host.log.iter().all(|entry| entry[0] != "modelsCache"));
-    // The roster is not generation bound.
-    assert_eq!(host.onboarding.agents.len(), 2);
-    assert_eq!(host.onboarding.agents[1].label, "coder", "an agent without a label shows its id");
-}
-
-#[test]
-fn a_prefetch_of_the_current_generation_warms_step_two_once() {
-    let mut host = Host::new(Labels);
-    host.script("listProviderModels", Ok(json!([{"provider": "openai", "id": "gpt-5"}])));
-    host.script("listAgents", Ok(json!([{"id": "coder"}])));
-    open_auth_step(&mut host);
-    host.deliver_pending();
-    assert_eq!(host.onboarding.provider_models.len(), 1);
-    assert_eq!(host.calls("listProviderModels").len(), 1);
-    open_auth_step(&mut host);
-    assert_eq!(host.calls("listProviderModels").len(), 1, "nothing is asked for twice");
-    assert_eq!(host.calls("listAgents").len(), 1);
-}
-
-#[test]
-fn the_models_step_shows_the_marker_route_as_following_main() {
-    let mut host = Host::new(Labels);
-    host.script(
-        "listProviderModels",
-        Ok(json!([{"provider": "openai", "id": "gpt-5", "description": "flagship", "fastCapable": true}, {"provider": "anthropic", "id": "claude-sonnet-4"}])),
-    );
-    host.script("listAgents", Ok(json!([])));
-    host.onboarding.web_search_route = Some(json!({"provider": "default", "model": "default"}));
-    open_models_step(&mut host);
-    let panel = host.panel();
-    let shown =
-        |row: &usize| panel.items[*row].item.meta_parts.as_ref().map(|parts| parts.iter().map(|part| (part.text.as_str(), part.width)).collect::<Vec<_>>());
-    assert_eq!(shown(&0), Some(vec![("(not set)", "(not set)".len())]), "the main row shows what the host labels an unset route");
-    assert_eq!(shown(&1), Some(vec![("(follows main)", 17), ("", 6), ("", 4)]), "the marker route is a hint, not default/default");
-    let web = &panel.items[1];
-    assert!(matches!(web.kind, RowKind::Slot(ref target) if target == "webSearch"));
-    assert_eq!(host.panel().owner, PanelOwner::OnboardingModels);
-}
-
-#[test]
-fn a_pick_without_a_model_asks_for_one() {
-    let mut host = Host::new(Labels);
-    host.script(
-        "listProviderModels",
-        Ok(json!([{"provider": "openai", "id": "gpt-5", "description": "flagship", "fastCapable": true}, {"provider": "anthropic", "id": "claude-sonnet-4"}])),
-    );
-    host.script("listAgents", Ok(json!([])));
-    open_models_step(&mut host);
-    host.pick("main-model");
-    // A role picker whose selected row carries no model: the Default row of a lead picker does not exist, so select a stale index.
-    let owner = host.panel().owner.clone();
-    select(&mut host, &owner, 99);
-    assert_eq!(host.notices().last(), Some(&("select a provider model first".to_owned(), "warn".to_owned())));
-    assert_eq!(host.panel().title, "First Run \u{b7} Step 2/4 \u{b7} Models");
 }

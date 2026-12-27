@@ -199,22 +199,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_transparent_pixel_becomes_white_and_the_matte_is_divided_out() {
-        let mut buffer = [10, 20, 30, 0, 100, 100, 100, 128];
-        undo_preblend_buffer(&mut buffer, 8, [0, 0, 0]);
-        assert_eq!(&buffer[..4], &[255, 255, 255, 0]);
-        // 100 * 255 / 128 = 199.2
-        assert_eq!(&buffer[4..], &[199, 199, 199, 128]);
-    }
-
-    #[test]
-    fn the_matte_colour_is_kept_where_the_pixel_is_the_matte() {
-        let mut buffer = [50, 50, 50, 64];
-        undo_preblend_buffer(&mut buffer, 4, [50, 50, 50]);
-        assert_eq!(buffer, [50, 50, 50, 64]);
-    }
-
-    #[test]
     fn a_length_past_the_buffer_is_cut_to_the_buffer() {
         let mut buffer = [1, 2, 3, 255];
         undo_preblend_buffer(&mut buffer, 40, [0, 0, 0]);

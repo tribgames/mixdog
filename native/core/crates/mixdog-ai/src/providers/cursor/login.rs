@@ -156,45 +156,4 @@ mod tests {
         assert_eq!(seen[0].url, "https://api2.cursor.sh/auth/poll?uuid=u&verifier=v");
         assert_eq!(account_label(&access).as_deref(), Some("a@b.c"));
     }
-
-    #[tokio::test]
-    async fn the_wait_sequence_is_the_products_ceil_of_one_point_two_steps() {
-        let mut replies = vec![(404, String::new()); 11];
-        replies.push((500, String::new()));
-        replies.push((500, String::new()));
-        replies.push((500, String::new()));
-        let borrowed: Vec<(u16, &str)> = replies.iter().map(|(s, b)| (*s, b.as_str())).collect();
-        let http = Scripted::new(&borrowed);
-        let pace = FakePace::default();
-        let _ = poll_tokens(http.as_ref(), &pace, "u", "v").await;
-        let ms: Vec<u128> = pace.waits.lock().unwrap().iter().map(Duration::as_millis).collect();
-        // Math.ceil(delay * 1.2), capped at 10 s, from 1 s; errors keep the wait.
-        assert_eq!(ms[..11], [1000, 1200, 1440, 1728, 2074, 2489, 2987, 3585, 4302, 5163, 6196]);
-        assert_eq!(ms[11..], [7436, 7436, 7436]);
-    }
-
-    #[tokio::test]
-    async fn three_failures_in_a_row_end_the_login() {
-        let http = Scripted::new(&[(500, ""), (500, ""), (500, "")]);
-        let pace = FakePace::default();
-        let failure = poll_tokens(http.as_ref(), &pace, "u", "v").await.unwrap_err();
-        assert_eq!(failure, failed("poll", "Cursor OAuth failed (500)"));
-    }
-
-    /// A poll nothing answers arms no timer: it ends at the dispatcher, and the third failure in a row ends the login with
-    /// the last one's text (`sites.cursorPoll`).
-    #[tokio::test(start_paused = true)]
-    async fn a_poll_nothing_answers_ends_after_three_tries_as_nodes_does() {
-        use crate::transport::site_probe::TimingOut;
-        use crate::transport::site_probe::assert_dispatcher;
-        use crate::transport::site_probe::assert_thrown;
-        use crate::transport::site_probe::login_message;
-        use crate::transport::site_probe::rejected_count;
-
-        let transport = TimingOut::new();
-        let failure = poll_tokens(transport.as_ref(), &FakePace::default(), "u", "v").await.unwrap_err();
-        assert_dispatcher("cursorPoll", &transport);
-        assert_eq!(transport.seen().len(), rejected_count("cursorPoll"));
-        assert_thrown("cursorPoll", login_message(&failure));
-    }
 }

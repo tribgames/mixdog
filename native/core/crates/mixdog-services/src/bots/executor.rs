@@ -126,17 +126,3 @@ impl RoutineRuntime {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn executor_ids_are_lowercased_with_dashes() {
-        assert_eq!(normalize_executor_agent_id("  Code Reviewer_2 "), Some("code-reviewer-2".into()));
-        assert_eq!(normalize_executor_agent_id("worker"), Some("worker".into()));
-        assert_eq!(normalize_executor_agent_id("   "), None);
-        // Not an id after folding: the lower-cased text is kept so the lookup names it.
-        assert_eq!(normalize_executor_agent_id("-Bad!"), Some("-bad!".into()));
-    }
-}

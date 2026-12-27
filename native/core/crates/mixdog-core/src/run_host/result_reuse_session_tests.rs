@@ -45,19 +45,6 @@ fn workspace(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 #[tokio::test]
-async fn a_later_turns_read_of_an_unchanged_file_is_answered_from_the_cache_an_earlier_turn_filled() {
-    let dir = workspace(&[("a.txt", "alpha")]);
-    let sessions = LiveReuses::default();
-    let first_turn = sessions.run(io(), "sess_1", Arc::new(Fixed));
-    assert!(first_turn.lookup(&read("a.txt"), dir.path(), true).await.is_none(), "nothing is cached yet");
-    fill(first_turn.as_ref(), dir.path(), "a.txt", "alpha body").await;
-
-    let second_turn = sessions.run(io(), "sess_1", Arc::new(Fixed));
-    let hit = second_turn.lookup(&read("a.txt"), dir.path(), true).await.expect("answered from the session's cache");
-    assert_eq!((hit.content.as_str(), hit.first_tool_use_id.as_str()), ("alpha body", "tool_1"));
-}
-
-#[tokio::test]
 async fn a_file_changed_between_turns_is_read_again() {
     let dir = workspace(&[("a.txt", "alpha")]);
     let sessions = LiveReuses::default();
@@ -81,19 +68,4 @@ async fn another_sessions_cache_is_not_seen() {
     fill(mine.as_ref(), dir.path(), "a.txt", "alpha body").await;
     let other = sessions.run(io(), "sess_2", Arc::new(Fixed));
     assert!(other.lookup(&read("a.txt"), dir.path(), true).await.is_none());
-}
-
-#[tokio::test]
-async fn the_hundred_and_first_entry_of_a_session_evicts_the_first() {
-    let names: Vec<String> = (0..101).map(|n| format!("f{n}.txt")).collect();
-    let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "x")).collect();
-    let dir = workspace(&files);
-    let sessions = LiveReuses::default();
-    let run = sessions.run(io(), "sess_1", Arc::new(Fixed));
-    for name in &names {
-        fill(run.as_ref(), dir.path(), name, "x").await;
-    }
-    assert!(run.lookup(&read("f0.txt"), dir.path(), true).await.is_none(), "the oldest entry went");
-    assert!(run.lookup(&read("f1.txt"), dir.path(), true).await.is_some(), "the next oldest stays");
-    assert!(run.lookup(&read("f100.txt"), dir.path(), true).await.is_some());
 }

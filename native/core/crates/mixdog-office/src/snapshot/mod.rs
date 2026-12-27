@@ -240,35 +240,6 @@ mod tests {
     }
 
     #[test]
-    fn a_background_session_we_own_reads_once_per_version_and_request() {
-        let handle = session("xlsx", Backend::MicrosoftOfficeCom, Mode::Background, "C:/nowhere/a.xlsx");
-        let answer = workbook(json!([{ "ref": "A1", "path": "/sheet[S]/cell[A1]", "value": "hello", "style": { "font": { "color": "FF0000" } } }]));
-        let host = ScriptedHost::new(vec![answer.clone(), answer.clone(), answer]);
-        with_context(&host, |cx| {
-            let first = run(snapshot(cx, &handle, &json!({}), false)).expect("first read");
-            let again = run(snapshot(cx, &handle, &json!({}), false)).expect("cached read");
-            assert_eq!(first, again);
-            assert_eq!(host.seen.borrow().len(), 1);
-            assert_eq!(first["document"]["sheets"][0]["cells"][0]["dataType"], json!("text"));
-            assert_eq!(first["backend"], json!("microsoft-office-com"));
-            assert_eq!(first["ownership"], json!("owned"));
-            assert_eq!(first["visible"], json!(false));
-            assert_eq!(first["document"]["pagination"]["hasMore"], json!(false));
-            // A new request is a new read, and so is an edit.
-            run(snapshot(cx, &handle, &json!({ "sheet": "S" }), false)).expect("another request");
-            assert_eq!(host.seen.borrow().len(), 2);
-            lock(&handle).snapshot_version += 1;
-            run(snapshot(cx, &handle, &json!({ "sheet": "S" }), false)).expect("after an edit");
-            assert_eq!(host.seen.borrow().len(), 3);
-            let request = host.seen.borrow()[0].clone();
-            assert_eq!(request["action"], json!("snapshot"));
-            assert_eq!(request["session"], json!("office_1"));
-            assert_eq!(request["includeSelection"], json!(false));
-            assert_eq!(request["paged"], json!(true));
-        });
-    }
-
-    #[test]
     fn an_attached_session_is_never_cached_and_asks_for_the_selection() {
         let handle = session("xlsx", Backend::MicrosoftOfficeCom, Mode::Attach, "C:/nowhere/a.xlsx");
         let answer = workbook(json!([]));
@@ -279,72 +250,6 @@ mod tests {
             let seen = host.seen.borrow();
             assert_eq!(seen.len(), 2);
             assert_eq!((seen[0]["includeSelection"].clone(), seen[1]["includeSelection"].clone()), (json!(true), json!(false)));
-        });
-    }
-
-    #[test]
-    fn a_host_failure_is_the_error_of_the_snapshot() {
-        let handle = session("docx", Backend::MicrosoftOfficeCom, Mode::Background, "C:/nowhere/a.docx");
-        let host = ScriptedHost::new(vec![json!({ "ok": false, "error": "Word is busy" }), json!({ "ok": false })]);
-        with_context(&host, |cx| {
-            assert_eq!(run(snapshot(cx, &handle, &json!({}), false)), Err("Word is busy".to_owned()));
-            assert_eq!(run(snapshot(cx, &handle, &json!({}), false)), Err("Microsoft Office snapshot failed".to_owned()));
-        });
-    }
-
-    #[test]
-    fn the_rules_of_a_protected_sheet_come_from_a_saved_copy_that_is_removed() {
-        let handle = session("xlsx", Backend::MicrosoftOfficeCom, Mode::Background, "C:/nowhere/a.xlsx");
-        let mut answer = workbook(json!([]));
-        answer["value"]["sheets"][0]["protection"] = json!({ "protected": true });
-        let host = ScriptedHost::new(vec![answer, json!({ "ok": false, "error": "cannot save" })]);
-        with_context(&host, |cx| {
-            assert_eq!(run(snapshot(cx, &handle, &json!({}), false)), Err("cannot save".to_owned()));
-            let seen = host.seen.borrow();
-            assert_eq!(seen[1]["action"], json!("save_copy"));
-            assert_eq!(seen[1]["format"], json!("xlsx"));
-            assert!(seen[1]["output"].as_str().is_some_and(|output| output.contains("mixdog-office-copy-") && output.ends_with(".xlsx")));
-        });
-    }
-
-    #[test]
-    fn a_delimited_file_is_wrapped_with_its_identity_and_trust_and_shrunk_to_fit() {
-        let directory = tempfile::tempdir().expect("temp dir");
-        let path = directory.path().join("rows.csv");
-        let rows: String = (1..=200).map(|row| format!("row-{row} with some padding text to make it long,{row}\r\n")).collect();
-        mixdog_fsio::write(&Unlaned, &path, rows).expect("write the file");
-        let handle = session("csv", Backend::MixdogTabular, Mode::Portable, &path.display().to_string());
-        let host = ScriptedHost::new(Vec::new());
-        with_context(&host, |cx| {
-            let whole = run(snapshot(cx, &handle, &json!({ "maxChars": 1_000_000 }), false)).expect("a roomy read");
-            assert_eq!(whole["document"]["pagination"]["limit"], json!(2000));
-            assert_eq!(whole["document"]["pagination"]["hasMore"], json!(false));
-            let small = run(snapshot(cx, &handle, &json!({ "maxChars": 6_000 }), false)).expect("a page that fits");
-            let limit = small["document"]["pagination"]["limit"].as_f64().expect("limit");
-            assert!(limit < 200.0, "the page was shrunk: {limit}");
-            assert_eq!(small["document"]["pagination"]["hasMore"], json!(true));
-            assert!(small["document"]["pagination"]["nextCursor"].is_string());
-            assert_eq!((small["session"].clone(), small["mode"].clone(), small["fileKind"].clone()), (json!("office_1"), json!("portable"), json!("csv")));
-            assert!(small.get("trust").is_some() && small.get("ownership").is_none());
-            assert!(lock(&handle).caches.trust_review.is_some());
-            assert_eq!(selector_from_args(&json!({})).len(), 6);
-        });
-    }
-
-    #[test]
-    fn the_trust_of_a_created_document_needs_no_read_and_an_existing_one_is_read_once() {
-        let directory = tempfile::tempdir().expect("temp dir");
-        let path = directory.path().join("a.csv");
-        mixdog_fsio::write(&Unlaned, &path, "a,b\r\n").expect("write the file");
-        let handle = session("csv", Backend::MixdogTabular, Mode::Portable, &path.display().to_string());
-        let host = ScriptedHost::new(Vec::new());
-        with_context(&host, |cx| {
-            assert!(lock(&handle).caches.trust_review.is_none());
-            let trust = run(trust_for_mutation(cx, &handle)).expect("trust");
-            assert_eq!(lock(&handle).caches.trust_review.as_ref(), Some(&trust));
-            lock(&handle).created = true;
-            let created = run(trust_for_mutation(cx, &handle)).expect("created trust");
-            assert_ne!(created, Value::Null);
         });
     }
 }

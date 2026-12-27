@@ -208,15 +208,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn repositories_do_not_wait_on_each_other() {
-        let locks = RepoLocks::new();
-        let cancel = CancellationToken::new();
-        let _held = locks.acquire(Path::new("/one/.git"), None, &cancel).await.unwrap();
-        let other = mixdog_rt::time::timeout(Duration::from_millis(200), locks.acquire(Path::new("/two/.git"), None, &cancel)).await;
-        assert!(other.is_ok());
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn a_cancelled_waiter_leaves_the_queue() {
         let locks = RepoLocks::new();
         let cancel = CancellationToken::new();

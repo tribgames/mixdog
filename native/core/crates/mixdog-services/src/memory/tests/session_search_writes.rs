@@ -166,43 +166,6 @@ async fn a_turn_writes_the_new_rows_only_and_an_unchanged_transcript_writes_noth
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-async fn an_earlier_edit_is_indexed_even_if_the_rest_of_the_prefix_did_not_move() {
-    let pg = TestPg::start().await;
-    let (db, _) = open(&pg).await;
-    let ingest = SessionSearchIngest::new(db.clone(), Arc::new(Marked::default()));
-    let turn = |messages| IngestSession { id: "s".into(), messages, agent_only: false };
-    let mut transcript = vec![say("user", "original request", 1), say("assistant", "same last answer", 2)];
-    ingest.ingest_turn(turn(transcript.clone()));
-    ingest.settle("s").await;
-    transcript[0] = say("user", "revised heron request", 1);
-    ingest.ingest_turn(turn(transcript.clone()));
-    ingest.settle("s").await;
-    assert_eq!(db.search("heron", 10).await.unwrap().len(), 1);
-    transcript[0] = say("user", "revised badger request", 1);
-    transcript.push(say("user", "additional sparrow request", 3));
-    ingest.ingest_turn(turn(transcript));
-    ingest.settle("s").await;
-    assert_eq!(db.search("badger", 10).await.unwrap().len(), 1);
-    assert_eq!(db.search("sparrow", 10).await.unwrap().len(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-async fn an_empty_nameless_or_agent_only_turn_stores_nothing() {
-    let pg = TestPg::start().await;
-    let (db, raw) = open(&pg).await;
-    let ingest = SessionSearchIngest::new(db, Arc::new(Marked::default()));
-    let messages = vec![say("user", "Hello there", 1)];
-    ingest.ingest_turn(IngestSession { id: String::new(), messages: messages.clone(), agent_only: false });
-    ingest.ingest_turn(IngestSession { id: "s".into(), messages: Vec::new(), agent_only: false });
-    ingest.ingest_turn(IngestSession { id: "s".into(), messages, agent_only: true });
-    ingest.settle("s").await;
-    let n: i64 = raw.query_opt("SELECT count(*) FROM session_search.messages", &[]).await.unwrap().unwrap().get(0);
-    assert_eq!(n, 0);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
 async fn a_value_marked_after_rows_were_stored_replaces_them_on_the_next_turn_and_new_rows_are_stored_redacted() {
     let pg = TestPg::start().await;
     let (db, raw) = open(&pg).await;

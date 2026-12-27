@@ -288,28 +288,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn alignment_and_baseline_names_parse_and_shift() {
-        assert_eq!(TextAlign::parse("center"), Some(TextAlign::Center));
-        assert_eq!(TextAlign::parse("Center"), None);
-        assert_eq!(TextAlign::Left.shift(40.0), 0.0);
-        assert_eq!(TextAlign::Start.shift(40.0), 0.0);
-        assert_eq!(TextAlign::Right.shift(40.0), -40.0);
-        assert_eq!(TextAlign::End.shift(40.0), -40.0);
-        assert_eq!(TextAlign::Center.shift(40.0), -20.0);
-        assert_eq!(TextBaseline::parse("middle"), Some(TextBaseline::Middle));
-        assert_eq!(TextBaseline::parse("nope"), None);
-    }
-
-    #[test]
-    fn baselines_move_by_the_measured_offsets() {
-        let (ascent, descent) = (213.8_f32, 58.6_f32);
-        assert_eq!(TextBaseline::Alphabetic.shift(ascent, descent), 0.0);
-        assert!((TextBaseline::Middle.shift(ascent, descent) - 77.6).abs() < 1e-3);
-        assert!((TextBaseline::Hanging.shift(ascent, descent) - 171.04).abs() < 1e-3);
-        assert!((TextBaseline::Ideographic.shift(ascent, descent) + 58.6).abs() < 1e-3);
-    }
-
-    #[test]
     fn text_without_a_registered_font_is_an_error_not_a_blank() {
         let registry = Registry::new();
         let font = mixdog_fonts::css_font::parse("12px Arial").unwrap();

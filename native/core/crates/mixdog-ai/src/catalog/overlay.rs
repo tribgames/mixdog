@@ -630,21 +630,6 @@ impl Overlay {
         Some(assemble(keys, Some(Arc::new(Packed::new(frames, dictionary))), rows, providers))
     }
 
-    /// The bytes this overlay holds: the arena, the index tables, and once packed the frames, the dictionary and the
-    /// decompression states and buffers its reads keep.
-    #[cfg(test)]
-    pub(crate) fn held_bytes(&self) -> usize {
-        use std::mem::size_of;
-        let tables = (self.rows.len() + self.model_entries.len()) * size_of::<(Span, Span)>()
-            + (self.row_slots.len() + self.provider_slots.len() + self.model_slots.len()) * size_of::<u32>()
-            + self.providers.len() * size_of::<ProviderIndex>();
-        let packed = self.packed.as_ref().map_or(0, |packed| {
-            let scratch = packed.scratch.lock().unwrap_or_else(PoisonError::into_inner);
-            packed.frames.len() + packed.dictionary.len() + scratch.iter().map(|s| s.context.sizeof() + s.text.capacity()).sum::<usize>()
-        });
-        self.arena.len() + tables + packed
-    }
-
     #[cfg(test)]
     pub(crate) fn is_packed(&self) -> bool {
         self.packed.is_some()

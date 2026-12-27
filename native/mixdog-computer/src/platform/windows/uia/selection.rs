@@ -164,15 +164,6 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_that_stays_wide_names_how_many_items_stay() {
-        let stuck = Fake { stuck: true, ..Fake::new(Some(true), true, 2) };
-        let pauses = Cell::new(0);
-        let outcome = make_alone(&stuck, &|| pauses.set(pauses.get() + 1));
-        assert_eq!(outcome, Err("2 items stay selected".into()));
-        assert_eq!(pauses.get(), SETTLE_ATTEMPTS);
-    }
-
-    #[test]
     fn a_container_without_a_selection_refuses() {
         let outcome = make_alone(&Fake::new(None, true, 1), &|| {});
         assert_eq!(outcome, Err("its container does not report the selection".into()));

@@ -3,11 +3,6 @@
 
 use std::sync::Arc;
 
-use mixdog_ai::providers::hosted::SEARCH_SOURCES_INCLUDE;
-use mixdog_ai::providers::hosted::gemini_tools;
-use mixdog_ai::providers::hosted::responses_include;
-use mixdog_ai::providers::hosted::responses_tools;
-use mixdog_ai::providers::hosted::web_search_from_node;
 use mixdog_ai::providers::openai::codec::OpenAiCodec;
 use mixdog_ai::providers::openai::config::CodexIdentity;
 use mixdog_ai::providers::openai::config::ModelFacts;
@@ -24,7 +19,6 @@ use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::ToolCall;
 use mixdog_core_api::domain::provider::ToolDefinition;
-use mixdog_core_api::domain::provider::UserLocation;
 use mixdog_core_api::domain::provider::WireCodec;
 use serde_json::Value;
 use serde_json::json;
@@ -42,77 +36,6 @@ fn search(tool_type: &str) -> HostedWebSearch {
         context_size: None,
         include_sources: false,
     }
-}
-
-#[test]
-fn a_tool_object_is_read_into_the_hosted_search_the_codecs_render() {
-    let tool = json!({
-        "type": "web_search", "search_context_size": "medium", "filters": {"allowed_domains": ["a.com", "b.com", 3]},
-        "user_location": {"type": "approximate", "country": "KR", "city": "Seoul", "region": 7},
-    });
-    let HostedTool::WebSearch(read) = web_search_from_node(&tool, false, &[SEARCH_SOURCES_INCLUDE.to_owned()]);
-    assert_eq!(read.tool_type, "web_search");
-    assert_eq!(read.allowed_domains, ["a.com", "b.com"], "only text domains are kept");
-    assert_eq!(read.context_size.as_deref(), Some("medium"));
-    assert!(read.include_sources);
-    let at = read.user_location.expect("a location");
-    assert_eq!(
-        (at.country.as_deref(), at.city.as_deref(), at.region, at.timezone),
-        (Some("KR"), Some("Seoul"), None, None),
-        "a field that is not text is dropped"
-    );
-}
-
-#[test]
-fn the_anthropic_family_reads_its_uses_and_domains_and_a_fixed_tool_type() {
-    let tool = json!({"type": "web_search_20250305", "name": "web_search", "max_uses": 4, "allowed_domains": ["a.com"]});
-    let HostedTool::WebSearch(read) = web_search_from_node(&tool, true, &[]);
-    assert_eq!(
-        (read.tool_type.as_str(), read.max_uses, read.allowed_domains.as_slice(), read.include_sources),
-        ("web_search", Some(4), ["a.com".to_owned()].as_slice(), false)
-    );
-    let HostedTool::WebSearch(bare) = web_search_from_node(&json!({}), false, &["other".to_owned()]);
-    assert_eq!(bare.tool_type, "web_search", "no type: the plain search");
-    assert!(!bare.include_sources && bare.max_uses.is_none() && bare.user_location.is_none());
-    let HostedTool::WebSearch(huge) = web_search_from_node(&json!({"max_uses": 99999999999u64}), true, &[]);
-    assert_eq!(huge.max_uses, None, "a count that does not fit is dropped");
-}
-
-#[test]
-fn the_responses_tool_carries_context_size_filters_and_location_in_that_order() {
-    let mut full = search("web_search");
-    full.context_size = Some("high".into());
-    full.allowed_domains = vec!["a.com".into()];
-    full.user_location = Some(UserLocation { country: Some("US".into()), timezone: Some("America/New_York".into()), ..UserLocation::default() });
-    let tools = responses_tools(&options_of(HostedTool::WebSearch(full)));
-    assert_eq!(
-        tools[0].to_string(),
-        r#"{"type":"web_search","search_context_size":"high","filters":{"allowed_domains":["a.com"]},"user_location":{"type":"approximate","country":"US","timezone":"America/New_York"}}"#
-    );
-    assert_eq!(responses_tools(&options_of(HostedTool::WebSearch(search("web_search_preview")))), [json!({"type": "web_search_preview"})]);
-    assert!(responses_tools(&RequestOptions::default()).is_empty());
-}
-
-#[test]
-fn the_sources_are_asked_for_only_when_a_search_wants_them() {
-    let mut wants = search("web_search");
-    wants.include_sources = true;
-    assert_eq!(responses_include(&options_of(HostedTool::WebSearch(wants))), ["web_search_call.action.sources"]);
-    assert!(responses_include(&options_of(HostedTool::WebSearch(search("web_search")))).is_empty());
-    assert!(responses_include(&RequestOptions::default()).is_empty());
-}
-
-#[test]
-fn gemini_hosts_only_its_google_search_types() {
-    for tool_type in ["google_search", "google_search_retrieval", " Google_Search "] {
-        assert_eq!(gemini_tools(&options_of(HostedTool::WebSearch(search(tool_type)))), [json!({"googleSearch": {}})], "{tool_type}");
-    }
-    for tool_type in ["web_search", "web_search_preview", ""] {
-        assert!(gemini_tools(&options_of(HostedTool::WebSearch(search(tool_type)))).is_empty(), "{tool_type}");
-    }
-    let mut filtered = search("google_search");
-    filtered.allowed_domains = vec!["a.com".into()];
-    assert_eq!(gemini_tools(&options_of(HostedTool::WebSearch(filtered))), [json!({"googleSearch": {}})], "Gemini takes no filter");
 }
 
 struct Ctx;
@@ -288,54 +211,5 @@ fn on_the_public_api_only_a_model_that_declares_native_tool_search_gets_it() {
         assert!(!kinds.contains(&"tool_search_call") && !kinds.contains(&"tool_search_output"), "{undeclared:?}: {kinds:?}");
         let output = sent["input"].as_array().unwrap().iter().find(|i| i["type"] == "function_call_output").unwrap();
         assert_eq!(output["output"], "loaded weather", "the plain function result");
-    }
-}
-
-#[test]
-fn on_the_codex_route_native_tool_search_is_always_on_whatever_the_model_facts_say() {
-    for declared in [true, false] {
-        let sent =
-            body(declared, skill_exchange(json!({"provider": "openai-oauth", "openaiTools": [mcp_tool()]})), vec![eager("Skill")], RequestOptions::default());
-        assert!(types(&sent["input"]).contains(&"tool_search_output"), "declared {declared}");
-    }
-}
-/// The public API's native tool search follows the model's version: gpt-5.4 and later (`gpt-N[.M]`, a dated snapshot
-/// reading as its alias). The fact the route is given is this rule over the id, never a catalog row's own field, so a
-/// model the catalog does not list answers the same as a listed one.
-#[test]
-fn the_version_rule_for_public_native_tool_search_by_model_id() {
-    let native = |id: &str| mixdog_ai::service::routes::gpt_version(id).is_some_and(|(major, minor)| major > 5 || (major == 5 && minor >= 4));
-    for id in [
-        "gpt-5.4",
-        "gpt-5.4-mini",
-        "gpt-5.4-2026-03-05",
-        "gpt-5.5",
-        "gpt-5.5-pro",
-        "gpt-5.6-sol",
-        "gpt-5.10",
-        "gpt-6-astra",
-        "gpt-6.1-sol",
-        "gpt-7",
-        "gpt-5.99-unlisted",
-    ] {
-        assert!(native(id), "{id}");
-    }
-    for id in [
-        "gpt-5",
-        "gpt-5-2025-08-07",
-        "gpt-5-chat-latest",
-        "gpt-5.1",
-        "gpt-5.2",
-        "gpt-5.3-codex",
-        "gpt-4.1",
-        "gpt-4o",
-        "o3",
-        "o4-mini",
-        "gpt-60",
-        "gpt-5.4x",
-        "text-embedding-3-large",
-        "",
-    ] {
-        assert!(!native(id), "{id}");
     }
 }

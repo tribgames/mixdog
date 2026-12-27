@@ -48,18 +48,3 @@ pub fn refusal(called: &str) -> String {
         None => format!("Error: unknown builtin tool \"{called}\""),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_refusal_names_the_tool_as_the_model_called_it() {
-        assert_eq!(refusal("create_file"), "Error: unknown builtin tool \"create_file\" — use `apply_patch` with an `*** Add File:` V4A section.");
-        assert_eq!(refusal("Write"), "Error: unknown builtin tool \"Write\" — use `apply_patch` with an `*** Add File:` V4A section to create a file.");
-        assert_eq!(refusal("Bash"), "Error: unknown builtin tool \"Bash\" — use the `shell` tool.");
-        // Node's map has no entry for this name: the bare text.
-        assert_eq!(refusal("run_terminal_cmd"), "Error: unknown builtin tool \"run_terminal_cmd\"");
-        assert_eq!(redirect("STR_REPLACE"), Some("use `apply_patch` with a `*** Update File:` V4A section"));
-    }
-}

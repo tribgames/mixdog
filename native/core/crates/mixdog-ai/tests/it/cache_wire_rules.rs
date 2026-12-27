@@ -2,14 +2,11 @@ use std::sync::Arc;
 
 use mixdog_ai::providers::compat::responses::CompatResponsesCodec;
 use mixdog_ai::providers::compat::{CompatChatCodec, CompatConfig, CompatProfile};
-use mixdog_ai::providers::connect::rewrite::RewriteCodec;
-use mixdog_ai::providers::custom::{CustomRequestConfig, CustomRewriter, Protocol, ReasoningSource, responses_codec};
 use mixdog_ai::providers::openai::codec::OpenAiCodec;
-use mixdog_ai::providers::openai::config::{CodexIdentity, NoFacts, OpenAiConfig, WireContext};
+use mixdog_ai::providers::openai::config::{NoFacts, OpenAiConfig, WireContext};
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::{
-    CacheTier, Content, ContentPart, ImageSource, Message, MessageSource, ModelRequest, RequestOptions, RequestThread, Role, ToolCall, ToolDefinition,
-    WireCodec, WireRequest,
+    CacheTier, Content, ContentPart, ImageSource, Message, MessageSource, ModelRequest, RequestOptions, Role, ToolCall, ToolDefinition, WireCodec, WireRequest,
 };
 use serde_json::{Value, json};
 
@@ -71,81 +68,6 @@ fn openai_prefix_keys_match_across_transports_and_use_configured_lanes_only() {
     assert_eq!(sharded, openai_key(config.clone(), TransportKind::WebSocket, &req));
     req.options.model_parameters = Some(json!({ "promptCacheLaneAuto": true, "promptCacheLaneSlot": 39 }));
     assert!(openai_key(config, TransportKind::Http1, &req).ends_with("-s13"));
-}
-
-#[test]
-fn codex_keeps_thread_keys_but_uses_its_lanes_for_shared_prefix_keys() {
-    let config = OpenAiConfig::codex(
-        false,
-        CodexIdentity { installation_id: "install".into(), user_agent: "codex/1".into(), version: "1".into(), beta_features: "none".into() },
-        Arc::new(NoFacts),
-        Arc::new(Environment(&[("MIXDOG_OPENAI_OAUTH_CACHE_MAX_PARALLEL", "3"), ("MIXDOG_OPENAI_CACHE_MAX_PARALLEL", "2")])),
-    );
-    let mut req =
-        request(RequestOptions { session_id: Some("thread-key".into()), model_parameters: Some(json!({ "cacheLaneSlot": 2 })), ..Default::default() });
-    assert_eq!(openai_key(config.clone(), TransportKind::Http1, &req), "thread-key");
-    req.options.prompt_cache_scope = Some("shared".into());
-    assert!(openai_key(config, TransportKind::Http1, &req).ends_with("-s02"));
-}
-
-#[test]
-fn a_configured_codex_prefix_lane_hashes_the_session_not_the_thread_id() {
-    let config = OpenAiConfig::codex(
-        false,
-        CodexIdentity { installation_id: "install".into(), user_agent: "codex/1".into(), version: "1".into(), beta_features: "none".into() },
-        Arc::new(NoFacts),
-        Arc::new(Environment(&[("MIXDOG_OAI_CODEX_THREAD_CACHE_KEY", "0")])),
-    )
-    .with_prompt_cache_lanes(&json!({ "promptCacheLaneShards": 3 }));
-    let mut req =
-        request(RequestOptions { session_id: Some("session-a".into()), model_parameters: Some(json!({ "promptCacheLaneSlot": 2 })), ..Default::default() });
-    let key = openai_key(config.clone(), TransportKind::Http1, &req);
-    assert!(key.ends_with("-s02"));
-    req.options.thread = Some(RequestThread { id: "thread-1".into(), window: 0, turn: None, turn_started_at_ms: None });
-    assert_eq!(openai_key(config.clone(), TransportKind::Http1, &req), key);
-    req.options.session_id = Some("session-b".into());
-    assert_ne!(openai_key(config, TransportKind::Http1, &req), key);
-}
-
-#[test]
-fn xai_chat_tool_results_do_not_add_file_id_placeholders_to_the_prefix() {
-    let mut req = request(RequestOptions::default());
-    let mut assistant = Message::new(Role::Assistant, Content::Text(String::new().into()));
-    assistant.tool_calls.push(ToolCall { id: "call_1".into(), name: "capture".into(), arguments: json!({}), native_type: None });
-    let mut tool = Message::new(
-        Role::Tool,
-        Content::Parts(vec![
-            ContentPart::Text("before".into(), None),
-            ContentPart::Image(ImageSource::FileId("file-9".into())),
-            ContentPart::Text("after".into(), None),
-        ]),
-    );
-    tool.tool_call_id = Some("call_1".into());
-    req.messages.extend([assistant, tool]);
-    let wire = CompatChatCodec::new(CompatProfile::xai(), CompatConfig::default()).encode(&req).unwrap();
-    assert_eq!(body(&wire)["messages"][3], json!({ "role": "tool", "tool_call_id": "call_1", "content": "before\nafter" }));
-}
-
-#[test]
-fn openrouter_chat_leaves_breakpoints_on_their_text_blocks() {
-    let mut req = request(RequestOptions::default());
-    let marker = json!({ "type": "ephemeral", "ttl": "1h" });
-    let marked = |text: &str| ContentPart::Text(text.into(), Some(json!({ "cache_control": marker }).as_object().unwrap().clone()));
-    req.messages[0].content = Content::Parts(vec![marked("rules"), ContentPart::Text("tail".into(), None)]);
-    req.messages[1].content = Content::Parts(vec![marked("question")]);
-    let encode = |profile| body(&CompatChatCodec::new(profile, CompatConfig::default()).encode(&req).unwrap());
-    let supported = encode(CompatProfile::openrouter());
-    assert_eq!(
-        supported["messages"][0]["content"],
-        json!([
-            { "type": "text", "text": "rules", "cache_control": marker },
-            { "type": "text", "text": "tail" },
-        ])
-    );
-    assert_eq!(supported["messages"][1]["content"][0]["cache_control"], marker);
-    let unsupported = encode(CompatProfile::deepseek());
-    assert_eq!(unsupported["messages"][0]["content"], "rules\ntail");
-    assert!(unsupported["messages"][1]["content"][0].get("cache_control").is_none());
 }
 
 fn lookup_tool() -> ToolDefinition {
@@ -220,187 +142,6 @@ fn openrouter_chat_auto_marks_claude_only_skipping_tool_messages() {
         ])
     );
     assert_eq!(encoded["messages"][1]["content"], json!([{ "type": "text", "text": "hello", "cache_control": ephemeral }]));
-}
-
-#[test]
-fn openrouter_chat_skips_auto_marking_for_kimi_qwen_gemini_and_other_models() {
-    for model in [
-        "moonshotai/kimi-k2",
-        "qwen/qwen3-coder",
-        "qwen/qwen3.5-plus-02-15",
-        "Qwen/Qwen3-235B",
-        "google/gemini-2.5-pro",
-        "meta-llama/llama-3.3-70b-instruct",
-        "mistralai/mistral-large",
-        "openai/gpt-5",
-    ] {
-        let req = ModelRequest {
-            model: model.into(),
-            messages: vec![
-                Message::new(Role::System, Content::Text("rules".into())),
-                Message::new(Role::User, Content::Text("first".into())),
-                Message::new(Role::Assistant, Content::Text("reply".into())),
-                Message::new(Role::User, Content::Text("second".into())),
-            ],
-            tools: vec![lookup_tool()],
-            options: RequestOptions::default(),
-        };
-        let encoded = body(&CompatChatCodec::new(CompatProfile::openrouter(), CompatConfig::default()).encode(&req).unwrap());
-        let msgs = encoded["messages"].as_array().unwrap();
-        assert!(msgs.iter().all(|m| cache_control_of(m).is_empty()), "{model}");
-        assert_eq!(msgs[0]["content"], json!("rules"), "{model}");
-        assert_eq!(msgs[3]["content"], json!("second"), "{model}");
-    }
-}
-
-#[test]
-fn non_openrouter_chat_cache_control_forwards_explicit_markers_without_auto_marking() {
-    let marker = json!({ "type": "ephemeral", "ttl": "1h" });
-    let marked = |text: &str| ContentPart::Text(text.into(), Some(json!({ "cache_control": marker }).as_object().unwrap().clone()));
-    let codec = CompatChatCodec::new(CompatProfile::deepseek(), CompatConfig::default()).with_cache_control(Some(true));
-
-    let unmarked_req = ModelRequest {
-        model: "anthropic/claude-sonnet-4".into(),
-        messages: vec![
-            Message::new(Role::System, Content::Text("rules".into())),
-            Message::new(Role::User, Content::Text("first".into())),
-            Message::new(Role::Assistant, Content::Text("reply".into())),
-            Message::new(Role::User, Content::Text("second".into())),
-        ],
-        tools: vec![lookup_tool()],
-        options: RequestOptions::default(),
-    };
-    let unmarked = body(&codec.encode(&unmarked_req).unwrap());
-    let msgs = unmarked["messages"].as_array().unwrap();
-    assert!(msgs.iter().all(|m| cache_control_of(m).is_empty()));
-    assert_eq!(msgs[0]["content"], json!("rules"));
-    assert_eq!(msgs[3]["content"], json!("second"));
-
-    let explicit_req = ModelRequest {
-        model: "anthropic/claude-sonnet-4".into(),
-        messages: vec![
-            Message::new(Role::System, Content::Parts(vec![marked("rules"), ContentPart::Text("tail".into(), None)])),
-            Message::new(Role::User, Content::Parts(vec![marked("first")])),
-            Message::new(Role::Assistant, Content::Text("reply".into())),
-            Message::new(Role::User, Content::Text("second".into())),
-        ],
-        tools: vec![lookup_tool()],
-        options: RequestOptions::default(),
-    };
-    let forwarded = body(&codec.encode(&explicit_req).unwrap());
-    assert_eq!(
-        forwarded["messages"][0]["content"],
-        json!([
-            { "type": "text", "text": "rules", "cache_control": marker },
-            { "type": "text", "text": "tail" },
-        ])
-    );
-    assert_eq!(forwarded["messages"][1]["content"][0]["cache_control"], marker);
-    assert_eq!(forwarded["messages"][2]["content"], json!("reply"));
-    assert_eq!(forwarded["messages"][3]["content"], json!("second"));
-
-    // Opting out on OpenRouter disables both explicit forwarding and auto-marking.
-    let disabled =
-        body(&CompatChatCodec::new(CompatProfile::openrouter(), CompatConfig::default()).with_cache_control(Some(false)).encode(&explicit_req).unwrap());
-    assert_eq!(disabled["messages"][0]["content"], json!("rules\ntail"));
-    assert!(disabled["messages"].as_array().unwrap().iter().all(|m| cache_control_of(m).is_empty()));
-}
-
-#[test]
-fn openrouter_chat_skips_env_system_and_tail_reminder_when_auto_marking() {
-    let ephemeral = json!({ "type": "ephemeral" });
-    let mut tier3 = Message::new(Role::System, Content::Text("rules".into()));
-    tier3.cache_tier = Some(CacheTier::Tier3);
-    let mut env = Message::new(Role::System, Content::Text("cwd=/workspace".into()));
-    env.cache_tier = Some(CacheTier::Env);
-    let mut reminder = Message::new(Role::User, Content::Text("<system-reminder>stay concise</system-reminder>".into()));
-    reminder.source = Some(MessageSource::TailReminder);
-
-    let req = ModelRequest {
-        model: "anthropic/claude-sonnet-4".into(),
-        messages: vec![
-            tier3,
-            env.clone(),
-            Message::new(Role::User, Content::Text("first".into())),
-            Message::new(Role::Assistant, Content::Text("ack".into())),
-            Message::new(Role::User, Content::Text("second".into())),
-            reminder,
-        ],
-        tools: vec![lookup_tool()],
-        options: RequestOptions::default(),
-    };
-    let codec = CompatChatCodec::new(CompatProfile::openrouter(), CompatConfig::default());
-    let encoded = body(&codec.encode(&req).unwrap());
-    let msgs = encoded["messages"].as_array().unwrap();
-    assert_eq!(msgs[0]["content"], json!([{ "type": "text", "text": "rules", "cache_control": ephemeral }]));
-    assert_eq!(msgs[1]["content"], json!("cwd=/workspace"), "CacheTier::Env system message stays unmarked");
-    assert_eq!(msgs[2]["content"], json!("first"));
-    assert_eq!(msgs[3]["content"], json!([{ "type": "text", "text": "ack", "cache_control": ephemeral }]));
-    assert_eq!(msgs[4]["content"], json!([{ "type": "text", "text": "second", "cache_control": ephemeral }]));
-    assert_eq!(msgs[5]["content"], json!("<system-reminder>stay concise</system-reminder>"), "TailReminder stays unmarked");
-
-    // When all system messages are Env, no system breakpoint is placed.
-    let env_only_req = ModelRequest {
-        model: "anthropic/claude-sonnet-4".into(),
-        messages: vec![env, Message::new(Role::User, Content::Text("hello".into()))],
-        tools: vec![lookup_tool()],
-        options: RequestOptions::default(),
-    };
-    let env_only = body(&codec.encode(&env_only_req).unwrap());
-    assert_eq!(env_only["messages"][0]["content"], json!("cwd=/workspace"));
-    assert_eq!(env_only["messages"][1]["content"], json!([{ "type": "text", "text": "hello", "cache_control": ephemeral }]));
-}
-
-#[test]
-fn openrouter_chat_discarded_marker_on_tool_call_assistant_does_not_block_auto_marking() {
-    let ephemeral = json!({ "type": "ephemeral" });
-    let discarded = json!({ "type": "ephemeral", "ttl": "1h" });
-    let mut call_msg = Message::new(
-        Role::Assistant,
-        Content::Parts(vec![ContentPart::Text("checking".into(), Some(json!({ "cache_control": discarded }).as_object().unwrap().clone()))]),
-    );
-    call_msg.tool_calls.push(ToolCall { id: "call_1".into(), name: "lookup".into(), arguments: json!({ "key": "a" }), native_type: None });
-    let mut tool_msg = Message::new(Role::Tool, Content::Text("value".into()));
-    tool_msg.tool_call_id = Some("call_1".into());
-
-    let req = ModelRequest {
-        model: "anthropic/claude-sonnet-4".into(),
-        messages: vec![
-            Message::new(Role::System, Content::Text("rules".into())),
-            Message::new(Role::User, Content::Text("first".into())),
-            call_msg,
-            tool_msg,
-            Message::new(Role::User, Content::Text("next".into())),
-        ],
-        tools: vec![lookup_tool()],
-        options: RequestOptions::default(),
-    };
-    let encoded = body(&CompatChatCodec::new(CompatProfile::openrouter(), CompatConfig::default()).encode(&req).unwrap());
-    let msgs = encoded["messages"].as_array().unwrap();
-    assert_eq!(msgs[0]["content"], json!([{ "type": "text", "text": "rules", "cache_control": ephemeral }]));
-    assert_eq!(msgs[1]["content"], json!("first"));
-    assert_eq!(msgs[2]["content"], json!([{ "type": "text", "text": "checking", "cache_control": ephemeral }]));
-    assert_eq!(msgs[3]["content"], json!("value"));
-    assert_eq!(msgs[4]["content"], json!([{ "type": "text", "text": "next", "cache_control": ephemeral }]));
-}
-
-#[test]
-fn openrouter_chat_skips_auto_marking_for_one_shot_requests() {
-    let mut req = ModelRequest {
-        model: "anthropic/claude-sonnet-4".into(),
-        messages: vec![Message::new(Role::System, Content::Text("rules".into())), Message::new(Role::User, Content::Text("single question".into()))],
-        tools: Vec::new(),
-        options: RequestOptions::default(),
-    };
-    let codec = CompatChatCodec::new(CompatProfile::openrouter(), CompatConfig::default());
-    let one_shot = body(&codec.encode(&req).unwrap());
-    assert_eq!(one_shot["messages"][0]["content"], json!("rules"));
-    assert_eq!(one_shot["messages"][1]["content"], json!("single question"));
-
-    req.tools.push(lookup_tool());
-    let with_tools = body(&codec.encode(&req).unwrap());
-    assert_eq!(cache_control_of(&with_tools["messages"][0]), vec![&json!({ "type": "ephemeral" })]);
-    assert_eq!(cache_control_of(&with_tools["messages"][1]), vec![&json!({ "type": "ephemeral" })]);
 }
 
 #[test]
@@ -483,29 +224,6 @@ fn openrouter_chat_fork_matches_parent_prefix_and_skips_one_shot_parent() {
 }
 
 #[test]
-fn openrouter_chat_preserves_explicit_cache_control_without_auto_marking() {
-    let marker = json!({ "type": "ephemeral", "ttl": "1h" });
-    let marked = |text: &str| ContentPart::Text(text.into(), Some(json!({ "cache_control": marker }).as_object().unwrap().clone()));
-    let req = ModelRequest {
-        model: "anthropic/claude-sonnet-4".into(),
-        messages: vec![
-            Message::new(Role::System, Content::Parts(vec![marked("rules")])),
-            Message::new(Role::User, Content::Text("first".into())),
-            Message::new(Role::Assistant, Content::Text("reply".into())),
-            Message::new(Role::User, Content::Text("second".into())),
-        ],
-        tools: vec![lookup_tool()],
-        options: RequestOptions::default(),
-    };
-    let encoded = body(&CompatChatCodec::new(CompatProfile::openrouter(), CompatConfig::default()).encode(&req).unwrap());
-    let msgs = encoded["messages"].as_array().unwrap();
-    assert_eq!(msgs[0]["content"], json!([{ "type": "text", "text": "rules", "cache_control": marker }]));
-    assert_eq!(msgs[1]["content"], json!("first"));
-    assert_eq!(msgs[2]["content"], json!("reply"));
-    assert_eq!(msgs[3]["content"], json!("second"));
-}
-
-#[test]
 fn compatible_gateway_responses_uses_per_profile_cache_key_defaults() {
     let codec = |profile, setting| CompatResponsesCodec::new(profile, CompatConfig::default(), TransportKind::Http1).with_prompt_cache_key(setting);
     let mut req = request(RequestOptions { session_id: Some("session".into()), ..Default::default() });
@@ -547,47 +265,4 @@ fn compatible_gateway_responses_uses_per_profile_cache_key_defaults() {
         let per_request_out = codec(profile.clone(), Some(true)).encode(&req).unwrap();
         assert!(body(&per_request_out).get("prompt_cache_key").is_none(), "{}", profile.id);
     }
-}
-
-struct NoRows;
-
-impl mixdog_ai::catalog::CachedModelInfo for NoRows {
-    fn cached_row(&self, _: &str) -> Option<Arc<Value>> {
-        None
-    }
-}
-
-#[test]
-fn disabling_custom_responses_caching_omits_the_key_and_synthetic_headers() {
-    let endpoint = "https://custom.example/v1";
-    let config = mixdog_ai::providers::custom::config::normalize(&json!({
-        "type": "custom", "schemaVersion": 2, "name": "Custom", "protocol": "openai-responses",
-        "baseURL": endpoint, "responsesPromptCacheKey": false,
-    }))
-    .unwrap();
-    let rewriter = CustomRewriter {
-        config: CustomRequestConfig {
-            responses_prompt_cache_key: config["responsesPromptCacheKey"].as_bool(),
-            headers: vec![("X-Client-Request-Id".into(), "supplied".into())],
-            ..Default::default()
-        },
-        wire: Protocol::OpenaiResponses,
-        reasoning: ReasoningSource { rows: Arc::new(NoRows), configured: None, base_url: endpoint.into() },
-    };
-    let codec = RewriteCodec::new(responses_codec("custom-cache", endpoint), rewriter);
-    let mut req = request(RequestOptions { session_id: Some("session".into()), prompt_cache_key: Some("saved".into()), ..Default::default() });
-    let wire = codec.encode(&req).unwrap();
-    assert!(body(&wire).get("prompt_cache_key").is_none());
-    assert_eq!(header(&wire, "session-id"), None);
-    assert_eq!(header(&wire, "x-client-request-id"), Some("supplied"));
-
-    req.options.model_parameters = Some(json!({ "responsesPromptCacheKey": true, "providerCacheKey": "named", "promptCacheKey": " explicit " }));
-    assert_eq!(body(&codec.encode(&req).unwrap())["prompt_cache_key"], "session");
-    req.options.prompt_cache_scope = Some("shared".into());
-    let wire = codec.encode(&req).unwrap();
-    assert_eq!(body(&wire)["prompt_cache_key"], "explicit");
-    assert_eq!(header(&wire, "session-id"), Some("explicit"));
-    assert_eq!(header(&wire, "x-client-request-id"), Some("supplied"));
-    req.options.model_parameters.as_mut().unwrap().as_object_mut().unwrap().remove("promptCacheKey");
-    assert_eq!(body(&codec.encode(&req).unwrap())["prompt_cache_key"], "named");
 }

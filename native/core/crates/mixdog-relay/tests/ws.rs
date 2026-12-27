@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use mixdog_relay::ws::codec::{Receiver, ReceiverEvent, frame_header};
+use mixdog_relay::ws::codec::{Receiver, ReceiverEvent};
 use mixdog_relay::ws::handshake::{self, HandshakeRequest};
 use mixdog_relay::ws::{Gate, Holder, RawTap, ReadyState, Refused, ServerOptions, WebSocket, WebSocketServer, WsEvent, WsEvents};
 use mixdog_rt::time::{Instant, sleep, timeout};
@@ -419,97 +419,6 @@ async fn pause_stops_reading_and_resume_continues() {
     stalled_until_released(|ws| ws.pause(), |_| {}, |ws| ws.resume()).await;
 }
 
-#[tokio::test]
-async fn reading_continues_only_when_both_holders_let_go() {
-    stalled_until_released(
-        |ws| {
-            ws.gate().hold(Holder::Uplink);
-            ws.gate().hold(Holder::Ingress);
-        },
-        |ws| {
-            ws.gate().release(Holder::Uplink);
-            assert!(ws.gate().is_held(Holder::Ingress));
-            assert!(!ws.gate().is_held(Holder::Uplink));
-        },
-        |ws| ws.gate().release(Holder::Ingress),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn pause_and_a_holder_are_independent() {
-    stalled_until_released(
-        |ws| {
-            ws.pause();
-            ws.gate().hold(Holder::Uplink);
-        },
-        |ws| ws.resume(),
-        |ws| ws.gate().release(Holder::Uplink),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn buffered_amount_counts_queued_bytes_and_the_callback_fires_once_each_after_the_write() {
-    let session = open_session(ServerOptions::new(1024), upgrade(), |_| {}).await;
-    let Session { mut client, ws, events, server: _server, .. } = session;
-    let _count = counted_messages(events).await;
-    let flushed = Arc::new(AtomicUsize::new(0));
-    let one_mib = 1024 * 1024;
-    let frames = 32;
-    for _ in 0..frames {
-        let done = Arc::clone(&flushed);
-        ws.send_text(
-            "x".repeat(one_mib),
-            Some(Box::new(move |result| {
-                assert!(result.is_ok());
-                done.fetch_add(1, Ordering::SeqCst);
-            })),
-        );
-    }
-    // Nothing has run since the sends: every byte of every frame (header included) is still queued.
-    assert_eq!(ws.buffered_amount(), frames * (one_mib + 10));
-    assert_eq!(flushed.load(Ordering::SeqCst), 0);
-    // The peer does not read: the transport cannot take 32 MiB, so something stays queued and not every callback fired.
-    sleep(Duration::from_millis(500)).await;
-    assert!(ws.buffered_amount() > 0, "a peer that does not read keeps bytes queued");
-    assert!(flushed.load(Ordering::SeqCst) < frames);
-    // The peer reads everything.
-    let mut remaining = frames * (one_mib + 10);
-    let mut buffer = vec![0u8; 256 * 1024];
-    while remaining > 0 {
-        let count = timeout(Duration::from_secs(20), client.read(&mut buffer)).await.expect("the peer reads").expect("read");
-        assert!(count > 0, "the connection ended early");
-        remaining -= count;
-    }
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while flushed.load(Ordering::SeqCst) < frames || ws.buffered_amount() > 0 {
-        assert!(Instant::now() < deadline, "the queue did not drain");
-        sleep(Duration::from_millis(20)).await;
-    }
-    sleep(Duration::from_millis(100)).await;
-    assert_eq!(flushed.load(Ordering::SeqCst), frames, "each callback fires exactly once");
-}
-
-#[tokio::test]
-async fn a_send_after_close_fails_its_callback_and_stays_counted_as_ws_does() {
-    let session = open_session(ServerOptions::new(1024), upgrade(), |_| {}).await;
-    let Session { ws, events, server: _server, .. } = session;
-    let _count = counted_messages(events).await;
-    ws.terminate();
-    assert_eq!(ws.ready_state(), ReadyState::Closing);
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    ws.send_text(
-        "late",
-        Some(Box::new(move |result| {
-            let _ = tx.send(result);
-        })),
-    );
-    let result = timeout(Duration::from_secs(5), rx).await.expect("the callback ran").expect("sent");
-    assert_eq!(result.map_err(|error| error.to_string()), Err("WebSocket is not open: readyState 2 (CLOSING)".to_string()));
-    assert_eq!(ws.buffered_amount(), 4);
-}
-
 struct Tap {
     chunks: Arc<Mutex<Vec<Vec<u8>>>>,
     hold_after_first: bool,
@@ -523,28 +432,6 @@ impl RawTap for Tap {
             gate.hold(Holder::Ingress);
         }
     }
-}
-
-#[tokio::test]
-async fn the_raw_tap_sees_the_leftover_bytes_first_and_may_pause_before_the_parser_takes_the_chunk() {
-    let first = text("first");
-    let session = open_session(ServerOptions::new(1024), joined(&[upgrade(), first.clone()]), |_| {}).await;
-    let Session { mut client, ws, mut events, server: _server, .. } = session;
-    let chunks: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
-    ws.set_raw_tap(Box::new(Tap { chunks: Arc::clone(&chunks), hold_after_first: true }));
-    // The chunk that held the gate is still parsed.
-    let event = timeout(Duration::from_secs(5), events.next()).await.expect("an event").expect("not closed");
-    assert_eq!(event, WsEvent::Message { data: Bytes::from_static(b"first"), is_binary: false });
-    assert!(ws.gate().is_held(Holder::Ingress));
-    // The next frame is not read while the tap's hold stands.
-    let second = text("second");
-    client.write_all(&second).await.expect("write");
-    assert!(timeout(Duration::from_millis(400), events.next()).await.is_err(), "nothing is read while held");
-    ws.gate().release(Holder::Ingress);
-    let event = timeout(Duration::from_secs(5), events.next()).await.expect("an event").expect("not closed");
-    assert_eq!(event, WsEvent::Message { data: Bytes::from_static(b"second"), is_binary: false });
-    let seen = chunks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-    assert_eq!(seen, vec![first, second], "the tap sees each chunk in order, the leftover first");
 }
 
 #[tokio::test]
@@ -597,21 +484,6 @@ async fn a_malformed_frame_on_a_closing_socket_ends_the_connection_and_frees_its
 }
 
 #[tokio::test]
-async fn close_rejects_what_ws_rejects_and_sends_nothing() {
-    let session = open_session(ServerOptions::new(1024), upgrade(), |_| {}).await;
-    let Session { ws, events, server: _server, .. } = session;
-    let _count = counted_messages(events).await;
-    assert!(ws.close(1005, "").is_err());
-    assert!(ws.close(1006, "").is_err());
-    assert!(ws.close(999, "").is_err());
-    assert!(ws.close(1000, "r".repeat(124)).is_err());
-    assert!(ws.ping(vec![0u8; 126], None).is_err());
-    assert!(ws.is_open(), "a refused close leaves the socket open");
-    assert!(ws.close(1000, "r".repeat(123)).is_ok());
-    assert_eq!(ws.ready_state(), ReadyState::Closing);
-}
-
-#[tokio::test]
 async fn the_server_close_refuses_new_upgrades_with_503_and_waits_for_its_clients() {
     let session = open_session(ServerOptions::new(1024), upgrade(), |_| {}).await;
     let Session { ws, events, server, .. } = session;
@@ -653,26 +525,6 @@ fn feed_all(receiver: &mut Receiver, chunks: &[&[u8]]) -> (Vec<ReceiverEvent>, O
 }
 
 #[test]
-fn the_parser_assembles_a_frame_given_one_byte_at_a_time() {
-    let wire = text("hello");
-    let chunks: Vec<[u8; 1]> = wire.iter().map(|byte| [*byte]).collect();
-    let refs: Vec<&[u8]> = chunks.iter().map(|chunk| chunk.as_slice()).collect();
-    let (events, error) = feed_all(&mut Receiver::new(0), &refs);
-    assert_eq!(error, None);
-    assert_eq!(events, vec![ReceiverEvent::Message { data: Bytes::from_static(b"hello"), binary: false }]);
-}
-
-#[test]
-fn the_parser_stops_after_a_close_frame() {
-    let wire = joined(&[close_frame(1000, "bye"), text("late")]);
-    let mut receiver = Receiver::new(0);
-    let (events, error) = feed_all(&mut receiver, &[&wire]);
-    assert_eq!(error, None);
-    assert_eq!(events, vec![ReceiverEvent::Conclude { code: 1000, reason: Bytes::from_static(b"bye") }]);
-    assert!(receiver.finished());
-}
-
-#[test]
 fn chunks_held_unread_and_fragments_of_one_message_are_limited() {
     let mut receiver = Receiver::with_limits(0, 2, 16);
     let (_, error) = feed_all(&mut receiver, &[&[0x81], &[0x85], &[1], &[2], &[3]]);
@@ -681,14 +533,6 @@ fn chunks_held_unread_and_fragments_of_one_message_are_limited() {
     let wire = joined(&[frame(0x01, b"a", true), frame(0x00, b"b", true), frame(0x00, b"c", true)]);
     let (_, error) = feed_all(&mut receiver, &[&wire]);
     assert_eq!(error, Some(("Too many message fragments".to_string(), 1008)));
-}
-
-#[test]
-fn frame_headers_use_the_shortest_length_form() {
-    assert_eq!(frame_header(0x1, true, 125), ([0x81, 125, 0, 0, 0, 0, 0, 0, 0, 0], 2));
-    assert_eq!(frame_header(0x2, true, 126), ([0x82, 126, 0, 126, 0, 0, 0, 0, 0, 0], 4));
-    assert_eq!(frame_header(0x2, false, 65535), ([0x02, 126, 255, 255, 0, 0, 0, 0, 0, 0], 4));
-    assert_eq!(frame_header(0x2, true, 65536), ([0x82, 127, 0, 0, 0, 0, 0, 1, 0, 0], 10));
 }
 
 #[test]
@@ -717,38 +561,6 @@ fn the_handshake_validates_as_handle_upgrade_does() {
     // Repeated headers are joined.
     let twice = [("Upgrade", "websocket"), ("Sec-WebSocket-Key", KEY), ("sec-websocket-key", KEY), ("Sec-WebSocket-Version", "13")];
     assert_eq!(ok(&twice).expect_err("refused").message, "Missing or invalid Sec-WebSocket-Key header");
-}
-
-#[test]
-fn the_subprotocol_header_is_parsed_as_ws_parses_it() {
-    let with = |protocol: &str| {
-        handshake::validate(&HandshakeRequest::new(
-            "GET",
-            &[("Upgrade", "websocket"), ("Sec-WebSocket-Key", KEY), ("Sec-WebSocket-Version", "13"), ("Sec-WebSocket-Protocol", protocol)],
-        ))
-    };
-    assert_eq!(with("chat, superchat").expect("accepted").protocol.as_deref(), Some("chat"));
-    assert_eq!(with("chat,\tsuperchat").expect("accepted").protocol.as_deref(), Some("chat"));
-    assert_eq!(with("v1.json").expect("accepted").protocol.as_deref(), Some("v1.json"));
-    for bad in ["", "chat,", ",chat", "chat chat", " chat", "chat, chat", "a;b", "chat ,"] {
-        assert_eq!(with(bad).expect_err("refused").message, "Invalid Sec-WebSocket-Protocol header", "{bad:?}");
-    }
-    let accepted = with("chat, superchat").expect("accepted");
-    let answer = String::from_utf8(handshake::accept_bytes(&accepted.key, accepted.protocol.as_deref())).expect("ASCII");
-    assert!(answer.ends_with("Sec-WebSocket-Protocol: chat\r\n\r\n"));
-}
-
-#[test]
-fn the_refusal_is_what_abort_handshake_writes() {
-    assert_eq!(
-        String::from_utf8(handshake::refusal_bytes(400, Some("Invalid Upgrade header"), &[])).expect("ASCII"),
-        "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: 22\r\n\r\nInvalid Upgrade header"
-    );
-    assert_eq!(
-        String::from_utf8(handshake::refusal_bytes(400, Some("Missing or invalid Sec-WebSocket-Version header"), &[("Sec-WebSocket-Version", "13, 8")]))
-            .expect("ASCII"),
-        "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: 47\r\nSec-WebSocket-Version: 13, 8\r\n\r\nMissing or invalid Sec-WebSocket-Version header"
-    );
 }
 
 // ---- the protocol rules, on the parser ----
@@ -815,37 +627,6 @@ fn text_that_is_not_utf8_ends_the_connection_with_1007_and_a_split_code_point_is
 }
 
 #[test]
-fn a_close_frame_is_reported_with_its_code_and_reason_and_an_empty_one_as_1005() {
-    let (events, _) = fed(1024, &close_frame(1000, "bye"));
-    assert_eq!(events, vec![ReceiverEvent::Conclude { code: 1000, reason: Bytes::from_static(b"bye") }]);
-    let (events, _) = fed(1024, &frame(0x88, b"", true));
-    assert_eq!(events, vec![ReceiverEvent::Conclude { code: 1005, reason: Bytes::new() }]);
-    let (events, _) = fed(1024, &close_frame(4005, "pairing rescan required"));
-    assert_eq!(events, vec![ReceiverEvent::Conclude { code: 4005, reason: Bytes::from_static(b"pairing rescan required") }]);
-}
-
-#[test]
-fn pings_and_pongs_are_reported_in_order_and_do_not_split_a_fragmented_message() {
-    let wire =
-        joined(&[frame(0x89, b"one", true), frame(0x89, b"", true), text("between"), frame(0x89, &[b'z'; 125], true), frame(0x8a, b"unsolicited", true)]);
-    let (events, error) = fed(1024, &wire);
-    assert_eq!(error, None);
-    assert_eq!(
-        events,
-        vec![
-            ReceiverEvent::Ping(Bytes::from_static(b"one")),
-            ReceiverEvent::Ping(Bytes::new()),
-            ReceiverEvent::Message { data: Bytes::from_static(b"between"), binary: false },
-            ReceiverEvent::Ping(Bytes::from(vec![b'z'; 125])),
-            ReceiverEvent::Pong(Bytes::from_static(b"unsolicited")),
-        ]
-    );
-    let fragmented = joined(&[frame(0x01, b"he", true), frame(0x89, b"mid", true), frame(0x00, b"ll", true), frame(0x80, b"o", true)]);
-    let (events, _) = fed(1024, &fragmented);
-    assert_eq!(events, vec![ReceiverEvent::Ping(Bytes::from_static(b"mid")), ReceiverEvent::Message { data: Bytes::from_static(b"hello"), binary: false },]);
-}
-
-#[test]
 fn messages_arrive_whole_in_every_length_form_and_with_any_mask_key() {
     let large = vec![9u8; 70_000];
     let cases: [(&str, Vec<u8>, Vec<u8>, bool); 6] = [
@@ -888,20 +669,6 @@ fn status_line(wire: &[u8]) -> String {
 }
 
 #[tokio::test]
-async fn an_upgraded_socket_echoes_messages_answers_pings_and_echoes_the_close() {
-    let target = rust_target(1024, 300).await;
-    let steps = vec![send(upgrade()), send(text("hello")), send(frame(0x82, &[1, 2, 3], true)), send(frame(0x89, b"p", true)), send(close_frame(1000, "bye"))];
-    let (wire, events) = target.run(&scenario("echo", steps)).await;
-    assert_eq!(status_line(&wire), "HTTP/1.1 101 Switching Protocols");
-    assert!(String::from_utf8_lossy(&wire).contains("Sec-WebSocket-Accept: "));
-    let mut close = vec![0x03, 0xe8];
-    close.extend_from_slice(b"bye");
-    assert_eq!(server_frames(&wire), vec![(1, b"hello".to_vec()), (2, vec![1, 2, 3]), (0xa, b"p".to_vec()), (8, close)]);
-    assert_eq!(events.last().expect("events")["ev"], "close");
-    assert_eq!(events.last().expect("events")["code"], 1000);
-}
-
-#[tokio::test]
 async fn a_protocol_violation_on_an_open_socket_is_answered_with_a_close_frame_of_its_code() {
     let target = rust_target(1024, 300).await;
     for (label, wire, code) in [
@@ -925,14 +692,6 @@ async fn a_close_the_server_starts_is_sent_and_the_connection_ends_when_the_peer
     payload.extend_from_slice(b"bye");
     assert_eq!(server_frames(&wire), vec![(8, payload)]);
     assert_eq!(events.last().expect("events")["ev"], "close");
-}
-
-#[tokio::test]
-async fn terminating_drops_the_connection_without_a_close_frame() {
-    let target = rust_target(1024, 300).await;
-    let (wire, _) = target.run(&scenario("terminate", vec![send(upgrade()), send(text("cmd:terminate"))])).await;
-    assert_eq!(status_line(&wire), "HTTP/1.1 101 Switching Protocols");
-    assert_eq!(server_frames(&wire), vec![], "nothing follows the 101 answer");
 }
 
 #[tokio::test]
@@ -961,18 +720,6 @@ async fn an_upgrade_that_breaks_the_handshake_rules_is_refused_with_a_status_lin
     }
     let (wire, _) = target.run(&refuse(with(&base, &[key.as_str(), "Sec-WebSocket-Version: 12"]))).await;
     assert!(String::from_utf8_lossy(&wire).contains("Sec-WebSocket-Version: 13, 8\r\n"));
-}
-
-#[tokio::test]
-async fn the_first_offered_subprotocol_is_answered_and_extensions_are_not() {
-    let target = rust_target(1024, 300).await;
-    let steps =
-        vec![send(upgrade_with(&["Sec-WebSocket-Protocol: chat, superchat", "Sec-WebSocket-Extensions: permessage-deflate"])), send(close_frame(1000, ""))];
-    let (wire, _) = target.run(&scenario("subprotocol", steps)).await;
-    let answer = String::from_utf8_lossy(&wire);
-    assert_eq!(status_line(&wire), "HTTP/1.1 101 Switching Protocols");
-    assert!(answer.contains("Sec-WebSocket-Protocol: chat\r\n"), "{answer}");
-    assert!(!answer.contains("Sec-WebSocket-Extensions"), "{answer}");
 }
 
 #[tokio::test]

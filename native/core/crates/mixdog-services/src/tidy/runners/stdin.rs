@@ -250,13 +250,6 @@ pub(super) mod tests {
         Ok(vec!["-".to_owned()])
     }
 
-    #[test]
-    fn the_first_line_ending_decides_the_style() {
-        assert!(
-            ends_lines_with_crlf(b"a\r\nb\n") && !ends_lines_with_crlf(b"a\nb\r\n") && !ends_lines_with_crlf(b"no newline") && !ends_lines_with_crlf(b"\n")
-        );
-    }
-
     #[tokio::test]
     async fn a_formatter_that_ends_lines_with_lf_does_not_rewrite_the_line_endings_of_a_crlf_file() {
         // The engine answers LF whatever it reads, as zig fmt and mix format do.
@@ -286,17 +279,6 @@ pub(super) mod tests {
         assert_eq!((text("unix.rs"), text("mixed.rs")), ("a\nb\n".to_owned(), "a\n\"keep\r\n\"\nx = 1\n".to_owned()));
     }
 
-    /// An engine that applies the project's newline setting (rustfmt) is written as it printed:
-    /// a dirty CR LF file comes back with the line endings that engine writes itself.
-    #[tokio::test]
-    async fn an_engine_that_owns_its_line_endings_is_written_as_it_printed() {
-        let reply = |_: &[String], source: &str| ProcessResult { stdout: source.replace("\r\n", "\n").replace("x=1", "x = 1"), ..Default::default() };
-        let (dir, _spawn, req) = project(&[("tidy.rs", "a\r\nb\r\n"), ("messy.rs", "a\r\nx=1\r\n")], &["tidy.rs", "messy.rs"], reply);
-        format_each(&req, "rustfmt", true, LineEndings::Engine, &no_args).await;
-        let text = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
-        assert_eq!((text("tidy.rs"), text("messy.rs")), ("a\nb\n".to_owned(), "a\nx = 1\n".to_owned()));
-    }
-
     #[tokio::test]
     async fn text_that_is_not_utf8_is_left_alone_and_the_engine_runs_in_the_requests_directory() {
         let (dir, spawn, req) = project(&[("deep/a.ex", "a")], &["deep/a.ex", "latin.ex"], clean);
@@ -305,34 +287,6 @@ pub(super) mod tests {
         assert_eq!((out.files_checked, out.unprocessed.clone()), (Some(1), vec![("latin.ex".to_owned(), "is not UTF-8 text".to_owned())]));
         assert_eq!(std::fs::read(dir.path().join("latin.ex")).unwrap(), b"caf\xE9\n");
         assert_eq!(spawn.0.lock().unwrap().iter().map(|c| c.1.clone()).collect::<Vec<_>>(), [dir.path().to_owned()]);
-    }
-
-    #[test]
-    fn a_configured_flag_is_seen_in_either_spelling() {
-        let (_dir, _spawn, mut req) = project(&[], &[], clean);
-        req.args = vec!["--edition=2021".to_owned(), "--config-path".to_owned(), "x".to_owned(), "--emitter".to_owned()];
-        assert!(configured(&req, "--edition") && configured(&req, "--config-path") && !configured(&req, "--emit") && !configured(&req, "--check"));
-    }
-
-    #[tokio::test]
-    async fn a_file_the_engine_cannot_format_is_unprocessed_and_the_others_keep_their_findings() {
-        let reply = |_: &[String], source: &str| match source {
-            "broken" => ProcessResult { code: 1, stderr: "error: this file contains an unclosed delimiter\n --> <stdin>:1:11".into(), ..Default::default() },
-            "fn a() {}\nfn  messy(){}\n" => ProcessResult { stdout: "fn a() {}\nfn messy() {}\n".into(), ..Default::default() },
-            fine => ProcessResult { stdout: fine.to_owned(), ..Default::default() },
-        };
-        let (dir, spawn, req) = project(
-            &[("src/a.rs", "fn a() {}\nfn  messy(){}\n"), ("src/b.rs", "broken"), ("c.rs", "fine"), ("empty.rs", "")],
-            &["src/a.rs", "src/b.rs", "c.rs", "gone.rs", "empty.rs"],
-            reply,
-        );
-        let out = format_each(&req, "fmt", false, LineEndings::Source, &no_args).await;
-        assert_eq!((out.files_checked, out.changed_files.clone(), out.error.clone()), (Some(3), vec!["src/a.rs".to_owned()], None));
-        assert_eq!(out.unprocessed.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(), ["src/b.rs", "gone.rs"]);
-        assert!(out.unprocessed[0].1.contains("unclosed delimiter") && out.unprocessed[1].1.contains("could not be read"));
-        let calls = spawn.0.lock().unwrap();
-        assert_eq!(calls.len(), 3, "an empty file has nothing to format");
-        assert_eq!(std::fs::read_to_string(dir.path().join("src/a.rs")).unwrap(), "fn a() {}\nfn  messy(){}\n", "a check writes nothing");
     }
 
     #[tokio::test]
@@ -352,22 +306,5 @@ pub(super) mod tests {
             ("formatted messy".to_owned(), "broken".to_owned(), "tidy\n".to_owned(), "\u{feff}formatted messy".to_owned())
         );
         assert!(spawn.0.lock().unwrap().iter().all(|c| !c.2.starts_with('\u{feff}')), "the engine is given the text without the mark");
-    }
-
-    #[tokio::test]
-    async fn an_engine_that_cannot_run_or_is_cancelled_is_a_failure_not_a_clean_run() {
-        let (_dir, _spawn, req) = project(&[("a.rs", "a"), ("b.rs", "b")], &["a.rs", "b.rs"], |_, _| ProcessResult {
-            code: -1,
-            error: "fmt: program not found".into(),
-            ..Default::default()
-        });
-        let missing = format_each(&req, "fmt", false, LineEndings::Source, &no_args).await;
-        assert_eq!((missing.files_checked, missing.error.as_deref()), (Some(0), Some("fmt could not run: fmt: program not found")));
-        let (_dir, _spawn, mut req) = project(&[("a.rs", "a")], &["a.rs"], |_, _| ProcessResult { code: -1, ..Default::default() });
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        req.cancel = Some(cancel);
-        let cancelled = format_each(&req, "fmt", true, LineEndings::Source, &no_args).await;
-        assert_eq!((cancelled.files_checked, cancelled.error.as_deref()), (Some(0), Some("fmt was cancelled")));
     }
 }

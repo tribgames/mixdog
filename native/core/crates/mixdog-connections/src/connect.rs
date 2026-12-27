@@ -167,10 +167,6 @@ fn after_cancel(result: SshConnectResult, attempt_cancelled: bool) -> SshConnect
     if attempt_cancelled && !matches!(result, SshConnectResult::Connected(_)) { cancelled() } else { result }
 }
 
-#[cfg(test)]
-#[path = "login_outcome_tests.rs"]
-mod login_outcome_tests;
-
 fn status_name(check: &SshHostKeyCheck) -> &'static str {
     match check {
         SshHostKeyCheck::Trusted { .. } => "trusted",

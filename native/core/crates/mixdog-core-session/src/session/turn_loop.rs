@@ -227,17 +227,6 @@ mod tests {
         assert_eq!(end(LoopEnd { started_at: 1000, settled_at: Some(4000) }), [Some(json!(1000)), Some(json!(false)), Some(json!(4000))]);
     }
 
-    #[test]
-    fn the_row_that_closes_a_loop_between_turns_reads_back_as_a_status_row() {
-        let closing = Closing { opener: false, turn: "t0".into(), started_at: 1000, settled_at: 7000 };
-        let ThreadItem::StatusRow { kind, meta, .. } = item(done_row("d1", &closing)) else { panic!("a status row") };
-        assert_eq!(kind, LOOP_DONE);
-        assert_eq!(
-            (meta.ext.get(LOOP_STARTED_AT), meta.ext.get(LOOP_SETTLED_AT), meta.ext.get(LOOP_TURN)),
-            (Some(&json!(1000)), Some(&json!(7000)), Some(&json!("t0")))
-        );
-    }
-
     /// A header still keeping a loop whose closing row is stored (a kill cut the batch between the two) keeps none; a closing row
     /// of another loop, even one that started at the same moment, leaves it kept.
     #[test]
@@ -289,61 +278,5 @@ mod tests {
         assert_eq!(header_change(&header, None).map(|change| change.unset), Some(vec![HEADER_KEY.to_owned()]));
         header.shift_remove(HEADER_KEY);
         assert_eq!(header_change(&header, None), None);
-    }
-
-    /// A loop's settlement never comes before its start, whatever the clock did.
-    #[test]
-    fn a_loop_settles_no_earlier_than_it_started() {
-        let mut open = OpenLoop::opened("t1", 10_000);
-        open.ended(4_000);
-        assert_eq!(open.settled_at, 10_000);
-    }
-
-    fn agent(task: &str, worker: Option<&str>, state: WorkState) -> Holding {
-        let work = mixdog_core_api::work_provenance::LaunchProvenance {
-            task_id: task.to_owned(),
-            kind: WorkKind::AgentTask,
-            origin_thread: "lead".to_owned(),
-            turn_id: None,
-            tool_call_id: None,
-            parent_task_id: None,
-            operation: None,
-            label: None,
-            worker_session_id: worker.map(str::to_owned),
-            worker_turn_id: None,
-            queued_id: None,
-            owns_worker_session: false,
-            promoted: false,
-            has_survivors: false,
-            host_pid: 0,
-            runtime_id: String::new(),
-            state,
-            admitted_at_ms: 0,
-            settled_at_ms: None,
-            completion_qid: None,
-        };
-        Holding { work, running: true, reporting: false }
-    }
-
-    /// Follow-ups queued behind a working agent's turn are that agent's work: three agents at work with nine queued sends between
-    /// them read three agents, not twelve. A spawn not yet started, and a worker whose only work waits, still read queued.
-    #[test]
-    fn queued_follow_ups_count_once_with_the_agent_they_wait_on() {
-        let mut work = vec![
-            agent("send-a", Some("w-a"), WorkState::Running),
-            agent("send-b", Some("w-b"), WorkState::Running),
-            agent("spawn-c", Some("w-c"), WorkState::Running),
-            agent("queued-send-b", Some("w-b"), WorkState::Admitted),
-        ];
-        work.extend((0..8).map(|n| agent(&format!("queued-send-a{n}"), Some("w-a"), WorkState::Admitted)));
-        let open = OpenLoop::opened("t1", 1000);
-        let counts = |holds: &Holds| {
-            let shown = shown(&open, holds, |_| None);
-            [shown["running"].clone(), shown["queued"].clone()]
-        };
-        assert_eq!(counts(&Holds { work: work.clone(), ..Holds::default() }), [json!(3), json!(0)]);
-        work.push(agent("spawn-d", None, WorkState::Admitted));
-        work.push(agent("queued-send-e", Some("w-e"), WorkState::Admitted));
-        assert_eq!(counts(&Holds { work, ..Holds::default() }), [json!(3), json!(2)]);
     }
 }

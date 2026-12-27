@@ -719,30 +719,3 @@ impl SessionActor {
         self.outbox.end_unit();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn a_file_steered_into_a_running_turn_keeps_where_it_was_picked() {
-        let file = json!({ "type": "file", "attachmentRef": "a".repeat(64), "mimeType": "application/pdf", "filename": "a.pdf", "sourcePath": "/p/a.pdf", "sizeBytes": 9 });
-        let input = SteerInput {
-            queued_ids: Vec::new(),
-            content: json!([{ "type": "text", "text": "see" }, file]),
-            text: None,
-            mode: mixdog_agent::env::SteerMode::Prompt,
-            execution: None,
-            submitted_at: None,
-            message_id: None,
-            originals_missing: 0,
-            transcript_meta: None,
-            redelivery: false,
-        };
-        let row = steer_row_body(&input, DrainStage::PreSend, 1).expect("a row");
-        let kept = row["content"].as_array().expect("parts").iter().find(|part| part["type"] == "file").expect("the file");
-        assert_eq!((&kept["sourcePath"], &kept["sizeBytes"]), (&json!("/p/a.pdf"), &json!(9)));
-    }
-}

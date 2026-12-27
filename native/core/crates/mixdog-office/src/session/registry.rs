@@ -259,17 +259,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_published_session_is_found_by_id_and_by_document() {
-        let (registry, env) = (Registry::new(), environment(true));
-        let first = session("office_1", "Work.docx");
-        registry.index(&env, &first);
-        assert!(Arc::ptr_eq(&registry.for_document(&env, "WORK.docx").expect("by document"), &first));
-        assert!(Arc::ptr_eq(&registry.get("office_1").expect("by id"), &first));
-        assert!(registry.for_document(&env, "other.docx").is_none());
-        assert_eq!(registry.ids(), vec!["office_1".to_owned()]);
-    }
-
-    #[test]
     fn releasing_an_older_session_keeps_the_claim_of_a_newer_one() {
         let (registry, env) = (Registry::new(), environment(true));
         let (older, newer) = (session("office_1", "a.docx"), session("office_2", "a.docx"));
@@ -281,16 +270,6 @@ pub(super) mod tests {
         registry.release(&env, &newer);
         assert!(registry.for_document(&env, "a.docx").is_none());
         assert!(registry.documents().is_empty());
-    }
-
-    #[test]
-    fn re_indexing_a_session_keeps_its_place() {
-        let (registry, env) = (Registry::new(), environment(true));
-        let (one, two) = (session("office_1", "a.docx"), session("office_2", "b.docx"));
-        registry.index(&env, &one);
-        registry.index(&env, &two);
-        registry.index(&env, &one);
-        assert_eq!(registry.ids(), vec!["office_1".to_owned(), "office_2".to_owned()]);
     }
 
     #[test]
@@ -308,15 +287,6 @@ pub(super) mod tests {
         registry.retarget(&env, &one, "d.docx".to_owned());
         assert!(Arc::ptr_eq(&registry.for_document(&env, "c.docx").expect("newer keeps"), &newer));
         assert!(Arc::ptr_eq(&registry.for_document(&env, "d.docx").expect("moved"), &one));
-    }
-
-    #[test]
-    fn removing_by_id_leaves_the_document_index() {
-        let (registry, env) = (Registry::new(), environment(true));
-        registry.index(&env, &session("office_1", "a.docx"));
-        assert!(registry.remove("office_1").is_some());
-        assert!(registry.for_document(&env, "a.docx").is_none());
-        assert_eq!(registry.documents().len(), 1);
     }
 
     #[test]

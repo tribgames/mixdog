@@ -88,6 +88,10 @@ pub struct InitializeCapabilities {
     /// value whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section_patches: Option<bool>,
+    /// Opens a page for the person looking at it: answers a `setup/hostRequest` with `open`. A client without it is never sent
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_pages: Option<bool>,
     /// What this connection shows of a tool's output (a phone). The core sends the rows of `thread/snapshot`, `thread/window/changed`,
     /// `thread/transcript/changed` and the feed's item events with each tool output already cut to it, and says on the row how long
     /// the output was (`meta.ext.remoteOutputTruncated`); `thread/items/read` answers the item whole. Absent: every row whole.

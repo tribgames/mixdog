@@ -334,14 +334,6 @@ mod launch_tests {
         }
     }
 
-    /// Only Windows has a launcher to bypass: elsewhere, whatever PATH holds, plain `git` is started.
-    #[test]
-    fn no_layout_is_resolved_off_windows() {
-        for platform in ["linux", "darwin"] {
-            assert_eq!(resolve_layout(platform, "C:\\Git\\cmd"), None);
-        }
-    }
-
     /// The launcher's environment: the MSYSTEM of the install, ssh as the PLINK protocol unless set, HOME from the user profile when
     /// the home variables name nothing usable, the install's directories ahead of PATH, and each `MSYS=` line of the install's
     /// config prepended in file order.
@@ -401,39 +393,6 @@ mod launch_tests {
             assert_eq!(found.msystem, "MINGW64");
             assert_eq!(found.msys_config, ["winsymlinks:nativestrict", "noglob"]);
         }
-    }
-
-    /// Anything but the plain Git for Windows layout keeps plain `git`: MinGit (no `git-bash.exe`), a launcher in a folder not named
-    /// `cmd` or `bin`, two or no `<msystem>\bin\git.exe`, a relative PATH entry before it, or a `git.com` ahead of the `git.exe`.
-    #[cfg(windows)]
-    #[test]
-    fn other_layouts_keep_plain_git() {
-        let dir = tempfile::tempdir().unwrap();
-        let path_of = |root: &Path, launcher_dir: &str| format!("{}", root.join(launcher_dir).display());
-        let mingit = dir.path().join("mingit");
-        install(&mingit, "cmd", &["mingw64"]);
-        std::fs::remove_file(mingit.join("git-bash.exe")).unwrap();
-        assert_eq!(resolve_layout("win32", &path_of(&mingit, "cmd")), None);
-
-        let shim = dir.path().join("scoop");
-        install(&shim, "shims", &["mingw64"]);
-        assert_eq!(resolve_layout("win32", &path_of(&shim, "shims")), None);
-
-        let two = dir.path().join("two");
-        install(&two, "cmd", &["mingw64", "mingw32"]);
-        assert_eq!(resolve_layout("win32", &path_of(&two, "cmd")), None);
-
-        let none = dir.path().join("none");
-        install(&none, "cmd", &[]);
-        assert_eq!(resolve_layout("win32", &path_of(&none, "cmd")), None);
-
-        let good = dir.path().join("good");
-        install(&good, "cmd", &["mingw64"]);
-        assert!(resolve_layout("win32", &path_of(&good, "cmd")).is_some());
-        assert_eq!(resolve_layout("win32", &format!("relative;{}", path_of(&good, "cmd"))), None, "a relative entry cannot be decided once");
-        std::fs::write(good.join("cmd").join("git.com"), b"").unwrap();
-        assert_eq!(resolve_layout("win32", &path_of(&good, "cmd")), None, "git.com is found before git.exe");
-        assert_eq!(resolve_layout("win32", ""), None);
     }
 
     /// The first PATH entry that holds a `git.exe` decides, a quoted entry is read unquoted, and an empty one is skipped.

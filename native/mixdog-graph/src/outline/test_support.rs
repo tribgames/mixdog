@@ -34,8 +34,3 @@ pub(super) fn records(graph_lang: &str, ext: &str, source: &str) -> Vec<SymbolIn
 pub(super) fn record<'a>(symbols: &'a [SymbolInfo], name: &str) -> &'a SymbolInfo {
     symbols.iter().find(|symbol| symbol.name == name).unwrap_or_else(|| panic!("no symbol `{name}` in {symbols:?}"))
 }
-
-pub(super) fn tokens(graph_lang: &str, ext: &str, source: &str) -> Vec<String> {
-    let lang = scan_lang_for_ext(ext).expect("fixture extension has a language");
-    extract(source, graph_lang, lang).tokens
-}

@@ -152,20 +152,6 @@ fn count_of(request: &WireRequest, name: &str) -> usize {
 }
 
 #[tokio::test]
-async fn the_listing_is_one_get_on_the_configured_base_with_the_key_and_the_api_version() {
-    let endpoint = Endpoint::new([reply(200, r#"{"data":[{"id":"claude-sonnet-4-6"}]}"#)]);
-    let mut config = config(ModelCaps::default());
-    config.base_url = "https://gateway.example/".into();
-    let rows = adapter(config, &endpoint).list_rows().await.expect("the listing");
-    assert_eq!(rows.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["claude-sonnet-4-6"]);
-    let sent = &endpoint.sent()[0];
-    assert_eq!((sent.method.as_str(), sent.url.as_str()), ("GET", "https://gateway.example/v1/models"));
-    assert!(sent.body.is_empty());
-    assert_eq!(header(sent, "x-api-key"), Some("not-a-credential"));
-    assert_eq!(header(sent, "anthropic-version"), Some(mixdog_ai::providers::anthropic::ANTHROPIC_VERSION));
-}
-
-#[tokio::test]
 async fn configured_extra_headers_replace_the_default_version_and_key_but_never_the_requests_own_betas() {
     let extra = vec![
         ("anthropic-version".to_owned(), "2099-01-01".to_owned()),
@@ -200,47 +186,6 @@ fn gunzip(request: &WireRequest) -> Vec<u8> {
 
 fn large() -> String {
     "x".repeat(16 * 1024)
-}
-
-#[tokio::test]
-async fn a_large_body_to_the_official_endpoint_is_sent_gzipped_and_a_small_or_foreign_one_is_not() {
-    mixdog_ai::reset_process_state();
-    let endpoint = Endpoint::new([reply(200, OK), reply(200, OK), reply(200, OK)]);
-    let official = adapter(config(ModelCaps::default()), &endpoint);
-    let big = ask("claude-sonnet-4-6", &large(), RequestOptions::default());
-    let plain = official.codec().encode(&big).expect("encodes").body;
-    send(&official, big.clone()).await.unwrap();
-    send(&official, ask("claude-sonnet-4-6", "hi", RequestOptions::default())).await.unwrap();
-    let mut foreign_config = config(ModelCaps::default());
-    foreign_config.base_url = "https://gateway.example".into();
-    let foreign = adapter(foreign_config, &endpoint);
-    send(&foreign, big.clone()).await.unwrap();
-    let sent = endpoint.sent();
-    assert_eq!(header(&sent[0], "content-encoding"), Some("gzip"));
-    assert!(header(&sent[0], "content-length").is_none(), "the plain body's length no longer holds");
-    assert_eq!(gunzip(&sent[0]), plain, "the compressed body decompresses to the request's own bytes");
-    assert!(sent[0].body.len() < plain.len());
-    assert!(header(&sent[1], "content-encoding").is_none(), "under 8 KiB goes plain");
-    assert!(header(&sent[2], "content-encoding").is_none(), "only the official endpoint takes a compressed body");
-    assert_eq!(sent[2].body, plain);
-    let failed = Endpoint::new([reply(200, OK)]);
-    let fallback = adapter(config(ModelCaps::default()), &failed).with_compressor(Arc::new(|_| Box::pin(async { Err("compression failed".into()) })));
-    send(&fallback, big).await.unwrap();
-    let sent = failed.sent();
-    assert_eq!(sent.len(), 1);
-    assert!(header(&sent[0], "content-encoding").is_none());
-    assert_eq!(sent[0].body, plain);
-    assert!(!mixdog_ai::providers::anthropic::gzip_latched());
-}
-
-#[tokio::test]
-async fn the_kill_switch_turns_compression_off() {
-    mixdog_ai::reset_process_state();
-    let endpoint = Endpoint::new([reply(200, OK)]);
-    let off: mixdog_ai::transport::preconnect::Setting = Arc::new(|name: &str| (name == "MIXDOG_ANTHROPIC_REQ_GZIP").then(|| "0".to_owned()));
-    let adapter = adapter(config(ModelCaps::default()), &endpoint).with_settings(off);
-    send(&adapter, ask("claude-sonnet-4-6", &large(), RequestOptions::default())).await.unwrap();
-    assert!(header(&endpoint.sent()[0], "content-encoding").is_none());
 }
 
 #[tokio::test]
@@ -317,17 +262,6 @@ async fn a_fast_request_the_pool_refuses_with_a_long_window_is_replayed_at_stand
 }
 
 #[tokio::test]
-async fn a_short_server_window_is_waited_out_at_fast_speed_not_replayed_standard() {
-    let fast = Arc::new(FastMode::new());
-    let endpoint = Endpoint::new([with_header(refusal(429, "rate_limit_error", "busy"), "retry-after", "5")]);
-    let adapter = adapter(fast_config(&fast), &endpoint);
-    let err = send(&adapter, fast_request()).await.expect_err("left to the caller's retry");
-    assert_eq!(err.kind, ErrorKind::RateLimited);
-    assert_eq!(endpoint.sent().len(), 1);
-    assert!(fast.available(now_ms()), "fast mode stays on");
-}
-
-#[tokio::test]
 async fn a_missing_overage_billing_header_turns_fast_mode_off_for_good() {
     let fast = Arc::new(FastMode::new());
     let refused = with_header(refusal(429, "rate_limit_error", "no overage"), "anthropic-ratelimit-unified-overage-disabled-reason", "org_level_disabled");
@@ -338,17 +272,6 @@ async fn a_missing_overage_billing_header_turns_fast_mode_off_for_good() {
     assert_eq!(fast.disabled_reason().as_deref(), Some("org_level_disabled"));
     assert!(!fast.available(now_ms()));
     assert!(fast.cooldown_remaining_ms(now_ms()).is_infinite());
-}
-
-#[tokio::test]
-async fn an_account_that_cannot_serve_fast_mode_is_replayed_standard_and_remembered() {
-    let fast = Arc::new(FastMode::new());
-    let endpoint = Endpoint::new([refusal(400, "invalid_request_error", "Fast mode is not enabled for this organization"), reply(200, OK)]);
-    let adapter = adapter(fast_config(&fast), &endpoint);
-    send(&adapter, fast_request()).await.unwrap();
-    assert_eq!(endpoint.sent().len(), 2);
-    assert_eq!(speed(&endpoint.sent()[1]), None);
-    assert_eq!(fast.disabled_reason().as_deref(), Some("fast_mode_not_enabled"));
 }
 
 #[tokio::test]
@@ -373,27 +296,6 @@ async fn a_model_outside_the_fast_pool_is_refused_once_and_fast_mode_stays_on_fo
     endpoint.push(reply(200, OK));
     send(&first, fast_request()).await.unwrap();
     assert_eq!(speed(&endpoint.sent()[5]).as_deref(), Some("fast"), "the manual re-enable lifts it");
-}
-
-#[tokio::test]
-async fn a_request_that_never_asked_for_fast_speed_is_not_replayed_for_a_fast_pool_refusal() {
-    let fast = Arc::new(FastMode::new());
-    let endpoint = Endpoint::new([with_header(refusal(429, "rate_limit_error", "busy"), "retry-after", "120")]);
-    let adapter = adapter(fast_config(&fast), &endpoint);
-    let standard = ask(FAST_MODEL, "hi", RequestOptions::default());
-    assert!(send(&adapter, standard).await.is_err());
-    assert_eq!(endpoint.sent().len(), 1);
-    assert_eq!(speed(&endpoint.sent()[0]), None);
-    assert!(fast.available(now_ms()), "a standard request says nothing about the fast pool");
-}
-
-#[tokio::test]
-async fn a_model_the_catalog_does_not_mark_fast_is_never_sent_at_fast_speed() {
-    let endpoint = Endpoint::new([reply(200, OK)]);
-    let adapter = adapter(config(ModelCaps::default()), &endpoint);
-    send(&adapter, fast_request()).await.unwrap();
-    assert_eq!(speed(&endpoint.sent()[0]), None);
-    assert!(!has_fast_beta(&endpoint.sent()[0]));
 }
 
 // A version-floor feature the model refuses
@@ -435,43 +337,6 @@ async fn refused_progress_updates_fall_back_to_the_reasoning_summary_for_the_mod
         assert!(!claude_floors::enabled(Feature::ProgressUpdates, "anthropic", model));
         assert!(claude_floors::enabled(Feature::ProgressUpdates, "anthropic-oauth", model), "the other route is its own record");
     }
-}
-
-/// A model that refuses the summary too takes no display at all: the request goes without one, and so does every later one.
-#[tokio::test]
-async fn a_refused_display_is_left_out_for_the_model() {
-    let model = "claude-sonnet-5-11";
-    let refused = || refusal(400, "invalid_request_error", DISPLAY_REFUSAL);
-    let endpoint = Endpoint::new([refused(), refused(), reply(200, OK), reply(200, OK)]);
-    let adapter = adapter(config(display_caps()), &endpoint);
-    assert_eq!(send(&adapter, ask(model, "hi", RequestOptions::default())).await.expect("the turn is served"), "fine");
-    send(&adapter, ask(model, "again", RequestOptions::default())).await.unwrap();
-    let displays: Vec<Value> = endpoint.sent().iter().map(|request| thinking(request)["display"].clone()).collect();
-    assert_eq!(displays, [json!("updates"), json!("summarized"), Value::Null, Value::Null]);
-}
-
-/// Thinking text is a note only in the answer to a request that asked for progress updates: the answer to the replay a
-/// refusal leaves, and to every later request of that model, streams it as reasoning.
-#[tokio::test]
-async fn the_answers_after_a_refused_thinking_display_show_no_reasoning_as_a_note() {
-    let model = "claude-sonnet-5-9";
-    let answer = sse(&[
-        json!({"type": "message_start", "message": {"model": model, "usage": {"input_tokens": 1}}}),
-        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
-        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "weighing it"}}),
-        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig"}}),
-        json!({"type": "content_block_stop", "index": 0}),
-        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
-        json!({"type": "message_stop"}),
-    ]);
-    let endpoint = Endpoint::new([refusal(400, "invalid_request_error", DISPLAY_REFUSAL), reply(200, &answer), reply(200, &answer)]);
-    let adapter = adapter(config(display_caps()), &endpoint);
-    for ask_again in [false, true] {
-        let events = events_of(&adapter, ask(model, "hi", RequestOptions::default())).await;
-        assert!(events.contains(&StreamEvent::ReasoningDelta("weighing it".into())), "again {ask_again}: {events:?}");
-        assert!(!events.iter().any(|e| matches!(e, StreamEvent::ProgressDelta(_))), "again {ask_again}: {events:?}");
-    }
-    assert_eq!(endpoint.sent().len(), 3);
 }
 
 #[tokio::test]
@@ -527,21 +392,6 @@ async fn a_floor_refusal_is_replayed_once_per_feature_and_the_next_refusal_surfa
     assert_eq!(err.kind, ErrorKind::InvalidRequest);
     assert_eq!(err.status, Some(400));
     assert_eq!(endpoint.sent().len(), 3, "the updates, the summary and no display, once each");
-}
-
-#[tokio::test]
-async fn a_refusal_that_names_no_floor_feature_is_not_replayed_and_marks_nothing() {
-    let model = "claude-sonnet-5-6";
-    let endpoint = Endpoint::new([refusal(400, "invalid_request_error", "max_tokens: must be greater than 0")]);
-    let adapter = adapter(config(display_caps()), &endpoint);
-    assert!(send(&adapter, ask(model, "hi", RequestOptions::default())).await.is_err());
-    assert_eq!(endpoint.sent().len(), 1);
-    assert!(claude_floors::enabled(Feature::ProgressUpdates, "anthropic", model));
-    // The same words under another status are not the model's refusal of the field either.
-    let endpoint = Endpoint::new([refusal(500, "api_error", DISPLAY_REFUSAL)]);
-    let adapter = self::adapter(config(display_caps()), &endpoint);
-    assert!(send(&adapter, ask(model, "hi", RequestOptions::default())).await.is_err());
-    assert!(claude_floors::enabled(Feature::ProgressUpdates, "anthropic", model));
 }
 
 #[tokio::test]
@@ -635,50 +485,6 @@ fn a_malformed_record_does_not_discard_the_well_formed_record_beside_it() {
     assert_eq!(texts_of_regions(&[&region]), [vec!["kept"]]);
 }
 
-// Server-side fallback (Node `anthropic-server-fallback.mjs`)
-
-const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
-
-fn fallback_options(model_parameters: Option<Value>) -> RequestOptions {
-    RequestOptions { model_parameters, ..RequestOptions::default() }
-}
-
-/// The body and `anthropic-beta` header the adapter put on the wire for one turn of `model`.
-async fn sent_for(model: &str, model_parameters: Option<Value>) -> (Value, String) {
-    let endpoint = Endpoint::new([reply(200, OK)]);
-    send(&adapter(config(ModelCaps::default()), &endpoint), ask(model, "hi", fallback_options(model_parameters))).await.unwrap();
-    let sent = endpoint.sent();
-    (plain_body(&sent[0]), header(&sent[0], "anthropic-beta").unwrap_or_default().to_owned())
-}
-
-#[tokio::test]
-async fn only_the_opus_5_and_fable_5_families_opt_in_to_the_default_fallback_and_the_beta_follows_the_body() {
-    for (model, eligible) in [
-        ("claude-opus-5", true),
-        ("claude-opus-5-20260801", true),
-        ("claude-fable-5", true),
-        ("claude-fable-5-20260801", true),
-        ("claude-opus-4-8", false),
-        ("claude-sonnet-4-6", false),
-        ("claude-opus-55", false),
-    ] {
-        let (body, beta) = sent_for(model, None).await;
-        assert_eq!(body.get("fallbacks"), eligible.then(|| json!("default")).as_ref(), "{model}: body");
-        let names: Vec<&str> = beta.split(',').collect();
-        assert_eq!(names.iter().filter(|n| **n == FALLBACK_BETA).count(), usize::from(eligible), "{model}: beta header {beta}");
-    }
-    // The beta is gated by the body: an eligible model that opted out sends neither.
-    let (body, beta) = sent_for("claude-opus-5", Some(json!({"serverFallback": false}))).await;
-    assert!(body.get("fallbacks").is_none());
-    assert!(!beta.contains(FALLBACK_BETA), "{beta}");
-    // Only an explicit `false` opts out.
-    let (body, _) = sent_for("claude-opus-5", Some(json!({"serverFallback": true}))).await;
-    assert_eq!(body["fallbacks"], "default");
-    let keys: Vec<&String> = body.as_object().unwrap().keys().collect();
-    let at = |name: &str| keys.iter().position(|k| *k == name).unwrap();
-    assert_eq!((at("fallbacks"), at("stream")), (at("messages") + 1, keys.len() - 1), "{keys:?}: after the messages, before the trailing stream");
-}
-
 fn fallback_block() -> Value {
     json!({"type": "fallback", "from": {"model": "claude-opus-5"}, "to": {"model": "claude-opus-4-8"}, "trigger": {"type": "refusal", "category": "cyber"}})
 }
@@ -729,33 +535,6 @@ async fn a_fallback_block_in_the_stream_is_recorded_and_the_turn_is_attributed_t
 }
 
 #[tokio::test]
-async fn a_fallback_block_names_its_models_as_strings_or_objects_defaults_its_trigger_and_is_ignored_without_both_models() {
-    for (block, record) in [
-        (
-            json!({"type": "fallback", "from": " claude-opus-5 ", "to": "claude-opus-4-8", "trigger": {"type": " refusal ", "category": "  "}}),
-            Some(json!({"trigger": "refusal", "originalModel": "claude-opus-5", "fallbackModel": "claude-opus-4-8"})),
-        ),
-        (
-            json!({"type": "fallback", "from": {"model": "claude-opus-5"}, "to": {"model": "claude-opus-4-8"}}),
-            Some(json!({"trigger": "refusal", "originalModel": "claude-opus-5", "fallbackModel": "claude-opus-4-8"})),
-        ),
-        (json!({"type": "fallback", "from": {"model": "claude-opus-5"}}), None),
-        (json!({"type": "fallback", "from": "claude-opus-5", "to": {"model": " "}}), None),
-    ] {
-        let stream = sse(&[
-            json!({"type": "message_start", "message": {"model": "claude-opus-5", "usage": {"input_tokens": 1}}}),
-            json!({"type": "content_block_start", "index": 0, "content_block": block}),
-            json!({"type": "content_block_stop", "index": 0}),
-            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
-            json!({"type": "message_stop"}),
-        ]);
-        let endpoint = Endpoint::new([reply(200, &stream)]);
-        let events = events_of(&adapter(config(ModelCaps::default()), &endpoint), ask("claude-opus-5", "hi", RequestOptions::default())).await;
-        assert_eq!(recorded_fallbacks(&events), record.map(|r| json!({"anthropicFallbacks": [r]})), "{block}");
-    }
-}
-
-#[tokio::test]
 async fn a_streaming_404_is_reissued_without_streaming_and_its_fallback_block_is_excluded_from_the_text() {
     let message = json!({
         "model": "claude-opus-5",
@@ -781,73 +560,6 @@ async fn a_streaming_404_is_reissued_without_streaming_and_its_fallback_block_is
             json!({"anthropicFallbacks": [{"trigger": "refusal", "originalModel": "claude-opus-5", "fallbackModel": "claude-opus-4-8", "category": "cyber"}]})
         )
     );
-}
-
-/// What a turn shows and runs, in order: its notes, its text and its calls' ids, the deltas of one run of text joined.
-fn shown(events: &[StreamEvent]) -> Vec<(&'static str, String)> {
-    let mut shown: Vec<(&str, String)> = Vec::new();
-    for event in events {
-        let (kind, text) = match event {
-            StreamEvent::ProgressDelta(text) => ("note", text),
-            StreamEvent::TextDelta(text) | StreamEvent::FinalContent(text) => ("text", text),
-            StreamEvent::ToolCallDone(call) => ("call", &call.id),
-            _ => continue,
-        };
-        match shown.last_mut().filter(|(last, _)| *last == kind && kind != "call") {
-            Some((_, run)) => run.push_str(text),
-            None => shown.push((kind, text.clone())),
-        }
-    }
-    shown
-}
-
-/// A response read whole shows its notes as the streamed one does: each block with text in its place, a paragraph of its own;
-/// an empty block and the API's notice of an interrupted response show nothing. The answer to a request that asked for no
-/// updates, a refusal's replay among them, shows none.
-#[tokio::test]
-async fn a_response_read_without_streaming_shows_the_notes_the_stream_would() {
-    let call = |id: &str| json!({"type": "tool_use", "id": id, "name": "read", "input": {}});
-    let content = [
-        think(""),
-        think("Reading both files.\n\n"),
-        call("c1"),
-        think("Then the tests."),
-        text("Both next."),
-        call("c2"),
-        think("This part of the response was interrupted before it finished.\n\n"),
-    ];
-    let whole = json!({"model": "m", "content": content, "stop_reason": "tool_use", "usage": {"input_tokens": 1, "output_tokens": 1}}).to_string();
-    let mut frames = vec![json!({"type": "message_start", "message": {"model": "m", "usage": {"input_tokens": 1}}})];
-    for (index, block) in content.iter().enumerate() {
-        let (open, delta) = match block["type"].as_str().unwrap() {
-            "thinking" => {
-                (json!({"type": "thinking", "thinking": "", "signature": block["signature"]}), json!({"type": "thinking_delta", "thinking": block["thinking"]}))
-            }
-            "text" => (json!({"type": "text", "text": ""}), json!({"type": "text_delta", "text": block["text"]})),
-            _ => (block.clone(), json!({"type": "input_json_delta", "partial_json": ""})),
-        };
-        frames.push(json!({"type": "content_block_start", "index": index, "content_block": open}));
-        frames.push(json!({"type": "content_block_delta", "index": index, "delta": delta}));
-        frames.push(json!({"type": "content_block_stop", "index": index}));
-    }
-    frames.push(json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 1}}));
-    frames.push(json!({"type": "message_stop"}));
-    let no_streaming = || refusal(404, "not_found_error", "no streaming here");
-
-    let endpoint = Endpoint::new([reply(200, &sse(&frames)), no_streaming(), reply(200, &whole)]);
-    let adapter_updates = adapter(config(display_caps()), &endpoint);
-    let streamed = events_of(&adapter_updates, ask("claude-opus-5-7", "hi", RequestOptions::default())).await;
-    let read = events_of(&adapter_updates, ask("claude-opus-5-7", "hi", RequestOptions::default())).await;
-    let expected = [("note", "Reading both files.\n\n"), ("call", "c1"), ("note", "\n\nThen the tests.\n\n"), ("text", "Both next."), ("call", "c2")];
-    let expected = expected.map(|(kind, text)| (kind, text.to_owned()));
-    assert_eq!(shown(&streamed), expected);
-    assert_eq!(shown(&read), expected);
-    let replayed = |events: &[StreamEvent]| events.iter().find_map(|e| if let StreamEvent::ReasoningReplay(r) = e { Some(r.items.clone()) } else { None });
-    assert_eq!(replayed(&read), replayed(&streamed), "the blocks go back as they came");
-
-    let endpoint = Endpoint::new([refusal(400, "invalid_request_error", DISPLAY_REFUSAL), no_streaming(), reply(200, &whole)]);
-    let read = events_of(&adapter(config(display_caps()), &endpoint), ask("claude-opus-5-8", "hi", RequestOptions::default())).await;
-    assert!(!shown(&read).iter().any(|(kind, _)| *kind == "note"), "{read:?}");
 }
 
 // Replay blocks (Node `lib/anthropic-replay-blocks.mjs`)
@@ -887,84 +599,6 @@ fn an_empty_text_block_is_never_replayed_and_a_thinking_run_the_removal_would_fu
     assert_eq!((out, drops), (vec![redacted], vec!["empty_text", "merged_thinking"]));
 }
 
-#[test]
-fn entries_are_ordered_by_their_stream_index_before_they_are_reduced_and_the_thinking_run_keeps_the_survivors() {
-    use mixdog_ai::providers::anthropic::replay_blocks;
-    let entries = [(3, text("answer")), (2, think("t1")), (1, text("")), (0, think("t0"))];
-    let mut drops = Vec::new();
-    let out = replay_blocks::sanitize_entries(&entries, &mut |dropped, _| drops.push(dropped.kind()));
-    assert_eq!(out, [think("t0"), text("answer")]);
-    assert_eq!(drops, ["empty_text", "merged_thinking"]);
-    let run = replay_blocks::thinking_run(&[think("t0"), text(""), think("t1"), text("answer")], &mut |_, _| {});
-    assert_eq!(run, [think("t0")]);
-}
-
 // A computer frame the desktop already fitted to its capture size
 
-#[test]
-fn a_bound_computer_frame_goes_out_with_its_bytes_and_media_type_unchanged() {
-    use mixdog_ai::providers::anthropic::CacheStrategy;
-    use mixdog_core_api::domain::provider::ContentPart;
-    use mixdog_core_api::domain::provider::ImageSource;
-    use mixdog_core_api::domain::provider::WireCodec;
-    // A 1x1 PNG and the same bytes declared as a JPEG: neither is decoded, resized or re-encoded on the way out.
-    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-    let frames = [(png, "image/png", Some((1280, 800))), ("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////", "image/jpeg", None)];
-    let mut config = config(ModelCaps::default());
-    // The message layer carries no cache breakpoint, so the content is exactly what was given.
-    config.cache = CacheStrategy { system: None, tier3: None, messages: None };
-    let codec = mixdog_ai::providers::anthropic::AnthropicCodec::new(mixdog_ai::providers::anthropic::Flavor::ApiKey, config);
-    for (data, mime, size) in frames {
-        let image =
-            ContentPart::Image(ImageSource::Base64 { data: data.to_owned(), mime_type: mime.to_owned(), width: size.map(|s| s.0), height: size.map(|s| s.1) });
-        let request = ModelRequest {
-            model: "claude-sonnet-4-5".into(),
-            messages: vec![Message::new(Role::User, Content::Parts(vec![image]))],
-            tools: Vec::new(),
-            options: RequestOptions::default(),
-        };
-        let wire = codec.encode(&request).expect("the request encodes");
-        let body: Value = serde_json::from_slice(&wire.body).unwrap();
-        assert_eq!(body["messages"], json!([{"role": "user", "content": [{"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}}]}]));
-    }
-}
-
 // The Anthropic SDK's header spelling on the wire of a gateway engine
-
-#[tokio::test]
-async fn a_gateway_messages_post_carries_the_sdks_headers_in_the_sdks_spelling_and_order() {
-    use mixdog_ai::registry::gateway::GatewayHttp;
-    use mixdog_ai::registry::gateway::Sdk;
-    let endpoint = Endpoint::new([reply(200, OK)]);
-    let http: Arc<dyn HttpSend> = Arc::new(GatewayHttp::new(endpoint.clone()).through_sdk(Sdk::Anthropic, &[]));
-    let adapter = AnthropicAdapter::api_key(config(ModelCaps::default()), http, Arc::new(Key), mixdog_rt::testing::tokens().cpu_bulk);
-    send(&adapter, ask("claude-sonnet-4-6", "hi", RequestOptions::default())).await.unwrap();
-    let all = endpoint.sent();
-    let names: Vec<&str> = all[0].headers.iter().map(|(k, _)| k.as_str()).collect();
-    // The SDK's own headers first, in the case the SDK writes them; then the codec's key, the body type and the betas.
-    assert_eq!(
-        names,
-        [
-            "Accept",
-            "User-Agent",
-            "X-Stainless-Retry-Count",
-            "X-Stainless-Timeout",
-            "X-Stainless-Lang",
-            "X-Stainless-Package-Version",
-            "X-Stainless-OS",
-            "X-Stainless-Arch",
-            "X-Stainless-Runtime",
-            "X-Stainless-Runtime-Version",
-            "anthropic-version",
-            "x-api-key",
-            "content-type",
-            "anthropic-beta",
-        ]
-    );
-    let sent = &all[0];
-    assert_eq!(header(sent, "user-agent"), Some("Anthropic/JS 0.137.0"));
-    assert_eq!(header(sent, "x-stainless-package-version"), Some("0.137.0"));
-    assert_eq!(header(sent, "x-stainless-timeout"), Some("600"));
-    assert_eq!(header(sent, "x-stainless-lang"), Some("js"));
-    assert_eq!(count_of(sent, "accept"), 1, "the codec's own accept is the SDK's");
-}

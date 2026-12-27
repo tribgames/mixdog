@@ -15,7 +15,7 @@ export function quotaValue(row: Row, fullLimit = false): string {
 
 export function quotaValueBreakdown(row: Row): string {
   const outside = row.outsideCostUsd == null ? '—' : usageMoney(row.outsideCostUsd);
-  return `${t('Recorded value')}: ${usageMoney(row.costUsd)} · ${t('Outside Mixdog')}: ${outside}`;
+  return `${t('API value')} — Mixdog: ${usageMoney(row.costUsd)} · ${t('Outside Mixdog')}: ${outside}`;
 }
 
 export function quotaUnattributedNote(): string {

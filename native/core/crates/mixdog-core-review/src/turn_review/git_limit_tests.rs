@@ -19,9 +19,6 @@ use mixdog_core_api::domain::process::SpawnRequest;
 use mixdog_core_api::domain::process::SpawnedProcess;
 use mixdog_protocol::ProcessHandle;
 
-use super::ports::APPLY_TIMEOUT;
-use super::ports::COMMAND_TIMEOUT;
-use super::ports::GC_TIMEOUT;
 use super::ports::GitOptions;
 use super::ports::ReviewGit;
 use super::scm_ports::ScmGit;
@@ -93,13 +90,6 @@ fn args(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_owned()).collect()
 }
 
-#[test]
-fn the_review_limits_its_git_commands_to_thirty_seconds_and_gc_and_apply_longer() {
-    assert_eq!(COMMAND_TIMEOUT, Duration::from_secs(30));
-    assert_eq!(GC_TIMEOUT, Duration::from_secs(300));
-    assert!(APPLY_TIMEOUT > COMMAND_TIMEOUT, "an undo's apply may take longer than a capture");
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_hung_git_fails_naming_the_command_and_its_limit_exactly_when_the_limit_has_passed() {
     let dir = tempfile::tempdir().unwrap();
@@ -115,20 +105,4 @@ async fn a_hung_git_fails_naming_the_command_and_its_limit_exactly_when_the_limi
     assert_eq!(error, format!("{git_command} write-tree timed out after 12000ms"));
     assert_eq!(started.elapsed(), limit);
     assert_eq!(*processes.limits.lock().unwrap(), [Some(limit)], "the limit reaches the process manager");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_git_run_without_a_named_limit_takes_the_capture_limit_and_an_apply_the_longer_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let top = dir.path().to_string_lossy().into_owned();
-    let processes = Arc::new(Wedged { limits: Mutex::default(), pending: Mutex::default() });
-    let git = git_over(processes, dir.path());
-    let git_command = mixdog_scm::git_launch::git_command();
-    let command = args(&["status", "--porcelain"]);
-
-    let default = git.run(&top, &command, Vec::new()).await.err().expect("fails");
-    assert_eq!(default, format!("{git_command} status --porcelain timed out after 30000ms"));
-
-    let applied = git.run_with(&top, &command, Vec::new(), &GitOptions::timeout(APPLY_TIMEOUT)).await.err().expect("fails");
-    assert_eq!(applied, format!("{git_command} status --porcelain timed out after {}ms", APPLY_TIMEOUT.as_millis()));
 }

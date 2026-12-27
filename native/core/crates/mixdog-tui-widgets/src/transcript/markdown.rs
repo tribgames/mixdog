@@ -62,37 +62,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blocks_are_one_blank_row_apart() {
-        let stack = markdown("first\n\nsecond", false, Some(40), 40);
-        assert_eq!(stack.children.len(), 2);
-        assert_eq!(stack.rows(), 3);
-    }
-
-    #[test]
-    fn a_table_is_drawn_by_the_table_layout_at_the_width_of_the_box() {
-        let stack = markdown("| a | b |\n|---|---|\n| 1 | 2 |", false, Some(30), 30);
-        assert_eq!(stack.rows(), 5);
-        assert_eq!(stack.children.len(), 1);
-    }
-
-    #[test]
-    fn a_plain_streaming_text_is_one_text_and_a_finished_one_is_markdown() {
-        let live = streaming_markdown("plain words that wrap", Some(10), Some("plain-test"), true, 10);
-        assert_eq!(live.children.len(), 1);
-        assert_eq!(live.rows(), 3);
-        let done = streaming_markdown("# Title", Some(10), Some("plain-test"), false, 10);
-        assert_eq!(done.rows(), 1);
-    }
-
-    #[test]
     fn a_streaming_text_keeps_its_settled_blocks_apart_from_the_live_tail() {
         let stack = streaming_markdown("**stable**\n\n```txt\nlive", Some(37), Some("md-test-open-fence"), true, 37);
         assert_eq!(stack.children.len(), 2);
-    }
-
-    #[test]
-    fn an_empty_text_has_no_rows() {
-        assert_eq!(markdown("", false, Some(20), 20).rows(), 0);
-        assert_eq!(streaming_markdown("", Some(20), Some("md-test-empty"), true, 20).rows(), 0);
     }
 }

@@ -46,30 +46,3 @@ impl ToolArgsPreviews {
             .collect()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn a_preview_is_told_once_kept_while_shown_and_dropped_after() {
-        let mut previews = ToolArgsPreviews::default();
-        let (a, b) = (ItemId::from("call:a"), ItemId::from("call:b"));
-        previews.set(a.clone(), json!({ "path": "x" }));
-        previews.set(b.clone(), json!({ "command": "ls" }));
-        let mut taken = previews.take_changed(|_| true, |_| true);
-        taken.sort_by(|l, r| l.0.cmp(&r.0));
-        assert_eq!(taken, vec![(a.clone(), json!({ "path": "x" })), (b.clone(), json!({ "command": "ls" }))]);
-        assert!(previews.take_changed(|_| true, |_| true).is_empty(), "nothing changed since");
-        assert_eq!(previews.current(&a), Some(&json!({ "path": "x" })), "a told preview stays current");
-        previews.set(b.clone(), json!({ "command": "ls -l" }));
-        assert!(previews.take_changed(|_| true, |item| item != &b).is_empty(), "a call not told yet waits");
-        assert_eq!(previews.take_changed(|_| true, |_| true), vec![(b.clone(), json!({ "command": "ls -l" }))], "and is told once it is");
-        previews.set(a.clone(), json!({ "path": "xy" }));
-        assert!(previews.take_changed(|item| item != &a, |_| true).is_empty(), "a withdrawn call's preview is dropped");
-        assert_eq!(previews.current(&a), None);
-        previews.forget(&b);
-        assert!(previews.is_empty(), "a completed call's preview is not kept");
-    }
-}

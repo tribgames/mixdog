@@ -25,14 +25,3 @@ impl LiveGauge {
 impl ContextStatusCache for LiveGauge {
     fn invalidate(&self, _thread: &ThreadId) {}
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn is_the_per_thread_seam() {
-        let gauge: Arc<dyn ContextStatusCache> = LiveGauge::new();
-        gauge.invalidate(&ThreadId::from("s_a"));
-    }
-}

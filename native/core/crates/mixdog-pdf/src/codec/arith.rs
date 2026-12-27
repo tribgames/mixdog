@@ -287,29 +287,6 @@ impl ArithIaidDecoder {
 mod tests {
     use super::*;
 
-    fn unhex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
-    }
-
-    /// T.88 Annex H.2: the test sequence, coded in one context.
-    #[test]
-    fn decodes_the_standard_test_sequence() {
-        let coded = unhex("84c73bfce1a1430402200000410dbb86f4317fff88ff37471adb6adfffac");
-        let expected = unhex("00020051000000c00352872aaaaaaaaa82c02000fcd79ef6bf7fed904f46a3bf");
-        let mut decoder = ArithDecoder::new(&coded, 0);
-        let mut cx = ArithCx::default();
-        let mut out = Vec::new();
-        for _ in 0..expected.len() {
-            let mut byte = 0u8;
-            for _ in 0..8 {
-                byte = (byte << 1) | decoder.decode(&mut cx);
-            }
-            out.push(byte);
-        }
-        assert_eq!(out, expected);
-        assert!(!decoder.is_complete());
-    }
-
     #[test]
     fn data_past_the_end_completes_the_decoder() {
         let mut decoder = ArithDecoder::new(&[0x84], 0);

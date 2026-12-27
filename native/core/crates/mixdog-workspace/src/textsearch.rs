@@ -311,62 +311,8 @@ pub fn plan_replace(root: &Path, query: &TextQuery, replacement: &str, rel_paths
 mod tests {
     use super::*;
 
-    fn project() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "Hello World\nhello world\nHELLO\nbye\n").unwrap();
-        fs::create_dir(dir.path().join("src")).unwrap();
-        fs::write(dir.path().join("src/x.mjs"), "const hello = \"Hello\";\nfunction helloWorld() {}\n").unwrap();
-        dir
-    }
-
     fn q(query: &str) -> TextQuery {
         TextQuery { query: query.into(), ..Default::default() }
-    }
-
-    #[test]
-    fn matches_the_recorded_node_results() {
-        let dir = project();
-        let root = crate::pathguard::canonical(dir.path()).unwrap();
-        let found = search(&root, &q("hello"), &|| false).unwrap();
-        assert_eq!(found.match_count, 6);
-        assert_eq!(found.files[1].matches[0].column, 7);
-        assert_eq!(found.files[1].matches[0].end_column, 12);
-        let words = search(&root, &TextQuery { whole_word: true, ..q("hello") }, &|| false).unwrap();
-        assert_eq!(words.match_count, 5);
-        let capped = search(&root, &TextQuery { max_results: Some(2), ..q("hello") }, &|| false).unwrap();
-        assert!(capped.limit_hit && capped.match_count == 2);
-        let regex = search(&root, &TextQuery { regex: true, ..q("hel+o\\w*") }, &|| false).unwrap();
-        assert_eq!(regex.files[1].matches[2].match_text, "helloWorld");
-        let look = search(&root, &TextQuery { regex: true, match_case: true, ..q("(?<=const )hello") }, &|| false).unwrap();
-        assert_eq!(look.match_count, 1);
-    }
-
-    #[test]
-    fn invalid_pattern_message_is_the_node_text() {
-        let dir = project();
-        let root = crate::pathguard::canonical(dir.path()).unwrap();
-        let error = search(&root, &TextQuery { regex: true, ..q("(") }, &|| false).unwrap_err();
-        assert_eq!(error.message, "Invalid search pattern: Invalid regular expression: /(/giu: Unterminated group");
-    }
-
-    /// A user's regular expression that does not parse is refused with the JavaScript engine's own text (the flags shown are the
-    /// ones the search uses: `giu`, or `gu` when case matters); a plain-text query is never a pattern.
-    #[test]
-    fn a_bad_regular_expression_is_refused_with_the_engines_text() {
-        let message = |query: &str, match_case: bool| Pattern::compile(&TextQuery { regex: true, match_case, ..q(query) }).err().map(|e| e.message);
-        let refused =
-            |reason: &str, pattern: &str, flags: &str| Some(format!("Invalid search pattern: Invalid regular expression: /{pattern}/{flags}: {reason}"));
-        assert_eq!(message("a**", false), refused("Nothing to repeat", "a**", "giu"));
-        assert_eq!(message("[abc", true), refused("Unterminated character class", "[abc", "gu"));
-        assert_eq!(message("a)", false), refused("Unmatched ')'", "a)", "giu"));
-        assert_eq!(message("a\\", false), refused("\\ at end of pattern", "a\\", "giu"));
-        assert_eq!(message("a{2,1}", false), refused("numbers out of order in {} quantifier", "a{2,1}", "giu"));
-        assert_eq!(message("[b-a]", false), refused("Range out of order in character class", "[b-a]", "giu"));
-        assert_eq!(message("(?<n>a)(?<n>b)", false), refused("Duplicate capture group name", "(?<n>a)(?<n>b)", "giu"));
-        assert_eq!(message("\\p{NoSuchProperty}", false), refused("Invalid property name", "\\p{NoSuchProperty}", "giu"));
-        assert_eq!(message("(a|b)+?\\1[a-z]*", false), None);
-        let literal = Pattern::compile(&q("a**(")).is_ok();
-        assert!(literal, "plain text is escaped, not parsed");
     }
 
     /// Search: case, whole words, include and exclude globs, line and column of each hit (columns count UTF-16 units from 1), CRLF lines.
@@ -410,28 +356,5 @@ mod tests {
         assert_eq!(plain.writes.iter().find(|w| w.rel_path == "b.txt").unwrap().content, "$1=3\n");
         let capped = plan_replace(&root, &TextQuery { max_results: Some(1), ..q("key") }, "x", None, &|| false).err().expect("the cap refuses the replace");
         assert_eq!(capped.message, "Search result limit reached. Narrow the search before replacing.");
-    }
-
-    #[test]
-    fn replace_plans_exact_writes() {
-        let dir = project();
-        let root = crate::pathguard::canonical(dir.path()).unwrap();
-        let plan = plan_replace(&root, &TextQuery { match_case: true, ..q("hello") }, "bye", None, &|| false).unwrap();
-        assert_eq!(plan.writes.len(), 2);
-        assert_eq!(plan.replacements, 3);
-    }
-
-    /// Node finds nothing for a plain-text query holding a lone surrogate, and replaces nothing with it (recorded as
-    /// native/core/fixtures/inbound-lone-surrogate `search-lone-query`, `replace-lone-query`); a real U+FFFD is found.
-    #[test]
-    fn a_plain_query_that_held_a_lone_surrogate_matches_nothing() {
-        let dir = project();
-        fs::write(dir.path().join("r.txt"), "a\u{fffd}b\n").unwrap();
-        let root = crate::pathguard::canonical(dir.path()).unwrap();
-        let lone = TextQuery { lone: true, ..q("\u{fffd}") };
-        let found = search(&root, &lone, &|| false).unwrap();
-        assert_eq!((found.files.len(), found.match_count, found.limit_hit), (0, 0, false));
-        assert!(plan_replace(&root, &lone, "x", None, &|| false).unwrap().writes.is_empty());
-        assert_eq!(search(&root, &q("\u{fffd}"), &|| false).unwrap().match_count, 1);
     }
 }

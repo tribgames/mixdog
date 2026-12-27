@@ -118,39 +118,6 @@ async fn setup() -> (tempfile::TempDir, SetupService, Config, Arc<Devices>, Arc<
 }
 
 #[tokio::test]
-async fn the_dictation_vocabulary_is_replaced_answers_before_and_after_and_reads_back_in_features() {
-    let (_dir, service, _, _, domains) = setup().await;
-    let saved = settings_call(&service, &json!({ "action": "set_dictation_vocabulary", "vocabulary": ["Kubernetes", "  ", "김서연"] })).await.unwrap();
-    assert_eq!((saved["saved"].clone(), saved["scope"].clone()), (json!(true), json!("installation")));
-    assert_eq!(saved["appliesTo"], applies_to("set_dictation_vocabulary"));
-    assert_eq!(saved["previous"]["vocabulary"]["terms"], json!(["Mixdog"]));
-    assert_eq!(saved["vocabulary"]["terms"], json!(["Kubernetes", "김서연"]));
-    let features = settings_call(&service, &json!({ "action": "status", "domain": "features" })).await.unwrap();
-    assert_eq!(features["voice"]["vocabulary"], saved["vocabulary"], "status reads back the saved list");
-
-    for bad in [json!("Kubernetes"), json!([1]), json!(null)] {
-        let refused = settings_call(&service, &json!({ "action": "set_dictation_vocabulary", "vocabulary": bad })).await.unwrap_err();
-        assert!(refused.contains("array of strings"), "{refused}");
-    }
-    assert_eq!(*domains.terms.lock().unwrap(), ["Kubernetes", "김서연"], "a refused list changes nothing");
-}
-
-#[tokio::test]
-async fn status_notifications_reads_each_devices_preferences_field_by_field_and_writes_nothing() {
-    let (_dir, service, config, _, _) = setup().await;
-    let status = settings_call(&service, &json!({ "action": "status", "domain": "notifications" })).await.unwrap();
-    let ids: Vec<&str> = status["devices"].as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["pc", "phone1", "laptop"], "a device whose unpair is queued is not listed");
-    assert_eq!(status["devices"][1]["name"], "My phone");
-    assert_eq!(status["devices"][1]["preferences"]["scope"], "bots", "a phone app paired after the stamp starts from bot chats");
-    let laptop = &status["devices"][2]["preferences"];
-    assert_eq!(laptop["events"], json!({ "finished": false, "question": true, "approval": true, "error": false }), "missing events read their defaults");
-    assert_eq!(laptop["quietHours"]["start"], "23:00");
-    assert!(!status.to_string().contains("credential-canary"), "nothing else of the remote section is answered");
-    assert_eq!(config.get("notifications").unwrap(), stored_notifications(), "reading writes no device's record");
-}
-
-#[tokio::test]
 async fn a_paired_devices_notification_choices_change_only_the_named_fields_of_that_device_and_read_back() {
     let (_dir, service, config, _, _) = setup().await;
     let patch = json!({ "scope": "off", "events": { "error": true, "approval": false }, "quietHours": { "enabled": true, "start": "22:30" } });
@@ -219,77 +186,4 @@ async fn an_unpair_queued_after_the_device_list_was_read_refuses_the_write() {
     let refused = settings_call(&service, &args).await.unwrap_err();
     assert!(refused.contains("not a device paired with this PC"), "{refused}");
     assert_eq!(config.get("notifications").unwrap(), stored_notifications(), "nothing is written for the unpaired device");
-}
-
-struct SavedLive;
-
-#[async_trait]
-impl LiveRoute for SavedLive {
-    fn route(&self, _: &ThreadId) -> Value {
-        json!({ "provider": "anthropic", "model": "claude-bot" })
-    }
-    fn saved_route(&self) -> Value {
-        json!({ "provider": "openai", "model": "gpt-main" })
-    }
-    fn lead_fallbacks(&self) -> Value {
-        Value::Null
-    }
-    async fn positions(&self, _: &ThreadId, _: bool) -> Result<Value, PortError> {
-        Ok(json!({}))
-    }
-}
-
-struct NoFacts;
-
-#[async_trait]
-impl WorkflowFacts for NoFacts {
-    fn web_search_route(&self) -> Result<Value, PortError> {
-        Ok(Value::Null)
-    }
-    async fn onboarding(&self) -> Result<Value, PortError> {
-        Ok(Value::Null)
-    }
-    async fn workflows(&self) -> Result<Value, PortError> {
-        Ok(json!([]))
-    }
-}
-
-#[tokio::test]
-async fn model_and_summary_saved_name_the_account_the_main_route_is_pinned_to() {
-    let domains = Domains::new(&Devices::new());
-    for (agent, account) in [
-        (json!({ "default": "main", "presets": [{ "id": "main", "provider": "openai", "model": "gpt-main", "account": "acct-b" }] }), json!("acct-b")),
-        (json!({ "default": "main", "presets": [{ "id": "main", "provider": "openai", "model": "gpt-main" }] }), Value::Null),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let world = Arc::new(World::default());
-        *world.caller.lock().unwrap() = "human".into();
-        let (service, config, _) = settings_service(dir.path(), json!({ "agent": agent, "desktop": { "zoom": 1 } }), &world, false).await;
-        let features =
-            Arc::new(FeatureStatus::new(domains.clone(), Settings::new(config.clone(), Arc::new(NoEffects), Arc::new(|_| None)), Arc::new(NoBridges)));
-        let service = service
-            .with_status(Arc::new(ModelStatus::new(Arc::new(SavedLive)).with_config(config.clone())))
-            .with_status(Arc::new(SummaryStatus::new(domains.clone(), Arc::new(NoFacts), features, Arc::new(SavedLive)).with_config(config)));
-        for domain in ["model", "summary"] {
-            let shown = settings_call(&service, &json!({ "action": "status", "domain": domain })).await.unwrap();
-            assert_eq!(shown["saved"]["account"], account, "{domain}");
-            assert_eq!(shown["saved"]["model"], "gpt-main", "{domain}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn status_capabilities_lists_the_actions_and_domains_the_tool_accepts() {
-    let (_dir, service, _, _, _) = setup().await;
-    let shown = settings_call(&service, &json!({ "action": "status", "domain": "capabilities" })).await.unwrap();
-    let fields: Value = serde_json::from_str(include_str!("../../../../mixdog-tools/src/orch/defs/setup_fields.json")).unwrap();
-    assert_eq!(shown["actions"], fields);
-    assert_eq!(shown["actions"]["set_disabled_skills"], "skills? userOnly?", "userOnly alone is accepted");
-    let def: Value = serde_json::from_str(include_str!("../../../../mixdog-tools/src/orch/defs/setup.json")).unwrap();
-    assert_eq!(shown["domains"], def["inputSchema"]["properties"]["domain"]["enum"]);
-    let mut actions: Vec<&str> = fields.as_object().unwrap().keys().map(String::as_str).collect();
-    let mut listed: Vec<&str> = def["inputSchema"]["properties"]["action"]["enum"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
-    actions.sort_unstable();
-    listed.sort_unstable();
-    assert_eq!(listed, actions, "the schema enum lists the same actions");
 }

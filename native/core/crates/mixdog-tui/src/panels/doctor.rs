@@ -24,14 +24,15 @@ pub const DOCTOR_BUSY: &str = "Another command is running. Try again when it fin
 /// `runDoctor({ notice: true })`: asks the core for the checks and for the report as a notice of the session. The structured
 /// rows are not needed, the notice is the report; `{ busy: true }` (another run in progress, nothing written) is said as a
 /// notice here. `Err` carries the rejection text, which the slash dispatch shows; a store without the action does nothing, as
-/// the optional call of the Node code.
-pub fn run_doctor<H: PanelsHost>(host: &mut H) -> Result<(), String> {
+/// the optional call of the Node code. `Ok` says whether the report was written.
+pub fn run_doctor<H: PanelsHost>(host: &mut H) -> Result<bool, String> {
     match host.read_store(RUN_DOCTOR_ACTION, json!([{ "notice": true }])) {
         Some(Err(error)) => Err(error),
         Some(Ok(reply)) if reply.get("busy") == Some(&serde_json::Value::Bool(true)) => {
             host.notify(DOCTOR_BUSY, Tone::Warn);
-            Ok(())
+            Ok(false)
         }
-        Some(Ok(_)) | None => Ok(()),
+        Some(Ok(_)) => Ok(true),
+        None => Ok(false),
     }
 }

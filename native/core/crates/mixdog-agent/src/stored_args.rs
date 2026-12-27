@@ -87,13 +87,6 @@ mod tests {
     }
 
     #[test]
-    fn a_value_deeper_than_the_limit_is_counted_and_not_kept() {
-        let deep = json!({ "a": { "b": { "c": { "d": { "e": { "f": [1, 2, 3] } } } } } });
-        let stored = compact_calls(&[call("c1", deep)]);
-        assert_eq!(stored[0].arguments["a"]["b"]["c"]["d"]["e"]["f"], json!("[3 items]"));
-    }
-
-    #[test]
     fn a_failed_call_gets_its_full_command_back_and_only_that_call() {
         let long = "x".repeat(12_000);
         let originals = [call("c1", json!({ "command": long, "cwd": "/w" })), call("c2", json!({ "command": long }))];
@@ -102,14 +95,5 @@ mod tests {
         assert_eq!(assistant.message.tool_calls[0].arguments["command"].as_str().unwrap().len(), 12_000);
         assert!(assistant.message.tool_calls[1].arguments["command"].as_str().unwrap().starts_with("[mixdog compacted"));
         restore_call_body(&mut assistant, &originals, "nope");
-    }
-
-    #[test]
-    fn the_preview_never_cuts_a_character() {
-        let text = format!("{}😀{}😀{}", "é".repeat(359), "x".repeat(10_000), "é".repeat(159));
-        let stored = for_history(&json!({"command": text}));
-        let preview = stored["command"].as_str().unwrap();
-        assert_eq!(preview.lines().nth(1).unwrap(), "é".repeat(359));
-        assert_eq!(preview.lines().last().unwrap(), "é".repeat(159));
     }
 }

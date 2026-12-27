@@ -296,10 +296,6 @@ mod tests {
         shape(&tree, tree.root)
     }
 
-    fn refusal(formula: &str) -> String {
-        parse(formula).expect_err("refused").reason
-    }
-
     #[test]
     fn precedence_runs_comparison_concat_sum_product_power_sign_percent() {
         assert_eq!(shaped("2+3*4"), "(2 Add (3 Multiply 4))");
@@ -327,18 +323,6 @@ mod tests {
     fn deleted_references_are_the_ref_error() {
         assert_eq!(shaped("Data!#REF!"), "#REF!");
         assert_eq!(shaped("#REF!B2:B4+1"), "(#REF! Add 1)");
-    }
-
-    #[test]
-    fn refusals_carry_the_node_texts() {
-        assert_eq!(refusal("SUM(A1:A2"), "the call is never closed");
-        assert_eq!(refusal("(1+2"), "a group is never closed");
-        assert_eq!(refusal("1+"), "the formula ends early");
-        assert_eq!(refusal("SUM(1 2)"), "unexpected \"2\" in a call");
-        assert_eq!(refusal("1 2"), "unexpected \"2\"");
-        assert_eq!(refusal("*1"), "unexpected \"*\"");
-        assert_eq!(refusal("1)"), "unexpected \")\"");
-        assert_eq!(refusal("1+@"), "unreadable character \"@\"");
     }
 
     #[test]

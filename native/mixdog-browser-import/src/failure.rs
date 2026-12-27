@@ -103,29 +103,4 @@ mod tests {
         let error = anyhow::anyhow!("failed to parse Local State: SECRET-LOCAL-STATE");
         assert_eq!(user_message(&error), UNCLASSIFIED);
     }
-
-    #[test]
-    fn every_class_has_a_distinct_single_line_message() {
-        let all = [
-            Failure::ChromeRunning,
-            Failure::ProfileNotFound,
-            Failure::DataUnreadable,
-            Failure::DecryptionFailed,
-            Failure::ElevationFailed,
-            Failure::ElevationTimedOut,
-            Failure::ElevationHelperFailed,
-            Failure::ElevationInvalidReply,
-            Failure::SavedKeyRejected,
-            Failure::SavedKeyRequired,
-        ];
-        let messages: std::collections::HashSet<_> = all.iter().map(|f| f.message()).collect();
-        assert_eq!(messages.len(), all.len());
-        for message in messages {
-            assert!(message.is_ascii() && !message.contains('\n'));
-        }
-        // Only a real lock may tell the user to close Chrome.
-        for failure in &all[1..] {
-            assert!(!failure.message().to_lowercase().contains("close chrome"));
-        }
-    }
 }

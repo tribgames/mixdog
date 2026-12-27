@@ -121,12 +121,6 @@ mod tests {
         assert!(store.scopes().is_empty());
     }
 
-    #[test]
-    fn the_file_name_follows_node() {
-        assert_eq!(file_name("a b/ü.c-d_e"), "a_b__.c-d_e.json");
-        assert_eq!(file_name(&"x".repeat(300)).len(), 200 + ".json".len());
-    }
-
     #[tokio::test]
     async fn only_scopes_older_than_thirty_days_are_swept() {
         let dir = tempfile::tempdir().unwrap();

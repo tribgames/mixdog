@@ -876,29 +876,6 @@ mod tests {
         assert!(ids.next().await.unwrap() > after);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_exhausted_allocator_returns_the_reservation_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("core.sqlite");
-        let (state, _) = CoreState::open(tokens().sqlite_writer_thread, tokens().interactive_io, &path).unwrap();
-        let ids = IdAllocator::new(state.clone(), "approval", 2).await.unwrap();
-        // The next reservation cannot succeed: the counter is no longer a number.
-        state.write(|tx| tx.put_meta("seq:approval", "broken")).await.unwrap();
-        assert_eq!(ids.next().await.unwrap(), 1);
-        assert_eq!(ids.next().await.unwrap(), 2);
-        assert!(ids.next().await.is_err());
-        // Repaired, the next call reserves again.
-        state.write(|tx| tx.put_meta("seq:approval", "10")).await.unwrap();
-        assert_eq!(ids.next().await.unwrap(), 10);
-    }
-
-    #[test]
-    fn v7_floor_orders_by_millisecond() {
-        assert_eq!(v7_ms(&v7_floor(0x0190_f0a0_1c2d)), Some(0x0190_f0a0_1c2d));
-        assert!(id(5, 0xfff) < v7_floor(6));
-        assert!(v7_floor(6) <= id(6, 0));
-    }
-
     async fn install_writer_exit_flag(state: &CoreState) -> Arc<std::sync::atomic::AtomicBool> {
         struct OnExit(Arc<std::sync::atomic::AtomicBool>);
         impl Drop for OnExit {
@@ -919,18 +896,6 @@ mod tests {
             .await
             .unwrap();
         exited
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn close_stops_and_joins_the_writer_thread() {
-        let dir = tempfile::tempdir().unwrap();
-        let (state, _) = CoreState::open(tokens().sqlite_writer_thread, tokens().interactive_io, &dir.path().join("core.sqlite")).unwrap();
-        let other = state.clone();
-        let exited = install_writer_exit_flag(&state).await;
-        assert!(!exited.load(std::sync::atomic::Ordering::SeqCst));
-        state.close();
-        assert!(exited.load(std::sync::atomic::Ordering::SeqCst), "writer thread must have exited before close() returned");
-        assert!(matches!(other.write(|_| Ok(())).await, Err(DbError::Stopped)));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

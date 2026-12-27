@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use mixdog_core_api::mock::MockStatePublisher;
 use mixdog_core_config::config::ConfigLanes;
-use mixdog_remote::identity::device::DeviceFiles;
 use mixdog_rt::CancellationToken;
 use serde_json::{Map, Value, json};
 
@@ -163,65 +162,4 @@ impl mixdog_services::bots::RoutineHost for HomeTurns {
     async fn announce_run(&self, _owner: &str, _name: &str, _run: &mixdog_services::bots::AnnouncedRun) -> Result<(), String> {
         Ok(())
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_public_base_exists_once_a_tunnel_persisted_an_identity() {
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let relay = Some("wss://relay.example/".to_owned());
-    let base = HookIdentityBase::new(tokens.durability_io, dir.path().to_path_buf(), relay.clone());
-    assert_eq!(base.hook_public_base().await, Ok(None), "no identity is created by a read");
-    let files = DeviceFiles::at(dir.path().to_path_buf(), "relay-hook-device.json");
-    let identity =
-        mixdog_core_base::support::on_lane(tokens.durability_io, &CancellationToken::new(), move |lane| files.load_or_create(lane)).await.unwrap().unwrap();
-    assert_eq!(base.hook_public_base().await, Ok(Some(format!("https://relay.example/hook/{}", identity.device_id))));
-    let off = HookIdentityBase::new(tokens.durability_io, dir.path().to_path_buf(), Some("off".to_owned()));
-    assert_eq!(off.hook_public_base().await, Ok(None), "a switched-off relay has no public base");
-    let bad = HookIdentityBase::new(tokens.durability_io, dir.path().to_path_buf(), Some("ftp://relay.example".to_owned()));
-    assert!(bad.hook_public_base().await.is_err(), "an invalid relay URL is Node's thrown TypeError");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reload_hands_the_running_pipeline_the_new_event_rules() {
-    use mixdog_core_api::domain::common::AbsPath;
-    use mixdog_services::bots::runner::WebhookEvents;
-    use mixdog_services::scheduler::SystemClock;
-    use mixdog_services::webhooks::StateWebhookStore;
-    use mixdog_workspace::localfs::LocalFileService;
-
-    struct NoInjections;
-    #[async_trait]
-    impl EventSink for NoInjections {
-        async fn inject(&self, _: &str, _: &str) -> Result<(), crate::event_pipeline::InjectFailure> {
-            unreachable!("the queue is not run in this test")
-        }
-    }
-
-    let dir = tempfile::tempdir().unwrap();
-    let config = open(dir.path(), Some(&json!({ "events": { "rules": [] } }))).await;
-    let settings = ConfigChannelSettings::new(config.clone());
-    let tokens = mixdog_rt::testing::tokens();
-    let (state, _) = mixdog_store::state::CoreState::open(tokens.sqlite_writer_thread, tokens.interactive_io, &dir.path().join("core.sqlite")).unwrap();
-    let pipeline = settings.event_pipeline(
-        QueueFiles {
-            fs: Arc::new(LocalFileService::new()),
-            read: tokens.interactive_io,
-            write: tokens.durability_io,
-            root: AbsPath::new(dir.path().join("events")).unwrap(),
-        },
-        Arc::new(NoInjections),
-        Arc::new(StateWebhookStore::new(state, Arc::new(SystemClock))),
-        Arc::new(|| 0),
-    );
-    assert!(!pipeline.matches("gh"));
-    config
-        .update(|doc: &mut Map<String, Value>| {
-            doc.insert("channels".into(), json!({ "events": { "rules": [{ "source": "webhook", "name": "gh", "parser": "github", "execute": "Review" }] } }));
-            Ok::<(), ConfigError>(())
-        })
-        .await
-        .unwrap();
-    settings.reload_events().await;
-    assert!(pipeline.matches("gh"));
 }

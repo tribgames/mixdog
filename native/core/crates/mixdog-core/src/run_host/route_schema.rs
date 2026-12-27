@@ -62,6 +62,3 @@ pub fn schema_verdict(header: &Header, tool: &Value) -> Verdict {
         Some((pointer, reason)) => Verdict::Excluded(ExcludedTool { name, pointer, reason }.unavailable_text()),
     }
 }
-
-#[cfg(test)]
-mod tests {}

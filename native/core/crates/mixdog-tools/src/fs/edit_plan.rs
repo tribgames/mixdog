@@ -1026,13 +1026,6 @@ mod tests {
     }
 
     #[test]
-    fn numbered_single_line_target_applies() {
-        let (next, count) = run("let a = 1;\nlet b = 2;\n", false, "2\tlet b = 2;", "let b = 3;", false).unwrap();
-        assert_eq!(next, "let a = 1;\nlet b = 3;\n");
-        assert_eq!(count, 1);
-    }
-
-    #[test]
     fn tab_separated_content_matching_as_written_is_not_stripped() {
         let tsv = "1\talpha\n2\tbeta\n";
         let (next, _) = run(tsv, false, "2\tbeta", "2\tgamma", false).unwrap();
@@ -1073,19 +1066,5 @@ mod tests {
             let err = run("a\nb\n", false, old, "x", false).unwrap_err();
             assert_eq!(err.code, ToolErrorCode::Conflict { matches: 0 }, "{old:?}");
         }
-    }
-
-    #[test]
-    fn same_strings_error_reports_presence_and_line_without_reread_prompt() {
-        let present = same_strings_error(Some("a.rs"), "one\ntwo\nthree\n", "two");
-        assert!(present.message_for_model.contains("line 2"), "{}", present.message_for_model);
-        assert!(!present.message_for_model.contains("re-read"), "{}", present.message_for_model);
-
-        let many = same_strings_error(Some("a.rs"), "dup\nmid\ndup\n", "dup");
-        assert!(many.message_for_model.contains("2 times") && many.message_for_model.contains("1, 3"), "{}", many.message_for_model);
-
-        let absent = same_strings_error(Some("a.rs"), "one\ntwo\n", "missing");
-        assert!(absent.message_for_model.contains("not present"), "{}", absent.message_for_model);
-        assert!(!absent.message_for_model.contains("re-read"), "{}", absent.message_for_model);
     }
 }

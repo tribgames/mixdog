@@ -87,65 +87,6 @@ async fn a_queued_turn_starts_after_the_settlement_returns() {
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && rows(&handle).len() == 4).then_some(())).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_cancel_inside_the_quota_settling_window_keeps_the_suspension_unrecorded() {
-    use std::sync::atomic::Ordering;
-
-    use mixdog_core_goal::goal::hooks::GoalViewHooks;
-
-    let rig = Rig::new();
-    let release: Arc<tokio::sync::Notify> = Arc::default();
-    let settled: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
-    let mut deps = rig.deps_parts(rig.store.clone());
-    deps.goals = Arc::new(HeldSettle { goals: rig.goals.clone(), release: release.clone(), settled: settled.clone() });
-    let directory = SessionDirectory::new(Arc::new(deps));
-    // A new active Goal continues at once: its automatic turn fails on quota, and the
-    // settlement is held.
-    let failed_turn = |rig: &Rig, handle: Arc<SessionHandle>| {
-        let goals = rig.goals.clone();
-        async move {
-            goals.goal_control(&handle.id, json!({ "action": "create", "objective": "Ship it" })).await.expect("create");
-            let goal = goals.goal_status(&handle.id).await.expect("status").expect("a goal");
-            let attempt = eventually_on!(&[&handle.cell.stepped], || {
-                handle.cell.view.load_full().items.iter().find_map(|item| match item.as_ref() {
-                    ThreadItem::TurnEnd { meta, .. } => meta.ext.get("attemptId").and_then(Value::as_str).map(str::to_owned),
-                    _ => None,
-                })
-            })
-            .await;
-            (goal["id"].as_str().expect("goal id").to_owned(), format!("attempt:{attempt}"))
-        }
-    };
-    rig.set_script(quota_failure());
-
-    // Settled undisturbed: the resume waits and the suspended Goal is recorded.
-    let first = start_routed_thread(&directory).await;
-    let (goal_id, key) = failed_turn(&rig, first.clone()).await;
-    eventually_on!(&[&rig.quota_changed, &first.cell.stepped], || rig.quota.entry(first.id.as_str()).filter(|entry| entry.turn_key == key)).await;
-    assert_eq!(settled.load(Ordering::SeqCst), 0);
-    release.notify_one();
-    eventually_on!(&[&rig.quota_changed, &first.cell.stepped], || (rig.quota.suspended_goal(first.id.as_str(), &key) == goal_id).then_some(())).await;
-
-    // A prompt while the failed turn settles: the resume goes, and the settlement records nothing.
-    let second = start_routed_thread(&directory).await;
-    let (_, key) = failed_turn(&rig, second.clone()).await;
-    let id = second.id.as_str();
-    eventually_on!(&[&rig.quota_changed, &second.cell.stepped], || rig.quota.entry(id).filter(|entry| entry.turn_key == key)).await;
-    rig.set_script(echo());
-    let queued = turn(&second, "next", "op-next").await;
-    assert_eq!(queued["kind"], "queued", "the failed turn is still settling: {queued}");
-    eventually_on!(&[&rig.quota_changed, &second.cell.stepped], || rig.quota.entry(id).is_none().then_some(())).await;
-    release.notify_one();
-    eventually_on!(&[&second.cell.stepped], || (settled.load(Ordering::SeqCst) == 2).then_some(())).await;
-    eventually_on!(&[&second.cell.stepped], || rows(&second).iter().any(|(role, text)| *role == "user" && text == "next").then_some(())).await;
-    release.notify_one();
-    eventually_on!(&[&second.cell.stepped], || (settled.load(Ordering::SeqCst) == 3).then_some(())).await;
-    // The settlement's store call runs after the cancel's, on the session's quota lane.
-    mixdog_rt::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(rig.quota.suspended_goal(id, &key), "", "the cancel inside the window wins");
-    assert!(rig.quota.entry(id).is_none());
-}
-
 /// A delegated agent that stops on a usage limit queues no resume of its own: its Lead hears of the stop and decides the
 /// retry, so the reset cannot run the work again beside the Lead's resend or respawn.
 #[tokio::test(start_paused = true)]
@@ -172,6 +113,8 @@ async fn an_agents_quota_stop_queues_no_resume_of_its_own() {
     assert!(rig.quota.entry(handle.id.as_str()).is_none(), "the agent's stop is its Lead's to retry");
 }
 
+/// #675: a quota auto-resume records on its row that the runtime started it, so the turn it replays stays the request of
+/// whoever asked for the failed turn (a person's prompt notifies again) and is never read as another session's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_scheduler_fire_replays_the_failed_turn_once() {
     use super::super::quota_resume_host::SessionResumeHost;
@@ -201,29 +144,6 @@ async fn a_scheduler_fire_replays_the_failed_turn_once() {
     eventually_on!(&[&handle.cell.stepped], || rows(&handle).iter().any(|(role, text)| *role == "assistant" && text.starts_with("re: ")).then_some(())).await;
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
     assert_eq!(host.fire(&id, entry.generation).await, Ok(FireOutcome::Stale), "after the retry ran");
-}
-
-/// #675: a quota auto-resume records on its row that the runtime started it, so the turn it replays stays the request of
-/// whoever asked for the failed turn (a person's prompt notifies again) and is never read as another session's.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_scheduler_fire_records_its_retry_as_the_runtimes() {
-    use super::super::quota_resume_host::SessionResumeHost;
-    use super::super::quota_resume_scheduler::FireOutcome;
-    use super::super::quota_resume_scheduler::ResumeHost;
-
-    let rig = Rig::new();
-    let directory = Arc::new(SessionDirectory::new(rig.deps()));
-    rig.set_script(quota_failure());
-    let handle = start_routed_thread(&directory).await;
-    let id = handle.id.as_str().to_owned();
-    turn(&handle, "build the parser", "op-failed").await;
-    let entry = eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(&id)).await;
-    rig.set_script(echo());
-    let host = SessionResumeHost::new(directory.clone(), Arc::new(NoUsage));
-    host.materialize(&id).await.expect("loaded");
-    eventually_on!(&[&handle.cell.stepped, &rig.quota_changed], || (!handle.cell.retry_blocked.load(std::sync::atomic::Ordering::SeqCst)).then_some(())).await;
-    assert_eq!(host.fire(&id, entry.generation).await, Ok(FireOutcome::Fired));
-    eventually_on!(&[&handle.cell.stepped], || rows(&handle).iter().any(|(role, text)| *role == "assistant" && text.starts_with("re: ")).then_some(())).await;
     let context = directory.model_context(&handle.id).read().await.expect("context");
     let retried: Vec<Value> = context.into_iter().filter_map(|(_, message)| message.pointer("/meta/transcript/retriedBy").cloned()).collect();
     assert_eq!(retried, [json!("runtime")], "only the resumed turn's row says who retried it");

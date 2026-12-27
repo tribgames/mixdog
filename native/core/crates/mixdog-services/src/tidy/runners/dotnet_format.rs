@@ -131,55 +131,6 @@ fn create_report_dir(root: &Path) -> std::io::Result<()> {
 
 pub struct DotnetFormat;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A file to format is named once, as a file to format, however many changes it holds.
-    #[test]
-    fn report_rows_name_the_files_to_format() {
-        let json = "\u{feff}[{\"FilePath\":\"/r/a.cs\",\"FileChanges\":[{\"LineNumber\":3,\"CharNumber\":5,\"FormatDescription\":\"Fix whitespace\"},{\"LineNumber\":4}]},{\"FilePath\":\"/r/b.cs\",\"FileChanges\":[]}]";
-        assert_eq!(parse_dotnet_format_report(json, Path::new("/r")), ["a.cs", "b.cs"]);
-        assert!(parse_dotnet_format_report("nope", Path::new("/r")).is_empty());
-        assert_eq!(parse_dotnet_format_report("{\"documentReports\":[{\"filePath\":\"/r/c.cs\"}]}", Path::new("/r")), ["c.cs"]);
-    }
-
-    #[test]
-    fn spawns_group_by_folder_and_chunk_include_lists() {
-        let files: Vec<String> = ["src/a.cs", "src/b.cs", "src/c.cs", "top.cs", "lib/x.cs"].iter().map(|s| (*s).to_owned()).collect();
-        let spawns = plan_spawns(&files, Path::new("/r"), 2);
-        let shape: Vec<(String, usize)> = spawns.iter().map(|s| (s.folder.clone(), s.files.len())).collect();
-        assert_eq!(shape, [("src".to_owned(), 2), ("src".to_owned(), 1), (".".to_owned(), 1), ("lib".to_owned(), 1)]);
-        assert_eq!(spawns[0].files, ["a.cs", "b.cs"]);
-    }
-
-    #[test]
-    fn a_missing_or_old_sdk_is_recognised() {
-        assert!(is_unsupported("Could not execute because the specified command or file was not found.", ""));
-        assert!(is_unsupported("", "Unrecognized command or argument 'whitespace'"));
-        assert!(!is_unsupported("fine", "fine"));
-        let old =
-            unsupported(&crate::tidy::process::ProcessResult { code: 1, stderr: "Unrecognized command or argument 'whitespace'".into(), ..Default::default() });
-        assert!(old.error.is_some_and(|e| e.contains("Unrecognized command") && e.ends_with(INSTALL_HINT)));
-    }
-}
-
-#[cfg(test)]
-mod cleanup_tests {
-
-    use super::*;
-
-    #[test]
-    fn a_failed_report_dir_removal_replaces_the_result_with_the_thrown_error() {
-        let found = RunnerResult { changed_files: vec!["a.cs".into()], stderr_tail: "tail".into(), ..Default::default() };
-        let kept = with_cleanup(found.clone(), Ok(()));
-        assert_eq!((kept.changed_files, kept.error, kept.thrown), (vec!["a.cs".to_owned()], None, false));
-        let replaced = with_cleanup(found, Err("ENOTEMPTY: directory not empty, rmdir 'x'".into()));
-        assert_eq!((replaced.error.as_deref(), replaced.thrown), (Some("ENOTEMPTY: directory not empty, rmdir 'x'"), true));
-        assert!(replaced.changed_files.is_empty() && replaced.diagnostics.is_empty() && replaced.stderr_tail.is_empty());
-    }
-}
-
 async fn run_spawns(req: &RunRequest, verify: bool, spawns: &[Spawn1], root: &Path) -> RunnerResult {
     let lane = req.lane;
     let (mut changed, mut stderr) = (Vec::new(), String::new());

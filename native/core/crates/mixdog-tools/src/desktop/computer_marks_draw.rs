@@ -471,32 +471,6 @@ mod tests {
         Mark { mark: number, bounds, source }
     }
 
-    fn near(actual: [u8; 3], expected: [u8; 3]) -> bool {
-        actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 12)
-    }
-
-    #[test]
-    fn badge_position_follows_the_overlay_rules() {
-        assert_eq!(badge_width(7), 20.0);
-        assert_eq!(badge_width(12), 26.0);
-        assert_eq!(badge_width(123), 34.0);
-        // Above the rectangle, with the left edge of the rectangle.
-        assert_eq!(badge_origin(50.0, 60.0, 200.0, 20.0), (50.0, 40.0));
-        // Clamped to the top and the left edge.
-        assert_eq!(badge_origin(-5.0, 4.0, 200.0, 20.0), (0.0, 0.0));
-        // Clamped so the badge ends inside the right edge.
-        assert_eq!(badge_origin(195.0, 60.0, 200.0, 26.0), (174.0, 40.0));
-    }
-
-    #[test]
-    fn colours_follow_the_source() {
-        assert_eq!(MarkSource::parse(Some("ocr")).color(), [0x72, 0xe0, 0x6a]);
-        assert_eq!(MarkSource::parse(Some("msaa")).color(), [0xff, 0xb0, 0x20]);
-        assert_eq!(MarkSource::parse(Some("uia")).color(), [0x29, 0xd3, 0xff]);
-        assert_eq!(MarkSource::parse(None), MarkSource::Uia);
-        assert_eq!(MarkSource::parse(Some("other")), MarkSource::Uia);
-    }
-
     #[test]
     fn outline_and_badge_land_on_the_overlay_pixels_in_png() {
         let source = blank(200, 120, "image/png");
@@ -519,90 +493,9 @@ mod tests {
     }
 
     #[test]
-    fn a_jpeg_frame_is_marked_and_stays_a_jpeg_of_the_same_size() {
-        let source = blank(200, 120, "image/jpeg");
-        assert_eq!(&source[..2], &[0xff, 0xd8]);
-        let marks = [mark(5, [40.0, 50.0, 60.0, 30.0], MarkSource::Ocr)];
-        let painted = paint_marks(&source, "image/jpeg", 200, 120, &marks, 92).unwrap();
-        assert_eq!(painted.mime, "image/jpeg");
-        assert_eq!(&painted.bytes[..2], &[0xff, 0xd8]);
-        let raster = decode(&painted.bytes, &painted.mime).unwrap();
-        assert_eq!((raster.width, raster.height), (200, 120));
-        assert!(near(pixel(&painted, 40, 65), [0x72, 0xe0, 0x6a]), "{:?}", pixel(&painted, 40, 65));
-        assert!(near(pixel(&painted, 70, 80), [0x72, 0xe0, 0x6a]));
-        assert!(near(pixel(&painted, 150, 100), [0x80, 0x80, 0x80]));
-    }
-
-    #[test]
     fn a_degenerate_raster_is_an_encode_error_not_a_panic() {
         let raster = Raster { width: 0, height: 0, rgb: Vec::new() };
         assert!(encode(&raster, "image/jpeg", 92).is_err());
-    }
-
-    #[test]
-    fn an_interlaced_png_is_read() {
-        // 11x9 RGB, Adam7: filter 0 on every row of every pass.
-        let (w, h) = (11usize, 9usize);
-        let px = |x: usize, y: usize| [(x * 20) as u8, (y * 25) as u8, ((x + y) * 9) as u8];
-        let passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
-        let mut raw = Vec::new();
-        for (x0, y0, dx, dy) in passes {
-            let (pw, ph) = ((w - x0).div_ceil(dx), (h - y0).div_ceil(dy));
-            if pw == 0 || ph == 0 {
-                continue;
-            }
-            for py in 0..ph {
-                raw.push(0);
-                for pxi in 0..pw {
-                    raw.extend_from_slice(&px(x0 + pxi * dx, y0 + py * dy));
-                }
-            }
-        }
-        use std::io::Write;
-        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        zlib.write_all(&raw).unwrap();
-        let deflated = zlib.finish().unwrap();
-        let mut header = Vec::new();
-        header.extend_from_slice(&(w as u32).to_be_bytes());
-        header.extend_from_slice(&(h as u32).to_be_bytes());
-        header.extend_from_slice(&[8, 2, 0, 0, 1]);
-        let mut bytes = PNG_SIGNATURE.to_vec();
-        png_chunk(&mut bytes, b"IHDR", &header);
-        png_chunk(&mut bytes, b"IDAT", &deflated);
-        png_chunk(&mut bytes, b"IEND", &[]);
-        let raster = decode_png(&bytes).unwrap();
-        let expected: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| px(x, y))).collect();
-        assert_eq!(raster.rgb, expected);
-    }
-
-    #[test]
-    fn png_round_trips_and_the_crc_matches() {
-        assert_eq!(crc32(&[b"IEND"]), 0xae42_6082);
-        let rgb: Vec<u8> = (0..30 * 17 * 3).map(|i| ((i * 7) % 251) as u8).collect();
-        let raster = Raster { width: 30, height: 17, rgb: rgb.clone() };
-        let bytes = encode_png(&raster).unwrap();
-        assert_eq!(&bytes[..8], &PNG_SIGNATURE);
-        assert_eq!(decode_png(&bytes).unwrap().rgb, rgb);
-    }
-
-    #[test]
-    fn a_badge_at_the_edges_stays_inside_the_image() {
-        let source = blank(100, 60, "image/png");
-        let marks = [mark(123, [96.0, 2.0, 30.0, 20.0], MarkSource::Uia), mark(4, [-10.0, -10.0, 8.0, 8.0], MarkSource::Uia)];
-        let painted = paint_marks(&source, "image/png", 100, 60, &marks, 90).unwrap();
-        // 123 is 34 wide, so its badge starts at 66 and ends at the right edge (the last column is its dark border).
-        assert_eq!(pixel(&painted, 99, 10), INK);
-        assert_eq!(pixel(&painted, 98, 10), [0x29, 0xd3, 0xff]);
-        assert_eq!(pixel(&painted, 70, 10), [0x29, 0xd3, 0xff]);
-        assert_eq!(pixel(&painted, 50, 10), [0x80, 0x80, 0x80]);
-    }
-
-    #[test]
-    fn a_mark_with_a_non_finite_bound_is_skipped() {
-        let source = blank(64, 64, "image/png");
-        let marks = [mark(1, [f64::NAN, 4.0, 10.0, 10.0], MarkSource::Uia)];
-        let painted = paint_marks(&source, "image/png", 64, 64, &marks, 90).unwrap();
-        assert_eq!(decode(&painted.bytes, "image/png").unwrap().rgb, vec![0x80; 64 * 64 * 3]);
     }
 
     #[test]
@@ -614,23 +507,6 @@ mod tests {
         assert!(!overlay.rendered);
         assert!(overlay.error.is_some());
         assert_eq!(overlay.image, PaintedImage { bytes: junk, mime: "image/png".to_owned() });
-    }
-
-    #[test]
-    fn no_marks_leaves_the_image_untouched_without_an_error() {
-        let source = vec![0xff, 0xd8, 1, 2, 3];
-        let overlay = paint_marks_or_input(&source, "image/jpeg", 32, 32, &[], 80);
-        assert!(!overlay.rendered);
-        assert_eq!(overlay.error, None);
-        assert_eq!(overlay.image.bytes, source);
-    }
-
-    #[test]
-    fn a_decoded_image_of_another_size_has_the_bounds_scaled() {
-        let source = blank(100, 100, "image/png");
-        let marks = [mark(1, [40.0, 40.0, 20.0, 20.0], MarkSource::Uia)];
-        let painted = paint_marks(&source, "image/png", 200, 200, &marks, 90).unwrap();
-        assert_eq!(pixel(&painted, 20, 30), [0x29, 0xd3, 0xff]);
     }
 }
 

@@ -154,7 +154,7 @@ export function UsageTrend({
   // is being asked rather than implying one answers the other.
   const metrics: ReadonlyArray<{ key: Metric; label: string }> = [
     { key: 'tokens', label: t('Tokens') },
-    { key: 'costUsd', label: t('Cost') },
+    { key: 'costUsd', label: t('API value') },
     { key: 'turns', label: t('Requests') },
   ];
   return (

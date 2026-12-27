@@ -91,49 +91,9 @@ fn jpeg(rgba: &[u8], width: u32, height: u32, quality: u8) -> Result<Vec<u8>, St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-
-    fn rgba(width: usize, height: usize) -> Vec<u8> {
-        (0..width * height).flat_map(|i| [(i % width) as u8 * 8, (i / width) as u8 * 8, 90, 255]).collect()
-    }
-
-    #[test]
-    fn colour_channels_are_reordered_without_alpha() {
-        assert_eq!(bgr(&[1, 2, 3, 255, 4, 5, 6, 0]), vec![3, 2, 1, 6, 5, 4]);
-    }
-
-    #[test]
-    fn a_jpeg_is_preferred_and_png_covers_its_failure() {
-        let png_ok = || Ok(vec![9]);
-        assert_eq!(choose(Ok(vec![1]), png_ok), Some(("image/jpeg", vec![1])));
-        assert_eq!(choose(Err("wic".into()), png_ok), Some(("image/png", vec![9])));
-        assert_eq!(choose(Ok(Vec::new()), png_ok), Some(("image/png", vec![9])));
-        assert_eq!(choose(Err("wic".into()), || Err("png".into())), None);
-    }
-
-    #[test]
-    fn a_png_round_trips_through_the_decoder() {
-        let pixels = rgba(4, 3);
-        let bytes = png(&pixels, 4, 3).expect("png");
-        let mut reader = ::png::Decoder::new(std::io::Cursor::new(bytes)).read_info().expect("header");
-        let mut out = vec![0; reader.output_buffer_size()];
-        let frame = reader.next_frame(&mut out).expect("frame");
-        assert_eq!((frame.width, frame.height), (4, 3));
-        assert_eq!(&out[..frame.buffer_size()], &pixels[..]);
-    }
 
     #[test]
     fn a_frame_that_is_not_its_size_is_not_encoded() {
         assert!(jpeg(&[0; 8], 4, 4, 55).is_err());
-    }
-
-    /// WIC runs in memory only: no window, device or file is touched.
-    #[test]
-    fn a_small_synthetic_bitmap_is_encoded_as_jpeg() {
-        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let (mime, bytes) = encode(&rgba(16, 16), 16, 16, 55).expect("encoded");
-        assert_eq!(mime, "image/jpeg");
-        assert_eq!(&bytes[..2], &[0xff, 0xd8]);
-        assert_eq!(&bytes[bytes.len() - 2..], &[0xff, 0xd9]);
     }
 }

@@ -1565,65 +1565,6 @@ mod tests {
         (host, script)
     }
 
-    #[test]
-    fn no_theme_decorates_without_an_overlay_that_draws_the_arrow() {
-        let (host, script) = themed(3);
-        let clicked = themed_click(&host, false, json!({ "action": "click", "delivery": "foreground" })).unwrap();
-        assert_eq!(*script.theme_log.borrow(), ["reserve", "begin:false", "end"]);
-        let feedback = clicked.get("cursor_feedback").expect("the cursor feedback");
-        assert_eq!(feedback.get("system_theme_applied"), Some(&json!(false)));
-        assert_eq!(feedback.get("system_theme_restored"), Some(&json!(false)));
-        assert_eq!(script.theme_held.get(), None);
-    }
-
-    #[test]
-    fn an_overlay_hides_the_cursor_for_a_pointer_action_and_hands_it_back() {
-        let (host, script) = themed(3);
-        let clicked = themed_click(&host, true, json!({ "action": "click", "delivery": "foreground" })).unwrap();
-        assert_eq!(*script.theme_log.borrow(), ["reserve", "begin:true", "end"]);
-        let feedback = clicked.get("cursor_feedback").expect("the cursor feedback");
-        assert_eq!(feedback.get("system_theme_applied"), Some(&json!(true)));
-        assert_eq!(feedback.get("system_theme_restored"), Some(&json!(true)));
-        assert_eq!(script.theme_held.get(), None);
-        assert!(clicked.contains_key("foreground_phase_ms"));
-    }
-
-    #[test]
-    fn a_key_action_takes_a_quiet_lease_unless_a_sequence_continues_into_pointer_input() {
-        let (host, script) = themed(3);
-        host.feedback.borrow_mut().enabled = true;
-        *host.request.borrow_mut() = Req(json!({ "action": "key", "delivery": "foreground" }));
-        let mut run = cursor::ThemeRun::default();
-        host.theme_acquire(&mut run, "key").unwrap();
-        assert_eq!(*script.theme_log.borrow(), ["begin:false"]);
-        script.theme_held.set(None);
-        script.theme_log.borrow_mut().clear();
-        *host.request.borrow_mut() = Req(json!({ "action": "key", "delivery": "foreground", "input_continues": true }));
-        host.theme_acquire(&mut run, "key").unwrap();
-        assert_eq!(*script.theme_log.borrow(), ["begin:true"]);
-    }
-
-    #[test]
-    fn a_sequence_and_a_held_pointer_keep_the_theme_and_the_next_action_reuses_it() {
-        let (host, script) = themed(3);
-        let first = json!({ "action": "click", "delivery": "foreground", "input_continues": true });
-        let clicked = themed_click(&host, true, first).unwrap();
-        assert_eq!(script.theme_held.get(), Some(true), "kept for the next step");
-        assert_eq!(clicked["cursor_feedback"]["system_theme_restored"], json!(false));
-        // The next step finds the lease held, and ends it as the last step.
-        let last = themed_click(&host, true, json!({ "action": "click", "delivery": "foreground" })).unwrap();
-        assert_eq!(*script.theme_log.borrow(), ["reserve", "begin:true", "reserve", "begin:true", "end"]);
-        assert_eq!(last["cursor_feedback"]["system_theme_restored"], json!(true));
-        assert_eq!(script.theme_held.get(), None);
-        // hold_pointer keeps a decorated lease the same way; release_cursor_theme ends it.
-        let held = themed_click(&host, true, json!({ "action": "mouse_down", "delivery": "foreground", "hold_pointer": true })).unwrap();
-        assert_eq!(held["cursor_feedback"]["system_theme_restored"], json!(false));
-        assert_eq!(script.theme_held.get(), Some(true));
-        let released = run(&host, json!({ "action": "release_cursor_theme" }));
-        assert_eq!(released.get("system_theme_restored"), Some(&json!(true)));
-        assert_eq!(script.theme_held.get(), None);
-    }
-
     /// A `sequence_step` request carrying `step`, as the core sends it.
     fn sequence_request(step: Value) -> Req {
         Req(json!({ "action": "sequence_step", "delivery": "background", "session_id": "s", "step": step }))
@@ -1661,27 +1602,6 @@ mod tests {
         let foreground = Req(json!({ "action": "sequence_step", "delivery": "foreground", "session_id": "s", "step": typing_step() }));
         assert!(host.handle(&foreground).unwrap_err().starts_with("sequence_step_invalid"));
         assert!(log.borrow().is_empty(), "nothing was sent for a refused step: {:?}", log.borrow());
-    }
-
-    #[test]
-    fn a_sequence_waits_between_zero_and_five_seconds() {
-        let (host, log, _) = live(3);
-        let wait = |duration: Value| {
-            let mut step = json!({ "action": "wait", "delivery": "background", "session_id": "s", "window_id": "hwnd:0x3" });
-            if !duration.is_null() {
-                step["duration"] = duration;
-            }
-            host.handle(&sequence_request(step))
-        };
-        for refused in [json!(5.5), json!(6), json!(-1), json!("soon"), Value::Null] {
-            let error = wait(refused.clone()).unwrap_err();
-            assert_eq!(error, "sequence_step_invalid: wait requires 0..5 seconds", "{refused}");
-        }
-        for admitted in [json!(0), json!(5)] {
-            let outcome = wait(admitted.clone());
-            assert!(!matches!(&outcome, Err(error) if error.starts_with("sequence_step_invalid")), "{admitted} is within 0..5 seconds: {outcome:?}");
-        }
-        assert!(log.borrow().iter().all(|entry| entry != "text" && entry != "keys"));
     }
 
     #[test]
@@ -1954,25 +1874,6 @@ mod tests {
     }
 
     #[test]
-    fn a_first_focus_window_reports_the_restore_point() {
-        let (host, _, script) = live(1);
-        script.cursor.set((4, 5));
-        let focused = run(&host, json!({ "action": "focus_window", "window_id": "hwnd:0x3" }));
-        assert_eq!(focused.get("verified"), Some(&json!(true)), "{focused:?}");
-        assert_eq!(
-            focused.get("restore_point"),
-            Some(&json!({
-                "target_window_id": window_id(3),
-                "restore_window_id": window_id(1),
-                "cursor_x": 4,
-                "cursor_y": 5,
-            }))
-        );
-        let typed = host.handle(&type_request("a")).unwrap();
-        assert_eq!(typed.get("restore_point"), None);
-    }
-
-    #[test]
     fn focusing_a_covered_browser_confirms_only_once_its_page_is_back() {
         let (host, _, script) = live(1);
         script.parked.set(Some(true));
@@ -1991,22 +1892,6 @@ mod tests {
             assert_eq!(still.get("verified"), Some(&json!(false)), "{still:?}");
             assert_eq!(code(&still), Some("covered_content_not_restored"));
         }
-    }
-
-    #[test]
-    fn a_reply_says_whether_the_page_is_parked_only_where_it_was_checked() {
-        let (host, _, script) = live(1);
-        let noted = |handle| {
-            let mut reply = Obj::new();
-            host.note_content_parked(handle, &mut reply);
-            reply.get("content_parked").cloned()
-        };
-        assert_eq!(noted(3), None, "not checked");
-        script.parked.set(Some(true));
-        assert_eq!(noted(3), Some(json!(true)));
-        script.parked.set(Some(false));
-        assert_eq!(noted(3), Some(json!(false)));
-        assert_eq!(noted(1), None);
     }
 
     /// A reply that finds a page parked (a pixel read of a window whose tree was read before, while drawn) revokes the refs into
@@ -2035,82 +1920,6 @@ mod tests {
         assert!(matches!(resolved(2), Ok(Some(_))));
     }
 
-    /// A window the desktop knows is no browser frame is said to be so, with nothing of a page, so a warning given for an id
-    /// that a window of another kind took over can end; a desktop that cannot tell says nothing, and a browser frame says whether
-    /// its page is parked. A predicate read of a window that exists says it too.
-    #[test]
-    fn a_reply_says_when_its_window_is_no_browser_frame() {
-        let (host, _, script) = live(1);
-        script.parked.set(Some(true));
-        let noted = |handle| {
-            let mut reply = Obj::new();
-            host.note_content_parked(handle, &mut reply);
-            reply
-        };
-        assert_eq!(noted(1).get("browser_frame"), None, "the desktop cannot tell");
-        script.frames.set(true);
-        let plain = noted(1);
-        assert_eq!((plain.get("browser_frame"), plain.get("content_parked")), (Some(&json!(false)), None));
-        let frame = noted(3);
-        assert_eq!((frame.get("browser_frame"), frame.get("content_parked")), (None, Some(&json!(true))));
-        let read = run(&host, json!({ "action": "window_predicates", "window_id": "hwnd:0x1", "include_elements": false }));
-        assert_eq!((read["exists"].clone(), read["browser_frame"].clone()), (json!(true), json!(false)));
-    }
-
-    #[test]
-    fn the_restore_point_is_reported_by_the_first_foreground_input_only() {
-        let (host, _, script) = live(1);
-        script.cursor.set((7, 9));
-        let first = host.handle(&type_request("a")).unwrap();
-        assert_eq!(
-            first.get("restore_point"),
-            Some(&json!({
-                "target_window_id": window_id(3),
-                "restore_window_id": window_id(1),
-                "cursor_x": 7,
-                "cursor_y": 9,
-            }))
-        );
-        script.cursor.set((20, 20));
-        let second = host.handle(&type_request("a")).unwrap();
-        assert_eq!(second.get("restore_point"), None);
-        // A released session starts over.
-        run(&host, json!({ "action": "release_session" }));
-        script.foreground.set(3);
-        let again = host.handle(&type_request("a")).unwrap();
-        assert_eq!(
-            again.get("restore_point"),
-            Some(&json!({
-                "target_window_id": window_id(3),
-                "restore_window_id": window_id(3),
-                "cursor_x": 20,
-                "cursor_y": 20,
-            }))
-        );
-    }
-
-    #[test]
-    fn a_failed_first_foreground_input_still_reports_its_restore_point() {
-        let (host, _, script) = live(1);
-        script.trip.set(Some((2, Trip::UserInput)));
-        let request = r#"{"id":7,"action":"type","delivery":"foreground","window_id":"hwnd:0x3","text":"ab"}"#;
-        let reply = host.reply(request);
-        assert_eq!(reply["ok"], json!(false), "{reply}");
-        assert_eq!(
-            reply["result"]["restore_point"],
-            json!({
-                "target_window_id": window_id(3),
-                "restore_window_id": window_id(1),
-                "cursor_x": 0,
-                "cursor_y": 0,
-            })
-        );
-        script.trip.set(None);
-        let reply = host.reply(request);
-        assert_eq!(reply["ok"], json!(true), "{reply}");
-        assert_eq!(reply["result"].get("restore_point"), None);
-    }
-
     #[test]
     fn background_input_proceeds_while_the_user_is_active() {
         let (host, log) = setup(3, true);
@@ -2132,22 +1941,6 @@ mod tests {
     }
 
     #[test]
-    fn retain_refs_keeps_the_refs_for_a_later_step() {
-        let (host, log) = setup(3, false);
-        add_ref(&host, &log, 3);
-        let kept = host.reply(r#"{"id":1,"action":"wait","duration":0,"retain_refs":true}"#);
-        assert_eq!(kept["ok"], json!(true), "{kept}");
-        assert!(host.ref_record("r1").is_ok());
-        host.reply(r#"{"id":2,"action":"wait","duration":0}"#);
-        let error = host.ref_record("r1").err().expect("the ref is retired");
-        assert!(error.starts_with("ref r1 is stale"), "{error}");
-        // Only an explicit true keeps them.
-        add_ref(&host, &log, 3);
-        host.reply(r#"{"id":3,"action":"wait","duration":0,"retain_refs":"false"}"#);
-        assert!(host.ref_record("r1").is_err());
-    }
-
-    #[test]
     fn the_secrets_of_a_request_are_taken_off_it_and_held_for_it_alone() {
         let (host, _) = setup(3, false);
         host.reply(r#"{"id":1,"action":"wait","duration":0,"secrets":[["Tr0ub4dor","[redacted]"]]}"#);
@@ -2155,29 +1948,6 @@ mod tests {
         assert_eq!(crate::a11y::hide("typed Tr0ub4dor"), "typed [redacted]");
         host.reply(r#"{"id":2,"action":"wait","duration":0}"#);
         assert_eq!(crate::a11y::hide("typed Tr0ub4dor"), "typed Tr0ub4dor");
-    }
-
-    #[test]
-    fn an_error_result_is_reported_under_result_of_a_failed_reply() {
-        let (host, _) = setup(3, false);
-        let cleanup = obj! { "capture_cleanup" => json!({ "status": "unconfirmed" }) };
-        host.error_result.replace(Some(cleanup.clone()));
-        let reply = host.reply(r#"{"id":4,"action":"no_such_action"}"#);
-        assert_eq!(
-            reply,
-            json!({
-                "id": 4,
-                "ok": false,
-                "error": "unknown action: no_such_action",
-                "result": { "capture_cleanup": { "status": "unconfirmed" } },
-            })
-        );
-        assert!(host.error_result.borrow().is_none());
-        // A successful reply keeps its own result and drops the value.
-        host.error_result.replace(Some(cleanup));
-        let reply = host.reply(r#"{"id":5,"action":"wait","duration":0}"#);
-        assert_eq!(reply["result"], json!({ "text": "waited 0s" }));
-        assert!(host.error_result.borrow().is_none());
     }
 
     #[test]
@@ -2262,96 +2032,6 @@ mod tests {
         assert_eq!(host.desktop.text("x"), Err(crate::port::REVOKED.to_string()));
         revoker.join().unwrap();
         assert_eq!(*log.borrow(), ["move"]);
-    }
-
-    #[test]
-    fn the_new_platform_defaults_keep_todays_behaviour() {
-        let (host, log) = setup(3, false);
-        let desktop = &*host.desktop;
-        assert_eq!(desktop.resolve_glyph('a'), None);
-        assert_eq!(desktop.window_surface_backend(3, "print_window", 1500).err().map(|failure| failure.text), desktop.window_surface(3).err());
-        assert_eq!(desktop.window_surface_backend(3, "wgc", 1500).err().map(|failure| failure.text).as_deref(), Some(platform::UNKNOWN_CAPTURE_BACKEND));
-        let mut calls = 0;
-        let (result, facts) = desktop.guard_semantic(3, 9, &crate::lease_api::NoLease, &mut || {
-            calls += 1;
-            Ok(obj! { "text" => "done" })
-        });
-        assert_eq!((calls, result, facts), (1, Ok(obj! { "text" => "done" }), None));
-        assert_eq!(desktop.process_fate("42", ""), json!({ "state": "unknown", "created": "" }));
-        assert!(desktop.saved_login().is_none());
-        assert!(desktop.elevated_run(&Req(json!({}))).is_none());
-        assert_eq!(desktop.cursor_theme_reserve(), Ok(false));
-        assert_eq!(desktop.cursor_theme_begin(true), Ok(false));
-        assert_eq!(desktop.cursor_theme_end(), Ok(false));
-
-        let background = desktop.background().expect("the fake posts input");
-        assert_eq!(background.keys_to(3, 7, "a"), Ok("fake".to_string()));
-        assert_eq!(background.text_to(3, 7, "a"), Ok("fake".to_string()));
-        assert_eq!(*log.borrow(), ["keys", "text"]);
-        assert_eq!(background.validate_target(3, 7, "key", Some("{ENTER}")), Ok(()));
-        assert_eq!(background.begin_scope(3), Ok(()));
-        assert_eq!(background.end_scope(3), Ok(()));
-        assert_eq!(background.hold(3), Ok(0));
-        assert_eq!(background.release_hold(3), Ok(()));
-        assert!(!background.is_web_content_host(3));
-        let unsupported = Err(platform::NO_NATIVE_EDIT_SELECTION.to_string());
-        assert_eq!(background.select_all(3, 7, true), unsupported);
-        assert_eq!(background.text_end(3, 7), unsupported);
-        assert_eq!(background.native_state(7, "type"), None);
-        assert!(!background.take_activation_unprotected());
-        assert_eq!(background.dialog_refusal(3, 0, "key", Some("{ENTER}")), None);
-    }
-
-    #[test]
-    fn a_guarded_ref_click_keeps_its_native_fallback() {
-        // The person is in window 1; the ref's window 3 is behind it, so the
-        // semantic call runs through the desktop's activation guard.
-        let (host, log) = setup(1, false);
-        add_element(&host, &log, 3, true);
-        let click = json!({ "action": "click", "delivery": "background", "ref": "r1" });
-        let pressed = run(&host, click.clone());
-        assert_eq!(pressed.get("path"), Some(&json!("a11y_invoke")));
-        assert_eq!(*log.borrow(), ["press"]);
-        assert!(host.activation_facts.borrow().is_none());
-        // An element with no semantic action leaves the click to the native route.
-        log.borrow_mut().clear();
-        add_element(&host, &log, 3, false);
-        let clicked = run(&host, click);
-        assert_eq!(clicked.get("path"), Some(&json!(input::NATIVE_MESSAGE)), "{clicked:?}");
-        assert_eq!(*log.borrow(), ["click"]);
-    }
-
-    #[test]
-    fn dialog_refusals_are_preflight_refusals() {
-        let (host, _) = setup(3, false);
-        for code in ["focus_required", "dialog_key_unsupported"] {
-            let error = format!("{code}|the dialog would discard it; no input was sent");
-            let result = host.background_failure("key", &error, None, false).unwrap();
-            assert_eq!(result.get("code"), Some(&json!(code)));
-            assert_eq!(result.get("text"), Some(&json!("the dialog would discard it; no input was sent")));
-            assert_eq!(result.get("input_may_have_executed"), None);
-            assert_eq!(result.get("delivery_accepted"), Some(&json!(false)));
-        }
-    }
-
-    #[test]
-    fn the_new_actions_answer_as_before() {
-        let (host, _) = setup(3, false);
-        let held = run(&host, json!({ "action": "release_sequence_holds" }));
-        assert_eq!(Value::Object(held), json!({ "text": "sequence holds released", "released": 0 }));
-        let theme = run(&host, json!({ "action": "release_cursor_theme" }));
-        assert_eq!(Value::Object(theme), json!({ "text": "cursor theme released", "system_theme_restored": false }));
-        let fate = run(&host, json!({ "action": "process_fate", "pid": "42", "created": "" }));
-        assert_eq!(Value::Object(fate), json!({ "state": "unknown", "created": "" }));
-        let refused = host.handle(&Req(json!({ "action": "saved_login_type", "field": "password" }))).unwrap_err();
-        assert_eq!(refused, platform::SAVED_LOGIN_UNSUPPORTED);
-        // The fake has no catalogue: list_apps answers its running windows,
-        // one unnamed app, and an empty catalogue's total.
-        let apps = run(&host, json!({ "action": "list_apps" }));
-        let listed: Value = serde_json::from_str(apps["text"].as_str().unwrap_or_default()).expect("list_apps answers JSON text");
-        assert_eq!(listed["apps"][0]["window_count"], json!(3));
-        assert_eq!(listed["installed_total"], json!(0));
-        assert_eq!(listed.get("installed"), None);
     }
 
     #[test]

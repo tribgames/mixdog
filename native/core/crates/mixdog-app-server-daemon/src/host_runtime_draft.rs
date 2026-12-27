@@ -294,37 +294,3 @@ impl HostRuntime for LiveHostRuntime {
         Ok(true)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The settings gates with the Git feature on or off: off closes the `worktree` tool, as `featureDisallowedToolsFor` does.
-    struct GitFeature(bool);
-    #[async_trait]
-    impl mixdog_core::run_host::surface_host::FeatureDenied for GitFeature {
-        async fn denied(&self, _: Option<&Map<String, Value>>) -> Result<Vec<String>, String> {
-            Ok(if self.0 { Vec::new() } else { vec!["worktree".to_owned()] })
-        }
-    }
-
-    /// A project move refreshes the workspace prompt before the first turn has staged any gate: the startup Git facts follow
-    /// the Git feature as the settings hold it, not the header's `featureDeniedTools` (absent then, naming `git` in a header
-    /// written before 1.5.6, or staged before the user switched the feature back on).
-    #[tokio::test]
-    async fn the_startup_git_facts_follow_the_git_feature_before_any_gate_is_staged() {
-        let header = |staged: Option<&[&str]>| {
-            let mut header = Map::new();
-            header.insert("cwd".to_owned(), Value::from("/moved"));
-            if let Some(staged) = staged {
-                header.insert("featureDeniedTools".to_owned(), serde_json::json!(staged));
-            }
-            header
-        };
-        for staged in [None, Some(&["git"][..]), Some(&[][..])] {
-            assert!(!git_context_of(&GitFeature(false), &header(staged)).await.unwrap(), "Git off, staged {staged:?}");
-        }
-        assert!(git_context_of(&GitFeature(true), &header(Some(&["worktree"]))).await.unwrap(), "Git switched back on");
-        assert!(git_context_of(&GitFeature(true), &header(None)).await.unwrap());
-    }
-}

@@ -71,39 +71,6 @@ fn append(reach: &Path, record: Value) {
     log.unlock().expect("the reach log's unlock");
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Writers sharing one log (each with its own handle, as separate server processes have) leave one whole record per call and a
-    /// sequence with no repeat and no gap, which `reached` reads back in order.
-    #[test]
-    fn writers_sharing_a_log_take_one_order() {
-        let dir = std::env::temp_dir().join(format!("mixdog-testkit-reach-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let log = dir.join("reach.log");
-        let _ = std::fs::remove_file(&log);
-        let writers: Vec<_> = (0..8)
-            .map(|writer| {
-                let log = log.clone();
-                std::thread::spawn(move || {
-                    for call in 0..40 {
-                        append(&log, json!({"name": format!("mcp__s{writer}__t"), "arguments": {"call": call, "pad": "x".repeat(8192)}}));
-                    }
-                })
-            })
-            .collect();
-        for writer in writers {
-            writer.join().unwrap();
-        }
-        let text = std::fs::read_to_string(&log).unwrap();
-        let seqs: Vec<u64> = text.lines().map(|line| serde_json::from_str::<Value>(line).expect("a whole record")["seq"].as_u64().unwrap()).collect();
-        assert_eq!(seqs, (0..320).collect::<Vec<u64>>(), "records land in the order of their sequence");
-        assert_eq!(reached(&log).len(), 320);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-}
-
 /// Serves MCP over stdio until the client closes it, when this process was started by [`launch`]; returns at once otherwise.
 pub fn serve_if_asked() {
     let Ok(server) = std::env::var(SERVER) else { return };

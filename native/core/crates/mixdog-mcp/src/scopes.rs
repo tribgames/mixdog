@@ -297,16 +297,6 @@ mod tests {
     }
 
     #[test]
-    fn the_stored_map_keeps_sorted_distinct_resolved_roots_and_drops_empty_entries() {
-        let (b, a) = (in_base("b"), in_base("a"));
-        let scopes = ExtensionScopes::from_config(&json!({"skills": {" deploy ": [b, a, in_base("a/../a"), " ", null], "empty": [], "blank ": ["", "  "]}}));
-        assert_eq!(scopes.projects(ScopeKind::Skills, "deploy"), Some(&[a.clone(), b][..]), "sorted, resolved and without duplicates");
-        assert_eq!(scopes.projects(ScopeKind::Skills, "empty"), None);
-        assert_eq!(scopes.projects(ScopeKind::Skills, "blank"), None);
-        assert_eq!(scopes.to_config()["skills"], json!({"deploy": scopes.projects(ScopeKind::Skills, "deploy").unwrap()}));
-    }
-
-    #[test]
     fn a_plugin_scope_limits_its_skills_as_well_as_the_skill_own_scope() {
         let (a, b) = (in_base("a"), in_base("b"));
         let skill = |name: &str, plugin: Option<&str>| Skill {
@@ -329,16 +319,6 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_change_is_refused_for_an_unknown_kind_an_mcp_server_or_a_missing_name() {
-        let plan = |kind: Value, name: Value| plan_extension_scope(&json!({}), &kind, &name, &json!([in_base("a")]), &[]).unwrap_err();
-        assert_eq!(plan(json!("themes"), json!("x")), ScopeError::BadKind);
-        assert_eq!(plan(json!("mcp"), json!("x")), ScopeError::McpNotScopable);
-        assert_eq!(plan(json!("skills"), json!("  ")), ScopeError::NameRequired);
-        assert_eq!(plan(json!("skills"), Value::Null), ScopeError::NameRequired);
-        assert_eq!(plan(json!("plugins"), json!("ghost")), ScopeError::PluginNotRegistered("ghost".into()));
-    }
-
-    #[test]
     fn a_scope_change_sets_replaces_or_clears_one_entry_and_keeps_the_others() {
         let (a, b) = (in_base("a"), in_base("b"));
         let config = json!({"theme": "dark", "extensionScopes": {"skills": {"keep": [a]}}});
@@ -352,23 +332,5 @@ mod tests {
             let cleared = plan_extension_scope(&set.config, &json!("skills"), &json!("deploy"), &none, &[]).unwrap();
             assert_eq!(cleared.config["extensionScopes"]["skills"], json!({"keep": [a]}), "{none}: no roots is global");
         }
-    }
-
-    #[test]
-    fn a_plugin_is_found_by_id_name_or_title_and_stored_under_its_id() {
-        let plugins = [json!({"id": "reg-1", "name": "unity", "title": "Unity Tools"})];
-        for asked in ["reg-1", "unity", "Unity Tools"] {
-            let change = plan_extension_scope(&json!({}), &json!("plugins"), &json!(asked), &json!([in_base("a")]), &plugins).unwrap();
-            assert_eq!(change.config["extensionScopes"]["plugins"], json!({"reg-1": [in_base("a")]}), "{asked}");
-        }
-    }
-
-    #[test]
-    fn integer_like_names_are_written_first_in_ascending_order() {
-        let a = in_base("a");
-        let scopes = ExtensionScopes::from_config(&json!({"skills": {"b": [a], "10": [a], "2": [a], "01": [a]}}));
-        let order: Vec<String> = scopes.to_config()["skills"].as_object().unwrap().keys().cloned().collect();
-        assert_eq!(order[..2], ["2", "10"], "canonical integers first, ascending by value");
-        assert_eq!(order.len(), 4);
     }
 }

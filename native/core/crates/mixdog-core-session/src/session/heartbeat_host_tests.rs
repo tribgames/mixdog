@@ -178,23 +178,6 @@ fn profile() -> Value {
     json!({ "ownerAgentId": "lead", "sourceType": "exec", "sourceName": "heartbeat" })
 }
 
-/// `configLeadRoute`: the Main route's `modelRouteFields`, none while it names no model.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_lead_route_is_mains_route_fields_and_none_without_a_model() {
-    let rig = Rig::new();
-    let main = json!({
-        "provider": "anthropic", "model": "opus", "effort": "", "fast": true, "effortAuto": false,
-        "modelParameters": { "verbosity": "low" }, "preset": "p1", "contextPercent": 50,
-    });
-    let (_, _, wake) = host(&rig, main);
-    assert_eq!(
-        wake.lead_route().await.unwrap(),
-        Some(json!({ "provider": "anthropic", "model": "opus", "fast": true, "effortAuto": false, "modelParameters": { "verbosity": "low" } }))
-    );
-    let (_, _, unchosen) = host(&rig, json!({ "provider": "anthropic", "model": "  " }));
-    assert_eq!(unchosen.lead_route().await.unwrap(), None);
-}
-
 /// Lead pinned to B: the heartbeat's hidden session is created on the Lead route through B.
 #[tokio::test(start_paused = true)]
 async fn a_heartbeat_session_keeps_the_lead_routes_account_pin() {

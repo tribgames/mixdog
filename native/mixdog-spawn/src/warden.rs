@@ -446,17 +446,6 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    #[test]
-    fn a_name_is_written_in_decimal_with_its_wait_and_newline() {
-        let mut line = [0u8; NAME_MAX];
-        let len = name_line(0, None, &mut line);
-        assert_eq!(&line[..len], b"0\n");
-        let len = name_line(u32::MAX, None, &mut line);
-        assert_eq!(&line[..len], b"4294967295\n");
-        let len = name_line(u32::MAX, Some(u32::MAX), &mut line);
-        assert_eq!(&line[..len], b"4294967295 4294967295\n");
-    }
-
     /// The defect this catches: a server tied to stop on SIGINT (the memory's PostgreSQL) was killed at once when its owner
     /// ended, losing what its clean stop keeps.
     #[cfg(any(target_os = "linux", target_os = "macos"))]

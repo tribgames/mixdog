@@ -13,7 +13,6 @@
 //! (preceded by `MIXDOG_DRAIN <json>` while an older core still runs work); exit 0 / 3.
 
 use std::collections::BTreeMap;
-use std::io;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -285,12 +284,6 @@ impl RemoteBootstrapError {
     pub fn is_terminal(&self) -> bool {
         BootstrapCode::parse(&self.code).is_some_and(BootstrapCode::is_terminal)
     }
-}
-
-/// An error from reading this PC's own files (the staged server runtimes). A failed ssh spawn is
-/// not one: the caller reads this only from the file it opened.
-pub fn is_local_filesystem_error(error: &io::Error) -> bool {
-    matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory | io::ErrorKind::NotADirectory)
 }
 
 // ---------------------------------------------------------------------------------------------

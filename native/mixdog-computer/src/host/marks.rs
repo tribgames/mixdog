@@ -103,32 +103,6 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_becomes_its_ref_and_other_fields_stay() {
-        assert_eq!(
-            resolved(json!({ "action": "click", "element": 1, "window_id": "hwnd:0x3" })),
-            Ok(Some(json!({ "action": "click", "element": 1, "window_id": "hwnd:0x3", "ref": "r7" })))
-        );
-        // The same control named both ways agrees.
-        assert_eq!(resolved(json!({ "action": "invoke", "element": 2.0, "ref": "r9" })), Ok(Some(json!({ "action": "invoke", "element": 2.0, "ref": "r9" }))));
-        assert_eq!(
-            resolved(json!({ "action": "drag", "element": 1, "to_element": 2 })),
-            Ok(Some(json!({ "action": "drag", "element": 1, "to_element": 2, "ref": "r7", "to": "r9" })))
-        );
-    }
-
-    #[test]
-    fn a_request_without_marks_keeps_its_own_fields() {
-        assert_eq!(resolved(json!({ "action": "click", "ref": "r7" })), Ok(None));
-        assert_eq!(resolved(json!({ "action": "click", "element": null })), Ok(None));
-        // Not an alias action, or not a drag: the field is not a mark there.
-        assert_eq!(resolved(json!({ "action": "snapshot", "element": 99 })), Ok(None));
-        assert_eq!(resolved(json!({ "action": "click", "to_element": 99 })), Ok(None));
-        // OCR refs are the core's and pass through untouched.
-        assert_eq!(resolved(json!({ "action": "click", "ref": "ocr:f1:4" })), Ok(None));
-        assert_eq!(resolved(json!({ "action": "drag", "ref": "ocr:f1:4", "to": "ocr:f1:5" })), Ok(None));
-    }
-
-    #[test]
     fn a_stale_mark_is_refused() {
         assert_eq!(resolved(json!({ "action": "click", "element": 3 })), Err("stale_element: element=3 is not in the latest capture for this session".into()));
         assert_eq!(

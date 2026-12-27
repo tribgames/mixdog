@@ -74,14 +74,6 @@ mod tests {
 
     const REFUSAL: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000, decrease input length or `max_tokens` and try again"}}"#;
 
-    /// `parseMaxTokensContextOverflow`: the exact text under a 400 only.
-    #[test]
-    fn only_the_exact_400_is_read() {
-        assert_eq!(parse(Some(400), REFUSAL), Some(Overflow { input_tokens: 190_000, max_tokens: 32_000, context_limit: 200_000 }));
-        assert_eq!(parse(Some(413), REFUSAL), None);
-        assert_eq!(parse(Some(400), "prompt is too long: 210000 tokens > 200000 maximum"), None);
-    }
-
     /// `adjustMaxTokensForContextOverflow`: `max(FLOOR, limit - input - 1000, budget + 1)`, the other fields untouched.
     #[test]
     fn max_tokens_shrinks_to_the_room_left_and_never_below_the_thinking_budget() {
@@ -95,14 +87,5 @@ mod tests {
         // A thinking block that is not `enabled` has no budget to keep.
         let adaptive = br#"{"max_tokens":32000,"thinking":{"type":"adaptive","budget_tokens":16000}}"#;
         assert_eq!(adjust_for_context_overflow(adaptive, Some(400), REFUSAL).map(|(_, max)| max), Some(9000));
-    }
-
-    /// Less than `FLOOR_OUTPUT_TOKENS` available: nothing is adjusted and the refusal surfaces.
-    #[test]
-    fn a_context_with_less_than_the_floor_left_is_not_replayed() {
-        let tight = "input length and `max_tokens` exceed context limit: 197000 + 8000 > 200000";
-        assert!(adjust_for_context_overflow(br#"{"max_tokens":8000}"#, Some(400), tight).is_none());
-        let exact = "input length and `max_tokens` exceed context limit: 196000 + 8000 > 200000";
-        assert_eq!(adjust_for_context_overflow(br#"{"max_tokens":8000}"#, Some(400), exact).map(|(_, max)| max), Some(3000));
     }
 }

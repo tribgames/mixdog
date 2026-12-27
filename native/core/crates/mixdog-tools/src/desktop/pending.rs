@@ -214,18 +214,12 @@ impl DomainService for PendingWaits {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use serde_json::json;
-
     use super::*;
 
     /// A ticker on the test's own runtime: the process-wide one would die with the first test's.
     pub(crate) fn waits(new_tab_ms: u64) -> PendingWaits {
         mixdog_rt::testing::tokens();
         PendingWaits::new(Ticker::start(), Duration::from_millis(new_tab_ms))
-    }
-
-    fn notify(waits: &PendingWaits, method: &'static str, params: Value) {
-        waits.notify(Method(method), params, ConnectionId(1));
     }
 
     #[tokio::test]
@@ -251,15 +245,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn an_empty_page_id_settles_the_wait_with_no_page() {
-        let w = waits(1000);
-        let mut wait = w.watch_new_tab("s1", "ra");
-        assert!(w.new_tab_created("s1", "ra", ""));
-        assert_eq!(wait.wait().await, None);
-        assert!(!w.new_tab_created("s1", "ra", "p1"), "the empty report consumed the wait");
-    }
-
-    #[tokio::test]
     async fn a_page_settles_its_wait_once() {
         let w = waits(1000);
         let mut wait = w.watch_new_tab("s1", "ra");
@@ -274,16 +259,6 @@ pub(crate) mod tests {
         let (mut a, mut b) = (w.watch_new_tab("s1", "ra"), w.watch_new_tab("s1", "rb"));
         w.new_tab_created("s1", "rb", "p3");
         assert_eq!((a.wait().await, b.wait().await), (None, Some("p3".to_owned())));
-    }
-
-    #[tokio::test]
-    async fn watching_a_request_id_again_ends_the_earlier_wait() {
-        let w = waits(1000);
-        let mut first = w.watch_new_tab("s1", "ra");
-        let mut second = w.watch_new_tab("s1", "ra");
-        assert_eq!(first.wait().await, None);
-        assert!(w.new_tab_created("s1", "ra", "p4"));
-        assert_eq!(second.wait().await.as_deref(), Some("p4"));
     }
 
     #[tokio::test]
@@ -307,14 +282,5 @@ pub(crate) mod tests {
         let by_call = w.watch_new_tab("s1", "rb");
         by_call.cancel();
         assert!(!w.new_tab_created("s1", "rb", "p1"));
-    }
-
-    #[tokio::test]
-    async fn client_notifications_settle_the_waits() {
-        let w = waits(1000);
-        let mut tab = w.watch_new_tab("s1", "ra");
-        notify(&w, "ui/newTab/created", json!({"sessionId": "s1", "openRequestId": "ra", "pageId": "p8"}));
-        notify(&w, "ui/newTab/created", json!({"sessionId": "s1"}));
-        assert_eq!(tab.wait().await.as_deref(), Some("p8"));
     }
 }

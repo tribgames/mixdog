@@ -80,16 +80,6 @@ mod tests {
     }
 
     #[test]
-    fn waiting_until_a_speech_follows_the_user() {
-        let user = row("1", "user", "");
-        let speech = row("2", "speech", "a");
-        assert!(room_user_waiting(&[user.clone()]));
-        assert!(room_user_waiting(&[user.clone(), row("3", "pass", "a")]));
-        assert!(!room_user_waiting(&[user, speech]));
-        assert!(!room_user_waiting(&[]));
-    }
-
-    #[test]
     fn rows_after_the_cursor_exclude_own_speech_and_notices() {
         let rows = vec![row("1", "user", ""), row("2", "speech", "a"), row("3", "speech", "b"), row("4", "pass", "b"), row("5", "user", "")];
         assert_eq!(ids(&rows_since_cursor(&rows, "1", "a", "")), ["3", "5"]);

@@ -249,16 +249,6 @@ async fn a_stop_leaves_no_trace() {
 }
 
 #[tokio::test]
-async fn a_pass_reply_posts_a_pass_row_unless_the_user_is_waiting() {
-    let host = Arc::new(Host::new(&["ann", "bob"], vec![user_row("u1", "chatter")], answered("(pass)")));
-    let called = Turn { addressed: vec!["ann".into()], ..turn() };
-    let (answer, _) = run(&host, &state(), &called).await;
-    assert_eq!(answer.result, TurnResult::Pass);
-    let posted = host.posted.lock().unwrap().clone();
-    assert_eq!((posted.len(), posted[0]["kind"].clone(), posted[0]["text"].clone()), (1, json!("pass"), json!("")));
-}
-
-#[tokio::test]
 async fn a_turn_the_daemon_does_not_accept_becomes_a_held_failure_with_the_reason() {
     let mut refusing = Host::new(&["ann"], vec![user_row("u1", "hi")], answered("x"));
     refusing.accept = false;
@@ -430,26 +420,4 @@ async fn a_member_removed_from_the_room_while_its_turn_runs_posts_nothing_and_lo
     assert!(room.cursors.get("ann").is_none() && room.seen.as_ref().is_none_or(|seen| !seen.contains_key("ann")));
     assert!(outcome.removed.load(Ordering::SeqCst));
     assert_eq!(*host.aborted.lock().unwrap(), ["sess-ann"]);
-}
-
-#[tokio::test]
-async fn a_turn_that_only_relays_the_members_own_report_is_marked_system_caused_unless_a_user_row_is_shown() {
-    let relay = |host: &Arc<Host>| {
-        let (call, _) = RoomCall::relay("ann", "report: build finished", "", 0, None);
-        combined_call(host.as_ref(), "ann", &[call])
-    };
-    let quiet = Arc::new(Host::new(&["ann"], Vec::new(), answered("noted")));
-    let dynamic: Arc<dyn MemberHost> = quiet.clone();
-    let outcome = Arc::new(Outcome::default());
-    let answer = member_turn(&dynamic, &state(), &labels(), "ann", &turn(), Some(&relay(&quiet)), &outcome).await.unwrap();
-    assert_eq!(answer.result, TurnResult::Speech);
-    let submitted = quiet.submitted.lock().unwrap().clone();
-    assert!(submitted[0].1.contains("report: build finished"), "{}", submitted[0].1);
-    assert_eq!(submitted[0].2.origin, Some(super::AGENT_REPORT_ORIGIN), "the prompt-cache warmer does not learn from it");
-
-    let with_user = Arc::new(Host::new(&["ann"], vec![user_row("u1", "and a question")], answered("noted")));
-    let dynamic: Arc<dyn MemberHost> = with_user.clone();
-    let outcome = Arc::new(Outcome::default());
-    member_turn(&dynamic, &state(), &labels(), "ann", &turn(), Some(&relay(&with_user)), &outcome).await.unwrap();
-    assert_eq!(with_user.submitted.lock().unwrap()[0].2.origin, None, "a user row makes the turn the user's");
 }

@@ -408,8 +408,8 @@ const ELEMENTS: Record<Exclude<ElementId, `usage:${string}` | 'usage' | 'context
     ...readout('hit'),
   },
   cost: {
-    name: () => t('Cost'),
-    note: () => t('Cost of this conversation'),
+    name: () => t('API value'),
+    note: () => t('API value of this conversation'),
     mark: <Mark icon={CircleDollarSign} />,
     ...extra(undefined, () => costReadoutItem(usageMoney(3.4)).text),
   },

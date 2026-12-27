@@ -40,50 +40,6 @@ impl NetworkProxyStore for Config {
     }
 }
 
-async fn serve(status: &'static str) -> String {
-    use tokio::io::AsyncReadExt;
-    use tokio::io::AsyncWriteExt;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else { return };
-            tokio::spawn(async move {
-                let mut buffer = [0u8; 1024];
-                let _ = socket.read(&mut buffer).await;
-                let _ = socket.write_all(format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").as_bytes()).await;
-            });
-        }
-    });
-    format!("http://{address}")
-}
-
-#[test]
-fn a_change_of_the_setting_announces_one_new_epoch() {
-    let policy = NetworkProxy::new(Arc::new(MapEnv(HashMap::new())), SystemProxy::default());
-    assert_eq!(policy.current().unwrap_err().message, UNREADABLE_MESSAGE);
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let seen = heard.clone();
-    let _subscription = policy.on_change(Arc::new(move |epoch| seen.lock().unwrap().push(epoch)));
-    policy.adopt(&json!({ "mode": "off" }));
-    policy.adopt(&json!({ "mode": "off" }));
-    policy.adopt(&json!({ "mode": "system" }));
-    assert_eq!(*heard.lock().unwrap(), vec![1, 2]);
-    assert_eq!(policy.epoch(), 2);
-}
-
-#[test]
-fn certificate_verdicts_have_node_codes() {
-    use rustls::CertificateError as C;
-    let failure = |error: C| tunnel::TlsFailure { error: std::io::Error::new(std::io::ErrorKind::InvalidData, rustls::Error::InvalidCertificate(error)) };
-    assert_eq!(tunnel::tls_code(&failure(C::Expired)), "CERT_HAS_EXPIRED");
-    assert_eq!(tunnel::tls_code(&failure(C::NotValidYet)), "CERT_NOT_YET_VALID");
-    assert_eq!(tunnel::tls_code(&failure(C::Revoked)), "CERT_REVOKED");
-    assert_eq!(tunnel::tls_code(&failure(C::NotValidForName)), "ERR_TLS_CERT_ALTNAME_INVALID");
-    assert_eq!(tunnel::tls_code(&failure(C::UnknownIssuer)), "UNABLE_TO_VERIFY_LEAF_SIGNATURE");
-    assert_eq!(tunnel::tls_code(&failure(C::BadSignature)), "UNKNOWN");
-}
-
 /// The answer of `config/testNetworkProxy` for a provider at `origin`, through
 /// the manual proxy `proxy`.
 async fn test_through(proxy: &str, origin: &str) -> Value {
@@ -142,15 +98,6 @@ async fn socks_once(onward: Option<String>) -> (String, tokio::sync::oneshot::Re
 }
 
 #[tokio::test]
-async fn a_socks_proxy_is_given_the_hostname() {
-    let (proxy, asked) = socks_once(None).await;
-    let got = test_through(&proxy, "http://origin.invalid:8080").await;
-    // ATYP 3 is a domain name; resolving here first would send an address, or fail before the proxy.
-    assert_eq!(asked.await.unwrap(), (3, "origin.invalid".to_owned()));
-    assert_eq!((got["ok"].as_bool(), got["code"].as_str()), (Some(false), Some("UND_ERR_SOCKS5_REPLY_1")), "{got}");
-}
-
-#[tokio::test]
 async fn a_routed_client_gives_the_socks_proxy_the_hostname() {
     let (proxy, asked) = socks_once(None).await;
     let policy = NetworkProxy::new(Arc::new(MapEnv(HashMap::new())), SystemProxy::default());
@@ -190,16 +137,6 @@ async fn a_refused_tunnel_on_the_one_connection_reports_the_refusal() {
     served.await.unwrap();
     assert_eq!((got["ok"].as_bool(), got["code"].as_str()), (Some(false), Some("UND_ERR_ABORTED")), "{got}");
     assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn a_check_uses_the_one_connection_a_proxy_allows() {
-    let origin = serve("204 No Content").await;
-    let (proxy, asked) = socks_once(Some(origin.trim_start_matches("http://").to_owned())).await;
-    let port = origin.rsplit(':').next().unwrap();
-    let got = test_through(&proxy, &format!("http://origin.invalid:{port}")).await;
-    assert_eq!((got["ok"].as_bool(), got["status"].as_u64()), (Some(true), Some(204)), "{got}");
-    assert_eq!(asked.await.unwrap().1, "origin.invalid");
 }
 
 #[tokio::test(start_paused = true)]

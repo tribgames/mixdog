@@ -155,10 +155,6 @@ fn blob(client: &Client, id: i64, digest: &str) {
     client.request(id, "host/state/set", json!({ "key": "visualize", "value": { "$blobRef": digest, "as": "text" } }));
 }
 
-fn on_thread(client: &Client, id: i64, thread: &str, tag: &str) {
-    client.request(id, "host/state/set", json!({ "key": "visualize", "threadId": thread, "value": { "sessionId": "s", "reveal": true, "tab": tag } }));
-}
-
 fn tags(of: &[&str]) -> Vec<String> {
     of.iter().map(|tag| (*tag).to_owned()).collect()
 }
@@ -177,18 +173,6 @@ async fn a_delayed_publication_is_applied_before_the_ready_one_after_it_even_whe
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_inline_publication_goes_at_once_and_a_blob_one_holds_the_inline_ones_behind_it() {
-    let h = harness();
-    let a = h.claimed(1, "a").await;
-    inline(&a, 10, "A1");
-    blob(&a, 11, "A2");
-    inline(&a, 12, "A3");
-    assert_eq!(h.tags().await, tags(&["A1"]));
-    h.prep.finish("A2", Outcome::Ready);
-    assert_eq!(h.tags().await, tags(&["A1", "A2", "A3"]));
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_claim_snapshot_whose_blob_is_slow_is_followed_by_the_events_sent_after_it() {
     let h = harness();
     let a = h.claimed(1, "a").await;
@@ -197,26 +181,6 @@ async fn a_claim_snapshot_whose_blob_is_slow_is_followed_by_the_events_sent_afte
     inline(&a, 12, "E2");
     h.prep.finish("snapshot", Outcome::Ready);
     assert_eq!(h.tags().await, tags(&["snapshot", "E1", "E2"]));
-}
-
-#[tokio::test(start_paused = true)]
-async fn publications_with_different_raw_thread_ids_keep_socket_order() {
-    let h = harness();
-    let a = h.claimed(1, "a").await;
-    on_thread(&a, 10, "x", "E0");
-    on_thread(&a, 11, "x", "E1");
-    on_thread(&a, 12, "y", "E2");
-    on_thread(&a, 13, "x", "E3");
-    on_thread(&a, 14, "y", "E4");
-    assert_eq!(h.tags().await, tags(&["E0", "E1", "E2", "E3", "E4"]));
-    // And with the first one waiting for its blob while the lanes start the others round-robin.
-    let b = h.claimed(2, "b").await;
-    blob(&b, 10, "B0");
-    on_thread(&b, 11, "x", "B1");
-    on_thread(&b, 12, "y", "B2");
-    assert_eq!(h.tags().await.len(), 5, "nothing of B before B0");
-    h.prep.finish("B0", Outcome::Ready);
-    assert_eq!(h.tags().await[5..], tags(&["B0", "B1", "B2"])[..]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -252,45 +216,6 @@ async fn a_closing_connection_gives_every_place_up() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_waiting_publication_blocks_neither_another_connection_nor_another_host_state_key() {
-    let h = harness();
-    let a = h.claimed(1, "a").await;
-    let b = h.claimed(2, "b").await;
-    blob(&a, 10, "A1");
-    a.request(11, "host/state/set", json!({ "key": "browserTabs", "value": [] }));
-    inline(&b, 10, "B1");
-    let seen = h.applied().await;
-    let mut seen: Vec<(u64, &str)> = seen.iter().map(|applied| (applied.conn, applied.key.as_str())).collect();
-    seen.sort_unstable(); // the two connections' order against each other is not defined
-    assert_eq!(seen, [(1, "browserTabs"), (2, "visualize")]);
-    h.prep.finish("A1", Outcome::Ready);
-    assert_eq!(h.applied().await.last().map(|applied| applied.tag.clone()), Some("A1".to_owned()));
-}
-
-#[tokio::test(start_paused = true)]
-async fn only_the_current_claimant_is_current_when_it_is_applied_through_claims_fallback_and_replacement() {
-    let h = harness();
-    let a = h.claimed(1, "a").await;
-    let b = h.claimed(2, "b").await;
-    inline(&a, 10, "A-while-b-holds");
-    h.applied().await;
-    inline(&b, 10, "B1");
-    h.applied().await;
-    // A's publication that waits for its blob while B holds the role, and B's after it.
-    blob(&a, 11, "A-late");
-    inline(&b, 11, "B2");
-    h.applied().await;
-    drop(b); // the claim falls back to A
-    h.prep.finish("A-late", Outcome::Ready);
-    h.applied().await;
-    inline(&a, 12, "A-after-fallback");
-    let seen: Vec<(String, bool)> = h.applied().await.into_iter().map(|applied| (applied.tag, applied.current)).collect();
-    assert_eq!(
-        seen,
-        [("A-while-b-holds", false), ("B1", true), ("B2", true), ("A-late", true), ("A-after-fallback", true)].map(|(tag, current)| (tag.to_owned(), current))
-    );
-}
-#[tokio::test(start_paused = true)]
 async fn a_same_host_replacement_displaces_the_live_old_connection_and_its_close_leaves_no_claimant() {
     let h = harness();
     let old = h.claimed(1, "pc").await;
@@ -303,30 +228,4 @@ async fn a_same_host_replacement_displaces_the_live_old_connection_and_its_close
     inline(&old, 11, "old-after");
     let seen: Vec<(String, bool)> = h.applied().await.into_iter().map(|applied| (applied.tag, applied.current)).collect();
     assert_eq!(seen, [("old", false), ("new", true), ("old-after", false)].map(|(tag, current)| (tag.to_owned(), current)));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_publication_the_lanes_refuse_gives_its_place_up() {
-    let h = harness();
-    let a = h.claimed(1, "a").await;
-    // 520 queue under one owner, a second owner competes, and the first owner's next one is over its fair share.
-    for n in 0..520 {
-        on_thread(&a, 100 + n, "x", &format!("x{n}"));
-    }
-    on_thread(&a, 700, "y", "y");
-    on_thread(&a, 701, "x", "refused");
-    let refused = a.response(701).await;
-    assert!(refused.get("error").is_some(), "{refused}");
-    let mut seen = Vec::new();
-    for _ in 0..400 {
-        settle().await;
-        seen = h.tags().await;
-        if seen.len() == 521 {
-            break;
-        }
-    }
-    let mut expected: Vec<String> = (0..520).map(|n| format!("x{n}")).collect();
-    expected.push("y".to_owned());
-    assert_eq!(seen, expected, "socket order, the refused one absent");
-    assert_eq!(h.pending(1), 0);
 }

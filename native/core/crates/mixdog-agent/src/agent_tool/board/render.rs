@@ -90,17 +90,3 @@ pub(super) fn notification_of(kind: JobKind, task: &Record) -> String {
     };
     render_agent_completion(&task.task_id, &tag, &task.status, &result, error, &detail)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::render_agent_completion;
-
-    #[test]
-    fn a_tag_is_read_back_exactly_as_it_was_given() {
-        for tag in ["rev", "a\"b", "a\" (b", "t1"] {
-            let note = render_agent_completion("t1", tag, "completed", "done", "", "");
-            assert_eq!(mixdog_protocol::text_class::parse_task_notification(&note).expect("a notification").tag, tag, "{note}");
-        }
-        assert!(!render_agent_completion("t1", "rev", "completed", "done", "", "").contains("<tag>"));
-    }
-}

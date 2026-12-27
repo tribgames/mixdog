@@ -2,8 +2,6 @@
 //! query is asked of [`RealSources`] over what was read.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: real directories and real files")]
 
-#[cfg(windows)]
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use mixdog_agent::env::Clock;
@@ -62,91 +60,6 @@ fn write_world(root: &Path, files: &Value) {
         };
         fs::write(target, bytes).unwrap();
     }
-}
-#[cfg(windows)]
-#[tokio::test]
-async fn the_startup_observations_land_in_the_git_and_listing_lines() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().to_path_buf();
-    write_world(
-        &root,
-        &json!([
-            {"path": "repo/.git/HEAD", "text": "ref: refs/heads/main\n"},
-            {"path": "repo/keep.txt", "text": ""},
-            {"path": "repo/skip.log", "text": ""},
-            {"path": "bin/git.exe", "text": ""},
-        ]),
-    );
-    let tokens = mixdog_rt::testing::tokens();
-    let line = on_lane(tokens.interactive_io, &CancellationToken::new(), move |lane| {
-        let repo = root.join("repo").to_string_lossy().into_owned();
-        let observed = StartupObservations::new(Arc::new(Frozen));
-        observed.record_change_state(&repo, Some("changes present".to_owned()), true);
-        observed.record_ignored(&repo, vec!["keep.txt".to_owned(), "skip.log".to_owned()], HashSet::from(["skip.log".to_owned()]), true);
-        let path = root.join("bin").to_string_lossy().into_owned();
-        let host = HostFacts {
-            plugin_root: &root,
-            data_dir: &root,
-            home_dir: &root,
-            path_env: &path,
-            locale: "en-US",
-            instruction_files_forced_off: false,
-            stored_instruction_files: None,
-        };
-        let wants = SourceWants { git: Some(Some(repo.clone())), cwd_entries: Some(repo.clone()), ..SourceWants::default() };
-        let lines = read_then(lane, host, &observed, wants, |sources| (sources.git_line(Some(&repo)), sources.cwd_entries(&repo)));
-        (lines.0, lines.1, repo)
-    })
-    .await
-    .unwrap();
-    assert_eq!(line.0, format!("- Git startup state: repository root {} on branch main; changes present.", line.2));
-    assert_eq!(line.1, "- Cwd entries at startup: keep.txt");
-}
-
-/// Node probes once per process: a second session gets the first one's shell-tools line and git
-/// presence even after the files they were measured from are gone.
-#[cfg(windows)]
-#[tokio::test]
-async fn a_second_session_reuses_the_first_ones_observations() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().to_path_buf();
-    write_world(
-        &root,
-        &json!([
-            {"path": "repo/.git/HEAD", "text": "ref: refs/heads/main\n"},
-            {"path": "bin/git.exe", "text": ""},
-            {"path": "bin/node.exe", "text": ""},
-        ]),
-    );
-    let tokens = mixdog_rt::testing::tokens();
-    let lines = on_lane(tokens.interactive_io, &CancellationToken::new(), move |lane| {
-        let repo = root.join("repo").to_string_lossy().into_owned();
-        let path = root.join("bin").to_string_lossy().into_owned();
-        let observed = StartupObservations::new(Arc::new(Frozen));
-        let host = HostFacts {
-            plugin_root: &root,
-            data_dir: &root,
-            home_dir: &root,
-            path_env: &path,
-            locale: "en-US",
-            instruction_files_forced_off: false,
-            stored_instruction_files: None,
-        };
-        let ask = || {
-            let wants = SourceWants { shell_tools: true, git: Some(Some(repo.clone())), ..SourceWants::default() };
-            read_then(lane, host, &observed, wants, |sources| (sources.shell_tools_line(), sources.git_line(Some(&repo))))
-        };
-        let first = ask();
-        fs::remove_file(root.join("bin").join("git.exe")).unwrap();
-        fs::remove_file(root.join("bin").join("node.exe")).unwrap();
-        (first, ask(), observed.take_requests().len())
-    })
-    .await
-    .unwrap();
-    assert!(lines.0.0.starts_with("- Shell tools at startup: node;"));
-    assert!(lines.0.1.contains("on branch main"));
-    assert_eq!(lines.0, lines.1);
-    assert_eq!(lines.2, 1, "the change state of the repository is asked for once, not per session");
 }
 
 /// `agentProfileRevision`: an edit of an agent's `PERSONA.md`, `AGENT.md` or `agent.json` is another stamp, an

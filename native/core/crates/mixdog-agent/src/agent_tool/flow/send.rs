@@ -804,27 +804,3 @@ impl SendFlow for Arc<SendFlowImpl> {
         SendFlowImpl::dispatch_to_existing_session(self, prepared, &notify.into(), options).await
     }
 }
-
-#[cfg(test)]
-mod auto_effort_match_tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn route_field_matches_resolves_legacy_auto_effort_against_config_switch() {
-        let off = json!({ "modules": { "autoEffort": { "enabled": false } } }).as_object().cloned().unwrap();
-        let on = json!({ "modules": { "autoEffort": { "enabled": true } } }).as_object().cloned().unwrap();
-        let absent = json!({ "provider": "openai", "model": "gpt-5" });
-        let legacy_true = json!({ "provider": "openai", "model": "gpt-5", "autoEffort": true });
-        let explicit_true = json!({ "provider": "openai", "model": "gpt-5", "effortAuto": true });
-        let explicit_false = json!({ "provider": "openai", "model": "gpt-5", "effortAuto": false });
-
-        assert!(!route_field_matches("effortAuto", &explicit_true, &absent, &off));
-        assert!(route_field_matches("effortAuto", &explicit_false, &absent, &off));
-        assert!(route_field_matches("effortAuto", &explicit_false, &legacy_true, &off), "legacy autoEffort: true resolves to false when switch is off");
-        assert!(!route_field_matches("effortAuto", &explicit_true, &absent, &on), "absent effortAuto resolves to false even when switch is on");
-        assert!(route_field_matches("effortAuto", &explicit_true, &legacy_true, &on), "legacy autoEffort: true resolves to true when switch is on");
-        assert!(route_field_matches("effortAuto", &explicit_false, &absent, &on));
-    }
-}

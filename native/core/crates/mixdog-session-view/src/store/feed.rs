@@ -1,19 +1,15 @@
-//! What the store hears on the thread feed that the fold does not keep: the runtime notification that asks this UI to open a settings
-//! surface (`notification-router.mjs` `ui-open`, Node's `uiActions`). The fold itself is the reducer's; this wrapper lets the
-//! notification pass to it unchanged and tells the store's subscribers. (The updater's `update-notice` is the app feed's `notice`
-//! section entry `update-ready`: the store reads it there.)
+//! What the store tells its subscribers, and the page the setup tool asks this UI to open (`setup/hostRequest` with `open`), told
+//! as the command that opens it. (The updater's `update-notice` is the app feed's `notice` section entry `update-ready`: the store
+//! reads it there.)
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use mixdog_app_server_client::Json;
 use mixdog_app_server_client::RpcNotification;
-use mixdog_app_server_client::ThreadReducer;
 use tokio::sync::broadcast;
 
 use super::StoreEvent;
-use crate::reducer::SessionReducer;
 
 /// The channel the store's events travel on and the counter of the UI-open requests heard (Node's `uiOpenSeq`).
 pub struct StoreFeed {
@@ -40,48 +36,30 @@ impl StoreFeed {
         self.events.receiver_count() > 0
     }
 
-    /// The thread reducer to connect with: the session fold, observed.
-    pub fn reducer(self: &Arc<Self>) -> Arc<dyn ThreadReducer> {
-        Arc::new(Observing { feed: Arc::clone(self) })
-    }
-
-    /// `notificationPlan` (`notification-plan.mjs`) for the `ui-open` that reaches this UI: its command without its leading slash,
-    /// lower-cased (none is ignored).
-    fn observe(&self, notification: &RpcNotification) {
-        if notification.method != "thread/notification" {
-            return;
-        }
-        let Some(params) = notification.params.as_ref() else { return };
-        let meta = &params["meta"];
-        if meta["kind"] != "ui-open" {
-            return;
-        }
-        let command = meta["command"].as_str().unwrap_or_default().trim().trim_start_matches('/').to_lowercase();
-        if command.is_empty() {
-            return;
+    /// The page a `setup/hostRequest` asks for; `bound` is the session this UI shows. Whether it was told to anyone.
+    pub(super) fn observe(&self, open: &SetupOpen, bound: Option<&str>) -> bool {
+        if bound != Some(open.thread.as_str()) || !self.has_subscribers() {
+            return false;
         }
         let seq = self.ui_open_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        self.emit(StoreEvent::UiOpenRequest { command, seq });
+        self.emit(StoreEvent::UiOpenRequest { id: open.id.clone(), command: open.target.clone(), seq });
+        true
     }
 }
 
-struct Observing {
-    feed: Arc<StoreFeed>,
+/// A page the setup tool asks an app to open for a conversation.
+pub(super) struct SetupOpen {
+    pub(super) id: String,
+    thread: String,
+    target: String,
 }
 
-impl ThreadReducer for Observing {
-    fn initial(&self, snapshot: &Json) -> Json {
-        SessionReducer.initial(snapshot)
-    }
-
-    fn apply(&self, state: &Json, notification: &RpcNotification) -> Json {
-        self.feed.observe(notification);
-        SessionReducer.apply(state, notification)
-    }
-
-    fn apply_in_place(&self, state: &mut Json, notification: &RpcNotification) {
-        self.feed.observe(notification);
-        SessionReducer.apply_in_place(state, notification);
+impl SetupOpen {
+    /// The page `notification` asks for; none for any other notification, a status read included.
+    pub(super) fn of(notification: &RpcNotification) -> Option<Self> {
+        let params = notification.params.as_ref().filter(|_| notification.method == "setup/hostRequest")?;
+        let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+        Some(Self { id: text(&params["id"])?, thread: text(&params["open"]["threadId"])?, target: text(&params["open"]["target"])? })
     }
 }
 
@@ -91,60 +69,25 @@ mod tests {
 
     use super::*;
 
-    fn notification(meta: serde_json::Value, content: &str) -> RpcNotification {
-        serde_json::from_value(json!({ "method": "thread/notification", "params": { "threadId": "t", "content": content, "meta": meta } }))
-            .expect("a notification")
+    fn asked(params: serde_json::Value) -> Option<SetupOpen> {
+        SetupOpen::of(&serde_json::from_value(json!({ "method": "setup/hostRequest", "params": params })).expect("a notification"))
     }
 
-    fn heard(notifications: &[RpcNotification]) -> Vec<StoreEvent> {
+    #[test]
+    fn a_page_to_open_is_told_for_the_session_shown_with_a_rising_seq() {
         let feed = StoreFeed::new(16);
+        let open = |id: &str| asked(json!({ "id": id, "open": { "threadId": "t", "target": "settings" } })).expect("a page");
+        assert!(!feed.observe(&open("r0"), Some("t")), "nobody listens");
         let mut events = feed.subscribe();
-        let reducer = feed.reducer();
-        let state = reducer.initial(&json!({ "thread": { "id": "t" }, "items": [], "state": {} }));
-        for each in notifications {
-            reducer.apply(&state, each);
+        assert!(!feed.observe(&open("r0"), Some("other")));
+        assert!(feed.observe(&open("r1"), Some("t")) && feed.observe(&open("r2"), Some("t")));
+        for (id, seq) in [("r1", 1), ("r2", 2)] {
+            assert_eq!(events.try_recv().unwrap(), StoreEvent::UiOpenRequest { id: id.to_owned(), command: "settings".to_owned(), seq });
         }
-        let mut out = Vec::new();
-        while let Ok(event) = events.try_recv() {
-            out.push(event);
-        }
-        out
     }
 
     #[test]
-    fn a_ui_open_request_is_a_command_without_its_slash_and_a_rising_seq() {
-        let events = heard(&[
-            notification(json!({ "kind": "ui-open", "command": " /Settings " }), "open"),
-            notification(json!({ "kind": "ui-open", "command": "settings" }), "open"),
-            notification(json!({ "kind": "ui-open", "command": "/" }), "open"),
-        ]);
-        assert_eq!(
-            events,
-            vec![StoreEvent::UiOpenRequest { command: "settings".to_owned(), seq: 1 }, StoreEvent::UiOpenRequest { command: "settings".to_owned(), seq: 2 },]
-        );
-    }
-
-    #[test]
-    fn other_notifications_pass_to_the_fold_unheard() {
-        assert!(heard(&[notification(json!({ "kind": "task" }), "done")]).is_empty());
-    }
-
-    #[test]
-    fn observing_apply_in_place_observes_ui_open_and_mutates_state_in_place() {
-        let feed = StoreFeed::new(16);
-        let mut events = feed.subscribe();
-        let reducer = feed.reducer();
-        let mut state = reducer.initial(&json!({ "thread": { "id": "t" }, "items": [], "state": {} }));
-
-        let delta: RpcNotification =
-            serde_json::from_value(json!({ "method": "item/agentMessage/delta", "params": { "itemId": "m1", "delta": "he" } })).expect("delta");
-        let delta2: RpcNotification =
-            serde_json::from_value(json!({ "method": "item/agentMessage/delta", "params": { "itemId": "m1", "delta": "llo" } })).expect("delta2");
-        reducer.apply_in_place(&mut state, &delta);
-        reducer.apply_in_place(&mut state, &delta2);
-        reducer.apply_in_place(&mut state, &notification(json!({ "kind": "ui-open", "command": "/Settings" }), "open"));
-
-        assert_eq!(state["live"]["text"], "hello");
-        assert_eq!(events.try_recv().unwrap(), StoreEvent::UiOpenRequest { command: "settings".to_owned(), seq: 1 });
+    fn a_status_read_asks_for_no_page() {
+        assert!(asked(json!({ "id": "r1" })).is_none());
     }
 }

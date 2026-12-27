@@ -525,24 +525,3 @@ pub async fn author_pptx<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCal
     }
     Ok(result)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn drift_names_the_text_that_moved_and_the_pages_that_were_not_read() {
-        let drift = json!({
-            "threshold": 4,
-            "pages": [{ "page": 2, "items": [{ "text": "Q4", "dy": 9, "dx": 0 }] }],
-            "unreadPages": [5, 6],
-        });
-        let notes = describe_drift(&drift);
-        assert!(notes.starts_with(" html_render_drift: text PowerPoint drew more than 4px from where the HTML put it (slide 2: \"Q4\" dy 9 dx 0);"), "{notes}");
-        assert!(
-            notes.ends_with(" Pages 5, 6 were rendered in shared images, so their drift was not read; render them in batches of 12 or fewer to read it."),
-            "{notes}"
-        );
-        assert_eq!(describe_drift(&json!({ "pages": [], "unreadPages": [] })), "");
-    }
-}

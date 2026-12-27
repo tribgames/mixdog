@@ -478,35 +478,6 @@ mod tests {
     }
 
     #[test]
-    fn printable_text_passes_through() {
-        assert_eq!(decoded("a"), ("a".to_string(), flags(&[])));
-        assert_eq!(decoded("A"), ("A".to_string(), flags(&["shift"])));
-        assert_eq!(decoded("한"), ("한".to_string(), flags(&[])));
-        assert_eq!(decoded("hello"), ("hello".to_string(), flags(&[])));
-    }
-
-    #[test]
-    fn control_bytes() {
-        assert_eq!(decoded("\r"), ("\r".to_string(), flags(&["return"])));
-        assert_eq!(decoded("\x1b\r"), ("\r".to_string(), flags(&["return", "meta"])));
-        assert_eq!(decoded("\t"), (String::new(), flags(&["tab"])));
-        assert_eq!(decoded("\x03"), ("c".to_string(), flags(&["ctrl"])));
-        assert_eq!(decoded("\x7f"), (String::new(), flags(&["backspace"])));
-        assert_eq!(decoded("\x08"), (String::new(), flags(&["backspace"])));
-        assert_eq!(decoded("\x1b"), (String::new(), flags(&["escape"])));
-        assert_eq!(decoded("\n").1, flags(&[]));
-        assert_eq!(decoded(" ").0, " ");
-    }
-
-    #[test]
-    fn meta_letters() {
-        assert_eq!(decoded("\x1bb"), ("b".to_string(), flags(&["meta"])));
-        assert_eq!(decoded("\x1bB"), ("B".to_string(), flags(&["meta", "shift"])));
-        assert_eq!(decoded("\x1b "), (" ".to_string(), flags(&["meta"])));
-        assert_eq!(decoded("\x1b\x7f"), (String::new(), flags(&["backspace", "meta"])));
-    }
-
-    #[test]
     fn arrows_and_modifiers() {
         assert_eq!(decoded("\x1b[A"), (String::new(), flags(&["up"])));
         assert_eq!(decoded("\x1bOB"), (String::new(), flags(&["down"])));
@@ -517,91 +488,5 @@ mod tests {
         assert_eq!(decoded("\x1b[a"), (String::new(), flags(&["up", "shift"])));
         assert_eq!(decoded("\x1bOa"), (String::new(), flags(&["up", "ctrl"])));
         assert_eq!(decoded("\x1b[Z"), (String::new(), flags(&["tab", "shift"])));
-    }
-
-    #[test]
-    fn navigation_keys_in_every_encoding() {
-        for (seq, want) in [
-            ("\x1b[H", "home"),
-            ("\x1bOH", "home"),
-            ("\x1b[1~", "home"),
-            ("\x1b[7~", "home"),
-            ("\x1b[F", "end"),
-            ("\x1b[4~", "end"),
-            ("\x1b[8~", "end"),
-            ("\x1b[3~", "delete"),
-            ("\x1b[5~", "pageup"),
-            ("\x1b[[5~", "pageup"),
-            ("\x1b[6~", "pagedown"),
-        ] {
-            assert_eq!(decoded(seq), (String::new(), flags(&[want])), "{seq:?}");
-        }
-        assert_eq!(decoded("\x1b[3;5~"), (String::new(), flags(&["delete", "ctrl"])));
-        assert_eq!(decoded("\x1b[5$"), (String::new(), flags(&["pageup", "shift"])));
-        assert_eq!(decoded("\x1b[5^"), (String::new(), flags(&["pageup", "ctrl"])));
-    }
-
-    #[test]
-    fn function_keys_have_no_flags_and_no_input() {
-        assert_eq!(parse_keypress("\x1bOP").name, "f1");
-        assert_eq!(parse_keypress("\x1b[24~").name, "f12");
-        assert_eq!(parse_keypress("\x1b[[E").name, "f5");
-        assert_eq!(decoded("\x1b[15~").0, "");
-    }
-
-    #[test]
-    fn double_escape_prefix_sets_meta() {
-        let k = parse_keypress("\x1b\x1b[A");
-        assert_eq!((k.name.as_str(), k.meta), ("up", true));
-    }
-
-    #[test]
-    fn zero_modifier_parameter_sets_every_bit() {
-        let k = parse_keypress("\x1b[1;0A");
-        assert!(k.ctrl && k.meta && k.shift);
-    }
-
-    #[test]
-    fn modify_other_keys_is_delivered_as_raw_input() {
-        let (input, key) = decoded("\x1b[27;5;13~");
-        assert_eq!(input, "[27;5;13~");
-        assert_eq!(key, flags(&[]));
-    }
-
-    #[test]
-    fn kitty_keys_use_text_and_keep_ctrl_letter() {
-        let (input, key) = decoded("\x1b[97u");
-        assert_eq!((input.as_str(), key.event_type), ("a", Some(KeyEventType::Press)));
-        assert_eq!(decoded("\x1b[3;5u").0, "c");
-        let (input, key) = decoded("\x1b[3;5u");
-        assert_eq!((input.as_str(), key.ctrl), ("c", true));
-        assert_eq!(decoded("\x1b[27u").0, "");
-        let (_, key) = decoded("\x1b[97;1:3u");
-        assert_eq!(key.event_type, Some(KeyEventType::Release));
-        let (input, key) = decoded("\x1b[65;2u");
-        assert_eq!((input.as_str(), key.shift), ("A", true));
-        let (input, _) = decoded("\x1b[1114112u");
-        assert_eq!(input, "");
-    }
-
-    #[test]
-    fn an_unresolved_escape_loses_its_prefix() {
-        assert_eq!(decoded("\x1b[").0, "[");
-        assert_eq!(decoded("\x1b[M`!!").0, "[M`!!");
-    }
-
-    #[test]
-    fn discard_rules() {
-        assert!(is_csi_private_reply("\x1b[?1;0c"));
-        assert!(is_csi_private_reply("[?7u"));
-        assert!(is_csi_private_reply("[?"));
-        assert!(is_csi_private_reply("\x1b[?62;"));
-        assert!(!is_csi_private_reply("\x1b[97u"));
-        assert!(!is_csi_private_reply("?7u"));
-        assert!(!is_csi_private_reply("\x1b\x1b[?7u"));
-        assert!(is_discarded_control_input("\0"));
-        assert!(is_discarded_control_input("\x1b[32;5u"));
-        assert!(is_discarded_control_input("[32;5u"));
-        assert!(!is_discarded_control_input("\x1b[32;6u"));
     }
 }

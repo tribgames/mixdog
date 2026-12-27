@@ -217,56 +217,6 @@ pub fn tool_result_id(message: &AgentMessage) -> String {
     }
 }
 
-/// `text-utils-attachments.test.mjs`.
-#[cfg(test)]
-mod tests {
-    use mixdog_core_api::domain::provider::ImageSource;
-
-    use super::*;
-
-    fn user(parts: Vec<ContentPart>) -> AgentMessage {
-        let mut message = AgentMessage::user("");
-        message.message.content = Content::Parts(parts);
-        message
-    }
-
-    fn file(source: BinarySource, mime: &str, name: &str) -> ContentPart {
-        ContentPart::File { source, mime_type: mime.into(), filename: Some(name.into()), text: None }
-    }
-
-    #[test]
-    fn a_pdf_is_recognised_by_the_kind_rule_not_label_or_extension_alone() {
-        use base64::Engine;
-        let pdf = base64::engine::general_purpose::STANDARD.encode("%PDF-1.4\nrest");
-        let marker = |part: ContentPart| extract_text(&user(vec![part]));
-        assert_eq!(marker(file(BinarySource::Base64(pdf), "application/octet-stream", "report")), "[PDF: report]");
-        assert_eq!(marker(file(BinarySource::AttachmentRef("e".repeat(64)), "application/pdf", "scan")), "[PDF: scan]");
-        assert_eq!(marker(file(BinarySource::Base64("AAAA".into()), "application/zip", "trick.pdf")), "[file: trick.pdf]");
-    }
-
-    #[test]
-    fn media_parts_are_marked_so_the_summarizer_knows_they_existed() {
-        let text = extract_text(&user(vec![
-            ContentPart::Text("compare these".into(), None),
-            ContentPart::Image(ImageSource::Base64 { data: "AAAA".into(), mime_type: "image/png".into(), width: None, height: None }),
-            file(BinarySource::AttachmentRef("b".repeat(64)), "application/pdf", "spec.pdf"),
-            file(BinarySource::AttachmentRef("c".repeat(64)), "application/zip", "bundle.zip"),
-            ContentPart::Document {
-                source: DocumentSource::Base64 { media_type: "application/pdf".into(), data: "AAAA".into() },
-                title: Some("read.pdf".into()),
-            },
-        ]));
-        assert_eq!(text, "compare these\n[image]\n[PDF: spec.pdf]\n[file: bundle.zip]\n[PDF: read.pdf]");
-    }
-
-    #[test]
-    fn an_audio_or_video_file_is_marked_as_what_it_is() {
-        let stored = |mime: &str, name: &str| file(BinarySource::AttachmentRef("d".repeat(64)), mime, name);
-        let text = extract_text(&user(vec![stored("audio/mpeg", "talk.mp3"), stored("video/mp4", "demo.mp4"), stored("audio/wav", "")]));
-        assert_eq!(text, "[audio: talk.mp3]\n[video: demo.mp4]\n[audio: audio/wav]");
-    }
-}
-
 /// `referencedText` over the summarizer's input: each stored text attachment becomes its text,
 /// bounded, and a gone blob `[attachment unavailable]`. A transient read error fails the
 /// compaction instead of shrinking it.

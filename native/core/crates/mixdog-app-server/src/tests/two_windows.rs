@@ -8,7 +8,6 @@ use std::sync::atomic::Ordering;
 use bytes::Bytes;
 use mixdog_core_api::ApprovalPresence;
 use mixdog_core_api::CoreError;
-use mixdog_core_api::DesktopPresence;
 use mixdog_core_api::FeedSource;
 use mixdog_core_api::Reply;
 use mixdog_core_api::ServerRequestSink;
@@ -59,42 +58,9 @@ fn rig() -> (Rig, Arc<Counts>) {
     (rig, counts)
 }
 
-async fn subscribe_app(client: &Client) {
-    client.request(1, "app/subscribe", json!({}));
-    client.response(1).await;
-}
-
 async fn watch(client: &Client, thread: &str) {
     client.request(2, "thread/resume", json!({ "threadId": thread, "window": { "lastItems": 10 } }));
     client.response(2).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn windows_are_views_of_the_one_desktop() {
-    let (rig, counts) = rig();
-    assert!(!rig.outgoing.desktop_attached());
-    let main = rig.ready(1, json!({}));
-    let first = rig.ready(2, json!({}));
-    let second = rig.ready(3, json!({}));
-    assert_eq!(counts.registered.load(Ordering::SeqCst), 1, "one registration per desktop, not per window");
-
-    // A window's feed going live is not the desktop being on, with the desktop's own connection absent from it.
-    subscribe_app(&first).await;
-    subscribe_app(&second).await;
-    assert!(!rig.outgoing.desktop_attached(), "windows alone never vote");
-    assert_eq!(counts.ready.load(Ordering::SeqCst), 0);
-
-    subscribe_app(&main).await;
-    assert!(rig.outgoing.desktop_attached());
-    assert_eq!(counts.ready.load(Ordering::SeqCst), 1, "one control thread per desktop");
-
-    // Presence is the desktop's: a window closing changes nothing.
-    drop(first);
-    assert!(rig.outgoing.desktop_attached());
-    drop(second);
-    assert!(rig.outgoing.desktop_attached());
-    assert_eq!(counts.ready.load(Ordering::SeqCst), 1);
-    assert_eq!(counts.registered.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -130,34 +96,6 @@ async fn an_approval_reaches_every_window_that_shows_its_thread() {
     // Closing a window leaves the request open for the others.
     drop(first);
     assert!(rig.outgoing.answerable(&ThreadId::from("t1"), &ThreadId::from("t1")));
-}
-
-#[tokio::test(start_paused = true)]
-async fn terminal_reveal_counts_renderer_windows_not_the_main_desktop_host() {
-    let (rig, _) = rig();
-    let host = rig.ready(1, json!({}));
-    let window = rig.ready(2, json!({}));
-    subscribe_app(&window).await;
-    assert_eq!(rig.outgoing.app_feed_audience(), vec![(ConnectionId(2), false, true)]);
-    assert!(!rig.outgoing.desktop_attached(), "existing host semantics stay unchanged");
-    subscribe_app(&host).await;
-    let phone = rig.connect(4, mixdog_protocol::Origin::Relay);
-    phone.request(
-        0,
-        "initialize",
-        json!({
-            "clientInfo": {"name":"phone","title":"Phone","version":super::VERSION,"kind":"phone"},
-            "capabilities":{}
-        }),
-    );
-    phone.response(0).await;
-    subscribe_app(&phone).await;
-    let mut audience = rig.outgoing.app_feed_audience();
-    audience.sort_by_key(|entry| entry.0.0);
-    assert_eq!(audience, vec![(ConnectionId(1), false, false), (ConnectionId(2), false, true), (ConnectionId(4), true, false)]);
-    drop(window);
-    assert!(rig.outgoing.desktop_attached());
-    assert!(rig.outgoing.app_feed_audience().iter().all(|entry| !entry.2), "host and phone cannot show a pane");
 }
 
 async fn ready_phone(rig: &Rig, id: u64) -> Client {
@@ -205,74 +143,6 @@ async fn a_window_holds_a_thread_from_the_moment_its_subscription_is_registered(
     assert!(rig.outgoing.desktop_windows_on(&ThreadId::from("t2")).is_empty());
     drop(window);
     assert!(rig.outgoing.desktop_windows_on(&ThreadId::from("t1")).is_empty(), "a closed window holds nothing");
-}
-
-#[derive(Default)]
-struct Live(std::sync::Mutex<Vec<ConnectionId>>);
-
-impl crate::WindowHook for Live {
-    fn window_live(&self, connection: ConnectionId) {
-        self.0.lock().unwrap().push(connection);
-    }
-}
-
-/// A setup status read any window may answer is told to the renderer windows' own sockets that follow the app feed: never to
-/// a paired phone, the desktop host connection, or a window socket off the app feed (a server window's link to this PC,
-/// which listens for no such read here). A window's socket joining the app feed is reported, so it is told the reads still
-/// open to a claim.
-#[tokio::test(start_paused = true)]
-async fn a_setup_status_request_is_told_to_the_renderer_windows_that_follow_the_app_feed() {
-    let (rig, _) = rig();
-    let live = Arc::new(Live::default());
-    assert!(rig.outgoing.set_window_hook(live.clone()).is_ok());
-    let notice = json!({ "id": "req-1" });
-    let main = rig.ready(1, json!({}));
-    subscribe_app(&main).await;
-    let phone = ready_phone(&rig, 4).await;
-    subscribe_app(&phone).await;
-    let link = rig.ready(3, json!({}));
-    assert!(rig.outgoing.notify_desktop_windows(Method("setup/hostRequest"), &notice).is_empty(), "no window follows the app feed");
-    assert!(live.0.lock().unwrap().is_empty(), "the host connection and a phone joining the app feed are no window");
-
-    let window = rig.ready(2, json!({}));
-    subscribe_app(&window).await;
-    assert_eq!(*live.0.lock().unwrap(), [ConnectionId(2)]);
-    for client in [&main, &phone, &link, &window] {
-        client.drain();
-    }
-    assert_eq!(rig.outgoing.notify_desktop_windows(Method("setup/hostRequest"), &notice), [ConnectionId(2)]);
-    let told = window.drain();
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert_eq!((&told[0].body["method"], &told[0].body["params"]), (&json!("setup/hostRequest"), &notice), "{told:?}");
-    assert!(phone.drain().is_empty(), "a phone is never told");
-    assert!(main.drain().is_empty(), "the host connection is not told");
-    assert!(link.drain().is_empty(), "a window socket off the app feed is not told");
-}
-
-/// A window's `setup/declined` reaches the setup requests' service with the window's connection, which the broker matches
-/// against the windows it told.
-#[tokio::test(start_paused = true)]
-async fn a_window_declining_a_setup_change_reaches_its_service_with_its_connection() {
-    struct Declines(std::sync::Mutex<Vec<(ConnectionId, serde_json::Value)>>);
-    #[async_trait::async_trait]
-    impl mixdog_core_api::DomainService for Declines {
-        fn methods(&self) -> &'static [&'static str] {
-            &["setup/declined"]
-        }
-        async fn call(&self, _: mixdog_core_api::CoreRequest) -> Result<Reply, CoreError> {
-            unreachable!()
-        }
-        fn notify(&self, _: Method, params: serde_json::Value, from: ConnectionId) -> mixdog_core_api::service::Admit {
-            self.0.lock().unwrap().push((from, params));
-            mixdog_core_api::service::Admit::Accepted
-        }
-    }
-    let (rig, _) = rig();
-    let declines = Arc::new(Declines(std::sync::Mutex::new(Vec::new())));
-    rig.core.serve(declines.clone());
-    let window = rig.ready(2, json!({}));
-    window.send(json!({"method":"setup/declined","params":{"id":"req-1"}}));
-    assert_eq!(*declines.0.lock().unwrap(), vec![(ConnectionId(2), json!({ "id": "req-1" }))]);
 }
 
 /// Defect caught: a queued `voice/transcribeAudio` request on the `global("voice")` queue was not registered

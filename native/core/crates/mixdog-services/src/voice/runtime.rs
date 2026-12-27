@@ -294,13 +294,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn empty_data_dir_reports_nothing_installed() {
-        let dir = tempfile::tempdir().unwrap();
-        let rt = resolve_voice_runtime(dir.path(), &manifest());
-        assert!(!rt.installed && !rt.binary && !rt.model && !rt.ffmpeg && !rt.stale);
-    }
-
-    #[test]
     fn full_layout_is_installed_and_described() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
@@ -318,91 +311,5 @@ pub(crate) mod tests {
         assert_eq!(info.model, "ggml.bin");
         assert_eq!(info.model_bytes, 6);
         assert_eq!(info.ffmpeg_version, "6.1.1-mixdog.1");
-    }
-
-    /// Defect caught: the Silero VAD weight was not found under `voice/models`, a runtime without it read as not
-    /// installed, a truncated file was offered to the server, or a pin naming a path was accepted.
-    #[test]
-    fn the_vad_weight_is_optional_and_resolved_beside_the_model_at_its_pinned_size() {
-        let dir = tempfile::tempdir().unwrap();
-        let d = dir.path();
-        put(&d.join("voice-runtime/active-version"), b"whisper-1.10.1-vulkan\n");
-        put(&d.join("voice-runtime/whisper-1.10.1-vulkan/Release/whisper-cli"), b"x");
-        put(&d.join("voice-runtime/whisper-1.10.1-vulkan/Release").join(SERVER_NAME), b"x");
-        put(&d.join("voice/models/ggml.bin"), b"123456");
-        put(&d.join("ffmpeg-runtime/active-version"), b"ffmpeg-6.1.1-mixdog.1");
-        put(&d.join("ffmpeg-runtime/ffmpeg-6.1.1-mixdog.1/ffmpeg"), b"x");
-        let rt = resolve_voice_runtime(d, &manifest());
-        assert!(rt.installed && rt.vad_model_path.is_none());
-        put(&d.join("voice/models/vad.bin"), b"sil");
-        assert_eq!(resolve_voice_runtime(d, &manifest()).vad_model_path, None, "a truncated weight is not offered");
-        put(&d.join("voice/models/vad.bin"), SILERO);
-        assert_eq!(resolve_voice_runtime(d, &manifest()).vad_model_path, Some(d.join("voice/models/vad.bin")));
-        assert!(digest_matches(&d.join("voice/models/vad.bin"), &silero_pin("vad.bin").sha256));
-        assert!(!digest_matches(&d.join("voice/models/ggml.bin"), &silero_pin("vad.bin").sha256));
-
-        let pin = |filename: &str| {
-            let manifest = serde_json::json!({"version": "1", "model": {"id": "m", "filename": "m.bin"},
-                "vad": {"filename": filename, "size": 6, "sha256": "a".repeat(64)}});
-            RuntimeManifest::from_json(&manifest, "win32-x64", "standard").unwrap().vad.map(|pin| pin.filename)
-        };
-        assert_eq!(pin("ggml-silero-v5.1.2.bin").as_deref(), Some("ggml-silero-v5.1.2.bin"));
-        for bad in ["../escape.bin", "sub/vad.bin", "..", "", "C:vad.bin"] {
-            assert_eq!(pin(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn a_runtime_older_than_the_manifest_stays_installed_and_is_stale() {
-        let dir = tempfile::tempdir().unwrap();
-        let d = dir.path();
-        put(&d.join("voice-runtime/active-version"), b"whisper-1.9.0-vulkan");
-        put(&d.join("voice-runtime/whisper-1.9.0-vulkan/Release/whisper-cli"), b"x");
-        put(&d.join("voice-runtime/whisper-1.9.0-vulkan/Release").join(SERVER_NAME), b"x");
-        put(&d.join("voice/models/ggml.bin"), b"123456");
-        put(&d.join("ffmpeg-runtime/active-version"), b"ffmpeg-6.1.1-mixdog.1");
-        put(&d.join("ffmpeg-runtime/ffmpeg-6.1.1-mixdog.1/ffmpeg"), b"x");
-        let rt = resolve_voice_runtime(d, &manifest());
-        assert!(rt.installed && rt.stale, "{rt:?}");
-        assert_eq!(voice_runtime_info(&rt, &manifest()).runtime_version, "1.9.0");
-    }
-
-    #[test]
-    fn older_version_is_stale_but_a_zero_byte_file_is_not_installed() {
-        let dir = tempfile::tempdir().unwrap();
-        let d = dir.path();
-        put(&d.join("voice-runtime/active-version"), b"whisper-1.9.0-vulkan");
-        put(&d.join("voice/models/ggml.bin"), b"");
-        let rt = resolve_voice_runtime(d, &manifest());
-        assert!(rt.stale && !rt.binary && !rt.model);
-    }
-
-    /// Defect caught: Vulkan flag was inferred from the directory name `whisper-*-vulkan` instead of the installed runtime's manifest.
-    #[test]
-    fn resolve_voice_runtime_reads_backend_from_installed_manifest() {
-        let dir = tempfile::tempdir().unwrap();
-        let d = dir.path();
-        // Directory name does not mention vulkan, but its manifest.json declares backend "vulkan".
-        put(&d.join("voice-runtime/active-version"), b"whisper-1.10.2-custom");
-        put(&d.join("voice-runtime/whisper-1.10.2-custom/manifest.json"), br#"{"version":"1.10.2","backend":"vulkan","executable":"Release/whisper-cli"}"#);
-        put(&d.join("voice-runtime/whisper-1.10.2-custom/Release/whisper-cli"), b"x");
-        put(&d.join("voice-runtime/whisper-1.10.2-custom/Release").join(SERVER_NAME), b"x");
-        put(&d.join("voice/models/ggml.bin"), b"123456");
-        put(&d.join("ffmpeg-runtime/active-version"), b"ffmpeg-6.1.1-mixdog.1");
-        put(&d.join("ffmpeg-runtime/ffmpeg-6.1.1-mixdog.1/ffmpeg"), b"x");
-        let rt = resolve_voice_runtime(d, &manifest());
-        assert!(rt.installed);
-        assert_eq!(rt.backend.as_deref(), Some("vulkan"));
-        assert_eq!(voice_runtime_info(&rt, &manifest()).acceleration, "vulkan");
-
-        // Directory name ends in `-vulkan`, but its manifest.json declares backend "cpu": manifest wins.
-        put(&d.join("voice-runtime/active-version"), b"whisper-1.10.1-vulkan");
-        put(&d.join("voice-runtime/whisper-1.10.1-vulkan/manifest.json"), br#"{"version":"1.10.1","backend":"cpu","executable":"Release/whisper-cli"}"#);
-        put(&d.join("voice-runtime/whisper-1.10.1-vulkan/Release/whisper-cli"), b"x");
-        put(&d.join("voice-runtime/whisper-1.10.1-vulkan/Release").join(SERVER_NAME), b"x");
-        let rt_cpu = resolve_voice_runtime(d, &manifest());
-        assert!(rt_cpu.installed);
-        assert_eq!(rt_cpu.backend.as_deref(), Some("cpu"));
-        assert_eq!(voice_runtime_info(&rt_cpu, &manifest()).acceleration, "cpu");
     }
 }

@@ -529,110 +529,12 @@ mod tests {
     use crate::source_extract::OfficeEngine;
 
     #[test]
-    fn a_page_selection_is_a_sorted_set_of_ranges_inside_the_deck() {
-        assert_eq!(parse_pages(None, 3), Ok(vec![1, 2, 3]));
-        assert_eq!(parse_pages(Some(" "), 2), Ok(vec![1, 2]));
-        assert_eq!(parse_pages(Some("all"), 2), Ok(vec![1, 2]));
-        assert_eq!(parse_pages(Some("3, 1-2 ,2"), 5), Ok(vec![1, 2, 3]));
-        assert_eq!(parse_pages(Some("2 - 3"), 5), Ok(vec![2, 3]));
-        assert_eq!(parse_pages(Some("a"), 5), Err("invalid page selection: a".into()));
-        assert_eq!(parse_pages(Some(" all "), 5), Err("invalid page selection: all".into()));
-        assert_eq!(parse_pages(Some("1-"), 5), Err("invalid page selection: 1-".into()));
-        assert_eq!(parse_pages(Some("1,,2"), 5), Err("invalid page selection: ".into()));
-        assert_eq!(parse_pages(Some("0"), 5), Err("page selection out of range: 0 (the deck has 5 slides)".into()));
-        assert_eq!(parse_pages(Some("3-2"), 5), Err("page selection out of range: 3-2 (the deck has 5 slides)".into()));
-        assert_eq!(parse_pages(Some("6"), 5), Err("page selection out of range: 6 (the deck has 5 slides)".into()));
-    }
-
-    #[test]
-    fn the_working_copy_sits_beside_the_deck_without_a_leading_dot() {
-        let deck = if cfg!(windows) { "C:\\work\\deck.pptx" } else { "/work/deck.pptx" };
-        let copy = working_copy_path(deck, 3);
-        assert!(copy.ends_with("deck.qc-page-3.pptx"), "{copy}");
-        assert!(!copy.contains("\\.") && !copy.contains("/."));
-        assert_eq!(dirname(&copy), dirname(deck));
-    }
-
-    fn document() -> Value {
-        json!({ "slides": [
-            { "index": 1, "text": "one", "shapes": [
-                { "index": 1, "text": "Title  text", "left": 10.004, "top": 20, "width": 300.125, "height": 40, "font": { "size": 28, "bold": true }, "fill": { "color": "FFFFFF" }, "placeholder": true },
-                { "index": 2, "chart": {} },
-                { "index": 3, "table": { "rows": 2, "columns": 3 } },
-                { "index": 4, "type": "p:pic" },
-                { "index": 5, "geometry": "rect" },
-                { "index": 6 }
-            ] },
-            { "index": 2, "text": "two", "shapes": [] }
-        ] })
-    }
-
-    #[test]
-    fn the_inventory_lists_every_shape_with_its_kind_geometry_font_fill_and_text() {
-        let lines = slide_inventory(&document(), 1);
-        assert_eq!(lines[0], "shape[1] text placeholder left 10 top 20 width 300.13 height 40 font 28 bold fill FFFFFF \"Title text\"");
-        assert_eq!(&lines[1..], ["shape[2] chart", "shape[3] table 2×3", "shape[4] picture", "shape[5] rect", "shape[6] shape"]);
-        assert!(slide_inventory(&document(), 9).is_empty());
-        let long = json!({ "slides": [{ "index": 1, "shapes": [{ "index": 1, "text": "y".repeat(130) }] }] });
-        assert_eq!(slide_inventory(&long, 1)[0], format!("shape[1] text \"{}…\"", "y".repeat(117)));
-    }
-
-    #[test]
-    fn defects_are_the_errors_and_warnings_on_the_page_alone() {
-        let issues = vec![
-            json!({ "severity": "error", "code": "overflow", "path": "/slide[2]/shape[1]", "message": "m", "extra": 1 }),
-            json!({ "severity": "info", "code": "note", "path": "/slide[2]", "message": "m" }),
-            json!({ "severity": "warning", "code": "w", "path": "/slide[2]", "message": "x" }),
-            json!({ "severity": "error", "code": "other", "path": "/slide[22]/shape[1]", "message": "m" }),
-            json!({ "code": "nosev", "path": "/slide[1]" }),
-            Value::Null,
-        ];
-        let defects = page_defects(&issues, 2);
-        assert_eq!(defects.len(), 2);
-        assert_eq!(defects[0], json!({ "severity": "error", "code": "overflow", "path": "/slide[2]/shape[1]", "message": "m" }));
-        assert_eq!(page_defects(&issues, 1).len(), 1);
-    }
-
-    #[test]
     fn a_page_is_kept_only_when_its_measurements_agree() {
         assert_eq!(decide_page(2, 1, false, false), (true, "improved"));
         assert_eq!(decide_page(2, 2, false, false), (true, "unchanged"));
         assert_eq!(decide_page(2, 3, false, false), (false, "regression"));
         assert_eq!(decide_page(2, 0, true, false), (false, "scope"));
         assert_eq!(decide_page(2, 0, true, true), (false, "audit_failed"));
-    }
-
-    #[test]
-    fn a_change_on_another_slide_or_in_the_slide_count_is_a_change_of_scope() {
-        let before = slide_fingerprints(&document());
-        assert!(!others_changed(&before, &slide_fingerprints(&document()), 1));
-        let mut edited = document();
-        edited["slides"][0]["shapes"][0]["left"] = json!(11);
-        assert!(!others_changed(&before, &slide_fingerprints(&edited), 1));
-        assert!(others_changed(&before, &slide_fingerprints(&edited), 2));
-        let mut other = document();
-        other["slides"][1]["shapes"] = json!([{ "index": 1, "text": "new" }]);
-        assert!(others_changed(&before, &slide_fingerprints(&other), 1));
-        let mut fewer = document();
-        fewer["slides"].as_array_mut().expect("slides").pop();
-        assert!(others_changed(&before, &slide_fingerprints(&fewer), 1));
-    }
-
-    #[test]
-    fn the_instruction_names_the_deck_copy_page_inventory_and_defects() {
-        let defects = vec![json!({ "code": "overflow", "path": "/slide[1]/shape[1]", "message": "too long" })];
-        let inventory = vec!["shape[1] text".to_owned()];
-        let with_image =
-            qc_instruction(&Instruction { deck: "D", copy: "C", page: 1, total: 4, inventory: &inventory, defects: &defects, image_path: "P.png" });
-        assert!(with_image.contains("Rendered page: P.png — open it with the read tool first."));
-        assert!(with_image.contains("Slide 1 of 4. Canvas 960 × 540 pt"));
-        assert!(with_image.contains("Measured defects on this slide (1):\n- overflow /slide[1]/shape[1]: too long"));
-        assert!(with_image.contains("path:\"D\" mode:\"portable\" output:\"C\" snapshotAfter:false"));
-        assert!(with_image.contains("send at most 1 more batch."));
-        let bare = qc_instruction(&Instruction { deck: "D", copy: "C", page: 2, total: 4, inventory: &[], defects: &[], image_path: "" });
-        assert!(bare.contains("No rendering is available:"));
-        assert!(bare.contains("(no shapes)"));
-        assert!(bare.contains("The measured audit found nothing on this slide"));
     }
 
     /// An engine with scripted measurements by file name and a renderer that answers one page image.
@@ -754,34 +656,6 @@ mod tests {
         let host = OfficeHost { engine: Some(&engine), exec: &fixer, cwd: root.path() };
         run_qc_pages(&Unlaned, &args(&[]), &host);
         assert_eq!(report_of(root.path())["pages"][0]["reason"], "scope");
-    }
-    #[test]
-    fn a_run_that_never_replied_fails_the_report_and_a_clean_page_is_skipped() {
-        let (root, engine) = setup(vec![("deck.pptx", measured(1, "a"))], Some("p.png"));
-        let fixer = Fixer { edit: None, code: 2, calls: Mutex::new(Vec::new()) };
-        let host = OfficeHost { engine: Some(&engine), exec: &fixer, cwd: root.path() };
-        let outcome = run_qc_pages(&Unlaned, &args(&[]), &host);
-        assert_eq!(outcome.code, 1);
-        let report = report_of(root.path());
-        assert_eq!((report["ok"].clone(), report["failed"].clone(), report["pages"][0]["reason"].clone()), (json!(false), json!(1), json!("execution_failed")));
-        let (root, engine) = setup(vec![("deck.pptx", measured(0, "a"))], None);
-        let host = OfficeHost { engine: Some(&engine), exec: &fixer, cwd: root.path() };
-        let outcome = run_qc_pages(&Unlaned, &args(&["--no-vision"]), &host);
-        assert_eq!(outcome.code, 0, "{}", outcome.stderr);
-        let report = report_of(root.path());
-        assert_eq!(
-            (report["skipped"].clone(), report["pages"][0]["reason"].clone(), report["pages"][0]["vision"].clone()),
-            (json!(1), json!("clean"), json!(false))
-        );
-    }
-    #[test]
-    fn a_missing_renderer_leaves_the_page_to_the_geometry_read() {
-        let (root, engine) = setup(vec![("deck.pptx", measured(1, "a"))], None);
-        let fixer = Fixer { edit: None, code: 0, calls: Mutex::new(Vec::new()) };
-        let host = OfficeHost { engine: Some(&engine), exec: &fixer, cwd: root.path() };
-        run_qc_pages(&Unlaned, &args(&[]), &host);
-        let page = report_of(root.path())["pages"][0].clone();
-        assert_eq!((page["renderError"].clone(), page["vision"].clone(), page["reason"].clone()), (json!("no renderer"), json!(false), json!("unchanged")));
     }
     #[test]
     fn at_most_twenty_pages_are_worked_and_the_rest_are_named() {

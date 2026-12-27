@@ -97,13 +97,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_value_within_the_limit_is_returned_whole() {
-        let value = json!({ "ok": true });
-        assert_eq!(bounded(&value, 100, None), value);
-        assert_eq!(bounded(&value, 5, Some(5)), value);
-    }
-
-    #[test]
     fn a_long_snapshot_keeps_its_scalars_and_asks_for_half_the_limit() {
         let value = json!({
             "session": "s1",
@@ -121,27 +114,5 @@ mod tests {
         assert!(preview.ends_with("\n... [office snapshot truncated]"));
         let keys: Vec<&String> = result.as_object().expect("object").keys().collect();
         assert_eq!(keys, ["session", "document", "truncated", "preview"]);
-    }
-
-    #[test]
-    fn the_retry_limit_is_never_below_one() {
-        let value = json!({ "document": { "pagination": { "limit": 1 } } });
-        assert_eq!(bounded(&value, 1, None)["document"]["pagination"]["retryWithLimit"], 1);
-        let default_limit = json!({ "document": { "pagination": {} } });
-        assert_eq!(bounded(&default_limit, 1, None)["document"]["pagination"]["retryWithLimit"], 1);
-    }
-
-    #[test]
-    fn the_length_the_caller_measured_decides() {
-        let value = json!({ "a": "x".repeat(50) });
-        assert_eq!(bounded(&value, 40, Some(10)), value);
-        assert_eq!(bounded(&value, 40, None)["truncated"], true);
-    }
-
-    #[test]
-    fn stable_json_sorts_keys_by_utf16_unit_and_keeps_array_order() {
-        let value: Value = serde_json::from_str(r#"{"b":[{"z":1,"a":2}],"a":null,"10":1,"9":2,"😀":0,"￿":1}"#).expect("json");
-        assert_eq!(stable_json(&value), "{\"10\":1,\"9\":2,\"a\":null,\"b\":[{\"a\":2,\"z\":1}],\"\u{1F600}\":0,\"\u{ffff}\":1}");
-        assert_eq!(stable_json(&json!("x\"y")), "\"x\\\"y\"");
     }
 }

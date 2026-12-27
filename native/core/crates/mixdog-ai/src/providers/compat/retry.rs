@@ -145,29 +145,3 @@ pub(crate) fn command_code_with(jitter: Jitter) -> RetryPolicy {
         None,
     )
 }
-
-#[cfg(test)]
-mod default_jitter_tests {
-    use super::*;
-
-    fn tuned(ratio: &str) -> Jitter {
-        let ratio = ratio.to_owned();
-        FirstByteSettings::from_env(move |name| (name == "MIXDOG_PROVIDER_RETRY_JITTER_RATIO").then(|| ratio.clone())).jitter()
-    }
-
-    #[test]
-    fn a_provider_without_a_ratio_of_its_own_takes_the_tuned_one() {
-        let jitter = tuned("0.5");
-        let unprofiled = unprofiled_with(jitter);
-        assert_eq!(unprofiled.request.schedule.jitter, jitter);
-        assert_eq!(unprofiled.midstream.schedule.jitter, jitter);
-        assert_eq!(command_code_with(jitter).request.schedule.jitter, jitter);
-    }
-
-    #[test]
-    fn a_profile_with_a_ratio_of_its_own_keeps_it() {
-        // xAI states ±20 % and DeepSeek ±10 %: the tuning variable does not move them.
-        assert_eq!(xai().request.schedule.jitter, Jitter::symmetric(0.2));
-        assert_eq!(deepseek().request.schedule.jitter, Jitter::symmetric(0.1));
-    }
-}

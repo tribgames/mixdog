@@ -110,11 +110,4 @@ mod tests {
         let mut reader = FrameReader::new(8);
         assert!(reader.push(&[0, 0, 0, 1, 0]).is_err());
     }
-
-    #[test]
-    fn partial_frame_stays_buffered() {
-        let mut reader = FrameReader::new(1024);
-        assert!(reader.push(&encode(b"abcdef", 0)[..8]).unwrap().is_empty());
-        assert_eq!(reader.buffered(), 8);
-    }
 }

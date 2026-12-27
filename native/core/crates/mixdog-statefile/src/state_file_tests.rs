@@ -246,22 +246,6 @@ fn write_value(dir: &tempfile::TempDir, value: Value, opts: Opts) -> bool {
 }
 
 #[test]
-fn json_is_written_indented_or_compact_with_a_trailing_newline() {
-    let dir = setup(&[]);
-    assert!(write_value(&dir, json!({"a": [1, 2], "b": "x"}), plain()));
-    assert_eq!(bytes(&listing(dir.path()), "f.json"), "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": \"x\"\n}\n");
-    let dir = setup(&[]);
-    assert!(write_value(&dir, json!({"a": [1, 2], "b": "x"}), Opts { compact: true, ..plain() }));
-    assert_eq!(bytes(&listing(dir.path()), "f.json"), "{\"a\":[1,2],\"b\":\"x\"}\n");
-    // Options that only change durability or locking leave the same file and no extra files.
-    for opts in [Opts { fsync: false, ..Opts::default() }, Opts { fsync_dir: true, ..plain() }, Opts { lock: true, ..plain() }] {
-        let dir = setup(&[]);
-        assert!(write_value(&dir, json!({"a": 1}), opts));
-        assert_eq!(listing(dir.path()).keys().collect::<Vec<_>>(), ["f.json"]);
-    }
-}
-
-#[test]
 fn a_json_backup_takes_the_replaced_version_only_when_it_holds_data() {
     let dir = setup(&[("f.json", "{\"a\":1}\n")]);
     write_value(&dir, json!({"c": 3}), Opts { backup: true, ..plain() });

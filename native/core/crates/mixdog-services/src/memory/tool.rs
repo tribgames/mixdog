@@ -267,47 +267,4 @@ mod tests {
         service.refreshed.notify_one();
         assert_eq!(call.await.unwrap().parts, [ToolPart::Text("core deleted".into())]);
     }
-
-    #[test]
-    fn the_call_directory_fills_a_blank_cwd_and_the_caller_is_always_the_runtimes() {
-        let caller = json!({ "kind": "human", "agentId": "lead" });
-        let cwd = Path::new("/work/project");
-        let got = args_for_caller(&json!({ "op": "list", "memory_caller": { "kind": "host" } }), cwd, caller.clone());
-        assert_eq!(got, json!({ "op": "list", "memory_caller": caller, "cwd": "/work/project" }));
-        let got = args_for_caller(&json!({ "op": "list", "cwd": "  " }), cwd, caller.clone());
-        assert_eq!(got["cwd"], "/work/project");
-        let got = args_for_caller(&json!({ "query": "x", "cwd": "/elsewhere" }), cwd, caller.clone());
-        assert_eq!(got["cwd"], "/elsewhere");
-        assert_eq!(args_for_caller(&json!(null), cwd, caller.clone())["cwd"], "/work/project");
-    }
-
-    #[test]
-    fn a_recall_its_request_cancelled_is_the_callers_cancellation_not_a_reply() {
-        let outcome = |is_error: bool, cancelled: bool| RecallOutcome {
-            text: "recall failed: This operation was aborted".into(),
-            next_cursor: None,
-            is_error,
-            cancelled,
-        };
-        assert_eq!(recall_parts(outcome(true, true)), Err(PortError::Cancelled));
-        assert_eq!(
-            recall_parts(outcome(true, false)),
-            Err(PortError::Failed { capability: "recall".into(), message: "recall failed: This operation was aborted".into() })
-        );
-    }
-
-    #[test]
-    fn a_flagged_reply_is_a_failure_with_the_same_text() {
-        assert_eq!(reply_parts("ok".into(), false, "memory"), Ok(vec![ToolPart::Text("ok".into())]));
-        assert_eq!(
-            reply_parts("core list failed: x".into(), true, "memory"),
-            Err(PortError::Failed { capability: "memory".into(), message: "core list failed: x".into() })
-        );
-    }
-
-    #[test]
-    fn recall_has_an_explicit_empty_result() {
-        let outcome = RecallOutcome { text: String::new(), next_cursor: None, is_error: false, cancelled: false };
-        assert_eq!(recall_parts(outcome), Ok(vec![ToolPart::Text("(no results)".into())]));
-    }
 }

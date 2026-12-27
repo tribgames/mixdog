@@ -216,7 +216,7 @@ impl SlashHost for AppState {
         self.btw = btw;
     }
 
-    fn run_doctor(&mut self) -> Result<(), String> {
+    fn run_doctor(&mut self) -> Result<bool, String> {
         crate::panels::doctor::run_doctor(self)
     }
 

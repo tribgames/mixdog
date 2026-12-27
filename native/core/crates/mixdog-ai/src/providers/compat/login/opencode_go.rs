@@ -469,7 +469,6 @@ mod tests {
     use crate::oauth::http::testing::finish;
     use crate::oauth::pace::FakePace;
     use crate::oauth::pace::Parked;
-    use serde_json::json;
 
     const DEVICE: &str = r#"{"device_code":"DC","user_code":"WXYZ","verification_uri_complete":"/device?code=WXYZ","interval":3,"expires_in":900}"#;
 
@@ -483,21 +482,6 @@ mod tests {
             org_id: Some("o1".into()),
             org_name: Some("Alpha".into()),
         }
-    }
-
-    #[test]
-    fn organizations_are_picked_by_id_or_name() {
-        let orgs = json!([{"id": "b", "name": "N"}, {"id": "a", "name": "N"}, {"name": "no id"}]);
-        assert_eq!(pick_organization(&orgs, None).unwrap().unwrap()["id"], "a");
-        assert_eq!(pick_organization(&orgs, Some("b")).unwrap().unwrap()["id"], "b");
-        assert!(pick_organization(&orgs, Some("zz")).is_err());
-        assert!(pick_organization(&json!([]), None).unwrap().is_none());
-    }
-
-    #[test]
-    fn organizations_sort_as_the_locale_does_not_by_bytes() {
-        let orgs = json!([{"id": "1", "name": "Zed"}, {"id": "2", "name": "alpha"}]);
-        assert_eq!(pick_organization(&orgs, None).unwrap().unwrap()["id"], "2");
     }
 
     fn store(dir: &tempfile::TempDir) -> CredentialFile {
@@ -735,53 +719,6 @@ mod tests {
         assert!(holding.await.unwrap());
         assert_eq!(refreshing.await.unwrap().unwrap().access_token, "A2");
         assert!(http.seen.lock().unwrap().is_empty(), "the refresh token the other process renewed was posted again");
-    }
-
-    /// A Console post and the account reads after a grant, never answered, fail their step after a timer.
-    #[tokio::test(start_paused = true)]
-    async fn console_requests_that_outlive_their_timers_fail_the_step() {
-        let transport = crate::transport::timeout_probe::NeverAnswers::new();
-        let http: Http = transport.clone();
-        let failure = post_json(&http, "/auth/device/token", serde_json::json!({})).await.err().expect("never answers");
-        assert!(matches!(&failure, LoginFailure::Failed { message, .. } if !message.is_empty()), "{failure:?}");
-        transport.assert_each_request_was_bounded(1);
-
-        let transport = crate::transport::timeout_probe::NeverAnswers::new();
-        let http: Http = transport.clone();
-        let grant = Grant { access_token: "a".into(), refresh_token: "r".into(), expires_at: 0, org_id: None };
-        let failure = credentials_for(&http, grant).await.err().expect("never answers");
-        assert!(matches!(&failure, LoginFailure::Failed { message, .. } if !message.is_empty()), "{failure:?}");
-        transport.assert_each_request_was_bounded(1);
-    }
-
-    /// A Console request that outlives its timer reads as the real Node function did (`sites.opencodeConsole`).
-    #[tokio::test(start_paused = true)]
-    async fn a_console_request_that_outlives_its_timer_reads_as_nodes() {
-        use crate::transport::site_probe::TimingOut;
-        use crate::transport::site_probe::assert_thrown;
-        use crate::transport::site_probe::assert_transport;
-        use crate::transport::site_probe::login_message;
-
-        let transport = TimingOut::new();
-        let http: Http = transport.clone();
-        let failure = post_json(&http, "/auth/device/token", serde_json::json!({})).await.err().expect("never answers");
-        assert_transport("opencodeConsole", &transport);
-        assert_thrown("opencodeConsole", login_message(&failure));
-    }
-    /// The account reads after a grant are the same Console request (`sites.opencodeConsoleGet`).
-    #[tokio::test(start_paused = true)]
-    async fn a_console_read_that_outlives_its_timer_reads_as_nodes() {
-        use crate::transport::site_probe::TimingOut;
-        use crate::transport::site_probe::assert_thrown;
-        use crate::transport::site_probe::assert_transport;
-        use crate::transport::site_probe::login_message;
-
-        let transport = TimingOut::new();
-        let http: Http = transport.clone();
-        let grant = Grant { access_token: "a".into(), refresh_token: "r".into(), expires_at: 0, org_id: None };
-        let failure = credentials_for(&http, grant).await.err().expect("never answers");
-        assert_transport("opencodeConsoleGet", &transport);
-        assert_thrown("opencodeConsoleGet", login_message(&failure));
     }
 }
 

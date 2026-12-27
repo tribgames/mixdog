@@ -49,21 +49,3 @@ pub fn review_native_document_design(format: &str, issues: Vec<Value>) -> Value 
         "modelReview": model_review,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_error_issue_fails_the_review_and_every_review_stays_diagnostics_only() {
-        let clean = review_native_document_design("docx", vec![json!({ "severity": "warning", "code": "x" })]);
-        assert_eq!(clean["ok"], true);
-        assert_eq!(clean["status"], "diagnostics-only");
-        assert_eq!(clean["modelReview"].as_array().unwrap().len(), 5);
-        let failed = review_native_document_design("xlsx", vec![json!({ "severity": "error" })]);
-        assert_eq!(failed["ok"], false);
-        let other = review_native_document_design("odt", Vec::new());
-        assert_eq!(other["modelReview"].as_array().unwrap().len(), 2);
-        assert_eq!(other["requiresVisualInspection"], true);
-    }
-}

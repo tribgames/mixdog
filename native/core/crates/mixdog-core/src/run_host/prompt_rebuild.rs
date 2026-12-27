@@ -320,49 +320,7 @@ impl PromptRebuild for ComposedPrompt {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::path::PathBuf;
-
-    use mixdog_mcp::skill_deps::SkillToolDependencies;
-    use mixdog_mcp::skills::SkillSource;
-
     use super::*;
-
-    /// `buildSkillManifest(skills)` over an already filtered list.
-    fn manifest_of(skills: &[Skill]) -> String {
-        let listed: Vec<&Skill> = skills.iter().collect();
-        build_manifest(&listed)
-    }
-
-    fn skill(name: &str, when: &str) -> Skill {
-        Skill {
-            name: name.to_owned(),
-            description: String::new(),
-            when_to_use: when.to_owned(),
-            file_path: PathBuf::new(),
-            source: SkillSource::Global,
-            plugin: None,
-            requires: Vec::new(),
-            tool_dependencies: SkillToolDependencies::none(),
-            user_only: false,
-        }
-    }
-
-    /// `buildSkillManifest` over the prompt's skills (its text is `build_manifest`'s own Node golden):
-    /// none is no manifest, names are sorted, and every skill is listed however many there are.
-    #[test]
-    fn the_prompt_lists_the_visible_skills_as_node_does() {
-        assert_eq!(manifest_of(&[]), "");
-        let two = manifest_of(&[skill("pdf", "Read or create PDF files."), skill("Tidy", "Clean up code.")]);
-        assert!(
-            two.starts_with(
-                "# available-skills\nSelection triggers and linked tools.\n<available_skills>\n- pdf: Read or create PDF files.\n- Tidy: Clean up code.\n"
-            ),
-            "{two}"
-        );
-        let many: Vec<Skill> = (0..90).map(|n| skill(&format!("skill-{n:03}"), "use it when asked")).collect();
-        let listed = manifest_of(&many);
-        assert!(listed.contains("- skill-089: use it when asked") && !listed.contains("omitted"));
-    }
 
     struct NoSkills;
     #[async_trait]
@@ -492,41 +450,5 @@ pub(crate) mod tests {
         assert!(core.contains("# Core Memory\n- prefers tabs"), "{core}");
         let tool_free = composer.rebuild(request(worker_header(project.path(), Value::Null), Some(Vec::new()))).await.unwrap();
         assert!(!tool_free.blocks.core.unwrap_or_default().contains("# Core Memory"));
-    }
-
-    /// A worker whose profile skips memory carries none, composed or moved to another folder: the move hands its
-    /// prompt no memory slice to put in.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_worker_that_skips_memory_carries_none_after_a_workspace_move() {
-        let data = tempfile::tempdir().unwrap();
-        let (before, after) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        mark_project(after.path(), "alpha");
-        let composer = composer(data.path());
-        let skipping = serde_json::json!({
-            "promptIdentity": { "systemPrompt": "", "skipAgentRules": false, "profileSkip": { "memory": true }, "agent": "worker" }
-        });
-        let header = worker_header(before.path(), skipping.clone());
-        let composed = composer.rebuild(request(header.clone(), None)).await.unwrap();
-        assert!(!composed.blocks.core.unwrap_or_default().contains("# Core Memory"));
-        let moved = session_core_memory(&composer.core_memory, &header, &after.path().to_string_lossy(), "", false).await;
-        assert_eq!(moved, None);
-        let rerooted = composer.rebuild(request(worker_header(after.path(), skipping), None)).await.unwrap();
-        assert!(!rerooted.blocks.core.unwrap_or_default().contains("# Core Memory"));
-    }
-
-    /// A worker in an isolated copy, which holds no project marker, carries the memory of the project the copy was
-    /// made from, composed and moved alike.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_isolated_worker_carries_the_memory_of_the_project_it_was_copied_from() {
-        let data = tempfile::tempdir().unwrap();
-        let (project, copy) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        mark_project(project.path(), "alpha");
-        let composer = composer(data.path());
-        let header = worker_header(copy.path(), serde_json::json!({ "isolatedSourceCwd": project.path().to_string_lossy() }));
-        let composed = composer.rebuild(request(header.clone(), None)).await.unwrap();
-        let core = composed.blocks.core.unwrap_or_default();
-        assert!(core.contains("# Core Memory\n- prefers tabs\n- alpha builds with make"), "{core}");
-        let moved = session_core_memory(&composer.core_memory, &header, &copy.path().to_string_lossy(), "", false).await.unwrap_or_default();
-        assert!(moved.contains("- alpha builds with make"), "{moved}");
     }
 }

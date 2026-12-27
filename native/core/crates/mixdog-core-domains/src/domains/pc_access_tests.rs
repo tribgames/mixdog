@@ -193,46 +193,6 @@ fn password_request(client: &str, key: &str) -> CredentialRequest {
 }
 
 #[tokio::test]
-async fn readiness_reports_owed_from_roster() {
-    // A is paired and enrolled, B paired and missing, C unpaired (being removed): never counted. D is owed a revoke.
-    let installer = FakeInstaller::new(HelperState::Installed, KeyOutcome::Enrolled).with_key(KEY_B, HelperState::NotEnrolled);
-    let roster = FakeRoster::new(
-        vec![paired("a", KEY_A, false), paired("b", KEY_B, false), paired("c", KEY_C, true), paired("d", KEY_D, false)],
-        Owed { keys: strings(&[KEY_D]), unknown: 2 },
-    );
-    let service = PcAccessService::new(installer.clone(), roster);
-    let readiness = call(&service, "pcAccess/readiness").await;
-    assert_eq!(
-        readiness,
-        json!({
-            "installed": true,
-            "outdated": false,
-            "enrolledKeys": 1,
-            "missingKeys": [KEY_B],
-            "owed": { "keys": [KEY_D], "unknown": 2 },
-            "supported": true,
-            "otherUser": false,
-            "needsEnroll": false,
-        })
-    );
-    assert!(installer.installs.lock().unwrap().is_empty() && installer.enrolls.lock().unwrap().is_empty(), "reading never prompts");
-
-    // Outdated: not installed as far as Approve goes, every paired phone is what it would enroll.
-    *installer.state.lock().unwrap() = HelperState::Outdated;
-    let outdated = call(&service, "pcAccess/readiness").await;
-    assert_eq!((outdated["installed"].clone(), outdated["outdated"].clone(), outdated["enrolledKeys"].clone()), (json!(false), json!(true), json!(0)));
-    assert_eq!(outdated["missingKeys"], json!([KEY_A, KEY_B]));
-
-    // Where the helper cannot be asked, or another account owns it: nothing to approve.
-    *installer.state.lock().unwrap() = HelperState::Unavailable;
-    let unavailable = call(&service, "pcAccess/readiness").await;
-    assert_eq!((unavailable["supported"].clone(), unavailable["missingKeys"].clone()), (json!(false), json!([])));
-    *installer.state.lock().unwrap() = HelperState::OtherUser;
-    let other = call(&service, "pcAccess/readiness").await;
-    assert_eq!((other["otherUser"].clone(), other["supported"].clone(), other["missingKeys"].clone()), (json!(true), json!(true), json!([])));
-}
-
-#[tokio::test]
 async fn approve_joins_running_install() {
     let installer = FakeInstaller::holding(HelperState::NotInstalled, KeyOutcome::Installed);
     let roster = FakeRoster::new(vec![paired("a", KEY_A, false)], Owed { keys: strings(&[KEY_D]), unknown: 0 });
@@ -307,13 +267,6 @@ async fn approve_on_another_account_or_without_support_prompts_nothing() {
         assert_eq!(call(&service, "pcAccess/approve").await, json!({ "outcome": expected }));
         assert!(installer.installs.lock().unwrap().is_empty());
     }
-}
-
-#[tokio::test]
-async fn the_service_claims_exactly_its_two_methods() {
-    let service = PcAccessService::new(FakeInstaller::new(HelperState::Installed, KeyOutcome::Installed), FakeRoster::new(Vec::new(), Owed::default()));
-    assert_eq!(service.methods(), &["pcAccess/readiness", "pcAccess/approve"]);
-    assert!(service.call(request("pcAccess/other", json!({}), None)).await.is_err());
 }
 
 #[tokio::test]

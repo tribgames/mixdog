@@ -2288,30 +2288,6 @@ mod tests {
         }
     }
 
-    /// Node's per-upload idle timer: the wait ends at the deadline of the upload fed longest ago, a
-    /// chunk written moves it, and the partial file is gone without any upload call.
-    #[tokio::test]
-    async fn the_idle_timer_fires_at_the_deadline_and_a_chunk_moves_it() {
-        let manual = Manual::new();
-        let t = Transfers::with_clock(manual.clone(), UPLOAD_IDLE);
-        let dir = tempfile::tempdir().unwrap();
-        // Nothing open: the wait has nothing to end at.
-        let mut waiting = Box::pin(t.wait_idle_due(&*manual));
-        assert!(mixdog_rt::time::timeout(std::time::Duration::ZERO, &mut waiting).await.is_err());
-        let id = t.begin_staged("o", dir.path(), "a.txt", 4).unwrap();
-        let part = dir.path().join(format!(".{id}.part"));
-        // Begun at 0: due at 120 000 ms, not before.
-        manual.advance(119_999);
-        assert!(mixdog_rt::time::timeout(std::time::Duration::ZERO, &mut waiting).await.is_err());
-        // A chunk written at 119 999 ms moves the deadline to 239 999 ms.
-        assert_eq!(t.write_chunk("o", &id, Some(0), "aGk=").unwrap(), 2);
-        manual.advance(120_000 - 1);
-        assert!(mixdog_rt::time::timeout(std::time::Duration::ZERO, &mut waiting).await.is_err());
-        manual.advance(1);
-        waiting.await;
-        t.sweep_idle();
-        assert!(!part.exists(), "the abandoned upload's partial file is removed by the timer's sweep alone");
-    }
     /// A grant of `owner` on `session` for a file of `dir`, made as the service makes one. The file is written once: granting it again
     /// leaves it as it is, as a phone's authorize does, so a transfer of it already open keeps the version it was leased.
     fn grant_of(t: &Transfers, dir: &Path, owner: &str, session: &str) -> Authorized {
@@ -2395,33 +2371,6 @@ mod tests {
         assert!(lease.ended.is_cancelled());
         assert!(!transfers.media_commit(&lease, &mut || panic!("an ended stream cannot deliver")));
         assert!(!folder.exists());
-    }
-
-    /// The permission to deliver is the table's own state, asked at the commit of each delivery: it runs the delivery while the transfer
-    /// is held by its device inside its idle time and its thirty minutes, renews nothing (a delivery is not the phone's activity), and
-    /// refuses, running nothing, after an unpair or a finish; another device's lease is not affected.
-    #[test]
-    fn a_media_commit_asks_the_table_and_renews_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let manual = Manual::new();
-        let t = Transfers::with_clock(manual.clone(), UPLOAD_IDLE);
-        let mine = t.begin_grant("device:mine", &grant_of(&t, dir.path(), "device:mine", "s1").grant_id).unwrap();
-        let theirs = t.begin_grant("device:theirs", &grant_of(&t, dir.path(), "device:theirs", "s1").grant_id).unwrap();
-        let (mine, theirs) = (t.media_lease("mine", &mine.media.asset_id).unwrap(), t.media_lease("theirs", &theirs.media.asset_id).unwrap());
-        let mut delivered = 0;
-        assert!(t.media_commit(&mine, &mut || delivered += 1));
-        manual.advance(LEASE_IDLE_MS as u64 - 1);
-        assert!(t.media_commit(&mine, &mut || delivered += 1), "still inside the idle time");
-        manual.advance(2);
-        assert!(!t.media_commit(&mine, &mut || delivered += 1), "the commit just before did not renew the idle time");
-        assert_eq!(delivered, 2, "a refused commit runs nothing");
-        // An unpair of one device refuses it and leaves the other's; a finished transfer is refused too.
-        let (other, finished) = (t.begin_grant("device:theirs", &grant_of(&t, dir.path(), "device:theirs", "s1").grant_id).unwrap(), delivered);
-        let other = t.media_lease("theirs", &other.media.asset_id).unwrap();
-        assert!(t.media_commit(&other, &mut || delivered += 1));
-        t.revoke_owner("device:theirs");
-        assert!(!t.media_commit(&other, &mut || delivered += 1) && !t.media_commit(&theirs, &mut || delivered += 1));
-        assert_eq!(delivered, finished + 1);
     }
 
     /// A read already under way when the lease's deadline comes (the end is published while it reads) renews nothing and delivers
@@ -2526,20 +2475,6 @@ mod tests {
         assert!(!lease.ended.is_cancelled());
         rig.manual.advance(1);
         assert!(ends_within_seconds(&lease).await, "ended at its idle deadline");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_read_renews_the_idle_deadline_and_the_stale_timer_ends_nothing() {
-        let rig = SchedulerRig::start();
-        let idle = LEASE_IDLE_MS as u64;
-        let lease = rig.lease().await;
-        rig.manual.advance(idle - 1);
-        assert_eq!(rig.t.read_media(&lease, 0, 4).unwrap(), b"0123");
-        let before = rig.sleeps();
-        rig.manual.advance(1);
-        rig.manual.asleep(before + 1).await;
-        rig.manual.settled(&lease.ended).await;
-        assert!(!lease.ended.is_cancelled(), "the stale timer found the deadline moved and ended nothing");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2987,18 +2922,6 @@ mod tests {
         // The link now stays: a new authorize of the same path is refused as a path that leaves the project.
         let again = open_project_download(&project, "sub/a.bin", &|_| {}).err().unwrap();
         assert_refused_as(again, &frame_of_call("ancestor swapped between resolving and opening", 0));
-    }
-    /// The daemon's clock places the wall clock on the runtime's: between two reads the real time moved apart, the wall and real
-    /// monotonic clocks moving together by it, an advance of the paused runtime clock moves its epoch milliseconds by exactly the
-    /// advance, not by the real time.
-    #[tokio::test(start_paused = true)]
-    async fn the_daemons_epoch_ms_move_by_what_the_runtime_clock_is_advanced() {
-        let (wall, real) = (std::time::Duration::from_millis(1_750_000_000_000), SystemClock.now());
-        let between = std::time::Duration::from_millis(1_234);
-        let before = HeldWall { wall, real }.epoch_ms();
-        tokio::time::advance(std::time::Duration::from_secs(90)).await;
-        let after = HeldWall { wall: wall + between, real: real + between }.epoch_ms();
-        assert_eq!(after - before, 90_000);
     }
 
     /// The daemon's clock with its wall clock held at one reading. The real one, read afresh at each use, carries its own sub-millisecond

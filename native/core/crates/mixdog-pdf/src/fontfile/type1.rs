@@ -110,20 +110,6 @@ impl Type1Font {
     pub fn composite_glyph_mapping(&self, char_code_of: impl Fn(u32) -> i64) -> BTreeMap<i64, usize> {
         (0..self.charstrings.len()).map(|glyph_id| (char_code_of(glyph_id as u32), glyph_id + 1)).collect()
     }
-
-    /// The first part of the simple branch of `Type1Font.getGlyphMapping`: the glyph id of each name of the
-    /// built-in encoding that the program has (`type1FontGlyphMapping` takes it from there).
-    pub fn built_in_glyph_ids(&self, properties: &Type1Properties) -> Option<BTreeMap<u32, usize>> {
-        let encoding = properties.built_in_encoding.as_ref()?;
-        let mut first_id: BTreeMap<&str, usize> = BTreeMap::new();
-        first_id.insert(".notdef", 0);
-        for (i, glyph) in self.charstrings.iter().enumerate() {
-            if let Some(name) = glyph.glyph_name.as_deref() {
-                first_id.entry(name).or_insert(i + 1);
-            }
-        }
-        Some(encoding.iter().filter_map(|(&code, name)| first_id.get(name.as_str()).map(|&id| (code, id))).collect())
-    }
 }
 
 // ---- stream and decryption ----------------------------------------------------------------------------------------

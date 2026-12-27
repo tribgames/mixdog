@@ -21,8 +21,8 @@ test('the cost is the priced requests’, its tooltip telling a lower bound, and
 
   assert.equal(sessionCostItem(null), null);
   const exact = sessionCostItem({ usd: 2207.4, floor: false });
-  assert.deepEqual([exact.text, exact.label], ['$2,207.40', '$2,207.40 est. cost']);
-  assert.match(sessionCostItem({ usd: 2, floor: true }).label, /^\$2\.00 est\. cost\n.*lower bound/);
+  assert.deepEqual([exact.text, exact.label], ['$2,207.40', '$2,207.40 API value']);
+  assert.match(sessionCostItem({ usd: 2, floor: true }).label, /^\$2\.00 API value\n.*lower bound/);
 });
 
 test('readers of one session share a read, asked again when a request of it moved its totals', async (t) => {

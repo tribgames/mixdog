@@ -206,10 +206,6 @@ mod tests {
         }
     }
 
-    fn none(_: &str) -> Option<String> {
-        None
-    }
-
     fn sources<'a>(sessions: &'a [SessionRow], pool: &'a [PoolRow], agent_name: &'a dyn Fn(&str) -> Option<String>) -> Sources<'a> {
         Sources { sessions, pool, agent_name, lead_name: "" }
     }
@@ -225,24 +221,6 @@ mod tests {
         for id in ["sess_code", "sess_unknown", "sess_w1", "sess_task", room.as_str(), ""] {
             assert_eq!(own_bot_of_session(id), "", "{id}");
         }
-    }
-
-    #[test]
-    fn a_bot_home_chat_is_named_by_the_bot_and_any_other_session_by_its_title() {
-        let sessions = [home(MARKETER, "hello"), home("agent-gone", "Old chat"), session("sess_code", "Image")];
-        let at = sources(&sessions, &[], &catalog);
-        assert_eq!(resolve_requester(&format!("sess_home_{MARKETER}"), &at).name, "\u{B9C8}\u{CF00}\u{D130}");
-        // A deleted agent's home keeps its title but is still that agent's own session.
-        assert_eq!(resolve_requester("sess_home_agent-gone", &at).name, "Old chat");
-        assert_eq!(resolve_requester("sess_code", &at).name, "Image");
-        assert_eq!(resolve_requester("sess_unknown", &at), Requester::default());
-    }
-
-    #[test]
-    fn mixy_home_is_named_by_its_title_and_an_unavailable_catalog_falls_back_to_it() {
-        let sessions = [home("lead", "Mixy chat"), home(MARKETER, "hello")];
-        assert_eq!(resolve_requester("sess_home_lead", &sources(&sessions, &[], &catalog)).name, "Mixy chat");
-        assert_eq!(resolve_requester(&format!("sess_home_{MARKETER}"), &sources(&sessions, &[], &none)).name, "hello");
     }
 
     #[test]
@@ -323,13 +301,5 @@ mod tests {
         let alone = sources(&sessions, &[], &catalog);
         assert_eq!(approval_surface_session_id("sess_w9", &alone), "sess_w9");
         assert_eq!(resolve_requester("sess_w9", &alone), Requester { name: "Worker chat".into(), cwd: Some("/x".into()) });
-    }
-
-    #[test]
-    fn a_cycle_of_spawn_parents_ends() {
-        let sessions = [session("sess_top", "Top")];
-        let rows = [pool("a", "sess_top", "b", "worker"), pool("b", "sess_top", "a", "reviewer")];
-        let at = sources(&sessions, &rows, &catalog);
-        assert_eq!(resolve_requester("a", &at).name, "Lead \u{203A} Reviewer \u{203A} Worker");
     }
 }

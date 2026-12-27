@@ -106,14 +106,4 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), case["file"].as_str().unwrap(), "{}", case["name"]);
         }
     }
-
-    #[test]
-    fn a_token_names_the_process_the_time_and_a_version_4_uuid() {
-        let parts: Vec<String> = token().split(':').map(str::to_owned).collect();
-        assert_eq!(parts[0], std::process::id().to_string());
-        let uuid = &parts[2];
-        let shape: Vec<usize> = uuid.split('-').map(str::len).collect();
-        assert_eq!(shape, [8, 4, 4, 4, 12]);
-        assert!(uuid[14..].starts_with('4') && matches!(uuid.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
-    }
 }

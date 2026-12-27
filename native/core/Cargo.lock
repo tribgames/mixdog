@@ -4972,7 +4972,6 @@ dependencies = [
  "mixdog-testkit",
  "mixdog-workspace-hack",
  "serde",
- "serde_json",
  "tokio",
  "url",
 ]
@@ -5619,7 +5618,6 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
- "bytes",
  "chrono",
  "fancy-regex",
  "flate2",

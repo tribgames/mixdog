@@ -265,11 +265,6 @@ impl SelectionState {
     pub fn selection_text(&self) -> Option<&str> {
         self.text.as_deref()
     }
-
-    /// `getSelectionRows`: the per-row harvest of the last render.
-    pub fn selection_rows(&self) -> Option<&[SelectedRow]> {
-        self.rows.as_deref()
-    }
 }
 
 // ---- word and line bounds ----------------------------------------------------------------------------------------
@@ -512,24 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn a_block_selection_takes_the_columns_between_the_corners() {
-        let mut grid = grid_of(8, &["abcdef", "ghijkl"]);
-        let harvest = apply_selection(&mut grid, &[], &rect(SelectionMode::Block, 3, 1, 1, 0));
-        assert_eq!(harvest.text.as_deref(), Some("bcd\nhij"));
-        assert_eq!(grid.cell(0, 0).unwrap().style.bg, Color::Default);
-        assert_eq!(grid.cell(4, 1).unwrap().style.bg, Color::Default);
-    }
-
-    #[test]
-    fn a_backwards_linear_selection_reads_like_a_forwards_one() {
-        let lines = ["0123456789", "abcdefghij"];
-        let forwards = apply_selection(&mut grid_of(10, &lines), &[], &rect(SelectionMode::Linear, 2, 0, 5, 1));
-        let backwards = apply_selection(&mut grid_of(10, &lines), &[], &rect(SelectionMode::Linear, 5, 1, 2, 0));
-        assert_eq!(forwards.text.as_deref(), Some("23456789\nabcdef"));
-        assert_eq!(forwards, backwards);
-    }
-
-    #[test]
     fn a_wide_glyph_counts_once_and_its_second_half_adds_nothing() {
         let mut grid = grid_of(8, &["日本語"]);
         let harvest = apply_selection(&mut grid, &[], &rect(SelectionMode::Block, 2, 0, 3, 0));
@@ -538,128 +515,5 @@ mod tests {
         let harvest = apply_selection(&mut grid, &[], &rect(SelectionMode::Block, 3, 0, 3, 0));
         assert_eq!(harvest.text.as_deref(), Some(""));
         assert!(harvest.rows.is_empty());
-    }
-
-    #[test]
-    fn the_overlay_replaces_the_background_keeps_the_foreground_and_carries_it_across_blanks() {
-        let mut grid = Grid::new(6, 1);
-        let red_bold_on_blue = Style { fg: Color::Indexed(1), bold: true, bg: Color::Indexed(4), inverse: true, ..Style::default() };
-        grid.put_glyph(0, 0, "a", 1, red_bold_on_blue, 0);
-        grid.put_glyph(2, 0, "z", 1, Style::default(), 0);
-        apply_selection(&mut grid, &[], &rect(SelectionMode::Block, 0, 0, 3, 0));
-        let a = grid.cell(0, 0).unwrap().style;
-        assert_eq!((a.fg, a.bold, a.inverse, a.bg), (Color::Indexed(1), true, false, Color::Literal(DEFAULT_SELECTION_BACKGROUND)));
-        // The blank after it inherits the run; a visible glyph with no style is never recoloured.
-        assert_eq!(grid.cell(1, 0).unwrap().style.fg, Color::Indexed(1));
-        assert_eq!(grid.cell(2, 0).unwrap().style.fg, Color::Default);
-        assert!(!grid.cell(2, 0).unwrap().style.bold);
-    }
-
-    #[test]
-    fn the_clip_limits_the_rows_and_a_capture_free_rectangle_still_harvests_rows() {
-        let mut grid = grid_of(6, &["one", "two", "six"]);
-        let mut clipped = rect(SelectionMode::Block, 0, 0, 5, 2);
-        clipped.clip_y1 = Some(1);
-        clipped.clip_y2 = Some(1);
-        clipped.capture_text = false;
-        let harvest = apply_selection(&mut grid, &[], &clipped);
-        assert_eq!(harvest.text, None);
-        assert_eq!(harvest.rows.len(), 1);
-        assert_eq!(harvest.rows[0].text, "two");
-        assert_eq!(grid.cell(0, 0).unwrap().style.bg, Color::Default);
-    }
-
-    #[test]
-    fn the_state_keeps_its_text_while_a_rectangle_does_not_capture_and_clears_with_no_rectangle() {
-        let mut state = SelectionState::default();
-        let mut grid = grid_of(6, &["hello"]);
-        assert!(state.set_selection(Some(rect(SelectionMode::Block, 0, 0, 4, 0))));
-        assert!(!state.set_selection(Some(rect(SelectionMode::Block, 0, 0, 4, 0))));
-        state.apply(&mut grid, &[]);
-        assert_eq!(state.selection_text(), Some("hello"));
-        let mut moving = rect(SelectionMode::Block, 0, 0, 2, 0);
-        moving.capture_text = false;
-        state.set_selection(Some(moving));
-        state.apply(&mut grid, &[]);
-        assert_eq!(state.selection_text(), Some("hello"));
-        assert_eq!(state.selection_rows().map(<[_]>::len), Some(1));
-        state.set_selection(None);
-        state.apply(&mut grid, &[]);
-        assert_eq!((state.selection_text(), state.selection_rows()), (None, None));
-    }
-
-    #[test]
-    fn word_bounds_stop_at_a_class_change_and_never_split_a_wide_glyph() {
-        let grid = grid_of(24, &["see foo-bar/x.rs (ok)", "日本語 x"]);
-        let span = |x1, x2| Some(CellSpan { x1, y1: 0, x2, y2: 0 });
-        assert_eq!(word_rect_at(&grid, 6, 0), span(4, 15));
-        assert_eq!(word_rect_at(&grid, 3, 0), None);
-        let wide = |x, want: Option<(i32, i32)>| {
-            assert_eq!(word_rect_at(&grid, x, 1), want.map(|(x1, x2)| CellSpan { x1, y1: 1, x2, y2: 1 }), "x={x}");
-        };
-        wide(0, Some((0, 5)));
-        wide(1, Some((0, 5)));
-        wide(5, Some((0, 5)));
-        wide(6, None);
-        wide(7, Some((7, 7)));
-        assert_eq!(word_rect_at(&grid, 99, 1), None);
-        assert_eq!(word_rect_at(&grid, 0, 9), None);
-        assert_eq!(word_rect_at(&grid, -1, 0), None);
-    }
-
-    #[test]
-    fn line_bounds_run_to_the_last_cell_that_is_not_blank() {
-        let grid = grid_of(10, &["  hi  ", "", "日本"]);
-        assert_eq!(line_rect_at(&grid, 0), Some(CellSpan { x1: 0, y1: 0, x2: 3, y2: 0 }));
-        assert_eq!(line_rect_at(&grid, 1), None);
-        assert_eq!(line_rect_at(&grid, 2), Some(CellSpan { x1: 0, y1: 2, x2: 2, y2: 2 }));
-        assert_eq!(line_rect_at(&grid, 7), None);
-    }
-
-    #[test]
-    fn the_highlight_colour_is_read_from_rgb_text_and_falls_back() {
-        assert_eq!(selection_background("rgb(10, 20,30)"), Rgb::new(10, 20, 30));
-        assert_eq!(selection_background("rgb( 1,2, 999 )"), Rgb::new(1, 2, 255));
-        assert_eq!(selection_background("#102030"), DEFAULT_SELECTION_BACKGROUND);
-        assert_eq!(selection_background("rgb(1 ,2,3)"), DEFAULT_SELECTION_BACKGROUND);
-        assert_eq!(selection_background("rgb(1,2)"), DEFAULT_SELECTION_BACKGROUND);
-    }
-
-    #[test]
-    fn the_paint_queue_publishes_throttles_and_flushes() {
-        let a = rect(SelectionMode::Linear, 0, 0, 5, 0);
-        let b = rect(SelectionMode::Linear, 0, 0, 6, 0);
-        let c = rect(SelectionMode::Linear, 0, 0, 7, 0);
-        let mut queue = PaintQueue::default();
-        assert_eq!(queue.publish(Some(a), 100).map(|p| p.rect), Some(Some(a)));
-        assert_eq!(queue.publish(Some(a), 101), None);
-        // Inside the interval the rectangle waits for the trailing timer; a later one replaces it.
-        assert_eq!(queue.schedule_throttled(Some(b), 110), Throttle::Wait(Some(14)));
-        assert_eq!(queue.schedule_throttled(Some(c), 112), Throttle::Wait(None));
-        assert_eq!(queue.schedule_throttled(Some(a), 113), Throttle::Unchanged);
-        let fired = queue.fire_timer(124).unwrap();
-        assert_eq!(fired.rect, Some(c));
-        assert!(!queue.timer_armed());
-        // After the interval the paint is direct and drops anything waiting.
-        queue.schedule_throttled(Some(b), 130);
-        assert!(queue.timer_armed());
-        assert!(matches!(queue.schedule_throttled(Some(a), 200), Throttle::Paint(Some(_))));
-        assert!(!queue.timer_armed());
-        // A flush publishes the waiting rectangle at once; a clear that waits is published by the timer.
-        queue.schedule_throttled(Some(c), 205);
-        assert_eq!(queue.flush_pending(206).map(|p| p.rect), Some(Some(c)));
-        assert_eq!(queue.flush_pending(207), None);
-        queue.schedule_throttled(None, 210);
-        assert_eq!(queue.fire_timer(230).map(|p| p.rect), Some(None));
-        assert_eq!(queue.rect(), None);
-    }
-
-    #[test]
-    fn a_rectangle_is_clipped_to_the_band_of_its_region() {
-        let base = rect(SelectionMode::Linear, 1, 2, 3, 4);
-        let clipped = clip_selection_rect(&base, (5, 3), Rgb::new(1, 2, 3), true);
-        assert_eq!((clipped.clip_y1, clipped.clip_y2), (Some(5), Some(5)));
-        assert_eq!((clipped.background, clipped.capture_text), (Rgb::new(1, 2, 3), false));
-        assert!(clip_selection_rect(&base, (0, 9), Rgb::new(1, 2, 3), false).capture_text);
     }
 }

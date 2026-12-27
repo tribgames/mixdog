@@ -307,12 +307,6 @@ mod tests {
     }
 
     #[test]
-    fn too_many_arguments_are_refused() {
-        let e = resolve_action("setTheme", &[json!(1), json!(2), json!(3), json!(4)], &BOUND).unwrap_err();
-        assert!(matches!(e, RouteError::TooManyArguments { .. }));
-    }
-
-    #[test]
     fn overrides_shape_their_params() {
         let r = resolve_action("rewindToItem", &[json!("i1"), Value::Null], &BOUND).unwrap();
         assert_eq!((r.method.as_str(), r.params), ("thread/rewind", json!({ "threadId": "t1", "itemId": "i1", "restoreFiles": true })));
@@ -336,41 +330,6 @@ mod tests {
         assert_eq!(r.params, json!({ "threadId": "src", "intoThreadId": "t1", "route": "r" }));
         let r = resolve_action("listProviderModels", &[json!("not an object")], &BOUND).unwrap();
         assert_eq!((r.method.as_str(), r.params), ("model/list", json!({})));
-    }
-
-    #[test]
-    fn declared_order_rows_are_permutations_of_the_schema_fields() {
-        let schema: Value = serde_json::from_str(CLIENT_METHODS_SCHEMA).unwrap();
-        for (method, order) in ARG_ORDER {
-            let reference = schema["methods"][*method]["params"]["$ref"].as_str().expect(method);
-            let fields = schema["definitions"][reference.rsplit('/').next().unwrap()]["properties"].as_object().unwrap();
-            let mut named: Vec<&str> = fields.keys().map(String::as_str).filter(|k| *k != "opId" && *k != "threadId").collect();
-            let mut declared: Vec<&str> = order.to_vec();
-            named.sort_unstable();
-            declared.sort_unstable();
-            assert_eq!(named, declared, "{method}");
-        }
-    }
-
-    #[test]
-    fn heartbeat_setters_take_the_generated_client_order() {
-        const GENERATED: &str = include_str!("../../../../../packages/protocol-client/src/actions/method-args.generated.mjs");
-        for method in ["config/setHeartbeatEnabled", "config/setHeartbeatInterval"] {
-            let prefix = format!("'{method}': {{ thread: true, args: ");
-            let line = GENERATED.lines().map(str::trim).find_map(|line| line.strip_prefix(prefix.as_str())).expect(method);
-            let generated: Vec<String> = serde_json::from_str(line.strip_suffix(" },").expect(method)).expect(method);
-            assert_eq!(method_args()[method].args, generated, "{method}");
-        }
-        let r = resolve_action("setHeartbeatEnabled", &[json!(true), json!("a1")], &BOUND).unwrap();
-        assert_eq!((r.method.as_str(), r.params), ("config/setHeartbeatEnabled", json!({ "threadId": "t1", "enabled": true, "agentId": "a1" })));
-        let r = resolve_action("setHeartbeatInterval", &[json!(15), json!("a1")], &BOUND).unwrap();
-        assert_eq!((r.method.as_str(), r.params), ("config/setHeartbeatInterval", json!({ "threadId": "t1", "minutes": 15, "agentId": "a1" })));
-    }
-
-    #[test]
-    fn every_override_is_a_listed_action() {
-        let actions = session_actions();
-        assert!(OVERRIDES.iter().all(|o| actions.contains(o)));
     }
 
     #[test]

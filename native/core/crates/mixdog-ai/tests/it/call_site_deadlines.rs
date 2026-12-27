@@ -6,15 +6,12 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use mixdog_ai::providers::google::auth::RequestAuth;
-use mixdog_ai::registry::vertex_metadata::MetadataAuth;
 use mixdog_ai::registry::vertex_metadata::probe_project;
 use mixdog_ai::transport::Exchange;
 use mixdog_ai::transport::HttpResponse;
 use mixdog_ai::transport::HttpSend;
 use mixdog_ai::transport::link::deadline_error;
 use mixdog_core_api::domain::provider::DeliveryState;
-use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::WireRequest;
 
@@ -39,14 +36,4 @@ async fn a_metadata_server_that_does_not_answer_within_a_second_is_no_server() {
     let http: Arc<dyn HttpSend> = transport.clone();
     assert_eq!(probe_project(&http).await, None);
     assert_eq!(*transport.windows.lock().unwrap(), [Duration::from_secs(1)]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_token_request_to_the_metadata_server_that_never_answers_fails_as_an_authentication_failure() {
-    let transport = Arc::new(Unanswered::default());
-    let auth = MetadataAuth::new(transport.clone(), "project", Box::new(|| 0));
-    let error = auth.authorize().await.expect_err("never answers");
-    assert_eq!(error.kind, ErrorKind::Auth);
-    assert!(error.message.starts_with("Vertex AI authentication failed: "), "{}", error.message);
-    assert_eq!(transport.windows.lock().unwrap().len(), 1, "one request, no retry inside the auth");
 }

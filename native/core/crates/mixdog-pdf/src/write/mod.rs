@@ -259,15 +259,6 @@ impl PdfDocument {
         if options.use_object_streams { object_streams::save_with_object_streams(&self.store, self.encrypted) } else { serialize::save_classic(&self.store) }
     }
 
-    /// The decoded data of the stream object `r` (decrypted data is not available here: an encrypted file's streams
-    /// are ciphered, so this is meaningful for the streams of a plain file and the ones made by this crate).
-    pub fn decode_stream(&self, r: Ref, filters: &dyn StreamFilters, guard: &Guard) -> Result<Vec<u8>, WriteError> {
-        match self.store.get(r) {
-            Some(Obj::Stream(stream)) => Ok(stream.decode(filters, guard)?),
-            _ => Err(WriteError::Invalid(format!("{r} is not a stream"))),
-        }
-    }
-
     // ---- pages ---------------------------------------------------------------------------------------------------
 
     fn pages_root(&self) -> Option<Ref> {

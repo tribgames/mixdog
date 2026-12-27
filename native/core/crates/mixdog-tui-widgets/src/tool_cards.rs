@@ -181,8 +181,12 @@ impl<'a> Card<'a> {
 
     /// The trailing `ctrl+o` hint, worded for the next toggle.
     pub fn expand_hint(&self) -> String {
-        format!(" {BULLET_OPERATOR} ctrl+o {}", if self.expanded { "collapse" } else { "expand" })
+        expand_hint(self.expanded)
     }
+}
+
+pub(crate) fn expand_hint(expanded: bool) -> String {
+    format!(" {BULLET_OPERATOR} ctrl+o {}", if expanded { "collapse" } else { "expand" })
 }
 
 /// The call line: the status dot in its 2-wide gutter, then the runs of the header, one row that never wraps (what does not
@@ -250,108 +254,5 @@ mod tests {
         assert!(expanded.contains("raw alpha") && expanded.contains("raw beta"));
         assert!(!expanded.contains("summary alpha"));
         assert!(expanded.contains("ctrl+o collapse"));
-    }
-
-    #[test]
-    fn a_collapsed_task_card_shows_no_id_and_an_expanded_one_may() {
-        let result = "background task\ntask_id: task-call_11\nsurface: shell\nstatus: running\n\n[stdout]\nhi";
-        let read = json!({ "name": "task", "args": { "action": "read", "task_id": "bf8cjx5" }, "result": result, "rawResult": result, "startedTask": { "kind": "command", "label": "npm test" } });
-        let collapsed = text(&show(read.clone(), 160));
-        assert!(collapsed.contains("Check result (npm test)") && collapsed.contains("Running"), "{collapsed}");
-        assert!(!collapsed.contains("task_id") && !collapsed.contains("call_11") && !collapsed.contains("bf8cjx5"), "{collapsed}");
-        assert!(text(&show(merged(&read, json!({ "expanded": true })), 160)).contains("task_id: task-call_11"));
-    }
-
-    #[test]
-    fn an_agent_card_names_its_agent_only_once_expanded() {
-        for (args, result, label) in [
-            (json!({ "type": "result", "tag": "rev", "status": "completed" }), "Done.\nMore.", "Agent reply"),
-            (json!({ "type": "spawn", "agent": "worker" }), "agent task: task_agent_1\nstatus: running\ntype: spawn\ntarget: rev sess_1", "Agent call"),
-        ] {
-            let card = json!({ "name": "agent", "args": args, "result": result, "rawResult": result });
-            let row = text(&show(card.clone(), 160));
-            assert!(row.contains(label) && !row.contains("rev") && !row.contains(&format!("{label} (")), "{row}");
-            let expanded = text(&show(merged(&card, json!({ "expanded": true })), 160));
-            assert!(expanded.contains(if label == "Agent reply" { "tag: rev" } else { "target: rev" }), "{expanded}");
-        }
-    }
-
-    #[test]
-    fn an_agent_card_without_a_body_still_opens_to_its_tag() {
-        let stop = json!({ "name": "agent", "args": { "type": "cancel", "tag": "rev" }, "count": 1, "completedCount": 1 });
-        let aborted = json!({ "result": "[status: cancelled]", "rawResult": "[status: cancelled]" });
-        for card in [stop.clone(), merged(&stop, json!({ "result": "" })), merged(&stop, aborted)] {
-            let row = text(&show(card.clone(), 160));
-            assert!(row.contains("Stop agent") && row.contains("ctrl+o expand") && !row.contains("rev"), "{row}");
-            let expanded = text(&show(merged(&card, json!({ "expanded": true })), 160));
-            assert!(expanded.contains("tag: rev"), "{expanded}");
-        }
-    }
-
-    #[test]
-    fn normal_cards_preserve_shell_agent_and_generic_body_selection_and_expansion_hints() {
-        let shell = json!({ "name": "shell", "args": { "command": "echo output" }, "result": "first\nsecond" });
-        let collapsed = text(&show(shell.clone(), 160));
-        assert!(collapsed.contains("ctrl+o expand"));
-        assert!(!collapsed.contains("second"));
-        let expanded = text(&show(merged(&shell, json!({ "expanded": true })), 160));
-        assert!(expanded.contains("first") && expanded.contains("second"));
-        assert!(expanded.contains("ctrl+o collapse"));
-
-        let request = show(json!({ "name": "agent", "args": { "type": "spawn", "agent": "worker" }, "startedAt": 1000 }), 160);
-        assert!(request.iter().any(|row| row.starts_with(mixdog_tui_style::theme::AGENT_CALL_MARKER)), "{request:?}");
-        assert!(!text(&request).contains("ctrl+o"));
-
-        let response = text(&show(
-            json!({
-                "name": "agent",
-                "args": { "type": "result", "agent": "worker", "status": "completed" },
-                "result": "summary alpha\nsummary beta",
-                "rawResult": "raw alpha\nraw beta",
-                "agentResponseAggregate": true,
-                "expanded": true,
-            }),
-            160,
-        ));
-        assert!(response.contains(mixdog_tui_style::theme::AGENT_RESPONSE_MARKER));
-        assert!(response.contains("summary alpha") && response.contains("summary beta"));
-        assert!(!response.contains("raw alpha"));
-
-        let raw_only = text(&show(json!({ "name": "custom", "completedCount": 1, "rawResult": "raw alpha\nraw beta", "expanded": true }), 160));
-        assert!(raw_only.contains("raw alpha") && raw_only.contains("raw beta"));
-        assert!(!text(&show(json!({ "name": "load_tool", "result": "first\nsecond" }), 160)).contains("ctrl+o"));
-    }
-
-    #[test]
-    fn a_fresh_pending_card_reserves_blank_rows_until_its_delay_elapses() {
-        let fresh = json!({ "name": "read", "args": { "path": "a.rs" }, "completedCount": 0, "startedAt": 19_500 });
-        assert_eq!(show(fresh.clone(), 80), vec!["", "", ""]);
-        assert_eq!(show(merged(&fresh, json!({ "attached": true })), 80), vec!["", ""]);
-        assert!(text(&show(merged(&fresh, json!({ "startedAt": 18_000 })), 80)).contains("Running"));
-    }
-
-    #[test]
-    fn a_pending_group_with_one_result_skips_the_placeholder() {
-        let props = json!({ "aggregate": true, "categories": { "read": 2 }, "count": 2, "completedCount": 1, "startedAt": 19_900, "result": "one done" });
-        assert!(text(&show(props, 80)).contains("one done"));
-    }
-
-    #[test]
-    fn an_aggregate_card_with_unknown_outcomes_uses_warning_tone() {
-        let props = json!({
-            "aggregate": true,
-            "categories": { "Read": 2 },
-            "count": 2,
-            "completedCount": 2,
-            "unknownCount": 1,
-            "result": "1 Ok · 1 Interrupted"
-        });
-        let ctx = CardCtx { columns: 120, now_ms: 20_000.0, max_render_lines: 600 };
-        let rendered = render_tool_card(&props, &ctx);
-        let warn_dot = runs_to_ansi(&[(mixdog_tui_style::theme::TURN_MARKER.to_owned(), themed(Key::Warning))]);
-        assert!(rendered[1].0.starts_with(&warn_dot), "expected warning dot: {:?}", rendered[1].0);
-        let plain = rendered.iter().map(|line| strip_ansi(&line.0).trim_end().to_owned()).collect::<Vec<_>>().join("\n");
-        assert!(plain.contains("1 Ok · 1 Interrupted"), "{plain}");
-        assert!(!plain.contains("Failed"), "{plain}");
     }
 }

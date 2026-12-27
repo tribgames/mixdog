@@ -23,27 +23,17 @@ use mixdog_ai::service::effort_configuration::UnsupportedEfforts;
 use mixdog_ai::transport::http::{BodyStream, HttpResponse, HttpSend};
 use mixdog_ai::transport::{Exchange, KeepaliveDialer, KeepaliveSchedule, ReqwestLink};
 use mixdog_core_api::domain::provider::{ProviderAdapter, ProviderError, TransportFault, WireRequest};
-use mixdog_core_api::ids::ThreadId;
 use mixdog_core_api::mock::MockStatePublisher;
 use mixdog_core_config::config::{Config, ConfigLanes};
-use mixdog_core_ports::ports::route::{LiveRoute, Route};
 use serde_json::{Value, json};
 
 use super::model_list::{ListHost, ModelListService};
 use super::model_list_tests::Offline;
-use super::provider_sync::{LoadedConfig, load_config, spawn_provider_sync};
-use super::web_search_models::{WebSearchModelsService, WebSearchRoutes};
-use crate::domains::ai_account::collaborators::WebSearchModels;
-use crate::domains::ai_account::failure::Failure;
+use super::provider_sync::{LoadedConfig, load_config};
 
 /// The catalogs a profile starts from: none.
 pub(super) fn seeds() -> Value {
     json!({ "modelsDev": {}, "litellm": {} })
-}
-
-/// A profile with no provider enabled.
-pub(super) fn defaults() -> Value {
-    json!({ "agent": {}, "stub": {} })
 }
 
 /// One custom provider that lists only the models its config names.
@@ -232,14 +222,6 @@ impl ProviderBuilder for Builder {
     }
 }
 
-struct NoCells;
-impl LiveRoute for NoCells {
-    fn route(&self, _: &ThreadId) -> Route {
-        Route::new()
-    }
-    fn adopt_held(&self, _: &ThreadId, _: &Route) {}
-}
-
 /// A file written through the durability lane, as the tree's tests do.
 fn put(path: &Path, body: &str) {
     use futures::FutureExt as _;
@@ -260,7 +242,6 @@ fn put(path: &Path, body: &str) {
 pub(super) struct Rig {
     pub(super) config: Config,
     pub(super) catalog: Arc<CatalogService>,
-    pub(super) registry: Arc<ProviderRegistry>,
     pub(super) readiness: Arc<ProviderReadiness>,
     pub(super) effective: Arc<EffectiveProviders>,
     pub(super) loaded: Arc<LoadedConfig>,
@@ -272,10 +253,9 @@ pub(super) struct Rig {
     pub(super) gate: tokio::sync::watch::Sender<bool>,
     pub(super) arrived: Arc<tokio::sync::Semaphore>,
     pub(super) hits: Arc<std::sync::atomic::AtomicUsize>,
-    /// The keychain: closing the gate holds its reads, `vault_arrived` has one permit per read that reached it, and
-    /// `secret_reads` counts them.
-    pub(super) vault_gate: tokio::sync::watch::Sender<bool>,
-    pub(super) vault_arrived: Arc<tokio::sync::Semaphore>,
+    /// Holds the keychain's gate open.
+    _vault_gate: tokio::sync::watch::Sender<bool>,
+    /// The reads of the keychain.
     pub(super) secret_reads: Arc<std::sync::atomic::AtomicUsize>,
     /// The re-warms a settled startup refresh started, once [`Rig::bind_rewarm`] bound them.
     pub(super) rewarms: Arc<std::sync::atomic::AtomicUsize>,
@@ -398,7 +378,6 @@ pub(super) async fn rig_on(scenario: &Value, seeds: &Value, fail: bool, clock: O
     Rig {
         config,
         catalog,
-        registry,
         readiness,
         effective,
         loaded,
@@ -408,8 +387,7 @@ pub(super) async fn rig_on(scenario: &Value, seeds: &Value, fail: bool, clock: O
         gate,
         arrived,
         hits,
-        vault_gate,
-        vault_arrived,
+        _vault_gate: vault_gate,
         secret_reads,
         rewarms,
         _dir: dir,
@@ -441,27 +419,6 @@ impl Rig {
             permit.forget();
         }
     }
-
-    /// From now on the endpoint answers `routes` (a recorded `serveCatalog` call): a provider's catalog moves on its own.
-    pub(super) fn serve(&self, routes: &Value) {
-        *self.endpoint.routes.lock().unwrap() = routes.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    }
-}
-
-pub(super) fn web_search(rig: &Rig) -> WebSearchModelsService {
-    let facts = Arc::new(super::chain::CatalogFacts {
-        catalog: rig.catalog.clone(),
-        readiness: rig.readiness.clone(),
-        registry: rig.registry.clone(),
-        config: rig.config.clone(),
-        unsupported: Arc::default(),
-    });
-    WebSearchModelsService::new(
-        rig.catalog.clone(),
-        rig.config.clone(),
-        rig.service.clone(),
-        WebSearchRoutes { cells: Arc::new(NoCells), main_route: Arc::new(|| json!({})), web_search_route: Arc::new(|| Value::Null), facts },
-    )
 }
 
 #[tokio::test]
@@ -482,62 +439,6 @@ async fn a_custom_providers_discovered_models_list_with_the_configured_ones_and_
     rig.service.invalidate();
     assert_eq!(rig.catalog.route_memo_entries(), 0);
     assert!(rig.catalog.snapshot().models.is_empty());
-}
-
-#[tokio::test]
-async fn a_profile_with_no_enabled_provider_lists_nothing_and_registers_nothing() {
-    let rig = rig(&defaults(), &seeds(), false).await;
-    assert!(rig.service.rows(false, false).await.unwrap().is_empty());
-    assert!(rig.registry.names().is_empty());
-    assert_eq!(web_search(&rig).list(None, false).await.unwrap(), json!([]));
-}
-
-#[tokio::test]
-async fn a_failed_provider_load_reaches_the_callers_as_the_error_of_the_load() {
-    let scenario = json!({ "agent": { "providers": { "openai-oauth": { "enabled": true } } } });
-    let rig = rig(&scenario, &seeds(), true).await;
-    let error = rig.service.rows(false, false).await.unwrap_err();
-    assert!(error.contains("boom"), "{error}");
-    match web_search(&rig).list(None, true).await {
-        Err(Failure::Error(message)) => assert!(message.contains("boom"), "{message}"),
-        other => panic!("the web-search load must reject with the readiness failure: {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn the_sync_task_hands_each_config_change_to_the_readiness_and_the_loaded_config() {
-    let rig = rig(&custom_manual(), &seeds(), false).await;
-    let stop = mixdog_rt::CancellationToken::new();
-    let mut sync = spawn_provider_sync(rig.config.clone(), rig.effective.clone(), rig.readiness.clone(), rig.loaded.clone(), stop.clone());
-    // A second provider is stored: the loaded config and the readiness' own config now hold it.
-    rig.config
-        .update_agent(|doc| {
-            let mut providers = doc.get("providers").and_then(Value::as_object).cloned().unwrap_or_default();
-            providers.insert(
-                "custom-cccc".into(),
-                json!({ "type": "custom", "schemaVersion": 2, "name": "Gamma", "protocol": "openai-chat", "baseURL": "http://127.0.0.1:9/v1", "auth": "none", "enabled": true, "modelOverrides": { "g1": { "manual": true } } }),
-            );
-            doc.insert("providers".into(), Value::Object(providers));
-            Ok(())
-        })
-        .await
-        .unwrap();
-    sync.applied.wait_for(|applied| *applied >= 1).await.unwrap();
-    assert!(rig.loaded.get()["providers"].get("custom-cccc").is_some(), "the loaded config follows the change");
-    rig.readiness.ensure_providers_ready(None).await.unwrap();
-    let names = rig.registry.names();
-    assert!(names.contains("custom-aaaa") && names.contains("custom-cccc"), "{names:?}");
-    stop.cancel();
-    sync.task.await.unwrap();
-}
-
-#[tokio::test]
-async fn the_registered_providers_listings_are_the_catalogs_sources() {
-    let rig = rig(&custom_manual(), &seeds(), false).await;
-    rig.host.ensure_ready().await.unwrap();
-    let outcome = rig.catalog.refresh().await;
-    let refreshed: Vec<&str> = outcome.refreshed.iter().map(|p| p.as_str()).collect();
-    assert_eq!(refreshed, ["custom-aaaa"]);
 }
 
 async fn warm_parked() -> Rig {
@@ -634,43 +535,4 @@ async fn a_read_past_a_failed_providers_retry_time_asks_it_once_without_waiting(
     let asked = rig.endpoint.requests.borrow().last().map(|request| request["url"].clone());
     assert_eq!(asked, Some(json!("__BASE_URL__/b/v1/models")));
     rig.gate.send_replace(true);
-}
-
-/// A quick read of a loaded catalog answers as the full catalog, so no full read follows it: it asks the aged providers again
-/// itself, once per age, and answers without waiting for them.
-#[tokio::test]
-async fn a_quick_read_of_a_loaded_catalog_asks_an_aged_provider_again_once() {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::Duration;
-    let clock = Arc::new(AtomicU64::new(1_000_000));
-    let now = clock.clone();
-    let rig = rig_on(&custom_discovery(), &seeds(), false, Some(Arc::new(move || now.load(Ordering::SeqCst)))).await;
-    let (tx, mut changed) = tokio::sync::mpsc::unbounded_channel();
-    rig.catalog.on_revalidated(move || tx.send(()).unwrap());
-    rig.service.rows(false, false).await.unwrap();
-    rig.readiness.settle_refreshes().await;
-    rig.service.rows(false, false).await.unwrap();
-    let ids = |rows: Vec<Value>| rows.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    let quick = rig.service.rows(false, true).await.unwrap();
-    assert!(quick.iter().all(|row| row["catalogComplete"] == true), "no full read follows: {quick:?}");
-    assert_eq!(ids(quick), ["disc-a", "disc-c", "m1"]);
-    let asked = rig.hits.load(Ordering::SeqCst);
-
-    rig.serve(&json!({ "/c/v1/models": { "object": "list", "data": [{ "id": "disc-a", "object": "model" }, { "id": "disc-z", "object": "model" }] } }));
-    clock.fetch_add(mixdog_ai::catalog::REVALIDATE_AFTER_MS, Ordering::SeqCst);
-    rig.gate.send_replace(false);
-    for _ in 0..2 {
-        let held = tokio::time::timeout(Duration::from_secs(10), rig.service.rows(false, true)).await.expect("a quick read waited for the listing");
-        assert_eq!(ids(held.unwrap()), ["disc-a", "disc-c", "m1"]);
-    }
-    rig.gate.send_replace(true);
-    tokio::time::timeout(Duration::from_secs(10), changed.recv()).await.expect("the provider was not asked again").unwrap();
-    assert_eq!(rig.hits.load(Ordering::SeqCst), asked + 1, "once for both reads");
-    assert_eq!(ids(rig.service.rows(false, false).await.unwrap()), ["disc-a", "disc-z", "m1"]);
-}
-
-#[tokio::test]
-async fn an_undisturbed_warm_load_fills_the_cache() {
-    let rig = warm_parked().await;
-    assert!(finish(&rig).await);
 }

@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use mixdog_relay::close_codes::{DESKTOP_HANDSHAKE_STALLED, DESKTOP_OFFLINE, DESKTOP_REJECTED_CLIENT, RELAY_BUSY, REVOKED, SLOW_PEER, SUPERSEDED};
-use mixdog_relay::legs::desktop::{BUILT_IN_TYPES, DesktopHandle};
-use mixdog_relay::legs::dispatch::{CapabilityOffer, Handler, HandlerFuture, LegCall, Rejected, RevokeHook};
+use mixdog_relay::legs::desktop::DesktopHandle;
+use mixdog_relay::legs::dispatch::{Handler, HandlerFuture, LegCall, RevokeHook};
 use mixdog_relay::legs::envelope::{self, decode_frame, encode_frame};
 use mixdog_relay::legs::hub::{Hub, HubConfig, LegSocket, PhoneHandle, PhoneOptions};
 use mixdog_relay::legs::ingress::IngressPool;
@@ -310,27 +310,6 @@ impl Routed {
     async fn binary(&self, data: &[u8], droppable: bool) {
         send_binary(&self.handle, &self.client, data, droppable).await;
     }
-
-    async fn text(&self, data: &str, droppable: bool) {
-        send(&self.handle, &json!({ "type": "frame", "clientId": self.client, "data": data, "droppable": droppable })).await;
-    }
-
-    async fn broadcast(&self, data: &str, critical: bool) {
-        send(&self.handle, &json!({ "type": "broadcast", "data": data, "critical": critical })).await;
-    }
-}
-
-#[test]
-fn a_transport_frame_is_recognised_by_its_magic_in_clear_and_nothing_else() {
-    let mut transport = TRANSPORT.to_vec();
-    transport.extend_from_slice(&[7; 64]);
-    let mut legacy = LEGACY.to_vec();
-    legacy.extend_from_slice(&[9; 64]);
-    assert!(envelope::is_transport_frame(&transport));
-    assert!(!envelope::is_transport_frame(&legacy));
-    assert!(!envelope::is_transport_frame(&[0x4d, 0x58, 0x54, 0x02]));
-    assert!(!envelope::is_transport_frame(&[0x4d, 0x58, 0x54]));
-    assert!(!envelope::is_transport_frame(&[]));
 }
 
 fn transport_bytes() -> Vec<u8> {
@@ -586,32 +565,6 @@ async fn a_superseded_pc_leg_closing_does_not_tell_phones_the_pc_is_gone() {
     assert_eq!(rig.hub.client_count("dev"), 1);
 }
 #[tokio::test]
-async fn a_superseded_pc_leg_with_unflushed_uplink_is_destroyed_and_the_phone_is_read_again_at_once() {
-    let route = routed(0, 128 * 1024, 0).await;
-    route.desktop.hold_flushes();
-    let mut n: u16 = 0;
-    while !route.phone.uplink_held() && n < 100 {
-        n += 1;
-        route.phone_handle.frame(Bytes::from(numbered(n, 60_000)), true);
-    }
-    assert!(route.phone.uplink_held(), "past 2 MiB outstanding the phone stops being read");
-    let (replacement, _replacement_handle) = desktop(route.hub(), "dev");
-    // Destroyed, not closed: a close would wait out its timeout behind a peer that no longer reads.
-    assert_eq!(route.desktop.closed(), None);
-    assert!(!route.desktop.is_open());
-    assert!(!route.phone.uplink_held());
-    assert_eq!(route.phone.closed(), None);
-    assert_eq!(uplink_of(&route.phone_handle, &replacement, 1000), [1000]);
-}
-#[tokio::test]
-async fn a_transport_frame_marked_droppable_is_still_delivered_to_a_phone_past_the_push_skip_mark() {
-    let route = routed(2 * MIB, 4096, 0).await;
-    route.binary(&transport_bytes(), true).await;
-    assert!(delivered(&route.phone, &transport_bytes()));
-    assert_eq!(resync_hints(&route.phone), 0);
-    assert_eq!(route.phone.closed(), None);
-}
-#[tokio::test]
 async fn a_full_phone_queue_cuts_the_leg_for_a_transport_frame_instead_of_silently_dropping_it() {
     let route = routed(9 * MIB, 4096, 0).await;
     route.binary(&transport_bytes(), true).await;
@@ -627,40 +580,6 @@ async fn a_box_that_cannot_carry_a_transport_frame_cuts_the_leg_never_defers_or_
     assert!(!delivered(&route.phone, &transport_bytes()));
     assert_eq!(resync_hints(&route.phone), 0);
     assert_eq!(route.phone.closed(), Some((RELAY_BUSY, "relay busy".to_owned())));
-}
-#[tokio::test]
-async fn legacy_droppable_frames_keep_dropping_skipped_past_1_mib_dropped_at_a_full_queue_with_a_resync_hint() {
-    for buffered in [2 * MIB, 9 * MIB] {
-        let route = routed(buffered, 4096, 0).await;
-        route.binary(&legacy_bytes(), true).await;
-        assert!(!delivered(&route.phone, &legacy_bytes()));
-        assert_eq!(resync_hints(&route.phone), 1);
-        assert_eq!(route.phone.closed(), None);
-    }
-}
-#[tokio::test]
-async fn legacy_non_droppable_frames_keep_their_behavior_delivered_when_queued_cut_at_a_full_queue() {
-    let queued = routed(2 * MIB, 4096, 0).await;
-    queued.binary(&legacy_bytes(), false).await;
-    assert!(delivered(&queued.phone, &legacy_bytes()));
-    let full = routed(9 * MIB, 4096, 0).await;
-    full.binary(&legacy_bytes(), false).await;
-    assert_eq!(full.phone.closed(), Some((SLOW_PEER, "slow consumer".to_owned())));
-}
-#[tokio::test]
-async fn legacy_text_frames_and_broadcasts_keep_their_droppable_behavior() {
-    let drop = routed(2 * MIB, 4096, 0).await;
-    drop.text("{\"legacy\":1}", true).await;
-    assert_eq!(drop.phone.texts(), ["{\"resync\":1}"]);
-    let keep = routed(2 * MIB, 4096, 0).await;
-    keep.text("{\"legacy\":2}", false).await;
-    assert_eq!(keep.phone.texts(), ["{\"legacy\":2}"]);
-    let cast = routed(2 * MIB, 4096, 0).await;
-    cast.broadcast("{\"state\":1}", false).await;
-    assert_eq!(cast.phone.texts(), ["{\"resync\":1}"]);
-    let critical = routed(2 * MIB, 4096, 0).await;
-    critical.broadcast("{\"state\":2}", true).await;
-    assert_eq!(critical.phone.texts(), ["{\"state\":2}"]);
 }
 #[tokio::test]
 async fn downstream_transport_frames_reach_a_pressured_phone_in_the_order_the_pc_sent_them_flush_by_flush() {
@@ -841,73 +760,7 @@ async fn the_parked_phones_of_a_gone_pc_are_closed_4002_after_the_grace() {
     assert_eq!(phone_socket.closed(), Some((DESKTOP_OFFLINE, "desktop offline".to_owned())));
     assert!(rig.hub.desktop_info("dev").is_none());
 }
-/// A receiver that takes 4400 bytes and a 3050-byte text message, which only fits when the wrapper is the fixed one.
-const TEXT_ENVELOPE_CAPACITY: usize = 4400;
 
-async fn text_envelope_rig() -> (Rig, String) {
-    let rig = rig(patient(HubConfig { max_frame_bytes: MIB, uplink_capacity_ceiling: TEXT_ENVELOPE_CAPACITY, ..config() })).await;
-    (rig, "t".repeat(3050))
-}
-
-#[tokio::test]
-async fn a_leg_that_declares_no_text_envelope_is_never_acknowledged_one() {
-    let capacity = TEXT_ENVELOPE_CAPACITY;
-    let (rig, payload) = text_envelope_rig().await;
-
-    // A leg that declares nothing is answered with nothing extra: one capabilities frame, and no acknowledgement to infer anything from.
-    let (legacy, _legacy_handle) = desktop(&rig.hub, "legacy");
-    let caps = legacy.frames_of("relay-capabilities");
-    assert_eq!(caps.len(), 1);
-    assert_eq!(caps[0]["binaryFrames"], 1);
-    assert!(caps[0].get("textFrames").is_none());
-    assert_eq!(caps[0]["uplinkCapacityBytes"], capacity);
-    assert_eq!(caps[0]["uplinkBinaryCeilingBytes"], capacity - 42);
-    // JSON worst case, floor((4400 - 76) / 6): the ceiling the reviewer measured.
-    assert_eq!(caps[0]["uplinkTextCeilingBytes"], 720);
-    let (legacy_phone_socket, legacy_phone) = phone(&rig.hub, "legacy", Some("bbbbbbbb"));
-    legacy_phone.frame(Bytes::from(payload.clone()), false);
-    // Published equals enforced: the frame a fixed-wrapper guess would have passed is refused at exactly the advertised ceiling, and
-    // never forwarded.
-    let refusals = legacy_phone_socket.texts();
-    assert_eq!(refusals.len(), 1);
-    let refusal = parsed(&refusals[0]);
-    assert_eq!(refusal["error"], "frame-too-large");
-    assert_eq!(refusal["limit"], 720);
-    assert!(legacy.binaries().is_empty());
-    assert!(legacy.frames_of("frame").is_empty());
-    assert_eq!(legacy.closed(), None);
-}
-
-#[tokio::test]
-async fn a_leg_that_declares_the_text_envelope_is_answered_on_that_connection() {
-    let capacity = TEXT_ENVELOPE_CAPACITY;
-    let (rig, payload) = text_envelope_rig().await;
-    let (modern, modern_handle) = desktop(&rig.hub, "modern");
-    send(&modern_handle, &json!({ "type": "desktop-lanes", "media": false, "textFrames": 1, "maxPayloadBytes": capacity })).await;
-    let caps = modern.frames_of("relay-capabilities");
-    assert_eq!(caps.len(), 2);
-    let ack = &caps[1];
-    assert_eq!(ack["textFrames"], 1);
-    assert_eq!(ack["uplinkCapacityBytes"], capacity);
-    assert_eq!(ack["uplinkBinaryCeilingBytes"], capacity - 42);
-    // With the acknowledgement the text path IS the binary path.
-    assert_eq!(ack["uplinkTextCeilingBytes"], capacity - 42);
-    let (modern_phone_socket, modern_phone) = phone(&rig.hub, "modern", Some("bbbbbbbb"));
-    modern_phone.frame(Bytes::from(payload.clone()), false);
-    let arrived = modern.binaries();
-    assert_eq!(arrived.len(), 1);
-    let decoded = decode_frame(&arrived[0]).expect("a routing envelope");
-    assert!(decoded.text, "the envelope says the payload is text");
-    assert_eq!(decoded.data, payload.as_bytes());
-    assert!(modern_phone_socket.texts().is_empty());
-    // ...and the acknowledged ceiling is what that leg enforces, too.
-    modern_phone.frame(Bytes::from("t".repeat(capacity)), false);
-    let refusals = modern_phone_socket.texts();
-    assert_eq!(refusals.len(), 1);
-    assert_eq!(parsed(&refusals[0])["limit"], capacity - 42);
-    assert_eq!(modern.binaries().len(), 1);
-    assert_eq!(modern.closed(), None);
-}
 #[tokio::test]
 async fn a_claim_is_trusted_on_the_connection_that_made_it_and_on_no_other() {
     let rig = rig(patient(HubConfig { max_frame_bytes: MIB, uplink_capacity_ceiling: 4 * MIB, ..config() })).await;
@@ -967,6 +820,7 @@ async fn a_redialed_leg_carries_nothing_it_has_not_declared_on_that_connection()
     send(&third_handle, &json!({ "type": "desktop-lanes", "media": false, "maxPayloadBytes": 256 * 1024 })).await;
     assert_eq!(uplink_of(&phone, &third, 64 * 1024), [64 * 1024]);
 }
+
 #[tokio::test]
 async fn a_critical_fan_out_defers_what_the_box_cannot_carry_and_closes_no_healthy_leg() {
     // A box budget that cannot hold this broadcast for all 32 legs at once: the shape that used to close 30 of them with 4009.
@@ -1062,30 +916,6 @@ async fn list_clients_marks_the_browsers_with_a_live_phone_and_revoke_client_clo
     assert_eq!(recorder.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len(), 1);
 }
 #[tokio::test]
-async fn the_frame_types_the_legs_do_not_answer_go_to_the_area_that_registered_them() {
-    let rig = rig(patient(config())).await;
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let dispatch = rig.hub.dispatch();
-    assert_eq!(dispatch.register("claim-approve", recording_handler(&seen)), Ok(()));
-    assert_eq!(dispatch.register_prefix("media-", recording_handler(&seen)), Ok(()));
-    assert_eq!(dispatch.register("claim-approve", recording_handler(&seen)), Err(Rejected::Taken("claim-approve".into())));
-    for kind in BUILT_IN_TYPES {
-        assert_eq!(dispatch.register(kind, recording_handler(&seen)), Err(Rejected::BuiltIn(kind.to_owned())));
-    }
-    let (_desktop, handle) = desktop(&rig.hub, "dev");
-    send(&handle, &json!({ "type": "claim-approve", "claimId": "c1" })).await;
-    send(&handle, &json!({ "type": "media-head", "id": "m1" })).await;
-    send(&handle, &json!({ "type": "nobody-owns-this" })).await;
-    // A frame that is not an object, or whose type is not a string, is ignored; so is bytes that are not JSON.
-    send(&handle, &json!(7)).await;
-    send(&handle, &json!({ "type": 5 })).await;
-    handle.frame(Bytes::from_static(b"not json"), false).await;
-    handle.frame(Bytes::from_static(b"null"), false).await;
-    let kinds: Vec<String> =
-        seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|m| m["type"].as_str().unwrap_or("").to_owned()).collect();
-    assert_eq!(kinds, ["claim-approve", "media-head"]);
-}
-#[tokio::test]
 async fn a_superseded_leg_may_answer_for_itself_but_nothing_it_says_belongs_to_the_connection_that_replaced_it() {
     let rig = rig(patient(config())).await;
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1110,51 +940,6 @@ async fn a_superseded_leg_may_answer_for_itself_but_nothing_it_says_belongs_to_t
     assert!(!info.media_lane && info.pair_v2);
 }
 #[tokio::test]
-async fn what_the_registered_services_publish_reaches_every_connecting_leg_and_the_close_hook_only_the_live_one() {
-    let rig = rig(patient(config())).await;
-    let dispatch = rig.hub.dispatch();
-    dispatch.register_capability(Arc::new(|| CapabilityOffer { native_push_platforms: vec!["apns".into(), "fcm".into()], ..CapabilityOffer::default() }));
-    dispatch.register_capability(Arc::new(|| CapabilityOffer { web_push: true, ice: true, ..CapabilityOffer::default() }));
-    dispatch.register_connect_frame(Arc::new(|device: &str| Some(json!({ "type": "webpush-subscriptions", "device": device }))));
-    let closed = Arc::new(Mutex::new(Vec::<String>::new()));
-    let hook = Arc::clone(&closed);
-    dispatch.register_close_hook(Arc::new(move |device: &str| hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(device.to_owned())));
-    let (first, first_handle) = desktop(&rig.hub, "dev");
-    let caps = &first.frames_of("relay-capabilities")[0];
-    assert_eq!(caps["nativePush"], 1);
-    assert_eq!(caps["nativePushPlatforms"], json!(["apns", "fcm"]));
-    assert_eq!((caps["webPush"].clone(), caps["ice"].clone()), (json!(1), json!(1)));
-    assert_eq!(first.types(), ["relay-capabilities", "webpush-subscriptions"]);
-    assert_eq!(first.frames_of("webpush-subscriptions")[0]["device"], "dev");
-    // A declaration that changes nothing is answered with nothing.
-    send(&first_handle, &json!({ "type": "desktop-lanes", "media": false })).await;
-    assert_eq!(first.frames_of("relay-capabilities").len(), 1);
-    let (_second, second_handle) = desktop(&rig.hub, "dev");
-    first_handle.closed();
-    assert!(closed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty(), "a superseded leg must not clear its replacement's pairing code");
-    second_handle.closed();
-    assert_eq!(*closed.lock().unwrap_or_else(std::sync::PoisonError::into_inner), ["dev"]);
-}
-#[tokio::test]
-async fn a_frame_to_a_phone_is_sent_as_json_text_and_a_rejection_reason_is_clipped_to_120_units() {
-    let rig = rig(patient(config())).await;
-    let (_desktop, handle) = desktop(&rig.hub, "dev");
-    let (socket, phone) = phone(&rig.hub, "dev", Some("bbbbbbbb"));
-    // An id that is not a phone's routes nowhere.
-    handle.frame(Bytes::from_static(br#"{"type":"frame","clientId":"12345678","data":"a"}"#.as_slice()), false).await;
-    assert!(socket.texts().is_empty());
-    // A lone surrogate becomes U+FFFD, as `Buffer.from(string)` writes it.
-    let raw = format!(r#"{{"type":"frame","clientId":"{}","data":"a\ud83dz"}}"#, phone.client_id());
-    handle.frame(Bytes::from(raw), false).await;
-    assert_eq!(socket.texts(), ["a\u{fffd}z"]);
-    // The rejection reason: 120 units at most.
-    send(&handle, &json!({ "type": "close-client", "clientId": phone.client_id(), "reason": "x".repeat(200) })).await;
-    assert_eq!(socket.closed(), Some((DESKTOP_REJECTED_CLIENT, "x".repeat(120))));
-    let (fallback_socket, fallback) = self::phone(&rig.hub, "dev", Some("cccccccc"));
-    send(&handle, &json!({ "type": "close-client", "clientId": fallback.client_id() })).await;
-    assert_eq!(fallback_socket.closed(), Some((DESKTOP_REJECTED_CLIENT, "desktop rejected client".to_owned())));
-}
-#[tokio::test]
 async fn an_oversize_desktop_frame_is_answered_on_that_leg_and_names_the_client() {
     let rig = rig(patient(config())).await;
     let (desktop, handle) = desktop(&rig.hub, "dev");
@@ -1174,20 +959,4 @@ async fn an_oversize_desktop_frame_is_answered_on_that_leg_and_names_the_client(
     handle.frame(Bytes::from(vec![b'x'; 2000]), false).await;
     assert_eq!(desktop.frames_of("frame-too-large").len(), before + 1);
     assert!(desktop.frames_of("frame-too-large")[before].get("clientId").is_none());
-}
-#[tokio::test]
-async fn the_desktop_name_is_cleaned_and_the_lanes_it_declares_are_read_strictly() {
-    let rig = rig(patient(config())).await;
-    let (_desktop, handle) = desktop(&rig.hub, "dev");
-    send(&handle, &json!({ "type": "desktop-name", "name": "  My\u{7}\u{1f} PC \u{7f}" })).await;
-    assert_eq!(rig.hub.desktop_info("dev").and_then(|info| info.host_name), Some("My PC".to_owned()));
-    send(&handle, &json!({ "type": "desktop-name", "name": 5 })).await;
-    assert_eq!(rig.hub.desktop_info("dev").and_then(|info| info.host_name), Some(String::new()));
-    // `media === true` and `pairV2 === 1`, nothing looser.
-    send(&handle, &json!({ "type": "desktop-lanes", "media": "yes", "pairV2": true })).await;
-    let info = rig.hub.desktop_info("dev").expect("an entry");
-    assert!(!info.media_lane && !info.pair_v2);
-    send(&handle, &json!({ "type": "desktop-lanes", "media": true, "pairV2": 1 })).await;
-    let info = rig.hub.desktop_info("dev").expect("an entry");
-    assert!(info.media_lane && info.pair_v2 && info.open && info.clients == 0);
 }

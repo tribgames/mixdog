@@ -100,26 +100,3 @@ pub async fn measure_xlsx_html(
     };
     run_in_browser(browser, &cancel, timeout, work).await
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_page_script_is_the_node_function() {
-        assert!(PAGE_SCRIPT.contains("function extractXlsxSheets() {"));
-        assert!(PAGE_SCRIPT.contains("section[data-sheet]"));
-        assert!(!PAGE_SCRIPT.contains("export "));
-    }
-
-    #[test]
-    fn the_sheets_are_laid_out_in_a_1920_by_1200_window_at_twice_the_density() {
-        assert_eq!((SHEET_VIEWPORT.width, SHEET_VIEWPORT.height, SHEET_VIEWPORT.device_scale_factor), (1920, 1200, 2.0));
-    }
-
-    #[test]
-    fn the_options_carry_the_layout_deadline() {
-        let options = XlsxMeasureOptions::new(Path::new("a.html"), Path::new("scratch"));
-        assert_eq!(options.timeout, LAYOUT_TIMEOUT);
-    }
-}

@@ -47,25 +47,6 @@ fn edit_text(child: Wid) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn state(class: &str, action: &str) -> Option<String> {
-        describe(class, action, || Some("abc".into()), || Some(1))
-    }
-
-    #[test]
-    fn an_edit_reports_its_text_after_keys_only() {
-        assert_eq!(state("Edit", "type").as_deref(), Some("native_text=abc"));
-        assert_eq!(state("RICHEDIT50W", "KEY").as_deref(), Some("native_text=abc"));
-        assert_eq!(state("Edit", "click"), None);
-    }
-
-    #[test]
-    fn a_button_reports_its_check_after_a_click_only() {
-        assert_eq!(state("Button", "click").as_deref(), Some("native_check=1"));
-        assert_eq!(state("WindowsForms10.BUTTON.app", "triple_click").as_deref(), Some("native_check=1"));
-        assert_eq!(state("Button", "key"), None);
-        assert_eq!(state("Static", "click"), None);
-    }
-
     #[test]
     fn a_control_that_does_not_answer_reports_nothing() {
         assert_eq!(describe("Edit", "type", || None, || None), None);

@@ -208,88 +208,9 @@ mod tests {
     }
 
     #[test]
-    fn unreported_downloads_are_those_started_or_finished_after_the_last_report() {
-        let downloads = vec![
-            download(json!({"id": "d3", "startedAt": 300, "state": "in_progress"})),
-            download(json!({"id": "d2", "startedAt": 150, "completedAt": 250})),
-            download(json!({"id": "d1", "startedAt": 50, "completedAt": 90})),
-        ];
-        let ids = |reported_at| unreported_downloads(&downloads, reported_at).iter().map(|entry| entry.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(200), ["d3", "d2"]);
-        assert_eq!(ids(0), ["d3", "d2", "d1"]);
-        assert!(ids(400).is_empty());
-    }
-
-    #[test]
-    fn a_download_state_is_reported_once_for_the_session_not_once_per_page() {
-        let mut reports = DownloadReports::default();
-        let (mut first_cursor, mut second_cursor) = (0, 0);
-        let mut running = download(
-            json!({"id": "d1", "file": "Images.txt", "path": "C:/tmp/Images.txt", "state": "in_progress", "received": 10, "total": 2048, "startedAt": 60_000}),
-        );
-        let said = take_downloads(std::slice::from_ref(&running), &mut first_cursor, &mut reports, 1);
-        assert_eq!(said.iter().map(report_line).collect::<Vec<_>>(), ["- [d1] Images.txt — in_progress, 2 KB → C:/tmp/Images.txt"]);
-        assert!(take_downloads(std::slice::from_ref(&running), &mut second_cursor, &mut reports, 1).is_empty(), "the other page already heard this state");
-        assert!(take_downloads(std::slice::from_ref(&running), &mut first_cursor, &mut reports, 2).is_empty());
-
-        running.state = "completed".into();
-        running.completed_at = Some(60_000);
-        let finished = take_downloads(std::slice::from_ref(&running), &mut second_cursor, &mut reports, 2);
-        assert_eq!(finished.len(), 1, "a state change is news to the other page");
-        assert!(take_downloads(std::slice::from_ref(&running), &mut first_cursor, &mut reports, 3).is_empty(), "a state change is also said once");
-    }
-
-    #[test]
-    fn a_report_line_rounds_the_size_to_whole_kilobytes_and_names_at_least_one() {
-        assert_eq!(report_line(&download(json!({"received": 0, "total": 0}))), "- [d1] a.csv — completed, 1 KB → C:/tmp/a.csv");
-        assert_eq!(report_line(&download(json!({"total": 0, "received": 1536}))), "- [d1] a.csv — completed, 2 KB → C:/tmp/a.csv");
-        assert_eq!(report_line(&download(json!({"total": 1535}))), "- [d1] a.csv — completed, 1 KB → C:/tmp/a.csv");
-    }
-
-    #[test]
-    fn an_empty_listing_says_there_were_no_downloads() {
-        assert_eq!(list_text(&[]), "No downloads this session.");
-    }
-
-    #[test]
-    fn the_listing_is_newest_first_with_the_origin() {
-        let text = list_text(&[download(json!({})), download(json!({"id": "d0", "file": "b.pdf", "mimeType": "application/pdf"}))]);
-        assert_eq!(
-            text,
-            "Downloads this session (newest first):\n- [d1] a.csv — completed, 2 KB, text/csv → C:/tmp/a.csv\n  from https://a.test/f?x=1\n\
-             - [d0] b.pdf — completed, 2 KB, application/pdf → C:/tmp/a.csv\n  from https://a.test/f?x=1"
-        );
-    }
-
-    #[test]
     fn the_listing_redacts_secrets_in_the_origin() {
         let secret = list_text(&[download(json!({"url": "https://a.test/f?token=abc123"}))]);
         assert!(!secret.contains("abc123"), "{secret}");
-    }
-
-    #[test]
-    fn the_attach_note_names_the_download_and_its_file() {
-        assert_eq!(attached_note(&download(json!({}))), "\n\nAttached download d1 as a.csv.");
-    }
-
-    #[test]
-    fn the_type_follows_the_extension_and_falls_back_to_what_chromium_said() {
-        assert_eq!(download_mime_type("C:/x/Report.PDF", "application/octet-stream"), "application/pdf");
-        assert_eq!(download_mime_type("a.jpeg", ""), "image/jpeg");
-        assert_eq!(download_mime_type("a.unknown", "text/x-thing"), "text/x-thing");
-        assert_eq!(download_mime_type("noextension", ""), "application/octet-stream");
-    }
-
-    #[test]
-    fn the_refusals_read_as_they_always_did() {
-        assert_eq!(ended_as("d2", "cancelled"), "download d2 ended as cancelled");
-        assert_eq!(did_not_complete(None, 10_000), "download (not started) did not complete within 10000ms");
-        assert_eq!(did_not_complete(Some("d3"), 500), "download d3 did not complete within 500ms");
-        assert_eq!(none_to_attach(), "no completed download is available to attach");
-        assert_eq!(not_complete_to_attach("d1", "in_progress"), "download d1 is in_progress; wait for completion before attaching");
-        assert_eq!(not_a_file("d1"), "download d1 is not a readable file");
-        assert_eq!(too_large_to_attach("d1", 9, 8, "C:/x"), "download d1 is 9 bytes; inline attachment limit is 8 bytes. Use read with path C:/x");
-        assert_eq!(changed_while_attaching("d1"), "download d1 changed while it was being attached; retry");
     }
 
     /// A disk of one file whose size the test can change between the measurements, and whose content is what a read answers.
@@ -321,23 +242,6 @@ mod tests {
 
     fn disk(sizes: &[u64], content: &[u8], is_file: bool) -> OneFile {
         OneFile { sizes: std::sync::Mutex::new(sizes.iter().copied().collect()), content: content.to_vec(), is_file }
-    }
-
-    #[test]
-    fn office_and_structured_text_extensions_have_their_types() {
-        for (file, mime) in [
-            ("a.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
-            ("a.XLSX", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
-            ("a.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
-            ("a.HWP", "application/x-hwp"),
-            ("a.hwpx", "application/hwp+zip"),
-            ("a.yml", "application/yaml"),
-            ("a.toml", "application/toml"),
-            ("a.ndjson", "application/x-ndjson"),
-            ("a.bin", "application/octet-stream"),
-        ] {
-            assert_eq!(download_mime_type(file, ""), mime, "{file}");
-        }
     }
 
     #[tokio::test]

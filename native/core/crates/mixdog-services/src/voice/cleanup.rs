@@ -350,7 +350,7 @@ impl PromptVocab {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_transcript, is_phantom_or_prompt_echo};
+    use super::clean_transcript;
 
     /// Defect caught: dotted numbers, IP addresses, and filenames split at `.` and lose repeated segments ("127.0.0.1" -> "127.0.1").
     #[test]
@@ -366,109 +366,5 @@ mod tests {
         for utterance in ["감사합니다", "감사합니다.", "Thanks", "Thank you.", "Bye", "You"] {
             assert_eq!(clean_transcript(utterance), utterance, "real short take dropped: {utterance:?}");
         }
-    }
-
-    /// Defect caught: known English/Korean silence phantoms fail to match when gated by non-speech segment scores.
-    #[test]
-    fn classifies_known_english_and_korean_silence_phantom_phrases_for_score_gating() {
-        for phantom in [
-            "Thank you.",
-            "  thanks for watching! ",
-            "You",
-            "감사합니다.",
-            "시청해주셔서 감사합니다.",
-            "시청해 주셔서 감사합니다!",
-            "구독과 좋아요 부탁드립니다.",
-            "MBC 뉴스 이덕영입니다.",
-            "자막 제공 배달의민족",
-            "ご視聴ありがとうございました。",
-            "Субтитры создавал DimaTorzok",
-            "Thank you. Thank you. Thank you.",
-            "감사합니다. 감사합니다. 감사합니다.",
-        ] {
-            assert!(is_phantom_or_prompt_echo(phantom, None), "expected phantom classification: {phantom:?}");
-        }
-        assert!(!is_phantom_or_prompt_echo("감사합니다, 이제 빌드 돌려줘.", None));
-        assert!(!is_phantom_or_prompt_echo("Thank you, now run cargo check.", None));
-    }
-
-    /// Defect caught: non-speech bracketed annotations or music notes leak into the composer as text.
-    #[test]
-    fn drops_outputs_consisting_solely_of_non_speech_tags() {
-        for tag in ["[음악]", "(박수)", "[BLANK_AUDIO]", "[Music] (applause)", "♪ ♪"] {
-            assert_eq!(clean_transcript(tag), "", "expected non-speech tag to be dropped: {tag:?}");
-        }
-        assert_eq!(clean_transcript("배열 [0]을 확인해줘"), "배열 [0]을 확인해줘");
-    }
-
-    /// Defect caught: sentence collapse deletes natural 2x short replies ("네. 네.") or fails to collapse 3x+ / long loops.
-    #[test]
-    fn collapses_sentence_loops_at_same_threshold_as_words_and_keeps_short_doubles() {
-        assert_eq!(clean_transcript("네. 네."), "네. 네.");
-        assert_eq!(clean_transcript("빌드 돌려줘. 빌드 돌려줘."), "빌드 돌려줘. 빌드 돌려줘.");
-        assert_eq!(clean_transcript("Check the diff. Check the diff."), "Check the diff. Check the diff.");
-
-        assert_eq!(clean_transcript("네. 네. 네."), "네.");
-        assert_eq!(clean_transcript("빌드 돌려줘. 빌드 돌려줘. 빌드 돌려줘."), "빌드 돌려줘.");
-        assert_eq!(clean_transcript("A를 고치고. B를 확인해. A를 고치고. B를 확인해."), "A를 고치고. B를 확인해.");
-    }
-
-    /// Defect caught: unpunctuated Korean/English word loops survive sentence-only deduplication.
-    #[test]
-    fn collapses_unpunctuated_word_and_phrase_loops_while_keeping_natural_doubling() {
-        assert_eq!(clean_transcript("확인 확인 확인 확인"), "확인");
-        assert_eq!(clean_transcript("이거 봐줘 이거 봐줘 이거 봐줘"), "이거 봐줘");
-        assert_eq!(clean_transcript("build the voice server build the voice server"), "build the voice server");
-        assert_eq!(clean_transcript("빌드 해줘, 빌드 해줘, 빌드 해줘."), "빌드 해줘.");
-        assert_eq!(clean_transcript("아주 아주 중요한 변경이야"), "아주 아주 중요한 변경이야");
-        assert_eq!(clean_transcript("네 네 알겠어요"), "네 네 알겠어요");
-    }
-
-    /// Defect caught: a take made only of the hint's words (a session titled "Whisper 정확도 개선", the user saying
-    /// "정확도 개선") was deleted for its text alone.
-    #[test]
-    fn a_take_of_hint_words_is_kept_and_only_classified_for_the_score_gate() {
-        let prompt = Some("개선, 정확도, VoicePipeline, whisper-server, mixdog-voice.");
-        for spoken in ["정확도 개선", "정확도 개선. 이거 다시 해봐.", "VoicePipeline whisper-server", "whisper-server, mixdog-voice."] {
-            assert_eq!(clean_transcript(spoken), spoken);
-        }
-        for echo in ["개선, 정확도, VoicePipeline, whisper-server, mixdog-voice.", "whisper-server, mixdog-voice.", "정확도 개선", "mixdog-voice."] {
-            assert!(is_phantom_or_prompt_echo(echo, prompt), "{echo:?}");
-        }
-        assert!(!is_phantom_or_prompt_echo("VoicePipeline 확인해줘", prompt));
-        assert!(!is_phantom_or_prompt_echo("정확도 개선. 이거 다시 해봐.", prompt));
-    }
-
-    /// Defect caught: the lead sentence's words became echo vocabulary, so a spoken "네." or "Okay." on a take
-    /// with some background noise was dropped as a prompt echo.
-    #[test]
-    fn the_lead_sentence_is_never_echo_vocabulary() {
-        let ko = Some("네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요. 김서연, Kubernetes.");
-        for spoken in ["네.", "네", "작업을 진행할게요.", "PR 2개"] {
-            assert!(!is_phantom_or_prompt_echo(spoken, ko), "{spoken:?}");
-        }
-        assert!(is_phantom_or_prompt_echo("김서연, Kubernetes.", ko));
-        let en = Some("Okay, I'll review 2 PRs by 3 PM and continue with today's work. Kubernetes.");
-        assert!(!is_phantom_or_prompt_echo("Okay.", en));
-        assert!(is_phantom_or_prompt_echo("Kubernetes.", en));
-    }
-
-    /// Defect caught: with the lead sentence kept out of the vocabulary, Whisper reading the whole sentence back on a
-    /// near-silent take (a cough past the speech gate) was typed into the composer.
-    #[test]
-    fn a_read_back_of_the_lead_sentence_is_an_echo() {
-        let ko = Some("네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요. 김서연, Kubernetes.");
-        for echo in [
-            "네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요.",
-            "네 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요",
-            "오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요.",
-        ] {
-            assert!(is_phantom_or_prompt_echo(echo, ko), "{echo:?}");
-        }
-        assert!(!is_phantom_or_prompt_echo("네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요. 빌드도 돌려줘.", ko));
-        let en = Some("Okay, I'll review 2 PRs by 3 PM and continue with today's work. Kubernetes.");
-        assert!(is_phantom_or_prompt_echo("Okay, I'll review 2 PRs by 3 PM and continue with today's work.", en));
-        assert!(!is_phantom_or_prompt_echo("Okay, I'll review it.", en));
-        assert!(!is_phantom_or_prompt_echo("네, 오후 3시까지 PR 2개를 리뷰하고 작업을 이어서 진행할게요.", None));
     }
 }

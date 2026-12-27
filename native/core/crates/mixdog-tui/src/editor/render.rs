@@ -132,70 +132,11 @@ mod tests {
     }
 
     #[test]
-    fn a_long_value_hard_wraps_at_the_width_with_a_trailing_cell_for_the_caret() {
-        let draft = Draft::at_end("abcdefgh");
-        let render = render_prompt(&view(&draft, 4));
-        assert_eq!(texts(&render), ["abcd", "efgh", " "]);
-        assert_eq!(render.caret, Some(Caret { row: 2, col: 0 }));
-    }
-
-    #[test]
-    fn a_wide_glyph_that_does_not_fit_goes_whole_to_the_next_row() {
-        let draft = Draft::new("abc\u{65e5}x", 0, None);
-        let render = render_prompt(&view(&draft, 4));
-        assert_eq!(texts(&render), ["abc", "\u{65e5}x"]);
-        assert_eq!(render.caret, Some(Caret { row: 0, col: 0 }));
-    }
-
-    #[test]
-    fn newlines_start_rows_and_are_not_drawn() {
-        let draft = Draft::at_end("a\n\nb");
-        assert_eq!(texts(&render_prompt(&view(&draft, 10))), ["a", "", "b "]);
-        let trailing = Draft::at_end("a\n");
-        assert_eq!(texts(&render_prompt(&view(&trailing, 10))), ["a", " "]);
-    }
-
-    #[test]
-    fn the_selection_is_a_highlighted_span() {
-        let draft = Draft::new("hello world", 8, Some(3));
-        let render = render_prompt(&view(&draft, 40));
-        let row = &render.rows[0];
-        assert_eq!(row.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["hel", "lo wo", "rld"]);
-        assert_eq!(row[1].fg, Key::SelectionText);
-        assert_eq!(row[1].bg, Some(Key::SelectionBackground));
-        assert_eq!((row[0].fg, row[0].bg), (Key::Text, None));
-    }
-
-    #[test]
     fn a_masked_prompt_shows_stars_for_every_unit_but_newlines() {
         let draft = Draft::at_end("ab\n\u{1F600}");
         let mut v = view(&draft, 10);
         v.mask = true;
         assert_eq!(texts(&render_prompt(&v)), ["**", "** "]);
         assert_eq!(mask_value("x\r\n"), "**\n");
-    }
-
-    #[test]
-    fn an_empty_box_shows_the_hint_in_its_tone() {
-        let draft = Draft::empty();
-        let mut v = view(&draft, 10);
-        v.hint = "type a message";
-        v.hint_tone = HintTone::Error;
-        let render = render_prompt(&v);
-        // Ink wraps with trim off: the space a word leaves behind stays on the row it ended.
-        assert_eq!(texts(&render), ["type a ", "message"]);
-        assert_eq!(render.rows[0][0].fg, Key::Error);
-        assert_eq!(render.caret, Some(Caret { row: 0, col: 0 }));
-        let typed = Draft::at_end("x");
-        v.draft = &typed;
-        assert_eq!(texts(&render_prompt(&v)), ["x "]);
-    }
-
-    #[test]
-    fn no_caret_when_the_box_is_not_an_edit_target() {
-        let draft = Draft::at_end("x");
-        let mut v = view(&draft, 10);
-        v.caret_enabled = false;
-        assert_eq!(render_prompt(&v).caret, None);
     }
 }

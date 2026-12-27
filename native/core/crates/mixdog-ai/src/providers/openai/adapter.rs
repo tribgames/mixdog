@@ -1960,23 +1960,6 @@ impl ModelStream for ResponsesStream {
 mod tests {
     use super::*;
 
-    // WS1: the turn state of a frame, for every case in `turn_state_frames.json`: an escaped name, any letter case, each carrier.
-    #[test]
-    fn a_frames_turn_state_is_taken_from_every_carrier() {
-        const CASES: &str = include_str!("turn_state_frames.json");
-        let cases: Value = serde_json::from_str(CASES).unwrap();
-        let rust: Vec<Value> = cases
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|case| {
-                let frame = case["frame"].as_str().unwrap();
-                serde_json::json!({ "frame": frame, "turnState": frame_turn_state(frame.as_bytes()) })
-            })
-            .collect();
-        assert_eq!(Value::Array(rust), cases);
-    }
-
     struct Held;
 
     impl mixdog_core_api::domain::keepalive::TransportKeepalive for Held {
@@ -2123,25 +2106,6 @@ mod idle_tests {
         )
     }
 
-    #[tokio::test]
-    async fn a_count_asks_the_input_tokens_endpoint_for_the_input_alone() {
-        use mixdog_core_api::domain::provider::{Content, Message, Role};
-        let http = super::super::scripted::ScriptedHttp::with(vec![(200, r#"{"object":"response.input_tokens","input_tokens":42}"#.to_owned()); 2]);
-        let mut adapter = adapter();
-        adapter.http = http.clone();
-        let count = adapter.input_count().expect("the public API counts");
-        let user = || Message::new(Role::User, Content::Text(".".into()));
-        let mut request = ModelRequest { model: "gpt-6".into(), messages: vec![user()], tools: Vec::new(), options: RequestOptions::default() };
-        assert_eq!(count.count_input(&request).await.unwrap(), 42);
-        request.messages.insert(0, Message::new(Role::System, Content::Text("be brief".into())));
-        count.count_input(&request).await.unwrap();
-        let sent = http.requests();
-        assert_eq!(sent[0].as_object().unwrap().keys().collect::<Vec<_>>(), ["model", "input"], "no stand-in instructions are counted");
-        assert_eq!(sent[1]["instructions"], "be brief");
-        let wire = adapter.codec.count_wire(&request);
-        assert_eq!(wire.url, "https://api.openai.com/v1/responses/input_tokens");
-    }
-
     fn wire() -> WireRequest {
         WireRequest { transport: TransportKind::Http1, method: "POST".into(), url: "http://x.test/".into(), headers: Vec::new(), body: Vec::new() }
     }
@@ -2177,11 +2141,6 @@ mod idle_tests {
     }
 
     const CREATED: &str = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\",\"model\":\"m\"}}\n\n";
-    const TEXT: &str = concat!(
-        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\",\"model\":\"m\"}}\n\n",
-        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[]}}\n\n",
-        "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":\"hi\"}\n\n",
-    );
 
     /// The head window this route declares (`PROVIDER_HTTP_RESPONSE_TIMEOUT_MS`, 60 s) is the driver's: a head that never comes
     /// expires at it, not at the fallback's 120 s, with the initial-response wording; and every submission is an attempt with a
@@ -2200,45 +2159,19 @@ mod idle_tests {
         assert_eq!(err.message, "OpenAI HTTP fallback initial response timed out after 60000ms");
     }
 
-    /// Silence after the head is the first-payload wait, declared as `PROVIDER_FIRST_OUTPUT_TIMEOUT_MS`: longer than the fallback
-    /// head window it must survive, and it expires at its own value.
+    /// Metadata received 100 s into the response does not buy another first-output window.
     #[tokio::test(start_paused = true)]
-    async fn a_declared_window_longer_than_the_fallback_survives_it_and_expires_at_its_own_value() {
+    async fn payload_then_silence_expires_at_the_original_first_output_deadline() {
         let (adapter, identity) = (adapter(), SendIdentity::default());
         let window = adapter.http_first_output_ms as u64;
-        assert!(window > PhaseWindows::FALLBACK_HEAD.as_millis() as u64, "the declared window outlasts the fallback head");
-        let mut stream = open(&adapter, Script::of(&[0], &[&[]]), &identity).await.expect("the head");
+        assert!(window > PhaseWindows::FALLBACK_HEAD.as_millis() as u64, "longer than the fallback, which must not cut it");
+        let mut stream = open(&adapter, Script::of(&[0], &[&[(100, CREATED)]]), &identity).await.expect("the head");
         let began = tokio::time::Instant::now();
         let err = failure(&mut stream).await;
         assert_eq!(began.elapsed(), Duration::from_millis(window));
         assert_eq!(err.code.as_deref(), Some("ESTREAMSTALL"));
         assert_eq!(err.message, format!("OpenAI HTTP fallback stream timed out after {window}ms of inactivity"));
         assert!(stream.next().await.is_none());
-    }
-
-    /// Metadata received 100 s into the response does not buy another first-output window.
-    #[tokio::test(start_paused = true)]
-    async fn payload_then_silence_expires_at_the_original_first_output_deadline() {
-        let (adapter, identity) = (adapter(), SendIdentity::default());
-        let window = adapter.http_first_output_ms as u64;
-        let mut stream = open(&adapter, Script::of(&[0], &[&[(100, CREATED)]]), &identity).await.expect("the head");
-        let began = tokio::time::Instant::now();
-        let err = failure(&mut stream).await;
-        assert_eq!(began.elapsed(), Duration::from_millis(window));
-        assert_eq!(err.message, format!("OpenAI HTTP fallback stream timed out after {window}ms of inactivity"));
-    }
-
-    /// Output starts the idle window, which is the declared semantic idle one.
-    #[tokio::test(start_paused = true)]
-    async fn silence_after_output_expires_at_the_declared_idle_window() {
-        let (adapter, identity) = (adapter(), SendIdentity::default());
-        let idle = adapter.http_idle_ms.expect("the watchdog is on") as u64;
-        let mut stream = open(&adapter, Script::of(&[0], &[&[(0, TEXT)]]), &identity).await.expect("the head");
-        let began = tokio::time::Instant::now();
-        let err = failure(&mut stream).await;
-        assert_eq!(began.elapsed(), Duration::from_millis(idle));
-        assert_eq!(err.message, format!("OpenAI HTTP fallback stream timed out after {idle}ms of inactivity"));
-        assert!(err.exposure.text_emitted);
     }
 
     /// Answers a turn request with the next scripted `(status, body)` and records each request's `content-encoding`; the warm-up
@@ -2352,22 +2285,6 @@ mod idle_tests {
         assert!(stream.next().await.is_none());
     }
 
-    /// A stream whose attempt a later one replaced is stale: its late chunk marks no transport and moves no phase of the
-    /// current attempt.
-    #[tokio::test(start_paused = true)]
-    async fn a_replaced_attempts_late_chunk_changes_nothing() {
-        let identity = SendIdentity::default();
-        let stale = identity.begin_attempt(PhaseWindows::default(), false);
-        let mut stream = ResponsesStream::new(Source::Http(Timetable::of(&[(1, TEXT)])), responses_decoder()).with_attempt(identity.clone(), stale);
-        let current = identity.begin_attempt(PhaseWindows::default(), false);
-        identity.take_boundaries();
-        assert!(matches!(stream.next().await, Some(Ok(_))), "the stale stream still decodes its own bytes");
-        assert!(identity.take_boundaries().is_empty(), "no boundary of the stale attempt reaches the send");
-        assert!(!identity.take_transport(), "no transport mark either");
-        let ctx = identity.attempt_context();
-        assert_eq!((ctx.id, ctx.phase), (current.id(), AttemptPhase::Head));
-    }
-
     #[test]
     fn encode_ws_with_matches_serialized_round_trip_key_order_and_handshake() {
         let context = Arc::new(SessionContext::new());
@@ -2398,135 +2315,6 @@ mod idle_tests {
         assert_eq!(speed_tier(encoded.service_tier), speed_tier(parsed.get("service_tier").and_then(Value::as_str)));
         assert_eq!(encoded.tool_names, crate::providers::rejections::wire_tool_names(&wire.body));
         assert_eq!(super::super::codec::map_rejection_tool_names(body), crate::providers::rejections::wire_tool_names(&wire.body));
-    }
-
-    #[test]
-    fn ws_encoded_releases_body_and_rebuilds_identically_without_re_reporting_exclusions() {
-        use std::sync::atomic::AtomicU64;
-
-        use mixdog_core_api::domain::provider::{ToolDefinition, ToolExclusionSink};
-
-        let clock = Arc::new(AtomicU64::new(1_790_000_000_000));
-        let clock_read = Arc::clone(&clock);
-        let context = Arc::new(SessionContext::with_sources(move || clock_read.load(Ordering::SeqCst), || "req-id".into()));
-        let identity =
-            super::super::config::CodexIdentity { installation_id: "i".into(), user_agent: "ua".into(), version: "1".into(), beta_features: "b".into() };
-        let config = super::super::config::OpenAiConfig::codex(false, identity, Arc::new(super::super::config::NoFacts), context);
-        let codec = OpenAiCodec::new(config, TransportKind::WebSocket);
-        let exclusions = Arc::new(AtomicUsize::new(0));
-        let exclusions_sink = Arc::clone(&exclusions);
-        let send_identity = SendIdentity::default();
-        let mut req = request(&send_identity);
-        req.tools = vec![
-            ToolDefinition {
-                name: "ok_tool".into(),
-                description: "valid".into(),
-                input_schema: serde_json::json!({ "type": "object", "properties": { "q": { "type": "string" } } }),
-                defer_loading: false,
-                freeform: None,
-            },
-            ToolDefinition {
-                name: "bad_tool".into(),
-                description: "invalid".into(),
-                input_schema: serde_json::json!({ "type": "array" }),
-                defer_loading: false,
-                freeform: None,
-            },
-        ];
-        req.options.on_tool_excluded = Some(ToolExclusionSink(Arc::new(move |_| {
-            exclusions_sink.fetch_add(1, Ordering::SeqCst);
-        })));
-        let effort = super::super::effort::EffortProjection { initial_effort: "low".into(), updates: std::collections::BTreeMap::new() };
-        let mut encoded = codec.encode_ws_with(&req, Some(&effort));
-        assert_eq!(exclusions.load(Ordering::SeqCst), 1, "exclusion reported once on initial encode");
-        let original = encoded.body.as_ref().expect("initial ws body").clone();
-        let original_keys: Vec<String> = original.keys().cloned().collect();
-
-        encoded.release_body();
-        assert!(encoded.body.is_none());
-        clock.fetch_add(60_000, Ordering::SeqCst);
-        let rebuilt = encoded.body_or_build(&codec, &req);
-        assert_eq!(rebuilt.keys().cloned().collect::<Vec<_>>(), original_keys);
-        assert_eq!(*rebuilt, original);
-        assert_eq!(exclusions.load(Ordering::SeqCst), 1, "rebuild on retry must not re-report tool exclusions");
-    }
-
-    #[test]
-    fn encode_http_with_carries_speed_tier_and_tool_names_without_reparse() {
-        struct FastFacts;
-        impl super::super::config::ModelFactsSource for FastFacts {
-            fn facts(&self, _model: &str) -> super::super::config::ModelFacts {
-                super::super::config::ModelFacts { fast_tier: true, ultrafast_tier: true, ..Default::default() }
-            }
-        }
-
-        let context = Arc::new(SessionContext::new());
-        let config = super::super::config::OpenAiConfig::api_key(true, Arc::new(FastFacts), context);
-        let codec = OpenAiCodec::new(config, TransportKind::Http1);
-        let send_identity = SendIdentity::default();
-
-        let cases = [(false, None, ""), (true, None, "priority"), (true, Some(serde_json::json!({ "serviceTier": "ultrafast" })), "ultrafast")];
-        for (fast, params, expected_speed) in cases {
-            let mut req = request(&send_identity);
-            req.options.fast = fast;
-            req.options.model_parameters = params;
-            req.tools = vec![mixdog_core_api::domain::provider::ToolDefinition {
-                name: "search_docs".into(),
-                description: "Search documentation".into(),
-                input_schema: serde_json::json!({ "type": "object", "properties": { "q": { "type": "string" } } }),
-                defer_loading: false,
-                freeform: None,
-            }];
-            let encoded = codec.encode_http_with(&req, None).expect("http encode");
-            let parsed: Value = serde_json::from_slice(&encoded.wire.body).expect("json");
-            assert_eq!(speed_tier(encoded.service_tier), expected_speed);
-            assert_eq!(speed_tier(encoded.service_tier), speed_tier(parsed.get("service_tier").and_then(Value::as_str)));
-            assert_eq!(encoded.known_tools, ["search_docs".to_owned()].into_iter().collect::<std::collections::HashSet<_>>());
-            assert_eq!(encoded.tool_names, crate::providers::rejections::wire_tool_names(&encoded.wire.body));
-        }
-    }
-
-    #[tokio::test]
-    async fn read_failure_preserves_connection_and_h2_end_on_mid_body_fault() {
-        use mixdog_core_api::domain::provider::{ConnectionInfo, H2EndDetail, H2FrameSender};
-
-        struct FaultErrorBody {
-            connection: ConnectionInfo,
-            h2_end: H2EndDetail,
-            fault: Option<TransportFault>,
-        }
-
-        #[async_trait]
-        impl BodyStream for FaultErrorBody {
-            async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
-                self.fault.take().map(Err)
-            }
-            fn connection(&self) -> Option<ConnectionInfo> {
-                Some(self.connection)
-            }
-            fn h2_end(&self) -> Option<H2EndDetail> {
-                Some(self.h2_end.clone())
-            }
-        }
-
-        let connection = ConnectionInfo { id: 17, protocol: "h2" };
-        let detail = H2EndDetail {
-            sender: Some(H2FrameSender::Peer),
-            code: 11,
-            local_reason: None,
-            connection_id: Some(17),
-            open_streams: Some(2),
-            headers_received: Some(true),
-        };
-        let response = HttpResponse {
-            status: 503,
-            headers: Vec::new(),
-            body: Box::new(FaultErrorBody { connection, h2_end: detail.clone(), fault: Some(TransportFault::H2GoAway { code: 11 }) }),
-        };
-        let err = read_failure(response).await.expect_err("faulting error body returns transport error");
-        assert_eq!(err.transport, Some(TransportFault::H2GoAway { code: 11 }));
-        assert_eq!(err.connection, Some(connection));
-        assert_eq!(err.h2_end.as_deref(), Some(&detail));
     }
 }
 

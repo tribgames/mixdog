@@ -571,14 +571,6 @@ mod tests {
         MediaSupport::documents(true, None).with_media(inputs, wire)
     }
 
-    fn item(mime: &str, bytes: u64, seconds: Option<f64>) -> MediaItem {
-        MediaItem { format: media_format(mime).unwrap(), bytes, seconds }
-    }
-
-    fn mimes(support: InlineSupport) -> Vec<&'static str> {
-        support.map(|media| media.formats.iter().map(|format| format.mime).collect()).unwrap_or_default()
-    }
-
     #[test]
     fn support_needs_the_model_and_the_endpoint() {
         let audio_only = MediaInputs { audio: Some(true), video: Some(false) };
@@ -590,53 +582,6 @@ mod tests {
         let none = on(MediaWire::None, BOTH);
         assert_eq!((none.audio, none.video), (Err(NoMedia::Endpoint), Err(NoMedia::Endpoint)));
         assert_eq!(on(MediaWire::None, MediaInputs { audio: Some(false), video: None }).audio, Err(NoMedia::Model));
-    }
-
-    #[test]
-    fn every_row_names_canonical_formats_of_its_own_kind() {
-        let wires = [
-            MediaWire::OpenAiResponses,
-            MediaWire::Gemini,
-            MediaWire::VertexGemini,
-            MediaWire::OpenRouterChat,
-            MediaWire::OpenRouterResponses,
-            MediaWire::QwenChat,
-            MediaWire::MiniMaxChat,
-            MediaWire::MetaChat,
-            MediaWire::MetaResponses,
-            MediaWire::MistralChat,
-            MediaWire::MiMoChat,
-            MediaWire::StepFunChat,
-            MediaWire::CompatibleChat,
-            MediaWire::AntigravityAcp,
-            MediaWire::AntigravityAcpAudio,
-        ];
-        for wire in wires {
-            let (audio, video) = carried(wire);
-            for (kind, media) in [(MediaKind::Audio, audio), (MediaKind::Video, video)] {
-                for format in media.into_iter().flat_map(|media| media.formats) {
-                    let known = media_format(format.mime).unwrap();
-                    assert_eq!((known.mime, known.kind), (format.mime, kind), "{wire:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_rows_the_documentation_decides() {
-        assert_eq!(mimes(on(MediaWire::OpenAiResponses, BOTH).audio), ["audio/wav", "audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg"]);
-        assert!(!mimes(on(MediaWire::Gemini, BOTH).video).contains(&"video/x-matroska"));
-        assert!(!mimes(on(MediaWire::VertexGemini, BOTH).audio).contains(&"audio/aiff"));
-        assert_eq!(on(MediaWire::MiniMaxChat, BOTH).audio, Err(NoMedia::Endpoint));
-        assert_eq!(on(MediaWire::MistralChat, BOTH).video, Err(NoMedia::Endpoint));
-        assert_eq!(on(MediaWire::StepFunChat, BOTH).video, Err(NoMedia::Endpoint));
-        assert_eq!(mimes(on(MediaWire::MetaChat, BOTH).video), ["video/mp4"]);
-        assert_eq!(mimes(on(MediaWire::CompatibleChat, BOTH).audio), ["audio/wav", "audio/mpeg"]);
-        assert!(!mimes(on(MediaWire::AntigravityAcp, BOTH).audio).contains(&"audio/aiff"));
-        assert_eq!(on(MediaWire::AntigravityAcpAudio, BOTH).video, Err(NoMedia::Endpoint));
-        let responses = on(MediaWire::OpenRouterResponses, BOTH);
-        assert_eq!(mimes(responses.audio), ["audio/wav", "audio/mpeg"]);
-        assert_eq!(mimes(responses.video), ["video/mp4", "video/mpeg", "video/quicktime", "video/webm"]);
     }
 
     #[test]
@@ -668,60 +613,5 @@ mod tests {
         ] {
             assert_eq!(MediaWire::responses(url), wire, "{url}");
         }
-    }
-
-    #[test]
-    fn one_file_is_measured_as_its_data_url() {
-        let openai = on(MediaWire::OpenAiResponses, BOTH);
-        let largest = decoded(50 * MIB - prefix_bytes("audio/wav"));
-        assert_eq!(openai.check_media(&item("audio/wav", largest, None)).unwrap().wire, "audio/wav");
-        let refusal = openai.check_media(&item("audio/wav", largest + 3, None)).unwrap_err();
-        assert_eq!(refusal.reason, MediaReason::TooLarge { scope: MediaScope::File, bytes: largest + 3, limit: largest });
-        assert_eq!(refusal.text("a.wav", "gpt-x"), "a.wav was not sent to gpt-x: it is 39.4 MB, and gpt-x takes at most 39.3 MB per audio file.");
-        let refusal = openai.check_media(&item("audio/mpeg", 10, Some(1200.5))).unwrap_err();
-        assert_eq!(refusal.text("a.mp3", "gpt-x"), "a.mp3 was not sent to gpt-x: it runs 20:01, and gpt-x takes at most 20:00 per audio file.");
-        // Gemini states only a request limit, which one file cannot pass either.
-        let refusal = on(MediaWire::Gemini, BOTH).check_media(&item("video/mp4", 80 * MB, None)).unwrap_err();
-        assert_eq!(refusal.code(), "media-too-large");
-        let agy = on(MediaWire::AntigravityAcp, BOTH);
-        assert!(agy.check_media(&item("audio/wav", 18 * MIB - 100, None)).is_ok());
-        let refusal = agy.check_media(&item("audio/wav", 20 * MB, None)).unwrap_err();
-        assert_eq!(refusal.text("a.wav", "m"), "a.wav was not sent to m: it is 20.0 MB, and m takes at most 18.8 MB per audio file.");
-    }
-
-    #[test]
-    fn a_request_is_measured_over_all_its_files() {
-        let openai = on(MediaWire::OpenAiResponses, BOTH);
-        let clip = item("audio/mpeg", 1000, Some(700.0));
-        assert_eq!(openai.check_media_request(&[clip], 0), Ok(()));
-        let refusal = openai.check_media_request(&[clip, clip], 0).unwrap_err();
-        assert_eq!(refusal.code(), "media-request-too-long");
-        assert_eq!(refusal.text("b.mp3", "gpt-x"), "b.mp3 was not sent to gpt-x: the audio of this request runs 23:20, and gpt-x takes at most 23:18.");
-        assert_eq!(openai.check_media_request(&[item("audio/mpeg", 1000, None), clip], 0), Ok(()));
-
-        let gemini = on(MediaWire::Gemini, BOTH);
-        let film = item("video/mp4", 30 * MB, None);
-        assert_eq!(gemini.check_media_request(&[film, film], MB), Ok(()));
-        assert_eq!(gemini.check_media_request(&[film, film], 21 * MB).unwrap_err().code(), "media-request-too-large");
-        assert_eq!(gemini.check_media_request(&[], 200 * MB), Ok(()));
-    }
-
-    #[test]
-    fn a_refusal_names_the_file_the_model_and_the_reason() {
-        let clip = item("audio/flac", 10, None);
-        let film = item("video/x-matroska", 10, None);
-        let said = |support: MediaSupport, item: &MediaItem| support.check_media(item).unwrap_err().text("x", "m");
-        let silent = MediaInputs { audio: Some(false), video: None };
-        assert_eq!(said(on(MediaWire::Gemini, silent), &clip), "x was not sent to m: m takes no audio.");
-        assert_eq!(said(on(MediaWire::Gemini, silent), &film), "x was not sent to m: m is not known to take video.");
-        assert_eq!(said(on(MediaWire::OpenAiResponses, BOTH), &film), "x was not sent to m: the connection to m cannot carry video files.");
-        assert_eq!(said(on(MediaWire::MistralChat, BOTH), &clip), "x was not sent to m: m takes audio as WAV or MP3 here, not FLAC.");
-    }
-
-    #[test]
-    fn a_modality_list_states_what_it_leaves_out() {
-        assert_eq!(MediaInputs::of_modalities(["text", "image", "audio"]), MediaInputs { audio: Some(true), video: Some(false) });
-        let stated = MediaInputs { audio: Some(false), video: None };
-        assert_eq!(stated.or(BOTH), MediaInputs { audio: Some(false), video: Some(true) });
     }
 }

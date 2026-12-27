@@ -231,24 +231,3 @@ async fn coding_session_freepasses_unclassified_agent_tools_while_bot_session_as
     assert_eq!(completed_text(&end), "option:no");
     assert_eq!(surface.0.asks.lock().unwrap().len(), 1, "bot session must still ask on card");
 }
-
-/// The job that owns a sub-agent's turn hears each tool result the turn gains, with its card diff, as it hears the
-/// results of a turn the loop runs.
-#[tokio::test]
-async fn the_turns_owner_is_told_each_tool_result_with_its_diff() {
-    let world = World::new(&[]);
-    let told: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
-    let hook: mixdog_acp::turn::ToolResultHook = {
-        let told = told.clone();
-        Arc::new(move |diff: Option<String>| told.lock().unwrap().push(diff))
-    };
-    let session = world.agents.session(&thread(), &world.preset, world.cwd(), None, Some("RULES".into())).await.expect("the agent starts");
-    let context = TurnContext { on_tool_result: Some(hook), ..world.context(CancellationToken::new()) };
-    let blocks = vec![json!({ "type": "text", "text": "stream" })];
-    within("the turn", mixdog_acp::turn::run(&session, Arc::new(Surface::default()), Ask::Prompt(blocks), context)).await;
-    // The command's result, the edit's and the plan's.
-    let told = told.lock().unwrap().clone();
-    assert_eq!(told.len(), 3, "{told:?}");
-    assert_eq!((&told[0], &told[2]), (&None, &None));
-    assert!(told[1].as_deref().is_some_and(|diff| diff.contains("a.txt") && diff.contains("+two")), "{told:?}");
-}

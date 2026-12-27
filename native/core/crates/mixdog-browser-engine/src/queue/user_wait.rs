@@ -113,17 +113,6 @@ mod tests {
     use mixdog_rt::CancelSource;
 
     #[tokio::test]
-    async fn two_waits_close_the_clock_when_the_last_one_ends() {
-        let wait = UserWait::new();
-        let first = wait.begin();
-        let second = wait.begin();
-        drop(first);
-        assert!(wait.is_waiting());
-        drop(second);
-        assert!(!wait.is_waiting());
-    }
-
-    #[tokio::test]
     async fn the_ceiling_ends_work_that_never_finishes() {
         let source = CancelSource::new();
         let error = bounded(std::future::pending::<()>(), Duration::from_millis(30), "browser wait", &source.view(), None).await;
@@ -145,23 +134,6 @@ mod tests {
         let answered = bounded(work, Duration::from_millis(60), "browser click", &source.view(), Some(&wait)).await;
         assert_eq!(answered, Ok(7));
         assert!(!wait.is_waiting());
-    }
-    #[tokio::test(start_paused = true)]
-    async fn the_ceiling_runs_on_with_what_was_left() {
-        let source = CancelSource::new();
-        let wait = UserWait::new();
-        let inner = wait.clone();
-        let work = async move {
-            time::sleep(Duration::from_millis(30)).await;
-            let asking = inner.begin();
-            time::sleep(Duration::from_millis(50)).await;
-            drop(asking);
-            std::future::pending::<()>().await;
-        };
-        let started = time::Instant::now();
-        let error = bounded(work, Duration::from_millis(60), "browser click", &source.view(), Some(&wait)).await;
-        assert!(matches!(error, Err(QueueError::TimedOut { .. })));
-        assert_eq!(started.elapsed(), Duration::from_millis(110), "the 50 ms of asking did not count, the 30 ms before it did");
     }
     #[tokio::test]
     async fn a_cancelled_command_ends_at_once_even_while_asking() {

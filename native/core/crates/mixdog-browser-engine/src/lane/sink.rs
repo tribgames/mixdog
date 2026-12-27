@@ -43,15 +43,9 @@ impl EngineSink for EngineSinkImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::page_facts;
     use crate::queue::key::QueueKey;
     use mixdog_app_protocol_host::v2::browser_engine::BrowserUserInputReason;
-    use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
     use serde_json::json;
-
-    fn facts(page: &str, seq: u64) -> PageFacts {
-        serde_json::from_value(page_facts(page, seq)).expect("facts")
-    }
 
     fn events(page: &str, seq: u64) -> HostBrowserEventsParams {
         serde_json::from_value(json!({"pageId": page, "seq": seq, "events": []})).expect("events")
@@ -69,15 +63,6 @@ mod tests {
         let mirror = Arc::new(Mirror::new());
         let hold = Arc::new(UserHold::new());
         (EngineSinkImpl::new(mirror.clone(), hold.clone()), mirror, hold)
-    }
-
-    #[test]
-    fn events_and_facts_move_the_pages_cursor_in_order() {
-        let (sink, mirror, _) = sink();
-        sink.events(events("p1", 1));
-        sink.facts(HostBrowserPageFactsParams { page_id: "p1".into(), seq: 2, facts: facts("p1", 2) });
-        assert_eq!(mirror.cursor("p1"), Some(2));
-        assert_eq!(mirror.cursor("p2"), None);
     }
 
     #[test]

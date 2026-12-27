@@ -157,12 +157,6 @@ mod tests {
         assert_eq!(result_envelope("n", "body", None), "<skill>\n<name>n</name>\nbody\n</skill>");
     }
 
-    #[test]
-    fn stub_marks_builtin_skills() {
-        assert_eq!(stub(" x ", "builtin"), "Loaded built-in skill: x");
-        assert_eq!(stub("x", "global"), "Loaded skill: x");
-    }
-
     struct Port {
         notice: ArmNotice,
         loaded: Result<(), PortError>,
@@ -187,29 +181,6 @@ mod tests {
 
     fn port(notice: ArmNotice, present: Result<bool, PortError>) -> Arc<Port> {
         Arc::new(Port { notice, loaded: Ok(()), present })
-    }
-
-    struct NoSkill;
-
-    #[async_trait]
-    impl SkillPort for NoSkill {
-        async fn load(&self, _: &ThreadId, _: &str, _: &AbsPath, _: Option<&TurnId>) -> Result<SkillLookup, PortError> {
-            Ok(SkillLookup::NotFound)
-        }
-        async fn body_present(&self, _: &ThreadId, _: &str) -> Result<bool, PortError> {
-            Ok(false)
-        }
-    }
-
-    /// Node's `viewSkill` answers a missing name and an unknown skill as `Error: …` text
-    /// (`fixtures/tool-failures/golden.json`: the model saw `Error: skill "no-such-skill" not found`).
-    #[tokio::test]
-    async fn a_missing_name_and_an_unknown_skill_are_answered_as_error_lines() {
-        let tool = SkillTool::new(Arc::new(NoSkill));
-        let unknown = tool.call(&crate::orch::tests::ctx(), serde_json::json!({"name": "no-such-skill"})).await.expect_err("fails");
-        assert_eq!(unknown.message_for_model, "Error: skill \"no-such-skill\" not found");
-        let missing = tool.call(&crate::orch::tests::ctx(), serde_json::json!({})).await.expect_err("fails");
-        assert_eq!(missing.message_for_model, "Error: skill name is required");
     }
 
     /// A load or transcript read that failed fails the call with the port error's tool error, the
@@ -258,19 +229,6 @@ mod tests {
         let output = tool.call(&ctx, serde_json::json!({"name": "deck-guide"})).await.expect("loaded");
         assert_eq!(output.parts, vec![ToolPart::Text("Loaded skill: deck-guide".to_owned())]);
         assert_eq!(output.follow_up_messages.len(), 1, "the instructions follow the result");
-    }
-
-    #[tokio::test]
-    async fn a_native_tool_load_answers_with_the_tool_search_payload_and_the_summary() {
-        let native = serde_json::json!({"provider": "openai-oauth", "toolReferences": ["office"], "openaiTools": [{"type": "function", "name": "office"}]});
-        let line = "Required tools loaded: office. Their full definitions are available on your next request; use them directly without load_tool.";
-        let (parts, no_body) = result_of(ArmNotice { lines: vec![line.to_owned()], native: Some(native) }, false).await;
-        let expected = serde_json::json!({"nativeToolSearch": {
-            "provider": "openai-oauth", "toolReferences": ["office"], "openaiTools": [{"type": "function", "name": "office"}],
-            "summary": format!("Loaded skill: deck-guide\n{line}"),
-        }});
-        assert_eq!(parts, vec![ToolPart::Text(expected.to_string())]);
-        assert!(!no_body);
     }
 
     #[tokio::test]

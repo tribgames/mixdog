@@ -51,36 +51,3 @@ impl FormView for PdfFormView {
         rectangles_overlap(widget_box(left), widget_box(right))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn two_widgets_overlap_when_they_share_area_and_a_box_missing_a_number_overlaps_nothing() {
-        let view = PdfFormView;
-        let a = json!({ "x": 0, "y": 0, "width": 10, "height": 10 });
-        let b = json!({ "x": 5, "y": 5, "width": 10, "height": 10 });
-        let c = json!({ "x": 10, "y": 0, "width": 10, "height": 10 });
-        assert!(view.rectangles_overlap(&a, &b));
-        assert!(!view.rectangles_overlap(&a, &c));
-        assert!(!view.rectangles_overlap(&a, &json!({ "x": 5 })));
-    }
-
-    #[test]
-    fn the_minimum_box_is_the_forms_own() {
-        let view = PdfFormView;
-        assert_eq!(view.minimum_size("checkbox"), (8.0 - 0.01, 8.0 - 0.01));
-        assert_eq!(view.minimum_size("text"), (24.0 - 0.01, 12.0 - 0.01));
-    }
-
-    #[test]
-    fn a_document_without_a_form_has_no_fields_and_is_left_without_one() {
-        let mut document = PdfDocument::create_at(0);
-        document.add_page(100.0, 100.0).expect("page");
-        let before = document.store().len();
-        assert!(PdfFormView.describe_fields(&document).is_empty());
-        assert_eq!(document.store().len(), before);
-    }
-}

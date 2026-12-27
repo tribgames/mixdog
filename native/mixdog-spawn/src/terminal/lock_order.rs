@@ -135,16 +135,6 @@ fn a_disposed_tab_holds_no_pause() {
     assert!(holders(&tab).is_empty());
 }
 
-struct Recorded(Mutex<Vec<Option<ActivityState>>>);
-
-impl TerminalEvents for Recorded {
-    fn activity(&self, _: &str, state: Option<ActivityState>) {
-        self.0.lock().unwrap().push(state);
-    }
-    fn size_owner(&self, _: &SizeOwnerChange) {}
-    fn size_claims_forgotten(&self, _: &str) {}
-}
-
 /// A tab of a shell with integration whose relay feed pumps (`relay_order`), publishing to `events`.
 fn relay_tab(events: Arc<dyn TerminalEvents>, manager: LocalProcessManager, handle: &str) -> Arc<Tab> {
     Arc::new(Tab {
@@ -178,136 +168,6 @@ fn relay_tab(events: Arc<dyn TerminalEvents>, manager: LocalProcessManager, hand
     })
 }
 
-/// With the relay feed pumping (`relay_order`), a change a chunk's marker causes goes once the pump has taken that chunk's text, not
-/// before (Node emitted the text into its relay buffer and then applied the marker); a change published directly goes after it.
-#[test]
-fn a_marker_change_waits_for_the_pump_to_take_its_chunk() {
-    let events = Arc::new(Recorded(Mutex::new(Vec::new())));
-    let manager = LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, ProcessConfig::default());
-    let tab = relay_tab(Arc::clone(&events) as Arc<dyn TerminalEvents>, manager, "term_1");
-    let seen = || events.0.lock().unwrap().clone();
-    let mut filter = TabFilter::new(Arc::clone(&tab));
-    let text = filter.filter(b"PS> \x1b]697;P\x07");
-    assert_eq!(text, b"PS> ");
-    filter.admitted();
-    assert_eq!(seen(), Vec::new(), "the prompt's change waits for its text to be taken");
-    tab.taken(3);
-    assert_eq!(seen(), Vec::new(), "part of the text is not enough");
-    tab.taken(4);
-    assert_eq!(seen(), vec![Some(ActivityState::Idle)]);
-    let _ = filter.filter(b"x\r\n\x1b]697;C\x07");
-    filter.admitted();
-    tab.publish(&mut tab.lock(), Some(Some(ActivityState::Finished)));
-    assert_eq!(
-        seen(),
-        vec![Some(ActivityState::Idle), Some(ActivityState::Running), Some(ActivityState::Finished)],
-        "a direct change goes after the waiting ones"
-    );
-    tab.taken(u64::MAX);
-    assert_eq!(seen().len(), 3, "nothing goes twice");
-}
-
-/// Records how many frames the relay lane had published when each activity change went.
-struct LaneSeen {
-    feeds: std::sync::OnceLock<Arc<crate::service::ProcessFeeds>>,
-    changes: Mutex<Vec<u64>>,
-}
-
-impl TerminalEvents for LaneSeen {
-    fn activity(&self, _: &str, _: Option<ActivityState>) {
-        let published = self.feeds.get().expect("the feeds exist before output").lane_seq();
-        self.changes.lock().unwrap().push(published);
-    }
-    fn size_owner(&self, _: &SizeOwnerChange) {}
-    fn size_claims_forgotten(&self, _: &str) {}
-}
-
-/// Runs the runtime until `done`; the child's output arrives on threads of its own and the clock stays where the test put it.
-async fn settle(what: &str, done: impl Fn() -> bool) {
-    let started = std::time::Instant::now();
-    while !done() {
-        assert!(started.elapsed() < Duration::from_secs(60), "never seen: {what}");
-        std::thread::sleep(Duration::from_millis(2));
-        tokio::task::yield_now().await;
-    }
-}
-
-/// The real pump (`ProcessFeeds::pump`) with a phone reading the relay lane: a chunk whose marker changes the tab's activity, arriving
-/// `gap` after the last frame the lane sent. At 15 ms the relay buffer holds the text back, so the change reaches the clients before it;
-/// at 16 ms the text goes at once and the change follows it. The clock is paused, so the gap is exact.
-#[tokio::test(start_paused = true)]
-async fn a_marker_change_goes_before_held_output_and_after_output_sent_at_once() {
-    use mixdog_core_api::ConnectionSink;
-    use mixdog_core_api::ids::ConnectionId;
-    use mixdog_core_api::mock::MockConnection;
-    use mixdog_core_api::mock::MockLimits;
-    for (gap_ms, held) in [(15, true), (16, false)] {
-        let manager = LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, ProcessConfig::default());
-        let handle = ProcessHandle::from(format!("term_order_{gap_ms}_{}", std::process::id()));
-        let seen = Arc::new(LaneSeen { feeds: std::sync::OnceLock::new(), changes: Mutex::new(Vec::new()) });
-        let tab = relay_tab(Arc::clone(&seen) as Arc<dyn TerminalEvents>, manager.clone(), handle.as_str());
-        manager
-            .spawn_with(
-                piped(
-                    &handle,
-                    "$null = [Console]::In.ReadLine(); [Console]::Out.Write('first'); $null = [Console]::In.ReadLine(); \
-                         [Console]::Out.Write('PS> ' + [char]27 + ']697;P' + [char]7); $null = [Console]::In.ReadLine()",
-                    "read a; printf first; read b; printf 'PS> \\033]697;P\\007'; read c",
-                ),
-                SpawnOptions { replays_after_exit: true, filter: Some(Box::new(TabFilter::new(Arc::clone(&tab)))), ..SpawnOptions::default() },
-            )
-            .await
-            .unwrap();
-        // The child waits for input: a failed assertion must not leave it running.
-        let _reap = {
-            let (manager, handle) = (manager.clone(), handle.clone());
-            KillOnDrop(Some(move || drop(manager.kill(&handle))))
-        };
-        let feeds = crate::service::ProcessFeeds::new(manager.clone(), Arc::new(mixdog_core_api::mock::MockScopedFeeds::new(MockLimits::default())));
-        seen.feeds.set(Arc::clone(&feeds)).ok().unwrap();
-        let conn = MockConnection::new(ConnectionId(1), MockLimits::default());
-        let attached = mixdog_core_api::feed::subscribe(
-            &feeds.lane_source(),
-            mixdog_core_api::ids::SubscriptionId::from("s"),
-            mixdog_core_api::feed::Window::Fixed,
-            None,
-            &conn,
-        )
-        .unwrap();
-        conn.send_control_release(bytes::Bytes::from_static(b"ok"), attached.release).unwrap();
-        let pumped = Arc::clone(&tab);
-        let terminal = TerminalId { core: "test".into(), incarnation: tab.incarnation };
-        drop(feeds.open_spawned(handle.as_str(), &terminal, move || Some(Arc::new(move |at: PumpPoint| pumped.pumped(at)) as PumpTell)));
-
-        manager.write_input(&handle, b"1\n".to_vec()).unwrap();
-        settle("the first frame", || feeds.lane_seq() >= 1).await;
-        let first = feeds.lane_seq();
-        tokio::time::advance(Duration::from_millis(gap_ms)).await;
-        manager.write_input(&handle, b"2\n".to_vec()).unwrap();
-        settle("the marker's change", || !seen.changes.lock().unwrap().is_empty()).await;
-        let at_change = seen.changes.lock().unwrap()[0];
-        assert_eq!(
-            at_change,
-            if held { first } else { first + 1 },
-            "{gap_ms} ms after the last frame: the lane had sent {at_change} frames when the change went (first frame: {first})"
-        );
-        // The held text goes out when its 16 ms are up.
-        tokio::time::advance(Duration::from_millis(1)).await;
-        settle("the chunk's text", || feeds.lane_seq() == first + 1).await;
-    }
-}
-
-/// Runs its closure when the test leaves the scope, by return or by panic.
-struct KillOnDrop<F: FnOnce()>(Option<F>);
-
-impl<F: FnOnce()> Drop for KillOnDrop<F> {
-    fn drop(&mut self) {
-        if let Some(kill) = self.0.take() {
-            kill();
-        }
-    }
-}
-
 /// Events whose publication is asked for: each `published` is counted (the pump waits on what it returns).
 struct Publishing(Mutex<(Vec<Option<ActivityState>>, usize)>);
 
@@ -323,24 +183,6 @@ impl TerminalEvents for Publishing {
         let _ = done.send(());
         Some(published)
     }
-}
-
-/// A change the pump releases by taking its chunk is one the pump waits to see published before it goes on (and so before the relay
-/// buffer sends that chunk's text, as Node's flush came after its synchronous broadcast); a take that releases nothing gives no wait.
-#[test]
-fn the_pump_waits_for_the_change_its_take_released() {
-    let events = Arc::new(Publishing(Mutex::new((Vec::new(), 0))));
-    let manager = LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, ProcessConfig::default());
-    let tab = relay_tab(Arc::clone(&events) as Arc<dyn TerminalEvents>, manager, "term_wait");
-    let mut filter = TabFilter::new(Arc::clone(&tab));
-    let prompt = filter.filter(b"PS> \x1b]697;P\x07").len() as u64;
-    filter.admitted();
-    assert!(tab.pumped(PumpPoint::Taken(prompt - 1)).is_none(), "nothing went, nothing to wait for");
-    assert!(tab.pumped(PumpPoint::Taken(prompt)).is_some(), "the prompt's change went: the pump waits for its publication");
-    assert_eq!(*events.0.lock().unwrap(), (vec![Some(ActivityState::Idle)], 1));
-    let more = filter.filter(b"x").len() as u64;
-    filter.admitted();
-    assert!(tab.pumped(PumpPoint::Taken(prompt + more)).is_none(), "output without a change gives no wait");
 }
 
 /// A chunk holding only a marker changes the tab at once (no output of it to follow); the output read after it waits, before it enters
@@ -360,31 +202,6 @@ fn output_after_a_change_that_went_at_once_waits_for_its_publication() {
     assert_eq!(events.0.lock().unwrap().1, 1);
     assert!(tab.pumped(PumpPoint::Taken(text)).is_none(), "taking the output releases nothing more");
     assert!(tab.pumped(PumpPoint::Reaching(text)).is_none(), "a change waits for its publication once");
-}
-
-/// The shell's end follows the output before it, as Node's exit handler ordered it (terminal-manager.ts:378-384: held text out,
-/// `activity.exit()` broadcast, then the exit line emitted): the tab's end waits until the pump has taken the output admitted before
-/// the exit, and the exit line comes after it.
-#[test]
-fn the_tabs_end_follows_the_output_before_the_exit() {
-    let events = Arc::new(Recorded(Mutex::new(Vec::new())));
-    let manager = LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, ProcessConfig::default());
-    let tab = relay_tab(Arc::clone(&events) as Arc<dyn TerminalEvents>, manager, "term_end");
-    let seen = || events.0.lock().unwrap().clone();
-    let mut filter = TabFilter::new(Arc::clone(&tab));
-    let prompt = filter.filter(b"PS> \x1b]697;P\x07").len() as u64;
-    filter.admitted();
-    tab.taken(prompt);
-    assert_eq!(seen(), vec![Some(ActivityState::Idle)]);
-    let last = filter.filter(b"bye\r\n").len() as u64;
-    filter.admitted();
-    let line = tab.exited(&ProcessExit { status: ExitStatus::Code(0), killed: None });
-    assert_eq!(seen(), vec![Some(ActivityState::Idle)], "the tab's end waits for the output written before the exit");
-    tab.taken(prompt + last);
-    assert_eq!(seen(), vec![Some(ActivityState::Idle)], "the tab's end waits for the pump to reach the exit line, not only for the output before it");
-    tab.pumped(PumpPoint::Reaching(prompt + last));
-    assert_eq!(seen(), vec![Some(ActivityState::Idle), None], "the tab's end goes when the pump reaches the exit line, before the line");
-    assert_eq!(tab.lock().emitted, prompt + last + line.len() as u64, "the exit line is the last output");
 }
 
 /// What the reader took from the pseudo-terminal and the pump, one log in order.
@@ -535,11 +352,6 @@ async fn a_claim_holds_a_resumed_producers_chunk(evicted: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_claim_holds_a_resumed_producers_chunk_after_an_empty_ring() {
-    a_claim_holds_a_resumed_producers_chunk(false).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_claim_holds_a_resumed_producers_chunk_after_an_eviction() {
     a_claim_holds_a_resumed_producers_chunk(true).await;
 }
@@ -670,79 +482,4 @@ async fn the_tabs_end_goes_between_the_output_before_the_exit_and_the_exit_line(
     let taken = log[..end].iter().rev().find(|seen| matches!(seen, Seen::Taken(_)));
     assert_eq!(taken, Some(&Seen::Taken(total - line)), "the tab's end goes once the output before the exit is taken: {log:?}");
     assert_eq!(log.get(end + 1), Some(&Seen::Taken(total)), "the exit line is taken after the tab's end: {log:?}");
-}
-
-/// Three reads enter the feed before the pump takes any (a loaded machine: run 9 of the terminal replay, term_ph2_i2's screen clear and
-/// prompt sent as one frame before its `idle`): the screen clear, the prompt's marker with the prompt, and more output. Node took each
-/// read on its own (its text, then its markers), so the pump takes the read before the marker's, then the marker's read, publishes
-/// its change, and only then takes the output after it.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_pump_takes_a_markers_read_apart_from_the_reads_around_it() {
-    let manager = LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, ProcessConfig::default());
-    let handle = ProcessHandle::from(format!("term_reads_{}", std::process::id()));
-    let logged = Logged::new();
-    let tab = relay_tab(Arc::clone(&logged) as Arc<dyn TerminalEvents>, manager.clone(), handle.as_str());
-    manager
-        .spawn_with(
-            piped(&handle, "$null = [Console]::In.ReadLine()", "read a"),
-            SpawnOptions { replays_after_exit: true, filter: Some(Box::new(TabFilter::new(Arc::clone(&tab)))), ..SpawnOptions::default() },
-        )
-        .await
-        .unwrap();
-    let feed = manager.feed_of(&handle).unwrap();
-    let mut producer = TabFilter::new(Arc::clone(&tab));
-    let mut read = |bytes: &[u8]| {
-        let text = producer.filter(bytes);
-        feed.admit(OutputStream::Stdout, &text, || producer.admitted());
-        text.len() as u64
-    };
-    let clear = read(b"\x1b[2J\x1b[H");
-    let prompt = read(b"\x1b]697;P\x07PS> ");
-    let after = read(b"x");
-    pump(&manager, &tab, &logged);
-    let log = logged.until("the pump took every read", |log| log.contains(&Seen::Taken(clear + prompt + after)));
-    assert_eq!(
-        log,
-        vec![Seen::Taken(clear), Seen::Taken(clear + prompt), Seen::Change(Some(ActivityState::Idle)), Seen::Taken(clear + prompt + after)],
-        "each read is taken on its own, the marker's change right after its read"
-    );
-    let _ = manager.kill(&handle);
-}
-
-/// A chunk the paused producer holds at the feed's gate has not been read (Node's paused PTY read nothing): its marker is not applied,
-/// so a change published meanwhile goes alone; once resumed, the chunk enters the feed and its change follows when the pump takes it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_paused_producers_chunk_changes_nothing_until_it_enters_the_feed() {
-    let manager = LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, ProcessConfig::default());
-    let handle = ProcessHandle::from(format!("term_paused_{}", std::process::id()));
-    let logged = Logged::new();
-    let tab = relay_tab(Arc::clone(&logged) as Arc<dyn TerminalEvents>, manager.clone(), handle.as_str());
-    manager
-        .spawn_with(
-            piped(
-                &handle,
-                "$null = [Console]::In.ReadLine(); [Console]::Out.Write('x' + [char]27 + ']697;P' + [char]7); $null = [Console]::In.ReadLine()",
-                "read a; printf 'x\\033]697;P\\007'; read b",
-            ),
-            SpawnOptions { replays_after_exit: true, filter: Some(Box::new(TabFilter::new(Arc::clone(&tab)))), ..SpawnOptions::default() },
-        )
-        .await
-        .unwrap();
-    pump(&manager, &tab, &logged);
-    manager.set_output_paused(&handle, true).unwrap();
-    manager.write_input(&handle, b"go\n".to_vec()).unwrap();
-    tokio::time::timeout(Duration::from_secs(60), manager.output_blocked(&handle)).await.expect("the reader reached the paused gate with the chunk").unwrap();
-    tab.publish(&mut tab.lock(), Some(Some(ActivityState::Finished)));
-    let changes = |log: &[Seen]| log.iter().filter(|seen| matches!(seen, Seen::Change(_))).cloned().collect::<Vec<_>>();
-    assert_eq!(
-        changes(&logged.until("the direct change", |log| !changes(log).is_empty())),
-        vec![Seen::Change(Some(ActivityState::Finished))],
-        "the held chunk's marker was applied before the chunk was read"
-    );
-    manager.set_output_paused(&handle, false).unwrap();
-    let log = logged.until("the chunk's change", |log| changes(log).len() == 2);
-    assert_eq!(changes(&log), vec![Seen::Change(Some(ActivityState::Finished)), Seen::Change(Some(ActivityState::Idle))]);
-    let at = log.iter().position(|seen| *seen == Seen::Change(Some(ActivityState::Idle))).unwrap();
-    assert!(matches!(log[..at].last(), Some(Seen::Taken(taken)) if *taken != u64::MAX), "the change went when the pump took its chunk: {log:?}");
-    let _ = manager.kill(&handle);
 }

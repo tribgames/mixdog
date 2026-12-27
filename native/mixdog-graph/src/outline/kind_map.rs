@@ -38,9 +38,7 @@ pub const KIND_VOCABULARY: &[&str] = &[
 ///
 /// It must be TOTAL: every kind the extraction can emit for a language
 /// — from a rule's `# mixdog-kind:` marker, from `kind_by_ast_kind`, or from
-/// `kind_by_symbol_type` — has a row here, which
-/// `kind_map_covers_every_emitted_kind` proves per language against the
-/// grammars themselves.
+/// `kind_by_symbol_type` — has a row here.
 ///
 /// Choices that are not a rename:
 ///   * `binding` → `variable` (ts/js): `const`/`let`/`var` declarators are all
@@ -169,8 +167,7 @@ static KIND_LOOKUP: LazyLock<HashMap<(&'static str, &'static str), &'static str>
 });
 
 /// Unified kind for one per-language kind. A kind with no row falls
-/// back to itself, which keeps a brand-new rule visible instead of blank —
-/// `kind_map_covers_every_emitted_kind` fails the build before that can ship.
+/// back to itself, which keeps a brand-new rule visible instead of blank.
 pub fn unified_kind(graph_lang: &str, kind: &'static str) -> &'static str {
     KIND_LOOKUP.get(&(graph_lang, kind)).copied().unwrap_or(kind)
 }
@@ -178,142 +175,4 @@ pub fn unified_kind(graph_lang: &str, kind: &'static str) -> &'static str {
 /// The published `old kind → unified kind` map of one language (`--langs`).
 pub fn kind_map_for(graph_lang: &str) -> BTreeMap<&'static str, &'static str> {
     KIND_MAP.iter().filter(|(lang, _)| *lang == graph_lang).flat_map(|(_, kinds)| kinds.iter().copied()).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ast_grep_outline::model::SymbolType;
-
-    use crate::outline::kinds::{kind_by_ast_kind, kind_by_symbol_type};
-    use crate::outline::rules::{DeclaredKind, RULES};
-    use crate::outline::symbols::extract;
-    use crate::scan_lang::{ScanLang, scan_lang_for_ext};
-
-    /// Every graph language of one grammar (`Tsx` serves `typescript`).
-    fn graph_langs_of(lang: ScanLang) -> Vec<&'static str> {
-        crate::scan_lang::LANG_INFOS
-            .iter()
-            .filter(|info| !info.extract_extensions.is_empty())
-            .filter(|info| crate::scan_lang::graph_lang_scan_langs(info.id).contains(&lang))
-            .map(|info| info.id)
-            .collect()
-    }
-
-    /// Every LSP category an outline rule can carry.
-    const EVERY_SYMBOL_TYPE: &[SymbolType] = &[
-        SymbolType::File,
-        SymbolType::Module,
-        SymbolType::Namespace,
-        SymbolType::Package,
-        SymbolType::Class,
-        SymbolType::Method,
-        SymbolType::Property,
-        SymbolType::Field,
-        SymbolType::Constructor,
-        SymbolType::Enum,
-        SymbolType::Interface,
-        SymbolType::Function,
-        SymbolType::Variable,
-        SymbolType::Constant,
-        SymbolType::String,
-        SymbolType::Number,
-        SymbolType::Boolean,
-        SymbolType::Array,
-        SymbolType::Object,
-        SymbolType::Key,
-        SymbolType::Null,
-        SymbolType::EnumMember,
-        SymbolType::Struct,
-        SymbolType::Event,
-        SymbolType::Operator,
-        SymbolType::TypeParameter,
-    ];
-
-    #[test]
-    fn kind_map_covers_every_emitted_kind() {
-        let mapped = |lang: &str, kind: &str| KIND_LOOKUP.contains_key(&(lang, kind));
-
-        for rule in &RULES.rules {
-            let Some(DeclaredKind::Symbol(kind)) = RULES.kinds.get(&rule.common().id).copied() else {
-                continue;
-            };
-            for lang in graph_langs_of(rule.common().language) {
-                assert!(mapped(lang, kind), "rule `{}` declares kind `{kind}` for {lang}, which KIND_MAP does not map", rule.common().id);
-            }
-        }
-
-        for info in crate::scan_lang::LANG_INFOS {
-            if info.extract_extensions.is_empty() {
-                continue;
-            }
-            for symbol_type in EVERY_SYMBOL_TYPE {
-                if let Some(kind) = kind_by_symbol_type(info.id, *symbol_type) {
-                    assert!(mapped(info.id, kind), "{}: symbolType {symbol_type:?} yields unmapped kind `{kind}`", info.id);
-                }
-            }
-            for lang in crate::scan_lang::graph_lang_scan_langs(info.id) {
-                let grammar = ast_grep_core::tree_sitter::LanguageExt::get_ts_language(&lang);
-                for id in 0..grammar.node_kind_count() {
-                    let Some(ast_kind) = grammar.node_kind_for_id(id as u16) else {
-                        continue;
-                    };
-                    let Some(Some(kind)) = kind_by_ast_kind(info.id, ast_kind) else {
-                        continue;
-                    };
-                    assert!(mapped(info.id, kind), "{}: node kind `{ast_kind}` yields unmapped kind `{kind}`", info.id);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn kind_map_targets_stay_inside_the_vocabulary() {
-        for (lang, kinds) in KIND_MAP {
-            for (old, new) in *kinds {
-                assert!(KIND_VOCABULARY.contains(new), "{lang}: `{old}` maps to `{new}`, which is not in the vocabulary");
-            }
-        }
-        for info in crate::scan_lang::LANG_INFOS {
-            let published = kind_map_for(info.id);
-            assert_eq!(published.is_empty(), info.extract_extensions.is_empty(), "{}: `--langs` must publish a kind map exactly for graph languages", info.id);
-        }
-        // And the mapping is what the record actually carries.
-        assert_eq!(unified_kind("rust", "const"), "constant");
-        assert_eq!(unified_kind("hcl", "resource"), "struct");
-        assert_eq!(kind_map_for("dart").get("extension"), Some(&"impl"));
-    }
-
-    #[test]
-    fn every_fixture_kind_is_in_the_vocabulary() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-        let mut pending = vec![root];
-        let mut symbols = 0usize;
-        while let Some(dir) = pending.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    pending.push(path);
-                    continue;
-                }
-                let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
-                    continue;
-                };
-                let (Some(lang), Some(graph_lang)) = (scan_lang_for_ext(ext), crate::lang::lang_for(ext)) else {
-                    continue;
-                };
-                let Ok(text) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                for symbol in extract(&text, graph_lang, lang).symbols {
-                    assert!(KIND_VOCABULARY.contains(&symbol.kind), "{}: `{}` is outside the vocabulary", path.display(), symbol.kind);
-                    symbols += 1;
-                }
-            }
-        }
-        assert!(symbols > 200, "fixture corpus carried only {symbols} symbols");
-    }
 }

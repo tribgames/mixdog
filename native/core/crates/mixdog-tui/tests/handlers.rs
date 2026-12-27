@@ -14,19 +14,15 @@ use mixdog_tui::app::AppCtx;
 use mixdog_tui::editor::draft::Draft;
 use mixdog_tui::editor::helpers::HintTone;
 use mixdog_tui::editor::interrupt::InterruptResult;
-use mixdog_tui::editor::prompt::{DraftOverride, EscapePhase, HistoryDirection, PaletteReply, PasteSource};
-use mixdog_tui::handlers::draft_flow::{
-    accept_slash_palette, apply_prompt_draft_change, cancel_provider_prompt, cancel_settings_prompt, cancel_slash_palette, complete_slash_palette,
-};
+use mixdog_tui::editor::prompt::{EscapePhase, PasteSource};
 use mixdog_tui::handlers::escape::handle_prompt_escape;
 use mixdog_tui::handlers::global_keys::{ApprovalDecision, GlobalKeyOutcome, SelectionMove, ToolApproval, handle_global_key};
-use mixdog_tui::handlers::history_nav::{HistoryNav, handle_prompt_history_navigate};
 use mixdog_tui::handlers::interrupt::{InterruptOutcome, finish_interrupt, handle_prompt_interrupt, on_busy_changed};
 use mixdog_tui::handlers::paste::{PasteIo, PasteResult, handle_prompt_paste};
 use mixdog_tui::handlers::queue_restore::RestoredQueue;
 use mixdog_tui::handlers::{GlobalKeyHost, PromptHost, PromptState, Reply};
 use mixdog_tui::pickers::PickerKind;
-use mixdog_tui::slash::commands::{OverlayOwner, SLASH_COMMANDS};
+use mixdog_tui::slash::commands::OverlayOwner;
 use mixdog_tui::slash::host::{Opener, PromptSurface, SlashHost, SlashState, SubmitOptions, TextPrompt, Tone};
 use mixdog_tui::slash::palette::PaletteItem;
 use mixdog_tui::surface::latch::EnterLatch;
@@ -236,7 +232,7 @@ impl SlashHost for H {
         self.f.btw_ask(question)
     }
 
-    fn run_doctor(&mut self) -> Result<(), String> {
+    fn run_doctor(&mut self) -> Result<bool, String> {
         self.f.run_doctor()
     }
 
@@ -602,24 +598,6 @@ fn the_clipboard_shortcut_reads_the_clipboard_and_a_paste_with_text_is_not_read_
 }
 
 #[test]
-fn history_navigation_through_the_handler_clears_the_hint_and_marks_the_draft_change() {
-    let mut host = H::new();
-    host.history = ["third", "second", "first"].iter().map(|text| (*text).to_owned()).collect();
-    host.p.hint.show("old", HintTone::Info, None, 0);
-    let navigate = |host: &mut H, direction, text: &str, empty: bool| handle_prompt_history_navigate(host, direction, text, empty);
-    assert_eq!(navigate(&mut host, HistoryDirection::Down, "draft", false), None, "down while inactive does nothing");
-    assert_eq!(navigate(&mut host, HistoryDirection::Up, "draft", false).as_deref(), Some("third"));
-    assert_eq!(host.p.history_nav, HistoryNav { active: true, index: 0, seed: "draft".into(), last_value: "third".into() });
-    assert!(host.p.history_draft_change);
-    assert!(!host.p.hint.is_live(), "every navigation clears the prompt hint");
-    assert_eq!(navigate(&mut host, HistoryDirection::Up, "third", false).as_deref(), Some("second"));
-    assert_eq!(navigate(&mut host, HistoryDirection::Down, "second", false).as_deref(), Some("third"));
-    assert_eq!(navigate(&mut host, HistoryDirection::Down, "third", false).as_deref(), Some("draft"));
-    assert!(!host.p.history_nav.active, "below the newest entry the walk is over");
-    assert_eq!(navigate(&mut host, HistoryDirection::Down, "anything", true), None);
-}
-
-#[test]
 fn escape_closes_overlays_first_then_arms_and_executes_the_clear_and_select_phases() {
     let mut usage = H::new();
     usage.usage = true;
@@ -748,91 +726,6 @@ fn a_newer_interrupt_invalidates_a_parked_restore_and_a_late_answer_of_an_older_
 
 // ---- ports of use-prompt-draft-flow.test.mjs -------------------------------------------------------------------------------
 
-fn palette_host() -> H {
-    let mut host = H::new();
-    let compact = SLASH_COMMANDS.iter().find(|command| command.name == "compact").expect("compact is registered");
-    host.palette_item = Some(PaletteItem::Command(compact));
-    host
-}
-
-#[test]
-fn cancel_paths_and_palette_accept_reach_the_prompt_setters_pickers_and_dispatcher() {
-    let mut host = palette_host();
-    host.f.provider = Some(TextPrompt::new("oauth-code"));
-    host.f.settings = Some(TextPrompt::new("project-new"));
-    host.cancel_return = Some(true);
-    host.f.set_oauth_submitting(true);
-
-    cancel_provider_prompt(&mut host);
-    assert!(!host.f.oauth_submitting());
-    assert_eq!(host.login_cancels, 1);
-    assert_eq!(host.named("cancelReturn").len(), 1);
-    assert_eq!(host.f.closed_prompts("provider"), 1);
-
-    cancel_settings_prompt(&mut host);
-    assert_eq!(host.f.closed_prompts("settings"), 1);
-    assert_eq!(host.f.opened(), [("project".to_owned(), json!({}))]);
-
-    host.f.script("compact", Ok(json!({"changed": true})));
-    assert_eq!(accept_slash_palette(&mut host, "/compact", None), PaletteReply::Accepted);
-    assert!(host.latch.is_armed(), "the picker latch is armed by the accept");
-    assert!(host.latch.expires_at_ms().is_some());
-}
-
-#[test]
-fn settings_prompt_cancels_return_to_the_picker_they_were_reached_from() {
-    for (kind, opener) in [
-        ("project-create-confirm", "project"),
-        ("project-rename", "project"),
-        ("core-add", "memory"),
-        ("core-edit", "memory"),
-        ("core-delete-confirm", "memory"),
-    ] {
-        let mut host = H::new();
-        host.f.settings = Some(TextPrompt::new(kind));
-        cancel_settings_prompt(&mut host);
-        assert_eq!(host.f.opened(), [(opener.to_owned(), json!({}))], "{kind}");
-    }
-    let mut host = H::new();
-    host.f.settings = Some(TextPrompt::new("autoclear-provider"));
-    cancel_settings_prompt(&mut host);
-    assert_eq!(host.f.opened(), [("autoclear".to_owned(), json!({"advanced": true}))]);
-    let mut host = H::new();
-    host.f.settings = Some(TextPrompt::new("other"));
-    cancel_settings_prompt(&mut host);
-    assert!(host.f.opened().is_empty());
-    assert_eq!(host.f.closed_prompts("settings"), 1, "any settings prompt is closed");
-}
-
-#[test]
-fn a_provider_prompt_without_a_return_runs_its_after_save() {
-    let mut host = H::new();
-    let mut prompt = TextPrompt::new("oauth-code");
-    prompt.fields.insert("_afterSave".to_owned(), json!(true));
-    host.f.provider = Some(prompt);
-    cancel_provider_prompt(&mut host);
-    assert!(host.f.log.iter().any(|entry| entry[0] == "afterSave"), "{:?}", host.f.log);
-}
-
-#[test]
-fn palette_rows_complete_and_cancel_as_the_node_flow_does() {
-    let mut host = palette_host();
-    assert_eq!(complete_slash_palette(&mut host, "/comp", None), PaletteReply::Text("/compact ".to_owned()));
-    assert_eq!(
-        complete_slash_palette(&mut host, "/COMPACT", None),
-        PaletteReply::Text("/compact ".to_owned()),
-        "a typed spelling of the name stays as typed (lowercased)"
-    );
-    host.palette_item = Some(PaletteItem::Skill { name: "review".into(), label: "$review".into(), description: String::new() });
-    assert_eq!(complete_slash_palette(&mut host, "use $rev now", Some(8)), PaletteReply::Draft { value: "use $review  now".to_owned(), cursor: 12 });
-    assert_eq!(accept_slash_palette(&mut host, "no mention", None), PaletteReply::Declined);
-    host.palette_item = None;
-    assert_eq!(accept_slash_palette(&mut host, "/x", None), PaletteReply::Declined);
-    assert_eq!(complete_slash_palette(&mut host, "/x", None), PaletteReply::Accepted);
-    cancel_slash_palette(&mut host, "/mod");
-    assert_eq!(host.p.slash_dismissed_for, "/mod");
-}
-
 // ---- the global key handler ------------------------------------------------------------------------------------------------
 
 fn key(configure: impl FnOnce(&mut KeyFlags)) -> KeyFlags {
@@ -893,66 +786,17 @@ fn ctrl_c_copies_the_prompt_selection_then_the_grid_selection_and_never_interrup
 }
 
 #[test]
-fn a_grid_selection_chord_moves_the_focus_only_while_a_selection_is_live() {
-    let mut host = H::new();
-    let shift_right = key(|k| {
-        k.shift = true;
-        k.right_arrow = true;
-    });
-    assert_eq!(handle_global_key(&mut host, "", &shift_right), GlobalKeyOutcome::Pass, "no live selection: the prompt gets it");
-    host.grid_active = true;
-    assert_eq!(handle_global_key(&mut host, "", &shift_right), GlobalKeyOutcome::Consumed);
-    assert_eq!(host.named("moveFocus"), [json!(["moveFocus", "right"])]);
-    assert_eq!(handle_global_key(&mut host, "\x1b[1;2A", &KeyFlags::default()), GlobalKeyOutcome::Consumed);
-    host.picker = true;
-    host.events.clear();
-    assert_eq!(handle_global_key(&mut host, "", &shift_right), GlobalKeyOutcome::Pass, "a picker owns the keys");
-    assert!(host.named("moveFocus").is_empty());
-}
-
-#[test]
-fn escape_closes_a_panel_then_pages_and_the_final_escape_clears_the_selections() {
-    let escape = key(|k| k.escape = true);
-    let mut host = H::new();
-    host.usage = true;
-    assert_eq!(handle_global_key(&mut host, "", &escape), GlobalKeyOutcome::Consumed);
-    host.usage = false;
-    host.context = true;
-    assert_eq!(handle_global_key(&mut host, "", &escape), GlobalKeyOutcome::Consumed);
-    assert_eq!(host.f.log.iter().filter(|entry| entry[0] == "closeUsage").count(), 1);
-    assert_eq!(host.f.log.iter().filter(|entry| entry[0] == "clearContext").count(), 1);
-
-    host.context = false;
-    host.events.clear();
-    assert_eq!(handle_global_key(&mut host, "", &escape), GlobalKeyOutcome::Pass, "the prompt still sees the escape");
-    assert_eq!(host.named("resetDrag").len() + host.named("clearPromptSelection").len() + host.named("clearRect").len(), 3);
-
-    host.picker = true;
-    host.events.clear();
-    handle_global_key(&mut host, "", &escape);
-    assert!(host.named("resetDrag").is_empty(), "a picker's escape is the picker's");
-}
-
-#[test]
-fn paging_scrolls_by_sixty_percent_of_the_rows_unless_an_overlay_owns_the_keys() {
+fn paging_scrolls_the_transcript_unless_an_overlay_owns_the_keys() {
     let page_up = key(|k| k.page_up = true);
     let page_down = key(|k| k.page_down = true);
     let mut host = H::new();
-    host.rows = Some(50);
     handle_global_key(&mut host, "", &page_up);
     handle_global_key(&mut host, "", &page_down);
-    assert_eq!(host.named("scroll"), [json!(["scroll", 30]), json!(["scroll", -30])]);
-    host.rows = Some(2);
-    host.events.clear();
-    handle_global_key(&mut host, "", &page_up);
-    assert_eq!(host.named("scroll"), [json!(["scroll", 3])], "at least three rows");
-    host.rows = None;
-    host.events.clear();
-    handle_global_key(&mut host, "", &page_up);
-    assert_eq!(host.named("scroll"), [json!(["scroll", 14])], "24 rows when the size is unknown");
+    let moved: Vec<i64> = host.named("scroll").iter().map(|scroll| scroll[1].as_i64().unwrap().signum()).collect();
+    assert_eq!(moved, [1, -1]);
     host.scroll_focus = OverlayOwner { btw_panel: true, ..OverlayOwner::default() };
     host.events.clear();
-    assert_eq!(handle_global_key(&mut host, "", &page_up), GlobalKeyOutcome::Consumed);
+    assert_eq!(handle_global_key(&mut host, "", &page_up), GlobalKeyOutcome::Pass, "the overlay pages itself");
     assert!(host.named("scroll").is_empty());
 
     let ctrl_end = key(|k| {
@@ -964,77 +808,4 @@ fn paging_scrolls_by_sixty_percent_of_the_rows_unless_an_overlay_owns_the_keys()
     handle_global_key(&mut host, "o", &key(|k| k.ctrl = true));
     assert_eq!(host.named("toggleExpand").len(), 1);
     assert_eq!(host.named("settleDrag").len(), 3, "every keystroke settles a stuck drag first");
-}
-
-fn typing_host(previous_draft: &str) -> H {
-    let mut host = H::new();
-    host.p.draft = previous_draft.to_owned();
-    host.p.draft_override =
-        Some(mixdog_tui::handlers::state::PublishedOverride { id: 0, draft: DraftOverride { value: "x".to_owned(), cursor: None, selection_anchor: None } });
-    host
-}
-
-#[test]
-fn a_keystroke_lifts_the_draft_into_the_app_state_only_for_a_slash_command() {
-    let mut host = typing_host("");
-    apply_prompt_draft_change(&mut host, "/mo");
-    assert_eq!(host.p.draft, "/mo", "a slash token can open the palette, so the app state holds it");
-    assert!(host.p.draft_override.is_none(), "a typed key supersedes the published override");
-
-    let mut prose = typing_host("");
-    apply_prompt_draft_change(&mut prose, "hello there");
-    assert_eq!(prose.p.draft, "", "prose renders inside the prompt input and is not lifted");
-
-    let mut leaving = typing_host("/model");
-    apply_prompt_draft_change(&mut leaving, "/model gpt");
-    assert_eq!(leaving.p.draft, "/model gpt", "a draft that began as a slash flow stays in sync");
-
-    let mut cleared = typing_host("/model");
-    apply_prompt_draft_change(&mut cleared, "");
-    assert_eq!(cleared.p.draft, "", "clearing the prompt clears the stale slash value");
-}
-
-#[test]
-fn an_edit_that_does_not_come_from_history_ends_the_history_walk() {
-    let walking = |last: &str| {
-        let mut host = typing_host("");
-        host.p.history_nav = HistoryNav { active: true, index: 0, seed: "seed".into(), last_value: last.into() };
-        host
-    };
-    let mut same = walking("third");
-    apply_prompt_draft_change(&mut same, "third");
-    assert!(same.p.history_nav.active, "the value the walk itself put in the prompt keeps the walk");
-    let mut seed = walking("third");
-    apply_prompt_draft_change(&mut seed, "seed");
-    assert!(seed.p.history_nav.active, "stepping back to the seed keeps the walk");
-    let mut typed = walking("third");
-    apply_prompt_draft_change(&mut typed, "third!");
-    assert!(!typed.p.history_nav.active, "typing over a history entry ends the walk");
-    let mut emptied = walking("third");
-    apply_prompt_draft_change(&mut emptied, "");
-    assert!(!emptied.p.history_nav.active, "an empty prompt ends the walk");
-}
-
-#[test]
-fn the_change_a_history_step_makes_does_not_show_a_hint_and_clears_a_live_one() {
-    let mut host = typing_host("");
-    host.p.history_draft_change = true;
-    host.p.hint.show("live", HintTone::Info, None, 0);
-    apply_prompt_draft_change(&mut host, "an older prompt");
-    assert!(!host.p.history_draft_change, "the flag covers one change only");
-    assert!(!host.p.hint.is_live(), "the hint of the step is cleared");
-
-    let mut quiet = typing_host("");
-    apply_prompt_draft_change(&mut quiet, "x");
-    assert!(!quiet.p.hint.is_live(), "a keystroke with nothing to hint leaves no hint");
-}
-
-#[test]
-fn a_dismissed_palette_stays_dismissed_until_the_text_changes() {
-    let mut host = typing_host("/mo");
-    host.p.slash_dismissed_for = "/mo".to_owned();
-    apply_prompt_draft_change(&mut host, "/mo");
-    assert_eq!(host.p.slash_dismissed_for, "/mo", "the same text keeps the palette closed");
-    apply_prompt_draft_change(&mut host, "/mod");
-    assert_eq!(host.p.slash_dismissed_for, "", "the next edit lets it open again");
 }

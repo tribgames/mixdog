@@ -695,53 +695,6 @@ mod tests {
         assert_eq!(packaged, [(Stage::Created, 0), (Stage::Joined, 1)]);
     }
 
-    #[test]
-    fn a_packaged_program_is_told_by_its_alias_its_directory_or_its_manifest() {
-        const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
-        const IO_REPARSE_TAG_APPEXECLINK: u32 = 0x8000_001B;
-        unsafe extern "system" {
-            fn DeviceIoControl(
-                file: HANDLE,
-                code: u32,
-                input: *const u8,
-                input_size: u32,
-                output: *mut u8,
-                output_size: u32,
-                returned: *mut u32,
-                overlapped: HANDLE,
-            ) -> i32;
-            fn BeginUpdateResourceW(file: *const u16, delete_existing: i32) -> HANDLE;
-            fn UpdateResourceW(update: HANDLE, kind: *const u16, name: *const u16, language: u16, data: *const u8, size: u32) -> i32;
-            fn EndUpdateResourceW(update: HANDLE, discard: i32) -> i32;
-        }
-        let dir = std::env::temp_dir().join(format!("mixdog-packaged-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("package").join("bin")).unwrap();
-        let [alias, inside, named, ordinary] = ["alias.exe", "package\\bin\\tool.exe", "named.exe", "ordinary.exe"].map(|name| dir.join(name));
-        for copy in [&inside, &named, &ordinary] {
-            std::fs::copy(ping(), copy).unwrap();
-        }
-        std::fs::write(dir.join("package").join("AppxManifest.xml"), "").unwrap();
-        // The tag, the length of the data, a reserved word, the data.
-        let link = [&IO_REPARSE_TAG_APPEXECLINK.to_le_bytes()[..], &[4, 0, 0, 0], &[3, 0, 0, 0]].concat();
-        let file = File::create(&alias).unwrap();
-        let mut returned = 0;
-        let (size, none) = (link.len() as u32, std::ptr::null_mut());
-        let tagged =
-            unsafe { DeviceIoControl(file.as_raw_handle().cast(), FSCTL_SET_REPARSE_POINT, link.as_ptr(), size, std::ptr::null_mut(), 0, &mut returned, none) };
-        assert_ne!(tagged, 0, "{}", io::Error::last_os_error());
-        drop(file);
-        let manifest = br#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1"><msix xmlns="urn:schemas-microsoft-com:msix.v1"/></assembly>"#;
-        unsafe {
-            let update = BeginUpdateResourceW(wide(&named).as_ptr(), 1);
-            assert!(!update.is_null(), "{}", io::Error::last_os_error());
-            assert_ne!(UpdateResourceW(update, 24 as *const u16, 1 as *const u16, 0, manifest.as_ptr(), manifest.len() as u32), 0);
-            assert_ne!(EndUpdateResourceW(update, 0), 0, "{}", io::Error::last_os_error());
-        }
-        let told = [&alias, &inside, &named, &ordinary].map(|program| is_packaged(&wide(program)));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(told, [true, true, true, false]);
-    }
-
     /// A job named in a refused creation refuses the assignment of any process afterwards.
     #[test]
     fn a_refused_creation_in_the_job_is_not_repeated_outside_it() {

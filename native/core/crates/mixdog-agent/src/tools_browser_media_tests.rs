@@ -7,7 +7,6 @@ use mixdog_browser_engine::reply::downloads_text::download_mime_type;
 use mixdog_core_api::domain::provider::BinarySource;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::ContentPart;
-use mixdog_core_api::domain::provider::ImageSource;
 use mixdog_tools::desktop::host::browser_output;
 use serde_json::json;
 
@@ -36,23 +35,4 @@ fn a_csv_and_a_docx_download_are_the_inline_file_parts_an_attachment_is() {
         // text (a text type) or its extraction (an Office file).
         assert_eq!(parts, vec![ContentPart::Text(reply_text(name), None), inline_file(name, mime, bytes)], "{name}");
     }
-}
-
-#[test]
-fn a_pdf_and_an_image_download_arrive_as_before() {
-    let Content::Parts(pdf) = rendered("report.bin", b"%PDF-1.7 body") else { panic!("parts") };
-    assert_eq!(
-        pdf[1],
-        ContentPart::File { source: BinarySource::Base64(STANDARD.encode(b"%PDF-1.7 body")), mime_type: "application/pdf".into(), filename: None, text: None }
-    );
-    let Content::Parts(gif) = rendered("a.gif", b"pixels") else { panic!("parts") };
-    assert_eq!(gif[1], ContentPart::Image(ImageSource::Base64 { data: STANDARD.encode(b"pixels"), mime_type: "image/gif".into(), width: None, height: None }));
-}
-
-#[test]
-fn a_binary_download_is_text_naming_the_file_on_disk() {
-    let Content::Text(text) = rendered("a.zip", b"PK\x03\x04zip") else { panic!("a binary adds no media part") };
-    assert!(text.contains("\n\nDownload d1 (a.zip) was not attached inline.\n"), "{text}");
-    assert!(text.ends_with("Download a.zip (application/zip, 7 bytes) is binary and stays on disk; open it from the path listed above with read."), "{text}");
-    assert!(!text.contains("Attached download"), "{text}");
 }

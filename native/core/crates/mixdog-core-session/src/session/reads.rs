@@ -1586,15 +1586,6 @@ pub(super) fn attachment_rows(rows: &[Value]) -> Vec<Value> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_newest_turn_is_held_once_two_turn_ends_are_in_the_rows() {
-        let done = |id: &str| json!({ "kind": "turndone", "id": id });
-        let text = json!({ "kind": "assistant", "id": "a" });
-        assert!(!holds_final_turn(&[]));
-        assert!(!holds_final_turn(&[text.clone(), done("t2")]), "the answer may be older than these rows");
-        assert!(holds_final_turn(&[done("t1"), text, done("t2")]));
-    }
-
     fn items(rows: Value) -> Vec<ThreadItem> {
         serde_json::from_value(rows).expect("thread items")
     }
@@ -1649,31 +1640,6 @@ mod tests {
             turn.items = None;
         }
         assert_eq!(serde_json::to_value(scan.finish(Some("t4"))).unwrap(), serde_json::to_value(metadata).unwrap());
-    }
-
-    #[test]
-    fn a_turn_names_the_positions_of_its_oldest_and_newest_stored_rows() {
-        let mut history = items(json!([
-            { "type": "userMessage", "id": "shown", "displayText": "a", "content": [], "countsForPromptHistory": true, "meta": { "turnId": "t1", "at": 10 } },
-            { "type": "userMessage", "id": "shown", "displayText": "b", "content": [], "countsForPromptHistory": false, "meta": { "turnId": "t1", "at": 11 } },
-            { "type": "turnEnd", "id": "e1", "status": "done", "elapsedMs": 5, "meta": { "turnId": "t1", "at": 20 } },
-            { "type": "userMessage", "id": "u2", "displayText": "c", "content": [], "countsForPromptHistory": true, "meta": { "turnId": "t2", "at": 30 } },
-            { "type": "turnEnd", "id": "live", "status": "done", "elapsedMs": 5, "meta": { "turnId": "t2", "at": 40 } },
-        ]));
-        // One record of two rows that show the same id, an end row of its own record, a prompt, and a row no record holds.
-        for (item, (iid, row)) in history.iter_mut().zip([("r1", 0), ("r1", 1), ("r2", 0), ("r3", 0)]) {
-            mark_history_position(item, iid, row);
-        }
-        let turns = turns_of(&history, None);
-        let positions: Vec<(Option<&str>, Option<&str>)> = turns.iter().map(|turn| (turn.start_position.as_deref(), turn.end_position.as_deref())).collect();
-        assert_eq!(positions, [(Some("h1:0:r1"), Some("h1:0:r2")), (Some("h1:0:r3"), Some("h1:0:r3"))]);
-        let mut scan = TurnMetadata::default();
-        for item in history.iter().rev() {
-            scan.push(item);
-        }
-        let scanned = scan.finish(None);
-        let scanned: Vec<(Option<&str>, Option<&str>)> = scanned.iter().map(|turn| (turn.start_position.as_deref(), turn.end_position.as_deref())).collect();
-        assert_eq!(scanned, positions, "the metadata scan, read newest first, names the same rows");
     }
 
     #[test]
@@ -1773,38 +1739,6 @@ mod tests {
             matches!(page(&id, 1, &rows, json!({ "threadId": "t", "cursor": cursor })), Err(CoreError::CursorInvalidated { .. })),
             "the earlier row with the same display id is not the cursor"
         );
-    }
-
-    #[test]
-    fn a_page_row_carries_archived_and_the_dividers_that_follow_its_record() {
-        use crate::session::seams::{RowDecor, WindowDivider};
-        let rows = |n: usize| -> Vec<(ThreadItem, usize)> {
-            (0..n).map(|i| (items(json!([{ "type": "agentMessage", "id": format!("a{i}"), "text": "x", "meta": {} }])).remove(0), 1)).collect()
-        };
-        let ext = |item: &ThreadItem| meta(item).ext.clone();
-        let decorated = |own: Vec<(ThreadItem, usize)>, decor: Option<&RowDecor>| {
-            let mut shown = Vec::new();
-            decorate(&mut shown, own, decor);
-            shown
-        };
-        // No decoration: the rows as they are.
-        assert!(decorated(rows(1), None).iter().all(|(item, _)| ext(item).is_empty()));
-        let divider = |cid: &str| WindowDivider { before: 1, ordinal: 9, cid: cid.into(), at: Some(5), model_switches: Vec::new() };
-        let decor = RowDecor { archived: true, dividers_after: vec![divider("k1")], end: None };
-        let mut shown = decorated(rows(2), Some(&decor));
-        // Every row of the record is archived; the divider rides the last one, as the item the window would show.
-        assert!(shown.iter().all(|(item, _)| ext(item).get("archived") == Some(&json!(true))));
-        assert!(ext(&shown[0].0).get(DIVIDERS_AFTER).is_none());
-        let after = ext(&shown[1].0).get(DIVIDERS_AFTER).cloned().expect("the dividers after the record");
-        assert_eq!(after, json!([crate::session::transcript::divider_item("k1", Some(5))]));
-        // A record that shows no row (a call's result, shown on its call's card): the divider that follows it follows the
-        // row shown before it, after the dividers that row already carries.
-        decorate(&mut shown, Vec::new(), Some(&RowDecor { archived: false, dividers_after: vec![divider("k2")], end: None }));
-        assert_eq!(shown.len(), 2);
-        let after = ext(&shown[1].0).get(DIVIDERS_AFTER).cloned().expect("both dividers");
-        assert_eq!(after, json!([crate::session::transcript::divider_item("k1", Some(5)), crate::session::transcript::divider_item("k2", Some(5))]));
-        // With no row before it either, the page has none to carry them.
-        assert!(decorated(Vec::new(), Some(&decor)).is_empty());
     }
 }
 

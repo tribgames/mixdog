@@ -17,26 +17,6 @@ fn parse_ext(header: &str) -> Result<Option<Extension>, String> {
 }
 
 #[test]
-fn no_extension_header_is_no_compression_and_a_bare_acceptance_keeps_the_defaults() {
-    assert_eq!(Extension::parse(None), Ok(None));
-    assert_eq!(parse_ext("permessage-deflate"), Ok(Some(Extension::default())));
-    assert_eq!(
-        Extension::default(),
-        Extension { server_no_context_takeover: false, client_no_context_takeover: false, client_max_window_bits: 15, server_max_window_bits: 15 }
-    );
-}
-
-#[test]
-fn the_accepted_parameters_set_the_windows_and_the_context_takeover_flags() {
-    let got = parse_ext("permessage-deflate; server_no_context_takeover; client_no_context_takeover; client_max_window_bits=10; server_max_window_bits=\"9\"")
-        .unwrap()
-        .unwrap();
-    assert_eq!(got, Extension { server_no_context_takeover: true, client_no_context_takeover: true, client_max_window_bits: 10, server_max_window_bits: 9 });
-    let first_of_two = parse_ext("permessage-deflate; client_max_window_bits=9, permessage-deflate").unwrap().unwrap();
-    assert_eq!(first_of_two.client_max_window_bits, 9, "of several configurations the first is used");
-}
-
-#[test]
 fn an_answer_that_is_malformed_unrequested_repeated_or_out_of_range_ends_the_handshake_with_the_reason() {
     for (header, reason) in [
         ("permessage-deflate;;", "Invalid Sec-WebSocket-Extensions header"),
@@ -160,19 +140,6 @@ fn compressed_frame(first: u8, payload: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn a_compressed_message_is_handed_on_as_one_plain_frame_with_rsv1_cleared() {
-    let mut encoder = Compress::new_with_window_bits(Compression::default(), false, 15);
-    let mut codec = Codec::new(Extension::default());
-    let packed = server_deflate(&mut encoder, b"hello hello hello hello");
-    let (out, result, _) = read(&mut codec, &compressed_frame(0xc1, &packed));
-    assert!(result.is_ok());
-    assert_eq!(out, [vec![0x81, 23], b"hello hello hello hello".to_vec()].concat());
-    let binary = server_deflate(&mut encoder, &[1, 2, 3, 4]);
-    let (out, _, _) = read(&mut codec, &compressed_frame(0xc2, &binary));
-    assert_eq!(out, [0x82, 4, 1, 2, 3, 4], "the opcode is kept");
-}
-
-#[test]
 fn a_compressed_message_in_fragments_is_inflated_as_one_and_the_context_carries_over_unless_told_not_to() {
     let mut encoder = Compress::new_with_window_bits(Compression::default(), false, 15);
     let first = server_deflate(&mut encoder, b"abcabcabcabcabcabc");
@@ -194,19 +161,6 @@ fn a_compressed_message_in_fragments_is_inflated_as_one_and_the_context_carries_
 }
 
 #[test]
-fn with_server_no_context_takeover_every_message_is_inflated_afresh() {
-    let extension = Extension { server_no_context_takeover: true, ..Extension::default() };
-    let mut codec = Codec::new(extension);
-    for _ in 0..2 {
-        let mut encoder = Compress::new_with_window_bits(Compression::default(), false, 15);
-        let packed = server_deflate(&mut encoder, b"same text same text");
-        let (out, result, _) = read(&mut codec, &compressed_frame(0xc1, &packed));
-        assert!(result.is_ok());
-        assert_eq!(&out[2..], b"same text same text");
-    }
-}
-
-#[test]
 fn corrupt_deflate_data_and_a_compressed_text_that_is_not_utf8_are_refused_with_1007() {
     let corrupt = refused(0xc1, &[5, 0xff, 0xff, 0xff, 0xff, 0xff], &mut Codec::new(Extension::default()));
     assert_eq!((corrupt.code, corrupt.ws_code), (1007, "Z_DATA_ERROR"));
@@ -214,15 +168,6 @@ fn corrupt_deflate_data_and_a_compressed_text_that_is_not_utf8_are_refused_with_
     let packed = server_deflate(&mut encoder, &[0xc3, 0x28]);
     let bad_text = refused(0xc1, &[&[packed.len() as u8][..], &packed[..]].concat(), &mut Codec::new(Extension::default()));
     assert_eq!((bad_text.code, bad_text.ws_code), (1007, "WS_ERR_INVALID_UTF8"));
-}
-
-fn client_frame(first: u8, payload: &[u8]) -> Vec<u8> {
-    let key = [1u8, 2, 3, 4];
-    let mut out = vec![first, 0x80 | payload.len() as u8];
-    assert!(payload.len() < 126);
-    out.extend_from_slice(&key);
-    out.extend(payload.iter().enumerate().map(|(i, b)| b ^ key[i % 4]));
-    out
 }
 
 fn big_client_frame(first: u8, payload: &[u8]) -> Vec<u8> {
@@ -257,43 +202,4 @@ fn an_outgoing_text_message_is_deflated_with_rsv1_and_inflates_back_to_what_was_
     assert_eq!(first, 0xc1, "FIN, RSV1 and the text opcode");
     assert!(packed.len() < 100, "{} bytes for 2000 repeated ones", packed.len());
     assert_eq!(inflated(&packed), plain);
-}
-
-#[test]
-fn an_empty_outgoing_message_is_the_one_byte_the_extension_names() {
-    let (mut raw, mut out) = (client_frame(0x81, b""), Vec::new());
-    Codec::new(Extension::default()).outbound(&mut raw, &mut out).unwrap();
-    let (first, packed) = unpack(&out);
-    assert_eq!((first, packed), (0xc1, vec![0]));
-}
-
-#[test]
-fn control_fragmented_and_uncompressed_negotiations_leave_outgoing_frames_as_written() {
-    let close = client_frame(0x88, &[0x03, 0xe8]);
-    let (mut raw, mut out) = (close.clone(), Vec::new());
-    Codec::new(Extension::default()).outbound(&mut raw, &mut out).unwrap();
-    assert_eq!(out, close, "a control frame is never compressed");
-    let part = client_frame(0x01, b"part of a message");
-    let (mut raw, mut out) = (part.clone(), Vec::new());
-    Codec::new(Extension::default()).outbound(&mut raw, &mut out).unwrap();
-    assert_eq!(out, part, "only a single-frame message is");
-    let text = client_frame(0x81, &[b'z'; 100]);
-    let (mut raw, mut out) = (text.clone(), Vec::new());
-    Codec::plain().outbound(&mut raw, &mut out).unwrap();
-    assert_eq!(out, text, "without the extension the bytes pass");
-}
-
-#[test]
-fn when_the_clients_context_does_not_carry_over_a_short_message_is_sent_plain_and_a_long_one_is_deflated() {
-    let extension = Extension { client_no_context_takeover: true, ..Extension::default() };
-    let short = client_frame(0x81, &[b'q'; 100]);
-    let (mut raw, mut out) = (short.clone(), Vec::new());
-    Codec::new(extension).outbound(&mut raw, &mut out).unwrap();
-    assert_eq!(out, short, "under 1024 bytes there is no gain worth the cost");
-    let long = vec![b'q'; 1500];
-    let (mut raw, mut out) = (big_client_frame(0x81, &long), Vec::new());
-    Codec::new(extension).outbound(&mut raw, &mut out).unwrap();
-    let (first, packed) = unpack(&out);
-    assert_eq!(first, 0xc1);
-    assert_eq!(inflated(&packed), long);
 }

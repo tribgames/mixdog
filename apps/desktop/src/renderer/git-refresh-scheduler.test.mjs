@@ -125,7 +125,44 @@ test('a watcher re-reads only on evidence that names its own project', async () 
     documentTarget.dispatchEvent(new Event('visibilitychange'));
     await waitForDelay(5);
     assert.equal(reads, 4, 'the change seen while hidden is read on return');
+
+    // What changed while the connection was lost was never told, and the reads it cut have failed.
+    const link = async (status) => {
+      for (const listener of [...pushes]) listener({ kind: 'status', status });
+      await waitForDelay(5);
+    };
+    await link('reconnecting');
+    assert.equal(reads, 4, 'nothing to read from yet');
+    await link('ready');
+    assert.equal(reads, 5, 'the lost connection is back');
+    await link('ready');
+    assert.equal(reads, 5, 'it was never lost again');
     stop();
+
+    // A watcher that starts without a connection: its read fails at once, or waits for the connection being opened.
+    for (const waits of [false, true]) {
+      await link('reconnecting');
+      const opened = Promise.withResolvers();
+      let started = 0;
+      const stopLate = watchGitRefreshEvidence(
+        'C:/work/repo/app',
+        createGitRefreshScheduler(
+          async () => {
+            started += 1;
+            if (waits) await opened.promise;
+            else if (started === 1) throw new Error('offline');
+          },
+          { activityMinGapMs: 0 }
+        )
+      );
+      await waitForDelay(5);
+      assert.equal(started, 1);
+      await link('ready');
+      opened.resolve();
+      await waitForDelay(5);
+      assert.equal(started, waits ? 1 : 2, waits ? 'the waiting read answers' : 'the failed first read is repeated');
+      stopLate();
+    }
   } finally {
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;

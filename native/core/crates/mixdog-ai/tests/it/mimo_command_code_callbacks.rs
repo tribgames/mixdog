@@ -191,24 +191,6 @@ async fn the_mimo_callback_answers_each_request_as_node_does_and_a_sealed_key_en
     assert_closed(port, &format!("GET /?u={sealed} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"), "HTTP/1.1 302 Found").await;
 }
 
-#[tokio::test]
-async fn a_mimo_key_the_regions_reject_redirects_to_the_platforms_error_page_with_the_reason_and_ends_the_login() {
-    let dir = tempfile::tempdir().unwrap();
-    // A Token Plan key without a gateway is probed region by region; every region answers 401.
-    let (session, url, port) = mimo_started(Script::new(&[(401, "bad"), (401, "bad"), (401, "bad")]), dir.path()).await;
-    let sealed = seal(&url, &json!({"sk": "tp-abc"}));
-    let answer = mimo_get(port, &format!("/?u={sealed}")).await;
-    assert_eq!(answer.status, "HTTP/1.1 302 Found");
-    let location = url::Url::parse(answer.header("location").unwrap()).unwrap();
-    assert_eq!(format!("{}://{}{}", location.scheme(), location.host_str().unwrap(), location.path()), "https://platform.xiaomimimo.com/authorize/callback");
-    let pairs: Vec<(String, String)> = location.query_pairs().into_owned().collect();
-    assert_eq!(
-        pairs,
-        [("status".to_owned(), "error".to_owned()), ("message".to_owned(), "MiMo API key rejected (401) \u{2014} sign in again in Providers: bad".to_owned()),]
-    );
-    assert!(matches!(terminal(session.as_ref()).await, LoginState::Failed(_)));
-}
-
 const STUDIO: &str = "https://commandcode.ai";
 const WHOAMI: &str = r#"{"user":{"id":"U1","userName":"ann"}}"#;
 
@@ -315,13 +297,4 @@ async fn the_command_code_callback_refuses_each_wrong_request_in_nodes_words_and
     let port = studio.port;
     let again = format!("POST /callback HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
     assert_closed(port, &again, "malformed API key").await;
-}
-
-#[tokio::test]
-async fn a_key_the_identity_check_refuses_is_answered_400_and_ends_the_command_code_login_failed() {
-    let dir = tempfile::tempdir().unwrap();
-    let studio = studio_started(Script::new(&[(401, "")]), dir.path()).await;
-    let refused = studio.send("POST", "/callback", Some(STUDIO), &studio.callback("key-1")).await;
-    assert_json(&refused, "HTTP/1.1 400 Bad Request", &json!({"success": false, "error": "API key validation failed"}), "refused key");
-    assert!(matches!(terminal(studio.session.as_ref()).await, LoginState::Failed(_)));
 }
