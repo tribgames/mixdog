@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 
-test('Studio reserves the session dock frame and fade as the draft grows at any pane width', async () => {
-  const result = await build({
+const buildStyles = () =>
+  build({
     stdin: {
       resolveDir: fileURLToPath(new URL('.', import.meta.url)),
       loader: 'css',
@@ -26,6 +26,9 @@ test('Studio reserves the session dock frame and fade as the draft grows at any 
     loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' },
     external: ['*.jpg', '*.png', '*.webp'],
   });
+
+test('Studio reserves the session dock frame and fade as the draft grows at any pane width', async () => {
+  const result = await buildStyles();
   const browser = await puppeteer.launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
     headless: true,
@@ -204,4 +207,112 @@ test('Studio reserves the session dock frame and fade as the draft grows at any 
   } finally {
     await browser.close();
   }
+});
+
+const PHONE_HARNESS = `
+  import { useRef, useState } from "react";
+  import { flushSync } from "react-dom";
+  import { createRoot } from "react-dom/client";
+  import { StudioSelectionBar } from "./studio-cleanup";
+  import { StudioComposer } from "./studio-composer";
+
+  const noop = () => {};
+  const still = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>');
+  const picture = (name) => ({ base64: name, mime: "image/svg+xml", url: still + name });
+  const option = (id, value) => ({ id, label: id, value, valueLabel: value, options: [{ value, label: value }], onPick: noop });
+  function Composer() {
+    const [prompt, setPrompt] = useState("");
+    return (
+      <StudioComposer
+        boardId="" boards={[{ id: "b", name: "Winter" }]} dropping={false} fileInput={useRef(null)} kind="image"
+        kindsOffered={["image", "video"]} lane="gemini" model="flash"
+        modelEntries={[{ lane: "gemini", laneLabel: "Gemini", model: "flash", label: "Gemini 3.1 Flash Image" }]}
+        price={{ credits: null, cutout: false, pending: false, error: "" }} prompt={prompt} promptRef={useRef(null)}
+        railTaken={false} references={[picture("a"), picture("b")]} clips={[]}
+        room={{ image: 5, video: 0, audio: 0 }} ways={null} routeRows={[option("aspectRatio", "16:9"), option("resolution", "2K")]}
+        slider={null} onFiles={async () => {}} onGenerate={noop} onKindChange={noop} onOpenReference={async () => {}}
+        onPromptChange={setPrompt} onSlotMove={noop} onSlotRemove={noop} onSelectBoard={noop} onSelectModel={noop}
+      />
+    );
+  }
+  const PARTS = {
+    composer: () => <Composer />,
+    selection: () => (
+      <StudioSelectionBar
+        boards={[{ id: "b", name: "Winter" }]} selectedCount={12800} visibleCount={30} onSelectAll={noop}
+        onMoveToBoard={noop} onNewBoard={noop} onDownload={noop} onDelete={noop} onExit={noop}
+      />
+    ),
+  };
+  const root = createRoot(document.getElementById("studio"));
+  window.show = (name) => {
+    const Part = PARTS[name];
+    flushSync(() => root.render(<Part />));
+    return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  };
+`;
+
+/** A phone's page with the Studio's parts from their own modules. */
+async function openPhone(t, width) {
+  const [styles, bundle] = await Promise.all([
+    buildStyles(),
+    build({
+      stdin: { resolveDir: fileURLToPath(new URL('.', import.meta.url)), loader: 'tsx', contents: PHONE_HARNESS },
+      bundle: true,
+      write: false,
+      outfile: 'studio-phone-parts.js',
+      format: 'iife',
+      jsx: 'automatic',
+      define: { 'process.env.NODE_ENV': '"production"' },
+    }),
+  ]);
+  const browser = await puppeteer.launch({
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setViewport({ width, height: 740, hasTouch: true });
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  await page.setContent(`<!doctype html><html data-mixdog-mobile-tabs data-mixdog-theme="dark"><head></head><body>
+    <div class="studio-shell"><div class="composer-region" id="studio"></div></div></body></html>`);
+  await page.addStyleTag({ content: styles.outputFiles[0].text });
+  await page.addScriptTag({ content: bundle.outputFiles.find((file) => file.path.endsWith('.js')).text });
+  return page;
+}
+
+test('a phone’s Studio composer keeps its attachments, field and buttons in reach', async (t) => {
+  const page = await openPhone(t, 360);
+  const reach = await page.evaluate(async () => {
+    await window.show('composer');
+    const card = document.querySelector('.composer');
+    const frame = card.getBoundingClientRect();
+    const seen = (node) => {
+      const box = node.getBoundingClientRect();
+      return box.height >= 20 && box.top >= frame.top && box.bottom <= frame.bottom && box.right <= frame.right;
+    };
+    return {
+      card: [...card.querySelectorAll('.attachment-card, textarea, .composer-tool, .model-trigger, .send-button')].map(
+        seen
+      ),
+      page: document.documentElement.scrollWidth,
+    };
+  });
+  assert.deepEqual(reach, { card: Array(6).fill(true), page: 360 });
+});
+
+test('selecting on a phone shows Select all in full and every action in reach', async (t) => {
+  const page = await openPhone(t, 360);
+  const seen = await page.evaluate(async () => {
+    await window.show('selection');
+    const card = document.querySelector('.studio-selection-card');
+    const frame = card.getBoundingClientRect();
+    return [...card.querySelectorAll('button')].map((node) => {
+      const box = node.getBoundingClientRect();
+      const inside = box.left >= frame.left && box.right <= frame.right && box.bottom <= frame.bottom;
+      const reach = box.width >= 36 && box.height >= 36;
+      return { inside, whole: node.scrollWidth <= node.clientWidth, reach };
+    });
+  });
+  assert.deepEqual(seen, Array(5).fill({ inside: true, whole: true, reach: true }));
 });

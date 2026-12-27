@@ -36,7 +36,7 @@ export function useAppPaneSurfaces(
   const { workbenchSideLayout } = sideDocks;
   const { openFolder } = sideDocks.sideViewPlaces;
   const { projects, registeredProjectPath } = projectCatalog;
-  const { openSidebar, openConversationCommandSurface, sidebarOpen, toggleSidebar } = shellPanels;
+  const { openSidebar, openConversationCommandSurface } = shellPanels;
   const { handleFileDirty, registerEditorSaveHandle } = editorState;
   const {
     conversationHandoff,
@@ -121,8 +121,6 @@ export function useAppPaneSurfaces(
     openFileTab,
     openPreviewToSide: sideDockRoutes.openPreviewToSide,
     latestEditorLocation,
-    sidebarOpen,
-    toggleSidebar,
   });
   const desktopBootReady = desktopBootPrerequisitesReady({
     snapshotHydrated,

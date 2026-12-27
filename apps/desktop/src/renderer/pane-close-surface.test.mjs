@@ -476,8 +476,6 @@ test('switching from a terminal to a preparing conversation keeps the real termi
       registerEditorSaveHandle: noop,
       openFileTab: noop,
       latestEditorLocation,
-      sidebarOpen: false,
-      toggleSidebar: noop,
     });
     return React.createElement(
       React.Fragment,

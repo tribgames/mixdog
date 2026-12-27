@@ -826,7 +826,7 @@ test('on a phone the model sheet opens at rest, without focusing its search', as
     modelEntries: [{ lane: 'gemini', laneLabel: 'Gemini', model: 'imagen', label: 'Imagen' }],
   });
   await view.render();
-  await act(async () => view.host.querySelector('.studio-model-trigger').click());
+  await act(async () => view.host.querySelector('.model-trigger').click());
   const sheet = document.querySelector('.model-catalog-panel');
   assert.equal(sheet.getAttribute('data-phone-sheet'), 'tall');
   assert.notEqual(document.activeElement, sheet.querySelector('input'), 'no keyboard rises on open');

@@ -14,6 +14,8 @@ import {
   Timer,
   Volume2,
 } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { usePhoneSurfaceMarked } from './mobile-surface';
 import { OpenSelect } from './OpenSelect';
 import type { StudioOptionRow } from './studio-route-menu-model';
 import { Row } from './ui/group';
@@ -62,9 +64,26 @@ export function RatioShape({ value }: { value: string }) {
   return <span className="studio-ratio-shape" style={{ width: width * side, height: height * side }} />;
 }
 
+/** A chip of the composer's line. On a phone it is the session composer's own: the glyph leads the select in a pill of its
+ *  own (composer-support.tsx ProjectContextSelector). */
+export function studioChipFace(
+  phone: boolean,
+  icon: ReactNode,
+  chip: (className: string, leading?: ReactNode) => ReactNode
+) {
+  if (!phone) return chip('context-pill-select studio-option-chip', icon);
+  return (
+    <div className="composer-project-context">
+      {icon}
+      {chip('context-pill-select project-context-select')}
+    </div>
+  );
+}
+
 /** One model option: a line of the session panel (its name, then a field with its value), or a chip of its value under
  *  the card, marked with the line's icon. The aspect ratios are picked by their shapes. */
 export function StudioOptionSelect({ row, chip = false }: { row: StudioOptionRow; chip?: boolean }) {
+  const phone = usePhoneSurfaceMarked();
   const Icon = OPTION_ICONS[row.id] ?? Sparkle;
   const icon = <Icon size={14} aria-hidden="true" />;
   const ratio = row.id === 'aspectRatio';
@@ -79,16 +98,16 @@ export function StudioOptionSelect({ row, chip = false }: { row: StudioOptionRow
     onChange: row.onPick,
   };
   if (chip) {
-    return (
+    return studioChipFace(phone, icon, (className, leading) => (
       <OpenSelect
         {...pick}
-        className="context-pill-select studio-option-chip"
+        className={className}
         ariaLabel={row.label}
         tooltip={row.label}
-        leading={icon}
+        leading={leading}
         displayValue={row.valueLabel}
       />
-    );
+    ));
   }
   const on = row.id === 'audio' && row.options.length === 2 && row.options.find((option) => option.value !== 'off');
   if (on && row.options.some((option) => option.value === 'off')) {

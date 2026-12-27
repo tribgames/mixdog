@@ -213,9 +213,8 @@ test('a Studio kept behind another tab draws no tile again, and takes the curren
   const host = document.createElement('main');
   document.body.append(host);
   const root = createRoot(host);
-  const toggled = [];
-  /** One render of the app around the pane: every callback is a new one, as the app's own are. */
-  const draw = (active, name) =>
+  /** One render of the app around the pane. */
+  const draw = (active) =>
     act(async () =>
       root.render(
         React.createElement(ReadyStudioPane, {
@@ -223,29 +222,23 @@ test('a Studio kept behind another tab draws no tile again, and takes the curren
           active,
           tabKey: 'studio:a',
           paneLeafId: 'main',
-          sidebarOpen: name === 'shown',
-          onToggleSidebar: () => toggled.push(name),
         })
       )
     );
   try {
-    await draw(true, 'first');
+    await draw(true);
     await waitFor(() => host.querySelectorAll('[data-studio-asset-id] img').length === 2);
-    await draw(false, 'left');
+    await draw(false);
     resetRenderCount();
-    await draw(false, 'navigation 1');
-    await draw(false, 'navigation 2');
+    await draw(false);
+    await draw(false);
     // The pane's session panel moves to the conversation shown there.
     await act(async () =>
       publishSessionRailSlot('main', { element: document.createElement('div'), sessionId: 'shown there', draftId: '' })
     );
     assert.deepEqual(renderCount().names, {});
-    await draw(true, 'shown');
+    await draw(true);
     assert.ok(renderCount().names.StudioAssetTile > 0);
-    const toggle = host.querySelector('.studio-header button');
-    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-    await act(async () => toggle.click());
-    assert.deepEqual(toggled, ['shown']);
   } finally {
     publishSessionRailSlot('main', null);
     await act(async () => root.unmount());

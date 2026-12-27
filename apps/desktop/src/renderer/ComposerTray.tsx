@@ -8,6 +8,14 @@ const OWN_HEIGHT = 'calc-size(auto, round(size, 1px))';
 /** What an eased box mounts with (useEasedHeight's `body`'s parent). */
 export const EASED_BOX_STYLE: CSSProperties = { height: OWN_HEIGHT };
 
+/** A keystroke's edit (typed, deleted, an IME step), as against a block pasted or dropped in: its line lands at once. */
+export function typedInput(inputType: string | undefined): boolean {
+  if (!inputType) return false;
+  if (/^insert(FromPaste|FromDrop|FromYank|ReplacementText)/.test(inputType)) return false;
+  if (/^delete(ByCut|ByDrag)/.test(inputType)) return false;
+  return inputType.startsWith('insert') || inputType.startsWith('delete');
+}
+
 /** Eases the height of `body`'s parent to `body`'s own border-box height on the island slot's motion, so the dock it
  *  sits in changes height continuously and the transcript's tail rides it. `scope` (session switch) and `snapKey`
  *  (submit/promotion) take the body's height at once; reduced motion or an inactive surface leaves the box to its

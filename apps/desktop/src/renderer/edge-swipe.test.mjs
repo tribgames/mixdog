@@ -323,7 +323,7 @@ function touch(win, target, type, y, x = 100) {
 
 function flickSetup({ phone = true, composerField = true } = {}) {
   const dom = new JSDOM(
-    '<div class="transcript"><p id="row">row</p></div>' +
+    '<div class="transcript"><p id="row">row</p></div><div class="studio-results"><p id="tile">x</p></div>' +
       (composerField
         ? '<form class="composer"><textarea id="field"></textarea></form>'
         : '<textarea id="field"></textarea>') +
@@ -347,12 +347,14 @@ function flickSetup({ phone = true, composerField = true } = {}) {
   return { doc, composer, flick, dispose };
 }
 
-test('a downward flick on the transcript dismisses the keyboard', () => {
-  const env = flickSetup();
-  assert.equal(env.doc.activeElement, env.composer);
-  env.flick(env.doc.getElementById('row'), 20);
-  assert.notEqual(env.doc.activeElement, env.composer);
-  env.dispose();
+test('a downward flick on the transcript or the Studio’s pictures dismisses the keyboard', () => {
+  for (const id of ['row', 'tile']) {
+    const env = flickSetup();
+    assert.equal(env.doc.activeElement, env.composer);
+    env.flick(env.doc.getElementById(id), 20);
+    assert.notEqual(env.doc.activeElement, env.composer, id);
+    env.dispose();
+  }
 });
 
 test('a slow scroll or a flick outside the transcript keeps the keyboard', () => {
