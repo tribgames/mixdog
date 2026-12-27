@@ -2,7 +2,7 @@ import { Globe } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { approvalAllowIsPointerOnly } from '../shared/approval-enter-rule';
 import { loginSiteLabel } from '../shared/login-site';
-import { actionLabel, actionQuestion, alwaysAllowScope } from './ApprovalCard';
+import { actionLabel, actionQuestion, alwaysAllowScope, useHandoverPage } from './ApprovalCard';
 import {
   type ApprovalButton,
   type ApprovalFact,
@@ -28,6 +28,7 @@ export type { BrowserApprovalPrompt, BrowserApprovalStepSummary } from './browse
 import { pcCoreClient } from './core-direct/client';
 import { setBrowserApprovalSessionIds, setHostBrowserApprovalSessionIds } from './browser-approval-marks';
 import { showDesktopToast } from './desktop-toasts';
+import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
 
 /** The store action a kind of gated step is mapped to for its card title. */
@@ -59,6 +60,14 @@ const FALLBACK_KEYS: Record<string, string> = {
 function fallbackLabel(kind?: string): string {
   return kind && kind in FALLBACK_KEYS ? t(FALLBACK_KEYS[kind]) : '';
 }
+
+/** A control's name without the marks that keep a left-to-right part of it in order, as in Gmail's "Send (Ctrl-Enter)": a
+ *  whole pair turns nothing. Any other mark stays, to be spelled out. */
+const controlName = (name: string): string =>
+  name.replace(
+    /\u202a([^\u202a-\u202e\u2066-\u2069]*)\u202c|\u2066([^\u202a-\u202e\u2066-\u2069]*)\u2069/g,
+    (_, embedded?: string, isolated?: string) => embedded ?? isolated ?? ''
+  );
 
 /** Localizes one structured step summary in the active UI language. */
 function formatApprovalStep(step: BrowserApprovalStepSummary, options?: { hasMarkedSpot?: boolean }): string {
@@ -254,12 +263,15 @@ function BrowserApprovalTarget({ prompt }: { prompt: BrowserApprovalPrompt }) {
 
 /** What it fills in and does. */
 function BrowserApprovalSteps({ prompt, hasMarkedSpot }: { prompt: BrowserApprovalPrompt; hasMarkedSpot: boolean }) {
-  const steps = prompt.steps ?? [];
+  const steps = (prompt.steps ?? []).map((step) => (step.label ? { ...step, label: controlName(step.label) } : step));
   const facts = [
-    ...(prompt.formFields ?? []).map((field) => ({ label: field.label || t('field'), value: field.value })),
+    ...(prompt.formFields ?? []).map((field) => ({
+      label: controlName(field.label ?? '') || t('field'),
+      value: field.value,
+    })),
     ...stepFacts(steps, hasMarkedSpot),
   ];
-  const target = steps.length ? '' : localizeTargetText(prompt.target);
+  const target = steps.length ? '' : localizeTargetText(controlName(prompt.target));
   return (
     <>
       <ApprovalFacts facts={facts} />
@@ -329,6 +341,8 @@ export function BrowserApprovalCard({
   const everyTime = certainPayment ? t('A payment is asked every time.') : t('This action is asked every time.');
   const scope = prompt.remember ? alwaysAllowNote(requester, prompt.remember.kinds) : '';
   const hint = (...parts: string[]) => parts.filter(Boolean).join(' ') || undefined;
+  const [error, setError] = useState<ScreenNotice>('');
+  const page = useHandoverPage(prompt, hostSessionId, setError);
   // A request that cannot be remembered offers no 항상 허용.
   const buttons: ApprovalButton[] = [
     { label: t('Approval: Deny'), deny: true },
@@ -360,10 +374,12 @@ export function BrowserApprovalCard({
       icon={<Globe />}
       requester={elsewhere ? requester : undefined}
       sessionLink={elsewhere ? { sessionId: prompt.sessionId, label: t('Open session') } : null}
+      onOpenPage={page.available ? () => void page.show('') : undefined}
       queue={queueLabel}
       buttons={buttons}
       focus={pointerOnly ? 'deny' : 'primary'}
       enterAllows={!pointerOnly}
+      error={error}
       onDeny={(reason) => answer(prompt, 'deny', reason)}
       kind="browser"
     >

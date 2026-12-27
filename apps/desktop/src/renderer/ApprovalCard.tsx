@@ -262,9 +262,13 @@ export function ApprovalCard(props: ApprovalCardProps) {
   return signIn ? <SignInCard {...props} signIn={signIn} /> : <ToolApprovalCard {...props} />;
 }
 
-/** The page a browser hand-over is about: the session whose browser holds it (a sub-agent's own), the conversation whose
+/** The page a browser hand-over or a browser step's request is about: the session whose browser holds it (a sub-agent's own), the conversation whose
  *  panel shows it, and the way there. */
-function useHandoverPage(approval: Approval, hostSessionId: string, setError: (error: ScreenNotice) => void) {
+export function useHandoverPage(
+  approval: Readonly<Record<string, unknown>>,
+  hostSessionId: string,
+  setError: (error: ScreenNotice) => void
+) {
   const transcriptSessionId = useContext(MarkdownSessionContext);
   const owner = String(approval.sessionId || transcriptSessionId || hostSessionId || '');
   const viewer = hostSessionId || transcriptSessionId || String(approval.surfaceSessionId || '') || owner;

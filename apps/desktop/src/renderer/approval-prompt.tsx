@@ -174,6 +174,8 @@ export interface ApprovalPromptProps {
   /** A sub-agent's own session: the "세션 열기" link. `handoff`: a session
    *  this chat handed work to, opened as any session is (not as a sub-agent). */
   sessionLink?: { sessionId: string; label: string; handoff?: boolean } | null;
+  /** Shows the page the request is about, and answers nothing: the "페이지 열기" link. */
+  onOpenPage?: () => void;
   /** "1/2" when more requests wait (the dock: "1/N" for another session's too). */
   queue?: string;
   /** The timer's end ("0:28 남음"), or a fixed corner text. */
@@ -297,6 +299,7 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
     requester,
     target,
     sessionLink,
+    onOpenPage,
     queue,
     expiresAt,
     deadline,
@@ -415,6 +418,11 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
               onClick={() => (sessionLink.handoff ? openAnySession : openSession)(sessionLink.sessionId)}
             >
               {sessionLink.label}
+            </button>
+          )}
+          {onOpenPage && (
+            <button type="button" className="approval-link" onClick={onOpenPage}>
+              {t('Open page')}
             </button>
           )}
           {cornerText && <span className="approval-corner">{cornerText}</span>}

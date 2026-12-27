@@ -32,6 +32,7 @@ const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { BrowserApprovalHost, BrowserApprovalCard, useBrowserApprovals } = await import('./BrowserApprovalHost.tsx');
 const { useConversationApprovals } = await import('./use-conversation-approvals.tsx');
+const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
 const { browserApprovalSessionIds } = await import('./browser-approval-marks.ts');
 const { sessionAttentionIndex, sessionAttentionOf } = await import('./session-attention-index.ts');
 
@@ -719,6 +720,36 @@ test('a browser card offers 거부 · 항상 허용 · 이번만 허용; one ask
     assert.doesNotMatch(docked.querySelector('.approval-body').textContent, /weird_custom_verb|another_unknown/);
     await api.send({ id: 'other1', closed: true });
   } finally {
+    await act(async () => chat.unmount());
+    await act(async () => host.unmount());
+  }
+});
+
+test('a control is named without the marks that only keep its name in order, and Open page shows the asking browser', async () => {
+  const api = desktop();
+  const opened = [];
+  const stop = onBrowserPageRevealRequested((request) => opened.push(request.sessionId));
+  const host = createRoot(doc.getElementById('host'));
+  const chat = createRoot(doc.getElementById('chat'));
+  await act(async () => host.render(React.createElement(BrowserApprovalHost)));
+  await act(async () => chat.render(React.createElement(Dock, { sessionId: 'sess_home_marketer' })));
+  try {
+    const docked = doc.getElementById('chat');
+    const clicks = (label) => ({ verb: 'click', label, fallback: 'button' });
+    const steps = [clicks('Send \u202a(Ctrl-Enter)\u202c'), clicks('Pay \u202emoc.knab\u202c')];
+    await api.send(prompt({ id: 'm1', steps }));
+    assert.deepEqual(
+      [...docked.querySelectorAll('.approval-fields > div')].map((row) => row.textContent),
+      ['Click "Send (Ctrl-Enter)"', 'Click "Pay \\u{202E}moc.knab\\u{202C}"'],
+      'one that turns the words is spelled out'
+    );
+    assert.deepEqual(labels(docked), ['Deny', 'Always allow', 'Allow just once'], 'none of the answers');
+    await click(button(docked, 'Open page'));
+    assert.deepEqual(opened, ['sess_home_marketer']);
+    assert.deepEqual(api.decisions, [], 'and answers nothing');
+    await api.send({ id: 'm1', closed: true });
+  } finally {
+    stop();
     await act(async () => chat.unmount());
     await act(async () => host.unmount());
   }
