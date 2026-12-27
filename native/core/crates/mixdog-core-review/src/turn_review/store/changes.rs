@@ -1325,8 +1325,12 @@ fn weight(file: &Obj) -> usize {
     ["patch", "viewPatch"].iter().map(|key| file.get(*key).and_then(Value::as_str).map_or(0, str::len)).sum()
 }
 
-fn view_patch_weight(file: &Obj) -> usize {
-    file.get("viewPatch").and_then(Value::as_str).map_or(0, str::len)
+/// The stored bytes of a display patch on an entry without a replay patch, 0 for any other entry.
+fn view_only_bytes(file: &Obj) -> usize {
+    if !obj_str(file, "patch").is_empty() || obj_str(file, "viewPatch").is_empty() {
+        return 0;
+    }
+    file.get("viewPatch").map_or(0, |patch| json_stringify(patch).len())
 }
 
 fn has_undo_record(record: &Obj) -> bool {
@@ -1370,22 +1374,21 @@ fn view_share(budget: usize) -> usize {
     budget / (MAX_CHANGE_BYTES_PER_SESSION / REVIEW_PATCH_MAX_BYTES)
 }
 
-/// Drops `record`'s largest view-only patches until it fits the budget or the rest fit [`view_share`].
-fn drop_view_only_patches(record: &mut Obj, state_live: usize, prior_bytes: usize, budget: usize) -> usize {
-    let mut total = (state_live + record_bytes(record)).saturating_sub(prior_bytes);
+/// Drops `record`'s largest view-only patches until it fits the budget beside the `others` bytes of
+/// the session or the rest fit `allowed`. Returns the session's bytes and those of the patches kept.
+fn drop_view_only_patches(record: &mut Obj, others: usize, budget: usize, allowed: usize) -> (usize, usize) {
+    let mut total = others + record_bytes(record);
     if total <= budget {
-        return total;
+        return (total, 0);
     }
     let mut targets: Vec<(&'static str, usize, usize)> = Vec::new();
-    for list in ["worktree", "outside"] {
+    // A turn outside Git lists its edits outside the root among `files`.
+    for list in ["files", "worktree", "outside"] {
         if let Some(files) = record.get(list).and_then(Value::as_array) {
             for (i, file) in files.iter().enumerate() {
-                if let Some(o) = file.as_object() {
-                    let is_view_only = list == "worktree" || o.get("patch").and_then(Value::as_str).is_none_or(str::is_empty);
-                    let w = if is_view_only { view_patch_weight(o) } else { 0 };
-                    if w > 0 {
-                        targets.push((list, i, w));
-                    }
+                let w = file.as_object().map_or(0, view_only_bytes);
+                if w > 0 {
+                    targets.push((list, i, w));
                 }
             }
         }
@@ -1394,7 +1397,7 @@ fn drop_view_only_patches(record: &mut Obj, state_live: usize, prior_bytes: usiz
     let mut view: usize = targets.iter().map(|t| t.2).sum();
     let mut stripped = false;
     for (list, i, w) in targets {
-        if total <= budget || view <= view_share(budget) {
+        if total <= budget || view <= allowed {
             break;
         }
         view -= w;
@@ -1405,21 +1408,23 @@ fn drop_view_only_patches(record: &mut Obj, state_live: usize, prior_bytes: usiz
             stripped = true;
         }
     }
-    if stripped { (state_live + record_bytes(record)).saturating_sub(prior_bytes) } else { total }
+    (if stripped { others + record_bytes(record) } else { total }, view)
 }
 
 /// What it takes to store `record` (replacing `prior_bytes` of its checkpoint's earlier record)
-/// within the session's byte budget: its view-only patches (`worktree` / non-revertable `outside`)
-/// past [`view_share`] are dropped first, largest first, so a huge one costs no earlier turn its undo
-/// record; then turns without an undo record are evicted, except the newest that fit the share, and
-/// finally the oldest turns of any kind; a turn that alone exceeds the budget drops its largest
-/// patches instead of the whole record.
+/// within the session's byte budget: its view-only patches past [`view_share`] are dropped first,
+/// largest first, so a huge one costs no earlier turn its undo record; then turns without an undo
+/// record are evicted, except the newest that fit what `record` leaves of the share, and finally the
+/// oldest turns of any kind; a turn that alone exceeds the budget drops its view-only patches and
+/// only then its largest replay patches instead of the whole record.
 fn bound_change_record(state: &ChangeIndex, mut record: Obj, prior_bytes: usize, budget: usize) -> (Obj, Vec<(String, usize)>) {
     let keep = obj_str(&record, "checkpointId").to_owned();
-    let mut total = drop_view_only_patches(&mut record, state.live, prior_bytes, budget);
+    let mut others = state.live.saturating_sub(prior_bytes);
+    let share = view_share(budget);
+    let (mut total, view) = drop_view_only_patches(&mut record, others, budget, share);
     let mut evict = Vec::new();
     if total > budget {
-        let mut room = view_share(budget);
+        let mut room = share.saturating_sub(view);
         let mut kept_views: Vec<&str> = Vec::new();
         for (id, entry) in state.records.iter().rev() {
             // A no-edit turn has nothing to show, and its id is remembered once evicted.
@@ -1440,14 +1445,18 @@ fn bound_change_record(state: &ChangeIndex, mut record: Obj, prior_bytes: usize,
                     continue;
                 }
                 total = total.saturating_sub(entry.bytes);
+                others = others.saturating_sub(entry.bytes);
                 evict.push((id.clone(), entry.bytes));
             }
         }
     }
+    if total > budget {
+        (total, _) = drop_view_only_patches(&mut record, others, budget, 0);
+    }
     if total <= budget {
         return (record, evict);
     }
-    // Replay patches and display patches share one budget, measured in UTF-8 bytes.
+    // No view-only patch is left to drop.
     let mut targets: Vec<(&'static str, usize, usize)> = Vec::new();
     for list in ["files", "worktree", "outside"] {
         if let Some(files) = record.get(list).and_then(Value::as_array) {

@@ -120,7 +120,8 @@ async fn a_large_shell_diff_does_not_evict_an_earlier_turns_undo_record() {
 }
 
 /// In a session whose undo records fill the budget, the newest turns' small display patches stay and the
-/// oldest undo record goes; a huge one beside them is dropped and costs nothing.
+/// oldest undo record goes; a huge one beside them is dropped and costs nothing. The incoming turn's and
+/// earlier turns' share one allowance, and within a turn too big on its own they go before its replay patch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_session_still_keeps_the_newest_turns_small_display_patches() {
     const BUDGET: usize = 32 * 1024;
@@ -162,6 +163,33 @@ async fn a_full_session_still_keeps_the_newest_turns_small_display_patches() {
     let records = read_back(&store_in(data.path()), "full").await;
     assert_eq!(ids_of(&records), ["cp-3", "cp-view", "cp-4"]);
     shown(&records[1]);
+    within_budget(&records);
+
+    // Two turns' display patches past the one allowance: the older one makes room, no undo record does.
+    let view_turn = |id: &str| json!({"checkpointId": id, "kind": "git", "root": "/work/repo", "files": [], "outside": [viewed("/else/a.rs", 1000)]});
+    let turns = [big("cp-1", 15 * 1024, "u"), big("cp-2", 15 * 1024, "u"), view_turn("cp-view-1"), view_turn("cp-view-2")];
+    for (stored, next) in turns.iter().enumerate() {
+        assert_eq!(store.count_turn_change_records("shared").await, stored, "nothing is evicted before the last turn");
+        store.upsert_turn_change_record("shared", next.as_object().unwrap()).await.unwrap();
+    }
+    let records = read_back(&store, "shared").await;
+    assert_eq!(ids_of(&records), ["cp-1", "cp-2", "cp-view-2"]);
+    assert_eq!(records[2]["outside"][0]["viewPatch"].as_str().map(str::len), Some(1000));
+    within_budget(&records);
+
+    // A turn over the budget on its own; a turn outside Git lists its outside edits among `files`.
+    let mut alone = big("cp-alone", 31 * 1024, "u");
+    alone["files"][0]["revertable"] = json!(true);
+    alone["files"].as_array_mut().unwrap().push(viewed("else.rs", 900));
+    alone["outside"] = json!([viewed("/else/a.rs", 900)]);
+    store.upsert_turn_change_record("alone", alone.as_object().unwrap()).await.unwrap();
+    let records = read_back(&store, "alone").await;
+    let files = records[0]["files"].as_array().unwrap();
+    assert_eq!((files[0]["patch"].as_str().map(str::len), &files[0]["revertable"]), (Some(1 + 31 * 1024), &json!(true)));
+    for file in [&files[1], &records[0]["outside"][0]] {
+        assert!(file.get("viewPatch").is_none());
+        assert_eq!(file["patchOmitted"], json!(true));
+    }
     within_budget(&records);
 }
 
