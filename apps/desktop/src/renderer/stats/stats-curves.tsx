@@ -409,6 +409,7 @@ export function CurveChart({
             key={ago}
             className="pubstats-chart-x"
             data-first={ago === span ? '' : undefined}
+            data-edge={!ago && !side ? '' : undefined}
             style={{ left: x(ago) }}
           >
             <Word>{told(ago)}</Word>

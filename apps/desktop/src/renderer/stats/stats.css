@@ -1077,6 +1077,9 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 .pubstats-chart-x[data-first] {
   translate: 0;
 }
+.pubstats-chart-x[data-edge] {
+  translate: -100% 0;
+}
 .pubstats-window .pubstats-chart > p > b {
   font-weight: var(--mx-weight-medium);
 }
