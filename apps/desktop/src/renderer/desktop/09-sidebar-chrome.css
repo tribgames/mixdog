@@ -7,12 +7,9 @@
    Settings below. */
 /* No min-height: the block is exactly its rows, the numbers
    rail-usage-pin-room.ts budgets (one slot is one 44px rail cell). */
-.activity-rail > .sidebar-usage-toggle.is-pinned {
+.activity-rail .sidebar-usage-toggle.is-pinned {
   height: auto;
-  /* Yields only after the destination nav has hit its floor, and clips its
-     own last brand row instead of overflowing onto the Settings cell. */
-  flex: 0 1 auto;
-  overflow: hidden;
+  flex: none;
 }
 .rail-usage-pin-stack {
   display: grid;
@@ -145,6 +142,11 @@
 }
 .rail-usage-pin-mark > sup.is-selected {
   color: var(--mx-text);
+}
+/* On the card of a held stack the index stands on the card's plate. */
+.drag-lift-item .rail-usage-pin-mark > sup {
+  background: var(--mx-bg-layer-1);
+  box-shadow: 0 0 0 1px var(--mx-bg-layer-1);
 }
 /* Scroll chevrons of the slot stack: no background, 8px glyph, a 24x24 hit
    area that costs 12px of layout; only the side with more slots shows one. */

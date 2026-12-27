@@ -15,7 +15,7 @@ import type { BrowserApprovalAnswer } from './browser-approval-protocol';
 import type { ReleaseOffer } from './remote-pairing-recovery';
 import type { RelayE2EEChannel, RelayE2EEDeviceKey, RelayE2EEPairingMaterial } from '../shared/remote-e2ee';
 import type { RemoteWebrtcDesktopSignal } from '../shared/remote-webrtc';
-import type { ActivityRailPinsState } from '../shared/activity-rail-pins';
+import type { ActivityRailState } from '../shared/activity-rail-layout';
 import type { ProviderModelsChange } from '../shared/provider-models';
 import type { DesktopNotice } from '../shared/desktop-notice';
 import type { SettingsChange } from '../shared/settings-changed';
@@ -224,7 +224,7 @@ export interface RemoteShimCollaborators {
   termSizeOwnerListeners: Set<(event: TerminalSizeOwnerEvent) => void>;
   termActivityListeners: Set<(event: TerminalActivityEvent) => void>;
   folderChangeListeners: Set<(dir: string) => void>;
-  activityRailPinsListeners: Set<(state: ActivityRailPinsState) => void>;
+  activityRailPinsListeners: Set<(state: ActivityRailState) => void>;
   providerModelsListeners: Set<(change: ProviderModelsChange) => void>;
   desktopNoticeListeners: Set<(notice: DesktopNotice) => void>;
   settingsChangedListeners: Set<(change: SettingsChange) => void>;

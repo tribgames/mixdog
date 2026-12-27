@@ -144,16 +144,3 @@ html[data-mx-input="keyboard"] .side-view-name > [role="button"]:focus-visible {
     transition: none;
   }
 }
-
-/* What is held of the Usage button is this 40px tile, put under the pointer: the button may be a stack of providers,
-   which stays. */
-.activity-rail > .rail-usage-held {
-  position: fixed;
-  width: 40px;
-  height: 40px;
-  margin: -20px 0 0 -20px;
-  display: grid;
-  place-items: center;
-  opacity: 0;
-  pointer-events: none;
-}

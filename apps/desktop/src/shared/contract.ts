@@ -72,7 +72,7 @@ import type {
   NotificationPreferencesState,
   NotificationTarget,
 } from './contract-notifications';
-import type { ActivityRailPinsState } from './activity-rail-pins';
+import type { ActivityRailLayout, ActivityRailState, ActivityRailWrite } from './activity-rail-layout';
 import type { ProviderModelsChange } from './provider-models';
 import type { ReplyStyle } from './reply-style';
 import type { SettingsChange } from './settings-changed';
@@ -211,6 +211,7 @@ export * from './contract-feedback';
 export * from './contract-session';
 export * from './contract-capabilities';
 export * from './contract-settings';
+export * from './activity-rail-layout';
 export * from './activity-rail-pins';
 export * from './provider-models';
 export * from './settings-changed';
@@ -1155,10 +1156,15 @@ export interface DesktopApi {
   subscribeOrchestrationModeChanged?(listener: (change: OrchestrationModeChange) => void): () => void;
   /** Remote clients only: the host window's theme preference and UI language. */
   readHostDisplayPreferences?(): Promise<HostDisplayPreferences | null>;
-  readActivityRailPins(): Promise<ActivityRailPinsState | null>;
+  readActivityRailPins(): Promise<ActivityRailState | null>;
   /** Only Electron seeds a missing shared value from its existing local pins. */
-  updateActivityRailPins(pins: string[], initializeIfMissing?: boolean): Promise<ActivityRailPinsState>;
-  subscribeActivityRailPins(listener: (state: ActivityRailPinsState) => void): () => void;
+  updateActivityRailPins(pins: string[], initializeIfMissing?: boolean): Promise<ActivityRailState>;
+  /** Tells every change of the pins or of the layout beside them. */
+  subscribeActivityRailPins(listener: (state: ActivityRailState) => void): () => void;
+  /** Saves the layout, made from the rail of `revision`, and in the same write the pins an older client reads. */
+  updateActivityRailLayout?(layout: ActivityRailLayout, revision: number): Promise<ActivityRailWrite>;
+  /** Whether the connected core takes `updateActivityRailLayout`. */
+  activityRailMovesAll?(): Promise<boolean>;
   /** Fire-and-forget: tell every window and paired client the provider model list changed. */
   notifyProviderModelsChanged(origin: string): void;
   subscribeProviderModelsChanged(listener: (change: ProviderModelsChange) => void): () => void;

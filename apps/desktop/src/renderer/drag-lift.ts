@@ -4,7 +4,7 @@
 import { holdAppDrag } from './app-drag';
 
 /** The most a card shows of a tall item; the end of it fades out. */
-const TALLEST_PX = 240;
+export const TALLEST_CARD_PX = 240;
 /** A card that names what is held, instead of picturing it, hangs beside the pointer. */
 const BESIDE_POINTER_PX = 10;
 
@@ -28,8 +28,16 @@ export interface DragLift {
   move(x: number, y: number): void;
   /** Out of sight until the next move: the pointer is where the app does not hear it. */
   hide(): void;
+  /** Says what is held, or what letting go does, beside the card. */
+  name(text: string): void;
+  /** Ends with the card gliding to that spot, where `gone` it shrinks away; `landed` once it is there. */
+  land(spot: { left: number; top: number; gone?: boolean }, landed: () => void): void;
   end(): void;
 }
+
+const LAND_MS = 180;
+/** The name stands on the held cell's middle, inside the card's height. */
+const NAME = { overPointer: 15, edge: 7, height: 30 };
 
 let current: DragLift | null = null;
 
@@ -171,7 +179,7 @@ function cardOf(item: HTMLElement, box: DOMRect): { card: HTMLElement; settle():
   });
   const card = document.createElement('div');
   card.className = 'drag-lift-card';
-  const height = Math.min(box.height, TALLEST_PX);
+  const height = Math.min(box.height, TALLEST_CARD_PX);
   if (height < box.height) card.dataset.cut = '';
   card.style.width = `${box.width}px`;
   card.style.height = `${height}px`;
@@ -260,7 +268,7 @@ export function liftItem(
     // First, for the sizes a surface gives its card while it is lifted.
     source.setAttribute('data-lifted', '');
     ({ card, settle } = cardOf(source, box));
-    hold = [box.left - clientX, -Math.min(clientY - box.top, TALLEST_PX)];
+    hold = [box.left - clientX, -Math.min(clientY - box.top, TALLEST_CARD_PX)];
   } else {
     card = document.createElement('div');
     card.className = 'drag-lift-card drag-lift-plate';
@@ -323,6 +331,21 @@ export function liftItem(
     if (marked.size) onMarks();
   };
   window.addEventListener('scroll', onScroll, true);
+  let label: HTMLElement | null = null;
+  /** The drag is over; the card is still there. */
+  const letGoOf = (): boolean => {
+    if (current !== lift) return false;
+    current = null;
+    letGo();
+    cancelAnimationFrame(frame);
+    observer.disconnect();
+    window.removeEventListener('scroll', onScroll, true);
+    return true;
+  };
+  const clear = () => {
+    layer.remove();
+    source?.removeAttribute('data-lifted');
+  };
   const lift: DragLift = {
     move(x, y) {
       at = [x, y];
@@ -333,21 +356,50 @@ export function liftItem(
       shown = false;
       soon();
     },
-    end() {
-      if (current !== lift) return;
-      current = null;
-      letGo();
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      window.removeEventListener('scroll', onScroll, true);
-      layer.remove();
+    name(text) {
+      if (!label) {
+        label = document.createElement('div');
+        label.className = 'drag-lift-name';
+        const lowest = card.offsetHeight - NAME.height - NAME.edge;
+        label.style.top = `${Math.max(NAME.edge, Math.min(-hold[1] - NAME.overPointer, lowest))}px`;
+        card.append(label);
+      }
+      label.textContent = text;
+    },
+    land({ left, top, gone = false }, landed) {
+      if (!letGoOf()) return landed();
+      onEnd?.();
+      label?.remove();
+      marks.remove();
+      layer.style.opacity = '';
+      place();
+      // The caller hides what stands there until the card is on it.
       source?.removeAttribute('data-lifted');
+      const over = () => {
+        clear();
+        landed();
+      };
+      if (!card.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return over();
+      card.animate(
+        [
+          { transform: card.style.transform },
+          { transform: `translate(${left}px, ${top}px)${gone ? ' scale(0.3)' : ''}`, opacity: gone ? 0 : 1 },
+        ],
+        { duration: LAND_MS, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', fill: 'forwards' }
+      ).onfinish = over;
+    },
+    end() {
+      if (!letGoOf()) return;
+      clear();
       onEnd?.();
     },
   };
   current = lift;
   return lift;
 }
+
+/** The card of the drag that runs now, whoever began it. */
+export const currentLift = (): DragLift | null => current;
 
 let blank: HTMLImageElement | null = null;
 /** An empty image. Made with the module: one still loading at its first drag would leave the browser's own on show. */

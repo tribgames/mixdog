@@ -1,16 +1,10 @@
-import { ChevronDown, ChevronUp, PieChart } from 'lucide-react';
+import { ChartColumn, ChevronDown, ChevronUp } from 'lucide-react';
 import type React from 'react';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { DesktopUpdaterState } from '../shared/contract';
-import {
-  RAIL_UPDATE_SLOT_HEIGHT,
-  RailNewsMark,
-  RailUpdateSlot,
-  type RailUpdateSettingsTarget,
-  useRailUpdate,
-} from './RailUpdateSlot';
+import { RailNewsMark, RailUpdateSlot, type RailUpdateSettingsTarget, useRailUpdate } from './RailUpdateSlot';
 import { DESKTOP_SIDEBAR_MIN_WIDTH } from '../shared/window-layout';
 import { desktopFeatureEnabled } from './desktop-feature-config';
 import { t } from './i18n';
@@ -28,11 +22,14 @@ import {
   type UsageApi,
 } from './usage-dashboard-store';
 import { displayUsagePercent, usageToneClass } from './usage-percent';
-import { ActivityRailNavigation } from './activity-rail-navigation';
+import { ActivityRailNavigation, type RailItem } from './activity-rail-navigation';
+import { RAIL_CELL, railItems } from './activity-rail-places';
+import { openSharedStats } from './shared-stats-window';
 import { useSideUsageSlot } from './side-usage-slot';
-import { holdSideView } from './side-view-drag';
-import { SideViewScope, useSideViewArrangement, useSideViewMenu } from './side-view-title';
-import { RemotePcSwitcher } from './RemotePcSwitcher';
+import { SideViewScope, useSideViewMenu } from './side-view-title';
+import { useStatsEntry } from './stats/use-stats-entry';
+import { useActivityRailLayout } from './use-activity-rail-layout';
+import { RemotePcSwitcher, remotePcSurface } from './RemotePcSwitcher';
 import { usePlainBrowserChrome } from './titlebar';
 import type { WorkbenchSideViewDescriptor, WorkbenchSideViewId } from './workbench-side-view-layout';
 import { prepareSettingsWindow } from './separate/settings-window';
@@ -245,49 +242,91 @@ function useDismissOnOutsidePress(open: boolean, dismiss: () => void) {
   }, [open, dismiss]);
 }
 
+/** Where the flyout stands: level with the top edge of what opened it in the rail's upper section, with its bottom edge in
+ *  the lower one. In px from that edge of the viewport. */
+type UsageAnchor = { edge: 'top' | 'bottom'; at: number };
+
+/** Clear of the viewport's edges. */
+const POPUP_EDGE = 8;
+
+function usageAnchorOf(element: HTMLElement): UsageAnchor {
+  const bounds = element.getBoundingClientRect();
+  const upper = element.closest('[data-rail-section]')?.getAttribute('data-rail-section') === 'upper';
+  if (upper) return { edge: 'top', at: Math.max(POPUP_EDGE, Math.round(bounds.top)) };
+  const height = window.visualViewport?.height ?? window.innerHeight;
+  return { edge: 'bottom', at: Math.max(POPUP_EDGE, Math.round(height - bounds.bottom)) };
+}
+
+/** A flyout that opens downward moves up as far as its height asks. */
+function useDownwardFlyout(open: boolean, { edge, at }: UsageAnchor) {
+  const popup = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const element = popup.current;
+    if (!open || edge !== 'top' || !element) return undefined;
+    const place = () => {
+      const height = window.visualViewport?.height ?? window.innerHeight;
+      element.style.top = `${Math.max(POPUP_EDGE, Math.min(at, height - POPUP_EDGE - element.offsetHeight))}px`;
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(element);
+    window.addEventListener('resize', place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', place);
+    };
+  }, [open, edge, at]);
+  return popup;
+}
+
 /** `attached`: the usage list shows on a side instead. */
 function useUsageFlyout(attached: boolean) {
   const [usageOpen, setUsageOpen] = useState(false);
   // ABB: the usage flyout closes on hardware back.
   useMobileBack(usageOpen, () => setUsageOpen(false));
-  // Anchor the flyout's bottom edge to the Usage button itself, measured at
-  // open time (static offsets drifted a few px from the real rail layout).
-  const [usageAnchorBottom, setUsageAnchorBottom] = useState(48);
-  const preparedUsageAnchor = useRef<number | null>(null);
-  const rememberUsageAnchor = (element: HTMLButtonElement) => {
-    const bounds = element.getBoundingClientRect();
-    preparedUsageAnchor.current = Math.max(
-      8,
-      Math.round((window.visualViewport?.height ?? window.innerHeight) - bounds.bottom)
-    );
-  };
+  // Anchored to the Usage button itself, measured at open time (static offsets
+  // drifted a few px from the real rail layout).
+  const [usageAnchor, setUsageAnchor] = useState<UsageAnchor>({ edge: 'bottom', at: 48 });
+  const usagePopup = useDownwardFlyout(usageOpen, usageAnchor);
   const SidebarUsage = useSidebarUsageComponent(usageOpen || attached);
   const closeUsage = useCallback(() => setUsageOpen(false), []);
   useDismissOnOutsidePress(usageOpen, closeUsage);
   useEffect(() => {
     if (attached) closeUsage();
   }, [attached, closeUsage]);
-  useEffect(() => {
-    if (!usageOpen) preparedUsageAnchor.current = null;
-  }, [usageOpen]);
-  const toggleUsage = (element: HTMLButtonElement) => {
-    if (!usageOpen && preparedUsageAnchor.current === null) rememberUsageAnchor(element);
+  const toggleUsage = (element: HTMLElement) => {
+    const anchor = usageAnchorOf(element);
     commitImmediateOverlay(() => {
-      if (!usageOpen && preparedUsageAnchor.current !== null) {
-        setUsageAnchorBottom(preparedUsageAnchor.current);
-      }
+      if (!usageOpen) setUsageAnchor(anchor);
       setUsageOpen((open) => !open);
     });
   };
   return {
     usageOpen,
     setUsageOpen,
-    usageAnchorBottom,
-    rememberUsageAnchor,
+    usageAnchor,
+    usagePopup,
     toggleUsage,
     SidebarUsage,
   };
 }
+
+/** The rail's height, measured before the first paint, so that no stack taller than its room is ever drawn. */
+function useRailHeight(rail: { current: HTMLElement | null }): number {
+  const [height, setHeight] = useState(Number.POSITIVE_INFINITY);
+  useLayoutEffect(() => {
+    const element = rail.current;
+    if (!element) return undefined;
+    const measure = () => setHeight(element.clientHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [rail]);
+  return height;
+}
+
+const codicon = (name: string) => <span className={`codicon codicon-${name}`} aria-hidden="true" />;
 
 // Memoised: the rail sits beside every App commit (a session switch is four)
 // and changes only with its destinations, the shown one and Settings.
@@ -330,21 +369,36 @@ export const ActivityRail = memo(function ActivityRail({
 }) {
   const attachedUsage = useSideUsageSlot();
   const attachedShown = attachedUsage.element !== null && attachedUsage.active;
-  const { usageOpen, setUsageOpen, usageAnchorBottom, rememberUsageAnchor, toggleUsage, SidebarUsage } =
-    useUsageFlyout(attachedShown);
+  const { usageOpen, setUsageOpen, usageAnchor, usagePopup, toggleUsage, SidebarUsage } = useUsageFlyout(attachedShown);
   const usageMenu = useSideViewMenu('usage');
-  const usageMovable = useSideViewArrangement() !== null;
-  const usageIcon = useRef<HTMLSpanElement | null>(null);
   const plainBrowserChrome = usePlainBrowserChrome();
   const usageEnabled = desktopFeatureEnabled('usage');
   // The list on a side says it all while it is on screen.
-  const usageOnRail = usageEnabled && !attachedShown;
+  const usageOffered = usageEnabled && !attachedShown;
+  const settingsOffered = desktopFeatureEnabled('settings');
+  const statsOffered = useStatsEntry();
+  const railLayout = useActivityRailLayout();
   // The cached rows only: the rail asks for live usage itself, when its meter is pinned or open (below).
   const usageSnapshot = useSyncExternalStore(subscribeUsageDashboardCache, getUsageDashboardSnapshot);
   const railRef = useRef<HTMLElement | null>(null);
-  const navRef = useRef<HTMLElement | null>(null);
-  const settingsRef = useRef<HTMLButtonElement | null>(null);
+  const railHeight = useRailHeight(railRef);
   const railUpdate = useRailUpdate(desktopUpdaterState, onInstallDesktopUpdate, onOpenSettings);
+  const onRail = railItems(
+    railLayout.layout,
+    new Set([
+      ...navigationItems.map(({ id }) => id),
+      ...(usageOffered ? ['usage'] : []),
+      ...(statsOffered ? ['statistics'] : []),
+      ...(settingsOffered ? ['settings'] : []),
+    ])
+  );
+  const switcherOnRail = plainBrowserChrome && remotePcSurface();
+  const railRoom = railHeight - (switcherOnRail ? RAIL_CELL : 0);
+  const otherCells =
+    [...onRail.upper, ...onRail.lower].filter((id) => id !== 'usage').length +
+    [railUpdate, newsVersion].filter(Boolean).length +
+    // More.
+    1;
   const {
     usagePinned,
     toggleUsagePin,
@@ -359,15 +413,10 @@ export const ActivityRail = memo(function ActivityRail({
     hiddenUsageRows,
     toggleUsageRow,
     usagePinRows,
+    usageHeight,
     usagePinScroll,
     loading: usagePinLoading,
-  } = useUsageRailPin(
-    usageSnapshot,
-    { rail: railRef, nav: navRef, settings: settingsRef },
-    usageEnabled,
-    [railUpdate, newsVersion].filter(Boolean).length * RAIL_UPDATE_SLOT_HEIGHT,
-    usageApi ?? window.mixdogDesktop
-  );
+  } = useUsageRailPin(usageSnapshot, usageEnabled, railRoom - otherCells * RAIL_CELL, usageApi ?? window.mixdogDesktop);
   const { stepOnWheel, stepFromControl } = useUsageSlotStepping(usagePinScroll, railRef);
   // The cached rows paint at once; the live read and its cadence start only
   // for a meter that is pinned or an open flyout, and never before the
@@ -386,19 +435,6 @@ export const ActivityRail = memo(function ActivityRail({
       release?.();
     };
   }, [usageApi, usageLive]);
-  /** The held icon under the pointer: the pinned stack stays on the rail. */
-  const holdUsage = (event: React.DragEvent<HTMLButtonElement>) => {
-    const icon = usageIcon.current;
-    if (!icon) return;
-    setUsageOpen(false);
-    icon.style.left = `${event.clientX}px`;
-    icon.style.top = `${event.clientY}px`;
-    holdSideView(event.nativeEvent, { id: 'usage', by: 'icon', picture: icon, source: event.currentTarget });
-  };
-  const warmUsage = (event: React.SyntheticEvent<HTMLButtonElement>) => {
-    prefetchSidebarUsage();
-    rememberUsageAnchor(event.currentTarget);
-  };
   /** `close`: the popup goes before what the list opens; the attached list stays. */
   const usageList = (close: () => void) =>
     SidebarUsage ? (
@@ -432,101 +468,121 @@ export const ActivityRail = memo(function ActivityRail({
     ) : (
       <InitialSurface />
     );
+  const stepRow = (direction: 1 | -1, label: string, icon: React.ReactNode) => (
+    <div className="rail-usage-pin-step-row" data-rail-key={`usage${direction}`}>
+      <button
+        type="button"
+        className="rail-usage-pin-step"
+        aria-label={label}
+        data-rail-step={direction}
+        onClick={(event) => stepFromControl(direction, event)}
+      >
+        {icon}
+      </button>
+    </div>
+  );
+  const destinations: RailItem[] = navigationItems.map((entry) => {
+    const Icon = entry.icon;
+    return {
+      id: entry.id,
+      label: entry.tooltip || entry.label,
+      icon: (size) => <Icon size={size} aria-hidden="true" />,
+      active: activeNavigationIds.includes(entry.id),
+      button: { 'aria-label': entry.label, 'data-side-view': entry.id },
+      view: entry.id,
+      onSelect: () => onSelectNavigation(entry.id),
+      onPrefetch: entry.onPrefetch,
+    };
+  });
+  if (usageOffered)
+    destinations.push({
+      id: 'usage',
+      label: t('Usage'),
+      // Pie-slice glyph: the classic usage/quota mark — gauge, columns and gantt bars all read clipped or generic at
+      // 20px (user feedback). Pinned, its button becomes the brand stack.
+      icon: () => codicon('pie-chart'),
+      face: usagePinGlyph(
+        usagePinRows,
+        usagePinLoading,
+        railPercent ? (railBars === 'short-long' ? 'two' : 'one') : ''
+      ),
+      active: false,
+      button: {
+        ...usageMenu.menuProps,
+        className: `sidebar-usage-toggle ${usageOpen ? 'is-active' : ''}${usagePinRows.length ? ' is-pinned' : ''}`,
+        'aria-description': usagePinDescription(usagePinRows),
+        'aria-expanded': usageOpen,
+        'aria-haspopup': 'dialog',
+        onWheel: stepOnWheel,
+      },
+      above:
+        usagePinScroll.hasPrev &&
+        stepRow(-1, t('Show earlier slots'), <ChevronUp size={8} strokeWidth={4.5} aria-hidden="true" />),
+      below:
+        usagePinScroll.hasNext &&
+        stepRow(1, t('Show more slots'), <ChevronDown size={8} strokeWidth={4.5} aria-hidden="true" />),
+      view: 'usage',
+      onSelect: () => {
+        if (!usageOpen && onShowAttachedUsage?.()) return;
+        const from = ['usage', 'more'].map((key) => railRef.current?.querySelector(`[data-rail-key="${key}"]`));
+        const opener = from.find((element) => element instanceof HTMLElement);
+        if (opener) toggleUsage(opener);
+      },
+      onPrefetch: prefetchSidebarUsage,
+      onTake: () => setUsageOpen(false),
+    });
+  if (statsOffered)
+    destinations.push({
+      id: 'statistics',
+      label: t('Statistics'),
+      icon: (size) => <ChartColumn size={size} aria-hidden="true" />,
+      active: false,
+      button: { 'aria-haspopup': 'dialog', 'data-open-stats': '' },
+      onSelect: openSharedStats,
+    });
+  if (settingsOffered)
+    destinations.push({
+      id: 'settings',
+      label: t('Settings'),
+      icon: () => codicon('settings-gear'),
+      active: settingsOpen,
+      button: {
+        'aria-label': t('Open settings'),
+        className: 'sidebar-settings-button',
+        onPointerDown: (event) => event.button === 0 && prepareSettingsWindow(),
+      },
+      onSelect: () => onOpenSettings(),
+    });
   return (
     <aside className="activity-rail" aria-label={t('Activity Bar')} ref={railRef}>
       {/* A plain browser tab has no title band: the PC switcher heads the rail. */}
       {plainBrowserChrome && <RemotePcSwitcher placement="rail" />}
-      <nav className="sidebar-primary-nav" aria-label={t('Sidebar')} ref={navRef}>
-        <ActivityRailNavigation
-          entries={navigationItems}
-          activeIds={activeNavigationIds}
-          onSelect={onSelectNavigation}
-        />
-      </nav>
-      <div className="activity-rail-spacer" />
-      {newsVersion && onOpenNews && <RailNewsMark version={newsVersion} onOpen={onOpenNews} />}
-      {usageOnRail && usagePinScroll.hasPrev && (
-        <div className="rail-usage-pin-step-row">
-          <button
-            type="button"
-            className="rail-usage-pin-step"
-            aria-label={t('Show earlier slots')}
-            data-rail-step="-1"
-            onClick={(event) => stepFromControl(-1, event)}
-          >
-            <ChevronUp size={8} strokeWidth={4.5} aria-hidden="true" />
-          </button>
-        </div>
-      )}
-      {usageOnRail && (
-        <button
-          type="button"
-          onWheel={stepOnWheel}
-          className={`sidebar-usage-toggle ${usageOpen ? 'is-active' : ''}${usagePinRows.length ? ' is-pinned' : ''}`}
-          aria-label={t('Usage')}
-          aria-description={usagePinDescription(usagePinRows)}
-          aria-expanded={usageOpen}
-          aria-haspopup="dialog"
-          data-tooltip={t('Usage')}
-          onPointerEnter={warmUsage}
-          onFocus={warmUsage}
-          {...usageMenu.menuProps}
-          draggable={usageMovable}
-          data-drag-handle={usageMovable ? '' : undefined}
-          onDragStart={holdUsage}
-          onClick={(event) => {
-            if (usageOpen || !onShowAttachedUsage?.()) toggleUsage(event.currentTarget);
-          }}
-        >
-          {/* Pie-slice glyph: the classic usage/quota mark — gauge, columns and
-            gantt bars all read clipped or generic at 20px (user feedback).
-            Pinned, the same button becomes the brand stack. */}
-          {usagePinGlyph(usagePinRows, usagePinLoading, railPercent ? (railBars === 'short-long' ? 'two' : 'one') : '')}
-        </button>
-      )}
-      {usageOnRail && usagePinScroll.hasNext && (
-        <div className="rail-usage-pin-step-row">
-          <button
-            type="button"
-            className="rail-usage-pin-step"
-            aria-label={t('Show more slots')}
-            data-rail-step="1"
-            onClick={(event) => stepFromControl(1, event)}
-          >
-            <ChevronDown size={8} strokeWidth={4.5} aria-hidden="true" />
-          </button>
-        </div>
-      )}
-      {/* Directly above Settings, under the Usage block (user: 설정 버튼 위). */}
-      <RailUpdateSlot update={railUpdate} />
-      {desktopFeatureEnabled('settings') && (
-        <button
-          type="button"
-          ref={settingsRef}
-          className={`sidebar-settings-button ${settingsOpen ? 'selected' : ''}`}
-          aria-label={t('Open settings')}
-          aria-current={settingsOpen ? 'page' : undefined}
-          data-tooltip={t('Settings')}
-          onPointerDown={(event) => event.button === 0 && prepareSettingsWindow()}
-          onClick={() => onOpenSettings()}
-        >
-          <span className="codicon codicon-settings-gear" aria-hidden="true" />
-        </button>
-      )}
-      {/* The flyout's bottom edge tracks the Usage button itself (user). */}
-      {usageOnRail && usageOpen && (
+      <ActivityRailNavigation
+        rail={railRef}
+        room={railRoom}
+        destinations={destinations}
+        items={onRail}
+        layout={railLayout}
+        usageHeight={usageHeight}
+        news={newsVersion && onOpenNews && <RailNewsMark version={newsVersion} onOpen={onOpenNews} />}
+        // Directly above Settings (user: 설정 버튼 위).
+        update={railUpdate && <RailUpdateSlot update={railUpdate} />}
+      />
+      {usageOffered && usageOpen && (
         <div
+          ref={usagePopup}
           className="rail-usage-popup"
           role="dialog"
           aria-label={t('OAuth usage')}
           style={
             {
-              '--rail-usage-popup-bottom': `${usageAnchorBottom}px`,
+              '--rail-usage-popup-bottom': `${usageAnchor.at}px`,
               width: DESKTOP_SIDEBAR_MIN_WIDTH + 88,
               maxWidth: 'calc(100vw - 116px)',
             } as React.CSSProperties
           }
           data-state="open"
+          data-opens={usageAnchor.edge === 'top' ? 'down' : 'up'}
         >
           {/* The popup shares the rail's host API so its open-time revalidation
             hits the same store entry the rail already prewarmed. */}
@@ -534,11 +590,6 @@ export const ActivityRail = memo(function ActivityRail({
         </div>
       )}
       {usageMenu.menu}
-      {usageMovable && (
-        <span ref={usageIcon} className="rail-usage-held" aria-hidden="true">
-          <PieChart size={24} />
-        </span>
-      )}
       {/* Drawn only while its side is on screen, as the popup is: a hidden list reads nothing. */}
       {usageEnabled &&
         attachedShown &&

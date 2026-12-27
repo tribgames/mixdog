@@ -15,30 +15,37 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
       // output gives it.
       contents: `
         import './process-shim';
-        import React, { useState } from 'react';
+        import React, { useRef, useState } from 'react';
         import { createRoot } from 'react-dom/client';
         import { flushSync } from 'react-dom';
         import { ProjectsPane } from './ProjectsView';
         import { WorkflowsPane } from './WorkflowsView';
+        import { activityRailPinsOf } from '../shared/activity-rail-layout';
         import { ActivityRailNavigation } from './activity-rail-navigation';
+        import { railItems } from './activity-rail-places';
+        import { useActivityRailLayout } from './use-activity-rail-layout';
         import { Folder, Layers3 } from 'lucide-react';
         const requests = [];
         const reads = [];
         const writes = [];
         window.fixture = { requests, reads, writes };
-        let railPins = { pins: ['sessions', 'agents', 'schedules'], revision: 1 };
-        const railPinListeners = new Set();
+        let rail = { pins: ['sessions', 'agents', 'schedules'], revision: 1 };
+        const railListeners = new Set();
+        const saveRail = change => {
+          rail = { ...rail, ...change, revision: rail.revision + 1 };
+          for (const listener of railListeners) listener(rail);
+          return rail;
+        };
         window.mixdogDesktop = {
           rendererDiagnostic() {}, setTitleBarDimmed() {},
-          readActivityRailPins: async () => railPins,
-          updateActivityRailPins: async pins => {
-            railPins = { pins, revision: railPins.revision + 1 };
-            for (const listener of railPinListeners) listener(railPins);
-            return railPins;
-          },
+          readActivityRailPins: async () => rail,
+          updateActivityRailPins: async pins => saveRail({ pins }),
+          activityRailMovesAll: async () => true,
+          updateActivityRailLayout: async layout =>
+            ({ saved: true, state: saveRail({ layout, pins: activityRailPinsOf(layout) }) }),
           subscribeActivityRailPins: listener => {
-            railPinListeners.add(listener);
-            return () => railPinListeners.delete(listener);
+            railListeners.add(listener);
+            return () => railListeners.delete(listener);
           },
           invokeCapability: async ({ capability, args } = {}) =>
             capability === 'getProjectUndoSnapshots'
@@ -56,17 +63,26 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
         };
         const root = createRoot(document.getElementById('root'));
         window.localStorage.setItem('mixdog.desktop.activity-rail-pins.v1', JSON.stringify(['sessions', 'agents', 'schedules']));
+        function Rail({ section, onSelect }) {
+          const ref = useRef(null);
+          const layout = useActivityRailLayout();
+          const destinations = [
+            { id: 'projects', label: 'Projects', Icon: Folder },
+            { id: 'workflows', label: 'Workflow', Icon: Layers3 },
+          ].map(({ id, label, Icon }) => ({
+            id, label, view: id, icon: size => <Icon size={size} />,
+            active: id === section, button: { 'data-side-view': id }, onSelect: () => onSelect(id),
+          }));
+          return <aside ref={ref}><ActivityRailNavigation
+            rail={ref} room={900} destinations={destinations} layout={layout} usageHeight={44} news={null} update={null}
+            items={railItems(layout.layout, new Set(destinations.map(({ id }) => id)))}
+          /></aside>;
+        }
         function Fixture() {
           const [section, setSection] = useState('projects');
           return <>
           <style>{'.activity-rail-navigation { display:flex; flex-direction:column; width:48px } .activity-rail-navigation > button { width:48px; height:44px; flex-shrink:0 }'}</style>
-          <ActivityRailNavigation
-            entries={[
-              { id: 'projects', label: 'Projects', icon: Folder },
-              { id: 'workflows', label: 'Workflow', icon: Layers3 },
-            ]}
-            activeIds={[section]} onSelect={setSection}
-          />
+          <Rail section={section} onSelect={setSection} />
           <div hidden={section !== 'projects'}><ProjectsPane
             active={section === 'projects'}
             projects={[{ path: 'a', name: 'Alpha' }, { path: 'b', name: 'Beta' }, { path: 'empty', name: 'Empty' }]}
@@ -151,11 +167,11 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
       });
     }
   });
-  const source = await page.$eval('[data-side-view="workflows"]', (button) => {
+  const source = await page.$eval('[data-side-view="projects"]', (button) => {
     const rect = button.getBoundingClientRect();
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
   });
-  const target = await page.$eval('[data-side-view="projects"]', (button) => {
+  const target = await page.$eval('[data-side-view="workflows"]', (button) => {
     const rect = button.getBoundingClientRect();
     return { x: rect.left + rect.width / 2, y: rect.top + 4 };
   });
@@ -164,7 +180,7 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
   await page.setDragInterception(false);
   await page
     .waitForFunction(
-      () => document.querySelector('.activity-rail-navigation > button')?.dataset.sideView === 'workflows'
+      () => document.querySelector('.activity-rail-navigation > button')?.dataset.sideView === 'projects'
     )
     .catch(async (error) => {
       const state = await page.evaluate(() => ({
@@ -175,16 +191,21 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
       }));
       throw new Error(`${error.message}; drag state: ${JSON.stringify(state)}`, { cause: error });
     });
+  // The card glides to its place, with a copy of the button in it.
+  await page.waitForFunction(() => !document.querySelector('.drag-lift'));
   assert.deepEqual(
     await page.$$eval('.activity-rail-navigation > [data-side-view]', (buttons) =>
       buttons.map((button) => button.dataset.sideView)
     ),
-    ['workflows', 'projects']
+    ['projects', 'workflows']
   );
-  assert.deepEqual(
-    await page.evaluate(() => JSON.parse(localStorage.getItem('mixdog.desktop.activity-rail-pins.v1'))),
-    ['sessions', 'agents', 'schedules', 'workflows', 'projects']
-  );
+  assert.deepEqual(await page.evaluate(async () => (await window.mixdogDesktop.readActivityRailPins()).pins), [
+    'sessions',
+    'agents',
+    'schedules',
+    'projects',
+    'workflows',
+  ]);
   assert.equal(
     await page.$eval('[data-activity-more]', (button) => button === button.parentElement.lastElementChild),
     true
