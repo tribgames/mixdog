@@ -41,9 +41,9 @@ import type { TurnChangesRef } from './turn-changes-model';
 import { streamingTextPaints } from './use-transcript-text-reveal';
 import { useSessionLaneSelector } from './session-lane-store';
 import { useToolActivityView } from './tool-activity-expansion';
-import { createTurnFolder } from './turn-fold';
+import { createTurnFolder, tellBand } from './turn-fold';
 import { useReplyStyle } from './reply-style-store';
-import { hostsWorkingLine, useChosenWork } from './working-line';
+import { useChosenWork } from './working-line';
 import { visualizeCardCalls, withWorkerOpens } from './visualize-card-model';
 import { callRowsOf, mergeToolRows } from '../../../../packages/protocol-client/src/rows.ts';
 
@@ -272,7 +272,7 @@ export function useTranscriptRows({
   room?: boolean;
 }) {
   const chat = useAgentChatSession(sessionKey);
-  const { mode } = useToolActivityView();
+  const whole = useToolActivityView().mode === 'whole';
   const style = useReplyStyle();
   const chosen = useChosenWork();
   const folds = !chat && !room && style !== 'full';
@@ -544,10 +544,10 @@ export function useTranscriptRows({
       closing: closingRowStreaming,
       written: closingRowStreaming || endFooterHeld,
       turnRunning: Boolean(busy),
-      hostsLine: chat || compacting || folds ? undefined : (group) => hostsWorkingLine(group, mode),
       bandTaken: chat ? agentReplyStands : undefined,
       prior: shownRows.current,
     });
+    if (!chat && !room) tellBand(rows, { folds, compacting, whole }, shownRows.current);
     noteTurnRowsReveal(rows, { trailingTurnRunning, trailingCheckpointShown });
     shownRows.current = rows;
     return rows;
@@ -570,7 +570,8 @@ export function useTranscriptRows({
     callsAfterLive,
     afterLiveTurnKeys,
     chat,
-    mode,
+    room,
+    whole,
     compacting,
     trailingTurnRunning,
     trailingCheckpointShown,

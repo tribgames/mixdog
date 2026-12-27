@@ -18,8 +18,8 @@ import {
   transcriptRowInitialPrior,
 } from './transcript-row-estimates';
 import { useSessionsNeedingUser } from './session-attention-index';
-import type { TranscriptRowModel } from './transcript-rows';
-import { handoffsShown, handoffsShownAt, shownIndex, wholeIndex, wholeRows } from './turn-fold';
+import { groupSteps, type TranscriptRowModel } from './transcript-rows';
+import { handoffsShown, handoffsShownAt, isUnsaid, shownIndex, wholeIndex, wholeRows } from './turn-fold';
 import { TRANSCRIPT_RELEARN_ATTRIBUTE, TRANSCRIPT_ROW_ESTIMATE } from './transcript-virtual-cache';
 
 /** Whether a row's painting depends on other rows: the rows that carry a
@@ -88,7 +88,8 @@ function transcriptVariantsChangedBefore(
 const knownBlank = (row: TranscriptRowModel, variant: string, surface: TranscriptRowSurface) =>
   variant === 'hidden' ||
   (row._tag === 'AssistantPart' && (roomPassIsQuiet(row.item) || routineReplyIsQuiet(row.item))) ||
-  (row._tag === 'Thinking' && (surface === 'room' || row.hosted === true) && !variant) ||
+  (row._tag === 'Thinking' && surface === 'room' && !variant) ||
+  (row._tag === 'ToolActivity' && !variant && groupSteps(row).every(isUnsaid)) ||
   // A chat paints of a tool round only its questions and the lines and cards its calls leave under it: known from
   // the row, not learned from a first paint at an estimate, which moved every row under it once per shape and width.
   (row._tag === 'ToolActivity' && surface !== 'coding' && !variant && !chatRoundPaints(row.items));

@@ -13,6 +13,7 @@ import {
   TRANSCRIPT_PART_STEP_PX,
   TRANSCRIPT_ROW_ESTIMATE,
   TRANSCRIPT_THINKING_ROW_PX,
+  TRANSCRIPT_WORDS_STEP_PX,
 } from './transcript-virtual-cache';
 
 /** What paints the rows: a coding transcript, a bot's chat, or a group room
@@ -29,7 +30,12 @@ const SHAPE_LIMIT = 400;
 const SHAPE_WIDTH_STEP = 32;
 const SAVE_DELAY_MS = 2_000;
 
+/** Of the stylesheet the heights were measured under: heights stored under another are let go. Raised as the steps between
+ *  rows change. */
+const LAYOUT = 2;
+
 interface StoredHeights {
+  layout: number;
   keys: [string, number][];
   shapes: [string, number[]][];
 }
@@ -77,9 +83,8 @@ function transcriptRowShape(row: TranscriptRowModel): string {
     case 'TurnGap':
     case 'BandRest':
     case 'TurnWork':
-      return row._tag;
     case 'Thinking':
-      return row.hosted ? 'Thinking:hosted' : row._tag;
+      return row._tag;
     case 'UserMessage': {
       const text = textOf(row.item);
       const lines = Math.min(8, text.split('\n').length);
@@ -95,7 +100,6 @@ function transcriptRowShape(row: TranscriptRowModel): string {
       return `reply:${row.item?.kind ?? ''}${row.item?.room?.kind ? `/${row.item.room.kind}` : ''}:${lengthBucket(text)}:${itemMarkdownFeatures(row.item)}:${row.completion ? 1 : 0}:${row.turnChanges ? 1 : 0}${row.inside ? ':inside' : ''}`;
     }
     case 'ToolActivity': {
-      if (row.line) return 'tool:line';
       if (row.made) return 'tool:made';
       const steps = groupSteps(row);
       const kinds = [...new Set(steps.map((item) => item?.kind ?? ''))].sort().join('+');
@@ -124,13 +128,10 @@ function transcriptRowKind(row: TranscriptRowModel): string {
     case 'AssistantPart':
       return `reply:${row.item?.kind ?? ''}${row.item?.room?.kind ? `/${row.item.room.kind}` : ''}:${lengthBucket(textOf(row.item))}`;
     case 'ToolActivity':
-      if (row.line) return 'tool:line';
       if (row.made) return 'tool:made';
       return `tool:${Math.min(9, groupSteps(row).length)}${row.bare || row.apart ? ':bare' : ''}`;
     case 'Error':
       return 'error';
-    case 'Thinking':
-      return row.hosted ? 'Thinking:hosted' : row._tag;
     default:
       return row._tag;
   }
@@ -142,9 +143,8 @@ function deterministicRowBasePrior(
   surface: TranscriptRowSurface = 'coding'
 ): number | null {
   if (!row || surface !== 'coding') return null;
-  if (row._tag === 'Thinking') return row.hosted ? 0 : TRANSCRIPT_THINKING_ROW_PX;
-  if (row._tag === 'TurnWork' || (row._tag === 'ToolActivity' && row.line)) return TRANSCRIPT_THINKING_ROW_PX;
-  if (row._tag === 'BandRest') return TRANSCRIPT_BAND_LEAD_PX;
+  if (row._tag === 'Thinking' || row._tag === 'TurnWork') return TRANSCRIPT_THINKING_ROW_PX;
+  if (row._tag === 'BandRest') return TRANSCRIPT_WORDS_STEP_PX;
   if (row._tag === 'AssistantPart' && row.live === true) return TRANSCRIPT_LIVE_ASSISTANT_ROW_PX;
   if (row._tag === 'ToolActivity') return TRANSCRIPT_COLLAPSED_TOOL_ROW_PX;
   return null;
@@ -166,6 +166,15 @@ export function stepsWide(before: TranscriptRowModel | undefined, row: Transcrip
   return (before?._tag === 'AssistantPart' || before?._tag === 'Error') && Boolean(before.turnChanges);
 }
 
+/** Whether `row` stands right under words of the model, further from them than from a tool group or a line of work. */
+export const underWords = (before: TranscriptRowModel | undefined, row: TranscriptRowModel): boolean =>
+  before?._tag === 'AssistantPart' &&
+  before.item.kind === 'assistant' &&
+  row._tag !== 'UserMessage' &&
+  row._tag !== 'TurnGap' &&
+  row._tag !== 'BandRest' &&
+  !isInside(row);
+
 /** Deterministic initial height prior including neighbour band/step padding (coding surface). */
 export function transcriptRowInitialPrior(
   rows: readonly TranscriptRowModel[],
@@ -176,14 +185,11 @@ export function transcriptRowInitialPrior(
   const base = deterministicRowBasePrior(row, surface);
   if (base === null || !row) return null;
   const before = index > 0 ? rows[index - 1] : undefined;
-  if (row._tag === 'BandRest') return base + (before?.key === row.under ? 0 : TRANSCRIPT_THINKING_ROW_PX);
+  if (row._tag === 'BandRest')
+    return before?.key === row.under ? base : TRANSCRIPT_BAND_LEAD_PX + TRANSCRIPT_THINKING_ROW_PX;
   const dividedAbove = dividesThread(before);
-  if (row._tag === 'Thinking' && row.hosted) return 0;
-  if (
-    row._tag === 'Thinking' ||
-    row._tag === 'TurnWork' ||
-    (row._tag === 'ToolActivity' && (row.line || dividedAbove))
-  ) {
+  if (row._tag === 'Thinking' || row._tag === 'TurnWork' || (row._tag === 'ToolActivity' && dividedAbove)) {
+    if (underWords(before, row)) return base + TRANSCRIPT_WORDS_STEP_PX;
     return base + (leadsBand(before?._tag) ? TRANSCRIPT_BAND_LEAD_PX : 0);
   }
   const stepBefore = !dividedAbove && isTurnPart(before?._tag);
@@ -191,7 +197,7 @@ export function transcriptRowInitialPrior(
   let topPadding = 0;
   if (dividedAbove) topPadding = TRANSCRIPT_DIVIDER_STEP_PX;
   else if (afterChanges) topPadding = TRANSCRIPT_AFTER_CHANGES_STEP_PX;
-  else if (stepBefore) topPadding = TRANSCRIPT_PART_STEP_PX;
+  else if (stepBefore) topPadding = underWords(before, row) ? TRANSCRIPT_WORDS_STEP_PX : TRANSCRIPT_PART_STEP_PX;
   return base + topPadding;
 }
 
@@ -246,7 +252,8 @@ export function createTranscriptRowHeightStore(
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   try {
     const raw = storage?.getItem(STORAGE_KEY);
-    const stored = raw ? (JSON.parse(raw) as Partial<StoredHeights>) : null;
+    const read = raw ? (JSON.parse(raw) as Partial<StoredHeights>) : null;
+    const stored = read?.layout === LAYOUT ? read : null;
     for (const [key, size] of stored?.keys ?? []) if (typeof key === 'string' && size >= 0) keys.set(key, size);
     for (const [shape, samples] of stored?.shapes ?? []) {
       if (typeof shape !== 'string' || !Array.isArray(samples) || samples.length === 0) continue;
@@ -259,7 +266,10 @@ export function createTranscriptRowHeightStore(
   const save = () => {
     saveTimer = null;
     try {
-      storage?.setItem(STORAGE_KEY, JSON.stringify({ keys: [...keys], shapes: [...shapes] } satisfies StoredHeights));
+      storage?.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ layout: LAYOUT, keys: [...keys], shapes: [...shapes] } satisfies StoredHeights)
+      );
     } catch {
       /* quota or private mode: estimates stay in memory */
     }

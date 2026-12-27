@@ -817,15 +817,12 @@ interface Work {
   unnamed: number;
 }
 
-function workOf(
-  rows: readonly TranscriptItem[],
-  startedKindOf?: (item: TranscriptItem) => StartedTaskKind | undefined
-): Work[] {
+function workOf(rows: readonly TranscriptItem[]): Work[] {
   const kinds = new Map<string, Work>();
   for (const row of rows) {
     const item = reportedGeneration(row);
     const task = desktopToolActivityCategory(item.name, item.args) === 'Task';
-    const unit = summaryUnit(item, task ? namedTask({ kind: startedKindOf?.(item) }, item.result).kind : undefined);
+    const unit = summaryUnit(item, task ? namedTask({}, item.result).kind : undefined);
     const kind = workKind(unit);
     let work = kinds.get(kind);
     if (!work) {
@@ -847,14 +844,8 @@ function workOf(
 /** What a group of calls did: the first two kinds of work that came, the best ranked of the others, then how many more calls
  *  there were, so that only the end of the line changes as more join. It says what the calls set out to do, whatever became
  *  of them, which their own rows show. `total`: how many calls it stands for, where not all of them are here. */
-export function toolWorkSummary(
-  items: readonly TranscriptItem[],
-  {
-    startedKindOf,
-    total = 0,
-  }: { startedKindOf?: (item: TranscriptItem) => StartedTaskKind | undefined; total?: number } = {}
-): string {
-  const works = workOf(flattenedToolActivityItems(items), startedKindOf);
+export function toolWorkSummary(items: readonly TranscriptItem[], { total = 0 }: { total?: number } = {}): string {
+  const works = workOf(flattenedToolActivityItems(items));
   const count = Math.max(
     total,
     works.reduce((sum, { calls }) => sum + calls, 0)

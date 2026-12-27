@@ -53,6 +53,8 @@
   /* The bubble column's widest line, of the column: rich bubbles and every
      card (question, approval, answered record) end on this one edge. */
   --mx-agent-bubble-max: 72%;
+  /* What stands under a bubble keeps the step of every other row. */
+  --transcript-words-step: 8px;
 }
 /* A row brought into view (keyboard, focus, scrollIntoView) stops below the
    top scroll fade (12-transcript.css, 32px) under the header island, never

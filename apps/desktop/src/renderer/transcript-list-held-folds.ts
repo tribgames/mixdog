@@ -35,7 +35,7 @@ export function heldFoldCuts(
   });
 }
 
-/** What folds over a reply being written (the words before it, the steps over a group's line) goes as the reply comes into
+/** What folds over a reply being written (the words before it, the work over its line) goes as the reply comes into
  *  its place, line for line: shut by the clock, it would take the rows one way and the reply's lines bring them back. What
  *  the reply leaves of it once it is written eases shut. */
 export function useHeldFolds({

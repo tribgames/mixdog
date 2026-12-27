@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { JSDOM } from 'jsdom';
 import { noteCarried } from './list-carry.ts';
-import { TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT } from './transcript-disclosure-toggle.ts';
-import { bindDisclosureToggleAnchor } from './transcript-list-disclosure-anchor.ts';
 import { heldFoldCuts, replyWritten } from './transcript-list-held-folds.ts';
 import { nextLeaving } from './transcript-list-leaving-rows.ts';
 import { towardLowerEnd } from './transcript-list-reading-anchor.ts';
@@ -38,35 +35,6 @@ test('the view goes toward an end the shutting rows leave above it, for those un
   assert.equal(towardLowerEnd(500, 560, shifts, [{ index: 2, delta: 160 }], 1), 480, 'a fifth of the way of 100px');
   assert.equal(towardLowerEnd(0, 0, shifts, [{ index: 2, delta: 160 }], 1), undefined, 'a chat shorter than the pane');
   assert.equal(towardLowerEnd(500, 560, shifts, [{ index: 2, delta: 160 }], 3), undefined, 'rows over the place');
-});
-
-test('a header beside what it opens shuts that by a press, and nothing else', () => {
-  const { window } = new JSDOM(
-    `<div id="root"><div class="transcript-virtual-row" data-index="0">
-      <div id="box"><div id="work"></div></div><div id="other"></div><button aria-controls="work"></button>
-    </div></div>`
-  );
-  const find = (selector) => window.document.querySelector(selector);
-  const pressShutsRef = { current: null };
-  const unbind = bindDisclosureToggleAnchor(find('#root'), {
-    still: (read) => read(),
-    rows: () => [{ _tag: 'ToolActivity', key: 'work', items: [] }],
-    logicalTop: () => 0,
-    anchorRef: { current: [] },
-    scrollClampedTopRef: { current: null },
-    followingRef: { current: true },
-    pressedLineRef: { current: null },
-    pressShutsRef,
-    releaseFloors() {},
-  });
-  globalThis.Element ??= window.Element;
-  const detail = { opening: false, overRows: false };
-  find('button').dispatchEvent(new window.CustomEvent(TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT, { bubbles: true, detail }));
-  assert.deepEqual(
-    ['#box', '#other', '#root'].map((selector) => pressShutsRef.current?.(find(selector))),
-    [true, false, false]
-  );
-  unbind();
 });
 
 test('an update no row left in reads none of the rows before it', () => {

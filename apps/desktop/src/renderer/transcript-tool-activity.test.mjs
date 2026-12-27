@@ -168,7 +168,7 @@ test('the line over the work says the same of calls that run as of calls that ar
 
 test('the band says that the model thinks at once as a turn begins, else after 1 s in which nothing else goes on', () => {
   const band = () => {
-    const pace = { shown: undefined, since: 0, silentSince: 0 };
+    const pace = { silentSince: 0 };
     return (now, { busy = false, rests = false } = {}) => [paceThinking(pace, { busy, rests }, now), pace.thinks];
   };
   const turn = band();
@@ -232,12 +232,11 @@ test('a thought left open shows all its words once the turn goes on, and the fin
 test('a group opened while the turn is at work in it stays as the reader has it, and opens none of those after it', async (t) => {
   const { root, document } = installTestDom(t, { rootId: 'root' });
   const { ToolActivityGroup } = await import('./transcript-tool-ui.tsx');
-  const line = (said) => React.createElement('span', { ref: said }, 'at work');
   const draw = (...groups) =>
     act(async () =>
       root.render(
         groups.map((props) =>
-          React.createElement(ToolActivityGroup, { key: props.groupKey, disclosureScope: 's', turnKey: 'turn', ...props })
+          React.createElement(ToolActivityGroup, { key: props.groupKey, disclosureScope: 's', ...props })
         )
       )
     );
@@ -245,11 +244,11 @@ test('a group opened while the turn is at work in it stays as the reader has it,
   const open = () => headers().map((header) => header.getAttribute('aria-expanded'));
   const first = { items: [call('read', { file_path: 'a.ts' })], groupKey: 'one' };
   const second = { items: [call('grep', { pattern: 'x' })], groupKey: 'two' };
-  await draw({ ...first, running: true, line });
+  await draw({ ...first, running: true });
   assert.deepEqual(open(), ['false']);
   await act(async () => headers()[0].click());
   assert.deepEqual(open(), ['true']);
-  await draw(first, { ...second, running: true, line });
+  await draw(first, { ...second, running: true });
   assert.deepEqual(open(), ['true', 'false']);
   await act(async () => headers()[0].click());
   assert.deepEqual(open(), ['false', 'false']);
@@ -257,12 +256,12 @@ test('a group opened while the turn is at work in it stays as the reader has it,
   const { setToolActivityExpansion } = await import('./tool-activity-expansion.ts');
   await act(async () => setToolActivityExpansion('commands'));
   const third = { ...first, groupKey: 'three' };
-  await draw({ ...third, running: true, line });
+  await draw({ ...third, running: true });
   await act(async () => headers()[0].click());
   await draw();
   await draw({ ...third, items: [...first.items, call('shell', { command: 'npm test' })], running: true });
   assert.deepEqual(open(), ['true'], 'a call the setting opens joins it as it is drawn again');
-  assert.equal(document.querySelectorAll('.tool-activity-work, .tool-activity-reveal').length, 1);
+  assert.equal(document.querySelectorAll('.tool-activity-reveal').length, 1);
   await act(async () => headers()[0].click());
   assert.deepEqual(open(), ['false'], 'one press shuts it');
   await act(async () => setToolActivityExpansion('collapsed'));

@@ -13,7 +13,13 @@ import {
 import { memo, type ReactNode, useRef } from 'react';
 import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import { HeightSeat } from './transcript-height-motion';
-import { dividesThread, isTurnPart, leadsBand, stepsWide } from './transcript-row-estimates';
+import {
+  dividesThread,
+  isTurnPart,
+  leadsBand,
+  stepsWide,
+  underWords as standsUnderWords,
+} from './transcript-row-estimates';
 import { transcriptRowVariant } from './transcript-list-estimates';
 import { drawsSame } from './transcript-list-row-equality';
 import { paintsNothing, type TranscriptRowNodes } from './transcript-list-row-nodes';
@@ -41,6 +47,7 @@ export const ROW_STEP_ATTRIBUTES = [
   'data-band-seat',
   'data-band-lead',
   'data-step-before',
+  'data-under-words',
   'data-after-changes',
   'data-inside',
   'data-divider-step',
@@ -114,6 +121,7 @@ function rowSteps(
   // A turn's changed-files card closes its stack: a row after it in the same
   // turn takes the turn gap, never the 8px part step (12-transcript.css).
   const afterChanges = stepBefore && stepsWide(before, row);
+  const underWords = (bandLead || stepBefore) && !afterChanges && !blank && standsUnderWords(before, row);
   const within = isInside(row) && !blank;
   const heads = within && !followsWithin(row, before);
   // The stretch is this row and, under words or a thought, the calls they led to: the rail goes on when another follows.
@@ -131,6 +139,7 @@ function rowSteps(
     bandSeat: seated && !blank,
     bandLead,
     stepBefore,
+    underWords,
     turnEnd,
     afterChanges,
     dividerAbove,
@@ -148,7 +157,7 @@ type FlowRowProps = ReturnType<typeof rowSteps> & {
   bandIdle: boolean;
   variant: string;
   /** `HeightSeat` `leads`. */
-  leads: boolean | string;
+  leads: boolean;
   /** What of the row's standing eases as it changes (`HeightSeat` `motionKey`). */
   shape: unknown;
   offscreen: boolean;
@@ -174,6 +183,7 @@ const SAME_INPUT: Readonly<Record<keyof FlowRowProps, (a: unknown, b: unknown) =
   bandLead: Object.is,
   bandIdle: Object.is,
   stepBefore: Object.is,
+  underWords: Object.is,
   turnEnd: Object.is,
   afterChanges: Object.is,
   inside: Object.is,
@@ -225,6 +235,7 @@ const FlowRow = memo(function FlowRow({
     bandSeat,
     bandLead,
     stepBefore,
+    underWords,
     turnEnd,
     afterChanges,
     inside,
@@ -245,6 +256,7 @@ const FlowRow = memo(function FlowRow({
       data-band-seat={bandSeat ? 'true' : undefined}
       data-band-lead={bandLead ? 'true' : undefined}
       data-step-before={stepBefore ? 'true' : undefined}
+      data-under-words={underWords ? 'true' : undefined}
       data-after-changes={afterChanges ? 'true' : undefined}
       data-inside={inside || undefined}
       data-rail={rail || undefined}
@@ -314,16 +326,9 @@ export function renderFlowRow(
   const { blank, bandLead, stepBefore, afterChanges, dividerStep, dividerGap } = steps;
   const place = rowNodes.among(index);
   const variant = transcriptRowVariant(place.rows, place.index, waiting);
-  const line = row._tag === 'ToolActivity' && row.line === true;
-  const sentUnder =
-    row._tag === 'ToolActivity' && rows[index + 1]?._tag === 'TurnGap' && rows[index + 2]?._tag === 'UserMessage';
-  // A prompt sent, the gap above it and the working line under it land whole in the frame the send lands; so does the
-  // group that takes the working line in, where the line stood, and the line of folded work. The group a prompt comes
-  // under gives up what it took for that line in the same frame: eased, the rows over it would come down after the send
-  // had raised them. The line it takes in as that prompt is taken back eases with the prompt's room.
-  const works = line && !sentUnder ? 'line' : sentUnder && !line ? 'sent' : '';
+  // A prompt sent, the gap above it and the working line under it land whole in the frame the send lands, and so does the
+  // line of folded work.
   const leads =
-    works ||
     row._tag === 'UserMessage' ||
     (row._tag === 'TurnGap' && rows[index + 1]?._tag === 'UserMessage') ||
     ((row._tag === 'Thinking' || (row._tag === 'TurnWork' && row.line === true && index === rows.length - 1)) &&
@@ -334,7 +339,7 @@ export function renderFlowRow(
   const shape =
     row._tag === 'TurnGap'
       ? dividerGap
-      : `${blank}:${line}:${works}:${dividerStep}:${bandLead}:${afterChanges}:${stepped}:${variant}:${room ?? ''}`;
+      : `${blank}:${dividerStep}:${bandLead}:${afterChanges}:${stepped}:${variant}:${room ?? ''}`;
   return (
     <FlowRow
       key={row.key}

@@ -127,8 +127,7 @@
     rotate: 360deg;
   }
 }
-/* The verb's sweep is the shared comet in 22-markdown.css. The line is one size and one weight wherever it stands: a row
-   of its own, a group's header, over a turn's folded work. */
+/* The verb's sweep is the shared comet in 22-markdown.css. The line is one size and one weight. */
 .live-activity [data-component="text-shimmer"] {
   min-width: 0;
   max-width: 100%;
@@ -168,11 +167,7 @@
 .live-activity-icon + .sr-only + :is(.live-activity-meta, .live-activity-quiet)::before {
   content: none;
 }
-/* In the header of the group the turn is at work in, the line gives the chevron its room. */
-.tool-activity-header > .live-activity {
-  min-width: 0;
-}
-/* What the turn does now. */
+/* What goes on that no line over it says. */
 .live-activity-words {
   min-width: 0;
   display: flex;

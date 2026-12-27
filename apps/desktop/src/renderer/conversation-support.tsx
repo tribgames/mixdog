@@ -31,17 +31,16 @@ import { TranscriptAssistantRow, type TranscriptAssistantRowProps } from './Tran
 import {
   groupSteps,
   submissionIdentity,
-  type ToolActivityRow,
   transcriptRowArchived,
   turnPromptText,
   type TranscriptRowModel,
 } from './transcript-rows';
+import { isUnsaid } from './turn-fold';
 import { showsResponseFooter, TranscriptResponseFooter, TranscriptRow } from './transcript-row';
-import { completionActivityKey, LiveActivity } from './transcript-status';
+import { LiveActivity } from './transcript-status';
 import { dropTranscriptScrollDeviation } from './transcript-follow-rules';
 import { ToolActivityGroup } from './transcript-tool-ui';
 import { TurnWorkLine } from './turn-work-line';
-import type { WorkingLine } from './working-line';
 import { HeightSeat } from './transcript-height-motion';
 import { BAND_REST, fitBandRest } from './transcript-list-geometry';
 import { declareDrawnFromProps } from './transcript-list-row-equality';
@@ -676,7 +675,6 @@ function toolActivityRowNode(
     cardKey,
     quietTools,
     turnCards,
-    line,
   }: {
     disclosureScope: string;
     settledItems: readonly TranscriptItem[];
@@ -686,14 +684,12 @@ function toolActivityRowNode(
     cardKey?: string;
     quietTools: boolean;
     turnCards?: TurnCardsSeat;
-    /** `ToolActivityGroup`'s `line`. */
-    line?: WorkingLine | null;
   }
 ): ReactNode {
   // Questions leave the tool roll-up: a waiting one is the live card, an
   // answered one stays as its summary.
   const steps = groupSteps(row);
-  const parts = toolActivityParts(steps, cardKey !== undefined, cardKey);
+  const parts = toolActivityParts(steps, cardKey !== undefined, cardKey).filter((part) => !part.tools?.every(isUnsaid));
   const record = turnRecordOf(settledItems, settledTurnKeys, row.turnKey);
   // The row's questions as it shows them: a card coming, leaving or turning into its record (drawn from an accepted
   // answer or brought by the state) eases the row.
@@ -713,7 +709,6 @@ function toolActivityRowNode(
             disclosureScope={disclosureScope}
             turnKey={row.turnKey}
             liveOutput={row.open === true ? liveOutput : undefined}
-            line={line}
             running={row.open === true}
             made={row.made}
             bare={row.bare || row.apart}
@@ -760,22 +755,18 @@ function assistantRowNode(
   row: Extract<TranscriptRowModel, { _tag: 'AssistantPart' }>,
   {
     renderAssistantRow,
-    snapshot,
     quietTools,
     turnCards,
     dayDividerAt,
     tail,
   }: {
     renderAssistantRow?: (props: TranscriptAssistantRowProps) => ReactNode;
-    snapshot: ConversationView;
     quietTools: boolean;
     turnCards?: TurnCardsSeat;
     dayDividerAt?: number;
     tail: boolean;
   }
 ): ReactNode {
-  const sessionId = String(snapshot.sessionId || '').trim();
-  const turnIdentity = submissionIdentity(row.turnKey);
   const assistantProps: TranscriptAssistantRowProps = {
     item: row.item,
     live: Boolean(row.live),
@@ -785,7 +776,6 @@ function assistantRowNode(
     // text shows whole in that commit and the row lands below it.
     followed: !tail,
     completion: row.completion,
-    completionActivityKey: completionActivityKey(sessionId, turnIdentity),
     ...(row.copyText !== undefined ? { responseCopyText: row.copyText } : {}),
     ...(row.toolless ? { toolless: true } : {}),
     ...(dayDividerAt ? { dayDividerAt } : {}),
@@ -819,7 +809,6 @@ function assistantRowNode(
           revealKey={assistantProps.revealKey}
           item={row.item}
           completion={row.completion}
-          completionActivityKey={assistantProps.completionActivityKey}
           copyText={row.copyText}
           toolless={row.toolless}
           trailingAction={
@@ -830,23 +819,6 @@ function assistantRowNode(
     </>
   ) : (
     assistant
-  );
-}
-
-/** The working line in the header of the group it stands in (transcript-rows.ts `line`). */
-export function hostedLineNode(
-  row: ToolActivityRow,
-  { snapshot, optimisticActivityStartedAt }: { snapshot: ConversationView; optimisticActivityStartedAt: number },
-  said: Parameters<WorkingLine>[0]
-): ReactNode {
-  return (
-    <LiveActivity
-      snapshot={snapshot}
-      optimisticStartedAt={optimisticActivityStartedAt}
-      turnKey={submissionIdentity(row.turnKey)}
-      work={row}
-      said={said}
-    />
   );
 }
 
@@ -872,10 +844,7 @@ export function transcriptRowNode(
     turnCards,
     dayDividerAt,
     tail = true,
-    line,
   }: {
-    /** The working line, where the row is the group the turn is at work in (transcript-rows.ts `line`). */
-    line?: WorkingLine | null;
     /** The row, or the reply a `BandRest` row follows, is the transcript's last but its working band (default): only its
      *  text reveals paced, and only its status line stands in the band's room. */
     tail?: boolean;
@@ -933,20 +902,16 @@ export function transcriptRowNode(
   }
   if (row._tag === 'TurnWork') return <TurnWorkLine row={row} />;
   if (row._tag === 'Thinking') {
-    if (row.hosted) return null;
-    const line = (
-      <LiveActivity
-        snapshot={snapshot}
-        optimisticStartedAt={optimisticActivityStartedAt}
-        turnKey={submissionIdentity(row.turnKey)}
-        work={row.work}
-        writing={row.writing}
-        fold={row.fold}
-      />
-    );
     return (
       <div className="live-activity-slot" data-busy="true">
-        {line}
+        <LiveActivity
+          snapshot={snapshot}
+          optimisticStartedAt={optimisticActivityStartedAt}
+          turnKey={submissionIdentity(row.turnKey)}
+          work={row.work}
+          writing={row.writing}
+          fold={row.fold}
+        />
       </div>
     );
   }
@@ -963,12 +928,10 @@ export function transcriptRowNode(
       cardKey,
       quietTools,
       turnCards,
-      line,
     });
   }
   return assistantRowNode(row, {
     renderAssistantRow,
-    snapshot,
     quietTools,
     turnCards,
     dayDividerAt,

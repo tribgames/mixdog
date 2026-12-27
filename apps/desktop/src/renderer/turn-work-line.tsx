@@ -1,7 +1,7 @@
 import { ChevronRight } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { FoldedFindHint, toolItemsFindText } from './conversation-find-hint';
-import { lineCountsOf, lineCountsWords, ToolDiffCounts } from './tool-line-counts';
+import { type LineCounts, lineCountsOf, lineCountsWords, ToolDiffCounts } from './tool-line-counts';
 import { ChangingSlot } from './transcript-changing-slot';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 import { groupSteps, type TurnWorkRow } from './transcript-rows';
@@ -16,6 +16,32 @@ function findText(row: TurnWorkRow): string {
       return own._tag === 'AssistantPart' ? String(own.item.text ?? '') : '';
     })
     .join('\n');
+}
+
+interface WorkWords {
+  label: string;
+  counts: LineCounts | null;
+}
+
+/** What a line or a group's header says of the work under it: what was done, then the lines its edits changed. */
+export function WorkTitle({ label, counts }: WorkWords) {
+  return (
+    <span className="tool-title tool-activity-title" title={label}>
+      <b>{label}</b>
+      <ChangingSlot of={counts ? 'end' : ''}>
+        <ToolDiffCounts counts={counts} total />
+      </ChangingSlot>
+    </span>
+  );
+}
+
+/** The same for a screen reader, told as it changes while the turn is at work. */
+export function WorkStatus({ label, counts }: WorkWords) {
+  return (
+    <span className="sr-only" role="status">
+      {counts ? `${label} ${lineCountsWords(counts)}` : label}
+    </span>
+  );
 }
 
 /** The one line of a stretch of a turn's work, which opens it: the same whether the turn is at work in it or not. */
@@ -42,11 +68,7 @@ export const TurnWorkLine = memo(function TurnWorkLine({ row }: { row: TurnWorkR
   return (
     <div className="live-activity-slot" data-busy="true">
       <div className="tool-activity turn-work" data-surface="desktop" data-open={row.open ? 'true' : 'false'}>
-        {row.line && (
-          <span className="sr-only" role="status">
-            {counts ? `${label} ${lineCountsWords(counts)}` : label}
-          </span>
-        )}
+        {row.line && <WorkStatus label={label} counts={counts} />}
         <button
           ref={button}
           type="button"
@@ -55,12 +77,7 @@ export const TurnWorkLine = memo(function TurnWorkLine({ row }: { row: TurnWorkR
           onClick={toggle}
           aria-expanded={row.open}
         >
-          <span className="tool-title tool-activity-title" title={label}>
-            <b>{label}</b>
-            <ChangingSlot of={counts ? 'end' : ''}>
-              <ToolDiffCounts counts={counts} total />
-            </ChangingSlot>
-          </span>
+          <WorkTitle label={label} counts={counts} />
           <FoldedFindHint folded={!row.open} text={() => findText(row)} />
           <span className="tool-chevron" aria-hidden="true">
             <ChevronRight size={16} />

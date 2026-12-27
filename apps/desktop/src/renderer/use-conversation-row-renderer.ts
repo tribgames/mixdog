@@ -69,17 +69,10 @@ import { connectorCardIds } from './connectors-model';
 import { useRoomContacts } from './agent-room-parts';
 import type { DesktopPromptContent, DesktopSubmitOptions } from '../shared/contract';
 import type { ConversationProps } from './conversation-pane-props';
-import { hostedLineNode, type TurnCardsSeat, transcriptRowNode } from './conversation-support';
+import { type TurnCardsSeat, transcriptRowNode } from './conversation-support';
 import type { Snapshot, TranscriptItem } from './desktop-types';
-import {
-  groupSteps,
-  lastTurnEnd,
-  type ToolActivityRow,
-  type TranscriptRowModel,
-  transcriptDayDividerAt,
-} from './transcript-rows';
-import { handoffsShownAt, repliesWith, silentEndsOf, wholeIndex, wholeRows } from './turn-fold';
-import type { WorkingLine } from './working-line';
+import { groupSteps, lastTurnEnd, type TranscriptRowModel, transcriptDayDividerAt } from './transcript-rows';
+import { handoffsShownAt, isUnsaid, repliesWith, silentEndsOf, wholeIndex, wholeRows } from './turn-fold';
 import { showsResponseFooter } from './transcript-row';
 import type { SessionWork } from './session-work';
 import type { TurnEndWork } from './transcript-status';
@@ -138,20 +131,15 @@ function LiveThinkingRow({
   row,
   options,
   feed,
-  said,
 }: {
   row: TranscriptRowModel;
   options: TranscriptRowNodeOptions;
   feed: SnapshotFeed<Snapshot['spinner']>;
-  /** The band stands in the header of `row`, the group its turn ends in. */
-  said?: Parameters<WorkingLine>[0];
 }): ReactNode {
   const shellSpinner = useSyncExternalStore(feed.subscribe, feed.get, feed.get);
   const spinner = usePaneSpinner(String(options.snapshot.sessionId || '').trim(), shellSpinner);
   const snapshot = spinner === options.snapshot.spinner ? options.snapshot : { ...options.snapshot, spinner };
-  return said
-    ? hostedLineNode(row as ToolActivityRow, { ...options, snapshot }, said)
-    : transcriptRowNode(row, { ...options, snapshot });
+  return transcriptRowNode(row, { ...options, snapshot });
 }
 
 // A line outside any run, in the bubble column (tool-round records, cards).
@@ -616,6 +604,7 @@ export function useConversationRowRenderer({
         if (taskReportHidden(whole, wholeIndex(rows, at), waiting)) return false;
         if (target._tag !== 'ToolActivity' || handoffsShownAt(rows, at).length > 0) return true;
         const shows = (step: TranscriptItem): boolean => {
+          if (isUnsaid(step)) return false;
           const { rest, asked, waiting: asks } = splitAskUser([step], cardKey !== undefined, cardKey);
           return asks || rest.length > 0 || asked.length > 0;
         };
@@ -646,11 +635,7 @@ export function useConversationRowRenderer({
           questionCard,
           cardKey,
         };
-        if (targetRow._tag === 'ToolActivity' && targetRow.line !== undefined)
-          options.line = targetRow.line
-            ? (said) => createElement(LiveThinkingRow, { row: targetRow, options, feed: spinnerFeed, said })
-            : null;
-        return targetRow._tag === 'Thinking' && !targetRow.hosted
+        return targetRow._tag === 'Thinking'
           ? createElement(LiveThinkingRow, { row: targetRow, options, feed: spinnerFeed })
           : transcriptRowNode(targetRow, options);
       };

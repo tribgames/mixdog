@@ -81,7 +81,7 @@ import { bindDisclosureToggleAnchor, type PressedLine } from './transcript-list-
 import { useEndGlide } from './transcript-list-end-glide';
 import { BODY_PENDING, mountedRowsReadiness } from './transcript-list-layout-readiness';
 import { useLeavingRows } from './transcript-list-leaving-rows';
-import { beginsTurn, keysBehind, wholeRows } from './turn-fold';
+import { beginsTurn, isInside, keysBehind, wholeRows } from './turn-fold';
 import { createTranscriptRowNodes } from './transcript-list-row-nodes';
 import { useSelectionDrag, useSelectionPin } from './transcript-list-selection-pin';
 import { useSendRise } from './transcript-list-send-rise';
@@ -112,7 +112,8 @@ import { registerTranscriptScrollGeometry } from './use-transcript-follow';
 const EASES_OR_PARSES = '[data-disclosure-animating], :has([data-disclosure-animating], [data-transcript-pending])';
 
 /** The line an answer comes whole under at the followed end, and how far above the view's top it stood then (0 when in
- *  view). Once the view stopped at it (`yielded`), its row is the reading anchor while the rest opens. */
+ *  view), or the header the reader opened something under there, and the highest it may go. Once the view stopped at it
+ *  (`yielded`), its row is the reading anchor while the rest opens. */
 interface AnswerStart {
   line: Element;
   key: unknown;
@@ -194,6 +195,13 @@ function lineAnswered(
   return before.some((row) => row.key === answer.key) ? undefined : { line: now.key, answer: answer.key };
 }
 
+/** Whether more than the working band, or its room, comes under the row `at` and what it opens. */
+const workFollows = (rows: readonly TranscriptRowModel[], at: number): boolean => {
+  const opens = rows[at]?._tag === 'TurnWork';
+  return rows
+    .slice(at + 1)
+    .some((row) => row._tag !== 'Thinking' && row._tag !== 'BandRest' && !(opens && isInside(row)));
+};
 /** Whether another turn comes under the row `at`. */
 const turnFollows = (rows: readonly TranscriptRowModel[], at: number): boolean =>
   rows.some((_, index) => index > at && beginsTurn(rows, index));
@@ -2418,6 +2426,35 @@ export function TranscriptList({
       followingRef,
       pressedLineRef,
       pressShutsRef,
+      holdHeader: (header, key, opening, landed) => {
+        const held = answerStartRef.current;
+        if (!opening) {
+          if (held?.line === header) answerStartRef.current = null;
+          return;
+        }
+        // What opens inside a group or a line of work held already: the header over it stays the one kept.
+        const within = (work: AnswerStart) => {
+          const over = rowsRef.current[model.indexOfKey(work.key)];
+          return work.key === key || (over?._tag === 'TurnWork' && keysBehind(over).includes(String(key)));
+        };
+        if (held && held.line !== header && !held.yielded && within(held)) return;
+        const top = header.getBoundingClientRect().top - root.getBoundingClientRect().top;
+        answerStartRef.current = {
+          line: header,
+          key,
+          floor: Math.min(top, latestViewportHandlers.current.readScrollInset()),
+          yielded: false,
+          // Under a group or a line the turn is still at work in come more calls, whatever words stand there by now.
+          landed: () => {
+            const at = model.indexOfKey(key);
+            const row = rowsRef.current[at];
+            const work = row?._tag === 'TurnWork' ? row : undefined;
+            const goesOn = work ? work.line : row?._tag === 'ToolActivity' && row.open;
+            const eases = (behind: unknown) => rowElementsRef.current.get(behind)?.matches(EASES_OR_PARSES);
+            return !goesOn && landed() && workFollows(rowsRef.current, at) && !(work && keysBehind(work).some(eases));
+          },
+        };
+      },
       releaseFloors: () => latestViewportHandlers.current.clearAllStreamingShrinkHolds(),
     });
 

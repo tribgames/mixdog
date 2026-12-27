@@ -51,7 +51,7 @@ import { usePersistedThumbnail } from './persisted-thumbnail';
 import { rememberVisualizeTabTitles, visualizeCallTabTitle } from './visualize-card-model';
 import { useToolOutcomeUnknown } from './connection-link-store';
 import { formatElapsed } from './text-format';
-import { type LineCounts, lineCountsOf, ToolDiffCounts } from './tool-line-counts';
+import { lineCountsOf, ToolDiffCounts } from './tool-line-counts';
 import { useClock } from './use-clock';
 import { CodeDiff } from './transcript-diff';
 import { TurnChangesContext, useToolTurn } from './TurnChangesCard';
@@ -75,12 +75,8 @@ import { END_TOLERANCE_PX, scrollMetrics, standsAtEnd } from './transcript-follo
 import { isThought } from './transcript-rows';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
 import { thoughtReader, type ThoughtPart } from './thought-text';
-import {
-  forgetChosenWork,
-  thoughtSummary,
-  useLiveThought,
-  type WorkingLine,
-} from './working-line';
+import { callsMade, forgetChosenWork, thoughtSummary, thoughtWords, useLiveThought } from './working-line';
+import { WorkStatus, WorkTitle } from './turn-work-line';
 import { HeightSeat, type HeightSeatProps } from './transcript-height-motion';
 import { browserPageRequestsAvailable, requestBrowserPage } from './browser-page-request';
 import { useBrowserPageIdentity } from './browser-page-identity';
@@ -304,10 +300,7 @@ interface ToolActivityGroupProps {
   turnKey?: string;
   /** Live trailing output reported by the currently running shell call: its row alone hears it. */
   liveOutput?: LiveShellOutput;
-  /** The turn is at work in this group, which opens over its header: its working line, in place of the summary, or null
-   *  while that stands elsewhere. */
-  line?: WorkingLine | null;
-  /** The turn is at work in this group, wherever its line stands: a group with a card or an open call has it under it. */
+  /** The turn is at work in this group. */
   running?: boolean;
   /** Its turn's work is folded: only what its calls made for the person shows. */
   made?: boolean;
@@ -347,7 +340,7 @@ function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: Tool
   if ((previous.disclosureScope ?? '') !== (next.disclosureScope ?? '')) return false;
   if ((previous.turnKey ?? '') !== (next.turnKey ?? '')) return false;
   if (previous.groupKey !== next.groupKey) return false;
-  if (previous.liveOutput !== next.liveOutput || previous.line !== next.line) return false;
+  if (previous.liveOutput !== next.liveOutput) return false;
   if (previous.running !== next.running) return false;
   if (previous.made !== next.made || previous.bare !== next.bare) return false;
   if (previous.items === next.items) return true;
@@ -378,18 +371,6 @@ const workingTime = (elapsed: string): ReactNode =>
     </span>
   );
 
-/** What stands after a group's words: how long it has run while a call of it does, the lines its edits changed once the
- *  turn is at work in it no more (`counts`). */
-function ToolGroupTail({ startedAt, counts }: { startedAt: number; counts: LineCounts | null }) {
-  const elapsed = useElapsed(startedAt);
-  return (
-    <ChangingSlot of={elapsed ? 'time' : counts ? 'end' : ''}>
-      <ToolDiffCounts counts={counts} total />
-      {workingTime(elapsed)}
-    </ChangingSlot>
-  );
-}
-
 /** What stands after a row's words: how long the call has run, then how it ended. */
 function ToolRowTail({ startedAt, children }: { startedAt: number; children: ReactNode }) {
   const elapsed = useElapsed(startedAt);
@@ -408,7 +389,6 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   disclosureScope = '',
   turnKey = '',
   liveOutput,
-  line,
   running = false,
   made = false,
   bare = false,
@@ -420,108 +400,32 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   const calls = useMemo(() => flattenedToolActivityItems(items), [items]);
   const shown = useMemo(() => (items === steps ? calls : flattenedToolActivityItems(steps)), [items, steps, calls]);
   const lastShown = shown.at(-1);
-  // Its provider keeps the words of a redacted thought to itself: a group of those alone has nothing to open.
-  const plain = steps.length > 0 && steps.every((item) => isThought(item) && item.redacted === true);
   // Before the rows render: they name a visualize tab by the title it opened with.
   useMemo(() => rememberVisualizeTabTitles(disclosureScope, items), [disclosureScope, items]);
   // And a completion or a `task` call its command, as the call that started it gave it.
   useMemo(() => rememberStartedTasks(disclosureScope, items), [disclosureScope, items]);
   useLayoutEffect(announceStartedTasks);
-  const readStartedKinds = () => calls.map((item) => startedTask(disclosureScope, item)?.kind ?? '').join();
-  const startedKinds = useSyncExternalStore(subscribeStartedTasks, readStartedKinds, readStartedKinds);
   const [chosenOpen, toggleOpen] = useRememberedDisclosure(disclosureKey, toolActivityGroupExpands(calls, mode));
   const groupRef = useRef<HTMLElement | null>(null);
-  const workRef = useRef<HTMLDivElement | null>(null);
-  // A group the reader opened while the turn was at work in it stands open over its header until they fold it.
-  const [workOpen, toggleWork] = useRememberedDisclosure(disclosureKey && `${disclosureKey}:work`);
-  const atWork = line !== undefined || workOpen;
-  const open = (chosenOpen || bare) && !atWork && !plain;
-  // What the line opens stands over it: the line, not the group's top, is what stays in view.
-  const lineRef = useRef<HTMLButtonElement | null>(null);
-  const work = useToolActivityDisclosure(workOpen, lineRef);
+  const open = chosenOpen || bare;
   const { rendered, appear, onLanded, announce } = useToolActivityDisclosure(open, groupRef);
   const handleToggleOpen = () => {
     announce();
     toggleOpen();
   };
-  // Of the two bodies the header opens, the one that changes its state turns its arrow.
-  const stoodOpen = useRef(open || workOpen);
-  const arrow = () =>
-    stoodOpen.current === (open || workOpen)
-      ? null
-      : (groupRef.current?.querySelector<SVGElement>(HEADER_ARROW) ?? null);
-  useLayoutEffect(() => {
-    stoodOpen.current = open || workOpen;
-  });
-  const handleToggleWork = () => {
-    work.announce();
-    // Safari leaves the focus where it was as a button is pressed.
-    if (workRef.current?.contains(document.activeElement)) lineRef.current?.focus({ preventScroll: true });
-    toggleWork();
-    // Folded, it does not open again under its header.
-    if (workOpen && chosenOpen) toggleOpen();
-  };
+  const arrow = () => groupRef.current?.querySelector<SVGElement>(HEADER_ARROW) ?? null;
   const contentId = useId();
-  const workId = useId();
-  const outcomeUnknown = useToolOutcomeUnknown();
-  let pending = false;
-  let startedAt = 0;
-  for (const item of calls) {
-    if (toolItemDone(item) || outcomeUnknown(item.id)) continue;
-    pending = true;
-    const start = toolItemStartedAt(item);
-    if (start && (!startedAt || start < startedAt)) startedAt = start;
-  }
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `startedKinds` stands for what the remembered tasks say
-  const summary = useMemo(
-    () =>
-      items.length > 0
-        ? toolWorkSummary(items, { startedKindOf: (item) => startedTask(disclosureScope, item)?.kind })
-        : thoughtSummary(steps),
-    [items, steps, disclosureScope, startedKinds]
-  );
-  const lineSaid = useRef<HTMLSpanElement | null>(null);
-  const lineSaidId = useId();
-  const lineState = useLineState(line);
-  const over = !pending && !running && line === undefined;
-  const lineCounts = useMemo(() => (over ? lineCountsOf(calls) : null), [over, calls]);
+  // The words of the line of folded work (`turnWorkLabel`), of this group alone.
+  const label = useMemo(() => (items.length > 0 ? toolWorkSummary(items) : thoughtWords()), [items]);
+  const counts = useMemo(() => lineCountsOf(callsMade(items)), [items]);
   const browserPage = useMemo(() => desktopToolActivityBrowserPage(items), [items]);
   const openedPage = useMemo(() => browserOpenedPage(items), [items]);
   // An older group on a phone holds cut outputs: read them while the reader
   // rests nearby, so opening a call shows its whole output at once.
   useToolOutputPrefetch(groupRef, disclosureScope, calls);
   const lastKey = lastShown ? activityItemKey(lastShown, shown.length - 1) : '';
-  const at = !bare && (running || line !== undefined) && isThought(lastShown) ? lastKey : '';
+  const at = running && !bare && isThought(lastShown) ? lastKey : '';
   const listKey = `${lastKey}\0${at}`;
-  const details = (shuts: boolean) => (
-    <ToolActivityDetails
-      items={shown}
-      disclosureKey={disclosureKey}
-      whole={mode === 'whole'}
-      scope={disclosureScope}
-      liveOutput={liveOutput}
-      at={at}
-      bare={bare}
-      shuts={shuts}
-    />
-  );
-  // History can prepend calls without changing the row key: what those did joins the words at once.
-  const title = line ? (
-    line(lineSaid)
-  ) : (
-    <React.Fragment key={calls[0] && activityItemKey(calls[0], 0)}>
-      <span className="tool-title tool-activity-title" title={summary}>
-        <b>{summary}</b>
-      </span>
-      {pending && (
-        <span className="sr-only" role="status">
-          {t('Running')}
-        </span>
-      )}
-      <ToolGroupTail startedAt={startedAt} counts={lineCounts} />
-    </React.Fragment>
-  );
-
   // What the round's calls leave under it (a page, a sign-in, a readiness card, artifacts) eases the row as its calls
   // change it.
   const leaves = (
@@ -551,50 +455,31 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
       ref={groupRef}
       className="tool-activity"
       data-surface="desktop"
-      data-open={open || workOpen ? 'true' : 'false'}
-      data-rendered={rendered || work.rendered ? 'true' : 'false'}
-      data-line={lineState}
+      data-open={open ? 'true' : 'false'}
+      data-rendered={rendered ? 'true' : 'false'}
       // A call the model is still writing, or a thought it is still at, grows its row as a streaming reply does: not
       // announced until it is whole.
       aria-live={calls.some(isProvisionalCall) || lastShown?.streaming === true ? 'off' : undefined}
     >
-      {line && <span className="sr-only" role="status" id={lineSaidId} ref={lineSaid} />}
-      {work.rendered && (
-        <HeightSeat
-          className="tool-activity-work"
-          motionKey={listKey}
-          collapsed={!workOpen}
-          appear={work.appear}
-          arrow={arrow}
-          onLanded={work.onLanded}
-        >
-          <div className="tool-activity-work-steps" id={workId} ref={workRef}>
-            {details(!workOpen)}
-          </div>
-        </HeightSeat>
-      )}
-      {bare ? null : plain ? (
-        // The line's words are read out where they are said, without its clock.
-        <div className="tool-header tool-activity-header" data-disclosure="false" aria-hidden={line ? true : undefined}>
-          {title}
-        </div>
-      ) : (
-        <button
-          ref={lineRef}
-          type="button"
-          className="tool-header tool-activity-header"
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={atWork ? handleToggleWork : handleToggleOpen}
-          aria-expanded={atWork ? workOpen : open}
-          aria-controls={atWork ? workId : contentId}
-          aria-labelledby={line ? lineSaidId : undefined}
-        >
-          {title}
-          <FoldedStepsHint folded={!open && !workOpen} scope={disclosureScope} steps={steps} />
-          <span className="tool-chevron" aria-hidden="true">
-            <ChevronRight size={16} />
-          </span>
-        </button>
+      {!bare && (
+        <>
+          {running && <WorkStatus label={label} counts={counts} />}
+          <button
+            type="button"
+            className="tool-header tool-activity-header"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={handleToggleOpen}
+            aria-expanded={open}
+            aria-controls={contentId}
+          >
+            {/* History can prepend calls without changing the row key: what those did joins the words at once. */}
+            <WorkTitle key={calls[0] && activityItemKey(calls[0], 0)} label={label} counts={counts} />
+            <FoldedStepsHint folded={!open} scope={disclosureScope} steps={steps} />
+            <span className="tool-chevron" aria-hidden="true">
+              <ChevronRight size={16} />
+            </span>
+          </button>
+        </>
       )}
       {rendered && (
         // Easing a page added above the same last step would clip that step until the list catches up.
@@ -609,7 +494,16 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
           onLanded={onLanded}
         >
           <div className="tool-activity-content" id={contentId}>
-            {details(!open)}
+            <ToolActivityDetails
+              items={shown}
+              disclosureKey={disclosureKey}
+              whole={mode === 'whole'}
+              scope={disclosureScope}
+              liveOutput={liveOutput}
+              at={at}
+              bare={bare}
+              shuts={!open}
+            />
           </div>
         </HeightSeat>
       )}
@@ -743,7 +637,7 @@ function ToolActivityDetails({
   whole: boolean;
   scope: string;
   liveOutput?: LiveShellOutput;
-  /** The key of the thought the turn is at here, over its working line; '' for none. */
+  /** The key of the thought the turn is at here; '' for none. */
   at: string;
   /** No header stands over the list. */
   bare: boolean;
@@ -1463,17 +1357,6 @@ function ToolActivityPreview({
  *  the row takes the warning tone. */
 function outcomeUnknownPresentation(base: ToolActivityPresentation): ToolActivityPresentation {
   return { ...base, pending: false, tone: 'warning', resultLabel: t('Interrupted'), outcomeReason: '' };
-}
-
-/** Where the working line stands while the turn is at work in this group: `now` in its header, `away` elsewhere; `over` once
- *  the turn has gone on from it, undefined where it was not seen at work. */
-function useLineState(line: WorkingLine | null | undefined): 'now' | 'away' | 'over' | undefined {
-  const stood = useRef(false);
-  if (line !== undefined) {
-    stood.current = true;
-    return line ? 'now' : 'away';
-  }
-  return stood.current ? 'over' : undefined;
 }
 
 /** Whether the reader has text selected in `steps`, or is back in words that keep their end in view. */

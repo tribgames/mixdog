@@ -3,7 +3,6 @@ import {
   type CSSProperties,
   createContext,
   type ReactNode,
-  type RefObject,
   memo,
   useContext,
   useEffect,
@@ -44,7 +43,6 @@ import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-
 import type { ConversationView, SessionWorkFacts } from './desktop-snapshot-store';
 import type { SessionWork } from './session-work';
 import type { ToolActivityRow, TurnWorkRow } from './transcript-rows';
-import { useReplyStyle } from './reply-style-store';
 import { type LineWords, useLineWords } from './working-line';
 import {
   effectiveSessionCompactEpoch,
@@ -805,7 +803,6 @@ function useTurnTokens(key: string, { tokens: target, exact }: { tokens: number;
  *  holds for the mount so a later frame never cuts a running entrance. */
 function useActivityEntrance(liveKey: string, startedAt: number): boolean {
   const mountedAt = useRef(Date.now());
-  useLayoutEffect(() => (liveKey ? mountLiveActivityTurn(liveKey) : undefined), [liveKey]);
   const enterRef = useRef(false);
   if (
     !enterRef.current &&
@@ -892,7 +889,7 @@ function resolveActivityClock(
     activityStartedAt: number;
     submitStartedAt: number;
   }
-): { startedAt: number; reset: boolean } {
+): number {
   const sessionChanged = state.session !== session;
   const activityChanged = state.activity > 0 && activityStartedAt > 0 && activityStartedAt !== state.activity;
   const turnChanged =
@@ -912,7 +909,7 @@ function resolveActivityClock(
     } else {
       state.startedAt = submitStartedAt;
     }
-    return { startedAt: state.startedAt, reset: true };
+    return state.startedAt;
   }
 
   state.session = session;
@@ -931,14 +928,13 @@ function resolveActivityClock(
       state.startedAt = submitStartedAt;
     }
   }
-  return { startedAt: state.startedAt, reset: false };
+  return state.startedAt;
 }
 
-function LineLabel({ text, unseen, kind, still }: LineWords) {
-  if (unseen) return <span className="sr-only">{text}</span>;
+function LineLabel({ text, still }: LineWords) {
   return (
     <span className="live-activity-words">
-      <TextShimmer text={text} active={!still} kind={kind} />
+      <TextShimmer text={text} active={!still} />
     </span>
   );
 }
@@ -951,15 +947,13 @@ function cutsWords(box: Element): boolean {
   return words.getBoundingClientRect().width > box.clientWidth + 1;
 }
 
-/** `said`: the line stands in the header of the tool group the turn ends in, and its words are written there for the
- *  header's name and for a screen reader (working-line.ts `WorkingLine`). Without it the line is a row of its own. */
+/** The session's working line, in a row of its own under the turn's work. */
 export function LiveActivity({
   snapshot,
   optimisticStartedAt = 0,
   turnKey = '',
   work,
   writing = false,
-  said,
   fold,
 }: {
   snapshot: ConversationView;
@@ -967,9 +961,8 @@ export function LiveActivity({
   turnKey?: string;
   work?: ToolActivityRow;
   writing?: boolean;
-  /** The turn's folded work, under the line of which this stands. */
+  /** The turn's work, under the line or the header of which this stands. */
   fold?: TurnWorkRow;
-  said?: RefObject<HTMLElement | null>;
 }) {
   const spinner = snapshot.spinner && snapshot.spinner.active !== false ? snapshot.spinner : null;
   const command = snapshot.commandStatus && snapshot.commandStatus.active !== false ? snapshot.commandStatus : null;
@@ -989,7 +982,7 @@ export function LiveActivity({
     activity: 0,
     startedAt: 0,
   });
-  const { startedAt, reset: clockReset } = resolveActivityClock(clockRef.current, {
+  const startedAt = resolveActivityClock(clockRef.current, {
     session: liveSessionId,
     turn: turnKey,
     activityStartedAt,
@@ -1005,53 +998,9 @@ export function LiveActivity({
   // an earlier compaction's.
   const dividerAbove = useContext(BandDividerContext);
   const compactingUnder = useRef<string | null>(null);
-  if (phase !== 'compacting') {
-    compactingUnder.current = null;
-    if (liveKey) compactingDividers.delete(liveKey);
-  } else if (compactingUnder.current === null) {
-    // The line may have begun it in another row: the group above the divider.
-    compactingUnder.current = compactingDividers.get(liveKey) ?? dividerAbove;
-    if (liveKey) compactingDividers.set(liveKey, compactingUnder.current);
-  }
+  if (phase !== 'compacting') compactingUnder.current = null;
+  else compactingUnder.current ??= dividerAbove;
   const compacted = phase === 'compacting' ? dividerAbove !== compactingUnder.current : dividerAbove !== '';
-  const compactingClockRef = useRef({ session: liveSessionId, turn: turnKey, prevPhase: '', since: 0 });
-  if (
-    compactingClockRef.current.session !== liveSessionId ||
-    compactingClockRef.current.turn !== turnKey ||
-    clockReset
-  ) {
-    compactingClockRef.current = { session: liveSessionId, turn: turnKey, prevPhase: '', since: 0 };
-  }
-  const rawCompactingStartedAt = Number(asRecord(activity)?.compactingStartedAt || 0);
-  const publishedCompactingStartedAt =
-    Number.isFinite(rawCompactingStartedAt) && rawCompactingStartedAt > 0 ? rawCompactingStartedAt : 0;
-  if (phase === 'compacting' && !compacted) {
-    if (!spinner) {
-      // Standalone `/compact` owns its own fresh command `startedAt`; never inherit a prior command's timestamp.
-      compactingClockRef.current.since = publishedCompactingStartedAt || startedAt || nowMs;
-      if (liveKey) compactingActivityStarts.delete(liveKey);
-    } else if (publishedCompactingStartedAt > 0) {
-      compactingClockRef.current.since = publishedCompactingStartedAt;
-      if (liveKey) rememberCompactingStart(liveKey, publishedCompactingStartedAt, startedAt);
-    } else if (!compactingClockRef.current.since) {
-      const remembered = liveKey ? compactingActivityStarts.get(liveKey) : undefined;
-      if (remembered && remembered.since > 0 && remembered.turnStartedAt === startedAt) {
-        compactingClockRef.current.since = remembered.since;
-      } else {
-        const midTurn =
-          (compactingClockRef.current.prevPhase !== '' && compactingClockRef.current.prevPhase !== 'compacting') ||
-          hadLiveActivity(liveSessionId, turnKey);
-        compactingClockRef.current.since = midTurn ? nowMs : startedAt || nowMs;
-      }
-      if (liveKey && compactingClockRef.current.since > 0) {
-        rememberCompactingStart(liveKey, compactingClockRef.current.since, startedAt);
-      }
-    }
-  } else if (compacted || (phase !== 'compacting' && shownPhase !== 'compacting')) {
-    compactingClockRef.current.since = 0;
-    if (liveKey) compactingActivityStarts.delete(liveKey);
-  }
-  compactingClockRef.current.prevPhase = phase;
   const stopping = useLaneSpinnerStopping(liveSessionId, spinner?.stopping === true);
   // The activity the band last read, with the start it counted from: the core drops its activity a moment before the
   // band closes (and the turn may take its settled key then), and that moment keeps the turn's count and clock.
@@ -1084,14 +1033,8 @@ export function LiveActivity({
   const activeTurn = Boolean(
     snapshot.busy || snapshot.commandBusy || shownPhase || activity || optimisticActivity || startedAt
   );
-  const folds = useReplyStyle() !== 'full';
-  const { words: lineWords, moved } = useLineWords(liveSessionId, { work, writing, said, fold, folds });
-  const statusRef = useRef<HTMLElement | null>(null);
-  const label = useRef('');
-  useLayoutEffect(() => {
-    const element = said?.current;
-    if (element && element.textContent !== label.current) element.textContent = label.current;
-  });
+  const lineWords = useLineWords(liveSessionId, { work, writing, fold });
+  const statusRef = useRef<HTMLDivElement | null>(null);
   const fitted = useRef('');
   // Too narrow for the words, the line drops its tokens first.
   useLayoutEffect(() => {
@@ -1162,13 +1105,11 @@ export function LiveActivity({
     now: nowMs,
     language,
   });
-  // Where work folds the line has one clock, the turn's own, whatever its words are.
-  const compactingSince = mode === 'compacting' && !folds ? compactingClockRef.current.since : 0;
+  // The line has one clock, the turn's own, whatever its words are.
   let elapsedMs = 0;
-  if (compactingSince > 0) elapsedMs = Math.max(0, nowMs - compactingSince);
-  else if (heldTurn?.from) elapsedMs = Math.max(0, nowMs - heldTurn.from - personWaitMs(heldTurn.activity, nowMs));
+  if (heldTurn?.from) elapsedMs = Math.max(0, nowMs - heldTurn.from - personWaitMs(heldTurn.activity, nowMs));
   else if (startedAt) elapsedMs = Math.max(0, nowMs - startedAt - personWaitMs(activity, nowMs));
-  const asked = folds && phase === 'tool-approval' ? asRecord(snapshot.toolApproval) : null;
+  const asked = phase === 'tool-approval' ? asRecord(snapshot.toolApproval) : null;
   let words: LineWords | null = verb === null ? lineWords : { text: verb };
   if (asked) {
     const text = asked.kind === 'question' ? t('Waiting for your answer') : t('Waiting for approval');
@@ -1183,9 +1124,9 @@ export function LiveActivity({
   // The row names the turn's time and output once it has worked LIVE_META_AFTER_MS; the clock hides while the turn waits on
   // the person, whose wait its time leaves out.
   const metaShown = elapsedMs >= LIVE_META_AFTER_MS;
-  const waitingOnPerson = compactingSince === 0 && Number(asRecord(metaActivity)?.pausedSince) > 0;
-  // Where work folds, that the model thinks stands behind the numbers: they keep their place as it comes and goes.
-  const thinks = folds && verb === null && !asked ? lineWords?.text : undefined;
+  const waitingOnPerson = Number(asRecord(metaActivity)?.pausedSince) > 0;
+  // That the model thinks stands behind the numbers: they keep their place as it comes and goes.
+  const thinks = verb === null && !asked ? lineWords?.text : undefined;
   const activityMeta = liveActivityMeta(metaShown && !waitingOnPerson ? elapsedMs : 0, metaShown ? tokens : 0, thinks);
   const behind = activityMeta ? thinks : undefined;
   // `quiet` uses the fixed verb without duplicating the wait text; `waiting` leaves the quiet cue visible since meta holds the turn total.
@@ -1227,23 +1168,11 @@ export function LiveActivity({
       ) : null}
     </>
   );
-  if (said) {
-    label.current = words?.text ?? t('Working');
-    return (
-      <span className="live-activity" data-persistent={persistent} data-moved={moved ? '' : undefined}>
-        <span className="live-activity-status" ref={statusRef} data-animate={animateEnter ? 'true' : undefined}>
-          {parts}
-        </span>
-      </span>
-    );
-  }
   return (
     <div className="live-activity" data-persistent={persistent}>
       <div
         className="live-activity-status"
-        ref={(element) => {
-          statusRef.current = element;
-        }}
+        ref={statusRef}
         role="status"
         aria-live="polite"
         data-animate={animateEnter ? 'true' : undefined}
@@ -1297,72 +1226,26 @@ function translateStatusDetail(detail: unknown): string {
   return localizedTurnFailureReason(text);
 }
 
-/** Turns a live band was shown for, oldest first: the ENTERED_ACTIVITY_TURN_LIMIT most recent are kept, and every
- *  turn whose band is mounted now. */
-const liveActivityTurns = new Set<string>();
-const mountedLiveTurns = new Map<string, number>();
 /** Turns whose live band already played its entrance in this view, oldest
  *  first; the ENTERED_ACTIVITY_TURN_LIMIT most recently rendered are kept. */
 const enteredActivityTurns = new Set<string>();
-const compactingActivityStarts = new Map<string, { since: number; turnStartedAt: number }>();
-/** The divider above the line as the compaction under way began, by its turn. */
-const compactingDividers = new Map<string, string>();
 const ENTERED_ACTIVITY_TURN_LIMIT = 128;
 
-function rememberActivityTurn(turns: Set<string>, key: string, kept?: (key: string) => boolean): void {
-  turns.delete(key);
-  turns.add(key);
-  for (const oldest of turns) {
-    if (turns.size <= ENTERED_ACTIVITY_TURN_LIMIT) break;
-    if (!kept?.(oldest)) turns.delete(oldest);
-  }
-}
-
-function rememberCompactingStart(key: string, since: number, turnStartedAt: number): void {
-  compactingActivityStarts.delete(key);
-  compactingActivityStarts.set(key, { since, turnStartedAt });
-  for (const oldest of compactingActivityStarts.keys()) {
-    if (compactingActivityStarts.size <= ENTERED_ACTIVITY_TURN_LIMIT) break;
-    if (!mountedLiveTurns.has(oldest)) compactingActivityStarts.delete(oldest);
-  }
-}
-
 function markActivityTurnEntered(key: string): void {
-  rememberActivityTurn(enteredActivityTurns, key);
-}
-
-/** A mounted band's turn is live until its completion shows; returns the unmount. */
-function mountLiveActivityTurn(key: string): () => void {
-  mountedLiveTurns.set(key, (mountedLiveTurns.get(key) ?? 0) + 1);
-  rememberActivityTurn(liveActivityTurns, key, (turn) => mountedLiveTurns.has(turn));
-  return () => {
-    const count = (mountedLiveTurns.get(key) ?? 1) - 1;
-    if (count > 0) mountedLiveTurns.set(key, count);
-    else mountedLiveTurns.delete(key);
-  };
+  enteredActivityTurns.delete(key);
+  enteredActivityTurns.add(key);
+  for (const oldest of enteredActivityTurns) {
+    if (enteredActivityTurns.size <= ENTERED_ACTIVITY_TURN_LIMIT) break;
+    enteredActivityTurns.delete(oldest);
+  }
 }
 const liveTurnKey = (sessionId: string, turnKey: string) => `${sessionId}\0${turnKey}`;
 
 // A deleted session's turns never render again: drop its entries.
 onSessionPreviewsDeleted((sessionId) => {
   const prefix = `${sessionId}\0`;
-  for (const turns of [liveActivityTurns, enteredActivityTurns]) {
-    for (const key of turns) if (key.startsWith(prefix)) turns.delete(key);
-  }
-  for (const held of [compactingActivityStarts, compactingDividers]) {
-    for (const key of held.keys()) if (key.startsWith(prefix)) held.delete(key);
-  }
+  for (const key of enteredActivityTurns) if (key.startsWith(prefix)) enteredActivityTurns.delete(key);
 });
-
-export function completionActivityKey(sessionId: string, turnKey: string): string {
-  return sessionId && turnKey ? liveTurnKey(sessionId, turnKey) : '';
-}
-
-/** Did this mounted view show a live activity for the session's turn? */
-export function hadLiveActivity(sessionId: string, turnKey: string): boolean {
-  const key = completionActivityKey(sessionId, turnKey);
-  return Boolean(key) && liveActivityTurns.has(key);
-}
 
 /** Background work still running for the session, or undefined when none.
  *  Same facts as goalHasBackgroundWork: shell jobs plus non-queued agents. */
@@ -1519,18 +1402,12 @@ function completedLabel(item: TranscriptItem, label: string): string {
 
 export function CompletionStatus({
   item,
-  completionActivityKey: activityKey = '',
   toolless = false,
 }: {
   item: TranscriptItem;
-  completionActivityKey?: string;
   /** The turn did no tool work: a finished turn's "Worked for" stays out. */
   toolless?: boolean;
 }) {
-  useLayoutEffect(() => {
-    if (!activityKey) return;
-    liveActivityTurns.delete(activityKey);
-  }, [activityKey]);
   const waitingOn = useTurnEndWaiting(item, useTurnLoopEnd(item));
   const tone = completionTone(item);
   const label = String(item.label || item.status || '');

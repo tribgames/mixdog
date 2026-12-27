@@ -264,6 +264,90 @@ for (const [name, sequence, spacings = SPACINGS] of SEQUENCES)
       }
     });
 
+const PHONE = { phone: true, width: 412, height: 915 };
+const PRESSED = ['pane', 'side panel', 'phone'].flatMap((where) => [
+  [where, 'full'],
+  [where, 'concise'],
+]);
+for (const [where, replyStyle] of PRESSED)
+  test(`the work of a running turn opens and shuts by a press each, whatever comes between (${where})${folded(replyStyle)}`, async (t) => {
+    const p = await openSwitchPage(browser, { virtualTime: true, replyStyle, ...(where === 'phone' ? PHONE : {}) });
+    t.after(async () => {
+      const { errors } = p;
+      await p.close();
+      assert.deepEqual(errors, []);
+    });
+    const root = where === 'side panel' ? '.rig-agent-dock' : '.pane-cell';
+    await p.act((agent) => {
+      const { core, ws, agentPanel } = window.rig;
+      core.seed('B', 1);
+      core.seed('A', 0);
+      ws.open(ws.session(agent ? 'B' : 'A'));
+      if (agent) agentPanel('A');
+      core.prompt('A');
+    }, where === 'side panel');
+    let calls = 0;
+    /** The call that runs is over, and the next one runs. */
+    const goesOn = (count = 1) => {
+      const from = calls;
+      calls += count;
+      return p.act(
+        (from, to) => {
+          for (let n = from; n < to; n += 1) {
+            if (n > 0) window.rig.core.tool('A', `c${n - 1}`);
+            window.rig.core.tool('A', `c${n}`, { done: false });
+          }
+        },
+        from,
+        calls
+      );
+    };
+    // More than the view holds once open.
+    await goesOn(30);
+    /** The header where the reader has it before them, pressed; what it then says, and the calls under it. */
+    const press = async () => {
+      const at = await p.run((within) => {
+        const header = document.querySelector(`${within} button.tool-activity-header`);
+        const { left, top, height } = header.getBoundingClientRect();
+        const place = { x: left + 20, y: top + height / 2 };
+        return { ...place, seen: header.contains(document.elementFromPoint(place.x, place.y)) };
+      }, root);
+      assert.ok(at.seen, `the header is in view (${at.y}px)`);
+      await p.page.mouse.click(at.x, at.y);
+      await p.frames(() => {}, { count: 40 });
+      return p.run((within) => {
+        const header = document.querySelector(`${within} button.tool-activity-header`);
+        const items = [...document.querySelectorAll(`${within} .tool-activity-item`)];
+        const under = header.getBoundingClientRect().bottom;
+        return [
+          header.getAttribute('aria-expanded'),
+          items.length,
+          items.every((item) => item.getBoundingClientRect().top >= under),
+        ];
+      }, root);
+    };
+    for (const between of [
+      () => goesOn(),
+      () => goesOn(3),
+      () => p.act(() => window.rig.core.runtime('A', { thinking: true })),
+      () =>
+        p.act(
+          (last) => {
+            window.rig.core.tool('A', last);
+            window.rig.core.end('A');
+          },
+          `c${calls - 1}`
+        ),
+    ]) {
+      const stood = calls;
+      assert.deepEqual(await press(), ['true', stood, true]);
+      await between();
+      assert.deepEqual(await press(), ['false', 0, true]);
+    }
+    assert.deepEqual(await press(), ['true', calls, true], 'once the turn is over');
+    assert.deepEqual(await press(), ['false', 0, true]);
+  });
+
 describe('the rows at the followed end', { concurrency: AT_ONCE }, () => {
   for (const [name, run] of cases) it(name, run);
 });

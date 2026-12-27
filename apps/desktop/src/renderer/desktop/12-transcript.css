@@ -370,6 +370,8 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
   justify-content: flex-end;
 }
 .transcript-virtual-row-content[data-tag="Thinking"] {
+  /* Moved down as an end line is (.response-footer). */
+  position: relative;
   flex: none;
 }
 /* Nothing runs: the row keeps the band's room for the next turn's start or the reply's end, on its way. */
@@ -405,7 +407,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
   padding-bottom: 12px;
 }
 /* A reply part, tool card or error never pads its own bottom: the row after
-   it takes the 8px step (data-step-before), so appending that row leaves the
+   it takes the step (data-step-before), so appending that row leaves the
    rows above it the size they were measured at. */
 .transcript-virtual-row-content[data-tag="AssistantPart"],
 .transcript-virtual-row-content[data-tag="ToolActivity"],
@@ -416,6 +418,11 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 }
 .transcript-virtual-row-content[data-step-before="true"] {
   padding-top: 8px;
+}
+/* Under the model's words whatever comes next stands further off (transcript-virtual-cache.ts TRANSCRIPT_WORDS_STEP_PX): a
+   part, the working band (data-band-lead below) and the end line that takes its place. */
+:root {
+  --transcript-words-step: 12px;
 }
 /* After a turn's changed-files card (the last of its turn-end stack), and between the stretches of the work opened under a
    turn's line, the next row keeps the turn gap (.transcript-turn-gap) even within one turn. */
@@ -471,11 +478,14 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
   align-items: center;
   color: var(--mx-text-muted);
 }
-/* The live band under a reply part or tool card is a 32px slot: the row above
-   it takes no step, the band leads in 8px over its 24px row, the step a part takes. Under a prompt it keeps the prompt's
-   own 36px breathing room instead. A turn end or error that takes the band's place leads in the same 8px. */
+/* The live band under a reply part or tool card is one slot: the row above it takes no step, the band leads in over its
+   24px row by the step a part takes there. Under a prompt it keeps the prompt's own 36px breathing room instead. A turn end
+   or error that takes the band's place leads in as it did. */
 .transcript-virtual-row-content[data-band-lead="true"] {
   padding-top: 8px;
+}
+.transcript-virtual-row-content[data-under-words="true"] {
+  padding-top: var(--transcript-words-step);
 }
 /* A divider (a compaction's, or a session-level change's) stands in the band's seat (data-band-seat): the band's
    own 24px row with nothing of its own around it. */
@@ -706,16 +716,16 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   gap: 6px;
   color: var(--mx-text-faint);
 }
-/* A status phrase ("Worked for", what the turn waits on) stands where the working line stood: 8px under the text, in the
-   live band's 32px slot. The end time alone sits flush under the text, like a user prompt's foot line. */
+/* A status phrase ("Worked for", what the turn waits on) stands where the working line stood, as far under the text, in the
+   live band's slot. The end time alone sits flush under the text, like a user prompt's foot line. */
 .response-footer:has(> .turn-status) {
-  margin-top: 8px;
+  margin-top: var(--transcript-words-step);
 }
 /* A phrase gave way to the time over a row that is not the live end's (transcript-row.tsx): its room stays, under the
    line. */
 .response-footer[data-keeps-room] {
   box-sizing: content-box;
-  padding-bottom: 8px;
+  padding-bottom: var(--transcript-words-step);
 }
 /* The footer stays one line. The status takes the room the others leave, up to its whole phrase, so it gives way
    first, cut with an ellipsis down to its 16px mark; then the changes pill cuts its label; the time and copy keep

@@ -94,9 +94,6 @@ export type TranscriptRowModel =
       /** A running turn ends in this group: its next call lands here, so the
        *  group does not read finished between two calls (appendLiveTranscriptRows). */
       open?: boolean;
-      /** The turn is at work in this group, which opens over its header: `true` while the turn's working line stands in
-       *  that header and the band under it shows nothing, `false` while the line stands under the messages that wait. */
-      line?: boolean;
       /** Reports of what failed in the background, which stand in a row of their own whatever comes around them. */
       apart?: true;
       /** The row stands in the turn's work opened under its line (`TurnWork`). */
@@ -112,12 +109,10 @@ export type TranscriptRowModel =
       turnKey: string;
       /** false: nothing runs, the row only keeps the band's room (use-conversation-rows.ts `useNextTurnRoom`). */
       active: boolean;
-      /** The working line stands in the header of the group the turn is at work in (`line`). */
-      hosted?: true;
-      /** What the turn does now, for a line of the band's own: the group it ends in, or the text it is writing. */
+      /** What the turn does now: the group it ends in, or the text it is writing. */
       work?: ToolActivityRow;
       writing?: true;
-      /** The line of the turn's folded work, which tells what goes on there: the band has the mark, the time and the tokens. */
+      /** The turn's work it stands under, which tells what goes on there: the band has the mark, the time and the tokens. */
       fold?: TurnWorkRow;
     }
   | {
@@ -1098,7 +1093,6 @@ export function appendLiveTranscriptRows({
   opening = false,
   closing = false,
   turnRunning = false,
-  hostsLine,
   bandTaken,
   prior,
 }: {
@@ -1136,8 +1130,6 @@ export function appendLiveTranscriptRows({
   written?: boolean;
   /** The session reports a running turn: the tool group it ends in stays open. */
   turnRunning?: boolean;
-  /** Whether the turn's working line can stand in the header of the group the turn is at work in. */
-  hostsLine?: (group: ToolActivityRow) => boolean;
   /** Whether the row the band would stand under has its place already: a band that shows nothing is no row. */
   bandTaken?: (above: TranscriptRowModel | undefined, turnKey: string) => boolean;
 }): TranscriptRowModel[] {
@@ -1195,11 +1187,6 @@ export function appendLiveTranscriptRows({
   // Unread prompts are not output of the running turn.
   const opened = turnRunning && (!opening || thinks) ? openTailToolActivity(builder.rows) : -1;
   const work = builder.rows[opened] as ToolActivityRow | undefined;
-  // Under a group that began with the reports that woke the turn, the line stands in the room kept for it.
-  const hosts = thinking && work !== undefined && isTurnWork(groupSteps(work)[0]) && hostsLine?.(work) === true;
-  // Messages that wait stand under the turn's work, and the line goes on under them.
-  const hosted = hosts && steerItems.length === 0;
-  if (hosts) builder.rows[opened] = lineRowOf(work, hosted);
   const tail = builder.rows.at(-1);
   const writing = tail?._tag === 'AssistantPart' && (tail.live === true || written);
   steerItems.forEach((item, index) => {
@@ -1222,8 +1209,7 @@ export function appendLiveTranscriptRows({
       bandTurnKey,
       {
         active: thinking || optimisticSubmission,
-        ...(hosted ? { hosted } : {}),
-        ...(work && !hosted ? { work } : {}),
+        ...(work ? { work } : {}),
         ...(writing ? { writing } : {}),
       },
       prior?.at(-1),
@@ -1280,17 +1266,6 @@ function pushLiveThought(
   builder.groupKeyMemory.keys.set(String(thought.id), group.key);
   builder.rows[at] = row;
   return at;
-}
-
-/** The group the turn is at work in, by its row (`line`). */
-const lineRows = new WeakMap<ToolActivityRow, ToolActivityRow>();
-function lineRowOf(group: ToolActivityRow, line: boolean): ToolActivityRow {
-  let row = lineRows.get(group);
-  if (row?.line !== line) {
-    row = { ...group, line };
-    lineRows.set(group, row);
-  }
-  return row;
 }
 
 /** A turn's end in a row of its own, not folded into its reply. */
@@ -1372,7 +1347,7 @@ function pushThinkingRow(
   builder: TranscriptRowBuilder,
   sessionKey: string,
   turnKey: string,
-  shows: Pick<Extract<TranscriptRowModel, { _tag: 'Thinking' }>, 'active' | 'hosted' | 'work' | 'writing'>,
+  shows: Pick<Extract<TranscriptRowModel, { _tag: 'Thinking' }>, 'active' | 'work' | 'writing'>,
   held?: TranscriptRowModel,
   /** The running turn the band stands for: its identity while messages queue under it and leave. */
   keyTurn = turnKey
@@ -1386,7 +1361,6 @@ function pushThinkingRow(
       held.key === key &&
       held.turnKey === turnKey &&
       held.active === shows.active &&
-      held.hosted === shows.hosted &&
       held.work === shows.work &&
       held.writing === shows.writing
       ? held

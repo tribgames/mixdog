@@ -311,7 +311,6 @@ export function showsResponseFooter(item: TranscriptItem, completion?: Transcrip
 export function TranscriptResponseFooter({
   item,
   completion,
-  completionActivityKey,
   trailing = false,
   revealKey = '',
   trailingAction,
@@ -327,7 +326,6 @@ export function TranscriptResponseFooter({
   toolless?: boolean;
   /** What Copy response writes: the replies of the turn that stand with this one (default: this item's text). */
   copyText?: string;
-  completionActivityKey?: string;
   /** Rendered after the turn's cards rather than inside the message. */
   trailing?: boolean;
   /** Row reveal key of the closing assistant part so a trailing footer waits
@@ -373,7 +371,7 @@ export function TranscriptResponseFooter({
       role="group"
       aria-label={t('Response details')}
     >
-      <CompletionStatus item={completion} completionActivityKey={completionActivityKey} toolless={toolless} />
+      <CompletionStatus item={completion} toolless={toolless} />
       {trailingAction}
       {endedAt ? <MessageTime at={endedAt} className="response-time" /> : null}
       {text && <CopyControl value={text} label="Copy response" className="message-actions response-copy" />}
@@ -603,7 +601,6 @@ export const TranscriptRow = memo(
   function TranscriptRow({
     item,
     completion,
-    completionActivityKey = '',
     revealKey = '',
     paced = false,
     followed = false,
@@ -634,7 +631,6 @@ export const TranscriptRow = memo(
     followed?: boolean;
     item: TranscriptItem;
     completion?: TranscriptItem;
-    completionActivityKey?: string;
   }) {
     const chatSentAt = useContext(ChatSentAtContext);
     const sessionScope = useContext(MarkdownSessionContext);
@@ -790,7 +786,6 @@ export const TranscriptRow = memo(
             <TranscriptResponseFooter
               item={item}
               completion={completion}
-              completionActivityKey={completionActivityKey}
               copyText={responseCopyText}
               showTime={showTime}
               toolless={toolless}
@@ -808,7 +803,6 @@ export const TranscriptRow = memo(
   (previous, next) =>
     previous.item === next.item &&
     previous.completion === next.completion &&
-    previous.completionActivityKey === next.completionActivityKey &&
     previous.footerAfterCards === next.footerAfterCards &&
     previous.responseCopyText === next.responseCopyText &&
     previous.dayDividerAt === next.dayDividerAt &&

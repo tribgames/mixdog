@@ -15,7 +15,7 @@ export interface PressedLine {
 }
 
 /** Keeps the row of a disclosure the reader toggles in `root` where it stands; returns the unbinding. At the followed end
- *  it is the end that is kept. */
+ *  it is the end that is kept, until what opens would take the header it opened under out of the view (`holdHeader`). */
 export function bindDisclosureToggleAnchor(
   root: HTMLElement,
   {
@@ -27,6 +27,7 @@ export function bindDisclosureToggleAnchor(
     followingRef,
     pressedLineRef,
     pressShutsRef,
+    holdHeader,
     releaseFloors,
   }: {
     /** Runs `read` with the rows drawn at their places (transcript-list-end-glide.ts). */
@@ -39,6 +40,9 @@ export function bindDisclosureToggleAnchor(
     pressedLineRef: MutableRefObject<PressedLine | null>;
     /** Set until the task the press came in has run, with the updates it set off. */
     pressShutsRef: MutableRefObject<((box: HTMLElement) => boolean) | null>;
+    /** `header`, of the row `key`, opens what is under it at the followed end, or shuts it; `landed`: whether that is
+     *  done. */
+    holdHeader: (header: Element, key: unknown, opening: boolean, landed: () => boolean) => void;
     /** Lets go of the heights replies being written are kept at: the rows opened or shut change the step over one. */
     releaseFloors: () => void;
   }
@@ -56,12 +60,10 @@ export function bindDisclosureToggleAnchor(
     const detail = (event as CustomEvent<TranscriptDisclosureToggle>).detail;
     if (detail && !detail.opening) {
       const behind = detail.overRows && row._tag === 'TurnWork' ? new Set(keysBehind(row).map(String)) : undefined;
-      // A header beside what it opens names it.
-      const named = root.ownerDocument.getElementById(target.getAttribute('aria-controls') ?? '');
       const shuts = (box: HTMLElement) => {
         const key = box.closest<HTMLElement>('.transcript-virtual-row')?.dataset.timelineKey;
         if (behind) return key !== undefined && behind.has(key);
-        return target.contains(box) || (box.contains(named) && !box.contains(target));
+        return target.contains(box);
       };
       pressShutsRef.current = shuts;
       setTimeout(() => {
@@ -75,6 +77,15 @@ export function bindDisclosureToggleAnchor(
       { key: row.key, index, documentEdge, viewportOffset, edge: 'top' },
       ...anchorRef.current.filter((candidate) => candidate.key !== row.key),
     ];
+    if (detail && (!detail.opening || followingRef.current)) {
+      let done = false;
+      const release = detail.release;
+      detail.release = () => {
+        done = true;
+        release?.();
+      };
+      holdHeader(target, row.key, detail.opening, () => done);
+    }
     if (!detail?.overRows) return;
     if (followingRef.current) {
       releaseFloors();

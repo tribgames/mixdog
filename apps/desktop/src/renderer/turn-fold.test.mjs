@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 
 import { transcriptTurnKeys } from '../shared/core-src/runtime/shared/transcript-turn-keys.mjs';
 import { appendLiveTranscriptRows, projectSettledTranscriptRows } from './transcript-rows.ts';
-import { createTurnFolder, repliesWith, silentEndsOf } from './turn-fold.ts';
+import { keptFrom, sharedPrefix } from './list-carry.ts';
+import { createTurnFolder, repliesWith, silentEndsOf, tellBand } from './turn-fold.ts';
 const NONE = new Map();
 let clock = 0;
 const at = () => (clock += 1_000);
@@ -217,6 +218,22 @@ test('thoughts alone have no line until words come after them', () => {
   const kept = [user('u'), thought('r1', { redacted: true, text: '' }), said('a1')];
   assert.deepEqual(shape(fold(rowsOf(kept, { live: true }))), ['u', 'a1', 'band'], 'one kept from the person has none');
   assert.deepEqual(shape(fold(rowsOf([...kept, done('d')]))), ['u', 'a1']);
+});
+
+test('the thought that leaves the rows for the band is not among those kept of the list before', () => {
+  const items = [user('u'), read('t1'), said('a1'), thought('r1')];
+  const turnKeys = transcriptTurnKeys(items);
+  const settled = projectSettledTranscriptRows({ sessionKey: 's', items, turnKeys, failedTurns: new Set() });
+  const rows = (whole, prior) => {
+    const made = appendLiveTranscriptRows({ sessionKey: 's', settled, turnRunning: true, thinking: true, prior });
+    tellBand(made, { folds: false, compacting: false, whole }, prior);
+    return made;
+  };
+  const open = rows(true);
+  const told = rows(false, open);
+  assert.deepEqual(shape(open), ['u', 't1', 'a1', 'r1', 'band']);
+  assert.deepEqual(shape(told), ['u', 't1', 'a1', 'band']);
+  assert.equal(keptFrom(told, open), sharedPrefix(told, open));
 });
 
 test('a stopped or failed turn stays folded, its last words over its end', () => {

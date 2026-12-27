@@ -859,72 +859,16 @@ html[data-mixdog-mobile-tabs]
 .tool-activity[data-surface="desktop"] {
   padding: 0;
 }
-/* The turn's working line in the header of the group the turn is at work in: the header stands where it stays once the
-   turn goes on from it, and what the group takes is what the band took on its own (8px under a part, right under a
-   prompt; 12-transcript.css data-band-lead), so the end of the rows keeps its place as the line comes to it. */
-.transcript-virtual-row-content[data-tag="ToolActivity"] {
-  --tool-line-lead: 0px;
-  --tool-line-room: 0px;
-}
-.transcript-virtual-row-content[data-after-changes="true"] {
-  --tool-line-lead: -12px;
-}
-.transcript-virtual-row-content[data-divider-step="true"] {
-  --tool-line-lead: -16px;
-}
-html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActivity"] {
-  /* What the band's taller phone slot leaves over and under its line (07-mobile-chrome.css). */
-  --tool-line-room: calc((var(--mx-touch-fixed-main) - 24px) / 2);
-}
-.tool-activity[data-surface="desktop"][data-line="now"] {
-  margin-bottom: max(0px, calc(var(--tool-line-lead, 0px) + 2 * var(--tool-line-room, 0px)));
-}
-@media (prefers-reduced-motion: no-preference) {
-  .tool-activity-header > .live-activity[data-moved] {
-    animation: tool-line-from-band 200ms cubic-bezier(0.2, 0, 0, 1);
-  }
-}
-@keyframes tool-line-from-band {
-  from {
-    transform: translateY(calc(var(--tool-line-lead, 0px) + var(--tool-line-room, 0px)));
-  }
-}
-/* What the group holds, opened over the line while the turn is at work in it: the steps bare, the thought it is at along a
-   quiet rule with the end of its words in view. */
-.tool-activity-work {
-  overflow: hidden;
-}
-.tool-activity-work-steps {
-  padding-bottom: 6px;
-}
-:is(.tool-activity-work, .transcript-virtual-row-content[data-inside]) .tool-activity-details > .tool-activity-item {
+.transcript-virtual-row-content[data-inside] .tool-activity-details > .tool-activity-item {
   border-top: 0;
   background: none;
 }
-:is(.tool-activity-work, .transcript-virtual-row-content[data-inside])
+.transcript-virtual-row-content[data-inside]
   .tool-activity-details
   > .tool-activity-item
   > .tool-header.tool-activity-item-header {
   min-height: 28px;
-  padding-inline: 0;
   background: none;
-}
-.tool-activity-work .thought-live > .tool-activity-item-body > .tool-activity-item-body-inner {
-  display: flow-root;
-  padding: 0;
-  border-top: 0;
-}
-.tool-activity-work .thought-live .thought-title {
-  margin-inline: 0;
-}
-.tool-activity-work .thought-live .thought-words {
-  max-height: calc(8 * var(--mx-line-ui));
-  margin: 2px 0 8px 2px;
-  padding-left: 12px;
-  border-left: 1px solid var(--mx-border-muted);
-}
-.tool-activity-work .thought-live .thought-words:first-child {
-  margin-top: 4px;
 }
 /* Under a turn's line the rail is the only frame (12-transcript.css). */
 .transcript-virtual-row-content[data-inside] {
@@ -959,6 +903,10 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
   gap: 6px;
   color: var(--mx-text-muted);
 }
+/* As tall as the line of a turn's folded work is there (07-mobile-chrome.css). */
+html[data-mixdog-mobile-tabs] .tool-activity[data-surface="desktop"] > .tool-activity-header {
+  min-height: var(--mx-touch-fixed-main);
+}
 .tool-activity[data-surface="desktop"] .tool-activity-title {
   gap: 6px;
 }
@@ -981,11 +929,11 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
   align-items: center;
   gap: 6px;
 }
-.turn-work > .tool-activity-header .tool-activity-title b {
+.tool-activity[data-surface="desktop"] > .tool-activity-header .tool-activity-title b {
   flex: 0 1 auto;
 }
-/* Level 1 of three (summary → call rows → call detail), in the weight and ink the working line has in its place, and in
-   the reply's size as all lines between its parts are. Its ink is muted: in full ink it read as transcript body text. */
+/* Level 1 of three (summary → call rows → call detail), in the reply's size as all lines between its parts are. Its ink is
+   muted: in full ink it read as transcript body text. */
 .tool-activity[data-surface="desktop"] .tool-activity-title b {
   color: var(--mx-text-muted);
   font-family: var(--mx-font-sans);
@@ -1040,8 +988,7 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
      proportional figures made the whole row twitch. */
   font-variant-numeric: tabular-nums;
 }
-.tool-header.tool-activity-item-header[data-disclosure="false"],
-.tool-header.tool-activity-header[data-disclosure="false"] {
+.tool-header.tool-activity-item-header[data-disclosure="false"] {
   cursor: default;
 }
 .tool-activity-item-header > :not(.tool-activity-item-toggle, .sr-only),

@@ -200,19 +200,10 @@ const HARNESS = `
       rows: [...document.querySelectorAll('[data-timeline-key]')].flatMap((node) => {
         const r = placeOf(node);
         if (r.bottom <= box.top || r.top >= box.bottom) return [];
-        const rising = risen + shift(node);
-        const header = node.querySelector('.tool-activity-header');
         return [{ key: node.getAttribute('data-timeline-key'), top: r.top, height: r.height,
           natural: node.firstElementChild.getBoundingClientRect().height,
           easing: node.dataset.disclosureAnimating === 'true',
           tag: node.firstElementChild?.getAttribute('data-tag') || 'TurnGap',
-          // The turn's working line stands in the header of this group, the band under it empty.
-          line: Boolean(node.querySelector('.tool-activity[data-line="now"]')),
-          // The header of a tool group, as it is painted, and what stands open over it.
-          header: header ? header.getBoundingClientRect().top - rising : null,
-          work: node.querySelector('.tool-activity-work')?.getBoundingClientRect().height ?? 0,
-          thought: node.querySelector('.tool-activity-work .thought-live .thought-words')?.getBoundingClientRect().height ?? 0,
-          words: node.querySelector('.live-activity-words')?.textContent ?? null,
           // A turn's end drawn as the footer of a reply.
           footer: Boolean(node.querySelector('.response-footer .turn-status, .response-footer-trailing .turn-status')),
           // The turn's changes card is drawn on the row, and the room it takes there (its box and margins).
@@ -665,8 +656,8 @@ function assertOneWay(samples, label) {
   }
 }
 
-/** The working band is one row through the frames: one key, and one height wherever it stands under the turn's output with
- *  the working line in it. */
+/** The working band is one row through the frames: one key, and one height wherever it stands under the model's words, and
+ *  under a tool group, with the working line in it. */
 function assertOneBand(samples, label) {
   const bands = samples.flatMap((sample, at) => {
     const index = sample.rows.findIndex((row) => row.tag === 'Thinking');
@@ -675,11 +666,14 @@ function assertOneBand(samples, label) {
   assert.ok(bands.length > 0, `${label}: a working band is drawn`);
   const keys = [...new Set(bands.map((band) => band.row.key))];
   assert.deepEqual(keys, [keys[0]], `${label}: the working band changes identity`);
-  const seated = bands.filter(
-    (band) => band.row.natural > 0 && (band.above === 'AssistantPart' || band.above === 'ToolActivity')
-  );
-  const heights = [...new Set(seated.map(({ row }) => Math.round(row.easing ? row.natural : row.height)))];
-  assert.deepEqual(heights, heights.slice(0, 1), `${label}: the working band changes height under the turn's output`);
+  for (const [above, height] of [
+    ['AssistantPart', 36],
+    ['ToolActivity', 32],
+  ]) {
+    const seated = bands.filter((band) => band.row.natural > 0 && band.above === above);
+    const heights = [...new Set(seated.map(({ row }) => Math.round(row.easing ? row.natural : row.height)))];
+    assert.deepEqual(heights, seated.length ? [height] : [], `${label}: the working band's height under ${above}`);
+  }
 }
 
 /** Scrolled up: the row the user reads, and every row in view above it, keeps its viewport offset in every frame. */
@@ -980,8 +974,7 @@ const SURFACES = [
   ['phone', { phone: true }],
 ];
 const working = (mode, extra = {}) => ({ active: true, verb: 'Working', startedAt: 1_000, mode, ...extra });
-/** The row the working line stands in: its own band, or the group the turn is at work in. */
-const bandOf = (sample) => sample.rows.find((row) => row.line) ?? sample.rows.find((row) => row.tag === 'Thinking');
+const bandOf = (sample) => sample.rows.find((row) => row.tag === 'Thinking');
 const sameBox = (row, other) => Math.abs(row.top - other.top) <= 1 && Math.abs(row.height - other.height) <= 1;
 
 for (const [surface, options] of SURFACES)

@@ -5,7 +5,7 @@ import { foldCase } from './conversation-find-hint';
 const HIT = 'conversation-find';
 const CURRENT = 'conversation-find-current';
 /** The text a row shows a match in: message bodies and an open tool round's calls, over the working line or under it. */
-const TEXT_SCOPES = '.message-body, .tool-activity-work-steps, .tool-activity-content';
+const TEXT_SCOPES = '.message-body, .tool-activity-content';
 
 interface HighlightSet {
   add(range: Range): unknown;
