@@ -451,17 +451,31 @@ impl SqliteStore {
 }
 
 impl SqliteStore {
-    /// The header members a listing reads of `session`, and its turns after the one named `after` and before `until`: at most
-    /// `most`, so that a long session is read in portions. None where the index has no such session. A message the log cannot tell
-    /// is `Null`.
-    pub fn turns_on_lane(
-        &self,
-        lane: &InLane<MaintenanceIo>,
-        session: &str,
-        (after, until): (&str, &str),
-        most: usize,
-    ) -> Result<Option<SessionTurns>, DbError> {
-        let found = self.with_of(&[session], |c| {
+    /// The log of `session` for one who looks back at a quiet moment: the files that are open stay so over the reads of a job.
+    pub fn log_on_lane<'a>(&'a self, lane: &'a InLane<MaintenanceIo>, session: &'a str) -> SessionLog<'a> {
+        SessionLog { store: self, lane, session, folder: self.shared.data.join("sessions").join(session), reader: crate::log::FrameReader::default() }
+    }
+}
+
+/// What [`SqliteStore::log_on_lane`] opens.
+pub struct SessionLog<'a> {
+    store: &'a SqliteStore,
+    lane: &'a InLane<MaintenanceIo>,
+    session: &'a str,
+    folder: std::path::PathBuf,
+    reader: crate::log::FrameReader,
+}
+
+impl SessionLog<'_> {
+    fn indexed<T>(&self, read: impl FnOnce(&Connection) -> Result<T, DbError>) -> Result<T, DbError> {
+        self.store.with_of(&[self.session], read)
+    }
+
+    /// The header members a listing reads of the session, and its turns after the one named `after` and before `until`: at most
+    /// `most`, so that a long session is read in portions. None where the index has no such session.
+    pub fn turns(&self, (after, until): (&str, &str), most: usize) -> Result<Option<SessionTurns>, DbError> {
+        let session = self.session;
+        let found = self.indexed(|c| {
             let header = c
                 .prepare_cached("SELECT source_fold,listed FROM sessions WHERE id=?1 AND deleted=0")?
                 .query_row([session], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)))
@@ -469,7 +483,7 @@ impl SqliteStore {
             let Some(header) = header else { return Ok(None) };
             let mut turns = c.prepare_cached(TURNS_SQL)?;
             let turns = turns.query_map(params![session, after, most as i64, until], |r| {
-                Ok((r.get::<_, String>(0)?, frame_at(r, 1)?, r.get::<_, i64>(5)? as usize, r.get::<_, bool>(6)?))
+                Ok(TurnKept { turn: r.get(0)?, input: frame_at(r, 1)?, answers: r.get::<_, i64>(5)? as usize, completed: r.get(6)? })
             })?;
             Ok(Some((header, turns.collect::<rusqlite::Result<Vec<_>>>()?)))
         })?;
@@ -477,36 +491,39 @@ impl SqliteStore {
         let mut header: serde_json::Map<_, _> = listed.and_then(|listed| serde_json::from_str(&listed).ok()).unwrap_or_default();
         header.insert("id".to_owned(), session.into());
         header.insert("sourceName".to_owned(), source_name.into());
-        let folder = self.shared.data.join("sessions").join(session);
-        let mut reader = crate::log::FrameReader::default();
-        let turns =
-            turns.into_iter().map(|(turn, input, answers, completed)| TurnKept { turn, input: body_at(&mut reader, lane, &folder, input), answers, completed });
-        Ok(Some(SessionTurns { header, turns: turns.collect() }))
+        Ok(Some(SessionTurns { header, turns }))
     }
 
-    /// The messages the model wrote in `turn` of `session`, to be read one by one.
-    pub fn answers_on_lane(&self, _lane: &InLane<MaintenanceIo>, session: &str, turn: &str) -> Result<TurnAnswers, DbError> {
-        let frames = self.with_of(&[session], |c| {
+    /// The messages the model wrote in `turn`, the oldest first.
+    pub fn answers(&self, turn: &str) -> Result<Vec<MessageAt>, DbError> {
+        self.indexed(|c| {
             let mut rows = c.prepare_cached(TURN_ANSWERS_SQL)?;
-            Ok(rows.query_map([session, turn], |r| frame_at(r, 0))?.collect::<rusqlite::Result<Vec<_>>>()?)
-        })?;
-        Ok(TurnAnswers { folder: self.shared.data.join("sessions").join(session), frames, reader: crate::log::FrameReader::default() })
+            Ok(rows.query_map([self.session, turn], |r| frame_at(r, 0))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
     }
 
-    /// How `turn` of `session` came to its end; none for one that did not by itself, or whose end is no record of its own.
-    pub fn turn_worked_on_lane(&self, lane: &InLane<MaintenanceIo>, session: &str, turn: &str) -> Result<Option<TurnWorked>, DbError> {
-        let folder = self.shared.data.join("sessions").join(session);
-        let mut reader = crate::log::FrameReader::default();
+    /// `Null` for a message the log cannot tell, or keeps apart for its size.
+    pub fn read(&mut self, MessageAt(pos, len): MessageAt) -> serde_json::Value {
+        let body = match self.reader.read(self.lane, &self.folder, pos, len) {
+            Ok(crate::schema::record::Record::Item(item)) => item.body,
+            Ok(crate::schema::record::Record::Amend(amend)) => amend.body,
+            _ => return serde_json::Value::Null,
+        };
+        if let crate::schema::blob::Slot::Inline(body) = body { body } else { serde_json::Value::Null }
+    }
+
+    /// How `turn` came to its end; none for one that did not by itself, or whose end is no record of its own.
+    pub fn worked(&mut self, turn: &str) -> Result<Option<TurnWorked>, DbError> {
+        let session = self.session;
         let mut end = None;
-        // It is among the last rows; the rest of a long turn is only read where it is not.
-        for most in [8, -1] {
-            let shown = self.with_of(&[session], |c| {
+        // It is the last row or shortly before; the rest of a long turn is only read where it is not.
+        for most in [1, 8, -1] {
+            let shown = self.indexed(|c| {
                 let mut shown = c.prepare_cached(TURN_SHOWN_SQL)?;
                 Ok(shown.query_map(params![session, turn, most], |r| frame_at(r, 0))?.collect::<rusqlite::Result<Vec<_>>>()?)
             })?;
             let whole = most < 0 || (shown.len() as i64) < most;
-            let of_end = |frame: (FramePos, u64)| Some((frame.0, body_at(&mut reader, lane, &folder, frame))).filter(|(_, row)| row["kind"] == "turndone");
-            end = shown.into_iter().find_map(of_end);
+            end = shown.into_iter().map(|at| (at.0, self.read(at))).find(|(_, row)| row["kind"] == "turndone");
             if whole || end.is_some() {
                 break;
             }
@@ -517,10 +534,10 @@ impl SqliteStore {
         if at >= WAITS_LEFT_OUT_SINCE {
             return Ok(Some(TurnWorked { at, ms: Some(ms), tools }));
         }
-        let began = self.with_of(&[session], |c| Ok(c.prepare_cached(TURN_BEGAN_SQL)?.query_row([session, turn], |r| frame_at(r, 0)).optional()?))?;
-        let Some((began, _)) = began else { return Ok(None) };
+        let began = self.indexed(|c| Ok(c.prepare_cached(TURN_BEGAN_SQL)?.query_row([session, turn], |r| frame_at(r, 0)).optional()?))?;
+        let Some(MessageAt(began, _)) = began else { return Ok(None) };
         let (mut started, mut asked, mut waits) = (None, HashMap::new(), Vec::new());
-        let read = crate::log::records_between(lane, &folder, began, ended, &[br#"{"k":"run""#, br#"{"k":"approval""#], |record| match record {
+        let read = crate::log::records_between(self.lane, &self.folder, began, ended, &[br#"{"k":"run""#, br#"{"k":"approval""#], |record| match record {
             Record::Run(run) if run.rid.as_str() == turn && run.phase == RunPhase::Started => started = run.at,
             Record::Approval(ask) if ask.rid.as_str() == turn => match ask.phase {
                 ApprovalPhase::Requested => {
@@ -568,7 +585,7 @@ const TURN_SHOWN_SQL: &str = "SELECT h.ordinal, h.file_no, h.frame_offset, h.fra
      CROSS JOIN history h ON h.session = t.session AND h.ordinal > t.started_ordinal AND h.ordinal < t.end_ordinal
      WHERE t.session = ?1 AND t.rid = ?2 AND t.phase = 'completed' AND h.turn = ?2 AND h.form = 1 ORDER BY h.ordinal DESC LIMIT ?3";
 
-/// What [`SqliteStore::turn_worked_on_lane`] found.
+/// What [`SessionLog::worked`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurnWorked {
     /// When it ended.
@@ -579,20 +596,14 @@ pub struct TurnWorked {
     pub tools: bool,
 }
 
-/// Where a frame is, in four columns from `first` on, and its length.
-fn frame_at(r: &rusqlite::Row, first: usize) -> rusqlite::Result<(FramePos, u64)> {
-    let pos = FramePos { ordinal: r.get::<_, i64>(first)? as u64, file_no: r.get(first + 1)?, offset: r.get::<_, i64>(first + 2)? as u64 };
-    Ok((pos, r.get::<_, i64>(first + 3)? as u64))
-}
+/// Where a message is in the log of its session, and how long its frame is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageAt(FramePos, u64);
 
-/// `Null` for a message the log cannot tell, or keeps apart for its size.
-fn body_at(reader: &mut crate::log::FrameReader, lane: &InLane<MaintenanceIo>, folder: &std::path::Path, (pos, len): (FramePos, u64)) -> serde_json::Value {
-    let body = match reader.read(lane, folder, pos, len) {
-        Ok(crate::schema::record::Record::Item(item)) => item.body,
-        Ok(crate::schema::record::Record::Amend(amend)) => amend.body,
-        _ => return serde_json::Value::Null,
-    };
-    if let crate::schema::blob::Slot::Inline(body) = body { body } else { serde_json::Value::Null }
+/// In four columns from `first` on.
+fn frame_at(r: &rusqlite::Row, first: usize) -> rusqlite::Result<MessageAt> {
+    let pos = FramePos { ordinal: r.get::<_, i64>(first)? as u64, file_no: r.get(first + 1)?, offset: r.get::<_, i64>(first + 2)? as u64 };
+    Ok(MessageAt(pos, r.get::<_, i64>(first + 3)? as u64))
 }
 
 /// The names of turns sort by the time they began.
@@ -606,7 +617,7 @@ const TURNS_SQL: &str = "SELECT t.turn,
         (SELECT max(ordinal) FROM amends WHERE session = ?1 AND target_ordinal = h.ordinal)
      ORDER BY t.turn";
 
-/// What [`SqliteStore::turns_on_lane`] found.
+/// What [`SessionLog::turns`] found.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionTurns {
     pub header: serde_json::Map<String, serde_json::Value>,
@@ -618,29 +629,11 @@ pub struct SessionTurns {
 pub struct TurnKept {
     pub turn: String,
     /// The message that began it, as it was sent.
-    pub input: serde_json::Value,
+    pub input: MessageAt,
     /// How many messages the model wrote in it.
     pub answers: usize,
     /// It came to its end by itself, so none of them is a part of one that broke off.
     pub completed: bool,
-}
-
-/// What [`SqliteStore::answers_on_lane`] found.
-pub struct TurnAnswers {
-    folder: std::path::PathBuf,
-    frames: Vec<(FramePos, u64)>,
-    reader: crate::log::FrameReader,
-}
-
-impl TurnAnswers {
-    pub fn count(&self) -> usize {
-        self.frames.len()
-    }
-
-    /// The one at `at`, the oldest first; `Null` for one the log cannot tell.
-    pub fn read(&mut self, lane: &InLane<MaintenanceIo>, at: usize) -> serde_json::Value {
-        self.frames.get(at).map_or(serde_json::Value::Null, |frame| body_at(&mut self.reader, lane, &self.folder, *frame))
-    }
 }
 
 /// What [`SqliteStore::turn_input_on_lane`] found.

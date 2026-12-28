@@ -256,19 +256,22 @@ async fn the_turns_of_a_session_are_read_in_portions() {
     let (_w, _) = env.commit(w, rows).await;
     let turns = async |span: (&'static str, &'static str)| {
         let store = env.store.clone();
-        let read = move |lane: &InLane<mixdog_rt::MaintenanceIo>| store.turns_on_lane(lane, "s1", span, 2).unwrap().unwrap();
-        let found = tokens().maintenance_io.submit(&CancellationToken::new(), read).unwrap().await.unwrap();
-        assert_eq!((&found.header["owner"], &found.header["effort"], &found.header["sourceName"]), (&json!("cli"), &json!("high"), &json!("agent:x")));
-        let turns = found.turns.into_iter();
-        turns.map(|kept| format!("{} {} {} {}", kept.turn, kept.input["content"], kept.answers, kept.completed)).collect::<Vec<_>>()
+        let read = move |lane: &InLane<mixdog_rt::MaintenanceIo>| {
+            let mut log = store.log_on_lane(lane, "s1");
+            let found = log.turns(span, 2).unwrap().unwrap();
+            assert_eq!((&found.header["owner"], &found.header["effort"], &found.header["sourceName"]), (&json!("cli"), &json!("high"), &json!("agent:x")));
+            let told = |kept: TurnKept| format!("{} {} {} {}", kept.turn, log.read(kept.input)["content"], kept.answers, kept.completed);
+            found.turns.into_iter().map(told).collect::<Vec<_>>()
+        };
+        tokens().maintenance_io.submit(&CancellationToken::new(), read).unwrap().await.unwrap()
     };
     assert_eq!(turns(("t1", "t5")).await, [r#"t2 "b" 2 true"#, r#"t3 "c!" 0 false"#]);
     assert_eq!(turns(("t3", "t5")).await, [r#"t4 "d" 0 false"#]);
     assert_eq!(turns(("t1", "t3")).await, [r#"t2 "b" 2 true"#]);
     let store = env.store.clone();
     let read = move |lane: &InLane<mixdog_rt::MaintenanceIo>| {
-        let mut answers = store.answers_on_lane(lane, "s1", "t2").unwrap();
-        (0..answers.count()).map(|at| answers.read(lane, at)["content"].clone()).collect::<Vec<_>>()
+        let mut log = store.log_on_lane(lane, "s1");
+        log.answers("t2").unwrap().into_iter().map(|at| log.read(at)["content"].clone()).collect::<Vec<_>>()
     };
     assert_eq!(tokens().maintenance_io.submit(&CancellationToken::new(), read).unwrap().await.unwrap(), ["b1", "b3"]);
 }
@@ -302,7 +305,7 @@ async fn how_long_a_turn_was_at_work_is_told_without_its_waits_alone() {
     let _w = env.commit(w, rows).await;
     let worked = async |turn: &'static str| {
         let store = env.store.clone();
-        let read = move |lane: &InLane<mixdog_rt::MaintenanceIo>| store.turn_worked_on_lane(lane, "s1", turn).unwrap();
+        let read = move |lane: &InLane<mixdog_rt::MaintenanceIo>| store.log_on_lane(lane, "s1").worked(turn).unwrap();
         tokens().maintenance_io.submit(&CancellationToken::new(), read).unwrap().await.unwrap()
     };
     assert_eq!(worked("plain").await, Some(TurnWorked { at: 11_000, ms: Some(10_000), tools: false }));

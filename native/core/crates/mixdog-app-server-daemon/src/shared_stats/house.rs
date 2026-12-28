@@ -170,9 +170,9 @@ pub trait AppFacts: Send + Sync {
     /// The plans of the connected accounts as they stood at the end of each of `days`, or do now, each day by when it begins and
     /// ends.
     async fn plans_at(&self, days: &[(i64, i64)]) -> Vec<Vec<AccountPlan>>;
-    /// The session and its turns since `since`, with those of the requests `made` in its name that are not its own; none where it
-    /// is nobody's work.
-    async fn past(&self, session: &str, since: i64, made: Made) -> Option<Past>;
+    /// The session and its turns that began since the first of two times and were not over by the second, with those of the requests
+    /// `made` in its name from then on that are not its own; none where it is nobody's work.
+    async fn past(&self, session: &str, from: (i64, i64), made: Made) -> Option<Past>;
     /// The turn of `session` whose change record names `checkpoint`; none where not all of it was recorded.
     async fn turn(&self, session: &str, checkpoint: &str) -> Option<Turn>;
 }
@@ -877,7 +877,7 @@ impl House {
             if !reading.sessions.contains_key(&earlier.session) && !matches!(earlier.source.as_str(), "" | "explore" | "native-web-search") {
                 let of = reading.made.of.remove(&earlier.session).unwrap_or_default();
                 let routes = of.iter().filter_map(|(_, route)| Some((*route, reading.made.routes.get(route)?.clone()))).collect();
-                let past = self.app.past(&earlier.row.thread, reading.since(), Made { at: of, routes, until: reading.made_until }).await;
+                let past = self.app.past(&earlier.row.thread, (reading.since(), begin), Made { at: of, routes, until: reading.made_until }).await;
                 for began in past.iter().flat_map(|past| &past.turns) {
                     if let Some(end) = began.ended.filter(|end| (begin..=until).contains(&end.at))
                         && reading.ended.insert(began.turn.clone())

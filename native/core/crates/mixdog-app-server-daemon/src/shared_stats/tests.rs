@@ -221,7 +221,7 @@ impl AppFacts for App {
         vec![self.plans(&[], (0, 0)).await; days.len()]
     }
 
-    async fn past(&self, session: &str, _: i64, made: Made) -> Option<Past> {
+    async fn past(&self, session: &str, _: (i64, i64), made: Made) -> Option<Past> {
         let leaves = LEAVES.lock().unwrap().take();
         if let Some(house) = leaves {
             house.set_sharing(false).await.unwrap();

@@ -89,6 +89,8 @@ struct Checkout {
     base: String,
     /// Git's log of what `HEAD` was, where a past change asks for it.
     log: String,
+    /// Other projects are in it.
+    submodules: bool,
 }
 
 /// A noted file that is looked at, as of a time or now.
@@ -236,6 +238,7 @@ fn checkout(root: &Path, past: bool) -> Option<Checkout> {
         branch: head.trim().strip_prefix("ref: refs/heads/").unwrap_or_default().to_owned(),
         base: repo::head_oid(&identity).ok()?.map(|oid| oid.0).unwrap_or_default(),
         log: String::from_utf8_lossy(&log).into_owned(),
+        submodules: identity.work_tree.as_ref()?.join(".gitmodules").exists(),
     })
 }
 
@@ -413,8 +416,14 @@ impl Code {
             let paths: HashSet<&str> = files.iter().filter(|(of, ..)| of == root).map(|(.., file)| file.path.as_str()).collect();
             let Some(tree) = tree.as_ref().filter(|_| !paths.is_empty()) else { continue };
             let input = paths.into_iter().flat_map(|path| [path, "\0"]).collect::<String>().into_bytes();
-            let ignored = self.git(&tree.top, &["check-ignore", "-z", "--stdin"], Some(input.clone())).await;
-            let marked = self.git(&tree.top, &["check-attr", "-z", "--stdin", "linguist-generated"], Some(input)).await;
+            let marked = self.git(&tree.top, &["check-attr", "-z", "--stdin", "linguist-generated"], Some(input.clone())).await;
+            // A file that Git has is not ignored, but of a large project the list of these takes long to read. Without it no file is
+            // told to be a submodule's.
+            let named = if tree.submodules { Some(input) } else { self.git(&tree.top, &["check-ignore", "--no-index", "-z", "--stdin"], Some(input)).await };
+            let ignored = match named {
+                Some(named) if !named.is_empty() => self.git(&tree.top, &["check-ignore", "-z", "--stdin"], Some(named)).await,
+                none => none,
+            };
             let (Some(ignored), Some(marked)) = (ignored, marked) else {
                 files.retain(|(of, ..)| of != root);
                 continue;

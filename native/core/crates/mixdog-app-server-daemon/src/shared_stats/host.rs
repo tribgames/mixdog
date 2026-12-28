@@ -35,8 +35,11 @@ use mixdog_rt::CancellationToken;
 use mixdog_rt::InLane;
 use mixdog_rt::LaneToken;
 use mixdog_rt::MaintenanceIo;
+use mixdog_store::sqlite::DbError;
+use mixdog_store::sqlite::SessionLog;
+use mixdog_store::sqlite::SessionTurns;
 use mixdog_store::sqlite::SqliteStore;
-use mixdog_store::sqlite::TurnWorked;
+use mixdog_store::sqlite::TurnKept;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -323,8 +326,8 @@ impl AppFacts for HostFacts {
         plans
     }
 
-    async fn past(&self, session: &str, since: i64, made: Made) -> Option<Past> {
-        self.sessions.past(session, since, made).await
+    async fn past(&self, session: &str, from: (i64, i64), made: Made) -> Option<Past> {
+        self.sessions.past(session, from, made).await
     }
 
     async fn turn(&self, session: &str, checkpoint: &str) -> Option<Turn> {
@@ -332,59 +335,80 @@ impl AppFacts for HostFacts {
     }
 }
 
+/// The turns of a session as they are read, a portion after another.
+struct Turns {
+    begin: i64,
+    /// The names of the last one that was read and of the first that is not.
+    after: String,
+    until: String,
+    /// The last one somebody asked for.
+    asked: Option<String>,
+    past: Past,
+    /// Of each how many messages the model wrote in it, and whether it came to its end.
+    answers: Vec<(usize, bool)>,
+}
+
+impl Turns {
+    /// Reads the next portion and tells whether there may be more; none for nobody's work.
+    fn read(&mut self, log: &mut SessionLog) -> Result<Option<bool>, DbError> {
+        let Some(SessionTurns { header, turns }) = log.turns((&self.after, &self.until), PORTION)? else { return Ok(None) };
+        let Some(role) = role_of(&header) else { return Ok(None) };
+        let of = |key: &str| header.get(key).and_then(Value::as_str).unwrap_or_default();
+        // An agent keeps the route it was made with; the Lead's may have been another then.
+        let keeps = of("owner") == "agent" && !EffortAuto::resolve(&header, true).is_auto();
+        let settled = keeps.then(|| (of("provider").to_owned(), model_key(of("model")), of("effort").to_owned()));
+        (self.past.role, self.past.source) = (role, of("sourceType").to_owned());
+        let more = turns.len() == PORTION;
+        if let Some(last) = turns.last() {
+            self.after.clone_from(&last.turn);
+        }
+        let mut turns: Vec<(i64, TurnKept)> = turns.into_iter().filter_map(|kept| Some((began_at(&kept.turn)?, kept))).collect();
+        // Of those that were over by then one of the next may go on with the last that somebody asked for.
+        let over = turns.partition_point(|(at, _)| *at < self.begin).saturating_sub(1);
+        let asked = turns.drain(..over).rfind(|(_, kept)| !continues_work(&log.read(kept.input)));
+        self.asked = asked.map(|(_, kept)| kept.turn).or(self.asked.take());
+        for (at, kept) in turns {
+            let input = log.read(kept.input);
+            let of = continues_work(&input).then(|| self.asked.clone().unwrap_or_else(|| kept.turn.clone()));
+            if of.is_none() {
+                self.asked = Some(kept.turn.clone());
+            }
+            let sent = match EffortSnapshot::from_body(&input) {
+                // The automatic adjustment may have changed the effort at each step, which is not kept in one place.
+                Some(sent) => (!sent.judged).then_some((sent.provider, sent.model, sent.effort)),
+                None => settled.clone(),
+            };
+            let ended = if kept.completed { log.worked(&kept.turn)? } else { None };
+            self.past.turns.push(Began { at, turn: kept.turn, of, sent, ended });
+            self.answers.push((kept.answers, kept.completed));
+        }
+        Ok(Some(more))
+    }
+}
+
 impl Sessions {
-    /// How a completed turn came to its end, where that is kept; the outer is none where nothing can be read now.
-    async fn worked(&self, session: &str, turn: &str) -> Option<Option<TurnWorked>> {
-        let (sessions, session, turn) = (self.store.clone(), session.to_owned(), turn.to_owned());
-        let read = move |lane: &InLane<MaintenanceIo>| sessions.turn_worked_on_lane(lane, &session, &turn);
+    /// What `job` reads of the log of `session`; none where nothing can be read now.
+    async fn read<T: Send + 'static>(&self, session: &str, job: impl FnOnce(&mut SessionLog) -> Result<T, DbError> + Send + 'static) -> Option<T> {
+        let (store, session) = (self.store.clone(), session.to_owned());
+        let read = move |lane: &InLane<MaintenanceIo>| job(&mut store.log_on_lane(lane, &session));
         self.lane.submit(&CancellationToken::new(), read).ok()?.await.ok()?.ok()
     }
 
-    pub(super) async fn past(&self, session: &str, since: i64, mut made: Made) -> Option<Past> {
+    pub(super) async fn past(&self, session: &str, (since, begin): (i64, i64), mut made: Made) -> Option<Past> {
         let first_at = |at: i64| uuid::Builder::from_unix_timestamp_millis(at.max(0) as u64, &[0; 10]).into_uuid().to_string();
-        let (mut after, until) = (first_at(since), first_at(made.until + 1));
-        // The last turn somebody asked for.
-        let mut asked: Option<String> = None;
-        let mut past: Option<Past> = None;
-        let mut settled = None;
-        let mut answers = Vec::new();
+        let (after, until) = (first_at(since), first_at(made.until + 1));
+        let mut turns = Turns { begin, after, until, asked: None, past: Past::default(), answers: Vec::new() };
         loop {
-            let (sessions, id, from, until) = (self.store.clone(), session.to_owned(), after.clone(), until.clone());
-            let read = move |lane: &InLane<MaintenanceIo>| sessions.turns_on_lane(lane, &id, (&from, &until), PORTION);
-            let found = self.lane.submit(&CancellationToken::new(), read).ok()?.await.ok()?.ok()??;
-            if past.is_none() {
-                let role = role_of(&found.header)?;
-                let of = |key: &str| found.header.get(key).and_then(Value::as_str).unwrap_or_default();
-                // An agent keeps the route it was made with; the Lead's may have been another then.
-                let keeps = of("owner") == "agent" && !EffortAuto::resolve(&found.header, true).is_auto();
-                settled = keeps.then(|| (of("provider").to_owned(), model_key(of("model")), of("effort").to_owned()));
-                past = Some(Past { role, source: of("sourceType").to_owned(), turns: Vec::new(), others: Vec::new() });
-            }
-            let more = found.turns.len() == PORTION;
-            after = found.turns.last().map(|kept| kept.turn.clone()).unwrap_or_default();
-            let past = past.as_mut()?;
-            for kept in found.turns {
-                let Some(at) = began_at(&kept.turn) else { continue };
-                let of = continues_work(&kept.input).then(|| asked.clone().unwrap_or_else(|| kept.turn.clone()));
-                if of.is_none() {
-                    asked = Some(kept.turn.clone());
-                }
-                let sent = match EffortSnapshot::from_body(&kept.input) {
-                    // The automatic adjustment may have changed the effort at each step, which is not kept in one place.
-                    Some(sent) => (!sent.judged).then_some((sent.provider, sent.model, sent.effort)),
-                    None => settled.clone(),
-                };
-                let ended = if kept.completed { self.worked(session, &kept.turn).await? } else { None };
-                past.turns.push(Began { at, turn: kept.turn, of, sent, ended });
-                answers.push((kept.answers, kept.completed));
-            }
-            if !more {
+            let more;
+            (turns, more) = self.read(session, move |log| turns.read(log).map(|more| (turns, more))).await?;
+            if !more? {
                 break;
             }
         }
-        let mut past = past?;
+        let Turns { mut past, answers, .. } = turns;
         made.at.retain(|(_, route)| made.routes.get(route).is_some_and(|route| route.source == past.source));
         let routes = Arc::new(made.routes);
+        let mut unlike = Vec::new();
         for (number, (count, completed)) in answers.into_iter().enumerate() {
             let from = made.at.partition_point(|(at, _)| *at < past.turns[number].at);
             let to = past.turns.get(number + 1).map_or(made.at.len(), |next| made.at.partition_point(|(at, _)| *at < next.at));
@@ -392,16 +416,21 @@ impl Sessions {
             let Some((last, _)) = of_turn.last() else { continue };
             // Each message has a request of its own. One that went on until lately may have some that are not among those `made`.
             let over = completed && (number + 1 < past.turns.len() || made.until - last > LATELY);
-            if over && of_turn.len() == count {
-                continue;
+            if !over || of_turn.len() != count {
+                unlike.push((past.turns[number].turn.clone(), of_turn.to_vec()));
             }
-            let (sessions, id, turn) = (self.store.clone(), session.to_owned(), past.turns[number].turn.clone());
-            let (of_turn, routes, until) = (of_turn.to_vec(), routes.clone(), made.until);
-            let read = move |lane: &InLane<MaintenanceIo>| {
-                let mut kept = sessions.answers_on_lane(lane, &id, &turn)?;
-                Ok::<_, mixdog_store::sqlite::DbError>(others(&of_turn, &routes, until, kept.count(), |at| answer_of(&kept.read(lane, at))))
+        }
+        for portion in unlike.chunks(PORTION) {
+            let (portion, routes, until) = (portion.to_vec(), routes.clone(), made.until);
+            let read = move |log: &mut SessionLog| {
+                let mut found = Vec::new();
+                for (turn, made) in portion {
+                    let answers = log.answers(&turn)?;
+                    found.extend(others(&made, &routes, until, answers.len(), |at| answer_of(&log.read(answers[at]))));
+                }
+                Ok(found)
             };
-            past.others.extend(self.lane.submit(&CancellationToken::new(), read).ok()?.await.ok()?.ok()?);
+            past.others.extend(self.read(session, read).await?);
         }
         Some(past)
     }
