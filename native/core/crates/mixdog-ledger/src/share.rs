@@ -42,6 +42,8 @@ const RETRY: &str = "share:ctl:retry";
 const LEASE: &str = "share:ctl:lease";
 /// The number of the last report. It only grows, over a leaving too, so of two reports of a day the later one is known.
 const REVISION: &str = "share:ctl:revision";
+/// Written by `scripts/stats-again.mjs` ([`again`]).
+const AGAIN: &str = "share:ctl:again";
 /// [`Kept`]
 const KEPT: &str = "share:ctl:kept";
 const REPORT: &str = "share:out:";
@@ -1145,6 +1147,23 @@ pub fn forgotten(conn: &mut Connection, epoch: &str, id: &str) -> Result<()> {
         }
         Ok(())
     })
+}
+
+/// Whether `scripts/stats-again.mjs` asked for all days to be told anew.
+pub fn is_asked_again(conn: &Connection) -> Result<bool> {
+    Ok(conn.prepare_cached("SELECT 1 FROM metadata WHERE key=?1")?.exists([AGAIN])?)
+}
+
+/// Does as if the server had been told of no day, the open one included, under the ticket that stands.
+pub fn again(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    delete(&tx, AGAIN)?;
+    if let Some(state) = get::<State>(&tx, STATE)? {
+        delete_all(&tx, REPORT)?;
+        delete(&tx, RETRY)?;
+        put(&tx, STATE, &State { told: None, closed: BTreeSet::new(), ..state })?;
+    }
+    Ok(tx.commit()?)
 }
 
 /// Closes the days up to `last`: their reports wait to be sent. What they were made of goes with the days the server takes no more.

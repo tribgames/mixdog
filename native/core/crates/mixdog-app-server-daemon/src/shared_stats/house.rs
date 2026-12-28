@@ -20,6 +20,7 @@ use mixdog_app_protocol::v2::stats::StatsAwaits;
 use mixdog_core_base::maintenance::MaintenanceSchedule;
 use mixdog_core_base::maintenance::TaskOptions;
 use mixdog_core_domains::domains::ai_account::usage::LedgerAccess;
+use mixdog_core_session::session::sub_agent_retention::DELETE_AFTER_MS;
 use mixdog_ledger::ledger::UsageLedger;
 use mixdog_ledger::share;
 use mixdog_ledger::share::Asked;
@@ -393,18 +394,20 @@ struct Closing<'a> {
     looked: Looked,
     /// It was told of before.
     told: bool,
+    /// [`super::report::Report::partial`]
+    partial: &'static [&'static str],
 }
 
 impl Closing<'_> {
     /// With a report that is due at `due`; none where there is nothing to tell, though code may still be found for the day.
     fn closed(self, due: i64) -> Closed {
-        let Self { begin, mut tally, before, wrote, setup, plans, looked, told } = self;
+        let Self { begin, mut tally, before, wrote, setup, plans, looked, told, partial } = self;
         let (tasks, code) = (tally.spent(&wrote), rows_in(&looked));
         let tells = told || !tally.is_empty() || !code.is_empty();
         if let Some(before) = before {
             tally.go_on(before, begin);
         }
-        let report = tally.report(setup, plan_rows(plans.clone()), code);
+        let report = super::report::Report { partial, ..tally.report(setup, plan_rows(plans.clone()), code) };
         let basis = Basis { measure: if tells { MEASURE } else { 0 }, stood: stood(&report, &plans), looked: looked.standing.len() as i64, rows: None };
         Closed { report: tells.then(|| Sealed { body: report.body(), due, revision: 0 }), tasks, basis }
     }
@@ -556,7 +559,13 @@ impl House {
         if !self.offered() {
             return Ok(());
         }
-        let joined = self.joined.swap(false, Ordering::Relaxed);
+        let again = self.read(false, share::is_asked_again).await?;
+        if again {
+            self.write(share::again).await?;
+            self.open_rest.store(0, Ordering::Relaxed);
+        }
+        // Either way all days are to be told.
+        let joined = self.joined.swap(false, Ordering::Relaxed) || again;
         if !joined && (rests(&self.rest, now) || rests(&self.rest, now - PATIENCE)) {
             return Ok(());
         }
@@ -769,7 +778,8 @@ impl House {
         let before = self.before(&tally, span.0).await?;
         let (setup, plans) = (setup_in(&basis.stood), plans_stood(&basis.stood, basis.measure, read));
         let mut closed =
-            Closing { begin: span.0, tally, before: before.as_ref(), wrote, setup: setup.as_ref(), plans, looked, told: basis.measure > 0 }.closed(now);
+            Closing { begin: span.0, tally, before: before.as_ref(), wrote, setup: setup.as_ref(), plans, looked, told: basis.measure > 0, partial: &[] }
+                .closed(now);
         closed.basis.rows = basis.rows;
         Ok(closed)
     }
@@ -813,7 +823,10 @@ impl House {
                 None => (None, read),
             };
             let begin = state.span(day).0;
-            let closing = Closing { begin, tally, before: Some(&before), wrote: BTreeSet::new(), setup: setup.as_ref(), plans, looked, told: false };
+            // Change records go within days, and the sessions of agents after them.
+            let partial: &[&str] = if begin + DELETE_AFTER_MS as i64 > now { &["code"] } else { &["code", "models", "providers"] };
+            let (wrote, setup) = (BTreeSet::new(), setup.as_ref());
+            let closing = Closing { begin, tally, before: Some(&before), wrote, setup, plans, looked, told: false, partial };
             let (epoch, report) = (state.epoch.clone(), closing.closed(now).report);
             if !self.write(move |conn| share::tell_untold(conn, &epoch, day, report.as_ref())).await? {
                 return Ok(false);
@@ -1126,7 +1139,7 @@ impl House {
                     plans = plans_stood(&told.plans, MEASURE, &plans);
                 }
                 let setup = (told.is_some() || !tally.is_empty()).then_some(&setup);
-                let closing = Closing { begin, tally, before: before.as_ref(), wrote, setup, plans, looked, told: told.is_some() };
+                let closing = Closing { begin, tally, before: before.as_ref(), wrote, setup, plans, looked, told: told.is_some(), partial: &[] };
                 closed.push((day, closing.closed(now + some_of(SPREAD))));
             }
         }

@@ -912,6 +912,36 @@ async fn all_days_before_the_consent_are_told_at_once_beside_the_tasks() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn all_days_are_told_anew_when_asked_and_those_whose_sources_go_say_so() {
+    let rig = Rig::new("http://stats");
+    let days = [("2026-02-18", NOON - 20 * DAY), ("2026-03-09", NOON - DAY)];
+    worked(&days.map(|(_, at)| at));
+    for (day, at) in days {
+        rig.record(record(day, at + MINUTE)).await;
+    }
+    rig.join_telling().await;
+    rig.request("a").await;
+    rig.pass(DAY).await;
+    let of = |day: &str| of_day(&rig, day);
+    let closed = "2026-03-10";
+    let before = [days[0].0, days[1].0, closed].map(|day| of(day).len());
+    assert_eq!(before[..2], [1, 1]);
+
+    // `scripts/stats-again.mjs` writes this.
+    put(&rig, "share:ctl:again", &true);
+    rig.house.overdue().await.unwrap();
+    rig.house.tell().await.unwrap();
+    let last = [days[0].0, days[1].0, closed].map(|day| of(day).pop().unwrap());
+    assert_eq!([days[0].0, days[1].0, closed].map(|day| of(day).len()), before.map(|count| count + 1));
+    assert_eq!(last.each_ref().map(|body| body["models"][0]["requests"].clone()), [json!(1), json!(1), json!(1)]);
+    assert_eq!(last.each_ref().map(|body| body["partial"].clone()), [json!(["code", "models", "providers"]), json!(["code"]), Value::Null]);
+    assert_eq!(closed_days(&rig), share::LATE_DAYS as usize);
+    let told = rig.reports().len();
+    rig.house.overdue().await.unwrap();
+    assert_eq!((rig.reports().len(), rig.stored("share:ctl:again").len()), (told, 0), "once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn code_counts_for_the_day_its_24_hours_end_on_and_each_file_once() {
     let rig = Rig::new("http://stats");
     rig.join_telling().await;

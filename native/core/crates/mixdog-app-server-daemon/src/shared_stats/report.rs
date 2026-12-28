@@ -42,6 +42,10 @@ pub struct Report {
     pub extensions: Option<Vec<AddOn>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connectors: Option<Vec<AddOn>>,
+    /// The fields that may say less than was used, as the day was made after some of its sources were gone: where the server has
+    /// them already, it keeps what it has.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub partial: &'static [&'static str],
 }
 
 /// What an agent ran on a model. A figure that was not measured is absent.
@@ -421,6 +425,7 @@ impl Tally {
             providers: self.providers.into_iter().collect(),
             extensions: setup.map(|setup| add_ons(&setup.extensions, &self.extensions)),
             connectors: setup.map(|setup| add_ons(&setup.connectors, &self.connectors)),
+            partial: &[],
         }
     }
 }
