@@ -29,8 +29,11 @@ use crate::lanes::Lanes;
 use crate::lanes::run_fallible;
 use crate::lanes::run_in;
 use crate::pathguard::canonical;
+use crate::pathguard::canonical_as_named;
 use crate::pathguard::comparable;
+use crate::pathguard::on_share;
 use crate::pathguard::project_path;
+use crate::pathguard::share_form;
 
 /// The op record that commits with a registry change.
 #[derive(Clone)]
@@ -46,16 +49,20 @@ pub struct Catalog {
     lanes: Lanes,
     /// Notified after each registry change committed here.
     changed: OnceLock<Arc<Notify>>,
+    respelled: OnceLock<Arc<RespelledHook>>,
 }
+
+/// Told the path a Project is registered under now, once it took the place of another spelling of its folder.
+pub type RespelledHook = dyn Fn(&str) + Send + Sync;
 
 fn store(error: mixdog_store::sqlite::DbError) -> WsError {
     WsError::new(Reason::Io, error.to_string())
 }
 
-/// Node's `canonicalDirectory`: the real path of `requested`, which must be a folder. `given` is the path as the caller
+/// Node's `canonicalDirectory`: the real path of `requested` ([`canonical_as_named`]), which must be a folder. `given` is the path as the caller
 /// wrote it, which is what Node's `ENOENT: ... realpath '<path>'` names.
 pub fn canonical_directory(requested: &Path, given: &str) -> WsResult<PathBuf> {
-    let real = canonical(requested)
+    let real = canonical_as_named(requested)
         .map_err(|error| if error.kind() == std::io::ErrorKind::NotFound { WsError::new(Reason::PathMissing, given) } else { error.into() })?;
     if real.is_dir() { Ok(real) } else { Err(WsError::new(Reason::NotADirectory, "Session workspace is not a directory.")) }
 }
@@ -142,6 +149,29 @@ fn joined(rows: Vec<ProjectRow>, entries: &[ProjectEntry]) -> (Vec<ProjectRow>, 
     (puts, deletes)
 }
 
+/// Where a listed Project stands in `rows` for `path`: spelled as given, else as the other of a mapped drive and its share.
+fn position(rows: &[ProjectRow], path: &Path) -> Option<usize> {
+    let of = |wanted: PathBuf, form: fn(&Path) -> PathBuf| rows.iter().position(|row| comparable(&form(Path::new(&row.path))) == wanted);
+    of(comparable(path), Path::to_path_buf).or_else(|| of(comparable(&share_form(path)), share_form))
+}
+
+/// The row the folder `path` on a share is registered as and the rows it replaces. `rows` are those of the folder under any
+/// spelling: they are one Project, spelled as `path` is, but a Project on a drive stays on it when it is added by its share.
+fn one_row(path: &str, mut rows: Vec<ProjectRow>) -> (String, Option<ProjectRow>, Vec<String>) {
+    let shared = |path: &str| path.starts_with(r"\\");
+    rows.sort_by_key(|row| (row.hidden, row.path != path));
+    let on_drive = rows.iter().find(|row| !row.hidden && !shared(&row.path)).filter(|_| shared(path));
+    let path = on_drive.map_or_else(|| path.to_owned(), |row| row.path.clone());
+    let replaced = rows.iter().filter(|row| row.path != path).map(|row| row.path.clone()).collect();
+    // A removed row gives nothing to one that is still listed.
+    let hidden = rows.first().is_some_and(|row| row.hidden);
+    rows.retain(|row| row.hidden == hidden);
+    let alias = rows.iter().find_map(|row| row.alias.clone());
+    let last_used_at = rows.iter().filter_map(|row| row.last_used_at).max();
+    let row = rows.into_iter().next().map(|row| ProjectRow { path: path.clone(), alias, last_used_at, ..row });
+    (path, row, replaced)
+}
+
 fn finish(mut op: OpRecord, outcome: &Value) -> OpRecord {
     let applied = OpState::Applied { seq: None, result: Some(outcome.clone()) };
     set_op_row_outcome(&mut op.row, Some(&op.audience), &applied, now_ms());
@@ -150,7 +180,12 @@ fn finish(mut op: OpRecord, outcome: &Value) -> OpRecord {
 
 impl Catalog {
     pub fn new(state: CoreState, lanes: Lanes) -> Self {
-        Self { state, lanes, changed: OnceLock::new() }
+        Self { state, lanes, changed: OnceLock::new(), respelled: OnceLock::new() }
+    }
+
+    /// `hook` hears of every Project [`Self::add`] registers anew under another spelling of its folder. Set once.
+    pub fn on_respelled(&self, hook: Arc<RespelledHook>) {
+        let _ = self.respelled.set(hook);
     }
 
     /// `changed` hears of every registry change made through this handle; a second binding is ignored.
@@ -206,12 +241,8 @@ impl Catalog {
     /// The registered project at `path`, or `permissionDenied`.
     pub async fn resolve(&self, path: &str) -> WsResult<PathBuf> {
         let requested = project_path(path).ok_or_else(|| WsError::coded("PROJECT_UNAVAILABLE", "Project is not available."))?;
-        self.list()
-            .await?
-            .iter()
-            .find(|p| comparable(Path::new(&p.path)) == comparable(&requested))
-            .map(|p| PathBuf::from(&p.path))
-            .ok_or_else(|| WsError::coded("PROJECT_UNAVAILABLE", "Project is not available."))
+        let rows = self.list().await?;
+        position(&rows, &requested).map(|at| PathBuf::from(&rows[at].path)).ok_or_else(|| WsError::coded("PROJECT_UNAVAILABLE", "Project is not available."))
     }
 
     async fn find(&self, path: &str) -> WsResult<ProjectRow> {
@@ -223,13 +254,13 @@ impl Catalog {
             .ok_or_else(|| WsError::coded("PROJECT_UNAVAILABLE", "Project is not available."))
     }
 
-    async fn commit(&self, row: Option<ProjectRow>, delete: Option<String>, op: Option<OpRecord>) -> WsResult<()> {
+    async fn commit(&self, row: Option<ProjectRow>, delete: Vec<String>, op: Option<OpRecord>) -> WsResult<()> {
         self.state
             .write(move |tx| {
                 if let Some(row) = &row {
                     tx.put_project(row)?;
                 }
-                if let Some(path) = &delete {
+                for path in &delete {
                     tx.delete_project(path)?;
                 }
                 if let Some(op) = &op {
@@ -260,11 +291,29 @@ impl Catalog {
             return Err(WsError::invalid("projectPath is invalid."));
         }
         let requested = PathBuf::from(&given);
-        let folder = run_fallible(self.lanes.interactive, cancel, move || canonical_directory(&requested, &given)).await?;
-        let path = folder.to_string_lossy().into_owned();
+        let (folder, real) = run_fallible(self.lanes.interactive, cancel, move || {
+            let folder = canonical_directory(&requested, &given)?;
+            let real = canonical(&folder)?;
+            Ok((folder, real))
+        })
+        .await?;
+        self.register(folder.to_string_lossy().into_owned(), &real, cancel, op).await
+    }
+
+    /// Registers the folder `path`, whose real path is `real`.
+    async fn register(&self, path: String, real: &Path, cancel: &CancellationToken, op: Option<OpRecord>) -> WsResult<Value> {
+        let (path, existing, replaced) = if on_share(real) {
+            let forms = [comparable(&share_form(Path::new(&path))), comparable(real)];
+            let mut rows = self.state.projects().await.map_err(store)?;
+            rows.retain(|row| forms.contains(&comparable(&share_form(Path::new(&row.path)))));
+            one_row(&path, rows)
+        } else {
+            let row = self.state.project(&path).await.map_err(store)?;
+            (path, row, Vec::new())
+        };
         // A row's recency starts at its making: Node orders a never-selected project by when it was added (`projectRecency`,
         // projects.mjs:121-126), and two projects of one millisecond tie and order by name, then path (`compareProjects`, :128-134).
-        let row = match self.state.project(&path).await.map_err(store)? {
+        let row = match existing {
             // Node's `enter` and `register` both undo the legacy hidden tombstone (`unhide`) of the Project they register.
             // A tombstoned project is made again: Node's store gets a fresh entry (`addedAt` now) while the alias of the preferences stays.
             // The registry name starts over as the folder's, while the alias of the preferences stays (Node's two stores).
@@ -275,7 +324,11 @@ impl Catalog {
             None => ProjectRow { name: Some(folder_name(&path)), path, alias: None, hidden: false, hidden_rank: None, last_used_at: Some(now_ms()) },
         };
         let out = project_json(&row);
-        self.commit(Some(row.clone()), None, op.map(|o| finish(o, &out))).await?;
+        let respelled = !replaced.is_empty();
+        self.commit(Some(row.clone()), replaced, op.map(|o| finish(o, &out))).await?;
+        if let Some(hook) = self.respelled.get().filter(|_| respelled) {
+            hook(&row.path);
+        }
         self.write_marker(&row, cancel).await;
         Ok(out)
     }
@@ -284,7 +337,7 @@ impl Catalog {
         let mut row = self.find(path).await?;
         row.last_used_at = Some(now_ms());
         let out = project_json(&row);
-        self.commit(Some(row.clone()), None, op.map(|o| finish(o, &out))).await?;
+        self.commit(Some(row.clone()), Vec::new(), op.map(|o| finish(o, &out))).await?;
         self.write_marker(&row, &CancellationToken::new()).await;
         Ok(out)
     }
@@ -295,7 +348,7 @@ impl Catalog {
         row.alias = (!trimmed.is_empty()).then(|| trimmed.to_owned());
         row.name = row.alias.clone();
         let out = project_json(&row);
-        self.commit(Some(row), None, op.map(|o| finish(o, &out))).await?;
+        self.commit(Some(row), Vec::new(), op.map(|o| finish(o, &out))).await?;
         Ok(out)
     }
 
@@ -315,7 +368,7 @@ impl Catalog {
             }
             None => None,
         };
-        self.commit(tombstone, None, op.map(|o| finish(o, &out))).await?;
+        self.commit(tombstone, Vec::new(), op.map(|o| finish(o, &out))).await?;
         Ok(out)
     }
 
@@ -328,5 +381,64 @@ impl Catalog {
             Ok(requested)
         })
         .await
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    const DRIVE: &str = r"B:\my-project";
+    const SHARE: &str = r"\\NAS\share\my-project";
+
+    fn row(path: &str) -> ProjectRow {
+        ProjectRow { path: path.to_owned(), alias: None, hidden: false, hidden_rank: None, last_used_at: None, name: Some("my-project".to_owned()) }
+    }
+
+    fn removed(path: &str) -> ProjectRow {
+        ProjectRow { hidden: true, hidden_rank: Some(0), ..row(path) }
+    }
+
+    /// #713: a Project an earlier version stored by its share is found by the mapped drive's path as it is, and adding it by that
+    /// path turns its one row into the drive's spelling with what it held; the share's path finds it from then on. The paths of
+    /// a folder beside it are another Project's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_project_stored_by_its_share_is_found_and_added_again_by_its_drive() {
+        crate::pathguard::TEST_DRIVE.set((b'B', r"\\NAS\share")).unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = CoreState::open(tokens.sqlite_writer_thread, tokens.interactive_io, &dir.path().join("core.sqlite")).unwrap();
+        let lanes =
+            Lanes { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io, cpu_bulk: tokens.cpu_bulk };
+        let catalog = Catalog::new(state.clone(), lanes);
+        let (told, heard) = std::sync::mpsc::channel();
+        catalog.on_respelled(Arc::new(move |path| told.send(path.to_owned()).unwrap()));
+        let stored = ProjectRow { alias: Some("Mine".to_owned()), last_used_at: Some(7), ..row(SHARE) };
+        let (project, beside) = (stored.clone(), row(r"\\NAS\share\my-project-2"));
+        state.write(move |tx| tx.put_project(&project).and_then(|()| tx.put_project(&beside))).await.unwrap();
+
+        assert_eq!(catalog.resolve(r"b:\My-Project\").await.unwrap(), Path::new(SHARE));
+        assert!(catalog.resolve(r"B:\my-project\src").await.is_err());
+
+        for _ in 0..2 {
+            catalog.register(DRIVE.to_owned(), Path::new(SHARE), &CancellationToken::new(), None).await.unwrap();
+        }
+        let mut rows = state.projects().await.unwrap();
+        rows.retain(|row| row.path != r"\\NAS\share\my-project-2");
+        assert_eq!(rows, [ProjectRow { path: DRIVE.to_owned(), ..stored }]);
+        assert_eq!(heard.try_iter().collect::<Vec<_>>(), [DRIVE], "told once, when the spelling changed");
+        for path in [DRIVE, SHARE] {
+            assert_eq!(catalog.resolve(path).await.unwrap(), Path::new(DRIVE), "{path}");
+        }
+    }
+
+    /// Added by its share, a Project is spelled so, and one that is on a drive stays there; of two rows the listed one is kept.
+    #[test]
+    fn one_folder_has_one_row() {
+        assert_eq!(one_row(SHARE, Vec::new()), (SHARE.to_owned(), None, Vec::new()));
+        assert_eq!(one_row(SHARE, vec![row(SHARE)]), (SHARE.to_owned(), Some(row(SHARE)), Vec::new()));
+        assert_eq!(one_row(SHARE, vec![row(DRIVE)]), (DRIVE.to_owned(), Some(row(DRIVE)), Vec::new()));
+        assert_eq!(one_row(SHARE, vec![removed(DRIVE)]), (SHARE.to_owned(), Some(removed(SHARE)), vec![DRIVE.to_owned()]));
+        assert_eq!(one_row(DRIVE, vec![removed(DRIVE), row(SHARE)]), (DRIVE.to_owned(), Some(row(DRIVE)), vec![SHARE.to_owned()]));
     }
 }

@@ -21,6 +21,7 @@ use crate::error::Reason;
 use crate::error::WsError;
 use crate::error::WsResult;
 use crate::pathguard::lexical;
+use crate::pathguard::share_form;
 use crate::transfer::IdleClock;
 
 /// `MAX_SELECTED_FILE_GRANTS`.
@@ -339,12 +340,14 @@ impl mixdog_core_api::state::CatalogObserver for GrantStore {
     }
 }
 
-/// `owningProject`: the deepest registered project that contains the file, and the file's path in it with `/`.
+/// `owningProject`: the deepest registered project that contains the file, and the file's path in it with `/`. A mapped drive and
+/// its share name one folder.
 pub fn owning_project<'a>(projects: &'a [String], file: &Path) -> Option<(&'a str, String)> {
+    let file = &share_form(file);
     projects
         .iter()
         .filter_map(|project| {
-            let root = lexical(&std::path::absolute(project).ok()?);
+            let root = share_form(&lexical(&std::path::absolute(project).ok()?));
             crate::pathguard::is_within(&root, file).then_some((project.as_str(), root))
         })
         .max_by_key(|(_, root)| root.as_os_str().len())

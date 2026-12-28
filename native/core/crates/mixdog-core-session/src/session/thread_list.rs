@@ -31,10 +31,14 @@ use mixdog_store::sqlite::lead::LeadPage;
 use mixdog_store::sqlite::lead::LeadRow;
 use mixdog_store::sqlite::lead::decode_catalog_cursor;
 use mixdog_store::sqlite::lead::encode_catalog_cursor;
+use mixdog_workspace::pathguard;
 
 use super::TaskWorkspace;
 use super::thread_edges::is_listed_as;
 use super::thread_edges::on_roster;
+use super::thread_settings::ProjectFolders;
+use super::thread_settings::project_identity;
+use super::thread_settings::session_project_key;
 use super::transcript::summary_of_list_row;
 use super::transcript::truthy;
 
@@ -246,6 +250,8 @@ pub struct ThreadListService {
     rooms: Arc<dyn ListRooms>,
     /// The host's task workspace, which decides a legacy row's classification (the roster's `taskWorkspace` input).
     task_workspace: Arc<dyn TaskWorkspace>,
+    /// The registered Projects (see [`Self::placed`]).
+    projects: OnceLock<Arc<dyn ProjectFolders>>,
     /// Told of every row this service shows (see [`CatalogObserver`]).
     observer: OnceLock<Arc<dyn CatalogObserver>>,
     /// The index writes still queued behind the barriers already acknowledged (see [`ListFence`]).
@@ -277,6 +283,7 @@ impl ThreadListService {
             overlay,
             rooms,
             task_workspace,
+            projects: OnceLock::new(),
             observer: OnceLock::new(),
             fence: OnceLock::new(),
             on_row: OnceLock::new(),
@@ -347,6 +354,11 @@ impl ThreadListService {
         let _ = self.on_row.set(hook);
     }
 
+    /// Connects the registered Projects. Set once.
+    pub fn projects(&self, projects: Arc<dyn ProjectFolders>) {
+        let _ = self.projects.set(projects);
+    }
+
     /// Connects the fence of the index writes. Set once.
     pub fn fence(&self, fence: Arc<dyn ListFence>) {
         let _ = self.fence.set(fence);
@@ -371,6 +383,29 @@ impl ThreadListService {
         let mut row = on_roster(summary_of_list_row(id, &serde_json::Value::Object(listed.row.clone()), listed.archived), &listed.row, workspace);
         self.overlay.of(id).lay_over(&mut row);
         row
+    }
+
+    /// A conversation keeps the folder it was made in: where that and its Project are the two spellings of a mapped drive, its
+    /// row names the Project as it is registered, which is what the lists group by. The Projects are read only for such a row.
+    async fn placed(&self, rows: &mut [ThreadSummary]) {
+        let on_share = |row: &ThreadSummary| row.project_path.as_deref().is_some_and(|path| pathguard::on_share(path.as_ref()));
+        if !rows.iter().any(on_share) {
+            return;
+        }
+        let Some(projects) = self.projects.get() else { return };
+        let registered = match projects.projects().await {
+            Ok(registered) => registered,
+            Err(error) => return tracing::warn!(error, "thread/list: the Projects could not be read; the rows keep their own folders"),
+        };
+        let keys: Vec<String> = registered.iter().map(|path| project_identity(Some(path))).collect();
+        for row in rows.iter_mut().filter(|row| on_share(row)) {
+            let own = row.project_path.as_deref().unwrap_or_default();
+            let key = session_project_key(&serde_json::json!({ "projectPath": own }), &keys);
+            let Some(at) = keys.iter().position(|known| !key.is_empty() && *known == key) else { continue };
+            if !pathguard::is_within(registered[at].as_ref(), own.as_ref()) {
+                row.project_path = Some(registered[at].clone());
+            }
+        }
     }
 
     async fn with_rooms(&self, rows: Vec<ThreadSummary>) -> Result<Vec<ThreadSummary>, CoreError> {
@@ -482,7 +517,8 @@ impl ThreadListService {
             kept.sort_by_key(|(at, _)| *at);
         }
         failures.sort_by_key(|(at, ..)| *at);
-        let rows: Vec<ThreadSummary> = kept.into_iter().map(|(_, row)| row).collect();
+        let mut rows: Vec<ThreadSummary> = kept.into_iter().map(|(_, row)| row).collect();
+        self.placed(&mut rows).await;
         for row in &rows {
             self.published(&[row.id.as_str()]);
         }
@@ -529,7 +565,9 @@ impl ThreadListService {
     /// The row `thread/list` shows for `id` over the row in hand (what the index held when it was written); `None` when the row
     /// it would send is not listed.
     pub(super) async fn summary_of(&self, id: &ThreadId, listed: &LeadRow, workspace: &str) -> Result<Option<ThreadSummary>, CoreError> {
-        let row = self.with_rooms(vec![self.row_of(id, listed, workspace)]).await?.pop().filter(|row| is_listed_as(listed, &row.title, workspace));
+        let mut rows = vec![self.row_of(id, listed, workspace)];
+        self.placed(&mut rows).await;
+        let row = self.with_rooms(rows).await?.pop().filter(|row| is_listed_as(listed, &row.title, workspace));
         if let Some(row) = &row {
             self.published(&[row.id.as_str()]);
         }
@@ -576,6 +614,7 @@ impl ThreadListService {
         let page = self.store.lead_page(after, filter, limit).await.map_err(|error| failed(DOMAIN, error.to_string()))?;
         let mut next_cursor = next_cursor(&page);
         let mut rows: Vec<ThreadSummary> = page.rows.iter().map(|listed| self.row_of(&listed_id(listed), listed, &workspace)).collect();
+        self.placed(&mut rows).await;
         let mut held = 0;
         let kept = rows
             .iter()
@@ -736,6 +775,19 @@ impl RoomSummaries {
             self.list.announce(&self.app, thread, false);
         }
         Ok(())
+    }
+
+    /// The rows of the conversations of `project`, which took the place of another spelling of its folder.
+    pub async fn publish_project(&self, project: &str) {
+        let _pass = self.pass.acquire().await;
+        let rows = match self.list.whole_listing().await {
+            Ok(rows) => rows,
+            Err(error) => return tracing::warn!(?error, "the rows of a Project under its new path could not be read"),
+        };
+        self.written().await;
+        for thread in rows.into_iter().filter(|row| row.project_path.as_deref() == Some(project)) {
+            self.list.announce(&self.app, thread, false);
+        }
     }
 
     /// A room's exchange or post republication, not awaited: with the catalog loaded a pass; before that a whole
@@ -1177,6 +1229,48 @@ mod tests {
         }
         assert!(pages > 1, "about 800 KiB of rows came in one page");
         assert_eq!(listed, whole);
+    }
+
+    #[cfg(windows)]
+    struct Registered(Vec<String>);
+    #[cfg(windows)]
+    #[async_trait]
+    impl ProjectFolders for Registered {
+        async fn projects(&self) -> Result<Vec<String>, String> {
+            Ok(self.0.clone())
+        }
+        async fn registered(&self, _: &str) -> Result<String, String> {
+            unreachable!()
+        }
+        async fn canonical_directory(&self, _: &str) -> Result<String, String> {
+            unreachable!()
+        }
+        async fn task_workspace(&self) -> Result<String, String> {
+            unreachable!()
+        }
+        async fn touch_selected(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+
+    /// #713: a conversation made in a Project while it was stored by its share is listed under it once it is registered by the
+    /// mapped drive; one of the Project's own spelling, of a share no Project is on and of a local folder keep theirs.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_conversation_kept_by_the_share_is_listed_under_the_project_on_its_drive() {
+        pathguard::TEST_DRIVE.set((b'B', r"\\NAS\share")).unwrap();
+        let golden = json!({ "sessions": [
+            { "record": { "id": "s_1", "title": "share", "updatedAt": 5000, "cwd": r"\\NAS\share\my-project" } },
+            { "record": { "id": "s_2", "title": "drive", "updatedAt": 4000, "cwd": r"B:\my-project\sub" } },
+            { "record": { "id": "s_3", "title": "beside", "updatedAt": 3000, "cwd": r"\\NAS\share\my-project-2" } },
+            { "record": { "id": "s_4", "title": "local", "updatedAt": 2000, "cwd": r"C:\w" } },
+        ] });
+        let data = crate::session::testing::DataDir::default();
+        let service = service(&data, &golden).await;
+        service.projects(Arc::new(Registered(vec![r"C:\w".to_owned(), r"B:\my-project".to_owned()])));
+        let rows = service.whole_listing().await.expect("whole");
+        let projects: Vec<&str> = rows.iter().map(|row| row.project_path.as_deref().unwrap_or_default()).collect();
+        assert_eq!(projects, [r"B:\my-project", r"B:\my-project\sub", r"\\NAS\share\my-project-2", r"C:\w"]);
     }
 
     /// A cursor that does not decode is an `EINVALIDCURSOR` failure; a text search or another

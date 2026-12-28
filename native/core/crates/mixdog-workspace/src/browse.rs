@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::error::WsError;
 use crate::error::WsResult;
 use crate::nodeerr::AtPath;
-use crate::pathguard::canonical;
+use crate::pathguard::canonical_as_named;
 
 /// `HOST_DIRECTORY_LIST_LIMIT`: entries per listing; the client sees `truncated` past it.
 const LIST_LIMIT: usize = 1_000;
@@ -66,7 +66,7 @@ fn validated_path(value: &str) -> WsResult<String> {
 #[allow(clippy::disallowed_methods, reason = "runs as a lane job")]
 fn directory_names(raw: &str, include_hidden: bool) -> WsResult<(String, Vec<String>)> {
     let given = validated_path(raw)?;
-    let canonical_dir = canonical(Path::new(&given)).at("realpath", Path::new(&given))?;
+    let canonical_dir = canonical_as_named(Path::new(&given)).at("realpath", Path::new(&given))?;
     if !std::fs::metadata(&canonical_dir).at("stat", &canonical_dir)?.is_dir() {
         return Err(WsError::plain("path is not a directory."));
     }

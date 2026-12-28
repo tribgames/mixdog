@@ -70,21 +70,31 @@ fn comparable(path: &str) -> String {
     if cfg!(windows) { unified.to_lowercase() } else { unified }
 }
 
+/// [`comparable`] of the share form: a mapped drive and its share name one folder.
+fn shared(path: &str) -> String {
+    let form = mixdog_workspace::pathguard::share_form(Path::new(path));
+    comparable(&form.to_string_lossy()).trim_end_matches(std::path::MAIN_SEPARATOR).to_owned()
+}
+
 /// Whether `cwd` is one of the roots or sits below one of them (an empty list matches all).
 pub fn within_projects(cwd: &Path, roots: &[String]) -> bool {
     if roots.is_empty() {
         return true;
     }
     let Some(here) = normalize_root(&cwd.to_string_lossy()) else { return false };
-    let target = comparable(&here);
-    roots.iter().filter_map(|root| normalize_root(root)).any(|root| {
-        let base = comparable(&root);
-        if target == base {
-            return true;
-        }
-        let prefix = if base.ends_with(std::path::MAIN_SEPARATOR) { base } else { format!("{base}{}", std::path::MAIN_SEPARATOR) };
-        target.starts_with(&prefix)
-    })
+    let roots: Vec<String> = roots.iter().filter_map(|root| normalize_root(root)).collect();
+    let within = |key: fn(&str) -> String| {
+        let target = key(&here);
+        roots.iter().any(|root| {
+            let base = key(root);
+            if target == base {
+                return true;
+            }
+            let prefix = if base.ends_with(std::path::MAIN_SEPARATOR) { base } else { format!("{base}{}", std::path::MAIN_SEPARATOR) };
+            target.starts_with(&prefix)
+        })
+    };
+    within(comparable) || within(shared)
 }
 
 /// `normalizeRootList`: each item is stringified, resolved, de-duplicated and sorted.

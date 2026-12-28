@@ -13,6 +13,7 @@ use mixdog_core_api::ids::ThreadId;
 use mixdog_core_ports::ports::threads::ThreadState;
 use mixdog_rt::CancellationToken;
 use mixdog_scm::error::ScmFailure;
+use mixdog_workspace::pathguard;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -301,7 +302,9 @@ impl SessionWorkspaceHost {
         let header = self.header(session_id).ok_or_else(|| plain("session: the session is not loaded"))?;
         let prior_cwd = self.runtime.runtime_cwd(session_id);
         let prior_keys: Vec<(&'static str, Option<Value>)> = KEYS.iter().map(|key| (*key, header.get(*key).cloned())).collect();
-        let moves = !same_path(&prior_cwd, &change.cwd);
+        // From a share to the drive mapped to it is a move too: commands run in the folder as it is spelled.
+        let respelled = pathguard::on_share(prior_cwd.as_ref()) && pathguard::comparable(prior_cwd.as_ref()) != pathguard::comparable(change.cwd.as_ref());
+        let moves = respelled || !same_path(&prior_cwd, &change.cwd);
         let mut set = Map::new();
         let mut unset = Vec::new();
         set.insert("cwd".into(), Value::String(change.cwd.clone()));

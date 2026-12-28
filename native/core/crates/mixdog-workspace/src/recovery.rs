@@ -35,9 +35,11 @@ use crate::inplace::open_authorized_rw;
 use crate::inplace::read_all;
 use crate::inplace::rewrite_or_restore;
 use crate::pathguard::canonical;
+use crate::pathguard::canonical_as_named;
 use crate::pathguard::comparable;
 use crate::pathguard::lexical;
 use crate::pathguard::project_entry_path;
+use crate::pathguard::share_form;
 
 pub const RECOVERY_MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub const RECOVERY_MAX_RECORDS: usize = 20;
@@ -419,9 +421,9 @@ impl RecoveryStore {
         self.active.lock().expect("recovery active set")
     }
 
-    /// The per-project record folder.
+    /// The per-project record folder, one for a mapped drive's spelling of the project and its share's.
     pub fn store_path(&self, root: &Path) -> PathBuf {
-        let key = hex_digest(lexical(root).to_string_lossy().as_bytes());
+        let key = hex_digest(share_form(&lexical(root)).to_string_lossy().as_bytes());
         self.base.join(key)
     }
 
@@ -1014,7 +1016,7 @@ impl RecoveryStore {
 
     fn overview(&self, root: &Path) -> WsResult<Response> {
         let records = self.list(root)?;
-        let root_available = fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) && canonical(root).is_ok_and(|r| comparable(&r) == comparable(root));
+        let root_available = fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) && canonical_as_named(root).is_ok_and(|r| comparable(&r) == comparable(root));
         let resolved = records.iter().filter(|r| matches!(r.phase, Phase::Completed | Phase::Recovered | Phase::Retired)).count();
         Ok(Response {
             storage: Some(Storage {

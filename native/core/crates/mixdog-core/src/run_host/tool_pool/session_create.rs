@@ -129,9 +129,9 @@ fn task_worktree_failure(error: &CreateFailure) -> String {
     format!("session: {}: {}{size}", error.code.as_deref().unwrap_or_default(), error.message)
 }
 
-/// `pathKey`: case-insensitive on Windows, trailing separators dropped.
+/// `pathKey`: case-insensitive on Windows, trailing separators dropped; a mapped drive's is its share's.
 fn path_key(path: &str) -> String {
-    let path = path.replace('\\', "/");
+    let path = mixdog_workspace::pathguard::share_form(std::path::Path::new(path)).to_string_lossy().replace('\\', "/");
     let path = path.trim_end_matches('/');
     if cfg!(windows) { path.to_lowercase() } else { path.to_owned() }
 }
@@ -691,11 +691,8 @@ impl CreateHost for DirectoryCreate {
         let cancel = mixdog_rt::CancellationToken::new();
         let job = mixdog_rt::LaneToken::submit(self.io, &cancel, move |lane| {
             let metadata = mixdog_statefile::metadata(lane, &path).ok()?;
-            #[allow(clippy::disallowed_methods, reason = "runs as an interactive-lane job")]
-            let real = metadata.is_dir().then(|| std::fs::canonicalize(&path).ok()).flatten()?;
-            let real = real.to_string_lossy().into_owned();
-            // `realpathSync` names a local drive without the verbatim prefix.
-            Some(real.strip_prefix(r"\\?\").filter(|rest| !rest.starts_with("UNC")).map(str::to_owned).unwrap_or(real))
+            let real = metadata.is_dir().then(|| mixdog_workspace::pathguard::canonical_as_named(&path).ok()).flatten()?;
+            Some(real.to_string_lossy().into_owned())
         });
         job.ok()?.await.ok().flatten()
     }

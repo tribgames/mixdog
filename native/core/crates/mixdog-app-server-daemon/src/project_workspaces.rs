@@ -17,10 +17,12 @@ use mixdog_rt::CancellationToken;
 use mixdog_scm::locks::path_key;
 use mixdog_scm::repo::on_lane;
 use mixdog_scm::worktree::manager::Worktrees;
+use mixdog_workspace::pathguard::share_form;
 
-/// `key` is `base` or below it (keys are separator-normalised, case-folded on Windows).
-fn within(key: &str, base: &str) -> bool {
-    key == base || key.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
+/// `path` is `base` or below it (separator-normalised, case-folded on Windows, a mapped drive as its share).
+fn within(path: &str, base: &str) -> bool {
+    let key = |path: &str| path_key(&share_form(Path::new(path)));
+    key(path).strip_prefix(&key(base)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 pub struct SessionProjectWorkspaces {
@@ -39,13 +41,12 @@ impl SessionProjectWorkspaces {
         let path = self.projects.canonical_directory(requested).await.ok()?;
         let registry = self.worktrees.registry().clone();
         let records = on_lane(self.worktrees.scm().lane, &CancellationToken::new(), move || registry.read()).await.ok()?.ok()?;
-        let key = path_key(Path::new(&path));
-        let entry = records.into_values().find(|record| within(&key, &path_key(Path::new(&record.path))))?;
+        let entry = records.into_values().find(|record| within(&path, &record.path))?;
         if entry.state != "ready" {
             return None;
         }
         let entry_path = self.projects.canonical_directory(&entry.path).await.ok()?;
-        if !within(&key, &path_key(Path::new(&entry_path))) {
+        if !within(&path, &entry_path) {
             return None;
         }
         let project = self.projects.registered(&entry.project_path).await.ok()?;

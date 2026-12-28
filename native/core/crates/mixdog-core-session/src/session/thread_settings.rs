@@ -106,7 +106,7 @@ pub trait ProjectFolders: Send + Sync {
     async fn projects(&self) -> Result<Vec<String>, String>;
     /// `registeredProject(path)`: the registered Project's path, or the rejection's text.
     async fn registered(&self, path: &str) -> Result<String, String>;
-    /// `canonicalDirectory(path)`: its real path, which must be a folder.
+    /// `canonicalDirectory(path)`: its real path (on the mapped drive it is named by), which must be a folder.
     async fn canonical_directory(&self, path: &str) -> Result<String, String>;
     /// `taskWorkspace()`: the folder of sessions in no Project, created when missing.
     async fn task_workspace(&self) -> Result<String, String>;
@@ -266,7 +266,7 @@ impl ProjectFolders for WorkspaceFolders {
     async fn canonical_directory(&self, path: &str) -> Result<String, String> {
         let path = std::path::PathBuf::from(path);
         let job = move |lane: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>| {
-            let real = mixdog_workspace::pathguard::canonical(&path).map_err(|error| error.to_string())?;
+            let real = mixdog_workspace::pathguard::canonical_as_named(&path).map_err(|error| error.to_string())?;
             match mixdog_statefile::metadata(lane, &real) {
                 Ok(meta) if meta.is_dir() => Ok(text_of(&real)),
                 Ok(_) => Err("Session workspace is not a directory.".to_owned()),
@@ -412,9 +412,10 @@ pub fn has_conversation_messages(messages: &[Value]) -> bool {
 }
 
 /// `projectIdentity`: separators unified, trailing slash and surrounding whitespace dropped,
-/// case folded.
+/// case folded; a mapped drive's folder is its share's.
 pub fn project_identity(path: Option<&str>) -> String {
-    let trimmed = mixdog_js::js_trim(path.unwrap_or_default());
+    let shared = mixdog_workspace::pathguard::share_form(std::path::Path::new(mixdog_js::js_trim(path.unwrap_or_default())));
+    let trimmed = shared.to_string_lossy();
     let mut unified = String::with_capacity(trimmed.len());
     for ch in trimmed.chars() {
         let ch = if ch == '\\' { '/' } else { ch };

@@ -3,6 +3,7 @@
 
 use mixdog_protocol::RemovalRemnant;
 use mixdog_scm::worktree::branches::CheckoutRequest;
+use mixdog_workspace::pathguard;
 
 use super::*;
 
@@ -298,7 +299,12 @@ impl Inner {
             return Err(ScmFailure::Cancelled);
         }
         let subdir = project_subdir_of(&text(&project.top_level), &text(&project.project_path));
-        let cwd = checkout_folder(&resolved.path, &subdir);
+        let mut cwd = checkout_folder(&resolved.path, &subdir);
+        // The checkout's real path is the share's where the session works on a drive mapped to it.
+        if pathguard::on_share(cwd.as_ref()) {
+            let named = entry.as_ref().map_or(&project_path, |entry| &entry.path);
+            cwd = if cwd == text(&project.project_path) { project_path.clone() } else { text(&pathguard::on_drive_of(named.as_ref(), cwd.as_ref())) };
+        }
         if !self.ops.exists(&cwd, cancel).await? {
             return Err(errors::missing(None, None, Some(cwd)));
         }

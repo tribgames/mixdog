@@ -26,6 +26,7 @@ use crate::nodeerr::AtPath;
 use crate::pathguard::comparable;
 use crate::pathguard::lexical;
 use crate::pathguard::resolve;
+use crate::pathguard::share_form;
 
 /// `MAX_SELECTED_FILE_GRANTS`.
 pub const MAX_DESKTOP_GRANTS: usize = 100;
@@ -210,12 +211,13 @@ fn dir_name(path: &Path) -> PathBuf {
 }
 
 /// `owningProject`: the deepest registered project that contains the file, with the file's path in it (`/` separated); none when
-/// it lies outside every project.
+/// it lies outside every project. A mapped drive and its share name one folder.
 fn owning_project<'a>(projects: &'a [PathBuf], file: &Path) -> Option<(&'a PathBuf, String)> {
+    let file = &share_form(file);
     let comparable_file = comparable(file);
     let (project, root) = projects
         .iter()
-        .map(|project| (project, lexical(project)))
+        .map(|project| (project, share_form(&lexical(project))))
         .filter(|(_, root)| comparable_file.starts_with(comparable(root)))
         .max_by_key(|(_, root)| root.as_os_str().len())?;
     let skip = root.components().count();

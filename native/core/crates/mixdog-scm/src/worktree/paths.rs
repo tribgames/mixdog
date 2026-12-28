@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::RwLock;
 
 use mixdog_workspace::pathguard::canonical_path;
+use mixdog_workspace::pathguard::share_form;
 
 use crate::locks::path_key;
 
@@ -31,9 +32,9 @@ pub fn learn(path: &Path) {
     }
 }
 
-/// The one key of a folder, however it is spelled.
+/// The one key of a folder, however it is spelled: a mapped drive's is its share's.
 pub fn folder_key(path: &str) -> String {
-    through_links(path_key(Path::new(path)))
+    through_links(path_key(&share_form(Path::new(path))))
 }
 
 pub fn same_path(left: &str, right: &str) -> bool {

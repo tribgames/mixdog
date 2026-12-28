@@ -102,6 +102,120 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
     path
 }
 
+/// The share in what Windows says a drive letter stands for: `\Device\<redirector>\;P:<logon>\server\share` for a mapped drive,
+/// `\??\UNC\server\share` for a folder `subst` put on a letter. A local volume has none.
+#[cfg(any(windows, test))]
+fn share_of_device(device: &str) -> Option<String> {
+    if let Some(share) = device.strip_prefix(r"\??\UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    // The redirector's own parts (`;P:<logon>`) stand between its name and the server.
+    let (_, mut share) = device.strip_prefix(r"\Device\")?.split_once('\\').filter(|(_, rest)| rest.starts_with(';'))?;
+    while share.starts_with(';') {
+        share = share.split_once('\\')?.1;
+    }
+    Some(format!(r"\\{share}"))
+}
+
+/// A test's mapped drive: no real one is made.
+#[cfg(any(test, feature = "test-support"))]
+pub static TEST_DRIVE: std::sync::OnceLock<(u8, &'static str)> = std::sync::OnceLock::new();
+
+/// The share the drive `letter` is mapped to. It is read from this machine's own tables, never from the server, so one that is
+/// off holds nothing up; a drive Windows remembers but could not connect is still known by its share.
+#[cfg(windows)]
+fn mapped_share(letter: u8) -> Option<String> {
+    use windows_sys::Win32::Foundation::{ERROR_CONNECTION_UNAVAIL, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::WNet::WNetGetConnectionW;
+    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some((_, share)) = TEST_DRIVE.get().filter(|(drive, _)| *drive == letter) {
+        return Some((*share).to_owned());
+    }
+    let name = [u16::from(letter), u16::from(b':'), 0];
+    let mut text = [0u16; 2048];
+    let read = |text: &[u16]| String::from_utf16_lossy(text.split(|unit| *unit == 0).next().unwrap_or_default());
+    // SAFETY: `name` is NUL-terminated and `text` is writable for the length given.
+    if unsafe { QueryDosDeviceW(name.as_ptr(), text.as_mut_ptr(), text.len() as u32) } != 0 {
+        return share_of_device(&read(&text));
+    }
+    text[0] = 0;
+    let mut length = text.len() as u32;
+    // SAFETY: as above.
+    let answer = unsafe { WNetGetConnectionW(name.as_ptr(), text.as_mut_ptr(), &mut length) };
+    Some(read(&text)).filter(|share| matches!(answer, NO_ERROR | ERROR_CONNECTION_UNAVAIL) && share.starts_with(r"\\"))
+}
+
+/// The drive letter an absolute `path` starts with.
+#[cfg(windows)]
+fn drive_of(path: &Path) -> Option<u8> {
+    match path.components().next()? {
+        Component::Prefix(prefix) if path.has_root() => match prefix.kind() {
+            std::path::Prefix::Disk(letter) => Some(letter.to_ascii_uppercase()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `path` with a mapped drive spelled as its share: the form in which the drive's spelling of a folder and the share's are one.
+/// Any other path is itself. Nothing on the network is asked.
+pub fn share_form(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(share) = drive_of(path).and_then(mapped_share) {
+        return Path::new(&share).join(path.components().skip(2).collect::<PathBuf>());
+    }
+    path.to_path_buf()
+}
+
+/// Whether `path` lies on a share, by its own spelling or by the drive mapped to it.
+pub fn on_share(path: &Path) -> bool {
+    matches!(share_form(path).components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::UNC(..)))
+}
+
+/// [`canonical`], but a folder reached through a mapped drive keeps the drive, where the OS answers the share: cmd.exe takes no
+/// share as its working folder.
+pub fn canonical_as_named(path: &Path) -> io::Result<PathBuf> {
+    let real = canonical(path)?;
+    #[cfg(windows)]
+    if on_share(&real) {
+        // The drive it is named by; for a link's path, the one the link leads to.
+        let spelled = on_drive_of(path, &real);
+        if spelled != real {
+            return Ok(spelled);
+        }
+        let Ok(named) = node_realpath(path) else { return Ok(real) };
+        let spelled = on_drive_of(&named, &real);
+        // A DFS share's real path can lie on another server: the drive's own path is kept where it leads there. A link that leads
+        // out of the folder the drive is mapped to has no path on the drive.
+        if spelled == real && drive_of(&named).is_some() && canonical(&named).is_ok_and(|led| comparable(&led) == comparable(&real)) {
+            return Ok(named);
+        }
+        return Ok(spelled);
+    }
+    Ok(real)
+}
+
+/// `real` spelled on the mapped drive `named` lies on, where it is on that drive's share; else `real` itself.
+pub fn on_drive_of(named: &Path, real: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(letter) = drive_of(named)
+        && let Some(spelled) = mapped_share(letter).and_then(|share| on_drive(letter, Path::new(&share), real))
+    {
+        return spelled;
+    }
+    #[cfg(not(windows))]
+    let _ = named;
+    real.to_path_buf()
+}
+
+/// `real`, which lies on `share`, spelled on the drive `letter` mapped to it.
+#[cfg(windows)]
+fn on_drive(letter: u8, share: &Path, real: &Path) -> Option<PathBuf> {
+    let below = || real.components().skip(share.components().count()).collect::<PathBuf>();
+    is_within(share, real).then(|| PathBuf::from(format!(r"{}:\", char::from(letter))).join(below()))
+}
+
 /// The canonical form of `path` through its nearest existing ancestor.
 pub fn canonical_through_existing(path: &Path) -> io::Result<PathBuf> {
     let mut existing = path.to_path_buf();
@@ -280,6 +394,44 @@ mod tests {
         std::os::windows::fs::symlink_dir("nowhere", root.join("a").join("dangling")).unwrap();
         let err = node_realpath(&root.join("a").join("dangling")).unwrap_err();
         assert_eq!((err.syscall, err.at), ("stat", root.join("a").join("dangling")));
+    }
+
+    /// A drive letter's device names a share only for a mapped drive and for a share `subst` put on it.
+    #[test]
+    fn the_share_of_a_drive_is_read_from_its_device() {
+        for (device, share) in [
+            (r"\Device\LanmanRedirector\;P:000000000004a5f2\NAS\share", Some(r"\\NAS\share")),
+            (r"\Device\WebDavRedirector\;W:0\host@SSL\DavWWWRoot\docs", Some(r"\\host@SSL\DavWWWRoot\docs")),
+            (r"\??\UNC\NAS\share\team", Some(r"\\NAS\share\team")),
+            (r"\Device\Mup\;LanmanRedirector\;P:0\NAS\share", Some(r"\\NAS\share")),
+            (r"\Device\HarddiskVolume3", None),
+            (r"\??\C:\work", None),
+            (r"\??\C:\work\;P:0\NAS\share", None),
+        ] {
+            assert_eq!(share_of_device(device).as_deref(), share, "{device}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_mapped_drive_and_its_share_spell_one_folder() {
+        TEST_DRIVE.set((b'P', r"\\NAS\share")).unwrap();
+        assert_eq!(share_form(Path::new(r"p:\my-project\src")), Path::new(r"\\NAS\share\my-project\src"));
+        assert_eq!(share_form(Path::new(r"P:\")), Path::new(r"\\NAS\share"));
+        for own in [r"\\NAS\share\my-project", r"C:\my-project", r"P:relative", r"relative"] {
+            assert_eq!(share_form(Path::new(own)).as_os_str(), own);
+        }
+        let share = Path::new(r"\\NAS\share");
+        assert_eq!(on_drive(b'P', share, Path::new(r"\\nas\Share\My-Project")).unwrap().as_os_str(), r"P:\My-Project");
+        assert_eq!(on_drive(b'P', share, share).unwrap().as_os_str(), r"P:\");
+        assert_eq!(on_drive(b'P', share, Path::new(r"\\NAS\shared\x")), None);
+        assert_eq!(on_drive_of(Path::new(r"P:\a"), Path::new(r"\\NAS\share\b")).as_os_str(), r"P:\b");
+        for (named, real) in [(r"P:\a", r"\\NAS\other\b"), (r"\\NAS\share\a", r"\\NAS\share\b"), (r"P:\a", r"C:\b")] {
+            assert_eq!(on_drive_of(Path::new(named), Path::new(real)).as_os_str(), real);
+        }
+        // A local folder is spelled as the OS spells it, whatever it is named by.
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(canonical_as_named(dir.path()).unwrap().as_os_str(), canonical(dir.path()).unwrap().as_os_str());
     }
 
     #[test]

@@ -5677,6 +5677,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         .map_err(ComposeError::AlreadyBound)?;
     let thread_list =
         Arc::new(mixdog_core_session::session::thread_list::ThreadListService::new(catalog_handle.clone(), list_overlay.clone(), room_rows, agents.clone()));
+    thread_list.projects(Arc::new(mixdog_core_session::session::thread_settings::WorkspaceFolders::new(workspace.clone(), session_lanes())));
     thread_list.fence(store_threads.clone()); // a list is never older than a write whose reply or notification has gone out
     late_list_catalog.bind(thread_list.clone()).map_err(|_| ComposeError::AlreadyBound("session list catalog"))?;
     // A session counts as seen when a published catalog lists it (Node's seenSessions); the downloads of one that leaves the catalog end in the
@@ -5751,6 +5752,15 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let rows_published: Arc<dyn mixdog_core_session::session::thread_edges::RowsPublished> =
         Arc::new(mixdog_core_session::session::thread_edges::IndexRowsPublished { fence: store_threads.clone(), edges: room_publication.edges });
     late_room_summaries.bind(room_summaries.clone()).map_err(|_| ComposeError::AlreadyBound("room summaries"))?;
+    // A Project registered anew under a mapped drive: its conversations' rows go out again, naming it by that path.
+    workspace.catalog().on_respelled(Arc::new({
+        let summaries = Arc::downgrade(&room_summaries);
+        move |project: &str| {
+            let Some(summaries) = summaries.upgrade() else { return };
+            let project = project.to_owned();
+            drop(mixdog_rt::spawn("respelled-project-rows", mixdog_rt::TaskClass::Work, async move { summaries.publish_project(&project).await }));
+        }
+    }));
     room_approvals.bind_summaries(room_summaries.clone()).map_err(|_| ComposeError::AlreadyBound("room approvals summaries"))?;
     // The rooms' first load (`agent-rooms.ts:353-362` `ready`), which every room call, a member forgotten and a member's relay await first: the rooms
     // are hosted and members whose definition is proven deleted leave (`pruneDeleted`). A failed one is forgotten; the next caller loads again.
