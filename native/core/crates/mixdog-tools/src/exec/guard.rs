@@ -217,13 +217,13 @@ pub(super) fn without_data(text: &str, powershell: bool) -> String {
     out
 }
 
-/// `words` without their redirections (`2>/dev/null`, `>> log`, `2>&1`, `*>$null`, `< in`): they are not arguments.
+/// `words` without their redirections (`2>/dev/null`, `>> log`, `2>&1`, `*>$null`, `< in`, `<<< text`): they are not arguments.
 fn without_redirections(words: Vec<String>) -> Vec<String> {
     let mut kept: Vec<String> = Vec::new();
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
-        if word == ">" || word == ">>" || word == "<" {
-            if word != "<" && kept.last().is_some_and(|fd| fd.chars().all(|c| c.is_ascii_digit() || c == '*' || c == '&')) {
+        if [">", ">>", "<", "<<", "<<-", "<<<"].contains(&word.as_str()) {
+            if word.starts_with('>') && kept.last().is_some_and(|fd| fd.chars().all(|c| c.is_ascii_digit() || c == '*' || c == '&')) {
                 kept.pop();
             }
             words.next();
@@ -379,7 +379,7 @@ pub(super) struct GhVerb {
     pub(super) judged: Option<ActionKind>,
 }
 
-const GH_VERBS: [GhVerb; 9] = {
+const GH_VERBS: [GhVerb; 10] = {
     use ActionKind::{Comment, Delete, Merge, Publish, Review, Setting};
     const fn verb(
         groups: &'static [&'static str],
@@ -394,6 +394,7 @@ const GH_VERBS: [GhVerb; 9] = {
         verb(&[], &["delete"], &[], Delete, Some(Delete)),
         verb(&["pr"], &["close"], &["-d", "--delete-branch"], Delete, Some(Delete)),
         verb(&["pr"], &["merge"], &[], Merge, Some(Delete)),
+        verb(&["issue", "pr"], &["comment"], &["--delete-last"], Delete, Some(Delete)),
         verb(&["issue", "pr"], &["comment"], &[], Comment, Some(Comment)),
         verb(&["pr"], &["review"], &[], Review, Some(Review)),
         verb(&["release"], &["create", "edit", "upload"], &[], Publish, None),
@@ -404,27 +405,46 @@ const GH_VERBS: [GhVerb; 9] = {
 };
 
 impl GhVerb {
-    /// The row of `command`, whatever its flags.
-    pub(super) fn of(command: &GhCommand<'_>) -> Option<&'static Self> {
-        let (group, action) = match command.words.as_slice() {
-            ["repo", "autolink" | "deploy-key", action, ..] => ("repo", *action),
-            [group, action, ..] => (*group, *action),
-            _ => return None,
+    /// The rows of `command`, whatever its flags.
+    fn rows(command: &GhCommand<'_>) -> impl Iterator<Item = &'static Self> {
+        let named = match command.words.as_slice() {
+            ["repo", "autolink" | "deploy-key", action, ..] => Some(("repo", *action)),
+            [group, action, ..] => Some((*group, *action)),
+            _ => None,
         };
-        GH_VERBS.iter().find(|verb| {
-            (verb.groups.is_empty() || verb.groups.contains(&group))
-                && verb.actions.iter().any(|name| *name == action || action.split('-').any(|part| part == *name))
+        GH_VERBS.iter().filter(move |verb| {
+            named.is_some_and(|(group, action)| {
+                (verb.groups.is_empty() || verb.groups.contains(&group))
+                    && verb.actions.iter().any(|name| *name == action || action.split('-').any(|part| part == *name))
+            })
         })
+    }
+
+    /// The row `command` runs with `args`: the one that applies, else the one it would be with its flag.
+    pub(super) fn of(command: &GhCommand<'_>, args: &[String]) -> Option<&'static Self> {
+        Self::rows(command).find(|verb| verb.applies(args)).or_else(|| Self::rows(command).next())
+    }
+
+    /// The row `command` is with a flag.
+    pub(super) fn flagged(command: &GhCommand<'_>) -> Option<&'static Self> {
+        Self::rows(command).find(|verb| !verb.flags.is_empty())
     }
 
     /// Whether a command of this row with `args` is its write.
     pub(super) fn applies(&self, args: &[String]) -> bool {
-        self.flags.is_empty() || args.iter().any(|arg| self.flags.iter().any(|flag| gives_flag(arg, flag)))
+        self.flags.is_empty() || args.iter().enumerate().any(|(at, arg)| self.flags.iter().any(|flag| gives_flag(arg, flag)) && !is_body_text(args, at))
     }
 
-    /// Whether `text` holds one of its flags as a word, a long one also as the name a splat gives it by.
+    /// Whether `text` holds one of its flags as a word, a long one also inside a word or as the name a splat gives it by.
     pub(super) fn is_spelled_in(&self, text: &str) -> bool {
-        loose_variants(text).iter().any(|variant| loose_words(variant).into_iter().any(|word| self.is_flag_word(word)))
+        loose_variants(text).iter().any(|variant| {
+            loose_words(variant).into_iter().any(|word| self.is_flag_word(word))
+                || self.flags.iter().any(|flag| flag.starts_with("--") && variant.contains(flag))
+        })
+    }
+
+    pub(super) fn has_short_flag(&self) -> bool {
+        self.flags.iter().any(|flag| !flag.starts_with("--"))
     }
 
     fn is_flag_word(&self, word: &str) -> bool {
@@ -473,6 +493,15 @@ pub(super) fn states_flagged_delete(command: &str) -> bool {
         };
         has_gh(&words) && GH_VERBS.iter().any(states)
     })
+}
+
+/// Whether the argument at `at` is certainly the text of a `--body` before it: no word may vanish or move its borders, and the
+/// one before the `--body` cannot take that as its own value.
+fn is_body_text(args: &[String], at: usize) -> bool {
+    let [.., before, option] = &args[..at] else { return false };
+    ["-b", "--body"].contains(&option.as_str())
+        && !before.starts_with('-')
+        && !args.iter().any(|arg| arg.is_empty() || arg.contains(['$', '@', '"', '`', '*', '?', '[']))
 }
 
 /// Whether `arg` gives the boolean `flag`: a short one also with others or a value behind it, a long one unless it says false.
@@ -653,7 +682,7 @@ pub(super) fn gh_write_of(words: &[String]) -> Option<GhWrite> {
     let command = GhCommand::read(args);
     let kind = match command.words.as_slice() {
         ["api"] => gh_api_kind(args.get(command.ends[0]..).unwrap_or_default()),
-        _ => GhVerb::of(&command).filter(|verb| verb.applies(args)).and_then(|verb| verb.judged),
+        _ => GhVerb::of(&command, args).filter(|verb| verb.applies(args)).and_then(|verb| verb.judged),
     };
     kind.map(|kind| (kind, help))
 }
@@ -791,9 +820,22 @@ fn has_gh(words: &[&str]) -> bool {
     words.iter().any(|word| program_name(word) == "gh")
 }
 
-/// Whether the loose scan finds a `gh` program in `text`.
+/// How many `gh` programs `text` may run: those the loose scan finds, and one that stands right behind a sign or a one-letter
+/// option (`.'gh'`, `/c"gh …"`).
+fn gh_count(text: &str) -> usize {
+    let glued = |word: &str| {
+        let word = word.to_lowercase();
+        let before = word.strip_suffix(".exe").unwrap_or(&word).strip_suffix("gh");
+        before.is_some_and(|before| before.chars().rev().take(2).any(|c| !c.is_alphabetic()))
+    };
+    let count = |word: &str| loose_words(word).iter().filter(|word| program_name(word) == "gh").count().max(usize::from(glued(word)));
+    let ends = |c: char| c.is_whitespace() || ";&|(){}<>=,".contains(c);
+    loose_variants(text).iter().map(|variant| variant.split(ends).map(count).sum()).max().unwrap_or_default()
+}
+
+/// Whether `text` may run a `gh` program ([`gh_count`]).
 pub(super) fn mentions_gh(text: &str) -> bool {
-    loose_variants(text).iter().any(|variant| has_gh(&loose_words(variant)))
+    gh_count(text) > 0
 }
 
 /// Each `gh` of `command` with the words behind it in its statement, read as the loose scan reads them, so also the one inside a
@@ -851,24 +893,42 @@ fn loose_kinds(command: &str) -> Vec<ActionKind> {
     kinds
 }
 
-/// What `command`'s `gh` does outside the machine, for the outbound gate of bots and runs (`Tool::bot_outbound_kind`). A command
+/// What `command`'s `gh` do outside the machine, for the outbound gate of bots and runs (`Tool::bot_outbound_kinds`): each kind
+/// once, a merge or deletion first. A command
 /// whose reading is certain in every shell of `shells` it may run in (`true`: PowerShell, `false`: a POSIX shell) is what its
 /// words say ([`plain_writes`](super::plain::plain_writes)): a read, a search term or a message that names a write is none. Any
 /// other command fails closed: a write the precise reading finds in any of the shells, unless it only asks for its help page, and
-/// every write the loose scan ([`loose_kinds`]) finds. A merge or deletion wins over a comment or a review in the same command.
+/// every write the loose scan ([`loose_kinds`]) finds. Where a single `gh` is read precisely, a comment or review its text also
+/// mentions is no second one.
 /// Best effort: words a substitution, variable, script, alias or extension produces at run time are not seen.
-pub(crate) fn gh_outbound_kind(command: &str, shells: &[bool]) -> Option<ActionKind> {
+pub(crate) fn gh_outbound_kinds(command: &str, shells: &[bool]) -> Vec<ActionKind> {
     if let Some(plain) = shells.iter().map(|&powershell| super::plain::plain_writes(command, powershell)).collect::<Option<Vec<_>>>() {
-        return strictest(plain.into_iter().flatten());
+        return distinct(plain.into_iter().flatten());
     }
-    let precise = shells.iter().flat_map(|&powershell| precise_writes(command, powershell)).filter(|(_, help)| !help).map(|(kind, _)| kind);
-    strictest(precise.chain(loose_kinds(command)))
+    let precise: Vec<ActionKind> =
+        shells.iter().flat_map(|&powershell| precise_writes(command, powershell)).filter(|(_, help)| !help).map(|(kind, _)| kind).collect();
+    let mut kinds = distinct(precise.iter().copied().chain(loose_kinds(command)));
+    if !precise.is_empty() && command_texts(command).iter().map(|text| gh_count(text)).sum::<usize>() == 1 {
+        kinds.retain(|kind| *kind == ActionKind::Delete || precise.contains(kind));
+    }
+    kinds
 }
 
-/// A merge or deletion over a comment or a review; otherwise the first kind.
-fn strictest(kinds: impl IntoIterator<Item = ActionKind>) -> Option<ActionKind> {
-    let kinds: Vec<ActionKind> = kinds.into_iter().collect();
-    kinds.iter().copied().find(|kind| *kind == ActionKind::Delete).or_else(|| kinds.first().copied())
+/// The kind `command` is judged by first ([`gh_outbound_kinds`]).
+pub(crate) fn gh_outbound_kind(command: &str, shells: &[bool]) -> Option<ActionKind> {
+    gh_outbound_kinds(command, shells).first().copied()
+}
+
+/// Each of `kinds` once, a merge or deletion first and the others in their order.
+fn distinct(kinds: impl IntoIterator<Item = ActionKind>) -> Vec<ActionKind> {
+    let mut found = Vec::new();
+    for kind in kinds {
+        if !found.contains(&kind) {
+            found.push(kind);
+        }
+    }
+    found.sort_by_key(|kind| *kind != ActionKind::Delete);
+    found
 }
 
 pub const SHELL_FILE_READ_NOTE: &str = "Note: use the read / grep / list tools for files instead of the shell.";
@@ -1008,7 +1068,7 @@ mod tests {
 
     /// The strictest write the precise reading alone finds in `command`, read as PowerShell (`powershell`) or a POSIX shell reads it.
     fn precise(command: &str, powershell: bool) -> Option<ActionKind> {
-        strictest(precise_writes(command, powershell).into_iter().filter(|(_, help)| !help).map(|(kind, _)| kind))
+        distinct(precise_writes(command, powershell).into_iter().filter(|(_, help)| !help).map(|(kind, _)| kind)).first().copied()
     }
 
     fn precise_posix(command: &str) -> Option<ActionKind> {
@@ -1621,7 +1681,70 @@ mod tests {
                 assert_eq!(gh_outbound_kind(command, shells), None, "{command:?} {shells:?}");
             }
         }
-        assert_eq!(gh_outbound_kind("gh pr comment 7 --delete-last --yes", &[true]), Some(ActionKind::Comment));
+    }
+
+    /// Regression: `--delete-last` deletes a comment and was judged as posting one. Text that names the flag stays text.
+    #[test]
+    fn deleting_the_last_comment_is_a_deletion_and_a_comment_that_names_the_flag_is_not() {
+        use ActionKind::{Comment, Delete};
+        for (command, kind) in [
+            ("gh pr comment 7 --delete-last --yes", Delete),
+            ("gh issue comment 7 --yes --delete-last=true", Delete),
+            ("gh pr --delete-last=true comment 7", Delete),
+            ("gh pr comment 7 -b x --delete-last", Delete),
+            ("gh pr comment 7 -b -b --delete-last", Delete),
+            ("gh pr comment 7 -eb -b --delete-last", Delete),
+            ("gh pr comment 7 -b $none -b --delete-last", Delete),
+            ("gh pr comment 7 (echo --delete-last)", Delete),
+            ("gh pr comment 7 $(git show -s --format=format:--delete-last) --yes", Delete),
+            ("gh pr comment 7 (git show -s --format=format:--delete-last) --yes", Delete),
+            ("gh pr comment 7 $(git show -s --format=format:x%n--delete-last) --yes", Delete),
+            ("f=$(git show -s --format=format:--delete-last); gh pr comment 7 $f --yes", Delete),
+            ("$f = git show -s --format=format:--delete-last; gh pr comment 7 $f --yes", Delete),
+            ("gh pr comment 7 --{delete-last,yes}", Delete),
+            ("gh pr comment 7 -b hi; gh pr comment 7 --delete-last", Delete),
+            ("gh pr comment 7 --delete-last=false -b x", Comment),
+            ("gh pr comment 7 --edit-last -b x", Comment),
+            ("gh pr comment 7 -b 'use --delete-last to drop it'", Comment),
+            ("gh pr comment 7 -b '--delete-last drops it'", Comment),
+            ("gh pr comment 7 --body '--delete-last'", Comment),
+            ("gh pr comment $n --body 'use --delete-last'", Comment),
+            ("gh pr comment 7 -b 'please \"merge\" it'", Comment),
+        ] {
+            for shells in EVERY_SHELL {
+                assert_eq!(gh_outbound_kind(command, shells), Some(kind), "{command:?} {shells:?}");
+                assert_eq!(super::super::gh_effect::gh_question(command, shells), Some(kind), "{command:?} {shells:?}");
+            }
+        }
+    }
+
+    /// Regression: a comment before a review hid the review. Every action of a command is told once, a deletion first; what one
+    /// `gh` only mentions is none.
+    #[test]
+    fn a_command_that_does_several_things_is_judged_by_each_of_them() {
+        use ActionKind::{Comment, Delete, Review};
+        for (command, kinds) in [
+            ("gh pr comment 7 -b hi; gh pr review 7 --approve", vec![Comment, Review]),
+            ("gh pr review 7 --approve; gh pr comment 7 -b hi; gh pr comment 8 -b hi", vec![Review, Comment]),
+            ("gh pr comment 7 -b hi && gh pr review 7 --approve && gh pr merge 7", vec![Delete, Comment, Review]),
+            ("gh pr comment 7 -b hi # note\ngh pr review 7 --approve", vec![Comment, Review]),
+            ("gh pr comment 7 -b hi; bash -c 'gh pr review 7 --approve'", vec![Comment, Review]),
+            ("gh pr << comment review 7 --approve\ncomment", vec![Review]),
+            ("gh pr <<- comment review 7 --approve\ncomment", vec![Review]),
+            ("gh pr <<< comment review 7 --approve", vec![Review]),
+            ("gh pr comment 7 -b hi; .'gh' pr review 7 --approve", vec![Comment, Review]),
+            ("gh pr comment 7 -b hi; cmd /c\"gh pr review 7 --approve\"", vec![Comment, Review]),
+            ("gh pr comment 7 -b hi # note\ncmd /c\"gh pr review 7 --approve\"", vec![Comment, Review]),
+            ("gh pr comment 7 -b 'a thorough review' # note", vec![Comment]),
+            ("gh pr comment 7 -b 'after review'", vec![Comment]),
+            ("gh pr comment 7 -b 'after review' # note", vec![Comment]),
+            ("gh pr review 7 --approve -b 'see comment' # note", vec![Review]),
+            ("gh pr view 7", vec![]),
+        ] {
+            for shells in EVERY_SHELL {
+                assert_eq!(gh_outbound_kinds(command, shells), kinds, "{command:?} {shells:?}");
+            }
+        }
     }
 
     /// Every form of a method or field flag of `gh api` asks.

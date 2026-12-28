@@ -30,7 +30,7 @@ pub(super) fn effect(words: &[String]) -> Option<ActionKind> {
     if command.words == ["api"] {
         return api_effect(&GhApi::read(&args[command.ends[0]..]));
     }
-    match (GhVerb::of(&command), command.words.as_slice()) {
+    match (GhVerb::of(&command, args), command.words.as_slice()) {
         (Some(verb), _) if verb.applies(args) => Some(verb.asks),
         (None, [group, action, ..]) if command.sure && is_harmless(group, action) => None,
         _ => Some(ActionKind::RemoteWrite),
@@ -120,6 +120,8 @@ mod tests {
             ("gh api -X DELETE repos/o/r/issues/comments/5", Delete),
             ("gh pr close 7 --delete-branch", Delete),
             ("gh pr close 7 -d", Delete),
+            ("gh pr comment 7 --delete-last --yes", Delete),
+            ("bash -c 'gh issue comment 7 --delete-last'", Delete),
             ("gh pr close $n -d", Delete),
             ("gh pr list --json number | ConvertFrom-Json | ForEach-Object { gh pr close $_.number -d }", Delete),
             ("gh pr list --json number --jq '.[].number' | xargs -I{} gh pr close {} -d", Delete),

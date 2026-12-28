@@ -269,12 +269,12 @@ impl Tool for ForeignShellTool {
         &self.spec
     }
 
-    fn bot_outbound_kind(&self, args: &JsonValue) -> Option<ActionKind> {
-        self.shell.outbound_as(args, self.posix, super::guard::gh_outbound_kind)
+    fn bot_outbound_kinds(&self, args: &JsonValue) -> Vec<ActionKind> {
+        self.shell.outbound_as(args, self.posix, super::guard::gh_outbound_kinds).unwrap_or_default()
     }
 
     fn outbound_question(&self, args: &JsonValue) -> Option<ActionKind> {
-        self.shell.outbound_as(args, self.posix, super::gh_effect::gh_question)
+        self.shell.outbound_as(args, self.posix, super::gh_effect::gh_question).flatten()
     }
 
     /// `adaptBash`: only the command is required; the other CLI's own extras (a timeout in its unit) are dropped, but `workdir`
@@ -971,12 +971,12 @@ impl Tool for ShellTool {
 
     /// A GitHub write the command runs with `gh` (a comment, a review, a merge or deletion) is outbound where a bot acts or a run
     /// owns the session; every other command, and any command of an interactive coding session, is not.
-    fn bot_outbound_kind(&self, args: &JsonValue) -> Option<ActionKind> {
-        self.outbound_as(args, false, super::guard::gh_outbound_kind)
+    fn bot_outbound_kinds(&self, args: &JsonValue) -> Vec<ActionKind> {
+        self.outbound_as(args, false, super::guard::gh_outbound_kinds).unwrap_or_default()
     }
 
     fn outbound_question(&self, args: &JsonValue) -> Option<ActionKind> {
-        self.outbound_as(args, false, super::gh_effect::gh_question)
+        self.outbound_as(args, false, super::gh_effect::gh_question).flatten()
     }
 
     /// What the shell refuses is judged as it was sent.
@@ -992,7 +992,7 @@ impl Tool for ShellTool {
 impl ShellTool {
     /// What `read` makes of the command of a call that asks for the POSIX shell when `posix`, read in the shell it runs in. A
     /// POSIX call runs in bash on Windows only when one resolves, which only the call probes, so there both readings count.
-    fn outbound_as(&self, args: &JsonValue, posix: bool, read: fn(&str, &[bool]) -> Option<ActionKind>) -> Option<ActionKind> {
+    fn outbound_as<T>(&self, args: &JsonValue, posix: bool, read: fn(&str, &[bool]) -> T) -> Option<T> {
         let command = args.get("command")?.as_str()?;
         let config = &self.runtime.config;
         let shells: &[bool] = match (config.powershell, posix) {
@@ -1001,7 +1001,7 @@ impl ShellTool {
             (true, true) if config.windows => &[true, false],
             (true, true) => &[false],
         };
-        read(command, shells)
+        Some(read(command, shells))
     }
 
     /// The call, its misuse guards reading the command as POSIX syntax when `posix` and a bash resolves (`requestedShellType`: a call a foreign

@@ -4,7 +4,7 @@
 //! keeps its approval behaviour (D-SESSION), and the only calls that ask by
 //! default are outbound ones. What an outbound call is comes from the tool
 //! itself (`Tool::outbound_kind`, and for a bot's or a run's session alone
-//! `Tool::bot_outbound_kind`, which classifies the shell's `gh` writes); this
+//! `Tool::bot_outbound_kinds`, which classifies the shell's `gh` writes); this
 //! module never looks at a tool name to classify a call.
 //!
 //! * [`ToolPolicy::authorize`] runs `hook → gate → approval → connector`.

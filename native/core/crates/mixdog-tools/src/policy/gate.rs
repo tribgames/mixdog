@@ -14,7 +14,9 @@
 //!
 //! Whether a call is outbound is the tool's own typed answer
 //! (`Tool::outbound_kind`, and where a bot acts or a run owns the session
-//! `Tool::bot_outbound_kind`: [`judged_kind`]), passed in as [`GateCall::kind`].
+//! `Tool::bot_outbound_kinds`: [`judged_kinds`]), passed in as
+//! [`GateCall::kinds`]. A call that does several things runs unasked only where
+//! each of them is allowed; else its card asks about the first that is not.
 
 use mixdog_core_api::domain::approval::ActionKind;
 use mixdog_core_api::domain::tool::Tool;
@@ -92,12 +94,16 @@ pub enum HookAction {
     Rewrite,
 }
 
-/// The kind `tool`'s call with `args` is judged by in the session of `facts`: the tool's own classification, and where a bot
+/// The kinds `tool`'s call with `args` is judged by in the session of `facts`: the tool's own classification, and where a bot
 /// acts or a run owns the session (a schedule, a webhook, a room), the one it makes for those sessions alone
-/// (`Tool::bot_outbound_kind`). An interactive coding session judges a call by the first only, as it always has.
-pub fn judged_kind(facts: &SessionFacts, tool: &dyn Tool, args: &Value) -> Option<ActionKind> {
+/// (`Tool::bot_outbound_kinds`). An interactive coding session judges a call by the first only, as it always has.
+pub fn judged_kinds(facts: &SessionFacts, tool: &dyn Tool, args: &Value) -> Vec<ActionKind> {
     let bot_or_run = facts.acting_bot.is_some() || facts.run.is_some();
-    tool.outbound_kind(args).or_else(|| bot_or_run.then(|| tool.bot_outbound_kind(args)).flatten())
+    match tool.outbound_kind(args) {
+        Some(kind) => vec![kind],
+        None if bot_or_run => tool.bot_outbound_kinds(args),
+        None => Vec::new(),
+    }
 }
 
 pub struct GateCall<'a> {
@@ -106,12 +112,18 @@ pub struct GateCall<'a> {
     /// remembered approval is keyed by.
     pub identity: &'a str,
     pub args: &'a Value,
-    /// `Tool::outbound_kind` of the call as it will run.
-    pub kind: Option<ActionKind>,
-    /// `Tool::outbound_question` of the call: what its card asks, never how it is judged.
+    /// [`judged_kinds`] of the call as it will run: each once, a deletion first.
+    pub kinds: &'a [ActionKind],
+    /// `Tool::outbound_question` of the call: what the card of its deletion asks, never how it is judged.
     pub asks: Option<ActionKind>,
     pub hook: HookAction,
     pub hook_reason: Option<&'a str>,
+}
+
+impl GateCall<'_> {
+    fn first_kind(&self) -> Option<ActionKind> {
+        self.kinds.first().copied()
+    }
 }
 
 pub struct GateCx<'a> {
@@ -253,24 +265,13 @@ async fn allowance_for_hook_ask(cx: &GateCx<'_>, action: &GrantKey) -> Result<Op
     Ok(session_allows(cx, action).then_some(SESSION_REMEMBERED_DECISION))
 }
 
-/// A saved allow for `grant`, or this session's own allowance for it (never an
-/// unattended run's, never a payment or permanent delete's), answers an outbound call.
-async fn answered_by_allowance(
-    cx: &GateCx<'_>,
-    audit: &GateAudit,
-    grant: &GrantKey,
-    known_mode: Option<PermissionMode>,
-) -> Result<Option<GateVerdict>, StoreError> {
-    let mode = match known_mode {
-        Some(mode) => mode,
-        None => cx.store.mode_for(&cx.facts.agent_id, grant, false).await?,
-    };
-    let standing = mode == PermissionMode::Allow;
-    if !standing && !session_allows(cx, grant) {
-        return Ok(None);
+/// The audit decision of the allowance that answers an outbound call for `grant`, stored as `mode`: a saved allow, else this
+/// session's own (never an unattended run's, never a payment or permanent delete's); `None` when none does.
+fn outbound_allowance(cx: &GateCx<'_>, grant: &GrantKey, mode: PermissionMode) -> Option<&'static str> {
+    if grant.rememberable() && mode == PermissionMode::Allow {
+        return Some("remembered");
     }
-    cx.store.record_audit(audit.entry(if standing { "remembered" } else { SESSION_REMEMBERED_DECISION }, "")).await?;
-    Ok(Some(GateVerdict::Run { remembered: true }))
+    session_allows(cx, grant).then_some(SESSION_REMEMBERED_DECISION)
 }
 
 pub async fn decide(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<GateVerdict, StoreError> {
@@ -278,7 +279,7 @@ pub async fn decide(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<GateVerdict,
     let agent = facts.agent_id.as_str();
     let asked = call.hook == HookAction::Ask;
 
-    if facts.run.is_some_and(RunKind::is_granted) && call.kind == Some(ActionKind::Delete) {
+    if facts.run.is_some_and(RunKind::is_granted) && call.kinds.contains(&ActionKind::Delete) {
         cx.store
             .record_audit(AuditEntry {
                 agent_id: agent.to_owned(),
@@ -292,11 +293,51 @@ pub async fn decide(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<GateVerdict,
         return Ok(GateVerdict::Deny { rule: DenyRule::RunForbidden, reason: RUN_FORBIDDEN_REASON });
     }
 
-    let Some(kind) = call.kind.filter(|_| facts.acting_bot.is_some()) else {
+    let Some(first) = call.first_kind().filter(|_| facts.acting_bot.is_some()) else {
         return decide_plain(cx, call).await;
     };
 
-    let mut card = OutboundCard { asks: call.asks, ..OutboundCard::build(call.name, call.args, kind) };
+    let entry = |kind: ActionKind, decision: &str| {
+        let card = OutboundCard::build(call.name, call.args, kind);
+        AuditEntry {
+            agent_id: agent.to_owned(),
+            kind: Card::Outbound.kind().to_owned(),
+            action: GrantKey::Kind(kind).render(),
+            tool: card.tool,
+            target: card.target,
+            decision: decision.to_owned(),
+            ..AuditEntry::default()
+        }
+    };
+    let mut allowed = Vec::new();
+    let mut unanswered = Vec::new();
+    for &kind in call.kinds {
+        let action = GrantKey::Kind(kind);
+        let mode = cx.store.mode_for(agent, &action, false).await?;
+        if mode == PermissionMode::Block {
+            cx.store.record_audit(entry(kind, "blocked")).await?;
+            return Ok(GateVerdict::Deny { rule: DenyRule::Blocked, reason: BLOCKED_ACTION_REASON });
+        }
+        match outbound_allowance(cx, &action, mode) {
+            Some(answered) => allowed.push((kind, answered)),
+            None => unanswered.push(kind),
+        }
+    }
+    // The bot's `ask` mode (and a hook's `ask`) is bypassed; a payment or delete is not.
+    if skips_approval(Some(first), cx.settings) {
+        cx.store.record_audit(entry(first, DEV_ALLOW_ALL_DECISION)).await?;
+        return Ok(GateVerdict::Run { remembered: false });
+    }
+    // A hook's `ask` is about the whole call, never about what is left of it.
+    let Some(kind) = (if asked { Some(first) } else { unanswered.first().copied() }) else {
+        for (kind, answered) in allowed {
+            cx.store.record_audit(entry(kind, answered)).await?;
+        }
+        return Ok(GateVerdict::Run { remembered: true });
+    };
+
+    let asks = call.asks.filter(|_| !kind.rememberable());
+    let mut card = OutboundCard { asks, ..OutboundCard::build(call.name, call.args, kind) };
     let action = GrantKey::Kind(kind);
     // A bot's own outbound card remembers by action category (1.4.5); when a
     // hook also asked, lookup and storage stay per tool (1.5.0).
@@ -313,34 +354,21 @@ pub async fn decide(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<GateVerdict,
     };
     let record = |decision: &str| cx.store.record_audit(audit.entry(decision, ""));
 
-    let stored_mode = cx.store.mode_for(agent, &action, false).await?;
-    if stored_mode == PermissionMode::Block {
-        record("blocked").await?;
-        return Ok(GateVerdict::Deny { rule: DenyRule::Blocked, reason: BLOCKED_ACTION_REASON });
-    }
-    // The bot's `ask` mode (and a hook's `ask`) is bypassed; a payment or delete is not.
-    if skips_approval(Some(kind), cx.settings) {
-        record(DEV_ALLOW_ALL_DECISION).await?;
-        return Ok(GateVerdict::Run { remembered: false });
-    }
-    if let Some(grant) = &grant {
-        if asked {
-            if let Some(answered) = allowance_for_hook_ask(cx, grant).await? {
-                record(answered).await?;
-                // It answers the hook's ask only: not `remembered`, so a connector's
-                // own approval layer still asks its own question.
-                return Ok(GateVerdict::Run { remembered: false });
-            }
-        } else {
-            if let Some(verdict) = answered_by_allowance(cx, &audit, grant, Some(stored_mode)).await? {
-                return Ok(verdict);
-            }
-            // Honour per-tool grants stored by 1.5.0 for calls of that tool.
-            if let Some(tool) = tool_grant_key(call.identity, Some(kind))
-                && let Some(verdict) = answered_by_allowance(cx, &audit, &tool, None).await?
-            {
-                return Ok(verdict);
-            }
+    if asked {
+        if let Some(grant) = &grant
+            && let Some(answered) = allowance_for_hook_ask(cx, grant).await?
+        {
+            record(answered).await?;
+            // It answers the hook's ask only: not `remembered`, so a connector's
+            // own approval layer still asks its own question.
+            return Ok(GateVerdict::Run { remembered: false });
+        }
+    } else if let Some(tool) = tool_grant_key(call.identity, Some(kind)) {
+        // Honour per-tool grants stored by 1.5.0 for calls of that tool.
+        let mode = cx.store.mode_for(agent, &tool, false).await?;
+        if let Some(answered) = outbound_allowance(cx, &tool, mode) {
+            record(answered).await?;
+            return Ok(GateVerdict::Run { remembered: true });
         }
     }
     if let Some(enricher) = cx.enricher {
@@ -365,7 +393,7 @@ async fn decide_plain(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<GateVerdic
         card: Card::HookAsk,
         action: None,
         grant: None,
-        category: call.kind,
+        category: call.first_kind(),
         tool: call.name.to_owned(),
         target: String::new(),
     };
@@ -377,7 +405,7 @@ async fn decide_plain(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<GateVerdic
         cx.store.record_audit(audit.entry(answered, "")).await?;
         return Ok(GateVerdict::Run { remembered: false });
     }
-    let grant_action = tool_grant_key(call.identity, call.kind);
+    let grant_action = tool_grant_key(call.identity, call.first_kind());
     let reason = hook_ask_reason(call);
     let audit = match &grant_action {
         Some(action) => base.with_grant(action),
@@ -385,7 +413,7 @@ async fn decide_plain(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<GateVerdic
     };
     Ok(GateVerdict::Ask(Box::new(AskPlan {
         reason,
-        request: AskRequest::Approval { agent_id: agent.to_owned(), remember: audit.offered(cx.facts.caller()), grant_action, action_kind: call.kind },
+        request: AskRequest::Approval { agent_id: agent.to_owned(), remember: audit.offered(cx.facts.caller()), grant_action, action_kind: call.first_kind() },
         audit,
     })))
 }
@@ -393,12 +421,12 @@ async fn decide_plain(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<GateVerdic
 /// What answers a hook's ask on a call no outbound rule covers without a card: the audit decision, and the grant that
 /// answered it; `None` when a card has to ask.
 async fn hook_ask_answer(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<Option<(&'static str, Option<GrantKey>)>, StoreError> {
-    if skips_approval(call.kind, cx.settings) {
+    if skips_approval(call.first_kind(), cx.settings) {
         return Ok(Some((DEV_ALLOW_ALL_DECISION, None)));
     }
     // Remembered strictly per tool (never a category, never a payment or permanent
     // delete), never per argument.
-    let Some(action) = tool_grant_key(call.identity, call.kind) else { return Ok(None) };
+    let Some(action) = tool_grant_key(call.identity, call.first_kind()) else { return Ok(None) };
     Ok(allowance_for_hook_ask(cx, &action).await?.map(|answered| (answered, Some(action))))
 }
 
@@ -450,9 +478,13 @@ mod tests {
         }
 
         async fn run(&self, facts: &SessionFacts, settings: PolicySettings, name: &str, kind: Option<ActionKind>, hook: HookAction) -> GateVerdict {
+            self.run_all(facts, settings, name, kind.as_slice(), hook).await
+        }
+
+        async fn run_all(&self, facts: &SessionFacts, settings: PolicySettings, name: &str, kinds: &[ActionKind], hook: HookAction) -> GateVerdict {
             let cx = GateCx { facts, settings, store: &self.store, session_grants: &self.grants, enricher: None, mcp_scope: None };
             let args = json!({"action": "issue.comment", "repo": "o/r", "number": 3, "body": "draft"});
-            let call = GateCall { name, identity: name, args: &args, kind, asks: None, hook, hook_reason: None };
+            let call = GateCall { name, identity: name, args: &args, kinds, asks: None, hook, hook_reason: None };
             decide(&cx, &call).await.expect("decide")
         }
 
@@ -502,6 +534,36 @@ mod tests {
         let verdict = f.run(&bot(), PolicySettings::default(), "github", Some(ActionKind::Comment), HookAction::Allow).await;
         assert_eq!(verdict, GateVerdict::Run { remembered: true });
         assert_eq!(f.audit_decisions(), ["blocked", "remembered"]);
+    }
+
+    /// Regression: a permission for comments let a command that comments and reviews pass. Only what covers every action does; the
+    /// card asks about the first that is not covered, a deletion before any other, and a block on any of them denies.
+    #[tokio::test]
+    async fn a_call_of_several_actions_runs_unasked_only_where_each_is_allowed() {
+        use ActionKind::{Comment, Delete, Review};
+        let default = PolicySettings::default();
+        let run = async |f: &Fixture, kinds: &[ActionKind]| f.run_all(&bot(), default, "shell", kinds, HookAction::Allow).await;
+        let f = Fixture::new();
+        assert_eq!(ask(run(&f, &[Comment, Review]).await).audit.category, Some(Comment));
+        assert!(f.grants.grant("mailer", &GrantKey::Kind(Comment), "life"));
+        for kinds in [[Comment, Review], [Review, Comment]] {
+            let plan = ask(run(&f, &kinds).await);
+            assert_eq!(plan.audit.grant, Some(GrantKey::Kind(Review)));
+            let AskRequest::Outbound { card, .. } = plan.request else { panic!("outbound request") };
+            assert_eq!(card.to_json()["category"], "review");
+        }
+        assert_eq!(ask(run(&f, &[Delete, Comment]).await).audit.category, Some(Delete));
+        f.store.set_mode("mailer", &GrantKey::Kind(Review), PermissionMode::Allow);
+        assert_eq!(run(&f, &[Comment, Review]).await, GateVerdict::Run { remembered: true });
+        assert_eq!(f.audit_decisions(), [SESSION_REMEMBERED_DECISION, "remembered"]);
+        f.store.set_mode("mailer", &GrantKey::Kind(Review), PermissionMode::Block);
+        assert!(matches!(run(&f, &[Comment, Review]).await, GateVerdict::Deny { rule: DenyRule::Blocked, .. }));
+        // A 1.5.0 grant of the tool covers all it does but a deletion.
+        let mut table = GrantTable::default();
+        assert!(table.grant("mailer", &GrantKey::tool("shell").expect("key"), ApprovalRemember::Agent, "", 0).is_some());
+        let f = Fixture { store: MemoryGrantStore::with_table(table), grants: SessionGrants::default() };
+        assert_eq!(run(&f, &[Comment, Review]).await, GateVerdict::Run { remembered: true });
+        assert_eq!(ask(run(&f, &[Delete, Comment]).await).audit.category, Some(Delete));
     }
 
     #[tokio::test]
@@ -745,7 +807,7 @@ mod tests {
         let facts = lead();
         let cx = GateCx { facts: &facts, settings: PolicySettings::default(), store: &f.store, session_grants: &f.grants, enricher: None, mcp_scope: None };
         let args = json!({"action": "save_automation"});
-        let call = GateCall { name: "setup", identity: "setup", args: &args, kind: None, asks: None, hook: HookAction::Ask, hook_reason: Some("hook says") };
+        let call = GateCall { name: "setup", identity: "setup", args: &args, kinds: &[], asks: None, hook: HookAction::Ask, hook_reason: Some("hook says") };
         let plan = ask(decide(&cx, &call).await.expect("decide"));
         assert_eq!(plan.reason, AUTOMATION_GRANT_REASON);
     }

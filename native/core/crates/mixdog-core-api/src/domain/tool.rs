@@ -747,13 +747,14 @@ pub trait Tool: Send + Sync {
         None
     }
 
-    /// The action kind this call performs outside the machine where a bot acts or a run owns the session (a schedule, a
-    /// webhook, a room), the only sessions the policy judges it in; an interactive coding session's call stays unclassified.
-    fn bot_outbound_kind(&self, _args: &JsonValue) -> Option<ActionKind> {
-        None
+    /// Every action kind this call performs outside the machine where a bot acts or a run owns the session (a schedule, a
+    /// webhook, a room), each once and a deletion first: the only sessions the policy judges it in; an interactive coding
+    /// session's call stays unclassified.
+    fn bot_outbound_kinds(&self, _args: &JsonValue) -> Vec<ActionKind> {
+        Vec::new()
     }
 
-    /// What the card asks about a call [`Self::bot_outbound_kind`] classified, where that says more than the kind it is judged by.
+    /// What the card asks about a call [`Self::bot_outbound_kinds`] classified, where that says more than the kind it is judged by.
     fn outbound_question(&self, _args: &JsonValue) -> Option<ActionKind> {
         None
     }

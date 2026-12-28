@@ -246,21 +246,41 @@ fn shows_every_flag(stage: &Stage, args: &[Word], powershell: bool) -> bool {
     !stage.open && args.iter().all(|word| word.expands || word.is_literal(powershell))
 }
 
+/// Whether `args` may become other words: one expands, or a bracket gives more of them.
+fn may_grow(stage: &Stage, args: &[Word]) -> bool {
+    stage.open || args.iter().any(|word| word.expands)
+}
+
 /// Whether a word that expands may carry a flag of a [`GhVerb`] row.
 type Carried<'a> = &'a dyn Fn(&GhVerb) -> bool;
 
 /// Whether the text of `stages` around the arguments of the one at `own` spells a flag of `verb` that a variable, a splat or a
-/// pipeline may bring there. An option of a git, `gh` or reader stage is that program's own.
+/// pipeline may bring there. An option of a git, `gh` or reader stage is that program's own where the verb has a short flag it
+/// may share.
 fn carries_flag(stages: &[Stage], own: usize, verb: &GhVerb, powershell: bool) -> bool {
     stages.iter().enumerate().any(|(at, stage)| {
         let words = program_on(stage, powershell);
         let before = &stage.words[..stage.words.len() - words.len()];
         let name = words.first().map(|word| program_name(&word.text)).unwrap_or_default();
         let assigned = before.iter().any(|word| word.text.contains('=')) && at != own;
-        let own_options = !assigned && (name == "git" || name == "gh" || PIPE_READERS.contains(&name.as_str()));
+        let own_options = !assigned && verb.has_short_flag() && (name == "git" || name == "gh" || PIPE_READERS.contains(&name.as_str()));
         let words = if at == own { &[] } else { words };
         before.iter().chain(words.iter().filter(|word| !(own_options && word.text.starts_with('-')))).any(|word| verb.is_spelled_in(&word.text))
     })
+}
+
+/// The row the `gh` of a stage runs with `args`: the flagged one also where a word that may grow brings its flag. `None` where
+/// a flag may be hidden: always for a command that is a write only with it, else where the text spells it.
+fn row(stage: &Stage, args: &[Word], command: &GhCommand<'_>, powershell: bool, carried: Carried<'_>) -> Option<Option<&'static GhVerb>> {
+    let given: Vec<String> = args.iter().map(|word| word.text.clone()).collect();
+    let verb = GhVerb::of(command, &given);
+    let Some(flagged) = GhVerb::flagged(command).filter(|flagged| !flagged.applies(&given)) else { return Some(verb) };
+    let brought = carried(flagged);
+    if brought && may_grow(stage, args) {
+        return Some(Some(flagged));
+    }
+    let spelled = || brought || args.iter().any(|word| flagged.is_spelled_in(&word.text));
+    (shows_every_flag(stage, args, powershell) || verb.is_some_and(|verb| verb.applies(&given)) && !spelled()).then_some(verb)
 }
 
 /// What the `gh` of a stage does with `args`; `None` where that is not certain.
@@ -281,13 +301,10 @@ fn gh_kind(stage: &Stage, words: &[Word], powershell: bool, carried: Carried<'_>
     if !literal(&args[..command.ends[1]]) {
         return None;
     }
-    let Some(verb) = GhVerb::of(&command) else { return (command.sure && is_harmless(group, action)).then_some(None) };
+    let Some(verb) = row(stage, args, &command, powershell, carried)? else { return (command.sure && is_harmless(group, action)).then_some(None) };
     let judged = verb.judged?;
-    if verb.applies(&given) || args.iter().any(|word| word.expands) && carried(verb) {
-        return Some(Some(judged));
-    }
     // Without its flag it is no held write.
-    shows_every_flag(stage, args, powershell).then_some(None)
+    Some((verb.applies(&given) || may_grow(stage, args) && carried(verb)).then_some(judged))
 }
 
 /// What the `gh` of a stage changes ([`effect`]); `None` where its request or its command is not certain.
@@ -295,15 +312,11 @@ fn gh_effect(stage: &Stage, words: &[Word], powershell: bool, carried: Carried<'
     let literal = |words: &[Word]| words.iter().all(|word| word.is_literal(powershell));
     let given: Vec<String> = words.iter().map(|word| word.text.clone()).collect();
     let command = GhCommand::read(&given[1..]);
-    if let Some(verb) = GhVerb::of(&command).filter(|verb| !verb.applies(&given) && words.iter().any(|word| word.expands) && carried(verb)) {
+    let verb = row(stage, &words[1..], &command, powershell, carried)?;
+    if let Some(verb) = verb.filter(|verb| !verb.applies(&given[1..]) && may_grow(stage, words) && carried(verb)) {
         return Some(Some(verb.asks));
     }
-    let certain = if command.words == ["api"] {
-        !stage.open && literal(words)
-    } else {
-        command.ends.get(1).is_some_and(|end| literal(&words[..=*end]))
-            && (GhVerb::of(&command).is_none_or(|verb| verb.applies(&given)) || shows_every_flag(stage, &words[1..], powershell))
-    };
+    let certain = if command.words == ["api"] { !stage.open && literal(words) } else { command.ends.get(1).is_some_and(|end| literal(&words[..=*end])) };
     certain.then(|| effect(&given))
 }
 

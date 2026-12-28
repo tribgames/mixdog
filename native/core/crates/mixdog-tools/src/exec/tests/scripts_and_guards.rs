@@ -85,7 +85,7 @@ async fn the_shell_and_its_foreign_names_classify_a_gh_write_for_the_outbound_ga
     let tools: Vec<Arc<dyn Tool>> = std::iter::once(shell.clone() as Arc<dyn Tool>).chain(ForeignShellTool::of(&shell)).collect();
     for tool in &tools {
         let name = tool.spec().name.clone();
-        let kind = |command: &str| tool.bot_outbound_kind(&serde_json::json!({ "command": command, "cwd": "repo" }));
+        let kind = |command: &str| tool.bot_outbound_kinds(&serde_json::json!({ "command": command, "cwd": "repo" })).first().copied();
         assert_eq!(tool.outbound_kind(&serde_json::json!({ "command": "gh pr merge 7" })), None, "{name}: no classification for every session");
         assert_eq!(kind("gh issue comment 3 -b thanks"), Some(ActionKind::Comment), "{name}");
         assert_eq!(kind("gh pr review 7 --approve"), Some(ActionKind::Review), "{name}");
@@ -96,7 +96,7 @@ async fn the_shell_and_its_foreign_names_classify_a_gh_write_for_the_outbound_ga
         }
         assert_eq!(kind("echo 'gh pr merge 7'"), None, "{name}: printed text");
         assert_eq!(kind("echo 'gh pr merge 7' | sh"), Some(ActionKind::Delete), "{name}: text a shell runs");
-        assert_eq!(tool.bot_outbound_kind(&serde_json::json!({})), None, "{name}");
+        assert!(tool.bot_outbound_kinds(&serde_json::json!({})).is_empty(), "{name}");
     }
 }
 
@@ -114,7 +114,7 @@ async fn a_powershell_host_classifies_a_gh_write_as_its_shell_reads_it() {
     let foreign = ForeignShellTool::of(&shell);
     let (bash, run) = (&foreign[0], &foreign[1]);
     assert_eq!((bash.spec().name.as_str(), run.spec().name.as_str()), ("bash", "run"));
-    let kind = |tool: &dyn Tool, command: &str| tool.bot_outbound_kind(&serde_json::json!({ "command": command }));
+    let kind = |tool: &dyn Tool, command: &str| tool.bot_outbound_kinds(&serde_json::json!({ "command": command })).first().copied();
     for tool in [shell.as_ref() as &dyn Tool, run.as_ref(), bash.as_ref()] {
         let name = tool.spec().name.clone();
         assert_eq!(kind(tool, "gh pr merge 7 `--help"), Some(Delete), "{name}");
