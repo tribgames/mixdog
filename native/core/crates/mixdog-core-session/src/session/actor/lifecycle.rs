@@ -572,8 +572,8 @@ impl SessionActor {
         if let Some(at) = kept_until {
             directory.keep_agent_until(&self.id, at);
         }
-        // Left, or a subscriber / `for_use` open came back and it stays: either way a close has its answer.
-        let stopped = directory.unload(&self.id, &self.cell, self.close_work("other"), only_unused);
+        // Left, or a subscriber / `for_use` open came back or a report is on its way and it stays: either way a close has its answer.
+        let stopped = directory.unload(&self.id, &self.cell, self.close_work("other"), only_unused, self.tombstoned);
         tracing::debug!(thread = %self.id, unloaded = stopped.is_some(), "an idle thread's unload");
         if let Some(stopped) = stopped {
             mixdog_rt::turn_trace!(
@@ -610,7 +610,7 @@ impl SessionActor {
             if let Some(at) = kept_until {
                 directory.agent_idle_ends(&self.id, at);
             }
-            if only_unused {
+            if !self.tombstoned {
                 self.arm_idle_evict();
             }
         }

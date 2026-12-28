@@ -1198,6 +1198,8 @@ pub(crate) enum Inbox {
         durable: Option<oneshot::Sender<Result<(), RunError>>>,
         /// The report's hold on the turn loops waiting on its job: the entry it queues keeps it while it runs unasked.
         hold: Option<mixdog_core_api::work_provenance::WorkLease>,
+        /// Keeps the thread loaded until this is taken.
+        loaded: super::control::NoticeHold,
     },
     /// An agent status signal (`agent_activity.rs`): `named`, the job board's, a job of this thread was added or finished;
     /// otherwise one from a source that names no session.
@@ -5079,8 +5081,9 @@ impl SessionActor {
             Inbox::SetupUiRequest { id, window } => self.setup_ui_request(id, window),
             Inbox::SetupUiSettled { id } => self.setup_ui_settled(&id),
             Inbox::WorktreeSetup(event) => self.worktree_setup(&event),
-            Inbox::TaskNotification { surface, task_id, status, text, card, origin, hop, live, durable, hold } => {
-                self.task_notification(&surface, task_id, status, text, card, origin, hop, live, durable, hold)
+            Inbox::TaskNotification { surface, task_id, status, text, card, origin, hop, live, durable, hold, loaded } => {
+                self.task_notification(&surface, task_id, status, text, card, origin, hop, live, durable, hold);
+                drop(loaded);
             }
             Inbox::AgentActivity { named } => {
                 // What holds the open loop is shown by kind: an agent of it may have moved on.

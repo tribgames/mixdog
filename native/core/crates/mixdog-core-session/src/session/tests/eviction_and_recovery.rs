@@ -69,6 +69,69 @@ async fn an_agents_report_wakes_the_unloaded_thread_it_opens() {
     }
 }
 
+/// The work of a thread, whose last piece ends while the idle deadline asks for it: its report is handed to the loaded thread
+/// before the thread hears that nothing runs any more.
+#[derive(Default)]
+struct EndsWhileAsked {
+    directory: std::sync::OnceLock<std::sync::Weak<SessionDirectory>>,
+    /// The surface of the work that ends at the next question.
+    ends: Mutex<Option<&'static str>>,
+}
+
+#[async_trait::async_trait]
+impl mixdog_core_run::run_host::guards::RunningWork for EndsWhileAsked {
+    async fn has_active(&self, session: &str, surface: &str, awaited_only: bool) -> bool {
+        use mixdog_tools::exec::TaskNotifier;
+        // The last question of the idle deadline.
+        let ended = if surface == "shell" && !awaited_only { lock(&self.ends).take() } else { None };
+        if let Some(ended) = ended {
+            let directory = self.directory.get().and_then(std::sync::Weak::upgrade).expect("the directory lives");
+            assert!(directory.finished(&ThreadId::from(session), ended, "task-e1", "completed", "task-e1 finished.".into()).await, "taken");
+        }
+        false
+    }
+    fn running(&self, _: &str, _: &str, _: bool) -> Vec<mixdog_agent::agent_tool::flow::seams::RunningTask> {
+        Vec::new()
+    }
+}
+
+/// A report handed to a loaded thread whose idle deadline already found no work left: the thread takes the report and wakes for
+/// it instead of unloading over it, unloads once nothing is pending, and the same report given again wakes nothing.
+#[tokio::test(start_paused = true)]
+async fn a_report_handed_over_as_the_idle_thread_unloads_wakes_it_once() {
+    use mixdog_tools::exec::TaskNotifier;
+    for surface in ["shell", "agent"] {
+        let rig = Rig::new();
+        rig.set_script(echo());
+        let work = Arc::new(EndsWhileAsked::default());
+        let mut deps = rig.deps_parts(rig.store.clone());
+        deps.work = work.clone();
+        let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
+        work.directory.set(Arc::downgrade(&directory)).expect("set once");
+        let handle = start_thread(&directory).await;
+        let id = handle.id.clone();
+        subscribe(&handle);
+        *lock(&work.ends) = Some(surface);
+        left_idle(&handle).await;
+        eventually_on!(&[&handle.cell.stepped, &rig.store.committed, directory.left()], || {
+            (runs_started(&rig, &id) == 1 || directory.handle(&id).is_none()).then_some(())
+        })
+        .await;
+        assert_eq!(runs_started(&rig, &id), 1, "{surface}: the report woke the thread");
+        assert!(lock(&work.ends).is_none(), "{surface}: the report came as the idle deadline asked");
+        eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
+
+        directory.release(&id).await;
+        assert!(directory.handle(&id).is_none(), "{surface}: nothing pending keeps the thread");
+        directory.finished(&id, surface, "task-e1", "completed", "task-e1 finished.".into()).await;
+        let reopened = directory.handle(&id).expect("opened for the repeated report");
+        caught_up(&reopened).await;
+        eventually_on!(&[&reopened.cell.stepped], || settled_idle(&reopened).then_some(())).await;
+        assert!(reopened.cell.queue.load().is_empty(), "{surface}: the report was already taken");
+        assert_eq!(runs_started(&rig, &id), 1, "{surface}: and wakes nothing again");
+    }
+}
+
 /// After a restart a completion is queued on a thread opened for it, not live, so it wakes nothing; the re-attached task report
 /// delivers the same completion again, live, to the loaded thread (`wake_for_owed`). The same queue id stays one entry, and that
 /// entry starts its turn.

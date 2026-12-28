@@ -289,6 +289,12 @@ impl Facts {
             || present("/options/pastedTexts")
             || self.entry.get("message").and_then(Value::as_array).is_some_and(|parts| parts.iter().any(|part| part["type"] == "file"))
     }
+
+    fn commit(&mut self) {
+        self.committed = true;
+        self.restorable = false;
+        self.shown_commit = None;
+    }
 }
 
 impl PromptState {
@@ -322,10 +328,17 @@ impl PromptState {
 
     /// `commitPromptRestore`: the turn produced output, so the prompt is no longer the user's to take back.
     pub fn commit(&self) {
+        self.facts().commit();
+    }
+
+    /// [`Self::commit`], unless a Stop already took the prompt back. Whether the turn keeps its prompt.
+    pub fn commit_unless_taken(&self) -> bool {
         let mut facts = self.facts();
-        facts.committed = true;
-        facts.restorable = false;
-        facts.shown_commit = None;
+        if facts.reclaim.is_some() {
+            return false;
+        }
+        facts.commit();
+        true
     }
 
     /// [`Self::commit`] by text the turn has only shown: no output it keeps yet, so a settle of that text as display only

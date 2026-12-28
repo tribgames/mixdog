@@ -423,6 +423,8 @@ pub(crate) struct ControlCell {
     /// Active `SessionHandle::turn_start` calls awaiting pre-admission gates (`image-check`, `resume-tools`, `session-seat`, etc.):
     /// keeps idle eviction and cold-record releases from unloading the thread underneath an in-flight start.
     pub starting_turns: std::sync::atomic::AtomicUsize,
+    /// Reports on their way to the actor, which has not taken them yet ([`NoticeHold`]): the thread does not unload under them.
+    pub notices: std::sync::atomic::AtomicUsize,
     /// True once this loaded thread was created or opened with `for_use = true` (or promoted via `ensure_resumed_for_use`):
     /// cold record operations and refused delete checks never release a promoted handle early.
     pub opened_for_use: std::sync::atomic::AtomicBool,
@@ -500,6 +502,23 @@ pub(crate) struct ControlCell {
     pub record_marks: Arc<mixdog_rt::WriteMarks>,
     /// Last field: decrements the directory's live-cell count only after all cell data drops.
     pub _lifetime: super::residency::CellLifetimeGuard,
+}
+
+/// Keeps a thread loaded for a report handed to it, until its actor took the report. Taken under the directory's shard lock,
+/// which the unload reads the count and closes the cell under: a report either holds the thread or finds it gone.
+pub(crate) struct NoticeHold(Arc<ControlCell>);
+
+impl NoticeHold {
+    pub fn enter(cell: &Arc<ControlCell>) -> Self {
+        cell.notices.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(cell.clone())
+    }
+}
+
+impl Drop for NoticeHold {
+    fn drop(&mut self) {
+        self.0.notices.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// The directory's binding of [`super::thread_edges::LiveRows`], shared by every cell.

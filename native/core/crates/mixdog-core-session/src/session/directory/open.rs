@@ -10,6 +10,14 @@ impl DirInner {
         }
     }
 
+    /// The loaded thread `id`, kept loaded until its actor took the report the hold goes with.
+    pub(super) fn loaded_for_notice(&self, id: &ThreadId) -> Option<(Arc<SessionHandle>, NoticeHold)> {
+        match self.lock_shard(id).get(id) {
+            Some(Slot_::Loaded(handle)) => Some((handle.clone(), NoticeHold::enter(&handle.cell))),
+            _ => None,
+        }
+    }
+
     pub(super) fn open(&self, id: &ThreadId, ctx: &CallContext) -> impl Future<Output = Result<Arc<SessionHandle>, CoreError>> + Send {
         self.open_with(id, ctx, true)
     }
@@ -592,6 +600,7 @@ impl DirInner {
             gated: Default::default(),
             deferring: Default::default(),
             starting_turns: Default::default(),
+            notices: Default::default(),
             opened_for_use: std::sync::atomic::AtomicBool::new(opened_for_use),
             retention: Default::default(),
             stepped: Default::default(),

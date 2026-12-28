@@ -1011,6 +1011,7 @@ impl SessionActor {
             shown,
             titles: self.deps.titles.clone(),
             signals: self.cell.run.load_full().map(|active| active.signals.clone()).unwrap_or_default(),
+            prompt: self.run.as_ref().expect("the admitted turn's run").prompt.clone(),
             #[cfg(feature = "replay-settled")]
             replay_run: replay_run.clone(),
         };

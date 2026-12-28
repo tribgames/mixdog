@@ -374,6 +374,7 @@ async fn a_shell_job_and_a_taken_report_carry_their_loops_across_a_restart() {
             live: false,
             durable: None,
             hold: lock(&next).reports.remove("a2"),
+            loaded: super::control::NoticeHold::enter(&quiet.cell),
         })
         .await
         .expect("the actor runs");

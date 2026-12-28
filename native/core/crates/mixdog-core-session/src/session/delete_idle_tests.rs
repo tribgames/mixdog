@@ -107,6 +107,7 @@ impl World {
                 live: true,
                 durable: None,
                 hold: None,
+                loaded: super::control::NoticeHold::enter(&self.handle.cell),
             })
             .await
             .expect("the actor runs");

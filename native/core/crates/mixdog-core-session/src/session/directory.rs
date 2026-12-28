@@ -57,6 +57,7 @@ use super::actor::SessionActor;
 use super::control::ControlCell;
 use super::control::Ctl;
 use super::control::Liveness;
+use super::control::NoticeHold;
 use super::durability::DurabilityTask;
 use super::durability::LogInit;
 use super::handle::SessionHandle;
@@ -1052,25 +1053,34 @@ impl SessionDirectory {
         }
         // The report goes into the owner's inbox with a hold of its own, taken while the one it came with still lives.
         let hold = if origin.is_none() && !task_id.is_empty() { self.provenance().and_then(|prov| prov.hold(task_id)) } else { None };
-        let msg = |live, durable| Inbox::TaskNotification {
+        let loaded = self.inner.loaded_for_notice(owner);
+        let live = loaded.is_some() || wakes_opened;
+        let (handle, loaded) = match loaded {
+            Some(held) => held,
+            None => loop {
+                if self.inner.open(owner, &CallContext::internal("task-notification")).await.is_err() {
+                    return false;
+                }
+                // An unload that came before the hold let the opened thread go again: the next open loads it anew.
+                if let Some(held) = self.inner.loaded_for_notice(owner) {
+                    break held;
+                }
+            },
+        };
+        let notice = Inbox::TaskNotification {
             surface: surface.to_owned(),
             task_id: task_id.to_owned(),
             status: status.to_owned(),
-            text: text.clone(),
+            text,
             card,
             origin,
             hop,
             live,
             durable,
             hold,
+            loaded,
         };
-        match self.inner.loaded(owner) {
-            Some(handle) => handle.inbox.send(msg(true, durable)).await.is_ok(),
-            None => match self.inner.open(owner, &CallContext::internal("task-notification")).await {
-                Ok(handle) => handle.inbox.send(msg(wakes_opened, durable)).await.is_ok(),
-                Err(_) => false,
-            },
-        }
+        handle.inbox.send(notice).await.is_ok()
     }
 }
 
@@ -1220,7 +1230,8 @@ impl DirInner {
     }
 
     /// Drops the loaded thread whose cell is `cell` when it still has no subscriber, and
-    /// closes the cell under the shard lock. `None` when a subscriber came back meanwhile.
+    /// closes the cell under the shard lock. `None` when a subscriber came back meanwhile, or a report is on its way to the
+    /// actor ([`NoticeHold`]); a `tombstoned` thread takes no report and waits for none.
     /// The actor signals its own disposal before the close work runs; a reopen waits for both.
     pub(crate) fn unload(
         &self,
@@ -1228,6 +1239,7 @@ impl DirInner {
         cell: &Arc<ControlCell>,
         teardown: futures::future::BoxFuture<'static, ()>,
         only_unused: bool,
+        tombstoned: bool,
     ) -> Option<oneshot::Sender<()>> {
         let mut shard = self.lock_shard(id);
         let refresh = match shard.get(id) {
@@ -1235,6 +1247,9 @@ impl DirInner {
             _ => return None,
         };
         if only_unused && cell.opened_for_use.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        if !tombstoned && cell.notices.load(std::sync::atomic::Ordering::SeqCst) != 0 {
             return None;
         }
         // The check and the close are one transition of the admission word: an attach that
