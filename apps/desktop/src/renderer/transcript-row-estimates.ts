@@ -34,8 +34,8 @@ const SHAPE_WIDTH_STEP = 32;
 const SAVE_DELAY_MS = 2_000;
 
 /** Of the stylesheet the heights were measured under: heights stored under another are let go. Raised as the steps between
- *  rows change. */
-const LAYOUT = 3;
+ *  rows change, or what the width they are filed by is the width of (through 3 the pane's, now the rows' column's). */
+const LAYOUT = 4;
 
 interface StoredHeights {
   layout: number;

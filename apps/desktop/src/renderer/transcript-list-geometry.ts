@@ -143,6 +143,12 @@ export function firstRowEndingFrom(
   return low;
 }
 
+/** The width the rows of `viewport` wrap at: their column's (desktop/12-transcript.css), which the pane outgrows and the
+ *  conversation width setting changes; the viewport's while no list has drawn the column. */
+export function transcriptRowsWidth(viewport: HTMLElement): number {
+  return viewport.querySelector<HTMLElement>('.transcript-virtual-column')?.offsetWidth || viewport.clientWidth;
+}
+
 /** The thread's top padding: the offset between the scroll origin and the spacer-relative row offsets. */
 export function transcriptThreadInset(thread: Element): number {
   return Number.parseFloat(window.getComputedStyle(thread).paddingTop) || 0;

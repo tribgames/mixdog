@@ -11,6 +11,7 @@ import { browserOpenedPage, savedSignInSites } from './browser-peek-line';
 import { connectorCardIds } from './connectors-model';
 import type { TranscriptItem } from './desktop-types';
 import type { TranscriptRowEstimate } from './transcript-flow-virtualizer';
+import { transcriptRowsWidth } from './transcript-list-geometry';
 import { desktopToolActivityRanInTerminal } from './transcript-tool-core';
 import {
   type TranscriptRowSurface,
@@ -147,7 +148,7 @@ export function useTranscriptRowEstimates({
           else heldVariants.current.delete(row.key);
           const surface = surfaceRef.current;
           // Before the viewport's first observation only: one width read at mount.
-          if (!timelineWidth.current) timelineWidth.current = viewport.current?.clientWidth ?? 0;
+          if (!timelineWidth.current && viewport.current) timelineWidth.current = transcriptRowsWidth(viewport.current);
           // A row measured before is as tall as it was: what other rows seated under it (a turn's cards, a member's
           // questions, a child's line) is in that height and in nothing the row says.
           if (

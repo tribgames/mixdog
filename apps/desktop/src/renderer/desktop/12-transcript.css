@@ -46,10 +46,11 @@
   .conversation {
     --pane-inset: 24px;
     /* The reading column is 768px of text (design/mockups/transcript-default-theme),
-       whatever the pane's width: the column adds the two insets the rows and
-       the composer's text spend on each side. Transcript and composer keep one
-       reading frame. */
-    --pane-column: calc(768px + 2 * (var(--pane-inset) + var(--transcript-text-inset)));
+       whatever the pane's width, or what Settings → Theme → Conversation width
+       says (conversation-width-preference.ts): the column adds the two insets
+       the rows and the composer's text spend on each side. Transcript and
+       composer keep one reading frame. */
+    --pane-column: calc(var(--mx-conversation-width, 768px) + 2 * (var(--pane-inset) + var(--transcript-text-inset)));
     /* var() substitution happens AFTER the cascade, so these two follow
        --pane-column wherever it lands. */
     --pane-scroll-column: calc(var(--pane-column) - var(--mx-scrollbar-gutter));
@@ -107,8 +108,8 @@
   gap: 8px;
 }
 /* Studio's gallery and the TASK header consume the full pane width.
-   Keep this override below the Studio shell so its dock, like the session
-   dock, retains the pane's reading column (768px of text). */
+   Keep this override below the Studio shell so its dock keeps its column
+   (768px of text). */
 .workspace > .session-header,
 .studio-stage-host {
   --pane-column: 100%;
@@ -318,6 +319,14 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
   flex: 0 0 auto;
   width: 100%;
   pointer-events: none;
+}
+/* Takes no room: as wide as the rows' column, it tells the list the width its
+   rows wrap at (transcript-list-geometry.ts transcriptRowsWidth). */
+.transcript-virtual-column {
+  flex: none;
+  width: 100%;
+  max-width: var(--pane-scroll-column);
+  height: 0;
 }
 .transcript-live-part {
   min-width: 0;

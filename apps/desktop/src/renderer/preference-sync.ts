@@ -3,6 +3,7 @@
 import { FONTS_KEY, takeStoredFontSettings } from './appearance/font-settings';
 import { takeStoredUserTheme, USER_THEME_KEY, USER_THEMES_KEY } from './appearance/user-theme';
 import { CHAT_TEXT_SIZE_CHANGED, CHAT_TEXT_SIZE_KEY } from './chat-text-size-preference';
+import { CONVERSATION_WIDTH_CHANGED, CONVERSATION_WIDTH_KEY } from './conversation-width-preference';
 import { SKIN_KEYS, takeStoredSkin } from './desktop-skin';
 import { reapplyDesktopThemePreference } from './desktop-theme';
 import { UI_LANGUAGE_STORAGE_KEY } from '../shared/ui-language';
@@ -32,6 +33,7 @@ const taken: Readonly<Record<string, () => void>> = {
   [FONTS_KEY]: takeStoredFontSettings,
   ...Object.fromEntries(SKIN_KEYS.map((key) => [key, takeStoredSkin])),
   [CHAT_TEXT_SIZE_KEY]: announce(CHAT_TEXT_SIZE_CHANGED),
+  [CONVERSATION_WIDTH_KEY]: announce(CONVERSATION_WIDTH_CHANGED),
   [LINK_OPEN_PLACE_KEY]: announce(LINK_OPEN_PLACE_CHANGED),
   [LINK_PREVIEW_KEY]: announce(LINK_PREVIEW_CHANGED),
   [NEXT_MESSAGE_SUGGESTION_KEY]: announce(NEXT_MESSAGE_SUGGESTION_CHANGED),

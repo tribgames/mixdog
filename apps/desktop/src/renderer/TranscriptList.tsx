@@ -38,6 +38,7 @@ import {
   rememberRowHeight,
   rowBox,
   rowSize,
+  transcriptRowsWidth,
   transcriptThreadInset,
 } from './transcript-list-geometry';
 import { carriedLast } from './list-carry';
@@ -280,6 +281,7 @@ export function TranscriptList({
   leavingRef.current = leaving;
 
   const spacer = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
   const topSpacerRef = useRef<HTMLDivElement>(null);
   const bottomSpacerRef = useRef<HTMLDivElement>(null);
   const exactRowHeightsRef = useRef<Map<unknown, number>>(new Map());
@@ -397,7 +399,7 @@ export function TranscriptList({
   const modelRef = useRef<TranscriptFlowModel | null>(null);
   if (!modelRef.current) {
     const initialModel = new TranscriptFlowModel();
-    const initialWidth = viewport.current?.clientWidth || undefined;
+    const initialWidth = (viewport.current && transcriptRowsWidth(viewport.current)) || undefined;
     const restored = readTranscriptVirtualSnapshot(sessionKey, initialWidth);
     initialModel.seedMeasurements(restored?.measurements);
     hydratedWidthRef.current = restored ? (restored.width ?? 0) : null;
@@ -979,7 +981,7 @@ export function TranscriptList({
   const widthPending = useCallback(
     (element: HTMLElement): boolean =>
       lastWidthRef.current > 0 &&
-      Math.abs((element.clientWidth || element.getBoundingClientRect().width) - lastWidthRef.current) >= 0.5,
+      Math.abs((transcriptRowsWidth(element) || element.getBoundingClientRect().width) - lastWidthRef.current) >= 0.5,
     []
   );
 
@@ -1723,7 +1725,7 @@ export function TranscriptList({
       if (options?.dockInset) syncDockInset();
       const viewRect = element.getBoundingClientRect();
       const viewHeight = viewRect.height || element.clientHeight;
-      const layoutWidth = element.clientWidth || viewRect.width;
+      const layoutWidth = transcriptRowsWidth(element) || viewRect.width;
       if (layoutWidth === 0 && viewHeight === 0) return;
       const prevWidth = lastWidthRef.current;
       const heightChanged = Math.abs(viewHeight - lastHeightRef.current) >= 0.5;
@@ -1907,7 +1909,7 @@ export function TranscriptList({
     }
     const viewRect = element.getBoundingClientRect();
     const viewHeight = viewRect.height || element.clientHeight;
-    const layoutWidth = element.clientWidth || viewRect.width;
+    const layoutWidth = transcriptRowsWidth(element) || viewRect.width;
     const isLaidOut = layoutWidth > 0 || viewHeight > 0;
     if (isLaidOut) {
       const wasLaidOut = laidOutRef.current;
@@ -2352,7 +2354,7 @@ export function TranscriptList({
         }
         const viewRect = root.getBoundingClientRect();
         const viewHeight = viewRect.height || root.clientHeight;
-        const layoutWidth = root.clientWidth || viewRect.width;
+        const layoutWidth = transcriptRowsWidth(root) || viewRect.width;
         if (layoutWidth === 0 && viewHeight === 0) {
           laidOutRef.current = false;
           scrollInsetMeasuredRef.current = false;
@@ -2484,6 +2486,8 @@ export function TranscriptList({
       rowObserverRef.current = observer;
       observer.observe(root);
       observer.observe(space);
+      // The column alone changes when the reader chooses another width for it.
+      if (columnRef.current) observer.observe(columnRef.current);
       for (const el of rowElementsRef.current.values()) {
         if (el.isConnected && el.dataset.pinnedOutside !== 'true') {
           observer.observe(el);
@@ -2744,7 +2748,7 @@ export function TranscriptList({
       const h = latestViewportHandlers.current;
       const viewRect = root.getBoundingClientRect();
       const viewHeight = viewRect.height || root.clientHeight;
-      const layoutWidth = root.clientWidth || viewRect.width;
+      const layoutWidth = transcriptRowsWidth(root) || viewRect.width;
       if (layoutWidth > 0 || viewHeight > 0) {
         laidOutRef.current = true;
         const initialEstimateMismatch =
@@ -2993,6 +2997,7 @@ export function TranscriptList({
   return (
     <div className="transcript-virtual-space" ref={bindSpacer}>
       <FocusLetGo space={spacer} stays={(key) => mountedRows.some(({ index }) => String(rows[index]?.key) === key)} />
+      <div className="transcript-virtual-column" ref={columnRef} aria-hidden="true" />
       <div
         className="transcript-virtual-spacer-top"
         ref={topSpacerRef}

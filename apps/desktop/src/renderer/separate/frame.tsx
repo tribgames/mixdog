@@ -6,6 +6,7 @@ import { applyFontSettings, stepUiScale } from '../appearance/font-settings';
 import { applyStoredUserTheme } from '../appearance/user-theme';
 import '../bootstrap-styles';
 import { installChatTextSize } from '../chat-text-size-preference';
+import { installConversationWidth } from '../conversation-width-preference';
 import { installDecorativeMotionSync } from '../decorative-motion-sync';
 import { DesktopToastRegion } from '../desktop-toasts';
 import { installFocusModality } from '../focus-modality';
@@ -145,6 +146,7 @@ export function mountSeparateFrame(): void {
     installMotionVisibility(),
     installDecorativeMotionSync(),
     installChatTextSize(),
+    installConversationWidth(),
     installPreferenceSync(),
   ];
   window.addEventListener(
