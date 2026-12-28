@@ -207,9 +207,9 @@ test('a printing terminal moves out and back with its scrollback, place, selecti
   await until(main.page, () => window.strip().length === 1);
   assert.deepEqual(await main.page.evaluate(() => window.strip()), [second]);
 
-  // Typing goes to the shell at once, and brings the view to its end.
-  await separate.page.keyboard.type('x');
+  // The terminal has the focus without a click: typing goes to the shell, and brings the view to its end.
   await until(separate.page, () => document.activeElement?.classList.contains('xterm-helper-textarea'));
+  await separate.page.keyboard.type('x');
   await until(
     separate.page,
     (last) => window.rows().some((row) => Number(row.match(/line (\d+);/)?.[1]) > last),
