@@ -240,13 +240,13 @@ interface TokenizePoint {
   _bufferIndex: number;
 }
 
-/** What this construct uses of micromark's tokenizer. */
-interface TokenizeContext {
+/** What a construct of ours uses of micromark's tokenizer. */
+export interface TokenizeContext {
   now(): TokenizePoint;
   sliceSerialize(token: { start: TokenizePoint; end: TokenizePoint }): string;
 }
-type State = (code: number | null) => State | undefined;
-interface Effects {
+export type State = (code: number | null) => State | undefined;
+export interface Effects {
   enter(type: string): unknown;
   exit(type: string): unknown;
   consume(code: number | null): void;

@@ -142,13 +142,13 @@ export function escapedAt(value: string, index: number): boolean {
 
 // CommonMark does not close `**0.118%**이며` because punctuation immediately
 // precedes the closing delimiter and a Korean suffix immediately follows it.
-// Inline code can split that span across several text nodes. Match a projection
-// with one backtick per code node, then wrap the original nodes: code content
-// is never searched or re-parsed. Other node kinds form a boundary, so already
+// Inline code or math can split that span across several text nodes. Match a
+// projection with one backtick per such node, then wrap the original nodes: their
+// content is never searched or re-parsed. Other node kinds form a boundary, so already
 // parsed emphasis stays untouched. Both markdown pipelines share the result.
 type ChildSpan = { child: HastLikeNode; start: number; end: number };
 
-// The children projected onto one string (text verbatim, inline code as a
+// The children projected onto one string (text verbatim, inline code or math as a
 // backtick, anything else as a newline) with each child's span in it.
 function projectChildren(
   children: HastLikeNode[],
@@ -159,7 +159,7 @@ function projectChildren(
     visit(child);
     const start = projection.length;
     if (child.type === 'text' && typeof child.value === 'string') projection += child.value;
-    else projection += child.type === 'inlineCode' ? '`' : '\n';
+    else projection += child.type === 'inlineCode' || child.type === 'inlineMath' ? '`' : '\n';
     return { child, start, end: projection.length };
   });
   return { projection, spans };

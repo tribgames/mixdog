@@ -1,3 +1,4 @@
+import { holdDollarFormula, maskDollarFormulas } from './markdown-math-detect';
 import { isPendingLocalPathMention } from './markdown-plugins';
 import { maskWindowsPaths } from './markdown-windows-path';
 import { markdownWorkCounts } from './markdown-work-counts';
@@ -12,9 +13,11 @@ type FenceScan = object;
 
 export const createHealFenceScan: () => FenceScan = createFenceScan;
 
+const maskLiterals = (text: string): string => maskWindowsPaths(maskDollarFormulas(text));
+
 /** `text` healed for its parse; `fences`: a scan kept while `text` only grows, so each call reads the lines added. */
 export function healStreamingMarkdownTail(text: string, fences?: FenceScan): string {
-  return healMarkdownTail(text, isPendingLocalPathMention, fences, maskWindowsPaths);
+  return healMarkdownTail(text, isPendingLocalPathMention, fences, maskLiterals, holdDollarFormula);
 }
 
 interface StreamingMarkdownCache {

@@ -109,7 +109,8 @@ function trimPartialClosingFence(text, fence) {
   return partial ? text.slice(0, lineStart) : text;
 }
 
-function closeInlineCode(text, isPendingLocalPath) {
+/** The backtick run of the code span still open at the end of `text`: its length (0: none is open) and where it is. */
+function openInlineCode(text) {
   let open = 0;
   let openIndex = -1;
   let index = 0;
@@ -132,17 +133,28 @@ function closeInlineCode(text, isPendingLocalPath) {
     } else if (run === open) open = 0;
     index = end;
   }
+  return { open, openIndex };
+}
+
+function closeInlineCode(text, isPendingLocalPath) {
+  const { open, openIndex } = openInlineCode(text);
   // An opener with nothing after it yet closes into an empty span, which
   // parses as a literal backtick run that then vanishes into code.
   if (open && (!text.slice(openIndex + open) || isPendingLocalPath?.(text.slice(openIndex + open)))) {
     return text.slice(0, openIndex);
   }
-  return open > 0 ? `${text}${'`'.repeat(open)}` : text;
+  if (!open) return text;
+  // The closing run may have arrived in part.
+  const arrived = /`*$/.exec(text)[0].length;
+  return text + '`'.repeat(arrived < open ? open - arrived : open);
 }
 
-// Math is literal like code: its `_`, `*` and `[` are TeX, never markdown.
+// Math is literal like code: its `_`, `*` and `[` are TeX, never markdown. A span in a line keeps its own marks, the
+// punctuation that emphasis around it meets.
 function maskCode(text) {
   const blank = (block) => block.replace(/[^\n]/g, ' ');
+  const blankWithin = (span) =>
+    span.replace(/^([`$]+)(.*?)([`$]*)$/, (_, open, inner, close) => open + ' '.repeat(inner.length) + close);
   let masked = text;
   if (text.includes('$$')) {
     const parts = [];
@@ -156,8 +168,8 @@ function maskCode(text) {
   }
   return masked
     .replace(FENCED_BLOCK, blank)
-    .replace(INLINE_CODE_SPAN, blank)
-    .replace(INLINE_MATH_SPAN, blank);
+    .replace(INLINE_CODE_SPAN, blankWithin)
+    .replace(INLINE_MATH_SPAN, blankWithin);
 }
 
 function isMarkdownSpace(character) {
@@ -204,6 +216,8 @@ function scanEmphasisRuns(masked) {
       canOpen = left && (!right || beforePunctuation);
       canClose = right && (!left || afterPunctuation);
     }
+    // The renderer closes strong text after punctuation with a letter right behind it too (`**50%**입니다`).
+    if (marker !== '~' && length === 2 && beforePunctuation && /[\p{L}\p{N}]/u.test(after)) canClose = true;
     runs.push({ marker, length: runLength, canOpen, canClose, at, end });
     index = end;
   }
@@ -358,9 +372,16 @@ function hasCellPipe(line) {
 
 /** `text`, the open end of a streamed reply, with its unfinished syntax closed or held back. What a reader has seen of
  *  it is the renderer's to keep: it shows a parse of this text only where that parse keeps it. `fences`: a fence scan
- *  (createFenceScan) the caller keeps while `text` only grows, so each call reads the lines added since. `maskPaths`
- *  gives a text with the paths the renderer reads as plain text blanked to letters: their `_` and `\` are no syntax. */
-export function healStreamingMarkdownTail(text, isPendingLocalPath, fences, maskPaths = (source) => source) {
+ *  (createFenceScan) the caller keeps while `text` only grows, so each call reads the lines added since. `maskLiterals`
+ *  gives a text with what the renderer reads as no Markdown (paths, `$…$` formulas) blanked to letters: its `_` and `\` are
+ *  no syntax. `holdEnd` gives prose without an end that what follows may still turn into something else. */
+export function healStreamingMarkdownTail(
+  text,
+  isPendingLocalPath,
+  fences,
+  maskLiterals = (source) => source,
+  holdEnd = (source) => source
+) {
   const source = String(text ?? '');
   let fence = null;
   if (fences) fence = scanFences(source, fences).open;
@@ -372,7 +393,8 @@ export function healStreamingMarkdownTail(text, isPendingLocalPath, fences, mask
     return `${shown}${closeOpenTex(shown.slice(shown.indexOf('\n', fence.start) + 1))}`;
   }
   if (fence) return trimPartialOpeningFence(trimPartialClosingFence(source, fence), fence);
-  const unmarked = trimPendingBlockMarker(source);
+  const held = holdEnd(source);
+  const unmarked = trimPendingBlockMarker(held === source || openInlineCode(source).open ? source : held);
   // A fence the last line closed is open again once that line waits: what follows it stays code, not prose to heal.
   const reopened = unmarked !== source && /[`~]/.test(source.slice(unmarked.length)) ? scanFences(unmarked).open : null;
   if (reopened && reopened.marker !== '$') return trimPartialOpeningFence(unmarked, reopened);
@@ -381,8 +403,8 @@ export function healStreamingMarkdownTail(text, isPendingLocalPath, fences, mask
   if (!value || (!hasSyntax && !isPendingLocalPath)) return value;
   const healed = hasSyntax
     ? closeEmphasis(
-        healIncompleteLink(closeInlineCode(value, isPendingLocalPath), isPendingLocalPath, maskPaths),
-        maskPaths
+        healIncompleteLink(closeInlineCode(value, isPendingLocalPath), isPendingLocalPath, maskLiterals),
+        maskLiterals
       )
     : value;
   // Only an unfinished final token can still grow into a compact file link.

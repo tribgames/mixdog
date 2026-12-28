@@ -128,6 +128,16 @@ function collectParsedText(node: unknown, seen: Set<object>, out: string[]): voi
   }
 }
 
+/** Whether KaTeX can read `expression` as a formula in a line. */
+export function readsAsTex(expression: string): boolean {
+  try {
+    katexInternals.__parse(expression, { displayMode: false, strict: 'ignore', throwOnError: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function parsedText(expression: string): string {
   let tree: unknown;
   try {

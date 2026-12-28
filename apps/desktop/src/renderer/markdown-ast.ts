@@ -200,9 +200,12 @@ function buildProcessor(mathPlugins?: typeof import('./markdown-math-plugins')):
     .use(remarkGfm, { singleTilde: false })
     .use(trimAutolinkCjkSuffix);
   if (mathPlugins) {
-    // singleDollarTextMath:false — shell/price prose ("$PATH and $5") must never
-    // flip into inline math; only explicit $$…$$ math is intentional enough.
-    processor.use(mathPlugins.remarkMath, { singleDollarTextMath: false });
+    // singleDollarTextMath:false — it would take any pair, shell and price prose
+    // ("$PATH and $5") too; dollarFormulas reads only the pairs that enclose a formula.
+    processor
+      .use(mathPlugins.remarkMath, { singleDollarTextMath: false })
+      .use(mathPlugins.dollarFormulas)
+      .use(mathPlugins.unreadableFormulasAsText);
   }
   processor
     .use(stripHtmlComments)
