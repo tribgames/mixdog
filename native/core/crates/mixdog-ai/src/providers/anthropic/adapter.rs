@@ -1624,11 +1624,7 @@ impl AnthropicAdapter {
         if self.engine.is_some() {
             return false;
         }
-        let Some(mut feature) = claude_floors::rejection(status, text) else { return false };
-        // The refusal names the display alike whatever was asked of it: one that asked for no updates was refused the display.
-        if feature == Feature::ProgressUpdates && !super::betas::sent_display_updates(&super::codec::beta_names(wire)) {
-            feature = Feature::ThinkingDisplay;
-        }
+        let Some(feature) = claude_floors::rejection(status, text) else { return false };
         // A 400 can name `output_config` or the beta for another reason: only a request that carried an effort update
         // was refused one. Any other surfaces as it is, and the model keeps its updates.
         if feature == Feature::EffortUpdates
@@ -1727,8 +1723,7 @@ impl AnthropicAdapter {
         })?;
         // The turn's replay is owned as the streamed turn's is (the wire's owner, `createProviderReplay('anthropic', …)`,
         // anthropic-request-utils.mjs:552), so the next request of the same route reads it back.
-        let relays_updates = super::betas::sent_display_updates(&super::codec::beta_names(&wire));
-        let events = super::nonstream::events(self.codec.owner(), &request.model, &message, relays_updates, summarizes_thinking);
+        let events = super::nonstream::events(self.codec.owner(), &request.model, &message, summarizes_thinking);
         Ok(Box::new(AnthropicStream::ready(events).with_tail(tail)))
     }
 
@@ -1914,12 +1909,7 @@ impl AnthropicAdapter {
                 };
                 if (200..300).contains(&response.status) {
                     // The transport mark is the stream's, raised on each body chunk (`anthropic-sse.mjs:275`): health only.
-                    let decoder = self.codec.decoder_with_partial_and_tools(
-                        &request,
-                        super::betas::sent_display_updates(&super::codec::beta_names(&wire)),
-                        summarizes_thinking,
-                        known_tools.clone(),
-                    );
+                    let decoder = self.codec.decoder_with_partial_and_tools(&request, summarizes_thinking, known_tools.clone());
                     let thread = plan.as_mut().and_then(Plan::take_session).map(|session| session.with_decoder(decoder.clone()));
                     let stream = Box::new(
                         AnthropicStream::new(response.body, Box::new(decoder.clone()))

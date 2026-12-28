@@ -9,7 +9,6 @@ import { activeOverrides, migratedAtOf, notificationPreferencesStateOf, storedOv
 import { desktopSettingsFromConfig } from '../desktop-settings';
 import { markdownDefaultViewSetting } from '../editor-settings';
 import { type ReplyStyle, replyStyleSetting } from '../reply-style';
-import { type ClaudeThinking, claudeThinkingSetting } from '../claude-thinking';
 import { terminalActivityRows } from '../terminal-protocol';
 
 /** What only this process knows. */
@@ -73,7 +72,6 @@ export const SECTION_READ_CONFIG: Readonly<Record<string, readonly string[]>> = 
   readActivityRailPins: ['desktop'],
   readMarkdownDefaultView: ['desktop'],
   readReplyStyle: ['desktop'],
-  readClaudeThinking: ['desktop'],
   listConversationNotifications: ['notifications'],
   notificationPreferencesState: ['notifications'],
 };
@@ -104,10 +102,6 @@ export function readMarkdownDefaultView(
 
 export function readReplyStyle(snapshot: DesktopSectionsSnapshot): ReplyStyle {
   return replyStyleSetting(configTree(snapshot, 'desktop').replyStyle);
-}
-
-export function readClaudeThinking(snapshot: DesktopSectionsSnapshot): ClaudeThinking {
-  return claudeThinkingSetting(configTree(snapshot, 'desktop').claudeThinking);
 }
 
 /** `listConversationNotifications`: the overrides in force now (an expired mute is not listed). */

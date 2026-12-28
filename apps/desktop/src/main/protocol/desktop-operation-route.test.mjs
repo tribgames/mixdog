@@ -202,12 +202,6 @@ const CASES = [
     { path: 'desktop.replyStyle', value: 'full', announce: 'desktop' },
   ],
   [
-    'writeClaudeThinking',
-    ['notes'],
-    'config/value/write',
-    { path: 'desktop.claudeThinking', value: 'notes', announce: 'desktop' },
-  ],
-  [
     'updateActivityRailPins',
     [['a'], true],
     'config/value/write',
@@ -531,7 +525,7 @@ test('the routed operations are the spec map targets with params the Rust schema
       row.target.kind === 'method' ? [row.target.target] : row.target.kind === 'methods' ? row.target.target : null,
     ])
   );
-  assert.equal(operations.length, 178);
+  assert.equal(operations.length, 176);
   assert.deepEqual(
     [...wantedMethods]
       .filter(([, methods]) => methods)

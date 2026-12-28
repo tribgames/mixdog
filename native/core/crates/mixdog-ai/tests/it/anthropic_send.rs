@@ -301,13 +301,7 @@ async fn a_model_outside_the_fast_pool_is_refused_once_and_fast_mode_stays_on_fo
 // A version-floor feature the model refuses
 
 fn display_caps() -> ModelCaps {
-    ModelCaps {
-        adaptive_thinking: true,
-        effort_levels: vec!["low".into(), "high".into()],
-        max_output_tokens: Some(16384),
-        thinking_display_updates: true,
-        ..ModelCaps::default()
-    }
+    ModelCaps { adaptive_thinking: true, effort_levels: vec!["low".into(), "high".into()], max_output_tokens: Some(16384), ..ModelCaps::default() }
 }
 
 const DISPLAY_REFUSAL: &str = "thinking.adaptive.display: Extra inputs are not permitted";
@@ -316,27 +310,18 @@ fn thinking(request: &WireRequest) -> Value {
     plain_body(request)["thinking"].clone()
 }
 
-/// A refused request for progress updates, its beta or the display's value, is asked again for the reasoning's summary, and so
-/// is every later one of that model on that route: left out, the display means no reasoning text at all.
+/// A refused display is replayed once without it, and no later request of that model on that route asks for it.
 #[tokio::test]
-async fn refused_progress_updates_fall_back_to_the_reasoning_summary_for_the_model() {
-    let beta_refusal = "Unexpected value(s) `thinking-display-updates-2026-08-18` for the `anthropic-beta` header";
-    for (model, refused) in [("claude-sonnet-5-8", DISPLAY_REFUSAL), ("claude-sonnet-5-10", beta_refusal)] {
-        let endpoint = Endpoint::new([refusal(400, "invalid_request_error", refused), reply(200, OK), reply(200, OK)]);
-        let adapter = adapter(AnthropicConfig { progress_notes: Arc::new(|| true), ..config(display_caps()) }, &endpoint);
-        assert_eq!(send(&adapter, ask(model, "hi", RequestOptions::default())).await.unwrap(), "fine");
-        send(&adapter, ask(model, "again", RequestOptions::default())).await.unwrap();
-        let sent = endpoint.sent();
-        assert_eq!(sent.len(), 3, "{refused}");
-        assert_eq!(thinking(&sent[0]), json!({ "type": "adaptive", "display": "updates" }));
-        assert!(header(&sent[0], "anthropic-beta").unwrap().contains("thinking-display-updates"));
-        for later in &sent[1..] {
-            assert_eq!(thinking(later), json!({ "type": "adaptive", "display": "summarized" }), "{refused}");
-            assert!(!header(later, "anthropic-beta").unwrap().contains("thinking-display-updates"));
-        }
-        assert!(!claude_floors::enabled(Feature::ProgressUpdates, "anthropic", model));
-        assert!(claude_floors::enabled(Feature::ProgressUpdates, "anthropic-oauth", model), "the other route is its own record");
-    }
+async fn a_refused_display_is_left_out_of_the_replay_and_of_every_later_request_of_the_model() {
+    let model = "claude-sonnet-5-8";
+    let endpoint = Endpoint::new([refusal(400, "invalid_request_error", DISPLAY_REFUSAL), reply(200, OK), reply(200, OK)]);
+    let adapter = adapter(config(display_caps()), &endpoint);
+    assert_eq!(send(&adapter, ask(model, "hi", RequestOptions::default())).await.unwrap(), "fine");
+    send(&adapter, ask(model, "again", RequestOptions::default())).await.unwrap();
+    let asked: Vec<Value> = endpoint.sent().iter().map(thinking).collect();
+    let bare = json!({ "type": "adaptive" });
+    assert_eq!(asked, [json!({ "type": "adaptive", "display": "summarized" }), bare.clone(), bare]);
+    assert!(claude_floors::enabled(Feature::ThinkingDisplay, "anthropic-oauth", model), "the other route is its own record");
 }
 
 #[tokio::test]
@@ -386,12 +371,12 @@ async fn a_refused_thinking_count_is_replayed_once_without_its_beta_and_never_as
 async fn a_floor_refusal_is_replayed_once_per_feature_and_the_next_refusal_surfaces() {
     let model = "claude-sonnet-5-7";
     let refused = || refusal(400, "invalid_request_error", DISPLAY_REFUSAL);
-    let endpoint = Endpoint::new([refused(), refused(), refused()]);
-    let adapter = adapter(AnthropicConfig { progress_notes: Arc::new(|| true), ..config(display_caps()) }, &endpoint);
+    let endpoint = Endpoint::new([refused(), refused()]);
+    let adapter = adapter(config(display_caps()), &endpoint);
     let err = send(&adapter, ask(model, "hi", RequestOptions::default())).await.expect_err("the request without a display is refused too");
     assert_eq!(err.kind, ErrorKind::InvalidRequest);
     assert_eq!(err.status, Some(400));
-    assert_eq!(endpoint.sent().len(), 3, "the updates, the summary and no display, once each");
+    assert_eq!(endpoint.sent().len(), 2, "the summary and no display, once each");
 }
 
 #[tokio::test]

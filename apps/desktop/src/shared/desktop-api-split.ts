@@ -213,8 +213,6 @@ export const DIRECT_KEYS = {
     'writeMarkdownDefaultView',
     'readReplyStyle',
     'writeReplyStyle',
-    'readClaudeThinking',
-    'writeClaudeThinking',
     'dismissDiskNotice',
     'noteShownOnce',
     'getNotificationPreferences',

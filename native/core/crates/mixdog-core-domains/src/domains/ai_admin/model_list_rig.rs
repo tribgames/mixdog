@@ -335,7 +335,6 @@ pub(super) async fn rig_on(scenario: &Value, seeds: &Value, fail: bool, clock: O
             keys: keys.clone(),
             accounts,
             anthropic_caps: Arc::new(|_| None),
-            progress_notes: Arc::new(|| false),
             google_traits: Arc::new(Traits),
             route_traits: Arc::new(|_| None),
             openai_facts: Arc::new(NoFacts),

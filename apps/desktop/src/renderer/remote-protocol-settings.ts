@@ -11,7 +11,6 @@ import { normalizeDesktopFeedback } from '../shared/contract-feedback';
 import { desktopSettingPath, desktopSettingsFromConfig } from '../shared/desktop-settings';
 import { markdownDefaultViewSetting } from '../shared/editor-settings';
 import { replyStyleSetting } from '../shared/reply-style';
-import { claudeThinkingSetting } from '../shared/claude-thinking';
 import { readHostDisplayPreferences } from '../shared/host-display-preferences';
 import {
   activeOverrides,
@@ -266,14 +265,6 @@ const calls: Record<string, NodeCall> = {
     const params = { path: 'desktop.replyStyle', value: style, announce: 'desktop' };
     const saved = record(await request(host, 'config/value/write', params));
     return replyStyleSetting(Array.isArray(saved.values) ? saved.values[0] : style);
-  }),
-  readClaudeThinking: call(async (_args, host) =>
-    claudeThinkingSetting(record(await answeredConfigTree(host, 'desktop')).claudeThinking)
-  ),
-  writeClaudeThinking: call(async ([shown], host) => {
-    const params = { path: 'desktop.claudeThinking', value: shown, announce: 'desktop' };
-    const saved = record(await request(host, 'config/value/write', params));
-    return claudeThinkingSetting(Array.isArray(saved.values) ? saved.values[0] : shown);
   }),
   noteShownOnce: call(async ([what, value], host) => {
     await request(host, 'config/value/write', { path: shownOncePath(what), value });

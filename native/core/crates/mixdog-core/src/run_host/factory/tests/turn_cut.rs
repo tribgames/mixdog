@@ -271,12 +271,14 @@ fn echo_frames(index: u64, id: &str) -> Vec<Value> {
     block_frames(index, &json!({ "type": "tool_use", "id": id, "name": "echo", "input": {} }), &[input])
 }
 
-/// The events of a response of `blocks` that ends in its calls, decoded as the codec decodes the answer to its own request;
-/// `progress_notes`: the user chose the notes over the reasoning's summary.
-fn decoded(progress_notes: bool, blocks: &[Vec<Value>]) -> Vec<StreamEvent> {
-    let caps = ModelCaps { adaptive_thinking: true, effort_levels: vec!["high".into()], thinking_display_updates: true, ..ModelCaps::default() };
-    let config = AnthropicConfig { progress_notes: Arc::new(move || progress_notes), ..AnthropicConfig::new(Arc::new(move |_: &str| Some(caps.clone()))) };
-    let codec = AnthropicCodec::new(Flavor::OAuth, config);
+/// Signatures that name a thinking block a note to the user, and reasoning: the header alone, `{2: {1: {8: kind}}}`.
+const NOTE: &str = "Eg0KC0IJbmFycmF0aW9u";
+const REASONING: &str = "EgwKCkIIdGhpbmtpbmc=";
+
+/// The events of a response of `blocks` that ends in its calls, decoded as the codec decodes the answer to its own request.
+fn decoded(blocks: &[Vec<Value>]) -> Vec<StreamEvent> {
+    let caps = ModelCaps { adaptive_thinking: true, effort_levels: vec!["high".into()], ..ModelCaps::default() };
+    let codec = AnthropicCodec::new(Flavor::OAuth, AnthropicConfig::new(Arc::new(move |_: &str| Some(caps.clone()))));
     let asked = ModelRequest { model: "claude-opus-5-6".into(), messages: Vec::new(), tools: Vec::new(), options: Default::default() };
     let mut decoder = codec.decoder(&asked);
     let mut frames = vec![json!({ "type": "message_start", "message": { "model": "claude-opus-5-6", "usage": { "input_tokens": 1 } } })];
@@ -294,22 +296,17 @@ fn decoded(progress_notes: bool, blocks: &[Vec<Value>]) -> Vec<StreamEvent> {
 /// break between two of them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn notes_among_summarized_reasoning_are_rows_where_they_stood_live_and_on_reload() {
-    // The header alone: `{2: {1: {8: kind}}}`.
-    let (note, reasoning) = ("Eg0KC0IJbmFycmF0aW9u", "EgwKCkIIdGhpbmtpbmc=");
-    let first = decoded(
-        false,
-        &[
-            thinking_frames(0, "weighing", reasoning),
-            thinking_frames(1, "Reading a.", note),
-            thinking_frames(2, "hm", reasoning),
-            thinking_frames(3, "Reading b.\n\n", note),
-            echo_frames(4, "c1"),
-            thinking_frames(5, "so", reasoning),
-            block_frames(6, &json!({ "type": "text", "text": "" }), &[json!({ "type": "text_delta", "text": "Both look fine." })]),
-            thinking_frames(7, "Reading c.", note),
-            echo_frames(8, "c2"),
-        ],
-    );
+    let first = decoded(&[
+        thinking_frames(0, "weighing", REASONING),
+        thinking_frames(1, "Reading a.", NOTE),
+        thinking_frames(2, "hm", REASONING),
+        thinking_frames(3, "Reading b.\n\n", NOTE),
+        echo_frames(4, "c1"),
+        thinking_frames(5, "so", REASONING),
+        block_frames(6, &json!({ "type": "text", "text": "" }), &[json!({ "type": "text_delta", "text": "Both look fine." })]),
+        thinking_frames(7, "Reading c.", NOTE),
+        echo_frames(8, "c2"),
+    ]);
     let turn = start_cut_turn(vec![(first, None), (vec![StreamEvent::TextDelta("all done".into()), done()], None)], Vec::new()).await;
     until_settled(&turn.handle).await;
     let frames = turn.rig.feeds.frames(turn.id.as_str());
@@ -352,7 +349,7 @@ async fn notes_among_summarized_reasoning_are_rows_where_they_stood_live_and_on_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_note_written_before_parallel_calls_is_shown_live_and_on_reload_and_goes_back_as_it_came() {
     let note = "Reading both files.\n\n";
-    let first = decoded(true, &[thinking_frames(0, "", "sig-reasoning"), thinking_frames(1, note, "sig-note"), echo_frames(2, "c1"), echo_frames(3, "c2")]);
+    let first = decoded(&[thinking_frames(0, "", REASONING), thinking_frames(1, note, NOTE), echo_frames(2, "c1"), echo_frames(3, "c2")]);
 
     let turn = start_cut_turn(vec![(first, None), (vec![StreamEvent::TextDelta("all done".into()), done()], None)], Vec::new()).await;
     until_settled(&turn.handle).await;
@@ -365,7 +362,7 @@ async fn a_note_written_before_parallel_calls_is_shown_live_and_on_reload_and_go
     let reply = sent.iter().find(|message| message["role"] == "assistant").expect("the reply goes back");
     assert_eq!(
         reply["content"].as_array().expect("blocks")[..2],
-        [json!({ "type": "thinking", "thinking": "", "signature": "sig-reasoning" }), json!({ "type": "thinking", "thinking": note, "signature": "sig-note" })]
+        [json!({ "type": "thinking", "thinking": "", "signature": REASONING }), json!({ "type": "thinking", "thinking": note, "signature": NOTE })]
     );
     assert_eq!(reopened_rows(turn).await, expected, "the reopened rows are the rows shown");
 }

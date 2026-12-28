@@ -440,34 +440,14 @@ fn an_adaptive_model_sends_adaptive_thinking_and_the_effort_it_takes() {
         &request("claude-sonnet-4-6", vec![text(Role::User, "hi")], Vec::new(), compact_opts),
     );
     assert!(compact.get("context_management").is_none());
-    // Adaptive 4.7+ asks for summaries; a model that writes its notes to the user as thinking blocks is asked for those where
-    // the user chose them, on both routes, and for the summary otherwise.
-    let opus47 = wire(
-        &codec(Flavor::ApiKey, Some(adaptive(&["low", "high", "xhigh"]))),
-        &request("claude-opus-4-7", vec![text(Role::User, "hi")], Vec::new(), RequestOptions::default()),
-    );
-    assert_eq!(body_of(&opus47)["thinking"], json!({ "type": "adaptive", "display": "summarized" }));
-    assert!(!beta(&opus47).contains("thinking-display-updates"));
-    let mut updates_caps = adaptive(&["low", "high"]);
-    updates_caps.thinking_display_updates = true;
+    // Adaptive 4.7+ asks for summaries, on both routes.
     for flavor in [Flavor::ApiKey, Flavor::OAuth] {
-        let asked = request("claude-opus-5-6", vec![text(Role::User, "hi")], Vec::new(), RequestOptions::default());
-        let summary = wire(&codec(flavor, Some(updates_caps.clone())), &asked);
-        assert_eq!(body_of(&summary)["thinking"], json!({ "type": "adaptive", "display": "summarized" }), "{flavor:?}");
-        assert!(!beta(&summary).contains("thinking-display-updates"), "{flavor:?}");
-        let notes = AnthropicConfig { progress_notes: Arc::new(|| true), ..caps_for(Some(updates_caps.clone())) };
-        let updates = wire(&AnthropicCodec::new(flavor, notes), &asked);
-        assert_eq!(body_of(&updates)["thinking"], json!({ "type": "adaptive", "display": "updates" }), "{flavor:?}");
-        assert!(beta(&updates).contains("thinking-display-updates-2026-08-18"), "{flavor:?}");
+        for model in ["claude-opus-4-7", "claude-opus-5-6"] {
+            let asked = request(model, vec![text(Role::User, "hi")], Vec::new(), RequestOptions::default());
+            let sent = body(&codec(flavor, Some(adaptive(&["low", "high"]))), &asked);
+            assert_eq!(sent["thinking"], json!({ "type": "adaptive", "display": "summarized" }), "{flavor:?} {model}");
+        }
     }
-    // The API refuses that display without its beta: a route that sends none does not ask for it.
-    let mut betas_off = caps_for(Some(updates_caps));
-    betas_off.disable_beta_headers = true;
-    betas_off.progress_notes = Arc::new(|| true);
-    let asked = request("claude-opus-5-6", vec![text(Role::User, "hi")], Vec::new(), RequestOptions::default());
-    let plain = wire(&AnthropicCodec::new(Flavor::ApiKey, betas_off), &asked);
-    assert_eq!(beta(&plain), "");
-    assert_ne!(body_of(&plain)["thinking"]["display"], "updates");
 }
 
 /// The live count of thinking is asked for on both routes from the first model that withholds its thinking's text, under
@@ -501,21 +481,18 @@ fn the_live_count_of_thinking_is_asked_for_where_the_api_takes_it() {
 
 #[test]
 fn an_effort_of_none_turns_thinking_off_where_the_model_can_be_told_to() {
-    let mut caps = adaptive(&["low", "high"]);
-    caps.thinking_display_updates = true;
+    let caps = adaptive(&["low", "high"]);
     let asked = |model: &str, effort: &str| {
         let options = RequestOptions { effort: Some(effort.into()), ..RequestOptions::default() };
-        wire(&codec(Flavor::ApiKey, Some(caps.clone())), &request(model, vec![text(Role::User, "hi")], Vec::new(), options))
+        body(&codec(Flavor::ApiKey, Some(caps.clone())), &request(model, vec![text(Role::User, "hi")], Vec::new(), options))
     };
     for (model, effort) in [("claude-opus-4-8", "none"), ("claude-opus-5", "off"), ("claude-sonnet-5", "none"), ("claude-haiku-5-5", "none")] {
         let sent = asked(model, effort);
-        let body = body_of(&sent);
-        assert_eq!(body["thinking"], json!({ "type": "disabled" }), "{model}");
-        assert!(body.get("output_config").is_none() && body.get("context_management").is_none(), "{model}");
-        assert!(!beta(&sent).contains("thinking-display-updates"), "{model}");
+        assert_eq!(sent["thinking"], json!({ "type": "disabled" }), "{model}");
+        assert!(sent.get("output_config").is_none() && sent.get("context_management").is_none(), "{model}");
     }
     for model in ["claude-opus-5-5", "claude-sonnet-5-6", "claude-fable-5"] {
-        assert_eq!(body_of(&asked(model, "none"))["thinking"]["type"], "adaptive", "{model} refuses to be told");
+        assert_eq!(asked(model, "none")["thinking"]["type"], "adaptive", "{model} refuses to be told");
     }
 }
 

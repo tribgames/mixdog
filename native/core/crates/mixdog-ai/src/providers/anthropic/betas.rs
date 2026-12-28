@@ -12,7 +12,6 @@ const EFFORT: &str = "effort-2025-11-24";
 const SERVER_SIDE_FALLBACK: &str = "server-side-fallback-2026-07-01";
 const MID_CONVERSATION_EFFORT: &str = super::effort_updates::BETA;
 const PER_TURN_CONTROL: &str = super::effort_updates::OAUTH_BETA;
-const THINKING_DISPLAY_UPDATES: &str = "thinking-display-updates-2026-08-18";
 /// `thinking_delta` events carry `estimated_tokens`, a live count of the thinking they show no text of.
 pub(crate) const THINKING_TOKEN_COUNT: &str = "thinking-token-count-2026-05-13";
 /// Turn-scoped mid-conversation system messages (`clear_at`), sent only when the request body carries one.
@@ -29,19 +28,12 @@ pub(crate) struct BetaFeatures {
     pub context_management: bool,
     /// The body carries adaptive thinking with `output_config` effort support.
     pub effort: bool,
-    pub thinking_display_updates: bool,
     /// The body asks for thinking of a model that can withhold its text ([`super::body::counts_thinking`]).
     pub thinking_token_count: bool,
     /// The messages carry a turn-scoped `clear_at` system message.
     pub turn_scoped_system: bool,
     /// The history carries mid-conversation effort updates.
     pub mid_conversation_effort: bool,
-}
-
-/// Whether a request that sends these beta names asked for progress updates (`body.thinking?.display === 'updates'`):
-/// the body's display is the one thing that names this beta.
-pub(crate) fn sent_display_updates(names: &[String]) -> bool {
-    names.iter().any(|name| name == THINKING_DISPLAY_UPDATES)
 }
 
 /// A custom endpoint's set (`requestBetasFor` with `base: ''`): only the names its own request body needs.
@@ -80,9 +72,6 @@ pub(crate) fn beta_header(flavor: Flavor, features: BetaFeatures) -> String {
     }
     if features.server_fallback {
         names.push(SERVER_SIDE_FALLBACK);
-    }
-    if features.thinking_display_updates {
-        names.push(THINKING_DISPLAY_UPDATES);
     }
     if features.thinking_token_count {
         names.push(THINKING_TOKEN_COUNT);

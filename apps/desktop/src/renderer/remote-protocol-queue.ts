@@ -49,7 +49,6 @@ const PARALLEL_READS = new Set([
   'activityRailMovesAll',
   'readMarkdownDefaultView',
   'readReplyStyle',
-  'readClaudeThinking',
   'readHostDisplayPreferences',
   'getUpdaterState',
   'viewerDevice',

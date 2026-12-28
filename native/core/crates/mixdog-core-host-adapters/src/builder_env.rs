@@ -222,7 +222,6 @@ pub fn builder_env_shared(p: &ProcessServices) -> (BuilderEnv, BuilderShared) {
     let versions = ClientVersions::new(link.clone(), p.plugin_data.clone(), io, p.env.clone());
     let identity = client_identity(&p.env, &p.host, &p.installation_id, &versions);
     let (config, env) = (p.config.clone(), p.env.clone());
-    let thinking = p.config.clone();
     let shared = BuilderShared { http: link.clone(), versions: versions.clone(), identity: identity.clone() };
     // The refresh an adapter asks after an unknown-model refusal (`_refreshModelCache`), the same for OpenAI's Codex route and
     // Anthropic's subscription route: the catalog's forced, provider-scoped listing, which rewrites that provider's roster file.
@@ -243,7 +242,6 @@ pub fn builder_env_shared(p: &ProcessServices) -> (BuilderEnv, BuilderShared) {
         keys: ApiKeyStore::new(p.vault.clone(), p.env.clone(), client),
         accounts: AccountStore::new(p.plugin_data.clone(), io).remote_client(client).with_env(p.env.clone()),
         anthropic_caps: CatalogCaps::new(p.catalog.clone(), &*p.env).lookup(),
-        progress_notes: Arc::new(move || thinking.claude_progress_notes()),
         // Each Gemini-wire provider reads its own catalog through `route_traits`, which covers every provider here.
         google_traits: Arc::new(CatalogGoogleTraits(Vec::new())),
         route_traits: {

@@ -179,7 +179,6 @@ pub(super) async fn world_over(env: HashMap<String, String>, http: Option<Arc<dy
         keys: keys.clone(),
         accounts: accounts.clone(),
         anthropic_caps: Arc::new(|_| None),
-        progress_notes: Arc::new(|| false),
         google_traits: Arc::new(Traits),
         route_traits: Arc::new(|_| None),
         openai_facts: Arc::new(NoFacts),

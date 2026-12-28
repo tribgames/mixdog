@@ -173,13 +173,7 @@ async fn a_transient_refusal_is_worded_by_its_status_alone_and_another_one_carri
 // A refused floor feature and a refused fast request on the subscription route
 
 fn display_caps() -> ModelCaps {
-    ModelCaps {
-        adaptive_thinking: true,
-        effort_levels: vec!["low".into(), "high".into()],
-        max_output_tokens: Some(16384),
-        thinking_display_updates: true,
-        ..ModelCaps::default()
-    }
+    ModelCaps { adaptive_thinking: true, effort_levels: vec!["low".into(), "high".into()], max_output_tokens: Some(16384), ..ModelCaps::default() }
 }
 
 /// A request for the thinking's summary tells the notes among it from the reasoning, streamed and read whole alike, and sends

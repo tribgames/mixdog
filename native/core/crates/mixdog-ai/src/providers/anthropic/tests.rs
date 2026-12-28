@@ -64,7 +64,6 @@ fn sonnet_caps() -> ModelCaps {
         max_output_tokens: Some(16384),
         fast_mode: false,
         context_window: None,
-        thinking_display_updates: false,
     }
 }
 

@@ -157,7 +157,6 @@ impl CatalogCaps {
             max_output_tokens: positive("outputTokens").map(|n| n as u32),
             fast_mode: self.catalog.supports_anthropic_fast_mode(&id),
             context_window: positive("contextWindow").map(|n| n as u64),
-            thinking_display_updates: crate::claude_floors::emits_progress_updates(model),
         })
     }
     /// `anthropicEffortLevelsFor(model)`: the levels the wire builder sends unchanged (reserved

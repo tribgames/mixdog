@@ -164,8 +164,6 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
     writeMarkdownDefaultView: (view) => op('writeMarkdownDefaultView', ['', view]),
     readReplyStyle: () => op('readReplyStyle'),
     writeReplyStyle: (style) => op('writeReplyStyle', [style]),
-    readClaudeThinking: () => op('readClaudeThinking'),
-    writeClaudeThinking: (shown) => op('writeClaudeThinking', [shown]),
     dismissDiskNotice: (volume) =>
       withDirectErrors(ctx.call('config/value/write', diskNoticeDismissal(volume)).then(() => undefined)),
     noteShownOnce: async (what, value) => {

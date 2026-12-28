@@ -45,7 +45,6 @@ fn caps(_: &str) -> Option<ModelCaps> {
         max_output_tokens: Some(65536),
         fast_mode: false,
         context_window: Some(500_000),
-        thinking_display_updates: true,
     })
 }
 

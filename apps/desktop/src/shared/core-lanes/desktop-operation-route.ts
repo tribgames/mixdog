@@ -4,7 +4,6 @@ import { announcedEvent } from '../core-announcements';
 import type { DesktopSettingKey } from '../contract';
 import { desktopSettingPath, desktopSettingsFromConfig } from '../desktop-settings';
 import { replyStyleSetting } from '../reply-style';
-import { claudeThinkingSetting } from '../claude-thinking';
 import { readSettingsChange } from '../settings-changed';
 import { notificationWriteMode } from '../notification-state';
 import { savedActivityRailState } from '../activity-rail-layout';
@@ -30,7 +29,6 @@ import {
   readActivityRailPins,
   readMarkdownDefaultView,
   readReplyStyle,
-  readClaudeThinking,
   readSettings,
   readZoom,
   record,
@@ -145,7 +143,6 @@ const OPERATION_ROUTES: Readonly<Record<string, Mapper>> = {
   // desktop settings are keys of the Config actor (desktop-services.md §3)
   writeMarkdownDefaultView: ([, view]) => desktopWrite('desktop.editor.markdownDefaultView', view),
   writeReplyStyle: ([style]) => desktopWrite('desktop.replyStyle', style),
-  writeClaudeThinking: ([shown]) => desktopWrite('desktop.claudeThinking', shown),
   updateActivityRailPins: ([pins, initializeIfMissing]) => {
     // A flag that is not a boolean is refused before anything is written.
     if (initializeIfMissing !== undefined && typeof initializeIfMissing !== 'boolean') {
@@ -458,7 +455,6 @@ const CUSTOM_REPLY: Readonly<Record<string, Reply>> = {
   updateZoom: (reply) => Number(written(reply)),
   writeMarkdownDefaultView: (reply) => written(reply),
   writeReplyStyle: (reply) => replyStyleSetting(written(reply)),
-  writeClaudeThinking: (reply) => claudeThinkingSetting(written(reply)),
   updateActivityRailPins: (reply) => {
     const state = savedActivityRailState(reply);
     if (!state) throw new TypeError('The config write did not return valid activity rail pins.');
@@ -490,7 +486,6 @@ const SECTION_READS: Readonly<Record<string, SectionRead>> = {
   readZoom: () => readZoom(),
   readMarkdownDefaultView: (snapshot) => readMarkdownDefaultView(snapshot),
   readReplyStyle: (snapshot) => readReplyStyle(snapshot),
-  readClaudeThinking: (snapshot) => readClaudeThinking(snapshot),
   listConversationNotifications: (snapshot) => listConversationNotifications(snapshot, Date.now()),
   notificationPreferencesState: (snapshot, args, host) => notificationPreferencesState(snapshot, args, host),
   visualizeRemoteViewing: (snapshot, args) => visualizeRemoteViewing(snapshot, args),

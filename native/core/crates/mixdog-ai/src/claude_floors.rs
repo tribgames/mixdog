@@ -23,9 +23,6 @@ pub struct Floors {
     pub exceptions: &'static [(&'static str, bool)],
 }
 
-/// Tool preambles written as progress-update thinking blocks (`ANTHROPIC_PROGRESS_UPDATES`).
-pub const PROGRESS_UPDATES: Floors = Floors { floors: &[("opus", (5, 5)), ("sonnet", (5, 5)), ("fable", (5, 0)), ("mythos", (5, 1))], exceptions: &[] };
-
 /// Turn-scoped `clear_at` system messages (`ANTHROPIC_TURN_SCOPED_SYSTEM`).
 pub const TURN_SCOPED_SYSTEM: Floors =
     Floors { floors: &[("opus", (4, 8)), ("sonnet", (5, 5)), ("haiku", (5, 5)), ("fable", (5, 0)), ("mythos", (5, 0))], exceptions: &[] };
@@ -92,11 +89,6 @@ pub fn by_floor(model: &str, table: &Floors) -> bool {
     table.floors.iter().find(|(f, _)| *f == family).is_some_and(|(_, floor)| version_at_least((major, minor), *floor))
 }
 
-/// `emitsAnthropicProgressUpdates`.
-pub fn emits_progress_updates(model: &str) -> bool {
-    by_floor(model, &PROGRESS_UPDATES)
-}
-
 /// `supportsAnthropicTurnScopedSystemMessages`.
 pub fn supports_turn_scoped_system_messages(model: &str) -> bool {
     by_floor(model, &TURN_SCOPED_SYSTEM)
@@ -120,9 +112,7 @@ pub fn accepts_disabled_thinking(model: &str) -> bool {
 /// A floor feature a model can reject (`anthropic-capability-fallback.mjs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
-    ProgressUpdates,
-    /// `thinking.display` itself: switched off when a request for the summary is refused the field, never by [`rejection`],
-    /// which names the updates for it.
+    /// `thinking.display`, asked for the thinking's summary.
     ThinkingDisplay,
     TurnScopedSystem,
     /// Switched off by the threads' own rejection classifier (`anthropic-message-threads.mjs` `disableModel`), never
@@ -140,7 +130,6 @@ pub enum Feature {
 impl Feature {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::ProgressUpdates => "progressUpdates",
             Self::ThinkingDisplay => "thinkingDisplay",
             Self::TurnScopedSystem => "turnScopedSystem",
             Self::MessageThreads => "messageThreads",
@@ -153,8 +142,7 @@ impl Feature {
 
 // The API's error shapes for a field the model does not take ("messages.1.clear_at: Extra inputs are not
 // permitted", "thinking.adaptive.display: …") or for its beta header; ASCII case-insensitive as Node's `/i`.
-static PROGRESS_REJECTION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i-u)\bthinking\.(?:adaptive\.)?display\b|thinking-display-updates").expect("static pattern"));
+static DISPLAY_REJECTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)\bthinking\.(?:adaptive\.)?display\b").expect("static pattern"));
 static TURN_SCOPED_REJECTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)clear[_-]at|turn-scoped").expect("static pattern"));
 static CONTEXT_MANAGEMENT_REJECTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i-u)\bcontext_management\b|clear_thinking_20251015|context-management-2025-06-27").expect("static pattern"));
@@ -174,8 +162,8 @@ pub fn rejection(status: Option<u16>, text: &str) -> Option<Feature> {
     if THINKING_COUNT_REJECTION.is_match(text) {
         return Some(Feature::ThinkingTokenCount);
     }
-    if PROGRESS_REJECTION.is_match(text) {
-        return Some(Feature::ProgressUpdates);
+    if DISPLAY_REJECTION.is_match(text) {
+        return Some(Feature::ThinkingDisplay);
     }
     // A turn-scoped message's error is never about the effort update, even when it names `output_config` or the beta.
     if TURN_SCOPED_REJECTION.is_match(text) {

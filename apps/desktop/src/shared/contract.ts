@@ -75,7 +75,6 @@ import type {
 import type { ActivityRailLayout, ActivityRailState, ActivityRailWrite } from './activity-rail-layout';
 import type { ProviderModelsChange } from './provider-models';
 import type { ReplyStyle } from './reply-style';
-import type { ClaudeThinking } from './claude-thinking';
 import type { SettingsChange } from './settings-changed';
 import type { SetupOpenRequest } from './setup-open-request';
 import type { OrchestrationModeChange } from './orchestration-mode';
@@ -307,8 +306,6 @@ export interface DesktopApi {
   ): Promise<DesktopEditorSettings['markdownDefaultView']>;
   readReplyStyle?(): Promise<ReplyStyle>;
   writeReplyStyle?(style: ReplyStyle): Promise<ReplyStyle>;
-  readClaudeThinking?(): Promise<ClaudeThinking>;
-  writeClaudeThinking?(shown: ClaudeThinking): Promise<ClaudeThinking>;
   /** The news of a version were closed here, or a question asked once was answered: it leaves every client of this core. */
   noteShownOnce?<What extends keyof ShownOnce>(what: What, value: ShownOnce[What]): Promise<void>;
   startProject(projectPath: string): Promise<SessionSnapshot>;

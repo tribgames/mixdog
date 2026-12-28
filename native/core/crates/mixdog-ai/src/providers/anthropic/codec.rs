@@ -5,8 +5,6 @@
 // Private names for existing callback/result shapes; representations are unchanged.
 type CapabilityModelLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 type GatewayEffortLookup = dyn Fn(&ModelRequest) -> Option<String> + Send + Sync;
-/// Whether the user chose progress notes over the reasoning summary, as the setting stands now.
-pub type ProgressNotes = Arc<dyn Fn() -> bool + Send + Sync>;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -106,8 +104,6 @@ pub struct AnthropicConfig {
     /// A custom endpoint's own reasoning fields: their `thinking` and `output_config` replace the engine's effort
     /// handling.
     pub custom_reasoning: Option<CustomReasoningFields>,
-    /// Asked for every request, so a change of the setting needs no new adapter.
-    pub progress_notes: ProgressNotes,
 }
 
 /// A custom endpoint's reasoning fields for a request, from its own model row (`resolveCustomReasoning` on the
@@ -145,7 +141,6 @@ impl AnthropicConfig {
             capability_model: None,
             gateway_effort: None,
             custom_reasoning: None,
-            progress_notes: Arc::new(|| false),
         }
     }
 
@@ -230,21 +225,9 @@ impl AnthropicCodec {
     }
 
     /// The decoder of a request's stream, shared with the stream so a cut turn can be asked for its blocks.
-    /// `relays_updates`: the request was sent asking for progress updates ([`super::betas::sent_display_updates`]);
-    /// `summarizes_thinking`: for the thinking's summary ([`super::body::BuiltBodyMap::summarizes_thinking`]).
-    pub(super) fn decoder_with_partial_and_tools(
-        &self,
-        request: &ModelRequest,
-        relays_updates: bool,
-        summarizes_thinking: bool,
-        known: HashSet<String>,
-    ) -> super::decoder::Shared {
-        super::decoder::Shared::new(
-            AnthropicDecoder::for_model(self.owner.clone(), &request.model)
-                .with_known_tools(known)
-                .relaying_updates(relays_updates)
-                .sorting_notes(summarizes_thinking),
-        )
+    /// `summarizes_thinking`: [`super::body::BuiltBodyMap::summarizes_thinking`].
+    pub(super) fn decoder_with_partial_and_tools(&self, request: &ModelRequest, summarizes_thinking: bool, known: HashSet<String>) -> super::decoder::Shared {
+        super::decoder::Shared::new(AnthropicDecoder::for_model(self.owner.clone(), &request.model).with_known_tools(known).sorting_notes(summarizes_thinking))
     }
 
     pub fn config(&self) -> &AnthropicConfig {
@@ -278,9 +261,9 @@ impl WireCodec for AnthropicCodec {
     }
 
     fn decoder(&self, request: &ModelRequest) -> Box<dyn WireDecoder> {
-        let display = super::body::asked_display(&self.body_config(&self.request_inputs(request), None), request);
+        let summarizes = super::body::summarizes_thinking(&self.body_config(&self.request_inputs(request), None), request);
         let known = super::body::known_tool_names(request, self.flavor.provider_name());
-        Box::new(self.decoder_with_partial_and_tools(request, display == Some("updates"), display == Some("summarized"), known))
+        Box::new(self.decoder_with_partial_and_tools(request, summarizes, known))
     }
 
     fn classify(&self, response: &ErrorResponse) -> ProviderError {
@@ -312,7 +295,7 @@ pub(crate) fn vertex_body(
 /// Whether [`vertex_body`] asks for the thinking's summary.
 pub(crate) fn vertex_summarizes_thinking(caps: &super::caps::CapsLookup, request: &ModelRequest, model: &str) -> bool {
     let sent = ModelRequest { model: model.to_owned(), messages: Vec::new(), tools: Vec::new(), options: request.options.clone() };
-    super::body::asked_display(&vertex_config(caps(model).as_ref(), &ProviderId::from("anthropic")), &sent) == Some("summarized")
+    super::body::summarizes_thinking(&vertex_config(caps(model).as_ref(), &ProviderId::from("anthropic")), &sent)
 }
 
 fn vertex_config<'a>(caps: Option<&'a super::caps::ModelCaps>, owner: &'a ProviderId) -> BodyConfig<'a> {
@@ -326,7 +309,6 @@ fn vertex_config<'a>(caps: Option<&'a super::caps::ModelCaps>, owner: &'a Provid
         max_output_tokens: None,
         first_party: first_party_route("vertex-ai", None),
         beta_headers: false,
-        progress_notes: false,
         fast_mode: fast_mode::process(),
         gateway_effort: None,
         custom_reasoning: None,
@@ -470,7 +452,6 @@ impl AnthropicCodec {
             max_output_tokens: self.config.max_output_tokens,
             first_party: first_party_route(self.floors(), (self.flavor != Flavor::OAuth).then_some(&self.config)),
             beta_headers: !self.config.disable_beta_headers,
-            progress_notes: (self.config.progress_notes)(),
             fast_mode: &self.config.fast_mode,
             message_slots,
         }

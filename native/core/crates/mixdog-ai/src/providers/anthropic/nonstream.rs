@@ -45,9 +45,8 @@ fn tool_call(block: &Value) -> StreamEvent {
     })
 }
 
-/// `relays_updates`: the request was sent asking for progress updates ([`super::betas::sent_display_updates`]);
-/// `sorts_notes`: for the thinking's summary, whose blocks are the reasoning's or notes by their signature.
-pub(super) fn events(owner: &ProviderId, requested: &str, message: &Value, relays_updates: bool, sorts_notes: bool) -> Vec<StreamEvent> {
+/// `sorts_notes`: the request asked for the thinking's summary, whose blocks are the reasoning's or notes by their signature.
+pub(super) fn events(owner: &ProviderId, requested: &str, message: &Value, sorts_notes: bool) -> Vec<StreamEvent> {
     let blocks: Vec<Value> = message.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
     let kind = |block: &Value| block.get("type").and_then(Value::as_str).unwrap_or("").to_owned();
     let fallbacks: Vec<(Value, String)> = blocks.iter().filter_map(fallback_record).collect();
@@ -61,7 +60,7 @@ pub(super) fn events(owner: &ProviderId, requested: &str, message: &Value, relay
         out.push(StreamEvent::ServedModel(model));
     }
     let field = |block: &Value, name: &str| block.get(name).and_then(Value::as_str).unwrap_or("").to_owned();
-    let narrates = |block: &Value| relays_updates || (sorts_notes && signature::narrates(&field(block, "signature")) == Some(true));
+    let narrates = |block: &Value| sorts_notes && signature::narrates(&field(block, "signature")) == Some(true);
     let note = |block: &Value| Some(field(block, "thinking")).filter(|text| kind(block) == "thinking" && update_shows(text) && narrates(block));
     let reasoning = |block: &Value| Some(field(block, "thinking")).filter(|text| kind(block) == "thinking" && !text.is_empty() && !narrates(block));
     if blocks.iter().any(|block| note(block).is_some()) {

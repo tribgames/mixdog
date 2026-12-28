@@ -165,8 +165,6 @@ pub(crate) struct BodyConfig<'a> {
     pub first_party: bool,
     /// `disableBetaHeaders` is off.
     pub beta_headers: bool,
-    /// The user chose progress notes over the reasoning summary (`AnthropicConfig::progress_notes`).
-    pub progress_notes: bool,
     /// The process-wide fast-mode state: a request is built at fast speed only while it allows.
     pub fast_mode: &'a super::fast_mode::FastMode,
     /// A gateway's own reasoning control (`messagesEffort`): replaces the turn's effort, and `none` sends no
@@ -221,7 +219,7 @@ pub(crate) struct BuiltBodyMap {
     pub betas: BetaFeatures,
     pub known_tools: HashSet<String>,
     pub speed: &'static str,
-    /// The body asks for the thinking's summary ([`thinking_display`]): the notes to the user come among it.
+    /// The body asks for the thinking's summary ([`asks_for_summary`]): the notes to the user come among it.
     pub summarizes_thinking: bool,
 }
 
@@ -704,8 +702,8 @@ struct Reasoning {
     output_config: Option<Value>,
     thinking: Option<Value>,
     effort_beta: bool,
-    /// [`thinking_display`].
-    display: Option<&'static str>,
+    /// [`asks_for_summary`].
+    summarized: bool,
 }
 
 impl Reasoning {
@@ -721,30 +719,21 @@ impl Reasoning {
 fn custom_reasoning(fields: &Map<String, Value>) -> Reasoning {
     let output_config = fields.get("output_config").cloned();
     let effort = output_config.as_ref().and_then(|c| c.get("effort")).and_then(Value::as_str);
-    Reasoning { effort_beta: effort.is_some_and(|e| !e.is_empty()), thinking: fields.get("thinking").cloned(), output_config, display: None }
+    Reasoning { effort_beta: effort.is_some_and(|e| !e.is_empty()), thinking: fields.get("thinking").cloned(), output_config, summarized: false }
 }
 
 fn manual_budget(request: &ModelRequest) -> Option<u64> {
     request.options.model_parameters.as_ref().and_then(|p| p.get("thinkingBudgetTokens")).and_then(Value::as_u64).filter(|b| *b > 0)
 }
 
-fn thinking_display(cfg: &BodyConfig<'_>, request: &ModelRequest, caps: &ModelCaps) -> Option<&'static str> {
-    let takes = |feature| claude_floors::enabled(feature, cfg.floors, &request.model);
-    // Vertex AI serves the field as it serves the models: no header, so no progress updates either.
-    if !(cfg.first_party || cfg.floors == "vertex-ai") || cfg.custom_endpoint || !takes(claude_floors::Feature::ThinkingDisplay) {
-        return None;
-    }
-    // The API returns either the notes alone, their reasoning blocks empty, or the summary with the notes mixed in.
-    if cfg.progress_notes
-        && caps.thinking_display_updates
-        && (cfg.flavor == Flavor::OAuth || cfg.beta_headers)
-        && takes(claude_floors::Feature::ProgressUpdates)
-    {
-        return Some("updates");
-    }
-    // Left out, the display means no reasoning text at all on these models.
-    let supports_display = caps.thinking_display_updates || claude_floors::claude_generation(&request.model).is_some_and(|g| g >= claude_floors::DISPLAY_FLOOR);
-    supports_display.then_some("summarized")
+/// Whether the thinking is asked for with its summary, where the model takes `thinking.display`: left out, it means no
+/// reasoning text at all on these models.
+fn asks_for_summary(cfg: &BodyConfig<'_>, request: &ModelRequest) -> bool {
+    // Vertex AI serves the field as it serves the models.
+    (cfg.first_party || cfg.floors == "vertex-ai")
+        && !cfg.custom_endpoint
+        && claude_floors::claude_generation(&request.model).is_some_and(|g| g >= claude_floors::DISPLAY_FLOOR)
+        && claude_floors::enabled(claude_floors::Feature::ThinkingDisplay, cfg.floors, &request.model)
 }
 
 /// Whether the request asks for the live count of its thinking: on the routes that take the beta, for a model that can withhold
@@ -762,17 +751,15 @@ fn thinking_disabled(cfg: &BodyConfig<'_>, request: &ModelRequest) -> bool {
     off && cfg.gateway_effort.is_none() && claude_floors::accepts_disabled_thinking(&request.model)
 }
 
-/// The thinking display [`build_body_map`] asks for (`updates`, `summarized`) for `request`, without lowering messages or
+/// [`BuiltBodyMap::summarizes_thinking`] of the body [`build_body_map`] makes for `request`, without lowering messages or
 /// encoding the body.
-pub(crate) fn asked_display(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Option<&'static str> {
-    if cfg.custom_reasoning.is_some() || cfg.gateway_effort == Some("none") {
-        return None;
-    }
-    let caps = cfg.caps?;
-    if manual_budget(request).is_some() || !(caps.adaptive_thinking && caps.supports_effort()) || thinking_disabled(cfg, request) {
-        return None;
-    }
-    thinking_display(cfg, request, caps)
+pub(crate) fn summarizes_thinking(cfg: &BodyConfig<'_>, request: &ModelRequest) -> bool {
+    cfg.custom_reasoning.is_none()
+        && cfg.gateway_effort != Some("none")
+        && cfg.caps.is_some_and(|caps| caps.adaptive_thinking && caps.supports_effort())
+        && manual_budget(request).is_none()
+        && !thinking_disabled(cfg, request)
+        && asks_for_summary(cfg, request)
 }
 
 /// `effort` is the turn's effort: the request's, or the projection's initial
@@ -795,12 +782,9 @@ fn reasoning(cfg: &BodyConfig<'_>, request: &ModelRequest, effort: Option<&str>,
             // Left out, the field means adaptive thinking on these models from version 5 on.
             return Ok(Reasoning { thinking: Some(json!({ "type": "disabled" })), effort_beta: true, ..Reasoning::default() });
         }
-        let display = thinking_display(cfg, request, caps);
-        let thinking = match display {
-            Some(mode) => json!({ "type": "adaptive", "display": mode }),
-            None => json!({ "type": "adaptive" }),
-        };
-        return Ok(Reasoning { output_config: effort.map(|level| json!({ "effort": level })), thinking: Some(thinking), effort_beta: true, display });
+        let summarized = asks_for_summary(cfg, request);
+        let thinking = if summarized { json!({ "type": "adaptive", "display": "summarized" }) } else { json!({ "type": "adaptive" }) };
+        return Ok(Reasoning { output_config: effort.map(|level| json!({ "effort": level })), thinking: Some(thinking), effort_beta: true, summarized });
     }
     let Some(level) = effort else {
         return Ok(Reasoning::default());
@@ -966,14 +950,13 @@ pub(crate) fn build_body_map(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Re
         prefix,
         known_tools,
         speed,
-        summarizes_thinking: reasoning.display == Some("summarized"),
+        summarizes_thinking: reasoning.summarized,
         betas: BetaFeatures {
             fast_mode: fast,
             tool_search: request.tools.iter().any(|t| t.defer_loading),
             server_fallback: fallback,
             context_management: keep_thinking || (cfg.flavor == Flavor::OAuth && context_management_allowed),
             effort: reasoning.effort_beta,
-            thinking_display_updates: reasoning.display == Some("updates"),
             thinking_token_count: thinking_active && counts_thinking(cfg, request),
             turn_scoped_system,
             mid_conversation_effort: updates.is_some(),

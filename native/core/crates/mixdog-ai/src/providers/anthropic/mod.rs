@@ -60,7 +60,6 @@ pub use codec::AnthropicConfig;
 pub use codec::DEFAULT_BASE_URL;
 pub use codec::DEFAULT_CLI_VERSION;
 pub use codec::Flavor;
-pub use codec::ProgressNotes;
 pub(crate) use codec::vertex_body;
 pub(crate) use codec::vertex_summarizes_thinking;
 pub(crate) use decoder::AnthropicDecoder;

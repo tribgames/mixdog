@@ -342,9 +342,6 @@ pub(crate) struct AnthropicDecoder {
     /// The model the turn is attributed to (Node `turn.model`): the requested one until `message_start` names the model
     /// that answers or a `fallback` block hands the turn to the fallback model.
     model: String,
-    /// The request asked for `thinking.display: "updates"` (`relayProgressUpdates`): reasoning streams no text, so thinking
-    /// text is a progress update, relayed as [`StreamEvent::ProgressDelta`].
-    relays_updates: bool,
     /// The request asked for `thinking.display: "summarized"`: the notes the model writes to the user come as thinking blocks
     /// among its reasoning, and only their signature tells them apart ([`signature::narrates`]).
     sorts_notes: bool,
@@ -359,8 +356,6 @@ pub(crate) struct AnthropicDecoder {
     text_relayed: bool,
     /// The last thing relayed was a progress update.
     update_shown_last: bool,
-    /// The open update's text while all of it so far may be [`INTERRUPTED_UPDATE`].
-    held_update: String,
     hidden_thinking: HiddenThinking,
     /// Metadata for message-thread confirmation over the single copy of `blocks`.
     receipt: ReceiptMeta,
@@ -492,7 +487,6 @@ impl AnthropicDecoder {
             has_thinking: false,
             block_types: Vec::new(),
             output_started: false,
-            relays_updates: false,
             sorts_notes: false,
             unsorted: None,
             waiting: VecDeque::new(),
@@ -500,16 +494,9 @@ impl AnthropicDecoder {
             progress_index: None,
             text_relayed: false,
             update_shown_last: false,
-            held_update: String::new(),
             hidden_thinking: HiddenThinking::default(),
             receipt: ReceiptMeta::default(),
         }
-    }
-
-    /// The request was sent with `thinking.display: "updates"`: its thinking text is relayed as progress updates.
-    pub(crate) fn relaying_updates(mut self, relays: bool) -> Self {
-        self.relays_updates = relays;
-        self
     }
 
     /// The request was sent with `thinking.display: "summarized"`: a thinking block is held until its signature tells whether
@@ -815,7 +802,7 @@ impl AnthropicDecoder {
     /// A block that is no thinking begins: the reasoning of a thinking block still open is held.
     fn hold_thinking(&mut self, out: &mut Vec<StreamEvent>) {
         // Sorted blocks go out whole and in order: none has words to come once other output begins.
-        if self.relays_updates || self.sorts_notes || self.held_thinking.is_some() {
+        if self.sorts_notes || self.held_thinking.is_some() {
             return;
         }
         self.held_thinking = self.receipt.open.iter().copied().filter(|index| matches!(self.blocks.get(index), Some(Block::Thinking { .. }))).max();
@@ -951,19 +938,6 @@ impl AnthropicDecoder {
         self.text_relayed = true;
     }
 
-    /// `relayProgressUpdate`, the start of a block's text held back while it may still be [`INTERRUPTED_UPDATE`].
-    fn relay_update(&mut self, index: u64, piece: &str, out: &mut Vec<StreamEvent>) {
-        if self.progress_index == Some(index) {
-            return self.show_update(index, piece, out);
-        }
-        self.held_update.push_str(piece);
-        // Updates arrive with trailing line breaks.
-        if !INTERRUPTED_UPDATE.starts_with(self.held_update.trim_end()) {
-            let text = std::mem::take(&mut self.held_update);
-            self.show_update(index, &text, out);
-        }
-    }
-
     /// An update of another block starts a paragraph of its own after what was shown.
     fn show_update(&mut self, index: u64, text: &str, out: &mut Vec<StreamEvent>) {
         let apart = self.progress_index != Some(index) && (self.progress_index.is_some() || self.text_relayed);
@@ -1038,8 +1012,6 @@ impl AnthropicDecoder {
                     if estimate > 0 {
                         out.push(StreamEvent::Progress(ProgressKind::Reasoning));
                     }
-                } else if self.relays_updates {
-                    self.relay_update(index, piece, out);
                 } else if self.sorts_notes {
                     self.unsorted.get_or_insert_with(|| Unsorted { index, text: String::new() }).text.push_str(piece);
                     out.push(StreamEvent::Progress(ProgressKind::Reasoning));
@@ -1171,10 +1143,6 @@ impl AnthropicDecoder {
             Some(Block::NativeResult(block)) => out.push(StreamEvent::ServerToolBlock(block.clone())),
             Some(Block::Thinking { .. }) => {
                 self.sort_thinking(true, out);
-                let held = std::mem::take(&mut self.held_update);
-                if update_shows(&held) {
-                    self.show_update(index, &held, out);
-                }
             }
             _ => {}
         }
@@ -1455,63 +1423,6 @@ mod tests {
         assert_eq!(kinds, ["thinking", "text", "thinking", "tool_use", "tool_use"]);
     }
 
-    /// A request sent asking for progress updates relays its thinking text as progress updates, each block's a paragraph of
-    /// its own after what was shown, and the turn's blocks stay what the model wrote; a reasoning block, which has no text
-    /// there, shows nothing, says the model thinks and keeps its signature. A request that did not ask streams the same text
-    /// as reasoning.
-    #[test]
-    fn thinking_text_of_a_request_for_progress_updates_is_relayed_as_progress_updates() {
-        let start = |index: u64, block: Value| json!({ "type": "content_block_start", "index": index, "content_block": block });
-        let delta = |index: u64, delta: Value| json!({ "type": "content_block_delta", "index": index, "delta": delta });
-        let frames = [
-            message_start(),
-            start(0, json!({ "type": "thinking", "thinking": "" })),
-            delta(0, json!({ "type": "thinking_delta", "thinking": "" })),
-            delta(0, json!({ "type": "signature_delta", "signature": "sig-reasoning" })),
-            start(1, json!({ "type": "thinking", "thinking": "" })),
-            delta(1, json!({ "type": "thinking_delta", "thinking": "Reading " })),
-            delta(1, json!({ "type": "thinking_delta", "thinking": "the file." })),
-            delta(1, json!({ "type": "signature_delta", "signature": "sig-a" })),
-            start(2, json!({ "type": "thinking", "thinking": "" })),
-            delta(2, json!({ "type": "thinking_delta", "thinking": "Now the tests." })),
-            delta(2, json!({ "type": "signature_delta", "signature": "sig-b" })),
-            start(3, json!({ "type": "tool_use", "id": "t1", "name": "shell", "input": {} })),
-            delta(3, json!({ "type": "input_json_delta", "partial_json": "{}" })),
-            json!({ "type": "content_block_stop", "index": 3 }),
-            json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 1 } }),
-            json!({ "type": "message_stop" }),
-        ];
-        let run = |relays: bool| {
-            let mut decoder = AnthropicDecoder::for_model(ProviderId::from("anthropic"), "claude-x").relaying_updates(relays);
-            let mut out = Vec::new();
-            for frame in &frames {
-                out.extend(decoder.feed(format!("data: {frame}\n\n").as_bytes()).expect("decoded"));
-            }
-            out.extend(decoder.finish().expect("finished"));
-            out
-        };
-        let relayed = run(true);
-        let updates: Vec<&str> = relayed.iter().filter_map(|e| if let StreamEvent::ProgressDelta(text) = e { Some(text.as_str()) } else { None }).collect();
-        assert_eq!(updates, ["Reading ", "the file.", "\n\nNow the tests."]);
-        assert!(
-            !relayed.iter().any(|e| matches!(e, StreamEvent::ReasoningDelta(_) | StreamEvent::TextDelta(_))),
-            "an update is neither reasoning nor the reply's text"
-        );
-        let first = |wanted: fn(&StreamEvent) -> bool| relayed.iter().position(wanted).expect("the event");
-        assert!(
-            first(|e| matches!(e, StreamEvent::Progress(ProgressKind::Reasoning))) < first(|e| matches!(e, StreamEvent::ProgressDelta(_))),
-            "the silent reasoning block says the model thinks"
-        );
-        let replay =
-            relayed.iter().find_map(|e| if let StreamEvent::ReasoningReplay(replay) = e { Some(replay.items.clone()) } else { None }).expect("the blocks");
-        assert_eq!(replay[0], json!({ "type": "thinking", "thinking": "", "signature": "sig-reasoning" }));
-        assert_eq!(replay[1], json!({ "type": "thinking", "thinking": "Reading the file.", "signature": "sig-a" }));
-        let plain = run(false);
-        let reasoning: Vec<&str> = plain.iter().filter_map(|e| if let StreamEvent::ReasoningDelta(text) = e { Some(text.as_str()) } else { None }).collect();
-        assert_eq!(reasoning, ["Reading ", "the file.", "Now the tests."]);
-        assert!(!plain.iter().any(|e| matches!(e, StreamEvent::ProgressDelta(_))));
-    }
-
     /// The provider's live count is told as a running total of what no text shows: a block's own text is taken off it before
     /// that text is relayed, a block with no estimate adds nothing, and the blocks sent back hold none of it, a redacted one
     /// included.
@@ -1720,12 +1631,12 @@ mod tests {
                 for piece in pieces {
                     frames.push(json!({ "type": "content_block_delta", "index": index, "delta": { "type": "thinking_delta", "thinking": piece } }));
                 }
-                frames.push(json!({ "type": "content_block_delta", "index": index, "delta": { "type": "signature_delta", "signature": "sig" } }));
+                frames.push(json!({ "type": "content_block_delta", "index": index, "delta": { "type": "signature_delta", "signature": signature::signed("narration", 40) } }));
                 frames.push(json!({ "type": "content_block_stop", "index": index }));
             }
             frames.push(json!({ "type": "message_delta", "delta": { "stop_reason": "max_tokens" }, "usage": { "output_tokens": 1 } }));
             frames.push(json!({ "type": "message_stop" }));
-            let mut decoder = AnthropicDecoder::for_model(ProviderId::from("anthropic"), "claude-x").relaying_updates(true);
+            let mut decoder = AnthropicDecoder::for_model(ProviderId::from("anthropic"), "claude-x").sorting_notes(true);
             let (mut shown, mut replayed) = (String::new(), Value::Null);
             for frame in &frames {
                 for event in decoder.feed(format!("data: {frame}\n\n").as_bytes()).expect("decoded") {

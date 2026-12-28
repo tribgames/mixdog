@@ -21,8 +21,6 @@ pub struct ModelCaps {
     /// The context window the shared catalog (models.dev / LiteLLM) states for
     /// the model; the listing prefers a window the row states itself.
     pub context_window: Option<u64>,
-    /// The model writes tool preambles as progress-update thinking blocks.
-    pub thinking_display_updates: bool,
 }
 
 impl ModelCaps {
