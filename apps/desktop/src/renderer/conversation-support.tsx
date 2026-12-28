@@ -717,6 +717,7 @@ function toolActivityRowNode(
             made={row.made}
             bare={row.bare || row.apart}
             alone={row.alone}
+            cardless={row.cardless}
           />
         </HeightSeat>
       </ToolTurnProvider>

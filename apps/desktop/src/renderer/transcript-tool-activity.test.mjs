@@ -210,6 +210,25 @@ test('a line says that the model thinks at once as a turn begins, else after 1 s
   const written = band();
   assert.deepEqual(written(1_000, { busy: true }), [0, false]);
   assert.deepEqual(written(1_100, { only: true })[1], true, 'the thought after a text is all its line has to tell of');
+  const since = (pace, told, now) => {
+    paceThinking(pace, { busy: false, rests: false, ...told }, now);
+    return pace.silentSince;
+  };
+  const pace = { silentSince: 0 };
+  assert.equal(since(pace, { last: 'c1' }, 1_000), 1_000);
+  assert.equal(since(pace, { last: 'c1', thoughtSince: 3_000 }, 9_000), 1_000, 'a thought begins no time anew');
+  assert.equal(since(pace, { last: 'c2' }, 12_000), 12_000, 'a call too short to be seen at work does');
+  assert.equal(since({ silentSince: 0 }, { thoughtSince: 4_000 }, 9_000), 4_000, 'a line that comes during a thought');
+});
+
+test('a call that ended before the line saw it run is told of for its beat in place of the thinking', () => {
+  const pace = { silentSince: 0 };
+  const says = (now, last) => [paceThinking(pace, { busy: false, rests: false, last }, now), pace.thinks];
+  assert.deepEqual(says(1_000, 'c1'), [1_000, true]);
+  assert.deepEqual(says(3_000, 'c1'), [0, true]);
+  assert.deepEqual(says(4_000, 'c2'), [1_000, false]);
+  assert.deepEqual(says(4_600, 'c2'), [400, false]);
+  assert.deepEqual(says(5_000, 'c2'), [0, true]);
 });
 
 test('the header of the group a turn is at says what the model thinks of, by the last heading of its thought', async (t) => {

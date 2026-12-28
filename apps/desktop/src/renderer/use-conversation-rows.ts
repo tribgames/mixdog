@@ -585,7 +585,18 @@ export function useTranscriptRows({
     });
     if (rows !== allRows) noteTurnRowsReveal(rows, { trailingTurnRunning, trailingCheckpointShown });
     return rows;
-  }, [allRows, bandRest, chosen, compacting, each, fold, folds, following, trailingTurnRunning, trailingCheckpointShown]);
+  }, [
+    allRows,
+    bandRest,
+    chosen,
+    compacting,
+    each,
+    fold,
+    folds,
+    following,
+    trailingTurnRunning,
+    trailingCheckpointShown,
+  ]);
   const nextLifecycle: SessionTranscriptLifecycle =
     preLifecycle.idleEnd === nextIdleEnd &&
     preLifecycle.ranPast === nextRanPast &&

@@ -54,6 +54,7 @@
      card (question, approval, answered record) end on this one edge. */
   --mx-agent-bubble-max: 72%;
   --transcript-step: 8px;
+  --transcript-band-step: 8px;
 }
 /* A row brought into view (keyboard, focus, scrollIntoView) stops below the
    top scroll fade (12-transcript.css, 32px) under the header island, never

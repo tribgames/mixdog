@@ -55,7 +55,10 @@ test('tok/s is the timed output over its time; the cache hit is the conversation
     usageReadoutText(sessionUsageTotals({ usageReadout: { ...totals, cacheHitShare: 0.9864 } })),
     '42.1k 48/s 98.6%'
   );
-  const rateOf = (cacheHitShare) => usageReadoutText({ ...usage, cacheHitShare }).split(' ').at(-1);
+  const rateOf = (cacheHitShare) =>
+    usageReadoutText({ ...usage, cacheHitShare })
+      .split(' ')
+      .at(-1);
   assert.deepEqual([0.9997, 1].map(rateOf), ['99.9%', '100.0%'], 'only a prompt read whole is 100%');
   assert.equal(usageReadoutText(sessionUsageTotals({})), null);
   assert.equal(outputTokensPerSecond(null), null);

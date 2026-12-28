@@ -66,7 +66,9 @@ const sourceOf = (row: Row): string => madeOf.get(row) ?? row.key;
 const cutRows = new WeakMap<ToolActivityRow, readonly ToolActivityRow[]>();
 const openRows = new WeakMap<Row, Rows>();
 const aloneRows = new WeakMap<Row, Rows>();
+const cardlessRows = new WeakMap<Row, Rows>();
 const madeRows = new WeakMap<ToolActivityRow, ToolActivityRow>();
+const madeUnderRows = new WeakMap<ToolActivityRow, ToolActivityRow>();
 const endedRows = new WeakMap<ToolActivityRow, readonly ToolActivityRow[]>();
 
 /** `row` cut into the runs of its steps that `apart` tells apart: the first keeps the row's key. */
@@ -119,9 +121,9 @@ function thoughtsApart(row: ToolActivityRow): readonly ToolActivityRow[] {
 }
 
 /** A row of the stretch as it stands once its line is open: each thought by itself between the calls. `alone`: the stretch
- *  holds one thought and no more. */
-function openedRows(row: Row, alone = false): Rows {
-  const held = alone ? aloneRows : openRows;
+ *  holds one thought and no more. `cardless`: what its calls made stands in a row under them (`madeRow`). */
+function openedRows(row: Row, alone = false, cardless = false): Rows {
+  const held = cardless ? cardlessRows : alone ? aloneRows : openRows;
   let rows = held.get(row);
   if (rows) return rows;
   rows = [row];
@@ -129,7 +131,13 @@ function openedRows(row: Row, alone = false): Rows {
     rows = cut(row, (step) => (isThought(step) ? undefined : 'calls'))
       .filter((part) => !groupSteps(part).every(isUnsaid))
       .map((part) => {
-        const inside: ToolActivityRow = { ...part, inside: true, bare: true, ...(alone ? { alone } : {}) };
+        const inside: ToolActivityRow = {
+          ...part,
+          inside: true,
+          bare: true,
+          ...(alone ? { alone } : {}),
+          ...(cardless ? { cardless } : {}),
+        };
         madeOf.set(inside, sourceOf(part));
         return inside;
       });
@@ -180,12 +188,15 @@ export function workSign(row: Row, next: Row | undefined): WorkSign {
   );
   return kinds.includes('Patch') ? 'edit' : (SIGNS[kinds[0] ?? ''] ?? 'use');
 }
-function madeRow(row: ToolActivityRow): ToolActivityRow {
-  let made = madeRows.get(row);
+/** What the calls of `row` made for the person. `under`: it stands under the text the calls came after, whether the line
+ *  over that is open, and so beside the calls themselves. */
+function madeRow(row: ToolActivityRow, under: boolean): ToolActivityRow {
+  const held = under ? madeUnderRows : madeRows;
+  let made = held.get(row);
   if (!made) {
-    made = { ...row, made: true };
+    made = { ...row, ...(under ? { key: `${row.key}:cards` } : {}), made: true };
     madeOf.set(made, sourceOf(row));
-    madeRows.set(row, made);
+    held.set(row, made);
   }
   return made;
 }
@@ -294,7 +305,8 @@ function readRun(run: Rows) {
 }
 
 /** The parts of a run with each text in one of its own: the thoughts that led to it, the text, and the calls that came after
- *  it. A report right after a text answers nothing in it and begins another; any other row stands where it came. */
+ *  it; the first with all that was done before it. A report right after a text answers nothing in it and begins another; any
+ *  other row stands where it came. */
 function textsApart(parts: readonly Part[]): Part[] {
   return parts.flatMap((part): Part[] => {
     if (!part.entries) return [part];
@@ -309,8 +321,8 @@ function textsApart(parts: readonly Part[]): Part[] {
       if (entry.does === 'text') {
         const led = before?.row._tag === 'ToolActivity' ? thoughtsApart(before.row) : [];
         const thoughts = led.at(-1);
-        if (!entries || !thoughts || !groupSteps(thoughts).every(isThought)) entries = begin([entry]);
-        else if (led.length === 1 && entries.length === 1) entries.push(entry);
+        if (entries && !entries.some(({ does }) => does === 'text')) entries.push(entry);
+        else if (!entries || !thoughts || !groupSteps(thoughts).every(isThought)) entries = begin([entry]);
         else {
           entries.splice(-1, 1, ...led.slice(0, -1).map((row): Entry => ({ row, does: 'work' })));
           entries = begin([{ row: thoughts, does: 'work' }, entry]);
@@ -414,6 +426,7 @@ function sameWork(a: TurnWorkRow, b: TurnWorkRow): boolean {
   return (
     a.turnKey === b.turnKey &&
     a.open === b.open &&
+    a.runs === b.runs &&
     a.line === b.line &&
     a.work === b.work &&
     a.over === b.over &&
@@ -468,7 +481,12 @@ function foldRun(
   const isWord = ({ row, does, woken }: Entry) =>
     does === 'text' && (each !== undefined || !(wordless(row) && (woken || !prompted)));
   const lastWords = parts.flatMap((part) => part.entries ?? []).findLast(({ does }) => does === 'text');
-  const seen = stretches.some((part) => part.entries && stays.has(`${part.entries[0]?.row.key}:work`));
+  // A report may land over what a line was named after: the line that stands goes on.
+  const lineKey = (entries: readonly Entry[]): string => {
+    const keys = entries.map(({ row }) => `${row.key}:work`);
+    return keys.find((key) => held.get(key)?._tag === 'TurnWork') ?? (keys[0] as string);
+  };
+  const seen = stretches.some((part) => part.entries && stays.has(lineKey(part.entries)));
   if (woke && !each && !live && !stopped && !seen && !(lastWords && isWord(lastWords)) && !keepsForPerson(parts)) {
     // Nothing for the person came of what woke the turn. A message of his that waits stands on.
     const waiting = run.findIndex((row, at) => row._tag === 'TurnGap' && inRun(run[at + 1]));
@@ -497,7 +515,7 @@ function foldRun(
       }
       continue;
     }
-    const key = `${entries[0]?.row.key}:work`;
+    const key = lineKey(entries);
     const steps = entries.flatMap(({ row, does }) => (does === 'work' ? itemsOf(row) : []));
     const calls = () => flattenedToolActivityItems(steps.filter((step) => !isThought(step)));
     const open =
@@ -523,6 +541,7 @@ function foldRun(
       ...(shown.length > 0 ? { shown: shown.map(({ row }) => row.key) } : {}),
       ...(thoughts ? { thoughts } : {}),
       ...(wokeHere ? { woke: wokeHere } : {}),
+      ...(goesOn ? { runs: true } : {}),
     };
     if (working) {
       own.line = true;
@@ -542,6 +561,12 @@ function foldRun(
       out.push(line);
       if (working) lineStands = line;
     }
+    // The calls that came after the text and left something for the person.
+    const text = each ? entries.findIndex(isWord) : -1;
+    const cardsUnder = (text < 0 ? [] : entries.slice(text + 1)).flatMap(({ row }) =>
+      row._tag === 'ToolActivity' && leavesCards(row.items) ? [row] : []
+    );
+    const isUnder = (row: Row) => cardsUnder.some((own) => own === row);
     // What the line over a text opens to stands between the two.
     const inOrder = each && open ? [...entries].sort((a, b) => Number(isWord(a)) - Number(isWord(b))) : entries;
     for (const entry of inOrder) {
@@ -551,11 +576,12 @@ function foldRun(
         if (cards) out.push(cards);
         continue;
       }
-      if (open && !(each ? isWord(entry) : row === trailing)) out.push(...openedRows(row, alone));
+      if (open && !(each ? isWord(entry) : row === trailing)) out.push(...openedRows(row, alone, isUnder(row)));
       else if (does === 'kept') out.push(row);
       else if (does === 'text' && (open || stands(entry))) out.push(row);
-      else if (row._tag === 'ToolActivity' && leavesCards(row.items)) out.push(madeRow(row));
+      else if (row._tag === 'ToolActivity' && leavesCards(row.items)) out.push(madeRow(row, isUnder(row)));
     }
+    if (open) out.push(...cardsUnder.map((row) => madeRow(row, true)));
   }
   if (live && lineStands) out[out.length - 1] = bandUnder(band, lineStands);
   // An end whose reply says nothing to the person has no row to stand in.
@@ -678,6 +704,8 @@ export const silentEndsOf = (rows: Rows): ReadonlyMap<string, TranscriptItem> =>
 
 const wholePlaces = carriedFirsts((row: Row) => row.key);
 const shownPlaces = carriedFirsts((row: Row) => (row._tag === 'TurnWork' ? undefined : sourceOf(row)));
+/** The rows of what calls made for the person (`madeRow`). */
+const madePlaces = carriedFirsts((row: Row) => (row._tag === 'ToolActivity' && row.made ? sourceOf(row) : undefined));
 /** The line each folded row stands behind, by the key of the row. */
 const linePlaces = carriedState<Row, CarriedFacts<string, number>>({
   make: () => new CarriedFacts(),
@@ -698,14 +726,14 @@ export function wholeIndex(rows: Rows, index: number): number {
   return row._tag === 'TurnWork' ? -1 : (wholePlaces(whole).get(sourceOf(row)) ?? -1);
 }
 
-/** Where `whole[at]` is drawn among `rows`: the last row made of it, else the line it is folded behind, else the row it
+/** Where `whole[at]` is drawn among `rows`: the last row made of it, whatever stands between them, else the line it is folded behind, else the row it
  *  would stand under; -1 when there is none. */
 export function shownIndex(rows: Rows, at: number): number {
   const whole = wholeRows(rows);
   if (whole === rows) return at;
   const places = shownPlaces(rows);
   const { key } = whole[at] as Row;
-  let shown = places.get(key);
+  let shown = madePlaces(rows).get(key) ?? places.get(key);
   if (shown !== undefined) {
     while (madeOf.get(rows[shown + 1] as Row) === key) shown += 1;
     return shown;
@@ -766,7 +794,8 @@ export function searchedRows(rows: Rows): { rows: Rows; first: readonly number[]
     const first = rows.map((row, at) => {
       const begins = all.length;
       if (row._tag !== 'TurnWork') {
-        if (!over.has(row.key)) all.push(row);
+        // What its calls made is read with the calls.
+        if (!over.has(row.key) && !(row._tag === 'ToolActivity' && row.made)) all.push(row);
       } else if (!row.open) {
         const texts = new Set<string>();
         for (let next = at + 1; rows[next] && rows[next]?._tag !== 'TurnWork'; next += 1) {

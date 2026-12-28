@@ -49,7 +49,7 @@ export function scrollAnchors(anchors: readonly LiveAnchor[], by: number): void 
 /** Whether a line drawn at `offset` is still where it is held: a scroll and a row's end each land on a whole device pixel,
  *  and what both miss by would add up over the corrections of a drag. What the reader scrolls is taken off the held places
  *  first (`scrollAnchors`). */
-const standsWhereHeld = (held: number, offset: number): boolean => Math.abs(held - offset) < 1;
+export const standsWhereHeld = (held: number, offset: number): boolean => Math.abs(held - offset) < 1;
 
 /** Where a row's `edge`, drawn at `offset`, is held. */
 export function heldRowOffset(

@@ -50,6 +50,9 @@ export interface HeightMotionHost {
   endLeft(): number;
   /** The step over the content of `row` changed by `by` px at once. */
   stepped(row: HTMLElement, by: number): void;
+  /** `row` is about to give up room it kept under its content: the list keeps it under its last row, so that the rows over
+   *  this one stay where they are. Returns what is told as `row` has given it up. */
+  keepRoom(row: HTMLElement): (() => void) | undefined;
 }
 
 export const HeightMotionHostContext = createContext<HeightMotionHost | null>(null);
@@ -290,7 +293,8 @@ function stackedHeights(dues: readonly Due[]): Map<Motion, number> {
   const heights = new Map<Motion, number>();
   const goesWith = (box: Element | null, { motion }: Due): Due | undefined => {
     const other = box && byBox.get(box);
-    const together = other && other.motion.elapsed === motion.elapsed && (other.motion.to === null) === (motion.to === null);
+    const together =
+      other && other.motion.elapsed === motion.elapsed && (other.motion.to === null) === (motion.to === null);
     return together ? other : undefined;
   };
   for (const first of dues) {
@@ -421,6 +425,7 @@ export function easeHeight(
     stacked = false,
     open = null,
     endLine = motions.get(box)?.endLine ?? footerSlot(box),
+    laidOut,
     onLand,
   }: {
     from: number;
@@ -436,13 +441,15 @@ export function easeHeight(
     open?: Omit<Openness, 'shown'> | null;
     /** The end line `from` was painted with, where another has come since. */
     endLine?: number;
+    /** The height `content` takes, where it has been read already. */
+    laidOut?: number;
     onLand?: () => void;
   }
 ): void {
   const view = box.ownerDocument.defaultView;
   // Held first, so the read below lays the page out with the row still at the height it painted.
   box.style.height = `${from}px`;
-  const target = to ?? content.getBoundingClientRect().height;
+  const target = to ?? laidOut ?? content.getBoundingClientRect().height;
   // The motion taken over lets go of its arrow: the one that takes its place may turn none.
   restArrow(motions.get(box));
   const motion: Motion = {
@@ -679,6 +686,8 @@ export interface HeightSeatProps {
   /** Selects the last of the parts the content shows one under another. What comes over the one painted last is there
    *  at once, and only what comes under it eases: eased too, it would push that part down first. */
   lastPart?: string;
+  /** The content keeps room under it that is given up with this (`keepRoom`). */
+  roomKept?: boolean;
   /** Holds a turn's end cards: a disclosure the reader opens here keeps its reading point. */
   turnEnd?: boolean;
   /** Called once a change has landed (at once under reduced motion). */
@@ -689,6 +698,23 @@ export interface HeightSeatProps {
   contentClassName?: string;
   id?: string;
   children?: ReactNode;
+}
+
+/** How a row stands as it mounts, before its height is held back. */
+interface MountedRow {
+  laidOut: number;
+  endLine: number;
+  landsAtOnce: boolean;
+}
+
+/** The rows a press opens, mounted in the commit under way: how each stands, and what eases it from there. */
+const rowsOpening: { read: () => MountedRow | null; ease: (stands: MountedRow) => void }[] = [];
+
+/** Eases the rows a press has opened in this commit, once their list has all of them on the page: they are read together
+ *  before the first height is written. Read and written one by one, each would lay the page out twice. */
+export function easeOpenedRows(): void {
+  const rows = rowsOpening.splice(0).map((row) => ({ ...row, stands: row.read() }));
+  for (const { ease, stands } of rows) if (stands) ease(stands);
 }
 
 /** One in-flow box whose height its owner's state changes ease: the height is read right before the change reaches
@@ -739,8 +765,21 @@ export class HeightSeat extends Component<HeightSeatProps> {
           ? laidOutLength(Math.max(0, initialHeight - takenAbove(box, this.context)))
           : initialHeight + (roomHanded.get(box) ?? 0);
       roomHanded.delete(box);
-      this.ease(from, leads === true, 0);
+      if (this.context?.stacks(box)) {
+        rowsOpening.push({ read: () => this.standing(), ease: (stands) => this.ease(from, leads === true, 0, stands) });
+      } else this.ease(from, leads === true, 0);
     }
+  }
+
+  private standing(): MountedRow | null {
+    const box = this.box.current;
+    const content = this.content.current;
+    if (!box || !content) return null;
+    return {
+      laidOut: content.getBoundingClientRect().height,
+      endLine: footerSlot(box),
+      landsAtOnce: this.context?.landsAtOnce(box, false) === true,
+    };
   }
 
   /** Whether this seat, mounting now, grows from nothing: told so, come into a transcript row that arrived live, or
@@ -811,6 +850,11 @@ export class HeightSeat extends Component<HeightSeatProps> {
     if (!box?.isConnected) return null;
     // The control that revealed a held card may itself leave in this commit.
     if (this.context && setOffByReader(box)) readerMoved.add(box);
+    if (previous.roomKept && !this.props.roomKept && !this.props.collapsed) {
+      const release = this.releaseDisclosure;
+      this.releaseDisclosure = this.context?.keepRoom(box);
+      release?.();
+    }
     const from = fromTrial ?? box.getBoundingClientRect().height;
     this.beforeTopStep = this.topStep();
     // Held before the change reaches the page: no layout in between (a seat inside, the list) sees the row at its new
@@ -874,8 +918,13 @@ export class HeightSeat extends Component<HeightSeatProps> {
     this.watchedView = null;
   }
 
-  /** `stood`: how open the box is drawn now. */
-  private ease(from: number, atOnce = false, stood = this.box.current ? opennessOf(this.box.current) : 1): void {
+  /** `stood`: how open the box is drawn now. `stands`: what has been read of it already. */
+  private ease(
+    from: number,
+    atOnce = false,
+    stood = this.box.current ? opennessOf(this.box.current) : 1,
+    stands?: MountedRow
+  ): void {
     const box = this.box.current;
     const content = this.content.current;
     if (!box || !content) return;
@@ -888,7 +937,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
       (arrow || stacked) && stood !== opened
         ? { from: stood, to: opened, arrow: arrow?.() ?? motions.get(box)?.open?.arrow ?? null }
         : null;
-    const instant = atOnce || this.context?.landsAtOnce(box, collapsed);
+    const instant = atOnce || (stands ? stands.landsAtOnce : this.context?.landsAtOnce(box, collapsed));
     if (this.context && (readerMoved.has(box) || setOffByReader(box)) && box.closest(`[${TURN_END_MARK}]`)) {
       const previous = this.releaseDisclosure;
       this.releaseDisclosure = announceDisclosureToggle(box, content.getBoundingClientRect().height > from);
@@ -903,7 +952,8 @@ export class HeightSeat extends Component<HeightSeatProps> {
       held,
       stacked,
       open,
-      endLine: this.beforeEndLine,
+      endLine: stands?.endLine ?? this.beforeEndLine,
+      laidOut: stands?.laidOut,
       onLand: this.landed,
     });
     this.beforeEndLine = undefined;

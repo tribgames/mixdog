@@ -129,9 +129,9 @@ export function RoomTranscriptRow({ item }: { item: TranscriptItem }) {
         <RoomMemberFace member={member} />
         <span>{member.name}</span>
         <span className="agent-room-dots" aria-hidden="true">
-          <i />
-          <i />
-          <i />
+          <i className="hop-dot" />
+          <i className="hop-dot" />
+          <i className="hop-dot" />
         </span>
       </div>
     );

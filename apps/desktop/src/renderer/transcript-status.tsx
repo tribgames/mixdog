@@ -1422,9 +1422,9 @@ export function CompletionStatus({
     return (
       <div className="turn-status complete waiting" role="status">
         <span className="turn-status-dots" aria-hidden="true">
-          <span />
-          <span />
-          <span />
+          <span className="hop-dot" />
+          <span className="hop-dot" />
+          <span className="hop-dot" />
         </span>
         <span>{backgroundWorkLabel(waitingOn)}</span>
       </div>

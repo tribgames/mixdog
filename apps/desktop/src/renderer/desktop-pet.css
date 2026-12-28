@@ -466,7 +466,7 @@ button.skin-companion-req-pager {
 .skin-companion-md > * {
   margin: 0;
 }
-.skin-companion-md > * + * {
+.skin-companion-md > :not(:first-child) {
   margin-top: 8px;
 }
 .skin-companion-md > .skin-companion-md-li + .skin-companion-md-li {

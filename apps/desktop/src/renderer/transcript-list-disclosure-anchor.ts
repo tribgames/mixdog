@@ -1,15 +1,20 @@
 import type { MutableRefObject } from 'react';
 import { TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT, type TranscriptDisclosureToggle } from './transcript-disclosure-toggle';
-import type { LiveAnchor } from './transcript-list-reading-anchor';
+import { glideOffset } from './transcript-list-end-glide';
+import { type LiveAnchor, standsWhereHeld } from './transcript-list-reading-anchor';
 import type { TranscriptRowModel } from './transcript-rows';
 import { keysBehind } from './turn-fold';
 
-/** The line over a turn's work the reader pressed off the end: it stands where he pressed it until the rows behind it are
- *  done easing open or shut. */
+/** The header the reader pressed last: off the end it stands where he pressed it until nothing eases any more, be it what
+ *  he pressed before it. */
 export interface PressedLine {
+  /** The row it stands in. */
   key: unknown;
-  /** The rows behind it are on the page as the press left them. */
+  node: HTMLElement;
+  /** What it opens or shuts is on the page as the press left it. */
   committed: boolean;
+  /** Tells, once, that its own change has landed: the rows a line opens go on easing after they are on the page. */
+  release(): void;
   /** Lets the line go. */
   land(): void;
 }
@@ -27,6 +32,7 @@ export function bindDisclosureToggleAnchor(
   root: HTMLElement,
   {
     still,
+    landGlide,
     rows,
     logicalTop,
     anchorRef,
@@ -37,9 +43,12 @@ export function bindDisclosureToggleAnchor(
     holdHeader,
     keepRoom,
     releaseFloors,
+    onCommitted,
   }: {
     /** Runs `read` with the rows drawn at their places (transcript-list-end-glide.ts). */
     still: <T>(read: () => T) => T;
+    /** Draws every row at its place from now on. */
+    landGlide: () => void;
     rows: () => readonly TranscriptRowModel[];
     logicalTop: () => number;
     anchorRef: MutableRefObject<LiveAnchor[]>;
@@ -55,14 +64,22 @@ export function bindDisclosureToggleAnchor(
     keepRoom: (key: unknown) => () => void;
     /** Lets go of the heights replies being written are kept at: the rows opened or shut change the step over one. */
     releaseFloors: () => void;
+    /** What the last press opened or shut in its own row stands as it stays. */
+    onCommitted: () => void;
   }
 ): () => void {
   // A disclosure the reader toggles changes its row under the toggled header: that row's top is the edge kept, ahead
   // of the rows below it. Heard on the document, after the follow hook on the viewport has taken the toggle in.
-  const onDisclosureToggle = (event: Event) => still(() => toggled(event));
-  const toggled = (event: Event) => {
-    const target = event.target;
-    if (!(target instanceof Element) || !root.contains(target)) return;
+  const onDisclosureToggle = (event: Event) => {
+    if (!root.contains(event.target as Node)) return;
+    // Off the end a row still gliding there is held where it was pressed, and not where it was going.
+    const glided = followingRef.current ? 0 : glideOffset(event.target as Node);
+    if (glided !== 0) landGlide();
+    still(() => toggled(event, glided));
+  };
+  const toggled = (event: Event, glided: number) => {
+    const target = event.target as HTMLElement;
+    if (!(target instanceof Element)) return;
     const rowEl = target.closest<HTMLDivElement>('.transcript-virtual-row');
     const index = Number(rowEl?.dataset.index);
     const row = rows()[index];
@@ -83,11 +100,22 @@ export function bindDisclosureToggleAnchor(
         if (pressRef.current === press) pressRef.current = null;
       });
     }
-    const viewportOffset = rowEl.getBoundingClientRect().top - root.getBoundingClientRect().top;
-    const documentEdge = logicalTop() + viewportOffset;
+    const viewTop = root.getBoundingClientRect().top;
+    // What the view, scrolled by whole pixels, misses the place of the line pressed before by: passed on, or every press
+    // would leave the rows that much off.
+    const before = pressedLineRef.current?.node;
+    const held = anchorRef.current.find(({ inner }) => before && inner?.node === before)?.viewportOffset;
+    const stands = before ? before.getBoundingClientRect().top - viewTop : 0;
+    const missed = held !== undefined && standsWhereHeld(held, stands) ? held - stands : 0;
+    const edgeAt = (box: Element) => {
+      const viewportOffset = box.getBoundingClientRect().top - viewTop + glided + missed;
+      return { key: row.key, index, documentEdge: logicalTop() + viewportOffset, viewportOffset };
+    };
+    const line = edgeAt(target);
     scrollClampedTopRef.current = null;
     anchorRef.current = [
-      { key: row.key, index, documentEdge, viewportOffset, edge: 'top' },
+      { ...line, edge: 'line', inner: { node: target, viewportOffset: line.viewportOffset } },
+      { ...edgeAt(rowEl), edge: 'top' },
       ...anchorRef.current.filter((candidate) => candidate.key !== row.key),
     ];
     if (detail && (!detail.opening || followingRef.current)) {
@@ -101,24 +129,31 @@ export function bindDisclosureToggleAnchor(
       };
       holdHeader(target, row.key, detail.opening, () => done);
     }
-    if (!detail?.overRows) return;
-    if (followingRef.current) {
-      releaseFloors();
-      return;
-    }
     pressedLineRef.current?.land();
-    const landed = detail.release;
+    if (!detail) return;
+    if (detail.overRows && followingRef.current) releaseFloors();
+    let landed = detail.release;
+    // Off the end the press of a line has landed once the rows it opens have.
+    const waits = Boolean(detail.overRows) && !followingRef.current;
     const pressed: PressedLine = {
       key: row.key,
+      node: target,
       committed: false,
+      release: () => {
+        landed?.();
+        landed = undefined;
+      },
       land: () => {
         if (pressedLineRef.current === pressed) pressedLineRef.current = null;
-        landed?.();
+        if (waits) pressed.release();
       },
     };
     pressedLineRef.current = pressed;
     detail.release = () => {
       pressed.committed = true;
+      if (!waits) pressed.release();
+      // The rows of a line are looked at once the list has laid them out.
+      if (!detail.overRows && pressedLineRef.current === pressed) onCommitted();
     };
   };
   const ownerDocument = root.ownerDocument;

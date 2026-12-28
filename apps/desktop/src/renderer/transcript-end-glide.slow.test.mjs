@@ -246,7 +246,7 @@ test('an answer that begins as the work over it folds takes the room of its word
     assert.ok(Math.abs(line(frame) - line(frames[began - 1])) <= 1, `${at} frames on it stands at ${line(frame)}`);
 });
 
-test('the words an answer comes in place of go line for line as it is written: no row moves, no room shows, and what is left of them closes in one motion as the turn ends', async (t) => {
+test('the words an answer comes in place of go line for line as it is written: no row moves, no room shows between them, and what is left of theirs as the turn ends stays under the answer', async (t) => {
   const p = await workingPane(t);
   const frames = await watch(p, 6400, [
     ...Array.from({ length: 5 }, (_, at) => [at * 100, streams]),
@@ -281,15 +281,13 @@ test('the words an answer comes in place of go line for line as it is written: n
     const at = `${Math.round(frame.at)}ms`;
     const last = answered[index - 1] ?? stood;
     if (frame.at < 4900) assert.ok(Math.abs(line(frame) - line(stood)) <= 1, `${at}: the working line moves`);
-    const down = frame.rows[PROMPT].top - last.rows[PROMPT].top;
-    if (frame.at < 5000) assert.ok(Math.abs(down) <= 0.5, `${at}: the prompt moves ${down}px as the answer is written`);
-    assert.ok(down >= -0.5, `${at}: the prompt goes back up by ${-down}px`);
+    const moved = frame.rows[PROMPT].top - stood.rows[PROMPT].top;
+    assert.ok(Math.abs(moved) <= 0.5, `${at}: the prompt moves ${moved}px`);
     for (const [place, key] of frame.order.slice(0, -2).entries()) {
       const apart = frame.rows[frame.order[place + 1]].top - frame.rows[key].foot;
       if (frame.rows[key].foot > 0) assert.ok(Math.abs(apart) <= 1, `${at}: ${apart}px of room under ${key}`);
     }
     if (index > 0 && frame.at < 5000) assert.ok(printed(last) - printed(frame) <= 1, `${at}: some of the answer goes`);
   }
-  const closed = answered.at(-1).rows[PROMPT].top - stood.rows[PROMPT].top;
-  assert.ok(closed > 20 && !answered.at(-1).order.includes('A:tx2'), `what is left of them closes (${closed}px)`);
+  assert.ok(!answered.at(-1).order.includes('A:tx2'), 'the words before it are gone');
 });

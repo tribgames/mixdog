@@ -261,9 +261,7 @@ test('a row arriving after a text still revealing shows the text whole at once a
       .find((row) => row.key === 's1:say')
       ?.text.includes('Sentence 10') ?? false;
   const order = (view) =>
-    view.rows
-      .filter((row) => 'item' in row && row.item.id !== 'prompt')
-      .map((row) => String(row.item.id));
+    view.rows.filter((row) => 'item' in row && row.item.id !== 'prompt').map((row) => String(row.item.id));
   for (const [label, arriving, after] of [
     ['a newer reply', { items: [prompt, text], busy: true, liveItem: liveOf(more, 'say') }, ['say', 'more']],
     ['a steered prompt', { items: [prompt, text, steered], busy: true }, ['say', 'steer']],

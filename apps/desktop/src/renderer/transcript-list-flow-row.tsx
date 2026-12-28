@@ -13,13 +13,7 @@ import {
 import { memo, type ReactNode, useCallback, useLayoutEffect, useRef } from 'react';
 import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import { HeightSeat } from './transcript-height-motion';
-import {
-  dividesThread,
-  isTurnPart,
-  leadsBand,
-  stepsWide,
-  textUnderLine,
-} from './transcript-row-estimates';
+import { dividesThread, endsOpened, isTurnPart, leadsBand, stepsWide, textUnderLine } from './transcript-row-estimates';
 import { transcriptRowVariant } from './transcript-list-estimates';
 import { drawsSame } from './transcript-list-row-equality';
 import { paintsNothing, type TranscriptRowNodes } from './transcript-list-row-nodes';
@@ -50,6 +44,7 @@ export const ROW_STEP_ATTRIBUTES = [
   'data-after-changes',
   'data-under-line',
   'data-inside',
+  'data-over-text',
   'data-words-held',
   'data-divider-step',
   'data-divider-gap',
@@ -124,6 +119,7 @@ function rowSteps(
   const afterChanges = stepBefore && stepsWide(before, row);
   const underLine = stepBefore && textUnderLine(before, row);
   const within = isInside(row) && !blank;
+  const overText = within && endsOpened(row, next);
   const heads = within && !followsWithin(row, before);
   // The stretch is this row and, under words or a thought, the calls they led to: the rail goes on when another follows.
   const goesOn =
@@ -133,8 +129,9 @@ function rowSteps(
   const over = heads && before?._tag !== 'TurnWork' ? 'over' : '';
   const under = within && goesOn ? 'under' : '';
   return {
-    // Under the line of a turn at work words give way to newer ones.
-    wordsHeld: row._tag === 'AssistantPart' && !blank && before?._tag === 'TurnWork' && before.line === true,
+    // Under the line of a turn at work words give way to newer ones. The last of them stand as tall until the turn ends:
+    // a message or a divider come under them moves none of the rows over them.
+    wordsHeld: row._tag === 'AssistantPart' && !blank && before?._tag === 'TurnWork' && before.runs === true,
     inside: heads ? 'head' : within ? 'on' : '',
     sign: heads ? workSign(row, next) : undefined,
     rail: [over, under].filter(Boolean).join(' '),
@@ -145,6 +142,7 @@ function rowSteps(
     turnEnd,
     afterChanges,
     underLine,
+    overText,
     dividerAbove,
     dividerStep,
     dividerGap,
@@ -197,6 +195,7 @@ const SAME_INPUT: Readonly<Record<keyof FlowRowProps, (a: unknown, b: unknown) =
   turnEnd: Object.is,
   afterChanges: Object.is,
   underLine: Object.is,
+  overText: Object.is,
   wordsHeld: Object.is,
   inside: Object.is,
   sign: Object.is,
@@ -250,6 +249,7 @@ const FlowRow = memo(function FlowRow({
     turnEnd,
     afterChanges,
     underLine,
+    overText,
     wordsHeld,
     inside,
     sign,
@@ -283,6 +283,7 @@ const FlowRow = memo(function FlowRow({
       data-after-changes={afterChanges ? 'true' : undefined}
       data-under-line={underLine ? 'true' : undefined}
       data-inside={inside || undefined}
+      data-over-text={overText ? 'true' : undefined}
       data-words-held={wordsHeld ? 'true' : undefined}
       data-rail={rail || undefined}
       data-divider-step={dividerStep ? 'true' : undefined}
@@ -323,6 +324,7 @@ const FlowRow = memo(function FlowRow({
         leads={leads}
         collapsed={Boolean(onLeft)}
         yields={yields}
+        roomKept={wordsHeld}
         onLanded={onLeft}
         rowContent={content}
       />
@@ -348,7 +350,7 @@ export function renderFlowRow(
   if (!row) return null;
   const node = rowNodes.nodeAt(index);
   const steps = rowSteps(row, index, rows, node, rowNodes);
-  const { blank, bandLead, stepBefore, afterChanges, underLine, wordsHeld, dividerStep, dividerGap } = steps;
+  const { blank, bandLead, stepBefore, afterChanges, underLine, overText, wordsHeld, dividerStep, dividerGap } = steps;
   const place = rowNodes.among(index);
   const variant = transcriptRowVariant(place.rows, place.index, waiting);
   // A prompt sent, the gap above it and the working line under it land whole in the frame the send lands, and so does the
@@ -364,7 +366,7 @@ export function renderFlowRow(
   const shape =
     row._tag === 'TurnGap'
       ? dividerGap
-      : `${blank}:${dividerStep}:${bandLead}:${afterChanges}:${underLine}:${wordsHeld}:${stepped}:${variant}:${room ?? ''}`;
+      : `${blank}:${dividerStep}:${bandLead}:${afterChanges}:${underLine}:${overText}:${wordsHeld}:${stepped}:${variant}:${room ?? ''}`;
   return (
     <FlowRow
       key={row.key}

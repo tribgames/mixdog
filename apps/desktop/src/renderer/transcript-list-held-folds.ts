@@ -45,6 +45,7 @@ export function useHeldFolds({
   rowElementsRef,
   exactRowHeightsRef,
   easingRowsRef,
+  onEases,
 }: {
   model: TranscriptFlowModel;
   rowsRef: MutableRefObject<readonly TranscriptRowModel[]>;
@@ -52,6 +53,8 @@ export function useHeldFolds({
   rowElementsRef: MutableRefObject<Map<unknown, HTMLDivElement>>;
   exactRowHeightsRef: MutableRefObject<Map<unknown, number>>;
   easingRowsRef: MutableRefObject<Map<unknown, Set<HTMLElement>>>;
+  /** What is left of a fold held so far eases shut from now on. */
+  onEases: (box: HTMLElement) => void;
 }) {
   /** Each box folding, and how far the rows' end is to stand under the top of its row (undefined: not laid out since). */
   const foldsRef = useRef(new Map<HTMLElement, number | undefined>());
@@ -124,6 +127,7 @@ export function useHeldFolds({
       const over = el !== null && row < reply && rowElementsRef.current.get(key) === el;
       const stood = holdHeight(box, over ? Infinity : null);
       if (!over || stood === undefined) {
+        if (stood !== undefined) onEases(box);
         folds.delete(box);
         continue;
       }
@@ -140,7 +144,7 @@ export function useHeldFolds({
     underRef.current.clear();
     for (const key of rowElementsRef.current.keys())
       underRef.current.set(key, endRef.current - model.rowStart(model.indexOfKey(key)));
-  }, [cutFold, leavingRef, model, rowElementsRef, rowsRef]);
+  }, [cutFold, leavingRef, model, onEases, rowElementsRef, rowsRef]);
 
   /** Whether a fold gave room since last asked. */
   const takeFilled = useCallback(() => {

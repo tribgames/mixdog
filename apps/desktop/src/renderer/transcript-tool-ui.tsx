@@ -316,6 +316,8 @@ interface ToolActivityGroupProps {
   bare?: boolean;
   /** That line tells of the one thought it holds alone, whose words stand open. */
   alone?: boolean;
+  /** What its calls made for the person stands in a row of its own. */
+  cardless?: boolean;
 }
 
 /** The arrow of a group's or a row's own header. */
@@ -353,6 +355,7 @@ function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: Tool
   if (previous.liveOutput !== next.liveOutput) return false;
   if (previous.running !== next.running) return false;
   if (previous.made !== next.made || previous.bare !== next.bare || previous.alone !== next.alone) return false;
+  if (previous.cardless !== next.cardless) return false;
   if (previous.items === next.items) return true;
   return (
     previous.items.length === next.items.length && previous.items.every((item, index) => item === next.items[index])
@@ -381,6 +384,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   made = false,
   bare = false,
   alone = false,
+  cardless = false,
 }: ToolActivityGroupProps) {
   const { mode, key: viewKey } = useToolActivityView();
   void warmToolMarkdownBody();
@@ -477,7 +481,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
               label={label}
               counts={counts}
               now={now}
-              since={open ? 0 : since}
+              since={thinks || (open ? 0 : since)}
             />
             <FoldedStepsHint folded={!open} scope={disclosureScope} steps={steps} />
             <span className="tool-chevron" aria-hidden="true">
@@ -512,7 +516,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
           </div>
         </HeightSeat>
       )}
-      {leaves}
+      {!cardless && leaves}
     </article>
   );
 }, sameToolActivityGroupProps);

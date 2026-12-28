@@ -596,7 +596,7 @@ export function useConversationRowRenderer({
       const whole = wholeRows(rows);
       const own = wholeIndex(rows, index);
       const connectorIdsOf = (target: TranscriptRowModel): string[] =>
-        target._tag === 'ToolActivity' && !readOnly ? connectorCardIds(target.items) : [];
+        target._tag === 'ToolActivity' && !target.cardless && !readOnly ? connectorCardIds(target.items) : [];
       /** Whether a coding transcript's row, but the working band and a turn's gap, paints anything: a report a hand-off
        *  line shows does not, nor a round of waiting questions that are not the card's. */
       const paints = (target: TranscriptRowModel, at: number): boolean => {

@@ -11,6 +11,7 @@ const SURFACES = [
   ['at 125%, in a narrow window', 1.25, { width: 733, height: 901 }],
   ['in the phone app at 150%', 1.5, { width: 412, height: 915, phone: true, phoneApp: true }],
   ['with every call open', 1, {}, 'all'],
+  ['with their work folded', 1, { replyStyle: 'concise' }],
 ];
 
 /** A command's result, as the core gives it. */
@@ -110,12 +111,40 @@ const STRETCHES = {
     [7000, (core) => core.reply('A')],
     [7050, (core) => core.end('A', { at: Date.now(), idle: { spinner: null } })],
   ],
+  // Folded, each words of a turn take the place of the ones before: what they leave of it closes under them.
+  'few words come after many, then a message and a compaction': [
+    [0, (core) => core.prompt('A', { id: 'p5', text: 'What is left of it?', at: Date.now() })],
+    [
+      40,
+      (core) => core.runtime('A', { busy: true, spinner: { active: true, startedAt: Date.now(), mode: 'thinking' } }),
+    ],
+    [500, (core) => core.stream('A', 'This is one of the things left to do.\n\n'.repeat(9), undefined, 'tx7')],
+    [1400, (core) => core.settleText('A')],
+    [1420, (core, { calls }) => core.started('A', 's7', calls.s5)],
+    [1500, (core, { calls }) => core.step('A', ['tx7', 's7'], () => calls.s5.input)],
+    [1700, (core) => core.answered('A', 's7')],
+    [2200, (core) => core.stream('A', 'I take the first.', undefined, 'tx8')],
+    [2600, (core) => core.settleText('A')],
+    [2620, (core, { calls }) => core.started('A', 's8', calls.s6)],
+    [2700, (core, { calls }) => core.step('A', ['tx8', 's8'], () => calls.s6.input)],
+    [2900, (core) => core.answered('A', 's8')],
+    [3300, (core) => core.queue('A', [{ id: 'p6', text: 'And the others?', at: Date.now() }])],
+    [3700, (core) => core.steered('A')],
+    [4200, (core) => core.runtime('A', { spinner: { active: true, startedAt: Date.now(), mode: 'compacting' } })],
+    [4800, (core) => core.compactedMidTurn('A')],
+    [4800, (core) => core.runtime('A', { spinner: { active: true, startedAt: Date.now(), mode: 'thinking' } })],
+    [5400, (core) => core.stream('A', 'They come next, one by one. '.repeat(4), undefined, 'tx9')],
+    [6000, (core) => core.reply('A')],
+    [6050, (core) => core.end('A', { at: Date.now(), idle: { spinner: null } })],
+  ],
 };
 
 /** When, in ms, the room kept for a turn that does not come closes under the rows, which come down with it. */
 const CLOSES = { 'a message waits, and the next turn starts long after the end': [4000, 4400] };
 
-/** Plays `stretch` and reads every frame after its layout: whatever came down, with the frame's time and how far. */
+/** Plays `stretch` and reads every frame after its layout: whatever came down, with the frame's time and how far.
+ *  `given.folded`: the words of a turn come into the room the ones before them left, and the working line goes down for
+ *  them. */
 function play(stretch, given) {
   const { core } = window.rig;
   const due = stretch.map(([at, source]) => [at, new Function(`return (${source})`)()]);
@@ -139,6 +168,7 @@ function play(stretch, given) {
       if (box.height <= 0 || box.bottom <= top || box.top >= bottom) continue;
       const row = element.closest('.transcript-virtual-row');
       const tag = row.querySelector(':scope > [data-tag]')?.dataset.tag;
+      if (given.folded && tag === 'Thinking') continue;
       let name = element === row ? `row ${row.dataset.timelineKey}` : names.get(element);
       if (!name) {
         named += 1;
@@ -207,7 +237,7 @@ for (const [where, dpr, options, expansion] of SURFACES) {
       const { came, frames } = await p.run(
         play,
         stretch.map(([at, act]) => [at, act.toString()]),
-        { calls: CALLS, printed: PRINTED }
+        { calls: CALLS, printed: PRINTED, folded: options.replyStyle === 'concise' }
       );
       assert.ok(frames > 200, `${label}: every frame is read (${frames})`);
       const [from, to] = CLOSES[label] ?? [0, 0];

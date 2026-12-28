@@ -192,18 +192,41 @@ function restylesAtEachKey(selector) {
     });
 }
 
-/** Every selector of the renderer's stylesheets that tests a :has(), with where it stands. */
-function hasSelectors() {
+/** Every selector of the renderer's stylesheets in a rule whose list `holds` accepts, with where it stands. */
+function selectorsWhere(holds) {
   const found = [];
   for (const name of fs.readdirSync(rendererDir, { recursive: true }).filter((file) => file.endsWith('.css'))) {
     postcss.parse(fs.readFileSync(path.join(rendererDir, name), 'utf8')).walkRules((rule) => {
-      if (!rule.selector.includes(':has(')) return;
+      if (!holds(rule.selector)) return;
       for (const selector of splitTopLevel(rule.selector))
         found.push({ selector, at: `${name}:${rule.source.start.line} ${selector}` });
     });
   }
   return found;
 }
+const hasSelectors = () => selectorsWhere((list) => list.includes(':has('));
+
+// A sibling rule for just any element is tried on each one in the app, and marks its parent: from then on every node set
+// in that parent restyles all it holds (a conversation's every icon and word at each new row).
+const followsForAny = (selector) =>
+  compounds(selector).some(
+    ({ combinator, compound }) =>
+      /[+~]/.test(combinator) &&
+      !/[.#[a-z]/i.test(compound.replace(/:(?:not|has)\((?:[^()]|\([^()]*\))*\)|::?[\w-]+/g, ''))
+  );
+
+test('no stylesheet has a sibling rule for just any element', () => {
+  for (const costly of ['.list > * + *', '.mark + :not(:empty)::before', '.layer[data-raised] ~ *'])
+    assert.ok(followsForAny(costly), costly);
+  for (const cheap of ['.list > li + li', '.layer[data-raised] ~ :is(body > *)', '.list > * + .row', '.list > * > *'])
+    assert.equal(followsForAny(cheap), false, cheap);
+  assert.deepEqual(
+    selectorsWhere((list) => /[+~]/.test(list))
+      .filter(({ selector }) => followsForAny(selector))
+      .map(({ at }) => at),
+    []
+  );
+});
 
 // A :has() on a box around a conversation that looks past its children marks every node of the conversation: Chromium
 // then climbs to the box at each node set in it, and restyles all it holds (850 elements at a key in a split pane).

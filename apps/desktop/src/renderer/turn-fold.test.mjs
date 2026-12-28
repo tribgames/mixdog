@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { transcriptTurnKeys } from '../shared/core-src/runtime/shared/transcript-turn-keys.mjs';
 import { appendLiveTranscriptRows, projectSettledTranscriptRows } from './transcript-rows.ts';
-import { createTurnFolder, repliesWith, silentEndsOf } from './turn-fold.ts';
+import { createTurnFolder, repliesWith, searchedRows, shownIndex, silentEndsOf } from './turn-fold.ts';
 const NONE = new Map();
 let clock = 0;
 const at = () => (clock += 1_000);
@@ -76,7 +76,17 @@ const shape = (rows) => rows.filter((row) => row._tag !== 'BandRest').map(read1)
 const fold = (rows, input) => createTurnFolder()(rows, { folds: true, chosen: NONE, waits: false, ...input });
 
 test('a finished turn is one line over its last words, and opens in order', () => {
-  const items = [user('u'), read('t0'), said('a1'), read('t1'), read('t2'), said('a2'), thought('r1'), read('t3'), said('a3')];
+  const items = [
+    user('u'),
+    read('t0'),
+    said('a1'),
+    read('t1'),
+    read('t2'),
+    said('a2'),
+    thought('r1'),
+    read('t3'),
+    said('a3'),
+  ];
   items.push(done('d', { finalAssistantId: 'a3', toolCount: 14 }));
   const rows = rowsOf(items);
   const shown = fold(rows);
@@ -107,7 +117,11 @@ test('where every text shows, each stands under the line of its own work', () =>
   assert.deepEqual(running(3), ['u', 'at work over thoughts', 'a1', 'band']);
   assert.deepEqual(running(4), ['u', 'at work', 'a1', 'band'], 'a call goes to the line over its text');
   assert.deepEqual(running(5), ['u', 'at work', 'a1', 'band']);
-  assert.deepEqual(running(6), ['u', 'line 1', 'a1', 'at work over thoughts', 'a2', 'band'], 'a thought goes with its text');
+  assert.deepEqual(
+    running(6),
+    ['u', 'line 1', 'a1', 'at work over thoughts', 'a2', 'band'],
+    'a thought goes with its text'
+  );
   assert.deepEqual(running(9), ['u', 'line 1', 'a1', 'line 2', 'a2', 'a3', 'band'], 'none over a text alone');
   items.push(done('d', { toolCount: 3 }));
   const rows = rowsOf(items);
@@ -125,7 +139,46 @@ test('where every text shows, each stands under the line of its own work', () =>
     'open where all calls start open, but the one shut by hand'
   );
 
-  const woken = [user('u'), read('t'), said('b1'), report('r'), read('t4'), said('b2'), done('e'), report('r3'), done('f')];
+  const steered = [
+    user('u'),
+    said('c1'),
+    user('m', { steered: true }),
+    report('r'),
+    thought('r4'),
+    said('c2'),
+    read('t5'),
+  ];
+  for (const count of [6, 7]) {
+    const [, , , , line, ...rest] = each(rowsOf(steered.slice(0, count), { live: true }));
+    assert.deepEqual(
+      [line._tag, ...shape(rest)],
+      ['TurnWork', 'c2', 'band'],
+      'one line over the first text, whatever led to it'
+    );
+  }
+  const [asked, words, call] = [user('u'), said('c1'), read('t6')];
+  const folder = createTurnFolder();
+  const line = (list) =>
+    folder(rowsOf(list, { live: true }), { folds: true, chosen: NONE, waits: false, each: 'collapsed' })[1];
+  const stood = line([asked, words, call]);
+  const under = line([asked, report('late'), words, call]);
+  assert.deepEqual(
+    [under._tag, under.key, under.rows.length],
+    ['TurnWork', stood.key, 3],
+    'a report over it joins the line that stands'
+  );
+
+  const woken = [
+    user('u'),
+    read('t'),
+    said('b1'),
+    report('r'),
+    read('t4'),
+    said('b2'),
+    done('e'),
+    report('r3'),
+    done('f'),
+  ];
   assert.deepEqual(shape(each(rowsOf(woken))).slice(1), [
     'line 1',
     'b1',
@@ -272,6 +325,25 @@ test('what was made for the person stands under the line', () => {
   const shown = fold(rows);
   assert.deepEqual(shape(shown), ['u', 'line 2', '!p+t1', 'a']);
   assert.equal(shown[2].key, rows[1].key);
+});
+
+test('what calls after a text made for the person stands under it, whether the line over it is open', () => {
+  const page = read('p', { name: 'browser', args: { action: 'open', url: 'https://x.dev' }, result: { tabId: 'b1' } });
+  const rows = rowsOf([user('u'), read('t1'), said('a1'), page, thought('r'), said('a2'), done('d')]);
+  const shown = (chosen) => fold(rows, { each: 'collapsed', chosen });
+  const shut = shown(NONE);
+  assert.deepEqual(shape(shut), ['u', 'line 2', 'a1', '!p', 'line thoughts 0', 'a2']);
+  const open = shown(new Map([[shut[1].rows[0].key, true]]));
+  assert.deepEqual(shape(open), ['u', 'line 2 open', '|t1', '|p', 'a1', '!p', 'line thoughts 0', 'a2']);
+  assert.equal(open[5], shut[3], 'the same row, which stands where it stood');
+  assert.equal(open[3].cardless, true, 'and shows no second time over the text');
+  assert.equal(new Set(open.map(({ key }) => key)).size, open.length);
+  for (const list of [shut, open]) {
+    const read = searchedRows(list).rows.filter((row) => row._tag === 'ToolActivity' && row.items[0]?.id === 'p');
+    assert.equal(read.length, 1, 'a find reads it once');
+    const whole = rows.findIndex((row) => row.items?.[0]?.id === 'p');
+    assert.equal(shape(list)[shownIndex(list, whole)], '!p', 'and what stands with the calls stands with it');
+  }
 });
 
 test('a report of a failure stands in a row of its own in every style, one of a stop does not', () => {

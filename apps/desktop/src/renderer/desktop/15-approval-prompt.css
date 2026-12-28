@@ -146,7 +146,8 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.approval-who > :not(:empty) + :not(:empty)::before {
+.approval-who
+  > :is(.approval-asker, .approval-link, .approval-corner, .approval-queue):not(:first-child, :empty)::before {
   content: "\b7";
   margin: 0 5px;
   color: var(--mx-text-muted);

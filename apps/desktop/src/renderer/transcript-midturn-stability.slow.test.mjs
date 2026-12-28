@@ -670,7 +670,7 @@ function assertOneBand(samples, label) {
   for (const above of ['AssistantPart', 'ToolActivity']) {
     const seated = bands.filter((band) => band.row.natural > 0 && band.above === above);
     const heights = [...new Set(seated.map(({ row }) => Math.round(row.easing ? row.natural : row.height)))];
-    assert.deepEqual(heights, seated.length ? [36] : [], `${label}: the working band's height under ${above}`);
+    assert.deepEqual(heights, seated.length ? [40] : [], `${label}: the working band's height under ${above}`);
   }
 }
 

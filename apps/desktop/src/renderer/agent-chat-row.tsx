@@ -228,9 +228,9 @@ export function AgentRoutineCard({ runs, sessionId }: { runs: readonly Transcrip
         <div className="mx-routine-body" role="status" aria-label={t('Running…')}>
           <span className="mx-routine-running">{t('Running…')}</span>
           <span className="mx-chat-dots" aria-hidden="true">
-            <i />
-            <i />
-            <i />
+            <i className="hop-dot" />
+            <i className="hop-dot" />
+            <i className="hop-dot" />
           </span>
         </div>
       );
@@ -437,9 +437,9 @@ export function AgentTypingRow({
       >
         <div className="message-body">
           <span className="mx-chat-dots" aria-hidden="true">
-            <i />
-            <i />
-            <i />
+            <i className="hop-dot" />
+            <i className="hop-dot" />
+            <i className="hop-dot" />
           </span>
         </div>
       </div>

@@ -89,8 +89,8 @@ function still(frames, of, what) {
   assert.ok(worst < 1, `${what} moved ${worst}px: ${[...new Set(places)].join(', ')}`);
 }
 
-async function working(t, style) {
-  const page = await openedList(t, 40, { style });
+async function working(t, style, ratio) {
+  const page = await openedList(t, 40, { style, ratio });
   const base = await page.evaluate(() => window.fixture.state().items.slice(0, -1));
   const turn = (...own) => [...base, prompt, ...own];
   await page.evaluate((items) => window.fixture.set({ items, liveItem: null, bandRest: true }), turn());
@@ -155,6 +155,166 @@ test('the line pressed at the end, or a little above it, stands still as its wor
   await up(9999);
   await up(-9999);
   assert.ok(Math.abs((await under()) - rest) <= 1, 'no room is left at the end');
+});
+
+test('what is pressed at the followed end stands still however often and quickly it is pressed, in an earlier turn too', async (t) => {
+  for (const [style, ratio] of [
+    ['full', 1],
+    ['concise', 1.25],
+  ]) {
+    const { page, turn } = await working(t, style, ratio);
+    const result = 'a line of the file\n'.repeat(12);
+    const calls = [1, 2, 3].map((n) => ({ ...read(`t${n}`, n * 1000), result }));
+    const items = turn(...calls, say('a1', LONG, 5000), done('a1'));
+    items.push({ kind: 'user', id: 'q2', text: 'And?', at: at + 800_000 }, read('n0', 801_000));
+    const { rounds, moved, quick } = await page.evaluate(async (first) => {
+      const { fixture } = window;
+      fixture.set({ items: first, busy: true });
+      await fixture.settle();
+      const topOf = (node) => node.getBoundingClientRect().top;
+      /** Presses `node`, runs `frames` frames, and answers how far from `from` it has been. */
+      const press = async (node, frames, from = topOf(node)) => {
+        let most = 0;
+        node.click();
+        for (let at = 0; at < frames; at += 1) {
+          await fixture.frame();
+          most = Math.max(most, Math.abs(topOf(node) - from));
+        }
+        return most;
+      };
+      const lineOver = (key) => fixture.rowOf(key).querySelector('.turn-work > button');
+      const line = lineOver(fixture.pane.rows.filter((row) => row._tag === 'TurnWork').at(-2).key);
+      const from = topOf(line);
+      const top = fixture.view().scrollTop;
+      const rounds = [];
+      // Some of them before the motion of the last has ended, and with calls coming under it.
+      for (const frames of [30, 30, 30, 30, 4, 7, 4, 7]) {
+        const call = { ...first.at(-1), id: `n${rounds.length + 1}` };
+        fixture.set({ items: [...fixture.state().items, call] });
+        rounds.push(await press(line, frames, from));
+      }
+      await fixture.settle();
+      const moved = [topOf(line) - from, fixture.view().scrollTop - top];
+      await press(line, 30);
+      const [one, two] = document.querySelectorAll('.tool-activity-item-toggle[aria-expanded="false"]');
+      const quick = [];
+      for (let round = 0; round < 3; round += 1) {
+        await press(one, 4);
+        quick.push(await press(two, 30));
+      }
+      return { rounds, moved, quick };
+    }, items);
+    assert.ok(Math.max(...rounds) < 1, `${style}: the line moved by ${rounds}`);
+    assert.ok(Math.max(...moved.map(Math.abs)) < 1, `${style}: the rounds leave it, and the view, ${moved} off`);
+    assert.ok(Math.max(...quick) < 1, `${style}: a call moved by ${quick} as the one over it opens or shuts`);
+  }
+});
+
+test('a header that has landed holds nothing: at another width the line read at the top of the view stands', async (t) => {
+  const { page, turn } = await working(t, 'full');
+  const items = turn(say('a1', LONG.repeat(9), 1000), done('a1'));
+  items.push({ kind: 'user', id: 'q2', text: 'And?', at: at + 800_000 });
+  items.push({ ...read('t1', 801_000), result: 'a line of the file\n'.repeat(12) }, say('a2', LONG.repeat(9), 803_000));
+  await page.evaluate(async (next) => {
+    const { fixture } = window;
+    fixture.set({ items: next, busy: false });
+    await fixture.settle();
+    await fixture.leaveEnd(700);
+    [...document.querySelectorAll('.turn-work > button')].at(-1).click();
+    await fixture.settle();
+    const call = [...document.querySelectorAll('.tool-activity-item-toggle')].at(-1);
+    await fixture.leaveEnd(fixture.view().getBoundingClientRect().height * 0.75 - call.getBoundingClientRect().top);
+    call.click();
+    await fixture.settle();
+    const port = fixture.view().getBoundingClientRect().top;
+    const words = [...document.querySelectorAll('.markdown p')].find((p) => p.getBoundingClientRect().bottom > port);
+    const { left, top } = words.getBoundingClientRect();
+    window.over = port - top;
+    window.read = document.caretRangeFromPoint(left + 1, port + 40);
+    window.readAt = () => {
+      const { startContainer, startOffset } = window.read;
+      const range = document.createRange();
+      range.setStart(startContainer, startOffset);
+      range.setEnd(startContainer, startOffset + 1);
+      return range.getBoundingClientRect().top;
+    };
+  }, items);
+  const [before, over] = await page.evaluate(() => [window.readAt(), window.over]);
+  assert.ok(over > 100, `a text goes on over the top of the view (${over}px)`);
+  await page.setViewport({ width: 520, height: 900 });
+  await page.evaluate(() => window.fixture.settle());
+  const moved = (await page.evaluate(() => window.readAt())) - before;
+  assert.ok(Math.abs(moved) < 40, `the text read moved ${moved}px`);
+});
+
+test('work shut again at the end is followed there while a text elsewhere is still to be parsed', async (t) => {
+  const { page, turn } = await working(t, 'concise');
+  const items = turn(read('t1', 1000), say('a1', LONG, 3000), read('t2', 5000), say('a2', LONG, 7000));
+  const follows = await page.evaluate(async (next) => {
+    const { fixture } = window;
+    fixture.set({ items: next, busy: true });
+    await fixture.settle();
+    const parsing = fixture.pane.rows.filter((row) => row._tag === 'UserMessage').at(-1).key;
+    fixture.set({ nudges: { [parsing]: { px: 0, name: 'parse', pending: true } } });
+    const line = [...document.querySelectorAll('.turn-work > button')].at(-1);
+    const seen = [];
+    for (let press = 0; press < 2; press += 1) {
+      line.click();
+      await fixture.settle();
+      seen.push(fixture.pane.follow.followingRef.current);
+    }
+    return seen;
+  }, items);
+  assert.deepEqual(follows, [false, true]);
+});
+
+test('lines that shut together at the followed end leave the rows over the first of them where they stand', async (t) => {
+  const { page, turn } = await working(t, 'full');
+  const items = turn(read('t1', 1000), say('a1', 'The first.', 3000), done('a1'));
+  items.push({ kind: 'user', id: 'q2', text: 'And?', at: at + 800_000 });
+  items.push(read('t2', 801_000), read('t3', 802_000), say('a2', 'The second.', 803_000));
+  await page.evaluate((next) => window.fixture.set({ items: next, busy: false }), items);
+  const places = await page.evaluate(async () => {
+    const { fixture } = window;
+    fixture.expandAll();
+    await fixture.settle();
+    const line = [...document.querySelectorAll('.turn-work > button')].at(-2);
+    const seen = [line.getBoundingClientRect().top];
+    fixture.expandAll();
+    for (let at = 0; at < 30; at += 1) {
+      await fixture.frame();
+      seen.push(line.getBoundingClientRect().top);
+    }
+    return seen;
+  });
+  assert.ok(places[0] > 0, 'the first line is in view');
+  const worst = Math.max(...places.map((place) => Math.abs(place - places[0])));
+  assert.ok(worst < 1, `it moved ${worst}px: ${places.join(', ')}`);
+});
+
+test('the view goes on with its end as the composer grows over work opened there', async (t) => {
+  const page = await openedList(t, 0, { style: 'concise' });
+  const items = [prompt, read('t1', 1000), say('a1', LONG, 3000), read('t2', 5000)];
+  const shown = { items, liveItem: null, dock: 100 };
+  const ends = await page.evaluate(async (first) => {
+    const { fixture } = window;
+    const view = fixture.view();
+    const end = () => [
+      fixture.pane.follow.followingRef.current,
+      Math.round(view.scrollHeight - view.clientHeight - view.scrollTop),
+    ];
+    fixture.set(first);
+    await fixture.settle();
+    document.querySelector('.turn-work > button').click();
+    await fixture.settle();
+    const fits = view.scrollHeight - view.clientHeight;
+    fixture.set({ dock: 760 });
+    await fixture.settle();
+    return { fits, scrolls: view.scrollHeight - view.clientHeight, end: end() };
+  }, shown);
+  assert.equal(ends.fits, 0, 'what opened fits in the view');
+  assert.ok(ends.scrolls > 20, 'until the composer takes the room');
+  assert.deepEqual(ends.end, [true, 0]);
 });
 
 const edit = (id, by, added) => ({
@@ -311,7 +471,11 @@ test('what the turn does after its words takes the place of what it did before t
   const slow = { ...command('c1', 6000, false), startedAt: Date.now() - 8_000 };
   await page.evaluate((items) => window.fixture.set({ items }), turn(made, words, slow));
   const time = await page.waitForSelector('.turn-work .tool-working-elapsed', { timeout: 5_000 });
-  assert.match(await time.evaluate((node) => node.textContent), /^\d+s$/, 'one that goes on says how long, until it ends');
+  assert.match(
+    await time.evaluate((node) => node.textContent),
+    /^\d+s$/,
+    'one that goes on says how long, until it ends'
+  );
   const later = [made, words, command('c1', 6000), edit('e2', 7000, 3)];
   const more = await lineThrough(page, [{ items: turn(...later) }]);
   assert.equal(says(more.frames.at(-1)), 'Ran 1 command, edited 1 file+3');

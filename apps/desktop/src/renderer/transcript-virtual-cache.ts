@@ -20,13 +20,16 @@ export const TRANSCRIPT_MIN_ROW_PX = 24;
 export const TRANSCRIPT_THINKING_ROW_PX = 24;
 export const TRANSCRIPT_LIVE_ASSISTANT_ROW_PX = 24;
 export const TRANSCRIPT_COLLAPSED_TOOL_ROW_PX = 24;
-/** The step of a part, and the lead of a band or an end line, under what is over it. */
+/** The step of a part under what is over it. */
 export const TRANSCRIPT_PART_STEP_PX = 12;
+/** The lead of a band, and of the end line that takes its place, under what is over it. */
+export const TRANSCRIPT_BAND_STEP_PX = 16;
 /** The step of the line of a turn's work, and of the text it stands over: the line goes with that text. */
 export const TRANSCRIPT_LINE_STEP_PX = 20;
 export const TRANSCRIPT_UNDER_LINE_STEP_PX = 4;
-/** The step of a part within the work opened under a turn's line. */
+/** The step of a part within the work opened under a turn's line, and the room the last of it keeps over the text. */
 export const TRANSCRIPT_INSIDE_STEP_PX = 8;
+export const TRANSCRIPT_OPENED_FOOT_PX = 8;
 export const TRANSCRIPT_AFTER_CHANGES_STEP_PX = 20;
 export const TRANSCRIPT_DIVIDER_STEP_PX = 24;
 // Breathing room above the measured composer footprint. The footprint itself

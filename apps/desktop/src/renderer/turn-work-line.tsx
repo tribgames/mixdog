@@ -43,7 +43,7 @@ export const workingTime = (elapsed: string): ReactNode =>
 
 /** What a line or a group's header says of the work under it: what was done and the lines its edits changed, or in place of
  *  both what the model thinks of `now`. `step`: which part of the work it tells of, where that changes. `since`: when what
- *  still runs there began, where no row under it tells (0: none does). */
+ *  goes on there began, where no row under it tells (0: nothing does). */
 export function WorkTitle({
   label,
   counts,
@@ -53,7 +53,7 @@ export function WorkTitle({
 }: WorkWords & { now: string; step?: string; since: number }) {
   const says = now || label;
   const changed = now ? null : counts;
-  const elapsed = useElapsed(now ? 0 : since);
+  const elapsed = useElapsed(since);
   return (
     <span className="tool-title tool-activity-title" title={says}>
       <ChangingSlot of={now || step}>
@@ -114,7 +114,8 @@ export const TurnWorkLine = memo(function TurnWorkLine({ row, sessionId }: { row
   const now = thinks ? title || thinkingLabel() : '';
   const label = turnWorkLabel(row, steps);
   const step = String(steps[0]?.rowId ?? steps[0]?.id ?? '');
-  const since = useRunningSince(calls);
+  const runs = useRunningSince(calls);
+  const since = thinks || (row.open ? 0 : runs);
   return (
     <div className="live-activity-slot" data-busy="true">
       <div className="tool-activity turn-work" data-surface="desktop" data-open={row.open ? 'true' : 'false'}>
@@ -127,7 +128,7 @@ export const TurnWorkLine = memo(function TurnWorkLine({ row, sessionId }: { row
           onClick={toggle}
           aria-expanded={row.open}
         >
-          <WorkTitle label={label} counts={counts} now={now} step={step} since={row.open ? 0 : since} />
+          <WorkTitle label={label} counts={counts} now={now} step={step} since={since} />
           <FoldedFindHint folded={!row.open} text={() => findText(row)} />
           <span className="tool-chevron" aria-hidden="true">
             <ChevronRight size={16} />

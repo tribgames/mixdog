@@ -166,6 +166,8 @@ const SILENCE_MS = 1_000;
 interface Pace {
   /** Nothing goes on since then; 0: something does. */
   silentSince: number;
+  /** The last call told of: a short one may end before a line saw it run. */
+  after?: unknown;
   /** The line says that the model thinks. */
   thinks?: boolean;
 }
@@ -210,10 +212,18 @@ function usePace(sessionId: string, stretch: string | undefined, tells: boolean)
 
 /** Whether a line says that the model thinks (`pace.thinks`): not while a call runs or a text is written (`busy`), else at
  *  once where the thought is all there is to tell of (`only`), or once nothing else has gone on for `SILENCE_MS`. Gives the
- *  wait left until then (0: none). `rests`: something else was told before it. */
+ *  wait left until then (0: none). `rests`: something else was told before it. `last`: the last call; `thoughtSince`: when
+ *  the thought the model is at began, for a line that comes while it goes on. A call that ended unseen is told of as long as
+ *  one seen at work. */
 export function paceThinking(
   pace: Pace,
-  { busy, only = false, rests }: { busy: boolean; only?: boolean; rests: boolean },
+  {
+    busy,
+    only = false,
+    rests,
+    last,
+    thoughtSince = 0,
+  }: { busy: boolean; only?: boolean; rests: boolean; last?: unknown; thoughtSince?: number },
   now: number
 ): number {
   if (busy) {
@@ -221,7 +231,12 @@ export function paceThinking(
     pace.thinks = false;
     return 0;
   }
-  pace.silentSince ||= now;
+  if (last !== undefined && last !== pace.after) {
+    pace.after = last;
+    pace.silentSince = 0;
+    if (pace.thinks) pace.thinks = false;
+  }
+  pace.silentSince ||= Math.min(thoughtSince || now, now);
   const wait = pace.silentSince + SILENCE_MS - now;
   if (only || wait <= 0) pace.thinks = true;
   // A turn that begins with nothing told of says so: the model reads what it was sent.
@@ -238,9 +253,9 @@ function laneHolds(lane: Snapshot | null): boolean {
   return activityVerb({ mode, retry, now: 0 }) !== null;
 }
 
-/** Whether the line that `tells` of a session's turn says now that the model thinks. One line at a time does: the shut line
- *  over the work the turn is at, or its group's header where the thought has a title or is all there is, else the working
- *  line. */
+/** Since when the model thinks, where the line that `tells` of a session's turn says so now, else 0. One line at a time does:
+ *  the shut line over the work the turn is at, or its group's header where the thought has a title or is all there is, else
+ *  the working line. */
 export function useModelThinks(
   sessionId: string,
   {
@@ -263,17 +278,19 @@ export function useModelThinks(
     writing?: boolean;
     rests: boolean;
   }
-): boolean {
+): number {
   const pace = usePace(sessionId, stretch, tells);
   const outcomeUnknown = useToolOutcomeUnknown();
   const holds = useSessionLaneSelector(tells ? sessionId : '', laneHolds);
   const busy = writing || (tells && calls.some((item) => !toolItemDone(item) && !outcomeUnknown(item.id)));
-  const wait = pace ? paceThinking(pace, { busy, only: only && thought?.streaming === true, rests }, Date.now()) : 0;
+  const thoughtSince = thought?.streaming === true ? Number(thought.startedAt) || 0 : 0;
+  const told = { busy, only: only && thought?.streaming === true, rests, last: calls.at(-1)?.id, thoughtSince };
+  const wait = pace ? paceThinking(pace, told, Date.now()) : 0;
   const [, wake] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
     if (wait <= 0) return;
     const timer = setTimeout(wake, wait);
     return () => clearTimeout(timer);
   });
-  return pace?.thinks === true && !holds;
+  return pace?.thinks === true && !holds ? pace.silentSince : 0;
 }

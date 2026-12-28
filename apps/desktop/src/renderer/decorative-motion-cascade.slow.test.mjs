@@ -37,9 +37,9 @@ const persistentMark = persistentBand.querySelector('.live-activity-persistent')
 const heading = await markup(React.createElement(TextShimmer, { text: 'Fix the dock', active: true }));
 const spinner = await markup(React.createElement(ProgressSpinner, { size: 14 }));
 const DOTS =
-  '<span class="turn-status-dots"><span></span><span></span><span></span></span>' +
-  '<span class="mx-chat-dots"><i></i><i></i><i></i></span>' +
-  '<span class="agent-room-dots"><i></i><i></i><i></i></span>' +
+  `<span class="turn-status-dots">${'<span class="hop-dot"></span>'.repeat(3)}</span>` +
+  `<span class="mx-chat-dots">${'<i class="hop-dot"></i>'.repeat(3)}</span>` +
+  `<span class="agent-room-dots">${'<i class="hop-dot"></i>'.repeat(3)}</span>` +
   '<span class="composer-island-pulse"></span>' +
   '<span class="mx-handoff-line" data-state="working"><span class="mx-bot-sent-dot"></span></span>' +
   '<div class="session-rail"><ul class="composer-island-jobs"><li><span class="sidebar-resource-icon"></span></li></ul></div>' +

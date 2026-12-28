@@ -1,4 +1,4 @@
-import { TRANSCRIPT_PART_STEP_PX, TRANSCRIPT_THINKING_ROW_PX } from './transcript-virtual-cache';
+import { TRANSCRIPT_BAND_STEP_PX, TRANSCRIPT_THINKING_ROW_PX } from './transcript-virtual-cache';
 
 function pixelRatio(): number {
   return typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
@@ -49,13 +49,13 @@ export function fitBandRest(room: HTMLElement | null): void {
   while (row && !row.querySelector(FOOTER)) row = row.previousElementSibling;
   const led = row ? leadsIn(row) : false;
   const slot = row ? footerSlot(row) : TRANSCRIPT_THINKING_ROW_PX;
-  const line = led ? slot - TRANSCRIPT_PART_STEP_PX : slot;
+  const line = led ? slot - TRANSCRIPT_BAND_STEP_PX : slot;
   if (room.dataset.whole) {
     const waits = Boolean(row?.querySelector(`${FOOTER} > .turn-status.waiting`));
-    setRoom(room, 'height', ceilRowHeight(line + (waits ? 0 : TRANSCRIPT_PART_STEP_PX)));
+    setRoom(room, 'height', ceilRowHeight(line + (waits ? 0 : TRANSCRIPT_BAND_STEP_PX)));
     return;
   }
-  setRoom(room, 'height', led ? 0 : ceilRowHeight(TRANSCRIPT_PART_STEP_PX + line) - ceilRowHeight(line));
+  setRoom(room, 'height', led ? 0 : ceilRowHeight(TRANSCRIPT_BAND_STEP_PX + line) - ceilRowHeight(line));
 }
 
 /** Fits the room under the reply row `row`, whose end line came or changed. False when the list ends in neither that room
@@ -80,7 +80,7 @@ export function rowBox(element: Element, height = element.getBoundingClientRect(
 /** The height a turn's status line takes at the end of its reply's row, its lead included; 0 where the row has none. */
 export function footerSlot(element: Element): number {
   const height = element.querySelector(FOOTER)?.getBoundingClientRect().height ?? 0;
-  return height > 0 && leadsIn(element) ? height + TRANSCRIPT_PART_STEP_PX : height;
+  return height > 0 && leadsIn(element) ? height + TRANSCRIPT_BAND_STEP_PX : height;
 }
 
 /** The whole device pixels a row `height` px tall takes. The status line it may end in (`slot`) counts by itself, as the

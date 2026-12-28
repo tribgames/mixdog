@@ -8,6 +8,8 @@ interface PressedRoom {
   key: unknown;
   /** How far under the top of that row the foot of the view stood. */
   under: number;
+  /** Its row stood out of the view, above it: `under` was cut to the view's height. */
+  cut: boolean;
   /** What he shut is on its way, or has shut. */
   committed: boolean;
 }
@@ -28,7 +30,7 @@ export function usePressedRoom({
   spacer: RefObject<HTMLElement | null>;
   bottomInset: MutableRefObject<number>;
   rowElementsRef: MutableRefObject<Map<unknown, HTMLDivElement>>;
-  /** What the reader has shut and still eases. */
+  /** What has shut with its room kept and still eases. */
   shuttingRef: MutableRefObject<ReadonlySet<HTMLElement>>;
   /** How far the view's offset is held from the scroller's own. */
   offTop: () => number;
@@ -47,11 +49,17 @@ export function usePressedRoom({
       return height - (beyond < 1 ? 0 : beyond) - at;
     };
     return {
-      /** The reader shuts something in the row `key`; returns what says that the page has taken it in. */
-      keep(key: unknown): () => void {
+      /** Something in the row `key`, or under it, is about to shut; returns what says that the page has taken it in. `most`:
+       *  how far under the top of that row the foot of the view is kept at most. */
+      keep(key: unknown, most = Number.POSITIVE_INFINITY): () => void {
+        const held = roomRef.current;
+        const heldAt = held && !held.committed ? model.indexOfKey(held.key) : -1;
+        // What shuts in the same commit under a row in the view that has the room already is over the end of it.
+        if (held && !held.cut && heldAt >= 0 && heldAt < model.indexOfKey(key)) return () => {};
         const view = viewport.current;
         const under = view && view.scrollHeight > view.clientHeight ? underOf(key) : undefined;
-        const room = under === undefined ? null : { key, under, committed: false };
+        const room =
+          under === undefined ? null : { key, under: Math.min(under, most), cut: under > most, committed: false };
         roomRef.current = room;
         return () => {
           if (room) room.committed = true;

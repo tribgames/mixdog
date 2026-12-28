@@ -49,6 +49,7 @@ import {
 } from './markdown-block-parking';
 import { wantsMarkdownParse } from './markdown-worker-client';
 import {
+  easeOpenedRows,
   type HeightMotionHost,
   HeightMotionHostContext,
   type HeightMotionStep,
@@ -71,6 +72,7 @@ import {
   measureAnchorDrift,
   type LiveAnchor,
   scrollAnchors,
+  standsWhereHeld,
   towardLowerEnd,
   underLiveEnd,
 } from './transcript-list-reading-anchor';
@@ -110,6 +112,8 @@ import {
 } from './transcript-virtual-cache';
 import { registerTranscriptScrollGeometry } from './use-transcript-follow';
 
+/** On a row, that it eases to its height. */
+const EASES = '[data-disclosure-animating="true"], :has([data-disclosure-animating="true"])';
 /** On a row, that it eases to its height or has text still to parse. */
 const EASES_OR_PARSES = '[data-disclosure-animating], :has([data-disclosure-animating], [data-transcript-pending])';
 
@@ -120,7 +124,12 @@ interface AnswerStart {
   line: Element;
   key: unknown;
   floor: number;
+  /** For a header: how much of the view stood over the composer as it was pressed. What the view gives up since is not for
+   *  what opened: the header goes up with the end by it. */
+  room?: number;
   yielded: boolean;
+  /** The gap over the last turn as it began: another one under it ends the hold. */
+  turn: unknown;
   landed(): boolean;
 }
 
@@ -204,9 +213,11 @@ const workFollows = (rows: readonly TranscriptRowModel[], at: number): boolean =
     .slice(at + 1)
     .some((row) => row._tag !== 'Thinking' && row._tag !== 'BandRest' && !(opens && isInside(row)));
 };
-/** Whether another turn comes under the row `at`. */
-const turnFollows = (rows: readonly TranscriptRowModel[], at: number): boolean =>
-  rows.some((_, index) => index > at && beginsTurn(rows, index));
+/** The gap over the last turn of the rows. */
+const lastTurnGap = (rows: readonly TranscriptRowModel[]): { at: number; key: unknown } => {
+  const at = rows.findLastIndex((_, index) => beginsTurn(rows, index));
+  return { at, key: rows[at]?.key };
+};
 
 /** What the rows of `before` under its last one that `stays` gave up (`given`), the working band aside. */
 function endLeft(
@@ -284,7 +295,7 @@ export function TranscriptList({
   const easingRowsRef = useRef(new Map<unknown, Set<HTMLElement>>());
   const easingBoxRowsRef = useRef(new Map<HTMLElement, unknown>());
   const easingPaintedRef = useRef(new Map<unknown, number>());
-  /** The boxes easing shut by the reader's press. */
+  /** The boxes easing shut by the reader's press, or with their room kept under the last row (`keepFoldRoom`). */
   const shuttingRef = useRef(new Set<HTMLElement>());
   /** Set until the task the reader's press came in has run. */
   const pressRef = useRef<Press | null>(null);
@@ -478,14 +489,6 @@ export function TranscriptList({
   }, []);
 
   const takeGrownOver = useRowsOver({ model, rowsRef, windowRef, bottomInset, followingRef, heightRef: lastHeightRef });
-  const { holdFold, payFold, settleFolds, takeFilled } = useHeldFolds({
-    model,
-    rowsRef,
-    leavingRef,
-    rowElementsRef,
-    exactRowHeightsRef,
-    easingRowsRef,
-  });
   // The spacers bring the rows, and the end of the scrolled content, to whole device pixels: the browser rounds that
   // end to one, and an end halfway between two would go to either.
   const topRoom = useCallback((win: FlowWindow): number => ceilRowHeight(model.topSpacerHeight(win.start)), [model]);
@@ -537,6 +540,41 @@ export function TranscriptList({
     const nextMin = floor > 0 ? `${floor}px` : '';
     if (space.style.minHeight !== nextMin) space.style.minHeight = nextMin;
   }, [pressedRoom]);
+  /** Keeps under the last row what is about to go from `row` or under it at the end the view follows: the rows over it stay
+   *  where they are, and what comes next takes that room. `row` itself stays in the view. Returns what says it has gone. */
+  const keepRoomUnder = useCallback(
+    (key: unknown): (() => void) | undefined => {
+      const view = viewport.current;
+      if (!view || !followingRef.current || !shownRef.current) return undefined;
+      return pressedRoom.keep(key, view.clientHeight);
+    },
+    [pressedRoom, viewport]
+  );
+  /** Keeps the room of `box`, which eases shut of itself, under the nearest row that stays. */
+  const keepFoldRoom = useCallback(
+    (box: HTMLElement) => {
+      const row = box.closest<HTMLElement>('.transcript-virtual-row');
+      if (/^(?:UserMessage|TurnGap|Thinking|BandRest)$/.test(row?.dataset.leaving ?? '')) return;
+      const rows = rowsRef.current;
+      let at = Number(row?.dataset.index);
+      while (leavingRef.current.has(rows[at]?.key)) at -= 1;
+      const taken = rows[at] && keepRoomUnder(rows[at].key);
+      if (!taken) return;
+      shuttingRef.current.add(box);
+      // Others may shut in the commit under way.
+      queueMicrotask(taken);
+    },
+    [keepRoomUnder]
+  );
+  const { holdFold, payFold, settleFolds, takeFilled } = useHeldFolds({
+    model,
+    rowsRef,
+    leavingRef,
+    rowElementsRef,
+    exactRowHeightsRef,
+    easingRowsRef,
+    onEases: keepFoldRoom,
+  });
 
   const applySpacers = useCallback(
     (win: FlowWindow = windowRef.current) => {
@@ -808,16 +846,6 @@ export function TranscriptList({
     [deviation]
   );
   const keepReaderRowsRef = useRef<() => void>(() => {});
-  /** Lets the pressed line go once no row behind it eases or has text to parse. */
-  const landPressedLine = useCallback(() => {
-    const pressed = pressedLineRef.current;
-    if (!pressed?.committed) return;
-    const work = rowsRef.current[model.indexOfKey(pressed.key)];
-    const moves = (key: unknown) =>
-      leavingRef.current.has(key) || rowElementsRef.current.get(key)?.matches(EASES_OR_PARSES);
-    if (work?._tag === 'TurnWork' && keysBehind(work).some(moves)) return;
-    pressed.land();
-  }, [model]);
   // Single native end-pin writer grounded in real DOM scrollHeight - clientHeight. `settle`: reports whether the list
   // is laid out once pinned (a card's motion frame leaves that to the commits that can change it). `glides`: what this
   // pin moves glides there (transcript-list-end-glide.ts); not a change already eased frame by frame, nor one of the view.
@@ -883,7 +911,8 @@ export function TranscriptList({
         const lineTop = endGlide.still(
           () => answer.line.getBoundingClientRect().top - element.getBoundingClientRect().top
         );
-        const kept = before + lineTop - answer.floor;
+        const given = Math.max(0, (answer.room ?? 0) - (element.clientHeight - bottomInset.current));
+        const kept = before + lineTop - (answer.floor - given);
         if (kept < settledMaxTop - 0.5) pinTarget = kept;
       }
       // A view this near the end follows it: let go of there, it would be taken back, and the line lost.
@@ -1005,7 +1034,6 @@ export function TranscriptList({
             anchorRef.current.find((candidate) => candidate.key === row.key)?.inner
           );
           if (
-            pressedLineRef.current?.key === row.key ||
             (answerStartRef.current?.yielded && answerStartRef.current.key === row.key) ||
             holdsReaderTop(
               placedRowRef,
@@ -1030,6 +1058,22 @@ export function TranscriptList({
         }
       }
     }
+    const pressed = pressedLineRef.current;
+    const pressedRow = pressed && rowElementsRef.current.get(pressed.key);
+    if (pressed && pressedRow?.contains(pressed.node) && pressedRow.dataset.pinnedOutside !== 'true') {
+      const { top, bottom } = pressed.node.getBoundingClientRect();
+      if (bottom > viewRect.top && top < visibleBottom) {
+        const viewportOffset = heldRowOffset(anchorRef.current, pressed.key, 'line', top - viewRect.top);
+        heldFirst.unshift({
+          key: pressed.key,
+          index: model.indexOfKey(pressed.key),
+          documentEdge: logicalTop + viewportOffset,
+          viewportOffset,
+          edge: 'line',
+          inner: { node: pressed.node, viewportOffset },
+        });
+      }
+    }
     const candidates = [...heldFirst, ...inside, ...crossing, ...underEnd];
     if (candidates.length === 0) return null;
     for (const candidate of inside) {
@@ -1044,8 +1088,24 @@ export function TranscriptList({
     }
     anchorRef.current = candidates;
     return candidates[0] ?? null;
-  }, [deviation, sendRise, viewport, widthPending]);
+  }, [deviation, model, sendRise, viewport, widthPending]);
   const captureLiveAnchor = useCallback(() => endGlide.still(readLiveAnchor), [endGlide, readLiveAnchor]);
+
+  /** Tells that a pressed line has landed once no row behind it eases or has text to parse, and lets it go once no row over
+   *  it eases either: the view is then held by what is read in it. */
+  const landPressedLine = useCallback(() => {
+    const pressed = pressedLineRef.current;
+    if (!pressed?.committed) return;
+    const at = model.indexOfKey(pressed.key);
+    const work = rowsRef.current[at];
+    const moves = (key: unknown) =>
+      leavingRef.current.has(key) || rowElementsRef.current.get(key)?.matches(EASES_OR_PARSES);
+    if (work?._tag === 'TurnWork' && keysBehind(work).some(moves)) return;
+    pressed.release();
+    for (const [key, row] of rowElementsRef.current) if (model.indexOfKey(key) <= at && row.matches(EASES)) return;
+    pressed.land();
+    if (!followingRef.current && !pendingPlaceRef.current) captureLiveAnchor();
+  }, [captureLiveAnchor, model]);
 
   /** Moves the reader's view `drift` px from `logicalTop`, so a row whose place above shifted stays where it is on
    *  screen: held while a finger owns the scroll, unless `forceNative`. */
@@ -1730,7 +1790,10 @@ export function TranscriptList({
    *  the answer has landed, the reader lets go of the end or another turn comes. */
   const holdAnswerStart = () => {
     const held = answerStartRef.current;
-    if (held && !held.yielded && turnFollows(rows, model.indexOfKey(held.key))) answerStartRef.current = null;
+    if (held && !held.yielded) {
+      const { at, key } = lastTurnGap(rows);
+      if (at > model.indexOfKey(held.key) && key !== held.turn) answerStartRef.current = null;
+    }
     if (!answered || !followingRef.current) return;
     const line = rowElementsRef.current.get(answered.line);
     const top = viewport.current?.getBoundingClientRect().top;
@@ -1740,9 +1803,13 @@ export function TranscriptList({
       key: answered.line,
       floor: Math.min(0, endGlide.still(() => line.getBoundingClientRect().top) - top),
       yielded: false,
+      turn: lastTurnGap(rows).key,
       landed: () => !rowElementsRef.current.get(answered.answer)?.matches(EASES_OR_PARSES),
     };
   };
+
+  // Ahead of every other read of the rows this commit mounted.
+  useLayoutEffect(easeOpenedRows);
 
   // Pre-paint commit layout effect: measures mounted rows, writes spacers, and
   // executes ONE scroll settle (pinEnd, reader-place landing, or reading-anchor compensation).
@@ -2101,8 +2168,13 @@ export function TranscriptList({
       if (toward !== undefined) drift = toward - logicalTop;
       if (Math.abs(drift) >= 0.5) {
         const landed = scrollReaderBy(element, logicalTop, drift, false, anchor.index);
-        anchor.documentEdge = documentEdge;
-        anchor.viewportOffset = documentEdge - landed;
+        // The offset lands on a whole device pixel: what it misses by is made up for later, or it adds up over the frames.
+        const offset = documentEdge - landed;
+        if (toward !== undefined || !standsWhereHeld(anchor.viewportOffset, offset)) {
+          if (anchor.inner) anchor.inner.viewportOffset += offset - anchor.viewportOffset;
+          anchor.viewportOffset = offset;
+        }
+        anchor.documentEdge = landed + anchor.viewportOffset;
         for (const candidate of anchorRef.current) {
           if (candidate !== anchor) {
             candidate.documentEdge += shiftOf(candidate);
@@ -2174,16 +2246,36 @@ export function TranscriptList({
       hasPainted: (el) => paintedHeightsRef.current.has(el),
       endLeft: () => endLeftRef.current,
       stepped: (row, by) => shiftStreamingFloor(rowsRef.current[Number(row.dataset.index)]?.key, row, by),
+      keepRoom: (row) => {
+        const taken = keepRoomUnder(prevRowsRef.current[Number(row.dataset.index)]?.key);
+        writeSpaceFloor();
+        return taken;
+      },
       shuts: (box) => {
         const press = pressRef.current;
-        if (!press || press.opening || !press.moves(box)) return holdFold(box);
+        if (!press || press.opening || !press.moves(box)) {
+          if (holdFold(box)) return true;
+          keepFoldRoom(box);
+          writeSpaceFloor();
+          return false;
+        }
         shuttingRef.current.add(box);
         payFold(box);
         return false;
       },
       stacks: (box) => box.classList.contains('transcript-virtual-row') && pressRef.current?.moves(box) === true,
     }),
-    [arrivalsRef, dropEasingBox, holdFold, payFold, shiftStreamingFloor, viewport]
+    [
+      arrivalsRef,
+      dropEasingBox,
+      holdFold,
+      keepFoldRoom,
+      keepRoomUnder,
+      payFold,
+      shiftStreamingFloor,
+      viewport,
+      writeSpaceFloor,
+    ]
   );
   motionHostRef.current = motionHost;
   // Viewport-bound subscriptions (single ResizeObserver, passive scroll listener,
@@ -2419,7 +2511,8 @@ export function TranscriptList({
         settleOwedPlaceRef.current();
       }
       if (hasScrollGestureRef.current()) {
-        pressedLineRef.current?.land();
+        // Not by what the list itself has scrolled to keep that line, which is known already.
+        if (top !== before) pressedLineRef.current?.land();
         unpaintedRef.current = false;
         heldWindowRef.current = null;
       }
@@ -2450,6 +2543,7 @@ export function TranscriptList({
 
     const releaseDisclosureAnchor = bindDisclosureToggleAnchor(root, {
       still: endGlide.still,
+      landGlide: endGlide.land,
       rows: () => rowsRef.current,
       logicalTop: () => root.scrollTop + deviation.amount(),
       anchorRef,
@@ -2479,7 +2573,9 @@ export function TranscriptList({
           line: header,
           key,
           floor: top,
+          room: root.clientHeight - bottomInset.current,
           yielded: false,
+          turn: lastTurnGap(rowsRef.current).key,
           // Under a group or a line the turn is still at work in come more calls, whatever words stand there by now.
           landed: () => {
             const at = model.indexOfKey(key);
@@ -2492,6 +2588,7 @@ export function TranscriptList({
         };
       },
       releaseFloors: () => latestViewportHandlers.current.clearAllStreamingShrinkHolds(),
+      onCommitted: () => latestViewportHandlers.current.landPressedLine(),
     });
 
     const unregisterGeometry = registerTranscriptScrollGeometry(root, {
@@ -2895,10 +2992,7 @@ export function TranscriptList({
     !laidOutRef.current || viewport.current?.style.visibility === 'hidden' ? entryRowsRef.current : null;
   return (
     <div className="transcript-virtual-space" ref={bindSpacer}>
-      <FocusLetGo
-        space={spacer}
-        stays={(key) => mountedRows.some(({ index }) => String(rows[index]?.key) === key)}
-      />
+      <FocusLetGo space={spacer} stays={(key) => mountedRows.some(({ index }) => String(rows[index]?.key) === key)} />
       <div
         className="transcript-virtual-spacer-top"
         ref={topSpacerRef}

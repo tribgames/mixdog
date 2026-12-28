@@ -16,6 +16,7 @@ const HARNESS = `
   import { Conversation, conversationState, pane, session, setConversation as set } from './test-support/conversation';
   import { settledReplyText } from './transcript-list-markdown-prefetch';
   import { openReaderPlace } from './transcript-list-reader-place';
+  import { toggleToolActivityExpandAll } from './tool-activity-expansion';
   import { wholeRows } from './turn-fold';
 
   const view = () => document.querySelector('.transcript');
@@ -226,6 +227,8 @@ const HARNESS = `
       await settle();
       return { frames, says: rowsInView().map(row => row.textContent).join(' ') };
     },
+    /** All that a tool call says is opened, or shut again. */
+    expandAll() { flushSync(toggleToolActivityExpandAll); },
     set, settle, frame, view, rowOf, pane,
     state: conversationState,
     mounted: () => [...document.querySelectorAll('.transcript-virtual-row')].map(row => row.dataset.timelineKey),

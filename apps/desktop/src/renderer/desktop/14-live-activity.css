@@ -470,7 +470,9 @@ html[data-pet-over-transcript] .live-activity-tokens,
    title under an opaque full-screen layer (conversation-cover.ts). They are taken away, not paused: with a
    paused loop out of sight, Chromium runs a main-thread frame for each step of any other unseen loop that
    steps as often as the screen refreshes. Shown again they start on the shared beat
-   (decorative-motion-sync.ts). The session rail's agent dots are pseudo-elements, which :is() cannot hold. */
+   (decorative-motion-sync.ts). The session rail's agent dots are pseudo-elements, which :is() cannot hold.
+   Loops are named by class: by tag, each row that comes into sight or leaves it would restyle every element of
+   that tag in it. */
 :is(
     .transcript-virtual-row[data-offscreen="true"],
     [data-conversation-parked="true"],
@@ -485,9 +487,7 @@ html[data-pet-over-transcript] .live-activity-tokens,
     .live-activity-arc-strip,
     .persistent-glyph-trace,
     .spin,
-    .turn-status-dots > span,
-    .mx-chat-dots > i,
-    .agent-room-dots > i,
+    .hop-dot,
     .composer-island-pulse,
     .mx-bot-sent-dot
   ),
@@ -504,15 +504,7 @@ html[data-pet-over-transcript] .live-activity-tokens,
   animation: none;
 }
 /* With a hidden document the spinners, dots and pulses hold their pose (the mark drops to its static pose above). */
-:root[data-mixdog-motion="paused"]
-  :is(
-    .spin,
-    .turn-status-dots > span,
-    .mx-chat-dots > i,
-    .agent-room-dots > i,
-    .composer-island-pulse,
-    .mx-bot-sent-dot
-  ),
+:root[data-mixdog-motion="paused"] :is(.spin, .hop-dot, .composer-island-pulse, .mx-bot-sent-dot),
 :root[data-mixdog-motion="paused"] .session-rail ul.composer-island-jobs .sidebar-resource-icon::before {
   animation-play-state: paused;
 }

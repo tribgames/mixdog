@@ -69,6 +69,8 @@ export type TranscriptRowModel =
       /** The keys of those that show whole under the closed line. */
       shown?: readonly string[];
       open: boolean;
+      /** The turn is still to end. */
+      runs?: true;
       /** The turn is at work in it: the line tells what it works on. */
       line?: true;
       /** With `line`: the calls and thoughts it tells of, whether words came after them, and whether they still come. */
@@ -104,6 +106,8 @@ export type TranscriptRowModel =
       alone?: true;
       /** The work is folded: the row shows only what its calls made for the person. */
       made?: true;
+      /** With `bare`: what its calls made for the person stands in a `made` row of its own. */
+      cardless?: true;
     }
   | {
       _tag: 'Thinking';

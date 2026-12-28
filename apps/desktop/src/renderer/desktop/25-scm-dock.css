@@ -1045,7 +1045,7 @@ html:not([data-mixdog-mobile-tabs])
   align-items: center;
   gap: 4px;
 }
-.dock-scm-commit-meta > * + *::before {
+.dock-scm-commit-meta > :is(time, .dock-scm-commit-sha)::before {
   content: "·";
   margin-right: 4px;
   color: var(--mx-text-faint);
