@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::hash_map::Entry;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -59,6 +60,8 @@ pub struct Code {
 }
 
 type Record = serde_json::Map<String, Value>;
+/// Each file's path before and after, in the order they were renamed.
+type Renames = Vec<(String, String)>;
 
 /// What a turn changed in a work tree.
 pub struct Change {
@@ -516,15 +519,15 @@ impl Code {
     /// What stood of each file at the state beside it. What several states have in common is read once.
     async fn standing_at(&self, repo: &Path, files: Vec<(usize, Written, String)>) -> Option<Vec<(usize, Standing)>> {
         let mut blobs = self.blobs(repo, files.iter().map(|(_, file, state)| (state.clone(), file.path.clone())).collect()).await?;
-        let mut renames: HashMap<(&str, &str), Option<Vec<(String, String)>>> = HashMap::new();
+        let mut renames: HashMap<(&str, &str), Option<Renames>> = HashMap::new();
         let mut moved: HashMap<(&str, &str, &str), Option<String>> = HashMap::new();
         for (_, file, state) in &files {
             if blobs.contains_key(&(state.clone(), file.path.clone())) {
                 continue;
             }
             let way = (file.base.as_str(), state.as_str());
-            if !renames.contains_key(&way) {
-                renames.insert(way, self.renames(repo, &file.base, state).await);
+            if let Entry::Vacant(unread) = renames.entry(way) {
+                unread.insert(self.renames(repo, &file.base, state).await);
             }
             let follow = |path: String, (old, new): &(String, String)| if *old == path { new.clone() } else { path };
             let now = renames[&way].as_ref().map(|renames| renames.iter().fold(file.path.clone(), follow));
@@ -548,7 +551,7 @@ impl Code {
     }
 
     /// The renames from `base` to `state`, in their order; `None` when the way between them is not known any more.
-    async fn renames(&self, repo: &Path, base: &str, state: &str) -> Option<Vec<(String, String)>> {
+    async fn renames(&self, repo: &Path, base: &str, state: &str) -> Option<Renames> {
         let way = if base.is_empty() { state.to_owned() } else { format!("{base}..{state}") };
         let names = self.git(repo, &["log", "-z", "--reverse", "-M", "--format=", "--name-status", "--diff-filter=R", &way], None).await?;
         let names = String::from_utf8_lossy(&names).into_owned();

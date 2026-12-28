@@ -77,21 +77,30 @@ pub(crate) fn groups(entries: &[(QueuedId, Value)]) -> Vec<SteerInput> {
         let Some(merged) = normalize(entry).and_then(without_trailing_newlines) else {
             continue;
         };
-        let queued_ids = delivery_ids_of(id.clone(), entry);
+        let input = SteerInput {
+            queued_ids: delivery_ids_of(id.clone(), entry),
+            content: merged.content,
+            text: Some(merged.text),
+            mode: SteerMode::Prompt,
+            execution: None,
+            submitted_at: submitted_at(entry),
+            message_id: None,
+            originals_missing: super::staged_originals::lost_in_entry(entry),
+            transcript_meta: row_meta(entry),
+            redelivery: super::control::is_delivery_uncertain(entry),
+        };
         out.push(if completions::is_notification(entry) {
-            let meta = completions::card_meta(meta_of(entry).cloned(), std::slice::from_ref(entry));
-            input(queued_ids, merged, SteerMode::TaskNotification, completions::execution(entry), None, 0, meta, false)
+            SteerInput {
+                mode: SteerMode::TaskNotification,
+                execution: completions::execution(entry),
+                submitted_at: None,
+                originals_missing: 0,
+                transcript_meta: completions::card_meta(meta_of(entry).cloned(), std::slice::from_ref(entry)),
+                redelivery: false,
+                ..input
+            }
         } else {
-            input(
-                queued_ids,
-                merged,
-                SteerMode::Prompt,
-                None,
-                submitted_at(entry),
-                super::staged_originals::lost_in_entry(entry),
-                row_meta(entry),
-                super::control::is_delivery_uncertain(entry),
-            )
+            input
         });
     }
     out
@@ -214,30 +223,6 @@ fn submitted_at(entry: &Value) -> Option<i64> {
 /// each entry's as its row is stored with, whether a person typed it included. An entry without one is absent.
 pub(crate) fn group_metas(entries: &[(QueuedId, Value)]) -> Vec<Value> {
     entries.iter().filter(|(_, entry)| normalize(entry).is_some()).filter_map(|(_, entry)| steered_meta(entry)).collect()
-}
-
-fn input(
-    queued_ids: Vec<QueuedId>,
-    merged: Normalized,
-    mode: SteerMode,
-    execution: Option<Value>,
-    submitted_at: Option<i64>,
-    originals_missing: u32,
-    transcript_meta: Option<Value>,
-    redelivery: bool,
-) -> SteerInput {
-    SteerInput {
-        queued_ids,
-        content: merged.content,
-        text: Some(merged.text),
-        mode,
-        execution,
-        submitted_at,
-        message_id: None,
-        originals_missing,
-        transcript_meta,
-        redelivery,
-    }
 }
 
 pub(crate) struct Normalized {

@@ -1110,7 +1110,7 @@ impl House {
                 if let Some(told) = told.filter(|told| day != last && measure_of(&told.body) == MEASURE) {
                     plans = plans_stood(&told.plans, MEASURE, &plans);
                 }
-                let setup = Some(&setup).filter(|_| told.is_some() || !tally.is_empty());
+                let setup = (told.is_some() || !tally.is_empty()).then_some(&setup);
                 let closing = Closing { begin, tally, before: before.as_ref(), wrote, setup, plans, looked, told: told.is_some() };
                 closed.push((day, closing.closed(now + some_of(SPREAD))));
             }
