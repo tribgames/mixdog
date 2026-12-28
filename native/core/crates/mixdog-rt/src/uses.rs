@@ -98,10 +98,15 @@ pub fn note(id: &'static str) {
     }
 }
 
+/// The extension the built-in tool `name` belongs to.
+pub fn extension_of(name: &str) -> Option<&'static str> {
+    TOOLS.iter().find(|(tool, _)| *tool == name).map(|(_, extension)| *extension)
+}
+
 /// The tool `name` runs.
 pub(crate) fn note_tool(name: &str) {
     if LISTENING.load(Ordering::Relaxed)
-        && let Some((_, extension)) = TOOLS.iter().find(|(tool, _)| *tool == name)
+        && let Some(extension) = extension_of(name)
     {
         note(extension);
     }

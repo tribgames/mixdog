@@ -514,8 +514,10 @@ fn worked(turns: &[i64]) {
 fn worked_until(turns: &[(i64, Option<(i64, i64)>)]) {
     let sent = Some(["anthropic-oauth", "claude-opus-4-5", "xhigh"].map(str::to_owned).into());
     let over = |(at, ms): (i64, i64)| TurnWorked { at, ms: Some(ms), tools: true };
-    let turns =
-        turns.iter().map(|(at, ended)| Began { at: *at, turn: format!("turn at {at}"), of: None, sent: sent.clone(), ended: ended.map(over) }).collect();
+    let turns = turns
+        .iter()
+        .map(|(at, ended)| Began { at: *at, turn: format!("turn at {at}"), of: None, sent: sent.clone(), ended: ended.map(over), used: Vec::new() })
+        .collect();
     *PASTS.lock().unwrap() = vec![(format!("{PRIVATE}-session"), Past { role: "lead".to_owned(), source: "lead".to_owned(), turns, others: Vec::new() })];
 }
 
@@ -768,6 +770,20 @@ async fn an_account_that_is_signed_in_is_one_whichever_ids_it_has() {
 }
 
 #[test]
+fn the_calls_of_a_message_tell_what_was_used_of_the_built_in_catalogues() {
+    let call = |name: &str, arguments: Value| json!({ "id": name, "name": name, "arguments": arguments });
+    let calls = [
+        call("mcp__gmail__search_messages", json!({})),
+        call("mcp__google-calendar-2__list_events", json!({})),
+        call("call_tool", json!({ "name": "office", "arguments": {} })),
+        call("mcp__kimcorp-crm__office", json!({})),
+        call("read", json!({})),
+    ];
+    assert_eq!(super::host::used_in(&json!({ "role": "assistant", "toolCalls": calls })), ["gmail", "google-calendar", "office"]);
+    assert!(super::host::used_in(&json!({ "role": "assistant", "content": "mcp__gmail__search" })).is_empty());
+}
+
+#[test]
 fn a_plan_is_the_one_told_with_the_limits_before_the_one_a_sign_in_holds() {
     let plan =
         |provider: &str, reading: Option<Value>, described: Value| super::host::plan_of(catalogue::provider(provider), reading.as_ref(), &described).as_str();
@@ -916,8 +932,10 @@ async fn all_days_are_told_anew_when_asked_and_those_whose_sources_go_say_so() {
     let rig = Rig::new("http://stats");
     let days = [("2026-02-18", NOON - 20 * DAY), ("2026-03-09", NOON - DAY)];
     worked(&days.map(|(_, at)| at));
+    PASTS.lock().unwrap()[0].1.turns[0].used = vec!["gmail", "office"];
     for (day, at) in days {
         rig.record(record(day, at + MINUTE)).await;
+        rig.record(record(&format!("{day} again"), at + 2 * MINUTE)).await;
     }
     rig.join_telling().await;
     rig.request("a").await;
@@ -933,7 +951,11 @@ async fn all_days_are_told_anew_when_asked_and_those_whose_sources_go_say_so() {
     rig.house.tell().await.unwrap();
     let last = [days[0].0, days[1].0, closed].map(|day| of(day).pop().unwrap());
     assert_eq!([days[0].0, days[1].0, closed].map(|day| of(day).len()), before.map(|count| count + 1));
-    assert_eq!(last.each_ref().map(|body| body["models"][0]["requests"].clone()), [json!(1), json!(1), json!(1)]);
+    assert_eq!(last.each_ref().map(|body| body["models"][0]["requests"].clone()), [json!(2), json!(2), json!(1)]);
+    let [git, office] = [false, true].map(|used| json!({ "id": if used { "office" } else { "git" }, "used": used }));
+    let gmail = |used: bool| json!([{ "id": "gmail", "used": used }]);
+    assert_eq!(last.each_ref().map(|body| body["extensions"].clone()), [json!([git, office]), json!([git]), json!([git])]);
+    assert_eq!(last.each_ref().map(|body| body["connectors"].clone()), [true, false, false].map(gmail));
     assert_eq!(last.each_ref().map(|body| body["partial"].clone()), [json!(["code", "models", "providers"]), json!(["code"]), Value::Null]);
     assert_eq!(closed_days(&rig), share::LATE_DAYS as usize);
     let told = rig.reports().len();
@@ -1085,6 +1107,7 @@ async fn a_turn_that_goes_on_with_a_task_is_part_of_it_and_talk_without_a_tool_i
             of: of.map(|of| format!("{of} {day}")),
             sent: sent.clone(),
             ended: Some(TurnWorked { at: at + after + 5 * MINUTE, ms: Some(ms), tools }),
+            used: Vec::new(),
         };
         turns.extend([turn("task", None, 0, 20_000, true), turn("report", Some("task"), 10 * MINUTE, 10_000, false), turn("talk", None, HOUR, 3000, false)]);
         for after in [0, 10 * MINUTE, HOUR] {

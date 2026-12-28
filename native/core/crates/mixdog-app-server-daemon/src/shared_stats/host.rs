@@ -30,7 +30,11 @@ use mixdog_ledger::quota::quota_reading_at;
 use mixdog_ledger::quota::quota_selection;
 use mixdog_ledger::quota::quota_values_by_day;
 use mixdog_ledger::share::Route;
+use mixdog_mcp::connector_accounts::split_mcp_tool_name;
+use mixdog_mcp::connectors::connector;
+use mixdog_mcp::connectors::group_id;
 use mixdog_mcp::mcp_glue::McpGlue;
+use mixdog_protocol::tool_visibility::call_display_identity;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::InLane;
 use mixdog_rt::LaneToken;
@@ -180,6 +184,19 @@ fn answer_of(message: &Value) -> Option<Answer> {
     let transcript = message.pointer("/meta/transcript").unwrap_or(&Value::Null);
     let at = message.get("createdAt").or_else(|| transcript.get("at"))?.as_i64()?;
     Some((at, text(transcript, "provider").to_owned(), text(transcript, "modelId").to_owned()))
+}
+
+/// The extensions and connectors the tool calls of a `message` of the model are of, as [`mixdog_rt::uses`] notes them when they run.
+pub(super) fn used_in(message: &Value) -> Vec<&'static str> {
+    let calls = message.get("toolCalls").and_then(Value::as_array).into_iter().flatten();
+    let of = |call: &Value| {
+        let (name, _) = call_display_identity(text(call, "name"), call.get("arguments"));
+        match split_mcp_tool_name(&name) {
+            Some((server, _)) => connector(&group_id(&server)).map(|connector| connector.id),
+            None => mixdog_rt::uses::extension_of(&name),
+        }
+    };
+    calls.filter_map(of).collect()
 }
 
 /// Those of the requests `made` during a turn, by time and route, that none of its `count` messages of the model came from: a
@@ -403,7 +420,7 @@ impl Turns {
                 None => settled.clone(),
             };
             let ended = if kept.completed { log.worked(&kept.turn)? } else { None };
-            self.past.turns.push(Began { at, turn: kept.turn, of, sent, ended });
+            self.past.turns.push(Began { at, turn: kept.turn, of, sent, ended, used: Vec::new() });
             self.answers.push((kept.answers, kept.completed));
         }
         Ok(Some(more))
@@ -432,8 +449,11 @@ impl Sessions {
         let Turns { mut past, answers, .. } = turns;
         made.at.retain(|(_, route)| made.routes.get(route).is_some_and(|route| route.source == past.source));
         let routes = Arc::new(made.routes);
-        let mut unlike = Vec::new();
+        let (mut unlike, mut wrote) = (Vec::new(), Vec::new());
         for (number, (count, completed)) in answers.into_iter().enumerate() {
+            if count > 0 {
+                wrote.push((number, past.turns[number].turn.clone()));
+            }
             let from = made.at.partition_point(|(at, _)| *at < past.turns[number].at);
             let to = past.turns.get(number + 1).map_or(made.at.len(), |next| made.at.partition_point(|(at, _)| *at < next.at));
             let of_turn = made.at.get(from..to).unwrap_or_default();
@@ -455,6 +475,26 @@ impl Sessions {
                 Ok(found)
             };
             past.others.extend(self.read(session, read).await?);
+        }
+        for portion in wrote.chunks(PORTION) {
+            let (portion, days) = (portion.to_vec(), begin..=made.until);
+            let read = move |log: &mut SessionLog| {
+                let mut found = Vec::new();
+                for (number, turn) in portion {
+                    let mut used = BTreeSet::new();
+                    for answer in log.answers(&turn)? {
+                        let message = log.read(answer);
+                        if answer_of(&message).is_none_or(|(at, ..)| days.contains(&at)) {
+                            used.extend(used_in(&message));
+                        }
+                    }
+                    found.push((number, used.into_iter().collect()));
+                }
+                Ok(found)
+            };
+            for (number, used) in self.read(session, read).await? {
+                past.turns[number].used = used;
+            }
         }
         Some(past)
     }

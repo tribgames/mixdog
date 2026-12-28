@@ -153,6 +153,8 @@ pub struct Began {
     pub sent: Option<(String, String, String)>,
     /// How it came to its end by itself; none where that was not kept.
     pub ended: Option<TurnWorked>,
+    /// The extensions and connectors used in it over the days that are read.
+    pub used: Vec<&'static str>,
 }
 
 impl Began {
@@ -323,7 +325,8 @@ fn placed(sessions: &mut HashMap<i64, Option<Past>>, Earlier { at, session, rout
         return Some(Counted { role: role.to_owned(), ..row });
     }
     let past = sessions.get_mut(&session)?.as_mut().filter(|past| past.source == source)?;
-    let began = past.turns[..past.turns.partition_point(|turn| turn.at <= at)].last()?;
+    let began = past.turns.partition_point(|turn| turn.at <= at).checked_sub(1)?;
+    let began = &mut past.turns[began];
     let (role, (turn, part)) = (past.role.clone(), began.names());
     let other = past.others.iter().position(|other| *other == (at, route)).map(|other| past.others.swap_remove(other)).is_some();
     if other || abandoned {
@@ -334,7 +337,9 @@ fn placed(sessions: &mut HashMap<i64, Option<Past>>, Earlier { at, session, rout
     }
     let sent = began.sent.as_ref().filter(|(provider, model, _)| *provider == row.provider && catalogue::is_model(provider, &row.model, model));
     let effort = sent.map_or(row.effort, |(.., effort)| effort.clone());
-    Some(Counted { role, turn, part, effort, ..row })
+    // Told with the first of its requests.
+    let used = std::mem::take(&mut began.used).into_iter().map(str::to_owned).collect();
+    Some(Counted { role, turn, part, effort, used, ..row })
 }
 
 /// The requests of the ledger over some days, as they are read, and what is known of their sessions.
@@ -796,6 +801,8 @@ impl House {
         days.truncate(most);
         self.learn(false).await?;
         let plans = self.app.plans_at(&days.iter().map(|day| state.span(*day)).collect::<Vec<_>>()).await;
+        // What was on then is not kept.
+        let on = self.app.setup().await;
         let mut known: Option<(i64, Tally)> = None;
         for (day, read) in days.into_iter().zip(plans) {
             if !self.claim().await? {
@@ -820,7 +827,7 @@ impl House {
                     tally.use_too(used_in(&basis.stood));
                     (setup_in(&basis.stood), plans_stood(&basis.stood, basis.measure, &read))
                 }
-                None => (None, read),
+                None => (Some(on.clone()).filter(|_| !tally.is_empty()), read),
             };
             let begin = state.span(day).0;
             // Change records go within days, and the sessions of agents after them.
