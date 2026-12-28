@@ -18,6 +18,7 @@ pub(super) struct Observed {
     pub(super) undrafted_thoughts: Vec<mixdog_core_session::session::turn_draft::DraftThought>,
     /// `markToolPhaseStarted`; a new send (`markProviderSendStarted`) puts it back.
     pub(super) tools: bool,
+    /// The calls that started as the response streamed, then all the finished response lists.
     pub(super) calls: Vec<mixdog_core_api::domain::provider::ToolCall>,
     /// Results that settled but were not committed in call order (`__earlyNotify`).
     pub(super) results: Vec<AgentMessage>,
@@ -40,6 +41,29 @@ impl Observed {
         match self.undrafted_thoughts.last_mut().filter(|last| last.thought.id == thought.id) {
             Some(last) => last.grow(&thought),
             None => self.undrafted_thoughts.push(mixdog_core_session::session::turn_draft::DraftThought { thought, behind: self.text.len() }),
+        }
+    }
+
+    /// `call` starts before the message that names it commits.
+    pub(super) fn call_starts(&mut self, call: mixdog_core_api::domain::provider::ToolCall) {
+        self.started = true;
+        match self.calls.iter_mut().find(|held| held.id == call.id) {
+            Some(held) => *held = call,
+            None => self.calls.push(call),
+        }
+    }
+
+    /// The response ended with the calls `listed`: one that started and is not among them is no call of the turn.
+    pub(super) fn calls_listed(&mut self, listed: &[mixdog_core_api::domain::provider::ToolCall]) {
+        self.started = true;
+        self.tools = true;
+        let is_listed = |held: &mixdog_core_api::domain::provider::ToolCall| listed.iter().any(|call| call.id == held.id);
+        self.drafted_calls = self.calls[..self.drafted_calls].iter().filter(|held| is_listed(held)).count();
+        self.calls.retain(is_listed);
+        for call in listed {
+            if !self.calls.iter().any(|held| held.id == call.id) {
+                self.calls.push(call.clone());
+            }
         }
     }
 

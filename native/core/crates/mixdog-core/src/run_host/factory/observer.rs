@@ -155,6 +155,12 @@ impl PortObserver {
         ItemId::from(format!("{card}:{}", lock(&self.attempt).simple()))
     }
 
+    /// The thread's sensitive marks of `calls`, as they run.
+    fn mark_sensitive(&self, calls: &[mixdog_core_api::domain::provider::ToolCall]) {
+        let calls: Vec<Value> = calls.iter().map(|call| json!({ "id": call.id, "name": call.name, "arguments": call.arguments })).collect();
+        self.context.remember_sensitive(&calls);
+    }
+
     /// Resolves once every report sent so far has been handed to the port.
     pub(super) fn barrier(&self) -> tokio::sync::oneshot::Receiver<()> {
         let (done, reached) = tokio::sync::oneshot::channel();
@@ -688,17 +694,9 @@ impl RunObserver for PortObserver {
                 let _ = self.out.send(Shown::Section(mixdog_core_ports::ports::threads::Section::TurnEffort(effort)));
             }
             // On the loop's own task, before the assistant turn carrying the calls is committed (its encode reads the marks).
-            RunEvent::ExecutionCalls(calls) => {
-                let calls: Vec<Value> = calls.iter().map(|call| json!({ "id": call.id, "name": call.name, "arguments": call.arguments })).collect();
-                self.context.remember_sensitive(&calls);
-            }
+            RunEvent::ExecutionCalls(calls) => self.mark_sensitive(&calls),
             RunEvent::ToolCalls { calls, .. } => {
-                {
-                    let mut observed = lock(&self.observed);
-                    observed.started = true;
-                    observed.tools = true;
-                    observed.calls.extend(calls.iter().cloned());
-                }
+                lock(&self.observed).calls_listed(&calls);
                 self.sink.draft(true);
                 self.end_reasoning();
                 let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::ToolCall));
@@ -716,6 +714,17 @@ impl RunObserver for PortObserver {
 
     fn send_generation(&self) -> u64 {
         lock(&self.task_waits).generation
+    }
+
+    fn streamed_call_starts(&self, call: &mixdog_core_api::domain::provider::ToolCall, execution: &mixdog_core_api::domain::provider::ToolCall) -> bool {
+        if !self.sink.port.call_starts() {
+            return false;
+        }
+        // The draft and the row a cut turn is closed with read the marks.
+        self.mark_sensitive(std::slice::from_ref(execution));
+        lock(&self.observed).call_starts(call.clone());
+        self.sink.draft(true);
+        true
     }
 
     fn early_result_of(&self, generation: u64, message: AgentMessage) {

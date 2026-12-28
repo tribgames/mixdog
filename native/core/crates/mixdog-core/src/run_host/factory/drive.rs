@@ -1551,7 +1551,7 @@ impl RunEnd {
         if signal.is_aborted() && is_watchdog_abort(&signal.reason()) {
             // The turn has unwound: sweep what it registered while stopping (`reapTurnShellJobs`).
             ctx.parts.reap_turn_shells(&ctx.thread, self.asked_at);
-            close_stalled(&self.end_port, &self.sink, &self.rows, &self.observed).await;
+            close_failed(&self.end_port, &self.sink, &self.rows, &self.observed, mixdog_agent::agent_tool::watchdog::WATCHDOG_STOP_ERROR).await;
             self.progress.error();
             return PhaseOutcome::Done(failed(signal.reason(), Value::Null));
         }
@@ -1596,6 +1596,11 @@ impl RunEnd {
         // (`armTurnTimeoutOnProviderError` then `reapTurnShellJobs`, `ask-session.mjs`).
         if !signal.is_aborted() && matches!(&failure.error, AgentError::Provider(error) if provider_timeout_or_stall(error)) {
             ctx.parts.reap_turn_shells(&ctx.thread, self.asked_at);
+        }
+        // The response failed with calls it streamed already started: the run cancelled those still running.
+        let call_started = !lock(&self.observed).calls.is_empty();
+        if call_started {
+            close_failed(&self.end_port, &self.sink, &self.rows, &self.observed, mixdog_agent::interrupt::INTERRUPTED_TOOL_RESULT).await;
         }
         self.progress.error();
         PhaseOutcome::Done(run_failed(failure))

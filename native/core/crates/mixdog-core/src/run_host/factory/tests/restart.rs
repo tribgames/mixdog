@@ -260,32 +260,119 @@ fn shown(handle: &mixdog_core_session::session::SessionHandle) -> Vec<String> {
 enum By {
     Core,
     User,
+    /// Its response fails, an error the run does not go on from.
+    Provider,
+    /// The progress watchdog: nobody attends the turn, and hours pass.
+    Watchdog,
+}
+
+/// A provider whose response fails in place of its end, once told.
+struct Breaks(Arc<dyn ProviderAdapter>, Arc<tokio::sync::Notify>);
+
+#[async_trait]
+impl ProviderAdapter for Breaks {
+    fn release_send(&self, group: &str) {
+        self.0.release_send(group);
+    }
+    fn id(&self) -> &ProviderId {
+        self.0.id()
+    }
+    fn codec(&self) -> &dyn WireCodec {
+        self.0.codec()
+    }
+    fn retry_policy(&self) -> &RetryPolicy {
+        self.0.retry_policy()
+    }
+    fn keepalive(&self) -> &KeepaliveSchedule {
+        self.0.keepalive()
+    }
+    async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+        Ok(Box::new(BreaksAtEnd(self.0.attempt(request).await?, self.1.clone())))
+    }
+}
+
+struct BreaksAtEnd(Box<dyn ModelStream>, Arc<tokio::sync::Notify>);
+
+#[async_trait]
+impl ModelStream for BreaksAtEnd {
+    async fn next(&mut self) -> Option<Result<StreamEvent, ProviderError>> {
+        let event = self.0.next().await;
+        if !matches!(event, Some(Ok(StreamEvent::Completed { .. }))) {
+            return event;
+        }
+        self.1.notified().await;
+        let mut overloaded = ProviderError::new(mixdog_core_api::domain::provider::ErrorKind::Overloaded, DeliveryState::Accepted);
+        overloaded.message = "overloaded_error: Overloaded".into();
+        overloaded.exposure.tool_dispatched = true;
+        Some(Err(overloaded))
+    }
+    fn delivery(&self) -> DeliveryState {
+        self.0.delivery()
+    }
+    fn on_wire_left(&mut self, left: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.0.on_wire_left(left);
+    }
+}
+
+/// A tool that tells it started, then runs until it is cancelled and tells that.
+struct UntilCancelled(ToolSpec, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[async_trait]
+impl Tool for UntilCancelled {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+    async fn call(&self, ctx: &ToolContext, _args: JsonValue) -> ToolOutcome {
+        self.1.notify_one();
+        ctx.cancel.cancelled().await;
+        self.2.notify_one();
+        Ok(ToolOutput { parts: vec![ToolPart::Text("ended by its cancel".into())], ..ToolOutput::default() })
+    }
+}
+
+/// [`Parts`] on a clock the test moves.
+struct Timed(Parts, Arc<Moving>);
+
+#[async_trait]
+impl RunParts for Timed {
+    async fn reconcile_turn(
+        &self,
+        thread: &ThreadId,
+        header: mixdog_store::schema::record::Header,
+        conversation: bool,
+    ) -> Result<mixdog_store::schema::record::Header, TurnError> {
+        self.0.reconcile_turn(thread, header, conversation).await
+    }
+
+    async fn assemble(&self, input: AssembleInput<'_>) -> Result<Assembled, TurnError> {
+        let mut assembled = self.0.assemble(input).await?;
+        assembled.clock = self.1.clone();
+        Ok(assembled)
+    }
 }
 
 /// The turn of "go" runs `script` and is ended `by` once `reached` is told, then the process ends: the rows the next process shows, and
-/// what its next prompt ("again") sends.
+/// what its next prompt ("again") sends. `streaming`: the response has not ended by then. A `blocker` call has been cancelled.
 async fn cut_then_restarted(
     script: Vec<StreamEvent>,
+    streaming: bool,
     by: By,
     reached: impl AsyncFnOnce(&mixdog_core_session::session::SessionHandle, &tokio::sync::Notify),
 ) -> (Vec<String>, String) {
     let (sent, blocked) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
-    let spec = ToolSpec {
-        name: "blocker".into(),
-        title: None,
-        trigger: None,
-        public: true,
-        aliases: Vec::new(),
-        description: "blocker".into(),
-        input_schema: json!({ "type": "object" }),
-        annotations: ToolAnnotations { read_only_hint: Some(true), idempotent_hint: Some(true), ..ToolAnnotations::default() },
-        parallel_safe: true,
-        exclusive_with: Vec::new(),
-    };
+    let (fails, cancelled): (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) = Default::default();
+    let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
     let in_tool = matches!(script.last(), Some(StreamEvent::Completed { stop: Some(StopReason::ToolUse), .. }));
-    let scripted = Arc::into_inner(scripted_rounds(vec![script])).expect("one owner");
+    let blocks = script.iter().any(|event| matches!(event, StreamEvent::ToolCallDone(call) if call.name == "blocker"));
+    let scripted = scripted_rounds(vec![script]);
+    let inner: Arc<dyn ProviderAdapter> = if by == By::Provider {
+        Arc::new(Breaks(scripted, fails.clone()))
+    } else {
+        let scripted = Arc::into_inner(scripted).expect("one owner");
+        Arc::new(HeldScripted(scripted, Arc::default(), if streaming { 0 } else { usize::MAX }))
+    };
     let first: Arc<dyn ProviderAdapter> = Arc::new(ArmedOnSend {
-        inner: Arc::new(HeldScripted(scripted, Arc::default(), if in_tool { usize::MAX } else { 0 })),
+        inner,
         arm: Mutex::new(Some(Box::new({
             let sent = sent.clone();
             move || sent.notify_one()
@@ -297,15 +384,18 @@ async fn cut_then_restarted(
     deps.runs = Arc::new(RunHostFactory::new(
         mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
         mixdog_tools::web::NativeSearchUsageSinks::new(),
-        Arc::new(Parts {
-            provider: first,
-            workspace: workspace.path().to_path_buf(),
-            more: vec![Arc::new(Blocker(spec, blocked.clone(), Arc::default()))],
-            settle: None,
-            effort: None,
-        }),
+        Arc::new(Timed(
+            Parts {
+                provider: first,
+                workspace: workspace.path().to_path_buf(),
+                more: vec![Arc::new(UntilCancelled(tool_spec("blocker", true), blocked.clone(), cancelled.clone()))],
+                settle: None,
+                effort: None,
+            },
+            clock.clone(),
+        )),
     ));
-    let directory = SessionDirectory::new(Arc::new(deps));
+    let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
     let reply = directory
         .request(request("thread/start", json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws" }), "op-start"))
         .await
@@ -313,7 +403,11 @@ async fn cut_then_restarted(
     let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
     let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
     let handle = directory.handle(&id).expect("loaded");
-    handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "go" } }), "op-1")).await.expect("turn/start");
+    if by == By::Watchdog {
+        drop(tokio::spawn(unattended_turn(directory.clone(), &id)));
+    } else {
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "go" } }), "op-1")).await.expect("turn/start");
+    }
     reached(&handle, if in_tool { &blocked } else { &sent }).await;
     match by {
         By::Core => lock(&stop.0).iter().for_each(|abort| abort()),
@@ -321,8 +415,15 @@ async fn cut_then_restarted(
             let ctx = CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
             handle.stop(mixdog_core_api::thread::Stop { turn: None, restore_prompt: None, submission_id: None, ctx }).await.expect("stop");
         }
+        By::Provider => fails.notify_one(),
+        By::Watchdog => {
+            clock.0.fetch_add(3 * 3_600_000, Ordering::SeqCst);
+        }
     }
     eventually_on_awaiting(|| "the cut turn's end".to_owned(), &[handle.stepped()], || (!handle.turn_busy()).then_some(())).await;
+    if blocks {
+        mixdog_core_session::session::testing::awaiting(|| "the tool to be cancelled".to_owned(), cancelled.notified()).await;
+    }
     directory.shutdown().await;
 
     let second = scripted_rounds(vec![answer_events("later")]);
@@ -350,12 +451,12 @@ const CUT_BY_USER: &str = "interrupted by user";
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prompt_the_stopping_core_cut_before_any_output_stays_in_the_conversation() {
     let silent = || vec![answer_events("").remove(1)];
-    let (rows, sent) = cut_then_restarted(silent(), By::Core, async |_, sent| sent.notified().await).await;
+    let (rows, sent) = cut_then_restarted(silent(), true, By::Core, async |_, sent| sent.notified().await).await;
     assert_eq!(rows, ["prompt go", "end Cancelled None"]);
     let (go, again) = (sent.find("\"go\"").expect("the cut prompt is sent"), sent.find("again").expect("the next prompt"));
     assert!(go < again && !sent.contains(CUT_BY_USER), "{sent}");
 
-    let (rows, sent) = cut_then_restarted(silent(), By::User, async |_, sent| sent.notified().await).await;
+    let (rows, sent) = cut_then_restarted(silent(), true, By::User, async |_, sent| sent.notified().await).await;
     assert!(rows.is_empty() && !sent.contains("\"go\""), "{rows:?}: {sent}");
 }
 
@@ -367,25 +468,56 @@ async fn a_reply_the_stopping_core_cut_is_followed_by_the_restart_line() {
         eventually_on_awaiting(|| "the reply streaming".to_owned(), &[handle.stepped()], streaming).await;
     };
     for (by, line, other) in [(By::Core, CUT_BY_RESTART, CUT_BY_USER), (By::User, CUT_BY_USER, CUT_BY_RESTART)] {
-        let (rows, sent) = cut_then_restarted(answer_events("half an ans"), by, reached).await;
+        let (rows, sent) = cut_then_restarted(answer_events("half an ans"), true, by, reached).await;
         assert_eq!(rows, ["prompt go", "reply half an ans", "end Cancelled None"]);
         let (reply, line) = (sent.find("half an ans").expect("the partial reply"), sent.find(line).unwrap_or_else(|| panic!("not {line:?}: {sent}")));
         assert!(reply < line && !sent.contains(other), "{sent}");
     }
 }
 
+/// A call runs from the moment it streamed: a stop finds it running before the response that names it has ended, or after.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_call_the_stopping_core_cut_is_closed_and_followed_by_the_restart_line() {
     let mut shown = Vec::new();
     for (by, line, other) in [(By::Core, CUT_BY_RESTART, CUT_BY_USER), (By::User, CUT_BY_USER, CUT_BY_RESTART)] {
-        let (rows, sent) = cut_then_restarted(vec![tool_call("c1", "blocker"), tool_use()], by, async |_, blocked| blocked.notified().await).await;
-        let (result, line) = (sent.find("Cancelled").expect("the call's result"), sent.find(line).unwrap_or_else(|| panic!("not {line:?}: {sent}")));
-        assert!(result < line && !sent.contains(other), "{sent}");
-        shown.push(rows);
+        for streaming in [true, false] {
+            let script = vec![tool_call("c1", "blocker"), tool_use()];
+            let (rows, sent) = cut_then_restarted(script, streaming, by, async |_, blocked| blocked.notified().await).await;
+            let results: Vec<usize> = sent.match_indices("Cancelled").map(|(at, _)| at).collect();
+            assert_eq!(results.len(), 1, "the call's one result, the response streaming: {streaming}: {sent}");
+            let line = sent.find(line).unwrap_or_else(|| panic!("not {line:?}: {sent}"));
+            assert!(results[0] < line && !sent.contains(other), "{sent}");
+            shown.push(rows);
+        }
     }
-    assert_eq!(shown[0], shown[1], "the card and the end look alike");
+    assert!(shown.iter().all(|rows| *rows == shown[0]), "the card and the end look alike: {shown:?}");
     assert_eq!((shown[0].len(), shown[0][2].as_str()), (3, "end Cancelled None"), "{shown:?}");
 }
+
+/// The turn fails, or stalls, with its response still open and a call of it started: the prompt, the call and one result of it
+/// stay, the call's own if it had settled, and the turn's failure is its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_streamed_call_of_a_turn_that_failed_stays_with_its_one_result() {
+    let settled = async |handle: &mixdog_core_session::session::SessionHandle, _: &tokio::sync::Notify| {
+        let done = || shown(handle).iter().any(|row| row.starts_with("card") && row.contains("\"result\"")).then_some(());
+        eventually_on_awaiting(|| format!("the call settled: {:?}", shown(handle)), &[handle.stepped()], done).await;
+    };
+    for (by, unanswered) in [(By::Provider, "Cancelled"), (By::Watchdog, mixdog_agent::agent_tool::watchdog::WATCHDOG_STOP_ERROR)] {
+        let running = cut_then_restarted(vec![tool_call("c1", "blocker"), tool_use()], true, by, async |_, blocked| blocked.notified().await).await;
+        let ended = cut_then_restarted(vec![tool_call("c1", "echo"), tool_use()], true, by, settled).await;
+        for ((rows, sent), result) in [(running, unanswered), (ended, "echo:")] {
+            assert_eq!(rows.len(), 3, "{rows:?}");
+            assert!(rows[0] == "prompt go" && rows[1].starts_with("card") && rows[2].starts_with("end Failed"), "{rows:?}");
+            let results = ["Cancelled", mixdog_agent::agent_tool::watchdog::WATCHDOG_STOP_ERROR, "echo:", "ended by its cancel"];
+            let told: Vec<&str> = results.into_iter().flat_map(|text| sent.matches(text)).collect();
+            assert_eq!(told, [result], "the call's one result: {sent}");
+            let at = |text: &str| sent.find(text).unwrap_or_else(|| panic!("not {text:?}: {sent}"));
+            assert!(at("\"go\"") < at("c1") && at("c1") < at(result) && at(result) < at("again"), "{sent}");
+            assert!(!sent.contains(CUT_BY_RESTART) && !sent.contains(CUT_BY_USER), "{sent}");
+        }
+    }
+}
+
 /// Takes the conversation down to a summary once a tool result is in it: the call that result answered leaves the model context.
 #[derive(Default)]
 struct CompactsAfterAResult {
@@ -789,25 +921,20 @@ async fn a_result_drafted_for_a_call_whose_provider_repeated_an_id_is_recovered_
     let handle = directory.handle(&id).expect("loaded");
     handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "go" } }), "op-1")).await.expect("turn/start");
     tokio::time::timeout(Duration::from_secs(30), blocked.notified()).await.expect("the second round's held call started within 30 s");
-    // Wait for both round 2's calls and `quick-2`'s early result to reach the draft file before cutting writes: eager
-    // execution can land `quick-2` ahead of `RunEvent::ToolCalls`, and a crash before the calls land has no call to pair it with.
+    // Wait for both round 2's calls, each drafted as it starts, and `quick-2`'s early result to reach the draft file before
+    // cutting writes.
     let round2_drafted = |files: &str| {
-        let mut has_calls = false;
+        let mut calls = std::collections::HashSet::new();
         let mut has_result = false;
         for line in files.lines() {
             let Ok(body) = serde_json::from_str::<Value>(line) else { continue };
-            if body
-                .get("calls")
-                .and_then(Value::as_array)
-                .is_some_and(|calls| calls.iter().any(|c| c["name"] == "holder") && calls.iter().any(|c| c["name"] == "quick"))
-            {
-                has_calls = true;
-            }
+            let drafted = body.get("calls").and_then(Value::as_array).into_iter().flatten();
+            calls.extend(drafted.filter(|call| call["arguments"]["round"] == 2).map(|call| call["name"].to_string()));
             if body.get("results").and_then(Value::as_array).is_some_and(|results| results.iter().any(|r| r.to_string().contains("quick-2"))) {
                 has_result = true;
             }
         }
-        has_calls && has_result
+        calls.len() == 2 && has_result
     };
     let drafted = eventually_on_awaiting(
         || format!("the second round's calls and result in the draft file: {}", draft_files(data.path())),

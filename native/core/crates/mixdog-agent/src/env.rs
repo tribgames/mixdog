@@ -601,6 +601,13 @@ pub trait RunObserver: Send + Sync {
         0
     }
 
+    /// `call` (`execution` as it runs: a bridged call as its target) is about to start while the response naming it still
+    /// streams, so no message of the turn holds it yet: a turn cut from here on is closed with the call and one result of it.
+    /// `false`: the turn was already taken back whole, and the call must not start.
+    fn streamed_call_starts(&self, _call: &ToolCall, _execution: &ToolCall) -> bool {
+        true
+    }
+
     /// The early result of an eager call issued in send `generation`, which may settle after a later send began.
     fn early_result_of(&self, _generation: u64, message: AgentMessage) {
         self.event(RunEvent::EarlyResult(message));

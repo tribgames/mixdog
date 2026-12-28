@@ -103,24 +103,7 @@ pub(super) async fn close_cancelled(
                 None => rows.row(message),
             };
         } else {
-            // The shown reply is the item of the partial text it ends as, with the segments it was shown as.
-            let (shown, named) = if message.role() == Role::Assistant { lock(&sink.streaming).take() } else { Default::default() };
-            body = row_of(message);
-            with_shown(&mut body, named);
-            iid = shown.unwrap_or_else(new_item_id);
-            rows.record(message, body.clone());
-            let role = finalized_role(message);
-            let item = ItemCommit {
-                iid: iid.clone(),
-                role: Some(role.to_owned()),
-                model: true,
-                visible: message.role() != Role::User,
-                body: body.clone(),
-                prompt: None,
-            };
-            if let Err(error) = port.commit_item(item).await {
-                tracing::warn!("[session] interrupted turn row save failed: {error:?}");
-            }
+            (iid, body) = commit_closing(port, sink, rows, message).await;
         }
         if finalized.sent_request_tail == Some(index) {
             mixdog_agent::interrupt::mark_sent_request_tail(&mut body);
@@ -130,6 +113,28 @@ pub(super) async fn close_cancelled(
     if let Err(error) = port.context_rewound(replacement).await {
         tracing::warn!("[session] interrupted turn context save failed: {error:?}");
     }
+}
+
+/// Commits a row the end of a turn that did not complete adds: its item and its body.
+async fn commit_closing(port: &RunPort, sink: &PortSink, rows: &StoredRows, message: &AgentMessage) -> (ItemId, Value) {
+    // The shown reply is the item of the partial text it ends as, with the segments it was shown as.
+    let (shown, named) = if message.role() == Role::Assistant { lock(&sink.streaming).take() } else { Default::default() };
+    let mut body = row_of(message);
+    with_shown(&mut body, named);
+    let iid = shown.unwrap_or_else(new_item_id);
+    rows.record(message, body.clone());
+    let item = ItemCommit {
+        iid: iid.clone(),
+        role: Some(finalized_role(message).to_owned()),
+        model: true,
+        visible: message.role() != Role::User,
+        body: body.clone(),
+        prompt: None,
+    };
+    if let Err(error) = port.commit_item(item).await {
+        tracing::warn!("[session] closed turn row save failed: {error:?}");
+    }
+    (iid, body)
 }
 
 /// The role a row the finalized transcript adds is committed under: a partial reply, a closed call's result, or a line of the turn's end.
@@ -142,9 +147,9 @@ fn finalized_role(message: &AgentMessage) -> &'static str {
 }
 
 /// The result of each call of `turn` (the turn's committed messages) that none of them answers, in call order: the
-/// result `early` holds for it (settled, not yet committed in call order), else one that says the turn stalled. Of the tool
+/// result `early` holds for it (settled, not yet committed in call order), else the error `unanswered`. Of the tool
 /// definitions a loading call brought, a result keeps those the context does not hold already (`held`).
-pub(super) fn stalled_results(turn: &[Arc<AgentMessage>], early: &[AgentMessage], mut held: NativeDefinitions) -> Vec<AgentMessage> {
+pub(super) fn closing_results(turn: &[Arc<AgentMessage>], early: &[AgentMessage], mut held: NativeDefinitions, unanswered: &str) -> Vec<AgentMessage> {
     use mixdog_agent::message::ToolKind;
     let answered: Vec<&str> = turn.iter().filter(|message| message.role() == Role::Tool).filter_map(|message| message.tool_call_id()).collect();
     let mut results: Vec<AgentMessage> = Vec::new();
@@ -160,34 +165,31 @@ pub(super) fn stalled_results(turn: &[Arc<AgentMessage>], early: &[AgentMessage]
                 kept.message.native_tool_search = result.message.native_tool_search.clone().and_then(|native| held.take_new(native));
                 kept
             }
-            None => AgentMessage::tool_text(call, mixdog_agent::agent_tool::watchdog::WATCHDOG_STOP_ERROR, ToolKind::Error),
+            None => AgentMessage::tool_text(call, unanswered, ToolKind::Error),
         });
     }
     results
 }
 
-/// A turn the progress watchdog stopped: every call it left running is closed with a stored result
-/// ([`stalled_results`]), as [`close_cancelled`] closes a stopped turn's, so no call of an ended turn is without one.
+/// A turn that failed, or that the progress watchdog stopped: the calls that started before the message naming them was
+/// committed are stored with what the reply had said, and every call the turn left running is closed with a stored result
+/// ([`closing_results`]), as [`close_cancelled`] closes a stopped turn's, so no call of an ended turn is without one.
 /// Nothing else is added: the turn failed, and its failure is its end.
-pub(super) async fn close_stalled(port: &RunPort, sink: &PortSink, rows: &StoredRows, observed: &Mutex<Observed>) {
-    let early = std::mem::take(&mut lock(observed).results);
+pub(super) async fn close_failed(port: &RunPort, sink: &PortSink, rows: &StoredRows, observed: &Mutex<Observed>, unanswered: &str) {
+    let Observed { calls, text, results: early, .. } = std::mem::take(&mut *lock(observed));
+    let streamed = (!calls.is_empty()).then(|| Arc::new(AgentMessage::assistant(text, calls)));
     let results = {
         let base = lock(&sink.base);
-        let turn = lock(&sink.turn);
+        let turn: Vec<Arc<AgentMessage>> = lock(&sink.turn).iter().chain(&streamed).cloned().collect();
         let mut held = NativeDefinitions::default();
         if early.iter().any(|result| result.message.native_tool_search.is_some()) {
             let context: Vec<AgentMessage> = base.rows.iter().map(|(_, row)| row.message()).collect();
             held = NativeDefinitions::held(context.iter().chain(turn.iter().skip(base.held).map(|message| &**message)));
         }
-        stalled_results(&turn, &early, held)
+        closing_results(&turn, &early, held, unanswered)
     };
-    for message in results {
-        let body = row_of(&message);
-        rows.record(&message, body.clone());
-        let item = ItemCommit { iid: new_item_id(), role: Some("tool".to_owned()), model: true, visible: true, body, prompt: None };
-        if let Err(error) = port.commit_item(item).await {
-            tracing::warn!("[session] stalled turn result save failed: {error:?}");
-        }
+    for message in streamed.iter().map(|message| &**message).chain(&results) {
+        commit_closing(port, sink, rows, message).await;
     }
 }
 

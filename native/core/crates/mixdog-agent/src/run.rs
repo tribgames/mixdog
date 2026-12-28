@@ -1055,7 +1055,11 @@ impl Run {
         loop {
             self.begin_iteration().await?;
             self.until_saved().await?;
-            let response = match self.send_provider_request_boxed().await? {
+            let sent = self.send_provider_request_boxed().await;
+            if sent.is_err() {
+                self.cut_started();
+            }
+            let response = match sent? {
                 crate::send::SendResult::RetryRound => continue,
                 crate::send::SendResult::Proceed(response) => *response,
             };

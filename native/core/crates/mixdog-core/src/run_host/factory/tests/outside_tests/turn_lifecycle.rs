@@ -128,18 +128,11 @@ async fn a_stop_landing_as_an_outside_agents_turn_finishes_keeps_its_settlement(
     assert_eq!(recorded_asks(&world).await.len(), 1, "the finished ask is settled");
 }
 
-struct NoRelease;
-
-impl mixdog_core_session::session::agent_registry::RuntimeRelease for NoRelease {
-    fn release(&self, _: &ThreadId, _: &str) {}
-}
-
 /// An unattended turn (a sub-agent's) on an agent's route whose agent goes quiet after it began to answer is stopped as a
 /// stalled turn of the loop is: the watchdog reads the progress the agent's turn marks, and the turn fails with its
 /// sentence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stalled_unattended_turn_on_an_agents_route_is_stopped_by_the_watchdog() {
-    use mixdog_agent::agent_tool::flow::seams::{ToolResultMessage, TurnHooks, TurnKind, TurnRequest, TurnSessions};
     let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
     let agent = Arc::new(Agent { hold: true, stalls: Some(clock.clone()), ..Agent::default() });
     OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
@@ -159,28 +152,7 @@ async fn a_stalled_unattended_turn_on_an_agents_route_is_stopped_by_the_watchdog
     )
     .await;
     let (id, _handle) = started_thread(&world, json!({ "provider": "outside", "model": "default" })).await;
-    let turns = mixdog_core_session::session::agent_registry::SessionTurns::new(world.directory.clone(), Arc::new(NoRelease));
-    let request = TurnRequest {
-        kind: TurnKind::Spawn,
-        session_id: id.as_str().to_owned(),
-        prompt: "go".to_owned(),
-        attachments: Vec::new(),
-        context: None,
-        cwd: String::new(),
-        skill_selection: None,
-        hooks: TurnHooks {
-            submission_id: "sub-1".into(),
-            notify: Arc::new(|_, _| true),
-            on_tool_result: Arc::new(|_: &ToolResultMessage| {}),
-            on_terminal_result: None,
-            on_submitted: None,
-            on_stage: None,
-            parent_task_id: None,
-        },
-        slot: None,
-        cancel: None,
-    };
-    let ended = mixdog_core_session::session::testing::awaiting(|| "the stalled turn's end".to_owned(), turns.run_turn(request)).await;
+    let ended = mixdog_core_session::session::testing::awaiting(|| "the stalled turn's end".to_owned(), unattended_turn(world.directory.clone(), &id)).await;
     let error = ended.err().expect("the stalled turn fails");
     assert!(mixdog_agent::agent_tool::watchdog::is_watchdog_abort(&error.message), "{}", error.message);
     assert_eq!(lock(&agent.turns).len(), 1, "the agent ran the turn");

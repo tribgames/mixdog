@@ -95,6 +95,10 @@ pub(crate) struct Settle {
     standing: Standing,
     /// The result this run told while its standing was undecided, held for the batch's decision.
     held: Option<AgentMessage>,
+    /// The run ended and told what it had to.
+    settled: bool,
+    /// Ends this run alone ([`Run::cut_started`]).
+    cancel: tokio_util::sync::CancellationToken,
 }
 
 /// Whether a streamed run's result is the one a host keeps for its call until the call's row commits (it recovers the
@@ -111,6 +115,8 @@ enum Standing {
     Undecided,
     /// The batch runs the call again or answers it without a run: told as settled, and nothing more.
     Superseded,
+    /// The turn failed without it: the host closes the call, and nothing this run tells is heard.
+    Cut,
 }
 
 pub(crate) type SettleSlot = Arc<Mutex<Settle>>;
@@ -862,12 +868,18 @@ impl Run {
         if bypass_reuse {
             Arc::get_mut(&mut env).expect("a call's own environment").bypass_reuse = true;
         }
+        // The batch's own starts come after the commit of the message that names them.
+        let streaming = dispatch_started_at.is_none();
+        if streaming && !self.env.observer.streamed_call_starts(call, &exec) {
+            return;
+        }
         let waits = !preceding.ids().is_empty();
         let (finished, done) = tokio::sync::watch::channel(false);
         let key = crate::barriers::is_edit(&name).then(|| crate::barriers::edit_path_key(&exec.arguments, &cwd)).flatten();
         let locks = self.barriers.locks.clone();
         // Begun here, not where its tool starts, so the batch can end it for a run it does not take.
         let execution = crate::execution::Execution::start(&env.tool_env.progress, &id);
+        let cancel = self.cancel.child_token();
         let slot: SettleSlot = Arc::new(Mutex::new(Settle {
             key: key.clone(),
             locks: locks.clone(),
@@ -876,7 +888,10 @@ impl Run {
             turn: None,
             standing: if behind.is_empty() { Standing::Kept } else { Standing::Undecided },
             held: None,
+            settled: false,
+            cancel: cancel.clone(),
         }));
+        Arc::get_mut(&mut env).expect("a call's own environment").cancel = cancel;
         self.eager_settles.insert(id.clone(), Arc::clone(&slot));
         let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.barriers.register(&id, &name, &exec.arguments, &cwd, done, failed.clone());
@@ -915,18 +930,22 @@ impl Run {
             failed.store(executed.failed, std::sync::atomic::Ordering::Release);
             // The instant this streamed call settles, whatever consumes it later (call order) or nothing does.
             mixdog_rt::turn_trace!("[turn] {identity} phase=tool-finished call={early_id} failed={} tool_ms={}", executed.failed, executed.tool_ms);
-            if executed.cache_hit.is_none() {
+            {
                 // Held across the notice: the batch decides the run's standing, and acts on what this run told, in one
                 // step, so a notice is told under the standing it has.
                 let mut slot = settler.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let result = early_result(&early_id, &executed);
-                match slot.standing {
-                    Standing::Kept => observer.early_result_of(generation, result),
-                    Standing::Undecided => {
-                        slot.held = Some(result.clone());
-                        observer.early_result_superseded(generation, result);
+                slot.settled = true;
+                if executed.cache_hit.is_none() {
+                    let result = early_result(&early_id, &executed);
+                    match slot.standing {
+                        Standing::Kept => observer.early_result_of(generation, result),
+                        Standing::Undecided => {
+                            slot.held = Some(result.clone());
+                            observer.early_result_superseded(generation, result);
+                        }
+                        Standing::Superseded => observer.early_result_superseded(generation, result),
+                        Standing::Cut => {}
                     }
-                    Standing::Superseded => observer.early_result_superseded(generation, result),
                 }
             }
             settler.ambiguous = executed.conflict;
@@ -946,6 +965,21 @@ impl Run {
             && let Some(reuse) = &self.env.reuse
         {
             reuse.results_cut(self.response_number, &cut);
+        }
+    }
+
+    /// The send failed for good, and the turn with it: the calls it streamed that still run are cancelled, as a stop of the
+    /// turn cancels them. One that settled keeps what it told, and one handed on to the background goes on there.
+    pub(crate) fn cut_started(&self) {
+        if self.cancel.is_cancelled() {
+            return;
+        }
+        for slot in self.eager.keys().filter_map(|id| self.eager_settles.get(id)) {
+            let mut slot = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !slot.settled {
+                slot.standing = Standing::Cut;
+                slot.cancel.cancel();
+            }
         }
     }
 

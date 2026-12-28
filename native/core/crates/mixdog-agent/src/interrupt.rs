@@ -13,7 +13,7 @@ const INTERRUPT_MESSAGE: &str = "[Request interrupted by user]";
 const INTERRUPT_MESSAGE_FOR_TOOL_USE: &str = "[Request interrupted by user for tool use]";
 pub const PROCESS_RESTART_INTERRUPT_MESSAGE: &str = "[Request interrupted by process restart]";
 const SESSION_INTERRUPT_MESSAGE: &str = "[Request interrupted]";
-const INTERRUPTED_TOOL_RESULT: &str = "Cancelled";
+pub const INTERRUPTED_TOOL_RESULT: &str = "Cancelled";
 // A tool can change the workspace before its result reaches the crash checkpoint.
 const RESTART_TOOL_RESULT: &str = "[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect.";
 
