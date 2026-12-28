@@ -89,7 +89,7 @@ async function openAgentPicker(t, { cached, answers, setups = [SETUP], panelSetu
             deleteAgent: noop,
           },
           // What the sidebar cache holds: the partial boot list, or nothing.
-          models: cached,
+          catalog: cached,
           providerSetup: panelSetup,
           webSearchModels: [],
           busy: false,
