@@ -151,14 +151,11 @@ export function FieldError({ id, error }: { id?: string; error: ScreenNotice }) 
  *  beside the control instead: use `Row`. */
 export function Field({
   label,
-  note,
   help,
   error,
   children,
 }: {
   label: string;
-  /** Beside the label, muted ("optional"). */
-  note?: string;
   help?: ReactNode;
   /** Takes the help's place and marks the control. */
   error?: ScreenNotice;
@@ -169,7 +166,6 @@ export function Field({
     <div className="mx-field-item">
       <label className="mx-field-label" htmlFor={id}>
         {label}
-        {note && <small>{note}</small>}
       </label>
       <FieldOwnerProvider id={id} name={label} note={error || help ? `${id}-note` : undefined} invalid={Boolean(error)}>
         {children}

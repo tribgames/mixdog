@@ -8,7 +8,9 @@
   display: grid;
   align-content: start;
   gap: 16px;
-  padding: 8px 14px 16px 8px;
+  /* The profile's edges: 16 on both sides, the scrollbar's room a part of the right one. */
+  padding: 14px calc(16px - var(--mx-scrollbar-gutter)) 16px 16px;
+  scrollbar-gutter: stable;
 }
 /* One grouped list per kind: rows share the card, split by hairlines. */
 .routines-pane .settings-group-body {
@@ -197,10 +199,14 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
 .agent-panel-view > .agent-profile {
   flex: 1;
 }
-.agent-panel-tabs {
+.agent-panel > .sidebar-section-toolbar {
   flex: none;
-  /* On the row-fill edges (8 / 14) like every boxed side-panel control. */
-  margin: 6px 14px 0 8px;
+  width: auto;
+  /* On the edges of the cards below it. */
+  margin: 4px 16px 0;
+}
+html[data-mixdog-mobile-tabs] .agent-panel > .sidebar-section-toolbar {
+  height: auto;
 }
 .agent-profile {
   min-height: 0;
@@ -209,16 +215,50 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
   flex-direction: column;
   gap: 16px;
   /* The bottom room is always reserved for the pinned Apply bar, so it
-     appears over empty space and nothing above it moves. */
-  /* A form, not a list of rows: 16 on both sides, the right one 8 + the
-     stable 8px scrollbar gutter. */
-  padding: 14px 8px calc(16px + var(--agent-profile-bar)) 16px;
+     appears over empty space and nothing above it moves. A room has no such bar. */
+  /* A form, not a list of rows: 16 on both sides, the scrollbar's room a part of the right one. */
+  padding: 14px calc(16px - var(--mx-scrollbar-gutter)) calc(16px + var(--agent-profile-bar, 0px)) 16px;
   scrollbar-gutter: stable;
 }
 .agent-profile-form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+}
+/* The profile's groups (ui/group.tsx): one step between them all. */
+.agent-panel-view > .agent-profile {
+  --group-inset: 10px;
+}
+.agent-panel-view > .agent-profile,
+.agent-profile-form {
+  gap: 24px;
+}
+/* The cards of both panels, a bot's and a room's: a row stands clear of its card's edge and of the next one. */
+.agent-profile .settings-group.mx-group:not(#_) > .settings-group-body {
+  padding-block: 4px;
+}
+.agent-profile .mx-row.is-sm {
+  padding-block: 6px;
+}
+/* A picker stands at the end of its line, on the phone too, and goes under its title where the two do not fit. */
+.agent-panel-view > .agent-profile .mx-row.is-sm.is-value {
+  flex-wrap: wrap;
+}
+.agent-panel-view > .agent-profile .mx-row.is-sm.is-value > .mx-row-copy {
+  flex: 999 1 auto;
+}
+.agent-panel-view > .agent-profile .mx-row.is-sm.is-value:not(#_):has(.mx-pick-room) > .mx-row-control {
+  flex: 1 1 152px;
+}
+/* The button goes under a long name before it is pushed out of a narrow panel. */
+.agent-profile-always-allowed .mx-row {
+  flex-wrap: wrap;
+}
+.agent-profile-always-allowed .mx-row-copy {
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+.agent-profile-always-allowed .mx-row-control {
+  margin-inline-start: auto;
 }
 .agent-profile-hero {
   display: flex;
@@ -231,6 +271,34 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
   position: relative;
   display: inline-flex;
   margin-bottom: 4px;
+}
+/* The bot's own face opens its editor. */
+button.agent-profile-face {
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  background: none;
+  cursor: pointer;
+}
+button.agent-profile-face:focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: 4px;
+}
+.agent-profile-face-edit {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--mx-icon-muted);
+  background: var(--mx-bg-base);
+  box-shadow: var(--mx-button);
+}
+button.agent-profile-face:is(:hover, [aria-expanded="true"]) > .agent-profile-face-edit {
+  color: var(--mx-text);
 }
 .agent-profile-avatar {
   width: 80px;
@@ -255,17 +323,20 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
   color: var(--mx-text);
   font-size: var(--mx-font-category);
   font-weight: var(--mx-weight-semibold);
+  overflow-wrap: anywhere;
 }
 .agent-profile-description {
   margin: 0;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-ui);
+  overflow-wrap: anywhere;
 }
 .agent-profile-face-editor {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 12px;
+  padding-block: 6px;
 }
 .agent-profile-face-editor > :not(.mx-segments) {
   align-self: stretch;
@@ -274,8 +345,7 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
    wider than the column, and there is no horizontal scroll. */
 .agent-panel,
 .agent-profile,
-.agent-profile-form,
-.agent-profile .agent-create-section {
+.agent-profile-form {
   min-width: 0;
   max-width: 100%;
 }
@@ -320,7 +390,7 @@ html[data-mixdog-mobile-tabs] .changed-elsewhere.changed-elsewhere > button {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px));
   background: var(--mx-sheet-surface, var(--mx-window-band, var(--mx-bg-deep)));
   box-shadow: 0 -1px 0 var(--mx-border);
 }

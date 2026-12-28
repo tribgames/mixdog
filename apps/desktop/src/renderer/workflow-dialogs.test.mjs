@@ -132,7 +132,6 @@ test('Lead has the agents fallback section: it renders and saves an edited effor
   const { dialog, saved, secondary } = await renderLeadEditor(t);
   assert.ok(addFallback(dialog));
   assert.ok(dialog.querySelector('[aria-label="Reorder model 1"]'));
-  assert.match(dialog.textContent, /first model is used first/);
   assert.equal(dialog.querySelectorAll('.route-chain-row').length, 2);
 
   const rowByLabel = (label) =>

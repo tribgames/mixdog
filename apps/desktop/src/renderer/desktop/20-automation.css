@@ -429,25 +429,6 @@
 .agent-create-preview.agent-avatar-image {
   border-radius: var(--mx-radius-md);
 }
-.agent-create-section {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-top: 14px;
-  border-top: 1px solid color-mix(in srgb, var(--mx-text) 8%, transparent);
-}
-.agent-create-section > h3 {
-  margin: 0;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-semibold);
-}
-/* The buttons under a bot's two instruction texts in the side panel. */
-.agent-instruction-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-}
 
 /* The mascot picker (design/mockups/mixy-art §1): 강아지 / 친구들, then the
    kind, accessory and expression rows of chips (a 16px face, 1px a cell, and

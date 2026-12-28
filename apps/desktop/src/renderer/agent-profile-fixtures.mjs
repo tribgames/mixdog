@@ -32,8 +32,8 @@ function harness(t) {
   return async (element) => act(async () => root.render(element));
 }
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-// 외형 (the face editor) is folded until its row is opened.
-const lookToggle = () => document.querySelector('.agent-profile .agent-create-section button[aria-expanded]');
+// 외형 (the face editor) is folded until the face is pressed.
+const lookToggle = () => document.querySelector('.agent-profile-hero button[aria-expanded]');
 const openLook = () => act(async () => lookToggle().click());
 async function type(input, value) {
   const proto =

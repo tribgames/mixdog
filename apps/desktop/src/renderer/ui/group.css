@@ -44,10 +44,15 @@
   gap: 4px;
 }
 .mx-row:not(#_):not(.mixdog-settings-v2 *) .mixdog-settings__row-desc {
+  display: block;
+  margin-top: 2px;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
   overflow-wrap: anywhere;
+}
+.mx-row:not(#_):not(.mixdog-settings-v2 *) .mixdog-settings__row-desc:lang(ko) {
+  word-break: keep-all;
 }
 .mx-row:not(#_):not(.mixdog-settings-v2 *) .mixdog-settings__row-title {
   min-width: auto;
@@ -193,6 +198,28 @@ html[data-mixdog-mobile-tabs] .mx-fold > summary {
 }
 .mx-row.is-sm:has(> .mx-row-control > .mx-slider) > .mx-row-control {
   flex-basis: 200px;
+}
+/* What stands at the end of the title's line goes under it where the two do not fit. */
+.mx-row.is-sm.is-wide:not(#_) {
+  flex-wrap: wrap;
+  column-gap: 4px;
+  padding-block: 6px;
+}
+.mx-row.is-sm.is-wide > :is(.mx-row-led, .mx-row-copy) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.mx-row.is-sm.is-wide > .mx-row-side {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+/* The words of a small button without a plate end on the line's edge. */
+.mx-row.is-sm > .mx-row-side:has(> .mx-button.is-plain) {
+  margin-inline-end: calc(-1 * var(--mx-space-2));
+}
+.mx-row.is-sm.is-wide > .mx-row-control {
+  flex: none;
 }
 
 html[data-mixdog-mobile-tabs]

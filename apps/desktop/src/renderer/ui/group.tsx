@@ -3,7 +3,7 @@ import { type ReactNode, type Ref, useId } from 'react';
 
 import type { ScreenNotice } from '../ErrorNotice';
 import { classes } from './classes';
-import { FieldError, FieldOwnerProvider } from './field';
+import { type ControlSize, FieldError, FieldOwnerProvider } from './field';
 import './group.css';
 
 /** A titled card of rows, as on a page of settings. */
@@ -93,7 +93,7 @@ export function Fold({
 }
 
 /** One line of a `Group`: a title, and the control it names at the line's end. A second control in it needs a `label` of
- *  its own, and `invalid` where it is the one refused. `size="sm"` is a side panel's line, which stands without a card. */
+ *  its own, and `invalid` where it is the one refused. `size="sm"` is a side panel's line. */
 export function Row({
   title,
   description,
@@ -118,7 +118,7 @@ export function Row({
   layout?: 'value' | 'auto' | 'wide';
   /** The title only names the control: the group's title above it already says it. */
   titleHidden?: boolean;
-  size?: 'sm';
+  size?: ControlSize;
   children?: ReactNode;
 }) {
   const id = useId();

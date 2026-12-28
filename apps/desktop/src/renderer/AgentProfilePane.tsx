@@ -1,5 +1,5 @@
 import { emptyStateHost } from './empty-state-host';
-import { ChevronDown, ChevronRight, Power, RotateCcw, Star, Trash2 } from 'lucide-react';
+import { Pencil, Power, RotateCcw, Star, Trash2 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   MIXY_AGENT_ID,
@@ -61,8 +61,8 @@ import {
 } from './sidebar-reference-cache';
 import { agentBodyFromBrief } from './workflow-dialogs';
 import { MIXY_DEFAULT_NAME, publishMixyStatus } from './mixy-identity';
-import { Field } from './ui/field';
 import { TextField } from './ui/fields';
+import { Group, Row } from './ui/group';
 import { Button } from './ui/primitives';
 import { useUnsentInput } from './use-unsent-input';
 
@@ -220,7 +220,7 @@ export function AgentProfileForm({
   const [persona, setPersona] = useState(profile.persona);
   const [body, setBody] = useState(profile.body);
   const loadedKind = profile.avatar.kind === 'mascot' ? 'mascot' : 'image';
-  // 외형 is folded until opened; the pick stays in state either way.
+  // The face editor is folded until the face is pressed; the pick stays in state either way.
   const [lookOpen, setLookOpen] = useState(false);
   const [avatarKind, setAvatarKind] = useState<'mascot' | 'image'>(loadedKind);
   const [mascot, setMascot] = useState<MascotAvatarValue>(loadedMascot);
@@ -280,32 +280,28 @@ export function AgentProfileForm({
   return (
     <form className="agent-profile-form" onSubmit={submit}>
       <div className="agent-profile-hero">
-        <span className="agent-profile-face">
+        <button
+          type="button"
+          className="agent-profile-face"
+          aria-label={t('Appearance')}
+          aria-expanded={lookOpen}
+          onClick={() => setLookOpen((open) => !open)}
+        >
           {preview}
+          <span className="agent-profile-face-edit">
+            <Pencil size={12} aria-hidden="true" />
+          </span>
           {mixy && (
             <span className="agent-contact-badge" title={t('Representative bot')}>
               <Star size={10} fill="currentColor" strokeWidth={0} aria-hidden="true" />
             </span>
           )}
-        </span>
+        </button>
         <b className="agent-profile-name">{profile.name}</b>
         {profile.description && <p className="agent-profile-description">{profile.description}</p>}
       </div>
-      <section className="agent-create-section">
-        <div>
-          <Button
-            variant="quiet"
-            size="sm"
-            icon={
-              lookOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />
-            }
-            aria-expanded={lookOpen}
-            onClick={() => setLookOpen((open) => !open)}
-          >
-            {t('Appearance')}
-          </Button>
-        </div>
-        {lookOpen && (
+      {lookOpen && (
+        <Group>
           <div className="agent-profile-face-editor">
             <AgentAvatarSegments custom={custom} disabled={busy} onKind={setAvatarKind} />
             <AgentAvatarChooser
@@ -324,12 +320,12 @@ export function AgentProfileForm({
               onKind={setAvatarKind}
             />
           </div>
-        )}
-      </section>
-      <section className="agent-create-section">
-        <Field label={t('Name')}>
+        </Group>
+      )}
+      <Group>
+        <Row size="sm" title={t('Name')} layout="wide">
           <TextField size="sm" name="agent-name" value={name} maxLength={64} disabled={busy} onChange={setName} />
-        </Field>
+        </Row>
         {/* The same model + fallback chain editor the agent and Lead dialogs use. */}
         <RouteChainEditor
           size="sm"
@@ -342,7 +338,7 @@ export function AgentProfileForm({
           onChange={(next) => setRoute(next as unknown as DesktopModelSelection)}
         />
         {!mixy && (
-          <Field label={t('What it does')}>
+          <Row size="sm" title={t('What it does')} layout="wide">
             <TextField
               size="sm"
               name="agent-description"
@@ -352,10 +348,10 @@ export function AgentProfileForm({
               disabled={busy}
               onChange={setDescription}
             />
-          </Field>
+          </Row>
         )}
-      </section>
-      <section className="agent-create-section">
+      </Group>
+      <Group title={t('Instruction settings')}>
         <AgentInstructionEditors
           size="sm"
           persona={persona}
@@ -370,7 +366,7 @@ export function AgentProfileForm({
               : undefined
           }
         />
-      </section>
+      </Group>
       {deleted ? (
         <p className="changed-elsewhere" role="alert">
           {t('This bot was deleted.')}
@@ -720,10 +716,9 @@ export function AgentProfilePane({
       {!deleted && (
         <>
           <HeartbeatSwitch api={api} agentId={pageAgent} active={active} />
-          <section className="agent-create-section agent-profile-connectors">
-            <h3>{t('Connectors')}</h3>
+          <Group title={t('Connectors')}>
             <ConnectorSwitchList api={api} kind="agent" target={pageAgent} active={active} />
-          </section>
+          </Group>
           <AlwaysAllowedList api={api} agentId={pageAgent} active={active} />
         </>
       )}

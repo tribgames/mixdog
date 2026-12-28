@@ -10,7 +10,8 @@ import {
   routeIdentity,
 } from '../shared/core-src/runtime/shared/model-route-chain.mjs';
 import { usePointerReorder } from './pointer-reorder';
-import { type ControlSize, Field, FieldNote } from './ui/field';
+import { classes } from './ui/classes';
+import { type ControlSize, FieldNote } from './ui/field';
 import { Row } from './ui/group';
 import { Button, IconButton } from './ui/primitives';
 import './route-chain-editor.css';
@@ -32,7 +33,7 @@ export function routeWithEditedFallbacks<T extends RecordValue>(route: T, loaded
   return rest as T;
 }
 
-/** A route's models in the order they are tried: a line of a `Group`, or (`sm`) a field of a side panel. */
+/** A route's models in the order they are tried: a line of a `Group`, `sm` in a side panel. */
 export function RouteChainEditor({
   route,
   models,
@@ -89,34 +90,41 @@ export function RouteChainEditor({
   const hasAvailableProvider = models.some(
     (model) => model.provider !== 'default' && !occupied.has(routeIdentity(asRoute(model)))
   );
-  const canAdd = routeChainComplete(route) && hasAvailableProvider;
-  const title = t('Model');
-  const about = allowFallbacks ? t('The first model is used first. If it fails, the next model is used.') : undefined;
+  const complete = routeChainComplete(route);
+  const canAdd = complete && hasAvailableProvider;
+  const small = size === 'sm';
+  const ordered = rows.length > 1;
   const add = allowFallbacks && (
-    <Button variant="quiet" size={size} icon="plus" disabled={disabled || !canAdd} onClick={() => save([...rows, {}])}>
+    <Button
+      variant={small ? 'plain' : 'quiet'}
+      size={size}
+      icon="plus"
+      disabled={disabled || !canAdd}
+      onClick={() => save([...rows, {}])}
+    >
       {t('Add fallback model')}
     </Button>
   );
-  const chain = (
-    <>
+  return (
+    <Row size={size} title={t('Model')} layout="wide" side={add}>
       <ol className="route-chain-list" ref={listRef}>
         {rows.map((entry, index) => (
           <li
-            className="route-chain-row"
+            className={classes('route-chain-row', small && 'is-sm')}
             // biome-ignore lint/suspicious/noArrayIndexKey: fallback entries have no id; rows are positional (reordered by index) and edits save the whole list.
             key={index}
             data-route-index={index}
             {...rowMarks(index)}
           >
-            {allowFallbacks && (
+            {ordered && (
               <IconButton
                 size="xs"
                 icon={<GripVertical size={14} aria-hidden="true" />}
                 label={t('Reorder model {{number}}', { number: index + 1 })}
                 data-tooltip={t('Drag or use Alt + arrow keys to reorder')}
-                disabled={disabled || rows.length < 2}
+                disabled={disabled}
                 aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                data-drag-handle={disabled || rows.length < 2 ? undefined : 'grip touch'}
+                data-drag-handle={disabled ? undefined : 'grip touch'}
                 data-drag-invalid={refusedId === String(index) ? '' : undefined}
                 onPointerDown={(event) => beginDrag(event, String(index))}
                 onKeyDown={(event) => keyDown(event, String(index))}
@@ -146,7 +154,7 @@ export function RouteChainEditor({
               })}
               onChange={(selection) => save(rows.map((row, at) => (at === index ? asRoute(selection) : row)))}
             />
-            {rows.length > 1 && (
+            {ordered && (
               <IconButton
                 size="sm"
                 icon={<X size={14} aria-hidden="true" />}
@@ -158,7 +166,7 @@ export function RouteChainEditor({
           </li>
         ))}
       </ol>
-      {rows.length > 1 && !routeChainComplete(route) && (
+      {ordered && !complete && (
         <FieldNote>{t('Each combination of provider and model can appear only once.')}</FieldNote>
       )}
       {allowFallbacks && !hasAvailableProvider && (
@@ -166,19 +174,6 @@ export function RouteChainEditor({
           <span role="status">{t('No other models are available to add.')}</span>
         </FieldNote>
       )}
-    </>
-  );
-  if (size === 'sm') {
-    return (
-      <Field label={title} help={about}>
-        {chain}
-        {add && <div>{add}</div>}
-      </Field>
-    );
-  }
-  return (
-    <Row title={title} description={about} layout="wide" side={add}>
-      {chain}
     </Row>
   );
 }

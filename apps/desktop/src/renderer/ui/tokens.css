@@ -131,6 +131,19 @@
 ):not(:disabled) {
   --b-ink: var(--mx-btn-danger-fg);
 }
+.mx-button.is-plain {
+  --b-ink: var(--mx-text-muted);
+  --b-fill: transparent;
+  --b-ring: none;
+}
+.mx-button.is-plain:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
+  --b-ink: var(--mx-text);
+  --b-fill: var(--mx-hover);
+}
+.mx-button.is-plain:active:not(:disabled) {
+  --b-ink: var(--mx-text);
+  --b-fill: var(--mx-pressed);
+}
 .mx-button.is-primary {
   --b-ink: var(--mx-btn-primary-fg);
   --b-fill: var(--mx-btn-primary-bg);

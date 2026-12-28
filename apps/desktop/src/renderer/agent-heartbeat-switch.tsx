@@ -13,7 +13,7 @@ import { t } from './i18n';
 import { record } from './record-utils';
 import { subscribeSetupChanges } from './setup-change-refresh';
 import { subscribeHeartbeatSetting } from './settings/capability-data';
-import { Row } from './ui/group';
+import { Group, Row } from './ui/group';
 import { Select } from './ui/select';
 import { Switch } from './ui/switch';
 
@@ -124,7 +124,7 @@ export function HeartbeatSwitch({
         "Regularly checks this bot's sessions and routines and lets you know in this bot's chat only when something needs attention."
       );
   return (
-    <section className="agent-create-section">
+    <Group>
       <Row size="sm" title={t('Regular check-ins')} description={description} layout="auto">
         <Switch
           key={agentId}
@@ -146,6 +146,6 @@ export function HeartbeatSwitch({
         />
       </Row>
       {error && <ErrorNotice error={error} />}
-    </section>
+    </Group>
   );
 }

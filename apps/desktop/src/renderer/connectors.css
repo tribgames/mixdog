@@ -394,13 +394,12 @@
 .connector-switch-disclosure[aria-expanded="true"] .connector-switch-chevron {
   transform: rotate(90deg);
 }
-.connector-switch-label {
+.connector-switch-text {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .connector-switch-badge {
-  flex: none;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
 }

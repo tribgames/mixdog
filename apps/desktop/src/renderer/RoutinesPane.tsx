@@ -1,3 +1,4 @@
+import { CalendarClock, IdCard } from 'lucide-react';
 import { useId, useState } from 'react';
 
 import { agentIdOfHomeSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
@@ -15,15 +16,20 @@ import { describeSchedule } from './schedule-words';
 import { webhookSourceLabel } from './WebhooksView';
 import { RoutineItem, type RowControls, relativeTime } from './routine-list-item';
 import { useSidebarReferences } from './sidebar-reference-cache';
+import { SidebarSectionToolbar } from './sidebar-section-toolbar';
 import { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
 import { emptyStateHost } from './empty-state-host';
 import { Group } from './ui/group';
-import { tabPanel, Tabs } from './ui/segments';
+import { tabPanel } from './ui/segments';
 import './routines.css';
 
 type RoutinesApi = Partial<Pick<DesktopApi, 'invokeCapability'>>;
 
 const ROUTINES_REFERENCE_KEYS = ['channelSetup'] as const;
+const AGENT_PANEL_SECTIONS = [
+  { id: 'profile', label: 'Profile', icon: IdCard },
+  { id: 'routines', label: 'Routines', icon: CalendarClock },
+] as const;
 
 function scheduleDetail(row: RoutineRow): string {
   const cadence = describeSchedule(row.source);
@@ -81,15 +87,11 @@ export function AgentPanel({
   const ids = useId();
   return (
     <div className="agent-panel" hidden={!active || undefined}>
-      <Tabs
-        className="agent-panel-tabs"
+      <SidebarSectionToolbar
         label={t('Bot')}
         panels={ids}
-        items={[
-          { id: 'profile', label: t('Profile') },
-          { id: 'routines', label: t('Routines') },
-        ]}
-        value={tab}
+        sections={AGENT_PANEL_SECTIONS}
+        active={tab}
         onChange={setAgentPanelTab}
       />
       {/* Both tabs stay mounted (and loaded): switching only flips `hidden`. */}

@@ -1,4 +1,4 @@
-/* The view switcher at the top of a rail page. */
+/* The view switcher at the top of a rail page or a side panel. */
 .sidebar-section-toolbar {
   box-sizing: border-box;
   width: 100%;
@@ -11,6 +11,9 @@
   padding: 2px 0 4px;
   background: transparent;
   border-bottom: 1px solid var(--mx-border-muted);
+}
+.mx-tabs.sidebar-section-toolbar {
+  display: grid;
 }
 .sidebar-section-toolbar button {
   position: relative;
@@ -37,14 +40,14 @@
   color: var(--mx-text);
   background: var(--mx-hover);
 }
-.sidebar-section-toolbar button.active {
+.sidebar-section-toolbar button.is-active {
   color: var(--mx-text);
   background: transparent;
   box-shadow: none;
   /* The same 500 selection weight the workspace tabs use. */
   font-weight: var(--mx-weight-medium);
 }
-.sidebar-section-toolbar button.active::after {
+.sidebar-section-toolbar button.is-active::after {
   position: absolute;
   right: 3px;
   bottom: -4px;

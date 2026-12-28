@@ -11,7 +11,7 @@ import type { ControlSize } from './field';
 const drawn = (icon: ReactNode, size: number) => (typeof icon === 'string' ? <MxIcon name={icon} size={size} /> : icon);
 
 /** A press that says what it does. One `primary` (or `danger`) to a place; `secondary` for the rest; `quiet` beside
- *  them (Cancel, Delete with `quiet-danger`). */
+ *  them (Cancel, Delete with `quiet-danger`); `plain`, without a plate, at the end of a title's line in a side panel. */
 export function Button({
   variant = 'secondary',
   size = 'md',
@@ -22,7 +22,7 @@ export function Button({
   disabled,
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: 'primary' | 'secondary' | 'quiet' | 'danger' | 'quiet-danger';
+  variant?: 'primary' | 'secondary' | 'quiet' | 'plain' | 'danger' | 'quiet-danger';
   size?: ControlSize;
   /** The name of an `MxIcon`, or an icon of 14 px. */
   icon?: ReactNode;

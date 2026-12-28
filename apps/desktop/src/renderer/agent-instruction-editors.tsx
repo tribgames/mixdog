@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { t } from './i18n';
-import { type ControlSize, Field } from './ui/field';
+import type { ControlSize } from './ui/field';
 import { TextArea } from './ui/fields';
 import { Row } from './ui/group';
 import { Button } from './ui/primitives';
@@ -41,14 +41,15 @@ function InstructionEditor({
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
+  const variant = size === 'sm' ? 'plain' : 'quiet';
   const actions = (
     <>
       {onReset && (
-        <Button variant="quiet" size={size} disabled={disabled} onClick={onReset}>
+        <Button variant={variant} size={size} disabled={disabled} onClick={onReset}>
           {t('Reset to default')}
         </Button>
       )}
-      <Button variant="quiet" size={size} disabled={disabled} onClick={() => picker.current?.click()}>
+      <Button variant={variant} size={size} disabled={disabled} onClick={() => picker.current?.click()}>
         {t('Load file')}
       </Button>
       <input
@@ -72,33 +73,22 @@ function InstructionEditor({
       />
     </>
   );
-  const text = (
-    <TextArea
-      size={size}
-      rows={rows}
-      value={value}
-      placeholder={placeholder}
-      spellCheck={false}
-      disabled={disabled}
-      onChange={onChange}
-    />
-  );
-  if (size === 'sm') {
-    return (
-      <Field label={label} note={file} error={error}>
-        {text}
-        <div className="agent-instruction-actions">{actions}</div>
-      </Field>
-    );
-  }
   return (
-    <Row title={label} description={file} layout="wide" side={actions} error={error}>
-      {text}
+    <Row size={size} title={label} description={file} layout="wide" side={actions} error={error}>
+      <TextArea
+        size={size}
+        rows={rows}
+        value={value}
+        placeholder={placeholder}
+        spellCheck={false}
+        disabled={disabled}
+        onChange={onChange}
+      />
     </Row>
   );
 }
 
-/** PERSONA.md and AGENT.md: two lines of a `Group`, or (`sm`) two fields of a side panel. */
+/** PERSONA.md and AGENT.md: two lines of a `Group`, `sm` in a side panel. */
 export function AgentInstructionEditors({
   persona,
   body,

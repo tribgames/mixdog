@@ -245,8 +245,10 @@ function ConnectorSwitchRow({
             onClick={onToggleOpened}
           >
             <ChevronRight className="connector-switch-chevron" size={12} strokeWidth={2.4} aria-hidden="true" />
-            <span className="connector-switch-label">{row.name}</span>
-            {changed > 0 && <span className="connector-switch-badge">{t('· {{n}} changed', { n: changed })}</span>}
+            <span className="connector-switch-text">
+              <span className="connector-switch-label">{row.name}</span>
+              {changed > 0 && <span className="connector-switch-badge"> {t('· {{n}} changed', { n: changed })}</span>}
+            </span>
           </button>
         ) : (
           <span className="connector-switch-name">{row.name}</span>

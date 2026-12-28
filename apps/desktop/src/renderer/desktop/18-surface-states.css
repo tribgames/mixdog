@@ -386,6 +386,7 @@
 }
 .routines-pane[data-empty-state-host] {
   padding: 8px;
+  scrollbar-gutter: auto;
 }
 .review-scroll[data-empty-state-host] {
   padding-bottom: 0;

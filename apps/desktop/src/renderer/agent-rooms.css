@@ -414,9 +414,6 @@ button.agent-room-pick:disabled {
   --group-inset: 10px;
   flex: 1;
 }
-.agent-room-panel-body .agent-profile-name {
-  overflow-wrap: anywhere;
-}
 .agent-room-panel-body .mx-row-leading > .agent-room-face {
   width: 28px;
   height: 28px;

@@ -41,3 +41,31 @@
 .route-field .model-route-label > .model-route-label-effort {
   font-size: var(--mx-font-micro);
 }
+/* In a side panel the signs of the grip and the × stand on the line's edges. The model has a line and how it runs the
+   one under it, so neither the grip nor the pick changes a row's height. */
+.route-chain-row.is-sm:has(> .mx-icon-button) {
+  gap: 4px;
+  margin-inline: -5px -7px;
+}
+.route-chain-row.is-sm .mx-pick:not(#_) {
+  height: auto;
+  min-height: calc(2 * var(--mx-line-ui) + 8px);
+}
+.route-chain-row.is-sm .mx-pick:not(#_) > button {
+  align-self: stretch;
+  height: auto;
+  padding-block: 4px;
+}
+.route-chain-row.is-sm .model-route-label {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.route-chain-row.is-sm .model-route-label > * {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.route-chain-row.is-sm .model-route-label > .model-route-label-model {
+  flex: 1 1 100%;
+}

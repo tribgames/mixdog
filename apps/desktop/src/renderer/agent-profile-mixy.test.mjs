@@ -18,13 +18,13 @@ import {
 
 test.after(() => dom.window.close());
 
-/** The words of the buttons under an instruction file's field. */
+/** The words of the buttons on an instruction file's title line. */
 const actionsOf = (label) =>
   [
     ...document
       .querySelector(`textarea[aria-label="${label}"]`)
-      .closest('.mx-field-item')
-      .querySelectorAll('.agent-instruction-actions button'),
+      .closest('.mx-row')
+      .querySelectorAll('.mx-row-side button'),
   ].map((node) => node.textContent.trim());
 
 test("Mixy's name and face are editable; its model is its own (never the Lead route), the rest its own files", async (t) => {

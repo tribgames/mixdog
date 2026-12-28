@@ -238,12 +238,6 @@ html[data-mixdog-mobile-tabs] .mx-field.is-own:not(#_):has(> .mx-field-steps) {
   font: var(--mx-weight-label) var(--mx-font-ui) / var(--mx-line-ui) var(--mx-font-sans);
   overflow-wrap: anywhere;
 }
-.mx-field-label > small {
-  margin-inline-start: 6px;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
-}
 .mx-field-note {
   min-width: 0;
   display: flex;

@@ -6,7 +6,7 @@ import { ErrorNotice, errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
 import { createKeyedReadCache } from './keyed-read-cache';
 import { subscribeSetupChanges } from './setup-change-refresh';
-import { Row } from './ui/group';
+import { Group, Row } from './ui/group';
 import { Button } from './ui/primitives';
 
 const NO_ITEMS: AlwaysAllowedItem[] = [];
@@ -127,8 +127,7 @@ function AlwaysAllowed({ api, agentId, active = true }: { api?: AlwaysAllowedApi
   };
   if (!items.length && !error) return null;
   return (
-    <section className="agent-create-section agent-profile-always-allowed">
-      <h3>{t('Always allowed')}</h3>
+    <Group title={t('Always allowed')} className="agent-profile-always-allowed">
       <div data-always-allowed={agentId}>
         {error && <ErrorNotice error={error} />}
         {items.map((item) => (
@@ -145,6 +144,6 @@ function AlwaysAllowed({ api, agentId, active = true }: { api?: AlwaysAllowedApi
           </Row>
         ))}
       </div>
-    </section>
+    </Group>
   );
 }
