@@ -29,6 +29,8 @@ import { pathToFileURL } from 'node:url';
 
 /** The step of `complete` that only a full gate runs (release-gate.yml). */
 export const RECONCILE_STEP = 'Reconcile what the source defines with what the lanes executed';
+/** The step of `changes` that a full gate runs and a partial run skips. It proves nothing: it tells which one a run will be. */
+export const FULL_STEP = 'This run is the full gate';
 
 // The files deploy.yml's writers change: `native-commit` (the graph tool's version) and `prepare-app` (`npm version` of the three
 // packages, scripts/set-core-version.mjs, the changelog stamp). Each changed file must be exactly what that writer makes of the

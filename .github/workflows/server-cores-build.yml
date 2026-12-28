@@ -147,6 +147,11 @@ jobs:
     permissions:
       contents: read
     steps:
+      # As in mixdogd-build.yml.
+      - name: Forget an earlier job's sparse checkout (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: if [ -d .git ]; then rm -f .git/info/sparse-checkout .git/config.worktree; git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref || github.sha }}

@@ -45,7 +45,7 @@ on:
         type: string
         default: ""
       platforms:
-        description: "Targets to build: all, unix, linux-x64, macos-arm64, macos-x64, macos (both), unix-extra (Linux arm64 and macOS x64), or windows"
+        description: "Targets to build: all, unix, linux-x64, macos-arm64, macos-x64, macos (both), unix-extra (Linux arm64 and macOS x64), windows, or pc (both Linux and Windows)"
         required: false
         type: string
         default: all
@@ -104,14 +104,14 @@ jobs:
   build:
     name: mixdogd-${{ matrix.target }}
     needs: runners
-    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && (!inputs.platforms || inputs.platforms == 'all' || inputs.platforms == 'unix' || inputs.platforms == 'linux-x64') }}
+    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && (!inputs.platforms || inputs.platforms == 'all' || inputs.platforms == 'unix' || inputs.platforms == 'linux-x64' || inputs.platforms == 'pc') }}
     runs-on: &build-runner ${{ matrix.own && (inputs.warm || contains(inputs.online_runners || needs.runners.outputs.online, format(',{0},', matrix.own))) && matrix.own || matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The PC's two Linux runners keep separate container build folders.
+          # The PC's two Linux runners keep separate container build folders and package stores.
           - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, own: mixdog-pc-linux, exe: "", run_version: true, relay: true, image: "quay.io/pypa/manylinux_2_28_x86_64@sha256:4131ddd7acb9c6c966af02fe7e71edc51e078c2d41f475966697676430bfa2ae" }
     env: &build-env
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_ID }}
@@ -124,6 +124,13 @@ jobs:
         if: runner.environment == 'self-hosted' && runner.os != 'macOS'
         shell: bash
         run: if git rev-parse --verify --quiet 'HEAD^{commit}'; then git update-ref refs/kept/checkout HEAD; fi
+      # `sparse-checkout disable`, which the checkout runs, leaves the core.sparseCheckout a non-cone sparse checkout wrote in
+      # .git/config: the job after graph-release.yml's got only that job's paths (job 161828559490). Here and in every job that
+      # checks out on the project's own runners (scripts/ci/release-ordering.test.mjs).
+      - name: Forget an earlier job's sparse checkout (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: if [ -d .git ]; then rm -f .git/info/sparse-checkout .git/config.worktree; git config --local --unset-all core.sparseCheckout || true; fi
       # The project's own machine keeps its build folder (an ignored path, which a clean would remove) between runs.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -263,6 +270,7 @@ jobs:
           OWN_MACHINE: ${{ runner.environment == 'self-hosted' }}
           # The cross image's Dockerfile where the target is not the machine's architecture.
           CROSS: ${{ matrix.cross && runner.arch == 'X64' && matrix.cross || '' }}
+          CONTAINER: &build-container mixdogd-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
         run: |
           IMAGE="${{ matrix.image }}"
           TOOLCHAIN=$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1)
@@ -292,7 +300,7 @@ jobs:
               docker images --format '{{.Repository}}:{{.Tag}}' "mixdog-build-${{ matrix.target }}" | grep -vxF "$IMAGE" | xargs -r docker rmi || true
             fi
           fi
-          keep="$RUNNER_TEMP"
+          store="$RUNNER_TEMP"
           target=()
           jobs=()
           if [ "$OWN_MACHINE" = true ]; then
@@ -301,16 +309,27 @@ jobs:
             mkdir -p "$keep/target-${{ matrix.target }}"
             target=(-v "$keep/target-${{ matrix.target }}:/tmp/target" -e "MIXDOG_BUILD_STAMP=$IMAGE")
             jobs=(-e CARGO_BUILD_JOBS=5)
+            # One package store per target: cargo's lock on it (CARGO_HOME/.package-cache) is each container's own, so two builds
+            # at once unpacked one crate over each other (EEXIST).
+            store="$keep/cargo-${{ matrix.target }}"
           fi
-          mkdir -p out "$keep/cargo-registry" "$keep/cargo-git"
+          mkdir -p out "$store/cargo-registry" "$store/cargo-git"
           docker run --rm -e MIXDOG_GOOGLE_OAUTH_CLIENT_ID -e MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET -e MIXDOG_STATS_RELEASE \
-            -e MIXDOG_BUILD_RELAY=${{ matrix.relay && '1' || '' }} "${jobs[@]}" \
-            -v "$PWD:/w" -v "$keep/cargo-registry:/root/.cargo/registry" -v "$keep/cargo-git:/root/.cargo/git" "${target[@]}" \
+            -e MIXDOG_BUILD_RELAY=${{ matrix.relay && '1' || '' }} "${jobs[@]}" --name "$CONTAINER" \
+            -v "$PWD:/w" -v "$store/cargo-registry:/root/.cargo/registry" -v "$store/cargo-git:/root/.cargo/git" "${target[@]}" \
             "$IMAGE" bash /w/apps/desktop/scripts/linux-build-core-old-glibc.sh 2>&1 | tee out/build.log
           test "${PIPESTATUS[0]}" -eq 0
           rm out/build.log
           test -x out/mixdogd && test -x out/mixdog-askpass && test -x out/mixdog && test -x out/treerun
           if [ -n "${{ matrix.relay }}" ]; then test -x out/mixdog-relay; fi
+      # Cancelling a job ends the docker command, not the container: it would compile on beside the job that takes the machine and
+      # hold the kept build folder's lock.
+      - name: End the container of a cancelled build (the project's own machine)
+        if: ${{ cancelled() && matrix.image && runner.environment == 'self-hosted' }}
+        env:
+          CONTAINER: *build-container
+        # Cancelled before its container started, there is none to remove.
+        run: docker rm -f "$CONTAINER" || ! docker container inspect "$CONTAINER" > /dev/null 2>&1
       # Both runners execute their own architecture. No renderer is configured; the port is the one the system picks.
       - name: The relay starts and answers /healthz
         if: ${{ matrix.relay }}
@@ -456,7 +475,7 @@ jobs:
   build-unix-extra:
     name: mixdogd-${{ matrix.target }}
     needs: runners
-    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && (!inputs.platforms || inputs.platforms == 'all' || inputs.platforms == 'unix' || inputs.platforms == 'unix-extra') }}
+    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && (!inputs.platforms || inputs.platforms == 'all' || inputs.platforms == 'unix' || inputs.platforms == 'unix-extra' || inputs.platforms == 'pc') }}
     runs-on: *build-runner
     timeout-minutes: 90
     strategy:
@@ -471,7 +490,7 @@ jobs:
   build-windows:
     name: mixdogd-${{ matrix.target }}
     needs: runners
-    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && (!inputs.platforms || inputs.platforms == 'all' || inputs.platforms == 'windows') }}
+    if: ${{ !cancelled() && (needs.runners.result == 'success' || needs.runners.result == 'skipped') && (!inputs.platforms || inputs.platforms == 'all' || inputs.platforms == 'windows' || inputs.platforms == 'pc') }}
     runs-on: *build-runner
     timeout-minutes: 90
     strategy:

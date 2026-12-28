@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { RECONCILE_STEP } from './ci/gate-proof.mjs';
+import { FULL_STEP, RECONCILE_STEP } from './ci/gate-proof.mjs';
 import { evaluateReleaseGate, runReleaseDispatch } from './release-dispatch.mjs';
 
 const SHA_BASE = '1111111111111111111111111111111111111111';
@@ -20,8 +20,16 @@ const makeRun = (overrides = {}) => ({
   ...overrides,
 });
 
+const changesJob = (fullStep) => ({
+  id: 101,
+  name: 'changes',
+  status: 'in_progress',
+  conclusion: null,
+  steps: [{ name: FULL_STEP, status: fullStep ? 'completed' : 'pending', conclusion: fullStep }],
+});
+
 const fullGateJobs = (reconcileConclusion = 'success', completeConclusion = 'success') => [
-  { id: 101, name: 'changes', status: 'completed', conclusion: 'success', steps: [] },
+  changesJob('success'),
   { id: 102, name: 'core (windows-latest)', status: 'completed', conclusion: 'success', steps: [] },
   {
     id: 103,
@@ -45,7 +53,7 @@ test('evaluateReleaseGate dispatches only when the full push gate passed includi
   assert.equal(passed.action, 'dispatch');
   assert.equal(passed.reason, 'gate_passed');
 
-  // Succeeded workflow whose `complete` step skipped reconciliation must be refused (matches gate-proof.mjs).
+  // Succeeded full gate whose `complete` step skipped reconciliation must be refused (matches gate-proof.mjs).
   const skippedReconcile = evaluateReleaseGate({
     targetSha: SHA_BASE,
     runs: [run],
@@ -59,7 +67,7 @@ test('evaluateReleaseGate dispatches only when the full push gate passed includi
   const noComplete = evaluateReleaseGate({
     targetSha: SHA_BASE,
     runs: [run],
-    jobsByRunId: new Map([[run.id, [{ id: 101, name: 'changes', status: 'completed', conclusion: 'success' }]]]),
+    jobsByRunId: new Map([[run.id, [changesJob('success')]]]),
   });
   assert.equal(noComplete.action, 'refuse');
   assert.equal(noComplete.reason, 'complete_step_not_passed');
@@ -86,6 +94,106 @@ test('evaluateReleaseGate dispatches only when the full push gate passed includi
   assert.equal(failed.action, 'refuse');
   assert.equal(failed.reason, 'gate_failed');
   assert.match(failed.message, /ended with failure/);
+});
+
+test('evaluateReleaseGate starts the full gate only when no run of the commit is one, and never over a failure', () => {
+  const push = makeRun({ status: 'in_progress', conclusion: null });
+  const manual = makeRun({ id: 24819202, run_number: 513, event: 'workflow_dispatch' });
+  const decide = (entries, options = {}) => {
+    const {
+      action,
+      reason,
+      run,
+      repeated = [],
+    } = evaluateReleaseGate({
+      targetSha: SHA_BASE,
+      runs: entries.map(([entry]) => entry),
+      jobsByRunId: new Map(entries.map(([entry, fullStep]) => [entry.id, [changesJob(fullStep)]])),
+      ...options,
+    });
+    return [action, reason, run?.id, repeated.map((entry) => entry.id)];
+  };
+  const running = { status: 'in_progress', conclusion: null };
+
+  // The push has not told yet, is full, is partial.
+  assert.deepEqual(decide([[push, null]]), ['wait', 'gate_running', push.id, []]);
+  assert.deepEqual(decide([[push, 'success']]), ['wait', 'gate_running', push.id, []]);
+  assert.deepEqual(decide([[push, 'skipped']]), ['start_full_gate', 'no_full_gate', push.id, [push.id]]);
+  assert.deepEqual(decide([[makeRun(), 'skipped']]), ['start_full_gate', 'no_full_gate', push.id, []]);
+  // A full gate already runs beside the partial push: the push alone repeats it.
+  const beside = [
+    [push, 'skipped'],
+    [{ ...manual, ...running }, 'success'],
+  ];
+  assert.deepEqual(decide(beside), ['wait', 'gate_running', manual.id, [push.id]]);
+  // A failure of either run is the verdict; a cancelled run is none, unless it is the full gate started here.
+  assert.equal(decide([[makeRun({ conclusion: 'failure' }), 'skipped']])[1], 'gate_failed');
+  const failedFull = [
+    [makeRun(), 'skipped'],
+    [{ ...manual, conclusion: 'failure' }, 'success'],
+  ];
+  assert.equal(decide(failedFull)[1], 'gate_failed');
+  const cancelledFull = [[makeRun(), 'skipped'], [{ ...manual, conclusion: 'cancelled' }]];
+  assert.equal(decide(cancelledFull)[0], 'start_full_gate');
+  assert.equal(decide(cancelledFull, { startedRunId: manual.id })[1], 'gate_failed');
+});
+
+test('runReleaseDispatch starts one full gate beside a partial push run, cancels that run, and deploys on the full one', async () => {
+  const gitRunner = (args) => {
+    if (args[0] === 'remote') return 'https://github.com/tribgames/mixdog.git\n';
+    if (args[0] === 'ls-remote') return `${SHA_BASE}\trefs/heads/main\n`;
+    return '1796575000\n';
+  };
+  const scenario = async (options) => {
+    const calls = [];
+    const push = makeRun({ status: 'in_progress', conclusion: null });
+    const full = makeRun({
+      id: 24819202,
+      run_number: 513,
+      event: 'workflow_dispatch',
+      status: 'queued',
+      conclusion: null,
+    });
+    let started = false;
+    const ghRunner = (args) => {
+      const line = args.join(' ');
+      if (line.includes('--method POST') || args[0] === 'workflow') {
+        calls.push(line.replace('api --method POST repos/tribgames/mixdog/actions/', ''));
+        if (!line.includes('/dispatches')) return '';
+        started = true;
+        return JSON.stringify({ workflow_run_id: full.id, html_url: 'https://github.com/run' });
+      }
+      if (line.includes(`/runs/${push.id}/jobs?`)) return JSON.stringify([{ jobs: [changesJob('skipped')] }]);
+      if (line.includes(`/runs/${full.id}/jobs?`))
+        return JSON.stringify([{ jobs: full.status === 'completed' ? fullGateJobs() : [] }]);
+      // The list does not show the new run yet.
+      if (line.endsWith(`/runs/${full.id}`)) return JSON.stringify(full);
+      assert.ok(line.includes('/runs?'), line);
+      return JSON.stringify({ workflow_runs: started && full.status === 'completed' ? [push, full] : [push] });
+    };
+    const result = await runReleaseDispatch({
+      bump: 'patch',
+      gitRunner,
+      ghRunner,
+      sleep: async () => Object.assign(full, { status: 'completed', conclusion: 'success' }),
+      passFile: null,
+      log: () => {},
+      ...options,
+    });
+    return { result, calls };
+  };
+
+  const real = await scenario({});
+  assert.equal(real.result.dispatched, true);
+  assert.deepEqual(real.calls, [
+    'workflows/release-gate.yml/dispatches -f ref=main -f inputs[full_gate]=true -F return_run_details=true',
+    'runs/24819201/cancel',
+    'workflow run deploy.yml --ref main -f bump=patch -f native=auto',
+  ]);
+
+  const dry = await scenario({ dryRun: true });
+  assert.equal(dry.result.action, 'start_full_gate');
+  assert.deepEqual(dry.calls, []);
 });
 
 test('runReleaseDispatch refuses if origin/main moves while waiting for the push gate', async () => {

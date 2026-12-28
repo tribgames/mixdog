@@ -26,6 +26,15 @@ concurrency:
 env:
   CARGO_INCREMENTAL: "0"
   MANIFEST: src/runtime/agent/orchestrator/tools/graph-manifest.json
+  # The sparse checkout of the binaries' jobs. Cargo lists a package's files by the ignore rules above it and cannot fetch a blob
+  # this clone left out.
+  GRAPH_BUILD_INPUTS: |
+    /.gitattributes
+    /.gitignore
+    /rust-toolchain.toml
+    /scripts/cargo-cache-key.mjs
+    /native/mixdog-graph/
+    /apps/desktop/build/mixdog.ico
 
 jobs:
   gate:
@@ -224,19 +233,18 @@ jobs:
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
+      # As in mixdogd-build.yml.
+      - name: Forget an earlier job's sparse checkout (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: if [ -d .git ]; then rm -f .git/info/sparse-checkout .git/config.worktree; git config --local --unset-all core.sparseCheckout || true; fi
+      # Whole on the project's own machine: a non-cone sparse checkout stays in its kept clone and thins out the next job's.
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          # Cargo lists a package's files by the ignore rules above it and cannot fetch a blob this clone left out.
-          sparse-checkout: &graph-build-inputs |
-            /.gitattributes
-            /.gitignore
-            /rust-toolchain.toml
-            /scripts/cargo-cache-key.mjs
-            /native/mixdog-graph/
-            /apps/desktop/build/mixdog.ico
+          sparse-checkout: ${{ runner.environment == 'github-hosted' && env.GRAPH_BUILD_INPUTS || '' }}
 
       - name: Install Node (the project's own machine)
         if: runner.environment == 'self-hosted'
@@ -371,7 +379,7 @@ jobs:
           ref: ${{ inputs.sha }}
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: *graph-build-inputs
+          sparse-checkout: ${{ env.GRAPH_BUILD_INPUTS }}
 
       # The repository's one toolchain pin: rustup reads the same file for every
       # cargo call below, so the version installed here cannot drift from it.

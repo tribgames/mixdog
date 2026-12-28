@@ -19,6 +19,7 @@ import { promisify } from 'node:util';
 import { parse } from 'yaml'; // throws on duplicate mapping keys
 import { PROTOCOL_CLIENT_TEST_PATH } from './node-shards.mjs';
 import { SHIPPED_MIXDOGD, SHIPPED_RELAY } from './coverage/wiring.mjs';
+import { FULL_STEP } from './gate-proof.mjs';
 import { fileURLToPath } from 'node:url';
 import { buildScriptReads, inputProblems, isCoreInput, outsideReads } from './core-inputs.mjs';
 import { readWorkspace, selectCore, STORE_BUILDS, STORES, storeInputs } from './core-select.mjs';
@@ -779,6 +780,110 @@ test('release-gate.yml: a manual full gate of a commit that passed one selects n
     const names = await selected(['package.json'], { ...manual, passed: answer });
     for (const name of ['full', 'desktop', 'runtime', 'spawn', 'graph']) assert.ok(names.includes(name), name);
   }
+});
+
+test('release-gate.yml: the step scripts/release-dispatch.mjs tells a full gate by runs in a full gate alone, right after the selection', () => {
+  const steps = stepsOf(gate.jobs.changes);
+  const told = steps.findIndex((step) => step.name === FULL_STEP);
+  assert.equal(steps[told]?.if, "steps.paths.outputs.full == 'true'");
+  assert.equal(steps[told - 1].id, 'paths');
+});
+
+test('daily-gate.yml: the full gate starts only while no release needs the machines, gives way to one, fails when the gate failed, and never goes on unwatched', () => {
+  const daily = parse(read('.github/workflows/daily-gate.yml'));
+  const { look, start, watch, end } = daily.jobs;
+  assert.match(look.if, /github\.repository == 'tribgames\/mixdog' && github\.ref == 'refs\/heads\/main'/);
+  // `end` alone cancels, so it runs whenever a gate was started, however `watch` ended.
+  assert.equal(start.outputs.run, '${{ steps.start.outputs.run }}');
+  assert.deepEqual(needsOf(end), ['start', 'watch']);
+  assert.equal(end.if, "${{ always() && needs.start.outputs.run != '' }}");
+  const limit = (name) => Math.max(...String(gate.jobs[name]['timeout-minutes']).match(/\d+/g).map(Number));
+  const chain = (name) => limit(name) + Math.max(0, ...needsOf(gate.jobs[name]).map(chain));
+  assert.ok(watch['timeout-minutes'] > chain('complete'), 'the watch outlasts the gate');
+  // The gate is started with GITHUB_TOKEN, whose runs set off no `workflow_run`: this run's end sweeps the caches it saved.
+  assert.ok(parse(read('.github/workflows/cache-prune.yml')).on.workflow_run.workflows.includes(daily.name));
+
+  const run = (workflow, over = {}) => ({
+    id: 7,
+    name: workflow,
+    run_number: 1,
+    status: 'in_progress',
+    event: 'workflow_dispatch',
+    path: `.github/workflows/${workflow}.yml`,
+    ...over,
+  });
+  const own = run('release-gate', { id: 42 });
+  // `active` answers the reads of the runs in progress in turn, `verdicts` those of the started gate; the last one stays.
+  const outcome = ({ active, verdicts = [null], watchLost = false }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'daily-gate-'));
+    const slash = (path) => path.replaceAll('\\', '/');
+    try {
+      const answers = { active: active.map((workflow_runs) => ({ workflow_runs })), queued: [{ workflow_runs: [] }] };
+      answers.verdict = verdicts.map((conclusion) => ({ status: conclusion ? 'completed' : 'in_progress', conclusion }));
+      for (const [kind, list] of Object.entries(answers))
+        for (const [at, answer] of list.entries()) writeFileSync(join(dir, `${kind}-${at}.json`), JSON.stringify(answer));
+      const output = join(dir, 'output');
+      writeFileSync(output, '');
+      const runStep = (job, RUN = '') => {
+        const script = join(dir, 'step.sh');
+        writeFileSync(
+          script,
+          `sleep() { :; }
+answer() {
+  local at; at=$(cat "$FAKE/$1.at" 2>/dev/null || echo 0)
+  [ -e "$FAKE/$1-$at.json" ] || at=$((at - 1))
+  echo $((at + 1)) > "$FAKE/$1.at"
+  jq -r "$2" "$FAKE/$1-$at.json" | tr -d '\\r'
+}
+gh() {
+  case "$*" in
+    "run cancel "*) echo "cancel $3" >> "$FAKE/calls" ;;
+    *--method*release-gate.yml/dispatches*ref=main*full_gate*=true*) echo start >> "$FAKE/calls"; echo run=42 ;;
+    *status=queued*) answer queued "$4" ;;
+    *status=in_progress*) answer active "$4" ;;
+    *actions/runs/42*) answer verdict "$4" ;;
+    *) return 9 ;;
+  esac
+}
+${job.steps[0].run}`
+        );
+        return spawnSync(bashPath(), ['-e', '-o', 'pipefail', slash(script)], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            FAKE: slash(dir),
+            BUSY: daily.env.BUSY,
+            RUN,
+            GITHUB_OUTPUT: slash(output),
+            GITHUB_REPOSITORY: 'o/r',
+            GITHUB_SERVER_URL: 'https://github.com',
+            GITHUB_STEP_SUMMARY: slash(join(dir, 'summary')),
+          },
+        }).status;
+      };
+      let status = runStep(start);
+      const id = /^run=(\d+)$/m.exec(readFileSync(output, 'utf8'))?.[1];
+      if (id) {
+        if (!watchLost) status = runStep(watch, id);
+        assert.equal(runStep(end, id), 0);
+      }
+      const calls = existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n') : [];
+      return { status, calls };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  for (const taken of [run('deploy'), run('release-gate', { event: 'push' }), run('release-gate')])
+    assert.deepEqual(outcome({ active: [[taken]] }), { status: 0, calls: [] }, `${taken.name} ${taken.event}`);
+  // Its own gate, a pull request's and the runs that take no part in a release stop nothing.
+  const others = [own, run('release-gate', { event: 'pull_request' }), run('cache-prune')];
+  assert.deepEqual(outcome({ active: [[others[1]], others], verdicts: [null, null, 'success'] }), {
+    status: 0,
+    calls: ['start'],
+  });
+  assert.deepEqual(outcome({ active: [[], [own], [own, run('deploy')]] }), { status: 0, calls: ['start', 'cancel 42'] });
+  assert.deepEqual(outcome({ active: [[], [own]], verdicts: [null, 'failure'] }), { status: 1, calls: ['start'] });
+  assert.deepEqual(outcome({ active: [[]], watchLost: true }).calls, ['start', 'cancel 42']);
 });
 
 test('release-gate.yml: the desktop replays and fast shards build no Rust and depend on no producer', () => {
@@ -2540,7 +2645,7 @@ test('every test that starts a program of another package is listed with it, and
 });
 
 test('release-gate.yml: the core runs on Linux for a pull request, on three systems in the full gate, which every push and call is', () => {
-  assert.equal(gate.on.schedule, undefined, 'a release is gated once: no nightly run repeats it');
+  assert.equal(gate.on.schedule, undefined, 'the daily run is a manual full gate that daily-gate.yml starts');
   assert.equal(gate.on.workflow_dispatch.inputs.full_gate.type, 'boolean');
   assert.equal(
     gate.jobs.changes.outputs.full,
@@ -3838,6 +3943,7 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
     ['unix-extra', ['aarch64-unknown-linux-gnu', 'x86_64-apple-darwin']],
     ['unix', unix],
     ['windows', ['x86_64-pc-windows-msvc']],
+    ['pc', ['aarch64-unknown-linux-gnu', 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu']],
     ['all', all],
     ['', all],
   ]) {
@@ -3848,73 +3954,109 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
       .sort();
     assert.deepEqual(targets, expected, `build with ${platforms}`);
   }
-  // The warm-up builds both darwin legs, each on its own runner only, into the kept folders the release reuses, and uploads
-  // nothing. It starts only while the three M4 runners are idle and no run that takes them is queued or running, and cancels
-  // itself when one is; its concurrency group is its own, so it never replaces or cancels another workflow's run.
+  // The warm-up builds the legs of each of the project's machines, each on its own runner only, into the kept folders the release
+  // reuses, and uploads nothing. A machine's starts only while all its runners are idle and no run that takes them is queued or
+  // running, and it cancels itself when one is; its concurrency group is its own, so it never replaces or cancels another
+  // workflow's run.
   const warmWorkflow = parse(read('.github/workflows/mixdogd-warm.yml'));
-  const warm = warmWorkflow.jobs.warm;
-  assert.equal(warm.uses, './.github/workflows/mixdogd-build.yml');
-  assert.deepEqual(warm.with, { online_runners: ',mixdog-m4-build,mixdog-m4-build2,', platforms: 'macos', warm: true });
-  assert.deepEqual(Object.keys(warm.secrets).sort(), [
-    'MIXDOG_GOOGLE_OAUTH_CLIENT_ID',
-    'MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET',
-  ]);
-  const warmLegs = Object.values(mixdogdBuild.jobs).filter(
-    (build) =>
-      build.strategy && evalGha(build.if, { inputs: { platforms: 'macos' }, needs: { runners: { result: 'skipped' } } })
-  );
-  const owns = warmLegs.flatMap((build) => build.strategy.matrix.include.map((leg) => [leg.target, leg.own]));
-  assert.deepEqual(owns.sort(), [
-    ['aarch64-apple-darwin', 'mixdog-m4-build2'],
-    ['x86_64-apple-darwin', 'mixdog-m4-build'],
-  ]);
-  const m4 = new RegExp(warmWorkflow.env.M4);
-  for (const [, own] of owns) {
-    assert.equal(
-      evalGha(warmLegs[0]['runs-on'], {
-        inputs: { warm: true, online_runners: ',,' },
-        needs: {},
-        matrix: { own, runner: 'macos-15' },
-      }),
-      own,
-      `the warm leg of ${own} never falls back to a hosted runner`
-    );
-    assert.match(own, m4, `the probe waits for ${own} to be idle`);
-  }
-  assert.match('mixdog-m4-gate', m4, 'the probe waits for the gate runner on the same Mac to be idle');
   const probeRun = warmWorkflow.jobs.probe.steps[0].run;
-  assert.match(probeRun, /\(\.busy \| not\)\)\] \| length"\)\n\s*if \[ "\$idle" -ne 3 \]; then .*exit 0; fi/);
   assert.ok(
-    probeRun.indexOf('--jq "$BUSY"') < probeRun.indexOf('echo "warm=true"'),
+    probeRun.indexOf('--jq "$BUSY"') < probeRun.indexOf('machine mac '),
     'the probe reads the busy runs before it warms'
   );
-  // Every workflow whose runs can put a job on an M4 runner, directly or through the workflows it calls, keeps the warm-up from
-  // starting and stops it; a workflow that is only called runs under its caller's name.
+  assert.match(probeRun, /\.status == "online" and \(\.busy \| not\)/);
+  assert.match(probeRun, /if \[ "\$idle" -ne "\$3" \]; then .*return; fi/);
+  for (const { job, output, own, platforms, legs, gateRunner } of [
+    {
+      job: 'warm',
+      output: 'mac',
+      own: 'M4',
+      platforms: 'macos',
+      legs: [
+        ['aarch64-apple-darwin', 'mixdog-m4-build2'],
+        ['x86_64-apple-darwin', 'mixdog-m4-build'],
+      ],
+      gateRunner: 'mixdog-m4-gate',
+    },
+    {
+      job: 'warm-pc',
+      output: 'pc',
+      own: 'PC',
+      platforms: 'pc',
+      legs: [
+        ['aarch64-unknown-linux-gnu', 'mixdog-pc-linux2'],
+        ['x86_64-pc-windows-msvc', 'mixdog-pc2'],
+        ['x86_64-unknown-linux-gnu', 'mixdog-pc-linux'],
+      ],
+      gateRunner: 'mixdog-pc',
+    },
+  ]) {
+    const warm = warmWorkflow.jobs[job];
+    assert.equal(warm.uses, './.github/workflows/mixdogd-build.yml');
+    assert.equal(warm.if, `\${{ needs.probe.outputs.${output} == 'true' }}`);
+    assert.equal(warm.with.warm, true);
+    assert.equal(warm.with.platforms, platforms);
+    assert.ok(warm.with.online_runners, "the build's own runners probe is skipped");
+    assert.deepEqual(Object.keys(warm.secrets).sort(), [
+      'MIXDOG_GOOGLE_OAUTH_CLIENT_ID',
+      'MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET',
+    ]);
+    const warmLegs = Object.values(mixdogdBuild.jobs).filter(
+      (build) =>
+        build.strategy && evalGha(build.if, { inputs: { platforms }, needs: { runners: { result: 'skipped' } } })
+    );
+    const owns = warmLegs.flatMap((build) => build.strategy.matrix.include.map((leg) => [leg.target, leg.own]));
+    assert.deepEqual(owns.sort(), legs);
+    const [, runners, count, targets, built] =
+      new RegExp(`machine ${output} "\\$(\\w+)" (\\d) '([^']+)' (\\d) '`).exec(probeRun) ?? [];
+    assert.equal(runners, own);
+    assert.equal(Number(count), legs.length + 1, `the probe waits for every runner of ${own}: the legs' and the gate's`);
+    assert.equal(Number(built), legs.length);
+    const machine = new RegExp(warmWorkflow.env[own]);
+    for (const [target, runner] of owns) {
+      assert.equal(
+        evalGha(warmLegs[0]['runs-on'], {
+          inputs: { warm: true, online_runners: ',,' },
+          needs: {},
+          matrix: { own: runner, runner: 'hosted' },
+        }),
+        runner,
+        `the warm leg of ${runner} never falls back to a hosted runner`
+      );
+      assert.match(runner, machine, `the probe waits for ${runner} to be idle`);
+      assert.match(`mixdogd-${target}`, new RegExp(targets), `the probe finds the leg of ${target}`);
+    }
+    assert.match(gateRunner, machine, 'the probe waits for the gate runner on the same machine to be idle');
+  }
+  // Every workflow whose runs can put a job on one of these runners, directly or through the workflows it calls, keeps the
+  // warm-up from starting and stops it; a workflow that is only called runs under its caller's name.
   const workflowTexts = Object.fromEntries(
     readdirSync(new URL('.github/workflows/', ROOT))
       .filter((name) => name.endsWith('.yml') && name !== 'mixdogd-warm.yml')
       .map((name) => [name, read(`.github/workflows/${name}`)])
   );
-  const onM4 = new Set(
-    Object.keys(workflowTexts).filter((name) => /mixdog-m4|macos_build|macos_side/.test(workflowTexts[name]))
+  const onOwn = new Set(
+    Object.keys(workflowTexts).filter((name) =>
+      /mixdog-(?:m4|pc)|macos_build|macos_side|windows_build/.test(workflowTexts[name])
+    )
   );
   for (let grown = true; grown; ) {
     grown = false;
     for (const [name, text] of Object.entries(workflowTexts))
-      if (!onM4.has(name) && [...onM4].some((callee) => text.includes(`uses: ./.github/workflows/${callee}`))) {
-        onM4.add(name);
+      if (!onOwn.has(name) && [...onOwn].some((callee) => text.includes(`uses: ./.github/workflows/${callee}`))) {
+        onOwn.add(name);
         grown = true;
       }
   }
   const busyPattern = /test\("((?:[^"\\]|\\.)*)"\)/.exec(warmWorkflow.env.BUSY);
   assert.ok(busyPattern, 'BUSY selects the runs by their workflow path');
   const busy = new RegExp(JSON.parse(`"${busyPattern[1]}"`));
-  for (const name of onM4) {
+  for (const name of onOwn) {
     const triggers = Object.keys(parse(workflowTexts[name]).on ?? {});
     if (triggers.length === 1 && triggers[0] === 'workflow_call') continue;
-    assert.match(`.github/workflows/${name}`, busy, `a run of ${name} keeps the warm-up off the Macs`);
+    assert.match(`.github/workflows/${name}`, busy, `a run of ${name} keeps the warm-up off the machines`);
   }
-  for (const name of ['release-gate.yml', 'deploy.yml', 'mixdogd-build.yml']) assert.ok(onM4.has(name), name);
+  for (const name of ['release-gate.yml', 'deploy.yml', 'mixdogd-build.yml']) assert.ok(onOwn.has(name), name);
   // Its own group, which no other workflow or job names; no job of it enters another group.
   assert.deepEqual(warmWorkflow.concurrency, { group: 'mixdogd-warm', 'cancel-in-progress': true });
   for (const [name, job] of Object.entries(warmWorkflow.jobs)) assert.equal(job.concurrency, undefined, name);
@@ -3925,19 +4067,24 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
       assert.doesNotMatch(String(group ?? ''), /mixdogd-warm/i, name);
     }
   }
-  // `yield` cancels its own run the moment the Macs are wanted, and on any failure of its watch.
+  // `yield` cancels its own run the moment the machines are wanted, and on any failure of its watch.
   const yieldJob = warmWorkflow.jobs.yield;
   assert.deepEqual(needsOf(yieldJob), ['probe']);
-  assert.equal(yieldJob.if, warm.if);
+  assert.equal(yieldJob.if, "${{ needs.probe.outputs.mac == 'true' || needs.probe.outputs.pc == 'true' }}");
   const yieldRun = yieldJob.steps[0].run;
   assert.match(yieldRun, /trap '\[ "\$ended" = true \] \|\| gh run cancel "\$GITHUB_RUN_ID" -R "\$repo"' EXIT/);
-  assert.match(
-    yieldRun,
-    /--jq "\$BUSY"\)\n.*mixdog-m4-gate" and \.busy[\s\S]*if \[ -n "\$busy" \] \|\| \[ "\$gate" -ne 0 \]; then[\s\S]*?exit 0/
-  );
-  assert.match(yieldRun, /if \[ "\$legs" -ge 2 \]; then ended=true; exit 0; fi\n\s*sleep 15\n/);
-  const yieldStart = yieldRun.indexOf('--jq "$BUSY"');
-  assert.ok(yieldStart > 0 && yieldStart < yieldRun.indexOf('sleep 15'), 'the first read comes before the first wait');
+  // A run started again keeps its old place in the list of runs: both reads ask by status, of queued and running ones.
+  const asked = /busy=\$\(for status in queued in_progress; do gh api "[^"]*\/actions\/runs\?status=\$status&per_page=100" --jq "\$BUSY" \|\| exit 1; done\)\n\s*if \[ -n "\$busy" \]; then [^\n]*exit 0; fi/;
+  assert.match(probeRun, asked);
+  assert.match(yieldRun, asked);
+  assert.match(yieldRun, /"\$MAC" = true \]; then want=\$\(\(want \+ 2\)\); own\+="\|\$M4"; fi/);
+  assert.match(yieldRun, /"\$PC_WARMS" = true \]; then want=\$\(\(want \+ 3\)\); own\+="\|\$PC"; fi/);
+  assert.match(yieldRun, /if \[ -n "\$other" \]; then [^\n]*exit 0; fi/);
+  assert.match(yieldRun, /if \[ "\$ended_legs" -ge "\$want" \]; then ended=true; exit 0; fi\n/);
+  // Cancelling a job leaves its container compiling: the build removes it.
+  const containerEnd = stepsOf(mixdogdBuild.jobs.build).find((step) => /^docker rm -f "\$CONTAINER"/.test(step.run ?? ''));
+  assert.match(containerEnd.if, /^\$\{\{ cancelled\(\)/);
+  assert.ok(yieldRun.search(asked) < yieldRun.indexOf('sleep '), 'the first read comes before the first wait');
   const uploads = stepsOf(mixdogdBuild.jobs.build).filter(
     (step) => step.uses?.startsWith('actions/upload-artifact@') || /relay-artifact\.mjs record/.test(step.run ?? '')
   );
@@ -4032,9 +4179,13 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   const graphBuildSteps = stepsOf(graphRelease.jobs.build);
   // Cargo reads the root ignore rules to list the package's files, from the index when the file is not checked out, and a
   // sparse checkout's clone holds no blob it did not check out.
-  for (const job of ['build', 'rebuild']) {
-    const inputs = stepsOf(graphRelease.jobs[job])[0].with['sparse-checkout'].split('\n');
-    assert.ok(inputs.includes('/.gitignore'), `graph-release.yml ${job} checks out the root .gitignore`);
+  assert.ok(graphRelease.env.GRAPH_BUILD_INPUTS.split('\n').includes('/.gitignore'));
+  for (const [job, inputs] of [
+    ['build', "${{ runner.environment == 'github-hosted' && env.GRAPH_BUILD_INPUTS || '' }}"],
+    ['rebuild', '${{ env.GRAPH_BUILD_INPUTS }}'],
+  ]) {
+    const checkout = stepsOf(graphRelease.jobs[job]).find((step) => step.uses?.startsWith('actions/checkout@'));
+    assert.equal(checkout.with['sparse-checkout'], inputs, job);
   }
   const graphDepsRestore = graphBuildSteps.find((s) => s.id === 'deps-cache');
   const graphDepsSave = graphBuildSteps.find((s) => s.uses?.startsWith('actions/cache/save@'));
@@ -4194,9 +4345,9 @@ test('cache pruning runs only in isolated cache-prune.yml with actions: write, c
   const workflowFiles = readdirSync(workflowsDir).filter((f) => f.endsWith('.yml'));
   const workflows = Object.fromEntries(workflowFiles.map((f) => [f, parse(read(`.github/workflows/${f}`))]));
 
-  // 1. Token exposure: ONLY cache-prune.yml#prune and mixdogd-warm.yml#yield may hold `actions: write`. The warm-up's watch runs
-  //    on the default branch alone, never on a push or pull request, with no checkout, no action, and no command but gh, and
-  //    the only run it cancels is its own.
+  // 1. Token exposure: ONLY cache-prune.yml#prune, mixdogd-warm.yml#yield and daily-gate.yml#start and #end may hold
+  //    `actions: write`. The last three run on the default branch alone, never on a push or pull request, with no checkout, no
+  //    action, and no command but gh; the only run the warm-up cancels is its own, and the daily gate's `end` the one `start` made.
   for (const [file, doc] of Object.entries(workflows)) {
     assert.notEqual(doc.permissions?.actions, 'write', `${file} must not request workflow-level actions: write`);
     for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
@@ -4209,6 +4360,17 @@ test('cache pruning runs only in isolated cache-prune.yml with actions: write, c
         assert.equal(job.steps[0].uses, undefined);
         const commands = job.steps[0].run.match(/\bgh run \w+[^\n]*/g);
         assert.deepEqual(commands, ['gh run cancel "$GITHUB_RUN_ID" -R "$repo"\' EXIT']);
+        continue;
+      }
+      if (file === 'daily-gate.yml' && ['start', 'end'].includes(jobName)) {
+        assert.deepEqual(job.permissions, { actions: 'write' });
+        assert.deepEqual(Object.keys(doc.on).sort(), ['schedule', 'workflow_dispatch']);
+        assert.match(doc.jobs.look.if, /github\.ref == 'refs\/heads\/main'/);
+        assert.deepEqual(needsOf(doc.jobs.start), ['look']);
+        assert.equal(job.steps.length, 1);
+        assert.equal(job.steps[0].uses, undefined);
+        const commands = job.steps[0].run.match(/\bgh run \w+[^\n]*/g);
+        assert.deepEqual(commands, jobName === 'end' ? ['gh run cancel "$RUN" -R "$GITHUB_REPOSITORY"'] : null);
         continue;
       }
       const allowed = file === 'cache-prune.yml' && jobName === 'prune';

@@ -68,7 +68,8 @@ const sameAsset = (asset, expected) =>
   asset.state === 'uploaded' &&
   asset.size === expected.size &&
   asset.digest === expected.digest;
-const incompleteStarter = (asset) => asset.state === 'starter' && asset.size === 0 && asset.digest == null;
+// What an upload that broke off leaves: GitHub gives an asset its digest and the state `uploaded` once it holds every byte.
+const incompleteStarter = (asset) => asset.state === 'starter' && asset.digest == null;
 
 export function verifyAssets(actual, expected, names) {
   const expectedNames = expected.map((asset) => asset.name);
@@ -184,7 +185,6 @@ export async function uploadAssets(files, { staged = false } = {}) {
       if (existing && sameAsset(existing, record)) return;
       if (existing && staged) gh(['api', '--method', 'DELETE', `repos/${repo}/releases/assets/${existing.id}`]);
       else if (existing) {
-        // A failed upload can leave a zero-byte GitHub "starter" record.
         if (!incompleteStarter(existing)) {
           throw new Error(`Draft asset name ${name} is occupied by different or unverified bytes`);
         }
@@ -225,21 +225,47 @@ export async function uploadAssets(files, { staged = false } = {}) {
   return expected;
 }
 
-/** Gives each staged upload of `files` its own name in the hidden draft, once the checks of those bytes passed. */
+/**
+ * Gives each staged upload of `files` its own name in the hidden draft, once the checks of those bytes passed. `files` are one
+ * set: with every name taken it is complete, and other bytes than these are refused. With a name still free, an earlier
+ * attempt was cut between its renames (or its uploads), and nothing of that unfinished set is used: what differs is removed,
+ * all of it before the first rename, so the set stays recognizably unfinished until its last one.
+ */
 export async function promoteAssets(files) {
   if (!files.length) throw new Error('Expected files to promote');
   const expected = await Promise.all(files.map(recordFile));
   readRelease(true);
   const assets = readAssets();
-  for (const record of expected) {
-    const named = assets.filter((asset) => asset.name === record.name);
-    const staged = assets.filter((asset) => asset.name === stagedName(record.name));
-    // An earlier attempt that was cut after this rename already gave these bytes their name.
-    if (named.length === 1 && !staged.length && sameAsset(named[0], record)) continue;
-    if (named.length) throw new Error(`Draft asset name ${record.name} is occupied before its staged upload is promoted`);
-    if (staged.length !== 1 || !sameAsset(staged[0], { ...record, name: stagedName(record.name) }))
+  const set = expected.map((record) => ({
+    record,
+    named: assets.find((asset) => asset.name === record.name),
+    staged: assets.find((asset) => asset.name === stagedName(record.name)),
+  }));
+  const differs = ({ named, record }) => named && !sameAsset(named, record);
+  const other = set.find(differs);
+  if (other && set.every(({ named }) => named?.state === 'uploaded'))
+    throw new Error(`Draft asset name ${other.record.name} is occupied before its staged upload is promoted, in a complete set`);
+  for (const { record, named, staged } of set) {
+    if (named && !differs({ named, record })) continue;
+    if (!staged || !sameAsset(staged, { ...record, name: stagedName(record.name) }))
       throw new Error(`No staged upload of ${record.name} holds the verified bytes`);
-    const renamed = api(`repos/${repo}/releases/assets/${staged[0].id}`, ['--method', 'PATCH', '-f', `name=${record.name}`]);
+  }
+  for (const entry of set) {
+    const replaced = differs(entry);
+    // Bytes that already have their name need no staged copy.
+    const removed = replaced ? entry.named : entry.named && entry.staged;
+    if (!removed) continue;
+    readRelease(true);
+    console.log(
+      replaced
+        ? `An earlier attempt left the draft's set unfinished: ${removed.name} (${removed.state}, ${removed.size} bytes, ${removed.digest}) is replaced by ${entry.record.size} bytes, ${entry.record.digest}`
+        : `${entry.record.name} already holds the verified bytes: its staged copy is removed`
+    );
+    gh(['api', '--method', 'DELETE', `repos/${repo}/releases/assets/${removed.id}`]);
+  }
+  for (const { record, named, staged } of set) {
+    if (named && !differs({ named, record })) continue;
+    const renamed = api(`repos/${repo}/releases/assets/${staged.id}`, ['--method', 'PATCH', '-f', `name=${record.name}`]);
     if (!sameAsset(renamed, record)) throw new Error(`Promoting ${record.name} did not keep the verified bytes under its name`);
   }
   return expected;

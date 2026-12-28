@@ -125,6 +125,11 @@ jobs:
       MIXDOG_SECURE_DESKTOP_SIGNER_SUBJECT: 'CN=TRIBGAMES, O=TRIBGAMES, L="Suji-gu, Yongin-si", S=Gyeonggi, C=KR'
       MIXDOG_SECURE_DESKTOP_SIGNER_EKU: "1.3.6.1.4.1.311.97.242221699.625311035.127201735.767223184"
     steps:
+      # As in mixdogd-build.yml.
+      - name: Forget an earlier job's sparse checkout (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: if [ -d .git ]; then rm -f .git/info/sparse-checkout .git/config.worktree; git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref }}
@@ -423,6 +428,11 @@ jobs:
     permissions:
       contents: write # upload assets to the hidden draft release
     steps:
+      # As in mixdogd-build.yml.
+      - name: Forget an earlier job's sparse checkout (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: if [ -d .git ]; then rm -f .git/info/sparse-checkout .git/config.worktree; git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref }}
@@ -1015,6 +1025,8 @@ jobs:
         run: node scripts/rust-core/smoke-mixdogd.mjs --mixdogd apps/desktop/.runtime/core/mixdogd
       # The release is still a hidden draft here. Uploading while the packaged
       # runtime smoke runs is safe: either failure keeps finalization blocked.
+      # The transfer goes to staged names, as the macOS one below: one that broke off leaves no asset name occupied, and the
+      # retry, which signs new bytes, replaces the staged uploads, and the names of a set that was only partly renamed.
       - name: Smoke and upload verified Windows assets in parallel
         id: windows-assets
         if: inputs.platform == 'win32'
@@ -1032,15 +1044,16 @@ jobs:
             apps/desktop/dist/mixdog-desktop-win-x64.exe.blockmap
             apps/desktop/dist/latest.yml
           )
-          for asset in "${assets[@]}"; do test -f "$asset"; done
-          bash .github/scripts/upload-release-assets.sh "${assets[@]}" &
+          for asset in "${assets[@]}"; do test -f "$asset" || exit 1; done
+          node scripts/ci/release-assets.mjs stage "${assets[@]}" &
           upload_pid=$!
           smoke_status=0
           node scripts/rust-core/smoke-mixdogd.mjs --mixdogd apps/desktop/.runtime/core/mixdogd.exe || smoke_status=$?
           upload_status=0
           wait "$upload_pid" || upload_status=$?
-          test "$smoke_status" -eq 0
-          test "$upload_status" -eq 0
+          test "$smoke_status" -eq 0 || exit 1
+          test "$upload_status" -eq 0 || exit 1
+          node scripts/ci/release-assets.mjs promote "${assets[@]}"
       # Run the staged-core smoke beside the transfer of the verified macOS package. The transfer goes to staged names
       # (release-assets.mjs stage), which take the assets' own names only once the smoke passed (promote): a failed smoke
       # leaves no asset name occupied, and the retry, which signs new bytes, replaces the staged uploads.
@@ -1120,4 +1133,6 @@ jobs:
           # Windows and macOS feeds to the published assets: an updater refuses a download whose sha512 differs.
           RELEASE_VERSION="$(node -p "require('./apps/desktop/package.json').version")" \
             node scripts/post-release-check.mjs check-feed "$feed" "$asset" "$deb"
-          bash .github/scripts/upload-release-assets.sh "$asset" "$deb" "$feed"
+          # Under staged names until all three arrived, as the other platforms' above: a retry packages other bytes.
+          node scripts/ci/release-assets.mjs stage "$asset" "$deb" "$feed"
+          node scripts/ci/release-assets.mjs promote "$asset" "$deb" "$feed"

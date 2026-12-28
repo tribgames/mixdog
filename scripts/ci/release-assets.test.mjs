@@ -76,7 +76,8 @@ test('the release is published only with every server bundle on the draft as the
 });
 
 // GitHub as `gh` answers this script, from a state file: the release, its assets and every command run. curl, which uploads,
-// fails unless the state accepts uploads (`uploads`): nothing may be uploaded to a public release.
+// fails unless the state accepts uploads (`uploads`): nothing may be uploaded to a public release. An upload of `breaksOff`
+// ends half-sent, and only `renames` renames go through where it is given.
 const FAKE_GITHUB = `
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -99,6 +100,8 @@ export function execFileSync(command, args) {
     return '';
   }
   if (method === 'PATCH' && asset) {
+    if (state.renames === 0) throw new Error('the rename broke off');
+    if (state.renames) state.renames -= 1;
     const renamed = state.assets.find(({ id }) => String(id) === asset[1]);
     renamed.name = args[args.indexOf('-f') + 1].replace(/^name=/, '');
     save(state);
@@ -126,8 +129,11 @@ export function execFile(command, args, callback) {
     size: bytes.length,
     digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
   };
+  const broke = state.breaksOff && uploaded.name.startsWith(state.breaksOff);
+  if (broke) Object.assign(uploaded, { state: 'starter', size: 5, digest: null });
   state.assets.push(uploaded);
   save(state);
+  if (broke) return callback(Object.assign(new Error('cut'), { code: 28, stderr: 'curl: (28) Operation timed out' }));
   callback(null, { stdout: JSON.stringify(uploaded) });
 }
 `;
@@ -135,7 +141,7 @@ export function execFile(command, args, callback) {
 const releaseAssets = new URL('./release-assets.mjs', import.meta.url);
 
 /** Runs `script` (release-assets.mjs) `args` against a fake GitHub holding `release` and `assets`; the outcome, the calls and the state. */
-function againstGithub(dir, { release, assets, env, uploads = false }, args, script = fileURLToPath(releaseAssets)) {
+function againstGithub(dir, { release, assets, env, uploads = false, breaksOff, renames }, args, script = fileURLToPath(releaseAssets)) {
   const fake = join(dir, 'fake-github.mjs');
   const hooks = join(dir, 'hooks.mjs');
   const register = join(dir, 'register.mjs');
@@ -150,7 +156,7 @@ function againstGithub(dir, { release, assets, env, uploads = false }, args, scr
     }\n`
   );
   writeFileSync(register, `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(hooks).href)});\n`);
-  writeFileSync(state, JSON.stringify({ repo: 'o/r', release, assets, uploads, calls: [] }));
+  writeFileSync(state, JSON.stringify({ repo: 'o/r', release, assets, uploads, breaksOff, renames, calls: [] }));
   const output = join(dir, 'output');
   writeFileSync(output, '');
   const run = spawnSync(process.execPath, ['--import', pathToFileURL(register).href, script, ...args], {
@@ -315,6 +321,115 @@ test('a package whose smoke failed after its transfer leaves no asset name its r
   sign(3);
   assert.match(againstGithub(dir, { release, assets: promoted.assets, env }, ['promote', ...files]).stderr, /occupied before/);
   assert.match(againstGithub(dir, { release, assets: second.assets, env }, ['promote', ...files]).stderr, /No staged upload/);
+});
+
+// Job 161850715905: the .deb and the feed had arrived, the AppImage broke off after 150 s, and the retry stopped at all three.
+test('an upload that broke off part-way is run again with rebuilt files, and what is complete or public is not replaced', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'release-assets-broken-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ref = 'e'.repeat(40);
+  const names = ['mixdog-desktop-linux-x86_64.AppImage', 'mixdog-desktop-linux-amd64.deb', 'latest-linux.yml'];
+  const files = names.map((name) => join(dir, name));
+  const build = (attempt) =>
+    names.map((name, at) => {
+      const bytes = `${name} of attempt ${attempt}`;
+      writeFileSync(files[at], bytes);
+      return { name, size: Buffer.byteLength(bytes), digest: `sha256:${hex(bytes)}` };
+    });
+  const release = {
+    id: 42,
+    tag_name: 'v1.5.0',
+    target_commitish: ref,
+    draft: true,
+    prerelease: false,
+    upload_url: 'https://uploads.github.com/repos/o/r/releases/42/assets{?name,label}',
+  };
+  const env = { GH_TOKEN: 'token', GITHUB_REPOSITORY: 'o/r', RELEASE_TAG: 'v1.5.0', RELEASE_REF: ref, RELEASE_ID: '42' };
+  const github = (assets, extra) => ({ release, assets, env, uploads: true, ...extra });
+
+  build(1);
+  const cut = againstGithub(dir, github([], { breaksOff: names[0] }), ['stage', ...files]);
+  assert.notEqual(cut.status, 0);
+  assert.deepEqual(
+    cut.assets.map(({ name, state }) => [name, state]).sort(),
+    names.map((name) => [`${name}.staged`, name === names[0] ? 'starter' : 'uploaded']).sort()
+  );
+  const records = build(2);
+  const staged = againstGithub(dir, github(cut.assets), ['stage', ...files]);
+  assert.equal(staged.status, 0, staged.stderr);
+  const promoted = againstGithub(dir, github(staged.assets), ['promote', ...files]);
+  assert.equal(promoted.status, 0, promoted.stderr);
+  verifyAssets(promoted.assets, records, names);
+
+  // Under an asset's own name only what never became complete is replaced.
+  const half = { id: 7, name: names[0], state: 'starter', size: 5, digest: null };
+  const resumed = againstGithub(dir, github([half]), ['upload', files[0]]);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  verifyAssets(resumed.assets, [records[0]], [names[0]]);
+  const other = { id: 7, ...records[0], state: 'uploaded', digest: `sha256:${hex('other')}` };
+  const refused = againstGithub(dir, github([other]), ['upload', files[0]]);
+  assert.match(refused.stderr, /occupied by different or unverified bytes/);
+  assert.deepEqual(refused.assets, [other]);
+
+  const isPublic = againstGithub(dir, github([other], { release: { ...release, draft: false } }), ['stage', ...files]);
+  assert.match(isPublic.stderr, /is not the expected draft/);
+  assert.deepEqual(isPublic.assets, [other]);
+});
+
+test('a set cut between its renames is replaced whole by a rebuilt retry, wherever that one is cut, and a complete one never', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'release-assets-renames-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ref = 'f'.repeat(40);
+  const names = ['mixdog-desktop-win-x64.exe', 'mixdog-desktop-win-x64.exe.blockmap', 'latest.yml'];
+  const files = names.map((name) => join(dir, name));
+  const build = (attempt) =>
+    names.map((name, at) => {
+      const bytes = `${name} of attempt ${attempt}`;
+      writeFileSync(files[at], bytes);
+      return { name, size: Buffer.byteLength(bytes), digest: `sha256:${hex(bytes)}` };
+    });
+  const release = {
+    id: 42,
+    tag_name: 'v1.5.0',
+    target_commitish: ref,
+    draft: true,
+    prerelease: false,
+    upload_url: 'https://uploads.github.com/repos/o/r/releases/42/assets{?name,label}',
+  };
+  const env = { GH_TOKEN: 'token', GITHUB_REPOSITORY: 'o/r', RELEASE_TAG: 'v1.5.0', RELEASE_REF: ref, RELEASE_ID: '42' };
+  const run = (command, assets, extra) =>
+    againstGithub(dir, { release, assets, env, uploads: true, ...extra }, [command, ...files]);
+
+  let assets = [];
+  for (const [attempt, renames] of [[1, 1], [2, 2], [3, 0]]) {
+    build(attempt);
+    const staged = run('stage', assets);
+    assert.equal(staged.status, 0, staged.stderr);
+    const cut = run('promote', staged.assets, { renames });
+    assert.match(cut.stderr, /the rename broke off/);
+    assets = cut.assets;
+  }
+  const records = build(4);
+  const partly = run('stage', [{ id: 90, ...build(1)[0], state: 'uploaded' }]);
+  build(4);
+  const staged = run('stage', partly.assets);
+  const isPublic = run('promote', staged.assets, { release: { ...release, draft: false } });
+  assert.match(isPublic.stderr, /is not the expected draft/);
+  assert.deepEqual(isPublic.assets, staged.assets);
+  const replaced = run('promote', staged.assets);
+  assert.equal(replaced.status, 0, replaced.stderr);
+  assert.match(replaced.stdout, /left the draft's set unfinished: mixdog-desktop-win-x64\.exe \(uploaded, .* is replaced by/);
+  verifyAssets(replaced.assets, records, names);
+
+  const same = run('promote', run('stage', replaced.assets).assets);
+  assert.equal(same.status, 0, same.stderr);
+  verifyAssets(same.assets, records, names);
+
+  build(5);
+  const restaged = run('stage', replaced.assets);
+  const refused = run('promote', restaged.assets);
+  assert.match(refused.stderr, /occupied before its staged upload is promoted, in a complete set/);
+  assert.deepEqual(refused.assets, restaged.assets);
 });
 
 test("no draft is published against a manifest that is missing, of another release or not a release's", () => {

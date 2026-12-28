@@ -1,0 +1,131 @@
+# Starts the full Release Gate of main once a day when its newest commit has not passed one, so what a partial push gate cannot
+# see is found the next morning and not on a release day. The gate is an ordinary manual run (release-gate.yml, `full_gate`):
+# the same jobs, the same proof for a release (scripts/ci/gate-proof.mjs), in the same list of runs.
+# A release comes first: nothing starts while a Deploy, a push's or a manual gate, or another publishing workflow is under way,
+# and one that starts later cancels the gate this started.
+name: Daily Gate
+
+on:
+  # 02:47 in Korea; at night GitHub starts this repository's schedules about four hours late (mixdogd-warm, December 2026), so
+  # near 07:00, among the hours with the fewest pushes and releases (06:00 to 09:00), and before mixdogd-warm takes the Macs.
+  schedule:
+    - cron: "47 17 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: daily-gate
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The runs a daily gate gives way to; RUN is its own.
+  BUSY: >-
+    .workflow_runs[] | select(.event != "pull_request" and (.id | tostring) != env.RUN)
+    | select(.path | test("^\\.github/workflows/(release-gate|deploy|refresh-runtime-manifest|tidy-engines-mirror|recover-relay)\\.yml"))
+    | "\(.name) #\(.run_number) (\(.status))"
+
+jobs:
+  look:
+    # A fork with Actions enabled runs its own copy of this schedule.
+    if: ${{ github.repository == 'tribgames/mixdog' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      proven: ${{ steps.proof.outputs.proven }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+      - name: Look for a passed full gate of this commit
+        id: proof
+        env:
+          BASE: ${{ github.sha }}
+          HEAD: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/gate-proof.mjs
+
+  # start, watch and end run no code of the repository: no checkout, no action, only the GitHub API through gh.
+  start:
+    needs: look
+    if: ${{ needs.look.outputs.proven == 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    outputs:
+      run: ${{ steps.start.outputs.run }}
+    steps:
+      - id: start
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=$GITHUB_REPOSITORY
+          # By status, not the newest runs: a Deploy re-run days later keeps its old place in the list.
+          for status in queued in_progress; do
+            taken=$(gh api "repos/$repo/actions/runs?status=$status&per_page=100" --jq "$BUSY")
+            if [ -n "$taken" ]; then echo "::notice::no gate today, the machines are taken: ${taken//$'\n'/, }"; exit 0; fi
+          done
+          gh api --method POST "repos/$repo/actions/workflows/release-gate.yml/dispatches" -f ref=main -f 'inputs[full_gate]=true' \
+            -F return_run_details=true --jq '"run=\(.workflow_run_id)"' >> "$GITHUB_OUTPUT"
+
+  # Ends when the gate has, and fails when it failed; or when a release needs the machines, and `end` cancels the gate.
+  watch:
+    needs: start
+    if: ${{ needs.start.outputs.run != '' }}
+    runs-on: ubuntu-24.04
+    # The longest a hosted job may run; the limits of the gate's longest chain of jobs add up to 200.
+    timeout-minutes: 360
+    permissions:
+      actions: read
+    env:
+      RUN: ${{ needs.start.outputs.run }}
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=$GITHUB_REPOSITORY
+          url="$GITHUB_SERVER_URL/$repo/actions/runs/$RUN"
+          echo "The full gate of main: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+          while true; do
+            verdict=$(gh api "repos/$repo/actions/runs/$RUN" --jq 'select(.status == "completed") | .conclusion')
+            case "$verdict" in
+              "") ;;
+              success | cancelled) echo "::notice::the full gate ended with $verdict: $url"; exit 0 ;;
+              *) echo "::error::the full gate of main ended with $verdict: $url"; exit 1 ;;
+            esac
+            # `queued` first, so a run that starts between the two reads is in the second.
+            for status in queued in_progress; do
+              taken=$(gh api "repos/$repo/actions/runs?status=$status&per_page=100" --jq "$BUSY")
+              if [ -n "$taken" ]; then echo "::notice::the gate gives way to ${taken//$'\n'/, }"; exit 0; fi
+            done
+            # A push's gate and a Deploy spend their first minute on a hosted runner, so half of it is soon enough; three reads each
+            # time are 360 of the 1,000 an hour the repository's token has.
+            sleep 30
+          done
+
+  # No gate goes on unwatched. A job of its own, because it runs however `watch` ended: done, failed, cancelled, out of time, or
+  # with its runner lost, where a trap or a last step of `watch` may not.
+  end:
+    needs: [start, watch]
+    if: ${{ always() && needs.start.outputs.run != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      RUN: ${{ needs.start.outputs.run }}
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq .status) || true
+          [ "$status" = completed ] || gh run cancel "$RUN" -R "$GITHUB_REPOSITORY"

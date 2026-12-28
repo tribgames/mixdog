@@ -1917,7 +1917,7 @@
     "draftWriters": [
       "node scripts/ci/release-state\\.mjs",
       "upload-release-assets\\.sh",
-      "release-assets\\.mjs (?:upload|verify-desktop|publish-desktop)\\b",
+      "release-assets\\.mjs (?:upload|stage|promote|verify-desktop|publish-desktop)\\b",
       "publish-npm\\.mjs upload-runtime\\b"
     ],
     "runs": {
@@ -1957,6 +1957,12 @@
       "workflow": "mixdogd-warm.yml",
       "job": "warm",
       "reason": "builds the release's macOS programs into the M4 runners' kept build folders only (mixdogd-build.yml with warm: true uploads no artifact); ships, publishes and writes nothing",
+      "owner": "release-engineering"
+    },
+    {
+      "workflow": "mixdogd-warm.yml",
+      "job": "warm-pc",
+      "reason": "builds the release's Linux and Windows programs into the PC runners' kept build folders only (mixdogd-build.yml with warm: true uploads no artifact); ships, publishes and writes nothing",
       "owner": "release-engineering"
     },
     {

@@ -5,11 +5,12 @@
 // @test-input ../../apps/desktop/scripts/notarize-mac.cjs
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import { parse } from 'yaml';
 
@@ -106,17 +107,65 @@ test('the branch and the tag move only once the hidden draft holds the whole rel
   assert.ok(!ancestors(release.jobs, 'seal-release').has('push-release-refs'));
 });
 
-test('a macOS package transfers beside its smoke, and takes its asset names only once the smoke passed', () => {
-  const step = load('desktop-package.yml').jobs.package.steps.find((s) => s.id === 'mac-assets');
-  const run = step.run;
-  const at = (pattern) => run.search(pattern);
-  const stage = at(/node scripts\/ci\/release-assets\.mjs stage "\$\{assets\[@\]\}" &/);
-  const smoke = at(/smoke-mixdogd\.mjs/);
-  const checked = at(/test "\$smoke_status" -eq 0 \|\| exit 1/);
-  const promote = at(/node scripts\/ci\/release-assets\.mjs promote "\$\{assets\[@\]\}"/);
-  assert.ok(stage >= 0 && stage < smoke, 'the transfer starts before the smoke');
-  assert.ok(smoke < checked && checked < promote, 'the names are taken after the smoke passed');
-  assert.doesNotMatch(run, /upload-release-assets\.sh/, 'nothing is uploaded under the asset names beside the smoke');
+test('a package takes its asset names only once all of it arrived and, transferred beside its smoke, the smoke passed', () => {
+  const { steps } = load('desktop-package.yml').jobs.package;
+  for (const id of ['mac-assets', 'windows-assets']) {
+    const { run } = steps.find((s) => s.id === id);
+    const at = (pattern) => run.search(pattern);
+    const stage = at(/node scripts\/ci\/release-assets\.mjs stage "\$\{assets\[@\]\}" &/);
+    const smoke = at(/smoke-mixdogd\.mjs/);
+    const checked = at(/test "\$smoke_status" -eq 0 \|\| exit 1/);
+    const arrived = at(/test "\$upload_status" -eq 0 \|\| exit 1/);
+    const promote = at(/node scripts\/ci\/release-assets\.mjs promote "\$\{assets\[@\]\}"/);
+    assert.ok(stage >= 0 && stage < smoke, `${id}: the transfer starts before the smoke`);
+    assert.ok(smoke < checked && checked < arrived && arrived < promote, `${id}: the names are taken after both passed`);
+  }
+  assert.match(
+    steps.find((s) => s.name === 'Upload verified Linux asset to hidden draft').run,
+    /^set -euo pipefail\n[\s\S]*\nnode scripts\/ci\/release-assets\.mjs stage ("\$asset" "\$deb" "\$feed")\nnode scripts\/ci\/release-assets\.mjs promote \1\n$/
+  );
+  for (const step of steps)
+    assert.doesNotMatch(step.run ?? '', /upload-release-assets\.sh/, `${step.name} uploads under the asset names`);
+});
+
+// Job 161828559490: a sparse checkout the job before it left in the kept clone took .github/actions from a macOS build.
+test('every job that can run on the project’s own runners forgets an earlier sparse checkout before its own, and none leaves a non-cone one', () => {
+  const forget = load('mixdogd-build.yml').jobs.build.steps.find((step) => /--unset-all core\.sparseCheckout/.test(step.run ?? ''));
+  assert.equal(forget.if, "runner.environment == 'self-hosted'");
+  const hosted = /^(?:(?:ubuntu|windows|macos)-[\w.-]+|xcode-27)$/;
+  // The matrix of build-voice-runtime.yml's build is this file's.
+  const voice = readFileSync(new URL('../voice-runtime-config.json', import.meta.url), 'utf8').matchAll(/"runner": "([^"]+)"/g);
+  const hostedByPlan = [...voice].every(([, runner]) => hosted.test(runner)) ? ['build-voice-runtime.yml build'] : [];
+  /** Whether every runner the job can name is known to be a hosted one. */
+  const onlyHosted = (job) => {
+    const on = job['runs-on'];
+    if (typeof on !== 'string' || !on.includes('${{')) return hosted.test(on);
+    const matrix = job.strategy?.matrix;
+    const key = /^\$\{\{ matrix\.(\w+) \}\}$/.exec(on)?.[1];
+    if (!key || !matrix || /\bneeds\./.test(JSON.stringify(matrix))) return false;
+    const named =
+      typeof matrix === 'string'
+        ? [...matrix.matchAll(new RegExp(`"${key}":"([^"]+)"`, 'g'))].map(([, runner]) => runner)
+        : [matrix[key] ?? [], (matrix.include ?? []).map((leg) => leg[key])].flat();
+    return named.length > 0 && named.every((runner) => hosted.test(runner));
+  };
+  const onOwn = [];
+  for (const file of readdirSync(new URL('../../.github/workflows/', import.meta.url)).filter((name) => /\.ya?ml$/.test(name)))
+    for (const [name, job] of Object.entries(load(file).jobs)) {
+      const label = `${file} ${name}`;
+      const checkout = (job.steps ?? []).findIndex((step) => step.uses?.startsWith('actions/checkout@'));
+      if (checkout < 0 || hostedByPlan.includes(label) || onlyHosted(job)) continue;
+      onOwn.push(label);
+      assert.ok(
+        job.steps.slice(0, checkout).some((step) => isDeepStrictEqual(step, forget)),
+        `${label} can run on an own runner: its checkout needs mixdogd-build.yml's step "${forget.name}" before it`
+      );
+      const given = job.steps[checkout].with ?? {};
+      if (given['sparse-checkout-cone-mode'] === false)
+        assert.match(given['sparse-checkout'], /^\$\{\{ runner\.environment == 'github-hosted' && /, label);
+    }
+  for (const label of ['release-gate.yml core-real', 'linux-arm-push.yml core', 'graph-release.yml build', 'desktop-package.yml package'])
+    assert.ok(onOwn.includes(label), label);
 });
 
 test('the job that pushes the refs reads the complete draft itself, right before the push', () => {

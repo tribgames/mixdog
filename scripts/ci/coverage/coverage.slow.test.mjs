@@ -1152,7 +1152,8 @@ test('release refs: no force, candidates only before the gate, and every sink ch
     [
       'the graph release checks out its tag again',
       (w) => {
-        w['graph-release.yml'].jobs.build.steps[0].with.ref = 'refs/tags/${{ needs.gate.outputs.tag }}';
+        w['graph-release.yml'].jobs.build.steps.find((step) => step.uses?.startsWith('actions/checkout@')).with.ref =
+          'refs/tags/${{ needs.gate.outputs.tag }}';
       },
       /graph-release\.yml build: a checkout of "refs\/tags/,
     ],

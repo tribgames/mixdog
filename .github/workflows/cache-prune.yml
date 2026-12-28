@@ -8,6 +8,8 @@ on:
   workflow_run:
     workflows:
       - Release Gate
+      # A run started with GITHUB_TOKEN sets off no `workflow_run`: the gate this one starts is swept at this one's end.
+      - Daily Gate
       - Deploy
       - Recover v1.5.8 web relay
       - dependency-audit

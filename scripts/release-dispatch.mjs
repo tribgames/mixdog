@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// Dispatches deploy.yml only after the Release Gate push run for origin/<ref>'s
-// current commit has completed with its full `complete` reconciliation step
-// passed, and no newer push gate for a later commit is running.
+// Dispatches deploy.yml only after a full Release Gate run for origin/<ref>'s
+// current commit has completed with its `complete` reconciliation step passed,
+// and no newer push gate for a later commit is running. When the commit's push
+// run is partial, it starts the full gate at once and cancels the partial run,
+// whose lanes the full one runs too.
 //
 // Usage:
 //   node scripts/release-dispatch.mjs <patch|minor|major> [--native=auto|force|skip] [--ref=main] [--dry-run] [--no-wait]
@@ -9,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { RECONCILE_STEP, provesFull } from './ci/gate-proof.mjs';
+import { FULL_STEP, RECONCILE_STEP, provesFull } from './ci/gate-proof.mjs';
 import { findGatePass, gatePassFilePath, resolveGitCommonDir } from './lib/gate-pass-record.mjs';
 import { gh } from './release-guard.mjs';
 
@@ -143,9 +145,17 @@ function getJobsForRun(jobsByRunId, runId) {
   return jobsByRunId[runId] ?? jobsByRunId[String(runId)];
 }
 
+/** Whether a run is the full gate, as its `changes` job tells; null while that job has not told. */
+function isFullGate(jobs) {
+  const step = (jobs ?? []).find((job) => job.name === 'changes')?.steps?.find((entry) => entry.name === FULL_STEP);
+  if (step?.conclusion === 'success') return true;
+  return step?.conclusion === 'skipped' ? false : null;
+}
+
 /**
- * Decides whether Deploy can be dispatched, must wait, or must be refused.
+ * Decides whether Deploy can be dispatched, must wait, needs the full gate started first, or must be refused.
  * Uses `provesFull` from `scripts/ci/gate-proof.mjs` so local gating matches CI's proof rule.
+ * `startedRunId` is the full gate this process started; `repeated` in the answer are the push runs the full gate repeats.
  */
 export function evaluateReleaseGate({
   targetSha,
@@ -153,6 +163,7 @@ export function evaluateReleaseGate({
   runs = [],
   jobsByRunId = new Map(),
   targetCommitMs = null,
+  startedRunId = null,
 }) {
   if (!SHA_RE.test(targetSha ?? '')) {
     return {
@@ -203,8 +214,11 @@ export function evaluateReleaseGate({
   }
 
   const activeTargetRuns = targetRuns.filter((run) => run.status !== 'completed');
-  if (activeTargetRuns.length > 0) {
-    const activeRun = activeTargetRuns.find((run) => run.event === 'push') ?? activeTargetRuns[0];
+  const kindOf = (run) => (run.id === startedRunId ? true : isFullGate(getJobsForRun(jobsByRunId, run.id)));
+  const repeated = activeTargetRuns.filter((run) => run.event === 'push' && kindOf(run) === false);
+  const activeRun =
+    activeTargetRuns.find((run) => kindOf(run) === true) ?? activeTargetRuns.find((run) => kindOf(run) === null);
+  if (activeRun) {
     const jobSummary = summarizeJobs(getJobsForRun(jobsByRunId, activeRun.id));
     return {
       action: 'wait',
@@ -212,6 +226,7 @@ export function evaluateReleaseGate({
       run: activeRun,
       targetSha,
       jobSummary,
+      repeated: kindOf(activeRun) === true ? repeated : [],
       message: formatWaitStatus({ run: activeRun, targetSha, jobSummary }),
     };
   }
@@ -225,24 +240,43 @@ export function evaluateReleaseGate({
     };
   }
 
-  if (latestTargetRun.conclusion === 'success') {
-    const detail = completeStepFailureDetail(getJobsForRun(jobsByRunId, latestTargetRun.id));
+  // A cancelled run says nothing of the commit, but the full gate started here is not started again.
+  const failedRun = targetRuns.find(
+    (run) =>
+      run.status === 'completed' &&
+      run.conclusion !== 'success' &&
+      (run.conclusion !== 'cancelled' || run.id === startedRunId)
+  );
+  if (failedRun) {
+    return {
+      action: 'refuse',
+      reason: 'gate_failed',
+      run: failedRun,
+      targetSha,
+      message: `Refusing to dispatch Deploy: Release Gate run #${failedRun.id} (${failedRun.event}) for ${shortSha(targetSha)} ended with ${failedRun.conclusion} (${failedRun.html_url ?? 'no URL'}).`,
+    };
+  }
+
+  const unproven = targetRuns.find((run) => run.conclusion === 'success' && kindOf(run) === true);
+  if (unproven) {
+    const detail = completeStepFailureDetail(getJobsForRun(jobsByRunId, unproven.id));
     return {
       action: 'refuse',
       reason: 'complete_step_not_passed',
-      run: latestTargetRun,
+      run: unproven,
       targetSha,
       detail,
-      message: `Refusing to dispatch Deploy: Release Gate run #${latestTargetRun.id} for ${shortSha(targetSha)} succeeded, but ${detail} (${latestTargetRun.html_url ?? 'no URL'}).`,
+      message: `Refusing to dispatch Deploy: Release Gate run #${unproven.id} for ${shortSha(targetSha)} succeeded, but ${detail} (${unproven.html_url ?? 'no URL'}).`,
     };
   }
 
   return {
-    action: 'refuse',
-    reason: 'gate_failed',
+    action: 'start_full_gate',
+    reason: 'no_full_gate',
     run: latestTargetRun,
     targetSha,
-    message: `Refusing to dispatch Deploy: Release Gate run #${latestTargetRun.id} (${latestTargetRun.event}) for ${shortSha(targetSha)} ended with ${latestTargetRun.conclusion ?? latestTargetRun.status} (${latestTargetRun.html_url ?? 'no URL'}).`,
+    repeated,
+    message: `No full Release Gate for ${shortSha(targetSha)}: run #${latestTargetRun.id} (${latestTargetRun.event}) is ${latestTargetRun.conclusion === 'cancelled' ? 'cancelled' : 'partial'} (${latestTargetRun.html_url ?? 'no URL'}).`,
   };
 }
 
@@ -263,6 +297,21 @@ export function formatWaitStatus({ run, targetSha, jobSummary }) {
 
 export function buildDeployCommand({ ref = 'main', bump, native = 'auto' }) {
   return ['workflow', 'run', DEPLOY_WORKFLOW_FILE, '--ref', ref, '-f', `bump=${bump}`, '-f', `native=${native}`];
+}
+
+export function buildFullGateCommand({ repo, ref = 'main' }) {
+  return [
+    'api',
+    '--method',
+    'POST',
+    `repos/${repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
+    '-f',
+    `ref=${ref}`,
+    '-f',
+    'inputs[full_gate]=true',
+    '-F',
+    'return_run_details=true',
+  ];
 }
 
 function defaultGit(args, cwd) {
@@ -368,6 +417,24 @@ export async function runReleaseDispatch({
   }
 
   let lastWaitLine = null;
+  let startedRunId = null;
+  const cancelled = new Set();
+  const cancelRepeated = (runs) => {
+    for (const run of runs.filter((entry) => !cancelled.has(entry.id))) {
+      if (dryRun) {
+        log(`[release] dry-run: would cancel the partial push run #${run.id}, which the full gate repeats`);
+        continue;
+      }
+      cancelled.add(run.id);
+      try {
+        ghRunner(['api', '--method', 'POST', `repos/${repo}/actions/runs/${run.id}/cancel`]);
+        log(`[release] cancelled the partial push run #${run.id}, which the full gate repeats`);
+      } catch (error) {
+        // It ended meanwhile, or runs on: the full gate alone decides.
+        log(`[release] the partial push run #${run.id} was not cancelled: ${error.message}`);
+      }
+    }
+  };
   for (;;) {
     const liveSha = resolveRemoteBranchSha(gitRunner, cwd, ref);
     if (liveSha !== initialSha) {
@@ -384,6 +451,9 @@ export async function runReleaseDispatch({
     }
 
     const runs = fetchRuns(ghRunner, repo, ref, initialSha);
+    if (startedRunId !== null && !runs.some((run) => run.id === startedRunId)) {
+      runs.push(JSON.parse(ghRunner(['api', `repos/${repo}/actions/runs/${startedRunId}`])));
+    }
     const jobsByRunId = new Map();
     for (const run of runs) {
       if (run.head_sha !== initialSha) continue;
@@ -399,13 +469,38 @@ export async function runReleaseDispatch({
       runs,
       jobsByRunId,
       targetCommitMs,
+      startedRunId,
     });
+
+    if (decision.action === 'start_full_gate') {
+      log(`[release] ${decision.message}`);
+      const gateArgs = buildFullGateCommand({ repo, ref });
+      if (dryRun) {
+        log(`[release] dry-run: would start the full gate now: gh ${gateArgs.join(' ')}`);
+        cancelRepeated(decision.repeated);
+        const deployLine = `gh ${buildDeployCommand({ ref, bump, native }).join(' ')}`;
+        log(`[release] dry-run: would wait for it and, once it passed, run ${deployLine}`);
+        return { ...decision, localPass, dispatched: false, gateArgs };
+      }
+      // The dispatch names a branch: a push that landed since the check above would be gated instead.
+      if (resolveRemoteBranchSha(gitRunner, cwd, ref) !== initialSha) continue;
+      const started = JSON.parse(ghRunner(gateArgs));
+      startedRunId = started.workflow_run_id;
+      log(`[release] started the full gate: run #${startedRunId} (${started.html_url})`);
+      cancelRepeated(decision.repeated);
+      if (!wait) {
+        log('[release] --no-wait set');
+        return { ...decision, localPass, dispatched: false, gateArgs };
+      }
+      continue;
+    }
 
     if (decision.action === 'wait') {
       if (decision.message !== lastWaitLine) {
         log(`[release] ${decision.message}`);
         lastWaitLine = decision.message;
       }
+      cancelRepeated(decision.repeated);
       if (dryRun || !wait) {
         const suffix = dryRun ? 'dry-run does not wait or dispatch' : '--no-wait set';
         log(`[release] ${suffix}`);

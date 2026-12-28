@@ -532,6 +532,11 @@ programs (`core-real` on the three systems, `relay-rust`). When either does not 
 gate: a resumed deploy, a base whose run a newer push cancelled, a deploy that published a native asset (its manifest is
 source the core compiles in), and a release commit carrying anything else but the stamp are all tested in full.
 
+Two things start a manual full gate by themselves. `daily-gate.yml` does once a day when the newest commit of `main` has not passed
+one: it starts nothing while a Deploy, a push's or a manual gate or another publishing workflow runs, cancels its gate when one
+starts, and its own run fails when the gate fails. `npm run release:patch` (`scripts/release-dispatch.mjs`) does when the push's
+run of the commit is partial, and cancels that run, whose lanes the full gate runs too.
+
 A manual run with `full_gate` of a commit that already passed the full gate adds no check: `changes` finds that run with the same
 script, names it in the summary and selects nothing. Beside a push that changed no shared input it is not a repeat: that push
 tested Linux by path, and the manual run adds macOS, Windows, every other lane and the reconciliation a release needs. To run a

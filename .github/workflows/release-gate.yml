@@ -6,7 +6,8 @@ on:
     branches: [main]
   # A push to main that changes a shared input (step `paths`, SHARED_RE) is the full gate of its commit: the core on the three
   # systems, every lane, the reconciliation. Any other push and a pull request run the core on Linux only, on the crates the
-  # change can affect. No nightly run: it tested the commit a push had tested (docs/testing.md, "Which run proves what").
+  # change can affect. A manual full gate also comes from daily-gate.yml, for a commit no full gate has passed, and from
+  # scripts/release-dispatch.mjs, when the push's run is partial (docs/testing.md, "Which run proves what").
   workflow_dispatch:
     inputs:
       full_gate:
@@ -367,6 +368,12 @@ jobs:
           # `flag`, on a push too: the format check follows its files on every event (a full run selects it in `changes.outputs`).
           RUSTFMT_RE="^(native/.*\.rs$|native/(.*/)?\.?rustfmt\.toml$|native/.*/Cargo\.toml$|native/[^/]+/Cargo\.lock$|scripts/rust-core/tree-helper/|${TOOLCHAIN}|${WORKFLOW})"
           if grep -Eq "$RUSTFMT_RE" /tmp/changed; then echo "rustfmt=true" >> "$GITHUB_OUTPUT"; else echo "rustfmt=false" >> "$GITHUB_OUTPUT"; fi
+
+      # scripts/release-dispatch.mjs reads whether this step ran (gate-proof.mjs FULL_STEP): a release starts the full gate at
+      # once when the push's run is not one.
+      - name: This run is the full gate
+        if: steps.paths.outputs.full == 'true'
+        run: echo "Every lane on every system, and the reconciliation."
 
       # Which crates of the Rust core a change can affect, and the build and test
       # legs that follow (scripts/ci/core-select.mjs, with its own test). A push
@@ -873,6 +880,12 @@ jobs:
       MIXDOG_LEG: macos/root-fast/1of1
       MIXDOG_LEG_OS: macos
     steps:
+      # As in mixdogd-build.yml.
+      - &forget-sparse-checkout
+        name: Forget an earlier job's sparse checkout (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: if [ -d .git ]; then rm -f .git/info/sparse-checkout .git/config.worktree; git config --local --unset-all core.sparseCheckout || true; fi
       # Full history, as in the Linux runtime job.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -963,6 +976,7 @@ jobs:
       MIXDOG_LEG: ${{ format('{0}/computer/1of1', startsWith(matrix.runner, 'ubuntu') && 'linux' || startsWith(matrix.runner, 'macos') && 'macos' || 'windows') }}
       MIXDOG_LEG_OS: ${{ startsWith(matrix.runner, 'ubuntu') && 'linux' || startsWith(matrix.runner, 'macos') && 'macos' || 'windows' }}
     steps:
+      - *forget-sparse-checkout
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -2047,6 +2061,7 @@ jobs:
       MIXDOG_LEG: ${{ format('{0}/spawn/1of1', startsWith(matrix.runner, 'ubuntu') && 'linux' || startsWith(matrix.runner, 'macos') && 'macos' || 'windows') }}
       MIXDOG_LEG_OS: ${{ startsWith(matrix.runner, 'ubuntu') && 'linux' || startsWith(matrix.runner, 'macos') && 'macos' || 'windows' }}
     steps:
+      - *forget-sparse-checkout
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -2550,6 +2565,7 @@ jobs:
         if: runner.environment == 'self-hosted' && runner.os != 'macOS'
         shell: bash
         run: if git rev-parse --verify --quiet 'HEAD^{commit}'; then git update-ref refs/kept/checkout HEAD; fi
+      - *forget-sparse-checkout
       # The project's own machine is not thrown away after the run: its checkout keeps the build folder (an ignored path,
       # which a clean would remove), so the build compiles what changed and not the 941 third-party packages again. The
       # check below still refuses a test target git does not track.
@@ -2905,6 +2921,7 @@ jobs:
           path: mixdogd-store
           key: mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-dev-controls-${{ needs.changes.outputs.store_key_mixdogd_dev }}
       - *name-kept-commit
+      - *forget-sparse-checkout
       # The project's own machine keeps its build folder (an ignored path, which a clean would remove) across runs, shared with
       # core-build-linux; the check below still refuses any untracked Cargo test target.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -3051,6 +3068,7 @@ jobs:
           path: mixdogd-store
           key: mixdogd-dev-${{ matrix.os }}-${{ runner.arch }}-${{ steps.store-compression.outputs.flavor }}-dev-controls-${{ needs.changes.outputs.store_key_mixdogd_dev }}
       - *name-kept-commit
+      - *forget-sparse-checkout
       # The project's own machine keeps its build folder (an ignored path, which a clean would remove) across runs, shared with
       # core-tests-windows; the check below still refuses any untracked Cargo test target.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -3225,6 +3243,7 @@ jobs:
       # The tests run against a throwaway data directory; no user backup is taken (what k1-lanes.mjs set for its children).
       MIXDOG_SKIP_USER_DATA_BACKUP: "1"
     steps:
+      - *forget-sparse-checkout
       # The project's own machine runs this leg in the checkout its build keeps (core-build's first step): a clean would
       # remove the build folder.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -3348,6 +3367,7 @@ jobs:
       GIT_COMMITTER_EMAIL: mixdog-test@example.invalid
       MIXDOG_SKIP_USER_DATA_BACKUP: "1"
     steps:
+      - *forget-sparse-checkout
       # The M4 keeps the build folder in its checkout (an ignored path, which a clean would remove).
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -3721,6 +3741,7 @@ jobs:
       MIXDOG_SKIP_USER_DATA_BACKUP: "1"
     steps:
       - *name-kept-commit
+      - *forget-sparse-checkout
       # The PC keeps the build folder in its checkout (an ignored path, which a clean would remove).
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -4277,6 +4298,7 @@ jobs:
       GIT_COMMITTER_EMAIL: mixdog-test@example.invalid
       MIXDOG_SKIP_USER_DATA_BACKUP: "1"
     steps:
+      - *forget-sparse-checkout
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -4338,6 +4360,7 @@ jobs:
         shell: bash
     steps:
       - *name-kept-commit
+      - *forget-sparse-checkout
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -4670,6 +4693,7 @@ jobs:
       # run for every target, and the smoke below runs on that build. recover-relay.yml's call follows its build of Linux x64 alone.
       SHIPPED_BUILD: ${{ inputs.gate == 'release' || (inputs.gate == 'relay-recovery' && matrix.os == 'linux') }}
     steps:
+      - *forget-sparse-checkout
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.ref || github.sha }}

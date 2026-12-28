@@ -1,16 +1,17 @@
-# Keeps the release's macOS build folders warm: after the core changes on main, the two darwin legs of mixdogd-build.yml build
-# the release's programs (same jobs, steps, profile, features and secrets) into the kept folders of the M4 runners the release
-# builds them on, so the release compiles only what its version bump changes there (run 50656277864 compiled every workspace
-# crate in 13 minutes; run 50661169444, with nothing changed, built in 2 seconds). Nothing is uploaded or shipped, and no leg
-# takes a hosted runner (`warm`).
-# The Macs belong to every gate and release first. GitHub has no priority among a runner's jobs, so the warm-up starts only
-# while the three M4 runners are idle and no run that takes them is queued or in progress, and `yield` cancels it as soon as
-# one is (a cancelled build keeps every crate it finished). Its concurrency group is its own: it never enters, replaces or
+# Keeps the release's build folders warm on the project's own machines: after the core changes on main, the two darwin legs of
+# mixdogd-build.yml and its Linux and Windows legs build the release's programs (same jobs, steps, profile, features and secrets)
+# into the kept folders of the M4 and PC runners the release builds them on, so the release compiles only what its version bump
+# changes there (run 50656277864 compiled every workspace crate in 13 minutes; run 50661169444, with nothing changed, built in 2
+# seconds). On the PC, where no warm-up ran, run 52323105099 also compiled 787 third-party crates for Windows. Nothing is
+# uploaded or shipped, and no leg takes a hosted runner (`warm`).
+# The machines belong to every gate and release first. GitHub has no priority among a runner's jobs, so a machine's warm-up
+# starts only while all its runners are idle and no run that takes them is queued or in progress, and `yield` cancels it as soon
+# as one is (a cancelled build keeps every crate it finished). Its concurrency group is its own: it never enters, replaces or
 # cancels another workflow's.
 name: mixdogd-warm
 
 on:
-  # After the gate of a push to main, so the build never waits for the Macs while that gate holds them.
+  # After the gate of a push to main, so the build never waits for the machines while that gate holds them.
   workflow_run:
     workflows: [Release Gate]
     types: [completed]
@@ -31,14 +32,16 @@ defaults:
     shell: bash
 
 env:
-  # The runs that hold or will take an M4 runner: every gate (push, pull request, dispatch, and the workflows that call it), the
-  # release (deploy.yml), and the core builds run by hand or for the Linux desktop check.
+  # The runs that hold or will take one of the runners: every gate (push, pull request, dispatch, and the workflows that call
+  # it), the release (deploy.yml), and the core builds run by hand or for the Linux desktop check. Asked by status, not of the
+  # newest runs: a run started again days later keeps its old place in the list.
   BUSY: >-
-    [.workflow_runs[] | select(.status != "completed")
+    .workflow_runs[]
     | select(.path | test("^\\.github/workflows/(release-gate|deploy|refresh-runtime-manifest|tidy-engines-mirror|recover-relay|mixdogd-build|linux-desktop-verify)\\.yml"))
-    | "\(.name) #\(.run_number) (\(.status))"] | join(", ")
-  # The project's own runners on the M4: the two the darwin legs build on (matrix.own in mixdogd-build.yml) and the gate's.
+    | "\(.name) #\(.run_number) (\(.status))"
+  # The project's own runners of each machine: those the legs build on (matrix.own in mixdogd-build.yml) and the gate's.
   M4: ^mixdog-m4-(build|build2|gate)$
+  PC: ^mixdog-pc(2|-linux|-linux2)?$
 
 jobs:
   probe:
@@ -51,7 +54,8 @@ jobs:
       actions: read
       contents: read
     outputs:
-      warm: ${{ steps.probe.outputs.warm }}
+      mac: ${{ steps.probe.outputs.mac }}
+      pc: ${{ steps.probe.outputs.pc }}
     steps:
       - id: probe
         env:
@@ -59,30 +63,39 @@ jobs:
           RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
         run: |
           repo=$GITHUB_REPOSITORY
-          busy=$(gh api "repos/$repo/actions/runs?per_page=100" --jq "$BUSY")
-          if [ -n "$busy" ]; then echo "::notice::the Macs are taken: $busy"; exit 0; fi
-          if [ -z "$RUNNER_STATUS_TOKEN" ]; then echo "::notice::no RUNNER_STATUS_TOKEN: the M4 runners cannot be read"; exit 0; fi
-          idle=$(GH_TOKEN=$RUNNER_STATUS_TOKEN gh api "repos/$repo/actions/runners?per_page=100" --jq "[.runners[] | select((.name | test(env.M4)) and .status == \"online\" and (.busy | not))] | length")
-          if [ "$idle" -ne 3 ]; then echo "::notice::$idle of the three M4 runners are online and idle"; exit 0; fi
-          # The newest run of this workflow that built both targets, and what changed since in the build's inputs.
-          last=""
-          for run in $(gh api "repos/$repo/actions/workflows/mixdogd-warm.yml/runs?status=success&per_page=20" --jq '.workflow_runs[] | "\(.id):\(.head_sha)"'); do
-            built=$(gh api "repos/$repo/actions/runs/${run%%:*}/jobs?per_page=100" --jq '[.jobs[] | select((.name | test("apple-darwin")) and .conclusion == "success")] | length')
-            if [ "$built" -eq 2 ]; then last=${run#*:}; break; fi
-          done
-          if [ -n "$last" ]; then
-            # More than 300 files, another history, or a commit the compare no longer finds reads as a change.
-            changed=$(gh api "repos/$repo/compare/$last...$GITHUB_SHA" --jq 'if (.status == "ahead" or .status == "identical") and (.files | length) < 300 then .files[] | .filename, (.previous_filename // empty) else "unknown" end') || changed=unknown
-            if ! grep -Eq '^(native/|scripts/rust-core/|rust-toolchain\.toml$|apps/desktop/build/mixdog\.ico$|\.github/workflows/mixdogd-build\.yml$|unknown$)' <<< "$changed"; then
-              echo "::notice::nothing the build reads changed since ${last:0:10}"
-              exit 0
+          # `queued` first, so a run that starts between the two reads is in the second.
+          busy=$(for status in queued in_progress; do gh api "repos/$repo/actions/runs?status=$status&per_page=100" --jq "$BUSY" || exit 1; done)
+          if [ -n "$busy" ]; then echo "::notice::the machines are taken: ${busy//$'\n'/, }"; exit 0; fi
+          if [ -z "$RUNNER_STATUS_TOKEN" ]; then echo "::notice::no RUNNER_STATUS_TOKEN: the own runners cannot be read"; exit 0; fi
+          runners=$(GH_TOKEN=$RUNNER_STATUS_TOKEN gh api "repos/$repo/actions/runners?per_page=100")
+          runs=$(gh api "repos/$repo/actions/workflows/mixdogd-warm.yml/runs?status=success&per_page=20" --jq '.workflow_runs[] | "\(.id):\(.head_sha)"')
+          # Writes `$1=true` when the machine whose runners are the $3 of $2 has the $5 legs of $4 to build; $6: what they read
+          # beside every leg's inputs.
+          machine() {
+            local idle last="" run built changed
+            idle=$(jq --arg own "$2" '[.runners[] | select((.name | test($own)) and .status == "online" and (.busy | not))] | length' <<< "$runners")
+            if [ "$idle" -ne "$3" ]; then echo "::notice::$1: $idle of the $3 runners are online and idle"; return; fi
+            # The newest run of this workflow that built all of the machine's targets, and what changed since in the build's inputs.
+            for run in $runs; do
+              built=$(gh api "repos/$repo/actions/runs/${run%%:*}/jobs?per_page=100" | jq --arg legs "$4" '[.jobs[] | select((.name | test($legs)) and .conclusion == "success")] | length')
+              if [ "$built" -eq "$5" ]; then last=${run#*:}; break; fi
+            done
+            if [ -n "$last" ]; then
+              # More than 300 files, another history, or a commit the compare no longer finds reads as a change.
+              changed=$(gh api "repos/$repo/compare/$last...$GITHUB_SHA" --jq 'if (.status == "ahead" or .status == "identical") and (.files | length) < 300 then .files[] | .filename, (.previous_filename // empty) else "unknown" end') || changed=unknown
+              if ! grep -Eq "^(native/|scripts/rust-core/|rust-toolchain\.toml$|apps/desktop/build/mixdog\.ico$|\.github/workflows/mixdogd-build\.yml$|unknown$|$6)" <<< "$changed"; then
+                echo "::notice::$1: nothing the build reads changed since ${last:0:10}"
+                return
+              fi
             fi
-          fi
-          echo "warm=true" >> "$GITHUB_OUTPUT"
+            echo "$1=true" >> "$GITHUB_OUTPUT"
+          }
+          machine mac "$M4" 3 'apple-darwin$' 2 'unknown$'
+          machine pc "$PC" 4 '(linux-gnu|windows-msvc)$' 3 'apps/desktop/scripts/linux-(build-core-old-glibc\.sh|cross-arm64\.Dockerfile)$'
 
   warm:
     needs: probe
-    if: ${{ needs.probe.outputs.warm == 'true' }}
+    if: ${{ needs.probe.outputs.mac == 'true' }}
     uses: ./.github/workflows/mixdogd-build.yml
     permissions:
       contents: read
@@ -92,18 +105,31 @@ jobs:
       platforms: macos
       warm: true
     # The same client as the release: the core's build script runs again, and every crate after it compiles, when it changes.
-    secrets:
+    secrets: &google-client
       MIXDOG_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_ID }}
       MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.MIXDOG_GOOGLE_OAUTH_CLIENT_SECRET }}
 
+  warm-pc:
+    needs: probe
+    if: ${{ needs.probe.outputs.pc == 'true' }}
+    uses: ./.github/workflows/mixdogd-build.yml
+    permissions:
+      contents: read
+    with:
+      online_runners: ",mixdog-pc-linux,mixdog-pc-linux2,mixdog-pc2,"
+      platforms: pc
+      warm: true
+    secrets: *google-client
+
   # Beside the legs from their start (the probe's check is minutes old by then) to their end: the run cancels itself the moment a
-  # run that takes an M4 runner is queued, before that run's first job reaches a Mac (each such run starts on a hosted runner:
-  # the gate's `changes`, the release's `identity`), or when the gate's M4 runner takes a job. A read that fails, or an end of
-  # this job before both legs ended, cancels too. Like cache-prune.yml#prune it runs no code of the repository: no checkout, no
-  # action, only the GitHub API through gh, and the only run it can act on is its own.
+  # run that takes one of the runners is queued, before that run's first job reaches a machine (each such run starts on a hosted
+  # runner: the gate's `changes`, the release's `identity`), or when any runner of a machine being warmed has a job that is not
+  # one of this run's legs. A read that fails, or an end of this job before every leg ended, cancels too. Like
+  # cache-prune.yml#prune it runs no code of the repository: no checkout, no action, only the GitHub API through gh, and the only
+  # run it can act on is its own.
   yield:
     needs: probe
-    if: ${{ needs.probe.outputs.warm == 'true' }}
+    if: ${{ needs.probe.outputs.mac == 'true' || needs.probe.outputs.pc == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -112,18 +138,32 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          MAC: ${{ needs.probe.outputs.mac }}
+          PC_WARMS: ${{ needs.probe.outputs.pc }}
         run: |
           repo=$GITHUB_REPOSITORY
           ended=false
           trap '[ "$ended" = true ] || gh run cancel "$GITHUB_RUN_ID" -R "$repo"' EXIT
+          want=0
+          own='^$'
+          if [ "$MAC" = true ]; then want=$((want + 2)); own+="|$M4"; fi
+          if [ "$PC_WARMS" = true ]; then want=$((want + 3)); own+="|$PC"; fi
+          before=""
           while true; do
-            busy=$(gh api "repos/$repo/actions/runs?per_page=100" --jq "$BUSY")
-            gate=$(GH_TOKEN=$RUNNER_STATUS_TOKEN gh api "repos/$repo/actions/runners?per_page=100" --jq '[.runners[] | select(.name == "mixdog-m4-gate" and .busy)] | length')
-            if [ -n "$busy" ] || [ "$gate" -ne 0 ]; then
-              echo "::notice::yielding the Macs to ${busy:-the job on mixdog-m4-gate}"
-              exit 0
-            fi
-            legs=$(gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select((.name | test("apple-darwin")) and .status == "completed")] | length')
-            if [ "$legs" -ge 2 ]; then ended=true; exit 0; fi
-            sleep 15
+            busy=$(for status in queued in_progress; do gh api "repos/$repo/actions/runs?status=$status&per_page=100" --jq "$BUSY" || exit 1; done)
+            if [ -n "$busy" ]; then echo "::notice::yielding the machines to ${busy//$'\n'/, }"; exit 0; fi
+            holding=$(GH_TOKEN=$RUNNER_STATUS_TOKEN gh api "repos/$repo/actions/runners?per_page=100" --jq '.runners[] | select(.busy) | .name')
+            jobs=$(gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100")
+            # The runners of the legs that have not ended, read after the busy ones for a leg that starts in between, and those of
+            # the round before for one that ends in between.
+            legs=$(jq -r '.jobs[] | select(.status != "completed") | .labels[]' <<< "$jobs")
+            other=$(jq -nr --arg holding "$holding" --arg own "$own" --arg legs "$legs"$'\n'"$before" \
+              '($holding | split("\n")) - ($legs | split("\n")) | map(select(. != "" and test($own))) | join(", ")')
+            if [ -n "$other" ]; then echo "::notice::yielding the machines to the job on $other"; exit 0; fi
+            before=$legs
+            ended_legs=$(jq '[.jobs[] | select((.name | test("(apple-darwin|linux-gnu|windows-msvc)$")) and .status == "completed")] | length' <<< "$jobs")
+            if [ "$ended_legs" -ge "$want" ]; then ended=true; exit 0; fi
+            # A gate and a Deploy spend their first minute on a hosted runner, so half of it is soon enough; three reads each time
+            # are 360 of the 1,000 an hour the repository's token has.
+            sleep 30
           done
