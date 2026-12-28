@@ -57,7 +57,6 @@ const NOBODY: StatsRoutes = {
   ready: true,
   connected: false,
   runs: () => false,
-  canRun: () => false,
   placeOf: () => 'unknown',
   saving: false,
   isSaving: () => false,
@@ -146,6 +145,8 @@ function StatsRoom({
 
 /** The period all others are a part of. */
 const LONGEST: StatsPeriod = 30;
+/** The period the pages that have one open on. */
+const WEEK: StatsPeriod = 7;
 
 /** The row the choices stand in. */
 export function StatsTools({
@@ -182,7 +183,7 @@ export function useStatsContent({
   onPage?(page: PageId): void;
 }) {
   const [page, setPage] = useState<PageId>(first);
-  const [period, setPeriod] = useState<StatsPeriod>(7);
+  const [period, setPeriod] = useState<StatsPeriod>(WEEK);
   const [chosenDay, setDay] = useState<string | null>(null);
   const [today, setToday] = useState<StatsFigures | null>(null);
   const [agent, setAgent] = useState('all');
@@ -207,6 +208,7 @@ export function useStatsContent({
   // The figures of today name the days there are.
   const wanted: StatsSpan[] = byDay && from !== 1 ? [1, from] : [from];
   if (isBare && from !== LONGEST) wanted.push(LONGEST);
+  if (page === 'dashboard') wanted.push(WEEK);
   const figures = useFigures(person?.api, wanted);
   const newest = figures.of(1);
   if (byDay && typeof newest === 'object' && newest !== today) setToday(newest);
@@ -296,6 +298,7 @@ export function useStatsContent({
         return (
           <DashboardPage
             view={view}
+            week={figures.of(WEEK)}
             over={typeof from === 'string'}
             onPage={goTo}
             onDiscipline={(key) => {

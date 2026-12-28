@@ -8,12 +8,14 @@ import {
   type AddonKind,
   addonsOf,
   makerMark,
+  NO_FIGURES,
   picksOf,
   planLines,
   plansOf,
   sharesOf,
   type SpeedFact,
   speedsOf,
+  statsAgents,
   type StatsFigures,
   statsModelName,
   subscriptionOf,
@@ -22,7 +24,9 @@ import {
 import { percent, points, times, whole } from './stats-format';
 import { AddonMark, speedFacts, type StatsView } from './stats-pages';
 import { Big, hinted, inked, LoadingContext, ModelMark, modelEffort, told, useStatsLayout, Word } from './stats-parts';
+import { placeholderFigures } from './stats-placeholder';
 import { worthRow } from './stats-value';
+import type { SharedFigures } from './use-shared-figures';
 
 type Target = 'picks' | 'share' | 'plans' | 'value' | 'extensions' | 'connectors';
 
@@ -50,12 +54,14 @@ function Tile({
   children: ReactNode;
 }) {
   const over = useContext(DayOverContext);
+  const loading = useContext(LoadingContext);
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the button in its head answers to the keys
     // biome-ignore lint/a11y/noStaticElementInteractions: the button in its head is what it is
     <section
       className={`pubstats-tilefield is-${name}`}
       data-empty={known ? undefined : ''}
+      data-loading={loading ? '' : undefined}
       onClick={known ? onPress : undefined}
     >
       <h3>
@@ -77,46 +83,59 @@ function Tile({
 /** The agents whose model matters most. */
 const LEADING = new Set(['lead', 'worker', 'reviewer']);
 
-/** The best model of the three leading agents, of those a connected provider runs. */
-function PicksTile({ view: { figures, agents, routes }, onPress }: { view: StatsView; onPress(): void }) {
+/** The first of the recommended models of the three leading agents, whatever day the other tiles are about: on a single day the
+ *  one who works most makes it. Out of reach, its page is where to try again. */
+function PicksTile({
+  week,
+  routes: { agents, ready },
+  onPress,
+}: {
+  week: SharedFigures | undefined;
+  routes: StatsView['routes'];
+  onPress(): void;
+}) {
   const loading = useContext(LoadingContext);
-  const best = agents.flatMap((agent) => {
-    if (!LEADING.has(agent.id)) return [];
-    const [own] = picksOf(figures, agent.id, (row) => routes.canRun(agent.id, row), 1);
-    const [row] = own ? [own] : picksOf(figures, agent.id, undefined, 1);
+  const figures = (typeof week === 'string' ? null : (week ?? placeholderFigures())) ?? NO_FIGURES;
+  const best = statsAgents(agents, figures, 'all').flatMap((agent) => {
+    const [row] = LEADING.has(agent.id) ? picksOf(figures, agent.id, undefined, 1) : [];
     return row ? [{ agent, row }] : [];
   });
   return (
-    <LoadingContext.Provider value={loading || !routes.ready}>
+    <LoadingContext.Provider value={loading || !ready || week === undefined}>
       <Tile
         name="picks"
         title={t('Statistics: Recommended')}
-        tip={t("By share of each agent's requests")}
-        known={best.length > 0}
+        tip={t("By share of each agent's requests over the last 7 days")}
+        known={best.length > 0 || week === 'offline'}
+        missing={<p className="pubstats-wait">{t('Collecting data')}</p>}
         onPress={onPress}
       >
-        <ol>
-          {best.map(({ agent, row }) => (
-            <li key={agent.id}>
-              <ModelMark maker={row.maker} model={row.model} size={44} />
-              <span>
-                <small>
-                  <span>
-                    <Word>{agent.name}</Word>
-                  </span>
-                  {row.effort && (
+        {week === 'offline' ? (
+          <p className="pubstats-wait">{t('Not connected')}</p>
+        ) : (
+          <ol>
+            {best.map(({ agent, row }) => (
+              <li key={agent.id}>
+                <ModelMark maker={row.maker} model={row.model} size={44} />
+                <span>
+                  <small>
                     <span>
-                      <Word>{modelEffort(row.effort)}</Word>
+                      <Word>{agent.name}</Word>
                     </span>
-                  )}
-                </small>
-                <b>
-                  <Word>{statsModelName(row.model)}</Word>
-                </b>
-              </span>
-            </li>
-          ))}
-        </ol>
+                    {row.effort && (
+                      <span>
+                        <Word>{modelEffort(row.effort)}</Word>
+                      </span>
+                    )}
+                  </small>
+                  <b>
+                    <Word>{statsModelName(row.model)}</Word>
+                  </b>
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
       </Tile>
     </LoadingContext.Provider>
   );
@@ -342,11 +361,14 @@ function AddonsTile({
 
 export function DashboardPage({
   view,
+  week,
   over,
   onPage,
   onDiscipline,
 }: {
   view: StatsView;
+  /** The figures the page of the recommended models opens on. */
+  week: SharedFigures | undefined;
   /** The figures are of a day that is over. */
   over: boolean;
   onPage(page: Target): void;
@@ -377,7 +399,7 @@ export function DashboardPage({
     <DayOverContext.Provider value={over}>
       <div className="pubstats-page is-full">
         <div className="pubstats-board">
-          <PicksTile view={view} onPress={() => onPage('picks')} />
+          <PicksTile week={week} routes={view.routes} onPress={() => onPage('picks')} />
           <div className="pubstats-strip is-facts">
             {first('kept', t('Best kept code'))}
             {first('taskLimit', t('Lowest limit per task'))}

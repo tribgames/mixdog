@@ -1219,6 +1219,7 @@
   "By model": "모델별",
   "By month": "월간",
   "By share of each agent's requests": "에이전트별 요청 비율 순",
+  "By share of each agent's requests over the last 7 days": "지난 7일 동안의 에이전트별 요청 비율 순",
   "By type": "종류별",
   "By week": "주간",
   "By year": "연간",

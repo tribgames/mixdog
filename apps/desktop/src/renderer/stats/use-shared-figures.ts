@@ -5,7 +5,7 @@ import { readStatsFigures, type StatsFigures, type StatsSpan } from './stats-fig
 import type { StatsApi } from './stats-routes';
 
 /** What the core answered for a period or a day: figures, none yet (`few`), or none because the server is out of reach. */
-type SharedFigures = StatsFigures | 'few' | 'offline';
+export type SharedFigures = StatsFigures | 'few' | 'offline';
 
 interface Answer {
   figures: SharedFigures;

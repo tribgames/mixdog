@@ -1219,6 +1219,7 @@
   "By model": "モデル別",
   "By month": "月別",
   "By share of each agent's requests": "エージェントごとのリクエスト割合順",
+  "By share of each agent's requests over the last 7 days": "直近7日間のエージェントごとのリクエスト割合順",
   "By type": "種類別",
   "By week": "週別",
   "By year": "年別",

@@ -103,12 +103,21 @@ test('the agents are the shipped ones the figures tell of, as the app names them
     { id: 'my-helper', label: 'My helper', custom: true, kind: 'agent' },
     { id: 'my-bot', label: 'My bot', custom: true, kind: 'bot' },
   ];
+  // Another model leads on the day itself.
+  const ofDay = { ...share, worker: { rows: [{ ...row, model: 'claude-opus-5-6', share: 100 }] } };
   const { all, texts, goTo, click } = await open(t, {
     agents,
-    answers: { 1: { figures: sharedFigures(1, { share }) }, 7: { figures: sharedFigures(7, { share }) } },
+    answers: { 1: { figures: sharedFigures(1, { share: ofDay }) }, 7: { figures: sharedFigures(7, { share }) } },
   });
   assert.deepEqual(texts('.is-picks small > span:first-child'), ['Lead', 'Builder', 'Reviewer']);
+  const recommended = texts('.is-picks b');
   await goTo('Recommended models');
+  const firstOf = (name) =>
+    all('.pubstats-picks section')
+      .find((one) => one.querySelector('h3').textContent === name)
+      .querySelector('li');
+  for (const [at, name] of ['Lead', 'Builder', 'Reviewer'].entries())
+    assert.ok(firstOf(name).textContent.includes(recommended[at]), `${name}: ${recommended[at]}`);
   assert.deepEqual(texts('.pubstats-picks h3'), ['Lead', 'Explore', 'Builder', 'Reviewer']);
   assert.deepEqual(texts('.pubstats-picks .pubstats-big'), ['100%', '84%', '16%', '60%', '20%', '15%', '100%']);
   await goTo('Performance');
@@ -184,7 +193,7 @@ test('a page about one day opens on the newest one with figures, and shows the o
   await goTo('Value');
   assert.equal(days().textContent.trim(), 'Dec 21', 'chosen for the other pages of a day as well');
   assert.ok(texts('.pubstats-worth section').length);
-  const spans = [1, 30, '2026-12-24', '2026-12-21'];
+  const spans = [1, 7, 30, '2026-12-24', '2026-12-21'];
   assert.ok(
     host.asked.every(([, span]) => spans.includes(span)),
     `${host.asked}`

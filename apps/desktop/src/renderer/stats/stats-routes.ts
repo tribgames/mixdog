@@ -159,9 +159,8 @@ export function useStatsRoutes(api: StatsApi | undefined) {
     agents: roster,
     ready,
     connected: models.length > 0 || connectedProviderEntries(providerSetup).length > 0,
-    /** Whether the app can run the model at all, and whether it can for an agent. */
+    /** Whether the app can run the model at all. */
     runs: (model: string) => usable.has(publicId(model)),
-    canRun: (agent: string, wanted: Recommended) => ready && Boolean(optionFor(wanted, optionsOf(agent), {})),
     placeOf,
     saving: saving !== '',
     isSaving: (agent: string, wanted: Recommended) => saving === keyOf(agent, wanted),

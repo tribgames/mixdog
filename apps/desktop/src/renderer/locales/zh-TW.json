@@ -1219,6 +1219,7 @@
   "By model": "依模型",
   "By month": "每月",
   "By share of each agent's requests": "按各代理的請求占比",
+  "By share of each agent's requests over the last 7 days": "按各代理近 7 天的請求占比",
   "By type": "依類型",
   "By week": "每週",
   "By year": "每年",
