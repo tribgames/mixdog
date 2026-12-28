@@ -554,6 +554,10 @@ impl House {
         self.code.begin();
         let done = self.round(now, 1).await;
         self.code.end();
+        // The days that are left have waited as long: the next look goes on with them.
+        if self.rest.load(Ordering::Relaxed) == now {
+            self.rest.store(now - PATIENCE, Ordering::Relaxed);
+        }
         done
     }
 

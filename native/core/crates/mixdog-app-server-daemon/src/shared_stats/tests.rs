@@ -874,15 +874,19 @@ async fn what_no_quiet_moment_comes_for_is_done_beside_the_tasks() {
     let reports = rig.reports();
     assert_eq!((reports.len(), code_in(&reports[1].1)), (2, [2, 2, 60_000, 4000]));
 
-    // The days before the consent are looked through for code, and then told of, one by one.
+    // The days before the consent are looked through for code, and then told of, one by one, a minute after another.
     let told = || {
         let state: Value = serde_json::from_str(rig.stored("share:ctl:state")[0].split_once('=').unwrap().1).unwrap();
         state["closed"].as_array().unwrap().len()
     };
+    rig.clock.fetch_add(10 * MINUTE, Ordering::Relaxed);
+    let mut minutes = 0;
     while told() < share::LATE_DAYS as usize {
-        rig.clock.fetch_add(10 * MINUTE, Ordering::Relaxed);
+        rig.clock.fetch_add(MINUTE, Ordering::Relaxed);
         rig.house.overdue().await.unwrap();
+        minutes += 1;
     }
+    assert!(minutes <= share::LATE_DAYS + 3, "{minutes}");
     rig.request("a").await;
     let before = rig.stored("share:ctl:state");
     rig.clock.fetch_add(HOUR + 9 * MINUTE, Ordering::Relaxed);
