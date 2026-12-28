@@ -7,7 +7,7 @@
 //! apply edits by byte range. The engine never writes: tidy takes the fix payloads and applies them
 //! through the write pipeline.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -272,8 +272,9 @@ pub fn parse_structural_jsonl(stdout: &str, exit_code: i32, stderr: &str) -> Val
     result
 }
 
-fn probe_cache() -> &'static Mutex<HashMap<PathBuf, bool>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
+/// The binaries that answered. One that did not is asked again: its start may only have been held up.
+fn probe_cache() -> &'static Mutex<HashSet<PathBuf>> {
+    static CACHE: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
     CACHE.get_or_init(Mutex::default)
 }
 
@@ -317,11 +318,13 @@ pub(crate) async fn graph_supports_scan_within(
     deadline: Option<Duration>,
     cancel: Option<&CancellationToken>,
 ) -> bool {
-    if let Some(cached) = probe_cache().lock().unwrap().get(bin) {
-        return *cached;
+    if probe_cache().lock().unwrap().contains(bin) {
+        return true;
     }
     let supported = probe_graph_langs_within(processes, bin, cwd, deadline, cancel).await.is_some();
-    probe_cache().lock().unwrap().insert(bin.to_owned(), supported);
+    if supported {
+        probe_cache().lock().unwrap().insert(bin.to_owned());
+    }
     supported
 }
 

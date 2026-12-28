@@ -197,16 +197,25 @@ mod tests {
         let (_executors, tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(2)).unwrap();
         let lane = tokens.durability_io;
         let dir = temp();
-        let (bin, args): (&str, Vec<String>) =
-            if cfg!(windows) { ("cmd.exe", vec!["/C".into(), "ping -n 60 127.0.0.1 >nul".into()]) } else { ("sh", vec!["-c".into(), "sleep 60".into()]) };
+        let (bin, args): (&str, Vec<String>) = if cfg!(windows) {
+            ("cmd.exe", vec!["/C".into(), "echo up& ping -n 60 127.0.0.1 >nul".into()])
+        } else {
+            ("sh", vec!["-c".into(), "echo up; sleep 60".into()])
+        };
         mixdog_spawn::testing::arm_kill_window();
         mixdog_spawn::testing::arm_exit_window();
         let cancel = CancellationToken::new();
+        let up = Arc::new(tokio::sync::Notify::new());
         let mut options = RunOptions::new(dir.path());
         options.cancel = Some(&cancel);
+        options.on_output = Some(Arc::new({
+            let up = Arc::clone(&up);
+            move || up.notify_one()
+        }));
         let processes = Processes::new(Arc::new(mixdog_spawn::LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default())), lane);
         let run = processes.run(bin, &args, options);
         let drive = async {
+            up.notified().await;
             cancel.cancel();
             crate::lane::on_lane(lane, mixdog_spawn::testing::wait_kill_window_entered).await.unwrap();
             a_task_runs().await;
@@ -217,6 +226,35 @@ mod tests {
         };
         let (result, ()) = tokio::join!(run, drive);
         assert!(!result.timed_out);
+    }
+    /// A start that stays in the OS ends the run at its cancel, and at the start limit without one, instead of holding it for ever.
+    /// The clock is paused: it advances once the run waits on nothing but the held start.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_the_os_holds_ends_the_run_at_the_cancel_or_the_start_limit() {
+        use futures::FutureExt;
+        use mixdog_spawn::testing as seam;
+        let (_executors, tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(2)).unwrap();
+        let dir = temp();
+        let (bin, args): (&str, Vec<String>) = if cfg!(windows) { ("cmd.exe", vec!["/C".into(), "exit 0".into()]) } else { ("true", Vec::new()) };
+        let manager = Arc::new(mixdog_spawn::LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
+        let processes = Processes::new(manager.clone(), tokens.durability_io);
+        for cancelled in [true, false] {
+            let cancel = CancellationToken::new();
+            let mut options = RunOptions::new(dir.path());
+            options.cancel = Some(&cancel);
+            seam::arm_launch_window();
+            let mut run = Box::pin(processes.run(bin, &args, options));
+            assert!(run.as_mut().now_or_never().is_none(), "the start is in flight");
+            seam::wait_launch_window_entered();
+            if cancelled {
+                cancel.cancel();
+            }
+            let result = run.await;
+            assert_eq!((result.code, result.error.contains("did not start")), (-1, !cancelled), "{result:?}");
+            seam::release_launch_window();
+        }
+        manager.shutdown().await;
+        assert!(manager.list().is_empty(), "a start nobody waits for leaves no child");
     }
     /// A lane that refuses the kill job must not lose the cancel: the kill is then issued inline,
     /// so the run returns having ended the child (a non-zero status), not hung on a child that runs out its own 60 s.
@@ -286,6 +324,9 @@ mod tests {
         use futures::FutureExt;
         use mixdog_spawn::testing as seam;
         let (_executors, tokens) = mixdog_rt::exec::boot(mixdog_rt::exec::RtConfig::for_cores(2)).unwrap();
+        // The run's timers need a runtime around them; it is never driven here.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _entered = rt.enter();
         let dir = temp();
         let (bin, args): (&str, Vec<String>) =
             if cfg!(windows) { ("cmd.exe", vec!["/C".into(), "ping -n 30 127.0.0.1 >nul".into()]) } else { ("sh", vec!["-c".into(), "sleep 30".into()]) };
@@ -364,7 +405,7 @@ impl Processes {
     /// Spawns `bin` with `args` and collects its output. A failed spawn is reported, never
     /// thrown, so one broken engine cannot abort the multiplexer. Cancelling `options.cancel`
     /// issues the manager's tree kill from the durability lane and waits for the exit event, never
-    /// blocking the runtime. A kill the lane refuses is issued inline instead, and dropping the run
+    /// blocking the runtime; a child still starting is not waited for, it is ended once it has. A kill the lane refuses is issued inline instead, and dropping the run
     /// (a runtime shutdown included) kills a child whose end was not confirmed, so neither leaves the
     /// child running.
     pub async fn run(&self, bin: &str, args: &[String], options: RunOptions<'_>) -> ProcessResult {
@@ -450,7 +491,24 @@ async fn run_process(processes: &Arc<dyn ProcessManager>, lane: DurabilityIo, bi
         time_limit: (!options.timeout.is_zero()).then_some(options.timeout),
         no_child_processes: false,
     };
-    if let Err(error) = processes.spawn(request).await {
+    let never = CancellationToken::new();
+    let cancel = options.cancel.unwrap_or(&never);
+    // The manager counts the run's limit from the started child, and a start can stay in the OS: macOS holds an exec until its
+    // policy daemon has judged the program, for ever if that daemon dies first. Leaving the wait ends the child should it start yet.
+    let started = tokio::select! {
+        biased;
+        started = processes.spawn(request) => started,
+        () = cancel.cancelled() => return ProcessResult { code: -1, ..Default::default() },
+        () = mixdog_rt::time::sleep(DEFAULT_PROCESS_TIMEOUT) => {
+            return ProcessResult {
+                code: -1,
+                error: format!("{program}: did not start within {}ms", DEFAULT_PROCESS_TIMEOUT.as_millis()),
+                error_code: "Other".into(),
+                ..Default::default()
+            };
+        }
+    };
+    if let Err(error) = started {
         return spawn_failure(error, &program);
     }
     let mut owner = KillOnDrop { processes: processes.clone(), handle: handle.clone(), settled: false };
@@ -470,8 +528,6 @@ async fn run_process(processes: &Arc<dyn ProcessManager>, lane: DurabilityIo, bi
     // ends first leaves the job to answer AlreadyExited (the handle is never reused). Only a runtime
     // shutdown cancels the task, which is why owner, not this task, guarantees the kill.
     let mut kill: Option<KillJob> = None;
-    let never = CancellationToken::new();
-    let cancel = options.cancel.unwrap_or(&never);
     loop {
         tokio::select! {
             biased;

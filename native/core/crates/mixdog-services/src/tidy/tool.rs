@@ -539,6 +539,10 @@ fn language_rows(d: &Detected) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    use mixdog_core_api::domain::common::EventSource;
+    use mixdog_core_api::domain::process::{CommandSpec, ProcessError, ProcessEvent, ProcessInfo, ProcessManager, PtySize, SpawnRequest, SpawnedProcess};
+    use mixdog_protocol::ProcessHandle;
+
     use super::super::apply::tests::Recording;
     use super::*;
     use crate::local_provider::assets::Fetched;
@@ -679,10 +683,57 @@ print(json.dumps({"summary": {"changed": 0, "unchanged": len(kept), "diagnostics
 sys.exit(0 if kept else 1)
 "#;
 
+    /// The real manager, which gives the stand-in graph's script to python. As an executable of its own it would be a new program to the
+    /// OS every time, and macOS holds the exec of one until its policy daemon has judged it: for ever, if the daemon dies first.
+    /// Each start goes to stderr itself, past the capture that a killed test loses, so a hang names the child it is at.
+    struct GraphByPython {
+        inner: Arc<dyn ProcessManager>,
+        python: PathBuf,
+        graph: PathBuf,
+    }
+
+    #[async_trait]
+    impl ProcessManager for GraphByPython {
+        async fn spawn(&self, mut request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
+            use std::io::Write;
+            if let CommandSpec::Argv { program, args } = &mut request.command
+                && Path::new(program) == self.graph
+            {
+                args.insert(0, std::mem::replace(program, self.python.to_string_lossy().into_owned()));
+            }
+            let _ = writeln!(std::io::stderr(), "{}: starting {:?}", request.handle.0, request.command);
+            let spawned = self.inner.spawn(request).await?;
+            let _ = writeln!(std::io::stderr(), "{}: started, pid {}", spawned.handle.0, spawned.pid);
+            Ok(spawned)
+        }
+        fn subscribe(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            self.inner.subscribe(handle, from_seq)
+        }
+        fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+            self.inner.subscribe_holding(handle, from_seq)
+        }
+        async fn write_stdin(&self, handle: &ProcessHandle, bytes: Vec<u8>) -> Result<(), ProcessError> {
+            self.inner.write_stdin(handle, bytes).await
+        }
+        fn close_stdin(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+            self.inner.close_stdin(handle)
+        }
+        fn resize_pty(&self, handle: &ProcessHandle, size: PtySize) -> Result<(), ProcessError> {
+            self.inner.resize_pty(handle, size)
+        }
+        fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+            self.inner.kill(handle)
+        }
+        fn list(&self) -> Vec<ProcessInfo> {
+            self.inner.list()
+        }
+    }
+
     struct Fixture {
         _scripts: tempfile::TempDir,
         data: tempfile::TempDir,
         cwd: tempfile::TempDir,
+        python: PathBuf,
         graph: PathBuf,
     }
 
@@ -703,18 +754,7 @@ sys.exit(0 if kept else 1)
         for (name, text) in [("graph.py", FAKE_GRAPH), ("shfmt.py", FAKE_SHFMT), ("biome.py", FAKE_BIOME)] {
             std::fs::write(scripts.path().join(name), text).unwrap();
         }
-        let graph = if cfg!(windows) { scripts.path().join("graph.cmd") } else { scripts.path().join("graph.sh") };
-        let script = scripts.path().join("graph.py");
-        if cfg!(windows) {
-            std::fs::write(&graph, format!("@\"{}\" \"{}\" %*\r\n", python.display(), script.display())).unwrap();
-        } else {
-            std::fs::write(&graph, format!("#!/bin/sh\nexec \"{}\" \"{}\" \"$@\"\n", python.display(), script.display())).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&graph, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-        }
+        let graph = scripts.path().join("graph.py");
         init_repository(cwd.path());
         let engine = |name: &str| json!({"command": python.to_string_lossy(), "args": [scripts.path().join(name).to_string_lossy()]});
         std::fs::create_dir_all(cwd.path().join(".mixdog")).unwrap();
@@ -728,11 +768,14 @@ sys.exit(0 if kept else 1)
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        Some(Fixture { _scripts: scripts, data, cwd, graph })
+        Some(Fixture { _scripts: scripts, data, cwd, python, graph })
     }
 
     fn graph_tool(f: &Fixture) -> TidyTool {
-        TidyTool::new(Arc::new(GraphHost { data: f.data.path().to_owned(), graph: f.graph.clone() }), Processes::for_tests()).with_probe_deadline(None)
+        let real = Processes::for_tests();
+        let manager = GraphByPython { inner: real.manager(), python: f.python.clone(), graph: f.graph.clone() };
+        let processes = Processes::new(Arc::new(manager), real.durability());
+        TidyTool::new(Arc::new(GraphHost { data: f.data.path().to_owned(), graph: f.graph.clone() }), processes).with_probe_deadline(None)
     }
 
     #[tokio::test]
