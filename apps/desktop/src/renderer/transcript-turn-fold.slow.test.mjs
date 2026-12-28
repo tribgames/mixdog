@@ -331,7 +331,8 @@ const command = (id, by, over = true) => ({
   ...(over ? {} : { startedAt: Date.now() + 600_000 }),
 });
 
-/** The line over the last turn's work as it is drawn, frame by frame from before `changes` until its words stand. */
+/** The line over the last turn's work as it is drawn, frame by frame from before `changes` until its words stand; no longer
+ *  than 800 ms each, since after a second of silence it says that the model thinks (working-line.ts SILENCE_MS). */
 async function lineThrough(page, changes) {
   return page.evaluate(async (steps) => {
     const { fixture } = window;
@@ -367,7 +368,8 @@ async function lineThrough(page, changes) {
     const frames = [look()];
     for (const step of steps) {
       fixture.set(step);
-      for (let still = 0; still < 60; ) {
+      const since = performance.now();
+      for (let still = 0; still < 60 && performance.now() - since < 800; ) {
         await fixture.frame();
         frames.push(look());
         still = JSON.stringify(frames.at(-1)) === JSON.stringify(frames.at(-2)) ? still + 1 : 0;

@@ -4057,6 +4057,7 @@
     "request initialize /clientInfo/version",
     "request memory/recall /args/period",
     "request modelProxy/run /call/request/options/hostedTools/*/userLocation/timezone",
+    "request stats/getSharedStats /input/day",
     "request thread/delete /ifIdle/lastUsedAt",
     "request thread/goal/control /args/time_limit_minutes",
     "request transfer/readRange /version",
