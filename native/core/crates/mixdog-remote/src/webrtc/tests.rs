@@ -319,15 +319,16 @@ async fn live_view_streams_vp8_that_decodes_answers_picture_loss_and_carries_inp
 
     let (live, mut events) = LiveViewConnection::spawn(loopback(), vec!["video/vp8".to_owned()], Arc::clone(&shared), tokens.media_thread).unwrap();
     let mut phone = Phone::new(true).await;
-    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<(u32, u32, bool)>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<Option<(u32, u32, bool)>>();
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<String>();
     let mut phone_input: Option<Arc<dyn DataChannel>> = None;
-    let mut keyframes_before_loss = None;
+    // Keyframes decoded since the first request for the loss; `None` before it.
+    let mut keyframes_since_loss: Option<u32> = None;
     let mut loss_answered = false;
     let mut desktop_input = Vec::new();
+    let (mut decoded_frames, mut undecodable) = (0u32, 0u32);
 
     let outcome = mixdog_rt::time::timeout(BOUND, async {
-        let mut decoded_frames = 0;
         loop {
             tokio::select! {
                 Some(event) = events.recv() => match event {
@@ -376,33 +377,49 @@ async fn live_view_streams_vp8_that_decodes_answers_picture_loss_and_carries_inp
                     assert_eq!(text, "hello phone");
                     phone_input.as_ref().unwrap().send_text("{\"type\":\"input\"}").await.unwrap();
                 },
-                Some((w, h, key)) = frames_rx.recv() => {
+                Some(frame) = frames_rx.recv() => {
+                    // The stack here drops media it reads in one batch with the handshake's last flight, so the first keyframe can
+                    // be lost: a viewer asks for one whenever a picture does not decode.
+                    let Some((w, h, key)) = frame else {
+                        undecodable += 1;
+                        request_picture_loss(&phone).await;
+                        continue;
+                    };
                     assert_eq!((w, h), (64, 48), "decoded at the source's size");
                     decoded_frames += 1;
                     if decoded_frames == 1 {
                         assert!(key, "a viewer starts on a keyframe");
                     }
+                    // A request brings at most one keyframe, and those of the undecodable pictures may still be on their way: only one
+                    // more than they can bring answers the loss.
+                    if key && let Some(since) = &mut keyframes_since_loss {
+                        *since += 1;
+                        loss_answered |= *since > undecodable;
+                    }
                     // The feedback goes over UDP, which may drop it: a viewer asks again until its keyframe comes.
                     if decoded_frames % 5 == 0 && !loss_answered {
-                        keyframes_before_loss.get_or_insert(live.track_stats().keyframes);
+                        keyframes_since_loss.get_or_insert(0);
                         request_picture_loss(&phone).await;
                     }
                     // The keyframe and the phone's input come in either order.
-                    loss_answered |= key && keyframes_before_loss.is_some_and(|before| live.track_stats().keyframes > before);
                     if loss_answered && !desktop_input.is_empty() {
                         break;
                     }
                 },
             }
         }
-        decoded_frames
     })
-    .await
-    .expect("live view scenario within bound");
-    assert!(outcome > 5);
+    .await;
+    assert!(
+        outcome.is_ok(),
+        "live view scenario within bound: decoded {decoded_frames}, undecodable {undecodable}, keyframes since the loss {keyframes_since_loss:?}, \
+         loss answered {loss_answered}, phone channel {}, desktop input {desktop_input:?}, encoder {:?}",
+        phone_input.is_some(),
+        live.track_stats()
+    );
+    assert!(decoded_frames > 5);
     assert_eq!(desktop_input, vec!["{\"type\":\"input\"}".to_owned()]);
     let after = live.track_stats();
-    assert!(after.keyframes > keyframes_before_loss.unwrap(), "picture loss produced a keyframe: {after:?}");
     assert_eq!((after.width, after.height), (64, 48));
     // The selected candidate pair is reported by the stack a moment after media flows.
     let last = std::sync::Mutex::new(String::new());
@@ -435,8 +452,8 @@ async fn request_picture_loss(phone: &Phone) {
     }
 }
 
-/// Reassembles VP8 frames from RTP and decodes them with libvpx: `(width, height, keyframe)`.
-async fn collect_frames(remote: Arc<dyn TrackRemote>, tx: mpsc::UnboundedSender<(u32, u32, bool)>) {
+/// Reassembles VP8 frames from RTP and decodes them with libvpx: `(width, height, keyframe)`, `None` for one that does not decode.
+async fn collect_frames(remote: Arc<dyn TrackRemote>, tx: mpsc::UnboundedSender<Option<(u32, u32, bool)>>) {
     let mut decoder = shiguredo_libvpx::Decoder::new(shiguredo_libvpx::DecoderConfig::new(shiguredo_libvpx::DecoderCodec::Vp8)).unwrap();
     let mut frame = Vec::new();
     let mut depacketizer = Vp8Packet::default();
@@ -450,11 +467,8 @@ async fn collect_frames(remote: Arc<dyn TrackRemote>, tx: mpsc::UnboundedSender<
             continue;
         }
         let key = frame.first().is_some_and(|b| b & 1 == 0);
-        if decoder.decode(&frame).is_ok()
-            && let Ok(Some(decoded)) = decoder.next_frame()
-        {
-            let _ = tx.send((decoded.width() as u32, decoded.height() as u32, key));
-        }
+        let decoded = decoder.decode(&frame).ok().and_then(|()| decoder.next_frame().ok().flatten());
+        let _ = tx.send(decoded.map(|decoded| (decoded.width() as u32, decoded.height() as u32, key)));
         while let Ok(Some(_)) = decoder.next_frame() {}
         frame.clear();
     }
