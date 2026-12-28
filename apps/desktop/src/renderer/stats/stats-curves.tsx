@@ -105,20 +105,6 @@ export function curved(points: ReadonlyArray<readonly [number, number]>): string
     .join('');
 }
 
-/** A line in parts, one for each level: a level lasts until the day of the next one, where the line goes straight up or down. */
-function partsOf({ days, changes = [] }: Pick<Curve, 'days' | 'changes'>): CurveDay[][] {
-  const parts: CurveDay[][] = [[]];
-  for (const day of days) {
-    const last = parts.at(-1)?.at(-1);
-    if (last && changes.some(({ ago }) => ago === day.ago)) {
-      parts.at(-1)?.push({ ago: day.ago, value: last.value });
-      parts.push([]);
-    }
-    parts.at(-1)?.push(day);
-  }
-  return parts;
-}
-
 interface Curve {
   id: string;
   name: string;
@@ -237,15 +223,11 @@ export function CurveChart({
   const x = (ago: number) => cut(left + (1 - ago / span) * (right - left));
   const y = (value: number) => cut(foot - ((value - base) / (top - base)) * (foot - 8));
   const told = (ago: number) => dated(figures, ago);
-  const on = (curve: Curve, ago: number) => {
-    const value = partsOf(curve).reduce<number | null>((found, part) => valueOn(part, ago) ?? found, null);
+  const on = ({ days }: Curve, ago: number) => {
+    const value = valueOn(days, ago);
     return value === null ? null : y(value);
   };
-  const way = (curve: Curve) =>
-    partsOf(curve)
-      .map((part) => curved(part.map(({ ago, value }) => [x(ago), y(value)] as const)))
-      .join('')
-      .replace(/(?!^)M/g, 'L');
+  const way = ({ days }: Curve) => curved(days.map(({ ago, value }) => [x(ago), y(value)] as const));
   const steps = Array.from({ length: Math.floor((top - base) / step + 0.001) + 1 }, (_, index) => base + index * step);
   const ticks = daysTold(span, right - left);
 

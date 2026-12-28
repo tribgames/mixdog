@@ -100,7 +100,7 @@ test('an amount beyond what it can be is not known', () => {
   }
 });
 
-test('a plan stays at its old level until the day its new one is reached', () => {
+test('a plan has the published figure of each day, and a change where its new level is reached', () => {
   const planOf = (...course) => {
     const value = [{ provider: 'openai', tier: 'plus', usd: 20, factor: 60, course }];
     const [{ plans }] = valuesOf(readStatsFigures(sharedFigures(30, { value })));
@@ -111,7 +111,7 @@ test('a plan stays at its old level until the day its new one is reached', () =>
   const changed = planOf(...level, 69, 88, null, 129, 130, 129, 133);
   assert.deepEqual(
     changed.days.map(({ value }) => value),
-    [...level, 69, 69, 129, 130, 129, 133]
+    [...level, 69, 88, 129, 130, 129, 133]
   );
   assert.deepEqual(
     changed.days.slice(-5).map(({ ago }) => ago),

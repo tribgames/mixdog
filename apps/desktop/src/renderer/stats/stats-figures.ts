@@ -527,24 +527,6 @@ function levelsOf(days: readonly CurveDay[]): CurveDay[] {
   return levels;
 }
 
-/** The days, those on the way to a new level as the one before them: the day a limit changed has a part of both. */
-function settled(days: readonly CurveDay[], levels: readonly CurveDay[]): CurveDay[] {
-  const found = [...days];
-  for (const [index, { ago, value }] of levels.entries()) {
-    const was = levels[index - 1]?.value;
-    if (was === undefined) continue;
-    const reached = days.findIndex((day) => day.ago === ago);
-    const isOnWay = (day: CurveDay) => {
-      const gone = (day.value - was) / (value - was);
-      return gone > 1 - REACHED && gone < REACHED;
-    };
-    const last = days.slice(0, reached).findLastIndex((day) => !isOnWay(day));
-    const stood = days[last]?.value ?? was;
-    for (const [at, day] of days.slice(last + 1, reached).entries()) found[last + 1 + at] = { ago: day.ago, value: stood };
-  }
-  return found;
-}
-
 /** The days that have a figure. */
 export const daysOf = (course: ReadonlyArray<number | null> = []): CurveDay[] =>
   course.flatMap((value, at) => (value === null ? [] : [{ ago: course.length - 1 - at, value }]));
@@ -574,10 +556,8 @@ export const latelyOf = (plan: PlanValue, since: number): PlanValue => ({
 });
 
 function planValue({ tier, usd, factor, course }: ValueRow): PlanValue {
-  const published = daysOf(course);
-  const levels = levelsOf(published);
-  const days = settled(published, levels);
-  const [first, ...changes] = levels.map(({ ago, value }) => ({ ago, factor: value }));
+  const days = daysOf(course);
+  const [first, ...changes] = levelsOf(days).map(({ ago, value }) => ({ ago, factor: value }));
   const now = changes.at(-1)?.factor;
   // The published factor is the period's median; where the limit changed within it, what it is now counts.
   return first && now !== undefined
