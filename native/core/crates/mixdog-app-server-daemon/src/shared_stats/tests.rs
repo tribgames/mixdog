@@ -866,8 +866,10 @@ fn code_in(body: &Value) -> [u64; 4] {
 async fn what_no_quiet_moment_comes_for_is_done_beside_the_tasks() {
     let rig = Rig::new("http://stats");
     rig.join_telling().await;
+    // The app ended before the days before the consent were told.
+    let (house, _ledger) = core(&rig.dir.path().join("ledger.sqlite"), rig.server.clone(), "http://stats", "", &rig.clock);
     let _work = wrote(&rig.ledger, &[("a.rs", NOON - DAY)]).await;
-    rig.house.overdue().await.unwrap();
+    house.overdue().await.unwrap();
     rig.minutes(59).await;
     assert_eq!(rig.reports().len(), 1, "joining");
     rig.minutes(1).await;
@@ -875,26 +877,38 @@ async fn what_no_quiet_moment_comes_for_is_done_beside_the_tasks() {
     assert_eq!((reports.len(), code_in(&reports[1].1)), (2, [2, 2, 60_000, 4000]));
 
     // The days before the consent are looked through for code, and then told of, one by one, a minute after another.
-    let told = || {
-        let state: Value = serde_json::from_str(rig.stored("share:ctl:state")[0].split_once('=').unwrap().1).unwrap();
-        state["closed"].as_array().unwrap().len()
-    };
     rig.clock.fetch_add(10 * MINUTE, Ordering::Relaxed);
     let mut minutes = 0;
-    while told() < share::LATE_DAYS as usize {
+    while closed_days(&rig) < share::LATE_DAYS as usize {
         rig.clock.fetch_add(MINUTE, Ordering::Relaxed);
-        rig.house.overdue().await.unwrap();
+        house.overdue().await.unwrap();
         minutes += 1;
     }
     assert!(minutes <= share::LATE_DAYS + 3, "{minutes}");
     rig.request("a").await;
     let before = rig.stored("share:ctl:state");
     rig.clock.fetch_add(HOUR + 9 * MINUTE, Ordering::Relaxed);
-    rig.house.overdue().await.unwrap();
+    house.overdue().await.unwrap();
     assert_eq!(rig.stored("share:ctl:state"), before, "a quiet moment may still come");
     rig.clock.fetch_add(MINUTE, Ordering::Relaxed);
-    rig.house.overdue().await.unwrap();
+    house.overdue().await.unwrap();
     assert_ne!(rig.stored("share:ctl:state"), before, "what agents wrote since is noted");
+}
+
+fn closed_days(rig: &Rig) -> usize {
+    let state: Value = serde_json::from_str(rig.stored("share:ctl:state")[0].split_once('=').unwrap().1).unwrap();
+    state["closed"].as_array().unwrap().len()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn all_days_before_the_consent_are_told_at_once_beside_the_tasks() {
+    let rig = Rig::new("http://stats");
+    rig.join_telling().await;
+    rig.house.overdue().await.unwrap();
+    assert_eq!(closed_days(&rig), share::LATE_DAYS as usize);
+    let before = rig.stored("share:ctl:state");
+    rig.house.overdue().await.unwrap();
+    assert_eq!(rig.stored("share:ctl:state"), before, "once");
 }
 
 #[tokio::test(flavor = "multi_thread")]

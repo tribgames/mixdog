@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -210,6 +211,8 @@ pub struct House {
     pub(super) open_rest: AtomicI64,
     /// How many tasks had ended when the first to be told of was waited for; `u64::MAX` when none is.
     ends: AtomicU64,
+    /// The person has just joined: the days before go at once, and wait for no quiet moment.
+    joined: AtomicBool,
     /// When the server last answered for a published file; the ledger has it only of an answer that changed it.
     answered: Mutex<BTreeMap<Page, i64>>,
 }
@@ -435,6 +438,7 @@ impl House {
             rest: AtomicI64::new(0),
             open_rest: AtomicI64::new(0),
             ends: AtomicU64::new(u64::MAX),
+            joined: AtomicBool::new(false),
             answered: Mutex::default(),
         })
     }
@@ -522,8 +526,10 @@ impl House {
             needs_idle,
         };
         let now = (self.now)();
-        // Joining ends this rest.
-        self.open_rest.store(now + AFTER_START.as_millis() as i64, Ordering::Relaxed);
+        // Joining ends these rests.
+        for rest in [&self.rest, &self.open_rest] {
+            rest.store(now + AFTER_START.as_millis() as i64, Ordering::Relaxed);
+        }
         let house = self.clone();
         let tell = move || {
             let house = house.clone();
@@ -540,19 +546,23 @@ impl House {
             let house = self.clone();
             async move { house.overdue().await }.boxed()
         };
-        let after = AFTER_START + Duration::from_millis(PATIENCE as u64);
-        schedule.register_task("shared-stats-overdue", Arc::new(overdue), options(false, after), now);
+        schedule.register_task("shared-stats-overdue", Arc::new(overdue), options(false, Duration::ZERO), now);
     }
 
-    /// What no quiet moment came for in time, beside the tasks that run and whatever starts: all of it is work in the background.
+    /// What no quiet moment came for in time, and all days before once the person has joined, beside the tasks that run and whatever
+    /// starts: all of it is work in the background.
     pub async fn overdue(&self) -> Result<(), Failed> {
         let now = (self.now)();
-        if !self.offered() || rests(&self.rest, now) || rests(&self.rest, now - PATIENCE) {
+        if !self.offered() {
+            return Ok(());
+        }
+        let joined = self.joined.swap(false, Ordering::Relaxed);
+        if !joined && (rests(&self.rest, now) || rests(&self.rest, now - PATIENCE)) {
             return Ok(());
         }
         self.rest.store(now + RETRY, Ordering::Relaxed);
         self.code.begin();
-        let done = self.round(now, 1).await;
+        let done = self.round(now, if joined { LATE_DAYS as usize } else { 1 }).await;
         self.code.end();
         // The days that are left have waited as long: the next look goes on with them.
         if self.rest.load(Ordering::Relaxed) == now {
@@ -588,7 +598,7 @@ impl House {
     }
 
     /// So many closed days at the `most` are told anew in it, and so many from before the consent looked through for code: beside the
-    /// tasks that run, one, which is as much work as the report of the open day.
+    /// tasks that run, but for a consent just given, one, which is as much work as the report of the open day.
     async fn round(&self, now: i64, most: usize) -> Result<(), Failed> {
         let mut control = self.control(false).await?;
         if control.state.is_none() {
@@ -657,6 +667,7 @@ impl House {
         }
         if control.retry.at <= now && control.state.as_ref().is_some_and(|state| state.earlier) {
             self.earlier().await?;
+            self.joined.store(true, Ordering::Relaxed);
             control = self.control(false).await?;
         }
         if control.retry.at <= now
@@ -682,8 +693,8 @@ impl House {
         Ok(())
     }
 
-    /// Counts what was used of the open day before the consent as if the person had taken part, once. The days before are told at
-    /// quiet moments, one by one ([`Self::tell_untold`]), so that joining is no work beside the tasks that run.
+    /// Counts what was used of the open day before the consent as if the person had taken part, once. The days before are told next,
+    /// one by one ([`Self::tell_untold`]).
     async fn earlier(&self) -> Result<(), Failed> {
         let _one = self.talking.acquire().await.expect("semaphore is never closed");
         let counted = self.count_earlier().await;
