@@ -1687,7 +1687,7 @@ fn trace_result(content: &Content) -> serde_json::Value {
     }
 }
 
-/// What a call that settled before the stop tells the host: the model-visible text; `error` only when
+/// What a call that settled before the stop tells the host: the model-visible text and the diff of its card; `error` only when
 /// the call threw (the executor's `Err`). A thrown call's text is its `message_for_model`, which already
 /// reads `Error: <message>`, so nothing is prefixed here. A tool that returned an error outcome, or a
 /// gate denial the executor returns as text (`Executed.returned`), is not a thrown call.
@@ -1701,6 +1701,7 @@ pub(crate) fn early_result(call_id: &str, result: &Executed) -> AgentMessage {
     early.tool_kind = None;
     early.message.native_tool_search.clone_from(&result.message.message.native_tool_search);
     early.tool_timing = result.message.tool_timing;
+    early.ui_diff.clone_from(&result.message.ui_diff);
     early
 }
 
