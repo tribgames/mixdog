@@ -51,9 +51,7 @@ import { ToolComputerReadinessCard } from './transcript-computer-card';
 import { usePersistedThumbnail } from './persisted-thumbnail';
 import { rememberVisualizeTabTitles, visualizeCallTabTitle } from './visualize-card-model';
 import { useToolOutcomeUnknown } from './connection-link-store';
-import { formatElapsed } from './text-format';
 import { lineCountsOf, ToolDiffCounts } from './tool-line-counts';
-import { useClock } from './use-clock';
 import { CodeDiff } from './transcript-diff';
 import { TurnChangesContext, useToolTurn } from './TurnChangesCard';
 import { requestSessionDiffTurn } from './session-diff-focus';
@@ -79,12 +77,14 @@ import { lastTitle, thoughtReader, type ThoughtPart } from './thought-text';
 import {
   callsMade,
   thoughtSummary,
+  toolItemStartedAt,
   useLiveThought,
   useModelThinks,
+  useRunningSince,
   useThoughtTitle,
 } from './working-line';
 import { forgetChosenWork } from './chosen-work';
-import { WorkStatus, WorkTitle } from './turn-work-line';
+import { useElapsed, workingTime, WorkStatus, WorkTitle } from './turn-work-line';
 import { HeightSeat, type HeightSeatProps } from './transcript-height-motion';
 import { browserPageRequestsAvailable, requestBrowserPage } from './browser-page-request';
 import { useBrowserPageIdentity } from './browser-page-identity';
@@ -359,28 +359,6 @@ function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: Tool
   );
 }
 
-/** When a tool call started (epoch ms). Transcript items carry their start as
- *  `at`; `startedAt` wins where a projection provides one. */
-function toolItemStartedAt(item: TranscriptItem): number {
-  const ready = desktopToolActivityCategory(item.name, item.args) === 'Patch' && item.inputReadyAt;
-  const value = Number(ready || item.startedAt || item.at || 0);
-  return Number.isFinite(value) && value > 0 ? value : 0;
-}
-
-/** How long work that began at `startedAt` has gone on, from 5s; '' for none (0), so the one-second tick stops with it. */
-function useElapsed(startedAt: number): string {
-  const now = useClock(startedAt > 0);
-  const elapsedMs = startedAt ? now - startedAt : 0;
-  return elapsedMs >= 5_000 ? formatElapsed(elapsedMs) : '';
-}
-
-const workingTime = (elapsed: string): ReactNode =>
-  elapsed && (
-    <span className="tool-working">
-      <span className="tool-working-elapsed">{elapsed}</span>
-    </span>
-  );
-
 /** What stands after a row's words: how long the call has run, then how it ended. */
 function ToolRowTail({ startedAt, children }: { startedAt: number; children: ReactNode }) {
   const elapsed = useElapsed(startedAt);
@@ -438,6 +416,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   const now = thinks ? title || thinkingLabel() : '';
   const label = useMemo(() => (items.length > 0 ? toolWorkSummary(items) : thoughtSummary(steps)), [items, steps]);
   const counts = useMemo(() => lineCountsOf(own), [own]);
+  const since = useRunningSince(own);
   const browserPage = useMemo(() => desktopToolActivityBrowserPage(items), [items]);
   const openedPage = useMemo(() => browserOpenedPage(items), [items]);
   // An older group on a phone holds cut outputs: read them while the reader
@@ -493,7 +472,13 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
             aria-controls={contentId}
           >
             {/* History can prepend calls without changing the row key: what those did joins the words at once. */}
-            <WorkTitle key={calls[0] && activityItemKey(calls[0], 0)} label={label} counts={counts} now={now} />
+            <WorkTitle
+              key={calls[0] && activityItemKey(calls[0], 0)}
+              label={label}
+              counts={counts}
+              now={now}
+              since={open ? 0 : since}
+            />
             <FoldedStepsHint folded={!open} scope={disclosureScope} steps={steps} />
             <span className="tool-chevron" aria-hidden="true">
               <ChevronRight size={16} />

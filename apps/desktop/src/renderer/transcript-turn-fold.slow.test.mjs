@@ -163,7 +163,13 @@ const edit = (id, by, added) => ({
   args: { file_path: `src/${id}.ts`, old_string: 'x', new_string: 'y' },
   uiDiff: `diff --git a/${id} b/${id}\n--- a/${id}\n+++ b/${id}\n@@ -1 +1,${added + 1} @@\n x\n${'+new\n'.repeat(added)}`,
 });
-const command = (id, by, over = true) => ({ ...read(id, by, over), name: 'shell', args: { command: `make ${id}` } });
+/** One that runs has just begun, whenever it is looked at: a line says how long from 5s. */
+const command = (id, by, over = true) => ({
+  ...read(id, by, over),
+  name: 'shell',
+  args: { command: `make ${id}` },
+  ...(over ? {} : { startedAt: Date.now() + 600_000 }),
+});
 
 /** The line over the last turn's work as it is drawn, frame by frame from before `changes` until its words stand. */
 async function lineThrough(page, changes) {
@@ -216,7 +222,7 @@ test('the line over the work says what its calls do while they run, and what sta
   const { page, turn } = await working(t, 'concise');
   const held = [read('r1', 1000), edit('e1', 2000, 2), command('c1', 3000, false), command('c2', 3100, false)];
   const words = (count) => `Read 1 file, edited 1 file, ran ${count} commands`;
-  const { result, completedAt, uiDiff, ...editing } = held[1];
+  const { result, completedAt, startedAt, uiDiff, ...editing } = held[1];
   await page.evaluate(
     (next) => window.fixture.set({ items: next, busy: true }),
     turn(held[0], editing, ...held.slice(2))
@@ -302,6 +308,10 @@ test('what the turn does after its words takes the place of what it did before t
   await page.evaluate(() => window.fixture.settle());
   const on = await lineThrough(page, [{ items: turn(made, words, command('c1', 6000, false)), liveItem: null }]);
   assert.deepEqual([on.frames[0], on.frames.at(-1)].map(says), ['Edited 1 file+2', 'Ran 1 command']);
+  const slow = { ...command('c1', 6000, false), startedAt: Date.now() - 8_000 };
+  await page.evaluate((items) => window.fixture.set({ items }), turn(made, words, slow));
+  const time = await page.waitForSelector('.turn-work .tool-working-elapsed', { timeout: 5_000 });
+  assert.match(await time.evaluate((node) => node.textContent), /^\d+s$/, 'one that goes on says how long, until it ends');
   const later = [made, words, command('c1', 6000), edit('e2', 7000, 3)];
   const more = await lineThrough(page, [{ items: turn(...later) }]);
   assert.equal(says(more.frames.at(-1)), 'Ran 1 command, edited 1 file+3');

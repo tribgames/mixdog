@@ -22,7 +22,7 @@ import {
   desktopToolComputerReadinessNotice,
   toolWorkSummary,
 } from './transcript-tool-core';
-import { flattenedToolActivityItems, toolItemDone } from './transcript-tool-model';
+import { desktopToolActivityCategory, flattenedToolActivityItems, toolItemDone } from './transcript-tool-model';
 
 const reportless = new WeakMap<readonly TranscriptItem[], readonly TranscriptItem[]>();
 
@@ -39,6 +39,26 @@ export function callsMade(items: readonly TranscriptItem[]): readonly Transcript
 /** The calls the turn made in `rows`. */
 export const callsIn = (rows: readonly TranscriptRowModel[]): readonly TranscriptItem[] =>
   rows.flatMap((row) => (row._tag === 'ToolActivity' ? callsMade(row.items) : []));
+
+/** When a tool call started (epoch ms). Transcript items carry their start as
+ *  `at`; `startedAt` wins where a projection provides one. */
+export function toolItemStartedAt(item: TranscriptItem): number {
+  const ready = desktopToolActivityCategory(item.name, item.args) === 'Patch' && item.inputReadyAt;
+  const value = Number(ready || item.startedAt || item.at || 0);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** When the first of `calls` that still run began; 0 where none does. */
+export function useRunningSince(calls: readonly TranscriptItem[]): number {
+  const outcomeUnknown = useToolOutcomeUnknown();
+  let since = 0;
+  for (const item of calls) {
+    if (toolItemDone(item) || outcomeUnknown(item.id)) continue;
+    const start = toolItemStartedAt(item);
+    if (start && (!since || start < since)) since = start;
+  }
+  return since;
+}
 
 const thoughtWords = (): string => t('Thought (group)', { defaultValue: 'Thought' });
 
