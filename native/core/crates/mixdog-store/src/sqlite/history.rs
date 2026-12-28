@@ -451,9 +451,16 @@ impl SqliteStore {
 }
 
 impl SqliteStore {
-    /// The header members a listing reads of `session`, and its turns after the one named `after`: at most `most`, so that a long
-    /// session is read in portions. None where the index has no such session. A message the log cannot tell is `Null`.
-    pub fn turns_on_lane(&self, lane: &InLane<MaintenanceIo>, session: &str, after: &str, most: usize) -> Result<Option<SessionTurns>, DbError> {
+    /// The header members a listing reads of `session`, and its turns after the one named `after` and before `until`: at most
+    /// `most`, so that a long session is read in portions. None where the index has no such session. A message the log cannot tell
+    /// is `Null`.
+    pub fn turns_on_lane(
+        &self,
+        lane: &InLane<MaintenanceIo>,
+        session: &str,
+        (after, until): (&str, &str),
+        most: usize,
+    ) -> Result<Option<SessionTurns>, DbError> {
         let found = self.with_of(&[session], |c| {
             let header = c
                 .prepare_cached("SELECT source_fold,listed FROM sessions WHERE id=?1 AND deleted=0")?
@@ -461,7 +468,7 @@ impl SqliteStore {
                 .optional()?;
             let Some(header) = header else { return Ok(None) };
             let mut turns = c.prepare_cached(TURNS_SQL)?;
-            let turns = turns.query_map(params![session, after, most as i64], |r| {
+            let turns = turns.query_map(params![session, after, most as i64, until], |r| {
                 Ok((r.get::<_, String>(0)?, frame_at(r, 1)?, r.get::<_, i64>(5)? as usize, r.get::<_, bool>(6)?))
             })?;
             Ok(Some((header, turns.collect::<rusqlite::Result<Vec<_>>>()?)))
@@ -488,19 +495,30 @@ impl SqliteStore {
 
     /// How `turn` of `session` came to its end; none for one that did not by itself, or whose end is no record of its own.
     pub fn turn_worked_on_lane(&self, lane: &InLane<MaintenanceIo>, session: &str, turn: &str) -> Result<Option<TurnWorked>, DbError> {
-        let (began, shown) = self.with_of(&[session], |c| {
-            let began = c.prepare_cached(TURN_BEGAN_SQL)?.query_row([session, turn], |r| frame_at(r, 0)).optional()?;
-            let mut shown = c.prepare_cached(TURN_SHOWN_SQL)?;
-            let shown = shown.query_map([session, turn], |r| frame_at(r, 0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok((began, shown))
-        })?;
-        let Some((began, _)) = began else { return Ok(None) };
         let folder = self.shared.data.join("sessions").join(session);
         let mut reader = crate::log::FrameReader::default();
-        let end = shown.into_iter().find_map(|frame| Some((frame.0, body_at(&mut reader, lane, &folder, frame))).filter(|(_, row)| row["kind"] == "turndone"));
+        let mut end = None;
+        // It is among the last rows; the rest of a long turn is only read where it is not.
+        for most in [8, -1] {
+            let shown = self.with_of(&[session], |c| {
+                let mut shown = c.prepare_cached(TURN_SHOWN_SQL)?;
+                Ok(shown.query_map(params![session, turn, most], |r| frame_at(r, 0))?.collect::<rusqlite::Result<Vec<_>>>()?)
+            })?;
+            let whole = most < 0 || (shown.len() as i64) < most;
+            let of_end = |frame: (FramePos, u64)| Some((frame.0, body_at(&mut reader, lane, &folder, frame))).filter(|(_, row)| row["kind"] == "turndone");
+            end = shown.into_iter().find_map(of_end);
+            if whole || end.is_some() {
+                break;
+            }
+        }
         let Some((ended, row)) = end.filter(|(_, row)| row["status"] == "done") else { return Ok(None) };
         let (Some(at), Some(ms)) = (row["at"].as_i64(), row["elapsedMs"].as_i64()) else { return Ok(None) };
         let tools = row["toolCount"].as_u64().is_some_and(|count| count > 0);
+        if at >= WAITS_LEFT_OUT_SINCE {
+            return Ok(Some(TurnWorked { at, ms: Some(ms), tools }));
+        }
+        let began = self.with_of(&[session], |c| Ok(c.prepare_cached(TURN_BEGAN_SQL)?.query_row([session, turn], |r| frame_at(r, 0)).optional()?))?;
+        let Some((began, _)) = began else { return Ok(None) };
         let (mut started, mut asked, mut waits) = (None, HashMap::new(), Vec::new());
         let read = crate::log::records_between(lane, &folder, began, ended, &[br#"{"k":"run""#, br#"{"k":"approval""#], |record| match record {
             Record::Run(run) if run.rid.as_str() == turn && run.phase == RunPhase::Started => started = run.at,
@@ -518,6 +536,10 @@ impl SqliteStore {
         Ok(Some(TurnWorked { at, ms: without_waits.then_some(ms), tools }))
     }
 }
+
+/// The release of 1.5.8 (2026-12-20T17:53:57Z), from which on an end leaves out the waits on the person. What was asked in a turn
+/// that ended before tells whether they are in.
+const WAITS_LEFT_OUT_SINCE: i64 = 1_797_789_237_000;
 
 /// The time an end leaves out as waits and that between the records of the questions are this far apart at the most.
 const WAITS_APART_MS: i64 = 1000;
@@ -541,18 +563,17 @@ const TURN_BEGAN_SQL: &str = "SELECT ordinal, file_no, frame_offset, frame_len F
 const TURN_ANSWERS_SQL: &str = "SELECT ordinal, file_no, frame_offset, frame_len FROM history INDEXED BY history_turn
      WHERE session = ?1 AND turn = ?2 AND model = 1 AND json_extract(facets, '$.role') = 'assistant' ORDER BY ordinal";
 
-/// The rows of the completed turn `?2` that are no messages, the last first: its end is one of them.
+/// The last `?3` rows of the completed turn `?2` that are no messages, the last first: its end is one of them.
 const TURN_SHOWN_SQL: &str = "SELECT h.ordinal, h.file_no, h.frame_offset, h.frame_len FROM turns t
      CROSS JOIN history h ON h.session = t.session AND h.ordinal > t.started_ordinal AND h.ordinal < t.end_ordinal
-     WHERE t.session = ?1 AND t.rid = ?2 AND t.phase = 'completed' AND h.turn = ?2 AND h.form = 1 ORDER BY h.ordinal DESC";
+     WHERE t.session = ?1 AND t.rid = ?2 AND t.phase = 'completed' AND h.turn = ?2 AND h.form = 1 ORDER BY h.ordinal DESC LIMIT ?3";
 
 /// What [`SqliteStore::turn_worked_on_lane`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurnWorked {
     /// When it ended.
     pub at: i64,
-    /// How long it was at work without its waits on the person. None where its end counts them in, as those stored before 1.5.8 do:
-    /// what was asked in the turn, and when it was answered, tells.
+    /// How long it was at work without its waits on the person. None where its end counts them in, as those stored before 1.5.8 do.
     pub ms: Option<i64>,
     /// A tool ran in it.
     pub tools: bool,
@@ -579,7 +600,7 @@ const TURNS_SQL: &str = "SELECT t.turn,
         COALESCE(a.ordinal, h.ordinal), COALESCE(a.file_no, h.file_no), COALESCE(a.frame_offset, h.frame_offset), COALESCE(a.frame_len, h.frame_len),
         t.answers, EXISTS (SELECT 1 FROM turns r WHERE r.session = ?1 AND r.rid = t.turn AND r.phase = 'completed')
      FROM (SELECT turn, min(ordinal) AS ordinal, count(*) FILTER (WHERE json_extract(facets, '$.role') = 'assistant') AS answers
-        FROM history WHERE session = ?1 AND model = 1 AND turn > ?2 GROUP BY turn ORDER BY turn LIMIT ?3) t
+        FROM history WHERE session = ?1 AND model = 1 AND turn > ?2 AND turn < ?4 GROUP BY turn ORDER BY turn LIMIT ?3) t
      CROSS JOIN history h ON h.session = ?1 AND h.ordinal = t.ordinal
      LEFT JOIN amends a ON a.session = ?1 AND a.ordinal =
         (SELECT max(ordinal) FROM amends WHERE session = ?1 AND target_ordinal = h.ordinal)

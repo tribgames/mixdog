@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 
 use mixdog_ledger::share::Counted;
+use mixdog_ledger::share::DAY_MS;
 use mixdog_ledger::share::Spent;
 use mixdog_ledger::share::Standing;
 use mixdog_ledger::share::Tasks;
@@ -164,10 +165,12 @@ struct End {
 }
 
 /// What a task came to; a figure is none where one of its requests has none, and its worth where one ran at a paid speed.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Task {
     /// None for a task that went on with another model: it is neither's.
     key: Option<Key>,
+    /// Its requests of the day, while it has a key.
+    requests: u32,
     /// Without its time.
     spent: Spent,
     /// Its turns, those the app went on with it in included, each with the time it had taken by its last request.
@@ -176,8 +179,21 @@ struct Task {
 
 impl Task {
     fn of(key: Option<Key>, spent: Spent) -> Self {
-        Self { key, spent, turns: BTreeMap::new() }
+        Self { key, requests: 0, spent, turns: BTreeMap::new() }
     }
+
+    /// With what it had taken `before` this day.
+    fn after(self, before: &Self) -> Self {
+        let spent = Spent { usd: sum(self.spent.usd, before.spent.usd), tokens: sum(self.spent.tokens, before.spent.tokens), ..self.spent };
+        let turns = before.turns.clone().into_iter().chain(self.turns).collect();
+        Self { key: self.key.filter(|key| before.key == Some(*key)), requests: self.requests, spent, turns }
+    }
+}
+
+/// When a turn began, which its name holds.
+pub(super) fn began_at(turn: &str) -> Option<i64> {
+    let (seconds, nanos) = uuid::Uuid::parse_str(turn).ok()?.get_timestamp()?.to_unix();
+    Some(seconds as i64 * 1000 + i64::from(nanos / 1_000_000))
 }
 
 /// The middle one, or the mean of the two in the middle, of the values above 0, which is no measurement.
@@ -283,6 +299,7 @@ impl Tally {
                 Task::of(Some(key), Spent { role, provider, model, effort, auto: row.auto, usd: Some(0.0), ms: None, tokens: Some(0.0) })
             });
             task.key.take_if(|first| *first != key);
+            task.requests += u32::from(row.request);
             task.spent.tokens = sum(task.spent.tokens, tokens);
             task.spent.usd = sum(task.spent.usd, usd);
             let so_far = task.turns.entry(own).or_default();
@@ -321,17 +338,49 @@ impl Tally {
         self.tasks.iter().find(|(_, task)| task.turns.contains_key(turn)).map(|(first, _)| first.as_str())
     }
 
+    /// The tasks at work on this day, which began at `begin`, that were at work before it already.
+    fn going_on(&self, begin: i64) -> BTreeSet<String> {
+        let at_work = self.tasks.iter().filter(|(turn, task)| task.turns.contains_key(*turn)).map(|(turn, _)| turn);
+        at_work.chain(self.ended.keys()).filter(|turn| began_at(turn).is_some_and(|at| at < begin)).cloned().collect()
+    }
+
+    /// Whether [`Self::go_on`] is to be told of the day before.
+    pub fn goes_on(&self, begin: i64) -> bool {
+        !self.going_on(begin).is_empty()
+    }
+
+    /// Adds what the tasks that were at work already as this day began, at `begin`, had taken on the day `before`: a task is one of
+    /// the day the turn it began with ends on. One of which not all is known is none.
+    pub fn go_on(&mut self, before: &Self, begin: i64) {
+        for turn in self.going_on(begin) {
+            let whole = began_at(&turn).is_some_and(|at| at >= begin - DAY_MS);
+            match (self.tasks.remove(&turn), before.tasks.get(&turn).filter(|_| whole)) {
+                (Some(task), Some(before)) => drop(self.tasks.insert(turn, task.after(before))),
+                (None, Some(before)) => drop(self.tasks.insert(turn, Task { requests: 0, ..before.clone() })),
+                (Some(task), None) => drop(self.tasks.insert(turn, Task { key: None, ..task })),
+                (None, None) => {}
+            }
+        }
+    }
+
     /// `setup` is none on a day without use.
-    pub fn report(self, setup: Option<&Setup>, mut plans: Vec<PlanRow>, code: Vec<CodeRow>) -> Report {
+    pub fn report(mut self, setup: Option<&Setup>, mut plans: Vec<PlanRow>, code: Vec<CodeRow>) -> Report {
         // Accounts in another order are the same report.
         let order = |plan: &PlanRow| (plan.provider, plan.tier, plan.week_pct);
         plans.sort_by(|a, b| order(a).cmp(&order(b)).then_with(|| a.usd_per_pct.unwrap_or(0.0).total_cmp(&b.usd_per_pct.unwrap_or(0.0))));
         let mut tasks: HashMap<Key, Vec<(Spent, Option<f64>)>> = HashMap::new();
         for (turn, task) in self.tasks {
+            let Some(key) = task.key else { continue };
             let ends: Vec<Option<&End>> = task.turns.keys().map(|turn| self.ended.get(turn)).collect();
-            // One that began on another day is that day's, and talk without a tool is no work.
-            let counts = task.turns.contains_key(&turn) && ends.iter().flatten().any(|end| end.tools);
-            if let Some(key) = task.key.filter(|_| counts) {
+            let worked = ends.iter().flatten().any(|end| end.tools);
+            if !worked && ends.iter().all(Option::is_some) {
+                // Talk without a tool is no work.
+                if let Some(tally) = self.models.get_mut(&key) {
+                    tally.requests -= task.requests;
+                }
+            }
+            // One that began on another day is that day's.
+            if worked && task.turns.contains_key(&turn) {
                 tasks.entry(key).or_default().push((task.spent, ends.into_iter().map(|end| end?.ms).sum()));
             }
         }

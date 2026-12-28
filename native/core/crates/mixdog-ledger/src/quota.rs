@@ -216,9 +216,11 @@ pub const LAST_READINGS_SQL: &str = "SELECT ts,seen_until FROM quota_samples WHE
 /// Every reading of one window, oldest first.
 pub const WINDOW_ROWS_SQL: &str = "SELECT ts,seen_until,used_pct,reset_at,rolling FROM quota_samples WHERE provider=?1 AND account=?2 AND label=?3 ORDER BY ts";
 
-/// The reading of a limit that held at `at`: when it was last confirmed by then, and the percent used.
-pub fn quota_reading_at(conn: &Connection, provider: &str, account: &str, label: &str, at: i64) -> Result<Option<(i64, f64)>> {
-    let last = "SELECT seen_until,used_pct FROM quota_samples WHERE provider=?1 AND account=?2 AND label=?3 AND ts<=?4 ORDER BY ts DESC LIMIT 1";
+/// The last reading of a limit by `at`: when it was last confirmed by then, and the percent used, none where its window had been
+/// reset by then.
+pub fn quota_reading_at(conn: &Connection, provider: &str, account: &str, label: &str, at: i64) -> Result<Option<(i64, Option<f64>)>> {
+    let last = "SELECT seen_until,CASE WHEN reset_at<=?4 AND seen_until<reset_at THEN NULL ELSE used_pct END FROM quota_samples
+         WHERE provider=?1 AND account=?2 AND label=?3 AND ts<=?4 ORDER BY ts DESC LIMIT 1";
     let reading = conn.prepare_cached(last)?.query_row(params![provider, account, label, at], |r| Ok((r.get::<_, i64>(0)?.min(at), r.get(1)?)));
     Ok(reading.optional()?)
 }

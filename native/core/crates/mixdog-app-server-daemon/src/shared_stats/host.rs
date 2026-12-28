@@ -50,6 +50,7 @@ use super::house::Turn;
 use super::report::AccountPlan;
 use super::report::PlanRow;
 use super::report::Setup;
+use super::report::began_at;
 use crate::compose_domains::EnvReader;
 
 /// A reading of a limit older than this says nothing of the day.
@@ -162,10 +163,10 @@ pub(super) fn each_once(accounts: Vec<Connected>) -> Vec<Connected> {
 
 /// How far a weekly limit was used up at `at` by its last `reading`, and what a percent of it was `worth`: both of a limit read
 /// lately alone, as the last window of a subscription may be months old.
-pub(super) fn week_at(at: i64, reading: Option<(i64, f64)>, worth: Option<f64>) -> (Option<u32>, Option<f64>) {
+pub(super) fn week_at(at: i64, reading: Option<(i64, Option<f64>)>, worth: Option<f64>) -> (Option<u32>, Option<f64>) {
     let Some((_, used)) = reading.filter(|(seen, _)| at - seen < READING_MS) else { return (None, None) };
     let worth = worth.map(|usd| (usd * 1000.0).round() / 1000.0).filter(|usd| (0.001..=1000.0).contains(usd));
-    ((0.0..=100.0).contains(&used).then(|| used.round() as u32), worth)
+    (used.filter(|used| (0.0..=100.0).contains(used)).map(|used| used.round() as u32), worth)
 }
 
 /// When the model's message was done, and the provider and model it is from.
@@ -340,15 +341,16 @@ impl Sessions {
     }
 
     pub(super) async fn past(&self, session: &str, since: i64, mut made: Made) -> Option<Past> {
-        let mut after = uuid::Builder::from_unix_timestamp_millis(since.max(0) as u64, &[0; 10]).into_uuid().to_string();
+        let first_at = |at: i64| uuid::Builder::from_unix_timestamp_millis(at.max(0) as u64, &[0; 10]).into_uuid().to_string();
+        let (mut after, until) = (first_at(since), first_at(made.until + 1));
         // The last turn somebody asked for.
         let mut asked: Option<String> = None;
         let mut past: Option<Past> = None;
         let mut settled = None;
         let mut answers = Vec::new();
         loop {
-            let (sessions, id, from) = (self.store.clone(), session.to_owned(), after.clone());
-            let read = move |lane: &InLane<MaintenanceIo>| sessions.turns_on_lane(lane, &id, &from, PORTION);
+            let (sessions, id, from, until) = (self.store.clone(), session.to_owned(), after.clone(), until.clone());
+            let read = move |lane: &InLane<MaintenanceIo>| sessions.turns_on_lane(lane, &id, (&from, &until), PORTION);
             let found = self.lane.submit(&CancellationToken::new(), read).ok()?.await.ok()?.ok()??;
             if past.is_none() {
                 let role = role_of(&found.header)?;
@@ -358,18 +360,11 @@ impl Sessions {
                 settled = keeps.then(|| (of("provider").to_owned(), model_key(of("model")), of("effort").to_owned()));
                 past = Some(Past { role, source: of("sourceType").to_owned(), turns: Vec::new(), others: Vec::new() });
             }
-            let mut more = found.turns.len() == PORTION;
+            let more = found.turns.len() == PORTION;
             after = found.turns.last().map(|kept| kept.turn.clone()).unwrap_or_default();
             let past = past.as_mut()?;
             for kept in found.turns {
-                // The name of a turn holds the time it was made.
-                let Some(at) = uuid::Uuid::parse_str(&kept.turn).ok().and_then(|turn| turn.get_timestamp()) else { continue };
-                let (seconds, nanos) = at.to_unix();
-                let at = seconds as i64 * 1000 + i64::from(nanos / 1_000_000);
-                if at > made.until {
-                    more = false;
-                    break;
-                }
+                let Some(at) = began_at(&kept.turn) else { continue };
                 let of = continues_work(&kept.input).then(|| asked.clone().unwrap_or_else(|| kept.turn.clone()));
                 if of.is_none() {
                     asked = Some(kept.turn.clone());

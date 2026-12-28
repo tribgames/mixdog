@@ -254,16 +254,17 @@ async fn the_turns_of_a_session_are_read_in_portions() {
         of("d", "t4"),
     ];
     let (_w, _) = env.commit(w, rows).await;
-    let turns = async |after: &'static str| {
+    let turns = async |span: (&'static str, &'static str)| {
         let store = env.store.clone();
-        let read = move |lane: &InLane<mixdog_rt::MaintenanceIo>| store.turns_on_lane(lane, "s1", after, 2).unwrap().unwrap();
+        let read = move |lane: &InLane<mixdog_rt::MaintenanceIo>| store.turns_on_lane(lane, "s1", span, 2).unwrap().unwrap();
         let found = tokens().maintenance_io.submit(&CancellationToken::new(), read).unwrap().await.unwrap();
         assert_eq!((&found.header["owner"], &found.header["effort"], &found.header["sourceName"]), (&json!("cli"), &json!("high"), &json!("agent:x")));
         let turns = found.turns.into_iter();
         turns.map(|kept| format!("{} {} {} {}", kept.turn, kept.input["content"], kept.answers, kept.completed)).collect::<Vec<_>>()
     };
-    assert_eq!(turns("t1").await, [r#"t2 "b" 2 true"#, r#"t3 "c!" 0 false"#]);
-    assert_eq!(turns("t3").await, [r#"t4 "d" 0 false"#]);
+    assert_eq!(turns(("t1", "t5")).await, [r#"t2 "b" 2 true"#, r#"t3 "c!" 0 false"#]);
+    assert_eq!(turns(("t3", "t5")).await, [r#"t4 "d" 0 false"#]);
+    assert_eq!(turns(("t1", "t3")).await, [r#"t2 "b" 2 true"#]);
     let store = env.store.clone();
     let read = move |lane: &InLane<mixdog_rt::MaintenanceIo>| {
         let mut answers = store.answers_on_lane(lane, "s1", "t2").unwrap();

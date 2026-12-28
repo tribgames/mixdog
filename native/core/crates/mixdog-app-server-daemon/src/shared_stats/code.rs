@@ -350,11 +350,9 @@ impl Code {
             if self.stopped() {
                 break;
             }
-            for record in store.load_turn_change_records_since(session, from as f64).await {
+            for record in store.load_turn_change_records_between(session, from as f64, to as f64).await {
                 let at = record.get("createdAt").and_then(Value::as_f64).unwrap_or_default() as i64;
-                if at < to {
-                    records.push((session.to_owned(), at, record));
-                }
+                records.push((session.to_owned(), at, record));
             }
         }
         records.sort_by_key(|(_, at, _)| *at);

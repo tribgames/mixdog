@@ -1,7 +1,7 @@
 //! What the shared statistics keep in the ledger: the consent, the requests counted for the next reports and the reports waiting
 //! to be sent, the ticket for taking part again, and the last published files. What a report was made of stays for [`EXACT_DAYS`], so
 //! that an update that measures another way can make it anew ([`Basis`]); after a leaving as long ([`age`]), for joining again. The
-//! days before are then made from the ledger itself ([`untold`]).
+//! days before the consent, and those whose rows are gone, are made from the ledger itself ([`untold`]).
 //!
 //! All of it is rows of `metadata` under `share:`, so an earlier release opens the ledger as before and leaves them alone.
 //! A request is counted by one insert inside the transaction that records it, which adds nothing while there is no consent.
@@ -55,8 +55,6 @@ const CODE: &str = "share:code:";
 const SPENT: &str = "share:spent:";
 /// [`Looked`], by the day of the report it is for.
 const LOOKED: &str = "share:looked:";
-/// What earlier builds measured of the code of another day.
-const MEASURED: &str = "share:ctl:measured";
 /// [`Basis`], by day.
 const BASIS: &str = "share:day:";
 /// What an agent wrote is looked at again so many days of 24 hours later, and counts for the day that is then.
@@ -130,9 +128,6 @@ pub struct Counted {
     /// The extensions and connectors used since the request counted before it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub used: Vec<String>,
-    /// Made on a day before the consent, and read from the ledger.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub before: bool,
 }
 
 impl Counted {
@@ -241,8 +236,7 @@ pub struct Ticket {
     pub secret: String,
 }
 
-/// What a consent leaves behind: joining again goes on with the ticket, so that the server replaces what it has of a day, and with
-/// the rest, so that it says no less of it.
+/// What a consent leaves behind: joining again goes on with the ticket, so that the server replaces what it has of a day.
 #[derive(Default, Serialize, Deserialize)]
 struct Kept {
     #[serde(default)]
@@ -253,15 +247,9 @@ struct Kept {
     /// the days before a consent.
     #[serde(default)]
     closed: BTreeSet<i64>,
-    /// [`State::measure`]
-    #[serde(default)]
-    measure: u32,
-    /// [`State::noted`]; none in what an earlier build left.
+    /// [`State::noted`]; none before the first consent.
     #[serde(default)]
     noted: Option<i64>,
-    /// [`State::told`]
-    #[serde(default)]
-    told: Option<Told>,
 }
 
 /// The consent; it is there exactly while the person takes part.
@@ -287,20 +275,12 @@ pub struct State {
     /// The last report the server took of a day that was not over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<Told>,
-    /// [`State::told`] of the consent before this one, until the days before are told.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub before: Option<Told>,
-    /// What was used before the consent, or told under a ticket that was lost, is still to be told ([`earlier`]). No day is closed
-    /// until then.
+    /// What was used on the open day before the consent is still to be counted ([`begin`]). No day is closed until then.
     #[serde(default)]
     pub earlier: bool,
-    /// The last days whose closed report was handed to the network under the ticket, or needed none. None in a consent an earlier
-    /// build began ([`closed_days`]).
+    /// The last days whose closed report was handed to the network under the ticket, or needed none.
     #[serde(default)]
-    pub closed: Option<BTreeSet<i64>>,
-    /// The way of measuring by which the server was told of those of them that nothing counted is kept of ([`untold`]).
-    #[serde(default)]
-    pub measure: u32,
+    pub closed: BTreeSet<i64>,
 }
 
 impl State {
@@ -347,7 +327,7 @@ pub struct Told {
 pub struct Sealed {
     pub body: String,
     pub due: i64,
-    /// Given by [`seal`]; 0 in one an earlier build closed.
+    /// Given as it is kept.
     #[serde(default)]
     pub revision: u64,
 }
@@ -365,11 +345,9 @@ pub struct Written {
     pub turn: String,
     /// The task was at work since.
     pub at: i64,
-    /// The last request of the task: the lines were written by then. Absent in what an earlier build noted.
-    #[serde(default)]
+    /// The last request of the task: the lines were written by then.
     pub last: i64,
     /// How many lines the task wrote in all.
-    #[serde(default)]
     pub of: u32,
     /// The repository's common Git folder, and the branch and commit that were checked out.
     pub repo: String,
@@ -384,7 +362,7 @@ pub struct Written {
 impl Written {
     /// When it is looked at again.
     pub fn due(&self) -> i64 {
-        if self.last > 0 { self.last + KEPT_DAYS * DAY_MS } else { self.at + KEPT_DAYS * DAY_MS }
+        self.last + KEPT_DAYS * DAY_MS
     }
 }
 
@@ -572,58 +550,47 @@ pub fn bases(conn: &Connection, wanted: impl Fn(i64, &Basis) -> Result<bool>) ->
     Ok(whole)
 }
 
-/// Those of `days` whose report was made by a way of measuring before `measure`, or without code that was looked at since.
-pub fn outdated(conn: &Connection, measure: u32, days: std::ops::RangeInclusive<i64>) -> Result<BTreeMap<i64, Basis>> {
+/// Those of `days` whose report was made by a way of measuring before `measure`, or without code that was looked at since, or was
+/// told under a ticket that was lost.
+pub fn outdated(conn: &Connection, state: &State, measure: u32, days: std::ops::RangeInclusive<i64>) -> Result<BTreeMap<i64, Basis>> {
     bases(conn, |day, basis| {
-        let other = (1..measure).contains(&basis.measure);
+        let other = basis.measure > 0 && (basis.measure < measure || !is_told(conn, state, day)?);
         Ok(days.contains(&day) && (other || basis.looked != looked(conn, day)?.standing.len() as i64))
     })
 }
 
-/// The closed days the server takes and was told nothing of by the way of `measure`, that nothing counted is kept of to make their
-/// reports anew, the newest first: those from before the consent, and those whose rows are gone.
-pub fn untold(conn: &Connection, state: &State, measure: u32, now: i64) -> Result<Vec<i64>> {
+/// The closed days the server takes and was told nothing of, that nothing counted is kept of to make their reports ([`outdated`]),
+/// the newest first. One that was told by another way of measuring is none: the sessions of agents go after some days, so made
+/// anew it would say less.
+pub fn untold(conn: &Connection, state: &State, now: i64) -> Result<Vec<i64>> {
     let today = state.day_of(now);
-    let told = told_by(conn, state, measure, today)?;
+    let kept = bases(conn, |day, _| Ok(day >= today - EXACT_DAYS))?;
     let mut untold = Vec::new();
     for day in (today - LATE_DAYS..=state.sealed.min(today - 1)).rev() {
-        if !told.contains(&day) && !waits(conn, day)? {
+        if !kept.contains_key(&day) && !is_told(conn, state, day)? {
             untold.push(day);
         }
     }
     Ok(untold)
 }
 
-/// The days before `today` that are not [`untold`], but for those whose report waits.
-fn told_by(conn: &Connection, state: &State, measure: u32, today: i64) -> Result<BTreeSet<i64>> {
-    let mut told: BTreeSet<i64> = bases(conn, |day, _| Ok(day >= today - EXACT_DAYS))?.into_keys().collect();
-    if state.measure == measure {
-        told.extend(closed_days(conn, state)?);
-    }
-    Ok(told)
-}
-
 /// Keeps the `report` of one of the [`untold`] days for sending, unless another core has told of it; without one the day has
-/// nothing to tell.
-pub fn tell_untold(conn: &mut Connection, epoch: &str, measure: u32, now: i64, day: i64, report: Option<&Sealed>) -> Result<()> {
+/// nothing to tell. `false` where the consent was withdrawn.
+pub fn tell_untold(conn: &mut Connection, epoch: &str, day: i64, report: Option<&Sealed>) -> Result<bool> {
+    let mut stands = false;
     within(conn, epoch, |tx, state| {
-        let told = told_by(tx, state, measure, state.day_of(now))?;
-        if told.contains(&day) || waits(tx, day)? {
+        stands = true;
+        if is_told(tx, state, day)? {
             return Ok(());
-        }
-        let mut closed = closed_days(tx, state)?;
-        if state.measure != measure {
-            closed.retain(|day| told.contains(day));
-            state.measure = measure;
         }
         if let Some(report) = report {
             put(tx, &format!("{REPORT}{day:07}"), &Sealed { revision: next_revision(tx)?, ..report.clone() })?;
         } else {
-            closed.insert(day);
+            state.closed.insert(day);
         }
-        state.closed = Some(closed);
         Ok(())
-    })
+    })?;
+    Ok(stands)
 }
 
 fn keep_basis(conn: &Connection, state: &State, day: i64, basis: &Basis) -> Result<()> {
@@ -640,7 +607,6 @@ fn drop_outdated(conn: &Connection, state: &State, last: i64) -> Result<()> {
     for (prefix, first) in [(BASIS, last - LATE_DAYS + 1), (LOOKED, first), (CODE, first - KEPT_DAYS), (SPENT, first - KEPT_DAYS)] {
         delete_range(conn, prefix, &format!("{prefix}{first:07}"))?;
     }
-    delete(conn, MEASURED)?;
     delete_range(conn, ROW, &row_key(state.end_of(first - 1)))
 }
 
@@ -923,36 +889,19 @@ pub fn earlier(conn: &Connection, from: i64, to: i64, uncounted: bool) -> Result
     Ok((found, next))
 }
 
-/// Counts requests made before the consent, on the day it was given and the days before: time, id and row. One that is counted
-/// already is not again.
+/// Counts requests made on the open day before the consent: time, id and row. One that is counted already is not again.
 pub fn count_earlier(conn: &mut Connection, epoch: &str, rows: &[(i64, String, Counted)]) -> Result<()> {
     within(conn, epoch, |tx, state| if state.earlier { rows.iter().try_for_each(|(at, id, row)| insert(tx, *at, id, row)) } else { Ok(()) })
 }
 
-/// Keeps the reports of the `days` up to `last`, those before the open one, for sending at once, and what a later look at their
-/// code needs. That happens once.
-pub fn tell_earlier(conn: &mut Connection, epoch: &str, last: i64, days: &[(i64, Closed)]) -> Result<()> {
+/// What was used of the open day before the consent is counted. The days up to `last`, those before it, are open no more: what the
+/// server was not told of them is [`untold`].
+pub fn begin(conn: &mut Connection, epoch: &str, last: i64) -> Result<()> {
     within(conn, epoch, |tx, state| {
         if !std::mem::take(&mut state.earlier) {
             return Ok(());
         }
-        state.before = None;
-        for (day, Closed { report, tasks, basis }) in days {
-            // One that waits since the day was counted says more.
-            if !waits(tx, *day)? {
-                if let Some(report) = report {
-                    put(tx, &format!("{REPORT}{day:07}"), &Sealed { revision: next_revision(tx)?, ..report.clone() })?;
-                }
-                keep_basis(tx, state, *day, basis)?;
-            }
-            if basis.rows.is_some() {
-                renew_tasks(tx, state, *day, tasks)?;
-            } else if spent(tx, *day)?.is_empty() {
-                put_spent(tx, *day, tasks)?;
-            }
-        }
         state.sealed = state.sealed.max(last);
-        close(tx, state, last - EXACT_DAYS + 1..=last)?;
         drop_outdated(tx, state, last)
     })
 }
@@ -961,17 +910,16 @@ pub fn tell_earlier(conn: &mut Connection, epoch: &str, last: i64, days: &[(i64,
 /// that says as much. Without a report the one that was told stands.
 pub fn retell(conn: &mut Connection, epoch: &str, day: i64, Closed { report, tasks, basis }: &Closed) -> Result<()> {
     within(conn, epoch, |tx, state| {
-        let known = get::<Basis>(tx, &basis_key(day))?.filter(|known| !state.earlier && (known.measure, known.looked) < (basis.measure, basis.looked));
-        let Some(known) = known else { return Ok(()) };
+        let told = is_told(tx, state, day)?;
+        let says_more = |known: &Basis| !told || (known.measure, known.looked) < (basis.measure, basis.looked);
+        let Some(known) = get::<Basis>(tx, &basis_key(day))?.filter(|known| !state.earlier && says_more(known)) else { return Ok(()) };
         if let Some(report) = report {
             let key = format!("{REPORT}{day:07}");
             // One that waits for its time still does, where it lacks some code alone.
             let due = get::<Sealed>(tx, &key)?.filter(|_| known.measure == basis.measure).map_or(report.due, |waits| waits.due);
             put(tx, &key, &Sealed { due, revision: next_revision(tx)?, ..report.clone() })?;
             // It waits: a leaving keeps it.
-            let mut closed = closed_days(tx, state)?;
-            closed.remove(&day);
-            state.closed = Some(closed);
+            state.closed.remove(&day);
         }
         keep_basis(tx, state, day, basis)?;
         renew_tasks(tx, state, day, tasks)
@@ -1057,12 +1005,11 @@ pub fn join(conn: &mut Connection, epoch: &str, now: i64) -> Result<()> {
     if get::<State>(&tx, STATE)?.is_none() {
         delete(&tx, RETRY)?;
         let kept = match get::<Kept>(&tx, KEPT)? {
-            Some(mut kept) => {
-                outdate(&tx, &mut kept, now)?;
+            Some(kept) => {
+                outdate(&tx, &kept, now)?;
                 kept
             }
             None => {
-                delete(&tx, MEASURED)?;
                 [ROW, CODE, SPENT, LOOKED, BASIS].iter().try_for_each(|prefix| delete_all(&tx, prefix))?;
                 Kept::default()
             }
@@ -1072,10 +1019,10 @@ pub fn join(conn: &mut Connection, epoch: &str, now: i64) -> Result<()> {
         for (day, report) in control(&tx)?.reports {
             put(&tx, &format!("{REPORT}{day:07}"), &Sealed { due: report.due.min(now), revision: next_revision(&tx)?, ..report })?;
         }
-        let Kept { ticket, skew, closed, measure, noted, told } = kept;
+        let Kept { ticket, skew, closed, noted } = kept;
         let today = (now + skew).div_euclid(DAY_MS);
         // A day whose rows were summed is not open again.
-        let summed = all_bases(&tx)?.into_keys().filter(|day| *day < today).next_back();
+        let summed = all_bases(&tx)?.into_keys().rfind(|day| *day < today);
         let sealed = summed.map_or(today - 2, |day| day.max(today - 2));
         delete_range(&tx, &basis_key(sealed + 1), &after(BASIS))?;
         let state = State {
@@ -1084,13 +1031,11 @@ pub fn join(conn: &mut Connection, epoch: &str, now: i64) -> Result<()> {
             ticket,
             skew,
             noted: noted.unwrap_or(now),
-            back: Some(today - EXACT_DAYS - KEPT_DAYS),
+            back: Some(today - KEPT_DAYS),
             sealed,
             told: None,
-            before: told,
             earlier: true,
-            closed: Some(closed),
-            measure,
+            closed,
         };
         put(&tx, STATE, &state)?;
     }
@@ -1102,13 +1047,12 @@ pub fn leave(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(state) = get::<State>(&tx, STATE)? {
         count_ends(&tx, mixdog_rt::uses::take_ended())?;
-        let closed = closed_days(&tx, &state)?;
+        let State { ticket, skew, noted, closed, .. } = state;
         // One that is under way counts as told.
         for day in &closed {
             delete(&tx, &format!("{REPORT}{day:07}"))?;
         }
-        let State { ticket, skew, noted, told, before, measure, .. } = state;
-        put(&tx, KEPT, &Kept { ticket, skew, closed, measure, noted: Some(noted), told: told.or(before) })?;
+        put(&tx, KEPT, &Kept { ticket, skew, closed, noted: Some(noted) })?;
     }
     delete(&tx, STATE)?;
     delete(&tx, RETRY)?;
@@ -1119,25 +1063,20 @@ pub fn leave(conn: &mut Connection) -> Result<()> {
 pub fn age(conn: &mut Connection, now: i64) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if get::<State>(&tx, STATE)?.is_none()
-        && let Some(mut kept) = get::<Kept>(&tx, KEPT)?
+        && let Some(kept) = get::<Kept>(&tx, KEPT)?
     {
-        let told = kept.told.is_some();
-        outdate(&tx, &mut kept, now)?;
-        if told != kept.told.is_some() {
-            put(&tx, KEPT, &kept)?;
-        }
+        outdate(&tx, &kept, now)?;
     }
     Ok(tx.commit()?)
 }
 
-fn outdate(conn: &Connection, kept: &mut Kept, now: i64) -> Result<()> {
+fn outdate(conn: &Connection, kept: &Kept, now: i64) -> Result<()> {
     let today = (now + kept.skew).div_euclid(DAY_MS);
     let first = today - EXACT_DAYS;
     delete_range(conn, ROW, &row_key(first * DAY_MS - kept.skew))?;
     for (prefix, first) in [(REPORT, today - LATE_DAYS), (BASIS, today - LATE_DAYS), (CODE, first), (SPENT, first), (LOOKED, first)] {
         delete_range(conn, prefix, &format!("{prefix}{first:07}"))?;
     }
-    kept.told.take_if(|told| told.day < first);
     Ok(())
 }
 
@@ -1145,29 +1084,19 @@ fn waits(conn: &Connection, day: i64) -> Result<bool> {
     Ok(get::<Sealed>(conn, &format!("{REPORT}{day:07}"))?.is_some())
 }
 
-fn closed_days(conn: &Connection, state: &State) -> Result<BTreeSet<i64>> {
-    if let Some(closed) = &state.closed {
-        return Ok(closed.clone());
-    }
-    without_waiting(conn, state.day_of(state.since).max(state.sealed - LATE_DAYS)..=state.sealed)
-}
-
-fn without_waiting(conn: &Connection, days: std::ops::RangeInclusive<i64>) -> Result<BTreeSet<i64>> {
-    let mut without = BTreeSet::new();
-    for day in days {
-        if !waits(conn, day)? {
-            without.insert(day);
-        }
-    }
-    Ok(without)
+/// Whether the server was told of the closed `day`, or its report waits.
+fn is_told(conn: &Connection, state: &State, day: i64) -> Result<bool> {
+    Ok(state.closed.contains(&day) || waits(conn, day)?)
 }
 
 /// Notes that `days` are closed; those with a report are when it is sent ([`hand_over`]).
 fn close(conn: &Connection, state: &mut State, days: std::ops::RangeInclusive<i64>) -> Result<()> {
-    let mut closed = closed_days(conn, state)?;
-    closed.extend(without_waiting(conn, days)?);
-    closed.retain(|day| *day >= state.sealed - LATE_DAYS);
-    state.closed = Some(closed);
+    for day in days {
+        if !waits(conn, day)? {
+            state.closed.insert(day);
+        }
+    }
+    state.closed.retain(|day| *day >= state.sealed - LATE_DAYS);
     Ok(())
 }
 
@@ -1175,10 +1104,8 @@ fn close(conn: &Connection, state: &mut State, days: std::ops::RangeInclusive<i6
 /// answer; `false` where it was withdrawn.
 pub fn hand_over(conn: &mut Connection, epoch: &str, day: i64) -> Result<bool> {
     let mut stands = false;
-    within(conn, epoch, |tx, state| {
-        let mut closed = closed_days(tx, state)?;
-        closed.insert(day);
-        state.closed = Some(closed);
+    within(conn, epoch, |_, state| {
+        state.closed.insert(day);
         stands = true;
         Ok(())
     })?;
@@ -1214,7 +1141,7 @@ pub fn issued(conn: &mut Connection, ticket: Ticket, server_now: Option<i64>, no
 pub fn forgotten(conn: &mut Connection, epoch: &str, id: &str) -> Result<()> {
     within(conn, epoch, |_, state| {
         if state.ticket.take_if(|ticket| ticket.id == id).is_some() {
-            (state.told, state.earlier, state.closed) = (None, true, Some(BTreeSet::new()));
+            (state.told, state.earlier, state.closed) = (None, true, BTreeSet::new());
         }
         Ok(())
     })
@@ -1295,9 +1222,7 @@ fn set_clock(tx: &Transaction, state: &mut State, server_now: i64, now: i64) -> 
     let today = server_now.div_euclid(DAY_MS);
     if state.sealed >= today {
         state.sealed = today;
-        if let Some(closed) = &mut state.closed {
-            closed.retain(|day| *day <= today);
-        }
+        state.closed.retain(|day| *day <= today);
         delete_range(tx, &format!("{REPORT}{:07}", today + 1), &after(REPORT))?;
         let early = format!("{REPORT}{today:07}");
         if let Some(report) = get::<Sealed>(tx, &early)? {
@@ -1320,8 +1245,8 @@ fn set_clock(tx: &Transaction, state: &mut State, server_now: i64, now: i64) -> 
 /// Nothing is asked before `retry`; the closed day whose report was not taken, if it was one, waits on.
 pub fn retry(conn: &mut Connection, epoch: &str, untaken: Option<i64>, retry: Retry) -> Result<()> {
     within(conn, epoch, |tx, state| {
-        if let (Some(day), Some(closed)) = (untaken, &mut state.closed) {
-            closed.remove(&day);
+        if let Some(day) = untaken {
+            state.closed.remove(&day);
         }
         if retry == Retry::default() { delete(tx, RETRY) } else { put(tx, RETRY, &retry) }
     })
@@ -1404,7 +1329,7 @@ mod tests {
         let noon = 100 * DAY_MS + DAY_MS / 2;
         join(&mut conn, "e", noon).unwrap();
         issued(&mut conn, Ticket { id: "t".to_owned(), secret: "s".to_owned() }, None, noon).unwrap();
-        tell_earlier(&mut conn, "e", 99, &[]).unwrap();
+        begin(&mut conn, "e", 99).unwrap();
         for day in 100..=last {
             for at in [1, 2] {
                 put(&conn, &format!("{}:{at}", row_key(day * DAY_MS + at)), &Counted { turn: "turn".to_owned(), ..Counted::default() }).unwrap();
@@ -1472,7 +1397,27 @@ mod tests {
         assert_eq!(told(&conn).len(), 2);
         join(&mut conn, "f", 102 * DAY_MS).unwrap();
         assert_eq!(told(&conn)[0], (100, "measured by 4".to_owned(), 4));
-        assert_eq!(outdated(&conn, 4, 0..=200).unwrap().into_keys().collect::<Vec<_>>(), [101]);
+        let state = control(&conn).unwrap().state.unwrap();
+        assert_eq!(outdated(&conn, &state, 4, 0..=200).unwrap().into_keys().collect::<Vec<_>>(), [101]);
+    }
+
+    #[test]
+    fn the_closed_days_are_told_again_once_under_another_ticket() {
+        let mut conn = closed_up_to(101);
+        for (day, revision) in [(100, 1), (101, 2)] {
+            hand_over(&mut conn, "e", day).unwrap();
+            settled(&mut conn, "e", day, revision).unwrap();
+        }
+        let again = |conn: &Connection| outdated(conn, &control(conn).unwrap().state.unwrap(), 3, 0..=200).unwrap();
+        assert_eq!(again(&conn).len(), 0);
+        forgotten(&mut conn, "e", "t").unwrap();
+        begin(&mut conn, "e", 101).unwrap();
+        let days = again(&conn);
+        assert_eq!(days.keys().copied().collect::<Vec<_>>(), [100, 101]);
+        for (day, basis) in days {
+            retell(&mut conn, "e", day, &Closed { basis, ..closed(3) }).unwrap();
+        }
+        assert_eq!((again(&conn).len(), control(&conn).unwrap().reports.len()), (0, 2));
     }
 
     #[test]
@@ -1499,7 +1444,7 @@ mod tests {
             .unwrap();
         put_spent(&conn, 100, &Tasks::from([("a".to_owned(), Spent::default())])).unwrap();
         let state = control(&conn).unwrap().state.unwrap();
-        (92..=100).for_each(|day| note_back(&mut conn, "e", day, &[], Tasks::new()).unwrap());
+        (99..=100).for_each(|day| note_back(&mut conn, "e", day, &[], Tasks::new()).unwrap());
         assert_eq!(due(&conn, &state, at + DAY_MS - 1).unwrap(), []);
         let first = due(&conn, &state, at + DAY_MS).unwrap();
         assert_eq!(first.iter().map(|due| (due.file.turn.as_str(), due.wanted)).collect::<Vec<_>>(), [("a", true), ("nobody", false)]);

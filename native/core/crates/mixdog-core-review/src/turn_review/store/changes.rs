@@ -2292,15 +2292,15 @@ impl Store {
         .await
     }
 
-    /// The change records in a Git work tree a session has made since `from`, oldest first. A file nothing was written to since
-    /// is not read.
-    pub async fn load_turn_change_records_since(&self, session_id: &str, from: f64) -> Vec<Record> {
+    /// The change records in a Git work tree a session made from `from` up to `to`, oldest first. A file nothing was written to
+    /// since `from` is not read.
+    pub async fn load_turn_change_records_between(&self, session_id: &str, from: f64, to: f64) -> Vec<Record> {
         let written = self.disk.stat(&self.changes_path(session_id)).await;
         if !written.is_ok_and(|stamp| stamp.is_some_and(|stamp| stamp.mtime_ms >= from)) {
             return Vec::new();
         }
-        let since = move |meta: &RecordIndexMeta| meta.created_at >= from && meta.has_files && meta.kind == super::RecordKind::Git;
-        self.stream_turn_change_records_where(session_id, Vec::new, since, |records, record| records.push(record.clone())).await
+        let wanted = move |meta: &RecordIndexMeta| (from..to).contains(&meta.created_at) && meta.has_files && meta.kind == super::RecordKind::Git;
+        self.stream_turn_change_records_where(session_id, Vec::new, wanted, |records, record| records.push(record.clone())).await
     }
 
     /// Stream retained change records matching `predicate` in `createdAt`-sorted order (tie-broken by
