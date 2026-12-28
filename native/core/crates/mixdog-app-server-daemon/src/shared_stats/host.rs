@@ -256,34 +256,67 @@ impl HostFacts {
         each_once(accounts)
     }
 
-    /// How far the account's weekly limit was used up at the end of each of `days`, or is now, and what a percent of it was worth on
-    /// the day; nothing where it has no such limit.
-    async fn weeks(&self, provider: &str, account: &str, days: &[(i64, i64)]) -> Vec<(Option<u32>, Option<f64>)> {
-        let options = QuotaHistoryOptions {
-            provider: Some(provider.to_owned()),
-            account: Some(account.to_owned()),
-            window: Some("7D".to_owned()),
-            ..QuotaHistoryOptions::default()
-        };
+    /// How far the weekly limit of each of the `accounts` of a plan was used up at the end of each of `days`, or is now, and what a
+    /// percent of it was worth on the day; nothing where it has no such limit. The worth rests on all of them: an account that was
+    /// not used on a day says nothing of that day.
+    async fn weeks(&self, accounts: &[Connected], days: &[(i64, i64)]) -> Vec<Vec<(Option<u32>, Option<f64>)>> {
+        let named: Vec<(String, String)> = accounts.iter().map(|account| (account.provider.to_owned(), account.id.clone())).collect();
         let (now, spans, meters) = ((self.now)(), days.to_vec(), self.meter_providers.clone());
         let read = move |conn: &_| {
-            let own = |picked: &Selection| Some(&picked.provider) == options.provider.as_ref() && Some(&picked.account) == options.account.as_ref();
-            let picked = quota_selection(conn, &options, &BTreeMap::new())?;
-            let Some(limit) = picked.filter(|picked| picked.is_weekly() && own(picked)) else { return Ok(None) };
-            let values = quota_values_by_day(conn, std::slice::from_ref(&limit), &meters, &spans, now)?;
-            let week = |((_, end), worth): (&(i64, i64), Option<f64>)| {
-                let at = (end - 1).min(now);
-                Ok(week_at(at, quota_reading_at(conn, &limit.provider, &limit.account, &limit.label, at)?, worth))
+            let limit_of = |(provider, account): &(String, String)| {
+                let options = QuotaHistoryOptions {
+                    provider: Some(provider.clone()),
+                    account: Some(account.clone()),
+                    window: Some("7D".to_owned()),
+                    ..QuotaHistoryOptions::default()
+                };
+                let picked = quota_selection(conn, &options, &BTreeMap::new())?;
+                Ok(picked.filter(|picked| picked.is_weekly() && picked.provider == *provider && picked.account == *account))
             };
-            spans.iter().zip(values).map(week).collect::<mixdog_ledger::Result<Vec<_>>>().map(Some)
+            let limits = named.iter().map(limit_of).collect::<mixdog_ledger::Result<Vec<Option<Selection>>>>()?;
+            let known: Vec<Selection> = limits.iter().flatten().cloned().collect();
+            let values = quota_values_by_day(conn, &known, &meters, &spans, now)?;
+            let weeks_of = |limit: &Option<Selection>| {
+                let Some(limit) = limit else { return Ok(vec![(None, None); spans.len()]) };
+                let week = |((_, end), worth): (&(i64, i64), &Option<f64>)| {
+                    let at = (end - 1).min(now);
+                    Ok(week_at(at, quota_reading_at(conn, &limit.provider, &limit.account, &limit.label, at)?, *worth))
+                };
+                spans.iter().zip(&values).map(week).collect::<mixdog_ledger::Result<Vec<_>>>()
+            };
+            limits.iter().map(weeks_of).collect::<mixdog_ledger::Result<Vec<_>>>()
         };
         let weeks = async {
             let ledger = self.ledger.ledger().await.ok()?;
             ledger.writer.settle_writes().await;
             // Nobody waits for it.
-            ledger.reader.share(false, read).await.ok()?
+            ledger.reader.share(false, read).await.ok()
         };
-        weeks.await.unwrap_or_else(|| vec![(None, None); days.len()])
+        weeks.await.unwrap_or_else(|| vec![vec![(None, None); days.len()]; accounts.len()])
+    }
+
+    /// The plans of the `accounts` on each of `days`.
+    async fn plans_of(&self, accounts: Vec<Connected>, days: &[(i64, i64)]) -> Vec<Vec<AccountPlan>> {
+        let mut by_plan: Vec<Vec<Connected>> = Vec::new();
+        for account in accounts {
+            let plan = (account.subscription, account.tier);
+            let same = |of: &&mut Vec<Connected>| account.tier != catalogue::NO_TIER && (of[0].subscription, of[0].tier) == plan;
+            match by_plan.iter_mut().find(same) {
+                Some(of) => of.push(account),
+                None => by_plan.push(vec![account]),
+            }
+        }
+        let mut plans = vec![Vec::new(); days.len()];
+        for of in by_plan {
+            let weeks = self.weeks(&of, days).await;
+            for (account, weeks) in of.iter().zip(weeks) {
+                for (plans, (week_pct, usd_per_pct)) in plans.iter_mut().zip(weeks) {
+                    let row = PlanRow { provider: account.subscription, tier: account.tier, week_pct, usd_per_pct };
+                    plans.push(AccountPlan { account: account.key(), row });
+                }
+            }
+        }
+        plans
     }
 }
 
@@ -299,31 +332,22 @@ impl AppFacts for HostFacts {
     }
 
     async fn plans(&self, known: &[AccountPlan], day: (i64, i64)) -> Vec<AccountPlan> {
-        let mut plans = Vec::new();
-        for account in self.connected().await {
-            let key = account.key();
-            // A plan that cannot be read just now is the one that was.
-            let same = |tier: Id| account.tier == catalogue::NO_TIER || account.tier == tier;
-            if let Some(known) = known.iter().find(|known| known.account == key && same(known.row.tier)) {
-                plans.push(known.clone());
-                continue;
-            }
-            let (week_pct, usd_per_pct) = self.weeks(account.provider, &account.id, &[day]).await[0];
-            plans.push(AccountPlan { account: key, row: PlanRow { provider: account.subscription, tier: account.tier, week_pct, usd_per_pct } });
+        // A plan that cannot be read just now is the one that was.
+        let known = |account: &str, tier: Id| {
+            let same = |known: &&AccountPlan| known.account == account && (tier == catalogue::NO_TIER || tier == known.row.tier);
+            known.iter().find(same).cloned()
+        };
+        let accounts = self.connected().await;
+        let all: Option<Vec<AccountPlan>> = accounts.iter().map(|account| known(&account.key(), account.tier)).collect();
+        if let Some(all) = all {
+            return all;
         }
-        plans
+        let read = self.plans_of(accounts, &[day]).await.remove(0);
+        read.into_iter().map(|plan| known(&plan.account, plan.row.tier).unwrap_or(plan)).collect()
     }
 
     async fn plans_at(&self, days: &[(i64, i64)]) -> Vec<Vec<AccountPlan>> {
-        let mut plans = vec![Vec::new(); days.len()];
-        for account in self.connected().await {
-            let weeks = self.weeks(account.provider, &account.id, days).await;
-            for (plans, (week_pct, usd_per_pct)) in plans.iter_mut().zip(weeks) {
-                let row = PlanRow { provider: account.subscription, tier: account.tier, week_pct, usd_per_pct };
-                plans.push(AccountPlan { account: account.key(), row });
-            }
-        }
-        plans
+        self.plans_of(self.connected().await, days).await
     }
 
     async fn past(&self, session: &str, from: (i64, i64), made: Made) -> Option<Past> {
