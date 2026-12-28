@@ -601,19 +601,23 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock {
 /* Sessions' scroller holds the open width (09-sidebar-chrome.css: min-width
    = width − 16, plus its 8px scrollbar bleed), which pushes its content edge
    2px past the aside; the panels' scroller sits on the surface inset instead,
-   so every page's right edge (rows, controls, section "+") was 2px short. */
+   so every page's right edge (rows, controls, section "+") was 2px short.
+   It starts 1px before the boxed controls: a field's edge is drawn outside its
+   box, and the scroller cut it off. */
 html:not([data-mixdog-mobile-tabs])
   :is(.workbench-side-panel[data-side="left"], .side-panel-part)
   .sidebar.session-sidebar
   > .session-sidebar-panels {
-  min-width: calc(var(--session-sidebar-min-width, 232px) - 8px);
+  left: 7px;
+  min-width: calc(var(--session-sidebar-min-width, 232px) - 7px);
+  padding-left: 9px;
 }
 @media (min-width: 761px) {
   html:not([data-mixdog-mobile-tabs])
     :is(.workbench-side-panel[data-side="left"], .side-panel-part)
     .sidebar.session-sidebar
     > .session-sidebar-panels {
-    min-width: calc(var(--workbench-side-panel-width, var(--session-sidebar-width, 260px)) - 8px);
+    min-width: calc(var(--workbench-side-panel-width, var(--session-sidebar-width, 260px)) - 7px);
   }
 }
 /* Card rows (Projects, Workflow, Extensions): the hover fill reaches 8px past
