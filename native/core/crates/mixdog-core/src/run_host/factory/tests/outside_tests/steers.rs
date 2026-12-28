@@ -300,8 +300,9 @@ async fn outside_terminal_sending_steer_cannot_be_restored_or_deleted_while_in_f
 
     // Allow Round 2 to invoke `on_prompt_sent` and complete.
     r2_gate.notify_one();
-    until(&world, &handle, "turn 1 completes after round 2", || {
+    until(&world, &handle, "turn 1 completes after round 2 and leaves nothing queued or unacked", || {
         world.rig.feeds.frames(id.as_str()).iter().any(|(_, m, p)| m == "turn/completed" && p["turn"]["status"] == "completed")
+            && handle.queue_durable_counts() == (0, 0)
     })
     .await;
 
@@ -336,7 +337,6 @@ async fn outside_terminal_sending_steer_cannot_be_restored_or_deleted_while_in_f
         })
         .count();
     assert_eq!(steer_rows, 1, "in-flight steer must commit to transcript exactly once");
-    assert_eq!(handle.queue_durable_counts(), (0, 0), "queue must be empty after commit");
 }
 
 /// A queued entry restored after a restart:
