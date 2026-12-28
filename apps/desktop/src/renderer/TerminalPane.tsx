@@ -149,7 +149,7 @@ type TerminalView = {
   /** What another window handed over, until its screen is written here. */
   carry: TerminalCarry | null;
   /** Puts a carried scroll position and selection back once the first fit has moved the lines. */
-  settleCarry: (() => void) | null;
+  settleCarry: ReturnType<typeof placeTerminalCarry>;
 };
 const terminalViews = new Map<string, TerminalView>();
 /** Last ensured shell profile per live tab so a shell change respawns its PTY even across remounts. */
@@ -187,7 +187,7 @@ function measurePaneGrid(view: TerminalView, container: HTMLElement): { cols: nu
 
 function fitTerminalView(view: TerminalView, restore?: TerminalViewState | null): void {
   const current = restore ?? currentTerminalViewState(view);
-  const settleCarry = view.settleCarry;
+  const settleCarry = view.settleCarry?.();
   view.settleCarry = null;
   if (view.followSize) view.term.resize(view.followSize.cols, view.followSize.rows);
   else view.fit.fit();

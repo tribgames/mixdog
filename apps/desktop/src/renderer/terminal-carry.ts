@@ -49,8 +49,9 @@ function select(term: Terminal, start: Cell, end: Cell, text: string): void {
   if (term.getSelection() !== text) term.clearSelection();
 }
 
-/** Shows the drawn-again terminal where the other window did. The answer does it once more after a resize has moved the lines. */
-export function placeTerminalCarry(term: Terminal, carry: TerminalCarry): (() => void) | null {
+/** Shows the drawn-again terminal where the other window did. The answer, asked before a resize moves the lines, gives what
+ *  does it once more after it; null where the user has left the place since, by scrolling or typing. */
+export function placeTerminalCarry(term: Terminal, carry: TerminalCarry): (() => (() => void) | null) | null {
   const { top, selection } = carry;
   if (top === undefined && !selection) return null;
   const { baseY, cursorY } = term.buffer.active;
@@ -71,10 +72,21 @@ export function placeTerminalCarry(term: Terminal, carry: TerminalCarry): (() =>
       );
     }
   };
+  const forget = () => {
+    for (const marker of Object.values(marks)) marker?.dispose();
+  };
   place();
   return () => {
-    if (top === undefined) term.scrollToBottom();
-    place();
-    for (const marker of Object.values(marks)) marker?.dispose();
+    const now = term.buffer.active;
+    const placed = marks.top ? marks.top.line : now.baseY;
+    if (!marks.top?.isDisposed && now.viewportY !== placed) {
+      forget();
+      return null;
+    }
+    return () => {
+      if (top === undefined) term.scrollToBottom();
+      place();
+      forget();
+    };
   };
 }
