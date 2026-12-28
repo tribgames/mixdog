@@ -309,7 +309,9 @@ export function TranscriptList({
   /** How far the reader's scrolling under way has gone so far, either way, and when it last moved. */
   const readerScrollRef = useRef({ px: 0, at: 0 });
   /** A reader's place the list put as near as the rows allowed and still owes: its row and the offset asked for. */
-  const owedPlaceRef = useRef<{ key: unknown; index: number; top: number; find?: string } | null>(null);
+  const owedPlaceRef = useRef<{ key: unknown; index: number; top: number; find?: string; parked?: boolean } | null>(
+    null
+  );
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
@@ -383,6 +385,8 @@ export function TranscriptList({
       if (write !== null) element.scrollTop = write;
       const landed = element.scrollTop;
       domTop.current = landed;
+      // The write may be made within a commit, and its scroll be heard only a frame later.
+      if (landed !== before) queueMicrotask(() => drawBlocksNearReader(element));
       if (landed === before && !always) return landed;
       if (event && transcriptScrollDiagnosticsEnabled()) {
         logTranscriptScroll(event, { from: before, to: landed, ...fields?.(landed) });
@@ -687,7 +691,7 @@ export function TranscriptList({
         followingRef.current && !heldEndRef.current
           ? !endPinRafRef.current &&
             Math.max(0, element.scrollHeight - element.clientHeight) - element.scrollTop <= END_TOLERANCE_PX
-          : !pendingPlaceRef.current;
+          : !pendingPlaceRef.current && !owedPlaceRef.current?.parked;
       if (!readerSettled) return { flow: false, entry: false };
       return mountedRowsReadiness({
         element,
@@ -1253,34 +1257,41 @@ export function TranscriptList({
   // Only the point's own move on screen is corrected: an offset the browser clamped as the content shrank is in it
   // already, and a document-space drift would count it twice.
   const keepReadingPoint = useCallback<KeepReadingPoint>(
-    (point, commit) => {
+    (point, commit, still) => {
       const element = viewport.current;
       if (
-        followingRef.current ||
-        heldEndRef.current ||
-        pendingPlaceRef.current ||
+        (followingRef.current && !(still && readerAboveRef.current)) ||
+        ((heldEndRef.current || pendingPlaceRef.current) && !still) ||
         !element?.isConnected ||
         !element.contains(point)
       ) {
         flushSync(commit);
+        // The glide knows a row by its top: a row that grew over the lines read has not moved for its reader.
+        if (still && followingRef.current) pinEndNow(false);
         return;
       }
-      const before = point.getBoundingClientRect().top;
+      const lineTop = still ?? (() => point.getBoundingClientRect().top);
+      const before = lineTop();
       flushSync(commit);
       const after = point.getBoundingClientRect();
       if (point.isConnected && (after.width > 0 || after.height > 0)) {
         const held = deviation.amount();
         const logicalTop = element.scrollTop + held;
         const maxTop = Math.max(0, element.scrollHeight + Math.max(0, held) - element.clientHeight);
-        const target = Math.min(Math.max(logicalTop + after.top - before, 0), maxTop);
+        const target = Math.min(Math.max(logicalTop + lineTop() - before, 0), maxTop);
         if (Math.abs(target - logicalTop) >= 0.5) {
           const index = Number(point.closest<HTMLElement>('.transcript-virtual-row')?.dataset.index);
-          scrollReaderBy(element, logicalTop, target - logicalTop, false, index);
+          const landed = scrollReaderBy(element, logicalTop, target - logicalTop, false, index);
+          // Where the end was last left is a place in the content: it moves with the rows.
+          if (followingRef.current) {
+            if (endTopRef.current !== null) endTopRef.current += landed - logicalTop;
+            if (lastPinTargetRef.current !== null) lastPinTargetRef.current += landed - logicalTop;
+          }
         }
       }
       captureLiveAnchor();
     },
-    [captureLiveAnchor, deviation, scrollReaderBy, viewport]
+    [captureLiveAnchor, deviation, pinEndNow, scrollReaderBy, viewport]
   );
 
   // Direct dock-inset measurement on `.composer-region`: updates bottomSpacer
@@ -1346,6 +1357,8 @@ export function TranscriptList({
       // The reader's place put back (entering, a find match, a place still owed): a move made on purpose.
       if (moves) excuseScrollJump(element, 'reader-place', key);
       const landed = writeScroll(element, { before, target, write: moves ? target : null });
+      // The view may stand there already, with no scroll to draw the match by: the entry waits for it.
+      if (match?.parked && landed === before) queueMicrotask(() => drawBlocksNearReader(element));
       const settledRect = rowEl.getBoundingClientRect();
       const viewportOffset = settledRect.top - viewRect.top;
       scrollClampedTopRef.current = null;
@@ -1361,7 +1374,11 @@ export function TranscriptList({
       // An offset the extent cannot reach yet (the rows under it, or the row itself, not grown to it) stays owed: it is
       // put again as the rows change (`landOwedPlace`), until it is reached.
       const reached = Math.abs(settledRect.top - viewRect.top - targetViewportOffset) < 0.5;
-      owedPlaceRef.current = awaitsMatch ? { key, index, top, find } : reached ? null : { key, index, top };
+      owedPlaceRef.current = awaitsMatch
+        ? { key, index, top, find, parked: match?.parked }
+        : reached
+          ? null
+          : { key, index, top };
       if (!owedPlaceRef.current) settleOwedPlaceRef.current();
       return top;
     },
@@ -1395,7 +1412,8 @@ export function TranscriptList({
     }
     noteScrollJumpEvent('owed-place', owed.key, owed.top);
     hostRef.current.landReaderPlace(index, owed.key, owed.find === undefined ? owed.top : 'center', owed.find);
-    if (owedPlaceRef.current && !spacer.current?.querySelector(BODY_PENDING)) letGoOwedPlace();
+    if (owedPlaceRef.current && !owedPlaceRef.current.parked && !spacer.current?.querySelector(BODY_PENDING))
+      letGoOwedPlace();
     return true;
   };
   const landOwedPlaceRef = useRef(landOwedPlace);
@@ -1963,10 +1981,8 @@ export function TranscriptList({
       }
       syncLayoutReadiness();
       viewportBindingRef.current?.dropOwnWrites();
-      if (element.style.visibility === 'hidden') {
-        takeEntryRows();
-        drawBlocksNearReader(element);
-      } else entryRowsRef.current = null;
+      if (element.style.visibility === 'hidden') takeEntryRows();
+      else entryRowsRef.current = null;
     } else {
       laidOutRef.current = false;
       markFlowLayoutPending();

@@ -113,7 +113,7 @@ test('a worker that answers late costs the opening a bounded wait: the page pars
   await client.preloadSyncMarkdownParser();
   const worker = await workerUp(t);
   const text = reply('Silent', 20_000);
-  const wait = client.entryParseWaitMs(text.length);
+  const wait = client.entryParseWaitMs(text);
   assert.ok(wait > 50 && wait < 200, `${wait} ms for ${text.length} characters`);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   await openRows(t, [text]);

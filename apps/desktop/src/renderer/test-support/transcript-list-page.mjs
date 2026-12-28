@@ -15,7 +15,7 @@ const HARNESS = `
   import { saveReplyStyle } from './reply-style-store';
   import { Conversation, conversationState, pane, session, setConversation as set } from './test-support/conversation';
   import { settledReplyText } from './transcript-list-markdown-prefetch';
-  import { openReaderPlace } from './transcript-list-reader-place';
+  import { openReaderPlace, owedReaderPlace } from './transcript-list-reader-place';
   import { toggleToolActivityExpandAll } from './tool-activity-expansion';
   import { wholeRows } from './turn-fold';
 
@@ -67,13 +67,14 @@ const HARNESS = `
     return Math.round(px);
   };
   const topOf = box => box.getBoundingClientRect().top;
-  /** The block of a reply, or the row, in the middle of the view: the next one down where that is between two. */
+  /** The block of a reply, or the row, in the middle of the view: the next one down where that is between two (a reply's
+   *  row starts far over the line read). */
   const underEye = () => {
     const port = view().getBoundingClientRect();
     let box = null;
     for (let y = port.top + port.height / 2; !box; y += 4) {
       const line = document.elementFromPoint(port.left + port.width / 2, y);
-      box = line.closest('[data-md-unit]') ?? line.closest('.transcript-virtual-row');
+      box = line.closest('[data-md-unit]') ?? (line.closest('.markdown') ? null : line.closest('.transcript-virtual-row'));
     }
     return { box, top: topOf(box) };
   };
@@ -85,7 +86,50 @@ const HARNESS = `
     });
   };
 
+  let root = null;
+  const mount = () => flushSync(() => { root = createRoot(document.getElementById('root')); root.render(<Conversation />); });
+  /** Reads the page as the next frame paints it: after its callbacks, and after every observer of size made before. */
+  const asPainted = read => new Promise(resolve => requestAnimationFrame(() => {
+    const observer = new ResizeObserver(() => { observer.disconnect(); resolve(read()); });
+    observer.observe(document.body);
+  }));
+  /** The text blocks in view, by reply and block, and where each stands. */
+  const linesInView = () => {
+    const port = view().getBoundingClientRect();
+    const lines = new Map();
+    for (const box of document.querySelectorAll('.markdown > [data-md-unit]')) {
+      const { top, bottom } = box.getBoundingClientRect();
+      if (bottom > port.top && top < port.bottom) lines.set(box.closest('.transcript-virtual-row').dataset.timelineKey + box.dataset.mdUnit, top - port.top);
+    }
+    return lines;
+  };
+
   window.fixture = {
+    /** What the worst frame \`act\` brings, as painted, leaves unshown, and how far a line in view moves from one frame to
+     *  the next, until the page stands. */
+    async painted(act, ...args) {
+      const worst = { unshown: 0, moved: 0 };
+      let lines = new Map();
+      let still = 0;
+      act?.(...args);
+      while (still < 20) {
+        const seen = await asPainted(() => view() && view().style.visibility !== 'hidden' ? { lines: linesInView(), unshown: unshown() } : null);
+        if (!seen) { still = 0; continue; }
+        let moved = 0;
+        for (const [key, top] of seen.lines) if (lines.has(key)) moved = Math.max(moved, Math.abs(top - lines.get(key)));
+        still = seen.unshown === 0 && moved < 1 ? still + 1 : 0;
+        lines = seen.lines;
+        worst.unshown = Math.max(worst.unshown, seen.unshown);
+        worst.moved = Math.max(worst.moved, Math.round(moved));
+      }
+      return worst;
+    },
+    /** The conversation is left and one of \`items\` is entered. */
+    enter(items) {
+      root.unmount();
+      set({ items: items.map(item => setHistoryPositions(item, item.id, item.id)), liveItem: null, busy: false, visit: conversationState().visit + 1 });
+      mount();
+    },
     /** A conversation of \`rows\` rows at its followed end, its last reply streaming. */
     async open(rows, given = []) {
       const items = given.map(item => setHistoryPositions(item, item.id, item.id));
@@ -101,7 +145,7 @@ const HARNESS = `
       }
       items.push({ kind: 'user', id: 'live-prompt', text: 'Write the reply', at: 9_000_000 });
       set({ items, liveItem: { kind: 'assistant', id: 'live', text: 'The reply streams in with a first paragraph.', at: 9_000_100, streaming: true } });
-      flushSync(() => createRoot(document.getElementById('root')).render(<Conversation />));
+      mount();
       await document.fonts.ready;
       await settle();
       return wholeRows(pane.rows).length;
@@ -227,6 +271,9 @@ const HARNESS = `
       await settle();
       return { frames, says: rowsInView().map(row => row.textContent).join(' ') };
     },
+    /** The list still owes its reader the place it was opened at. */
+    owed: () => owedReaderPlace('pane', session),
+    openPlace(id, place) { openReaderPlace('pane', session, { position: id, ...place }); },
     /** All that a tool call says is opened, or shut again. */
     expandAll() { flushSync(toggleToolActivityExpandAll); },
     set, settle, frame, view, rowOf, pane,
@@ -344,18 +391,49 @@ const bundle = () =>
     )
   ));
 
-/** A conversation of `rows` rows at its followed end, its last reply streaming. `launch` starts the file's Chrome
+let builtWorker;
+/** The app's own parser worker, from its source: the bundle's import of it names a file no server gives. */
+const parserWorker = () =>
+  (builtWorker ??= build({
+    entryPoints: [fileURLToPath(new URL('../markdown-parser.worker.ts', import.meta.url))],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    conditions: ['worker'],
+    logLevel: 'silent',
+    define: { 'process.env.NODE_ENV': '"production"' },
+  }).then(({ outputFiles }) => outputFiles[0].text));
+
+/** A conversation of `rows` rows at its followed end, its last reply streaming. `worker`: replies are parsed by the app's
+ *  worker, as in the app, not only on the page. `launch` starts the file's Chrome
  *  (warmPage); at a `ratio` of 0 the page has that Chrome's own. */
-export async function openedList(t, rows, { launch, ratio = 1, items = [], style = 'full' } = {}) {
+export async function openedList(
+  t,
+  rows,
+  { launch, ratio = 1, items = [], style = 'full', worker = false, width = 1100 } = {}
+) {
   const page = await warmPage(t, { launch, replyStyle: style });
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error.stack ?? error)));
   t.after(() => assert.deepEqual(errors, []));
-  await page.setViewport({ width: 1100, height: 900, deviceScaleFactor: ratio });
+  await page.setViewport({ width, height: 900, deviceScaleFactor: ratio });
   await page.setContent(
     '<!doctype html><html><head><style>html,body,#root{height:100%;margin:0}</style></head><body><div id="root"></div></body></html>'
   );
   await page.evaluate(PROBE);
+  if (worker) {
+    await page.evaluate(
+      (source) => {
+        const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+        window.Worker = class extends Worker {
+          constructor() {
+            super(url);
+          }
+        };
+      },
+      await parserWorker()
+    );
+  }
   await (await bundle())(page);
   assert.ok(
     (await page.evaluate((count, given) => window.fixture.open(count, given), rows, items)) >= rows,

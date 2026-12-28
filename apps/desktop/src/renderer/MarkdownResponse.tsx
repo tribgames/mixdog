@@ -2,7 +2,7 @@ import { memo, useContext, useEffect, useLayoutEffect, useReducer, useRef, useSt
 
 import type { MarkdownAstRoot } from './markdown-ast';
 import { createBlockParking, MarkdownBlockParkingContext } from './markdown-block-parking';
-import { finishDocument, LiveMarkdownDocument, type MarkdownPage, NO_REPLACEMENT } from './markdown-document';
+import { finishDocument, LiveMarkdownDocument, type MarkdownPage, NO_REPLACEMENT, unitsOf } from './markdown-document';
 import type { StreamFadeTimeline } from './markdown-stream-fade';
 import { type MathScan, scanMarkdownMath } from './markdown-math-detect';
 import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
@@ -20,9 +20,11 @@ import {
   SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS,
   syncMarkdownParser,
 } from './markdown-worker-client';
+import { boxesOfUnseen } from './markdown-unseen-boxes';
 import { MarkdownDocumentView } from './MarkdownDocumentView';
 import { isMobileRemoteSurface } from './mobile-surface';
 import { CopyControl } from './transcript-primitives';
+import { useKeepReadingPoint } from './transcript-reading-point';
 import { noteStreamCommit } from './transcript-stream-metrics';
 import { bodyPendingInView } from './use-transcript-reveal';
 
@@ -70,7 +72,7 @@ const entering = (viewport: HTMLElement | null) => viewport?.style.visibility ==
 function boundWaitingReplies(viewport: HTMLElement | null): void {
   if (!entering(viewport)) return;
   const waiting = [...waitingReplies].filter((reply) => reply.viewport === viewport);
-  const wait = entryParseWaitMs(waiting.reduce((units, reply) => units + reply.text.length, 0));
+  const wait = waiting.reduce((ms, reply) => ms + entryParseWaitMs(reply.text), 0);
   for (const reply of waiting) reply.bound(wait);
 }
 
@@ -113,7 +115,8 @@ export const MarkdownResponse = memo(function MarkdownResponse({
   }, [streaming, text]);
   // A reply keeps only the blocks near the reader in the DOM; one still
   // arriving or fading in also keeps its held blocks.
-  const [parking] = useState(createBlockParking);
+  const keepReadingPoint = useKeepReadingPoint();
+  const [parking] = useState(() => createBlockParking(keepReadingPoint));
   const growing = streaming || Boolean(fadeTimeline);
   useLayoutEffect(() => {
     parking.attach(markdownRef.current, true, growing);
@@ -179,6 +182,7 @@ export const MarkdownResponse = memo(function MarkdownResponse({
       (ended.current?.text === text ? ended.current.root : null) ??
       wholeParse(text, Boolean(state.live), offscreen);
     if (root) {
+      if (!state.live && !state.finished) parking.seed(boxesOfUnseen(unitsOf(root, 0, 0, text.length), text));
       // Built from what shows, so what the parse keeps keeps its elements;
       // then nothing of the live reply is kept.
       pages = finishDocument(state.live?.current() ?? state.finished, root, text.length);
@@ -230,7 +234,7 @@ export const MarkdownResponse = memo(function MarkdownResponse({
       },
     };
     waitingReplies.add(waiting);
-    if (holdsEntry) waiting.bound(entryParseWaitMs(text.length));
+    if (holdsEntry) waiting.bound(entryParseWaitMs(text));
     return () => {
       current = false;
       clearTimeout(late);

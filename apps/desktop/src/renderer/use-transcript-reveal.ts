@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import type { TranscriptEntryWait } from '../shared/transcript-read-diagnostics';
+import { drawBlocksNearReader } from './markdown-block-parking';
 import { syncScrollProgress } from './scroll-progress';
 import { END_TOLERANCE_PX } from './transcript-follow-rules';
 import { dockInsetMatches, onDockInsetLaidOut, transcriptDockInset } from './transcript-list-dock-inset';
@@ -186,8 +187,9 @@ export function useTranscriptReveal({
       }
       const gesture = hasScrollGesture();
       if (!gesture) earlierGesture = false;
-      else if (!earlierGesture) return true;
-      const wait = holding(root, space);
+      else if (!earlierGesture) return drawBlocksNearReader(root);
+      // Its blocks are drawn where the entry has put the view, which their heights may move.
+      const wait = holding(root, space) ?? (drawBlocksNearReader(root) ? holding(root, space) : 'layout');
       if (waits) waits.current = wait ? [wait] : null;
       return wait === null;
     };

@@ -106,6 +106,8 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
     /** The rows still stand there: what the next pin moves may glide. */
     let known = false;
     let size = '';
+    /** The last pin was made behind the entry's cover: nobody saw the rows where it left them. */
+    let unshown = true;
     let frame: { view: Window; id: number } | null = null;
     let at = 0;
     /** What this frame has moved each row up by, move for move: at once (`jumped`) and as a glide (`given`). */
@@ -247,7 +249,9 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
       places = now;
       known = true;
       const covered = element.style.visibility === 'hidden' || element.closest('[data-transcript-entering="true"]');
-      if (resized || covered || element.ownerDocument.hidden || reducedMotion()) {
+      const lifted = unshown;
+      unshown = Boolean(covered);
+      if (resized || covered || lifted || element.ownerDocument.hidden || reducedMotion()) {
         land();
         return;
       }

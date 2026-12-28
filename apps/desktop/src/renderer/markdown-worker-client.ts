@@ -213,10 +213,11 @@ export function entryParseLeavesPage(text: string): boolean {
   return text.length > short && workerHost.reaches(text, short);
 }
 
-/** How long an entry waits for the worker to parse `units` of text before the page parses it: four times what the page
- *  takes (1.25 ms per 1024 units, above), so a busy or silent worker costs the entry a bounded share of that parse. */
-export function entryParseWaitMs(units: number): number {
-  return (4 * 1.25 * units) / 1024;
+/** How long an entry waits for the worker to parse `text` before the page parses it: four times what the page takes
+ *  (1.25 ms per 1024 units, above; with formulas 2.6 times that, measured on 91k units with 570 of them), so a busy or
+ *  silent worker costs the entry a bounded share of that parse. */
+export function entryParseWaitMs(text: string): number {
+  return (4 * 1.25 * text.length * (containsMarkdownMath(text) ? 2.6 : 1)) / 1024;
 }
 
 /** The page's parse of a reply whose entry waited for the worker long enough. It always ends: a parser, or math, not

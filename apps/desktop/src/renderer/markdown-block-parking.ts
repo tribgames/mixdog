@@ -1,7 +1,9 @@
 import { createContext } from 'react';
+import { flushSync } from 'react-dom';
 import { shownTextOf } from './conversation-find-highlight';
 import { markdownWorkCounts } from './markdown-work-counts';
 import { transcriptReach } from './transcript-flow-virtualizer';
+import type { KeepReadingPoint } from './transcript-reading-point';
 
 /** Attribute of a top-level block's element: the block's id. */
 export const UNIT_ATTRIBUTE = 'data-md-unit';
@@ -39,6 +41,14 @@ export interface ParkedBlock {
   text: string;
 }
 
+/** What the blocks of a long reply stand as before anybody has seen them. */
+export interface UnseenBoxes {
+  /** By block, top to bottom: as last drawn, else an estimate. */
+  readonly boxes: ReadonlyMap<string, ParkedBlock>;
+  /** A block was drawn, and takes this. */
+  drawn(id: string, box: ParkedBlock): void;
+}
+
 /** The blocks one element holds, and which of them are parked. */
 export interface ParkedBlocks {
   subscribe(id: string, listener: () => void): () => void;
@@ -48,6 +58,8 @@ export interface ParkedBlocks {
 }
 
 export interface BlockParking extends ParkedBlocks {
+  /** Blocks not drawn yet stand as these (null: every block is drawn first). */
+  seed(unseen: UnseenBoxes | null): void;
   /** The reply's `.markdown` element, and whether its blocks may park now.
    *  `growing`: the reply is still arriving or fading in, so its held
    *  blocks stay mounted. */
@@ -117,12 +129,13 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
 }
 
 /** By scroller: what brings back the parked blocks near its reader, per element holding blocks. */
-const drawsIn = new WeakMap<HTMLElement, Set<() => void>>();
+const drawsIn = new WeakMap<HTMLElement, Set<() => boolean>>();
 
-/** The parked blocks near the reader of `scroller` return before the frame under way is painted: a scroll may have gone
- *  farther than the reach, and a conversation put up again with the rows it kept may stand elsewhere in them. The
- *  observer's report comes a frame later. `scrolledPx`: how far the reader's scrolling under way has gone. */
-export function drawBlocksNearReader(scroller: HTMLElement, scrolledPx = 0): void {
+/** The parked blocks near the reader of `scroller` return before the frame under way is painted, wherever the view was
+ *  put (a scroll or a place may have gone farther than the reach): the observer's report comes a frame later. False
+ *  while one is still to return: within a commit, until it ends. `scrolledPx`: how far the reader's scrolling under way
+ *  has gone. */
+export function drawBlocksNearReader(scroller: HTMLElement, scrolledPx = 0): boolean {
   const { clientHeight } = scroller;
   const { leastPx } = transcriptReach(clientHeight, scrolledPx);
   if (leastPx > clientHeight * REST_VIEWS) {
@@ -133,7 +146,7 @@ export function drawBlocksNearReader(scroller: HTMLElement, scrolledPx = 0): voi
     }, SCROLL_RESTS_MS);
     wideReaches.set(scroller, { px: leastPx, over });
   }
-  for (const draw of [...(drawsIn.get(scroller) ?? [])]) draw();
+  return [...(drawsIn.get(scroller) ?? [])].map((draw) => draw()).every(Boolean);
 }
 
 /** The list in `scroller` leaves the page: no reader of its rests there any more. */
@@ -237,7 +250,14 @@ function boxesNear(boxes: readonly Element[], view: DOMRect, wide: number): Map<
 /** The parking of the blocks one element holds, against a given scroller.
  *  `beforePark`: a block is about to leave the DOM. `lastTwo`: while the
  *  holder grows its last two blocks stay, as well as those held by id. */
-function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = false) {
+function createParking(
+  beforePark?: (element: HTMLElement) => void,
+  lastTwo = false,
+  keepReadingPoint?: KeepReadingPoint
+) {
+  let unseen: UnseenBoxes | null = null;
+  /** Boxes stand in the holder, and none was looked at from where the reader is. */
+  let unlooked = false;
   const boxes = new Map<string, ParkedBlock>();
   /** By block: the boxes measured next to it. */
   const besideOf = new Map<string, Set<string>>();
@@ -284,6 +304,7 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
   };
 
   const set = (id: string, box: ParkedBlock | null) => {
+    if (box) unseen?.drawn(id, box);
     const had = forget(id);
     if (box) {
       boxes.set(id, box);
@@ -298,10 +319,58 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
 
   /** A parked block is to return. Measured at another width or type size,
    *  above the reader: its real height is compared once it is back in the DOM
-   *  (sync). */
+   *  (sync). `bringBack` holds the line itself in a reply with unseen boxes. */
   const noteAbove = (id: string, rect: DOMRect, view: DOMRect, basis: string) => {
+    if (unseen) return;
     const box = boxes.get(id);
     if (measuredView(view) && box && box.basis !== basis && rect.bottom <= view.top) returnedAbove.set(id, box.height);
+  };
+
+  /** What tells where the line at the top of the view stands: the first block drawn there, else the first box, by the
+   *  share of it over the view, else the row under the reply. */
+  const lineInView = (view: DOMRect): (() => number) | null => {
+    const blocks = [...(container?.children ?? [])];
+    let from = 0;
+    for (let to = blocks.length; from < to; ) {
+      const middle = (from + to) >> 1;
+      if (blocks[middle].getBoundingClientRect().bottom > view.top) to = middle;
+      else from = middle + 1;
+    }
+    let line: Element | null = null;
+    for (const block of blocks.slice(from)) {
+      if (block.getBoundingClientRect().top >= view.bottom) break;
+      if (block.hasAttribute(UNIT_ATTRIBUTE)) {
+        line = block;
+        break;
+      }
+      line ??= block.hasAttribute(PARKED_ATTRIBUTE) ? block : null;
+    }
+    if (!line) {
+      line = container?.closest('.transcript-virtual-row')?.nextElementSibling ?? null;
+      while (line && line.getBoundingClientRect().height === 0) line = line.nextElementSibling;
+      if (!line || line.getBoundingClientRect().top >= view.bottom) return null;
+    }
+    const held = line;
+    const { top, height } = held.getBoundingClientRect();
+    const share = height > 0 ? Math.max(0, view.top - top) / height : 0;
+    return () => {
+      const id = blockId(held);
+      const now = held.isConnected ? held : [...(container?.children ?? [])].find((block) => blockId(block) === id);
+      const rect = now?.getBoundingClientRect();
+      return rect ? rect.top + share * rect.height : top + share * height;
+    };
+  };
+
+  /** The boxes of `ids` become their blocks. One nobody has seen was only an estimate: the line read is held on screen
+   *  over what the blocks take, in the frame they come. */
+  const bringBack = (ids: readonly string[], view: DOMRect) => {
+    if (ids.length === 0) return;
+    const show = () => {
+      for (const id of ids) set(id, null);
+    };
+    const line = unseen && lineInView(view);
+    if (line && keepReadingPoint && scroller) keepReadingPoint(scroller, show, line);
+    else flushSync(show);
   };
 
   /** The selection, when it runs over blocks of the holder. */
@@ -312,20 +381,23 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
   };
 
   /** The parked blocks the selection runs over return, and those `near` the
-   *  reader when it is given. A selection copies what is in the DOM. */
-  const giveBack = (selection: Selection | null, near: boolean) => {
-    if (!container || !scroller || (!selection && !near)) return;
+   *  reader when it is given. A selection copies what is in the DOM. True once none of them is left. */
+  const giveBack = (selection: Selection | null, near: boolean): boolean => {
+    if (!container?.isConnected || !scroller || (!selection && !near)) return true;
     const parked = [...container.querySelectorAll(`:scope > [${PARKED_ATTRIBUTE}]`)];
     const view = scroller.getBoundingClientRect();
     const over = selection ? parked.filter((box) => selection.containsNode(box, true)) : [];
     const returning = near ? boxesNear(parked, view, watched) : new Map<Element, DOMRect>();
     for (const box of over) if (!returning.has(box)) returning.set(box, box.getBoundingClientRect());
-    if (returning.size === 0) return;
+    if (returning.size === 0) return true;
     const idOf = (box: Element) => box.getAttribute(PARKED_ATTRIBUTE) as string;
     const basis = basisOf(container);
     for (const box of over) selectedIds.add(idOf(box));
     for (const [box, rect] of returning) noteAbove(idOf(box), rect, view, basis);
-    for (const id of [...returning.keys()].map(idOf)) set(id, null);
+    bringBack([...returning.keys()].map(idOf), view);
+    if ([...returning.keys()].some((box) => box.isConnected)) return false;
+    // Lower than their boxes, they bring others near.
+    return giveBack(selection, near);
   };
 
   /** The observer reports a block only when it crosses the reach: a block
@@ -391,17 +463,17 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
       const box = measureBlock(element, rect, basis);
       if (box) toPark.push([id, box, element]);
     }
-    for (const id of returning) set(id, null);
+    bringBack(returning, view);
     for (const [id, box, element] of toPark) {
       beforePark?.(element);
       set(id, box);
     }
   };
 
-  const drawNear = () => {
+  const drawNear = (): boolean => {
     // An observer reports what crosses the reach it was made for: another reports every block against the one now.
     if (scroller && wideReachOf(scroller) !== watched) watch();
-    if (boxes.size > 0) giveBack(selectionOver(), true);
+    return boxes.size === 0 || giveBack(selectionOver(), true);
   };
 
   const stop = () => {
@@ -415,7 +487,7 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
     stayed.clear();
     selected.clear();
     selectedIds.clear();
-    document.removeEventListener('selectionchange', onSelection);
+    document.removeEventListener('selectionchange', onSelection, true);
   };
 
   /** A new observer on the holder's blocks: it reports every one of them. */
@@ -432,7 +504,8 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
       root: scroller,
       rootMargin: watched > 0 ? `${watched}px 0px` : `${REST_VIEWS * 100}% 0px`,
     });
-    document.addEventListener('selectionchange', onSelection);
+    // Ahead of whoever reads the selected text (ReplySelectionMenu.tsx).
+    document.addEventListener('selectionchange', onSelection, true);
     if (container) {
       changes = new MutationObserver((records) => {
         delivered.push(...records);
@@ -486,6 +559,11 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
   };
 
   const parking = {
+    seed(given: UnseenBoxes | null) {
+      for (const [id, box] of given?.boxes ?? []) set(id, box);
+      unseen = given;
+      unlooked = given !== null;
+    },
     subscribe(id: string, listener: () => void) {
       listeners.set(id, listener);
       return () => {
@@ -499,6 +577,7 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
      *  (none: they do not park). */
     place(element: HTMLElement | null, nextScroller: HTMLElement | null, grows: boolean) {
       const settled = growing && !grows;
+      const returned = away;
       growing = grows;
       away = false;
       // The observer reports a block only when it crosses the reach. Once the
@@ -515,11 +594,20 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
       stop();
       container = element;
       scroller = nextScroller;
-      watch();
       // A holder back in the DOM with what was parked of it shows in its
       // first frame what is near the reader or selected; the observer's
       // report comes a frame later.
-      drawNear();
+      unlooked = boxes.size > 0;
+      watch();
+      const selection = returned ? selectionOver() : null;
+      if (!container || !selection) return;
+      // Back for the selection over it: whoever hears of that next reads its text in the same task.
+      for (const box of container.querySelectorAll(`:scope > [${PARKED_ATTRIBUTE}]`)) {
+        const id = selection.containsNode(box, true) ? blockId(box) : null;
+        if (id === null) continue;
+        selectedIds.add(id);
+        set(id, null);
+      }
     },
     /** The holder left the DOM. What is parked of it stays, for its return
      *  (place). */
@@ -578,11 +666,19 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
           if (observed.has(element)) continue;
           observed.add(element);
           observer.observe(element);
+          if (!unseen || box) continue;
+          const drawn = measureBlock(element as HTMLElement, element.getBoundingClientRect(), '');
+          if (drawn) unseen.drawn(id, drawn);
         }
         markdownWorkCounts.parkingEntries += targets.length;
         returnedAbove.clear();
         noteGrownAbove(container.closest('.transcript-virtual-row'), grown);
         for (const id of displaced) set(id, null);
+        if (unlooked) {
+          unlooked = false;
+          // An entry's cover goes once they are drawn where it has put the view (use-transcript-reveal.ts).
+          if (scroller?.style.visibility !== 'hidden') drawNear();
+        }
         // The observer reports a block only when it crosses the reach: one
         // that stayed and no longer has to is observed anew, which reports it
         // again.
@@ -611,7 +707,7 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
   return parking;
 }
 
-export function createBlockParking(): BlockParking {
+export function createBlockParking(keepReadingPoint?: KeepReadingPoint): BlockParking {
   type Parking = ReturnType<typeof createParking>;
   /** The inner parkings attached, each with the element holding its blocks. */
   const inner = new Map<Parking, HTMLElement>();
@@ -621,12 +717,17 @@ export function createBlockParking(): BlockParking {
   const awayIn = new Map<string, Set<string>>();
   // A block that leaves the DOM takes the holders in it along: all of theirs
   // is parked first, so that back in the DOM none of them is whole.
-  const blocks = createParking((element) => {
-    for (const [part, holder] of inner) if (element.contains(holder)) part.parkAll();
-  });
+  const blocks = createParking(
+    (element) => {
+      for (const [part, holder] of inner) if (element.contains(holder)) part.parkAll();
+    },
+    false,
+    keepReadingPoint
+  );
   let scroller: HTMLElement | null = null;
   let growing = false;
   return {
+    seed: blocks.seed,
     subscribe: blocks.subscribe,
     parked: blocks.parked,
     sync: blocks.sync,

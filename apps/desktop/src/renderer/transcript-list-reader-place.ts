@@ -416,7 +416,10 @@ export function useFlowReaderPlace({
         openReaderPlace(pane, sessionKey, { ...opened, ready: true });
     };
     void Promise.all(unparsed.map((text) => parseStreamingMarkdownAst(text))).then(go);
-    const late = setTimeout(go, entryParseWaitMs(unparsed.reduce((units, text) => units + text.length, 0)));
+    const late = setTimeout(
+      go,
+      unparsed.reduce((ms, text) => ms + entryParseWaitMs(text), 0)
+    );
     return () => clearTimeout(late);
   }, [opened, waits, pane, sessionKey]);
   const pendingPlace = waits ? null : opened;
