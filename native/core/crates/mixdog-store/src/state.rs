@@ -774,6 +774,7 @@ impl IdAllocator {
 
     fn refill(&self, b: &mut Blocks) {
         b.refilling = true;
+        b.failed = None;
         let (state, name, block, shared) = (self.state.clone(), self.name.clone(), self.block, self.shared.clone());
         tokio::spawn(async move {
             let reserved = state.reserve_ids(&name, block).await;
