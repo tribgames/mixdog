@@ -1,6 +1,7 @@
 //! Background compaction: a summary written ahead of the trigger from a fork of the session's warm cached request, held
 //! unapplied, and swapped in at the trigger with the messages that came after it kept verbatim. The transcript is never
-//! rewritten early: the cache breaks once, at the swap.
+//! rewritten early: the cache breaks once, at the swap. A summary still being written at the trigger is swapped in at the
+//! first request after it is done; only a session that has run as far past the trigger as it may waits for it.
 
 use std::collections::VecDeque;
 use std::hash::Hasher;
@@ -14,10 +15,13 @@ use crate::env::{CompactError, SummaryRouteUsed, SummarySpend, SummarySpendLog};
 use crate::message::AgentMessage;
 
 /// The share of the verbatim messages' allowance a summary starts ahead of the trigger: the rest is for the step that
-/// passes it. At a 500,000 limit that is 6,750 tokens, and three requests' growth where that is more. Writing a summary took
-/// 42-129 s, 80 s at the median (82 live ones, 12-19 to 12-24), in which a session grew by 9,600 at the median: more than
-/// half the compactions wait for the rest of it, and starting further ahead only gives the messages since to a second summary.
+/// passes it. At a 500,000 limit that is 6,750 tokens, and three requests' growth where that is more.
 pub const PREP_LEAD_SHARE: f64 = 0.75;
+/// What a session may grow by while its summary is written, in the provider's tokens: it runs past the trigger by what of
+/// this its limits allow, and starts the summary ahead by the rest. Writing one took 39 s at the median and 55 s at the 95th
+/// percentile (163 live ones, to 12-28); in 50 s of work a session grew by 7,700 at the median, 21,000 at the 90th
+/// percentile and 27,900 at the 95th (27,230 stretches, 12-07 to 12-28).
+pub const PREP_WRITING_TOKENS: u64 = 25_000;
 /// How many requests of the session's own growth ahead of the trigger a summary starts, where that is further.
 pub const PREP_LEAD_REQUESTS: u64 = 3;
 /// The most tokens before the trigger a summary starts at.
@@ -33,6 +37,9 @@ pub const PREP_TAIL_SHARE: f64 = 0.8;
 pub const PREP_TAIL_TRIGGER_SHARE: f64 = 0.15;
 /// The share of the compaction target they may take whatever the trigger.
 pub const PREP_TAIL_LEAST_SHARE: f64 = 0.4;
+/// How many times what a compaction keeps word for word they may take, within their share of the trigger: a summary written
+/// costs more than their room does.
+pub const PREP_TAIL_VERBATIM_TIMES: f64 = 3.0;
 /// Failed summaries after which the session prepares none.
 pub const PREP_MAX_FAILURES: u32 = 2;
 
@@ -43,8 +50,11 @@ pub struct PrepLimits {
     pub trigger_tokens: u64,
     /// The compaction target, in estimated tokens as the transcript is metered.
     pub budget_tokens: u64,
-    /// What a compaction keeps word for word, in estimated tokens: the messages after a held summary take their room there.
+    /// What a compaction keeps word for word, in estimated tokens: the messages after a held summary are planned to take
+    /// their room there, and are held to [`PREP_TAIL_VERBATIM_TIMES`] of it.
     pub verbatim_tokens: u64,
+    /// How far past the trigger requests may leave while the summary is written, in the provider's tokens.
+    pub overrun_tokens: u64,
     /// The provider's tokens to one estimated token.
     pub token_calibration: f64,
 }
@@ -54,8 +64,10 @@ impl PrepLimits {
     fn tail(&self) -> (f64, f64) {
         let budget = self.budget_tokens as f64 * self.token_calibration;
         let verbatim = self.verbatim_tokens as f64 * self.token_calibration;
-        let planned = (budget * PREP_TAIL_SHARE).min(self.trigger_tokens as f64 * PREP_TAIL_TRIGGER_SHARE).min(verbatim);
-        (planned, planned.max(budget * PREP_TAIL_LEAST_SHARE).min(verbatim))
+        let of_trigger = self.trigger_tokens as f64 * PREP_TAIL_TRIGGER_SHARE;
+        let planned = (budget * PREP_TAIL_SHARE).min(of_trigger).min(verbatim);
+        let most = (verbatim * PREP_TAIL_VERBATIM_TIMES).min(of_trigger).max(verbatim);
+        (planned, planned.max(budget * PREP_TAIL_LEAST_SHARE).min(most))
     }
 
     /// The most the verbatim messages after a held summary may take, in estimated tokens.
@@ -70,7 +82,8 @@ impl PrepLimits {
         let (planned, most) = self.tail();
         let growth = growth.max(1);
         let fitting = ((most / growth as f64) as u64).max(1) * growth;
-        ((planned * PREP_LEAD_SHARE) as u64).max(growth * PREP_LEAD_REQUESTS).min(fitting).min(PREP_MAX_LEAD_TOKENS)
+        let written_ahead = PREP_WRITING_TOKENS.saturating_sub(self.overrun_tokens);
+        ((planned * PREP_LEAD_SHARE) as u64).max(growth * PREP_LEAD_REQUESTS).max(written_ahead).min(fitting).min(PREP_MAX_LEAD_TOKENS)
     }
 }
 
@@ -527,6 +540,17 @@ impl SummaryPrep {
         }
     }
 
+    /// Whether a request of `pressure` tokens may leave past the trigger: its summary is still being written, would be swapped
+    /// in as the conversation stands, and the session has room left to run on in.
+    pub fn runs_on(&self, point: &SwapPoint<'_>, pressure: u64) -> bool {
+        if pressure >= point.limits.trigger_tokens.saturating_add(point.limits.overrun_tokens) {
+            return false;
+        }
+        let mut state = self.state();
+        state.poll(point.session);
+        state.fitting(point).is_some() && state.job.as_ref().is_some_and(|job| job.ready.is_none())
+    }
+
     /// The held summary for the request at the trigger, waiting for one still being written (it started before any the
     /// blocking pass could start now) only when it would fit. `None`, with the summary discarded, when the conversation it
     /// covers changed, the route is another, the verbatim messages outgrew their share or would split a tool call from its
@@ -639,7 +663,8 @@ mod tests {
         }
     }
 
-    const LIMITS: PrepLimits = PrepLimits { trigger_tokens: 170_000, budget_tokens: 25_000, verbatim_tokens: 25_000, token_calibration: 1.0 };
+    const LIMITS: PrepLimits =
+        PrepLimits { trigger_tokens: 170_000, budget_tokens: 25_000, verbatim_tokens: 25_000, overrun_tokens: 10_000, token_calibration: 1.0 };
 
     fn point<'a>(
         messages: &'a [AgentMessage],
@@ -857,6 +882,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What a session grows by while its summary is written is made room for past the trigger, by a tenth of it at most and
+    /// never in the last 30,000 tokens of the model; the summary starts earlier by what is missing there.
+    #[test]
+    fn the_room_to_write_in_lies_past_the_trigger_where_the_model_has_it() {
+        for (window, model, limit, overrun, lead) in [
+            (500_000, 1_000_000, None, 25_000, 9_000),
+            (1_000_000, 1_000_000, None, 20_000, 9_000),
+            (1_000_000, 1_000_000, Some(100_000), 10_000, 15_000),
+            (200_000, 200_000, None, 0, 12_000),
+            (32_000, 32_000, None, 0, 3_000),
+        ] {
+            let limits = limits(window, model, limit, 0, 1.0);
+            assert_eq!((limits.overrun_tokens, limits.lead_tokens(3_000)), (overrun, lead), "{window} of {model}, limit {limit:?}");
+        }
+    }
+
+    /// Past what a compaction keeps word for word, the messages after a summary take no more than their share of the trigger:
+    /// a compacted session with a low limit stays well below its next compaction.
+    #[test]
+    fn the_messages_after_a_summary_stay_a_small_part_of_a_low_limit() {
+        for (window, model, limit, reserve) in
+            [(1_000_000, 1_000_000, Some(60_000), 10_000), (400_000, 400_000, Some(50_000), 0), (64_000, 64_000, None, 12_000), (500_000, 1_000_000, None, 0)]
+        {
+            let limits = limits(window, model, limit, reserve, 1.0);
+            let share = (limits.trigger_tokens as f64 * PREP_TAIL_TRIGGER_SHARE) as u64;
+            assert!(limits.tail_tokens() <= share.max(limits.verbatim_tokens), "{window} limit {limit:?}: {}", limits.tail_tokens());
+        }
+    }
+
+    /// A request leaves past the trigger only while a summary that fits the conversation is being written and the session
+    /// has room to run on in; what came meanwhile is kept behind the summary.
+    #[tokio::test]
+    async fn a_session_runs_on_only_while_its_summary_is_being_written() {
+        let messages = conversation(3);
+        let mut later = messages.clone();
+        later.push(AgentMessage::assistant("reply", Vec::new()));
+        let at = LIMITS.trigger_tokens;
+        let most = at + LIMITS.overrun_tokens;
+        let prep = SummaryPrep::new();
+        assert!(!prep.runs_on(&swap(&later, "p", SMALL), at), "none is being written");
+        let (finish, finished) = tokio::sync::oneshot::channel::<Result<Handoff, CompactError>>();
+        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), |_| Box::pin(async move { finished.await.expect("sent") })));
+        assert!(prep.runs_on(&swap(&later, "p", SMALL), most - 1));
+        assert!(!prep.runs_on(&swap(&later, "p", SMALL), most), "no room left");
+        let none = PrepLimits { overrun_tokens: 0, ..LIMITS };
+        assert!(!prep.runs_on(&SwapPoint { limits: none, ..swap(&later, "p", SMALL) }, at), "no room at all");
+        assert!(prep.holds(), "it is waited for instead");
+        assert!(finish.send(Ok(handoff("held"))).is_ok(), "still written");
+        while !prep.unbilled() {
+            tokio::task::yield_now().await;
+        }
+        let taken = prep.take(&swap(&later, "p", SMALL)).await.expect("held");
+        assert_eq!((taken.text.as_str(), taken.anchor), ("held", messages.len()));
+
+        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), |_| Box::pin(async { Err(CompactError::Failed("no".into())) })));
+        assert!(prep.take(&swap(&later, "p", SMALL)).await.is_none());
+        assert!(!prep.runs_on(&swap(&later, "p", SMALL), at), "a failed one lets no request go on");
     }
 
     /// A cold cache (or a mode that does not fork) starts nothing; two failures stop the session's summaries.

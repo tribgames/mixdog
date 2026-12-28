@@ -500,6 +500,7 @@ fn prep_limits(plan: &CompactionPlan, header: &Header) -> PrepLimits {
         trigger_tokens: plan.trigger_tokens as u64,
         budget_tokens: plan.budget as u64,
         verbatim_tokens: in_window(sizes.recent_work, plan.boundary as u64, plan.token_calibration),
+        overrun_tokens: 0,
         token_calibration: plan.token_calibration,
     }
 }

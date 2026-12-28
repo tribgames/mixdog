@@ -104,6 +104,16 @@ pub fn headroom_trigger_cap(model_window: u64, target_tokens: u64, margin: u64) 
     model_window_trigger_cap(model_window).max(target_tokens.saturating_add(margin))
 }
 
+/// The share of the trigger a session may run past it while its summary is written.
+const OVERRUN_SHARE: f64 = 0.1;
+
+/// How far past `trigger` requests may leave while a summary is written: never into the least headroom of the model.
+fn overrun_tokens(trigger: u64, model_window: u64, configured_reserve: u64) -> u64 {
+    let most = model_window_trigger_cap(model_window).max(model_window.saturating_sub(MODEL_WINDOW_HEADROOM_FLOOR_TOKENS));
+    let room = most.saturating_sub(configured_reserve).saturating_sub(trigger);
+    ((trigger as f64 * OVERRUN_SHARE) as u64).min(crate::compact::prep::PREP_WRITING_TOKENS).min(room)
+}
+
 /// Minimum share of the compaction trigger before an expired cache compacts a session.
 const COLD_COMPACT_MIN_CONTEXT_PERCENT: f64 = 10.0;
 
@@ -181,6 +191,8 @@ impl ContextReading {
 pub struct CompactPolicy {
     pub boundary_tokens: u64,
     pub trigger_tokens: u64,
+    /// How far past the trigger requests may leave while the session's summary is still being written.
+    pub overrun_tokens: u64,
     pub reserve_tokens: u64,
     pub request_reserve_tokens: u64,
     pub configured_reserve_tokens: u64,
@@ -234,7 +246,8 @@ impl CompactPolicy {
         // A chosen window that reaches into the model's headroom compacts before it: the provider still needs room for the
         // request's output and reserve there.
         // A stated model window below the session's own is stale: the session's window is the least the model takes.
-        let headroom_cap = positive(s.model_window).map(|model| headroom_trigger_cap(model.max(window.unwrap_or(0)), target, margin));
+        let model_window = positive(s.model_window).map(|model| model.max(window.unwrap_or(0)));
+        let headroom_cap = model_window.map(|model| headroom_trigger_cap(model, target, margin));
         let policy_trigger = headroom_cap.map_or(policy_trigger, |cap| policy_trigger.min(cap));
         let single_shot = reserve >= policy_trigger;
         let base_trigger =
@@ -244,6 +257,7 @@ impl CompactPolicy {
         Some(Self {
             boundary_tokens: boundary,
             trigger_tokens: trigger,
+            overrun_tokens: if single_shot { 0 } else { overrun_tokens(trigger, model_window.unwrap_or(boundary), configured) },
             reserve_tokens: reserve,
             request_reserve_tokens: s.request_reserve_tokens.min(reserve),
             configured_reserve_tokens: configured,
@@ -288,6 +302,7 @@ impl CompactPolicy {
                 self.context_window.unwrap_or(self.boundary_tokens),
                 self.token_calibration,
             ),
+            overrun_tokens: self.overrun_tokens,
             token_calibration: self.token_calibration,
         }
     }
@@ -547,7 +562,8 @@ impl Run {
         let over =
             !session.unanchored && !(policy.single_shot && session.single_shot_consumed) && self.ordinary_pressure_over_trigger(pressure, trigger, &session);
         let guard_stopped = self.compaction_guard.is_stopped();
-        let mut should = !skip_proactive && !guard_stopped && (reactive || media_pressure || over);
+        let mut should =
+            !skip_proactive && !guard_stopped && (reactive || media_pressure || (over && !self.runs_on_past_trigger(compactor.as_ref(), &policy, pressure)));
         let budget = if should { policy.target_budget() } else { policy.boundary_tokens };
         let trigger_kind = if reactive { CompactTrigger::Reactive } else { CompactTrigger::Auto };
         // A proactive pass never replaces the transcript with an equal-sized
@@ -963,23 +979,35 @@ impl Run {
         }
     }
 
+    /// Whether this request leaves uncompacted past the trigger, its summary being written meanwhile.
+    fn runs_on_past_trigger(&mut self, compactor: &dyn Compactor, policy: &CompactPolicy, pressure: u64) -> bool {
+        let Some(prep) = compactor.summary_prep() else { return false };
+        if !self.precompute_on(&prep) {
+            return false;
+        }
+        let tail_tokens = |messages: &[AgentMessage]| compactor.held_tokens(messages);
+        prep.runs_on(&self.swap_point(policy, &tail_tokens), pressure)
+    }
+
+    fn swap_point<'a>(&'a self, policy: &CompactPolicy, tail_tokens: &'a (dyn Fn(&[AgentMessage]) -> u64 + Sync)) -> crate::compact::prep::SwapPoint<'a> {
+        crate::compact::prep::SwapPoint {
+            session: self.config.thread_id.as_str(),
+            messages: &self.messages,
+            provider: self.provider.id().as_str(),
+            model: &self.model,
+            limits: policy.prep_limits(),
+            tail_tokens,
+        }
+    }
+
     /// The session's held summary for this request, waiting for one still being written; `None` when none fits it.
     async fn take_prepared(&mut self, compactor: &dyn Compactor, policy: &CompactPolicy) -> Result<Option<crate::compact::prep::PreparedSummary>, AgentError> {
         let Some(prep) = compactor.summary_prep() else { return Ok(None) };
         if !self.precompute_on(&prep) {
             return Ok(None);
         }
-        let provider = self.provider.id().as_str().to_owned();
         let tail_tokens = |messages: &[AgentMessage]| compactor.held_tokens(messages);
-        let point = crate::compact::prep::SwapPoint {
-            session: self.config.thread_id.as_str(),
-            messages: &self.messages,
-            provider: &provider,
-            model: &self.model,
-            limits: policy.prep_limits(),
-            tail_tokens: &tail_tokens,
-        };
-        let taken = or_cancelled(&self.cancel, prep.take(&point)).await.ok_or(AgentError::Aborted)?;
+        let taken = or_cancelled(&self.cancel, prep.take(&self.swap_point(policy, &tail_tokens))).await.ok_or(AgentError::Aborted)?;
         self.bill_prepared(&prep);
         Ok(taken)
     }

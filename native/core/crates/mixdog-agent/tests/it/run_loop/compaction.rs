@@ -149,9 +149,48 @@ fn at_rest<'a>(messages: &'a [AgentMessage], provider: &'a str) -> mixdog_agent:
         messages,
         provider,
         model: "m",
-        limits: mixdog_agent::compact::prep::PrepLimits { trigger_tokens: 100_000, budget_tokens: 10_000, verbatim_tokens: 10_000, token_calibration: 1.0 },
+        limits: mixdog_agent::compact::prep::PrepLimits {
+            trigger_tokens: 100_000,
+            budget_tokens: 10_000,
+            verbatim_tokens: 10_000,
+            overrun_tokens: 0,
+            token_calibration: 1.0,
+        },
         tail_tokens: &|_| 0,
     }
+}
+
+/// A request a little past the trigger leaves as it is while its summary is still being written; the first one past that room
+/// waits for the summary and carries it, with everything that came meanwhile.
+#[tokio::test]
+async fn a_request_leaves_past_the_trigger_while_the_summary_is_written() {
+    let mut h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+    let messages = eleven_messages();
+    let prep = Arc::new(mixdog_agent::compact::prep::SummaryPrep::new());
+    let held =
+        mixdog_agent::compact::compactor::Handoff { text: "HELD SUMMARY".into(), usage: None, input_excludes_cache: false, summary_ms: 1.0, route: None };
+    let provider = h.provider.clone();
+    let id = provider.id().as_str().to_owned();
+    assert!(prep.idle(&at_rest(&messages[..10], &id), Ok(()), &|| true, move |_| {
+        Box::pin(async move {
+            while provider.requests().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            Ok(held)
+        })
+    }));
+    h.compactor = Some(Arc::new(Compactor100 { prep: Some(prep), ..Default::default() }));
+    let mut cfg = config();
+    // The trigger is at 1,050 tokens and the room past it 105: 11 messages are in it, the 13 of the next request are not.
+    cfg.compact = Some(CompactSettings { precompute: true, context_window: Some(1_050), model_window: Some(100_000), ..compact_settings() });
+    let run = finish(h.run(cfg, vec![Echo::tool()], messages));
+    tokio::time::timeout(Duration::from_secs(30), run).await.expect("the first request does not wait for the summary it lets go on");
+    let sent = h.provider.requests();
+    assert_eq!(sent[0].messages.len(), 11);
+    assert_eq!(wire_dump(&sent[1])[..2], ["User:HELD SUMMARY", "User:latest"]);
+    assert_eq!(sent[1].messages.len(), 4, "the call made meanwhile and its result are kept");
+    assert!(h.compactor.as_ref().unwrap().requests.lock().unwrap().is_empty(), "no other summary is written");
+    assert_eq!(compact_marker(&h).len(), 1);
 }
 
 /// A summary written in the background is swapped in at the trigger with no summary pass of its own; the compaction shows
