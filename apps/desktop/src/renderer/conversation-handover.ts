@@ -29,7 +29,7 @@ import { requestReaderReturn } from './transcript-jump';
 import { type ReaderPlace, readerPlaceNow } from './transcript-list-reader-place';
 import { TOOL_DISCLOSURES, toolDisclosuresOf } from './transcript-tool-ui';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
-import { adoptLentWork, lentWork } from './working-line';
+import { adoptLentWork, lentWork } from './chosen-work';
 import { arriveTakes, leaveTakes } from './use-composer-dictation';
 import { stoppedSubmission } from './use-composer-submission';
 import {

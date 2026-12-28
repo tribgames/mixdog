@@ -4,6 +4,7 @@ import test from 'node:test';
 import { act } from 'react';
 import { assertSteadyFrames, mountTranscriptPane } from './test-support/transcript-pane.mjs';
 import { turnOf } from './conversation-turn-index.ts';
+import { wholeRows } from './turn-fold.ts';
 import { isRowVisuallyStreaming } from './transcript-row.tsx';
 
 const settle = (ms = 20) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -229,15 +230,16 @@ test('late-settled named reply after d1 does not erase d1 or cp1 card while a2 (
 });
 
 const contentOrder = (view) =>
-  view.rows
+  wholeRows(view.rows)
     .filter((row) => row._tag === 'AssistantPart' || row._tag === 'ToolActivity')
     .map((row) => (row._tag === 'AssistantPart' ? String(row.item.id) : 'tools'));
 
 const liveOf = (item, follows) => ({ ...item, streaming: true, follows });
 
-// Only the last row reveals its text paced. A row coming after a text still revealing or still arriving (a call, a newer
-// reply, the turn's end, a steered prompt) shows that text whole in the very commit it lands, below it; no frame shows the
-// row above or beside text still partly shown, nor leaves it out.
+// Only the last row reveals its text paced. A row coming under a text still revealing or still arriving (a newer reply, a
+// steered prompt) shows that text whole in the very commit it lands, below it; no frame shows the row above or beside text
+// still partly shown, nor leaves it out. A call goes to the line over its text, which reveals on, and the turn's end waits
+// for it.
 test('a row arriving after a text still revealing shows the text whole at once and the row below it', async (t) => {
   const first = 'Let me check the files. ';
   const said = first + Array.from({ length: 10 }, (_, i) => `Sentence ${i + 1} says what comes next.`).join(' ');
@@ -260,20 +262,15 @@ test('a row arriving after a text still revealing shows the text whole at once a
       ?.text.includes('Sentence 10') ?? false;
   const order = (view) =>
     view.rows
-      .filter((row) => row._tag !== 'Thinking' && row._tag !== 'TurnGap' && row.item?.id !== 'prompt')
-      .map((row) => (row._tag === 'ToolActivity' ? 'tools' : String(row.item.id)));
-  for (const [label, arriving, after, settledFirst = true] of [
-    ['a call', { items: [prompt, text, call], busy: true }, ['say', 'tools']],
-    [
-      'a call while the text still arrives',
-      { items: [prompt, call], busy: true, liveItem: liveOf(text, 'prompt') },
-      ['say', 'tools'],
-      false,
-    ],
+      .filter((row) => 'item' in row && row.item.id !== 'prompt')
+      .map((row) => String(row.item.id));
+  for (const [label, arriving, after] of [
     ['a newer reply', { items: [prompt, text], busy: true, liveItem: liveOf(more, 'say') }, ['say', 'more']],
-    ['the turn’s end after its call', { items: [prompt, text, call, end], busy: false }, ['say', 'tools', 'end']],
     ['a steered prompt', { items: [prompt, text, steered], busy: true }, ['say', 'steer']],
+    ['a call', { items: [prompt, text, call], busy: true }, ['say']],
+    ['the turn’s end after its call', { items: [prompt, text, call, end], busy: false }, ['say']],
   ]) {
+    const under = after.length > 1;
     await t.test(label, async (st) => {
       const view = await mountPane(st);
       // JSDOM defaults `document.hidden` to true, which disables paced text drain.
@@ -282,18 +279,15 @@ test('a row arriving after a text still revealing shows the text whole at once a
       view.renderSync({ items: [prompt], busy: true, liveItem: liveOf(text, 'prompt') });
       // The last row reveals paced, arriving and once settled.
       assert.equal(whole(view), false, `${label}: the text arriving reveals paced`);
-      if (settledFirst) {
-        view.renderSync({ items: [prompt, text], busy: true });
-        assert.equal(isRowVisuallyStreaming('s1:say'), true, `${label}: the settled text, the last row, still reveals`);
-        assert.equal(whole(view), false, `${label}: paced`);
-      }
+      view.renderSync({ items: [prompt, text], busy: true });
+      assert.equal(isRowVisuallyStreaming('s1:say'), true, `${label}: the settled text, the last row, still reveals`);
+      assert.equal(whole(view), false, `${label}: paced`);
       view.renderSync(arriving);
       // The very next commit: the text whole, the row below it.
       const frames = [];
       for (let at = 0; at < 6; at += 1) {
-        if (settledFirst)
-          assert.equal(isRowVisuallyStreaming('s1:say'), false, `${label}: frame ${at}: the text no longer reveals`);
-        assert.equal(whole(view), true, `${label}: frame ${at}: the text shows whole`);
+        assert.equal(isRowVisuallyStreaming('s1:say'), !under, `${label}: frame ${at}: whether the text still reveals`);
+        assert.equal(whole(view), under, `${label}: frame ${at}: whether the text shows whole`);
         assert.deepEqual(order(view), after, `${label}: frame ${at}: the row stands below the text`);
         frames.push(view.frame());
         await settle(25);
@@ -330,11 +324,12 @@ test('text, a call it announces, the call done, then more text: the rows keep th
   await view.render({ items: [prompt, text, finished, more, end], busy: false, activityAt: 1_000 });
   assert.deepEqual(contentOrder(view), ['say', 'tools', 'more'], 'the ended turn reads as it did live');
   // What comes after it is placed from where it lands: the rows of the turn before are the rows drawn before.
-  const drawn = view.rows.slice(0, view.rows.findIndex((row) => row._tag === 'ToolActivity') + 1);
+  const before = wholeRows(view.rows);
+  const drawn = before.slice(0, before.findIndex((row) => row._tag === 'ToolActivity') + 1);
   const next = { kind: 'user', id: 'next', text: 'And now?', at: 4_000 };
   await view.render({ items: [prompt, text, finished, more, end, next], busy: true, activityAt: 4_000 });
   for (const [at, row] of drawn.entries()) {
-    assert.equal(view.rows[at], row, `row ${row.key} is carried, not made again`);
+    assert.equal(wholeRows(view.rows)[at], row, `row ${row.key} is carried, not made again`);
   }
   assertSteadyFrames(view.frames);
 });

@@ -111,6 +111,20 @@ export function useStreamingFloors({
     [motionHostRef, releaseStreamingFloor]
   );
 
+  /** The step over the text of the row `el` holds changed by `by` px: the floor it stands on goes with it. */
+  const shiftStreamingFloor = useCallback((key: unknown, el: HTMLElement, by: number) => {
+    const peak = streamingPeaksRef.current.get(key);
+    if (peak === undefined) return;
+    streamingPeaksRef.current.set(key, peak + by);
+    const hold = streamingShrinkHoldsRef.current.get(key);
+    if (hold) {
+      hold.floor += by;
+      hold.content += by;
+    }
+    const floor = Number.parseFloat(el.style.minHeight);
+    if (floor) el.style.minHeight = `${floor + by}px`;
+  }, []);
+
   /** Observes the content box of the streaming row `el` holds: the height it lays out at under the row's floor. */
   const watchStreamingContent = useCallback(
     (key: unknown, el: HTMLElement) => {
@@ -314,6 +328,7 @@ export function useStreamingFloors({
     streamingContentRef,
     settleExpiredStreamingShrinksRef,
     clearAllStreamingShrinkHolds,
+    shiftStreamingFloor,
     unwatchStreamingContent,
     syncStreamingShrinkHold,
     releaseEndedStreamingFloors,

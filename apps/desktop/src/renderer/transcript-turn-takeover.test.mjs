@@ -27,10 +27,10 @@ const liveEnd = (cause) => ({
   ...(cause ? { cause } : {}),
 });
 
-/** The row the end of turn `u1` is drawn in: the one that follows its tool group. */
+/** The row the end of turn `u1` is drawn in: the one that follows the line of its work. */
 function endRowText(view) {
   const frame = view.frame();
-  const at = frame.findIndex((row) => row.tag === 'ToolActivity');
+  const at = frame.findIndex((row) => row.tag === 'TurnWork');
   return frame
     .slice(at + 1)
     .filter((row) => row.tag !== 'UserMessage' && row.tag !== 'TurnGap')

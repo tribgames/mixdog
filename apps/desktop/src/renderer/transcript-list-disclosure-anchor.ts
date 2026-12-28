@@ -14,8 +14,15 @@ export interface PressedLine {
   land(): void;
 }
 
+/** What the reader has just pressed. */
+export interface Press {
+  opening: boolean;
+  /** Whether it opens or shuts `box`. */
+  moves(box: HTMLElement): boolean;
+}
+
 /** Keeps the row of a disclosure the reader toggles in `root` where it stands; returns the unbinding. At the followed end
- *  it is the end that is kept, until what opens would take the header it opened under out of the view (`holdHeader`). */
+ *  too: what opens goes on under the view (`holdHeader`), and what shuts leaves its room there (`keepRoom`). */
 export function bindDisclosureToggleAnchor(
   root: HTMLElement,
   {
@@ -26,8 +33,9 @@ export function bindDisclosureToggleAnchor(
     scrollClampedTopRef,
     followingRef,
     pressedLineRef,
-    pressShutsRef,
+    pressRef,
     holdHeader,
+    keepRoom,
     releaseFloors,
   }: {
     /** Runs `read` with the rows drawn at their places (transcript-list-end-glide.ts). */
@@ -39,10 +47,12 @@ export function bindDisclosureToggleAnchor(
     followingRef: MutableRefObject<boolean>;
     pressedLineRef: MutableRefObject<PressedLine | null>;
     /** Set until the task the press came in has run, with the updates it set off. */
-    pressShutsRef: MutableRefObject<((box: HTMLElement) => boolean) | null>;
+    pressRef: MutableRefObject<Press | null>;
     /** `header`, of the row `key`, opens what is under it at the followed end, or shuts it; `landed`: whether that is
      *  done. */
     holdHeader: (header: Element, key: unknown, opening: boolean, landed: () => boolean) => void;
+    /** Something in the row `key` shuts; returns what is told as the page has taken that in. */
+    keepRoom: (key: unknown) => () => void;
     /** Lets go of the heights replies being written are kept at: the rows opened or shut change the step over one. */
     releaseFloors: () => void;
   }
@@ -58,16 +68,19 @@ export function bindDisclosureToggleAnchor(
     const row = rows()[index];
     if (!rowEl || !row || rowEl.dataset.pinnedOutside === 'true') return;
     const detail = (event as CustomEvent<TranscriptDisclosureToggle>).detail;
-    if (detail && !detail.opening) {
+    if (detail) {
       const behind = detail.overRows && row._tag === 'TurnWork' ? new Set(keysBehind(row).map(String)) : undefined;
-      const shuts = (box: HTMLElement) => {
-        const key = box.closest<HTMLElement>('.transcript-virtual-row')?.dataset.timelineKey;
-        if (behind) return key !== undefined && behind.has(key);
-        return target.contains(box);
+      const press: Press = {
+        opening: detail.opening,
+        moves: (box) => {
+          const key = box.closest<HTMLElement>('.transcript-virtual-row')?.dataset.timelineKey;
+          if (behind) return key !== undefined && behind.has(key);
+          return target.contains(box);
+        },
       };
-      pressShutsRef.current = shuts;
+      pressRef.current = press;
       setTimeout(() => {
-        if (pressShutsRef.current === shuts) pressShutsRef.current = null;
+        if (pressRef.current === press) pressRef.current = null;
       });
     }
     const viewportOffset = rowEl.getBoundingClientRect().top - root.getBoundingClientRect().top;
@@ -80,8 +93,10 @@ export function bindDisclosureToggleAnchor(
     if (detail && (!detail.opening || followingRef.current)) {
       let done = false;
       const release = detail.release;
+      const shut = detail.opening ? undefined : keepRoom(row.key);
       detail.release = () => {
         done = true;
+        shut?.();
         release?.();
       };
       holdHeader(target, row.key, detail.opening, () => done);

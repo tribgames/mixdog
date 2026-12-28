@@ -194,7 +194,8 @@ async function phoneThread(t, items, { hold = null, pageItems } = {}) {
   dom.window.ResizeObserver = RowObserver;
   dom.window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
     const height = heightOf(this);
-    return { x: 0, y: 0, top: 0, left: 0, right: 412, bottom: height, width: 412, height, toJSON() {} };
+    const width = height > 0 ? 412 : 0;
+    return { x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, width, height, toJSON() {} };
   };
   // The client reads setImmediate when it schedules a turn: counted here, the turns it still owes are known.
   const loopTurn = globalThis.setImmediate;

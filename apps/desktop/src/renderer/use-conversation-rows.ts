@@ -42,7 +42,8 @@ import { streamingTextPaints } from './use-transcript-text-reveal';
 import { useSessionLaneSelector } from './session-lane-store';
 import { createTurnFolder } from './turn-fold';
 import { useReplyStyle } from './reply-style-store';
-import { useChosenWork } from './working-line';
+import { useToolActivityView } from './tool-activity-expansion';
+import { useChosenWork } from './chosen-work';
 import { visualizeCardCalls, withWorkerOpens } from './visualize-card-model';
 import { callRowsOf, mergeToolRows } from '../../../../packages/protocol-client/src/rows.ts';
 
@@ -271,9 +272,10 @@ export function useTranscriptRows({
   room?: boolean;
 }) {
   const chat = useAgentChatSession(sessionKey);
-  const style = useReplyStyle();
+  const { mode } = useToolActivityView();
+  const each = useReplyStyle() === 'full' ? mode : undefined;
   const chosen = useChosenWork();
-  const folds = !chat && !room && style !== 'full';
+  const folds = !chat && !room;
   const compacting = useSessionLaneSelector(sessionKey, laneCompacts);
   const failedTurns = useMemo(() => new Set(failedTurnKeys || []), [failedTurnKeys]);
   const turnKeys = Array.isArray(precomputedTurnKeys) ? (precomputedTurnKeys as string[]) : null;
@@ -575,6 +577,7 @@ export function useTranscriptRows({
   const transcriptRows = useMemo(() => {
     const rows = fold(allRows, {
       folds,
+      each,
       chosen,
       waits: !following,
       compacting,
@@ -582,7 +585,7 @@ export function useTranscriptRows({
     });
     if (rows !== allRows) noteTurnRowsReveal(rows, { trailingTurnRunning, trailingCheckpointShown });
     return rows;
-  }, [allRows, bandRest, chosen, compacting, fold, folds, following, trailingTurnRunning, trailingCheckpointShown]);
+  }, [allRows, bandRest, chosen, compacting, each, fold, folds, following, trailingTurnRunning, trailingCheckpointShown]);
   const nextLifecycle: SessionTranscriptLifecycle =
     preLifecycle.idleEnd === nextIdleEnd &&
     preLifecycle.ranPast === nextRanPast &&

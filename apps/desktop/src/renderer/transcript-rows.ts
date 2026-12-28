@@ -395,15 +395,17 @@ function isTurnWork(item: TranscriptItem | undefined): boolean {
   return item?.kind === 'tool' && isVisibleTranscriptItem(item) && !isTaskReportCard(item);
 }
 
+/** A row of report cards alone, or the line they are folded behind. */
+function holdsReports(row: TranscriptRowModel | undefined): boolean {
+  if (row?._tag === 'TurnWork') return row.rows.every(holdsReports);
+  return row?._tag === 'ToolActivity' && groupSteps(row).every(isTaskReportCard);
+}
+
 /** Where `rows` end before the report cards that close them, and before the gap that opens their turn when they open
  *  one: a turn's end holds what it holds by the rows before them. */
 export function endBeforeTrailingReports(rows: readonly TranscriptRowModel[]): number {
   let end = rows.length;
-  while (end > 0) {
-    const row = rows[end - 1];
-    if (row?._tag !== 'ToolActivity' || !groupSteps(row).every(isTaskReportCard)) break;
-    end -= 1;
-  }
+  while (end > 0 && holdsReports(rows[end - 1])) end -= 1;
   const gap = rows[end - 1];
   return end < rows.length && gap?._tag === 'TurnGap' && gap.turnKey === rows[end]?.turnKey ? end - 1 : end;
 }

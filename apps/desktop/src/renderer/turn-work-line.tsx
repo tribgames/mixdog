@@ -6,7 +6,8 @@ import { type LineCounts, lineCountsOf, lineCountsWords, ToolDiffCounts } from '
 import { ChangingSlot } from './transcript-changing-slot';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 import { endingThought, groupSteps, isThought, stepsAtEnd, type TurnWorkRow } from './transcript-rows';
-import { callsIn, chooseWork, toldSteps, turnWorkLabel, useModelThinks, useThoughtTitle } from './working-line';
+import { chooseWork } from './chosen-work';
+import { callsIn, toldSteps, turnWorkLabel, useModelThinks, useThoughtTitle } from './working-line';
 
 /** What stands behind the closed line alone. */
 function findText(row: TurnWorkRow): string {

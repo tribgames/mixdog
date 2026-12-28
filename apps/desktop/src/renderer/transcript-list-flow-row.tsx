@@ -18,6 +18,7 @@ import {
   isTurnPart,
   leadsBand,
   stepsWide,
+  textUnderLine,
 } from './transcript-row-estimates';
 import { transcriptRowVariant } from './transcript-list-estimates';
 import { drawsSame } from './transcript-list-row-equality';
@@ -47,6 +48,7 @@ export const ROW_STEP_ATTRIBUTES = [
   'data-band-lead',
   'data-step-before',
   'data-after-changes',
+  'data-under-line',
   'data-inside',
   'data-words-held',
   'data-divider-step',
@@ -120,6 +122,7 @@ function rowSteps(
   // A turn's changed-files card closes its stack: a row after it in the same
   // turn takes the turn gap, never the part step (12-transcript.css).
   const afterChanges = stepBefore && stepsWide(before, row);
+  const underLine = stepBefore && textUnderLine(before, row);
   const within = isInside(row) && !blank;
   const heads = within && !followsWithin(row, before);
   // The stretch is this row and, under words or a thought, the calls they led to: the rail goes on when another follows.
@@ -141,6 +144,7 @@ function rowSteps(
     stepBefore,
     turnEnd,
     afterChanges,
+    underLine,
     dividerAbove,
     dividerStep,
     dividerGap,
@@ -192,6 +196,7 @@ const SAME_INPUT: Readonly<Record<keyof FlowRowProps, (a: unknown, b: unknown) =
   stepBefore: Object.is,
   turnEnd: Object.is,
   afterChanges: Object.is,
+  underLine: Object.is,
   wordsHeld: Object.is,
   inside: Object.is,
   sign: Object.is,
@@ -244,6 +249,7 @@ const FlowRow = memo(function FlowRow({
     stepBefore,
     turnEnd,
     afterChanges,
+    underLine,
     wordsHeld,
     inside,
     sign,
@@ -275,6 +281,7 @@ const FlowRow = memo(function FlowRow({
       data-band-lead={bandLead ? 'true' : undefined}
       data-step-before={stepBefore ? 'true' : undefined}
       data-after-changes={afterChanges ? 'true' : undefined}
+      data-under-line={underLine ? 'true' : undefined}
       data-inside={inside || undefined}
       data-words-held={wordsHeld ? 'true' : undefined}
       data-rail={rail || undefined}
@@ -341,7 +348,7 @@ export function renderFlowRow(
   if (!row) return null;
   const node = rowNodes.nodeAt(index);
   const steps = rowSteps(row, index, rows, node, rowNodes);
-  const { blank, bandLead, stepBefore, afterChanges, wordsHeld, dividerStep, dividerGap } = steps;
+  const { blank, bandLead, stepBefore, afterChanges, underLine, wordsHeld, dividerStep, dividerGap } = steps;
   const place = rowNodes.among(index);
   const variant = transcriptRowVariant(place.rows, place.index, waiting);
   // A prompt sent, the gap above it and the working line under it land whole in the frame the send lands, and so does the
@@ -357,7 +364,7 @@ export function renderFlowRow(
   const shape =
     row._tag === 'TurnGap'
       ? dividerGap
-      : `${blank}:${dividerStep}:${bandLead}:${afterChanges}:${wordsHeld}:${stepped}:${variant}:${room ?? ''}`;
+      : `${blank}:${dividerStep}:${bandLead}:${afterChanges}:${underLine}:${wordsHeld}:${stepped}:${variant}:${room ?? ''}`;
   return (
     <FlowRow
       key={row.key}

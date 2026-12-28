@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { TranscriptItem } from './desktop-types';
 import { desktopToolActivitySurface } from './transcript-tool-core';
+import { forgetShutWork } from './chosen-work';
 
 /** Which groups of a turn's calls start open, as a press on their line opens
  *  them, each call shut: none, those with command runs or file changes, or all. */
@@ -43,8 +44,9 @@ export function storedToolActivityExpansion(): ToolActivityExpansion {
   }
 }
 
-/** Stable while nothing changed, so a re-read never re-renders the transcript. */
-function effectiveToolActivityView(): ToolActivityView {
+/** The expansion the transcript renders with, Ctrl+O included. Stable while nothing changed, so a re-read never re-renders
+ *  the transcript. */
+export function effectiveToolActivityView(): ToolActivityView {
   const stored = storedToolActivityExpansion();
   const next = override ?? { mode: stored, key: stored };
   if (currentView?.mode !== next.mode || currentView.key !== next.key) currentView = next;
@@ -52,6 +54,7 @@ function effectiveToolActivityView(): ToolActivityView {
 }
 
 function publish(): void {
+  forgetShutWork();
   window.dispatchEvent(new window.CustomEvent(CHANGE_EVENT));
 }
 
@@ -89,7 +92,6 @@ function useExpansionValue<T>(read: () => T): T {
   return value;
 }
 
-/** The expansion the transcript renders with, Ctrl+O included. */
 export function useToolActivityView(): ToolActivityView {
   return useExpansionValue(effectiveToolActivityView);
 }

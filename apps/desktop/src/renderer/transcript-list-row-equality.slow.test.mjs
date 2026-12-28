@@ -310,6 +310,11 @@ const HARNESS = `
       if (!one.length) return;
       const index = random.int(one.length);
       const open = one[index].getAttribute('aria-expanded');
+      // The line of a turn's work opens in both at once, and each pane keeps the place of the line pressed in it.
+      if (one[index].closest('.turn-work')) {
+        flushSync(() => { one[index].click(); other[index]?.click(); });
+        return;
+      }
       flushSync(() => one[index].click());
       // What the page keeps for the session opens in both panes at once.
       if (other[index]?.isConnected && other[index].getAttribute('aria-expanded') === open) flushSync(() => other[index].click());

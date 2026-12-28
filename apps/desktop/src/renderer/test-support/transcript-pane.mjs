@@ -8,6 +8,7 @@ import { TurnEndWorkContext } from '../transcript-status.tsx';
 import { MarkdownProjectContext } from '../MarkdownLink.tsx';
 import { TurnCardsDrawnContext, TurnChangesContext, TurnRowsContext } from '../TurnChangesCard.tsx';
 import { createDrawnTurnChanges, resetTurnChangesCache } from '../turn-changes-model.ts';
+import { wholeRows } from '../turn-fold.ts';
 import { resetTurnPreviews, runningTurnKeyOf } from '../turn-preview-model.ts';
 import { trailingTurnRuns, useConversationLinkSurfaces } from '../use-conversation-link-surfaces.ts';
 import { useConversationRowRenderer } from '../use-conversation-row-renderer.ts';
@@ -85,7 +86,7 @@ function Pane({
   const content = React.useRef(null);
   const scrollToEndRef = React.useRef(() => {});
   view.rows = transcriptRows;
-  const rowsOf = () => view.rows;
+  const rowsOf = () => wholeRows(view.rows);
   const keyed = (row, index, rows) => {
     const node = renderTranscriptRow(row, index, rows);
     return node == null ? node : h('div', { 'data-row-key': row.key }, node);

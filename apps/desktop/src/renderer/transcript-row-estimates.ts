@@ -9,10 +9,12 @@ import {
   TRANSCRIPT_COLLAPSED_TOOL_ROW_PX,
   TRANSCRIPT_DIVIDER_STEP_PX,
   TRANSCRIPT_INSIDE_STEP_PX,
+  TRANSCRIPT_LINE_STEP_PX,
   TRANSCRIPT_LIVE_ASSISTANT_ROW_PX,
   TRANSCRIPT_PART_STEP_PX,
   TRANSCRIPT_ROW_ESTIMATE,
   TRANSCRIPT_THINKING_ROW_PX,
+  TRANSCRIPT_UNDER_LINE_STEP_PX,
 } from './transcript-virtual-cache';
 
 /** What paints the rows: a coding transcript, a bot's chat, or a group room
@@ -31,7 +33,7 @@ const SAVE_DELAY_MS = 2_000;
 
 /** Of the stylesheet the heights were measured under: heights stored under another are let go. Raised as the steps between
  *  rows change. */
-const LAYOUT = 2;
+const LAYOUT = 3;
 
 interface StoredHeights {
   layout: number;
@@ -160,11 +162,15 @@ export const dividesThread = (row: TranscriptRowModel | undefined): boolean =>
   row?._tag === 'AssistantPart' && isThreadDivider(row.item);
 
 /** Whether `row` takes a turn's gap under `before` for its step: under the card of changed files that closes a turn, and
- *  between the stretches of the work opened under a turn's line. The answer stands as near to its line, open or not. */
+ *  between the stretches of the work opened under a turn's line. */
 export function stepsWide(before: TranscriptRowModel | undefined, row: TranscriptRowModel): boolean {
   if (isInside(row)) return before?._tag !== 'TurnWork' && !followsWithin(row, before);
   return (before?._tag === 'AssistantPart' || before?._tag === 'Error') && Boolean(before.turnChanges);
 }
+
+/** Whether `row` is a text under the line of the work done with it: as near to it, open or not. */
+export const textUnderLine = (before: TranscriptRowModel | undefined, row: TranscriptRowModel): boolean =>
+  (before?._tag === 'TurnWork' || isInside(before)) && row._tag === 'AssistantPart' && !isInside(row);
 
 /** Deterministic initial height prior including neighbour band/step padding (coding surface). */
 export function transcriptRowInitialPrior(
@@ -179,13 +185,15 @@ export function transcriptRowInitialPrior(
   if (row._tag === 'BandRest')
     return before?.key === row.under ? base : TRANSCRIPT_PART_STEP_PX + TRANSCRIPT_THINKING_ROW_PX;
   const dividedAbove = dividesThread(before);
-  if (row._tag === 'Thinking' || row._tag === 'TurnWork' || (row._tag === 'ToolActivity' && dividedAbove))
+  if (row._tag === 'TurnWork') return base + (isTurnPart(before?._tag) ? TRANSCRIPT_LINE_STEP_PX : 0);
+  if (row._tag === 'Thinking' || (row._tag === 'ToolActivity' && dividedAbove))
     return base + (leadsBand(before?._tag) ? TRANSCRIPT_PART_STEP_PX : 0);
   const stepBefore = !dividedAbove && isTurnPart(before?._tag);
   const afterChanges = stepBefore && stepsWide(before, row);
   let topPadding = 0;
   if (dividedAbove) topPadding = TRANSCRIPT_DIVIDER_STEP_PX;
   else if (afterChanges) topPadding = TRANSCRIPT_AFTER_CHANGES_STEP_PX;
+  else if (textUnderLine(before, row)) topPadding = TRANSCRIPT_UNDER_LINE_STEP_PX;
   else if (stepBefore) topPadding = isInside(row) ? TRANSCRIPT_INSIDE_STEP_PX : TRANSCRIPT_PART_STEP_PX;
   return base + topPadding;
 }

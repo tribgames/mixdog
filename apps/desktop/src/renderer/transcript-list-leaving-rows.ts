@@ -54,13 +54,15 @@ function shutBehind(rows: readonly TranscriptRowModel[], from: number): Readonly
   return keys;
 }
 
-/** The rows of the last turn among those of `before` from `from` on that folded away as it goes on: its words and its line, and the gap over a turn
- *  that left nothing. A gap new among `rows` from `from` on stands where that one stood: easing shut beside it, it would
- *  take the rows over both up and back down. */
+/** The rows of the last turn among those of `before` from `from` on that folded away as it goes on: its words and its
+ *  line, and the gap over a turn that left nothing. What the conversation no longer holds (a rewind) is gone, not folded,
+ *  but for calls the model withdrew (`shown`). A gap new among `rows` from `from` on stands where that one stood: easing
+ *  shut beside it, it would take the rows over both up and back down. */
 function foldedAway(
   before: readonly TranscriptRowModel[],
   rows: readonly TranscriptRowModel[],
-  from: number
+  from: number,
+  shown: CarriedFacts<string, true>
 ): ReadonlySet<Key> {
   if (wholeRows(before) === before || wholeRows(rows) === rows) return NONE_FOLDED;
   const stood = rowPlaces(before);
@@ -69,9 +71,12 @@ function foldedAway(
     gapped = beginsTurn(rows, at) && !stood.has((rows[at] as TranscriptRowModel).key);
   }
   const folded = new Set<Key>();
+  const whole = rowPlaces(wholeRows(rows));
   for (let at = before.length - 1; at >= from; at -= 1) {
     const row = before[at] as TranscriptRowModel;
     if (row._tag === 'UserMessage' && !row.item.steer) break;
+    const held = row._tag === 'TurnWork' ? row.rows : [row];
+    if (!held.some((own) => whole.has(own.key) || withdrawn(own, shown))) continue;
     if (row._tag === 'AssistantPart' || row._tag === 'TurnWork' || (!gapped && beginsTurn(before, at)))
       folded.add(row.key);
   }
@@ -101,14 +106,17 @@ function leavesEased(
 }
 
 /** The rows leaving once `previous` gives way to `rows`: those still leaving that have not come back, and each eased
- *  row `rows` no longer has. The rows both lists begin with stay, and are not read. */
+ *  row `rows` no longer has. The rows both lists begin with stay, and are not read. `drawn`: `previous` with those
+ *  leaving among them. */
 export function nextLeaving(
   previous: readonly TranscriptRowModel[],
   rows: readonly TranscriptRowModel[],
   leaving: Leaving,
-  following: boolean
+  following: boolean,
+  drawn = previous
 ) {
   const keys = rowPlaces(rows);
+  const stood = rowPlaces(drawn);
   const calls = callsShown(rows);
   const goneKey = (key: Key) => !keys.has(key);
   const kept = keptFrom(rows, previous);
@@ -126,11 +134,11 @@ export function nextLeaving(
   for (let at = kept; at < previous.length; at += 1) {
     const row = previous[at] as TranscriptRowModel;
     if (keys.has(row.key)) continue;
-    folded ??= following ? foldedAway(previous, rows, kept) : NONE_FOLDED;
+    folded ??= following ? foldedAway(previous, rows, kept, calls) : NONE_FOLDED;
     if (!leavesEased(previous, at, calls, goneKey, followed, shut, folded)) continue;
     const under: Key[] = [];
-    for (let above = at - 1; above >= 0; above -= 1) {
-      const key = previous[above]?.key as Key;
+    for (let above = (stood.get(row.key) ?? 0) - 1; above >= 0; above -= 1) {
+      const key = drawn[above]?.key as Key;
       under.push(key);
       if (keys.has(key)) break;
     }
@@ -204,7 +212,7 @@ export function useLeavingRows(rows: readonly TranscriptRowModel[], sessionKey: 
         ? new Map<unknown, LeavingRow>()
         : held.rows === rows
           ? held.leaving
-          : nextLeaving(held.rows, rows, held.leaving, followingRef.current);
+          : nextLeaving(held.rows, rows, held.leaving, followingRef.current, held.drawn);
     const leaving: Leaving = new Map([...passed].filter(([, entry]) => !letGo.current.has(entry)));
     const state: Committed = { rows, sessionKey, leaving, ...withLeaving(rows, leaving) };
     noteDrawn(state, held);

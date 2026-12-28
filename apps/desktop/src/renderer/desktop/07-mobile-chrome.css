@@ -1324,6 +1324,8 @@ html[data-mixdog-mobile-tabs] {
   --mx-touch-row-glyph-main: 20px;
   --mx-mobile-edge-main: 12px;
   --mx-mobile-floor-main: 8px;
+  /* The line of a turn's work is 4px taller here: the texts around it stand as far apart as on a desktop. */
+  --transcript-line-step: 16px;
   /* Android's retractable navigation bar can reduce the live inset to zero
      while the edge-to-edge viewport still reaches behind system UI. Drawers
      keep the maximum inset so their last row and pinned actions remain

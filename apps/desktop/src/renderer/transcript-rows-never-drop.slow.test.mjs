@@ -304,6 +304,7 @@ for (const [where, replyStyle] of PRESSED)
     };
     // More than the view holds once open.
     await goesOn(30);
+    await p.frames(() => {}, { count: 20 });
     /** The header where the reader has it before them, pressed; what it then says, and the calls under it. */
     const press = async () => {
       const at = await p.run((within) => {

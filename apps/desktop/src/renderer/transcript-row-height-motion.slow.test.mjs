@@ -1,5 +1,5 @@
 // A card changing height in the transcript, in a real browser with the app's stylesheet and the session pane's own rows,
-// follow and list: a round the reader opens, or one a live call opens, eases on the approved clock; the list's model
+// follow and list: a call the reader opens in a turn's work eases on the approved clock; the list's model
 // agrees with what the rows paint at every frame (the rows it counts as in view are the ones painted there, and a
 // session left halfway keeps the size the row lands at); the end stays pinned while followed, and the clicked header,
 // or the rows read, stay where they are.
@@ -21,7 +21,7 @@ const HARNESS = `
   import { flushSync } from 'react-dom';
   import { TurnChangesContext } from './TurnChangesCard';
   import { TranscriptList } from './TranscriptList';
-  import { setToolActivityExpansion, toggleToolActivityExpandAll } from './tool-activity-expansion';
+  import { setToolActivityExpansion } from './tool-activity-expansion';
   import { resetTurnChangesCache } from './turn-changes-model';
   import { resetTurnPreviews, runningTurnKeyOf } from './turn-preview-model';
   import { trailingTurnRuns, useConversationLinkSurfaces } from './use-conversation-link-surfaces';
@@ -132,12 +132,12 @@ const HARNESS = `
     for (let at = 0; at < count; at += 1) { await frame(); frames.push(sample(box(), keys)); }
     return frames;
   };
-  const header = (key) => rowOf(key)?.querySelector('.tool-activity-header');
+  /** The header of the first call in row \`key\`. */
+  const header = (key) => rowOf(key)?.querySelector('.tool-activity-item-header');
 
   window.fixture = {
-    async mount(next, expansion = 'collapsed') {
-      if (expansion === 'all') toggleToolActivityExpandAll();
-      else if (expansion) setToolActivityExpansion(expansion);
+    async mount(next) {
+      setToolActivityExpansion('all');
       resetTurnChangesCache();
       resetTurnPreviews();
       state = next;
@@ -155,9 +155,9 @@ const HARNESS = `
       return row ? Math.round(row.getBoundingClientRect().top - view().getBoundingClientRect().top) : null;
     },
     following: () => Boolean(pane.follow.following && pane.follow.followingRef.current),
-    /** The reader clicks round \`key\`'s header, and again after \`againAt\` frames, or before the first (\`twice\`): every
-     *  frame after, its call list with its ink, the watched rows, and the header with how far its arrow has turned, of a
-     *  quarter; \`held\`: the turn the arrow is left with of its own. */
+    /** The reader clicks the header of the first call in row \`key\`, and again after \`againAt\` frames, or before the first
+     *  (\`twice\`): every frame after, what it shows with its ink, the watched rows, and the header with how far its arrow
+     *  has turned, of a quarter; \`held\`: the turn the arrow is left with of its own. */
     async toggle(key, keys, { count = 30, againAt = 0, twice = false } = {}) {
       const before = sample(null, keys);
       const top = () => {
@@ -165,20 +165,23 @@ const HARNESS = `
         return at ? at.getBoundingClientRect().top - view().getBoundingClientRect().top : null;
       };
       const headerBefore = top();
-      const startedAt = performance.now();
       if (twice) flushSync(() => header(key).click());
       header(key).click();
       const frames = [];
-      let pressedAt = startedAt;
+      // A motion's clock starts in its first frame, which draws it as it began.
+      let startedAt = 0;
+      let pressedAt = 0;
       for (let at = 0; at < count; at += 1) {
         await frame();
-        const body = rowOf(key)?.querySelector('.tool-activity-reveal');
+        if (at === 0) startedAt = performance.now();
+        if (againAt > 0 && at === againAt) pressedAt = performance.now();
+        const body = rowOf(key)?.querySelector('.tool-activity-item-body');
         const { a, b } = new DOMMatrix(getComputedStyle(header(key).querySelector('.tool-chevron svg')).transform);
         frames.push({
           ...sample(body, keys), header: top(),
           ink: body ? Number(getComputedStyle(body).opacity) : null, turned: Math.atan2(b, a) / (Math.PI / 2),
         });
-        if (at + 1 === againAt) { pressedAt = performance.now(); header(key).click(); }
+        if (at + 1 === againAt) header(key).click();
       }
       const held = header(key).querySelector('.tool-chevron svg').style.transform;
       return { before, headerBefore, startedAt, pressedAt, frames, held };
@@ -291,14 +294,16 @@ test.after(async () => {
 
 const paragraph = (n) =>
   `Reply paragraph ${n} with enough words to wrap across a couple of lines, so the rows have real, uneven heights.`;
-const call = (id, at, done = true) => ({
+const PRINTED = Array.from({ length: 12 }, (_, line) => `line ${line + 1} of the file`).join('\n');
+const call = (id, at) => ({
   kind: 'tool',
   id,
   callId: id,
   name: 'read',
   args: { path: `src/${id}.ts` },
   at,
-  ...(done ? { result: 'ok', status: 'done' } : { status: 'running' }),
+  result: PRINTED,
+  status: 'done',
 });
 /** Turn `n`: a prompt, a round of `calls` reads, a reply and its end. */
 const turn = (n, calls) => [
@@ -347,16 +352,16 @@ async function scrollRoundIntoView(page, key) {
   assert.equal(await page.evaluate(() => window.fixture.following()), false, 'the reader left the end');
 }
 
-test('a round the reader opens in view eases open: rows above stay, the header stays, rows below move with it', async (t) => {
+test('a call the reader opens in view eases open: rows above stay, the header stays, rows below move with it', async (t) => {
   const { page, errors } = await openPage(t);
   await page.evaluate((s) => window.fixture.mount(s), { items: history(8, 6), busy: false });
   const key = 's1:c4-0:tool-activity';
   await scrollRoundIntoView(page, key);
-  const above = 's1:u4';
+  const above = `${key}:work`;
   const below = 's1:a4';
   const run = await page.evaluate((k, keys) => window.fixture.toggle(k, keys), key, [above, key, below]);
   const rest = run.frames.at(-1).box;
-  assert.ok(rest > 100, `the call list rests open (${rest}px)`);
+  assert.ok(rest > 100, `what the call shows rests open (${rest}px)`);
   assertEased(run, 0, rest, 'opening');
   assertJudged(run, 'opening');
   const start = run.before.rows;
@@ -366,13 +371,13 @@ test('a round the reader opens in view eases open: rows above stay, the header s
     const grown = frame.rows[key].height - start[key].height;
     assert.ok(
       Math.abs(frame.rows[below].top - (start[below].top + grown)) < 1,
-      `frame ${at}: the row below moves with the round (${frame.rows[below].top})`
+      `frame ${at}: the row below moves with it (${frame.rows[below].top})`
     );
   }
   for (const [at, { at: now, ink, turned }] of run.frames.entries()) {
     const share = emphasized(Math.min(1, (now - run.startedAt) / MOTION_MS));
-    assert.ok(Math.abs(ink - share) < 0.01, `frame ${at}: the calls are as clear as they are open (${ink}, ${share})`);
-    assert.ok(Math.abs(turned - share) < 0.01, `frame ${at}: the arrow turns with them (${turned}, ${share})`);
+    assert.ok(Math.abs(ink - share) < 0.01, `frame ${at}: it is as clear as it is open (${ink}, ${share})`);
+    assert.ok(Math.abs(turned - share) < 0.01, `frame ${at}: the arrow turns with it (${turned}, ${share})`);
   }
 
   const back = await page.evaluate((k) => window.fixture.toggle(k, [], { againAt: 3 }), key);

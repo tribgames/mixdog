@@ -141,9 +141,9 @@ function heldCharacterTop(range: Range, { node, offset }: NonNullable<InnerReadi
   return (drawnCharacter(range, node, offset) ?? drawnCharacter(range, node, offset, -1))?.top;
 }
 
-/** The first line of text in `block` that begins in the view. `held` is kept while its character stands on that line, or
- *  on the one the rounding of a correction took just over the top: taken anew at every width of a drag, the start of the
- *  line would walk through the text. */
+/** The first line of text in `block` that begins in the view. `held` is kept while its character stands on that line, on
+ *  the one the rounding of a correction took just over the top, or on the one under a line it brought in there: taken anew
+ *  at every width of a drag, the start of the line would walk through the text. */
 function firstLineInView(
   block: HTMLElement,
   viewRect: DOMRect,
@@ -161,10 +161,14 @@ function firstLineInView(
   const walker = block.ownerDocument.createTreeWalker(block, 4 /* NodeFilter.SHOW_TEXT */);
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
     range.selectNodeContents(node);
-    const line = [...range.getClientRects()].find((rect) => rect.height > 0 && rect.top >= viewRect.top - 0.5);
+    const lines = [...range.getClientRects()].filter((rect) => rect.height > 0 && rect.top >= viewRect.top - 0.5);
+    const [line] = lines;
     if (!line) continue;
     if (line.top >= viewRect.bottom) return undefined;
-    if (held && heldTop !== undefined && Math.abs(heldTop - line.top) < 0.5) return at(held, heldTop);
+    if (held && heldTop !== undefined) {
+      const under = line.top < viewRect.top + 0.5 && lines.find((rect) => rect.top > line.top + 0.5);
+      if ([line, under].some((rect) => rect && Math.abs(heldTop - rect.top) < 0.5)) return at(held, heldTop);
+    }
     let first = 0;
     let last = node.length - 1;
     while (first < last) {

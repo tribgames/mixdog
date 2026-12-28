@@ -199,13 +199,16 @@ async function twoSessions(t) {
 }
 
 async function questionMotion(t) {
-  const { installHeightMotion, MOTION_MS } = await import('./test-support/height-motion.mjs');
+  const { installHeightMotion } = await import('./test-support/height-motion.mjs');
   const motion = installHeightMotion(window, (element) => {
     if (element.classList.contains('question-card')) return 180;
     if (element.classList.contains('ask-user-record')) return 36;
   });
   t.after(() => motion.restore());
-  return { height: motion.heightOf, land: () => act(async () => motion.frame(MOTION_MS)) };
+  const land = async () => {
+    while (motion.queued() > 0) await act(async () => motion.frame(16));
+  };
+  return { height: motion.heightOf, land };
 }
 
 test("a handed-off session's question is answered once through the chat and leaves with its copy", async (t) => {

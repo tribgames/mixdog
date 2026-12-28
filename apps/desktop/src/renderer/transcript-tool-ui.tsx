@@ -78,12 +78,12 @@ import { transcriptRowNamespace } from './transcript-virtual-cache';
 import { lastTitle, thoughtReader, type ThoughtPart } from './thought-text';
 import {
   callsMade,
-  forgetChosenWork,
   thoughtSummary,
   useLiveThought,
   useModelThinks,
   useThoughtTitle,
 } from './working-line';
+import { forgetChosenWork } from './chosen-work';
 import { WorkStatus, WorkTitle } from './turn-work-line';
 import { HeightSeat, type HeightSeatProps } from './transcript-height-motion';
 import { browserPageRequestsAvailable, requestBrowserPage } from './browser-page-request';

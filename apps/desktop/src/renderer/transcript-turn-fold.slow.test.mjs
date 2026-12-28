@@ -53,7 +53,7 @@ async function watched(page, steps, texts = []) {
             document.querySelector('.transcript').getBoundingClientRect().bottom - last.getBoundingClientRect().bottom,
           inside: document.querySelectorAll('.transcript-virtual-row-content[data-inside]').length,
           texts: Object.fromEntries(
-            names.map((id) => [id, topOf(fixture.rowOf('work:' + id)?.querySelector('.message'))])
+            names.map((id) => [id, topOf(fixture.rowOf(`work:${id}`)?.querySelector('.message'))])
           ),
         });
       };
@@ -71,6 +71,7 @@ async function watched(page, steps, texts = []) {
         await new Promise((resolve) => setTimeout(resolve, 60));
       }
       await fixture.settle();
+      while (document.querySelector('.transcript-virtual-row[data-disclosure-animating]')) await fixture.frame();
       on = false;
       look();
       return frames;
@@ -115,7 +116,7 @@ test('the line opens and shuts in place in the middle of a conversation', async 
   }
 });
 
-test('work opened at the end leaves the view at the end; shut there or a little above it, every row goes one way, and no room shows under the last', async (t) => {
+test('the line pressed at the end, or a little above it, stands still as its work opens and shuts; the room left under the rows goes as the reader scrolls', async (t) => {
   const { page, turn } = await working(t, 'concise');
   const items = turn(read('t1', 1000), say('a1', LONG, 3000), read('t2', 5000), say('a2', LONG, 7000), done('a2'));
   await page.evaluate((next) => window.fixture.set({ items: next, busy: false }), items);
@@ -126,27 +127,34 @@ test('work opened at the end leaves the view at the end; shut there or a little 
     assert.ok(Math.min(...steps) > -0.5 || Math.max(...steps) < 0.5, `${what} goes both ways: ${places.join(', ')}`);
     return places.at(-1) - places[0];
   };
-  const oneWay = (frames, way) => {
-    assert.ok(Math.abs(goesOneWay(frames, `the line as it ${way}`, ({ line }) => line)) > 20, `the line ${way}`);
-    goesOneWay(frames, `the words behind as it ${way}`, ({ texts }) => texts.a1);
-    const rest = Math.max(frames[0].under, frames.at(-1).under);
-    assert.ok(
-      Math.max(...frames.map(({ under }) => under)) <= rest + 1,
-      `no room shows under the last row as it ${way}`
-    );
-    return goesOneWay(frames, `the answer as it ${way}`, ({ texts }) => texts.a2);
-  };
-  for (const way of ['opens', 'shuts', 'opens again']) {
+  const press = async (way) => {
     const frames = await watched(page, ['press'], ['a1', 'a2']);
-    oneWay(frames, way);
-    still(frames, ({ texts }) => texts.a2, `the answer as the work ${way} at the end`);
+    still(frames, ({ line }) => line, `the line as it ${way}`);
+    const moved = goesOneWay(frames, `the answer as it ${way}`, ({ texts }) => texts.a2);
+    assert.ok(Math.abs(moved) > 20, `the answer makes room as the work ${way}`);
+    return frames.at(-1).under;
+  };
+  const rest = (await watched(page, []))[0].under;
+  const under = () => watched(page, []).then((frames) => frames.at(-1).under);
+  await press('opens');
+  const closed = await press('shuts');
+  assert.ok(Math.abs(closed - rest) <= 1, 'shut where it was opened, the rows end where they did');
+  await press('opens again');
+  // At the end of the opened work, and then not as far over it as the work goes on.
+  const up = (px) => page.evaluate((by) => window.fixture.leaveEnd(by), px);
+  for (const above of [0, 60]) {
+    await up(-9999);
+    await up(above);
+    const room = await press(`shuts ${above}px over the end`);
+    assert.ok(room > rest + 20, 'the rows end over the foot of the view');
+    await press('opens into the room');
   }
-  // Not as far as the work goes on: the view reaches the end before all of it has shut.
-  await page.evaluate(() => window.fixture.leaveEnd(60));
-  assert.ok(
-    Math.abs(oneWay(await watched(page, ['press'], ['a1', 'a2']), 'shuts near the end')) > 20,
-    'the answer moves'
-  );
+  const room = await press('shuts again');
+  await up(20);
+  assert.ok(Math.abs((await under()) - (room - 20)) <= 1, 'the room goes with what is scrolled of it');
+  await up(9999);
+  await up(-9999);
+  assert.ok(Math.abs((await under()) - rest) <= 1, 'no room is left at the end');
 });
 
 const edit = (id, by, added) => ({

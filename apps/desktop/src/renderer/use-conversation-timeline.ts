@@ -33,7 +33,7 @@ import {
   voidReaderPlace,
 } from './transcript-list-reader-place';
 import { useTranscriptJump, waitingTranscriptJump } from './transcript-jump';
-import { chooseWork } from './working-line';
+import { chooseWork } from './chosen-work';
 
 const idOf = (item: { id?: unknown } | undefined | null): string | undefined =>
   item?.id === undefined || item.id === null ? undefined : String(item.id);

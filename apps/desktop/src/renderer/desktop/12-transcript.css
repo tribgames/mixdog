@@ -425,9 +425,15 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
    over them (transcript-virtual-cache.ts TRANSCRIPT_PART_STEP_PX). */
 :root {
   --transcript-step: 12px;
+  --transcript-line-step: 20px;
+  --transcript-under-line-step: 4px;
 }
 .transcript-virtual-row-content[data-step-before="true"] {
   padding-top: var(--transcript-step);
+}
+/* The line of a turn's work stands by the text under it, away from the one over it (TRANSCRIPT_LINE_STEP_PX). */
+.transcript-virtual-row-content[data-under-line="true"] {
+  padding-top: var(--transcript-under-line-step);
 }
 /* In the work opened under a turn's line the calls stand closer to what led to them. */
 .transcript-virtual-row-content[data-inside][data-step-before="true"] {
@@ -493,6 +499,9 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
    or error that takes the band's place leads in as it did. */
 .transcript-virtual-row-content[data-band-lead="true"] {
   padding-top: var(--transcript-step);
+}
+.transcript-virtual-row-content[data-tag="TurnWork"]:is([data-band-lead="true"], [data-step-before="true"]) {
+  padding-top: var(--transcript-line-step);
 }
 /* A divider (a compaction's, or a session-level change's) stands in the band's seat (data-band-seat): the band's
    own 24px row with nothing of its own around it. */

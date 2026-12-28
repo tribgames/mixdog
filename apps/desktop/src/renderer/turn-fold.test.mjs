@@ -95,7 +95,46 @@ test('a finished turn is one line over its last words, and opens in order', () =
     '|t3',
     'a3',
   ]);
-  assert.equal(fold(rows, { folds: false }), rows, 'and nothing folds where the style shows all');
+  assert.equal(fold(rows, { folds: false }), rows, 'and nothing folds in a chat');
+});
+
+test('where every text shows, each stands under the line of its own work', () => {
+  const items = [user('u'), thought('r1'), said('a1'), read('t1'), thought('r2'), said('a2'), read('t2'), read('t3')];
+  items.push(said('a3'));
+  const each = (rows, input) => fold(rows, { each: 'collapsed', ...input });
+  const running = (count) => shape(each(rowsOf(items.slice(0, count), { live: true })));
+  assert.deepEqual(running(2), ['u', 'at work thoughts', 'band']);
+  assert.deepEqual(running(3), ['u', 'at work over thoughts', 'a1', 'band']);
+  assert.deepEqual(running(4), ['u', 'at work', 'a1', 'band'], 'a call goes to the line over its text');
+  assert.deepEqual(running(5), ['u', 'at work', 'a1', 'band']);
+  assert.deepEqual(running(6), ['u', 'line 1', 'a1', 'at work over thoughts', 'a2', 'band'], 'a thought goes with its text');
+  assert.deepEqual(running(9), ['u', 'line 1', 'a1', 'line 2', 'a2', 'a3', 'band'], 'none over a text alone');
+  items.push(done('d', { toolCount: 3 }));
+  const rows = rowsOf(items);
+  const shown = each(rows);
+  assert.deepEqual(shape(shown), ['u', 'line 1', 'a1', 'line 2', 'a2', 'a3']);
+  assert.equal(shown[5], rows.at(-2), 'the last text is copied with the ones over it');
+  const lineOver2 = each(rowsOf(items.slice(0, 6), { live: true }))[3];
+  assert.equal(lineOver2.key, shown[3].key, 'the line is the same row all along');
+  const opened = each(rows, { chosen: new Map(shown[3].rows.map(({ key }) => [key, true])) });
+  assert.deepEqual(shape(opened), ['u', 'line 1', 'a1', 'line 2 open', '|r2', '|t2+t3', 'a2', 'a3']);
+  const shut = new Map(shown[3].rows.map(({ key }) => [key, false]));
+  assert.deepEqual(
+    shape(each(rows, { each: 'all', chosen: shut })),
+    ['u', 'line 1 open', '|r1', '|t1', 'a1', 'line 2', 'a2', 'a3'],
+    'open where all calls start open, but the one shut by hand'
+  );
+
+  const woken = [user('u'), read('t'), said('b1'), report('r'), read('t4'), said('b2'), done('e'), report('r3'), done('f')];
+  assert.deepEqual(shape(each(rowsOf(woken))).slice(1), [
+    'line 1',
+    'b1',
+    'line woke 1/0/0 1',
+    'b2',
+    'gap',
+    'line woke 1/0/0 0',
+    'f',
+  ]);
 });
 
 test('a turn has one line and one text under it from its first words on', () => {

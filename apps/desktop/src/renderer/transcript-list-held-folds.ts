@@ -104,7 +104,8 @@ export function useHeldFolds({
     const folds = foldsRef.current;
     const rows = rowsRef.current;
     let grown = pressedRef.current.size > 0 ? model.totalRowsHeight() - endRef.current : 0;
-    for (const box of pressedRef.current) {
+    // From the last one up: the rows the reader shuts go from their foot.
+    for (const box of [...pressedRef.current].reverse()) {
       const el = box.closest<HTMLDivElement>('.transcript-virtual-row');
       const key = rows[Number(el?.dataset.index)]?.key;
       const stood = grown > 0 && el && rowElementsRef.current.get(key) === el ? holdHeight(box, Infinity) : undefined;

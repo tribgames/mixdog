@@ -147,10 +147,13 @@ function play(stretch, given) {
       }
       // The working line's row grows its lead over the line, which stands: the line itself is read.
       if (element === row && (tag === 'Thinking' || tag === 'BandRest')) continue;
-      now.set(name, box.top);
+      // A row's step over what it shows can go to a row that comes over it.
+      const step = element === row ? Number.parseFloat(getComputedStyle(row.firstElementChild).paddingTop) : 0;
+      const at = box.top + step;
+      now.set(name, at);
       const before = last?.get(name);
-      if (before !== undefined && box.top - before > 0.05) {
-        came.push(`${time}: ${name} came down ${(box.top - before).toFixed(2)}px`);
+      if (before !== undefined && at - before > 0.05) {
+        came.push(`${time}: ${name} came down ${(at - before).toFixed(2)}px`);
       }
     }
     last = now;

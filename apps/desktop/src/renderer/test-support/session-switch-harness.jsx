@@ -1395,6 +1395,8 @@ let watched = null;
 /** One pane as painted now: the conversation surface its pane presents (not one kept mounted unseen, nor one being
  *  prepared behind it; a tree without the handover has neither attribute on the one it shows). */
 const SLOT = 'pane-conversation-slot-';
+/** The working band, not the line of a turn's folded work, which is drawn as one. */
+const WORKING_BAND = '[data-tag="Thinking"] .live-activity-slot[data-busy="true"]';
 const paneIdOf = (cell) => cell.querySelector('.pane-conversation-slot')?.id.slice(SLOT.length) ?? '';
 const hostsOf = (leafId) => [...document.querySelectorAll(`#${SLOT}${leafId} > .persistent-pane-surface`)];
 const paintedOpacity = (element) => {
@@ -1525,7 +1527,7 @@ export function surfaceView(pane, surface, cell) {
     busy: view.getAttribute('aria-busy') === 'true',
     question: Boolean(surface.querySelector('.question-option')),
     approval: Boolean(surface.querySelector('.approval-card, .approval-prompt')),
-    liveBand: Boolean(view.querySelector('.live-activity-slot[data-busy="true"]')),
+    liveBand: Boolean(view.querySelector(WORKING_BAND)),
     ...(watchingCalls ? callsOf(view, box) : {}),
     ...(watched ? { watched: rows.find(({ key }) => key === watched)?.row.textContent ?? null } : {}),
   };
@@ -1536,7 +1538,7 @@ export function surfaceView(pane, surface, cell) {
 let watchingCalls = false;
 function callsOf(view, box) {
   const calls = [...view.querySelectorAll('.tool-activity-item')];
-  const band = view.querySelector('.live-activity-slot[data-busy="true"]')?.getBoundingClientRect();
+  const band = view.querySelector(WORKING_BAND)?.getBoundingClientRect();
   return {
     calls: calls.length,
     callText: calls.map((call) => call.querySelector('.tool-header, header, button')?.textContent ?? call.textContent),

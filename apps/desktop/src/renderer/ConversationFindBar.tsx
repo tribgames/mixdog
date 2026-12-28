@@ -40,7 +40,8 @@ import { openReaderPlace, readerRows, releaseReaderScope, useReaderPane } from '
 import { defaultSessionLaneStore } from './session-lane-store';
 import type { TranscriptRowModel } from './transcript-rows';
 import { lineOver, searchedRows } from './turn-fold';
-import { chooseWork, liveThoughtOf } from './working-line';
+import { chooseWork } from './chosen-work';
+import { liveThoughtOf } from './working-line';
 
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 /** Surfaces a conversation may hold that keep a find of their own. */

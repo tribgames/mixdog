@@ -20,6 +20,7 @@ const HARNESS = `
   import { TurnCardsWithheldContext, TurnChangesContext, TurnRowsContext } from './TurnChangesCard';
   import { TranscriptList } from './TranscriptList';
   import { resetTurnChangesCache } from './turn-changes-model';
+  import { wholeRows } from './turn-fold';
   import { resetTurnPreviews, runningTurnKeyOf } from './turn-preview-model';
   import { trailingTurnRuns, useConversationLinkSurfaces } from './use-conversation-link-surfaces';
   import { useConversationRowRenderer } from './use-conversation-row-renderer';
@@ -123,7 +124,7 @@ const HARNESS = `
     // withheld cards, one set per session shown.
     const shownRows = useRef(transcriptRows);
     shownRows.current = transcriptRows;
-    const rowsOf = useCallback(() => shownRows.current, []);
+    const rowsOf = useCallback(() => wholeRows(shownRows.current), []);
     const withheldCards = useMemo(() => new Set(), [sessionId]);
     // The pane marks an entry still covered (Conversation.tsx) and the follow state (conversation-pane-transcript.tsx):
     // a card's read decides from them whether it would move rows a reader sees.

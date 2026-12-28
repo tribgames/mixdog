@@ -322,13 +322,14 @@ export async function openSwitchPage(
 /** One pane's view in every frame of `frames`. */
 export const paneFrames = (frames, pane = 'pane-1') => frames.map((frame) => frame.find((view) => view.pane === pane));
 
-/** The row keys a session of `turns` finished turns shows, oldest first (session-switch-harness.jsx `core.seed`). */
+/** The row keys a session of `turns` finished turns shows, oldest first (session-switch-harness.jsx `core.seed`): each
+ *  turn's calls behind the line of its work. */
 export function seededKeys(id, turns, { tools = 0 } = {}) {
   const keys = [];
   for (let n = 1; n <= turns; n += 1) {
     if (n > 1) keys.push(`${id}:gap:${id}-u${n}`);
     keys.push(`${id}:${id}-u${n}`);
-    if (tools > 0) keys.push(`${id}:${id}-t${n}.0:tool-activity`);
+    if (tools > 0) keys.push(`${id}:${id}-t${n}.0:tool-activity:work`);
     keys.push(`${id}:${id}-r${n}`);
   }
   return keys;

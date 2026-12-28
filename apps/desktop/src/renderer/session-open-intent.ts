@@ -10,10 +10,11 @@ import { readTranscriptVirtualSnapshot, TRANSCRIPT_VIRTUAL_OVERSCAN } from './tr
 import { isAgentChatSession } from './agent-chat-mode';
 import { getReplyStyle } from './reply-style-store';
 import { prefetchTurnChanges } from './turn-changes-model';
+import { effectiveToolActivityView } from './tool-activity-expansion';
 import { createTurnFolder } from './turn-fold';
 import { prefetchTurnReview } from './turn-review-prefetch';
 import { subscribeVisibleSessionIds } from './use-visible-sessions';
-import { chosenWorkOf } from './working-line';
+import { chosenWorkOf } from './chosen-work';
 
 /** The rows a session's first paint mounts when it follows its end: from the
  *  last row back until the viewport is covered, plus the list's overscan.
@@ -47,8 +48,12 @@ function prepareSessionRows(sessionId: string): void {
     turnKeys,
     failedTurns: new Set(lane.failedTurnKeys || []),
   });
-  const folds = !isAgentChatSession(sessionId) && getReplyStyle() !== 'full';
-  const shown = createTurnFolder()(rows, { folds, chosen: new Map(chosenWorkOf(sessionId)), waits: false });
+  const shown = createTurnFolder()(rows, {
+    folds: !isAgentChatSession(sessionId),
+    each: getReplyStyle() === 'full' ? effectiveToolActivityView().mode : undefined,
+    chosen: new Map(chosenWorkOf(sessionId)),
+    waits: false,
+  });
   const mounted = rowsMountedAtEnd(sessionId, shown);
   prepareMarkdownAsts(mounted.map(settledReplyText));
   for (const row of mounted) {
