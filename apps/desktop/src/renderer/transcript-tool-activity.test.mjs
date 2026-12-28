@@ -166,6 +166,29 @@ test('the line over the work says the same of calls that run as of calls that ar
   assert.equal(turnWorkLabel(row([], { line: true })), 'Thought');
 });
 
+test('the shut line of a turn at work tells of its last response alone, and of all the work once open or over', () => {
+  const [first, second] = ['a', 'b'].map((hex) => hex.repeat(32));
+  const asked = (response, id, name, args) => call(name, args, { id, rowId: `call:${id}:${response}` });
+  const work = [
+    asked(first, 'c1', 'read', { file_path: 'a.ts' }),
+    asked(first, 'c2', 'grep', { pattern: 'x' }),
+    asked(second, 'c3', 'read', { file_path: 'b.ts' }),
+    asked(second, 'c4', 'read', { file_path: 'c.ts' }),
+  ];
+  const thought = { kind: 'thought', id: 't1', text: 'Words.', startedAt: 1_000, at: 4_000 };
+  const row = (steps, more) => {
+    const items = steps.filter((step) => step !== thought);
+    return { rows: [{ _tag: 'ToolActivity', items, steps }], line: true, open: false, ...more };
+  };
+  assert.equal(turnWorkLabel(row(work.slice(0, 1))), 'Read 1 file');
+  assert.equal(turnWorkLabel(row(work.slice(0, 2))), 'Read 1 file, searched code once');
+  assert.equal(turnWorkLabel(row([...work.slice(0, 2), thought])), 'Thought for 3s');
+  assert.equal(turnWorkLabel(row(work)), 'Read 2 files');
+  const all = 'Read 3 files, searched code once';
+  assert.equal(turnWorkLabel(row(work, { open: true })), all);
+  assert.equal(turnWorkLabel(row(work, { line: undefined, tools: 4 })), all);
+});
+
 test('a line says that the model thinks at once as a turn begins, else after 1 s in which nothing else goes on', () => {
   const band = () => {
     const pace = { silentSince: 0 };

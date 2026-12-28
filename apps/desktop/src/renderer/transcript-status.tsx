@@ -1033,8 +1033,10 @@ export function LiveActivity({
   const thought = headed ? endingThought(fold ? stepsAtEnd(fold) : work ? groupSteps(work) : []) : undefined;
   const thoughtTitle = useThoughtTitle(liveSessionId, thought);
   const thoughtsOnly = fold ? fold.thoughts === true : work?.items.length === 0;
-  // An open line has the thought in a row under it.
-  const told = headed && (thoughtsOnly || thoughtTitle !== '' || (fold?.open === true && thought !== undefined));
+  // A shut line over the work says all of it; an open one has the thought in a row under it.
+  const told =
+    fold?.open === false ||
+    (headed && (thoughtsOnly || thoughtTitle !== '' || (fold !== undefined && thought !== undefined)));
   const lineThinks = useModelThinks(liveSessionId, {
     tells: !told,
     stretch: fold?.key ?? work?.key,

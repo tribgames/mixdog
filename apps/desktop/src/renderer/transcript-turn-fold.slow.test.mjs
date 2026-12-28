@@ -283,27 +283,25 @@ test('the line over the work says what its calls do while they run, and what sta
   assert.deepEqual(narrow, { cut: true, whole: true, height: 24, title: summary, name: 'Lines changed: +2 −0' });
 });
 
-test('the lines changed stand where they stood as the turn goes on from its words', async (t) => {
+test('what the turn does after its words takes the place of what it did before them, and the end tells of all of it', async (t) => {
   const { page, turn } = await working(t, 'concise');
   const made = edit('e1', 3000, 2);
+  const words = say('a1', 'It is done.', 5000);
   await page.evaluate((next) => window.fixture.set(next), {
     items: turn(made),
-    liveItem: { ...say('a1', 'It is done.', 5000), streaming: true },
+    liveItem: { ...words, streaming: true },
   });
   await page.evaluate(() => window.fixture.settle());
-  const on = await lineThrough(page, [
-    { items: turn(made, say('a1', 'It is done.', 5000), command('c1', 6000, false)), liveItem: null },
-  ]);
-  assert.deepEqual(new Set(on.frames.map(says)), new Set(['Edited 1 file+2', 'Edited 1 file, ran 1 command+2']));
-  const more = await lineThrough(page, [
-    {
-      items: turn(made, say('a1', 'It is done.', 5000), command('c1', 6000), edit('e2', 7000, 3)),
-      liveItem: null,
-    },
-  ]);
-  assert.equal(says(more.frames.at(-1)), 'Edited 2 files, ran 1 command+5');
+  const on = await lineThrough(page, [{ items: turn(made, words, command('c1', 6000, false)), liveItem: null }]);
+  assert.deepEqual([on.frames[0], on.frames.at(-1)].map(says), ['Edited 1 file+2', 'Ran 1 command']);
+  const later = [made, words, command('c1', 6000), edit('e2', 7000, 3)];
+  const more = await lineThrough(page, [{ items: turn(...later) }]);
+  assert.equal(says(more.frames.at(-1)), 'Ran 1 command, edited 1 file+3');
   assert.ok(
-    [...on.frames, ...more.frames].every(({ drawn }) => drawn.every(({ ink }) => ink === 1)),
-    'nothing of the line is another in between'
+    more.frames.every(({ drawn: [words] }) => words.ink === 1 && words.text.startsWith('Ran 1 command')),
+    'what joins it leaves its words as they stand'
   );
+  const ended = [say('a2', 'All of it.', 8000), { ...done('a2'), toolCount: 3 }];
+  const end = await lineThrough(page, [{ items: turn(...later, ...ended), busy: false }]);
+  assert.equal(says(end.frames.at(-1)), 'Edited 2 files, ran 1 command+5');
 });

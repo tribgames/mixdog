@@ -10,7 +10,14 @@ import { formatTurnDuration } from './text-format';
 import { lastTitle, thoughtReader } from './thought-text';
 import { transcriptArtifacts } from './transcript-artifacts';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
-import { groupSteps, isTaskReportCard, type TranscriptRowModel, type TurnWorkRow } from './transcript-rows';
+import {
+  groupSteps,
+  isTaskReportCard,
+  isThought,
+  isUnsaid,
+  type TranscriptRowModel,
+  type TurnWorkRow,
+} from './transcript-rows';
 import {
   desktopToolActivityBrowserPage,
   desktopToolComputerReadinessNotice,
@@ -36,15 +43,44 @@ export const callsIn = (rows: readonly TranscriptRowModel[]): readonly Transcrip
 
 const thoughtWords = (): string => t('Thought (group)', { defaultValue: 'Thought' });
 
-/** What the line over a stretch of a turn's work says of it, at work or over: its calls and the reports that came among
- *  them, all that stands under it once it is open. */
-export function turnWorkLabel(row: TurnWorkRow): string {
-  if (row.thoughts)
-    return thoughtSummary(row.rows.flatMap((own) => (own._tag === 'ToolActivity' ? groupSteps(own) : [])));
-  const steps = row.rows.flatMap((own) => (own._tag === 'ToolActivity' ? flattenedToolActivityItems(own.items) : []));
-  if (steps.length > 0 || row.tools) {
-    const reports = steps.length - callsIn(row.rows).length;
-    return toolWorkSummary(steps, { total: (row.tools ?? 0) + reports });
+const stepsIn = (row: TranscriptRowModel): readonly TranscriptItem[] =>
+  row._tag === 'ToolActivity' ? flattenedToolActivityItems(groupSteps(row)) : [];
+
+/** The response that asked for a call: the core ends the names of a response's cards alike. '' where the name tells none. */
+const responseOf = ({ rowId, id }: TranscriptItem): string => /:([0-9a-f]{32})$/.exec(String(rowId ?? id))?.[1] ?? '';
+
+/** What the turn did last in `rows`: a thought, or the calls one response asked for and the reports that came after them. */
+function lastStep(rows: readonly TranscriptRowModel[]): readonly TranscriptItem[] {
+  const last: TranscriptItem[] = [];
+  let response: string | undefined;
+  for (const row of rows.toReversed()) {
+    const steps = stepsIn(row);
+    if (steps.length === 0 && last.length > 0) return last;
+    for (const step of steps.toReversed()) {
+      if (isThought(step)) {
+        if (last.length > 0) return last;
+        if (!isUnsaid(step)) return [step];
+        continue;
+      }
+      const asked = isTaskReportCard(step) ? undefined : responseOf(step);
+      if (response !== undefined && asked !== response) return last;
+      response = asked;
+      last.unshift(step);
+    }
+  }
+  return last;
+}
+
+/** What the line over a stretch of a turn's work tells of: all that stands under it, or while the turn is at work in it and
+ *  the line is shut, what the turn did last. */
+export const toldSteps = (row: TurnWorkRow): readonly TranscriptItem[] =>
+  row.line && !row.open ? lastStep(row.rows) : row.rows.flatMap(stepsIn);
+
+export function turnWorkLabel(row: TurnWorkRow, steps: readonly TranscriptItem[] = toldSteps(row)): string {
+  if (steps.length > 0 && steps.every(isThought)) return thoughtSummary(steps);
+  const calls = steps.filter((step) => !isThought(step));
+  if (calls.length > 0 || row.tools) {
+    return toolWorkSummary(calls, { total: (row.tools ?? 0) + calls.filter(isTaskReportCard).length });
   }
   const replies = row.woke?.agent ?? 0;
   if (replies > 0) return t('{{count}} agent replies', { count: replies });
@@ -218,8 +254,9 @@ function laneHolds(lane: Snapshot | null): boolean {
   return activityVerb({ mode, retry, now: 0 }) !== null;
 }
 
-/** Whether the line that `tells` of a session's turn says now that the model thinks. One line at a time does: over the work
- *  the turn is at, its line or its group's header, where the thought has a title or is all there is, else the working line. */
+/** Whether the line that `tells` of a session's turn says now that the model thinks. One line at a time does: the shut line
+ *  over the work the turn is at, or its group's header where the thought has a title or is all there is, else the working
+ *  line. */
 export function useModelThinks(
   sessionId: string,
   {
@@ -227,6 +264,7 @@ export function useModelThinks(
     stretch,
     calls,
     thought,
+    only = calls.length === 0,
     writing = false,
     rests,
   }: {
@@ -236,6 +274,8 @@ export function useModelThinks(
     calls: readonly TranscriptItem[];
     /** The thought it ends in. */
     thought?: TranscriptItem;
+    /** That thought is all the line tells of. */
+    only?: boolean;
     writing?: boolean;
     rests: boolean;
   }
@@ -244,8 +284,7 @@ export function useModelThinks(
   const outcomeUnknown = useToolOutcomeUnknown();
   const holds = useSessionLaneSelector(tells ? sessionId : '', laneHolds);
   const busy = writing || (tells && calls.some((item) => !toolItemDone(item) && !outcomeUnknown(item.id)));
-  const only = calls.length === 0 && thought?.streaming === true;
-  const wait = pace ? paceThinking(pace, { busy, only, rests }, Date.now()) : 0;
+  const wait = pace ? paceThinking(pace, { busy, only: only && thought?.streaming === true, rests }, Date.now()) : 0;
   const [, wake] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
     if (wait <= 0) return;
