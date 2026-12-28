@@ -3,7 +3,7 @@ import type { DesktopApi, DesktopModelOption } from '../shared/contract';
 import { requireDesktopProviders } from './desktop-provider-retry';
 import { customProviderDisplayNames, filterConfiguredModels } from './model-catalog';
 import { fetchProviderModels, partialModelCatalogExpiry } from './model-catalog-cache';
-import { normalizeModelOptions } from './provider-display';
+import { listedModels, orderModelsByRecency } from './model-visibility';
 import { record } from './record-utils';
 import { invokeOrHeld } from './section-capabilities';
 
@@ -18,13 +18,20 @@ function provisional(setup: unknown): boolean {
   return setup == null || record(setup).pendingSecrets === true;
 }
 
+/** The connected providers' ordered models, and the rows of them the /model picker offers. */
+function editorCatalog(raw: DesktopModelOption[], providerSetup: unknown) {
+  const catalog = orderModelsByRecency(raw);
+  const models = filterConfiguredModels(catalog, providerSetup);
+  return { models, listed: listedModels(models, catalog, providerSetup) };
+}
+
 export function useEditorModelCatalog(
   api: EditorCatalogApi | undefined,
   open: boolean,
-  cachedModels: DesktopModelOption[],
+  cachedCatalog: DesktopModelOption[],
   cachedSetup: unknown,
   cachedNames: Record<string, string> | undefined
-): { models: DesktopModelOption[]; providerNames?: Record<string, string> } {
+): { models: DesktopModelOption[]; listed: DesktopModelOption[]; providerNames?: Record<string, string> } {
   const [fresh, setFresh] = useState<{ models: DesktopModelOption[]; setup: unknown } | null>(null);
   useEffect(() => {
     if (!open || !api?.listProviderModels) return;
@@ -59,19 +66,20 @@ export function useEditorModelCatalog(
     };
   }, [api, open]);
   return useMemo(() => {
-    if (!open || !fresh?.models.length) return { models: cachedModels, providerNames: cachedNames };
+    const cached = () => ({ ...editorCatalog(cachedCatalog, cachedSetup), providerNames: cachedNames });
+    if (!open || !fresh?.models.length) return cached();
     const providerSetup = fresh.setup ?? cachedSetup;
     // A provisional setup (secrets still loading) reads providers as not
     // connected: like Settings, keep the usable list until the real one comes.
     if (provisional(providerSetup)) {
-      return {
-        models: cachedModels.length ? cachedModels : normalizeModelOptions(fresh.models),
-        providerNames: cachedNames,
-      };
+      const usable = cached();
+      if (usable.models.length) return usable;
+      const models = orderModelsByRecency(fresh.models);
+      return { models, listed: listedModels(models, models, providerSetup), providerNames: cachedNames };
     }
     return {
-      models: filterConfiguredModels(normalizeModelOptions(fresh.models), providerSetup),
+      ...editorCatalog(fresh.models, providerSetup),
       providerNames: customProviderDisplayNames(providerSetup),
     };
-  }, [open, fresh, cachedModels, cachedSetup, cachedNames]);
+  }, [open, fresh, cachedCatalog, cachedSetup, cachedNames]);
 }
