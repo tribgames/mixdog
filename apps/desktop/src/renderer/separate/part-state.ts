@@ -155,6 +155,17 @@ export function keepClosedPart(entry: ClosedPart): void {
   });
 }
 
+/** The session was deleted: none of its closed parts is opened again. */
+export function forgetClosedParts(sessionId: string): void {
+  const keys = [...closedParts()].flatMap(([key, { part }]) =>
+    'sessionId' in part && part.sessionId === sessionId ? [key] : []
+  );
+  if (!keys.length) return;
+  changeClosed((next) => {
+    for (const key of keys) next.delete(key);
+  });
+}
+
 /** Closes the tabs `part` had in its window as their own ✕ does. */
 export async function endPart(part: SeparatePart, handover: SeparateHandover): Promise<void> {
   try {

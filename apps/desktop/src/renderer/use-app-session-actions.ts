@@ -9,6 +9,7 @@ import { forgetComposerScope } from './composer-draft';
 import { errorMessage } from './editor-pane-session-errors';
 import { deleteSessionImagePreviews } from './image-preview-store';
 import type { NavigationSelection, WorkspaceTab } from './navigation';
+import { forgetPartsOf } from './separate/out-parts';
 import { purgeSessionChanges } from './session-changes-store';
 import type { SessionTabsClosed } from './session-tab-cleanup';
 import { navigationKey } from './text-format';
@@ -185,7 +186,7 @@ export function useAppSessionActions({
   );
 
   /** What a deleted session leaves in this window, wherever it was deleted:
-   *  its surfaces, composer draft, image previews, cached changes, pending rename and tabs. */
+   *  its surfaces, composer draft, image previews, cached changes, pending rename, separate windows and tabs. */
   const forgetDeletedSession = useCallback(
     (sessionId: string, elsewhere = false) => {
       onSessionDeleted(sessionId);
@@ -195,6 +196,7 @@ export function useAppSessionActions({
       releaseSessionSurfaceData(sessionId);
       purgeSessionChanges(sessionId);
       pendingRenames.current.delete(sessionId);
+      forgetPartsOf(sessionId);
       closeTabsAndFollow(sessionId, true, elsewhere);
     },
     [closeTabsAndFollow, onSessionDeleted, pendingRenames]

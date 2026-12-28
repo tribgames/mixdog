@@ -16,6 +16,8 @@ const { outParts, panelShut, panelWindow, partsLoaded, resetOutParts, useTabsHer
 const { panelGrip, rowGrip, tabGrip, tabMenuItem, toggleGrip } = await import('./part-menu.ts');
 const { focusPanelWindow } = await import('./out-parts.ts');
 const { reopenDraft } = await import('./part-state.ts');
+const { closeSessionTabsEverywhere } = await import('../session-tab-cleanup.ts');
+const { useAppSessionActions } = await import('../use-app-session-actions.ts');
 const { navigationKey } = await import('../text-format.ts');
 
 const KINDS = ['conversation', 'studio', 'browser', 'terminal', 'visualize'];
@@ -322,6 +324,79 @@ test("the window's X closes a conversation, and opened again it has all it had t
   await act(async () => later.workspace.openInFocused(session('b'), '', { front: true }));
   await act(async () => later.workspace.openInFocused(session('a'), '', { front: true }));
   assert.equal(later.gave.length, 2, 'given once');
+});
+
+test('an archived conversation keeps what was typed in its window', async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b')));
+  await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: 'a' }));
+  await settle();
+  const left = { message: { text: 'half a thought', attachments: [{ name: 'a.png' }] } };
+  seen.windows.handovers.set('conversation:a', left);
+  await act(async () => closeSessionTabsEverywhere(['a'], () => {}, seen.workspace.closeTabByKey));
+  await settle();
+  assert.deepEqual(outParts(), []);
+  assert.deepEqual(seen.gave, []);
+  await act(async () => seen.workspace.openInFocused(session('a'), '', { front: true }));
+  assert.deepEqual(seen.gave, [['conversation', left]]);
+});
+
+test('a new task begun in a window is a tab where that window was taken from after an app restart', async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b')));
+  for (const sessionId of ['a', 'b']) {
+    await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId }));
+    await settle();
+  }
+  await act(async () => seen.windows.become('conversation:a', { kind: 'conversation', sessionId: 'draft:d1' }, {}));
+  await seen.stored();
+  await seen.close();
+  seen.windows.windows.clear();
+  window.sessionStorage.clear();
+  const later = await open(t, null, { reload: seen.windows });
+  assert.deepEqual([...later.shape()].sort(), ['new:d1', 'session:b']);
+});
+
+test('a deleted conversation leaves nothing in the closed parts, not even what its window gives late', async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b')));
+  const kept = () => window.sessionStorage.getItem('mixdog.desktop.closed-parts.v1') ?? '';
+  for (const sessionId of ['a', 'b']) {
+    for (const kind of ['conversation', 'browser']) {
+      await act(async () => seen.windows.api.open({ kind, sessionId }));
+      await settle();
+      seen.windows.handovers.set(`${kind}:${sessionId}`, { text: `${kind} of ${sessionId}` });
+      await act(async () => seen.windows.shut(`${kind}:${sessionId}`));
+    }
+  }
+  assert.match(kept(), /conversation of a.*browser of a/);
+  await act(async () => seen.windows.api.open({ kind: 'terminal', sessionId: 'a' }));
+  await settle();
+  seen.windows.api.close = () => {};
+
+  let removed;
+  const refs = new Proxy({}, { get: () => ({ current: new Map() }) });
+  function Actions() {
+    const { pendingRenames, selectionRef } = refs;
+    useAppSessionActions({
+      sessions: [],
+      tabs: [],
+      pendingRenames,
+      selectionRef,
+      onSessionDeleted() {},
+      closeSessionTabs: () => ({ shown: false, fallback: null }),
+      subscribeSessionsRemoved: (listener) => {
+        removed = listener;
+        return () => {};
+      },
+    });
+    return null;
+  }
+  const root = createRoot(window.document.createElement('div'));
+  t.after(() => act(async () => root.unmount()));
+  await act(async () => root.render(h(Actions)));
+  await act(async () => removed(['a']));
+  await act(async () => seen.windows.shut('terminal:a'));
+  await settle();
+  assert.doesNotMatch(kept(), /"a"/);
+  assert.match(kept(), /conversation of b.*browser of b/);
 });
 
 test('after a reload a closed conversation is given what it had before it is drawn', async (t) => {

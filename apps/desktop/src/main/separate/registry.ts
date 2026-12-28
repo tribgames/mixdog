@@ -593,7 +593,8 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     if (main?.visible()) main.focus();
   }
 
-  /** With `keeps` the user closed the window: the main one is given what it had, for the part's next opening there. */
+  /** With `keeps` the user closed the window or archived its conversation: the main one is given what it had, for the
+   *  part's next opening there. */
   async function end(key: string, keeps = false): Promise<void> {
     if (carry?.entry.key === key) letGo();
     const entry = entries.get(key);

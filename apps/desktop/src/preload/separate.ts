@@ -99,7 +99,7 @@ export function createSeparateBridge(
     },
     focus: (key) => report({ type: 'focus', key }),
     putBack: (key, place) => report({ type: 'putBack', key, place: place ?? null }),
-    close: (key) => report({ type: 'close', key }),
+    close: (key, keeps = false) => report({ type: 'close', key, keeps }),
     list: () => request<SeparateWindowInfo[]>({ type: 'list' }),
     on: (listener) => {
       const receive = (_event: unknown, event: SeparateEvent): void => listener(event);

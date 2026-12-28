@@ -15,6 +15,7 @@ import { panelAway, type PanelPart, publishPanelsAway, subscribePanelsAway } fro
 import type { PaneHome } from './pane-places';
 import {
   closedPanels,
+  forgetClosedParts,
   keepClosedPart,
   loadClosedParts,
   onClosedPanels,
@@ -38,6 +39,8 @@ export interface OutPart {
   beside?: string;
   /** The agent put the panel away, and its window closes with that. */
   putAway?: true;
+  /** Its session was deleted: what its window still leaves is not kept. */
+  gone?: true;
   /** The panels that went along with a conversation. */
   panels?: readonly PanelPart[];
   /** The panels of a conversation that stand in this window while it is out. */
@@ -313,11 +316,23 @@ export function withTabsOut(owners: Record<string, string[]>): Record<string, st
   return next;
 }
 
-/** Ends the windows of sessions that are gone. */
+/** Closes the windows of sessions whose tabs close. A conversation keeps what it had for its next opening; its panels
+ *  are this window's again. */
 export function closeWindowsOf(sessionIds: ReadonlySet<string>): void {
-  for (const [key, { part }] of current()) {
-    if ('sessionId' in part && sessionIds.has(part.sessionId)) separateWindows()?.close(key);
+  for (const [key, { part, gone }] of current()) {
+    if (!gone && 'sessionId' in part && sessionIds.has(part.sessionId))
+      separateWindows()?.close(key, part.kind === 'conversation');
   }
+}
+
+/** Ends the windows of a deleted session, and drops what its closed ones left. */
+export function forgetPartsOf(sessionId: string): void {
+  for (const [key, entry] of current()) {
+    if (!('sessionId' in entry.part) || entry.part.sessionId !== sessionId) continue;
+    setOutPart(key, { ...entry, gone: true });
+    separateWindows()?.close(key);
+  }
+  forgetClosedParts(sessionId);
 }
 
 /** Test seam: forgets what was read from this page's store. */

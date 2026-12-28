@@ -162,7 +162,7 @@ export function registerSeparateMainIpc(options: SeparateIpcOptions): void {
         void windows.putBack(String(report.key), placeOf(report.place));
         break;
       case 'close':
-        void windows.end(String(report.key));
+        void windows.end(String(report.key), report.keeps === true);
         break;
     }
   });

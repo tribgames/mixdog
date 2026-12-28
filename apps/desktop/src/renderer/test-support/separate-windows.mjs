@@ -84,11 +84,11 @@ export function fakeSeparateWindows() {
       },
       focus: (key) => note('focus', key),
       putBack: (key, place = null) => back(key, place),
-      close(key) {
+      close(key, keeps = false) {
         note('close', key);
         const part = windows.get(key);
         windows.delete(key);
-        if (part) emit({ type: 'closed', key, part });
+        if (part) emit({ type: 'closed', key, part, ...(keeps ? { handover: handovers.get(key) ?? {} } : {}) });
       },
       list: async () => [...windows].map(([key, part]) => ({ key, part })),
       on(listener) {

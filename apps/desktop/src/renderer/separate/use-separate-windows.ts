@@ -541,15 +541,17 @@ export function useSeparateWindows({
     takeLeaving(key);
     snapshots.delete(key);
     if (part.kind === 'conversation') awaitedHome.current.delete(part.sessionId);
-    const { home, panels = [] } = outPart(key) ?? {};
+    const { home, panels = [], gone } = outPart(key) ?? {};
+    const tab = tabOf(to);
     setOutPart(key, null);
-    setOutPart(separateKey(to), { part: to, ...(home ? { home } : {}) });
-    if (handover) keep(part, handover, panels);
+    setOutPart(separateKey(to), { part: to, ...(tab ? { tab } : {}), ...(home ? { home } : {}) });
+    if (handover && !gone) keep(part, handover, panels);
   };
   /** The part is closed as by its own X here. Tabs end as by theirs, and so does a whole terminal, whose shells would run
    *  on unseen; the rest folds and opens with what it had in its window. Without a handover the part is gone. */
-  const closed = useStableEvent(async (key: string, part: SeparatePart, handover: SeparateHandover | undefined) => {
+  const closed = useStableEvent(async (key: string, part: SeparatePart, left: SeparateHandover | undefined) => {
     const entry = outPart(key);
+    const handover = entry?.gone ? undefined : left;
     takeLeaving(key);
     if (part.kind === 'studio') studioList.current = false;
     const tabs = 'tabIds' in part && part.tabIds !== undefined;

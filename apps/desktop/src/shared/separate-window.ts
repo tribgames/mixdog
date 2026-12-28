@@ -134,8 +134,8 @@ export interface SeparateWindowsApi {
   open(part: SeparatePart, handover?: SeparateHandover | Promise<SeparateHandover>): Promise<void>;
   focus(key: string): void;
   putBack(key: string, place?: SeparatePlace): void;
-  /** Closes the window of a part that is gone: nothing of it is kept. */
-  close(key: string): void;
+  /** Closes the window of a part that is gone: nothing of it is kept. With `keeps` it closes as by its own X. */
+  close(key: string, keeps?: boolean): void;
   /** The windows open now. The main window reads it as it starts and keeps none of it: after a restart no part is out. */
   list(): Promise<SeparateWindowInfo[]>;
   on(listener: (event: SeparateEvent) => void): () => void;
@@ -197,8 +197,7 @@ export const SEPARATE_IPC = {
 } as const;
 
 export type StudioStartRequest =
-  | { type: 'studio-start'; start: string; input: unknown }
-  | { type: 'studio-answer'; start: string };
+  { type: 'studio-start'; start: string; input: unknown } | { type: 'studio-answer'; start: string };
 
 export type SeparateRequest =
   | { type: 'begin'; id: number; carry: SeparateCarry }
@@ -219,7 +218,7 @@ export type SeparateReport =
   | { type: 'cancel' }
   | { type: 'focus'; key: string }
   | { type: 'putBack'; key: string; place: SeparatePlace | null }
-  | { type: 'close'; key: string }
+  | { type: 'close'; key: string; keeps: boolean }
   | { type: 'studio-heard'; start: string }
   | { type: 'self-live' }
   | { type: 'self-become'; part: SeparatePart; left: SeparateHandover | null }

@@ -167,8 +167,11 @@ export function withTabsHome(
   out: readonly { tab?: WorkspaceSelection; home?: PaneHome }[],
   keepDraft?: KeepDraft
 ): PaneWorkspaceState {
+  // What a draft in a window of its own holds is told only there.
+  const drafts = new Set(out.flatMap(({ tab }) => (tab?.kind === 'new' ? [navigationKey(tab)] : [])));
+  const keeps: KeepDraft = (draft) => drafts.has(navigationKey(draft)) || keepDraft?.(draft) === true;
   const homed = out.reduceRight(
-    (now, { tab, home }) => (tab && home ? putTabHome(now, tab, home, { behind: true, keepDraft }) : now),
+    (now, { tab, home }) => (tab && home ? putTabHome(now, tab, home, { behind: true, keepDraft: keeps }) : now),
     state
   );
   return findPaneLeaf(homed.layout, state.focusedLeafId) ? { ...homed, focusedLeafId: state.focusedLeafId } : homed;

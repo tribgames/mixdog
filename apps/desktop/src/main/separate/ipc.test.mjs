@@ -79,6 +79,12 @@ test('a separate window speaks for itself alone, the main window never as a sepa
   ]);
   const main = setup(registerSeparateMainIpc);
   assert.throws(() => main.ask(main.own, { type: 'self-handover' }), /rejected/);
+  main.report(main.own, { type: 'close', key: 'conversation:s1', keeps: true });
+  main.report(main.own, { type: 'close', key: 'conversation:s1', keeps: false });
+  assert.deepEqual(main.calls, [
+    ['end', 'conversation:s1', true],
+    ['end', 'conversation:s1', false],
+  ]);
 });
 
 test('a report of another shape is refused where it arrives, and its page goes on', (t) => {
