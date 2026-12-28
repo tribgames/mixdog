@@ -115,6 +115,8 @@ pub(super) struct PortObserver {
     pub(super) reasoning: Mutex<Option<OpenThought>>,
     /// When the model's last output ended or its request started: a thought told of only once it is over began here.
     pub(super) output_at: std::sync::atomic::AtomicI64,
+    /// When it was first heard that the model thinks since then (0: not yet): a thought whose words come later began here.
+    pub(super) thinks_at: std::sync::atomic::AtomicI64,
     /// The tools of the latest request (`result.lastSendTools`).
     pub(super) last_send_tools: Mutex<Arc<[mixdog_core_api::domain::provider::ToolDefinition]>>,
     pub(super) chunked: ChunkReporting,
@@ -241,6 +243,7 @@ impl PortObserver {
         }
         // A thinking block that shows no reasoning text (encrypted, redacted, omitted) still takes the model's time.
         if kind == ProgressKind::Reasoning {
+            let _ = self.thinks_at.compare_exchange(0, self.clock.now_ms(), Ordering::Relaxed, Ordering::Relaxed);
             let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::Thinking));
         }
         let _ = self.out.send(Shown::ToolStream);
@@ -277,7 +280,10 @@ impl PortObserver {
                 let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::Thinking));
                 return;
             }
-            None => self.begin_thought(&mut open, now, false),
+            None => {
+                let heard = self.thinks_at.load(Ordering::Relaxed);
+                self.begin_thought(&mut open, if heard > 0 { heard } else { now }, false)
+            }
         };
         let told = open.says(&text, now);
         let id = told.id.clone();
@@ -311,7 +317,12 @@ impl PortObserver {
         if !self.thought_held() {
             self.end_reasoning();
         }
-        self.output_at.store(self.clock.now_ms(), Ordering::Relaxed);
+        self.output_ended(self.clock.now_ms());
+    }
+
+    fn output_ended(&self, now: i64) {
+        self.output_at.store(now, Ordering::Relaxed);
+        self.thinks_at.store(0, Ordering::Relaxed);
     }
 
     fn thought_held(&self) -> bool {
@@ -322,7 +333,7 @@ impl PortObserver {
     fn take_thought(&self) -> Option<Thought> {
         let OpenThought { mut thought, held } = lock(&self.reasoning).take()?;
         let now = self.clock.now_ms();
-        self.output_at.store(now, Ordering::Relaxed);
+        self.output_ended(now);
         if !held {
             thought.at = now;
         }
@@ -608,7 +619,7 @@ impl RunObserver for PortObserver {
                 // No thinking row spans two attempts: a replay's reasoning is an item of its own, and its thinking time counts
                 // from the attempt's start.
                 self.end_reasoning();
-                self.output_at.store(self.clock.now_ms(), Ordering::Relaxed);
+                self.output_ended(self.clock.now_ms());
                 self.thinking_updates.store(false, std::sync::atomic::Ordering::Relaxed);
                 let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::Attempt));
                 self.chunked.submission_started();

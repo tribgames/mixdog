@@ -942,22 +942,6 @@ html[data-mixdog-mobile-tabs] .tool-activity[data-surface="desktop"] > .tool-act
   font-variant-numeric: tabular-nums;
   line-height: var(--mx-line-ui);
 }
-/* What the model thinks of now, after what was done: on a narrow line it gives way to that. */
-.tool-activity-now {
-  flex: 0 999 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-line);
-  line-height: var(--mx-line-ui);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tool-activity-now::before {
-  content: "\00B7";
-  margin-right: 6px;
-  color: var(--mx-text-faint);
-}
 .tool-activity-content {
   min-width: 0;
   display: flex;

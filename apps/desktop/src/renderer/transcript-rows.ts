@@ -100,6 +100,8 @@ export type TranscriptRowModel =
       inside?: true;
       /** It has no header of its own: what it holds stands open. */
       bare?: true;
+      /** With `bare`: the line over it tells of the one thought it holds alone, whose words stand open. */
+      alone?: true;
       /** The work is folded: the row shows only what its calls made for the person. */
       made?: true;
     }
@@ -151,6 +153,12 @@ export const isThought = (item: TranscriptItem | undefined): boolean => item?.ki
 /** A thought of which the person has no word: its provider keeps it to itself, or none has come yet. */
 export const isUnsaid = (step: TranscriptItem): boolean =>
   isThought(step) && (step.redacted === true || !String(step.text ?? '').trim());
+
+/** What the last calls and thoughts of a stretch of work are. */
+export function stepsAtEnd({ rows }: TurnWorkRow): readonly TranscriptItem[] {
+  const work = rows.findLast((row) => row._tag === 'ToolActivity');
+  return work ? groupSteps(work) : [];
+}
 
 /** The thought that `steps` end in, where the person has words of it. */
 export function endingThought(steps: readonly TranscriptItem[]): TranscriptItem | undefined {

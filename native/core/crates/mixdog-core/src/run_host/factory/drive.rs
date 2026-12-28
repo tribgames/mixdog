@@ -1306,6 +1306,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         streaming,
         reasoning: Mutex::new(None),
         output_at: clock.now_ms().into(),
+        thinks_at: Default::default(),
         last_send_tools: Mutex::new(Default::default()),
         chunked: Default::default(),
         thinking_updates: Default::default(),

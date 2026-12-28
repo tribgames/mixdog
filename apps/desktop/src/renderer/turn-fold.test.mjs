@@ -98,37 +98,37 @@ test('a finished turn is one line over its last words, and opens in order', () =
   assert.equal(fold(rows, { folds: false }), rows, 'and nothing folds where the style shows all');
 });
 
-test('words that answer the person before any call stand over the line of the work after them', () => {
+test('a turn has one line and one text under it from its first words on', () => {
   const items = [user('u'), thought('r1'), said('a1'), thought('r2'), read('t1'), said('a2'), read('t2'), said('a3')];
   const running = (count) => shape(fold(rowsOf(items.slice(0, count), { live: true })));
   assert.deepEqual(running(3), ['u', 'at work over thoughts', 'a1', 'band']);
-  assert.deepEqual(running(4), ['u', 'line thoughts 0', 'a1', 'at work thoughts', 'band']);
-  assert.deepEqual(running(5), ['u', 'line thoughts 0', 'a1', 'at work', 'band']);
-  assert.deepEqual(running(7), ['u', 'line thoughts 0', 'a1', 'at work', 'a2', 'band']);
-  assert.deepEqual(running(8), ['u', 'line thoughts 0', 'a1', 'at work over', 'a3', 'band']);
+  assert.deepEqual(running(4), ['u', 'at work thoughts', 'a1', 'band']);
+  assert.deepEqual(running(5), ['u', 'at work', 'a1', 'band']);
+  assert.deepEqual(running(7), ['u', 'at work', 'a2', 'band']);
+  assert.deepEqual(running(8), ['u', 'at work over', 'a3', 'band']);
   items.push(done('d', { toolCount: 9 }));
   const rows = rowsOf(items);
   const shown = fold(rows);
-  assert.deepEqual(shape(shown), ['u', 'line thoughts 0', 'a1', 'line 9', 'a3']);
+  assert.deepEqual(shape(shown), ['u', 'line 9', 'a3']);
   assert.deepEqual(
     repliesWith(shown, shown.length - 1).map(({ id }) => id),
     ['a3']
   );
-  const opened = shape(fold(rows, { chosen: new Map([[shown[3].rows[0].key, true]]) }));
-  assert.deepEqual(opened.slice(2), ['a1', 'line 9 open', '|r2', '|t1', '|a2', '|t2', 'a3']);
+  const opened = shape(fold(rows, { chosen: new Map([[shown[1].rows[0].key, true]]) }));
+  assert.deepEqual(opened, ['u', 'line 9 open', '|r1', '|a1', '|r2', '|t1', '|a2', '|t2', 'a3']);
 });
 
-test('a message sent meanwhile stands outside, and so do the words that answer it; a question stands outside', () => {
+test('a message sent meanwhile stands outside, and so does a question', () => {
   const items = [user('u'), read('t1'), said('a1'), read('t2'), user('m', { steered: true }), said('a2'), read('t3')];
   items.push(said('a3'), done('d', { toolCount: 3 }));
   const shown = fold(rowsOf(items));
-  assert.deepEqual(shape(shown), ['u', 'line 2', 'a1', 'gap', 'm', 'a2', 'line 1', 'a3']);
+  assert.deepEqual(shape(shown), ['u', 'line 2', 'a1', 'gap', 'm', 'line 1', 'a3']);
   const copied = repliesWith(shown, shown.length - 1).map(({ id }) => id);
   assert.deepEqual(copied, ['a3'], 'copied without the words the work came after');
   const running = (count) => shape(fold(rowsOf(items.slice(0, count), { live: true })));
   assert.deepEqual(running(6), ['u', 'line 2', 'a1', 'gap', 'm', 'a2', 'band']);
-  assert.deepEqual(running(7), ['u', 'line 2', 'a1', 'gap', 'm', 'a2', 'at work', 'band']);
-  assert.deepEqual(running(8), ['u', 'line 2', 'a1', 'gap', 'm', 'a2', 'at work over', 'a3', 'band']);
+  assert.deepEqual(running(7), ['u', 'line 2', 'a1', 'gap', 'm', 'at work', 'a2', 'band']);
+  assert.deepEqual(running(8), ['u', 'line 2', 'a1', 'gap', 'm', 'at work over', 'a3', 'band']);
   const asked = [user('u'), read('t1'), ask('q'), read('t2'), said('a'), done('d')];
   assert.deepEqual(shape(fold(rowsOf(asked))), ['u', 'line 1', 'q', 'line 1', 'a']);
   const waiting = [user('u'), read('t1')];

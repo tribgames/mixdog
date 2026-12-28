@@ -102,7 +102,7 @@ function transcriptRowShape(row: TranscriptRowModel): string {
       if (row.made) return 'tool:made';
       const steps = groupSteps(row);
       const kinds = [...new Set(steps.map((item) => item?.kind ?? ''))].sort().join('+');
-      return `tool:${kinds}:${steps.length > 8 ? 9 : steps.length}${row.bare || row.apart ? ':bare' : ''}`;
+      return `tool:${kinds}:${steps.length > 8 ? 9 : steps.length}${row.bare || row.apart ? ':bare' : ''}${row.alone ? ':alone' : ''}`;
     }
     case 'Error':
       return `error:${row.failures.length > 1 ? 2 : 1}:${row.turnChanges ? 1 : 0}`;
@@ -114,7 +114,8 @@ function transcriptRowShape(row: TranscriptRowModel): string {
 function drawnAs(row: TranscriptRowModel): string {
   if (row._tag === 'ToolActivity' && row.made) return '|made';
   const inside = isInside(row) ? '|inside' : '';
-  return row._tag === 'ToolActivity' && row.bare ? `${inside}|bare` : inside;
+  if (row._tag !== 'ToolActivity' || !row.bare) return inside;
+  return `${inside}|bare${row.alone ? '|alone' : ''}`;
 }
 
 /** A row's kind: an unmeasured row of a shape not seen yet is estimated from the rows of its kind measured at that
@@ -128,7 +129,7 @@ function transcriptRowKind(row: TranscriptRowModel): string {
       return `reply:${row.item?.kind ?? ''}${row.item?.room?.kind ? `/${row.item.room.kind}` : ''}:${lengthBucket(textOf(row.item))}`;
     case 'ToolActivity':
       if (row.made) return 'tool:made';
-      return `tool:${Math.min(9, groupSteps(row).length)}${row.bare || row.apart ? ':bare' : ''}`;
+      return `tool:${Math.min(9, groupSteps(row).length)}${row.bare || row.apart ? ':bare' : ''}${row.alone ? ':alone' : ''}`;
     case 'Error':
       return 'error';
     default:

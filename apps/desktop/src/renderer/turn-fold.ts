@@ -24,10 +24,9 @@ type BandRow = Extract<Row, { _tag: 'Thinking' }>;
 
 // The rows of a turn with its work behind one line. A run (a prompt, or what the runtime woke the model with, to the next)
 // is cut into stretches by what always stands outside: the person's messages, questions, errors, the dividers of the
-// conversation; where a reply had ended when a report set the model to work again, as if that had begun a turn of its own;
-// and after words that answer the person's message before any call is made, which stand like the end of a turn. The line of
-// a stretch takes the place of its rows and tells what was used there; what they made for the person and the newest words
-// stand under it. How the turn goes, and how long it took, is told under all of it: by the band, and by the
+// conversation; and where a reply had ended when a report set the model to work again, as if that had begun a turn of its
+// own. The line of a stretch takes the place of its rows and tells what was used there; what they made for the person and
+// the newest words stand under it. How the turn goes, and how long it took, is told under all of it: by the band, and by the
 // end that takes its place.
 
 const inRun = (row: Row | undefined): boolean =>
@@ -64,6 +63,7 @@ const madeOf = new WeakMap<Row, string>();
 const sourceOf = (row: Row): string => madeOf.get(row) ?? row.key;
 const cutRows = new WeakMap<ToolActivityRow, readonly ToolActivityRow[]>();
 const openRows = new WeakMap<Row, Rows>();
+const aloneRows = new WeakMap<Row, Rows>();
 const madeRows = new WeakMap<ToolActivityRow, ToolActivityRow>();
 
 /** `row` cut into the runs of its steps that `apart` tells apart: the first keeps the row's key. */
@@ -103,21 +103,23 @@ function questionsApart(row: ToolActivityRow): readonly ToolActivityRow[] {
   return parts;
 }
 
-/** A row of the stretch as it stands once its line is open: each thought by itself between the calls. */
-function openedRows(row: Row): Rows {
-  let rows = openRows.get(row);
+/** A row of the stretch as it stands once its line is open: each thought by itself between the calls. `alone`: the stretch
+ *  holds one thought and no more. */
+function openedRows(row: Row, alone = false): Rows {
+  const held = alone ? aloneRows : openRows;
+  let rows = held.get(row);
   if (rows) return rows;
   rows = [row];
   if (row._tag === 'ToolActivity') {
     rows = cut(row, (step) => (isThought(step) ? undefined : 'calls'))
       .filter((part) => !groupSteps(part).every(isUnsaid))
       .map((part) => {
-        const inside: ToolActivityRow = { ...part, inside: true, bare: true };
+        const inside: ToolActivityRow = { ...part, inside: true, bare: true, ...(alone ? { alone } : {}) };
         madeOf.set(inside, sourceOf(part));
         return inside;
       });
   } else if (row._tag === 'AssistantPart') rows = [{ ...row, inside: true }];
-  openRows.set(row, rows);
+  held.set(row, rows);
   return rows;
 }
 /** Whether a row stands in the work opened under a turn's line. */
@@ -206,8 +208,6 @@ function readRun(run: Rows) {
   // Where the reports begin that came right after words, which had ended the reply: no call of theirs stands between.
   let heard = -1;
   let woken = false;
-  // No call was made yet since the person's message.
-  let answers = false;
   let end: TranscriptItem | undefined;
   let stopped = false;
   let prompted = false;
@@ -218,7 +218,6 @@ function readRun(run: Rows) {
     parts.push({ entries, woken: true });
     heard = -1;
     woken = true;
-    answers = false;
   };
   const outside = (row: Row, divides = false) => {
     entries = null;
@@ -232,8 +231,6 @@ function readRun(run: Rows) {
       if (heard < 0 && first && isReport(first)) heard = entries.length;
       if (first && !(isReport(first) && others.every(isReport))) wake();
     }
-    if (answers && does === 'work' && heard < 0 && entries?.some((entry) => entry.does === 'text')) entries = null;
-    if (isCalls(row)) answers = false;
     if (!entries) {
       entries = [];
       parts.push({ entries });
@@ -244,7 +241,6 @@ function readRun(run: Rows) {
     if (row._tag === 'UserMessage') {
       if (!inRun(row)) prompted = true;
       outside(row, Boolean(row.item.steered));
-      answers = true;
     } else if (row._tag === 'Error') {
       end ??= row.item;
       stopped = true;
@@ -258,7 +254,6 @@ function readRun(run: Rows) {
           if (part.items.some(holdsAskUser)) {
             wake();
             outside(part, true);
-            answers = false;
           } else behind(part, 'work');
         }
     } else if (row._tag !== 'AssistantPart') outside(row);
@@ -453,6 +448,7 @@ function foldRun(
     const open = entries.map(({ row }) => chosen.get(row.key)).find((said) => said !== undefined) ?? false;
     const steps = entries.flatMap(({ row, does }) => (does === 'work' ? itemsOf(row) : []));
     const thoughts = steps.every(isThought);
+    const alone = thoughts && steps.filter((step) => !isUnsaid(step)).length === 1;
     // The newest words of every stretch stand: what came last before a message of the person is what he answered.
     const newest = entries.findLast(isWord)?.row;
     const stands = (entry: Entry) =>
@@ -497,7 +493,7 @@ function foldRun(
         if (cards) out.push(cards);
         continue;
       }
-      if (open && row !== trailing) out.push(...openedRows(row));
+      if (open && row !== trailing) out.push(...openedRows(row, alone));
       else if (does === 'kept') out.push(row);
       else if (does === 'text' && (open || stands(entry))) out.push(row);
       else if (row._tag === 'ToolActivity' && leavesCards(row.items)) out.push(madeRow(row));
@@ -686,7 +682,7 @@ export function handoffsShown(rows: Rows): ReadonlyMap<number, readonly Handoff[
 export const handoffsShownAt = (rows: Rows, index: number): readonly Handoff[] =>
   handoffsShown(rows).get(index) ?? NO_HANDOFFS;
 
-const behind = (row: TurnWorkRow): Rows => row.rows.flatMap(openedRows);
+const behind = (row: TurnWorkRow): Rows => row.rows.flatMap((own) => openedRows(own));
 
 /** The keys of the rows a line opens to. */
 export const keysBehind = (row: TurnWorkRow): string[] => behind(row).map(({ key }) => key);

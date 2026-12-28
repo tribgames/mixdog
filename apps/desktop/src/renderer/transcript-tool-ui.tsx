@@ -80,7 +80,6 @@ import {
   callsMade,
   forgetChosenWork,
   thoughtSummary,
-  thoughtWords,
   useLiveThought,
   useModelThinks,
   useThoughtTitle,
@@ -315,6 +314,8 @@ interface ToolActivityGroupProps {
   made?: boolean;
   /** What it holds stands open with no header, under its turn's line. */
   bare?: boolean;
+  /** That line tells of the one thought it holds alone, whose words stand open. */
+  alone?: boolean;
 }
 
 /** The arrow of a group's or a row's own header. */
@@ -351,7 +352,7 @@ function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: Tool
   if (previous.groupKey !== next.groupKey) return false;
   if (previous.liveOutput !== next.liveOutput) return false;
   if (previous.running !== next.running) return false;
-  if (previous.made !== next.made || previous.bare !== next.bare) return false;
+  if (previous.made !== next.made || previous.bare !== next.bare || previous.alone !== next.alone) return false;
   if (previous.items === next.items) return true;
   return (
     previous.items.length === next.items.length && previous.items.every((item, index) => item === next.items[index])
@@ -401,6 +402,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   running = false,
   made = false,
   bare = false,
+  alone = false,
 }: ToolActivityGroupProps) {
   const { mode, key: viewKey } = useToolActivityView();
   void warmToolMarkdownBody();
@@ -427,14 +429,14 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   // The words of the line of folded work (turn-work-line.tsx), of this group alone.
   const own = callsMade(items);
   const thinksOnly = items.length === 0;
-  const tells = running && !made && !bare;
-  const thought = tells || thinksOnly ? endingThought(shown) : undefined;
+  const works = running && !made && !bare;
+  const thought = works ? endingThought(shown) : undefined;
   const title = useThoughtTitle(disclosureScope, thought);
+  const tells = works && (thinksOnly || (title !== '' && !open));
   const rests = own.length === 0 && !thinksOnly;
   const thinks = useModelThinks(disclosureScope, { tells, stretch: groupKey, calls: own, thought, rests });
   const now = thinks ? title || thinkingLabel() : '';
-  const summary = useMemo(() => (thinksOnly ? thoughtWords() : toolWorkSummary(items)), [items, thinksOnly]);
-  const label = (thinksOnly && (now || title)) || summary;
+  const label = useMemo(() => (items.length > 0 ? toolWorkSummary(items) : thoughtSummary(steps)), [items, steps]);
   const counts = useMemo(() => lineCountsOf(own), [own]);
   const browserPage = useMemo(() => desktopToolActivityBrowserPage(items), [items]);
   const openedPage = useMemo(() => browserOpenedPage(items), [items]);
@@ -491,12 +493,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
             aria-controls={contentId}
           >
             {/* History can prepend calls without changing the row key: what those did joins the words at once. */}
-            <WorkTitle
-              key={calls[0] && activityItemKey(calls[0], 0)}
-              label={label}
-              counts={counts}
-              now={thinksOnly || (open && thought) ? '' : now}
-            />
+            <WorkTitle key={calls[0] && activityItemKey(calls[0], 0)} label={label} counts={counts} now={now} />
             <FoldedStepsHint folded={!open} scope={disclosureScope} steps={steps} />
             <span className="tool-chevron" aria-hidden="true">
               <ChevronRight size={16} />
@@ -524,7 +521,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
               scope={disclosureScope}
               liveOutput={liveOutput}
               at={at}
-              bare={bare}
+              alone={alone || (!bare && shown.length === 1)}
               shuts={!open}
             />
           </div>
@@ -651,7 +648,7 @@ function ToolActivityDetails({
   scope,
   liveOutput,
   at,
-  bare,
+  alone,
   shuts,
 }: {
   items: readonly TranscriptItem[];
@@ -662,8 +659,8 @@ function ToolActivityDetails({
   liveOutput?: LiveShellOutput;
   /** The key of the thought the turn is at here; '' for none. */
   at: string;
-  /** No header stands over the list. */
-  bare: boolean;
+  /** What stands over the list tells of all it holds, one thought or call. */
+  alone: boolean;
   /** The list is easing shut. */
   shuts: boolean;
 }) {
@@ -690,7 +687,7 @@ function ToolActivityDetails({
           scope,
         };
         return isThought(item) ? (
-          <ThoughtItem key={key} {...row} at={key === at} alone={!bare && items.length === 1} shuts={shuts} />
+          <ThoughtItem key={key} {...row} at={key === at} alone={alone} shuts={shuts} />
         ) : (
           <ToolActivityItem key={key} {...row} liveOutput={outputOf?.get(key)} />
         );
@@ -1490,7 +1487,7 @@ const ThoughtItem = React.memo(function ThoughtItem({
   if (!text.trim()) return null;
   const title = lastTitle(parts);
   const took = thoughtSummary([heard]);
-  const label = title || took;
+  const label = title ? `${took} ${title}` : took;
   return (
     <article
       ref={itemRef}
@@ -1501,9 +1498,9 @@ const ThoughtItem = React.memo(function ThoughtItem({
       {!at && !alone && (
         <ToolRowHeader title={label} label={label} open={open} onToggle={press} contentId={contentId}>
           <span className="tool-title tool-activity-item-title">
-            <b>{label}</b>
+            <b>{took}</b>
+            {title && <small>{title}</small>}
           </span>
-          {title && !live && <span className="tool-activity-item-result">{took}</span>}
         </ToolRowHeader>
       )}
       {rendered && (

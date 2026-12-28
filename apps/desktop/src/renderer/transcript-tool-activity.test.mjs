@@ -195,18 +195,18 @@ test('the header of the group a turn is at says what the model thinks of, by the
   const says = async (items, running) => {
     const props = { items, groupKey: `g${items.length}`, disclosureScope: 's', running, key: items.length };
     await act(async () => root.render(React.createElement(ToolActivityGroup, props)));
-    const words = document.querySelectorAll('.tool-activity-header b, .tool-activity-now');
-    return [...words].map((node) => node.textContent);
+    return document.querySelector('.tool-activity-title').textContent;
   };
   const thought = (text) => ({ kind: 'thought', id: 'h', text, startedAt: 1_000, at: 4_000 });
   const titled = thought('**Reading the code**\n\nFirst.\n\n**Weighing two ways**\n\nThen.');
-  assert.deepEqual(await says([thought('No heading.')], true), ['Thinking']);
-  assert.deepEqual(await says([thought('No heading.')], false), ['Thought']);
-  assert.deepEqual(await says([titled], true), ['Weighing two ways']);
-  assert.deepEqual(await says([titled], false), ['Weighing two ways']);
+  assert.equal(await says([thought('No heading.')], true), 'Thinking');
+  assert.equal(await says([thought('No heading.')], false), 'Thought for 3s');
+  assert.equal(await says([titled], true), 'Weighing two ways');
+  assert.equal(await says([titled], false), 'Thought for 3s');
   const read = call('read', { file_path: 'a.ts' });
-  assert.deepEqual(await says([read, titled], true), ['Read 1 file', 'Weighing two ways']);
-  assert.deepEqual(await says([read, titled], false), ['Read 1 file']);
+  assert.equal(await says([read, titled], true), 'Weighing two ways', 'in place of what was done');
+  assert.equal(await says([read, thought('No heading.')], true), 'Read 1 file', 'the working line says that it thinks');
+  assert.equal(await says([read, titled], false), 'Read 1 file');
 });
 
 test('a thought left open shows all its words once the turn goes on, and the find opens one shut under an earlier search', async (t) => {

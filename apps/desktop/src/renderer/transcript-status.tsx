@@ -43,8 +43,8 @@ import { BandDividerContext, completionTone, formatTokenCount, TextShimmer } fro
 import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-store';
 import type { ConversationView, SessionWorkFacts } from './desktop-snapshot-store';
 import type { SessionWork } from './session-work';
-import type { ToolActivityRow, TurnWorkRow } from './transcript-rows';
-import { callsIn, callsMade, useModelThinks } from './working-line';
+import { endingThought, groupSteps, stepsAtEnd, type ToolActivityRow, type TurnWorkRow } from './transcript-rows';
+import { callsIn, callsMade, useModelThinks, useThoughtTitle } from './working-line';
 import {
   effectiveSessionCompactEpoch,
   type ObservedCompactMeasurement,
@@ -948,7 +948,7 @@ export function LiveActivity({
   work,
   writing = false,
   fold,
-  told = false,
+  headed = false,
 }: {
   snapshot: ConversationView;
   optimisticStartedAt?: number;
@@ -957,8 +957,8 @@ export function LiveActivity({
   writing?: boolean;
   /** The turn's work, under the line of which this stands. */
   fold?: TurnWorkRow;
-  /** That line, or the header of the group the turn is at, says itself that the model thinks. */
-  told?: boolean;
+  /** That line, or the header of the group the turn is at, stands over this. */
+  headed?: boolean;
 }) {
   const spinner = snapshot.spinner && snapshot.spinner.active !== false ? snapshot.spinner : null;
   const command = snapshot.commandStatus && snapshot.commandStatus.active !== false ? snapshot.commandStatus : null;
@@ -1030,12 +1030,17 @@ export function LiveActivity({
     snapshot.busy || snapshot.commandBusy || shownPhase || activity || optimisticActivity || startedAt
   );
   const calls = useMemo(() => (fold ? callsIn(fold.rows) : work ? callsMade(work.items) : []), [fold, work]);
+  const thought = headed ? endingThought(fold ? stepsAtEnd(fold) : work ? groupSteps(work) : []) : undefined;
+  const thoughtTitle = useThoughtTitle(liveSessionId, thought);
+  const thoughtsOnly = fold ? fold.thoughts === true : work?.items.length === 0;
+  // An open line has the thought in a row under it.
+  const told = headed && (thoughtsOnly || thoughtTitle !== '' || (fold?.open === true && thought !== undefined));
   const lineThinks = useModelThinks(liveSessionId, {
     tells: !told,
     stretch: fold?.key ?? work?.key,
     calls,
     writing,
-    rests: fold !== undefined,
+    rests: fold !== undefined && (fold.over === true || calls.length === 0),
   });
   // The first start named for the turn: its phrase goes by it, so that the phrase does not turn as the turn goes on.
   const phraseSince = useRef(0);

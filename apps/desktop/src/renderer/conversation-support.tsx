@@ -716,6 +716,7 @@ function toolActivityRowNode(
             running={row.open === true}
             made={row.made}
             bare={row.bare || row.apart}
+            alone={row.alone}
           />
         </HeightSeat>
       </ToolTurnProvider>
@@ -917,7 +918,7 @@ export function transcriptRowNode(
           work={row.work}
           writing={row.writing}
           fold={row.fold}
-          told={row.fold ? row.fold.over !== true : headed === true}
+          headed={row.fold ? row.fold.over !== true : headed === true}
         />
       </div>
     );

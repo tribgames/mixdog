@@ -10,7 +10,7 @@ import { formatTurnDuration } from './text-format';
 import { lastTitle, thoughtReader } from './thought-text';
 import { transcriptArtifacts } from './transcript-artifacts';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
-import { isTaskReportCard, type TranscriptRowModel, type TurnWorkRow } from './transcript-rows';
+import { groupSteps, isTaskReportCard, type TranscriptRowModel, type TurnWorkRow } from './transcript-rows';
 import {
   desktopToolActivityBrowserPage,
   desktopToolComputerReadinessNotice,
@@ -34,13 +34,13 @@ export function callsMade(items: readonly TranscriptItem[]): readonly Transcript
 export const callsIn = (rows: readonly TranscriptRowModel[]): readonly TranscriptItem[] =>
   rows.flatMap((row) => (row._tag === 'ToolActivity' ? callsMade(row.items) : []));
 
-export const thoughtWords = (): string => t('Thought (group)', { defaultValue: 'Thought' });
+const thoughtWords = (): string => t('Thought (group)', { defaultValue: 'Thought' });
 
 /** What the line over a stretch of a turn's work says of it, at work or over: its calls and the reports that came among
  *  them, all that stands under it once it is open. */
 export function turnWorkLabel(row: TurnWorkRow): string {
-  // Without how long a thought took: beside the turn's own time it would be a second one.
-  if (row.thoughts) return thoughtWords();
+  if (row.thoughts)
+    return thoughtSummary(row.rows.flatMap((own) => (own._tag === 'ToolActivity' ? groupSteps(own) : [])));
   const steps = row.rows.flatMap((own) => (own._tag === 'ToolActivity' ? flattenedToolActivityItems(own.items) : []));
   if (steps.length > 0 || row.tools) {
     const reports = steps.length - callsIn(row.rows).length;
@@ -218,8 +218,8 @@ function laneHolds(lane: Snapshot | null): boolean {
   return activityVerb({ mode, retry, now: 0 }) !== null;
 }
 
-/** Whether the line that `tells` of a session's turn says now that the model thinks. One line at a time does: the one over
- *  the work the turn is at, or the header of its group, and where neither stands the working line. */
+/** Whether the line that `tells` of a session's turn says now that the model thinks. One line at a time does: over the work
+ *  the turn is at, its line or its group's header, where the thought has a title or is all there is, else the working line. */
 export function useModelThinks(
   sessionId: string,
   {

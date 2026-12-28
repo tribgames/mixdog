@@ -5,7 +5,7 @@ import { FoldedFindHint, toolItemsFindText } from './conversation-find-hint';
 import { type LineCounts, lineCountsOf, lineCountsWords, ToolDiffCounts } from './tool-line-counts';
 import { ChangingSlot } from './transcript-changing-slot';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
-import { endingThought, groupSteps, type TurnWorkRow } from './transcript-rows';
+import { endingThought, groupSteps, stepsAtEnd, type TurnWorkRow } from './transcript-rows';
 import { callsIn, chooseWork, turnWorkLabel, useModelThinks, useThoughtTitle } from './working-line';
 
 /** What stands behind the closed line alone. */
@@ -24,16 +24,19 @@ interface WorkWords {
   counts: LineCounts | null;
 }
 
-/** What a line or a group's header says of the work under it: what was done, the lines its edits changed, then what the
- *  model thinks of `now`. */
+/** What a line or a group's header says of the work under it: what was done and the lines its edits changed, or in place of
+ *  both what the model thinks of `now`. */
 export function WorkTitle({ label, counts, now }: WorkWords & { now: string }) {
+  const says = now || label;
+  const changed = now ? null : counts;
   return (
-    <span className="tool-title tool-activity-title" title={now ? `${label} · ${now}` : label}>
-      <b>{label}</b>
-      <ChangingSlot of={counts ? 'end' : ''}>
-        <ToolDiffCounts counts={counts} total />
+    <span className="tool-title tool-activity-title" title={says}>
+      <ChangingSlot of={now}>
+        <b>{says}</b>
       </ChangingSlot>
-      <ChangingSlot of={now}>{now && <span className="tool-activity-now">{now}</span>}</ChangingSlot>
+      <ChangingSlot of={changed ? 'end' : ''}>
+        <ToolDiffCounts counts={changed} total />
+      </ChangingSlot>
     </span>
   );
 }
@@ -68,14 +71,13 @@ export const TurnWorkLine = memo(function TurnWorkLine({ row, sessionId }: { row
   };
   const calls = useMemo(() => callsIn(row.rows), [row.rows]);
   const counts = useMemo(() => lineCountsOf(calls), [calls]);
-  const tells = row.line === true && !row.over;
-  const work = tells || row.thoughts ? row.rows.findLast((own) => own._tag === 'ToolActivity') : undefined;
-  const thought = work && endingThought(groupSteps(work));
+  const thought = row.line && !row.over ? endingThought(stepsAtEnd(row)) : undefined;
   const title = useThoughtTitle(sessionId, thought);
+  const tells = row.line === true && !row.over && (row.thoughts === true || (title !== '' && !row.open));
   const rests = calls.length === 0 && !row.thoughts;
   const thinks = useModelThinks(sessionId, { tells, stretch: row.key, calls, thought, rests });
   const now = thinks ? title || thinkingLabel() : '';
-  const label = (row.thoughts && (now || title)) || turnWorkLabel(row);
+  const label = turnWorkLabel(row);
   return (
     <div className="live-activity-slot" data-busy="true">
       <div className="tool-activity turn-work" data-surface="desktop" data-open={row.open ? 'true' : 'false'}>
@@ -88,8 +90,7 @@ export const TurnWorkLine = memo(function TurnWorkLine({ row, sessionId }: { row
           onClick={toggle}
           aria-expanded={row.open}
         >
-          {/* Open, the thought itself says it, in its row at the end. */}
-          <WorkTitle label={label} counts={counts} now={row.thoughts || (row.open && thought) ? '' : now} />
+          <WorkTitle label={label} counts={counts} now={now} />
           <FoldedFindHint folded={!row.open} text={() => findText(row)} />
           <span className="tool-chevron" aria-hidden="true">
             <ChevronRight size={16} />
