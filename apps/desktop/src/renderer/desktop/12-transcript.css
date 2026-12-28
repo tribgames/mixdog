@@ -902,9 +902,13 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   font-size: var(--mx-font-ui);
   line-height: var(--mx-line-ui);
 }
-/* A prompt's send time in its foot line, always shown. */
+/* A prompt's send time in its foot line, shown with the actions beside it; in a bot chat it always stands. */
+.message.user:not(.mx-chat-row *, :hover, :focus-within) .message-time {
+  opacity: 0;
+}
 .message.user .message-time {
   flex: none;
+  transition: opacity var(--mx-motion-ink);
   color: var(--mx-text-time);
   font-size: var(--mx-font-micro);
   line-height: var(--mx-line-meta);
@@ -933,8 +937,11 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 }
 /* No hover to reveal them: they rest visible. */
 @media (hover: none), (pointer: coarse) {
-  .message.user .message-user-actions .message-actions {
+  .message.user .message-user-actions .message-actions,
+  .message.user:not(.mx-chat-row *) .message-time {
     opacity: 1;
+  }
+  .message.user .message-user-actions .message-actions {
     pointer-events: auto;
   }
 }
