@@ -43,7 +43,9 @@ use mixdog_js::math::round;
 
 mod by_day;
 
+pub use by_day::FABLE_LABEL;
 pub use by_day::Shared;
+pub use by_day::Worth;
 pub use by_day::quota_values_by_day;
 
 const MINUTE: f64 = 60_000.0;
@@ -1388,7 +1390,8 @@ fn finer_windows(
 /// The records of the series' windows in (from_ms, to_ms], and the rises of its finer meter there, each with the
 /// records behind it; a finer rise no record covers is use that did not come through Mixdog. The records are read over
 /// the finer windows whole, so a finer rise that began before the range or ended after it is judged by every record
-/// that ran in it. The records are those of the series' account at its providers, and of the `others` it is signed in as.
+/// that ran in it. The records are those of the series' account at its providers, and of the `others` it is signed in as, without
+/// those the limits do not count.
 fn read_records_and_finer_rises(
     conn: &Connection,
     (selection, providers): (&Selection, &[String]),
@@ -1396,6 +1399,7 @@ fn read_records_and_finer_rises(
     series_windows: &[&Instance],
     (from_ms, to_ms): (f64, f64),
     now: f64,
+    counts: impl Fn(&Event) -> bool,
 ) -> Result<(Vec<Event>, Vec<Interval>)> {
     let windows = finer_windows(conn, selection, others, (from_ms, to_ms), now)?;
     let from = windows.iter().fold(from_ms, |m, w| min(m, w.start_ms));
@@ -1412,6 +1416,7 @@ fn read_records_and_finer_rises(
     if !others.is_empty() {
         events.sort_by(|a, b| a.ts.total_cmp(&b.ts));
     }
+    events.retain(counts);
     let finer = windows.iter().flat_map(|w| window_intervals(w, &events, &[])).collect();
     Ok((events, finer))
 }
@@ -1874,7 +1879,7 @@ pub(crate) fn read_quota_history(conn: &Connection, query: &QuotaHistoryQuery, n
     let to = shown.iter().fold(domain_to, |m, &i| max(m, instances[i].end_ms));
     let providers = providers_for_meter(&selection, &query.meter_providers);
     let calibrated_refs: Vec<&Instance> = calibrated.iter().map(|&i| &instances[i]).collect();
-    let (events, finer) = read_records_and_finer_rises(conn, (&selection, &providers), &[], &calibrated_refs, (from, to), now)?;
+    let (events, finer) = read_records_and_finer_rises(conn, (&selection, &providers), &[], &calibrated_refs, (from, to), now, |_| true)?;
     let (pieces, outside) = allocate_quota(&mut instances, &shown, &events, &finer, &listed);
     let shown_refs: Vec<&Instance> = shown.iter().map(|&i| &instances[i]).collect();
     let points = quota_points(&shown_refs);
@@ -2093,7 +2098,7 @@ pub(crate) fn read_quota_windows(conn: &Connection, query: &QuotaWindowsQuery, n
     let to = shown.iter().fold(f64::NEG_INFINITY, |m, &i| max(m, instances[i].end_ms));
     let providers = providers_for_meter(&selection, &query.meter_providers);
     let calibrated_refs: Vec<&Instance> = calibrated.iter().map(|&i| &instances[i]).collect();
-    let (events, finer) = read_records_and_finer_rises(conn, (&selection, &providers), &[], &calibrated_refs, (from, to), now)?;
+    let (events, finer) = read_records_and_finer_rises(conn, (&selection, &providers), &[], &calibrated_refs, (from, to), now, |_| true)?;
     allocate_quota(&mut instances, &shown, &events, &finer, &chronological);
     base.insert("page".into(), index.into());
     base.insert("pageCount".into(), page_count.into());

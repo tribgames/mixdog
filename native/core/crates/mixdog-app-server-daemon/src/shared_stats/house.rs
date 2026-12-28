@@ -383,8 +383,9 @@ fn plans_stood(stood: &str, measure: u32, read: &[AccountPlan]) -> Vec<AccountPl
     let mut plans = account_plans_in(stood);
     for plan in &mut plans {
         let same = read.iter().find(|read| read.account == plan.account);
-        let stands = plan.row.usd_per_pct.filter(|_| measure == MEASURE);
-        plan.row.usd_per_pct = same.and_then(|read| read.row.usd_per_pct).or(stands);
+        let stands = |usd: Option<f64>| usd.filter(|_| measure == MEASURE);
+        plan.row.usd_per_pct = same.and_then(|read| read.row.usd_per_pct).or(stands(plan.row.usd_per_pct));
+        plan.row.fable_usd_per_pct = same.and_then(|read| read.row.fable_usd_per_pct).or(stands(plan.row.fable_usd_per_pct));
         if let Some(read) = same.filter(|_| plan.row.tier == catalogue::NO_TIER) {
             plan.row.tier = read.row.tier;
         }

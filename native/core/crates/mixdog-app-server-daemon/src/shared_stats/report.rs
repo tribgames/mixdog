@@ -105,8 +105,12 @@ pub struct PlanRow {
     pub tier: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub week_pct: Option<u32>,
+    /// What a percent of its weekly limit was worth at API prices, by all models but Claude's Fable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usd_per_pct: Option<f64>,
+    /// The same by Fable alone, where the plan has a limit for it beside the shared one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fable_usd_per_pct: Option<f64>,
 }
 
 /// What was read of an account's plan, as it is kept on this PC. A report has the `row` alone.
@@ -430,7 +434,8 @@ impl Tally {
     pub fn report(mut self, setup: Option<&Setup>, mut plans: Vec<PlanRow>, code: Vec<CodeRow>) -> Report {
         // Accounts in another order are the same report.
         let order = |plan: &PlanRow| (plan.provider, plan.tier, plan.week_pct);
-        plans.sort_by(|a, b| order(a).cmp(&order(b)).then_with(|| a.usd_per_pct.unwrap_or(0.0).total_cmp(&b.usd_per_pct.unwrap_or(0.0))));
+        let by = |one: Option<f64>, other: Option<f64>| one.unwrap_or(0.0).total_cmp(&other.unwrap_or(0.0));
+        plans.sort_by(|a, b| order(a).cmp(&order(b)).then_with(|| by(a.usd_per_pct, b.usd_per_pct)).then_with(|| by(a.fable_usd_per_pct, b.fable_usd_per_pct)));
         let mut told: Vec<(Key, bool, (Spent, Option<f64>))> = Vec::new();
         for (turn, task) in self.tasks {
             let Some(key) = task.key else { continue };
@@ -564,14 +569,15 @@ pub fn account_plans_in(kept: &str) -> Vec<AccountPlan> {
         tier: String,
         week_pct: Option<u32>,
         usd_per_pct: Option<f64>,
+        fable_usd_per_pct: Option<f64>,
     }
     #[derive(Deserialize)]
     struct Body {
         plans: Vec<Row>,
     }
-    let plan = |Row { account, provider, tier, week_pct, usd_per_pct }| {
+    let plan = |Row { account, provider, tier, week_pct, usd_per_pct, fable_usd_per_pct }| {
         let (provider, tier) = catalogue::plan(&provider, &tier)?;
-        Some(AccountPlan { account, row: PlanRow { provider, tier, week_pct, usd_per_pct } })
+        Some(AccountPlan { account, row: PlanRow { provider, tier, week_pct, usd_per_pct, fable_usd_per_pct } })
     };
     serde_json::from_str(kept).map_or_else(|_| Vec::new(), |body: Body| body.plans.into_iter().filter_map(plan).collect())
 }

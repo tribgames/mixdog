@@ -29,9 +29,11 @@ use mixdog_core_domains::domains::ai_account::collaborators::OAuthProvider;
 use mixdog_core_domains::domains::ai_account::usage::LedgerAccess;
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::continues_work;
+use mixdog_ledger::quota::FABLE_LABEL;
 use mixdog_ledger::quota::QuotaHistoryOptions;
 use mixdog_ledger::quota::Selection;
 use mixdog_ledger::quota::Shared;
+use mixdog_ledger::quota::Worth;
 use mixdog_ledger::quota::quota_reading_at;
 use mixdog_ledger::quota::quota_selection;
 use mixdog_ledger::quota::quota_values_by_day;
@@ -220,13 +222,15 @@ pub(super) fn log_unlisted(accounts: &[Connected]) -> usize {
 }
 
 /// How far a weekly limit was used up, and what a percent of it was worth.
-type Week = (Option<u32>, Option<f64>);
+type Week = (Option<u32>, Worth);
 
 /// How far a weekly limit was used up at `at` by its last `reading`, and what a percent of it was `worth`: both of a limit read
-/// lately alone, as the last window of a subscription may be months old.
-pub(super) fn week_at(at: i64, reading: Option<(i64, Option<f64>)>, worth: Option<f64>) -> Week {
-    let Some((_, used)) = reading.filter(|(seen, _)| at - seen < READING_MS) else { return (None, None) };
-    let worth = worth.map(|usd| (usd * 1000.0).round() / 1000.0).filter(|usd| (0.001..=1000.0).contains(usd));
+/// lately alone, as the last window of a subscription may be months old. Fable's is `fable`.
+pub(super) fn week_at(at: i64, reading: Option<(i64, Option<f64>)>, fable: Option<(i64, Option<f64>)>, worth: Worth) -> Week {
+    let lately = |(seen, _): &(i64, Option<f64>)| at - seen < READING_MS;
+    let Some((_, used)) = reading.filter(lately) else { return (None, Worth::default()) };
+    let told = |usd: Option<f64>| usd.map(|usd| (usd * 1000.0).round() / 1000.0).filter(|usd| (0.001..=1000.0).contains(usd));
+    let worth = Worth { usd: told(worth.usd), fable_usd: told(worth.fable_usd).filter(|_| fable.is_some_and(|fable| lately(&fable))) };
     (used.filter(|used| (0.0..=100.0).contains(used)).map(|used| used.round() as u32), worth)
 }
 
@@ -250,7 +254,8 @@ pub(super) fn weeks_of(
         let picked = quota_selection(conn, &options, &BTreeMap::new())?;
         Ok(picked.filter(|picked| picked.is_weekly() && picked.provider == *provider && picked.account == *account))
     };
-    let reading = |limit: &Selection, at: i64| quota_reading_at(conn, &limit.provider, &limit.account, &limit.label, at);
+    let reading_of = |limit: &Selection, label: &str, at: i64| quota_reading_at(conn, &limit.provider, &limit.account, label, at);
+    let reading = |limit: &Selection, at: i64| reading_of(limit, &limit.label, at);
     // Of each account, the one read last first.
     let mut limits: Vec<Vec<Selection>> = Vec::new();
     for sign_ins in accounts {
@@ -270,11 +275,13 @@ pub(super) fn weeks_of(
     };
     let shared: Vec<Shared> = accounts.iter().zip(&limits).filter_map(shared).collect();
     let values = quota_values_by_day(conn, &shared, meters, days, now)?;
-    let week = |limits: &[Selection], (_, end): (i64, i64), worth: Option<f64>| -> mixdog_ledger::Result<_> {
+    let week = |limits: &[Selection], (_, end): (i64, i64), worth: Worth| -> mixdog_ledger::Result<_> {
         let at = (end - 1).min(now);
-        let read = limits.iter().map(|limit| reading(limit, at)).collect::<mixdog_ledger::Result<Vec<_>>>()?;
-        let last = read.into_iter().flatten().max_by_key(|(seen, _)| *seen);
-        Ok(week_at(at, last, worth))
+        let last = |label: Option<&str>| -> mixdog_ledger::Result<_> {
+            let read = limits.iter().map(|limit| reading_of(limit, label.unwrap_or(&limit.label), at)).collect::<mixdog_ledger::Result<Vec<_>>>()?;
+            Ok(read.into_iter().flatten().max_by_key(|(seen, _)| *seen))
+        };
+        Ok(week_at(at, last(None)?, last(Some(FABLE_LABEL))?, worth))
     };
     limits.iter().map(|limits| days.iter().zip(&values).map(|(day, worth)| week(limits, *day, *worth)).collect()).collect()
 }
@@ -394,7 +401,7 @@ impl HostFacts {
             // Nobody waits for it.
             ledger.reader.share(false, read).await.ok()
         };
-        weeks.await.unwrap_or_else(|| vec![vec![(None, None); days.len()]; accounts.len()])
+        weeks.await.unwrap_or_else(|| vec![vec![(None, Worth::default()); days.len()]; accounts.len()])
     }
 
     /// The plans of the `accounts` on each of `days`.
@@ -412,8 +419,9 @@ impl HostFacts {
         for of in by_plan {
             let weeks = self.weeks(&of, days).await;
             for (account, weeks) in of.iter().zip(weeks) {
-                for (plans, (week_pct, usd_per_pct)) in plans.iter_mut().zip(weeks) {
-                    let row = PlanRow { provider: account.subscription, tier: account.tier, week_pct, usd_per_pct };
+                for (plans, (week_pct, Worth { usd, fable_usd })) in plans.iter_mut().zip(weeks) {
+                    let (provider, tier) = (account.subscription, account.tier);
+                    let row = PlanRow { provider, tier, week_pct, usd_per_pct: usd, fable_usd_per_pct: fable_usd };
                     plans.push(AccountPlan { account: account.key(), row });
                 }
             }

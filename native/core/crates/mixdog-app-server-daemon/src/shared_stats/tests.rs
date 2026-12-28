@@ -33,6 +33,7 @@ use mixdog_ledger::db::Connection;
 use mixdog_ledger::ledger::UsageLedger;
 use mixdog_ledger::quota::QuotaReading;
 use mixdog_ledger::quota::QuotaSample;
+use mixdog_ledger::quota::Worth;
 use mixdog_ledger::quota::record_quota_samples;
 use mixdog_ledger::reader::UsageReader;
 use mixdog_ledger::refresh::Pricer;
@@ -220,7 +221,7 @@ impl AppFacts for App {
             PLANS_READ.fetch_add(1, Ordering::Relaxed);
             let provider = catalogue::provider(provider);
             let tier = catalogue::tier(provider, told).unwrap_or(catalogue::NO_TIER);
-            AccountPlan { account: account.to_owned(), row: PlanRow { provider, tier, week_pct: Some(week), usd_per_pct: Some(3.1) } }
+            AccountPlan { account: account.to_owned(), row: PlanRow { provider, tier, week_pct: Some(week), usd_per_pct: Some(3.1), fable_usd_per_pct: None } }
         };
         accounts.into_iter().map(plan).collect()
     }
@@ -846,7 +847,22 @@ async fn an_account_signed_in_twice_has_the_limit_read_last_and_the_worth_of_all
     let named = |sign_ins: &[&str]| sign_ins.iter().map(|provider| ((*provider).to_owned(), "default".to_owned())).collect::<Vec<_>>();
     let accounts = [named(&sign_ins), named(&sign_ins[1..])];
     let of = |account: usize| super::host::weeks_of(&conn, &accounts[account..=account], &Default::default(), &[(midnight, midnight + DAY)], NOON).unwrap();
-    assert_eq!([of(0), of(1)], [[[(Some(20), Some(3.0))]], [[(Some(20), Some(1.0))]]]);
+    let worth = |usd: f64| Worth { usd: Some(usd), fable_usd: None };
+    assert_eq!([of(0), of(1)], [[[(Some(20), worth(3.0))]], [[(Some(20), worth(1.0))]]]);
+}
+
+#[test]
+fn a_plan_tells_of_fable_while_it_has_a_limit_for_it() {
+    let worth = Worth { usd: Some(30.0), fable_usd: Some(13.0) };
+    let week = |fable: Option<i64>| super::host::week_at(NOON, Some((NOON, Some(20.0))), fable.map(|at| (at, None)), worth).1;
+    assert_eq!([Some(NOON), Some(NOON - 2 * DAY), None].map(week), [worth, Worth { fable_usd: None, ..worth }, Worth { fable_usd: None, ..worth }]);
+
+    // What is kept of a day says it, and what 1.5.10 kept does not.
+    let kept = |row: Value| super::report::account_plans_in(&json!({ "plans": [row] }).to_string()).pop().unwrap().row;
+    let mut row = json!({ "account": "a", "provider": "anthropic", "tier": "max", "weekPct": 7, "usdPerPct": 30.0 });
+    assert_eq!((kept(row.clone()).usd_per_pct, kept(row.clone()).fable_usd_per_pct), (Some(30.0), None));
+    row["fableUsdPerPct"] = json!(13.0);
+    assert_eq!(serde_json::to_value(kept(row.clone())).unwrap()["fableUsdPerPct"], row["fableUsdPerPct"]);
 }
 
 #[test]
@@ -1803,7 +1819,10 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
     tally.add(Counted { tools: false, ..end(&own("-cycle"), 9000.0) });
     let subscription = |name: &str| catalogue::provider(name);
     assert_eq!(catalogue::tier(subscription("openai-oauth"), &own(" Enterprise")), None);
-    let plan = |tier: Id, week_pct: u32| PlanRow { provider: subscription("anthropic-oauth"), tier, week_pct: Some(week_pct), usd_per_pct: Some(3.1) };
+    let plan = |tier: Id, week_pct: u32| {
+        let fable_usd_per_pct = (week_pct == 7).then_some(1.3);
+        PlanRow { provider: subscription("anthropic-oauth"), tier, week_pct: Some(week_pct), usd_per_pct: Some(3.1), fable_usd_per_pct }
+    };
     let max = id(catalogue::tier(subscription("anthropic-oauth"), "Max"));
     let plans = vec![plan(max, 58), plan(max, 7), plan(catalogue::NO_TIER, 90)];
     let setup = Setup { extensions: BTreeSet::from([id(catalogue::extension("office"))]), connectors: BTreeSet::from([id(catalogue::connector("gmail"))]) };
@@ -1843,7 +1862,7 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
         ],
         "plans": [
             { "provider": "anthropic", "tier": "", "weekPct": 90, "usdPerPct": 3.1 },
-            { "provider": "anthropic", "tier": "max", "weekPct": 7, "usdPerPct": 3.1 },
+            { "provider": "anthropic", "tier": "max", "weekPct": 7, "usdPerPct": 3.1, "fableUsdPerPct": 1.3 },
             { "provider": "anthropic", "tier": "max", "weekPct": 58, "usdPerPct": 3.1 },
         ],
         "providers": ["anthropic", "api", "local", "openai", "xai"],

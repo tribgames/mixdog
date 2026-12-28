@@ -32,10 +32,14 @@ fn read(conn: &mut Connection, account: i64, ts: i64, used_pct: f64) {
 
 /// A record of a minute that ends at `ts`.
 fn request(conn: &Connection, route: i64, ts: i64, cost_usd: f64) {
-    let day = day_key(ts);
-    conn.execute("INSERT OR IGNORE INTO daily VALUES (?1,0,'prov','m','live','subscription',0,2,2,2,2,2,2,0,0)", [&day]).unwrap();
+    conn.execute("INSERT OR IGNORE INTO daily VALUES (?1,0,'prov','m','live','subscription',0,2,2,2,2,2,2,0,0)", [day_key(ts)]).unwrap();
+    request_of(conn, route, ts, cost_usd);
+}
+
+/// The same, on a day that is ranked.
+fn request_of(conn: &Connection, route: i64, ts: i64, cost_usd: f64) {
     let id = format!("{route} {ts}").into_bytes();
-    let number = day.replace('-', "").parse::<i64>().unwrap();
+    let number = day_key(ts).replace('-', "").parse::<i64>().unwrap();
     conn.execute("INSERT INTO usage_events VALUES (?1,?2,?3,?4,1,1,1,1,0,?5,60000)", params![id, ts, number, route, cost_usd]).unwrap();
 }
 
@@ -66,7 +70,127 @@ fn values(conn: &Connection, accounts: &[i64], days: std::ops::Range<i64>) -> Ve
 fn values_of(conn: &Connection, accounts: &[Shared], days: std::ops::Range<i64>) -> Vec<Option<f64>> {
     let days: Vec<(i64, i64)> = days.map(day).collect();
     let values = quota_values_by_day(conn, accounts, &BTreeMap::new(), &days, day(6).1).unwrap();
-    values.into_iter().map(|value| value.map(|value| round_to(value, 6))).collect()
+    assert!(values.iter().all(|value| value.fable_usd.is_none()));
+    values.into_iter().map(|value| value.usd.map(|value| round_to(value, 6))).collect()
+}
+
+const CLAUDE_MODELS: [&str; 3] = ["claude-opus-5-6", "claude-fable-5-2", "claude-mythos-5-2"];
+const STEP_MS: i64 = 15 * 60_000;
+
+/// A ledger with a Claude account, whose routes are the [`CLAUDE_MODELS`].
+fn claude() -> Connection {
+    let mut conn = Connection::open_in_memory().unwrap();
+    crate::schema::create(&mut conn).unwrap();
+    conn.execute("INSERT INTO usage_sessions(id,value) VALUES (1,'s')", []).unwrap();
+    for (route, model) in CLAUDE_MODELS.into_iter().enumerate() {
+        let signature = format!(r#"["anthropic-oauth","{model}","oauth","cli","subscription",null,"live",0,"0"]"#);
+        conn.execute("INSERT INTO usage_routes(id,signature) VALUES (?1,?2)", params![route as i64, signature]).unwrap();
+    }
+    conn
+}
+
+fn claude_ran(conn: &Connection, route: i64, ts: i64, cost_usd: f64) {
+    let ranked = "INSERT OR IGNORE INTO daily VALUES (?1,0,'anthropic-oauth',?2,'live','subscription',0,2,2,2,2,2,2,0,0)";
+    conn.execute(ranked, params![day_key(ts), CLAUDE_MODELS[route as usize]]).unwrap();
+    request_of(conn, route, ts, cost_usd);
+}
+
+fn claude_read(conn: &mut Connection, label: &str, ts: i64, used_pct: f64, reset_at: i64) {
+    record_quota_samples(conn, &[sample_for("anthropic-oauth", "0", label, ts as f64, used_pct, reset_at as f64)]).unwrap();
+}
+
+fn claude_worth(conn: &Connection, days: &[(i64, i64)]) -> Vec<Worth> {
+    let limit = Selection { provider: "anthropic-oauth".into(), account: "0".into(), label: "7D".into() };
+    quota_values_by_day(conn, &[Shared { limit, others: Vec::new() }], &BTreeMap::new(), days, days[days.len() - 1].1).unwrap()
+}
+
+/// The worth on two days, on each of which Opus ran for `opus` dollars and Fable, or Mythos, for `fable` in every of 45 steps, read by
+/// `used`: of the day and the step how far the shared limit and Fable's own are used up, where they are read.
+fn claude_days((opus, fable): (f64, f64), used: impl Fn(i64, f64) -> [Option<f64>; 2]) -> Vec<Worth> {
+    let mut conn = claude();
+    for index in 0..2 {
+        for step in 0..=45 {
+            let ts = day(index).0 + step * STEP_MS;
+            if step > 0 {
+                claude_ran(&conn, 0, ts - 120_000, opus);
+                claude_ran(&conn, 1 + step % 2, ts - 60_000, fable);
+            }
+            for (label, used_pct) in ["7D", "7D Fable"].into_iter().zip(used(index, step as f64)) {
+                if let Some(used_pct) = used_pct {
+                    claude_read(&mut conn, label, ts, used_pct.floor(), day(7).0);
+                }
+            }
+        }
+    }
+    claude_worth(&conn, &[day(0), day(1)])
+}
+
+fn near(worth: Option<f64>, usd: f64) {
+    assert!(worth.is_some_and(|worth| (worth / usd - 1.0).abs() < 0.05), "{worth:?} {usd}");
+}
+
+#[test]
+fn claude_s_fable_has_a_worth_of_its_own_and_is_in_no_other() {
+    // Opus at $30 a percent and Fable at $13: more by the one, then by the other. The next day moves nothing.
+    for (opus, fable) in [(20.0, 6.5), (12.0, 9.75)] {
+        let still = |index: i64, step: f64| if index == 0 { step } else { 45.0 };
+        let worth = claude_days((opus, fable), |index, step| {
+            let step = still(index, step);
+            [Some(step * (opus / 30.0 + fable / 13.0)), Some(step * 2.0 * fable / 13.0)]
+        });
+        near(worth[0].usd, 30.0);
+        near(worth[0].fable_usd, 13.0);
+        assert_eq!(worth[1], Worth { fable_usd: None, ..worth[0] });
+    }
+    // Paid by credits, it moves no limit.
+    let worth = claude_days((15.0, 13.0), |index, step| [Some((45.0 * index as f64 + step) * 0.5), None]);
+    near(worth[0].usd, 30.0);
+    assert_eq!(worth[0].fable_usd, None);
+}
+
+#[test]
+fn fable_s_part_is_taken_out_after_a_drop_within_the_week_and_never_its_dollars_alone() {
+    // As the second day begins, both limits double: what was used of them halves, and so does what a step takes. Fable's own falls by
+    // much, and then by too little to be told from the meter's own movement.
+    for (opus, fable) in [(20.0, 6.5), (20.0, 1.3)] {
+        let shares = [opus / 30.0 + fable / 13.0, 2.0 * fable / 13.0];
+        let worth = claude_days((opus, fable), |index, step| shares.map(|share| Some(if index == 0 { step * share } else { (45.0 + step) * share / 2.0 })));
+        near(worth[1].usd, 60.0);
+        assert!(worth[1].fable_usd.is_some());
+        if fable > 2.0 {
+            near(worth[1].fable_usd, 26.0);
+        }
+    }
+    // Fable's own is not read on the second day, on which Opus is dearer: the day tells nothing.
+    let worth = claude_days((20.0, 6.5), |index, step| {
+        let steps = 45.0 * index as f64 + step;
+        [Some(steps * (20.0 / 30.0 + 0.4)), (index == 0).then_some(step * 0.8)]
+    });
+    assert_eq!(worth[1], Worth { fable_usd: None, ..worth[0] });
+}
+
+#[test]
+fn a_day_without_fable_reads_no_more_for_what_it_used_long_ago() {
+    let windows_read = |old_fable: bool| {
+        let mut conn = claude();
+        let weeks = 20;
+        for week in 0..weeks {
+            let (opened, reset) = (day(7 * week).0, day(7 * week + 7).0);
+            let fable = old_fable && week == 0;
+            for step in 0..=60 {
+                let ts = opened + step * STEP_MS;
+                if step > 0 {
+                    claude_ran(&conn, i64::from(fable), ts - 60_000, 30.0);
+                }
+                claude_read(&mut conn, "7D", ts, step as f64, reset);
+                claude_read(&mut conn, "7D Fable", ts, if fable { (step / 10) as f64 } else { 0.0 }, reset);
+            }
+        }
+        let worth = claude_worth(&conn, &[day(7 * (weeks - 1))]);
+        near(worth[0].usd, 30.0);
+        conn.prepare_cached(&quota_events_sql()).unwrap().get_status(rusqlite::StatementStatus::Run)
+    };
+    assert_eq!([true, false].map(windows_read), [3, 3], "the week of the day and the two before it");
 }
 
 #[test]
