@@ -298,8 +298,8 @@ export function useStatsContent({
             view={view}
             over={typeof from === 'string'}
             onPage={goTo}
-            onDiscipline={(key) => {
-              setAgent('lead');
+            onDiscipline={(key, agent) => {
+              setAgent(agent);
               setModels('all');
               setSort({ key, turned: false });
               goTo('speed');
