@@ -167,6 +167,13 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
       });
     }
   });
+  // The button just added pushes the other down.
+  await page.waitForFunction(() => {
+    const [added, pushed] = ['workflows', 'projects'].map((id) =>
+      document.querySelector(`.activity-rail-navigation > [data-side-view="${id}"]`)?.getBoundingClientRect()
+    );
+    return added && pushed && pushed.top >= added.bottom - 0.5;
+  });
   const source = await page.$eval('[data-side-view="projects"]', (button) => {
     const rect = button.getBoundingClientRect();
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
