@@ -12,7 +12,7 @@ import {
   type AddonKind,
   addonsOf,
   betterFirst,
-  byLead,
+  byUse,
   effortLines,
   hasDays,
   type ModelFilter,
@@ -230,8 +230,10 @@ function speedFigure(
   { say, none }: { say(value: number): string; none: string }
 ): ReactNode {
   const value = row[key];
+  // Of a model with few requests nothing but its kept code is told, whatever its provider.
+  const hasTasks = row.taskMs !== undefined || row.taskTokens !== undefined;
   return value === undefined ? (
-    <span className="pubstats-none" {...hinted(none)}>
+    <span className="pubstats-none" {...hinted(hasTasks ? none : t('No measurement'))}>
       —
     </span>
   ) : (
@@ -253,7 +255,7 @@ export function SpeedPage({
   view: StatsView;
   /** `all`, or one of the languages kept code is told by. */
   lang: string;
-  /** Opens a Lead model's figures over time. */
+  /** Opens a model's figures over time. */
   onOpen(model: string): void;
 }) {
   if (lang !== 'all') return <LanguagePage view={view} lang={lang} />;
@@ -281,7 +283,8 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
       .filter((row) => row[sort.key] !== undefined)
       .map(({ model }, index) => [model, index + 1])
   );
-  const leads = new Set((figures.speed.get('lead') ?? []).map(({ model }) => model));
+  // What only a service runs has no figures over time.
+  const trending = new Set((figures.speed.get('all') ?? []).map(({ model }) => model));
   const words = speedFacts();
   const wide = SPEED_WIDE[phone ? 'phone' : tight ? 'tight' : 'full'];
   const cols = shown.map(({ key }) => `${wide[key]}px`).join(' ');
@@ -321,7 +324,7 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
         count={all.length}
         onRow={(index) => {
           const model = all[index]?.model ?? '';
-          return leads.has(model) ? () => onOpen(model) : undefined;
+          return trending.has(model) ? () => onOpen(model) : undefined;
         }}
         row={(index) => {
           const row = all[index];
@@ -330,7 +333,7 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
             row && (
               <>
                 {!phone && <Cell>{rank ? <Rank rank={rank} /> : <span className="pubstats-none">—</span>}</Cell>}
-                <ModelCell row={row} effort={row.effort} opens={leads.has(row.model)} />
+                <ModelCell row={row} effort={row.effort} opens={trending.has(row.model)} />
                 {shown.map(({ key }) => (
                   <Cell key={key} className={key === sort.key ? 'pubstats-end pubstats-big' : 'pubstats-end'}>
                     {speedFigure(row, key, words[key])}
@@ -403,7 +406,7 @@ function LanguagePage({ view, lang }: { view: StatsView; lang: string }) {
   );
 }
 
-/** 성능 추이: one figure of the most used Lead models over the days, the best first; the one that was pressed comes before. */
+/** 성능 추이: one figure of the most used models over the days, the best first; the one that was pressed comes before. */
 export function SpeedTrendPage({
   view,
   days,
@@ -418,7 +421,10 @@ export function SpeedTrendPage({
 }) {
   const { figures, filter } = view;
   if (!figures.trend.some((row) => hasDays(row[fact]))) return collecting();
-  const rows = figures.trend.filter(filter ?? (() => true)).sort(byLead(figures));
+  const byPress = (a: { model: string }, b: { model: string }) =>
+    Number(b.model === opened) - Number(a.model === opened);
+  const use = byUse(figures, 'all');
+  const rows = figures.trend.filter(filter ?? (() => true)).sort((a, b) => byPress(a, b) || use(a, b));
   if (!rows.length) return nothing(view);
   const better = betterFirst(fact);
   const models = rows

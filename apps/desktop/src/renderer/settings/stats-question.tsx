@@ -2,11 +2,14 @@ import { Check } from 'lucide-react';
 import { useState } from 'react';
 
 import { caughtNotice, type ScreenNotice } from '../ErrorNotice';
-import { t } from '../i18n';
+import { t, uiFormatLocale } from '../i18n';
 import { usePhoneSurfaceMarked } from '../mobile-surface';
 import { setStatsSharing } from '../shared-stats';
 import { Dialog } from '../ui/dialog';
+import { openExternalUrl } from './desktop-bridge';
 import './stats-question.css';
+
+const privacyPolicyUrl = () => `https://mixdog.ai/${uiFormatLocale() === 'ko' ? 'ko/' : ''}privacy/`;
 
 /** Whether to take part in the shared statistics, asked once (useStatsQuestion). */
 export default function StatsQuestion({
@@ -51,9 +54,13 @@ export default function StatsQuestion({
       <ul className="stats-promises">
         {[
           t('Personal details, conversations, code and files are not collected.'),
-          t('Your usage of the last 30 days is included right away.'),
-          t('Everything collected can be seen in the statistics.'),
-          t('You can turn it off in Settings at any time.'),
+          t(
+            "The figures of everyone taking part are added up and shown in the app's statistics and on a public web page."
+          ),
+          t(
+            'Your last 30 days of usage are included from the start, and the figures you sent are deleted after 60 days.'
+          ),
+          t('You can turn it off in Settings at any time, and nothing more is sent from then on.'),
         ].map((promise) => (
           <li key={promise}>
             <Check size={16} aria-hidden="true" />
@@ -61,6 +68,9 @@ export default function StatsQuestion({
           </li>
         ))}
       </ul>
+      <button type="button" className="stats-privacy" onClick={() => openExternalUrl(privacyPolicyUrl())}>
+        {t('View the privacy policy ↗')}
+      </button>
     </Dialog>
   );
 }

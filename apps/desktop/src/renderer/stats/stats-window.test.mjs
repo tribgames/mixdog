@@ -201,6 +201,16 @@ test('while the figures load every page stands as it will, and none says that th
   }
 });
 
+test('a page the figures in sight have nothing for waits for its own, and does not say that there are none', async (t) => {
+  const never = new Promise(() => {});
+  const { all, goTo, texts } = await open(t, { loading: true, answers: { 7: never, 30: never } });
+  await waitFor(() => !all('[aria-busy="true"]').length);
+  for (const name of ['Performance over time', 'Sweet spot', 'Value over time']) {
+    await goTo(name);
+    assert.deepEqual([all('.pubstats-page').length, texts('.pubstats-empty')], [1, []], name);
+  }
+});
+
 test('figures that do not fit leave every page standing', async (t) => {
   const answers = { 1: { figures: odd(1) }, 7: { figures: odd(7) }, 30: { figures: odd(30) } };
   const { all, click, document } = await open(t, { answers });

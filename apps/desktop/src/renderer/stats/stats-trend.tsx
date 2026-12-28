@@ -144,7 +144,7 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
         </span>
         {rank !== undefined && (
           <small>
-            <Word>{t('Statistics: Place', { rank })}</Word>
+            <Word>{t('Statistics: No. {{rank}}', { rank })}</Word>
           </small>
         )}
       </h3>

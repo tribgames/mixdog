@@ -219,12 +219,12 @@ export function useStatsContent({
   const isElsewhere = bare && (typeof longest === 'object' ? has(longest) : !hasAny(found));
   /** The page has nothing but a word in its middle. */
   const isEmpty = typeof answer === 'string' || (bare && answer !== undefined);
-  // Another period or day takes the place of the one in sight once it is there.
+  // Another period or day takes the place of the one in sight once it is there. One without the page's figures shows nothing.
   const held = useRef<{ figures: StatsFigures; days: StatsPeriod } | null>(null);
   if (typeof answer === 'object') held.current = { figures: answer, days };
   else if (answer) held.current = null;
   const ready = models !== 'ready' || routes.ready;
-  const loading = !ready || (answer === undefined && !held.current);
+  const loading = !ready || (answer === undefined && !(held.current && has(held.current.figures)));
   const shown = loading ? { figures: placeholderFigures(), days } : held.current;
 
   const agents = useMemo(
@@ -298,8 +298,8 @@ export function useStatsContent({
             view={view}
             over={typeof from === 'string'}
             onPage={goTo}
-            onDiscipline={(key, agent) => {
-              setAgent(agent);
+            onDiscipline={(key) => {
+              setAgent('all');
               setModels('all');
               setSort({ key, turned: false });
               goTo('speed');

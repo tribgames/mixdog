@@ -203,7 +203,7 @@
 .pubstats-tools {
   display: flex;
   gap: 8px;
-  margin-inline-end: -16px;
+  margin-inline-end: -8px;
 }
 [data-fill] .pubstats-tools {
   margin: 0;
@@ -211,7 +211,7 @@
 .pubstats-tools[data-line] {
   flex: none;
   margin: 0;
-  padding: 0 48px 10px 40px;
+  padding: 0 40px 10px;
 }
 .pubstats-tools[data-line] > * {
   flex: 1 1 0;
@@ -253,7 +253,8 @@
   /* The room under its last list is a part of it: else a page that scrolls ends without. */
   display: flow-root;
   box-sizing: border-box;
-  padding: 0 40px;
+  /* The scrollbar's room is a part of the edge. */
+  padding-inline: 40px calc(40px - var(--mx-scrollbar-gutter));
   font-variant-numeric: tabular-nums;
 }
 .pubstats-page:lang(ko) {
@@ -1364,7 +1365,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 .pubstats-tilefield:not([data-empty]):hover {
   background: color-mix(in srgb, var(--mx-text) 3%, transparent);
 }
-.pubstats-strip > * + *::before {
+.pubstats-strip > .pubstats-tilefield:not(:first-child)::before {
   content: "";
   position: absolute;
   inset-block: 16px;

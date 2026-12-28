@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { sharedFigures } from '../test-support/shared-stats-fixture.mjs';
-import { byLead, effortLines, picksOf, readStatsFigures, sharesOf, speedsOf, valuesOf } from './stats-figures.ts';
+import { byUse, effortLines, picksOf, readStatsFigures, sharesOf, speedsOf, valuesOf } from './stats-figures.ts';
 
 const read = (over) => readStatsFigures(sharedFigures(7, over));
 
@@ -138,6 +138,12 @@ test('a model stands at the effort that is best in the column, with the figures 
     ['low', 70, 2],
   ]);
   assert.deepEqual([lines(a, 1)[0][2], lines(a, 0), lines(b, 7)], [1, [[undefined, 80, 1]], [[undefined, 85, 1]]]);
+  const left = { ...a, efforts: [{ ...a.efforts[1], kept: [null, 98, null, null] }, a.efforts[0]] };
+  assert.deepEqual(
+    lines(left, 7).map(([effort]) => effort),
+    ['low', 'high'],
+    'an effort nobody uses any more does not stand for the model'
+  );
 });
 
 test('a plan has the published figure of each day, and a change where its new level is reached', () => {
@@ -174,6 +180,6 @@ test('no name in the figures or of an agent is one an object has', () => {
     assert.deepEqual(picksOf(figures, name), []);
     assert.deepEqual(speedsOf(figures, name, { key: 'kept', turned: false }), []);
   }
-  assert.deepEqual([sharesOf(figures), byLead(figures)({ model: 'a' }, { model: 'b' })], [[], 0]);
+  assert.deepEqual([sharesOf(figures), byUse(figures, 'lead')({ model: 'a' }, { model: 'b' })], [[], 0]);
   assert.equal(picksOf(figures, 'worker').length, 1);
 });

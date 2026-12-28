@@ -24,9 +24,7 @@ window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEven
 window.Element.prototype.checkVisibility ??= () => true;
 Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'Electron' });
 const { createRoot } = await import('react-dom/client');
-const { announceStarterGuideGone, STARTER_GUIDE_STORAGE_KEY } = await import(
-  '../starter-guide-gate.ts'
-);
+const { announceStarterGuideGone, STARTER_GUIDE_STORAGE_KEY } = await import('../starter-guide-gate.ts');
 const { _forgetStatsForTest, readStatsSharing, statsAsked } = await import('../shared-stats.ts');
 const { OPEN_SHARED_STATS_EVENT, openSharedStats } = await import('../shared-stats-window.ts');
 const { useStatsQuestion } = await import('./use-stats-question.tsx');
@@ -98,6 +96,21 @@ test('“Join and view statistics” takes part at once; a failure is told and c
   assert.equal(statsAsked(), true);
   await guideGoes();
   assert.deepEqual(titles(), [], 'it is not asked again');
+});
+
+test('who joined in another window or on another device is not asked to again', async (t) => {
+  let opened = 0;
+  const count = () => {
+    opened += 1;
+  };
+  window.addEventListener(OPEN_SHARED_STATS_EVENT, count);
+  t.after(() => window.removeEventListener(OPEN_SHARED_STATS_EVENT, count));
+  const sharing = { offered: true, joined: false, asked: true };
+  await mount(t, sharing);
+  sharing.joined = true;
+  await act(async () => openSharedStats());
+  await settle();
+  assert.deepEqual([titles(), opened], [[], 1]);
 });
 
 test('opening the statistics without taking part asks each time, and opens them only once he does', async (t) => {

@@ -11,7 +11,7 @@ import { told } from './stats-parts';
 import { type StatsApi, useStatsRoutes } from './stats-routes';
 import { useSharedFigures } from './use-shared-figures';
 
-const EDGES = { beside: 88 };
+const EDGES = { beside: 80 };
 
 /** The statistics everybody who takes part shares: a menu, and a page to each entry. */
 export default function StatsWindow({

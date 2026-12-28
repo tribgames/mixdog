@@ -350,13 +350,14 @@ export function DashboardPage({
   /** The figures are of a day that is over. */
   over: boolean;
   onPage(page: Target): void;
-  /** Opens the performance of the models used as `agent`, sorted by `key`. */
-  onDiscipline(key: SpeedFact, agent: string): void;
+  /** Opens the performance of the models, sorted by `key`. */
+  onDiscipline(key: SpeedFact): void;
 }) {
   const { figures } = view;
   const facts = speedFacts();
-  const first = (key: SpeedFact, label: string, agent = 'lead') => {
-    const [row] = speedsOf(figures, agent, { key, turned: false });
+  /** The first row of the performance page, sorted by `key`. */
+  const first = (key: SpeedFact, label: string) => {
+    const [row] = speedsOf(figures, 'all', { key, turned: false });
     const value = row?.[key];
     return (
       <FactTile
@@ -365,7 +366,7 @@ export function DashboardPage({
         figure={value === undefined ? undefined : facts[key].say(value)}
         model={row?.model}
         effort={row?.effort}
-        onPress={() => onDiscipline(key, agent)}
+        onPress={() => onDiscipline(key)}
       />
     );
   };
@@ -378,13 +379,12 @@ export function DashboardPage({
         <div className="pubstats-board">
           <PicksTile view={view} onPress={() => onPage('picks')} />
           <div className="pubstats-strip is-facts">
-            {/* A Lead that has its agents write leaves too few lines of its own to tell. */}
-            {first('kept', t('Best kept code'), 'all')}
+            {first('kept', t('Best kept code'))}
             {first('taskLimit', t('Lowest limit per task'))}
             {first('taskMs', t('Fastest'))}
             <FactTile
               label={t('Statistics: Rising')}
-              tip={t('Last 7 days against the 7 before')}
+              tip={t('Rise over the last 7 days')}
               figure={rising ? points(rising.gain) : undefined}
               none={rising === null ? t('No change') : undefined}
               model={rising?.model}

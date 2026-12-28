@@ -42,7 +42,7 @@ interface LanguageRows {
   lang: string;
   rows: Array<{ model: string; maker: string; kept: number }>;
 }
-/** The medians of a model's tasks as Lead, day by day; `kept` is about the lines whose 24 hours ended that day. */
+/** The medians of all agents' tasks with a model, day by day; `kept` is about the lines whose 24 hours ended that day. */
 interface TrendCourses {
   kept?: Array<number | null>;
   taskMs?: Array<number | null>;
@@ -433,10 +433,10 @@ export const addonsOf = (figures: StatsFigures, kind: AddonKind, nameOf: (id: st
     .sort((a, b) => b.used - a.used || b.on - a.on || nameOf(a.id).localeCompare(nameOf(b.id)))
     .map((row, index) => ({ ...row, rank: index + 1, move: row.move === null ? null : undefined }));
 
-/** The most used Lead model first; one that is no longer among them stands last. */
-export function byLead(figures: StatsFigures): (a: { model: string }, b: { model: string }) => number {
-  const leads = (figures.share.get('lead') ?? []).map(({ model }) => model);
-  const place = ({ model }: { model: string }) => (leads.includes(model) ? leads.indexOf(model) : leads.length);
+/** The model `agent` used the most first; one that is no longer among its models stands last. */
+export function byUse(figures: StatsFigures, agent: string): (a: { model: string }, b: { model: string }) => number {
+  const used = (figures.share.get(agent) ?? []).map(({ model }) => model);
+  const place = ({ model }: { model: string }) => (used.includes(model) ? used.indexOf(model) : used.length);
   return (a, b) => place(a) - place(b);
 }
 
@@ -460,7 +460,7 @@ export function sweetsOf(figures: StatsFigures, filter?: ModelFilter): SweetRow[
         .sort((a, b) => EFFORTS.indexOf(a.effort) - EFFORTS.indexOf(b.effort)),
     }))
     .filter((row) => row.efforts.length > 1 && (!filter || filter(row)))
-    .sort(byLead(figures));
+    .sort(byUse(figures, 'lead'));
 }
 
 /** Whether a figure of the models' days is known at all: kept code comes a day after the first reports. */
@@ -589,18 +589,22 @@ export interface EffortLine {
   days: CurveDay[];
 }
 
-/** A model's lines over the last `most` days: one for each effort, the one that is best where it ends first, or where no
- *  effort of its own has the figure, that of all together. */
+/** A model's lines over the last `most` days: one for each effort, or where no effort of its own has the figure, that of all
+ *  together. The best where it ends comes first, and one that ended before the others after them. */
 export function effortLines(row: TrendRow, fact: TrendFact, most: number): EffortLine[] {
   const known = (lines: readonly EffortLine[]) =>
     lines
       .map((line) => ({ ...line, days: line.days.filter(({ ago }) => ago <= most) }))
       .filter(({ days }) => days.length);
   const better = betterFirst(fact);
-  const efforts = known(row.efforts.map((one) => ({ effort: one.effort, days: daysOf(one[fact]) }))).sort((a, b) =>
-    better(a.days.at(-1)?.value ?? 0, b.days.at(-1)?.value ?? 0)
+  const efforts = known(row.efforts.map((one) => ({ effort: one.effort, days: daysOf(one[fact]) })));
+  if (!efforts.length) return known([{ days: daysOf(row[fact]) }]);
+  const endOf = ({ days }: EffortLine) => days.at(-1)?.ago ?? 0;
+  const end = Math.min(...efforts.map(endOf));
+  return efforts.sort(
+    (a, b) =>
+      Number(endOf(a) > end) - Number(endOf(b) > end) || better(a.days.at(-1)?.value ?? 0, b.days.at(-1)?.value ?? 0)
   );
-  return efforts.length ? efforts : known([{ days: daysOf(row[fact]) }]);
 }
 
 /** The published figure of a day, if it has one. */

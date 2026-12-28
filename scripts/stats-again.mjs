@@ -55,7 +55,8 @@ for (;;) {
   const left = daysLeft(state);
   if (!left && state.told) break;
   const retry = read('share:ctl:retry')?.at ?? 0;
-  const held = retry > Date.now() ? `, 서버가 받지 않아 ${new Date(retry).toLocaleTimeString('ko')}에 다시 보냅니다` : '';
+  const held =
+    retry > Date.now() ? `, 서버가 받지 않아 ${new Date(retry).toLocaleTimeString('ko')}에 다시 보냅니다` : '';
   const now = `남은 날 ${left}일${held}`;
   if (now !== shown) console.log(`${now} (${seconds()})`);
   shown = now;

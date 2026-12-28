@@ -827,7 +827,7 @@ impl House {
                     tally.use_too(used_in(&basis.stood));
                     (setup_in(&basis.stood), plans_stood(&basis.stood, basis.measure, &read))
                 }
-                None => (Some(on.clone()).filter(|_| !tally.is_empty()), read),
+                None => ((!tally.is_empty()).then(|| on.clone()), read),
             };
             let begin = state.span(day).0;
             // Change records go within days, and the sessions of agents after them.
