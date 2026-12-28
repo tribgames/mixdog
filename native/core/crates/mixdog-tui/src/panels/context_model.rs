@@ -337,7 +337,9 @@ fn metrics<'a>(input: &ContextModelInput<'a>, defaults: &'a Defaults) -> Metrics
         mcp_tool_schema_tokens: schema_tokens_for(&["mcp"]),
         fresh_input,
         cache_write,
-        cache_hit_rate: cache_hit.map_or_else(|| "N/A".to_owned(), |rate| format!("{}%", to_fixed(rate * 100.0, 0))),
+        // 100% is for a prompt read whole from the cache.
+        cache_hit_rate: cache_hit
+            .map_or_else(|| "N/A".to_owned(), |rate| format!("{}%", to_fixed(if rate < 1.0 { (rate * 100.0).min(99.0) } else { rate * 100.0 }, 0))),
         cache_write_label: cache_write.map_or_else(String::new, |write| format!(" \u{b7} {} write", fmt_number(write))),
         context_source: context_measurement_label(&measured_source),
         last_api_label: if truthy_of(field(context, "lastApiRequestStale")) { "last API request (pre-compact)" } else { "last API request" },

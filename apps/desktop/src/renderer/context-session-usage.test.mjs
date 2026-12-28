@@ -62,6 +62,12 @@ test('a conversation without a cache hit rate shows none, whatever its ledger to
     const shown = figuresOf(footer({ sessionUsage: { ...sessionUsage, unmeasuredTurns, cacheHitRate: null } }));
     assert.deepEqual(shown[t('Cache hit rate')], ['—', null]);
   }
+  const apart = figuresOf(footer({ sessionUsage: { ...sessionUsage, cacheHitRate: 0.97 } }));
+  assert.deepEqual(
+    apart[t('Cache hit rate')],
+    [statsPercent(0.97), t('The rate is that of the conversation itself: requests that summarize it are left out.')],
+    'one the tokens beside it do not tell says whose it is'
+  );
 });
 
 test('a turn without a known price marks the cost alone as a floor; nothing priced is no cost', () => {

@@ -6845,6 +6845,7 @@
   "The proxy {{proxy}} is not responding.": "프록시 {{proxy}}이(가) 응답하지 않습니다.",
   "The quick brown fox jumps over the lazy dog.": "다람쥐 헌 쳇바퀴에 타고파.",
   "The rate covers only the calls whose usage was reported.": "이 비율은 사용량이 확인된 호출만 계산한 값입니다.",
+  "The rate is that of the conversation itself: requests that summarize it are left out.": "압축 요약 요청을 뺀 대화 자체의 적중률입니다.",
   "The reasoning effort Auto works around: it goes lower for easy requests and higher for hard ones.": "Auto 기준 강도(쉬우면 낮추고 어려우면 높임)",
   "The recorded change is not valid": "기록된 변경이 올바르지 않음",
   "The recording is too large to transcribe.": "녹음 파일이 너무 커서 텍스트로 변환할 수 없습니다.",

@@ -6845,6 +6845,7 @@
   "The proxy {{proxy}} is not responding.": "Proxy {{proxy}} không phản hồi.",
   "The quick brown fox jumps over the lazy dog.": "Con cáo nâu nhanh nhẹn nhảy qua chú chó lười.",
   "The rate covers only the calls whose usage was reported.": "Tỷ lệ chỉ tính các lượt gọi đã được báo mức sử dụng.",
+  "The rate is that of the conversation itself: requests that summarize it are left out.": "Tỷ lệ này là của chính cuộc trò chuyện, không tính các yêu cầu tóm tắt nó.",
   "The reasoning effort Auto works around: it goes lower for easy requests and higher for hard ones.": "Mức suy luận mà Auto lấy làm mốc: giảm với yêu cầu dễ và tăng với yêu cầu khó.",
   "The recorded change is not valid": "Thay đổi đã ghi không hợp lệ",
   "The recording is too large to transcribe.": "Bản ghi âm quá lớn để chuyển thành văn bản.",

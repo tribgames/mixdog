@@ -7154,6 +7154,7 @@
   "The proxy {{proxy}} is not responding.": "Прокси {{proxy}} не отвечает.",
   "The quick brown fox jumps over the lazy dog.": "Съешь же ещё этих мягких французских булок, да выпей чаю.",
   "The rate covers only the calls whose usage was reported.": "Доля учитывает только вызовы, использование которых было сообщено.",
+  "The rate is that of the conversation itself: requests that summarize it are left out.": "Доля относится к самому разговору: запросы на его сводку не учитываются.",
   "The reasoning effort Auto works around: it goes lower for easy requests and higher for hard ones.": "Уровень рассуждений, от которого отталкивается Auto: снижается для простых запросов и повышается для сложных.",
   "The recorded change is not valid": "Записанное изменение недопустимо",
   "The recording is too large to transcribe.": "Запись слишком велика для расшифровки.",

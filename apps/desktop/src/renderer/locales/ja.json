@@ -6845,6 +6845,7 @@
   "The proxy {{proxy}} is not responding.": "プロキシ {{proxy}} が応答しません。",
   "The quick brown fox jumps over the lazy dog.": "いろはにほへと ちりぬるを わかよたれそ つねならむ",
   "The rate covers only the calls whose usage was reported.": "この率は使用量が報告された呼び出しのみを対象にしています。",
+  "The rate is that of the conversation itself: requests that summarize it are left out.": "会話自体のヒット率です。会話を要約するリクエストは含みません。",
   "The reasoning effort Auto works around: it goes lower for easy requests and higher for hard ones.": "Auto が基準とする推論の強さです。簡単なリクエストでは低くなり、難しいリクエストでは高くなります。",
   "The recorded change is not valid": "記録された変更が無効です",
   "The recording is too large to transcribe.": "録音が大きすぎるため文字起こしできません。",

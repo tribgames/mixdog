@@ -6948,6 +6948,7 @@
   "The proxy {{proxy}} is not responding.": "Der Proxy {{proxy}} antwortet nicht.",
   "The quick brown fox jumps over the lazy dog.": "Zwölf Boxkämpfer jagen Viktor quer über den großen Sylter Deich.",
   "The rate covers only the calls whose usage was reported.": "Die Quote umfasst nur die Aufrufe, deren Nutzung gemeldet wurde.",
+  "The rate is that of the conversation itself: requests that summarize it are left out.": "Die Quote gilt für die Konversation selbst: Anfragen, die sie zusammenfassen, zählen nicht mit.",
   "The reasoning effort Auto works around: it goes lower for easy requests and higher for hard ones.": "Der Reasoning-Aufwand, an dem sich „Auto“ orientiert: Er sinkt bei einfachen Anfragen und steigt bei schwierigen.",
   "The recorded change is not valid": "Die aufgezeichnete Änderung ist ungültig",
   "The recording is too large to transcribe.": "Die Aufnahme ist zu groß für die Transkription.",

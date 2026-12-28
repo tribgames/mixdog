@@ -7051,6 +7051,7 @@
   "The proxy {{proxy}} is not responding.": "O proxy {{proxy}} não está respondendo.",
   "The quick brown fox jumps over the lazy dog.": "Jane quer LP, fax, CD, giz, TV e bom whisky.",
   "The rate covers only the calls whose usage was reported.": "A taxa cobre apenas as chamadas cujo uso foi informado.",
+  "The rate is that of the conversation itself: requests that summarize it are left out.": "A taxa é a da própria conversa: as solicitações que a resumem não entram na conta.",
   "The reasoning effort Auto works around: it goes lower for easy requests and higher for hard ones.": "O esforço de raciocínio em torno do qual o Auto opera: diminui para pedidos simples e aumenta para os difíceis.",
   "The recorded change is not valid": "A alteração registrada não é válida",
   "The recording is too large to transcribe.": "A gravação é grande demais para transcrever.",

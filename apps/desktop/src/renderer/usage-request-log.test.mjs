@@ -229,5 +229,5 @@ test('request token details distinguish unmeasured Cursor usage from measured ze
   assert.ok(cells[1].title.includes(`${t('Input')}: —`));
   assert.ok(cells[1].title.includes(`${t('Cache hit rate')}: —`));
   assert.ok(cells[2].title.includes(`${t('Cache write')}: 0`));
-  assert.ok(cells[2].title.includes(`${t('Cache hit rate')}: 40%`));
+  assert.ok(cells[2].title.includes(`${t('Cache hit rate')}: 40.0%`));
 });

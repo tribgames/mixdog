@@ -11,6 +11,7 @@ import {
   type Entry,
 } from './ContextInspector';
 import {
+  conversationHitNote,
   floorNote,
   hitRateNote,
   statsCount,
@@ -164,7 +165,7 @@ function SessionUsageFooter({ usage, compactions }: { usage: unknown; compaction
       [
         marked(t('Cache read'), statsTokens(totals.cacheRead, floor)),
         marked(t('Cache write'), statsTokens(totals.cacheWrite, floor)),
-        { label: t('Cache hit rate'), value: hit, note: floor && hit !== '—' ? hitRateNote() : undefined },
+        { label: t('Cache hit rate'), value: hit, note: hit === '—' ? undefined : floor ? hitRateNote() : conversationHitNote(totals) },
       ],
     ],
   ];

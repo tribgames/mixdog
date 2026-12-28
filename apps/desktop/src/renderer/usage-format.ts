@@ -19,6 +19,12 @@ function moneyDigits(amount: number): number {
   return magnitude >= 0.0001 ? 4 : 6;
 }
 
+/** 97.8%: a cache hit rate as every surface shows it. 100% is for a prompt read whole, never for one rounded up to it. */
+export function formatHitPercent(share: number): string {
+  const percent = share * 100;
+  return `${(share < 1 ? Math.min(percent, 99.9) : percent).toFixed(1)}%`;
+}
+
 /** "OpenAI OAuth" → "OpenAI": the plan badge already names the lane. */
 export function usageProviderLabel(label: string): string {
   return label.replace(/\s+(?:API|OAuth)$/i, '');

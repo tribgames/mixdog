@@ -1477,7 +1477,7 @@ fn export_usage(usage: &Usage) -> Map<String, Value> {
     out.insert("unmeasuredTurns".into(), js_number(usage.unmeasured_turns));
     out.insert("costUsd".into(), rounded_cost(usage.cost_usd));
     out.insert("costUnpricedTurns".into(), js_number(max(0.0, usage.turns - usage.cost_known_turns)));
-    out.insert("cacheHitRate".into(), if unknown || prompt <= 0.0 { Value::Null } else { js_number(round_to(usage.cache_read / prompt, 4)) });
+    out.insert("cacheHitRate".into(), if unknown || prompt <= 0.0 { Value::Null } else { js_number(crate::stats::hit_share(usage.cache_read, prompt)) });
     out.insert(
         "outputTokensPerSecond".into(),
         if usage.speed_ms > 0.0 { js_number(round_to((usage.speed_output * 1000.0) / usage.speed_ms, 1)) } else { Value::Null },

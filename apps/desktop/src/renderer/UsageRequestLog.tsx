@@ -10,7 +10,7 @@ import { OpenSelect } from './OpenSelect';
 import { modelDisplayName } from './provider-display';
 import { record, rows } from './record-utils';
 import { type SidebarReferenceKey, useSidebarReferences } from './sidebar-reference-cache';
-import { usageMoney, usageNumber, usageProviderLabel } from './usage-format';
+import { formatHitPercent, usageMoney, usageNumber, usageProviderLabel } from './usage-format';
 import {
   localDayKey,
   periodLabel,
@@ -85,7 +85,7 @@ function RequestTokens({ row }: { row: Row }) {
   const read = usageNumber(row.cacheRead);
   const write = usageNumber(row.cacheWrite);
   const prompt = input !== null && read !== null && write !== null ? input + read + write : null;
-  const hit = read !== null && prompt !== null && prompt > 0 ? `${Math.round((read / prompt) * 100)}%` : '—';
+  const hit = read !== null && prompt !== null && prompt > 0 ? formatHitPercent(read / prompt) : '—';
   const output = `${t('Output')}: ${statsTokens(row.output)}`;
   const detail = [
     `${t('Input')}: ${statsTokens(row.input)}`,

@@ -16,14 +16,13 @@ import {
   costReadoutItem,
   FittedReadout,
   formatCompactTokens,
-  formatHitPercent,
   type ReadoutItem,
   readoutVariants,
   tokensReadoutItem,
 } from './composer-usage-readout';
 import { hitRateNote, plainFloorNote } from './usage-stats-model';
 import { useWholeRowList } from './whole-row-list';
-import { usageMoney } from './usage-format';
+import { formatHitPercent, usageMoney } from './usage-format';
 import { t } from './i18n';
 import { IslandColumnSizer, IslandPanelFoot, IslandPanelHead } from './IslandPanelFoot';
 import { MxIcon } from './MxIcon';

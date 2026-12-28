@@ -5,7 +5,7 @@ import { dayKey, pad2, type DayRange } from './DateRangePicker';
 import { t, uiFormatLocale } from './i18n';
 import { rows } from './record-utils';
 import { timeFormatOptions } from './time-format-preference';
-import { usageCompact, usageMoney, usageNumber } from './usage-format';
+import { formatHitPercent, usageCompact, usageMoney, usageNumber } from './usage-format';
 
 export type Row = Record<string, unknown>;
 export type StatsRequest = (capability: DesktopCapability, args?: unknown[]) => Promise<unknown>;
@@ -49,6 +49,16 @@ export function hitRateNote(): string {
   return t('The rate covers only the calls whose usage was reported.');
 }
 
+/** The tooltip of a conversation's hit rate where the tokens beside it, its compactions' among them, tell another. */
+export function conversationHitNote(row: Row): string | undefined {
+  const read = statsNumber(row.cacheRead);
+  const prompt = statsNumber(row.input) + read + statsNumber(row.cacheWrite);
+  if (usageNumber(row.cacheHitRate) === null || !(prompt > 0)) return undefined;
+  return statsPercent(read / prompt) === statsPercent(row.cacheHitRate)
+    ? undefined
+    : t('The rate is that of the conversation itself: requests that summarize it are left out.');
+}
+
 export function statsCount(value: unknown): string {
   const count = usageNumber(value);
   if (count === null) return '—';
@@ -71,8 +81,8 @@ export function partialHitNote(row: Row): string | undefined {
 }
 
 export function statsPercent(value: unknown): string {
-  if (usageNumber(value) === null) return '—';
-  return `${(statsNumber(value) * 100).toFixed(1)}%`;
+  const share = usageNumber(value);
+  return share === null ? '—' : formatHitPercent(share);
 }
 
 export function unpricedTurns(row: Row): number {

@@ -13,6 +13,7 @@ import type { Snapshot } from './desktop-types';
 import { t } from './i18n';
 import { useSurfaceActive } from './surface-activity';
 import { asRecord } from './text-format';
+import { formatHitPercent } from './usage-format';
 import { writeUsageSurfaceMode } from './usage-surface-mode';
 
 /** Layout placement token provided by enclosing rows (e.g. ComposerModelLine) so
@@ -147,11 +148,6 @@ interface ReadoutParts {
   total: ReadoutItem | null;
   speed: ReadoutItem | null;
   hit: ReadoutItem | null;
-}
-
-/** 97.8%: a cache-hit share as the readout shows it. */
-export function formatHitPercent(share: number): string {
-  return `${(share * 100).toFixed(1)}%`;
 }
 
 /** The widest total formatCompactTokens draws and the widest share formatHitPercent draws, as the line reserves them. */

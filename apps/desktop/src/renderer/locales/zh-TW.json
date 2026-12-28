@@ -6845,6 +6845,7 @@
   "The proxy {{proxy}} is not responding.": "Proxy {{proxy}} 沒有回應。",
   "The quick brown fox jumps over the lazy dog.": "敏捷的棕色狐狸跳過了那隻懶狗。",
   "The rate covers only the calls whose usage was reported.": "此比率僅計入已回報用量的呼叫。",
+  "The rate is that of the conversation itself: requests that summarize it are left out.": "這是對話本身的命中率，不包括用於壓縮摘要的請求。",
   "The reasoning effort Auto works around: it goes lower for easy requests and higher for hard ones.": "Auto 運作時的基準推理強度：簡單請求會調低，複雜請求會調高。",
   "The recorded change is not valid": "記錄的變更無效",
   "The recording is too large to transcribe.": "錄音檔過大，無法轉錄。",

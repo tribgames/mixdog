@@ -493,7 +493,16 @@ fn measured_ratio(unmeasured: f64, numerator: f64, denominator: f64, digits: i32
 /// input and no cache, so it stands on neither side. `null` while requests ran and none was measured.
 fn cache_hit_rate(tally: &Tally) -> Value {
     let prompt = tally.input + tally.cache_read + tally.cache_write;
-    measured_ratio(if prompt > 0.0 { 0.0 } else { num(tally.unmeasured_turns) }, tally.cache_read, prompt, 4)
+    if prompt > 0.0 {
+        return js_number(hit_share(tally.cache_read, prompt));
+    }
+    if num(tally.unmeasured_turns) > 0.0 { Value::Null } else { js_number(0.0) }
+}
+
+/// `read / prompt` in four digits: 1 is for a prompt read whole, never for one rounded up to it.
+pub(crate) fn hit_share(read: f64, prompt: f64) -> f64 {
+    let share = round_to(read / prompt, 4);
+    if read < prompt { share.min(0.9999) } else { share }
 }
 
 fn output_speed(tally: &Tally) -> Value {
