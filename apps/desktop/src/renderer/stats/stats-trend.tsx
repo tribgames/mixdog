@@ -16,7 +16,7 @@ interface TrendModel {
   name: string;
   maker: string;
   ink: string;
-  /** Its place among the others; none where it stands alone. */
+  /** Its place among all models on the last day; none without a figure of that day, or where it stands alone. */
   rank?: number;
   /** The best first, one at the least. */
   lines: readonly EffortLine[];
@@ -62,7 +62,7 @@ interface Look {
 }
 
 const lastOf = ({ days }: EffortLine) => days.at(-1);
-const effortName = ({ effort }: EffortLine) => (effort ? modelEffort(effort) : '');
+const effortName = ({ effort }: EffortLine) => (effort ? modelEffort(effort) : t('All'));
 
 /** Where the names stand: beside the lines' ends as far as they leave each other room. `ys`: the ends, from the top. */
 function placed(ys: readonly number[], high: number, wanted: number): number[] {
@@ -114,7 +114,7 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
     high,
     step
   );
-  const effort = effortName(front);
+  const effort = front.effort || many ? effortName(front) : '';
   const moved = say(spot.value) === say(was.value) ? '' : change(spot.value, was.value);
   return (
     // biome-ignore lint/a11y/useSemanticElements: a drawing with its days under the arrow keys
@@ -181,7 +181,7 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
             {many &&
               ends.map((one, at) => (
                 <path
-                  key={one.line.effort}
+                  key={one.line.effort ?? ''}
                   className="pubstats-leader"
                   style={toneOf(one.line)}
                   d={`M${one.x + 7} ${one.y}H${chart}L${chart + LEADER - NAME_EDGE - 2} ${places[at]}`}
@@ -213,7 +213,7 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
             {ends.map(({ line }, at) => {
               const value = day ? figureOn(line.days, day.ago) : lastOf(line)?.value;
               return (
-                <li key={line.effort} style={{ top: places[at], height: Math.min(step, 24) }}>
+                <li key={line.effort ?? ''} style={{ top: places[at], height: Math.min(step, 24) }}>
                   <button
                     type="button"
                     aria-pressed={line === front}

@@ -219,6 +219,10 @@
 .pubstats-tools[data-line] > .mx-pick-room.is-own {
   flex: 1 1 auto;
 }
+/* A word that fills its field may come closer to the arrow. */
+.pubstats-tools[data-line] .mx-pick:not(#_) > button {
+  gap: 4px;
+}
 [data-fill] .pubstats-tools[data-line] {
   margin-top: -8px;
   padding: 4px 16px 12px;
@@ -244,6 +248,8 @@
   height: 100%;
   overflow: hidden auto;
   scrollbar-gutter: stable;
+  /* Newer figures give the cards another order: the page does not go along with one of them. */
+  overflow-anchor: none;
   overscroll-behavior: contain;
 }
 .pubstats-body {
@@ -1317,6 +1323,15 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 .pubstats-window .pubstats-curve-names b {
   font-weight: inherit;
 }
+/* Each has the room of its words as the one in front has them: the others keep their places when it comes to be that. */
+.pubstats-curve-names [data-word]::after {
+  content: attr(data-word);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  font-weight: var(--mx-weight-semibold);
+  visibility: hidden;
+}
 .pubstats-window .pubstats-curve-names > [data-front] > button {
   color: var(--mx-text);
   font-weight: var(--mx-weight-semibold);
@@ -1766,6 +1781,23 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 .pubstats-bone > span {
   visibility: hidden;
 }
+/* A name on two lines keeps both, with a bar on each. */
+:is(.is-picks, .is-fact) b > .pubstats-bone {
+  display: inline;
+  overflow: visible;
+  background: none;
+  vertical-align: baseline;
+}
+:is(.is-picks, .is-fact) b > .pubstats-bone > span {
+  --end: var(--mx-pressed) 5px, transparent 5.5px;
+  color: transparent;
+  background:
+    radial-gradient(circle at 100% 50%, var(--end)) left / 5px 10px no-repeat,
+    linear-gradient(var(--mx-pressed) 0 0) center / calc(100% - 10px) 10px no-repeat,
+    radial-gradient(circle at 0 50%, var(--end)) right / 5px 10px no-repeat;
+  box-decoration-break: clone;
+  visibility: visible;
+}
 @keyframes pubstats-breathe {
   to {
     opacity: 0.5;
@@ -1779,6 +1811,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 [data-loading]
   :is(
     .pubstats-page svg,
+    .pubstats-chart > p,
     .pubstats-moved,
     .pubstats-tile > *,
     .pubstats-dot,

@@ -347,7 +347,8 @@ export function picksOf(figures: StatsFigures, agent: string, filter?: ModelFilt
   return (filter ? all.filter(filter) : all).slice(0, most);
 }
 
-/** The models by share. Under a filter the ones left are ranked, moved and shared out among themselves. */
+/** The models by share. Under a filter the ones left are ranked, moved and shared out among themselves, on each day of their
+ *  courses, too; one on which none of them was used has no figure. */
 export function sharesOf(figures: StatsFigures, filter?: ModelFilter): ShareRow[] {
   const rows = figures.share.get('all') ?? [];
   if (!filter) return rows;
@@ -356,12 +357,13 @@ export function sharesOf(figures: StatsFigures, filter?: ModelFilter): ShareRow[
   const before = left
     .filter(({ move }) => typeof move === 'number')
     .sort((a, b) => a.rank + (a.move ?? 0) - (b.rank + (b.move ?? 0)));
+  const onDay = (at: number) => sum(left.map(({ course }) => course?.[at] ?? 0)) / 100;
   return left.map((row, index) => ({
     ...row,
     rank: index + 1,
     move: typeof row.move === 'number' ? before.indexOf(row) - index : row.move,
     share: row.share / all,
-    course: row.course?.map((value) => (value === null ? null : value / all)),
+    course: row.course?.map((value, at) => (value === null ? null : onDay(at) ? value / onDay(at) : null)),
   }));
 }
 
@@ -405,15 +407,9 @@ function atItsBest(row: SpeedRow, key: SpeedFact): SpeedRow {
 }
 
 /** Each model at its best effort, the best first; one without the figure stands below, whichever way round. */
-export function speedsOf(
-  figures: StatsFigures,
-  agent: string,
-  { key, turned }: SpeedSort,
-  filter?: ModelFilter
-): SpeedRow[] {
-  const all = (figures.speed.get(agent) ?? []).filter(filter ?? (() => true));
+function inOrder(rows: readonly SpeedRow[], { key, turned }: SpeedSort): SpeedRow[] {
   const better = betterFirst(key);
-  return all
+  return rows
     .map((row) => atItsBest(row, key))
     .sort((a, b) => {
       const [one, other] = [a[key], b[key]];
@@ -423,15 +419,18 @@ export function speedsOf(
       return a.model.localeCompare(b.model, 'en');
     });
 }
+export const speedsOf = (figures: StatsFigures, agent: string, sort: SpeedSort, filter?: ModelFilter): SpeedRow[] =>
+  inOrder((figures.speed.get(agent) ?? []).filter(filter ?? (() => true)), sort);
+
+/** The places of the models in a column, the best first whichever way it is turned; one without a figure in it has none. */
+export const placesOf = (rows: readonly SpeedRow[], key: SpeedFact): ReadonlyMap<string, number> =>
+  new Map(
+    inOrder(rows, { key, turned: false })
+      .filter((row) => row[key] !== undefined)
+      .map(({ model }, index) => [model, index + 1])
+  );
 
 export type AddonKind = 'extensions' | 'connectors';
-
-/** The add-ons by how many used them, then by how many have them on, then by name. The published places and moves go by the
- *  second alone: of a move only that it is new holds here, too. */
-export const addonsOf = (figures: StatsFigures, kind: AddonKind, nameOf: (id: string) => string): AddonRow[] =>
-  [...figures[kind]]
-    .sort((a, b) => b.used - a.used || b.on - a.on || nameOf(a.id).localeCompare(nameOf(b.id)))
-    .map((row, index) => ({ ...row, rank: index + 1, move: row.move === null ? null : undefined }));
 
 /** The model `agent` used the most first; one that is no longer among its models stands last. */
 export function byUse(figures: StatsFigures, agent: string): (a: { model: string }, b: { model: string }) => number {
@@ -474,20 +473,19 @@ export interface PlanGroup {
   provider: string;
   /** Of all subscriptions, %, as the plans under it. */
   share: number;
-  /** One without a name where too few have any of its plans. */
+  /** Largest first; none where the shares of its plans are not known. */
   plans: Array<{ tier: string; share: number }>;
 }
 
-/** The subscriptions, largest first; the plans of a provider add up to it, to the tenth. */
+/** The subscriptions, largest first; the plans of a provider, if any, add up to it, to the tenth. */
 export function plansOf(figures: StatsFigures): PlanGroup[] {
   const tenths = wholeUnits(
     figures.plans.map(({ share }) => share),
     1000
   );
   return figures.plans
-    .map(({ provider, tiers: published }, index) => {
+    .map(({ provider, tiers }, index) => {
       const own = tenths[index] ?? 0;
-      const tiers = published.length ? published : [{ tier: '', share: 100 }];
       const parts = wholeUnits(
         tiers.map(({ share }) => share),
         own
@@ -510,9 +508,9 @@ export interface CurveDay {
 export interface PlanValue {
   tier: string;
   usd: number;
-  /** What the full limit is worth at API prices, in times the price: where the period ends. */
+  /** What the full limit is worth at API prices, in times the price: on the last day that has a figure. */
   factor: number;
-  /** The same where the period begins. */
+  /** The level its days lie about where the period begins. */
   was: number;
   /** Where its limit changed: how many days before the last one of the figures the new factor was reached. */
   changes: Array<{ ago: number; factor: number }>;
@@ -589,22 +587,42 @@ export interface EffortLine {
   days: CurveDay[];
 }
 
-/** A model's lines over the last `most` days: one for each effort, or where no effort of its own has the figure, that of all
- *  together. The best where it ends comes first, and one that ended before the others after them. */
+/** A model's lines over the last `most` days: one for each effort, and that of all together where it has a later figure than
+ *  each of them, as `atItsBest` has it for a day. The best where it ends comes first, and one that ended before the others
+ *  after them. */
 export function effortLines(row: TrendRow, fact: TrendFact, most: number): EffortLine[] {
   const known = (lines: readonly EffortLine[]) =>
     lines
       .map((line) => ({ ...line, days: line.days.filter(({ ago }) => ago <= most) }))
       .filter(({ days }) => days.length);
   const better = betterFirst(fact);
-  const efforts = known(row.efforts.map((one) => ({ effort: one.effort, days: daysOf(one[fact]) })));
-  if (!efforts.length) return known([{ days: daysOf(row[fact]) }]);
   const endOf = ({ days }: EffortLine) => days.at(-1)?.ago ?? 0;
-  const end = Math.min(...efforts.map(endOf));
-  return efforts.sort(
+  const efforts = known(row.efforts.map((one) => ({ effort: one.effort, days: daysOf(one[fact]) })));
+  const together = known([{ days: daysOf(row[fact]) }]).filter((all) =>
+    efforts.every((one) => endOf(all) < endOf(one))
+  );
+  const lines = [...together, ...efforts];
+  const end = Math.min(...lines.map(endOf));
+  return lines.sort(
     (a, b) =>
       Number(endOf(a) > end) - Number(endOf(b) > end) || better(a.days.at(-1)?.value ?? 0, b.days.at(-1)?.value ?? 0)
   );
+}
+
+/** The places of the models of `filter` by the figures of the last day that any model has one of, as model performance has
+ *  them for that day. */
+export function trendPlaces(
+  { trend }: StatsFigures,
+  fact: TrendFact,
+  filter?: ModelFilter
+): ReadonlyMap<string, number> {
+  const end = Math.min(...trend.flatMap((row) => daysOf(row[fact]).at(-1)?.ago ?? []));
+  const onIt = (one: TrendCourses) => ({ [fact]: figureOn(daysOf(one[fact]), end) });
+  const rows = trend.filter(filter ?? (() => true)).map((row) => ({
+    ...{ model: row.model, maker: row.maker, ...onIt(row) },
+    efforts: row.efforts.map((one) => ({ effort: one.effort, ...onIt(one) })),
+  }));
+  return placesOf(rows, fact);
 }
 
 /** The published figure of a day, if it has one. */
@@ -634,11 +652,8 @@ export const latelyOf = (plan: PlanValue, since: number): PlanValue => ({
 function planValue({ tier, usd, factor, course }: ValueRow): PlanValue {
   const days = daysOf(course);
   const [first, ...changes] = levelsOf(days).map(({ ago, value }) => ({ ago, factor: value }));
-  const now = changes.at(-1)?.factor;
-  // The published factor is the period's median; where the limit changed within it, what it is now counts.
-  return first && now !== undefined
-    ? { tier, usd, factor: now, was: first.factor, changes, days }
-    : { tier, usd, factor, was: factor, changes: [], days };
+  // The published factor is the period's median: with a figure for each day, that of the last one counts.
+  return { tier, usd, factor: days.at(-1)?.value ?? factor, was: first?.factor ?? factor, changes, days };
 }
 
 /** The providers by their best plan, each with its plans by factor. */

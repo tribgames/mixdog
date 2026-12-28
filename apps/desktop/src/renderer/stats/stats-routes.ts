@@ -89,7 +89,10 @@ export function useStatsRoutes(api: StatsApi | undefined) {
     () => filterConfiguredModels(normalizeModelOptions(webSearchModels.map(routeOption)), providerSetup),
     [webSearchModels, providerSetup]
   );
-  const usable = useMemo(() => new Set(models.map(({ model }) => publicId(model))), [models]);
+  const usable = useMemo(
+    () => new Set([...models, ...searchModels].map(({ model }) => publicId(model))),
+    [models, searchModels]
+  );
   const roster = useMemo(() => agentRosterOf(agents), [agents]);
   const leftToAuto = [mainRoute, ...agents.map(ownRoute)].some((route) => readEffortAuto(route.effortAuto));
   const autoEffort = useAutoEffortState(leftToAuto);
@@ -159,8 +162,9 @@ export function useStatsRoutes(api: StatsApi | undefined) {
     agents: roster,
     ready,
     connected: models.length > 0 || connectedProviderEntries(providerSetup).length > 0,
-    /** Whether the app can run the model at all. */
-    runs: (model: string) => usable.has(publicId(model)),
+    /** Whether the app can run the model at all, or for the agent `user`. */
+    runs: (model: string, user?: string) =>
+      user ? optionsOf(user).some((option) => sameModel(option.model, model)) : usable.has(publicId(model)),
     placeOf,
     saving: saving !== '',
     isSaving: (agent: string, wanted: Recommended) => saving === keyOf(agent, wanted),

@@ -8,6 +8,9 @@ import './select.css';
 
 const pickClass = (size?: ControlSize) => classes('mx-field mx-pick', size === 'sm' && 'is-sm');
 
+/** Lines of text as a string of CSS. */
+const cssLines = (lines: readonly string[]) => `"${lines.map((line) => line.replace(/["\\]/g, '\\$&')).join('\\a ')}"`;
+
 /** One choice out of a list, in the app's own popover (a sheet on a phone). Never the browser's `<select>`. */
 export function Select<T extends string = string>({
   options,
@@ -18,6 +21,7 @@ export function Select<T extends string = string>({
   id,
   size,
   width,
+  words,
   align,
   ...props
 }: ControlNameProps &
@@ -45,13 +49,17 @@ export function Select<T extends string = string>({
     size?: ControlSize;
     /** In px, more for a choice that needs it; the room it is given when left out. */
     width?: number;
+    /** What its width is made for, whichever is chosen: a longer choice is cut. */
+    words?: readonly string[];
   }) {
   const name = useControlName({ label, invalid, id });
   const owned = useOwned();
+  const style = { ...(width && { '--own': `${width}px` }), ...(words && { '--words': cssLines(words) }) };
   return (
     <span
       className={classes('mx-pick-room', Boolean(width) && 'is-own')}
-      style={width ? ({ '--own': `${width}px` } as CSSProperties) : undefined}
+      data-words={words ? '' : undefined}
+      style={style as CSSProperties}
     >
       <OpenSelect
         {...props}

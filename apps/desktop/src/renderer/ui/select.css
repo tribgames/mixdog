@@ -65,6 +65,24 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* What is chosen lies over the words its width is made for, and adds nothing to it. */
+.mx-pick-room[data-words] > .mx-pick:not(#_) > button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.mx-pick-room[data-words] > .mx-pick:not(#_) > button > .mx-select-value {
+  grid-area: 1 / 1;
+  contain: inline-size;
+}
+.mx-pick-room[data-words] > .mx-pick:not(#_) > button::after {
+  content: var(--words);
+  grid-area: 1 / 1;
+  align-self: start;
+  height: 0;
+  overflow: hidden;
+  white-space: pre;
+  visibility: hidden;
+}
 .mx-pick:not(#_) > button > .mx-select-value[data-empty] {
   color: var(--mx-text-faint);
 }

@@ -10,13 +10,13 @@ import { ConnectorAct, connectorName, extensionName, useConnectorServers, useSta
 import { PlanFlow, Rod, Spark } from './stats-charts';
 import {
   type AddonKind,
-  addonsOf,
   betterFirst,
   byUse,
   effortLines,
   hasDays,
   type ModelFilter,
   picksOf,
+  placesOf,
   plansOf,
   type ShareRow,
   sharesOf,
@@ -32,8 +32,20 @@ import {
   statsModelName,
   subscriptionOf,
   type TrendFact,
+  trendPlaces,
 } from './stats-figures';
-import { byPercent, duration, onOneLine, percent, perSecond, perTask, points, tokens, whole } from './stats-format';
+import {
+  byPercent,
+  duration,
+  onOneLine,
+  perSecond,
+  perTask,
+  points,
+  tokens,
+  usedPercent,
+  usedWhole,
+  whole,
+} from './stats-format';
 import {
   Act,
   Cell,
@@ -58,6 +70,8 @@ export interface StatsView {
   /** The agents of this app, in its order. */
   agents: readonly StatsAgent[];
   filter?: ModelFilter;
+  /** The same for one agent: of the usable models those that it can use. */
+  filterOf(agent: string): ModelFilter | undefined;
   /** `all`, or the id of an agent. */
   agent: string;
   /** `null` until a column is chosen. */
@@ -88,9 +102,9 @@ function PickAct({ view, agent, row }: { view: StatsView; agent: StatsAgent; row
 }
 
 export function PicksPage({ view }: { view: StatsView }) {
-  const { figures, filter, agents } = view;
+  const { figures, filterOf, agents } = view;
   const all = agents
-    .map((agent) => ({ agent, rows: picksOf(figures, agent.id, filter) }))
+    .map((agent) => ({ agent, rows: picksOf(figures, agent.id, filterOf(agent.id)) }))
     .filter(({ rows }) => rows.length);
   if (!all.length) return nothing(view);
   return (
@@ -108,7 +122,7 @@ export function PicksPage({ view }: { view: StatsView }) {
                   <ModelMark maker={row.maker} model={row.model} />
                   <ModelName model={row.model} effort={row.effort} />
                   <b className="pubstats-big">
-                    <Word>{`${uiNumber(row.share)}%`}</Word>
+                    <Word>{usedWhole(row.share)}</Word>
                   </b>
                   <PickAct view={view} agent={agent} row={row} />
                 </li>
@@ -175,7 +189,7 @@ export function SharePage({ view }: { view: StatsView }) {
                 </Cell>
               )}
               <Cell className="pubstats-end pubstats-big">
-                <Word>{percent(row.share)}</Word>
+                <Word>{usedPercent(row.share)}</Word>
               </Cell>
             </>
           );
@@ -277,12 +291,7 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
   );
   const all = speedsOf(figures, agent, sort, filter);
   if (!all.length) return nothing(view);
-  // By the sorted column, best first whichever way it is turned; without a figure in it a model has no place.
-  const ranks = new Map(
-    speedsOf(figures, agent, { ...sort, turned: false }, filter)
-      .filter((row) => row[sort.key] !== undefined)
-      .map(({ model }, index) => [model, index + 1])
-  );
+  const ranks = placesOf(rows, sort.key);
   // What only a service runs has no figures over time.
   const trending = new Set((figures.speed.get('all') ?? []).map(({ model }) => model));
   const words = speedFacts();
@@ -406,7 +415,8 @@ function LanguagePage({ view, lang }: { view: StatsView; lang: string }) {
   );
 }
 
-/** 성능 추이: one figure of the most used models over the days, the best first; the one that was pressed comes before. */
+/** 성능 추이: one figure of the most used models over the days, by their places among all; the one that was pressed comes
+ *  before. */
 export function SpeedTrendPage({
   view,
   days,
@@ -427,6 +437,8 @@ export function SpeedTrendPage({
   const rows = figures.trend.filter(filter ?? (() => true)).sort((a, b) => byPress(a, b) || use(a, b));
   if (!rows.length) return nothing(view);
   const better = betterFirst(fact);
+  const places = trendPlaces(figures, fact, filter);
+  const placeOf = ({ id }: { id: string }) => places.get(id) ?? places.size + 1;
   const models = rows
     .map((row) => ({
       id: row.model,
@@ -440,8 +452,8 @@ export function SpeedTrendPage({
     })
     .slice(0, MOST_MODELS)
     .map((model, index) => ({ ...model, ink: `var(--stats-line-${index + 1})` }))
-    .sort((a, b) => better(a.best, b.best))
-    .map((model, index, all) => ({ ...model, rank: all.length > 1 ? index + 1 : undefined }))
+    .sort((a, b) => placeOf(a) - placeOf(b) || better(a.best, b.best))
+    .map((model) => ({ ...model, rank: places.size > 1 ? places.get(model.id) : undefined }))
     .sort((a, b) => Number(b.id === opened) - Number(a.id === opened));
   if (!models.length) return <Empty text={t('No data in this period')} />;
   const { name, say } = speedFacts()[fact];
@@ -452,8 +464,8 @@ export function SpeedTrendPage({
         figures={figures}
         models={models}
         scale={{ kept: { least: 10, most: 100 }, taskMs: { least: 60_000 }, tokS: { least: 20 } }[fact]}
-        say={fact === 'kept' ? (value) => whole(Math.round(value)) : say}
-        change={(now, was) => (fact === 'kept' ? points(now - was) : byPercent((now / was - 1) * 100))}
+        say={say}
+        change={(now, was) => (fact === 'kept' ? points(now - was) : byPercent(now, was))}
       />
     </div>
   );
@@ -538,11 +550,11 @@ export function MixPage({ view: { figures } }: { view: StatsView }) {
                 </>
               ) : (
                 <Cell className="pubstats-many" style={{ gridColumn: `2 / ${providers.length + 2}` }}>
-                  {t('5 or more')}
+                  <Word>{t('5 or more')}</Word>
                 </Cell>
               )}
               <Cell className="pubstats-end pubstats-big">
-                <Word>{percent(row.share)}</Word>
+                <Word>{usedPercent(row.share)}</Word>
               </Cell>
             </>
           );
@@ -580,7 +592,7 @@ function AddonsPage({
 }) {
   const { phone, tight } = useStatsLayout();
   const nameOf = kind === 'extensions' ? extensionName : connectorName;
-  const all = addonsOf(figures, kind, nameOf);
+  const all = figures[kind];
   if (!all.length) return collecting();
   const title = kind === 'extensions' ? t('Extensions') : t('Connectors');
   const cols = phone

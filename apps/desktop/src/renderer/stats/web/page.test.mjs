@@ -75,14 +75,14 @@ test('only the file of the page and period in sight is asked for, by its tag, an
   observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
   assert.equal(await ask(), null);
   observer.disconnect();
-  assert.deepEqual(asked, [['/v1/public/7.json', tagOf(sharedFigures(7))]]);
+  assert.deepEqual(asked, [['/v1/public/1.json', tagOf(sharedFigures(1))]]);
   assert.equal(changes.length, 0);
 
   await click(all('#tools .mx-pick > button').at(-1));
   asked.length = 0;
-  await click(all('[role="option"]').find(({ textContent }) => textContent.trim() === '1일'));
+  await click(all('[role="option"]').find(({ textContent }) => textContent.trim() === '7일'));
   await show('valueTrend');
-  assert.deepEqual([...new Set(asked.map(([path]) => path))], ['/v1/public/1.json', '/v1/public/30.json']);
+  assert.deepEqual([...new Set(asked.map(([path]) => path))], ['/v1/public/7.json', '/v1/public/30.json']);
 });
 
 test('a page about one day has the day at the end of the line, and asks for the file of the one chosen', async (t) => {
@@ -97,7 +97,7 @@ test('a page about one day has the day at the end of the line, and asks for the 
 
 test('a page without figures says they are being gathered, whatever maker was chosen on another one', async (t) => {
   const without = (period) => sharedFigures(period, { sweet: [] });
-  const { show, texts, click, all } = await open(t, 'share', { 7: without(7), 30: without(30) });
+  const { show, texts, click, all } = await open(t, 'share', { 1: without(1), 30: without(30) });
   await click(all('.pubstats-tools .mx-pick > button')[0]);
   await click(all('[role="option"]').find(({ textContent }) => textContent.trim() === 'Anthropic'));
   assert.ok(texts('.pubstats-row .pubstats-name').every((name) => name.startsWith('Claude')));

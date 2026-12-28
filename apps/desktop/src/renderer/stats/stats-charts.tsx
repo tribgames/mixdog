@@ -1,7 +1,6 @@
-import { t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
 import { type PlanGroup, planName, subscriptionOf } from './stats-figures';
-import { percent } from './stats-format';
+import { usedPercent } from './stats-format';
 import { inked, useStatsLayout, Word } from './stats-parts';
 
 export const cut = (value: number) => Math.round(value * 10) / 10;
@@ -110,7 +109,8 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
   const mid = left + (tight ? 10 : 14);
   const half = (mid + end) / 2;
   const count = groups.reduce((all, { plans }) => all + plans.length, 0);
-  const gaps = (count - groups.length) * ROW_GAP + (groups.length - 1) * GROUP_GAP;
+  const planned = groups.filter(({ plans }) => plans.length).length;
+  const gaps = (count - planned) * ROW_GAP + Math.max(0, planned - 1) * GROUP_GAP;
   const high = Math.max(room, count * least + gaps);
   const talls = heights(
     groups.map(({ share }) => share),
@@ -147,7 +147,7 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
       return { ...plan, way, r0, r1, tone: TONES[index] ?? TONES.at(-1), fade: `pubstats-plan-${at}-${index}` };
     });
     top += tall + BLOCK_GAP;
-    line += GROUP_GAP - ROW_GAP;
+    if (rows.length) line += GROUP_GAP - ROW_GAP;
     return { ...group, ...subscriptionOf(group.provider), from, to, rows };
   });
   return (
@@ -184,7 +184,7 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
                 </span>
               </span>
               <b>
-                <Word>{percent(share)}</Word>
+                <Word>{usedPercent(share)}</Word>
               </b>
             </li>
           );
@@ -195,10 +195,10 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
           rows.map(({ tier, share, r0, r1 }) => (
             <li key={`${provider} ${tier}`} style={{ top: r0, height: r1 - r0, left: end }}>
               <span>
-                <Word>{planName(tier) || t('Unknown plan')}</Word>
+                <Word>{planName(tier)}</Word>
               </span>
               <b>
-                <Word>{percent(share)}</Word>
+                <Word>{usedPercent(share)}</Word>
               </b>
             </li>
           ))

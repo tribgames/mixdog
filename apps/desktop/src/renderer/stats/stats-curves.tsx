@@ -353,7 +353,7 @@ export function CurveChart({
           <li key={curve.id} data-front={lead(curve)} style={own(curve)}>
             <button type="button" aria-pressed={curve === front} onClick={() => onFront(curve.id)}>
               <i />
-              <span>
+              <span data-word={curve.name}>
                 <Word>{curve.name}</Word>
               </span>
               {curve.note && (
@@ -361,7 +361,7 @@ export function CurveChart({
                   <Word>{curve.note}</Word>
                 </small>
               )}
-              <b>
+              <b data-word={curve.said}>
                 <Word>{curve.said}</Word>
               </b>
             </button>

@@ -154,6 +154,8 @@ export function sharedStatsHost({
   lead = LEAD,
   agents = [{ id: 'worker', label: 'Worker', custom: true, kind: null, routeConfigured: true, route: LEAD }],
   webSearch = FOLLOWS_MAIN,
+  models: options = modelsOf(connected),
+  searchModels = options,
   modules = MODULES,
   settings = {},
   mcpStatus = { servers: [] },
@@ -161,7 +163,6 @@ export function sharedStatsHost({
   awaits,
 } = {}) {
   const calls = [];
-  const options = modelsOf(connected);
   const source = toolModulesSource();
   let main = lead;
   if (modules) source.publish(modules);
@@ -176,7 +177,7 @@ export function sharedStatsHost({
   const never = new Promise(() => {});
   const replies = {
     listProviderModels: options,
-    listWebSearchModels: options,
+    listWebSearchModels: searchModels,
     getToolModuleSettings: modules ?? never,
     mcpStatus: mcpStatus ?? never,
     setAgentRoute(id, route) {

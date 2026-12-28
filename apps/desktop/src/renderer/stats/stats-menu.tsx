@@ -44,8 +44,6 @@ export interface MenuPage {
   choices: readonly Choice[];
   /** Whether there is anything on it yet. */
   has(figures: StatsFigures): boolean;
-  /** One day says nothing of it: seven stand in. */
-  noDay?: boolean;
   /** Curves over the days: each opens on the longest period, and keeps one of its own. */
   curves?: boolean;
 }
@@ -116,7 +114,6 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         icon: Target,
         choices: ['period', 'models'],
         has: (figures) => sweetsOf(figures).length > 0,
-        noDay: true,
       },
     ],
   },

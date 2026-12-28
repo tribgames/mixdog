@@ -6,27 +6,22 @@ import { connectorName, extensionName } from './stats-addon-names';
 import { cut } from './stats-charts';
 import {
   type AddonKind,
-  addonsOf,
   makerMark,
-  NO_FIGURES,
   picksOf,
   planLines,
   plansOf,
   sharesOf,
   type SpeedFact,
   speedsOf,
-  statsAgents,
   type StatsFigures,
   statsModelName,
   subscriptionOf,
   valuesOf,
 } from './stats-figures';
-import { percent, points, times, whole } from './stats-format';
+import { points, times, usedPercent, whole } from './stats-format';
 import { AddonMark, speedFacts, type StatsView } from './stats-pages';
 import { Big, hinted, inked, LoadingContext, ModelMark, modelEffort, told, useStatsLayout, Word } from './stats-parts';
-import { placeholderFigures } from './stats-placeholder';
 import { worthRow } from './stats-value';
-import type { SharedFigures } from './use-shared-figures';
 
 type Target = 'picks' | 'share' | 'plans' | 'value' | 'extensions' | 'connectors';
 
@@ -83,59 +78,44 @@ function Tile({
 /** The agents whose model matters most. */
 const LEADING = new Set(['lead', 'worker', 'reviewer']);
 
-/** The first of the recommended models of the three leading agents, whatever day the other tiles are about: on a single day the
- *  one who works most makes it. Out of reach, its page is where to try again. */
-function PicksTile({
-  week,
-  routes: { agents, ready },
-  onPress,
-}: {
-  week: SharedFigures | undefined;
-  routes: StatsView['routes'];
-  onPress(): void;
-}) {
+/** The first of the recommended models of the three leading agents, once these have the names the app gives them. */
+function PicksTile({ view: { figures, agents, routes }, onPress }: { view: StatsView; onPress(): void }) {
   const loading = useContext(LoadingContext);
-  const figures = (typeof week === 'string' ? null : (week ?? placeholderFigures())) ?? NO_FIGURES;
-  const best = statsAgents(agents, figures, 'all').flatMap((agent) => {
+  const best = agents.flatMap((agent) => {
     const [row] = LEADING.has(agent.id) ? picksOf(figures, agent.id, undefined, 1) : [];
     return row ? [{ agent, row }] : [];
   });
   return (
-    <LoadingContext.Provider value={loading || !ready || week === undefined}>
+    <LoadingContext.Provider value={loading || !routes.ready}>
       <Tile
         name="picks"
         title={t('Statistics: Recommended')}
-        tip={t("By share of each agent's requests over the last 7 days")}
-        known={best.length > 0 || week === 'offline'}
-        missing={<p className="pubstats-wait">{t('Collecting data')}</p>}
+        tip={t("By share of each agent's requests")}
+        known={best.length > 0}
         onPress={onPress}
       >
-        {week === 'offline' ? (
-          <p className="pubstats-wait">{t('Not connected')}</p>
-        ) : (
-          <ol>
-            {best.map(({ agent, row }) => (
-              <li key={agent.id}>
-                <ModelMark maker={row.maker} model={row.model} size={44} />
-                <span>
-                  <small>
+        <ol>
+          {best.map(({ agent, row }) => (
+            <li key={agent.id}>
+              <ModelMark maker={row.maker} model={row.model} size={44} />
+              <span>
+                <small>
+                  <span>
+                    <Word>{agent.name}</Word>
+                  </span>
+                  {row.effort && (
                     <span>
-                      <Word>{agent.name}</Word>
+                      <Word>{modelEffort(row.effort)}</Word>
                     </span>
-                    {row.effort && (
-                      <span>
-                        <Word>{modelEffort(row.effort)}</Word>
-                      </span>
-                    )}
-                  </small>
-                  <b>
-                    <Word>{statsModelName(row.model)}</Word>
-                  </b>
-                </span>
-              </li>
-            ))}
-          </ol>
-        )}
+                  )}
+                </small>
+                <b>
+                  <Word>{statsModelName(row.model)}</Word>
+                </b>
+              </span>
+            </li>
+          ))}
+        </ol>
       </Tile>
     </LoadingContext.Provider>
   );
@@ -243,7 +223,7 @@ function PlansTile({ figures, onPress }: { figures: StatsFigures; onPress(): voi
           </svg>
           {shown && (
             <p>
-              <Big>{percent(shown.share)}</Big>
+              <Big>{usedPercent(shown.share)}</Big>
               <small>
                 <Word>{shown.name}</Word>
               </small>
@@ -258,7 +238,7 @@ function PlansTile({ figures, onPress }: { figures: StatsFigures; onPress(): voi
                 <Word>{name}</Word>
               </span>
               <b>
-                <Word>{percent(share)}</Word>
+                <Word>{usedPercent(share)}</Word>
               </b>
             </li>
           ))}
@@ -337,7 +317,7 @@ function AddonsTile({
 }) {
   const { slim } = useStatsLayout();
   const nameOf = kind === 'extensions' ? extensionName : connectorName;
-  const all = addonsOf(figures, kind, nameOf).slice(0, 3);
+  const all = figures[kind].slice(0, 3);
   return (
     <Tile name="addons" title={title} tip={t('People who used it')} known={all.length > 0} onPress={onPress}>
       <ol>
@@ -361,14 +341,11 @@ function AddonsTile({
 
 export function DashboardPage({
   view,
-  week,
   over,
   onPage,
   onDiscipline,
 }: {
   view: StatsView;
-  /** The figures the page of the recommended models opens on. */
-  week: SharedFigures | undefined;
   /** The figures are of a day that is over. */
   over: boolean;
   onPage(page: Target): void;
@@ -399,7 +376,7 @@ export function DashboardPage({
     <DayOverContext.Provider value={over}>
       <div className="pubstats-page is-full">
         <div className="pubstats-board">
-          <PicksTile week={week} routes={view.routes} onPress={() => onPage('picks')} />
+          <PicksTile view={view} onPress={() => onPage('picks')} />
           <div className="pubstats-strip is-facts">
             {first('kept', t('Best kept code'))}
             {first('taskLimit', t('Lowest limit per task'))}
@@ -431,7 +408,7 @@ export function DashboardPage({
                     </span>
                     <i className="pubstats-whole" />
                     <b>
-                      <Word>{percent(share)}</Word>
+                      <Word>{usedPercent(share)}</Word>
                     </b>
                   </li>
                 );

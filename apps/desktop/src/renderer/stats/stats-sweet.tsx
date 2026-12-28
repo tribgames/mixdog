@@ -25,8 +25,7 @@ const facts = (): ReadonlyArray<{ key: EffortFact; name: string; tip: string; sa
 function apart(key: EffortFact, from: EffortRow, to: EffortRow): string {
   const [was, now] = [from[key], to[key]];
   if (was === undefined || now === undefined) return '';
-  if (key === 'kept') return points(now - was);
-  return was ? byPercent((now / was - 1) * 100) : '';
+  return key === 'kept' ? points(now - was) : byPercent(now, was);
 }
 
 const range = ({ efforts }: SweetRow) => {
@@ -69,14 +68,14 @@ function SweetLine({
           <b>
             <Word>{statsModelName(row.model)}</Word>
           </b>
-          {row.sweet === null ? (
-            <small>
-              <Word>{t('About equal')}</Word>
-            </small>
-          ) : (
+          {spot ? (
             <span>
               <Word>{modelEffort(now.effort)}</Word>
             </span>
+          ) : (
+            <small>
+              <Word>{row.sweet === null ? t('About equal') : t('Collecting data')}</Word>
+            </small>
           )}
         </span>
       </div>

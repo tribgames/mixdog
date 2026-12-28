@@ -235,7 +235,7 @@ export function ValueTrendPage({
     <div ref={page} className="pubstats-page pubstats-trend">
       {all.map(({ provider, plans }) => {
         const { name, icon, ink } = subscriptionOf(provider);
-        // The level of its limit may lie over the days in sight.
+        // The last day of a plan may lie before the days in sight.
         const drawn = plans.flatMap(({ factor, days: line }) => [factor, ...line.map(({ value }) => value)]);
         const top = Math.max(...drawn) * 1.12 || 1;
         return (
