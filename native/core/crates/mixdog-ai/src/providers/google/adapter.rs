@@ -1272,7 +1272,7 @@ impl GoogleAdapter {
             }
             if response.status == 400 {
                 let refused = self.scrubbed(response.read_all().await?);
-                if claude::refused_thinking_count(&refused, &wire, model) {
+                if claude::refused_thinking_extra(&refused, &wire, model) {
                     continue;
                 }
                 return Err(self.codec.classify_for(&refused, request, global));

@@ -71,17 +71,21 @@ pub fn wire(caps: &CapsLookup, request: &ModelRequest, model: &VertexModel, base
     })
 }
 
-/// Whether `response` refused `wire` for the thinking count it asks for: the count is then off for the model on this route,
-/// and the request is to be built again without it.
-pub fn refused_thinking_count(response: &ErrorResponse, wire: &WireRequest, model: &VertexModel) -> bool {
+/// Whether `response` refused `wire` for the count or the summary of the thinking it asks for: that is then off for the model on
+/// this route, and the request is to be built again without it.
+pub fn refused_thinking_extra(response: &ErrorResponse, wire: &WireRequest, model: &VertexModel) -> bool {
+    use claude_floors::Feature::ThinkingDisplay;
     use claude_floors::Feature::ThinkingTokenCount;
-    let refused = claude_floors::rejection(response.status, &String::from_utf8_lossy(&response.body)) == Some(ThinkingTokenCount)
-        && serde_json::from_slice::<Value>(&wire.body)
-            .is_ok_and(|body| body["anthropic_beta"].as_array().is_some_and(|betas| betas.iter().any(|beta| beta == THINKING_TOKEN_COUNT)));
-    if refused {
-        claude_floors::mark_unsupported(ThinkingTokenCount, "vertex-ai", &model.id);
+    let Some(feature) = claude_floors::rejection(response.status, &String::from_utf8_lossy(&response.body)) else { return false };
+    let asked = serde_json::from_slice::<Value>(&wire.body).is_ok_and(|body| match feature {
+        ThinkingTokenCount => body["anthropic_beta"].as_array().is_some_and(|betas| betas.iter().any(|beta| beta == THINKING_TOKEN_COUNT)),
+        ThinkingDisplay => body.pointer("/thinking/display").is_some(),
+        _ => false,
+    });
+    if asked {
+        claude_floors::mark_unsupported(feature, "vertex-ai", &model.id);
     }
-    refused
+    asked
 }
 
 /// A refused Claude send: Vertex's error body read as Anthropic's (`applyAnthropicErrorContract` over the body text).

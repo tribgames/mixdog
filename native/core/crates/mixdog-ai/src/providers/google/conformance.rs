@@ -364,26 +364,32 @@ async fn a_404_from_an_environment_region_is_resent_once_on_global() {
     assert!(urls[0].starts_with("https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/"));
     assert!(urls[1].starts_with("https://aiplatform.googleapis.com/v1/projects/p/locations/global/"));
 }
-/// A project or region that refuses the thinking count is asked once more without it, and never again for that model.
+/// A project or region that refuses the count or the summary of the thinking is asked once more without it, and never again for
+/// that model.
 #[tokio::test]
-async fn a_claude_send_refused_the_thinking_count_goes_again_without_it() {
+async fn a_claude_send_refused_the_thinking_count_or_summary_goes_again_without_it() {
     use crate::providers::anthropic::ModelCaps;
-    let refused = r#"{"type":"error","error":{"type":"invalid_request_error","message":"invalid beta flag"}}"#;
-    let http = Scripted::new(vec![respond(400, refused), respond(200, ""), respond(200, "")]);
-    let caps = ModelCaps { adaptive_thinking: true, effort_levels: vec!["low".into(), "high".into()], ..ModelCaps::default() };
-    let adapter = super::vertex(
-        VertexPlace::project("p", None, None),
-        Arc::new(super::auth::ApiKeyAuth::new("key-1")),
-        String::new(),
-        http.clone(),
-        traits(),
-        Arc::new(move |_| Some(caps.clone())),
-    );
-    for _ in 0..2 {
-        assert!(adapter.attempt(Arc::new(fixture_request("claude-opus-9-3"))).await.is_ok());
+    for (model, refusal, asks) in [
+        ("claude-opus-9-3", "invalid beta flag", "thinking-token-count"),
+        ("claude-opus-9-4", "thinking.adaptive.display: Extra inputs are not permitted", "\"display\":\"summarized\""),
+    ] {
+        let refused = format!(r#"{{"type":"error","error":{{"type":"invalid_request_error","message":"{refusal}"}}}}"#);
+        let http = Scripted::new(vec![respond(400, &refused), respond(200, ""), respond(200, "")]);
+        let caps = ModelCaps { adaptive_thinking: true, effort_levels: vec!["low".into(), "high".into()], ..ModelCaps::default() };
+        let adapter = super::vertex(
+            VertexPlace::project("p", None, None),
+            Arc::new(super::auth::ApiKeyAuth::new("key-1")),
+            String::new(),
+            http.clone(),
+            traits(),
+            Arc::new(move |_| Some(caps.clone())),
+        );
+        for _ in 0..2 {
+            assert!(adapter.attempt(Arc::new(fixture_request(model))).await.is_ok());
+        }
+        let asked: Vec<bool> = http.seen.lock().unwrap().iter().map(|sent| String::from_utf8_lossy(&sent.body).contains(asks)).collect();
+        assert_eq!(asked, [true, false, false], "{model}");
     }
-    let asked: Vec<bool> = http.seen.lock().unwrap().iter().map(|sent| String::from_utf8_lossy(&sent.body).contains("thinking-token-count")).collect();
-    assert_eq!(asked, [true, false, false]);
 }
 #[tokio::test]
 async fn a_recorded_assistant_turn_replays_with_its_signatures() {
