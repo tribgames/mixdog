@@ -439,8 +439,11 @@ async fn reclaim_for_space_frees_what_the_sweeps_would_and_answers_the_bytes() {
 async fn results_are_judged_by_folder_only_when_the_references_can_be_known() {
     let rig = Rig::new();
     let results = rig.data().join("tool-results");
-    lock(&rig.sessions.ids).push("sess_a".into());
+    lock(&rig.sessions.ids).extend(["sess_a".into(), "sess_new".into()]);
     let (own, gone) = (write(&results.join("sess_a").join("1.txt"), 3), write(&results.join("sess_gone").join("1.txt"), 4));
+    for empty in ["sess_left", "sess_new"] {
+        std::fs::create_dir(results.join(empty)).unwrap();
+    }
     let outside = rig.dir.path().join("elsewhere");
     let foreign = write(&outside.join("1.txt"), 5);
     link_dir(&outside, &results.join("sess_linked"));
@@ -463,6 +466,23 @@ async fn results_are_judged_by_folder_only_when_the_references_can_be_known() {
     assert_eq!(pruned, [("sess_a".to_owned(), true), ("sess_gone".to_owned(), false)]);
     assert_eq!(pass.freed(), 7);
     assert!(foreign.exists());
+    let stays = ["sess_a", "sess_gone", "sess_left", "sess_new"].map(|session| results.join(session).exists());
+    assert_eq!(stays, [true, false, false, true], "the empty folder of a session that is gone goes too");
+}
+
+/// A pass over the results reads every conversation: one a day, however often the app starts. One that could not judge them all
+/// is not the day's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_of_the_app_does_not_bring_the_next_pass_over_the_results_forward() {
+    let rig = Rig::new();
+    let results = rig.data().join("tool-results");
+    for (later, known, swept) in [(Duration::ZERO, false, false), (HOUR, true, true), (DAY / 2, true, false), (DAY + HOUR, true, true)] {
+        rig.sessions.references_unknown.store(!known, Ordering::SeqCst);
+        let started = TempSweeper::new(&rig.data(), rig.sweeper.lane, rig.ownership.clone(), rig.migrated.clone(), rig.sessions.clone());
+        let stray = write(&results.join("sess_gone").join("1.txt"), 1);
+        started.sweep_standing(&after(STANDING, later)).await;
+        assert_eq!(!stray.exists(), swept, "{later:?}");
+    }
 }
 
 /// The running core's watch: anything written to the session's log and anything its terminal printed since it began refuses the

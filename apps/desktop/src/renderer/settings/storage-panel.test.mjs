@@ -120,8 +120,10 @@ test('cleaning up all offers what is disposable by kind, all checked, and shows 
   const total = page.row('Total');
   assert.equal(button(total).textContent, 'Cancel');
   assert.equal(button(page.row('Worktrees')).disabled, true, 'one deletion at a time');
+  const progress = () => total.querySelector('[role="progressbar"]').getAttribute('aria-valuenow');
+  assert.equal(progress(), null, 'no share while it only reads');
   await page.tell(() => core.step({ done: 1, freedBytes: 3 * GB }));
-  assert.equal(total.querySelector('[role="progressbar"]').getAttribute('aria-valuenow'), '50');
+  assert.equal(progress(), '50');
 
   await page.click(button(total));
   assert.equal(core.calls.at(-1)[0], 'storage/cancelStorageClean');
@@ -139,6 +141,17 @@ test('cleaning up all offers what is disposable by kind, all checked, and shows 
   );
   await page.click(retryOf(total));
   assert.deepEqual(cleaned(core).at(-1), ['t1'], 'what changed is chosen anew from the list');
+});
+
+test('only the first measurement turns: later ones leave the known figures as they stand', async (t) => {
+  const core = fakeStorageCore(disk());
+  core.measure(true);
+  const page = await open(t, core);
+  const turning = () => page.window.document.querySelectorAll('.storage-working > *').length;
+  assert.equal(turning(), 8);
+  await page.tell(() => core.measure(false));
+  await page.tell(() => core.measure(true));
+  assert.equal(turning(), 0);
 });
 
 test('a kind lists its largest first, disposable ones checked; what is in use says why and stays', async (t) => {

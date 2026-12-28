@@ -337,12 +337,13 @@ impl House {
     pub async fn preview(&self, ids: &[String]) -> Result<StorageCleanPreview, CoreError> {
         let chosen = chosen(ids)?;
         let (view, around) = (self.view(), self.lock().around.clone());
+        let refs = around.refs.as_ref().filter(|refs| refs.is_whole());
         let (mut preview, mut shown) = (StorageCleanPreview { count: 0, bytes: 0, conversations: None, losses: Vec::new() }, HashSet::new());
         let picked: Vec<&(StorageItem, String)> = view.items.iter().filter(|(item, _)| item.in_use.is_none() && chosen.contains(item.id.as_str())).collect();
         for (item, subject) in &picked {
             preview.count += 1;
             preview.bytes += item.bytes;
-            if let Some(refs) = &around.refs {
+            if let Some(refs) = refs {
                 match item.kind {
                     StorageKind::Media => shown.extend(refs.asset_holders(subject)),
                     StorageKind::Attachments => shown.extend(refs.attachment_holders(subject)),
@@ -350,7 +351,7 @@ impl House {
                 }
             }
         }
-        preview.conversations = around.refs.is_some().then(|| around.count(shown.into_iter()));
+        preview.conversations = refs.map(|_| around.count(shown.into_iter()));
         let at_stake = |item: &StorageItem| item.detail.uncommitted.unwrap_or(0) > 0 || item.detail.unmerged.unwrap_or(0) > 0;
         let working: Vec<(&StorageItem, &str)> =
             picked.into_iter().filter(|(item, _)| at_stake(item)).map(|(item, subject)| (item, subject.as_str())).collect();
@@ -389,11 +390,16 @@ impl House {
         }
         let house = self.clone();
         self.parts.work.spawn("storage-survey", async move {
-            house.survey(&stop).await;
+            // Left where it stands: a long read or git at one of the worktrees would keep the deletion that stopped it waiting.
+            let is_whole = tokio::select! {
+                biased;
+                () = stop.cancelled() => false,
+                () = house.survey(&stop) => !stop.is_cancelled(),
+            };
             {
                 let mut state = house.lock();
                 state.survey = None;
-                if !stop.is_cancelled() {
+                if is_whole {
                     state.surveyed = Some(Instant::now());
                 }
             }
@@ -455,7 +461,7 @@ impl House {
     /// Reads the logs that changed, of the conversations `only` or else all; whether any did.
     async fn read_logs(&self, logs: &mut Option<Logs>, only: Option<Vec<String>>, stop: &CancellationToken) -> Option<bool> {
         let all = only.is_none();
-        let read = logs.get_or_insert_default();
+        let read = logs.get_or_insert_with(Logs::unread);
         let changed = read.refresh(self.parts.lane, &self.parts.data, only, stop).await?;
         if changed && all {
             let (file, read) = (self.refs_file(), read.clone());
@@ -698,7 +704,12 @@ impl House {
     }
 
     async fn each(&self, logs: &mut Option<Logs>, items: &[Chosen], cancel: &CancellationToken) -> StorageCleanState {
-        self.prepare(logs, items.iter(), cancel).await;
+        // Nothing has gone yet: a cancel ends the run at once.
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return StorageCleanState::Cancelled,
+            () = self.prepare(logs, items.iter(), cancel) => {}
+        }
         for (at, item) in items.iter().enumerate() {
             if cancel.is_cancelled() {
                 break;

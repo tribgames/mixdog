@@ -36,10 +36,10 @@ struct Log {
 }
 
 /// By the log file's path below the data folder.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Logs {
     logs: BTreeMap<String, Log>,
-    /// The files and folders the last reading could not read.
+    /// The files and folders the last reading could not read or did not come to.
     unread: BTreeSet<String>,
 }
 
@@ -183,6 +183,11 @@ fn session_of(path: &str) -> Option<&str> {
 }
 
 impl Logs {
+    /// Before the first reading.
+    pub fn unread() -> Self {
+        Self { logs: BTreeMap::new(), unread: BTreeSet::from(["sessions".to_owned()]) }
+    }
+
     pub fn load(lane: &InLane<MaintenanceIo>, file: &Path) -> Option<Self> {
         let stored: Stored = serde_json::from_slice(&mixdog_fsio::read(lane, file).ok()?).ok()?;
         if stored.version != VERSION {
@@ -247,6 +252,8 @@ impl Logs {
             .map(|(path, (len, modified))| (path, len, modified))
             .collect();
         let changed = !due.is_empty() || self.logs.len() != before;
+        // Whoever stops this leaves told what was not come to: who names something is not known for certain until it is read.
+        self.unread.extend(due.iter().map(|(path, ..)| path.clone()));
         while !due.is_empty() {
             let (folder, halt) = (data.to_path_buf(), stop.clone());
             let read = super::on_lane(lane, stop, move |lane| {
@@ -260,12 +267,10 @@ impl Logs {
             });
             let (left, read) = read.await?;
             due = left;
-            for (path, log) in read {
-                match log {
-                    Some(log) => drop(self.logs.insert(path, log)),
-                    // It is due again the next time.
-                    None => drop(self.unread.insert(path)),
-                }
+            // One that could not be read is due again the next time.
+            for (path, log) in read.into_iter().filter_map(|(path, log)| Some((path, log?))) {
+                self.unread.remove(&path);
+                self.logs.insert(path, log);
             }
         }
         (!stop.is_cancelled()).then_some(changed || self.unread != unread_before)

@@ -32,6 +32,7 @@ export function fakeStorageCore(items = []) {
   };
   let run;
   let measuring = false;
+  let measuredAt;
   const bytesOf = (list) => list.reduce((sum, { bytes }) => sum + bytes, 0);
   const summary = () => {
     const all = [...held.values()];
@@ -45,6 +46,7 @@ export function fakeStorageCore(items = []) {
       safeBytes: bytesOf(safe),
       safeCount: safe.length,
       measuring,
+      ...(measuredAt === undefined ? {} : { measuredAt }),
       ...(run ? { clean: run } : {}),
     };
   };
@@ -129,6 +131,7 @@ export function fakeStorageCore(items = []) {
       step(change);
     },
     measure(now) {
+      if (measuring && !now) measuredAt = 1_700_000_000_000;
       measuring = now;
       tell('storage/summary/updated', { summary: summary() });
     },

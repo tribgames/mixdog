@@ -564,7 +564,7 @@ impl Keeper for Media {
             let file = path.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned());
             found.name = if prompt.is_empty() { file.unwrap_or_default() } else { prompt.chars().take(NAME_CHARS).collect() };
             found.detail = StorageItemDetail {
-                conversations: around.refs.as_ref().map(|refs| around.count(refs.asset_holders(id))),
+                conversations: around.refs.as_ref().filter(|refs| refs.is_whole()).map(|refs| around.count(refs.asset_holders(id))),
                 last_used_at: entry["createdAt"].as_i64(),
                 ..StorageItemDetail::default()
             };
@@ -652,7 +652,7 @@ impl Keeper for Attachments {
             found.detail = StorageItemDetail {
                 owner: last.map(|session| session.owner()),
                 owner_title: last.and_then(|session| around.title(&session.id)),
-                conversations: around.refs.as_ref().map(|_| count(holders.len())),
+                conversations: around.refs.as_ref().filter(|refs| refs.is_whole()).map(|_| count(holders.len())),
                 last_used_at: last.map(|session| session.activity).max(copies.files.iter().map(|(.., changed)| millis(*changed)).max()),
                 ..StorageItemDetail::default()
             };

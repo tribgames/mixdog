@@ -37,6 +37,8 @@ struct World {
     in_use: Mutex<HashSet<String>>,
     /// The next delete tells that it is there and waits.
     held: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    /// The next question which conversations there are tells that it is there and gets no answer.
+    unanswered: Mutex<Option<oneshot::Sender<()>>>,
     deleted: Mutex<Vec<String>>,
     worktrees: Mutex<Vec<Value>>,
     /// Each worktree deleted, with the stamp of the work that was agreed to.
@@ -110,6 +112,11 @@ impl Conversations for World {
         lock(&self.in_use).iter().cloned().collect()
     }
     async fn sessions(&self) -> Result<Vec<Session>, String> {
+        let unanswered = lock(&self.unanswered).take();
+        if let Some(arrived) = unanswered {
+            arrived.send(()).unwrap();
+            std::future::pending::<()>().await;
+        }
         Ok(lock(&self.sessions).clone())
     }
     fn held(&self) -> Vec<String> {
@@ -536,6 +543,34 @@ async fn a_run_is_cancelled_midway_and_never_doubled() {
     assert!(!house.cancel(&run.run_id), "nothing is at work any more");
 }
 
+/// A run does not wait for the measurement it stops, nor a cancel for what the run reads before the first item goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reading_under_way_holds_up_neither_a_run_nor_its_cancel() {
+    let rig = Rig::new();
+    rig.conversation("sess_a", &[]);
+    let house = rig.measured().await;
+    let items = listed(&house, StorageKind::Conversations).await;
+    let stuck = || {
+        let (arrived, there) = oneshot::channel();
+        *lock(&rig.world.unanswered) = Some(arrived);
+        mixdog_rt::time::timeout(Duration::from_secs(30), there)
+    };
+    let there = stuck();
+    house.lock().surveyed = None;
+    house.refresh();
+    there.await.unwrap().unwrap();
+
+    let there = stuck();
+    let run = house.choose(vec![items[0].id.clone()], None, Vec::new()).unwrap().run;
+    there.await.expect("the run began").unwrap();
+    assert!(house.cancel(&run.run_id));
+    let run = ended(&house).await;
+    assert_eq!((run.state, run.done), (StorageCleanState::Cancelled, 0));
+    assert!(lock(&rig.world.deleted).is_empty());
+    until("measured after all", || house.lock().surveyed.is_some()).await;
+    assert_eq!(cleaned(&house, &items).await.state, StorageCleanState::Completed);
+}
+
 /// What a link in a scratch folder leads to is neither counted nor deleted, and a folder something was written to since it was
 /// listed stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -566,6 +601,8 @@ async fn a_link_is_not_followed_and_a_changed_folder_stays() {
 async fn what_a_session_not_stored_yet_holds_is_no_orphans() {
     let rig = Rig::new();
     write(&rig.data.join("tool-results/sess_new/1.txt"), 100);
+    // An empty folder is nothing to choose either.
+    std::fs::create_dir(rig.data.join("tool-results/sess_left")).unwrap();
     rig.agent_work(1, Some("sess_new"));
     let shown = async |house: &House| {
         let mut shown = Vec::new();

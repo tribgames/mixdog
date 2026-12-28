@@ -142,7 +142,8 @@ function StorageRow({
       <div className="settings-row-control">
         {active && (
           <SlotProgress
-            percent={active.total ? Math.round((active.done / active.total) * 100) : null}
+            // What it reads before the first item goes has no share of the whole.
+            percent={active.done ? Math.round((active.done / active.total) * 100) : null}
             label={t('Cleaning up…')}
           />
         )}
@@ -182,7 +183,13 @@ function StorageRows({
   const shownAt: StoragePlace = shownRun?.kind ?? 'all';
   const rowOf = (place: StoragePlace, measuring: boolean) => ({
     place,
-    working: asked?.place === place && !asked.open ? t('Loading…') : measuring ? t('Measuring…') : '',
+    // A figure of an earlier measurement stands while it is taken anew.
+    working:
+      asked?.place === place && !asked.open
+        ? t('Loading…')
+        : measuring && summary.measuredAt == null
+          ? t('Measuring…')
+          : '',
     shown: shownAt === place ? shownRun : null,
     left: left && left.runId === shownRun?.runId ? left.count : 0,
     running,
@@ -216,6 +223,8 @@ function StorageRows({
       </Group>
       {asked && (
         <StorageCleanDialog
+          // Another row pressed before the first list is there asks for its own.
+          key={asked.place}
           place={asked.place}
           measured={!summary.measuring}
           onReady={() => setAsked((held) => held && { ...held, open: true })}

@@ -53,7 +53,8 @@ const RETRY_EVERY: Duration = Duration::from_secs(60);
 /// How often a sub-agent whose parent has not read its report yet is.
 const PARENT_EVERY: Duration = Duration::from_secs(5 * 60);
 const TEMPS_EVERY: Duration = Duration::from_secs(60 * 60);
-/// A pass reads the transcript of every session that has results.
+/// A pass reads the transcript of every session that has results: starts of the app do not bring it forward
+/// ([`TempSweeper::results_mark`]).
 const RESULTS_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Copy)]
@@ -360,7 +361,6 @@ impl TempSweeper {
     /// along with them, all first once the start has settled.
     pub async fn run(self: Arc<Self>, _started: crate::startup::Started, stop: CancellationToken) {
         let mut temps_due = tokio::time::Instant::now() + crate::session_sweep::CLEANUP_INTERVAL;
-        let mut results_due = temps_due;
         let mut tick = mixdog_rt::time::interval_at(tokio::time::Instant::now() + RETRY_EVERY, RETRY_EVERY);
         tick.set_missed_tick_behavior(mixdog_rt::time::MissedTickBehavior::Delay);
         loop {
@@ -374,12 +374,8 @@ impl TempSweeper {
             {
                 let _one = self.sweeping.lock().await;
                 if now >= temps_due {
-                    let results = now >= results_due && self.migration_ready.load(Ordering::Acquire);
-                    self.sweep(results, &pass).await;
+                    self.sweep_standing(&pass).await;
                     temps_due = now + TEMPS_EVERY;
-                    if results {
-                        results_due = now + RESULTS_EVERY;
-                    }
                 } else {
                     self.sweep_owed(&pass).await;
                 }
@@ -389,6 +385,37 @@ impl TempSweeper {
                 tracing::info!(bytes, "temporary files of sessions were removed");
             }
         }
+    }
+
+    /// Every TEMP, and the results where a day went by since they were swept.
+    async fn sweep_standing(&self, pass: &Pass) {
+        let results = self.results_due(pass).await;
+        if self.sweep(results, pass).await {
+            let (mark, now, ownership) = (self.results_mark(), mixdog_rt::time::epoch_ms(pass.now).to_string(), self.ownership.clone());
+            let marked = on_lane(self.lane, &pass.cancel, move |lane| {
+                if ownership.revalidate().is_err() {
+                    return Ok(());
+                }
+                mark.parent().map_or(Ok(()), |folder| mixdog_statefile::create_dir_all(lane, folder))?;
+                mixdog_statefile::write_file(lane, &mark, now.as_bytes(), &mixdog_statefile::Opts::default()).map(drop).map_err(std::io::Error::other)
+            });
+            if let Ok(Err(error)) = marked.await {
+                tracing::warn!(%error, "when the tool results were swept was not kept");
+            }
+        }
+    }
+
+    /// When the results were last swept, in epoch ms.
+    fn results_mark(&self) -> PathBuf {
+        self.data_dir.join("storage").join("results-swept")
+    }
+
+    async fn results_due(&self, pass: &Pass) -> bool {
+        let mark = self.results_mark();
+        let read = on_lane(self.lane, &pass.cancel, move |lane| mixdog_fsio::read_to_string(lane, &mark).ok()).await.ok().flatten();
+        let swept = read.and_then(|at| Some(SystemTime::UNIX_EPOCH + Duration::from_millis(at.trim().parse().ok()?)));
+        // A clock that was set back does not put it off.
+        swept.is_none_or(|at| pass.now.duration_since(at).map_or(true, |since| since >= RESULTS_EVERY))
     }
 
     /// Frees what the sweeps would, now. The bytes freed, what was freed before `cancel` fired included.
@@ -417,15 +444,17 @@ impl TempSweeper {
         }
     }
 
-    /// Sweeps every TEMP, and the results first when `results`, by one reading of the sessions.
-    async fn sweep(&self, results: bool, pass: &Pass) {
+    /// Sweeps every TEMP, and the results first when `results`, by one reading of the sessions. Whether all results were judged.
+    async fn sweep(&self, results: bool, pass: &Pass) -> bool {
         let folders = if results { self.result_folders(pass).await } else { None };
-        let Ok(ids) = self.sessions.known_ids().await else { return };
+        let Ok(ids) = self.sessions.known_ids().await else { return false };
         // What no session has a name for goes by this reading, so it is the results that are judged right after it.
-        if let Some(folders) = folders {
-            self.sweep_results(folders, &ids, pass).await;
-        }
+        let judged = match folders {
+            Some(folders) => self.sweep_results(folders, &ids, pass).await,
+            None => false,
+        };
         self.sweep_temps(ids, pass).await;
+        judged
     }
 
     async fn sweep_temps(&self, ids: Vec<String>, pass: &Pass) {
@@ -547,15 +576,16 @@ impl TempSweeper {
         on_lane(self.lane, &pass.cancel, move |lane| results(lane, &data)).await.ok()
     }
 
-    /// `ids` were asked for after `folders` were listed.
-    async fn sweep_results(&self, folders: Vec<(String, Vec<(PathBuf, u64)>)>, ids: &[String], pass: &Pass) {
+    /// `ids` were asked for after `folders` were listed. The folder of a session that is gone goes with the last of its results.
+    /// `false` when it stopped before the last of them.
+    async fn sweep_results(&self, folders: Vec<(String, Vec<(PathBuf, u64)>)>, ids: &[String], pass: &Pass) -> bool {
         let mut owners: HashMap<String, Vec<&str>> = HashMap::new();
         for id in ids {
             owners.entry(segment_key(&safe_segment(id))).or_default().push(id);
         }
         for (segment, files) in folders {
             if pass.cancel.is_cancelled() || self.ownership.revalidate().is_err() {
-                return;
+                return false;
             }
             let (own, listed) = match owners.get(&segment_key(&segment)).map(Vec::as_slice) {
                 None => (segment.as_str(), false),
@@ -563,16 +593,21 @@ impl TempSweeper {
                 // Whose they are is not certain.
                 Some(_) => continue,
             };
-            let candidates = files.iter().map(|(path, _)| path.clone()).collect();
-            let known = self.sessions.prune_results(own, listed, candidates, &pass.cancel).await;
+            let candidates: Vec<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
+            let known = candidates.is_empty() || self.sessions.prune_results(own, listed, candidates, &pass.cancel).await;
+            let (data, folder) = (self.data_dir.clone(), self.data_dir.join("tool-results").join(&segment));
             let gone = move |lane: &InLane<MaintenanceIo>| -> u64 {
+                if !listed {
+                    remove_if_empty(lane, &data, &folder);
+                }
                 files.iter().filter(|(path, _)| matches!(mixdog_fsio::exists(lane, path), Ok(false))).map(|(_, bytes)| *bytes).sum()
             };
             pass.freed.fetch_add(on_lane(self.lane, &CancellationToken::new(), gone).await.unwrap_or(0), Ordering::Relaxed);
             if !known {
-                return;
+                return false;
             }
         }
+        true
     }
 }
 
@@ -731,6 +766,14 @@ fn remove_taken_out(lane: &InLane<MaintenanceIo>, data: &Path, temp: &CommandTem
     remove_folder(lane, data, &temp.taken_out(), last, &pass.cancel, &pass.freed);
 }
 
+/// Removes `dir`, a folder under `data` nobody uses, unless something is in it.
+pub(crate) fn remove_if_empty(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path) {
+    let last = Last { unused: true, unchanged: true, allowed: true };
+    if mixdog_statefile::last_check(lane, &mixdog_statefile::kind_root(data, dir), dir, last).is_ok() {
+        let _ = mixdog_fsio::remove_dir(lane, dir);
+    }
+}
+
 /// Removes `dir`, a folder under `data`, and all it holds, if `last` and [`mixdog_statefile::last_check`] let it go; whether it
 /// is gone. A link, `dir` itself included, is removed and what it leads to left alone; nothing is removed where something is
 /// mounted below it. What cannot be removed is passed over and the rest goes.
@@ -810,9 +853,7 @@ fn results(lane: &InLane<MaintenanceIo>, data: &Path) -> Vec<(String, Vec<(PathB
         };
         let results = listed.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|extension| extension == "txt"));
         let files: Vec<(PathBuf, u64)> = results.filter_map(|path| size(&path).map(|bytes| (path, bytes))).collect();
-        if !files.is_empty() {
-            found.push((segment, files));
-        }
+        found.push((segment, files));
     }
     found
 }

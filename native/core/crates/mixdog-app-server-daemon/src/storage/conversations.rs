@@ -330,8 +330,8 @@ impl ConversationKeeper {
 
     async fn remove_results(&self, segment: &str, removal: &Removal<'_>) -> Result<(), Refused> {
         let results = self.results(removal.around, removal.cancel).await.and_then(Result::ok).ok_or(StorageRefusal::Unknown)?;
-        let root = self.data.join("tool-results");
-        let folder = root.join(segment);
+        let data = self.data.clone();
+        let folder = data.join("tool-results").join(segment);
         let Some(Results { held, .. }) = results.into_iter().find(|found| found.segment == segment) else {
             // Gone, or a session owns it again.
             if Self::owned_results(removal.around).contains(&segment_key(segment)) {
@@ -349,12 +349,8 @@ impl ConversationKeeper {
         }
         let whole = CancellationToken::new();
         let left = on_lane(self.lane, &whole, move |lane| {
-            let left = !files.iter().all(|path| is_gone(lane, path));
-            let last = mixdog_statefile::Last { unused: true, unchanged: !left, allowed: true };
-            if mixdog_statefile::last_check(lane, &root, &folder, last).is_ok() {
-                let _ = mixdog_fsio::remove_dir(lane, &folder);
-            }
-            left
+            crate::temp_sweep::remove_if_empty(lane, &data, &folder);
+            !files.iter().all(|path| is_gone(lane, path))
         });
         if left.await.unwrap_or(true) { Err(StorageRefusal::Needed.into()) } else { Ok(()) }
     }
@@ -403,6 +399,10 @@ impl Keeper for ConversationKeeper {
             }
         };
         for Results { segment, held } in results {
+            // An empty folder takes no room, and the sweep of the results takes it away.
+            if held.as_ref().is_some_and(|(_, names)| names.is_empty()) {
+                continue;
+            }
             let unread = held.is_none();
             let mut one = Found::new(format!("{RESULTS}{segment}"), held.map_or_else(String::new, |(_, stamp)| stamp));
             one.detail.owner = Some(StorageOwner::Orphan);
