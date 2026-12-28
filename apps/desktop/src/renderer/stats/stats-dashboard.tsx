@@ -129,6 +129,7 @@ function FactTile({
   figure,
   none,
   model,
+  effort,
   onPress,
 }: {
   label: string;
@@ -137,6 +138,8 @@ function FactTile({
   /** Why there is none, where it is known that there is none. */
   none?: string;
   model?: string;
+  /** The one the figure is of, where it is of one alone. */
+  effort?: string;
   onPress(): void;
 }) {
   const over = useContext(DayOverContext);
@@ -153,6 +156,11 @@ function FactTile({
       {model && (
         <b>
           <Word>{statsModelName(model)}</Word>
+          {effort && (
+            <small>
+              <Word>{modelEffort(effort)}</Word>
+            </small>
+          )}
         </b>
       )}
     </Tile>
@@ -356,6 +364,7 @@ export function DashboardPage({
         tip={facts[key].tip}
         figure={value === undefined ? undefined : facts[key].say(value)}
         model={row?.model}
+        effort={row?.effort}
         onPress={() => onDiscipline(key, agent)}
       />
     );

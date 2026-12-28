@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { sharedFigures } from '../test-support/shared-stats-fixture.mjs';
-import { byLead, picksOf, readStatsFigures, sharesOf, speedsOf, valuesOf } from './stats-figures.ts';
+import { byLead, effortLines, picksOf, readStatsFigures, sharesOf, speedsOf, valuesOf } from './stats-figures.ts';
 
 const read = (over) => readStatsFigures(sharedFigures(7, over));
 
@@ -56,7 +56,7 @@ test('what does not fit is left out, and what is not known has no figure', () =>
   const { sweet, plans, mix, value, extensions } = plain(figures);
   assert.deepEqual(plain(figures.share.get('lead')), [row]);
   assert.deepEqual(plain(figures.share.get('all')), [{ ...row, course: [null, null, null, null, 1, null, null] }]);
-  assert.deepEqual(plain(figures.speed.get('all')), [{ model: 'a', maker: '', taskLimit: 0 }]);
+  assert.deepEqual(plain(figures.speed.get('all')), [{ model: 'a', maker: '', taskLimit: 0, efforts: [] }]);
   assert.deepEqual(sweet, [
     { model: 'a', maker: '', efforts: [] },
     { model: 'b', maker: '', sweet: null, efforts: [{ effort: 'low', kept: 80 }] },
@@ -86,7 +86,7 @@ test('an amount beyond what it can be is not known', () => {
       },
       extensions: [{ id: 'git', on: wrong, used: 1, rank: 1 }],
     });
-    assert.deepEqual(plain(speed.get('all')), [{ model: 'a', maker: '' }], `${wrong}`);
+    assert.deepEqual(plain(speed.get('all')), [{ model: 'a', maker: '', efforts: [] }], `${wrong}`);
     assert.deepEqual(plain(sweet[0].efforts), [{ effort: 'low', kept: 80 }], `${wrong}`);
     assert.deepEqual(
       value.map(({ provider, course }) => [provider, course.at(-2)]),
@@ -97,6 +97,47 @@ test('an amount beyond what it can be is not known', () => {
     if (Math.abs(wrong) > 1e-9) assert.equal(share.get('all')[0].move, undefined);
     assert.deepEqual(extensions, [], `${wrong}`);
   }
+});
+
+test('a model stands at the effort that is best in the column, with the figures and the line of that one', () => {
+  const row = (model, kept, ...efforts) => ({ model, maker: 'openai', effort: 'high', kept, taskMs: 9000, efforts });
+  const figures = read({
+    speed: {
+      all: [
+        row('a', 80, { effort: 'low', kept: 70, taskMs: 1000 }, { effort: 'high', kept: 90, taskMs: 5000 }),
+        row('b', 85),
+        row('c', 60, { effort: 'low', taskMs: 2000 }),
+      ],
+    },
+    trend: [
+      {
+        model: 'a',
+        kept: [80],
+        efforts: ['low', 'high'].map((effort, at) => ({ effort, kept: [null, 99 - at, 70 + at * 20, null] })),
+      },
+      { model: 'b', kept: [85], tokS: [7] },
+    ],
+  });
+  const told = (key, turned = false) =>
+    speedsOf(figures, 'all', { key, turned }).map((one) => [one.model, one.effort, one.kept, one.taskMs]);
+  assert.deepEqual(told('kept'), [
+    ['a', 'high', 90, 5000],
+    ['b', undefined, 85, 9000],
+    ['c', undefined, 60, 9000],
+  ]);
+  assert.deepEqual(told('taskMs', true), [
+    ['b', undefined, 85, 9000],
+    ['c', 'low', undefined, 2000],
+    ['a', 'low', 70, 1000],
+  ]);
+  const [a, b] = figures.trend;
+  const lines = (one, most) =>
+    effortLines(one, 'kept', most).map(({ effort, days }) => [effort, days.at(-1).value, days.length]);
+  assert.deepEqual(lines(a, 7), [
+    ['high', 90, 2],
+    ['low', 70, 2],
+  ]);
+  assert.deepEqual([lines(a, 1)[0][2], lines(a, 0), lines(b, 7)], [1, [[undefined, 80, 1]], [[undefined, 85, 1]]]);
 });
 
 test('a plan has the published figure of each day, and a change where its new level is reached', () => {

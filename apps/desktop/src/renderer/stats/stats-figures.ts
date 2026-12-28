@@ -24,7 +24,7 @@ export interface ShareRow extends ModelRow {
   move?: Move;
   course?: Array<number | null>;
 }
-export interface SpeedRow extends ModelRow {
+interface SpeedFigures {
   /** Of the lines written, those still in git 24 hours after each was, %. */
   kept?: number;
   taskTokens?: number;
@@ -33,16 +33,24 @@ export interface SpeedRow extends ModelRow {
   taskMs?: number;
   tokS?: number;
 }
+export interface SpeedRow extends ModelRow, SpeedFigures {
+  /** The same of each effort by itself, the lowest first. */
+  efforts: Array<SpeedFigures & { effort: string }>;
+}
 /** A language, and how much of the code written in it is kept, best model first. */
 interface LanguageRows {
   lang: string;
   rows: Array<{ model: string; maker: string; kept: number }>;
 }
 /** The medians of a model's tasks as Lead, day by day; `kept` is about the lines whose 24 hours ended that day. */
-interface TrendRow extends ModelRow {
+interface TrendCourses {
   kept?: Array<number | null>;
   taskMs?: Array<number | null>;
   tokS?: Array<number | null>;
+}
+interface TrendRow extends ModelRow, TrendCourses {
+  /** The same of each effort by itself, the lowest first. */
+  efforts: Array<TrendCourses & { effort: string }>;
 }
 /** An effort of a model: the code kept with it, and what a hundred lines that were kept took. */
 export interface EffortRow {
@@ -180,15 +188,33 @@ function rankedOf<T>(row: RecordValue, own: T): (T & { share: number; rank: numb
 
 const sharesIn = (days: StatsPeriod) => (list: unknown) =>
   modelsOf<ShareRow>(list, (row, own) => rankedOf(row, { ...own, course: courseOf(row.course, days, portion) }));
+
+/** What is told of each effort of a model by itself. */
+const effortsIn = <T>(value: unknown, read: (row: RecordValue) => T): Array<T & { effort: string }> =>
+  listOf(
+    value,
+    (row) => {
+      const effort = idOf(row.effort);
+      return effort ? { effort, ...read(row) } : null;
+    },
+    ({ effort }) => effort
+  );
+const speedIn = (row: RecordValue): SpeedFigures => ({
+  kept: portion(row.kept),
+  taskTokens: amounts.taskTokens(row.taskTokens),
+  taskLimit: amounts.limit(row.taskLimit),
+  taskMs: amounts.taskMs(row.taskMs),
+  tokS: amounts.tokS(row.tokS),
+});
 const speedsIn = (list: unknown) =>
-  modelsOf<SpeedRow>(list, (row, own) => ({
-    ...own,
-    kept: portion(row.kept),
-    taskTokens: amounts.taskTokens(row.taskTokens),
-    taskLimit: amounts.limit(row.taskLimit),
-    taskMs: amounts.taskMs(row.taskMs),
-    tokS: amounts.tokS(row.tokS),
-  }));
+  modelsOf<SpeedRow>(list, (row, own) => ({ ...own, ...speedIn(row), efforts: effortsIn(row.efforts, speedIn) }));
+const coursesIn =
+  (days: StatsPeriod) =>
+  (row: RecordValue): TrendCourses => ({
+    kept: courseOf(row.kept, days, portion),
+    taskMs: courseOf(row.taskMs, days, amounts.taskMs),
+    tokS: courseOf(row.tokS, days, amounts.tokS),
+  });
 
 function languageIn(row: RecordValue): LanguageRows | null {
   const lang = idOf(row.lang);
@@ -263,9 +289,8 @@ const read = (figures: RecordValue, to: string, days: StatsPeriod): StatsFigures
   languages: listOf(figures.languages, languageIn, ({ lang }) => lang),
   trend: modelsOf<TrendRow>(figures.trend, (row, own) => ({
     ...own,
-    kept: courseOf(row.kept, days, portion),
-    taskMs: courseOf(row.taskMs, days, amounts.taskMs),
-    tokS: courseOf(row.tokS, days, amounts.tokS),
+    ...coursesIn(days)(row),
+    efforts: effortsIn(row.efforts, coursesIn(days)),
   })),
   sweet: modelsOf<SweetRow>(figures.sweet, (row, own) => ({
     ...own,
@@ -361,22 +386,42 @@ export function speedSort(wanted: SpeedSort | null, shown: readonly SpeedFact[])
   return wanted && shown.includes(wanted.key) ? wanted : { key: shown[0] ?? 'kept', turned: false };
 }
 
-/** Best first; a model without the figure stands below, whichever way round. */
+/** Of two figures of a column the better one first. */
+export const betterFirst = (key: SpeedFact) => {
+  const way = SPEED_FACTS.find((fact) => fact.key === key)?.low ? 1 : -1;
+  return (a: number, b: number) => (a - b) * way;
+};
+
+/** With the figures of the effort that is best in a column, and with its name; where no effort of its own has that figure,
+ *  with those of all together. */
+function atItsBest(row: SpeedRow, key: SpeedFact): SpeedRow {
+  const better = betterFirst(key);
+  let best: SpeedRow['efforts'][number] | undefined;
+  for (const one of row.efforts) {
+    const [value, most] = [one[key], best?.[key]];
+    if (value !== undefined && (most === undefined || better(value, most) < 0)) best = one;
+  }
+  return { ...row, effort: undefined, ...best };
+}
+
+/** Each model at its best effort, the best first; one without the figure stands below, whichever way round. */
 export function speedsOf(
   figures: StatsFigures,
   agent: string,
   { key, turned }: SpeedSort,
   filter?: ModelFilter
 ): SpeedRow[] {
-  const all = figures.speed.get(agent) ?? [];
-  const way = (SPEED_FACTS.find((fact) => fact.key === key)?.low ? 1 : -1) * (turned ? -1 : 1);
-  return (filter ? all.filter(filter) : [...all]).sort((a, b) => {
-    const [one, other] = [a[key], b[key]];
-    if (one === undefined || other === undefined) {
-      if (one !== other) return one === undefined ? 1 : -1;
-    } else if (one !== other) return (one - other) * way;
-    return a.model.localeCompare(b.model, 'en');
-  });
+  const all = (figures.speed.get(agent) ?? []).filter(filter ?? (() => true));
+  const better = betterFirst(key);
+  return all
+    .map((row) => atItsBest(row, key))
+    .sort((a, b) => {
+      const [one, other] = [a[key], b[key]];
+      if (one === undefined || other === undefined) {
+        if (one !== other) return one === undefined ? 1 : -1;
+      } else if (one !== other) return turned ? better(other, one) : better(one, other);
+      return a.model.localeCompare(b.model, 'en');
+    });
 }
 
 export type AddonKind = 'extensions' | 'connectors';
@@ -536,6 +581,27 @@ function levelsOf(days: readonly CurveDay[]): CurveDay[] {
 /** The days that have a figure. */
 export const daysOf = (course: ReadonlyArray<number | null> = []): CurveDay[] =>
   course.flatMap((value, at) => (value === null ? [] : [{ ago: course.length - 1 - at, value }]));
+
+/** An effort of a model over the days; without a name it is all of them together. */
+export interface EffortLine {
+  effort?: string;
+  /** The oldest first, one at the least. */
+  days: CurveDay[];
+}
+
+/** A model's lines over the last `most` days: one for each effort, the one that is best where it ends first, or where no
+ *  effort of its own has the figure, that of all together. */
+export function effortLines(row: TrendRow, fact: TrendFact, most: number): EffortLine[] {
+  const known = (lines: readonly EffortLine[]) =>
+    lines
+      .map((line) => ({ ...line, days: line.days.filter(({ ago }) => ago <= most) }))
+      .filter(({ days }) => days.length);
+  const better = betterFirst(fact);
+  const efforts = known(row.efforts.map((one) => ({ effort: one.effort, days: daysOf(one[fact]) }))).sort((a, b) =>
+    better(a.days.at(-1)?.value ?? 0, b.days.at(-1)?.value ?? 0)
+  );
+  return efforts.length ? efforts : known([{ days: daysOf(row[fact]) }]);
+}
 
 /** The published figure of a day, if it has one. */
 export const figureOn = (days: readonly CurveDay[], ago: number) => days.find((day) => day.ago === ago)?.value;

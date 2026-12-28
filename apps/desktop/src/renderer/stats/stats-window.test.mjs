@@ -129,9 +129,21 @@ const odd = (period) => {
       lead: { rows: [...none, { ...model, ...zero }] },
       worker: 7,
     },
-    speed: { all: [...none, { ...model, kept: null, taskMs: 0, tokS: 'x' }], lead: [{ ...model, taskMs: 0 }] },
+    speed: {
+      all: [
+        ...none,
+        { ...model, kept: null, taskMs: 0, tokS: 'x', efforts: [...none, { effort: 'constructor', kept: 0 }] },
+      ],
+      lead: [{ ...model, taskMs: 0, efforts: 7 }],
+    },
     languages: [...none, { lang: 'constructor', rows: [...none, { ...model, kept: 0 }] }, { lang: 'go' }],
-    trend: [...none, { ...model, kept: course, taskMs: course, tokS: course }],
+    trend: [
+      ...none,
+      {
+        ...{ ...model, kept: course, taskMs: course, tokS: course },
+        efforts: [...none, ...['constructor', 'low'].map((effort) => ({ effort, kept: course, taskMs: [0] }))],
+      },
+    ],
     sweet: [...none, { ...model, sweet: 9 }, { model: 'x', sweet: 'low', efforts: [{ effort: 'low', kept: 0 }, 4] }],
     plans: {
       rows: [

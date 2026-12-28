@@ -11,8 +11,9 @@ import { PlanFlow, Rod, Spark } from './stats-charts';
 import {
   type AddonKind,
   addonsOf,
+  betterFirst,
   byLead,
-  daysOf,
+  effortLines,
   hasDays,
   type ModelFilter,
   picksOf,
@@ -48,7 +49,7 @@ import {
   Word,
 } from './stats-parts';
 import type { StatsApi, StatsRoutes } from './stats-routes';
-import { MOST_LINES, TrendCards } from './stats-trend';
+import { MOST_MODELS, TrendCards } from './stats-trend';
 import { uiNumber } from '../ui-format';
 
 /** What every page is drawn from. */
@@ -120,11 +121,19 @@ export function PicksPage({ view }: { view: StatsView }) {
   );
 }
 
-/** Without the effort most run the model with: the figures beside it are of all its efforts together. */
-const ModelCell = ({ row, opens }: { row: { model: string; maker: string }; opens?: boolean }) => (
+/** `effort`: only where the figures beside it are of that one, not of all its efforts together. */
+const ModelCell = ({
+  row,
+  effort,
+  opens,
+}: {
+  row: { model: string; maker: string };
+  effort?: string;
+  opens?: boolean;
+}) => (
   <Cell className="pubstats-who">
     <ModelMark maker={row.maker} model={row.model} />
-    <ModelName model={row.model} opens={opens} />
+    <ModelName model={row.model} effort={effort} opens={opens} />
   </Cell>
 );
 
@@ -230,11 +239,10 @@ function speedFigure(
   );
 }
 
-const SPEED_WIDE: Record<'full' | 'slim' | 'tight' | 'phone', Record<SpeedFact, number>> = {
-  full: { kept: 96, taskLimit: 88, taskMs: 92, taskTokens: 92, tokS: 64 },
-  slim: { kept: 88, taskLimit: 78, taskMs: 82, taskTokens: 80, tokS: 54 },
-  tight: { kept: 48, taskLimit: 48, taskMs: 66, taskTokens: 48, tokS: 33 },
-  phone: { kept: 48, taskLimit: 48, taskMs: 66, taskTokens: 50, tokS: 44 },
+const SPEED_WIDE: Record<'full' | 'tight' | 'phone', Record<SpeedFact, number>> = {
+  full: { kept: 88, taskLimit: 78, taskMs: 82, taskTokens: 80, tokS: 54 },
+  tight: { kept: 48, taskLimit: 52, taskMs: 66, taskTokens: 48, tokS: 33 },
+  phone: { kept: 48, taskLimit: 56, taskMs: 66, taskTokens: 50, tokS: 44 },
 };
 
 export function SpeedPage({
@@ -254,7 +262,7 @@ export function SpeedPage({
 
 function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): void }) {
   const { figures, filter, agent, sort: wanted, onSort } = view;
-  const { phone, tight, slim } = useStatsLayout();
+  const { phone, tight } = useStatsLayout();
   // Words of two take two lines where the columns are slim, and in the languages whose words are long.
   const folded = tight || uiFormatLocale() !== 'ko';
   const rows = (figures.speed.get(agent) ?? []).filter(filter ?? (() => true));
@@ -275,13 +283,13 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
   );
   const leads = new Set((figures.speed.get('lead') ?? []).map(({ model }) => model));
   const words = speedFacts();
-  const wide = SPEED_WIDE[phone ? 'phone' : tight ? 'tight' : slim ? 'slim' : 'full'];
+  const wide = SPEED_WIDE[phone ? 'phone' : tight ? 'tight' : 'full'];
   const cols = shown.map(({ key }) => `${wide[key]}px`).join(' ');
   return (
     <div className="pubstats-page pubstats-speed" data-folded={folded ? '' : undefined}>
       <StatsList
         label={t('Model performance')}
-        cols={`${phone ? '' : tight ? '40px ' : '64px '}minmax(0,1fr) ${cols}`}
+        cols={`${phone ? '' : tight ? '28px ' : '48px '}minmax(0,1fr) ${cols}`}
         heads={
           <>
             {!phone && <Head>{t('Rank')}</Head>}
@@ -322,7 +330,7 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
             row && (
               <>
                 {!phone && <Cell>{rank ? <Rank rank={rank} /> : <span className="pubstats-none">—</span>}</Cell>}
-                <ModelCell row={row} opens={leads.has(row.model)} />
+                <ModelCell row={row} effort={row.effort} opens={leads.has(row.model)} />
                 {shown.map(({ key }) => (
                   <Cell key={key} className={key === sort.key ? 'pubstats-end pubstats-big' : 'pubstats-end'}>
                     {speedFigure(row, key, words[key])}
@@ -395,7 +403,7 @@ function LanguagePage({ view, lang }: { view: StatsView; lang: string }) {
   );
 }
 
-/** 성능 추이: one figure of the most used Lead models over the days; the one that was pressed comes first. */
+/** 성능 추이: one figure of the most used Lead models over the days, the best first; the one that was pressed comes before. */
 export function SpeedTrendPage({
   view,
   days,
@@ -412,25 +420,31 @@ export function SpeedTrendPage({
   if (!figures.trend.some((row) => hasDays(row[fact]))) return collecting();
   const rows = figures.trend.filter(filter ?? (() => true)).sort(byLead(figures));
   if (!rows.length) return nothing(view);
-  const lines = rows
-    .map(({ model, maker, [fact]: course }) => ({
-      id: model,
-      name: statsModelName(model),
-      maker,
-      days: daysOf(course).filter(({ ago }) => ago <= days),
+  const better = betterFirst(fact);
+  const models = rows
+    .map((row) => ({
+      id: row.model,
+      name: statsModelName(row.model),
+      maker: row.maker,
+      lines: effortLines(row, fact, days),
     }))
-    .filter((line) => line.days.length)
-    .slice(0, MOST_LINES)
-    .map((line, index) => ({ ...line, ink: `var(--stats-line-${index + 1})` }))
+    .flatMap((model) => {
+      const best = model.lines[0]?.days.at(-1)?.value;
+      return best === undefined ? [] : [{ ...model, best }];
+    })
+    .slice(0, MOST_MODELS)
+    .map((model, index) => ({ ...model, ink: `var(--stats-line-${index + 1})` }))
+    .sort((a, b) => better(a.best, b.best))
+    .map((model, index, all) => ({ ...model, rank: all.length > 1 ? index + 1 : undefined }))
     .sort((a, b) => Number(b.id === opened) - Number(a.id === opened));
-  if (!lines.length) return <Empty text={t('No data in this period')} />;
+  if (!models.length) return <Empty text={t('No data in this period')} />;
   const { name, say } = speedFacts()[fact];
   return (
     <div className="pubstats-page">
       <TrendCards
         label={name}
         figures={figures}
-        lines={lines}
+        models={models}
         scale={{ kept: { least: 10, most: 100 }, taskMs: { least: 60_000 }, tokS: { least: 20 } }[fact]}
         say={fact === 'kept' ? (value) => whole(Math.round(value)) : say}
         change={(now, was) => (fact === 'kept' ? points(now - was) : byPercent((now / was - 1) * 100))}

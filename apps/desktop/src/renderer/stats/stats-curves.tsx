@@ -75,7 +75,7 @@ export function PointCard({
 
 let pen: CanvasRenderingContext2D | null | undefined;
 /** How wide a 12 px word is drawn. */
-function penned(text: string, weight: number): number {
+export function penned(text: string, weight: number): number {
   if (pen === undefined) pen = document.createElement('canvas').getContext?.('2d') ?? null;
   if (!pen) return text.length * 7;
   pen.font = `${weight} 12px ${getComputedStyle(document.body).fontFamily}`;
