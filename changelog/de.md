@@ -4,6 +4,8 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+## v1.5.10 - 2026-12-28
+
 <!-- release banner
 title: Ihr eigenes Eingabefeld
 text: Zeigen Sie nur die Schaltflächen und Infos an, die Sie am häufigsten brauchen.

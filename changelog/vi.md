@@ -4,6 +4,8 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+## v1.5.10 - 2026-12-28
+
 <!-- release banner
 title: Tùy chỉnh ô nhập
 text: Chỉ hiện những nút và thông tin bạn hay dùng nhất.

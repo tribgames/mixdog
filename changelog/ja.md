@@ -5,6 +5,8 @@
 
 ## Unreleased
 
+## v1.5.10 - 2026-12-28
+
 <!-- release banner
 title: 入力欄を自分好みに
 text: よく使うボタンや情報だけを選んで表示できます。

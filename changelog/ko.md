@@ -5,6 +5,8 @@
 
 ## Unreleased
 
+## v1.5.10 - 2026-12-28
+
 <!-- release banner
 title: 입력창을 내 마음대로
 text: 자주 쓰는 버튼과 정보만 골라 나에게 맞게 꾸밀 수 있어요.

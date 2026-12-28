@@ -5,6 +5,8 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+## v1.5.10 - 2026-12-28
+
 <!-- release banner
 title: Votre zone de saisie sur mesure
 text: Affichez uniquement les boutons et infos que vous utilisez le plus.

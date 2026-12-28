@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+## v1.5.10 - 2026-12-28
+
 <!-- release banner
 title: 打造專屬輸入框
 text: 只顯示你最常用的按鈕與資訊。

@@ -4986,7 +4986,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-cli"
-version = "1.5.9"
+version = "1.5.10"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6080,7 +6080,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-entry"
-version = "1.5.9"
+version = "1.5.10"
 dependencies = [
  "fancy-regex",
  "flate2",

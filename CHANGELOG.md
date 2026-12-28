@@ -6,6 +6,8 @@ How to write it, the update banner included: `docs/release-notes.md`.
 
 ## Unreleased
 
+## v1.5.10 - 2026-12-28
+
 <!-- release banner
 title: Your own composer
 text: Show only the buttons and info you reach for most.
