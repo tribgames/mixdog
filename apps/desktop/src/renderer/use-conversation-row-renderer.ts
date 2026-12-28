@@ -71,8 +71,8 @@ import type { DesktopPromptContent, DesktopSubmitOptions } from '../shared/contr
 import type { ConversationProps } from './conversation-pane-props';
 import { type TurnCardsSeat, transcriptRowNode } from './conversation-support';
 import type { Snapshot, TranscriptItem } from './desktop-types';
-import { groupSteps, lastTurnEnd, type TranscriptRowModel, transcriptDayDividerAt } from './transcript-rows';
-import { handoffsShownAt, isUnsaid, repliesWith, silentEndsOf, wholeIndex, wholeRows } from './turn-fold';
+import { groupSteps, isUnsaid, lastTurnEnd, type TranscriptRowModel, transcriptDayDividerAt } from './transcript-rows';
+import { handoffsShownAt, repliesWith, silentEndsOf, wholeIndex, wholeRows } from './turn-fold';
 import { showsResponseFooter } from './transcript-row';
 import type { SessionWork } from './session-work';
 import type { TurnEndWork } from './transcript-status';

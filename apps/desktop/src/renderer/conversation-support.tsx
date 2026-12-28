@@ -30,12 +30,12 @@ import { imageRefusalOf } from './image-refusal';
 import { TranscriptAssistantRow, type TranscriptAssistantRowProps } from './TranscriptAssistantRow';
 import {
   groupSteps,
+  isUnsaid,
   submissionIdentity,
   transcriptRowArchived,
   turnPromptText,
   type TranscriptRowModel,
 } from './transcript-rows';
-import { isUnsaid } from './turn-fold';
 import { showsResponseFooter, TranscriptResponseFooter, TranscriptRow } from './transcript-row';
 import { LiveActivity } from './transcript-status';
 import { dropTranscriptScrollDeviation } from './transcript-follow-rules';
@@ -664,6 +664,10 @@ function toolActivityPartKey(part: ToolActivityPart, cardKey: string | undefined
   return count === 0 ? base : `${base}#${count}`;
 }
 
+/** The parts of a row of calls that show. */
+const shownParts = (steps: readonly TranscriptItem[], cardKey?: string): ToolActivityPart[] =>
+  toolActivityParts(steps, cardKey !== undefined, cardKey).filter((part) => !part.tools?.every(isUnsaid));
+
 function toolActivityRowNode(
   row: Extract<TranscriptRowModel, { _tag: 'ToolActivity' }>,
   {
@@ -689,7 +693,7 @@ function toolActivityRowNode(
   // Questions leave the tool roll-up: a waiting one is the live card, an
   // answered one stays as its summary.
   const steps = groupSteps(row);
-  const parts = toolActivityParts(steps, cardKey !== undefined, cardKey).filter((part) => !part.tools?.every(isUnsaid));
+  const parts = shownParts(steps, cardKey);
   const record = turnRecordOf(settledItems, settledTurnKeys, row.turnKey);
   // The row's questions as it shows them: a card coming, leaving or turning into its record (drawn from an accepted
   // answer or brought by the state) eases the row.
@@ -734,6 +738,7 @@ function toolActivityRowNode(
                 disclosureScope={disclosureScope}
                 turnKey={row.turnKey}
                 liveOutput={row.open === true && part === lastPart ? liveOutput : undefined}
+                running={row.open === true && part === lastPart}
               />
             );
           }
@@ -900,8 +905,9 @@ export function transcriptRowNode(
       sessionId: String(snapshot.sessionId || ''),
     });
   }
-  if (row._tag === 'TurnWork') return <TurnWorkLine row={row} />;
+  if (row._tag === 'TurnWork') return <TurnWorkLine row={row} sessionId={disclosureScope} />;
   if (row._tag === 'Thinking') {
+    const headed = !quietTools && row.work && shownParts(groupSteps(row.work), cardKey).at(-1)?.tools !== undefined;
     return (
       <div className="live-activity-slot" data-busy="true">
         <LiveActivity
@@ -911,6 +917,7 @@ export function transcriptRowNode(
           work={row.work}
           writing={row.writing}
           fold={row.fold}
+          told={row.fold ? row.fold.over !== true : headed === true}
         />
       </div>
     );

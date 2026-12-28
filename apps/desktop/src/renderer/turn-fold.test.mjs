@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 
 import { transcriptTurnKeys } from '../shared/core-src/runtime/shared/transcript-turn-keys.mjs';
 import { appendLiveTranscriptRows, projectSettledTranscriptRows } from './transcript-rows.ts';
-import { keptFrom, sharedPrefix } from './list-carry.ts';
-import { createTurnFolder, repliesWith, silentEndsOf, tellBand } from './turn-fold.ts';
+import { createTurnFolder, repliesWith, silentEndsOf } from './turn-fold.ts';
 const NONE = new Map();
 let clock = 0;
 const at = () => (clock += 1_000);
@@ -103,7 +102,7 @@ test('words that answer the person before any call stand over the line of the wo
   const items = [user('u'), thought('r1'), said('a1'), thought('r2'), read('t1'), said('a2'), read('t2'), said('a3')];
   const running = (count) => shape(fold(rowsOf(items.slice(0, count), { live: true })));
   assert.deepEqual(running(3), ['u', 'at work over thoughts', 'a1', 'band']);
-  assert.deepEqual(running(4), ['u', 'line thoughts 0', 'a1', 'band']);
+  assert.deepEqual(running(4), ['u', 'line thoughts 0', 'a1', 'at work thoughts', 'band']);
   assert.deepEqual(running(5), ['u', 'line thoughts 0', 'a1', 'at work', 'band']);
   assert.deepEqual(running(7), ['u', 'line thoughts 0', 'a1', 'at work', 'a2', 'band']);
   assert.deepEqual(running(8), ['u', 'line thoughts 0', 'a1', 'at work over', 'a3', 'band']);
@@ -208,9 +207,9 @@ test('a divider stands outside the work, which goes on under it', () => {
   assert.deepEqual(shape(fold(last)), ['u', 'line 1', 'a', 'gap', 'c'], 'one after the end leaves the turn as it is');
 });
 
-test('thoughts alone have no line until words come after them', () => {
+test('thoughts alone have a line, unless the person has no word of them', () => {
   const items = [user('u'), thought('r1')];
-  assert.deepEqual(shape(fold(rowsOf(items, { live: true }))), ['u', 'band']);
+  assert.deepEqual(shape(fold(rowsOf(items, { live: true }))), ['u', 'at work thoughts', 'band']);
   items.push(said('a1'));
   assert.deepEqual(shape(fold(rowsOf(items, { live: true }))), ['u', 'at work over thoughts', 'a1', 'band']);
   items.push(done('d'));
@@ -218,22 +217,6 @@ test('thoughts alone have no line until words come after them', () => {
   const kept = [user('u'), thought('r1', { redacted: true, text: '' }), said('a1')];
   assert.deepEqual(shape(fold(rowsOf(kept, { live: true }))), ['u', 'a1', 'band'], 'one kept from the person has none');
   assert.deepEqual(shape(fold(rowsOf([...kept, done('d')]))), ['u', 'a1']);
-});
-
-test('the thought that leaves the rows for the band is not among those kept of the list before', () => {
-  const items = [user('u'), read('t1'), said('a1'), thought('r1')];
-  const turnKeys = transcriptTurnKeys(items);
-  const settled = projectSettledTranscriptRows({ sessionKey: 's', items, turnKeys, failedTurns: new Set() });
-  const rows = (whole, prior) => {
-    const made = appendLiveTranscriptRows({ sessionKey: 's', settled, turnRunning: true, thinking: true, prior });
-    tellBand(made, { folds: false, compacting: false, whole }, prior);
-    return made;
-  };
-  const open = rows(true);
-  const told = rows(false, open);
-  assert.deepEqual(shape(open), ['u', 't1', 'a1', 'r1', 'band']);
-  assert.deepEqual(shape(told), ['u', 't1', 'a1', 'band']);
-  assert.equal(keptFrom(told, open), sharedPrefix(told, open));
 });
 
 test('a stopped or failed turn stays folded, its last words over its end', () => {

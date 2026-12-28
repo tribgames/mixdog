@@ -166,10 +166,13 @@ test('the line over the work says the same of calls that run as of calls that ar
   assert.equal(turnWorkLabel(row([], { line: true })), 'Thought');
 });
 
-test('the band says that the model thinks at once as a turn begins, else after 1 s in which nothing else goes on', () => {
+test('a line says that the model thinks at once as a turn begins, else after 1 s in which nothing else goes on', () => {
   const band = () => {
     const pace = { silentSince: 0 };
-    return (now, { busy = false, rests = false } = {}) => [paceThinking(pace, { busy, rests }, now), pace.thinks];
+    return (now, { busy = false, rests = false, only } = {}) => [
+      paceThinking(pace, { busy, rests, only }, now),
+      pace.thinks,
+    ];
   };
   const turn = band();
   assert.deepEqual(turn(1_000), [1_000, true], 'nothing told yet');
@@ -181,6 +184,29 @@ test('the band says that the model thinks at once as a turn begins, else after 1
   const woken = band();
   assert.deepEqual(woken(1_000, { rests: true }), [1_000, false], 'the line over it says what woke the turn');
   assert.deepEqual(woken(2_000, { rests: true }), [0, true]);
+  const written = band();
+  assert.deepEqual(written(1_000, { busy: true }), [0, false]);
+  assert.deepEqual(written(1_100, { only: true })[1], true, 'the thought after a text is all its line has to tell of');
+});
+
+test('the header of the group a turn is at says what the model thinks of, by the last heading of its thought', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root' });
+  const { ToolActivityGroup } = await import('./transcript-tool-ui.tsx');
+  const says = async (items, running) => {
+    const props = { items, groupKey: `g${items.length}`, disclosureScope: 's', running, key: items.length };
+    await act(async () => root.render(React.createElement(ToolActivityGroup, props)));
+    const words = document.querySelectorAll('.tool-activity-header b, .tool-activity-now');
+    return [...words].map((node) => node.textContent);
+  };
+  const thought = (text) => ({ kind: 'thought', id: 'h', text, startedAt: 1_000, at: 4_000 });
+  const titled = thought('**Reading the code**\n\nFirst.\n\n**Weighing two ways**\n\nThen.');
+  assert.deepEqual(await says([thought('No heading.')], true), ['Thinking']);
+  assert.deepEqual(await says([thought('No heading.')], false), ['Thought']);
+  assert.deepEqual(await says([titled], true), ['Weighing two ways']);
+  assert.deepEqual(await says([titled], false), ['Weighing two ways']);
+  const read = call('read', { file_path: 'a.ts' });
+  assert.deepEqual(await says([read, titled], true), ['Read 1 file', 'Weighing two ways']);
+  assert.deepEqual(await says([read, titled], false), ['Read 1 file']);
 });
 
 test('a thought left open shows all its words once the turn goes on, and the find opens one shut under an earlier search', async (t) => {

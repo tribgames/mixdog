@@ -4,6 +4,9 @@ export interface ThoughtPart {
   paragraphs: string[];
 }
 
+/** The heading a thought came to last; '' while it has none. */
+export const lastTitle = (parts: readonly ThoughtPart[]): string => parts.findLast(({ title }) => title)?.title ?? '';
+
 /** A line that is a heading and nothing else. */
 const HEADING = /^\s{0,3}(?:\*\*(?!\s)([^*]+?)\*\*:?|#{1,6}\s+(.+?)[\s#]*)\s*$/;
 /** A heading whose end has not come yet. */

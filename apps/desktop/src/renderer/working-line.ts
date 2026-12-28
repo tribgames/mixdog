@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useSyncExternalStore } from 'react';
-import { thinkingLabel } from './activity-verbs';
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { activityVerb, thinkingLabel } from './activity-verbs';
 import { browserOpenedPage, savedSignInSites } from './browser-peek-line';
 import { useToolOutcomeUnknown } from './connection-link-store';
 import { connectorCardIds } from './connectors-model';
@@ -7,9 +7,10 @@ import type { Snapshot, TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { useSessionLaneSelector } from './session-lane-store';
 import { formatTurnDuration } from './text-format';
+import { lastTitle, thoughtReader } from './thought-text';
 import { transcriptArtifacts } from './transcript-artifacts';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
-import { isTaskReportCard, type ToolActivityRow, type TranscriptRowModel, type TurnWorkRow } from './transcript-rows';
+import { isTaskReportCard, type TranscriptRowModel, type TurnWorkRow } from './transcript-rows';
 import {
   desktopToolActivityBrowserPage,
   desktopToolComputerReadinessNotice,
@@ -132,7 +133,14 @@ export function useLiveThought<T>(
   });
 }
 
-/** How long nothing goes on before the working line says that the model thinks. */
+/** What the session's thought `thought` is headed by, as far as it has come; '' for none. */
+export function useThoughtTitle(sessionId: string, thought: TranscriptItem | undefined): string {
+  const [read] = useState(thoughtReader);
+  const titleOf = ({ text, streaming }: TranscriptItem) => lastTitle(read(String(text ?? ''), streaming === true));
+  return useLiveThought(sessionId, thought, titleOf) ?? '';
+}
+
+/** How long nothing goes on before a line says that the model thinks. */
 const SILENCE_MS = 1_000;
 
 interface Pace {
@@ -144,21 +152,23 @@ interface Pace {
 
 const newPace = (): Pace => ({ silentSince: 0 });
 
-/** The lines on screen, by session: one that leaves a row for another in the same commit goes on as it was. `stretch`: the
- *  work it stands under. */
+/** The lines that tell it on screen, by session: where one takes over from another in the same commit it goes on as it was.
+ *  `stretch`: the work it tells of, or stands under. */
 const lines = new Map<string, { pace: Pace; rows: number; stretch?: string }>();
 
-/** A line that goes on without the work it stood under begins anew: the model reads what came in between. */
-function usePace(sessionId: string, stretch: string | undefined): Pace {
-  const own = useRef<{ pace: Pace; stretch?: string } | null>(null);
-  if (!own.current || own.current.stretch !== stretch) {
+/** The pace of a line that `tells`. One that goes on without the work it stood under begins anew: the model reads what came
+ *  in between. */
+function usePace(sessionId: string, stretch: string | undefined, tells: boolean): Pace | undefined {
+  const own = useRef<{ pace: Pace; stretch?: string } | undefined>(undefined);
+  if (!tells) own.current = undefined;
+  else if (!own.current || own.current.stretch !== stretch) {
     const told = own.current ?? lines.get(sessionId);
     const leaves = told?.stretch !== undefined && told.stretch !== stretch;
     own.current = { pace: leaves ? { ...newPace(), thinks: true } : (told?.pace ?? newPace()), stretch };
   }
-  const { pace } = own.current;
+  const pace = own.current?.pace;
   useLayoutEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !pace) return;
     let line = lines.get(sessionId);
     if (!line) {
       line = { pace, rows: 0 };
@@ -178,10 +188,14 @@ function usePace(sessionId: string, stretch: string | undefined): Pace {
   return pace;
 }
 
-/** Whether the working line says that the model thinks (`pace.thinks`): not while a call runs or a text is written
- *  (`busy`), else once nothing else has gone on for `SILENCE_MS`. Gives the wait left until then (0: none). `rests`: the
- *  line over the work tells of a stretch that is over, or that no call was made in yet. */
-export function paceThinking(pace: Pace, { busy, rests }: { busy: boolean; rests: boolean }, now: number): number {
+/** Whether a line says that the model thinks (`pace.thinks`): not while a call runs or a text is written (`busy`), else at
+ *  once where the thought is all there is to tell of (`only`), or once nothing else has gone on for `SILENCE_MS`. Gives the
+ *  wait left until then (0: none). `rests`: something else was told before it. */
+export function paceThinking(
+  pace: Pace,
+  { busy, only = false, rests }: { busy: boolean; only?: boolean; rests: boolean },
+  now: number
+): number {
   if (busy) {
     pace.silentSince = 0;
     pace.thinks = false;
@@ -189,30 +203,54 @@ export function paceThinking(pace: Pace, { busy, rests }: { busy: boolean; rests
   }
   pace.silentSince ||= now;
   const wait = pace.silentSince + SILENCE_MS - now;
-  if (wait <= 0) pace.thinks = true;
-  else if (rests) pace.thinks = false;
+  if (only || wait <= 0) pace.thinks = true;
   // A turn that begins with nothing told of says so: the model reads what it was sent.
-  else pace.thinks ??= true;
+  else pace.thinks ??= !rests;
   return Math.max(0, wait);
 }
 
-/** Whether the session's working line says now that the model thinks. What its calls do is said over it, by the line or the
- *  group's header of the work it stands under (`fold`). */
-export function useLineThinks(
+/** Whether the turn is at a state of its own, which the working line names: a retry, a compaction, the stop. */
+function laneHolds(lane: Snapshot | null): boolean {
+  const spinner = lane?.spinner;
+  if (!spinner || spinner.active === false) return false;
+  const mode = spinner.stopping === true ? 'stopping' : String(spinner.mode ?? '');
+  const retry = spinner.attempt == null ? undefined : { attempt: Number(spinner.attempt) };
+  return activityVerb({ mode, retry, now: 0 }) !== null;
+}
+
+/** Whether the line that `tells` of a session's turn says now that the model thinks. One line at a time does: the one over
+ *  the work the turn is at, or the header of its group, and where neither stands the working line. */
+export function useModelThinks(
   sessionId: string,
-  { work, writing = false, fold }: { work?: ToolActivityRow; writing?: boolean; fold?: TurnWorkRow }
+  {
+    tells,
+    stretch,
+    calls,
+    thought,
+    writing = false,
+    rests,
+  }: {
+    tells: boolean;
+    stretch?: string;
+    /** The calls made there. */
+    calls: readonly TranscriptItem[];
+    /** The thought it ends in. */
+    thought?: TranscriptItem;
+    writing?: boolean;
+    rests: boolean;
+  }
 ): boolean {
-  const pace = usePace(sessionId, fold?.key ?? work?.key);
+  const pace = usePace(sessionId, stretch, tells);
   const outcomeUnknown = useToolOutcomeUnknown();
-  const made = useMemo(() => (fold ? callsIn(fold.rows) : work ? callsMade(work.items) : []), [fold, work]);
-  const running = made.some((item) => !toolItemDone(item) && !outcomeUnknown(item.id));
-  const rests = fold !== undefined && (fold.over === true || made.length === 0);
-  const wait = paceThinking(pace, { busy: running || writing, rests }, Date.now());
+  const holds = useSessionLaneSelector(tells ? sessionId : '', laneHolds);
+  const busy = writing || (tells && calls.some((item) => !toolItemDone(item) && !outcomeUnknown(item.id)));
+  const only = calls.length === 0 && thought?.streaming === true;
+  const wait = pace ? paceThinking(pace, { busy, only, rests }, Date.now()) : 0;
   const [, wake] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
     if (wait <= 0) return;
     const timer = setTimeout(wake, wait);
     return () => clearTimeout(timer);
   });
-  return pace.thinks === true;
+  return pace?.thinks === true && !holds;
 }

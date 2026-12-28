@@ -35,6 +35,7 @@ import {
   type TerminalRunState,
 } from './terminal-run-status';
 import { desktopToolActivityTerminalRuns, toolWorkSummary, type ToolActivityTerminalRun } from './transcript-tool-core';
+import { thinkingLabel } from './activity-verbs';
 import { t } from './i18n';
 import { registerIdleReclaim } from './idle-reclaim';
 import { preloadMarkdownBody } from './markdown-body-loader';
@@ -72,10 +73,18 @@ import { useToolOutputPrefetch } from './tool-output-prefetch';
 import { TranscriptArtifacts } from './transcript-artifacts-ui';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 import { END_TOLERANCE_PX, scrollMetrics, standsAtEnd } from './transcript-follow-rules';
-import { isThought } from './transcript-rows';
+import { endingThought, isThought } from './transcript-rows';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
-import { thoughtReader, type ThoughtPart } from './thought-text';
-import { callsMade, forgetChosenWork, thoughtSummary, thoughtWords, useLiveThought } from './working-line';
+import { lastTitle, thoughtReader, type ThoughtPart } from './thought-text';
+import {
+  callsMade,
+  forgetChosenWork,
+  thoughtSummary,
+  thoughtWords,
+  useLiveThought,
+  useModelThinks,
+  useThoughtTitle,
+} from './working-line';
 import { WorkStatus, WorkTitle } from './turn-work-line';
 import { HeightSeat, type HeightSeatProps } from './transcript-height-motion';
 import { browserPageRequestsAvailable, requestBrowserPage } from './browser-page-request';
@@ -415,9 +424,18 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   };
   const arrow = () => groupRef.current?.querySelector<SVGElement>(HEADER_ARROW) ?? null;
   const contentId = useId();
-  // The words of the line of folded work (`turnWorkLabel`), of this group alone.
-  const label = useMemo(() => (items.length > 0 ? toolWorkSummary(items) : thoughtWords()), [items]);
-  const counts = useMemo(() => lineCountsOf(callsMade(items)), [items]);
+  // The words of the line of folded work (turn-work-line.tsx), of this group alone.
+  const own = callsMade(items);
+  const thinksOnly = items.length === 0;
+  const tells = running && !made && !bare;
+  const thought = tells || thinksOnly ? endingThought(shown) : undefined;
+  const title = useThoughtTitle(disclosureScope, thought);
+  const rests = own.length === 0 && !thinksOnly;
+  const thinks = useModelThinks(disclosureScope, { tells, stretch: groupKey, calls: own, thought, rests });
+  const now = thinks ? title || thinkingLabel() : '';
+  const summary = useMemo(() => (thinksOnly ? thoughtWords() : toolWorkSummary(items)), [items, thinksOnly]);
+  const label = (thinksOnly && (now || title)) || summary;
+  const counts = useMemo(() => lineCountsOf(own), [own]);
   const browserPage = useMemo(() => desktopToolActivityBrowserPage(items), [items]);
   const openedPage = useMemo(() => browserOpenedPage(items), [items]);
   // An older group on a phone holds cut outputs: read them while the reader
@@ -473,7 +491,12 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
             aria-controls={contentId}
           >
             {/* History can prepend calls without changing the row key: what those did joins the words at once. */}
-            <WorkTitle key={calls[0] && activityItemKey(calls[0], 0)} label={label} counts={counts} />
+            <WorkTitle
+              key={calls[0] && activityItemKey(calls[0], 0)}
+              label={label}
+              counts={counts}
+              now={thinksOnly || (open && thought) ? '' : now}
+            />
             <FoldedStepsHint folded={!open} scope={disclosureScope} steps={steps} />
             <span className="tool-chevron" aria-hidden="true">
               <ChevronRight size={16} />
@@ -1463,9 +1486,11 @@ const ThoughtItem = React.memo(function ThoughtItem({
   const whole = useFullToolOutput(scope, heard, open && !live);
   const text = String((typeof whole.item.result === 'string' ? whole.item.result : heard.text) ?? '');
   const [read] = useState(thoughtReader);
-  const parts = useMemo(() => (rendered ? read(text, live) : []), [rendered, read, text, live]);
+  const parts = useMemo(() => read(text, live), [read, text, live]);
   if (!text.trim()) return null;
-  const label = thoughtSummary([heard]);
+  const title = lastTitle(parts);
+  const took = thoughtSummary([heard]);
+  const label = title || took;
   return (
     <article
       ref={itemRef}
@@ -1478,6 +1503,7 @@ const ThoughtItem = React.memo(function ThoughtItem({
           <span className="tool-title tool-activity-item-title">
             <b>{label}</b>
           </span>
+          {title && !live && <span className="tool-activity-item-result">{took}</span>}
         </ToolRowHeader>
       )}
       {rendered && (

@@ -5,6 +5,13 @@ import { reducedMotion } from './markdown-stream-fade';
  *  room it takes. */
 const CHANGE: KeyframeAnimationOptions = { duration: 120, easing: 'ease-out' };
 
+/** The room on the line of what a place holds, its words as far as the line shows them. */
+function widthOf(held: Element): number {
+  const boxes = Array.from(held.children, (part) => part.getBoundingClientRect());
+  if (boxes.length === 0) return 0;
+  return Math.max(...boxes.map(({ right }) => right)) - Math.min(...boxes.map(({ left }) => left));
+}
+
 /** The change under way in a box, and what ends it. */
 const under = new WeakMap<Element, () => void>();
 
@@ -29,12 +36,10 @@ export class ChangingSlot extends Component<ChangingSlotProps> {
     const box = this.box.current;
     const held = box?.firstElementChild;
     if (before.of === this.props.of || !box?.isConnected || !held || reducedMotion()) return null;
-    const range = box.ownerDocument.createRange();
-    range.selectNodeContents(held);
-    const { width } = box.hasAttribute('data-changing') ? box.getBoundingClientRect() : range.getBoundingClientRect();
     const ghost = held.cloneNode(true) as HTMLElement;
     ghost.setAttribute('aria-hidden', 'true');
-    return { width, ghost, shown: Number(getComputedStyle(held).opacity) };
+    if (!box.hasAttribute('data-changing')) return { width: widthOf(held), ghost, shown: 1 };
+    return { width: box.getBoundingClientRect().width, ghost, shown: Number(getComputedStyle(held).opacity) };
   }
 
   override componentDidUpdate(_before: ChangingSlotProps, _state: unknown, painted: PaintedSlot | null): void {
@@ -46,9 +51,7 @@ export class ChangingSlot extends Component<ChangingSlotProps> {
     const held = box?.firstElementChild as HTMLElement | null | undefined;
     if (!box?.parentElement || !held) return;
     under.get(box)?.();
-    const range = box.ownerDocument.createRange();
-    range.selectNodeContents(held);
-    const to = range.getBoundingClientRect().width;
+    const to = widthOf(held);
     if (from < 1 && to < 1) return;
     // A place that holds nothing takes no gap of the line either.
     const gap = Number.parseFloat(getComputedStyle(box.parentElement).columnGap) || 0;

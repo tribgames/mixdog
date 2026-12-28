@@ -18,8 +18,8 @@ import {
   transcriptRowInitialPrior,
 } from './transcript-row-estimates';
 import { useSessionsNeedingUser } from './session-attention-index';
-import { groupSteps, type TranscriptRowModel } from './transcript-rows';
-import { handoffsShown, handoffsShownAt, isUnsaid, shownIndex, wholeIndex, wholeRows } from './turn-fold';
+import { groupSteps, isUnsaid, type TranscriptRowModel } from './transcript-rows';
+import { handoffsShown, handoffsShownAt, shownIndex, wholeIndex, wholeRows } from './turn-fold';
 import { TRANSCRIPT_RELEARN_ATTRIBUTE, TRANSCRIPT_ROW_ESTIMATE } from './transcript-virtual-cache';
 
 /** Whether a row's painting depends on other rows: the rows that carry a

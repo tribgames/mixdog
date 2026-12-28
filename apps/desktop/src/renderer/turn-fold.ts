@@ -7,6 +7,7 @@ import {
   groupSteps,
   isTaskReportCard,
   isThought,
+  isUnsaid,
   pushBandRest,
   type ToolActivityRow,
   type TranscriptRowModel,
@@ -101,10 +102,6 @@ function questionsApart(row: ToolActivityRow): readonly ToolActivityRow[] {
   }
   return parts;
 }
-
-/** A thought of which the person has no word: its provider keeps it to itself, or none has come yet. */
-export const isUnsaid = (step: TranscriptItem): boolean =>
-  isThought(step) && (step.redacted === true || !String(step.text ?? '').trim());
 
 /** A row of the stretch as it stands once its line is open: each thought by itself between the calls. */
 function openedRows(row: Row): Rows {
@@ -488,9 +485,8 @@ function foldRun(
     }
     const was = held.get(key);
     const line = was?._tag === 'TurnWork' && sameWork(was, own) ? was : own;
-    // Thoughts alone have no line until words come after them: the band says that the model thinks. Those of which the
-    // person has no word never have one: it would open nothing.
-    if (!steps.every(isUnsaid) && (!working || !thoughts || own.over || open)) {
+    // Thoughts of which the person has no word have no line: it would open nothing.
+    if (!steps.every(isUnsaid)) {
       out.push(line);
       if (working) lineStands = line;
     }
@@ -526,34 +522,6 @@ interface Folded {
 }
 
 const NO_KEYS: ReadonlySet<string> = new Set();
-const NONE_CHOSEN: TurnFoldInput['chosen'] = new Map();
-
-/** Has the band that ends `rows` tell of the turn at work as under the same work folded, where that stands unfolded
- *  (`folds` false). No row says of the thoughts the turn is at what the band says: they stand once something came after
- *  them, or where the reader has all of them open (`whole`). `prior`: the list `rows` was carried on from. */
-export function tellBand(
-  rows: Row[],
-  { folds, compacting, whole }: { folds: boolean; compacting: boolean; whole: boolean },
-  prior?: Rows
-): void {
-  const last = rows.at(-1);
-  if (last?._tag !== 'Thinking') return;
-  const { fold: told, ...band } = last;
-  if (folds || !last.active) {
-    if (told) rows[rows.length - 1] = band;
-    return;
-  }
-  const held = new Map<string, Row>(told ? [[told.key, told]] : []);
-  const from = rows.findLastIndex((_, at) => beginsRun(rows, at));
-  const run = foldRun(rows.slice(from), { chosen: NONE_CHOSEN, compacting, stays: NO_KEYS, held }).rows.at(-1);
-  const fold = run?._tag === 'Thinking' ? run.fold : undefined;
-  if (fold !== told) rows[rows.length - 1] = fold ? { ...band, fold } : band;
-  const thoughts = !whole && !compacting && band.work?.items.length === 0 ? rows.lastIndexOf(band.work) : -1;
-  if (thoughts < 0) return;
-  const kept = Math.min(keptFrom(rows, prior), thoughts);
-  rows.splice(thoughts, 1);
-  if (prior) noteCarried(rows, prior, kept);
-}
 
 /** Folds a pane's rows, carried on from the ones it folded before: the runs before the first row that changed stand. */
 export function createTurnFolder() {

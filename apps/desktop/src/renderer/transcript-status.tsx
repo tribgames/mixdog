@@ -8,6 +8,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useReducer,
   useRef,
   useState,
@@ -43,7 +44,7 @@ import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-
 import type { ConversationView, SessionWorkFacts } from './desktop-snapshot-store';
 import type { SessionWork } from './session-work';
 import type { ToolActivityRow, TurnWorkRow } from './transcript-rows';
-import { useLineThinks } from './working-line';
+import { callsIn, callsMade, useModelThinks } from './working-line';
 import {
   effectiveSessionCompactEpoch,
   type ObservedCompactMeasurement,
@@ -947,14 +948,17 @@ export function LiveActivity({
   work,
   writing = false,
   fold,
+  told = false,
 }: {
   snapshot: ConversationView;
   optimisticStartedAt?: number;
   turnKey?: string;
   work?: ToolActivityRow;
   writing?: boolean;
-  /** The turn's work, under the line or the header of which this stands. */
+  /** The turn's work, under the line of which this stands. */
   fold?: TurnWorkRow;
+  /** That line, or the header of the group the turn is at, says itself that the model thinks. */
+  told?: boolean;
 }) {
   const spinner = snapshot.spinner && snapshot.spinner.active !== false ? snapshot.spinner : null;
   const command = snapshot.commandStatus && snapshot.commandStatus.active !== false ? snapshot.commandStatus : null;
@@ -1025,7 +1029,14 @@ export function LiveActivity({
   const activeTurn = Boolean(
     snapshot.busy || snapshot.commandBusy || shownPhase || activity || optimisticActivity || startedAt
   );
-  const lineThinks = useLineThinks(liveSessionId, { work, writing, fold });
+  const calls = useMemo(() => (fold ? callsIn(fold.rows) : work ? callsMade(work.items) : []), [fold, work]);
+  const lineThinks = useModelThinks(liveSessionId, {
+    tells: !told,
+    stretch: fold?.key ?? work?.key,
+    calls,
+    writing,
+    rests: fold !== undefined,
+  });
   // The first start named for the turn: its phrase goes by it, so that the phrase does not turn as the turn goes on.
   const phraseSince = useRef(0);
   const statusRef = useRef<HTMLDivElement | null>(null);

@@ -656,8 +656,8 @@ function assertOneWay(samples, label) {
   }
 }
 
-/** The working band is one row through the frames: one key, and one height wherever it stands under the model's words, and
- *  under a tool group, with the working line in it. */
+/** The working band is one row through the frames: one key, and one height wherever it stands under the model's words or a
+ *  tool group, with the working line in it. */
 function assertOneBand(samples, label) {
   const bands = samples.flatMap((sample, at) => {
     const index = sample.rows.findIndex((row) => row.tag === 'Thinking');
@@ -666,13 +666,10 @@ function assertOneBand(samples, label) {
   assert.ok(bands.length > 0, `${label}: a working band is drawn`);
   const keys = [...new Set(bands.map((band) => band.row.key))];
   assert.deepEqual(keys, [keys[0]], `${label}: the working band changes identity`);
-  for (const [above, height] of [
-    ['AssistantPart', 36],
-    ['ToolActivity', 32],
-  ]) {
+  for (const above of ['AssistantPart', 'ToolActivity']) {
     const seated = bands.filter((band) => band.row.natural > 0 && band.above === above);
     const heights = [...new Set(seated.map(({ row }) => Math.round(row.easing ? row.natural : row.height)))];
-    assert.deepEqual(heights, seated.length ? [height] : [], `${label}: the working band's height under ${above}`);
+    assert.deepEqual(heights, seated.length ? [36] : [], `${label}: the working band's height under ${above}`);
   }
 }
 

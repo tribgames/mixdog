@@ -148,6 +148,16 @@ export const groupSteps = (row: ToolActivityRow): readonly TranscriptItem[] => r
 
 export const isThought = (item: TranscriptItem | undefined): boolean => item?.kind === 'thought';
 
+/** A thought of which the person has no word: its provider keeps it to itself, or none has come yet. */
+export const isUnsaid = (step: TranscriptItem): boolean =>
+  isThought(step) && (step.redacted === true || !String(step.text ?? '').trim());
+
+/** The thought that `steps` end in, where the person has words of it. */
+export function endingThought(steps: readonly TranscriptItem[]): TranscriptItem | undefined {
+  const last = steps.at(-1);
+  return last && isThought(last) && !isUnsaid(last) ? last : undefined;
+}
+
 function isCompletionTranscriptItem(item: TranscriptItem | undefined): boolean {
   return item?.kind === 'turndone';
 }
