@@ -191,6 +191,16 @@ test('a page about one day opens on the newest one with figures, and shows the o
   );
 });
 
+test('while the figures load every page stands as it will, and none says that there are none', async (t) => {
+  const never = new Promise(() => {});
+  const { all, click, texts } = await open(t, { loading: true, answers: { 1: never, 7: never, 30: never } });
+  const pages = texts('.pubstats-menu button');
+  for (const [at, name] of pages.entries()) {
+    await click(all('.pubstats-menu button')[at]);
+    assert.deepEqual([all('.pubstats-page').length, texts('.pubstats-empty')], [1, []], name);
+  }
+});
+
 test('figures that do not fit leave every page standing', async (t) => {
   const answers = { 1: { figures: odd(1) }, 7: { figures: odd(7) }, 30: { figures: odd(30) } };
   const { all, click, document } = await open(t, { answers });

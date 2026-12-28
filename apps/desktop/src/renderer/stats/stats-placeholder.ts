@@ -34,6 +34,11 @@ function placeholder(): StatsFigures | null {
   });
   const speed = { kept: 88.8, taskTokens: 188_000, taskLimit: 2.2, taskMs: 380_000, tokS: 88 };
   const speeds = rows.map(({ maker, model, effort }) => ({ maker, model, ...speed, efforts: [{ effort, ...speed }] }));
+  const courses = (index: number, at: number) => ({
+    kept: month(88 - index * 3 + at * 4),
+    taskMs: month(380_000 - index * 36_000 - at * 20_000),
+    tokS: month(84 - index * 8 + at * 4),
+  });
   const addons = (ids: readonly string[]) =>
     ids.map((id, index) => ({ id, on: 88 - index * 8, used: 66 - index * 6, rank: index + 1, move: 0 }));
   return readStatsFigures({
@@ -51,12 +56,8 @@ function placeholder(): StatsFigures | null {
     trend: rows.slice(0, 10).map(({ maker, model }, index) => ({
       maker,
       model,
-      efforts: ['medium', 'high'].map((effort, at) => ({
-        effort,
-        kept: month(88 - index * 3 + at * 4),
-        taskMs: month(380_000 - index * 36_000 - at * 20_000),
-        tokS: month(84 - index * 8 + at * 4),
-      })),
+      ...courses(index, 1),
+      efforts: ['medium', 'high'].map((effort, at) => ({ effort, ...courses(index, at) })),
     })),
     sweet: rows.slice(0, 6).map(({ maker, model }) => ({
       maker,
