@@ -20,6 +20,8 @@ const MARKS: readonly (readonly [worn: string, box: '' | '::before' | '::after',
   ['[data-session-drop="true"]:not([data-drop-position])', '::after', FRAME],
   ['.mx-drop-zone', '', FRAME],
   ['.side-view-drop', '::before', LINE],
+  // Under the card of a whole view; an icon's own is small, and close to its gap.
+  ['.rail-gap[data-returns]', '::after', LINE],
 ];
 const ANY_MARK = MARKS.map(([worn]) => worn).join(', ');
 

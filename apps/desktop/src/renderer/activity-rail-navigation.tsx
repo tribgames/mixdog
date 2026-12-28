@@ -124,12 +124,16 @@ export function ActivityRailNavigation({
     if (document.activeElement === document.body) (buttonOf(id) ?? moreRef.current)?.focus({ preventScroll: true });
   });
 
+  /** Where `next` has `id` once no other view stands with it; null while it is hidden or has no place on the rail. */
+  const placeIn = (next: ActivityRailLayout, id: string) => {
+    const offered = destinations.filter((item) => item.id === id || !standsWithAnother(arrangement, item.view));
+    return railPlaceOf(railItems(next, new Set(offered.map((item) => item.id))), id);
+  };
   /** An item put on the rail leaves the side panel, or the view it stands under. */
   const change = (next: ActivityRailLayout, id: ActivityRailItemId) => {
     const view = byId.get(id)?.view;
     const returns = standsWithAnother(arrangement, view);
-    const offered = destinations.filter((item) => item.id === id || !standsWithAnother(arrangement, item.view));
-    const place = railPlaceOf(railItems(next, new Set(offered.map((item) => item.id))), id);
+    const place = placeIn(next, id);
     const words = { name: nameOf(id), index: (place?.index ?? 0) + 1 };
     let said = t('{{name}}, hidden', words);
     if (place?.section === 'upper') said = t('{{name}}, number {{index}} at the top', words);
@@ -167,6 +171,7 @@ export function ActivityRailNavigation({
     onTake: (id) => byId.get(id)?.onTake?.(),
     onMove: move,
     onHide: hide,
+    returnPlace: (view) => (byId.has(view) ? (placeIn(layout, view) ?? 'more') : null),
   });
 
   const stepOf = (id: ActivityRailItemId, down: boolean): RailPlace | null => {
@@ -263,6 +268,7 @@ export function ActivityRailNavigation({
       className="rail-gap"
       data-rail-key={RAIL_GAP_KEY}
       data-line={drag.over === 'rail' && !samePlace(drag.gap, drag.home) ? '' : undefined}
+      data-returns={drag.returns && ''}
       data-idle={drag.over === 'more' ? '' : undefined}
       style={{ height: gapHeight }}
     />
@@ -335,7 +341,7 @@ export function ActivityRailNavigation({
             className={point || activeInMenu ? 'active selected' : ''}
             data-activity-more
             data-rail-key="more"
-            data-drop-position={drag?.over === 'more' && drag.home ? 'inside' : undefined}
+            data-drop-position={drag?.over === 'more' && (drag.home || drag.returns) ? 'inside' : undefined}
             data-refuses={drag?.id === 'settings' ? '' : undefined}
             aria-label={t('More')}
             aria-haspopup="menu"

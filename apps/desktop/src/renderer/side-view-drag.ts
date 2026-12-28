@@ -55,6 +55,25 @@ export function useSideViewColumn(
   }, [column, host, leafId, open, focus]);
 }
 
+/** A view that letting go at this point would take out. */
+export interface ReturningSideView {
+  id: WorkbenchSideViewId;
+  x: number;
+  y: number;
+}
+
+let showReturn: ((view: ReturningSideView | null) => void) | null = null;
+
+/** Tells the activity rail, which shows the place such a view goes back to, of the one that is held; null once none is. */
+export function useSideViewReturn(show: (view: ReturningSideView | null) => void): void {
+  useLayoutEffect(() => {
+    showReturn = show;
+    return () => {
+      showReturn = null;
+    };
+  }, [show]);
+}
+
 function columnAt(x: number, y: number): SideViewColumn | undefined {
   return [...columns].find(({ element }) => {
     const box = element.getBoundingClientRect();
@@ -173,12 +192,15 @@ export function holdSideView(
         },
       };
     }
-    if (by === 'icon' || !isSideViewAttached(now.layout, id)) return undefined;
+    // The left has it in its own place while the side panel it was moved to has no room.
+    const moved = now.sideOf(id) === 'panel' || isSideViewAttached(now.layout, id);
+    if (by === 'icon' || !moved) return undefined;
     return { drop: null, land: () => now.takeOut(id) };
   };
   const claim = (over: DragEvent): ReturnType<typeof landing> => {
     const next = landing(over);
     markSideViewDrop(next?.drop ?? null);
+    showReturn?.(next && !next.drop ? { id, x: over.clientX, y: over.clientY } : null);
     if (next === undefined) return next;
     // Also where it is refused: what lies there (a text field, a file drop) does not take it instead.
     over.preventDefault();
@@ -191,15 +213,24 @@ export function holdSideView(
     end();
     next?.land();
   };
+  // The rail's mark moves other cells under a resting pointer: let go before the next dragover, the drop would be refused.
+  const onEnter = (enter: DragEvent) => {
+    if (landing(enter)) enter.preventDefault();
+  };
+  const unmark = () => {
+    markSideViewDrop(null);
+    showReturn?.(null);
+  };
   const onLeave = (left: DragEvent) => {
-    if (!left.relatedTarget) markSideViewDrop(null);
+    if (!left.relatedTarget) unmark();
   };
   const origin = event.target as EventTarget;
   const end = () => {
     release = null;
-    markSideViewDrop(null);
+    unmark();
     source.removeAttribute('data-reordering');
     window.removeEventListener('dragover', claim, true);
+    window.removeEventListener('dragenter', onEnter, true);
     window.removeEventListener('dragleave', onLeave, true);
     window.removeEventListener('drop', onDrop, true);
     origin.removeEventListener('dragend', end);
@@ -207,6 +238,7 @@ export function holdSideView(
   };
   release = end;
   window.addEventListener('dragover', claim, true);
+  window.addEventListener('dragenter', onEnter, true);
   window.addEventListener('dragleave', onLeave, true);
   window.addEventListener('drop', onDrop, true);
   origin.addEventListener('dragend', end);

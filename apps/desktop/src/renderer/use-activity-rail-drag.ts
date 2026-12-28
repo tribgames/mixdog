@@ -27,7 +27,7 @@ import {
 import { currentLift, liftItem, liftNativeDrag, TALLEST_CARD_PX } from './drag-lift';
 import { t } from './i18n';
 import { TOUCH_SLOP_PX } from './remote-touch-gestures';
-import { holdSideView } from './side-view-drag';
+import { holdSideView, type ReturningSideView, useSideViewReturn } from './side-view-drag';
 import { useStableCallback } from './use-stable-callback';
 import type { WorkbenchSideViewId } from './workbench-side-view-model';
 
@@ -40,15 +40,19 @@ const SCROLL_STEP = 9;
 const MOUSE_SLOP_PX = 4;
 
 export interface RailDrag {
-  id: ActivityRailItemId;
+  id: string;
   /** Where it stands; null while it is hidden. */
   home: RailPlace | null;
   gap: RailPlace | null;
   /** `more`: letting go hides it. `away`: letting go changes nothing. */
   over: 'rail' | 'more' | 'away';
+  /** Held by its title in a side panel, over the rail: letting go puts it back at `gap`, or in More, wherever the pointer
+   *  is. */
+  returns?: true;
 }
 
-type Hold = Omit<RailDrag, 'over'> & {
+type Hold = Omit<RailDrag, 'id' | 'over' | 'returns'> & {
+  id: ActivityRailItemId;
   over: RailDrag['over'] | null;
   source: HTMLElement;
   /** More, where it was taken from there. */
@@ -95,6 +99,7 @@ export function useRailDrag({
   onTake,
   onMove,
   onHide,
+  returnPlace,
 }: {
   rail: RefObject<HTMLElement | null>;
   phone: boolean;
@@ -109,6 +114,8 @@ export function useRailDrag({
   onTake(id: ActivityRailItemId): void;
   onMove(id: ActivityRailItemId, place: RailPlace): void;
   onHide(id: ActivityRailItemId): void;
+  /** Where a view taken out of a side panel comes back to; null for one the rail does not list. */
+  returnPlace(view: WorkbenchSideViewId): RailPlace | 'more' | null;
 }) {
   const [drag, setDrag] = useState<RailDrag | null>(null);
   /** The item the card is on its way to. */
@@ -219,6 +226,28 @@ export function useRailDrag({
     const { left, top } = spot.getBoundingClientRect();
     card.land({ left, top: hides ? top + (RAIL_CELL - hold.height) / 2 : top, gone: !stands }, () => setLanding(null));
   });
+
+  const returning = useRef<RailDrag | null>(null);
+  const showReturn = useStableCallback((view: ReturningSideView | null) => {
+    // The stray (0, 0) of dragStart's onOver.
+    if (view && !view.x && !view.y) return;
+    const box = rail.current?.getBoundingClientRect();
+    const place = view && box && contains(box, view.x, view.y, REACH) ? returnPlace(view.id) : null;
+    const gap = place === 'more' ? null : place;
+    const now = returning.current;
+    if (place ? now?.id === view?.id && samePlace(gap, now?.gap ?? null) : !now) return;
+    mark();
+    returning.current =
+      view && place ? { id: view.id, home: null, gap, over: gap ? 'rail' : 'more', returns: true } : null;
+    setDrag(returning.current);
+  });
+  useSideViewReturn(showReturn);
+  useLayoutEffect(() => {
+    // Its place can be scrolled out of sight in a short window: the pointer does not choose it.
+    if (!drag?.returns) return;
+    const mark = rail.current?.querySelector(drag.gap ? '.rail-gap' : '[data-rail-key="more"]');
+    mark?.scrollIntoView?.({ block: 'nearest' });
+  }, [drag, rail]);
 
   /** Takes hold of `id` and returns what its card pictures; the rail changes with the first `aim`. */
   const take = useStableCallback((source: HTMLElement, id: ActivityRailItemId, x: number, y: number) => {

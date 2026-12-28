@@ -8,7 +8,7 @@ import { ActivityRailNavigation } from './activity-rail-navigation.tsx';
 import { railItems } from './activity-rail-places.ts';
 import { useSideViewColumn, useSideViewDrags } from './side-view-drag.ts';
 import { railSideViews } from './side-view-groups.ts';
-import { SideViewArrangementProvider } from './side-view-title.tsx';
+import { SideViewArrangementProvider, SideViewHeader, SideViewScope, standsWithAnother } from './side-view-title.tsx';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { useActivityRailLayout } from './use-activity-rail-layout.ts';
 import { useWorkbenchSideViewLayout } from './workbench-side-view-model.ts';
@@ -314,7 +314,12 @@ async function mountArranged(t) {
         'div',
         { ref: panel, 'data-panel': '' },
         React.createElement('div', { 'data-side-part': 'session' })
-      )
+      ),
+      views
+        .filter((id) => standsWithAnother(arrangement, id))
+        .map((id) =>
+          React.createElement(SideViewScope, { key: id, id, active: true }, React.createElement(SideViewHeader))
+        )
     );
   }
   await act(async () => root.render(React.createElement(App)));
@@ -330,6 +335,16 @@ async function mountArranged(t) {
     app,
     button,
     more: () => button('more'),
+    title: (id) => document.querySelector(`[data-side-view-title="${id}"]`),
+    /** The sections' cells, with the gap where a held view would come back, and whether More wears the mark instead. */
+    marked: () => [
+      ...['upper', 'lower'].map((name) =>
+        [...document.querySelectorAll(`[data-rail-section="${name}"] > [data-rail-key]:not([data-activity-more])`)].map(
+          ({ dataset }) => (dataset.line === '' ? 'here' : dataset.railKey)
+        )
+      ),
+      button('more').dataset.dropPosition,
+    ],
     row: (id) => document.querySelector(`[data-action-id="${id}"]`),
     pinned: (id) => document.querySelector(`[data-pin-id="${id}"]`).getAttribute('aria-checked'),
     rail: () =>
@@ -356,7 +371,8 @@ async function mountArranged(t) {
 }
 
 test('a view and the usage list dropped in the side panel, or put under another view, leave the rail for More, and come back to their places', async (t) => {
-  const { app, button, more, row, pinned, rail, click, run, fireAt, dragToPanel } = await mountArranged(t);
+  const { app, button, more, title, marked, row, pinned, rail, click, run, fireAt, dragToPanel } =
+    await mountArranged(t);
   const first = [UPPER, ['usage', 'settings']];
   assert.deepEqual(rail(), first);
   await dragToPanel('agents');
@@ -413,6 +429,35 @@ test('a view and the usage list dropped in the side panel, or put under another 
   await click(document.querySelector('[data-pin-id="agents"]'));
   await run(() => app.arrangement.takeOut('usage'));
   assert.deepEqual([app.workbench.layout.left[0], rail()], [['sessions'], first]);
+
+  // Held by its title over the rail: the mark is where the view goes, not where the pointer is.
+  const agentsHere = [['sessions', 'here', ...UPPER.slice(2)], ['usage', 'settings'], undefined];
+  const nowhere = [without[0], ['usage', 'settings'], undefined];
+  for (const host of ['panel', 'left']) {
+    const target = host === 'left' ? 'sessions' : null;
+    await run(() => app.arrangement.place('agents', { host, target, placement: 'after' }));
+    await fireAt(title('agents'), 'dragstart', 600);
+    await fireAt(document.body, 'dragover', 5);
+    assert.deepEqual(marked(), agentsHere, host);
+    await fireAt(document.body, 'dragover', 300);
+    assert.deepEqual(marked(), nowhere, 'off the rail');
+    await fireAt(document.body, 'dragover', 5);
+    await fireAt(title('agents'), 'dragend', 5);
+    assert.deepEqual(marked(), nowhere, 'Escape');
+    await fireAt(title('agents'), 'dragstart', 600);
+    await fireAt(document.body, 'dragover', 5);
+    await fireAt(document.body, 'drop', 5);
+    assert.deepEqual([marked(), app.workbench.layout.panel], [[...first, undefined], undefined]);
+  }
+  await click(document.querySelector('[data-pin-id="agents"]'));
+  await run(() => app.arrangement.place('agents', { host: 'panel', target: null, placement: 'after' }));
+  // A side panel with no room: the left has the view, which is as much away from the rail.
+  await run(() => app.workbench.showAtHome('agents'));
+  await fireAt(title('agents'), 'dragstart', 600);
+  await fireAt(document.body, 'dragover', 5);
+  assert.deepEqual(marked(), [...nowhere.slice(0, 2), 'inside'], 'hidden, it goes back into More');
+  await fireAt(document.body, 'drop', 5);
+  assert.deepEqual([marked(), app.workbench.layout.panel], [nowhere, undefined]);
 });
 
 test('under a host that stores the pins alone only its items move, within the upper section', async (t) => {
