@@ -173,7 +173,7 @@ html[data-mixdog-mobile-tabs] .pubstats-empty > .mx-button.is-set {
 .pubstats-room[data-small] .pubstats-tilefield {
   padding-inline: 12px;
 }
-.pubstats-window [data-small] .is-fact strong:not([data-none]) {
+.pubstats-window [data-small] .is-fact strong {
   font-size: 36px;
 }
 .pubstats-window [data-small] .is-fact > b {

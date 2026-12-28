@@ -48,7 +48,7 @@ import {
   Word,
 } from './stats-parts';
 import type { StatsApi, StatsRoutes } from './stats-routes';
-import { MOST_LINES, TrendCells } from './stats-trend';
+import { MOST_LINES, TrendCards } from './stats-trend';
 import { uiNumber } from '../ui-format';
 
 /** What every page is drawn from. */
@@ -395,7 +395,7 @@ function LanguagePage({ view, lang }: { view: StatsView; lang: string }) {
   );
 }
 
-/** 성능 추이: one figure of the most used Lead models over the days; the one that was pressed is in every chart at first. */
+/** 성능 추이: one figure of the most used Lead models over the days; the one that was pressed comes first. */
 export function SpeedTrendPage({
   view,
   days,
@@ -409,30 +409,31 @@ export function SpeedTrendPage({
   opened: string | null;
 }) {
   const { figures, filter } = view;
-  const { tight } = useStatsLayout();
   if (!figures.trend.some((row) => hasDays(row[fact]))) return collecting();
   const rows = figures.trend.filter(filter ?? (() => true)).sort(byLead(figures));
   if (!rows.length) return nothing(view);
   const lines = rows
-    .map(({ model, [fact]: course }) => ({
+    .map(({ model, maker, [fact]: course }) => ({
       id: model,
       name: statsModelName(model),
+      maker,
       days: daysOf(course).filter(({ ago }) => ago <= days),
     }))
     .filter((line) => line.days.length)
-    .slice(0, MOST_LINES);
+    .slice(0, MOST_LINES)
+    .map((line, index) => ({ ...line, ink: `var(--stats-line-${index + 1})` }))
+    .sort((a, b) => Number(b.id === opened) - Number(a.id === opened));
   if (!lines.length) return <Empty text={t('No data in this period')} />;
   const { name, say } = speedFacts()[fact];
   return (
-    <div className={tight ? 'pubstats-page pubstats-trend' : 'pubstats-page is-full'}>
-      <TrendCells
+    <div className="pubstats-page">
+      <TrendCards
         label={name}
         figures={figures}
         lines={lines}
         scale={{ kept: { least: 10, most: 100 }, taskMs: { least: 60_000 }, tokS: { least: 20 } }[fact]}
         say={fact === 'kept' ? (value) => whole(Math.round(value)) : say}
         change={(now, was) => (fact === 'kept' ? points(now - was) : byPercent((now / was - 1) * 100))}
-        opened={opened}
       />
     </div>
   );

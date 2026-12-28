@@ -330,7 +330,7 @@ export function Head({ children, className, tip }: { children?: ReactNode; class
     <span role="columnheader" className={className}>
       {tip ? (
         // biome-ignore lint/a11y/noNoninteractiveTabindex: it says more once it is reached
-        <span className="pubstats-hint" tabIndex={0} {...told(tip)}>
+        <span tabIndex={0} {...told(tip)}>
           {children}
         </span>
       ) : (

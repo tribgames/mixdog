@@ -122,27 +122,31 @@ function PicksTile({ view: { figures, agents, routes }, onPress }: { view: Stats
   );
 }
 
-/** One figure and whose it is; what is not known yet has a line and no name. */
+/** One figure and whose it is. */
 function FactTile({
   label,
   tip,
   figure,
+  none,
   model,
   onPress,
 }: {
   label: string;
   tip: string;
   figure?: string;
+  /** Why there is none, where it is known that there is none. */
+  none?: string;
   model?: string;
   onPress(): void;
 }) {
+  const over = useContext(DayOverContext);
   return (
     <Tile
       name="fact"
       title={label}
       tip={tip}
       known={figure !== undefined}
-      missing={<strong data-none="">—</strong>}
+      missing={<p>{none ?? (over ? t('No data on this day') : t('Collecting data'))}</p>}
       onPress={onPress}
     >
       <Big>{figure ?? ''}</Big>
@@ -356,9 +360,7 @@ export function DashboardPage({
       />
     );
   };
-  const [risen] = [...(figures.share.get('lead') ?? [])]
-    .filter(({ gain = 0 }) => gain > 0)
-    .sort((a, b) => (b.gain ?? 0) - (a.gain ?? 0));
+  const { rising } = figures;
   const models = sharesOf(figures).slice(0, 5);
   const most = models[0]?.share || 1;
   return (
@@ -373,9 +375,10 @@ export function DashboardPage({
             {first('taskMs', t('Fastest'))}
             <FactTile
               label={t('Statistics: Rising')}
-              tip={t('Against the day before')}
-              figure={risen ? points(risen.gain ?? 0) : undefined}
-              model={risen?.model}
+              tip={t('Last 7 days against the 7 before')}
+              figure={rising ? points(rising.gain) : undefined}
+              none={rising === null ? t('No change') : undefined}
+              model={rising?.model}
               onPress={() => onPage('share')}
             />
           </div>

@@ -155,7 +155,7 @@ export function SweetPage({ view }: { view: StatsView }) {
           <p className="pubstats-four-names">
             {facts().map(({ key, name, tip }) => (
               // biome-ignore lint/a11y/noNoninteractiveTabindex: it says more once it is reached
-              <span key={key} className="pubstats-hint" tabIndex={0} {...told(tip)}>
+              <span key={key} tabIndex={0} {...told(tip)}>
                 {name}
               </span>
             ))}

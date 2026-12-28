@@ -32,7 +32,7 @@ test('what does not fit is left out, and what is not known has no figure', () =>
       all: {
         rows: [
           { ...row, share: 101 },
-          { ...row, move: 'up', gain: null, course: [1, null, 'x'] },
+          { ...row, move: 'up', course: [1, null, 'x'] },
         ],
       },
     },
@@ -80,7 +80,7 @@ test('an amount beyond what it can be is not known', () => {
       ],
       share: {
         all: [
-          { model: 'a', share: 1, rank: 1, move: wrong * 1e3, gain: wrong * 1e3 },
+          { model: 'a', share: 1, rank: 1, move: wrong * 1e3 },
           { model: 'b', share: 1, rank: wrong },
         ],
       },
@@ -94,8 +94,7 @@ test('an amount beyond what it can be is not known', () => {
       `${wrong}`
     );
     assert.equal(share.get('all').length, 1, `${wrong}`);
-    if (Math.abs(wrong) > 1e-9)
-      assert.deepEqual([share.get('all')[0].move, share.get('all')[0].gain], [undefined, undefined]);
+    if (Math.abs(wrong) > 1e-9) assert.equal(share.get('all')[0].move, undefined);
     assert.deepEqual(extensions, [], `${wrong}`);
   }
 });

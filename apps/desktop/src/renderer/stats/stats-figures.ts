@@ -22,8 +22,6 @@ export interface ShareRow extends ModelRow {
   share: number;
   rank: number;
   move?: Move;
-  /** The change of `share` in points. */
-  gain?: number;
   course?: Array<number | null>;
 }
 export interface SpeedRow extends ModelRow {
@@ -102,6 +100,8 @@ export interface StatsFigures {
   extensions: AddonRow[];
   connectors: AddonRow[];
   value: ValueRow[];
+  /** The model whose share rose the most in a week, and by how many points; null: none did. */
+  rising?: { model: string; gain: number } | null;
 }
 
 // ── the door: what comes in fits, or is left out ──
@@ -179,9 +179,7 @@ function rankedOf<T>(row: RecordValue, own: T): (T & { share: number; rank: numb
 }
 
 const sharesIn = (days: StatsPeriod) => (list: unknown) =>
-  modelsOf<ShareRow>(list, (row, own) =>
-    rankedOf(row, { ...own, gain: change(row.gain), course: courseOf(row.course, days, portion) })
-  );
+  modelsOf<ShareRow>(list, (row, own) => rankedOf(row, { ...own, course: courseOf(row.course, days, portion) }));
 const speedsIn = (list: unknown) =>
   modelsOf<SpeedRow>(list, (row, own) => ({
     ...own,
@@ -242,6 +240,13 @@ const valueIn =
     return { provider, tier, usd, factor, course: courseOf(row.course, days, amounts.factor) };
   };
 
+function risingIn(value: unknown): StatsFigures['rising'] {
+  if (value === null) return null;
+  const { model, gain } = record(value);
+  const risen = portion(gain);
+  return typeof model === 'string' && model.trim() && risen ? { model, gain: risen } : undefined;
+}
+
 const DAY = 86_400_000;
 const dayStart = (day: string) => Date.parse(`${day}T00:00:00Z`);
 const isDay = (value: unknown): value is string =>
@@ -272,6 +277,7 @@ const read = (figures: RecordValue, to: string, days: StatsPeriod): StatsFigures
   extensions: listOf(figures.extensions, addonIn, ({ id }) => id),
   connectors: listOf(figures.connectors, addonIn, ({ id }) => id),
   value: listOf(figures.value, valueIn(days), ({ provider, tier }) => `${provider} ${tier}`),
+  rising: risingIn(figures.rising),
 });
 
 /** null for what is no figures of a version and a period this app knows. Rows that do not fit are left out, lists end

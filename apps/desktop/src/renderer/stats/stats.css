@@ -58,7 +58,6 @@
     .pubstats-name button,
     .pubstats-worth button,
     .pubstats-curve-names button,
-    .pubstats-cells button,
     .pubstats-rungs button
   ),
 .pubstats-title,
@@ -305,21 +304,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A word that says more when one points at it, as the app's own tooltip. */
-.pubstats-hint,
-.pubstats-sort > span {
-  text-decoration: underline dotted color-mix(in srgb, currentColor 45%, transparent);
-  text-underline-offset: 3px;
-}
 .mx-dialog-name > .pubstats-title {
   color: var(--mx-text);
   font: var(--mx-weight-semibold) var(--mx-font-page-title) / var(--mx-line-page-title) var(--mx-font-sans);
   letter-spacing: var(--mx-tracking-tight);
-  text-decoration-thickness: 1.5px;
-  text-underline-offset: 6px;
   min-width: 0;
-  /* Its line stands below the box. */
-  overflow-x: clip;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -945,29 +935,29 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   height: calc((100% - 40px) * var(--h));
   border-radius: 3px 3px 0 0;
 }
+.pubstats-worth section > ul {
+  padding-block: 8px;
+  box-shadow: 0 -1px var(--stats-line);
+}
 .pubstats-worth section li {
-  min-height: 51px;
+  min-height: 44px;
   display: grid;
   color: var(--mx-text-soft);
-  box-shadow: 0 -1px var(--stats-line);
-  white-space: nowrap;
 }
 .pubstats-window .pubstats-worth section li > button {
-  padding-block: 6px;
-  display: grid;
-  grid-template: "name name" minmax(20px, auto) "price factor" 18px / auto 1fr;
-  align-content: center;
+  display: flex;
+  flex-wrap: wrap;
+  place-content: center;
+  column-gap: 6px;
+  text-align: center;
 }
 .pubstats-worth section li:hover {
   color: var(--mx-text);
 }
 .pubstats-worth section li > button > span {
-  grid-area: name;
-  place-self: center start;
-  /* A long name has the edge beside it, then a second line. */
-  margin-inline-end: -8px;
-  line-height: 16px;
-  white-space: normal;
+  flex: 0 0 100%;
+  line-height: 18px;
+  text-wrap: balance;
 }
 .pubstats-worth section li > button:hover > span {
   text-decoration: underline color-mix(in srgb, currentColor 40%, transparent);
@@ -977,14 +967,14 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   line-height: 18px;
 }
 .pubstats-window .pubstats-worth section li b {
-  justify-self: end;
+  font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-regular);
   line-height: 18px;
 }
 .pubstats-worth [data-best] {
   color: var(--mx-text);
 }
-.pubstats-window .pubstats-worth [data-best] :is(button > span, b) {
+.pubstats-window .pubstats-worth [data-best] button > span {
   font-weight: var(--mx-weight-semibold);
 }
 .pubstats-worth[data-stacked] {
@@ -1151,87 +1141,84 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   font-weight: var(--mx-weight-semibold);
 }
 
-/* Several models over the days: a cell for each, its line over those of the others. */
-.pubstats-cells {
+/* Several models over the days: a card for each. */
+.pubstats-cards {
   display: grid;
   grid-template-columns: repeat(var(--n), minmax(0, 1fr));
-  gap: 20px 16px;
+  gap: 12px;
+  padding-bottom: 32px;
 }
-.pubstats-window .pubstats-cells button {
-  width: calc(100% + 12px);
-  height: 46px;
-  display: block;
-  margin: -2px -6px 4px;
-  padding: 2px 6px;
-  border-radius: 6px;
+.pubstats-window .pubstats-cards h3 {
+  height: 20px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-weight: var(--mx-weight-medium);
 }
-.pubstats-cells button:hover {
-  background: var(--mx-hover);
-}
-.pubstats-window .pubstats-cells [aria-pressed="true"] {
-  background: var(--mx-pressed);
-}
-.pubstats-cells button > span {
-  display: block;
+.pubstats-cards h3 > span:last-child {
+  min-width: 0;
   overflow: hidden;
-  color: var(--mx-text-soft);
-  font-size: var(--mx-font-meta);
-  line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.pubstats-cells button > span + span {
-  line-height: 24px;
+.pubstats-cards section > p:not(.pubstats-trend-days) {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 10px;
+  white-space: nowrap;
 }
-.pubstats-window .pubstats-cells strong {
-  margin-inline-end: 6px;
-  color: var(--mx-text);
-  font-size: calc(18px * var(--mx-content-scale, 1));
+.pubstats-window .pubstats-cards strong {
+  font-size: calc(24px * var(--mx-content-scale, 1));
   font-weight: var(--mx-weight-semibold);
   font-variant-numeric: tabular-nums;
+  line-height: 28px;
   letter-spacing: -0.02em;
-  line-height: 24px;
 }
-.pubstats-cells button > span > small {
-  font-size: var(--mx-font-micro);
-}
-.pubstats-cells > div > div {
+.pubstats-cards section > div {
   touch-action: pan-y;
 }
-.pubstats-window .pubstats-cells svg {
+.pubstats-window .pubstats-cards svg:not(.pubstats-tile > *) {
   display: block;
   overflow: visible;
   pointer-events: none;
 }
-.pubstats-cells path {
+.pubstats-cards :is(.pubstats-line, .pubstats-at) {
   fill: none;
-  stroke: color-mix(in srgb, var(--mx-text) 13%, var(--mx-popup-bg));
-  stroke-width: 1.25;
+  stroke: var(--ink);
+  stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.pubstats-cells path[data-on] {
-  stroke: var(--ink);
-  stroke-width: 1.5;
-}
-.pubstats-cells .pubstats-at {
+.pubstats-cards .pubstats-at {
   stroke: color-mix(in srgb, var(--mx-text) 34%, transparent);
   stroke-width: 1;
 }
-.pubstats-cells g > path {
-  stroke: var(--ink);
-  stroke-width: 2.25;
-}
-.pubstats-cells circle {
+.pubstats-cards circle {
   fill: var(--ink);
   stroke: var(--mx-popup-bg);
   stroke-width: 2;
 }
-.pubstats-cells-days {
-  height: 32px;
-  padding-top: 12px;
-  box-sizing: border-box;
+.pubstats-trend-days {
+  position: relative;
+  height: 16px;
+  display: flex;
+  justify-content: space-between;
+  margin-top: 10px;
   color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+  line-height: 16px;
+  white-space: nowrap;
+}
+.pubstats-trend-days > :only-child {
+  margin-inline-start: auto;
+}
+.pubstats-trend-days > [style] {
+  position: absolute;
+  left: clamp(32px, var(--x), calc(100% - 32px));
+  color: var(--mx-text-soft);
+  translate: -50%;
 }
 
 /* The names over the curves. */
@@ -1417,10 +1404,10 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 .pubstats-window .is-fact strong small {
   font-size: calc(16px * var(--mx-content-scale, 1));
 }
-.pubstats-window .is-fact strong[data-none] {
-  margin-inline-start: 0;
+.pubstats-window .is-fact > p {
+  margin-top: 14px;
   color: var(--mx-text-muted);
-  font-size: calc(28px * var(--mx-content-scale, 1));
+  text-wrap: balance;
 }
 .pubstats-window .is-fact > b {
   font-weight: var(--mx-weight-medium);
@@ -1595,7 +1582,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 }
 
 /* ── a window of about 990 px ── */
-.pubstats-window [data-slim] .is-fact strong:not([data-none]) {
+.pubstats-window [data-slim] .is-fact strong {
   font-size: calc(40px * var(--mx-content-scale, 1));
 }
 [data-slim] .is-addons li {

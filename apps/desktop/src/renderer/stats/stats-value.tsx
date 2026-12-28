@@ -47,9 +47,11 @@ export interface OpenedValue {
   touched?: boolean;
 }
 
-const LIST_LINE = 51;
-/** The lines a list has on a page the tiles fill, however few plans there are: the columns do not grow into them. */
-const LEAST_LINES = 3;
+/** Of the lists beneath the columns, each with room above and below it (stats.css). */
+const LIST_LINE = 44;
+const LIST_ROOM = 16;
+/** A tile is no wider than on a line of so many. */
+const LEAST_ACROSS = 3;
 
 /** 효율: a tile for each provider, what its best plan gives as a column, its plans beneath. */
 export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(opened: OpenedValue): void }) {
@@ -59,10 +61,10 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
   const [door, setDoor] = useState<HTMLElement | null>(null);
   const all = valuesOf(figures);
   if (!all.length) return collecting();
-  const across = small ? 2 : tight ? 3 : 5;
-  const stacked = tight || all.length > across;
+  const mostAcross = small ? 2 : tight ? 3 : 5;
+  const stacked = tight || all.length > mostAcross;
+  const across = stacked ? mostAcross : Math.max(all.length, LEAST_ACROSS);
   const most = all[0]?.plans[0]?.factor || 1;
-  // As wide as a full line has them, however few there are.
   const gap = phone ? 8 : 12;
   const wide = cut((width - gap * (across - 1)) / across - 0.05);
   // On lines below one another the highest column is as high as a single line has it.
@@ -119,7 +121,7 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
           const from = Math.floor(index / across) * across;
           const line = all.slice(from, from + across);
           const max = line[0]?.plans[0]?.factor || 1;
-          const lines = Math.max(stacked ? 1 : LEAST_LINES, ...line.map((one) => one.plans.length));
+          const lines = Math.max(...line.map((one) => one.plans.length));
           const [best] = plans;
           return (
             best && (
@@ -127,7 +129,7 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
                 key={provider}
                 style={inked(ink, {
                   '--tall': `${Math.round((tall * max) / most)}px`,
-                  '--list': `${lines * LIST_LINE}px`,
+                  '--list': `${lines * LIST_LINE + LIST_ROOM}px`,
                 })}
               >
                 {opener(
@@ -164,9 +166,12 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
                           <small>
                             <Word>{dollars(plan.usd)}</Word>
                           </small>
-                          <b>
-                            <Word>{times(plan.factor)}</Word>
-                          </b>
+                          {/* That of the best stands over the column. */}
+                          {plan !== best && (
+                            <b>
+                              <Word>{times(plan.factor)}</Word>
+                            </b>
+                          )}
                         </>
                       )}
                     </li>

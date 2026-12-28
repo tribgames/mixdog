@@ -52,8 +52,9 @@ function placeholder(): StatsFigures | null {
     share: {
       ...Object.fromEntries(AGENTS.map((id) => [id, rows.slice(0, 3).map((row) => ({ ...row, share: 33 }))])),
       all: rows,
-      lead: rows.map((row) => ({ ...row, gain: 3.3 })),
+      lead: rows,
     },
+    rising: { model: MODELS[0][1], gain: 3.3 },
     speed: Object.fromEntries(['all', ...AGENTS].map((id) => [id, speeds])),
     trend: rows.slice(0, 10).map(({ maker, model }, index) => ({
       maker,

@@ -66,12 +66,7 @@ export default function StatsWindow({
       badge={
         !listing &&
         hint && (
-          <button
-            type="button"
-            className="pubstats-hint pubstats-title"
-            aria-label={`${title}, ${hint}`}
-            {...told(hint)}
-          >
+          <button type="button" className="pubstats-title" aria-label={`${title}, ${hint}`} {...told(hint)}>
             {title}
           </button>
         )
