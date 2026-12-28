@@ -1154,10 +1154,6 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 /* Several models over the days: a line for each, and the list that takes them out and puts them back. */
 .pubstats-lines {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 216px;
-  gap: 20px;
-}
-.pubstats-lines[data-stacked] {
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
@@ -1198,7 +1194,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-inline-start: 8px;
+  padding-inline-start: 3px;
   color: var(--mx-text-muted);
   white-space: nowrap;
 }
@@ -1211,6 +1207,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 }
 .pubstats-window .pubstats-side > div > button {
   height: 28px;
+  margin-inline-end: -5px;
   padding-inline: 8px;
 }
 .pubstats-side button:hover {
@@ -1219,33 +1216,44 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 }
 .pubstats-side > ul {
   display: grid;
-}
-.pubstats-window .pubstats-side li > button {
-  width: 100%;
-  height: 31px;
-  display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  padding-inline: 8px;
-}
-[data-stacked] > .pubstats-side > div {
-  height: 40px;
-  padding-inline-start: 3px;
-}
-.pubstats-window [data-stacked] > .pubstats-side > div > button {
-  height: 36px;
-  margin-inline-end: -5px;
-}
-[data-stacked] > .pubstats-side > ul {
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(var(--n), auto);
   column-gap: 4px;
 }
-.pubstats-window [data-stacked] > .pubstats-side li > button {
-  height: 40px;
-  gap: 6px;
+.pubstats-side li {
+  min-width: 0;
+}
+/* The figure under the name. */
+.pubstats-window .pubstats-side li > button {
+  width: 100%;
+  height: 48px;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-content: center;
+  align-items: center;
+  gap: 0 6px;
   padding-inline: 3px;
+  font-size: var(--mx-font-meta);
+}
+.pubstats-side li b {
+  grid-column: 2;
+}
+/* Beside it where fewer stand in a row. */
+[data-tight] .pubstats-side > div {
+  height: 40px;
+}
+.pubstats-window [data-tight] .pubstats-side > div > button {
+  height: 36px;
+}
+[data-tight] .pubstats-side > ul {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+.pubstats-window [data-tight] .pubstats-side li > button {
+  height: 40px;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
   font-size: var(--mx-font-micro);
+}
+[data-tight] .pubstats-side li b {
+  grid-column: 3;
 }
 .pubstats-side li i:not([class]) {
   width: 14px;

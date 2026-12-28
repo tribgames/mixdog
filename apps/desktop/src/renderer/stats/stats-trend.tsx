@@ -1,7 +1,7 @@
-// Several models over the days: a line for each, all alike, and beside them the list that names them, tells their figures
+// Several models over the days: a line for each, all alike, and under them the list that names them, tells their figures
 // and takes a line out or puts it back.
 import { Check } from 'lucide-react';
-import { type PointerEvent, useState } from 'react';
+import { type CSSProperties, type PointerEvent, useState } from 'react';
 
 import { t } from '../i18n';
 import { ChartWords, curved, dated, daysTold, runsOf, spanOf, stepOf } from './stats-curves';
@@ -37,9 +37,9 @@ export function spreadOf(values: readonly number[], { least, most = Number.POSIT
   return { from, to: Math.min(most, from + room) };
 }
 
-/** The room of the list beside the chart, and between the two. */
-const SIDE = 216;
-const GAP = 20;
+/** What the list takes under the chart: its head with the gap over it, and a row (stats.css). */
+const LIST_HEAD = 44;
+const LIST_ROW = 48;
 
 export function TrendChart({
   label,
@@ -58,7 +58,7 @@ export function TrendChart({
   /** The one that stands out until another is pointed at. */
   opened: string | null;
 }) {
-  const { width: room, height, phone, tight } = useStatsLayout();
+  const { width: room, height, phone, tight, slim } = useStatsLayout();
   const [off, setOff] = useState<ReadonlySet<string>>(new Set());
   const [one, setOne] = useState(opened);
   /** The day one points at. */
@@ -68,8 +68,9 @@ export function TrendChart({
   const inkOf = (id: string) => inked(`var(--stats-line-${lines.findIndex((line) => line.id === id) + 1})`);
 
   // It stands in a frame.
-  const width = room - (phone ? 24 : 32) - (tight ? 0 : SIDE + GAP);
-  const high = tight ? 260 : Math.max(344, height - 60);
+  const width = room - (phone ? 24 : 32);
+  const across = slim ? 4 : 5;
+  const high = tight ? 260 : Math.max(280, height - 60 - LIST_HEAD - Math.ceil(lines.length / across) * LIST_ROW);
   const left = 40;
   const right = width - 8;
   const foot = high - 24;
@@ -95,7 +96,7 @@ export function TrendChart({
   };
   const standsOut = shown.some(({ id }) => id === one);
   return (
-    <section className="pubstats-frame pubstats-lines" data-stacked={tight ? '' : undefined}>
+    <section className="pubstats-frame pubstats-lines">
       {/* biome-ignore lint/a11y/useSemanticElements: a drawing with its days under the arrow keys */}
       <div
         className="pubstats-chart"
@@ -161,7 +162,7 @@ export function TrendChart({
         />
         {!shown.length && <p className="pubstats-none">{t('Choose model')}</p>}
       </div>
-      <div className="pubstats-side">
+      <div className="pubstats-side" style={{ '--n': across } as CSSProperties}>
         <div>
           <span>
             <Word>{day === null ? t('Last 7 days') : dated(figures, day)}</Word>
