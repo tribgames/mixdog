@@ -10,7 +10,7 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
-import { memo, type ReactNode, useRef } from 'react';
+import { memo, type ReactNode, useCallback, useLayoutEffect, useRef } from 'react';
 import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import { HeightSeat } from './transcript-height-motion';
 import {
@@ -48,6 +48,7 @@ export const ROW_STEP_ATTRIBUTES = [
   'data-step-before',
   'data-after-changes',
   'data-inside',
+  'data-words-held',
   'data-divider-step',
   'data-divider-gap',
   'data-blank',
@@ -129,6 +130,8 @@ function rowSteps(
   const over = heads && before?._tag !== 'TurnWork' ? 'over' : '';
   const under = within && goesOn ? 'under' : '';
   return {
+    // Under the line of a turn at work words give way to newer ones.
+    wordsHeld: row._tag === 'AssistantPart' && !blank && before?._tag === 'TurnWork' && before.line === true,
     inside: heads ? 'head' : within ? 'on' : '',
     sign: heads ? workSign(row, next) : undefined,
     rail: [over, under].filter(Boolean).join(' '),
@@ -145,6 +148,14 @@ function rowSteps(
 }
 
 type BindRow = (node: HTMLDivElement | null) => void;
+
+/** The words `row` took the place of give it their height (12-transcript.css `--words-held`): read of the text alone, not of
+ *  what that was given itself. */
+function takeWordsHeight(row: HTMLElement): void {
+  const before = row.previousElementSibling as HTMLElement | null;
+  const text = before?.dataset.leaving === 'AssistantPart' ? before.querySelector('.message.assistant') : null;
+  if (text) row.style.setProperty('--words-held', `${text.getBoundingClientRect().height}px`);
+}
 
 type FlowRowProps = ReturnType<typeof rowSteps> & {
   rowKey: unknown;
@@ -181,6 +192,7 @@ const SAME_INPUT: Readonly<Record<keyof FlowRowProps, (a: unknown, b: unknown) =
   stepBefore: Object.is,
   turnEnd: Object.is,
   afterChanges: Object.is,
+  wordsHeld: Object.is,
   inside: Object.is,
   sign: Object.is,
   rail: Object.is,
@@ -232,6 +244,7 @@ const FlowRow = memo(function FlowRow({
     stepBefore,
     turnEnd,
     afterChanges,
+    wordsHeld,
     inside,
     sign,
     rail,
@@ -239,6 +252,17 @@ const FlowRow = memo(function FlowRow({
     dividerStep,
     dividerGap,
   } = stood.current;
+  const own = useRef<HTMLDivElement | null>(null);
+  const bindOwn = useCallback(
+    (element: HTMLDivElement | null) => {
+      own.current = element;
+      bind(element);
+    },
+    [bind]
+  );
+  useLayoutEffect(() => {
+    if (wordsHeld && own.current) takeWordsHeight(own.current);
+  }, [wordsHeld]);
   const Sign = sign && SIGN_ICONS[sign];
   const content = (
     <div
@@ -252,6 +276,7 @@ const FlowRow = memo(function FlowRow({
       data-step-before={stepBefore ? 'true' : undefined}
       data-after-changes={afterChanges ? 'true' : undefined}
       data-inside={inside || undefined}
+      data-words-held={wordsHeld ? 'true' : undefined}
       data-rail={rail || undefined}
       data-divider-step={dividerStep ? 'true' : undefined}
       data-divider-gap={dividerGap ? 'true' : undefined}
@@ -282,7 +307,7 @@ const FlowRow = memo(function FlowRow({
       data-offscreen={offscreen ? 'true' : undefined}
       data-pinned-outside={pinnedOutside ? 'true' : undefined}
       data-leaving={onLeft ? tag : undefined}
-      ref={bind}
+      ref={bindOwn}
     >
       <HeightSeat
         motionKey={shape}
@@ -316,7 +341,7 @@ export function renderFlowRow(
   if (!row) return null;
   const node = rowNodes.nodeAt(index);
   const steps = rowSteps(row, index, rows, node, rowNodes);
-  const { blank, bandLead, stepBefore, afterChanges, dividerStep, dividerGap } = steps;
+  const { blank, bandLead, stepBefore, afterChanges, wordsHeld, dividerStep, dividerGap } = steps;
   const place = rowNodes.among(index);
   const variant = transcriptRowVariant(place.rows, place.index, waiting);
   // A prompt sent, the gap above it and the working line under it land whole in the frame the send lands, and so does the
@@ -332,7 +357,7 @@ export function renderFlowRow(
   const shape =
     row._tag === 'TurnGap'
       ? dividerGap
-      : `${blank}:${dividerStep}:${bandLead}:${afterChanges}:${stepped}:${variant}:${room ?? ''}`;
+      : `${blank}:${dividerStep}:${bandLead}:${afterChanges}:${wordsHeld}:${stepped}:${variant}:${room ?? ''}`;
   return (
     <FlowRow
       key={row.key}

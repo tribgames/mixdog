@@ -170,6 +170,9 @@ const TURN_END_MARK = 'data-turn-end-seat';
 const placedSeats = new WeakSet<Element>();
 const motions = new Map<HTMLElement, Motion>();
 let scheduled: { view: Window; id: number } | null = null;
+/** The motions begun since the last frame. They run on one clock, however long the page took to be laid out between them: a
+ *  row that shuts as another opens in its place gives up on each frame what that one takes. */
+let begun: Motion[] = [];
 
 function reducedMotion(view: Window): boolean {
   return view.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
@@ -253,6 +256,7 @@ function growMotions(box: HTMLElement, by: number): void {
 
 function step(now: number): void {
   scheduled = null;
+  begun = [];
   // Every target is read before any height is written: one layout for the reads, one for the list after the writes.
   const due = [...motions.values()].map((motion) => ({
     motion,
@@ -392,6 +396,8 @@ export function easeHeight(
   }
   box.setAttribute(MOTION_MARK, 'true');
   motions.set(box, motion);
+  for (const other of begun) if (Number.isFinite(other.start)) other.start = motion.start;
+  begun.push(motion);
   drawOpen(motion, 0);
   schedule(view);
 }

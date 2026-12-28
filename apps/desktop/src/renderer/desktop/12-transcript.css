@@ -328,6 +328,11 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-live-part[data-streaming-tail="true"] {
   min-height: 24px;
 }
+/* Words that take the place of others while the turn works stand as tall as those did (transcript-list-flow-row.tsx), so
+   the rows over them do not go up and down with each. Four lines at most: longer ones would leave the place empty. */
+.transcript-virtual-row-content[data-words-held="true"] .transcript-live-part {
+  min-height: max(24px, min(var(--words-held, 0px), 4 * var(--mx-line-prose)));
+}
 .transcript-virtual-row {
   position: relative;
   width: 100%;
