@@ -2,8 +2,9 @@
 .mx-dialog-room {
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
-/* Over an open popover (standAbove): what the dialog itself opens comes after it, and over it. */
-.mx-dialog-layer[data-raised] ~ * {
+/* Over an open popover (standAbove): what the dialog itself opens comes after it, and over it. A bare `*` would have every
+   element of the app looked at for a sibling rule. */
+.mx-dialog-layer[data-raised] ~ :is(body > *) {
   --mx-menu-z-index: 10030;
 }
 .mx-dialog-card {
@@ -57,7 +58,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding-inline: var(--edge) 16px;
+  /* The cross, not its button, ends where what stands below it does. */
+  padding-inline: var(--edge) calc(var(--edge) - 8px);
 }
 .is-large > .mx-dialog-head {
   gap: 16px;

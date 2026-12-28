@@ -10,8 +10,6 @@ import { Button } from '../ui/primitives';
 
 const MIXDOG_REPO_URL = 'https://github.com/tribgames/mixdog';
 const MIXDOG_ISSUES_URL = 'https://github.com/tribgames/mixdog/issues';
-// The sentence Hancom's published format asks of a product built from it (NOTICE.md), in its own words.
-const HANCOM_FORMAT_NOTICE = '본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.';
 type ChangelogDialogComponent = ComponentType<{ onClose(): void }>;
 
 export function AboutPanel({ active = true }: { active?: boolean } = {}) {
@@ -127,9 +125,6 @@ export function AboutPanel({ active = true }: { active?: boolean } = {}) {
           </Button>
         }
       />
-      <p className="settings-connection-note" lang="ko">
-        {HANCOM_FORMAT_NOTICE}
-      </p>
       {actionError && <p role="alert">{actionError}</p>}
       {ChangelogDialog && <ChangelogDialog onClose={() => setChangelogDialog(null)} />}
       {feedbackOpen && (

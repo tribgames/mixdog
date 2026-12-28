@@ -306,7 +306,7 @@
   padding: 0;
   border: 0;
   border-radius: 50%;
-  color: var(--mx-workspace-sheet);
+  color: var(--mx-sheet-ink, var(--mx-workspace-sheet));
   background: var(--mx-text);
   box-shadow: 0 2px 6px rgb(0 0 0 / 40%);
   opacity: 0;

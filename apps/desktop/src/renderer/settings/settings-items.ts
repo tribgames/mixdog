@@ -123,12 +123,7 @@ export type SettingsCategory =
   | 'delegation';
 
 export type HarnessSettingsCategory =
-  | 'harness-system'
-  | 'harness-model'
-  | 'harness-tools'
-  | 'output-style'
-  | 'delegation'
-  | 'harness-roles';
+  'harness-system' | 'harness-model' | 'harness-tools' | 'output-style' | 'delegation' | 'harness-roles';
 
 export type SettingsCategoryGroup = 'Basics' | 'AI behavior' | 'Integrations' | 'Harness configuration' | 'Support';
 
@@ -289,10 +284,9 @@ export const SETTINGS_CATEGORIES = [
     group: 'Support',
     items: [],
   },
-  // Sponsors and contributors; plain "Credits" already names usage credits in the catalogs.
   {
     value: 'credits',
-    label: 'Settings: Credits',
+    label: 'Sponsors',
     group: 'Support',
     items: [],
   },
