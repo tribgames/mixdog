@@ -1177,6 +1177,23 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 .pubstats-line[data-dim] {
   opacity: 0.2;
 }
+.pubstats-lead {
+  fill: none;
+  stroke: var(--ink);
+  opacity: 0.35;
+}
+.pubstats-window .pubstats-chart > .pubstats-chart-name {
+  translate: 0 -50%;
+  color: color-mix(in oklab, var(--ink) 78%, var(--mx-text));
+  font-weight: var(--mx-weight-medium);
+  transition: opacity 0.14s;
+}
+.pubstats-window .pubstats-chart > .pubstats-chart-name[data-dim] {
+  opacity: 0.35;
+}
+.pubstats-lead[data-dim] {
+  opacity: 0.12;
+}
 .pubstats-chart .pubstats-line > circle {
   fill: var(--ink);
 }
@@ -1210,7 +1227,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   margin-inline-end: -5px;
   padding-inline: 8px;
 }
-.pubstats-side button:hover {
+.pubstats-side button:is(:hover, [data-on]) {
   color: var(--mx-text);
   background: var(--mx-hover);
 }
