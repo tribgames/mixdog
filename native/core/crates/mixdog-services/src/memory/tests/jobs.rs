@@ -188,6 +188,7 @@ const THREE_HOURS: i64 = 3 * 60 * 60 * 1000;
 #[ignore = "integration: needs Postgres (MIXDOG_PG_RUNTIME)"]
 async fn cycle1_commits_a_chunk_and_coalesces_a_concurrent_request() {
     mixdog_rt::testing::tokens();
+    mixdog_rt::uses::listen(true);
     let pg = TestPg::start().await;
     let db = memory_db(&pg).await;
     seed_session(&db, "sess-a", 3, THREE_HOURS).await;
@@ -200,8 +201,10 @@ async fn cycle1_commits_a_chunk_and_coalesces_a_concurrent_request() {
     // The second caller arrives while the first holds the gate: it leaves a request and returns.
     let second = Arc::clone(&runner).run_cycle1(config.clone(), Cycle1Options::default()).await.unwrap();
     assert!(second.skipped_in_flight, "{:?}", second.to_json());
+    assert!(mixdog_rt::uses::take().is_empty(), "a cycle that did nothing yet is no use");
     gate.notify_one();
     let first = first.await.unwrap().unwrap();
+    assert_eq!(mixdog_rt::uses::take(), ["memory"]);
     assert_eq!((first.chunks, first.processed, first.skipped_in_flight), (1, 3, false), "{:?}", first.to_json());
     let rows = db
         .query("SELECT id, chunk_root, is_root, category, summary, status, element, chunk_quality IS NOT NULL FROM entries ORDER BY ts, id", &[])

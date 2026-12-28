@@ -176,6 +176,7 @@ async fn the_first_outbound_request_uses_judged_effort_without_changing_the_save
     handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "hard problem" } }), "op-1")).await.unwrap();
     eventually_on_awaiting(|| "the turn's usage record".to_owned(), &[&ledger.1], || (!lock(&ledger.0).is_empty()).then_some(())).await;
     assert_eq!(lock(&provider.requests)[0].options.effort.as_deref(), Some("high"));
+    assert!(lock(&provider.requests)[0].options.effort_auto);
     assert_eq!(handle.live_header().header()["effort"], "low");
 }
 
@@ -275,6 +276,7 @@ async fn explicit_auto_effort_false_is_never_changed_by_judge_in_turn_run() {
     handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "hard problem" } }), "op-1")).await.unwrap();
     eventually_on_awaiting(|| "the turn's usage record".to_owned(), &[&ledger.1], || (!lock(&ledger.0).is_empty()).then_some(())).await;
     assert_eq!(lock(&provider.requests)[0].options.effort.as_deref(), Some("low"));
+    assert!(!lock(&provider.requests)[0].options.effort_auto);
 }
 
 /// Defect caught: `carry_turn` stamping `meta.effortConfiguration` or carrying turn context/reminders

@@ -139,6 +139,34 @@ pub struct ShareTag {
     /// How long the send's turn has taken so far.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_ms: Option<u64>,
+    /// How long the model wrote, where the row's time holds that in which tools ran as well; 0 where that is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrote_ms: Option<u64>,
+}
+
+/// Work of an agent that belongs to no turn (an exploration, a web search, a conversation's summary), as one task of the shared
+/// statistics, under an id nobody else has: a call id can come twice. However it is left, the task is over; only one that
+/// `finished` tells its time.
+pub struct Errand {
+    pub id: String,
+    /// Epoch ms.
+    pub finished: Option<i64>,
+    tools: bool,
+}
+
+impl Errand {
+    /// `tools`: it is done with tools.
+    pub fn begin(tools: bool) -> Self {
+        let id = random_uuid();
+        mixdog_rt::uses::task_started(&id, None, "");
+        Self { id, finished: None, tools }
+    }
+}
+
+impl Drop for Errand {
+    fn drop(&mut self) {
+        mixdog_rt::uses::task_ended(&self.id, self.finished.unwrap_or_default(), self.finished.is_some(), self.tools);
+    }
 }
 
 /// What a usage object says (`usage.inputTokens` and friends); `input_tokens`
@@ -277,6 +305,8 @@ pub struct Completed {
     pub stream_ended_at: i64,
     /// Explicit wall-clock interval `(start_ms, end_ms)` of a multi-send upstream prompt settled on this send.
     pub settled_wall: Option<(i64, i64)>,
+    /// How long the model worked on that prompt, without the time its tools ran.
+    pub worked_ms: Option<u64>,
 }
 
 /// How a send ended.
@@ -635,7 +665,7 @@ enum RowOutcome {
 }
 
 /// `Date.now()`; a replay's frozen clock once one is set (mixdog_rt::virtual_clock), so the row's times follow the replay.
-pub(crate) fn wall_ms() -> i64 {
+pub fn wall_ms() -> i64 {
     #[cfg(feature = "virtual-clock")]
     if let Some(now) = mixdog_rt::virtual_clock::now_ms() {
         return now;
@@ -791,10 +821,13 @@ impl SendAccounting {
         let outcome = match make_usage_record_inner(&args, speed_tier, deferred, self.pricing.as_ref(), self.new_id.as_ref()) {
             Ok(mut built) => {
                 let request = matches!(row.outcome, Some(RowOutcome::Completed { .. } | RowOutcome::Failed { .. }));
+                let worked_ms = settled_wall.map(|_| completed.and_then(|c| c.worked_ms).unwrap_or_default());
                 // A deferred step used nothing yet: the request that settles its prompt has it all.
                 built.share = self.share.clone().filter(|_| !deferred).map(|share| match mixdog_rt::uses::task(&share.turn) {
-                    Some(mixdog_rt::uses::Running { turn, part, checkpoint, ms }) => ShareTag { request, turn, part, checkpoint, task_ms: Some(ms), ..share },
-                    None => ShareTag { request, ..share },
+                    Some(mixdog_rt::uses::Running { turn, part, checkpoint, ms }) => {
+                        ShareTag { request, turn, part, checkpoint, task_ms: Some(ms), wrote_ms: worked_ms.or(share.wrote_ms), ..share }
+                    }
+                    None => ShareTag { request, wrote_ms: worked_ms.or(share.wrote_ms), ..share },
                 });
                 sink.record_queued(built).await
             }

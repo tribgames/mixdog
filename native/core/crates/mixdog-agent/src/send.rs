@@ -1899,7 +1899,8 @@ impl Run {
         // The new provider takes no other provider's replay state.
         self.strip_replay_for_new_route();
         // A switch onto the route the run already stands on (a preflight one, which the run was assembled on) keeps the judge.
-        if self.provider.id() != switch.provider.id() || self.model != switch.model {
+        let stays = self.provider.id() == switch.provider.id() && self.model == switch.model;
+        if !stays {
             self.leave_step_judge();
         }
         if let Some(system) = switch.request.system {
@@ -1922,6 +1923,8 @@ impl Run {
         let next = switch.request.options;
         let options = &mut self.config.options;
         options.effort = next.effort;
+        // On the route it stays on, the turn's messages still carry the effort the adjustment supplied.
+        options.effort_auto = next.effort_auto || (options.effort_auto && stays && switch.effort.is_some());
         options.effort_projection = None;
         options.fast = next.fast;
         options.model_parameters = next.model_parameters;

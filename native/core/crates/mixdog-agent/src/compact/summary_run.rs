@@ -8,8 +8,11 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use async_trait::async_trait;
+use mixdog_ai::registry::accounting::Errand;
+use mixdog_ai::registry::accounting::wall_ms;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::Usage;
 
@@ -613,6 +616,9 @@ struct IsolatedLog<'a> {
     session: Option<&'a str>,
     step: &'static str,
     spent: Option<&'a SummarySpendLog>,
+    /// The summary as a task of the shared statistics, which the first request sent for it begins; none on a route whose
+    /// model is not the Maintainer's.
+    errand: Option<&'a OnceLock<Errand>>,
 }
 
 struct IsolatedError {
@@ -743,7 +749,7 @@ async fn send_isolated_prompt(
         max_output_tokens: input.max_output_tokens,
         max_output_tokens_at_most: request.max_output_tokens_at_most,
         fast: input.fast,
-        shape: CallShape::compaction(),
+        shape: CallShape { task: log.errand.map(|errand| errand.get_or_init(|| Errand::begin(false)).id.clone()), ..CallShape::compaction() },
     };
     let call_started = tokio::time::Instant::now();
     let send = input.sender.send(COMPACTION_SYSTEM_PROMPT, request.prompt, &call);
@@ -1221,9 +1227,8 @@ async fn generate_antigravity_folded_summary(
 /// previous summary as the context it updates.
 pub async fn generate_fresh_handoff_summary(ctx: &FreshContext<'_>, messages: &[AgentMessage], input: &HandoffInput<'_>) -> Result<Generated, SummaryFailure> {
     let mut spent = Vec::new();
-    generate_fresh_handoff_summary_inner(ctx, messages, input, None, false, None, &mut spent, IsolatedLog { session: None, step: "isolated", spent: None })
-        .await
-        .map_err(|err| err.failure)
+    let log = IsolatedLog { session: None, step: "isolated", spent: None, errand: None };
+    generate_fresh_handoff_summary_inner(ctx, messages, input, None, false, None, &mut spent, log).await.map_err(|err| err.failure)
 }
 
 /// Isolated summary on a route: one request by default, or sequential window folding on Antigravity CLI when the
@@ -1634,6 +1639,7 @@ async fn isolated_on_route(
     trim_plan: Option<&SummaryTrimPlan>,
     route_spend: &mut Vec<ForkSpend>,
     session: Option<&str>,
+    errand: &mut OnceLock<Errand>,
 ) -> Result<Generated, IsolatedError> {
     let wb = route_window_bound(cx, route);
     // The reserve sizes the input; the request carries the room its actual prompt leaves in `window`
@@ -1673,9 +1679,14 @@ async fn isolated_on_route(
         trim_oldest,
         trim_plan,
         route_spend,
-        IsolatedLog { session, step: route.step.name(), spent: cx.spent },
+        IsolatedLog { session, step: route.step.name(), spent: cx.spent, errand: (route.step == RouteStep::Maintainer).then_some(&*errand) },
     )
     .await?;
+    if route.step == RouteStep::Maintainer
+        && let Some(errand) = errand.get_mut()
+    {
+        errand.finished = Some(wall_ms());
+    }
     Ok(Generated { mode: "isolated", shared_prefix_fallback: Some(unforked_reason), ..generated })
 }
 
@@ -1705,6 +1716,7 @@ pub(crate) async fn summarize_on_plan_with_trim_plan(
     let mut tried: HashSet<(String, String)> = HashSet::new();
     let mut failures = RouteFailures::default();
     let mut prior_spend: Vec<ForkSpend> = Vec::new();
+    let mut errand: OnceLock<Errand> = OnceLock::new();
     // The routes the whole history did not fit, so were sent nothing, in the order tried.
     let mut overflowed: Vec<(SummaryRoute, &'static str)> = Vec::new();
     let unanswered = |not_forked: &Unforked, route: &SummaryRoute| {
@@ -1792,7 +1804,7 @@ pub(crate) async fn summarize_on_plan_with_trim_plan(
         } else {
             "cold_cache"
         };
-        match isolated_on_route(cx, &route, reason, false, trim_plan, &mut route_spend, session).await {
+        match isolated_on_route(cx, &route, reason, false, trim_plan, &mut route_spend, session, &mut errand).await {
             Ok(done) => return Ok(written(route, done, prior_spend)),
             Err(err) if matches!(err.failure, SummaryFailure::NextRoute(_) | SummaryFailure::Overflow(_)) => {
                 prior_spend.extend(route_spend);
@@ -1810,7 +1822,7 @@ pub(crate) async fn summarize_on_plan_with_trim_plan(
     // its older read and grep bodies trimmed down to the route's budget first, then its oldest records.
     for (route, reason) in overflowed {
         let mut route_spend: Vec<ForkSpend> = Vec::new();
-        match isolated_on_route(cx, &route, reason, true, trim_plan, &mut route_spend, session).await {
+        match isolated_on_route(cx, &route, reason, true, trim_plan, &mut route_spend, session, &mut errand).await {
             Ok(done) => return Ok(written(route, done, prior_spend)),
             Err(err) if matches!(err.failure, SummaryFailure::NextRoute(_) | SummaryFailure::Overflow(_)) => {
                 prior_spend.extend(route_spend);

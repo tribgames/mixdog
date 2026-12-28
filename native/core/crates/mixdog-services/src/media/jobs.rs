@@ -1435,7 +1435,10 @@ impl MediaJobs {
                         }
                         meta.extend(output.meta);
                         match self.save_output(&resolved, &prompt, &options, output.mime, output.bytes, meta).await {
-                            Ok(asset) => assets.push(asset),
+                            Ok(asset) => {
+                                mixdog_rt::uses::note("media");
+                                assets.push(asset);
+                            }
                             Err(error) => {
                                 save_stage_failed = true;
                                 failure.get_or_insert(error);

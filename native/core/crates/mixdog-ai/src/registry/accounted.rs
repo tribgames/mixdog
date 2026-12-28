@@ -816,6 +816,7 @@ impl ModelStream for AccountedStream {
                     generation_ms: report.output_at.map(|at| (ended - at) as f64),
                     stream_ended_at: ended,
                     settled_wall,
+                    worked_ms: request_ms.filter(|_| self.prompt_timing),
                     ..Completed::default()
                 };
                 self.leave_wire();

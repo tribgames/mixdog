@@ -139,9 +139,6 @@ impl Tool for McpTool {
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
         let owner = ctx.thread_id.to_string();
-        if let Some(connector) = self.server.config().connector.as_deref().and_then(crate::connectors::connector) {
-            mixdog_rt::uses::note(connector.id);
-        }
         // Until the error below is scrubbed: an answer may echo the token the call was sent with after it rotated.
         let _secrets = self.server.hold_secrets();
         let called = self
@@ -149,6 +146,12 @@ impl Tool for McpTool {
             .call_tool_bound_in(self.scope.as_deref(), &owner, &self.entry.tool, args, &ctx.cancel, ctx.deadline, ctx.options.connector_account.as_ref())
             .await;
         let output = called.map_err(|error| tool_error(&self.server, error))?;
+        // A failure the server reports with a picture is an output as well.
+        if output.explicit_success
+            && let Some(connector) = self.server.config().connector.as_deref().and_then(crate::connectors::connector)
+        {
+            mixdog_rt::uses::note(connector.id);
+        }
         // The links of a mail the core's own Gmail connector read, for the session that read it: Browser Use may open them.
         crate::mail_reads::record(self.server.config(), &self.entry.tool, ctx.thread_id.as_str(), &output, mixdog_tools::desktop::mail_links::now_ms());
         Ok(output)

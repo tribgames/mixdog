@@ -1091,6 +1091,7 @@ impl HostRunParts {
         apply_identity(&mut options, thread, header, source.turn);
         apply_route_options(&mut options, header);
         options.effort = resolve_request_effort(header, effort, &*s.facts);
+        options.effort_auto = effort.is_some();
         options.model_max_output_tokens = settings.model_max_output_tokens;
         options.provider_state = source.provider_state;
         let directory = s.directory.upgrade().ok_or_else(|| refuse("the session directory is gone"))?;

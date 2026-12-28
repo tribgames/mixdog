@@ -434,6 +434,7 @@ async fn the_next_request_waits_for_the_step_judgment_and_carries_it() {
     assert!(seen[0].as_ref().is_some_and(|p| p.updates.is_empty()), "the first request has nothing to update");
     let second = seen[1].as_ref().expect("the judged effort is on the very next request");
     assert_eq!(second.updates.iter().collect::<Vec<_>>(), [(&2, &"high".to_owned())]);
+    assert_eq!(h.provider.requests().iter().map(|request| request.options.effort_auto).collect::<Vec<_>>(), [false, true]);
     assert_eq!(output.transcript[2].effort.as_ref().map(|s| s.effort.as_str()), Some("high"));
 }
 

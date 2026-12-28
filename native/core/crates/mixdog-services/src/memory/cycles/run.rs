@@ -531,6 +531,9 @@ impl Cycle1Runner {
                 }
             }
         }
+        if result.processed > 0 {
+            mixdog_rt::uses::note("memory");
+        }
         if runs > 0 {
             result.coalesced_runs = Some(runs);
             result.coalesced_requests = Some(requests);

@@ -316,6 +316,7 @@ fn options_in(o: w::ProxyOptions) -> Result<p::RequestOptions, Invalid> {
         // The connection scope and the model's output ceiling are this PC's to derive.
         transport_scope: None,
         effort: o.effort,
+        effort_auto: false,
         model_max_output_tokens: None,
         // The proxy wire does not carry the session's wire pin (Node's `options.session.wireRoute`): this PC's
         // gateway routes the model afresh.

@@ -368,6 +368,13 @@ pub struct EffortProjection {
     pub updates: BTreeMap<usize, String>,
 }
 
+impl EffortProjection {
+    /// The effort in force at the end of the request.
+    pub fn running(&self) -> &str {
+        self.updates.last_key_value().map_or(&self.initial_effort, |(_, effort)| effort)
+    }
+}
+
 /// A sampling temperature: finite and non-negative.
 #[derive(Clone, Copy, Debug)]
 pub struct Temperature(f64);
@@ -1515,6 +1522,9 @@ pub struct RequestOptions {
     /// Connection pool key; `session_id` when absent.
     pub transport_scope: Option<String>,
     pub effort: Option<String>,
+    /// The automatic adjustment supplied the effort this request runs at, not the person, for the shared statistics on this PC
+    /// alone: no provider is told.
+    pub effort_auto: bool,
     pub model_max_output_tokens: Option<u32>,
     /// One-shot recovery override.
     pub max_output_tokens_override: Option<u32>,
@@ -1587,8 +1597,8 @@ pub struct RequestOptions {
     /// The session a request's own session works for (a web search's, an explorer's), for its ledger row alone: no
     /// provider is told. The header of the request's session is read first.
     pub usage_owner_session_id: Option<String>,
-    /// The task of a request that belongs to no turn (an explorer's), for the shared statistics on this PC alone: no
-    /// provider is told, and the ledger row does not name it.
+    /// The task of a request that belongs to no turn (an explorer's, a web search's, a summary's by the Maintainer's own
+    /// model), for the shared statistics on this PC alone: no provider is told, and the ledger row does not name it.
     pub usage_task_id: Option<String>,
     /// Node `opts.sourceType`: the ledger source of a request that is not a kind the provider is told (a title call is `session-title` while the provider sees a plain request). `request_kind` is the fallback.
     pub source_type: Option<String>,

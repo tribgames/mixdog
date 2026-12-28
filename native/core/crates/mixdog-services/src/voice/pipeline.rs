@@ -648,6 +648,7 @@ impl VoicePipeline {
         if text.is_empty() {
             return Ok(None);
         }
+        mixdog_rt::uses::note("voice");
         if let Some(run) = &run {
             let state = self.attachments.lock().unwrap();
             if state.can_cache(&run.attachment_id, session_id, run.run_id) {
@@ -1030,6 +1031,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn gates_skip_big_and_long_files_and_empty_transcript_is_none() {
+        mixdog_rt::uses::listen(true);
         let dir = tempfile::tempdir().unwrap();
         install(dir.path());
         let audio = dir.path().join("a.ogg");
@@ -1047,6 +1049,10 @@ pub(crate) mod tests {
         let (p, _, engine) = pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine { text: "  ".into(), ..Default::default() });
         assert_eq!(p.transcribe(&audio, Some("e"), &CancellationToken::new()).await.unwrap(), None);
         assert_eq!(engine.runs.load(Ordering::SeqCst), 1);
+        assert!(mixdog_rt::uses::take().is_empty(), "a dictation without text is no use of the extension");
+        let (p, ..) = pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine { text: "said".into(), ..Default::default() });
+        assert_eq!(p.transcribe(&audio, None, &CancellationToken::new()).await.unwrap().as_deref(), Some("said"));
+        assert_eq!(mixdog_rt::uses::take(), ["voice"]);
     }
 
     #[tokio::test]

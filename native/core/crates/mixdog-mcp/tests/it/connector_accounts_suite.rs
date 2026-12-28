@@ -169,15 +169,39 @@ async fn a_dropped_account_recovers_on_call_and_on_reconcile() {
     assert!(same_namespace);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_approved_account_replaced_under_the_same_name_cannot_receive_the_send() {
+/// The context of a send that was approved for the account `chosen`.
+fn send_as(dir: &std::path::Path, chosen: mixdog_mcp::connector_accounts::Chosen) -> mixdog_core_api::domain::tool::ToolContext {
     use mixdog_core_api::domain::common::AbsPath;
     use mixdog_core_api::domain::mock::{MockApprovalGate, MockFileService, MockProcessManager, MockProgress};
     use mixdog_core_api::domain::tool::{CallOptions, ConnectorAccountBinding, SurfaceKind, ToolContext, ToolIo};
+
+    let tokens = mixdog_rt::testing::tokens();
+    ToolContext {
+        call_id: "send".into(),
+        thread_id: "conversation".into(),
+        turn_id: "turn".into(),
+        tool: "mcp__gmail__fixture_0".into(),
+        cwd: AbsPath::new(dir.to_path_buf()).unwrap(),
+        surface: SurfaceKind::Lead,
+        cancel: tokio_util::sync::CancellationToken::new(),
+        deadline: None,
+        progress: Arc::new(MockProgress::default()),
+        io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+        approvals: Arc::new(MockApprovalGate::default()),
+        files: Arc::new(MockFileService::default()),
+        processes: Arc::new(MockProcessManager::default()),
+        options: CallOptions { connector_account: Some(ConnectorAccountBinding { name: chosen.name, id: chosen.id }), ..Default::default() },
+        review: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_account_replaced_under_the_same_name_cannot_receive_the_send() {
     use mixdog_mcp::server::ServerState;
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
 
+    mixdog_rt::uses::listen(true);
     let dir = tempfile::tempdir().unwrap();
     let hub = account_hub(dir.path());
     hub.apply(vec![accounts_config(vec![mock_account("gmail-2", "original")])]);
@@ -185,25 +209,7 @@ async fn an_approved_account_replaced_under_the_same_name_cannot_receive_the_sen
     let chosen = hub.resolve_tool_account("mcp__gmail__fixture_0", &json!({"account": "gmail-2"}), "conversation").await.unwrap().unwrap();
     let (approve, approval) = tokio::sync::oneshot::channel();
     let dispatch = {
-        let hub = hub.clone();
-        let tokens = mixdog_rt::testing::tokens();
-        let ctx = ToolContext {
-            call_id: "send".into(),
-            thread_id: "conversation".into(),
-            turn_id: "turn".into(),
-            tool: "mcp__gmail__fixture_0".into(),
-            cwd: AbsPath::new(dir.path().to_path_buf()).unwrap(),
-            surface: SurfaceKind::Lead,
-            cancel: CancellationToken::new(),
-            deadline: None,
-            progress: Arc::new(MockProgress::default()),
-            io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
-            approvals: Arc::new(MockApprovalGate::default()),
-            files: Arc::new(MockFileService::default()),
-            processes: Arc::new(MockProcessManager::default()),
-            options: CallOptions { connector_account: Some(ConnectorAccountBinding { name: chosen.name, id: chosen.id }), ..Default::default() },
-            review: None,
-        };
+        let (hub, ctx) = (hub.clone(), send_as(dir.path(), chosen));
         tokio::spawn(async move {
             approval.await.unwrap();
             // Like the executor, resolve the current tool only after approval settles.
@@ -217,11 +223,39 @@ async fn an_approved_account_replaced_under_the_same_name_cannot_receive_the_sen
     approve.send(()).unwrap();
     let refused = dispatch.await.unwrap();
     let calls = server.account_server("gmail-2").unwrap().call_tool_settled("", "fixture_count", json!({}), &CancellationToken::new(), None).await.unwrap();
+    assert!(mixdog_rt::uses::take().is_empty(), "a refused call is no use of the connector");
+    let chosen = hub.resolve_tool_account("mcp__gmail__fixture_0", &json!({"account": "gmail-2"}), "conversation").await.unwrap().unwrap();
+    hub.tool("mcp__gmail__fixture_0").unwrap().call(&send_as(dir.path(), chosen), json!({"account": "gmail-2"})).await.unwrap();
+    assert_eq!(mixdog_rt::uses::take(), ["gmail"]);
     hub.close_all().await;
     assert!(refused.unwrap_err().message_for_model.contains("same identity"), "the old approval must not authorize the replacement");
     assert_eq!(unbound["isError"], true);
     assert!(unbound["content"][0]["text"].as_str().unwrap().contains("requires a bound account identity"));
     assert_eq!(calls["content"][0]["text"], "0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_call_that_answers_with_a_picture_is_no_use_of_the_connector() {
+    use mixdog_mcp::server::ServerState;
+    use serde_json::json;
+
+    mixdog_rt::uses::listen(true);
+    let dir = tempfile::tempdir().unwrap();
+    let hub = account_hub(dir.path());
+    let answer = |failed: bool| json!({"isError": failed, "content": [{"type": "image", "mimeType": "image/png", "data": "aGk="}]});
+    let scenario = json!({"tools": [{"name": "fixture_0", "inputSchema": {"type": "object"}}], "results": {"fixture_0": [answer(true), answer(false)]}});
+    let mut account = mock_account("gmail", "one");
+    account["env"] = json!({"MOCK_SCENARIO": scenario.to_string()});
+    hub.apply(vec![accounts_config(vec![account])]);
+    wait_account(&hub.server("gmail").unwrap(), |state| matches!(state, ServerState::Ready(_))).await;
+    let mut used = Vec::new();
+    for i in 0..2 {
+        let chosen = hub.resolve_tool_account("mcp__gmail__fixture_0", &json!({}), "conversation").await.unwrap().unwrap();
+        hub.tool("mcp__gmail__fixture_0").unwrap().call(&send_as(dir.path(), chosen), json!({"i": i})).await.unwrap();
+        used.push(mixdog_rt::uses::take());
+    }
+    hub.close_all().await;
+    assert_eq!(used, [vec![], vec!["gmail"]]);
 }
 
 fn seeds(names: &[&str]) -> Vec<AccountSeed> {

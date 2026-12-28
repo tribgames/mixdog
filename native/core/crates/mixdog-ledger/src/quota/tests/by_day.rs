@@ -55,11 +55,17 @@ fn used(steps: &[(i64, i64, i64, f64)]) -> Connection {
     conn
 }
 
+fn limit(account: i64) -> Selection {
+    Selection { provider: "prov".into(), account: account.to_string(), label: "7D".into() }
+}
+
 fn values(conn: &Connection, accounts: &[i64], days: std::ops::Range<i64>) -> Vec<Option<f64>> {
-    let accounts: Vec<Selection> =
-        accounts.iter().map(|account| Selection { provider: "prov".into(), account: account.to_string(), label: "7D".into() }).collect();
+    values_of(conn, &accounts.iter().map(|account| Shared { limit: limit(*account), others: Vec::new() }).collect::<Vec<_>>(), days)
+}
+
+fn values_of(conn: &Connection, accounts: &[Shared], days: std::ops::Range<i64>) -> Vec<Option<f64>> {
     let days: Vec<(i64, i64)> = days.map(day).collect();
-    let values = quota_values_by_day(conn, &accounts, &BTreeMap::new(), &days, day(6).1).unwrap();
+    let values = quota_values_by_day(conn, accounts, &BTreeMap::new(), &days, day(6).1).unwrap();
     values.into_iter().map(|value| value.map(|value| round_to(value, 6))).collect()
 }
 
@@ -91,6 +97,36 @@ fn accounts_weigh_by_what_they_were_used_on_the_day() {
     let conn = used(&[(1, 0, 40, 8.0), (0, 1, 20, 2.0), (0, 2, 30, 3.0), (1, 2, 10, 5.0)]);
 
     assert_eq!(values(&conn, &[0, 1], 1..3), [Some(2.0), Some(3.5)], "one unused, then both together");
+}
+
+#[test]
+fn what_an_account_used_under_another_sign_in_is_in_its_worth() {
+    let mut conn = opened();
+    for point in 1..=20 {
+        let ts = day(0).0 + point * 20 * 60_000;
+        request(&conn, 0, ts - 120_000, 1.0);
+        request(&conn, 1, ts - 60_000, 2.0);
+        read(&mut conn, 0, ts, point as f64);
+    }
+
+    let worth = |others: Vec<Selection>| values_of(&conn, &[Shared { limit: limit(0), others }], 0..1);
+    assert_eq!([worth(Vec::new()), worth(vec![limit(1)])], [[Some(1.0)], [Some(3.0)]]);
+}
+
+#[test]
+fn the_readings_of_every_sign_in_of_an_account_are_of_its_one_limit() {
+    let mut conn = opened();
+    for point in 1..=40 {
+        let sign_in = (point - 1) / 20;
+        let ts = day(sign_in).0 + ((point - 1) % 20 + 1) * 20 * 60_000;
+        request(&conn, sign_in, ts - 60_000, (sign_in + 1) as f64);
+        read(&mut conn, sign_in, ts, point as f64);
+    }
+    // One tells the reset a minute later than the other.
+    conn.execute("UPDATE quota_samples SET reset_at=reset_at+60000 WHERE account='1'", []).unwrap();
+
+    let worth = |others: Vec<Selection>| values_of(&conn, &[Shared { limit: limit(1), others }], 0..2);
+    assert_eq!(worth(vec![limit(0)]), [Some(1.0), Some(2.0)]);
 }
 
 #[test]

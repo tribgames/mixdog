@@ -276,6 +276,20 @@ fn result_text_failed(content: &Content, name: &str, explicit_success: bool) -> 
         if crate::result_kind::classify_result_kind(body, name) == crate::result_kind::ResultKind::Error)
 }
 
+/// The body of a call of `tool`: its lane jobs name it when one waits past the lanes' slow-wait threshold, and once it did what it was
+/// asked, the extension it belongs to was used.
+async fn ran(name: &str, tool: &dyn mixdog_core_api::domain::tool::Tool, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
+    let outcome = mixdog_rt::in_tool_call(mixdog_rt::tool_label(name), tool.call(ctx, args)).await;
+    if let (Some(extension), Ok(output)) = (mixdog_rt::uses::extension_of(name), &outcome) {
+        // A picture is no failure, and is not copied to see that.
+        let text_only = output.parts.iter().all(|part| matches!(part, ToolPart::Text(_) | ToolPart::Json(_)));
+        if !(text_only && result_text_failed(&render_output(output.parts.clone()), name, output.explicit_success)) {
+            mixdog_rt::uses::note(extension);
+        }
+    }
+    outcome
+}
+
 fn denial_for_unapproved(name: &str, detail: &str) -> String {
     let detail = detail.trim_end_matches(|c: char| c == '.' || mixdog_js::is_js_space(c));
     format!(
@@ -1226,7 +1240,7 @@ pub async fn run_nested(
     crate::coerce::coerce_args_to_schema(&mut args, &spec.input_schema);
     let hook_call = GateCall { args: args.clone(), ..target };
     let timeout = ctx.deadline.map(|d| d.saturating_duration_since(Instant::now()));
-    let mut running = Box::pin(mixdog_rt::in_tool_call(mixdog_rt::tool_label(&spec.name), tool.call(&nested, args)));
+    let mut running = Box::pin(ran(&spec.name, tool.as_ref(), &nested, args));
     let waited = Scope::new().cancel(&ctx.cancel).deadline(nested.deadline).run_with_grace(&mut running, TOOL_GRACE, || nested.cancel.cancel()).await;
     let outcome = match waited {
         Scoped::Done(outcome) => outcome,
@@ -1478,15 +1492,14 @@ async fn execute_gated(
     }
     let mutation_guard = mutation.and_then(|reuse| reuse.mutation_guard());
     let execution_started_at = env.clock.now_ms();
-    // The call's lane jobs name the tool when one waits past the lanes' slow-wait threshold.
-    let label = mixdog_rt::tool_label(&execution_name);
+    let ran_name = execution_name.clone();
     let turn = if background.is_some() { tool_cancel.clone() } else { env.cancel.clone() };
     let execution: SharedExecution = Arc::new(std::sync::Mutex::new(Some(execution)));
     let ends = EndsExecution(Arc::clone(&execution));
     let mut handle = mixdog_rt::spawn("agent.tool", TaskClass::Work, async move {
         // Over as the tool returns, before anything waits to learn of it, or as this task is dropped.
         let _execution = ends;
-        crate::compact::blob_reads::within_turn(turn, mixdog_rt::in_tool_call(label, tool.call(&ctx, args))).await
+        crate::compact::blob_reads::within_turn(turn, ran(&ran_name, tool.as_ref(), &ctx, args)).await
     });
     let mut abort = AbortOnDrop::new(handle.abort_handle());
     // What the call's tool left running ends with the call when it ends in the foreground, dropped or settled; handed on, it

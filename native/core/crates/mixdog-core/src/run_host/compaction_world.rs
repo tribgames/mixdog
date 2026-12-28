@@ -711,6 +711,124 @@ pub(crate) mod tests {
 
     /// `SessionCompactors` builds a real compactor over the real world: the session's threshold of
     /// 1 token summarizes even a one-line chat, and a window-less route has no policy.
+    /// For the shared statistics a summary is one task of the Maintainer over all its models, and one that is over only
+    /// where one of them wrote the summary that was taken.
+    #[tokio::test]
+    async fn a_summary_is_one_task_of_the_maintainer_over_when_an_answer_of_its_models_is_taken() {
+        use std::collections::{HashMap, VecDeque};
+        use std::sync::Mutex;
+
+        use mixdog_agent::env::{CompactRequest, CompactTrigger};
+
+        #[derive(Default)]
+        struct Seen {
+            /// The model of each request, and its task.
+            requests: Mutex<Vec<(String, Option<String>)>>,
+            hangs: tokio::sync::Notify,
+        }
+        /// Answers with its script, and then never.
+        struct Scripted(MockProvider, Mutex<VecDeque<MockAttempt>>, Arc<Seen>);
+        #[async_trait]
+        impl ProviderAdapter for Scripted {
+            fn release_send(&self, _: &str) {}
+            fn id(&self) -> &ProviderId {
+                self.0.id()
+            }
+            fn codec(&self) -> &dyn WireCodec {
+                self.0.codec()
+            }
+            fn retry_policy(&self) -> &RetryPolicy {
+                self.0.retry_policy()
+            }
+            fn keepalive(&self) -> &KeepaliveSchedule {
+                self.0.keepalive()
+            }
+            async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+                self.2.requests.lock().unwrap().push((request.model.clone(), request.options.usage_task_id.clone()));
+                let answer = self.1.lock().unwrap().pop_front();
+                let Some(answer) = answer else {
+                    self.2.hangs.notify_one();
+                    return std::future::pending().await;
+                };
+                MockProvider::new([answer]).attempt(request).await
+            }
+        }
+        struct Scripts(HashMap<&'static str, Vec<MockAttempt>>, Arc<Seen>);
+        #[async_trait]
+        impl ProviderBuilder for Scripts {
+            async fn build(&self, name: &str, _: &Value) -> Result<Arc<dyn ProviderAdapter>, String> {
+                let script = self.0.get(name).cloned().unwrap_or_default();
+                Ok(Arc::new(Scripted(MockProvider::new([]), Mutex::new(script.into()), self.1.clone())))
+            }
+            async fn custom_key_ids(&self, _: &str) -> Result<Vec<String>, String> {
+                Ok(Vec::new())
+            }
+            fn available(&self, _: &str) -> bool {
+                true
+            }
+            async fn oauth_credentials_usable(&self, _: &str) -> Result<bool, String> {
+                Ok(false)
+            }
+        }
+
+        mixdog_rt::uses::offer();
+        mixdog_rt::uses::listen(true);
+        let cfg = json!({
+            "compaction": { "summaryMode": "maintainer" },
+            "enabledAgents": ["maintainer"],
+            "providers": { "anthropic": { "enabled": true }, "openai": { "enabled": true }, "groq": { "enabled": true } },
+            "agents": { "maintainer": { "provider": "anthropic", "model": "haiku", "fallbacks": [{ "provider": "openai", "model": "sol" }] } }
+        });
+        let summary = || MockAttempt::Body(b"t:the summary\ndone\n".to_vec());
+        let empty = || MockAttempt::Body(b"done\n".to_vec());
+        let scripts = [
+            (vec![("anthropic", vec![summary()])], vec!["haiku"], true),
+            (vec![("anthropic", vec![empty()]), ("openai", vec![summary()])], vec!["haiku", "sol"], true),
+            (vec![("anthropic", vec![empty()]), ("openai", vec![rejected(404)]), ("groq", vec![summary()])], vec!["haiku", "sol", "m"], false),
+            // Cancelled while the second model writes.
+            (vec![("anthropic", vec![empty()])], vec!["haiku", "sol"], false),
+        ];
+        // The models asked, whether each request of the Maintainer's is of one task and the session's of none, and the ends of it.
+        let (mut told, mut expected) = (Vec::new(), Vec::new());
+        for (script, models, over) in scripts {
+            let (dir, seen) = (tempfile::tempdir().unwrap(), Arc::new(Seen::default()));
+            let registry = Arc::new(ProviderRegistry::new(Arc::new(Scripts(script.into_iter().collect(), seen.clone()))));
+            registry.init_providers(cfg["providers"].as_object().unwrap()).await.unwrap();
+            let services = services_over(dir.path(), cfg.clone(), Arc::default(), Arc::default(), registry, cfg.as_object().unwrap().clone()).await;
+            let compactors = SessionCompactors::new(Arc::new(ProcessCompactionWorld::new(services)), Arc::new(Fixed));
+            let mut header = header("groq");
+            header.insert("contextWindow".into(), json!(1_048_576));
+            let settings = CompactSettings { auto: true, context_window: Some(1_048_576), ..CompactSettings::default() };
+            let input = CompactorInput { settings, rows: Arc::new(StoredRows::new()), archive: Arc::new(Archive), blobs: Arc::new(NoBlobs) };
+            let compactor = compactors.compactor(&thread(), &header, &[], input).await.unwrap();
+            let messages =
+                [AgentMessage::user("asked ".repeat(2_000)), AgentMessage::assistant("answered ".repeat(2_000), Vec::new()), AgentMessage::user("go on")];
+            let request = CompactRequest {
+                messages: &messages,
+                budget_tokens: 157_286,
+                trigger: CompactTrigger::Auto,
+                require_reduction: false,
+                reference_latest_attachments: false,
+                active_turn: false,
+                latest_user_prefix: "",
+                tail_reminder: None,
+                spent: None,
+            };
+            let taken = tokio::select! {
+                outcome = compactor.compact(request) => outcome.unwrap().summarized(),
+                () = seen.hangs.notified() => false,
+            };
+            assert_eq!(taken, over || models.contains(&"m"), "{models:?}");
+            let requests = std::mem::take(&mut *seen.requests.lock().unwrap());
+            let task = requests[0].1.clone();
+            let one = task.is_some() && requests.iter().all(|(model, of)| *of == task.clone().filter(|_| model != "m"));
+            let ended: Vec<_> = mixdog_rt::uses::take_ended().into_iter().map(|end| (Some(end.turn) == task, end.tools)).collect();
+            told.push((requests.into_iter().map(|(model, _)| model).collect::<Vec<_>>(), one, ended));
+            expected.push((models.into_iter().map(str::to_owned).collect::<Vec<_>>(), true, over.then_some((true, false)).into_iter().collect()));
+        }
+        assert_eq!(told, expected);
+    }
+
     #[tokio::test]
     async fn session_compactors_build_a_compactor_over_the_real_world() {
         let dir = tempfile::tempdir().unwrap();

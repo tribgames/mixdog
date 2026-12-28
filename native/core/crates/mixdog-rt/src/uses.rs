@@ -57,7 +57,7 @@ pub struct Ended {
 }
 
 /// The built-in tools that belong to an extension.
-const TOOLS: [(&str, &str); 10] = [
+pub const TOOLS: [(&str, &str); 10] = [
     ("worktree", "git"),
     ("memory", "memory"),
     ("recall", "memory"),
@@ -87,7 +87,7 @@ pub fn listen(on: bool) {
     }
 }
 
-/// The extension or connector `id` of the built-in catalogue was used.
+/// The extension or connector `id` of the built-in catalogue was used: it did something, for an agent or at a button.
 pub fn note(id: &'static str) {
     if !LISTENING.load(Ordering::Relaxed) {
         return;
@@ -101,15 +101,6 @@ pub fn note(id: &'static str) {
 /// The extension the built-in tool `name` belongs to.
 pub fn extension_of(name: &str) -> Option<&'static str> {
     TOOLS.iter().find(|(tool, _)| *tool == name).map(|(_, extension)| *extension)
-}
-
-/// The tool `name` runs.
-pub(crate) fn note_tool(name: &str) {
-    if LISTENING.load(Ordering::Relaxed)
-        && let Some(extension) = extension_of(name)
-    {
-        note(extension);
-    }
 }
 
 /// What was used since the last call.

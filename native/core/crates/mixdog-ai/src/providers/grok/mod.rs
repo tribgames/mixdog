@@ -45,6 +45,16 @@ const PROXY_ORIGIN: &str = "https://cli-chat-proxy.grok.com";
 pub const INFERENCE_BASE_URL: &str = "https://api.x.ai/v1";
 const CLIENT_IDENTIFIER: &str = "grok-shell";
 
+/// The names xAI's own client has for the `tier` numbers of its access tokens. A token lasts six hours, so a refresh
+/// brings a changed plan.
+const TOKEN_TIERS: [&str; 8] = ["free", "supergrok", "x_basic", "x_premium", "x_premium_plus", "supergrok_heavy", "supergrok_lite", "supergrok_plus"];
+
+/// The number an access token has for its plan, and the plan's name where the client has one.
+pub fn token_plan(access_token: &str) -> Option<(u64, Option<&'static str>)> {
+    let tier = crate::accounts::validity::decode_jwt_payload(access_token)?.get("tier")?.as_u64()?;
+    Some((tier, usize::try_from(tier).ok().and_then(|tier| TOKEN_TIERS.get(tier)).copied()))
+}
+
 /// The CLI identity every proxy request carries, the version gate's inputs.
 pub fn identity_headers(client_version: &str) -> Vec<(String, String)> {
     vec![

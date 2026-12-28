@@ -1163,7 +1163,8 @@ impl Real {
             Box::pin(async move {
                 if let Some(open) = ledgers.if_open() {
                     // Without it the tasks that just ended have no time in the shared statistics.
-                    let _ = open.writer.share(mixdog_ledger::share::note_ends).await;
+                    let now = mixdog_core_session::session::Clock::now_ms(&mixdog_core_session::session::SystemClock);
+                    let _ = open.writer.share(move |conn| mixdog_ledger::share::note_ends(conn, now)).await;
                     open.writer.settle_writes().await;
                 }
                 ledgers.close_all();
@@ -6139,6 +6140,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             ledger: ledger_source.clone(),
             meter_providers: crate::acp_usage::meter_providers(acp_agents.presets()),
             sessions: crate::shared_stats::host::Sessions { store: catalog_index.clone(), lane: b.tokens.maintenance_io },
+            directory: directory.clone(),
             now: now_ms.clone(),
         }),
         code: crate::shared_stats::code::Code::new(b.process_manager.clone(), b.tokens, &b.data_dir),

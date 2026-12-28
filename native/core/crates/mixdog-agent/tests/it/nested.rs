@@ -278,6 +278,17 @@ async fn a_failing_target_fires_post_tool_use_failure_and_keeps_its_error() {
     assert_eq!(*hooks.failures.lock().expect("failures"), [("read".to_owned(), "boom".to_owned())]);
 }
 
+#[tokio::test]
+async fn an_extension_was_used_once_its_tool_did_something() {
+    mixdog_rt::uses::listen(true);
+    let tools = vec![Runs::new("office", true), Runs::new("tidy", false), Runs::new("media", false)];
+    let rig = rig(SessionSurface { disallowed: vec!["tidy".into()], ..SessionSurface::default() }, None, tools);
+    for name in ["office", "tidy", "media"] {
+        let _ = run_nested(&rig.pipeline, &rig.tools, None, &ctx(rig.approvals.clone()), name, json!({})).await;
+    }
+    assert_eq!(mixdog_rt::uses::take(), ["media"], "one failed and one was refused");
+}
+
 /// A session whose live gate list (`getFeatureDisallowedTools()`) the test moves while the turn is running. Its stored surface
 /// (the header's, what the model's tool list was built from) never moves.
 struct LiveSession {

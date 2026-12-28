@@ -289,6 +289,7 @@ async fn a_quota_hop_sends_the_destination_tuning_and_keeps_prior_work() {
     h.route = Some(route.clone());
     let mut cfg = config();
     cfg.options.effort = Some("medium".into());
+    cfg.options.effort_auto = true;
     cfg.options.model_parameters = Some(json!({ "verbosity": "low" }));
     cfg.options.model_max_output_tokens = Some(128_000);
     let output = finish(h.run(cfg, vec![], vec![AgentMessage::user("first"), earlier, AgentMessage::user("go")])).await;
@@ -299,6 +300,7 @@ async fn a_quota_hop_sends_the_destination_tuning_and_keeps_prior_work() {
     assert_eq!(sent[0].options.model_max_output_tokens, None, "the departing model's output ceiling does not travel");
     assert_eq!(sent[0].model, "gpt-6.2-sol");
     assert_eq!(sent[0].options.effort.as_deref(), Some("high"));
+    assert!(!sent[0].options.effort_auto, "the next route's own effort");
     assert!(sent[0].options.fast);
     assert_eq!(sent[0].options.model_parameters, Some(json!({ "serviceTier": "ultrafast" })));
     assert!(output.transcript.iter().all(|m| m.message.thinking_blocks.is_none()), "replay stripped from the live messages");
@@ -389,6 +391,33 @@ async fn a_reconsidered_route_takes_the_request_after_a_tool_round() {
     assert_eq!(*route.asked.lock().unwrap(), 2);
     let events = h.observer.events();
     assert!(events.iter().any(|e| matches!(e, RunEvent::Stage(Stage::Notice { message, tone: Tone::Info }) if message == "available again")));
+}
+
+/// The switch of a preflight carries the request the run was assembled with: who chose its effort is not lost where the
+/// destination takes no changes of effort.
+#[tokio::test]
+async fn a_preflight_route_keeps_who_chose_its_effort() {
+    for effort_auto in [true, false] {
+        let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+        let mut cfg = config();
+        (cfg.options.effort, cfg.options.effort_auto) = (Some("high".into()), effort_auto);
+        h.route = Some(Arc::new(ReturnRoute {
+            // Its next ask is the one that switches: the first of the run.
+            asked: Mutex::new(1),
+            switch: Mutex::new(Some(RouteSwitch {
+                provider: h.provider.clone(),
+                model: "m".into(),
+                notice: "switched to m".into(),
+                notice_payload: None,
+                request: mixdog_agent::env::RouteSwitchRequest { options: cfg.options.clone(), ..Default::default() },
+                effort: None,
+                text_only: None,
+            })),
+        }));
+        finish(h.run(cfg, vec![], vec![AgentMessage::user("go")])).await;
+        let sent = h.provider.requests();
+        assert_eq!((sent[0].options.effort.as_deref(), sent[0].options.effort_auto), (Some("high"), effort_auto));
+    }
 }
 
 /// A tool whose schema the route left behind rejected is offered again on the route the run moves to: its provider may

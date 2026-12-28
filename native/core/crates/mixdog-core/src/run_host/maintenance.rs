@@ -202,6 +202,7 @@ impl MaintenanceCall<'_> {
                     retry_529: false,
                     prompt_cache,
                     single_attempt: matches!(self, Self::Judge { .. }),
+                    task: None,
                 },
             };
             match one_shot.call_prompt(&call, system, user).await {

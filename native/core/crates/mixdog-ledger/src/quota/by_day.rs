@@ -17,6 +17,14 @@ struct Evidence {
     records: Vec<(usize, usize)>,
 }
 
+/// The limit of an account, and the same limit under the other sign-ins of that account: their readings are of it and their requests
+/// use it as well.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shared {
+    pub limit: Selection,
+    pub others: Vec<Selection>,
+}
+
 /// Whether the rise led to the first reading ever of its account, in a window open for longer than [`MEASURED_GAP_MS`] by
 /// then: most of it is use from before the account was in the app, whatever ran since.
 fn before_first_reading(window: usize, instance: &Instance, rise: &Interval) -> bool {
@@ -42,7 +50,7 @@ fn searched_from(all: &[Instance], listed: &[usize], (from_ms, to_ms): (f64, f64
 /// time, as a month of them is large.
 pub fn quota_values_by_day(
     conn: &Connection,
-    accounts: &[Selection],
+    accounts: &[Shared],
     meter_providers: &BTreeMap<String, Vec<String>>,
     days: &[(i64, i64)],
     now: i64,
@@ -52,18 +60,20 @@ pub fn quota_values_by_day(
     let mut evidence: Vec<Evidence> = Vec::new();
     // By account and day.
     let mut searched: Vec<Vec<f64>> = Vec::new();
-    for (account, selection) in accounts.iter().enumerate() {
-        let instances = quota_instances(&read_quota_rows(conn, selection, &selection.label)?, &selection.label, Some(now as f64));
+    for (account, Shared { limit: selection, others }) in accounts.iter().enumerate() {
+        let providers = providers_for_meter(selection, meter_providers);
+        let others: Vec<(&Selection, Vec<String>)> = others.iter().map(|other| (other, providers_for_meter(other, meter_providers))).collect();
+        let instances = quota_instances(&read_shared_rows(conn, selection, &others, &selection.label)?, &selection.label, Some(now as f64));
         let listed: Vec<usize> = (0..instances.len()).filter(|&i| !instances[i].idle).collect();
         let from: Vec<f64> = days.iter().map(|&day| searched_from(&instances, &listed, day)).collect();
         let first_ms = from.iter().copied().fold(f64::INFINITY, min);
         searched.push(from);
-        let providers = providers_for_meter(selection, meter_providers);
         for (window, instance) in instances.iter().enumerate() {
             if instance.idle || instance.start_ms < first_ms || instance.start_ms >= last_ms {
                 continue;
             }
-            let (events, finer) = read_records_and_finer_rises(conn, selection, &providers, &[instance], instance.start_ms, instance.end_ms, now as f64)?;
+            let span = (instance.start_ms, instance.end_ms);
+            let (events, finer) = read_records_and_finer_rises(conn, (selection, &providers), &others, &[instance], span, now as f64)?;
             let rises = window_intervals(instance, &events, &finer);
             let telling = rises.iter().filter(|rise| is_value_evidence(rise) && rise.standard && !before_first_reading(window, instance, rise));
             evidence.extend(telling.map(|rise| Evidence {

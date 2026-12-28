@@ -45,6 +45,7 @@ pub const API: Id = Id("api");
 pub const LOCAL: Id = Id("local");
 /// The plan of an account whose plan is not known. The server counts the account, and no plan.
 pub const NO_TIER: Id = Id("");
+pub const FREE: Id = Id("free");
 
 #[derive(Deserialize)]
 struct Plan {
@@ -53,10 +54,10 @@ struct Plan {
     tier: Option<&'static str>,
 }
 
-/// The plans by the words the app reads for them (the server's `catalogue/tiers.json`).
-static TIERS: LazyLock<HashMap<(&'static str, String), &'static str>> = LazyLock::new(|| {
+/// The plans by the words the app reads for them (the server's `catalogue/tiers.json`); none for a word that names no one plan.
+static TIERS: LazyLock<HashMap<(&'static str, String), Option<&'static str>>> = LazyLock::new(|| {
     let plans: Vec<Plan> = serde_json::from_str(include_str!("tiers.json")).expect("the list of plans");
-    plans.into_iter().filter_map(|plan| Some(((plan.provider, word(plan.told)), plan.tier?))).collect()
+    plans.into_iter().map(|plan| ((plan.provider, word(plan.told)), plan.tier)).collect()
 });
 
 fn word(told: &str) -> String {
@@ -85,7 +86,7 @@ fn find(list: &[&'static str], name: &str) -> Option<Id> {
     list.iter().find(|id| **id == name).map(|id| Id(id))
 }
 
-const MAINTAINER: Id = Id("maintainer");
+pub const MAINTAINER: Id = Id("maintainer");
 /// The app's hidden agents that do the Maintainer's work: they run under ids of their own.
 static MAINTAINS: LazyLock<HashSet<String>> = LazyLock::new(|| {
     let maintains = |name: &String| hidden_agent(name).is_some_and(|agent| agent["maintKey"] == "memory");
@@ -165,10 +166,16 @@ pub fn plan(subscription: &str, tier: &str) -> Option<(Id, Id)> {
     if tier.is_empty() {
         return subscriptions().into_iter().find(|id| id.0 == subscription).map(|id| (id, NO_TIER));
     }
-    TIERS.iter().find(|((of, _), id)| *of == subscription && **id == tier).map(|((of, _), id)| (Id(of), Id(id)))
+    TIERS.iter().find_map(|((of, _), id)| id.filter(|id| *of == subscription && *id == tier).map(|id| (Id(of), Id(id))))
 }
 
 /// The plan a provider told in its own words.
 pub fn tier(subscription: Id, told: &str) -> Option<Id> {
-    TIERS.get(&(subscription.0, word(told))).map(|id| Id(id))
+    TIERS.get(&(subscription.0, word(told))).copied().flatten().map(Id)
+}
+
+/// Says in the PC's log that the provider told a plan by a word that is in no list. Whether it was said now.
+pub fn log_unlisted(subscription: Id, told: &str) -> bool {
+    let word = word(told);
+    !word.is_empty() && !TIERS.contains_key(&(subscription.0, word.clone())) && mixdog_ai::service::oauth_usage::log_unlisted_plan(subscription.0, &word)
 }

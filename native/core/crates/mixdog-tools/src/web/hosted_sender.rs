@@ -24,6 +24,7 @@ use mixdog_ai::registry::accounting::Facts;
 use mixdog_ai::registry::accounting::Outcome;
 use mixdog_ai::registry::accounting::SendAccounting;
 use mixdog_ai::registry::accounting::SendIdentity;
+use mixdog_ai::registry::accounting::ShareTag;
 use mixdog_ai::registry::accounting::UsagePricing;
 use mixdog_ai::registry::accounting::UsageSink;
 use mixdog_ai::registry::accounting::random_uuid;
@@ -171,6 +172,7 @@ fn request_of(call: &HostedSearchCall, session_id: &str, owner: Option<String>) 
         options: RequestOptions {
             session_id: Some(session_id.to_owned()),
             usage_owner_session_id: owner,
+            usage_task_id: Some(call.task.clone()),
             source_type: Some(SOURCE_TYPE.to_owned()),
             effort: candidate.effort.clone(),
             fast: candidate.fast,
@@ -319,7 +321,16 @@ impl HostedSearchSender for ProviderSearchSender {
         // No send scope reads the asking session's header here, as it does for a request of the broker.
         let spend_owner = owner.as_deref().map(|session| self.host.spend_owner(session));
         let identity = search_identity(provider, &candidate.model, &session_id, spend_owner, !excludes_cache, started_at);
-        let accounting = self.accounting(identity);
+        // The accounting of a request of the broker describes a search the same way. Nothing tells the search from the writing here.
+        let share = mixdog_rt::uses::offered().then(|| ShareTag {
+            role: "web-search".to_owned(),
+            effort: candidate.effort.clone().unwrap_or_default(),
+            thread: session_id.clone(),
+            turn: call.task,
+            wrote_ms: Some(0),
+            ..ShareTag::default()
+        });
+        let accounting = self.accounting(identity).with_share(share);
         match sent {
             Ok(reply) => {
                 let served_model = reply.model.clone().filter(|model| !model.is_empty());

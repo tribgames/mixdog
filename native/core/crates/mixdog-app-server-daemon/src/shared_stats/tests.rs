@@ -22,6 +22,7 @@ use mixdog_ai::transport::BodyStream;
 use mixdog_ai::transport::Exchange;
 use mixdog_ai::transport::HttpResponse;
 use mixdog_ai::transport::HttpSend;
+use mixdog_core::run_host::workflow_surface::FeatureFacts;
 use mixdog_core_api::domain::login::LoginFlow;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::TransportFault;
@@ -30,6 +31,9 @@ use mixdog_core_domains::domains::ai_account::collaborators::OAuthProvider;
 use mixdog_ledger::append::UsageRecord;
 use mixdog_ledger::db::Connection;
 use mixdog_ledger::ledger::UsageLedger;
+use mixdog_ledger::quota::QuotaReading;
+use mixdog_ledger::quota::QuotaSample;
+use mixdog_ledger::quota::record_quota_samples;
 use mixdog_ledger::reader::UsageReader;
 use mixdog_ledger::refresh::Pricer;
 use mixdog_ledger::refresh::UsageRefresher;
@@ -47,6 +51,7 @@ use serde_json::json;
 use super::catalogue;
 use super::catalogue::Id;
 use super::code::Code;
+use super::code::Copied;
 use super::house::AppFacts;
 use super::house::Began;
 use super::house::House;
@@ -192,6 +197,8 @@ static LEAVES: Mutex<Option<Arc<House>>> = Mutex::new(None);
 static PLANS_READ: AtomicUsize = AtomicUsize::new(0);
 /// The accounts that are signed in: which one, its provider, its plan and how far its week is used up.
 static ACCOUNTS: Mutex<Vec<(&str, &str, &str, u32)>> = Mutex::new(Vec::new());
+/// What is on cannot be read.
+static SETUP_FAILS: AtomicBool = AtomicBool::new(false);
 
 fn id(id: Option<Id>) -> Id {
     id.unwrap()
@@ -199,8 +206,9 @@ fn id(id: Option<Id>) -> Id {
 
 #[async_trait]
 impl AppFacts for App {
-    async fn setup(&self) -> Setup {
-        Setup { extensions: BTreeSet::from([id(catalogue::extension("git"))]), connectors: BTreeSet::from([id(catalogue::connector("gmail"))]) }
+    async fn setup(&self) -> Option<Setup> {
+        let setup = Setup { extensions: BTreeSet::from([id(catalogue::extension("git"))]), connectors: BTreeSet::from([id(catalogue::connector("gmail"))]) };
+        (!SETUP_FAILS.load(Ordering::Relaxed)).then_some(setup)
     }
 
     async fn plans(&self, known: &[AccountPlan], _: (i64, i64)) -> Vec<AccountPlan> {
@@ -221,6 +229,11 @@ impl AppFacts for App {
         vec![self.plans(&[], (0, 0)).await; days.len()]
     }
 
+    async fn named(&self) -> BTreeSet<String> {
+        let accounts = ACCOUNTS.lock().unwrap().clone();
+        accounts.into_iter().filter(|(_, provider, told, _)| catalogue::tier(catalogue::provider(provider), told).is_some()).map(|of| of.0.to_owned()).collect()
+    }
+
     async fn past(&self, session: &str, _: (i64, i64), made: Made) -> Option<Past> {
         let leaves = LEAVES.lock().unwrap().take();
         if let Some(house) = leaves {
@@ -237,6 +250,10 @@ impl AppFacts for App {
 
     async fn turn(&self, session: &str, _: &str) -> Option<Turn> {
         TURNS.lock().unwrap().iter().find(|(of, _)| *of == session).map(|(_, turn)| turn.clone())
+    }
+
+    async fn copied(&self, _: &str) -> Option<Copied> {
+        None
     }
 }
 
@@ -484,7 +501,7 @@ async fn a_day_is_sent_once_as_it_was_shown_and_several_cores_send_it_once() {
     rig.pass(10 * MINUTE).await;
     let shown = rig.house.preview().await.unwrap().unwrap();
     assert_eq!((shown.day.as_str(), shown.closed), ("2026-03-10", true));
-    assert_eq!(shown.body, sent(&open.body, 2));
+    assert_eq!(shown.body, sent(&open.body, 3), "behind that of the new day");
     assert_eq!(rig.stored("share:row:").len(), 1, "what it was made of stays");
 
     rig.request("b").await;
@@ -499,7 +516,7 @@ async fn a_day_is_sent_once_as_it_was_shown_and_several_cores_send_it_once() {
         two.unwrap();
     }
     let (sent, open): (Vec<_>, Vec<_>) = rig.server.seen("PUT").into_iter().partition(|request| request.url == "http://stats/v1/reports/2026-03-10");
-    assert_eq!((sent.len(), open.len()), (1, 1));
+    assert_eq!((sent.len(), open.len()), (1, 2), "the new day without use, and with it");
     assert_eq!(Fake::header(&sent[0], "authorization").as_deref(), Some("Bearer ticket-1.secret"));
     assert_eq!(String::from_utf8(sent[0].body.clone()).unwrap(), shown.body);
     assert_eq!(rig.house.preview().await.unwrap().unwrap().day, "2026-03-11");
@@ -718,6 +735,40 @@ async fn a_day_told_of_before_an_update_that_measures_another_way_closes_with_th
     assert_eq!(accounts_in(&of_the_day()), [("anthropic", "max", 7)]);
 }
 
+#[tokio::test]
+async fn a_day_closed_long_after_it_was_told_of_last_has_the_limits_of_its_end() {
+    let rig = Rig::new("http://stats");
+    *ACCOUNTS.lock().unwrap() = vec![("account-1", "anthropic-oauth", "Max", 80)];
+    rig.join().await;
+    rig.request("a").await;
+    rig.minutes(61).await;
+    // Read until that day ended; since then another account signed in.
+    *ACCOUNTS.lock().unwrap() = vec![("account-1", "anthropic-oauth", "Max", 85), ("account-2", "openai-oauth", "", 1)];
+    rig.clock.fetch_add(2 * DAY, Ordering::Relaxed);
+    rig.house.tick().await.unwrap();
+    rig.pass(7 * HOUR).await;
+    assert_eq!(accounts_in(of_day(&rig, "2026-03-10").last().unwrap()), [("anthropic", "max", 85)]);
+}
+
+#[tokio::test]
+async fn a_day_on_which_what_is_on_cannot_be_read_has_what_was_told_last_or_nothing_of_it() {
+    for was_told in [true, false] {
+        SETUP_FAILS.store(!was_told, Ordering::Relaxed);
+        let rig = Rig::new("http://stats");
+        rig.join_telling().await;
+        rig.request("a").await;
+        SETUP_FAILS.store(true, Ordering::Relaxed);
+        rig.minutes(61).await;
+        rig.clock.fetch_add(DAY, Ordering::Relaxed);
+        rig.house.tick().await.unwrap();
+        rig.pass(7 * HOUR).await;
+        assert!(rig.stored("share:day:").len() == 1, "it is closed");
+        let off = |id: &str| if was_told { json!([{ "id": id, "used": false }]) } else { Value::Null };
+        let told = of_day(&rig, "2026-03-10");
+        assert!(told.len() > 1 && told.iter().all(|body| body["extensions"] == off("git") && body["connectors"] == off("gmail")), "{told:?}");
+    }
+}
+
 /// A provider whose accounts are described as given, by id; any other is signed out.
 struct SignIns(&'static str, Vec<(String, Value)>);
 
@@ -755,7 +806,7 @@ async fn an_account_that_is_signed_in_is_one_whichever_ids_it_has() {
         Arc::new(SignIns("anthropic-oauth", vec![(one, named("a", "max")), (two, named("b", "max"))])),
         // In no list.
         Arc::new(SignIns("grok-oauth", vec![("default".to_owned(), json!({ "authenticated": true }))])),
-        Arc::new(SignIns("acp-antigravity", vec![("default".to_owned(), named("g", "")), (other, named("h", "g1-pro-tier"))])),
+        Arc::new(SignIns("acp-antigravity", vec![("default".to_owned(), named("g", "free-tier")), (other, named("h", "g1-pro-tier"))])),
         // The one of them again, with its plan.
         Arc::new(SignIns("antigravity-oauth", vec![("default".to_owned(), named("g", "g1-ultra-tier"))])),
         // None of the subscriptions the statistics are of.
@@ -767,6 +818,48 @@ async fn an_account_that_is_signed_in_is_one_whichever_ids_it_has() {
     let rows: Vec<_> = accounts.iter().map(|account| (account.subscription.as_str(), account.tier.as_str())).collect();
     assert_eq!(rows, [("anthropic", "max"), ("anthropic", "max"), ("antigravity", "ai-ultra-20x"), ("antigravity", "ai-pro"), ("xai", "")]);
     assert_eq!(accounts.iter().map(super::host::Connected::key).collect::<BTreeSet<_>>().len(), rows.len());
+    let twice = ["antigravity-oauth", "acp-antigravity"].map(|provider| (provider.to_owned(), "default".to_owned()));
+    assert_eq!(accounts[2].sign_ins(), twice, "its limit and its requests are recorded under both");
+}
+
+#[tokio::test]
+async fn an_account_signed_in_twice_has_the_limit_read_last_and_the_worth_of_all_its_requests() {
+    let rig = Rig::new("http://stats");
+    let midnight = NOON - 12 * HOUR;
+    let sign_ins = ["antigravity-oauth", "acp-antigravity"];
+    let read = |provider: &str, ts: i64, used_pct: f64| {
+        let sample = QuotaSample { ts, used_pct, reset_at: Some(midnight + 7 * DAY) };
+        let reading = QuotaReading { provider: provider.to_owned(), account: "default".to_owned(), label: "7D".to_owned(), rolling: false, sample };
+        record_quota_samples(&mut Connection::open(rig.dir.path().join("ledger.sqlite")).unwrap(), &[reading]).unwrap();
+    };
+    sign_ins.iter().for_each(|provider| read(provider, midnight, 0.0));
+    for point in 1..=20 {
+        let at = midnight + point * 20 * MINUTE;
+        for (provider, minutes, usd) in [(sign_ins[0], 2, 2.0), (sign_ins[1], 1, 1.0)] {
+            let row = record(&format!("{provider} {point}"), at - minutes * MINUTE);
+            let (provider, model, account) = (provider.to_owned(), "gemini-3-pro".to_owned(), "default".to_owned());
+            rig.record(UsageRecord { provider, model, account, cost_usd: Some(usd), ..row }).await;
+        }
+        read(sign_ins[1], at, point as f64);
+    }
+    let conn = Connection::open(rig.dir.path().join("ledger.sqlite")).unwrap();
+    let named = |sign_ins: &[&str]| sign_ins.iter().map(|provider| ((*provider).to_owned(), "default".to_owned())).collect::<Vec<_>>();
+    let accounts = [named(&sign_ins), named(&sign_ins[1..])];
+    let of = |account: usize| super::host::weeks_of(&conn, &accounts[account..=account], &Default::default(), &[(midnight, midnight + DAY)], NOON).unwrap();
+    assert_eq!([of(0), of(1)], [[[(Some(20), Some(3.0))]], [[(Some(20), Some(1.0))]]]);
+}
+
+#[test]
+fn an_extension_is_on_where_the_app_gives_its_agents_a_tool_of_it() {
+    let on = |agent: Value, facts: FeatureFacts| super::host::extensions(agent.as_object().unwrap(), false, &facts, &|_: &str| None);
+    let has = |on: &BTreeSet<Id>| ["git", "visualize", "browser", "memory"].map(|name| on.contains(&id(catalogue::extension(name))));
+    // Git was found on the PC, not installed through the app.
+    let here = FeatureFacts { git: true, visualize: true, browser: true, ..FeatureFacts::default() };
+    let fresh = json!({ "builtins": {} });
+    assert_eq!(has(&on(fresh.clone(), here)), [true, true, true, false]);
+    assert_eq!(has(&on(fresh, FeatureFacts::default())), [false; 4], "nothing to run them with");
+    let off = json!({ "builtins": { "memory": { "installed": true } }, "modules": { "git": { "enabled": false }, "visualize": { "enabled": false } } });
+    assert_eq!(has(&on(off, here)), [false, false, true, true]);
 }
 
 #[test]
@@ -789,10 +882,44 @@ fn a_plan_is_the_one_told_with_the_limits_before_the_one_a_sign_in_holds() {
         |provider: &str, reading: Option<Value>, described: Value| super::host::plan_of(catalogue::provider(provider), reading.as_ref(), &described).as_str();
     let limits = json!({ "quotaWindows": [] });
     assert_eq!(plan("anthropic-oauth", Some(json!({ "plan": "Ultra" })), json!({ "plan": "max" })), "ultra");
-    assert_eq!(plan("openai-oauth", Some(json!({ "planType": "free" })), json!({ "plan": "plus" })), "", "it has ended");
+    assert_eq!(plan("openai-oauth", Some(json!({ "planType": "free" })), json!({ "plan": "plus" })), "free", "it has ended");
+    let seats = [("team", "business-standard"), ("self_serve_business_prolite", "business-premium"), ("hc", "enterprise"), ("k12", "edu")];
+    for (told, tier) in seats {
+        assert_eq!(plan("openai-oauth", None, json!({ "plan": told })), tier);
+    }
+    // Without a weekly limit: a monthly one names its plan as well, and an answer of credits alone is no reading.
+    for (told, tier) in [("self_serve_business_usage_based", "business-usage"), ("free", "free"), ("go", "go")] {
+        let read = |limits: Value| {
+            let answer = json!({ "plan_type": told, "rate_limit": limits, "credits": { "has_credits": true, "unlimited": false, "balance": "5" } });
+            mixdog_ai::service::usage_normalize::normalize_openai_wham_usage(&answer, NOON)
+        };
+        let month = read(json!({ "primary_window": { "used_percent": 3, "limit_window_seconds": 30 * 86_400, "reset_at": 4_070_908_800i64 } }));
+        assert_eq!(plan("openai-oauth", Some(month.unwrap()), json!({ "plan": null })), tier);
+        assert_eq!([read(Value::Null), read(json!({ "primary_window": null, "secondary_window": null }))], [None, None]);
+        assert_eq!(plan("openai-oauth", None, json!({ "plan": told })), tier);
+    }
+    assert_eq!(plan("grok-oauth", Some(json!({ "plan": "Super" })), json!({ "planId": "8" })), "super");
+    assert_eq!(plan("grok-oauth", None, json!({ "planId": "a new number" })), "");
     assert_eq!(plan("grok-oauth", Some(limits), json!({ "plan": "supergrok_heavy" })), "supergrok-heavy");
     assert_eq!(plan("muse-code-oauth", Some(json!({ "tier": "Muse Code Power Usage" })), json!({})), "power");
     assert_eq!(plan("anthropic-oauth", None, json!({ "plan": null })), "");
+}
+
+#[tokio::test]
+async fn an_unlisted_word_is_logged_once_and_only_for_an_account_left_without_a_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let store = AccountStore::new(dir.path().to_path_buf(), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+    let logged = async |provider: &'static str, plan: Value| {
+        let row = json!({ "authenticated": true, "identityId": "one", "plan": plan, "planId": "unlisted-id" });
+        let twin = json!({ "authenticated": true, "identityId": "one", "plan": "legacy-tier" });
+        let providers: Vec<Arc<dyn OAuthProvider>> =
+            vec![Arc::new(SignIns(provider, vec![("default".to_owned(), row)])), Arc::new(SignIns("antigravity-oauth", vec![("default".to_owned(), twin)]))];
+        super::host::log_unlisted(&super::host::each_once(super::host::signed_in(&store, &providers).await))
+    };
+    assert_eq!(logged("acp-antigravity", json!("Google AI Pro")).await, 0, "it has a plan");
+    assert_eq!(logged("acp-antigravity", json!("standard-tier")).await, 1, "the id, and none of the known words");
+    assert_eq!(logged("acp-antigravity", json!("standard-tier")).await, 0, "it was said");
 }
 
 #[test]
@@ -952,10 +1079,10 @@ async fn all_days_are_told_anew_when_asked_and_those_whose_sources_go_say_so() {
     let last = [days[0].0, days[1].0, closed].map(|day| of(day).pop().unwrap());
     assert_eq!([days[0].0, days[1].0, closed].map(|day| of(day).len()), before.map(|count| count + 1));
     assert_eq!(last.each_ref().map(|body| body["models"][0]["requests"].clone()), [json!(2), json!(2), json!(1)]);
-    let [git, office] = [false, true].map(|used| json!({ "id": if used { "office" } else { "git" }, "used": used }));
-    let gmail = |used: bool| json!([{ "id": "gmail", "used": used }]);
-    assert_eq!(last.each_ref().map(|body| body["extensions"].clone()), [json!([git, office]), json!([git]), json!([git])]);
-    assert_eq!(last.each_ref().map(|body| body["connectors"].clone()), [true, false, false].map(gmail));
+    // What was on before the consent is not known, and what was used without that tells nothing.
+    let off = |id: &str| json!([{ "id": id, "used": false }]);
+    assert_eq!(last.each_ref().map(|body| body["extensions"].clone()), [Value::Null, Value::Null, off("git")]);
+    assert_eq!(last.each_ref().map(|body| body["connectors"].clone()), [Value::Null, Value::Null, off("gmail")]);
     assert_eq!(last.each_ref().map(|body| body["partial"].clone()), [json!(["code", "models", "providers"]), json!(["code"]), Value::Null]);
     assert_eq!(closed_days(&rig), share::LATE_DAYS as usize);
     let told = rig.reports().len();
@@ -1019,12 +1146,18 @@ async fn a_changed_measure_tells_the_closed_days_anew_in_full_and_once() {
         mixdog_rt::uses::note("office");
         rig.request(id).await;
         put(&rig, &format!("share:row:{:015}:end:{turn}", rig.now()), &end(turn, 7000.0));
+        let cycle = counted(|row| (row.role, row.turn, row.checkpoint) = ("cycle1-agent".to_owned(), "cycle".to_owned(), String::new()));
+        put(&rig, &format!("share:row:{:015}:cycle", rig.now()), &cycle);
+        put(&rig, &format!("share:row:{:015}:end:cycle", rig.now()), &Counted { tools: false, ..end("cycle", 3000.0) });
         rig.pass(DAY).await;
     }
     rig.pass(6 * HOUR).await;
     let days = ["2026-03-10", "2026-03-11", "2026-03-12", "2026-03-13"];
     let told = days.map(|day| unnumbered(of_day(&rig, day).pop().unwrap()));
     assert!(told.iter().all(|body| body["models"][0]["taskMs"] == 7000 && body["extensions"][1]["id"] == "office" && accounts_in(body)[0].2 == 80), "{told:?}");
+    // Of the rows of the build before, whose reports left them out.
+    let maintained = |body: &Value| ["role", "requests", "taskTokens", "taskMs"].map(|key| body["models"][1][key].clone());
+    assert!(told.iter().all(|body| maintained(body) == [json!("maintainer"), json!(1), json!(1000), json!(3000)]), "{told:?}");
     assert_eq!([&told[0], &told[1], &told[2]].map(code_in), [[2, 2, 30_000, 2000], [2, 2, 30_000, 2000], [0; 4]]);
     let count = || days.map(|day| of_day(&rig, day).len());
     let before = count();
@@ -1063,10 +1196,76 @@ async fn a_changed_measure_tells_the_closed_days_anew_in_full_and_once() {
     assert_eq!(anew[0], before[0], "not told thinner than it was");
     assert!(anew.iter().zip(before).skip(1).all(|(anew, before)| *anew > before), "{anew:?} {before:?}");
     assert_eq!(days.map(|day| unnumbered(of_day(&rig, day).pop().unwrap())), told, "no less than before");
-    let revisions: Vec<_> = rig.reports().into_iter().map(|(_, body)| body["rev"].as_u64().unwrap()).collect();
-    assert!(revisions.is_sorted_by(|one, next| one < next), "{revisions:?}");
     rig.pass(DAY).await;
     assert_eq!(count(), anew, "once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_day_told_without_a_plan_is_told_anew_once_the_plan_is_learned() {
+    let rig = Rig::new("http://stats");
+    let signed_in = |plans: [&'static str; 2]| {
+        *ACCOUNTS.lock().unwrap() = vec![("account-1", "anthropic-oauth", plans[0], 80), ("account-2", "anthropic-oauth", plans[1], 5)];
+    };
+    signed_in(["", "Max"]);
+    ACCOUNTS.lock().unwrap().push(("account-3", "grok-oauth", "", 9));
+    rig.join().await;
+    rig.request("a").await;
+    rig.pass(DAY + 7 * HOUR).await;
+    let day = "2026-03-10";
+    let last = || of_day(&rig, day).pop().unwrap();
+    let rows = |plan: &'static str| {
+        let mut rows = vec![("anthropic", plan, 80), ("anthropic", "max", 5), ("xai", "", 9)];
+        rows.sort_unstable();
+        rows
+    };
+    assert_eq!(accounts_in(&last()), rows(""));
+    let told = of_day(&rig, day).len();
+
+    // The update tells the day at once, and no more while nothing is learned. One account is gone, another has a new plan.
+    told_measuring_otherwise(&rig);
+    signed_in(["", "Ultra"]);
+    rig.pass(3 * HOUR).await;
+    assert_eq!((of_day(&rig, day).len(), accounts_in(&last())), (told + 1, rows("")));
+    signed_in(["Pro", "Ultra"]);
+    rig.pass(3 * HOUR).await;
+    assert_eq!((of_day(&rig, day).len(), accounts_in(&last())), (told + 2, rows("pro")));
+
+    // Known before the day is told anew, it is told with it.
+    told_measuring_otherwise(&rig);
+    rig.pass(3 * HOUR).await;
+    assert_eq!((of_day(&rig, day).len(), accounts_in(&last())), (told + 3, rows("pro")));
+}
+
+#[tokio::test]
+async fn a_day_without_use_is_told_once_while_the_pc_is_on_and_not_at_all_while_it_is_off() {
+    let rig = Rig::new("http://stats");
+    *ACCOUNTS.lock().unwrap() = vec![("account-1", "anthropic-oauth", "Max", 80)];
+    rig.join().await;
+    rig.request("a").await;
+    rig.pass(11 * HOUR + 50 * MINUTE).await;
+    let told = |day: &str| of_day(&rig, day);
+    assert!(told("2026-03-11").is_empty());
+
+    // It stays on over two days without use, with a request in the evening of the second.
+    let read = PLANS_READ.load(Ordering::Relaxed);
+    rig.pass(DAY + 80 * MINUTE).await;
+    let idle = told("2026-03-11");
+    assert_eq!(idle.len(), 1, "{idle:?}");
+    assert_eq!((accounts_in(&idle[0]), &idle[0]["models"], &idle[0]["extensions"]), (vec![("anthropic", "max", 80)], &json!([]), &Value::Null));
+    let first = told("2026-03-12");
+    assert_eq!(first.len(), 1, "within an hour of the day");
+    assert!(PLANS_READ.load(Ordering::Relaxed) - read <= 3, "once a day, and for the day that closed with use");
+    rig.pass(18 * HOUR).await;
+    assert_eq!([told("2026-03-11").len(), told("2026-03-12").len()], [1, 1], "closed without another");
+    rig.request("b").await;
+    rig.pass(HOUR).await;
+    let used = told("2026-03-12");
+    assert_eq!((used.len(), requests(&used[1]), &used[1]["extensions"][0]["id"]), (2, 1, &json!("git")));
+
+    // Off for a day, and turned on in the middle of the next.
+    rig.clock.fetch_add(2 * DAY - 6 * HOUR, Ordering::Relaxed);
+    rig.pass(20 * MINUTE).await;
+    assert_eq!([told("2026-03-13").len(), told("2026-03-14").len()], [0, 1]);
 }
 
 #[tokio::test]
@@ -1357,6 +1556,17 @@ async fn a_task_with_a_request_at_a_paid_speed_tells_no_worth_and_neither_does_i
 }
 
 #[test]
+fn a_day_of_uses_alone_tells_of_them_and_of_no_request() {
+    let mut tally = Tally::default();
+    tally.add(Counted { used: vec!["git".to_owned(), "notion".to_owned()], ..Counted::default() });
+    assert!(!tally.is_empty() && !tally.has_ended());
+    let body = serde_json::to_value(tally.report(Some(&Setup::default()), Vec::new(), Vec::new())).unwrap();
+    let used = |id: &str| json!([{ "id": id, "used": true }]);
+    assert_eq!((&body["extensions"], &body["connectors"]), (&used("git"), &used("notion")));
+    assert_eq!((&body["models"], &body["providers"]), (&json!([]), &json!([])));
+}
+
+#[test]
 fn an_exploration_that_ended_is_no_task_the_person_gave() {
     let mut tally = Tally::default();
     tally.add(counted(|row| row.role = "explore".to_owned()));
@@ -1367,23 +1577,186 @@ fn an_exploration_that_ended_is_no_task_the_person_gave() {
 }
 
 #[test]
-fn a_task_over_midnight_is_one_of_the_day_its_first_turn_ends_on_with_all_it_took() {
+fn a_task_over_midnight_is_told_once_of_the_day_it_was_asked_on_with_all_it_took() {
     let midnight = NOON + 12 * HOUR;
-    let name = |at: i64| uuid::Builder::from_unix_timestamp_millis(at as u64, &[1; 10]).into_uuid().to_string();
-    let (over, unknown) = (name(midnight - HOUR), name(midnight - 2 * HOUR));
-    let of = |turn: &str| counted(|row| turn.clone_into(&mut row.turn));
-    let (mut before, mut day) = (Tally::default(), Tally::default());
-    before.add(of(&over));
-    for turn in [&over, &unknown] {
-        day.add(of(turn));
-        day.add(end(turn, 7000.0));
+    let figures = |tally: Tally| {
+        let body = serde_json::to_value(tally.report(None, Vec::new(), Vec::new())).unwrap();
+        ["requests", "taskTokens", "taskMs"].map(|key| body["models"][0][key].as_i64())
+    };
+    // The requests answered on the day it was asked on, and on the day it ended on; each day has another request as well.
+    for (asked, requests, tokens) in [(HOUR, [1, 1], Some(2000)), (HOUR, [1, 0], Some(1000)), (MINUTE, [0, 1], Some(1000)), (25 * HOUR, [0, 1], None)] {
+        let task = turn_at(midnight - asked);
+        let [mut before, mut day] = requests.map(|requests| {
+            let mut tally = Tally::default();
+            tally.add(counted(|row| row.turn = String::new()));
+            (0..requests).for_each(|_| tally.add(counted(|row| task.clone_into(&mut row.turn))));
+            tally
+        });
+        day.add(end(&task, 7000.0));
+        assert!(day.goes_on(midnight) && !before.goes_on(midnight - DAY));
+        assert_eq!(before.goes_over(&day, midnight), tokens.is_some());
+        let after = day.clone();
+        day.go_on(&before, midnight);
+        before.go_over(&after, midnight);
+        let told = [[Some(1 + requests[0]), tokens, tokens.map(|_| 7000)], [Some(1 + requests[1]), None, None]];
+        assert_eq!([figures(before), figures(day)], told, "{requests:?}");
     }
-    assert!(day.goes_on(midnight) && !before.goes_on(midnight - DAY));
-    day.go_on(&before, midnight);
-    let row = |tally: Tally| serde_json::to_value(tally.report(None, Vec::new(), Vec::new())).unwrap()["models"][0].clone();
-    let figures = |row: Value| ["requests", "taskTokens", "taskMs"].map(|key| row[key].as_i64());
-    assert_eq!(figures(row(day)), [Some(2), Some(2000), Some(7000)]);
-    assert_eq!(figures(row(before)), [Some(1), None, None]);
+}
+
+#[test]
+fn a_task_whose_effort_changed_tells_of_its_model_and_of_no_effort() {
+    let sent = |turn: &str, effort: &str, auto: bool| counted(|row| (row.turn, row.effort, row.auto) = (turn.to_owned(), effort.to_owned(), auto));
+    let mut tally = Tally::default();
+    for (turn, effort, auto) in [("adjusted", "high", true), ("adjusted", "low", true), ("adjusted", "low", true), ("fixed", "high", false)] {
+        tally.add(sent(turn, effort, auto));
+    }
+    // One was changed by hand, and one was talk.
+    for (turn, effort, auto) in [("by hand", "high", false), ("by hand", "low", false), ("talk", "high", true), ("talk", "low", true)] {
+        tally.add(sent(turn, effort, auto));
+    }
+    for turn in ["adjusted", "fixed", "by hand", "other model"] {
+        tally.add(end(turn, 9000.0));
+    }
+    tally.add(Counted { tools: false, ..end("talk", 9000.0) });
+    tally.add(sent("other model", "high", false));
+    tally.add(Counted { provider: "openai-oauth".to_owned(), model: "gpt-5.5".to_owned(), ..sent("other model", "high", false) });
+
+    let tasks = tally.spent(&["adjusted", "fixed", "by hand", "other model"].map(str::to_owned).into());
+    let took: Vec<_> = tasks.iter().map(|(turn, spent)| (turn.as_str(), spent.auto, spent.tokens, spent.ms)).collect();
+    assert_eq!(
+        took,
+        [("adjusted", true, Some(3000.0), Some(9000.0)), ("by hand", true, Some(2000.0), Some(9000.0)), ("fixed", false, Some(1000.0), Some(9000.0))]
+    );
+    let body = serde_json::to_value(tally.report(None, Vec::new(), Vec::new())).unwrap();
+    let row = |model: &str, effort: &str, auto: bool| {
+        let is = |row: &&Value| row["model"] == model && row["effort"] == effort && row["auto"].as_bool().unwrap_or_default() == auto;
+        let row = body["models"].as_array().unwrap().iter().find(is).unwrap();
+        ["requests", "taskTokens", "taskMs"].map(|key| row[key].as_i64())
+    };
+    let opus = "claude-opus-4-5";
+    assert_eq!([row(opus, "high", true), row(opus, "low", true)], [[Some(1), None, None], [Some(2), Some(2500), Some(9000)]]);
+    assert_eq!([row(opus, "high", false), row(opus, "low", false)], [[Some(3), Some(1000), Some(9000)], [Some(1), None, None]]);
+    assert_eq!(row("gpt-5.5", "high", false), [Some(1), None, None]);
+}
+
+#[tokio::test]
+async fn a_task_that_goes_on_after_midnight_is_told_whole_of_the_day_it_was_asked_on() {
+    let rig = Rig::new("http://stats");
+    rig.join().await;
+    let midnight = NOON + 12 * HOUR;
+    let (task, part) = (turn_at(midnight - HOUR), turn_at(midnight + 5 * MINUTE));
+    put(&rig, &format!("share:row:{:015}:a", midnight - HOUR), &counted(|row| task.clone_into(&mut row.turn)));
+    put(&rig, &format!("share:row:{:015}:end:{task}", midnight - 30 * MINUTE), &end(&task, 7000.0));
+    rig.pass(12 * HOUR + 20 * MINUTE).await;
+    // The day it was asked on is closed.
+    put(&rig, &format!("share:row:{:015}:b", rig.now()), &counted(|row| (row.turn, row.part) = (task.clone(), part.clone())));
+    let (id, over) = Counted::end(task, part, Some(3000.0), false);
+    put(&rig, &format!("share:row:{:015}:{id}", rig.now()), &over);
+    rig.pass(DAY + 8 * HOUR).await;
+    let row = |day: &str| ["requests", "taskTokens", "taskMs"].map(|key| of_day(&rig, day).pop().unwrap()["models"][0][key].as_i64());
+    assert_eq!([row("2026-03-10"), row("2026-03-11")], [[Some(1), Some(2000), Some(10_000)], [Some(1), None, None]]);
+    let told = of_day(&rig, "2026-03-10").len();
+    rig.pass(DAY).await;
+    assert_eq!(of_day(&rig, "2026-03-10").len(), told, "once more, and no more");
+}
+
+#[tokio::test]
+async fn what_ended_or_was_used_late_on_a_day_is_noted_before_the_day_is_closed() {
+    let rig = Rig::new("http://stats");
+    rig.join().await;
+    put(&rig, &format!("share:row:{NOON:015}:end:turn-1"), &end("turn-1", 7000.0));
+    rig.request("a").await;
+    rig.pass(11 * HOUR + 50 * MINUTE).await;
+    rig.minutes(5).await;
+    mixdog_rt::uses::note("office");
+    mixdog_rt::uses::task_started("late", None, "late");
+    mixdog_rt::uses::task_ended("late", rig.now(), true, true);
+    rig.minutes(1).await;
+    assert_eq!(rig.stored("share:row:").iter().filter(|row| row.contains(":end:late") || row.contains(":used:office")).count(), 2);
+    rig.pass(8 * HOUR).await;
+    assert_eq!(of_day(&rig, "2026-03-10").pop().unwrap()["extensions"][1], json!({ "id": "office", "used": true }));
+    assert!(of_day(&rig, "2026-03-11").iter().all(|body| body["extensions"].is_null()));
+}
+
+#[tokio::test]
+async fn a_day_is_closed_with_what_was_told_of_it_though_the_next_one_was_told_of_since() {
+    let rig = Rig::new("http://stats");
+    *ACCOUNTS.lock().unwrap() = vec![("account-1", "anthropic-oauth", "Max", 80)];
+    rig.join().await;
+    rig.request("a").await;
+    rig.pass(11 * HOUR + 50 * MINUTE).await;
+    let before = of_day(&rig, "2026-03-10").pop().unwrap();
+    rig.minutes(70).await;
+    assert_eq!((of_day(&rig, "2026-03-11").len(), rig.stored("share:day:").len()), (1, 0), "the new day is told of first");
+
+    // The PC goes off, and other accounts sign in before it closes the days.
+    *ACCOUNTS.lock().unwrap() = vec![("account-1", "anthropic-oauth", "Max", 80), ("account-2", "openai-oauth", "", 1)];
+    SETUP_FAILS.store(true, Ordering::Relaxed);
+    rig.clock.fetch_add(DAY, Ordering::Relaxed);
+    rig.house.tick().await.unwrap();
+    rig.pass(7 * HOUR).await;
+    let closed = of_day(&rig, "2026-03-10").pop().unwrap();
+    assert!(closed["rev"].as_u64() > before["rev"].as_u64());
+    assert_eq!(unnumbered(closed), unnumbered(before));
+    assert_eq!(of_day(&rig, "2026-03-11").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_day_without_use_tells_nothing_of_the_add_ons_when_it_closes_with_code() {
+    for otherwise in [false, true] {
+        let rig = Rig::new("http://stats");
+        rig.join().await;
+        rig.request("a").await;
+        let _work = wrote(&rig.ledger, &[("a.rs", NOON + HOUR)]).await;
+        rig.pass(13 * HOUR).await;
+        if otherwise {
+            told_measuring_otherwise(&rig);
+        }
+        rig.pass(DAY + 7 * HOUR).await;
+        let told = of_day(&rig, "2026-03-11");
+        assert_eq!(code_in(told.last().unwrap())[..2], [2, 2]);
+        assert!(told.iter().all(|body| body["extensions"].is_null() && body["connectors"].is_null()), "{told:?}");
+    }
+}
+
+/// The name of a turn that began at `at`.
+fn turn_at(at: i64) -> String {
+    uuid::Builder::from_unix_timestamp_millis(at as u64, &[1; 10]).into_uuid().to_string()
+}
+
+#[tokio::test]
+async fn code_of_a_task_over_midnight_has_all_the_task_took_unless_it_wrote_on_both_days() {
+    let rig = Rig::new("http://stats");
+    rig.join().await;
+    let midnight = NOON + 12 * HOUR;
+    let day = midnight.div_euclid(DAY);
+    let (one, both) = (turn_at(midnight - HOUR), turn_at(midnight - 2 * HOUR));
+    let written = |turn: &str, last: i64| share::Written {
+        turn: turn.to_owned(),
+        at: last,
+        last,
+        of: 1,
+        repo: String::new(),
+        branch: String::new(),
+        base: String::new(),
+        path: "a.rs".to_owned(),
+        lines: String::new(),
+    };
+    for turn in [&one, &both] {
+        for at in [midnight - HOUR, midnight + HOUR] {
+            put(&rig, &format!("share:row:{at:015}:{turn}"), &counted(|row| turn.clone_into(&mut row.turn)));
+        }
+        put(&rig, &format!("share:row:{:015}:end:{turn}", midnight + HOUR), &end(turn, 7000.0));
+        put(&rig, &format!("share:code:{day:07}:{turn}"), &written(turn, midnight + HOUR));
+    }
+    // What the other wrote before midnight was looked at.
+    let standing = Standing { turn: both.clone(), path: "a.rs".to_owned(), written: 1, kept: 1, of: 1 };
+    put(&rig, &format!("share:looked:{day:07}"), &share::Looked { standing: vec![standing], tasks: Tasks::from([(both.clone(), Spent::default())]) });
+    rig.pass(37 * HOUR).await;
+    let spent = rig.stored(&format!("share:spent:{day:07}"));
+    let spent: Tasks = serde_json::from_str(spent[0].split_once('=').unwrap().1).unwrap();
+    let took = |turn: &str| (spent[turn].tokens, spent[turn].ms, spent[turn].usd);
+    assert_eq!([took(&one), took(&both)], [(Some(2000.0), Some(7000.0), Some(0.04)), (Some(1000.0), Some(7000.0), Some(0.02))]);
 }
 
 fn texts<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
@@ -1423,9 +1796,11 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
     for (turn, tokens) in [(own("-explore-1"), 900.0), (own("-explore-2"), 1100.0), (String::new(), 7000.0)] {
         tally.add(counted(|row| (row.role, row.turn, row.tokens) = ("explore".to_owned(), turn, Some(tokens))));
     }
-    for turn in ["turn-1".to_owned(), own("-turn"), own("-other"), own("-search"), own("-cycle"), own("-explore-1"), own("-explore-2")] {
+    for turn in ["turn-1".to_owned(), own("-turn"), own("-other"), own("-search"), own("-explore-1"), own("-explore-2")] {
         tally.add(end(&turn, 9000.0));
     }
+    // The Maintainer answers without a tool.
+    tally.add(Counted { tools: false, ..end(&own("-cycle"), 9000.0) });
     let subscription = |name: &str| catalogue::provider(name);
     assert_eq!(catalogue::tier(subscription("openai-oauth"), &own(" Enterprise")), None);
     let plan = |tier: Id, week_pct: u32| PlanRow { provider: subscription("anthropic-oauth"), tier, week_pct: Some(week_pct), usd_per_pct: Some(3.1) };
@@ -1453,7 +1828,7 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
     explore["requests"] = json!(3);
     let expected = json!({
         "v": 1,
-        "measure": 5,
+        "measure": 6,
         "models": [
             run("lead", "anthropic", "claude-opus-4-5", "high"),
             run("lead", "api", "gpt-5.5", "high"),

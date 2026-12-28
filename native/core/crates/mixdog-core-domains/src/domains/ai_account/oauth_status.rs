@@ -139,9 +139,9 @@ fn valid_key(detail: &str) -> Map<String, Value> {
     out
 }
 
-/// `planFromTokens(...tokens)`: the ChatGPT plan of the first token carrying the claim.
-fn openai_plan(tokens: [Option<&Value>; 2]) -> Value {
-    for token in tokens.into_iter().flatten().filter_map(Value::as_str) {
+/// `planFromTokens(...tokens)`: the ChatGPT plan of the first token carrying the claim, else the one kept as the tokens were given.
+fn openai_plan(stored: &Value) -> Value {
+    for token in ["id_token", "access_token"].map(|key| stored.get(key)).into_iter().flatten().filter_map(Value::as_str) {
         let plan = decode_jwt_payload(token)
             .and_then(|claims| claims.get("https://api.openai.com/auth").cloned())
             .and_then(|auth| auth.get("chatgpt_plan_type").and_then(Value::as_str).filter(|plan| !plan.is_empty()).map(str::to_owned));
@@ -149,7 +149,7 @@ fn openai_plan(tokens: [Option<&Value>; 2]) -> Value {
             return Value::String(plan);
         }
     }
-    Value::Null
+    text(stored.get("plan_type")).map_or(Value::Null, |plan| json!(plan))
 }
 
 fn describe_openai(tokens: &Value, now: f64) -> Value {
@@ -165,17 +165,8 @@ fn describe_openai(tokens: &Value, now: f64) -> Value {
     if let Some(account_id) = account_id {
         fields.push(("accountId", json!(account_id)));
     }
-    fields.push(("plan", openai_plan([tokens.get("id_token"), tokens.get("access_token")])));
+    fields.push(("plan", openai_plan(tokens)));
     with_fields(credential_status(has_refresh, expires_at, source, now), fields)
-}
-
-/// The names xAI's own client has for the `tier` numbers of its access tokens. A token lasts six hours, so a refresh
-/// brings a changed plan.
-const GROK_TIERS: [&str; 8] = ["free", "supergrok", "x_basic", "x_premium", "x_premium_plus", "supergrok_heavy", "supergrok_lite", "supergrok_plus"];
-
-fn grok_plan(token: Option<&Value>) -> Option<&'static str> {
-    let tier = decode_jwt_payload(token?.as_str()?)?.get("tier")?.as_u64()?;
-    GROK_TIERS.get(usize::try_from(tier).ok()?).copied()
 }
 
 fn describe_grok(tokens: &Value, now: f64) -> Value {
@@ -189,7 +180,8 @@ fn describe_grok(tokens: &Value, now: f64) -> Value {
         _ => text(tokens.get("source")).unwrap_or("oauth"),
     };
     let mut fields = identity_fields(tokens.get("user_id"), tokens.get("email"));
-    fields.extend(grok_plan(tokens.get("access_token")).map(|plan| ("plan", json!(plan))));
+    let plan = tokens.get("access_token").and_then(Value::as_str).and_then(mixdog_ai::providers::grok::token_plan);
+    fields.extend(plan.map(|(number, name)| name.map_or_else(|| ("planId", json!(number.to_string())), |name| ("plan", json!(name)))));
     with_fields(credential_status(has_refresh, expires_at, detail, now), fields)
 }
 

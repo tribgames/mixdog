@@ -604,6 +604,46 @@ pub fn flow_json(flow: &LoginFlowId, state: &LoginState, device: Option<&(String
     }
 }
 
+/// Whether `req` changes something of a repository, here or on GitHub, as a commit or a review does. What a page only reads or
+/// watches, and what sets Git up, does not.
+fn uses_git(req: &CoreRequest) -> bool {
+    match req.method.as_str() {
+        "github/request" => req.params.get("input").and_then(|input| crate::gh::contract::validate(input).ok()).is_some_and(|request| request.def.write),
+        method => matches!(
+            method,
+            "git/stage"
+                | "git/unstage"
+                | "git/commit"
+                | "git/commitPaths"
+                | "git/amend"
+                | "git/undoLastCommit"
+                | "git/push"
+                | "git/pull"
+                | "git/fetch"
+                | "git/sync"
+                | "git/stash"
+                | "git/stashPop"
+                | "git/stashApply"
+                | "git/stashDrop"
+                | "git/createTag"
+                | "git/deleteTag"
+                | "git/deleteBranch"
+                | "git/renameBranch"
+                | "git/resetToCommit"
+                | "git/revertCommit"
+                | "git/revertFile"
+                | "git/cherryPickCommit"
+                | "git/applyPatch"
+                | "git/ignore"
+                | "git/continue"
+                | "git/abortOperation"
+                | "github/pr/create"
+                | "github/pr/checkout"
+                | "github/pr/merge"
+        ),
+    }
+}
+
 /// The service plus the `Arc` it needs to spawn work: register `ScmHandle` in the slots.
 #[derive(Clone)]
 pub struct ScmHandle(pub Arc<ScmService>);
@@ -611,7 +651,11 @@ pub struct ScmHandle(pub Arc<ScmService>);
 #[async_trait]
 impl DomainService for ScmHandle {
     async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
-        self.0.scm.serving(self.0.handle(&req)).await
+        let reply = self.0.scm.serving(self.0.handle(&req)).await?;
+        if uses_git(&req) {
+            mixdog_rt::uses::note("git");
+        }
+        Ok(reply)
     }
 
     fn methods(&self) -> &'static [&'static str] {

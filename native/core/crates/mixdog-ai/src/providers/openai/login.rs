@@ -18,6 +18,7 @@ use super::oauth::CLIENT_ID;
 use super::oauth::TOKEN_URL;
 use super::oauth::account_of;
 use super::oauth::claims_of;
+use super::oauth::plan_of;
 use crate::oauth::AuthorizeRequest;
 use crate::oauth::CallbackPages;
 use crate::oauth::CredentialFile;
@@ -189,6 +190,9 @@ impl PkceProvider for OpenAiLogin {
             stored.insert("account_id".into(), json!(account));
         }
         stored.insert("identity".into(), identity.unwrap_or(Value::Null));
+        if let Some(plan) = plan_of([text("id_token").unwrap_or_default(), access]) {
+            stored.insert("plan_type".into(), json!(plan));
+        }
         self.file.replace(stored).await.map_err(|_| failed("storage", "the tokens could not be stored"))?;
         Ok(label)
     }

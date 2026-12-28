@@ -374,9 +374,10 @@ impl UsageCache {
         true
     }
 
-    /// Whether the plan of the sign-in `stamp` was learned after `since`.
+    /// Whether a plan of the sign-in `stamp` was named after `since`.
     pub(super) fn plan_known_since(&self, slot: &str, stamp: &str, since: i64) -> bool {
-        self.state().with_plan(slot, stamp).is_some_and(|reading| reading[PLAN_AT].as_i64().is_some_and(|at| at > since))
+        let known = |reading: &Value| reading["plan"].is_string() && reading[PLAN_AT].as_i64().is_some_and(|at| at > since);
+        self.state().with_plan(slot, stamp).is_some_and(known)
     }
 
     /// Keeps the plan the provider named for the sign-in `stamp` with the readings of the ticket's slot that sign-in measured,

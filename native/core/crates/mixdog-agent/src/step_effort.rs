@@ -155,6 +155,7 @@ impl Run {
         };
         if let Some(level) = &result.level {
             self.config.options.effort = Some(level.clone());
+            self.config.options.effort_auto = true;
         }
         let marked = self.config.effort.as_ref().and_then(|wiring| {
             let route = &wiring.route;
@@ -169,6 +170,7 @@ impl Run {
         if let Some(snapshot) = marked {
             let effort = snapshot.effort.clone();
             self.messages[index].effort = Some(snapshot);
+            self.config.options.effort_auto = true;
             self.env.sink.replace(&self.messages, &crate::env::Rewrite::default());
             self.emit(crate::env::RunEvent::TurnEffort(Some(effort)));
         }

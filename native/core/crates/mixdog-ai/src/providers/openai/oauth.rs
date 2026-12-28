@@ -187,6 +187,12 @@ pub(super) fn account_of(token: &str) -> Option<String> {
     Some(claims_of(token)?.get(AUTH_CLAIM)?.get("chatgpt_account_id")?.as_str()?.to_owned())
 }
 
+/// The ChatGPT plan the first of `tokens` names that names one. An id token does, which is not stored, and not every access token.
+pub(super) fn plan_of(tokens: [&str; 2]) -> Option<String> {
+    let named = |token| Some(claims_of(token)?.get(AUTH_CLAIM)?.get("chatgpt_plan_type")?.as_str()?.to_owned());
+    tokens.into_iter().filter_map(named).find(|plan| !plan.is_empty())
+}
+
 fn login_required(message: &str) -> ProviderError {
     let mut err = ProviderError::new(ErrorKind::Auth, DeliveryState::NotSent);
     err.reauth_required = true;
@@ -482,6 +488,9 @@ impl Inner {
         // `account_id: extractAccountId(json.access_token)`: the refreshed token's own claim, and none when it names
         // none (Node stores the refreshed tokens in place of the old document, `publishRefreshedTokens`).
         update.insert("account_id".into(), account_of(&access_token).map_or(Value::Null, |account| json!(account)));
+        if let Some(plan) = plan_of([granted("id_token"), &access_token]) {
+            update.insert("plan_type".into(), json!(plan));
+        }
         // The login exchanged, not its token alone: the same token stored for another account meanwhile is another login.
         let (expected, account) = (refresh_token.clone(), stored.account_id.clone());
         let exchanged = move |doc: &Map<String, Value>| {
@@ -771,6 +780,18 @@ mod tests {
         let endpoint = Scripted::new(replies);
         let oauth = OpenAiOAuth::new(file, endpoint.clone());
         (dir, path, endpoint, oauth)
+    }
+
+    #[tokio::test]
+    async fn a_refresh_keeps_the_plan_its_id_token_names_and_the_one_known_where_none_does() {
+        let id_token = |plan: &str| format!("h.{}.s", URL_SAFE_NO_PAD.encode(json!({ AUTH_CLAIM: { "chatgpt_plan_type": plan } }).to_string()));
+        let named = json!({ "access_token": "a2", "refresh_token": "r2", "expires_in": 60, "id_token": id_token("plus") }).to_string();
+        let (_dir, path, _endpoint, oauth) = coasting("a", &[(200, &named), (200, r#"{"access_token":"a3","refresh_token":"r3","expires_in":3600}"#)]).await;
+        for bearer in ["a2", "a3"] {
+            assert_eq!(oauth.current().await.unwrap().bearer, bearer);
+            let stored: Value = serde_json::from_slice(&tokio::fs::read(&path).await.unwrap()).unwrap();
+            assert_eq!((stored["plan_type"].as_str(), stored.get("id_token")), (Some("plus"), None));
+        }
     }
 
     /// A 401 caller joins a preemptive refresh that fails transiently and coasts on the rejected bearer; before it resumes,

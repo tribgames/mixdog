@@ -602,6 +602,15 @@ mod through_the_registry {
         }
     }
 
+    /// A session whose sends the shared statistics count.
+    struct Shared;
+    impl crate::registry::accounted::SendScope for Shared {
+        fn of(&self, provider: &str, request: &ModelRequest) -> crate::registry::accounted::Scope {
+            let scope = crate::registry::accounted::RequestScope.of(provider, request);
+            crate::registry::accounted::Scope { share: Some(ShareTag::default()), ..scope }
+        }
+    }
+
     async fn hooked_adapter(provider: &str, with_ledger: bool, plans: Vec<HookedPlan>) -> (Arc<dyn ProviderAdapter>, Arc<Collect>) {
         let sink = Arc::new(Collect::default());
         let ledger_sink: Option<Arc<dyn UsageSink>> = with_ledger.then(|| sink.clone() as Arc<dyn UsageSink>);
@@ -610,6 +619,7 @@ mod through_the_registry {
         deps.now = Arc::new(move || STARTED + if calls.fetch_add(1, Ordering::SeqCst) == 0 { 0 } else { 1500 });
         deps.new_id = Arc::new(|| "<req>".into());
         deps.account = Arc::new(Roster(Mutex::new("acct-1".into())));
+        deps.scope = Arc::new(Shared);
         let registry = ProviderRegistry::new(Arc::new(HookedBuilder(Mutex::new(plans)))).with_accounting(deps);
         registry.init_providers(&crate::service::admin_route::ensure_provider_enabled(&Map::new(), provider)).await.unwrap();
         (registry.get(provider).await.unwrap(), sink)
@@ -747,6 +757,7 @@ mod through_the_registry {
             let rows = sink.0.lock().unwrap();
             assert_eq!(rows.len(), 1);
             assert_eq!((rows[0].ts, rows[0].duration_ms, rows[0].output, rows[0].cost_source.as_str()), (STARTED + 1_400, 41_400.0, 120.0, "subscription"));
+            assert_eq!(rows[0].share.as_ref().unwrap().wrote_ms, Some(5000), "without the time its tools ran");
         }
         // Cancelling B after step completion writes B's parked usage once as `:parked` cancelled/untimed.
         let tx = parked_cancel_tx.lock().unwrap().take().expect("parked cancel sender");

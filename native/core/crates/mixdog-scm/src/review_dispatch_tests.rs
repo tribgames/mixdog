@@ -132,11 +132,29 @@ pub(crate) fn service_over(processes: Arc<dyn mixdog_core_api::domain::process::
 }
 
 async fn get(handle: &ScmHandle, params: Value) -> Result<Value, CoreError> {
+    ask(handle, "review/diff/get", params).await
+}
+
+async fn ask(handle: &ScmHandle, method: &'static str, params: Value) -> Result<Value, CoreError> {
     let ctx = CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, Default::default());
-    match handle.call(CoreRequest { method: Method("review/diff/get"), params, op: None, ctx }).await? {
+    match handle.call(CoreRequest { method: Method(method), params, op: None, ctx }).await? {
         Reply::Value(value) => Ok(value),
-        _ => panic!("a review answers a value"),
+        _ => panic!("{method} answers a value"),
     }
+}
+
+#[tokio::test]
+async fn a_change_made_at_the_git_pages_is_a_use_and_a_look_at_them_is_none() {
+    mixdog_rt::uses::listen(true);
+    let (_dir, repo) = review_repo(&[("mod.txt", "one\ntwo\n")]);
+    let (handle, cwd) = (service(Log::default()), repo.to_string_lossy().into_owned());
+    std::fs::write(repo.join("mod.txt"), "one\nTWO\n").unwrap();
+    get(&handle, json!({ "scope": "repo", "cwd": cwd })).await.unwrap();
+    ask(&handle, "git/log", json!({ "cwd": cwd })).await.unwrap();
+    ask(&handle, "git/commit", json!({ "cwd": cwd, "message": "nothing is staged" })).await.unwrap_err();
+    assert!(mixdog_rt::uses::take().is_empty());
+    ask(&handle, "git/commitPaths", json!({ "input": { "cwd": cwd, "message": "c", "paths": ["mod.txt"] }, "cwd": cwd })).await.unwrap();
+    assert_eq!(mixdog_rt::uses::take(), ["git"]);
 }
 
 #[tokio::test]

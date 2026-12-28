@@ -336,6 +336,8 @@ async fn unavailable_acp_candidate_falls_through_to_next_candidate_and_fails_una
 
 #[tokio::test]
 async fn acp_search_normalizes_results_accounts_ledger_and_reports_usage_delta() {
+    mixdog_rt::uses::offer();
+    mixdog_rt::uses::listen(true);
     let host = Arc::new(MixedHost {
         main: json!({ "provider": "acp-antigravity", "model": "gemini-3-flash", "effort": "high" }),
         stored: json!({ "provider": "default", "model": "default" }),
@@ -434,6 +436,11 @@ async fn acp_search_normalizes_results_accounts_ledger_and_reports_usage_delta()
     assert_eq!((rows[0].source_type.as_str(), rows[0].owner_session_id.as_deref()), ("native-web-search", Some("lead-1")));
     assert_eq!(rows[0].output, 45.0);
     assert_eq!(rows[0].cache_read, 30.0);
+    // Counted for the shared statistics as a search of any other provider is, with its task, and without a speed.
+    let share = rows[0].share.as_ref().unwrap();
+    let ended = mixdog_rt::uses::take_ended();
+    assert_eq!((share.role.as_str(), share.effort.as_str(), share.request, share.wrote_ms), ("web-search", "high", true, Some(0)));
+    assert_eq!((share.thread.as_str(), ended.len(), ended[0].turn.as_str()), (rows[0].session_id.as_str(), 1, share.turn.as_str()));
     drop(rows);
     let recorded_deltas = deltas.lock().unwrap();
     assert_eq!(recorded_deltas.len(), 1, "asking turn hears usage delta");

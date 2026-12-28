@@ -23,7 +23,7 @@ impl FakeHttp {
 
     /// The requests, but for those of a plan, which go out beside the readings.
     fn urls(&self) -> Vec<String> {
-        self.calls.lock().unwrap().iter().map(|c| c.0.clone()).filter(|url| url != ANTHROPIC_PROFILE_URL).collect()
+        self.calls.lock().unwrap().iter().map(|c| c.0.clone()).filter(|url| ![ANTHROPIC_PROFILE_URL, GROK_SETTINGS_URL].contains(&url.as_str())).collect()
     }
 
     fn plans_asked(&self) -> usize {
@@ -306,7 +306,63 @@ async fn an_anthropic_plan_is_learned_beside_the_reading_and_kept_until_another_
         read(&slots[0], asked).await;
         assert_eq!([plan(&slots[0]).await, plan(&slots[1]).await], [is, "Max"]);
     }
+    // One an earlier build found no name for is asked for by the next process, and then once an hour.
+    r.usage.cache.note_plan(&ticket, &stamp, None, now_ms());
+    r.usage.caches().plans_asked.clear();
+    let unnamed = |limits: &str| {
+        let organization = serde_json::json!({ "organization_type": "claude_max", "rate_limit_tier": limits });
+        Ok((200, serde_json::json!({ "organization": organization }).to_string()))
+    };
+    r.http.queue(ANTHROPIC_PROFILE_URL, unnamed("another"));
+    read(&slots[0], 5).await;
+    read(&slots[0], 5).await;
+    assert_eq!(plan(&slots[0]).await, Value::Null);
+    r.usage.caches().plans_asked.clear();
+    r.http.queue(ANTHROPIC_PROFILE_URL, unnamed("default_claude_max_20x"));
+    read(&slots[0], 6).await;
+    assert_eq!([plan(&slots[0]).await, plan(&slots[1]).await], ["Ultra", "Max"]);
     assert!(stored.iter().all(|(path, bytes)| std::fs::read(path).unwrap() == *bytes));
+    r.usage.cache.saved().await;
+}
+
+#[test]
+fn an_anthropic_plan_without_a_display_name_is_named_by_the_kind_and_the_limits_of_its_organization() {
+    let plan = |name: Value, kind: &str, limits: Value| {
+        anthropic_plan_name(&serde_json::json!({ "plan_display_name": name, "organization_type": kind, "rate_limit_tier": limits }))
+    };
+    let unnamed = [
+        ("claude_free", Value::from("default_claude_ai"), Some("Free")),
+        ("claude_pro", "default_claude_ai".into(), Some("Pro")),
+        ("claude_max", "default_claude_max_5x".into(), Some("Max")),
+        ("claude_max", "default_claude_max_20x".into(), Some("Ultra")),
+        ("claude_max", "default_claude_ai".into(), None),
+        ("claude_max", Value::Null, None),
+        ("claude_team", "default_claude_max_5x".into(), Some("Team")),
+        ("claude_enterprise", Value::Null, Some("Enterprise")),
+        ("api", Value::Null, None),
+    ];
+    for (kind, limits, name) in unnamed {
+        assert_eq!(plan(Value::Null, kind, limits.clone()).as_deref(), name, "{kind} {limits}");
+    }
+    assert_eq!(plan("Flex".into(), "claude_pro", "default_claude_pro".into()).as_deref(), Some("Flex"));
+}
+
+#[tokio::test]
+async fn a_grok_plan_is_the_one_the_token_names_else_the_one_the_proxy_does() {
+    use base64::Engine;
+    let r = rig().await;
+    r.store.register("grok-oauth", ID, "A", false).await.unwrap();
+    let slot = RouteInfo { provider: "grok-oauth".into(), model: String::new(), account_id: ID.into() };
+    let billing = serde_json::json!({ "currentPeriod": { "type": "WEEKLY" }, "weeklyLimit": 100, "used": 10 }).to_string();
+    for (user, tier, plan) in [("u1", 8, "Super"), ("u2", 1, "supergrok")] {
+        let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::json!({ "tier": tier }).to_string());
+        let login = serde_json::json!({ "access_token": format!("h.{claims}.s"), "refresh_token": "r", "user_id": user });
+        r.store.credential_file("grok-oauth", ID).unwrap().save(&login).await.unwrap();
+        r.http.queue("https://cli-chat-proxy.grok.com/v1/billing?format=credits", Ok((200, billing.clone())));
+        r.http.queue(GROK_SETTINGS_URL, Ok((200, r#"{"subscription_tier_display":"Super"}"#.into())));
+        assert_eq!(r.usage.reading_with_plan(&slot).await.unwrap()["plan"], plan);
+    }
+    assert_eq!(r.http.calls.lock().unwrap().iter().filter(|call| call.0 == GROK_SETTINGS_URL).count(), 1);
     r.usage.cache.saved().await;
 }
 

@@ -43,6 +43,7 @@ use mixdog_js::math::round;
 
 mod by_day;
 
+pub use by_day::Shared;
 pub use by_day::quota_values_by_day;
 
 const MINUTE: f64 = 60_000.0;
@@ -351,6 +352,27 @@ fn read_quota_rows(conn: &Connection, selection: &Selection, label: &str) -> Res
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// The readings of a limit under all the sign-ins of its account, the `others` as well, as those of its one meter: each stands until
+/// the next, and a reset that drifted from that of the reading before is the same one.
+fn read_shared_rows(conn: &Connection, selection: &Selection, others: &[(&Selection, Vec<String>)], label: &str) -> Result<Vec<Row>> {
+    let mut rows = read_quota_rows(conn, selection, label)?;
+    if others.is_empty() {
+        return Ok(rows);
+    }
+    for (other, _) in others {
+        rows.extend(read_quota_rows(conn, other, label)?);
+    }
+    rows.sort_by(|a, b| a.ts.total_cmp(&b.ts));
+    for index in 1..rows.len() {
+        let (before, row) = (rows[index - 1], &mut rows[index]);
+        if !row.rolling && before.reset_at.zip(row.reset_at).is_some_and(|(a, b)| (a - b).abs() <= RESET_TOLERANCE_MS) {
+            row.reset_at = before.reset_at;
+        }
+        rows[index - 1].until = min(before.until, rows[index].ts);
+    }
     Ok(rows)
 }
 
@@ -1342,9 +1364,15 @@ fn finer_labels(label: &str) -> Vec<String> {
 }
 
 /// The windows of the finer meter of a coarse series that were open in (from_ms, to_ms].
-fn finer_windows(conn: &Connection, selection: &Selection, from_ms: f64, to_ms: f64, now: f64) -> Result<Vec<Instance>> {
+fn finer_windows(
+    conn: &Connection,
+    selection: &Selection,
+    others: &[(&Selection, Vec<String>)],
+    (from_ms, to_ms): (f64, f64),
+    now: f64,
+) -> Result<Vec<Instance>> {
     for label in finer_labels(&selection.label) {
-        let rows = read_quota_rows(conn, selection, &label)?;
+        let rows = read_shared_rows(conn, selection, others, &label)?;
         let Some(last) = rows.last() else {
             continue;
         };
@@ -1360,22 +1388,30 @@ fn finer_windows(conn: &Connection, selection: &Selection, from_ms: f64, to_ms: 
 /// The records of the series' windows in (from_ms, to_ms], and the rises of its finer meter there, each with the
 /// records behind it; a finer rise no record covers is use that did not come through Mixdog. The records are read over
 /// the finer windows whole, so a finer rise that began before the range or ended after it is judged by every record
-/// that ran in it.
+/// that ran in it. The records are those of the series' account at its providers, and of the `others` it is signed in as.
 fn read_records_and_finer_rises(
     conn: &Connection,
-    selection: &Selection,
-    providers: &[String],
+    (selection, providers): (&Selection, &[String]),
+    others: &[(&Selection, Vec<String>)],
     series_windows: &[&Instance],
-    from_ms: f64,
-    to_ms: f64,
+    (from_ms, to_ms): (f64, f64),
     now: f64,
 ) -> Result<(Vec<Event>, Vec<Interval>)> {
-    let windows = finer_windows(conn, selection, from_ms, to_ms, now)?;
+    let windows = finer_windows(conn, selection, others, (from_ms, to_ms), now)?;
     let from = windows.iter().fold(from_ms, |m, w| min(m, w.start_ms));
     let to = windows.iter().fold(to_ms, |m, w| max(m, w.end_ms));
     let all_windows: Vec<&Instance> = series_windows.iter().copied().chain(windows.iter()).collect();
-    let argon_excluded = argon_excluded_windows(conn, selection, &all_windows)?;
-    let events = read_quota_events(conn, selection, providers, argon_excluded, from, to)?;
+    let mut argon_excluded = argon_excluded_windows(conn, selection, &all_windows)?;
+    for (other, _) in others {
+        argon_excluded.extend(argon_excluded_windows(conn, other, &all_windows)?);
+    }
+    let mut events = read_quota_events(conn, selection, providers, argon_excluded.clone(), from, to)?;
+    for (other, providers) in others {
+        events.extend(read_quota_events(conn, other, providers, argon_excluded.clone(), from, to)?);
+    }
+    if !others.is_empty() {
+        events.sort_by(|a, b| a.ts.total_cmp(&b.ts));
+    }
     let finer = windows.iter().flat_map(|w| window_intervals(w, &events, &[])).collect();
     Ok((events, finer))
 }
@@ -1838,7 +1874,7 @@ pub(crate) fn read_quota_history(conn: &Connection, query: &QuotaHistoryQuery, n
     let to = shown.iter().fold(domain_to, |m, &i| max(m, instances[i].end_ms));
     let providers = providers_for_meter(&selection, &query.meter_providers);
     let calibrated_refs: Vec<&Instance> = calibrated.iter().map(|&i| &instances[i]).collect();
-    let (events, finer) = read_records_and_finer_rises(conn, &selection, &providers, &calibrated_refs, from, to, now)?;
+    let (events, finer) = read_records_and_finer_rises(conn, (&selection, &providers), &[], &calibrated_refs, (from, to), now)?;
     let (pieces, outside) = allocate_quota(&mut instances, &shown, &events, &finer, &listed);
     let shown_refs: Vec<&Instance> = shown.iter().map(|&i| &instances[i]).collect();
     let points = quota_points(&shown_refs);
@@ -2057,7 +2093,7 @@ pub(crate) fn read_quota_windows(conn: &Connection, query: &QuotaWindowsQuery, n
     let to = shown.iter().fold(f64::NEG_INFINITY, |m, &i| max(m, instances[i].end_ms));
     let providers = providers_for_meter(&selection, &query.meter_providers);
     let calibrated_refs: Vec<&Instance> = calibrated.iter().map(|&i| &instances[i]).collect();
-    let (events, finer) = read_records_and_finer_rises(conn, &selection, &providers, &calibrated_refs, from, to, now)?;
+    let (events, finer) = read_records_and_finer_rises(conn, (&selection, &providers), &[], &calibrated_refs, (from, to), now)?;
     allocate_quota(&mut instances, &shown, &events, &finer, &chronological);
     base.insert("page".into(), index.into());
     base.insert("pageCount".into(), page_count.into());

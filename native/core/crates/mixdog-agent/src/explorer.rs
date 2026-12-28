@@ -142,28 +142,6 @@ impl Drop for QuestionTransport {
     }
 }
 
-/// An explorer's run as one task of the shared statistics, under an id nobody else has: a call id can come twice. However the
-/// run is left, the task is over; only one that `finished` tells its time.
-struct Exploration {
-    id: String,
-    /// Epoch ms.
-    finished: Option<i64>,
-}
-
-impl Exploration {
-    fn begin() -> Self {
-        let id = mixdog_ai::registry::accounting::random_uuid();
-        mixdog_rt::uses::task_started(&id, None, "");
-        Self { id, finished: None }
-    }
-}
-
-impl Drop for Exploration {
-    fn drop(&mut self) {
-        mixdog_rt::uses::task_ended(&self.id, self.finished.unwrap_or_default(), self.finished.is_some(), true);
-    }
-}
-
 impl AgentExplorer {
     /// `env` supplies the clock, jitter, retry wait and decider; `tool_env` the
     /// shared tool plumbing (its thread and cwd are replaced per query).
@@ -322,7 +300,7 @@ impl ExploreRunner for AgentExplorer {
         system.message.role = Role::System;
         let messages = vec![system, AgentMessage::user(run.query)];
 
-        let mut exploration = Exploration::begin();
+        let mut exploration = mixdog_ai::registry::accounting::Errand::begin(true);
         let options = request_options(&route, run.thread.as_str(), &exploration.id);
         let mut tool_env = self.tool_env.clone();
         tool_env.thread_id = run.thread.clone();

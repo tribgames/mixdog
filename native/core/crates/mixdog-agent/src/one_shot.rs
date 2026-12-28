@@ -150,19 +150,28 @@ pub struct CallShape {
     pub prompt_cache: PromptCache,
     /// The request is submitted once and its first failure surfaces.
     pub single_attempt: bool,
+    /// `RequestOptions::usage_task_id`
+    pub task: Option<String>,
 }
 
 impl CallShape {
     /// The isolated compaction summary: kind `compaction`, effort `low`, 529 retry enabled, and no prompt cache.
     pub fn compaction() -> Self {
-        Self { request_kind: Some("compaction".to_owned()), effort: "low".to_owned(), retry_529: true, prompt_cache: PromptCache::Off, single_attempt: false }
+        Self {
+            request_kind: Some("compaction".to_owned()),
+            effort: "low".to_owned(),
+            retry_529: true,
+            prompt_cache: PromptCache::Off,
+            single_attempt: false,
+            task: None,
+        }
     }
 
     /// The room supervisor's step (`room-supervisor-completion.mjs`): no request kind, the route's
     /// own effort trimmed (`low` when it names none), no 529 retry and no prompt cache.
     pub fn room_supervisor(route_effort: Option<&str>) -> Self {
         let effort = route_effort.map(str::trim).filter(|e| !e.is_empty()).unwrap_or("low");
-        Self { request_kind: None, effort: effort.to_owned(), retry_529: false, prompt_cache: PromptCache::Off, single_attempt: false }
+        Self { request_kind: None, effort: effort.to_owned(), retry_529: false, prompt_cache: PromptCache::Off, single_attempt: false, task: None }
     }
 }
 
@@ -258,6 +267,7 @@ impl OneShot {
             provider_state: None,
             fast: call.fast,
             request_kind: call.shape.request_kind.clone(),
+            usage_task_id: call.shape.task.clone(),
             model_parameters: match call.shape.prompt_cache {
                 PromptCache::Route => self.options.model_parameters.clone(),
                 PromptCache::Off => without_prompt_cache(self.options.model_parameters.clone()),

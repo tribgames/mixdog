@@ -177,7 +177,6 @@ impl DomainService for VoiceService {
                 self.setup.status().await.map_err(voice_status_error)?
             }
             "voice/transcribeAudio" => {
-                mixdog_rt::uses::note("voice");
                 let thread = req.params.get("threadId").and_then(Value::as_str);
                 let caller = match req.ctx.caller {
                     Caller::Connection(id) => Some(id),

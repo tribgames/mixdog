@@ -9,6 +9,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_ai::registry::accounting::Errand;
+use mixdog_ai::registry::accounting::wall_ms;
 use mixdog_core_api::domain::provider::Usage;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_js::is_js_space;
@@ -84,6 +86,8 @@ pub trait SearchRoutes: Send + Sync {
 pub struct HostedSearchCall {
     /// The thread whose turn asked: its session owns the send.
     pub thread: ThreadId,
+    /// The search, as a task of the shared statistics.
+    pub task: String,
     pub candidate: SearchCandidate,
     pub system: String,
     pub user: String,
@@ -142,6 +146,8 @@ pub struct AcpSearchRequest {
 #[derive(Clone, Debug)]
 pub struct AcpSearchCall {
     pub thread: ThreadId,
+    /// [`HostedSearchCall::task`]
+    pub task: String,
     pub candidate: SearchCandidate,
     pub request: AcpSearchRequest,
 }
@@ -549,9 +555,16 @@ impl HostedWebSearch {
     }
 
     /// Asks an ACP agent preset's search-only session.
-    async fn ask_acp(&self, request: &NativeSearchRequest, candidate: &SearchCandidate, cancel: &CancellationToken) -> Result<Answered, HostedSearchError> {
+    async fn ask_acp(
+        &self,
+        request: &NativeSearchRequest,
+        task: &str,
+        candidate: &SearchCandidate,
+        cancel: &CancellationToken,
+    ) -> Result<Answered, HostedSearchError> {
         let call = AcpSearchCall {
             thread: request.thread.clone(),
+            task: task.to_owned(),
             candidate: candidate.clone(),
             request: AcpSearchRequest {
                 provider: candidate.provider.clone(),
@@ -573,12 +586,14 @@ impl HostedWebSearch {
     async fn ask_hosted(
         &self,
         request: &NativeSearchRequest,
+        task: &str,
         candidate: &SearchCandidate,
         tool_type: &str,
         cancel: &CancellationToken,
     ) -> Result<Answered, HostedSearchError> {
         let call = HostedSearchCall {
             thread: request.thread.clone(),
+            task: task.to_owned(),
             tool: hosted_tool(request, tool_type, candidate.family),
             include: if candidate.family == SearchFamily::Openai { vec!["web_search_call.action.sources".to_string()] } else { Vec::new() },
             tool_choice: if candidate.family == SearchFamily::Gemini { "auto" } else { "required" },
@@ -611,15 +626,17 @@ impl NativeWebSearch for HostedWebSearch {
         let domains = request.site.as_deref().map(allowed_domains).unwrap_or_default();
         let mut errors: Vec<String> = Vec::new();
         let mut unavailable: Vec<String> = Vec::new();
+        let mut errand = Errand::begin(true);
         for candidate in candidates {
             let (sent, tool) = if candidate.family == SearchFamily::Acp {
-                (self.ask_acp(&request, &candidate, &cancel).await, "search_web".to_owned())
+                (self.ask_acp(&request, &errand.id, &candidate, &cancel).await, "search_web".to_owned())
             } else {
                 let tool_type = tool_types(&candidate).remove(0);
-                (self.ask_hosted(&request, &candidate, &tool_type, &cancel).await, tool_type)
+                (self.ask_hosted(&request, &errand.id, &candidate, &tool_type, &cancel).await, tool_type)
             };
             match sent {
                 Ok(mut found) => {
+                    errand.finished = Some(wall_ms());
                     filter_result_by_domains(&mut found.citations, &mut found.calls, &domains);
                     return Ok(NativeSearchResult {
                         provider: candidate.provider,

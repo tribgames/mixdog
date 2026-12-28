@@ -30,6 +30,8 @@ fn a_token_with_a_refresh_token_is_valid_until_five_minutes_before_it_expires_th
     let valid = row(NOW + 6 * MINUTE);
     assert_eq!((valid["detail"].clone(), valid["expiresAt"].clone()), (json!("oauth"), json!(NOW + 6 * MINUTE)));
     assert_eq!(valid["plan"], Value::Null);
+    let kept = described("openai-oauth", json!({ "access_token": "a", "refresh_token": "r", "plan_type": "plus" }));
+    assert_eq!(kept["plan"], "plus", "the access token names none");
 }
 
 #[test]
@@ -61,10 +63,12 @@ fn a_grok_sign_in_names_the_plan_its_access_token_is_for() {
     use base64::Engine;
     let plan = |claims: Value| {
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
-        described("grok-oauth", json!({ "access_token": format!("h.{payload}.s"), "refresh_token": "r" })).get("plan").cloned()
+        let row = described("grok-oauth", json!({ "access_token": format!("h.{payload}.s"), "refresh_token": "r" }));
+        ["plan", "planId"].map(|key| row.get(key).cloned())
     };
-    assert_eq!(plan(json!({ "tier": 5 })), Some(json!("supergrok_heavy")));
-    assert_eq!([plan(json!({ "tier": 8 })), plan(json!({}))], [None, None], "a number the client has no name for");
+    assert_eq!(plan(json!({ "tier": 5 })), [Some(json!("supergrok_heavy")), None]);
+    assert_eq!(plan(json!({ "tier": 8 })), [None, Some(json!("8"))], "a number the client has no name for");
+    assert_eq!(plan(json!({})), [None, None]);
 }
 
 #[test]

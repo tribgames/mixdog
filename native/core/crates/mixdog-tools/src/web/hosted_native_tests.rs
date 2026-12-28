@@ -630,6 +630,8 @@ async fn a_search_asks_the_provider_for_its_hosted_tool_and_answers_with_citatio
 /// web search of its own session that the asking session owns.
 #[tokio::test]
 async fn searches_sent_at_once_are_one_row_each_owned_by_the_asking_session() {
+    mixdog_rt::uses::offer();
+    mixdog_rt::uses::listen(true);
     let reply = json!({"result": {"citations": [], "content": "ok", "usage": {"inputTokens": 10, "outputTokens": 1, "promptTokens": 10}}});
     for owner in [Some("lead-1"), None] {
         let world = World::of(
@@ -666,6 +668,14 @@ async fn searches_sent_at_once_are_one_row_each_owned_by_the_asking_session() {
         for row in rows.iter() {
             assert_eq!((row.source_type.as_str(), row.owner_session_id.as_deref()), ("native-web-search", owner));
         }
+        // Each is a task of the shared statistics that came to its end.
+        let sorted = |mut tasks: Vec<String>| {
+            tasks.sort();
+            tasks
+        };
+        let tasks = sorted(world.requests.lock().unwrap().iter().map(|(_, request)| request.options.usage_task_id.clone().unwrap()).collect());
+        assert_ne!(tasks[0], tasks[1]);
+        assert_eq!(sorted(mixdog_rt::uses::take_ended().into_iter().filter(|end| end.tools).map(|end| end.turn).collect()), tasks);
     }
 }
 
