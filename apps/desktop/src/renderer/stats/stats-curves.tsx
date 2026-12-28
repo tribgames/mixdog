@@ -75,7 +75,7 @@ export function PointCard({
 
 let pen: CanvasRenderingContext2D | null | undefined;
 /** How wide a 12 px word is drawn. */
-export function penned(text: string, weight: number): number {
+function penned(text: string, weight: number): number {
   if (pen === undefined) pen = document.createElement('canvas').getContext?.('2d') ?? null;
   if (!pen) return text.length * 7;
   pen.font = `${weight} 12px ${getComputedStyle(document.body).fontFamily}`;
@@ -150,7 +150,7 @@ const FIRST_WORD = 84;
 
 /** The days told under a chart, `ago` each: every one where they have room, else even steps from the last one and the
  *  first. */
-export function daysTold(span: number, wide: number): number[] {
+function daysTold(span: number, wide: number): number[] {
   const room = (days: number) => (days * wide) / span;
   const step = room(1) >= DAY_WORD ? 1 : ([3, 10, 15].find((days) => room(days) >= 90) ?? span);
   const told: number[] = [];
@@ -162,7 +162,7 @@ export function daysTold(span: number, wide: number): number[] {
 }
 
 /** The figures of a chart's lines across, and the days under it. */
-export function ChartWords({
+function ChartWords({
   steps,
   tick,
   y,

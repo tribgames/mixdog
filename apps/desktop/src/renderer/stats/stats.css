@@ -58,7 +58,7 @@
     .pubstats-name button,
     .pubstats-worth button,
     .pubstats-curve-names button,
-    .pubstats-side button,
+    .pubstats-cells button,
     .pubstats-rungs button
   ),
 .pubstats-title,
@@ -1151,152 +1151,87 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   font-weight: var(--mx-weight-semibold);
 }
 
-/* Several models over the days: a line for each, and the list that takes them out and puts them back. */
-.pubstats-lines {
+/* Several models over the days: a cell for each, its line over those of the others. */
+.pubstats-cells {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+  gap: 20px 16px;
 }
-.pubstats-across {
-  stroke: var(--stats-line);
-}
-.pubstats-at {
-  stroke: color-mix(in srgb, var(--mx-text) 34%, transparent);
-}
-.pubstats-line {
-  fill: none;
-  stroke: var(--ink);
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  transition: opacity 0.14s;
-}
-.pubstats-line[data-on] {
-  stroke-width: 3;
-}
-.pubstats-line[data-dim] {
-  opacity: 0.2;
-}
-.pubstats-lead {
-  fill: none;
-  stroke: var(--ink);
-  opacity: 0.35;
-}
-.pubstats-window .pubstats-chart > .pubstats-chart-name {
-  translate: 0 -50%;
-  color: color-mix(in oklab, var(--ink) 78%, var(--mx-text));
-  font-weight: var(--mx-weight-medium);
-  transition: opacity 0.14s;
-}
-.pubstats-window .pubstats-chart > .pubstats-chart-name[data-dim] {
-  opacity: 0.35;
-}
-.pubstats-lead[data-dim] {
-  opacity: 0.12;
-}
-.pubstats-chart .pubstats-line > circle {
-  fill: var(--ink);
-}
-.pubstats-window .pubstats-chart > .pubstats-none {
-  inset: 0;
-  display: grid;
-  place-items: center;
-}
-.pubstats-side {
-  min-width: 0;
-}
-.pubstats-side > div {
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-inline-start: 3px;
-  color: var(--mx-text-muted);
-  white-space: nowrap;
-}
-.pubstats-side > div > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.pubstats-window .pubstats-side button {
+.pubstats-window .pubstats-cells button {
+  width: calc(100% + 12px);
+  height: 46px;
+  display: block;
+  margin: -2px -6px 4px;
+  padding: 2px 6px;
   border-radius: 6px;
 }
-.pubstats-window .pubstats-side > div > button {
-  height: 28px;
-  margin-inline-end: -5px;
-  padding-inline: 8px;
-}
-.pubstats-side button:is(:hover, [data-on]) {
-  color: var(--mx-text);
+.pubstats-cells button:hover {
   background: var(--mx-hover);
 }
-.pubstats-side > ul {
-  display: grid;
-  grid-template-columns: repeat(var(--n), auto);
-  column-gap: 4px;
+.pubstats-window .pubstats-cells [aria-pressed="true"] {
+  background: var(--mx-pressed);
 }
-.pubstats-side li {
-  min-width: 0;
-}
-/* The figure under the name. */
-.pubstats-window .pubstats-side li > button {
-  width: 100%;
-  height: 48px;
-  display: grid;
-  grid-template-columns: 14px minmax(0, 1fr);
-  align-content: center;
-  align-items: center;
-  gap: 0 6px;
-  padding-inline: 3px;
-  font-size: var(--mx-font-meta);
-}
-.pubstats-side li b {
-  grid-column: 2;
-}
-/* Beside it where fewer stand in a row. */
-[data-tight] .pubstats-side > div {
-  height: 40px;
-}
-.pubstats-window [data-tight] .pubstats-side > div > button {
-  height: 36px;
-}
-[data-tight] .pubstats-side > ul {
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-}
-.pubstats-window [data-tight] .pubstats-side li > button {
-  height: 40px;
-  grid-template-columns: 14px minmax(0, 1fr) auto;
-  font-size: var(--mx-font-micro);
-}
-[data-tight] .pubstats-side li b {
-  grid-column: 3;
-}
-.pubstats-side li i:not([class]) {
-  width: 14px;
-  height: 14px;
-  display: grid;
-  place-items: center;
-  border-radius: 4px;
-  color: var(--mx-popup-bg);
-  background: var(--ink);
-}
-.pubstats-side li span {
+.pubstats-cells button > span {
+  display: block;
   overflow: hidden;
   color: var(--mx-text-soft);
+  font-size: var(--mx-font-meta);
+  line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.pubstats-side li b {
+.pubstats-cells button > span + span {
+  line-height: 24px;
+}
+.pubstats-window .pubstats-cells strong {
+  margin-inline-end: 6px;
+  color: var(--mx-text);
+  font-size: calc(18px * var(--mx-content-scale, 1));
+  font-weight: var(--mx-weight-semibold);
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 24px;
 }
-.pubstats-side [aria-pressed="false"] > i:not([class]) {
-  background: none;
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--mx-text) 34%, transparent);
+.pubstats-cells button > span > small {
+  font-size: var(--mx-font-micro);
 }
-.pubstats-window .pubstats-side [aria-pressed="false"] > :is(span, b) {
+.pubstats-cells > div > div {
+  touch-action: pan-y;
+}
+.pubstats-window .pubstats-cells svg {
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+.pubstats-cells path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--mx-text) 13%, var(--mx-popup-bg));
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.pubstats-cells path[data-on] {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+}
+.pubstats-cells .pubstats-at {
+  stroke: color-mix(in srgb, var(--mx-text) 34%, transparent);
+  stroke-width: 1;
+}
+.pubstats-cells g > path {
+  stroke: var(--ink);
+  stroke-width: 2.25;
+}
+.pubstats-cells circle {
+  fill: var(--ink);
+  stroke: var(--mx-popup-bg);
+  stroke-width: 2;
+}
+.pubstats-cells-days {
+  height: 32px;
+  padding-top: 12px;
+  box-sizing: border-box;
   color: var(--mx-text-muted);
-  font-weight: var(--mx-weight-regular);
 }
 
 /* The names over the curves. */
@@ -1817,7 +1752,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 [data-loading] :is(.pubstats-whole, .pubstats-tile) {
   background: var(--mx-hover);
 }
-[data-loading] :is(.pubstats-rod > i, .pubstats-curve-names i:not([class]), .pubstats-side li i:not([class])) {
+[data-loading] :is(.pubstats-rod > i, .pubstats-curve-names i:not([class])) {
   background: var(--mx-hover);
 }
 [data-loading] .pubstats-page .pubstats-ring {
