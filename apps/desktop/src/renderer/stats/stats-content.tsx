@@ -322,7 +322,7 @@ export function useStatsContent({
           />
         );
       case 'speedTrend':
-        return <SpeedTrendPage figures={view.figures} days={days} fact={trend} opened={model} />;
+        return <SpeedTrendPage view={view} days={days} fact={trend} opened={model} />;
       case 'sweet':
         return <SweetPage view={view} />;
       case 'plans':

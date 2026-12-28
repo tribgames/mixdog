@@ -120,10 +120,8 @@ interface Curve {
   changes?: ReadonlyArray<{ ago: number; from: number; to: number }>;
 }
 
-/** What a chart's figures run between, and how its lines across are told. */
+/** What a chart's figures run up to from nothing, and how its lines across are told. */
 interface CurveScale {
-  /** Nothing, wherever a thing is so many times another: then a fall looks as large as it is. */
-  base?: number;
   top: number;
   step: number;
   tick(value: number): string;
@@ -135,19 +133,15 @@ export const spanOf = (lines: ReadonlyArray<readonly CurveDay[]>) =>
 export const stepOf = (sizes: readonly number[], top: number, most: number) =>
   sizes.find((size) => top / size <= most) ?? sizes.at(-1) ?? top;
 
-/** The least a scale of percents spans: a point more or less is no leap. */
-const LEAST_POINTS = 10;
-/** From a little under the lowest of these percents to a little over the highest, four to seven lines across: a difference
- *  of a few points would not show from nothing. */
-export function percentScale(values: readonly number[]) {
-  const [low, high] = [Math.min(...values), Math.max(...values)];
-  const room = Math.max(high - low, LEAST_POINTS) * 1.2;
-  const from = Math.max(0, Math.min((low + high - room) / 2, 100 - room));
-  const to = Math.min(100, from + room);
-  const on = (unit: number) => ({ base: Math.floor(from / unit) * unit, top: Math.ceil(to / unit) * unit });
-  const [fives, tens] = [on(5), on(10)];
-  if (fives.top - fives.base <= 30) return { ...fives, step: 5 };
-  return tens.top - tens.base <= 60 ? { ...tens, step: 10 } : { ...on(20), step: 20 };
+/** The days in a row that a line knows. */
+function runsOf(days: readonly CurveDay[]): CurveDay[][] {
+  const runs: CurveDay[][] = [];
+  for (const day of days) {
+    const run = runs.at(-1);
+    if (run && run.at(-1)?.ago === day.ago + 1) run.push(day);
+    else runs.push([day]);
+  }
+  return runs;
 }
 
 /** The room a date takes under a chart, and the first one, which begins where the chart does. */
@@ -175,7 +169,7 @@ export function CurveChart({
   span,
   dayNote,
   curves,
-  scale: { base = 0, top, step, tick },
+  scale: { top, step, tick },
   high: least,
   fills = 0,
   front: wanted,
@@ -221,14 +215,14 @@ export function CurveChart({
   const foot = high - 24;
   const slim = right - left < 340;
   const x = (ago: number) => cut(left + (1 - ago / span) * (right - left));
-  const y = (value: number) => cut(foot - ((value - base) / (top - base)) * (foot - 8));
+  const y = (value: number) => cut(foot - (value / top) * (foot - 8));
   const told = (ago: number) => dated(figures, ago);
   const on = ({ days }: Curve, ago: number) => {
     const value = valueOn(days, ago);
     return value === null ? null : y(value);
   };
-  const way = ({ days }: Curve) => curved(days.map(({ ago, value }) => [x(ago), y(value)] as const));
-  const steps = Array.from({ length: Math.floor((top - base) / step + 0.001) + 1 }, (_, index) => base + index * step);
+  const way = (run: readonly CurveDay[]) => curved(run.map(({ ago, value }) => [x(ago), y(value)] as const));
+  const steps = Array.from({ length: Math.floor(top / step + 0.001) + 1 }, (_, index) => index * step);
   const ticks = daysTold(span, right - left);
 
   // As they lie at their ends, the highest first.
@@ -378,20 +372,27 @@ export function CurveChart({
           {steps.map((value) => (
             <path key={value} className="pubstats-grid" d={`M${left} ${y(value)}H${right}`} />
           ))}
-          {front.days[0] && (
-            <path fill={`url(#pubstats-under-${id})`} d={`${way(front)}V${foot}H${x(front.days[0].ago)}Z`} />
-          )}
+          <path
+            fill={`url(#pubstats-under-${id})`}
+            d={runsOf(front.days)
+              .map((run) => `${way(run)}V${foot}H${x(run[0]?.ago ?? 0)}Z`)
+              .join('')}
+          />
           {[...curves]
             .sort((a, b) => Number(a === front) - Number(b === front))
-            .map((curve) => (
-              <path
-                key={curve.id}
-                className="pubstats-way"
-                data-front={lead(curve)}
-                style={own(curve)}
-                d={way(curve)}
-              />
-            ))}
+            .map((curve) => {
+              const runs = runsOf(curve.days);
+              const over = runs
+                .slice(1)
+                .map((run, index) => way([...(runs[index]?.slice(-1) ?? []), ...run.slice(0, 1)]));
+              return (
+                <g key={curve.id} className="pubstats-way" data-front={lead(curve)} style={own(curve)}>
+                  <path d={runs.map(way).join('')} />
+                  {/* Over days without a figure. */}
+                  {over.length > 0 && <path strokeDasharray="2 5" d={over.join('')} />}
+                </g>
+              );
+            })}
           {changes.map((change) => (
             <circle
               key={`${change.curve.id} ${change.ago}`}
@@ -403,11 +404,22 @@ export function CurveChart({
             />
           ))}
           {/* A single day makes no line. */}
-          {ends
-            .filter(({ curve }) => curve.days.length === 1)
-            .map(({ curve, x: till, y: from }) => (
-              <circle key={curve.id} data-front={lead(curve)} style={own(curve)} cx={till} cy={from} r="3.5" />
-            ))}
+          {curves.flatMap((curve) =>
+            runsOf(curve.days).flatMap(([day, next]) =>
+              day && !next ? (
+                <circle
+                  key={`${curve.id} ${day.ago}`}
+                  data-front={lead(curve)}
+                  style={own(curve)}
+                  cx={x(day.ago)}
+                  cy={y(day.value)}
+                  r="3.5"
+                />
+              ) : (
+                []
+              )
+            )
+          )}
         </svg>
         {steps.map((value) => (
           <small key={value} className="pubstats-chart-y" style={{ top: y(value) }}>

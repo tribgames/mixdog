@@ -8,7 +8,7 @@ import { uiFormatLocale, t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
 import { ConnectorAct, connectorName, extensionName, useConnectorServers, useStatsExtensions } from './stats-addons';
 import { PlanFlow, Rod, Spark } from './stats-charts';
-import { CurveChart, percentScale, spanOf, stepOf } from './stats-curves';
+import { CurveChart, spanOf, stepOf } from './stats-curves';
 import {
   type AddonKind,
   addonsOf,
@@ -401,24 +401,27 @@ const TREND_MODELS = 6;
 
 /** 성능 추이: one figure of the most used Lead models over the days; the one that was pressed stands in front. */
 export function SpeedTrendPage({
-  figures,
+  view,
   days,
   fact,
   opened,
 }: {
-  figures: StatsFigures;
+  view: StatsView;
   /** How far back the curves begin. */
   days: number;
   fact: TrendFact;
   opened: string | null;
 }) {
+  const { figures, filter } = view;
   const { tight, height } = useStatsLayout();
   const [front, setFront] = useState(opened ?? undefined);
   const [day, setDay] = useState<number | null>(null);
   if (!figures.trend.some((row) => hasDays(row[fact]))) return collecting();
   const words = speedFacts();
   const say = { kept: percent, taskMs: words.taskMs.say, tokS: words.tokS.say }[fact];
-  const curves = [...figures.trend]
+  const rows = figures.trend.filter(filter ?? (() => true));
+  if (!rows.length) return nothing(view);
+  const curves = rows
     .sort(byLead(figures))
     .flatMap((row) => {
       const line = daysOf(row[fact]).filter(({ ago }) => ago <= days);
@@ -432,7 +435,7 @@ export function SpeedTrendPage({
   const values = curves.flatMap(({ days: line }) => line.map(({ value }) => value));
   const top = Math.max(...values) * 1.12 || 1;
   const scale = {
-    kept: { ...percentScale(values), tick: whole },
+    kept: { top: 100, step: 20, tick: whole },
     taskMs: {
       top,
       step: stepOf([15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_200_000], top, 6.6),

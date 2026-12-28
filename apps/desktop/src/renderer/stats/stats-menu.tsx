@@ -104,7 +104,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         label: t('Performance over time'),
         title: t('Performance over time'),
         icon: Activity,
-        choices: ['period'],
+        choices: ['period', 'models'],
         has: (figures) => trendFacts(figures).length > 0,
         curves: true,
       },
