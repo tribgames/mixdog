@@ -59,6 +59,7 @@ This release lets you tailor the composer and left menu on PC and phone, open co
 - Changed long-running commands so the agent checks in on them now and then and stays silent when there is nothing to report. The background list shows commands only after 5 seconds. When a background command or agent finishes, its result is reported once briefly in the conversation to use less of your allowance.
 - Adjusted long command output, large search results and older images to use less of your allowance while keeping failures and final totals.
 - Improved conversation compaction to automatically reload active files and skills afterward so work continues without re-reading the same content. Waiting for long conversation summaries was also extended to up to 10 minutes to reduce interruptions during compaction.
+- Changed long conversations to keep working while their summary is written, instead of stopping to wait for it. A conversation close to the model’s own limit may still wait briefly.
 - Changed Context so per-section token figures stay closer to actual usage where supported and no longer show an approximation mark before numbers, and tidied the spacing and footer layout of the Context window.
 - Unified the label for amounts calculated at list prices to “API value” across the app.
 - Changed the Usage list and Settings → Providers to share one custom provider order; drag provider names to reorder.

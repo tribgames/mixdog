@@ -57,6 +57,7 @@ Esta versão permite personalizar o campo de mensagem e o menu esquerdo no PC e 
 - Em comandos longos, o agente verifica o andamento de vez em quando e fica em silêncio quando não há nada a informar. A lista em segundo plano mostra comandos apenas após 5 segundos. Quando um comando em segundo plano ou um agente termina, o resultado é informado brevemente uma única vez na conversa para consumir menos da sua cota.
 - Saídas longas de comandos, resultados extensos de busca e imagens antigas foram ajustados para consumir menos da sua cota, preservando falhas e totais finais.
 - Depois de compactar uma conversa, os arquivos e skills em que você estava trabalhando são recarregados automaticamente para continuar sem reler o mesmo conteúdo. O tempo de espera para resumir conversas longas também aumentou para até 10 minutos, reduzindo interrupções durante a compactação.
+- Conversas longas agora continuam funcionando enquanto o resumo é escrito, em vez de parar para esperar por ele. Uma conversa próxima do limite do próprio modelo ainda pode aguardar brevemente.
 - Em Contexto, os valores de tokens por seção ficam mais próximos do uso real quando suportado e não mostram mais o sinal de aproximação antes dos números; além disso, o espaçamento e o rodapé da janela Contexto foram ajustados.
 - O rótulo dos valores calculados pelo preço de tabela foi padronizado em todo o aplicativo como “Valor API”.
 - A lista Uso e Configurações → Provedores agora compartilham uma mesma ordem personalizada de provedores; arraste os nomes dos provedores para reordenar.

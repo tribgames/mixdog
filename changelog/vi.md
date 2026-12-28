@@ -57,6 +57,7 @@ Bản phát hành này cho phép bạn tùy chỉnh ô nhập và menu bên trá
 - Với các lệnh chạy lâu, agent nay thỉnh thoảng kiểm tra tiến độ và giữ im lặng khi không có gì cần báo. Danh sách chạy nền chỉ hiển thị những lệnh đã chạy quá 5 giây. Khi một lệnh chạy nền hoặc agent hoàn tất, kết quả chỉ được báo ngắn gọn một lần trong cuộc trò chuyện để tiết kiệm hạn mức.
 - Điều chỉnh đầu ra lệnh dài, kết quả tìm kiếm lớn và ảnh cũ để tiêu tốn ít hạn mức hơn nhưng vẫn giữ lại thông tin lỗi và tổng kết cuối cùng.
 - Cải thiện quá trình nén cuộc trò chuyện để tự động nạp lại các tệp và kỹ năng đang làm việc sau khi nén, giúp tiếp tục công việc mà không phải đọc lại nội dung cũ. Thời gian chờ tóm tắt cuộc trò chuyện dài cũng được tăng lên tối đa 10 phút để giảm tình trạng gián đoạn giữa chừng.
+- Các cuộc trò chuyện dài nay vẫn tiếp tục hoạt động trong lúc bản tóm tắt đang được viết, thay vì dừng lại để chờ. Nếu cuộc trò chuyện đã gần tới giới hạn của chính mô hình, vẫn có thể phải chờ trong chốc lát.
 - Mục “Ngữ cảnh” nay giữ số token của từng phần sát với mức dùng thực tế hơn ở các mô hình hỗ trợ và không còn hiện dấu xấp xỉ trước con số, đồng thời tinh chỉnh gọn gàng khoảng cách và bố cục phần chân của cửa sổ Ngữ cảnh.
 - Thống nhất nhãn gọi các khoản tính theo giá niêm yết thành “Quy đổi API” trên toàn ứng dụng.
 - Danh sách “Mức dùng” và Cài đặt → Nhà cung cấp nay dùng chung một thứ tự nhà cung cấp tùy chỉnh; kéo tên nhà cung cấp để sắp xếp lại.
