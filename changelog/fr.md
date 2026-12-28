@@ -29,10 +29,10 @@ Cette version vous permet de personnaliser la zone de saisie et le menu de gauch
 
 ### Nouvelles fonctionnalités
 
-- **Affichage des réponses** — Ajout du choix entre « Concis » (par défaut) et « Complet » dans Réglages → Général → Affichage des réponses. En mode replié, une seule ligne au-dessus de la réponse n’affiche que les outils — l’outil en cours ou, une fois terminé, ce qui a été fait comme les fichiers modifiés, les commandes exécutées et les fichiers lus avec le total des lignes ajoutées et supprimées — ; cliquez dessus pour déplier l’ensemble du travail relié par un fil, raisonnement compris, tandis que la progression, l’attente des agents et l’heure de fin s’affichent sous la réponse.
-- **Affichage du raisonnement** — Ajout de l’affichage du raisonnement du modèle. Il reste masqué en mode replié et apparaît avec le reste du travail lorsque vous dépliez la ligne de travail au-dessus de la réponse.
+- **Affichage des réponses** — Ajout du choix entre « Complet » (par défaut) et « Concis » dans Réglages → Général → Affichage des réponses. Le mode Complet garde une ligne de travail au-dessus de chaque texte ; le mode Concis affiche une seule ligne au-dessus du texte le plus récent indiquant ce qui se passe en ce moment. Cliquez sur une ligne pour ouvrir le travail qu’elle contient.
+- **Affichage du raisonnement** — Ajout de la lecture du raisonnement d’un modèle lorsque son fournisseur le partage. Pendant que le modèle réfléchit, sa ligne l’indique avec le temps écoulé ; cliquez dessus pour lire le raisonnement.
 - **Stockage** — Ajout de Réglages → Stockage pour voir ce qui occupe de l’espace, prévisualiser ce qui sera supprimé et effacer les éléments un par un ou via « Tout nettoyer ». Les nouveaux téléchargements et la génération d’images ou de vidéos se mettent également en pause lorsque l’espace disque disponible devient faible.
-- **Statistiques** — Ajout de la fenêtre Statistiques pour comparer les modèles populaires, tous les comptes d’abonnement connectés et les performances, avec un graphique linéaire des performances dans le temps permettant de choisir l’indicateur et la période (1, 7 ou 30 jours) ; une fenêtre contextuelle propose une seule fois de participer, en comptabilisant aussitôt vos 7 derniers jours et en affichant les chiffres dès le premier participant. Elle collecte uniquement des chiffres d’utilisation — jamais de données personnelles ni le contenu des discussions, du code ou des fichiers — et vous pouvez désactiver votre participation dans Réglages → Général à tout moment, tandis que le nombre de connexions et la version de l’application sont comptabilisés que vous participiez ou non.
+- **Statistiques** — Ajout de la fenêtre Statistiques pour comparer les modèles, abonnements et extensions utilisés par la communauté, ainsi que les performances des modèles sur une journée ou dans le temps. Elle s’ouvre aux personnes qui choisissent de participer via une fenêtre contextuelle affichée une seule fois ; participer inclut vos 30 derniers jours. Seuls des chiffres d’utilisation sont collectés — jamais de données personnelles ni le contenu des discussions, du code ou des fichiers — et les chiffres de tous sont cumulés pour l’application et une page web publique. Vous pouvez désactiver cette option dans Réglages → Général à tout moment ; le nombre de connexions et la version de l’application sont comptabilisés que vous participiez ou non.
 - **Disposition de la zone de saisie** — Ajout de dispositions distinctes pour la zone de saisie sur PC et téléphone, ainsi que pour « Nouvelle tâche » et les discussions. Dans Réglages → Zone de saisie, choisissez parmi Utilisation, Contexte, Heure, Projet, Autres conversations, PR, Résultats, Planifications et Studio ; chaque élément s’ouvre juste au-dessus de la zone de saisie.
 - **Mode fenêtre séparée** — Ajout de fenêtres séparées pour les discussions, le terminal, le navigateur, Visualiser, Studio et Réglages, même sur un autre écran. Faites glisser un onglet ou le titre d’un panneau vers l’extérieur pour l’ouvrir et vers l’intérieur pour le ramener ; fermer la fenêtre d’un terminal détaché met fin à ce terminal (#420).
 - **Panneaux modulables** — Ajout de l’empilement, de la réorganisation et du détachement de panneaux comme Fichiers et Utilisation entre panneaux latéraux et volets scindés en faisant glisser leurs icônes ou leurs titres.
@@ -66,6 +66,7 @@ Cette version vous permet de personnaliser la zone de saisie et le menu de gauch
 - Le menu des branches de « Nouvelle tâche » comporte désormais une case « Nouveau worktree » qui crée un worktree au nom lisible en deux mots — partagé par la discussion et ses agents — uniquement si elle est cochée ou demandée, tout en repliant les worktrees inutilisés.
 - Le nettoyage des worktrees se base désormais sur la dernière utilisation du dossier, supprime plusieurs worktrees à la fois dans Réglages → Worktrees et ignore ceux qui sont encore utilisés.
 - Les réponses en cours de diffusion glissent désormais vers le haut en douceur avec une apparition progressive des nouveaux mots, les animations répétées comme les indicateurs de chargement tournent avec fluidité et les lignes d’outils s’ouvrent et se referment d’un seul mouvement.
+- Les messages affichent désormais leur heure d’envoi à côté de leurs boutons au survol, et en permanence sur téléphone.
 
 ### Corrections de bugs
 
@@ -100,6 +101,11 @@ Cette version vous permet de personnaliser la zone de saisie et le menu de gauch
 - Correction des documents Word créés à partir de HTML qui laissaient un PDF de vérification dans le même dossier, et des documents modifiés enregistrés sous un autre nom qui y laissaient une copie de travail (#338).
 - Correction des agents travaillant dans une copie séparée du projet qui ne démarraient pas lorsque ses dépendances ne pouvaient pas être installées.
 - Correction des agents terminés qui empêchaient encore la suppression d’un worktree.
+- Correction du pointeur de la souris qui saccadait lorsque Computer Use était activé et que le processeur était saturé.
+- Correction du taux de succès du cache qui affichait 100 % alors qu’une partie du prompt ne provenait pas du cache.
+- Correction d’une réponse déjà terminée qui était redemandée, ou se terminait par un point isolé, après l’arrivée d’un résultat en arrière-plan.
+- Correction des modèles masqués dans Gestion des modèles qui apparaissaient encore dans les sélecteurs de modèle du panneau Workflows (#710, thanks @Clyde0909).
+- Correction de l’approbation suivante qui était annulée avec une ancienne erreur de stockage alors que le stockage s’était rétabli (#707, thanks @22nsuk).
 
 ## v1.5.9 - 2026-12-24
 

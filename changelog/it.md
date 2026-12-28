@@ -28,10 +28,10 @@ Questa versione ti permette di personalizzare il campo di input e il menu a sini
 
 ### Nuove funzionalità
 
-- **Vista della risposta** — Aggiunta la possibilità di scegliere «Concisa» (predefinita) o «Completa» in Impostazioni → Generale → Vista della risposta. Quando è compressa, una sola riga sopra la risposta mostra solo gli strumenti — lo strumento in esecuzione oppure, al termine, il lavoro svolto come file modificati, comandi eseguiti e file letti con il totale delle righe aggiunte e rimosse —; toccandola si espande tutto il lavoro collegato da una linea, ragionamento incluso, mentre avanzamento, attesa degli agenti e orario di completamento compaiono sotto la risposta.
-- **Visualizzazione del ragionamento** — Aggiunta la possibilità di visualizzare il ragionamento del modello. Resta nascosto quando è compresso e appare insieme al resto del lavoro quando espandi la riga di lavoro sopra la risposta.
+- **Vista della risposta** — Aggiunta la possibilità di scegliere «Completa» (predefinita) o «Concisa» in Impostazioni → Generale → Vista della risposta. Completa mantiene una riga di lavoro sopra ogni testo; Concisa mostra una sola riga sopra il testo più recente con ciò che sta accadendo ora. Premi una riga per aprire il lavoro sottostante.
+- **Visualizzazione del ragionamento** — Aggiunta la possibilità di leggere il ragionamento di un modello quando il suo provider lo condivide. Mentre il modello pensa, la sua riga lo segnala con il tempo trascorso; premila per leggere il ragionamento.
 - **Archiviazione** — Aggiunta la sezione Impostazioni → Archiviazione per vedere cosa occupa spazio, visualizzare in anteprima cosa verrà rimosso ed eliminare gli elementi uno per uno o con «Pulisci tutto». Anche i nuovi download e la generazione di immagini o video si mettono in pausa quando lo spazio libero su disco scarseggia.
-- **Statistiche** — Aggiunta la finestra Statistiche per confrontare modelli popolari, tutti gli account in abbonamento collegati e le prestazioni, incluso un grafico a linee delle prestazioni nel tempo con scelta dell’indicatore e del periodo tra 1, 7 o 30 giorni; un popup chiede una sola volta se partecipare, conteggiando subito gli ultimi 7 giorni e mostrando i dati fin dal primo partecipante. Raccoglie solo cifre di utilizzo — mai dati personali né il contenuto di chat, codice o file — e puoi disattivare la partecipazione in Impostazioni → Generale in qualsiasi momento, mentre il numero di connessioni e la versione dell’app vengono conteggiati indipendentemente dalla partecipazione.
+- **Statistiche** — Aggiunta la finestra Statistiche per confrontare i modelli, gli abbonamenti e le estensioni utilizzati dagli utenti, oltre alle prestazioni dei modelli in una singola giornata o nel tempo. Si apre per chi sceglie di partecipare tramite un popup mostrato una sola volta; la partecipazione include gli ultimi 30 giorni. Vengono raccolti solo dati di utilizzo — mai informazioni personali né il contenuto di chat, codice o file — e i dati di tutti vengono aggregati per l’app e una pagina web pubblica. Puoi disattivarla in qualsiasi momento in Impostazioni → Generale; il numero di connessioni e la versione dell’app vengono conteggiati indipendentemente dalla partecipazione.
 - **Layout del campo di input** — Aggiunti layout separati per il campo di input su PC e telefono, e per Nuova attività e chat. In Impostazioni → Campo di input, scegli tra Utilizzo, Contesto, Ora, Progetto, Altre conversazioni, PR, Risultati, Pianificazioni e Studio; ciascuno si apre subito sopra il campo di input.
 - **Modalità finestra separata** — Aggiunte finestre separate per conversazioni, terminale, browser, Visualizza, Studio e Impostazioni, anche su un altro monitor. Trascina una scheda o il titolo di un pannello verso l’esterno per aprirlo e verso l’interno per riportarlo indietro; chiudere la finestra di un terminale staccato termina il terminale (#420).
 - **Pannelli flessibili** — Aggiunta la possibilità di impilare, riordinare e staccare pannelli come File e Utilizzo tra pannelli laterali e riquadri divisi trascinandone le icone o i titoli.
@@ -65,6 +65,7 @@ Questa versione ti permette di personalizzare il campo di input e il menu a sini
 - Il menu dei branch di «Nuova attività» ora include la casella «Nuovo worktree» così da creare un worktree con un nome leggibile di due parole — condiviso dalla conversazione e dai suoi agenti — solo se spuntata o richiesta, tenendo ripiegati i worktree inutilizzati.
 - La pulizia dei worktree ora si basa sull’ultimo utilizzo della cartella, rimuove più worktree alla volta in Impostazioni → Worktree e salta quelli ancora in uso.
 - Le risposte in streaming ora scorrono verso l’alto in modo fluido con le nuove parole che compaiono gradualmente, le animazioni ripetute come gli indicatori di caricamento scorrono senza scatti e le righe degli strumenti si aprono e si chiudono all’unisono.
+- I messaggi mostrano ora l’orario di invio accanto ai pulsanti al passaggio del puntatore, e sempre sui telefoni.
 
 ### Correzioni di bug
 
@@ -99,6 +100,11 @@ Questa versione ti permette di personalizzare il campo di input e il menu a sini
 - Risolti i documenti Word creati da HTML che lasciavano un PDF di verifica nella stessa cartella e i documenti modificati salvati con un altro nome che vi lasciavano una copia di lavoro (#338).
 - Risolto il mancato avvio degli agenti che lavorano in una copia separata del progetto quando non è possibile installarne le dipendenze.
 - Risolto il problema degli agenti già terminati che bloccavano la rimozione dei worktree.
+- Risolto il rallentamento del puntatore del mouse quando Computer Use era attivo e il processore era completamente carico.
+- Risolto il tasso di hit della cache che mostrava 100% anche quando parte del prompt non proveniva dalla cache.
+- Risolto il problema per cui, all’arrivo di un risultato in background, una risposta già completata veniva richiesta di nuovo o terminava con un punto isolato.
+- Risolto il problema dei modelli nascosti in Gestione modelli che continuavano a comparire nei selettori di modello del pannello Workflow (#710, thanks @Clyde0909).
+- Risolto il problema per cui l’approvazione successiva veniva annullata con un vecchio errore di archiviazione anche dopo il ripristino dell’archiviazione (#707, thanks @22nsuk).
 
 ## v1.5.9 - 2026-12-24
 

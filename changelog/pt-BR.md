@@ -28,10 +28,10 @@ Esta versão permite personalizar o campo de mensagem e o menu esquerdo no PC e 
 
 ### Novos recursos
 
-- **Exibição da resposta** — Adicionada a opção de escolher “Concisa” (padrão) ou “Completa” em Configurações → Geral → Exibição da resposta. Quando recolhida, uma única linha acima da resposta exibe apenas as ferramentas — a ferramenta em execução ou, ao concluir, o que foi feito como arquivos editados, comandos executados e arquivos lidos com o total de linhas adicionadas e removidas —; ao clicar, todo o trabalho se expande conectado por uma linha, incluindo o raciocínio, enquanto o andamento, a espera de agentes e o horário de conclusão aparecem abaixo da resposta.
-- **Exibição do raciocínio** — Adicionada a opção de ver o raciocínio do modelo. Ele fica oculto quando recolhido e aparece junto ao restante do trabalho ao expandir a linha de trabalho acima da resposta.
+- **Exibição da resposta** — Adicionada a opção de escolher “Completa” (padrão) ou “Concisa” em Configurações → Geral → Exibição da resposta. Completa mantém uma linha de trabalho acima de cada texto; Concisa mostra uma única linha acima do texto mais recente indicando o que está acontecendo agora. Pressione uma linha para abrir o trabalho abaixo dela.
+- **Exibição do raciocínio** — Adicionada a leitura do raciocínio de um modelo quando o provedor o compartilha. Enquanto o modelo pensa, sua linha indica isso junto com o tempo decorrido; pressione-a para ler o raciocínio.
 - **Armazenamento** — Adicionada a seção Configurações → Armazenamento para ver o que ocupa espaço, conferir uma prévia do que será removido e limpar itens um a um ou com “Limpar tudo”. Novos downloads e a geração de imagens ou vídeos também pausam quando o espaço livre em disco fica baixo.
-- **Estatísticas** — Adicionada a janela Estatísticas para comparar modelos populares, todas as contas de assinatura conectadas e o desempenho, incluindo um gráfico de linhas de desempenho ao longo do tempo com escolha da métrica e de 1, 7 ou 30 dias; um pop-up pergunta uma única vez se você quer participar, contabilizando seus últimos 7 dias imediatamente e exibindo os números desde o primeiro participante. Coleta apenas números de uso — nunca dados pessoais nem o conteúdo de chats, código ou arquivos — e você pode desativar sua participação em Configurações → Geral a qualquer momento, enquanto o número de conexões e a versão do aplicativo são contabilizados independentemente da participação.
+- **Estatísticas** — Adicionada a janela Estatísticas para comparar os modelos, assinaturas e extensões que as pessoas usam, além do desempenho dos modelos em um dia ou ao longo do tempo. Ela abre para quem participa, o que um pop-up pergunta uma única vez; participar inclui seus últimos 30 dias. Apenas números de uso são coletados — nunca dados pessoais nem o conteúdo de chats, código ou arquivos — e os dados de todos são somados para o aplicativo e uma página web pública. Você pode desativar isso em Configurações → Geral a qualquer momento; o número de conexões e a versão do aplicativo são contabilizados independentemente da participação.
 - **Layout do campo de mensagem** — Adicionados layouts separados para o campo de mensagem no PC e no celular, bem como para Nova tarefa e chats. Em Configurações → Campo de mensagem, escolha entre Uso, Contexto, Horário, Projeto, Outras conversas, PR, Resultados, Agendamentos e Studio; cada item abre logo acima do campo de mensagem.
 - **Modo de janela separada** — Adicionadas janelas separadas para conversas, terminal, navegador, Visualizar, Studio e Configurações, até em outro monitor. Arraste uma aba ou o título de um painel para fora para abrir e de volta para retornar; fechar a janela de um terminal destacado encerra o terminal (#420).
 - **Painéis flexíveis** — Adicionada a opção de empilhar, reordenar e destacar painéis como Arquivos e Uso entre painéis laterais e divisões arrastando seus ícones ou títulos.
@@ -65,6 +65,7 @@ Esta versão permite personalizar o campo de mensagem e o menu esquerdo no PC e 
 - O menu de branches de “Nova tarefa” agora inclui a caixa “Nova worktree” para criar uma worktree com nome legível de duas palavras — compartilhada pela conversa e seus agentes — apenas quando marcada ou solicitada, mantendo as worktrees sem uso recolhidas.
 - A limpeza de worktrees agora considera quando a pasta foi usada pela última vez, remove várias worktrees de uma vez em Configurações → Worktrees e ignora qualquer worktree ainda em uso.
 - As respostas em streaming agora deslizam para cima com suavidade enquanto novas palavras surgem gradualmente, animações repetitivas como indicadores de carregamento rodam de forma fluida e as linhas de ferramentas abrem e fecham juntas.
+- As mensagens agora exibem o horário de envio ao lado dos botões ao passar o cursor, e sempre nos celulares.
 
 ### Correções de bugs
 
@@ -99,6 +100,11 @@ Esta versão permite personalizar o campo de mensagem e o menu esquerdo no PC e 
 - Corrigidos documentos do Word criados a partir de HTML que deixavam um PDF de verificação na mesma pasta e documentos editados salvos com outro nome que deixavam ali uma cópia de trabalho (#338).
 - Corrigida a falha ao iniciar agentes que trabalham em uma cópia separada do projeto quando suas dependências não podiam ser instaladas.
 - Corrigido o problema em que agentes já encerrados impediam a remoção de worktrees.
+- Corrigido o travamento do ponteiro do mouse quando o Computer Use estava ativo e o processador ficava totalmente ocupado.
+- Corrigida a taxa de acerto de cache exibindo 100% mesmo quando parte do prompt não vinha do cache.
+- Corrigido o problema em que, após a chegada de um resultado em segundo plano, uma resposta já concluída era solicitada novamente ou terminava com um ponto isolado.
+- Corrigido o problema em que modelos ocultos em Gerenciamento de modelos continuavam aparecendo nos seletores de modelo do painel Workflows (#710, thanks @Clyde0909).
+- Corrigido o problema em que a próxima aprovação era cancelada com um erro antigo de armazenamento mesmo depois de o armazenamento se recuperar (#707, thanks @22nsuk).
 
 ## v1.5.9 - 2026-12-24
 

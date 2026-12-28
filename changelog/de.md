@@ -28,10 +28,10 @@ Mit dieser Version passen Sie das Eingabefeld und das linke Menü auf PC und Sma
 
 ### Neue Funktionen
 
-- **Antwortansicht** — Unter Einstellungen → Allgemein → Antwortansicht können Sie jetzt zwischen „Kompakt“ (Standard) und „Vollständig“ wählen. Eingeklappt zeigt eine einzige Zeile über der Antwort nur die Tool-Aktivität – das laufende Tool oder nach Abschluss die erledigten Schritte wie bearbeitete Dateien, ausgeführte Befehle und gelesene Dateien samt Summe der hinzugefügten und entfernten Zeilen – und ein Klick klappt alle Arbeitsschritte samt Reasoning entlang einer Verbindungslinie aus; Fortschrittsstatus, wartende Agenten und Abschlusszeit stehen unter der Antwort.
-- **Reasoning-Anzeige** — Die Überlegungen eines Modells lassen sich jetzt anzeigen. Im eingeklappten Zustand bleiben sie verborgen und erscheinen zusammen mit den übrigen Schritten, sobald Sie die Arbeitszeile über der Antwort aufklappen.
+- **Antwortansicht** — Unter Einstellungen → Allgemein → Antwortansicht können Sie jetzt zwischen „Vollständig“ (Standard) und „Kompakt“ wählen. Bei „Vollständig“ steht über jedem Textabschnitt eine Arbeitszeile; „Kompakt“ zeigt eine einzige Zeile über dem neuesten Text für das, was gerade passiert. Ein Klick auf eine Zeile öffnet die Arbeitsschritte darunter.
+- **Reasoning-Anzeige** — Sie können jetzt das Reasoning eines Modells lesen, sofern der Anbieter es teilt. Während das Modell nachdenkt, zeigt die Zeile dies samt benötigter Zeit an; ein Klick darauf öffnet das Reasoning.
 - **Speicher** — Unter Einstellungen → Speicher sehen Sie, was Speicherplatz belegt, prüfen vorab die zu löschenden Einträge und entfernen sie einzeln oder über „Alles aufräumen“. Bei knappem freiem Speicherplatz pausieren außerdem neue Downloads sowie die Bild- und Videoerstellung.
-- **Statistiken** — Im neuen Fenster „Statistiken“ vergleichen Sie beliebte Modelle, alle verbundenen Abonnement-Konten und Leistungswerte, einschließlich eines Liniendiagramms zur Leistung im Zeitverlauf mit wählbarer Kennzahl für 1, 7 oder 30 Tage; ein einmaliges Pop-up fragt nach der Teilnahme, rechnet bei Zustimmung Ihre letzten 7 Tage sofort mit ein und zeigt Werte ab dem ersten Teilnehmer an. Erfasst werden nur Nutzungszahlen – niemals persönliche Daten oder Inhalte von Chats, Code oder Dateien –, und die Teilnahme lässt sich jederzeit unter Einstellungen → Allgemein ausschalten, während Verbindungszahlen und App-Version unabhängig von einer Teilnahme gezählt werden.
+- **Statistiken** — Das neue Fenster „Statistiken“ vergleicht die von Nutzern verwendeten Modelle, Abonnements und Erweiterungen sowie die Modellleistung an einem einzelnen Tag oder im Zeitverlauf. Es öffnet sich für Teilnehmer, was ein Pop-up einmalig abfragt; bei Zustimmung werden Ihre letzten 30 Tage einbezogen. Erfasst werden nur Nutzungszahlen – niemals persönliche Daten oder Inhalte von Chats, Code oder Dateien – und die Werte aller Teilnehmer werden für die App und eine öffentliche Webseite zusammengefasst. Sie können die Teilnahme jederzeit unter Einstellungen → Allgemein ausschalten; Verbindungszahlen und App-Version werden unabhängig davon gezählt.
 - **Eingabefeld-Layout** — Für PC und Smartphone sowie für „Neue Aufgabe“ und laufende Chats gibt es jetzt getrennte Layouts für das Eingabefeld. Wählen Sie unter Einstellungen → Eingabefeld aus Nutzung, Kontext, Uhrzeit, Projekt, Andere Unterhaltungen, PR, Ergebnisse, Zeitpläne und Studio; jedes Element öffnet sich direkt über dem Eingabefeld.
 - **Modus für separate Fenster** — Unterhaltungen, Terminal, Browser, Visualisieren, Studio und Einstellungen lassen sich jetzt in eigenen Fenstern öffnen – auch auf einem anderen Monitor. Ziehen Sie einen Tab oder Bereichstitel zum Öffnen heraus und zum Zurückholen wieder hinein; das Schließen eines abgelösten Terminal-Fensters beendet das Terminal (#420).
 - **Flexible Bereiche** — Bereiche wie „Dateien“ und „Nutzung“ lassen sich durch Ziehen ihrer Symbole oder Titel in Seitenleisten und geteilten Ansichten stapeln, neu anordnen und ablösen.
@@ -65,6 +65,7 @@ Mit dieser Version passen Sie das Eingabefeld und das linke Menü auf PC und Sma
 - Im Branch-Menü von „Neue Aufgabe“ gibt es jetzt das Kontrollkästchen „Neuer Worktree“, sodass nur bei Auswahl oder auf Wunsch ein von der Unterhaltung und ihren Agenten gemeinsam genutzter Worktree mit lesbarem Zwei-Wort-Namen angelegt wird, während ungenutzte Worktrees eingeklappt bleiben.
 - Die Worktree-Bereinigung richtet sich jetzt danach, wann ein Ordner zuletzt genutzt wurde, löscht unter Einstellungen → Worktrees mehrere Worktrees auf einmal und überspringt laufende Worktrees.
 - Streamende Antworten gleiten jetzt sanft nach oben, während neue Wörter weich eingeblendet werden, wiederkehrende Animationen wie Ladekreise laufen flüssig und Tool-Zeilen öffnen und schließen sich in einem Zug.
+- Nachrichten zeigen die Sendezeit jetzt beim Überfahren mit der Maus neben ihren Schaltflächen und auf Smartphones dauerhaft an.
 
 ### Fehlerbehebungen
 
@@ -99,6 +100,11 @@ Mit dieser Version passen Sie das Eingabefeld und das linke Menü auf PC und Sma
 - Aus HTML erstellte Word-Dokumente hinterließen eine Prüf-PDF im selben Ordner, und unter anderem Namen gespeicherte bearbeitete Dokumente ließen dort eine Arbeitskopie zurück (#338).
 - Agenten, die in einer eigenen Arbeitskopie des Projekts arbeiten, starteten nicht, wenn sich dessen Abhängigkeiten nicht installieren ließen.
 - Bereits beendete Agenten blockierten das Entfernen von Worktrees.
+- Bei aktivem Computer Use und voll ausgelastetem Prozessor ruckelte der Mauszeiger.
+- Die Cache-Trefferquote zeigte 100 % an, obwohl ein Teil des Prompts nicht aus dem Cache stammte.
+- Nach dem Eintreffen eines Hintergrundergebnisses wurde eine fertige Antwort erneut angefordert oder endete mit einem einzelnen Punkt.
+- In der Modellverwaltung ausgeblendete Modelle erschienen weiterhin in den Modellauswahlen des Bereichs Workflows (#710, thanks @Clyde0909).
+- Nach der Behebung eines Speicherfehlers wurde die nächste Freigabe weiterhin mit dem alten Speicherfehler abgebrochen (#707, thanks @22nsuk).
 
 ## v1.5.9 - 2026-12-24
 

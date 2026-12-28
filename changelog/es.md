@@ -29,10 +29,10 @@ Esta versión te permite personalizar el editor de mensajes y el menú izquierdo
 
 ### Nuevas funciones
 
-- **Vista de respuesta** — Se añadió la opción de elegir «Concisa» (predeterminada) o «Completa» en Configuración → General → Vista de respuesta. Cuando está contraída, una sola línea sobre la respuesta muestra solo las herramientas —la herramienta en ejecución o, al terminar, lo realizado como archivos editados, comandos ejecutados y archivos leídos junto con el total de líneas añadidas y eliminadas—; al pulsarla se despliega todo el trabajo enlazado con una línea, incluido el razonamiento, mientras que el progreso, la espera de agentes y la hora de finalización aparecen debajo de la respuesta.
-- **Visualización del razonamiento** — Se añadió la opción de ver el razonamiento del modelo. Permanece oculto cuando está contraído y aparece junto al resto del trabajo al desplegar la línea de trabajo sobre la respuesta.
+- **Vista de respuesta** — Se añadió la opción de elegir «Completa» (predeterminada) o «Concisa» en Configuración → General → Vista de respuesta. Completa mantiene una línea de trabajo sobre cada texto; Concisa muestra una sola línea sobre el texto más reciente con lo que está ocurriendo en ese momento. Pulsa una línea para abrir el trabajo que contiene.
+- **Visualización del razonamiento** — Se añadió la posibilidad de leer el razonamiento de un modelo cuando su proveedor lo comparte. Mientras el modelo piensa, su línea lo indica junto con el tiempo transcurrido; púlsala para leer el razonamiento.
 - **Almacenamiento** — Se añadió Configuración → Almacenamiento para ver qué ocupa espacio, previsualizar qué se eliminará y borrar elementos uno por uno o con «Limpiar todo». Las nuevas descargas y la generación de imágenes o vídeos también se pausan cuando queda poco espacio libre en disco.
-- **Estadísticas** — Se añadió la ventana Estadísticas para comparar modelos populares, todas las cuentas de suscripción conectadas y el rendimiento, incluido un gráfico de líneas de rendimiento en el tiempo donde puedes elegir la métrica y cambiar entre 1, 7 o 30 días; una ventana emergente pregunta una sola vez si deseas participar, contando tus últimos 7 días al instante y mostrando cifras desde el primer participante. Solo recopila cifras de uso —nunca datos personales ni el contenido de chats, código o archivos— y puedes desactivar tu participación en Configuración → General en cualquier momento, mientras que el número de conexiones y la versión de la aplicación se contabilizan independientemente de si participas.
+- **Estadísticas** — Se añadió la ventana Estadísticas para comparar los modelos, suscripciones y extensiones que usa la gente, así como el rendimiento de los modelos en un día concreto o a lo largo del tiempo. Se abre para quienes deciden participar, lo cual pregunta una sola vez una ventana emergente; al unirte se incluyen tus últimos 30 días. Solo se recopilan cifras de uso —nunca datos personales ni el contenido de chats, código o archivos— y los datos de todos se suman para mostrarse en la aplicación y en una página web pública. Puedes desactivarlo en Configuración → General en cualquier momento; el número de conexiones y la versión de la aplicación se contabilizan independientemente de si participas.
 - **Diseño del editor de mensajes** — Se añadieron diseños independientes para el editor de mensajes en PC y teléfono, así como para Nueva tarea y chats. En Configuración → Editor de mensajes, elige entre Uso, Contexto, Hora, Proyecto, Otras conversaciones, PR, Resultados, Programaciones y Studio; cada uno se abre justo encima del editor de mensajes.
 - **Modo de ventana independiente** — Se añadieron ventanas independientes para conversaciones, terminal, navegador, Visualizar, Studio y Configuración, incluso en otro monitor. Arrastra una pestaña o el título de un panel hacia fuera para abrirlo y de vuelta para devolverlo; al cerrar la ventana de una terminal separada, la terminal finaliza (#420).
 - **Paneles flexibles** — Se añadió la posibilidad de apilar, reordenar y separar paneles como Archivos y Uso entre paneles laterales y vistas divididas arrastrando sus iconos o títulos.
@@ -66,6 +66,7 @@ Esta versión te permite personalizar el editor de mensajes y el menú izquierdo
 - El menú de ramas de «Nueva tarea» ahora incluye la casilla «Nuevo worktree» para crear un worktree con un nombre legible de dos palabras —compartido por la conversación y sus agentes— solo cuando está marcada o se solicita, manteniendo plegados los worktrees sin uso.
 - La limpieza de worktrees ahora tiene en cuenta cuándo se usó por última vez cada carpeta, permite eliminar varios worktrees a la vez en Configuración → Worktrees y omite los que siguen en uso.
 - Las respuestas en transmisión ahora se deslizan hacia arriba con suavidad mientras las palabras nuevas aparecen gradualmente, las animaciones repetitivas como los indicadores de carga se mueven de forma fluida y las filas de herramientas se abren y cierran de una sola vez.
+- Los mensajes ahora muestran la hora de envío junto a sus botones al pasar el cursor por encima, y siempre en teléfonos.
 
 ### Correcciones de errores
 
@@ -100,6 +101,11 @@ Esta versión te permite personalizar el editor de mensajes y el menú izquierdo
 - Se corrigió que los documentos de Word creados a partir de HTML dejaran un PDF de verificación en la misma carpeta y que los documentos editados guardados con otro nombre dejaran allí una copia de trabajo (#338).
 - Se corrigió que los agentes que trabajan en una copia separada del proyecto no arrancaran si no se podían instalar sus dependencias.
 - Se corrigió que los agentes ya finalizados impidieran eliminar un worktree.
+- Se corrigió que el puntero del ratón fuera a tirones cuando Computer Use estaba activo y el procesador estaba al máximo.
+- Se corrigió que la tasa de aciertos de caché mostrara 100 % incluso cuando parte del prompt no procedía de la caché.
+- Se corrigió que, al llegar un resultado en segundo plano, se volviera a solicitar una respuesta ya terminada o esta acabara en un solo punto.
+- Se corrigió que los modelos ocultos en Gestión de modelos siguieran apareciendo en los selectores de modelo del panel Workflows (#710, thanks @Clyde0909).
+- Se corrigió que la siguiente aprobación se cancelara con un error de almacenamiento anterior después de que el almacenamiento se hubiera recuperado (#707, thanks @22nsuk).
 
 ## v1.5.9 - 2026-12-24
 

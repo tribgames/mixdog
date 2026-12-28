@@ -28,10 +28,10 @@ Bản phát hành này cho phép bạn tùy chỉnh ô nhập và menu bên trá
 
 ### Tính năng mới
 
-- **Kiểu trả lời** — Thêm lựa chọn “Ngắn gọn” (mặc định) hoặc “Đầy đủ” trong Cài đặt → Chung → Kiểu trả lời. Khi thu gọn, một dòng phía trên câu trả lời chỉ hiện hoạt động công cụ — công cụ đang chạy hoặc, khi hoàn tất, những gì đã làm như tệp đã sửa, lệnh đã chạy và tệp đã đọc kèm tổng số dòng thêm và xóa —; nhấn vào để mở rộng toàn bộ quá trình gồm cả suy luận được nối bằng đường kẻ, còn trạng thái tiến độ, chờ agent và thời gian hoàn tất hiển thị bên dưới câu trả lời.
-- **Hiển thị suy luận** — Thêm khả năng xem quá trình suy luận của mô hình. Phần này được ẩn khi thu gọn và hiện cùng các bước khác khi bạn mở rộng dòng thao tác phía trên câu trả lời.
+- **Kiểu trả lời** — Thêm lựa chọn “Đầy đủ” (mặc định) hoặc “Ngắn gọn” trong Cài đặt → Chung → Kiểu trả lời. “Đầy đủ” giữ một dòng thao tác phía trên mỗi đoạn văn bản; “Ngắn gọn” hiển thị một dòng phía trên đoạn văn bản mới nhất cho biết việc đang diễn ra. Nhấn vào dòng đó để mở các bước thực hiện bên dưới.
+- **Hiển thị suy luận** — Thêm khả năng đọc quá trình suy luận của mô hình khi nhà cung cấp chia sẻ thông tin này. Trong lúc mô hình đang suy nghĩ, dòng trạng thái sẽ báo rõ kèm thời gian đã dùng; nhấn vào để đọc phần suy luận.
 - **Bộ nhớ lưu trữ** — Thêm mục Cài đặt → Bộ nhớ lưu trữ để xem phần nào đang chiếm dung lượng, xem trước những gì sẽ bị xóa và dọn từng mục hoặc dùng “Dọn dẹp tất cả”. Các lượt tải xuống mới cũng như việc tạo ảnh, video sẽ tự tạm dừng khi dung lượng đĩa trống xuống thấp.
-- **Thống kê** — Thêm cửa sổ “Thống kê” để so sánh các mô hình phổ biến, mọi tài khoản gói đăng ký đã kết nối và hiệu năng, gồm biểu đồ đường cho hiệu năng theo thời gian với tùy chọn chỉ số và khoảng 1, 7 hoặc 30 ngày; một cửa sổ bật lên hỏi tham gia một lần duy nhất, tính ngay 7 ngày gần nhất của bạn và hiển thị số liệu ngay từ người tham gia đầu tiên. Ứng dụng chỉ thu thập số liệu sử dụng — không bao giờ thu thập thông tin cá nhân hay nội dung cuộc trò chuyện, mã nguồn hoặc tệp — và bạn có thể tắt việc tham gia bất cứ lúc nào trong Cài đặt → Chung, còn số lượt kết nối và phiên bản ứng dụng vẫn được đếm bất kể bạn có tham gia hay không.
+- **Thống kê** — Thêm cửa sổ “Thống kê” để so sánh các mô hình, gói đăng ký và tiện ích mở rộng mà mọi người sử dụng, cùng hiệu năng của mô hình theo từng ngày hoặc theo thời gian. Cửa sổ mở cho những ai tham gia, được hỏi một lần qua cửa sổ bật lên; khi tham gia sẽ tính cả 30 ngày gần nhất của bạn. Ứng dụng chỉ thu thập số liệu sử dụng — không bao giờ thu thập thông tin cá nhân hay nội dung cuộc trò chuyện, mã nguồn hoặc tệp — và cộng gộp số liệu của mọi người để hiển thị trong ứng dụng và trên một trang web công khai. Bạn có thể tắt bất cứ lúc nào trong Cài đặt → Chung; số lượt kết nối và phiên bản ứng dụng vẫn được đếm bất kể bạn có tham gia hay không.
 - **Bố cục ô nhập** — Thêm bố cục ô nhập riêng cho máy tính và điện thoại, cũng như riêng cho “Tác vụ mới” và cuộc trò chuyện. Trong Cài đặt → Ô nhập, chọn từ Mức dùng, Ngữ cảnh, Thời gian, Dự án, Cuộc trò chuyện khác, PR, Kết quả, Lịch và Studio; mỗi mục mở ngay phía trên ô nhập.
 - **Chế độ cửa sổ riêng** — Thêm cửa sổ riêng cho cuộc trò chuyện, terminal, trình duyệt, Trực quan hóa, Studio và Cài đặt, kể cả trên màn hình khác. Kéo thẻ hoặc tiêu đề bảng ra ngoài để mở và kéo ngược vào trong để đưa về chỗ cũ; đóng cửa sổ của terminal đã tách sẽ kết thúc terminal đó (#420).
 - **Bảng linh hoạt** — Thêm khả năng xếp chồng, sắp xếp lại và tách rời các bảng như Tệp và Mức dùng giữa các bảng bên và khung chia bằng cách kéo biểu tượng hoặc tiêu đề của bảng.
@@ -65,6 +65,7 @@ Bản phát hành này cho phép bạn tùy chỉnh ô nhập và menu bên trá
 - Menu nhánh của “Tác vụ mới” nay có hộp kiểm “Worktree mới” để chỉ tạo worktree mang tên hai từ dễ đọc — dùng chung cho cuộc trò chuyện và các agent của nó — khi được chọn hoặc yêu cầu, đồng thời gập gọn các worktree không dùng.
 - Việc dọn dẹp worktree nay dựa theo thời điểm thư mục được dùng gần nhất, cho phép xóa nhiều worktree cùng lúc trong Cài đặt → Worktree và bỏ qua những worktree đang được sử dụng.
 - Câu trả lời đang phát trực tuyến nay trượt lên mượt mà thay vì nhảy theo từng dòng, các từ mới hiện dần lên, chuyển động lặp như vòng xoay tải chạy êm ái và các dòng công cụ đóng mở liền mạch cùng lúc.
+- Tin nhắn nay hiển thị thời gian gửi cạnh các nút thao tác khi di chuột qua, và luôn hiển thị trên điện thoại.
 
 ### Sửa lỗi
 
@@ -99,6 +100,11 @@ Bản phát hành này cho phép bạn tùy chỉnh ô nhập và menu bên trá
 - Sửa lỗi tài liệu Word tạo từ HTML để lại tệp PDF kiểm tra trong cùng thư mục, và tài liệu đã chỉnh sửa khi lưu dưới tên khác để lại bản sao chỉnh sửa tại đó (#338).
 - Sửa lỗi agent làm việc trên bản sao riêng của dự án không khởi động được khi không thể cài đặt các gói phụ thuộc.
 - Sửa lỗi agent đã kết thúc vẫn chặn việc xóa worktree.
+- Sửa lỗi con trỏ chuột bị giật khi bật Computer Use và bộ xử lý đang tải hết công suất.
+- Sửa lỗi tỷ lệ trúng bộ nhớ đệm hiển thị 100% ngay cả khi một phần lời nhắc không đến từ bộ nhớ đệm.
+- Sửa lỗi câu trả lời đã hoàn tất bị yêu cầu lại hoặc kết thúc chỉ với một dấu chấm duy nhất sau khi có kết quả chạy nền gửi về.
+- Sửa lỗi các mô hình đã ẩn trong “Quản lý mô hình” vẫn xuất hiện trong bộ chọn mô hình của bảng “Quy trình” (#710, thanks @Clyde0909).
+- Sửa lỗi lượt phê duyệt tiếp theo bị hủy kèm lỗi bộ nhớ lưu trữ cũ sau khi bộ nhớ lưu trữ đã khôi phục (#707, thanks @22nsuk).
 
 ## v1.5.9 - 2026-12-24
 
