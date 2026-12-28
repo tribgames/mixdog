@@ -1251,7 +1251,8 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     let preloaded_after_input = committed_after_input.clone();
     let agent = mixdog_store::agent_mode::is_agent_owner(&header);
     let input_rows = std::iter::once(&input_body).chain(committed_after_input.iter().map(|(_, row)| row));
-    let notice_turn = mixdog_agent::notice_turn::NoticeTurn::started_by(input_rows, mixdog_agent::notice_turn::owes_report(&header));
+    let owes_report = mixdog_agent::notice_turn::owes_report(&header);
+    let notice_turn = mixdog_agent::notice_turn::NoticeTurn::started_by(input_rows, owes_report);
     let started = starting_messages(&sink, &header, stored_ids.into_iter().zip(prior), (input_item, input, input_body), committed_after_input);
     let messages = match started {
         Ok(messages) => messages,
@@ -1373,7 +1374,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         Run::new(env, cancel.clone(), provider, tools, tool_env, config, messages, carry)
             .with_compaction_guard(compaction_guard.clone())
             .with_stop_continuations(stop_continuations)
-            .with_notice_turn(notice_turn),
+            .with_notice_turn(notice_turn, owes_report),
     )
     .await;
     progress_pub.model_loop(false);

@@ -84,8 +84,10 @@ pub struct NoToolState {
     parts_before_input: usize,
     /// The newest kept answer was followed by nothing but todo bookkeeping.
     report_stands: bool,
-    /// Set while nothing but the runtime's notices asked anything of the turn.
+    /// Set while nothing but the runtime's notices asked anything of the turn that is still to be answered.
     pub(crate) notice_turn: Option<NoticeTurn>,
+    /// [`crate::notice_turn::owes_report`]
+    owes_report: bool,
     /// Successful reactions: the input each was left against and whether it
     /// answered that input.
     reactions: Vec<(String, bool)>,
@@ -135,9 +137,10 @@ impl Run {
         self
     }
 
-    /// What the turn's input says of it ([`NoticeTurn::started_by`]).
-    pub fn with_notice_turn(mut self, turn: Option<NoticeTurn>) -> Self {
-        self.no_tool.notice_turn = turn;
+    /// What the turn's input says of it ([`NoticeTurn::started_by`]); `owes`: the session owes a report
+    /// ([`crate::notice_turn::owes_report`]).
+    pub fn with_notice_turn(mut self, turn: Option<NoticeTurn>, owes: bool) -> Self {
+        (self.no_tool.notice_turn, self.no_tool.owes_report) = (turn, owes);
         self
     }
 }
@@ -345,6 +348,10 @@ impl Run {
         let merged = self.take_steering(DrainStage::Terminal, Priority::Next).await?;
         if !merged.is_empty() {
             self.keep_ended_answer(&response, has_content).await?;
+            // What was asked so far is answered: where only notices follow, nobody waits for more.
+            if ends_turn(response.stop.as_ref()) {
+                self.no_tool.notice_turn = Some(NoticeTurn::after_answer(self.no_tool.owes_report));
+            }
             self.inject_steering(merged, DrainStage::Terminal).await?;
             self.no_tool.empty_nudge_streak = 0;
             self.no_tool.reset_output_limit();

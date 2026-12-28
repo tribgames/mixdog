@@ -47,6 +47,13 @@ impl Steer {
     pub(super) fn push(&self, stage: DrainStage, text: &str) {
         self.push_at(stage, Priority::Next, text);
     }
+    /// The runtime's notice of execution `id`.
+    pub(super) fn push_notice(&self, stage: DrainStage, id: &str) {
+        self.push(stage, "notice");
+        let mut queue = self.0.lock().unwrap();
+        let (_, _, entry) = queue.last_mut().unwrap();
+        (entry.mode, entry.execution) = (SteerMode::TaskNotification, Some(json!({ "id": id })));
+    }
     pub(super) fn push_at(&self, stage: DrainStage, priority: Priority, text: &str) {
         self.0.lock().unwrap().push((
             stage,

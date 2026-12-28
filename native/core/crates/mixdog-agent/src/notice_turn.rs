@@ -1,5 +1,5 @@
-//! A turn that only the runtime's own notices started: the end of a task or agent, or a check-in on a shell that still runs.
-//! Nobody asked it anything, so it may end without an answer ([`crate::response::Termination::Quiet`]).
+//! A turn that only the runtime's own notices started, or went on after its answer: the end of a task or agent, or a check-in on a
+//! shell that still runs. Nobody asked it anything, so it may end without an answer ([`crate::response::Termination::Quiet`]).
 
 use mixdog_protocol::JsonValue;
 use mixdog_tools::exec::checked_in_job;
@@ -32,6 +32,11 @@ impl NoticeTurn {
         };
         let mut asked = rows.into_iter().filter(|row| row["role"] == "user").peekable();
         (asked.peek().is_some() && asked.all(quiet)).then_some(turn)
+    }
+
+    /// A turn that has answered all it was asked, for the notices that come before it ends.
+    pub(crate) fn after_answer(owes: bool) -> Self {
+        Self { owes }
     }
 
     /// Whether the notice of execution `id` asks for no answer. A notification that names none is a message from outside.

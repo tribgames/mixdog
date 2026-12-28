@@ -251,7 +251,7 @@ async fn a_turn_only_notices_started_may_end_without_an_answer() {
     let (check_in, ended) = (notice("task-1:check-in:5"), notice("task-1"));
     let empty = || turn(vec![done(StopReason::EndTurn)]);
     let started = |h: &Harness, row: &JsonValue, agent: bool| {
-        h.run(config(), vec![], vec![AgentMessage::sourced(Source::TaskNotification, "notice")]).with_notice_turn(NoticeTurn::started_by([row], agent))
+        h.run(config(), vec![], vec![AgentMessage::sourced(Source::TaskNotification, "notice")]).with_notice_turn(NoticeTurn::started_by([row], agent), agent)
     };
     for (row, agent) in [(&check_in, false), (&check_in, true), (&ended, false)] {
         for script in [empty(), turn(vec![Step::Event(StreamEvent::ReasoningDelta("still building".into())), done(StopReason::EndTurn)])] {
@@ -284,6 +284,27 @@ async fn a_turn_only_notices_started_may_end_without_an_answer() {
     assert_eq!((output.termination, output.response.content.as_str()), (None, "on it"), "the steered prompt is answered");
     let asked: Vec<bool> = h.provider.requests().iter().map(|request| request.options.may_end_empty).collect();
     assert_eq!(asked, [true, false, false]);
+}
+
+/// A notice that comes before a turn ends asks nothing of it once what the user asked is answered, and nothing in its place
+/// before that.
+#[tokio::test]
+async fn a_notice_after_the_answer_may_be_left_without_one() {
+    let said = |t: &str| turn(vec![text(t), done(StopReason::EndTurn)]);
+    let empty = || turn(vec![done(StopReason::EndTurn)]);
+    let owed = Some(mixdog_agent::response::Termination::Empty);
+    for (id, agent, ended) in [("task-1", false, (2, None)), ("task-1:check-in:5", true, (2, None)), ("task-1", true, (5, owed))] {
+        let h = Harness::new(vec![said("first"), empty(), empty(), empty(), empty()]);
+        h.steer.push_notice(DrainStage::Terminal, id);
+        let output = finish(h.run(config(), vec![], vec![AgentMessage::user("go")]).with_notice_turn(None, agent)).await;
+        assert_eq!((h.provider.requests().len(), output.termination), ended, "{id} {agent}");
+        let answer = if output.termination.is_none() { "first" } else { "" };
+        assert_eq!((output.response.content.trim(), output.response.history_text()), (answer, ""), "{id} {agent}");
+    }
+    let h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]), empty(), said("done")]);
+    h.steer.push_notice(DrainStage::PreSend, "task-1");
+    let output = finish(h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")]).with_notice_turn(None, false)).await;
+    assert_eq!((h.provider.requests().len(), output.response.content.as_str()), (3, "done"), "the user still waits for the answer");
 }
 
 #[tokio::test]
