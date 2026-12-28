@@ -3,12 +3,14 @@
 // saves, deletions and on/off switches they make.
 import { useRef, useState } from 'react';
 import { WORKFLOW_AGENT_KIND } from '../shared/core-src/runtime/shared/agent-route-config.mjs';
+import { routeChain } from '../shared/core-src/runtime/shared/model-route-chain.mjs';
 import type { DesktopApi, DesktopModelOption, DesktopModelSelection } from '../shared/contract';
 import type { RecordValue } from './desktop-types';
 import { modelRouteWrite } from '../shared/model-route-write';
 import { leadRouteFrom } from './draft-pane-prefs-store';
 import { forgetAgentAvatarImages } from './agent-avatar-image-cache';
 import { t } from './i18n';
+import { agentTierRouteInModels } from './model-catalog-cache';
 import { showDesktopToast, showErrorToast } from './notifications';
 import type { ScreenNotice } from './ErrorNotice';
 import { record } from './record-utils';
@@ -257,11 +259,29 @@ export function routeEditorModels(
   return target.id === 'explore' ? models.filter((option) => option.runner !== 'acp') : models;
 }
 
+/** The listed models plus those the saved route names: the editor resolves its selection from this list alone. */
+function withRouteModels(
+  models: DesktopModelOption[],
+  listed: DesktopModelOption[],
+  route: RecordValue
+): DesktopModelOption[] {
+  const offered = new Set(listed);
+  for (const entry of routeChain(route)) {
+    const provider = String(entry.provider || '');
+    const model = String(entry.model || '');
+    const named =
+      models.find((option) => option.provider === provider && option.model === model) ??
+      agentTierRouteInModels(models, provider, model)?.row;
+    if (named) offered.add(named);
+  }
+  return models.filter((option) => offered.has(option));
+}
+
 /** The open editor dialogs (only while the panel is active). */
 export function WorkflowEditorDialogs({
   api,
   editors,
-  models: panelModels,
+  catalog: panelCatalog,
   providerSetup,
   webSearchModels,
   providerNames: panelProviderNames,
@@ -270,7 +290,8 @@ export function WorkflowEditorDialogs({
 }: {
   api?: Parameters<typeof useEditorModelCatalog>[0];
   editors: ReturnType<typeof useWorkflowEditors>;
-  models: DesktopModelOption[];
+  /** The panel's cached catalog, unfiltered. */
+  catalog: DesktopModelOption[];
   providerSetup?: unknown;
   providerNames?: Record<string, string>;
   webSearchModels: DesktopModelOption[];
@@ -279,10 +300,10 @@ export function WorkflowEditorDialogs({
 }) {
   const { editor, agentEditor, routeEditor, loadingEditor } = editors;
   // Opening a model editor reads the current catalog, as Settings does.
-  const { models, providerNames } = useEditorModelCatalog(
+  const { models, listed, providerNames } = useEditorModelCatalog(
     api,
     Boolean(agentEditor || routeEditor),
-    panelModels,
+    panelCatalog,
     providerSetup,
     panelProviderNames
   );
@@ -313,7 +334,7 @@ export function WorkflowEditorDialogs({
           key={String(record(agentEditor.agent).id || '(new-agent)')}
           agent={agentEditor.agent}
           deletable={agentEditor.deletable}
-          models={models}
+          models={withRouteModels(models, listed, record(agentEditor.agent?.route))}
           providerNames={providerNames}
           busy={busy}
           error={error}
@@ -329,7 +350,7 @@ export function WorkflowEditorDialogs({
           key={`${routeEditor.capability}:${routeEditor.id}`}
           target={routeEditor}
           api={api}
-          models={routeEditorModels(routeEditor, models, webSearchModels)}
+          models={routeEditorModels(routeEditor, withRouteModels(models, listed, routeEditor.route), webSearchModels)}
           providerNames={providerNames}
           busy={busy}
           error={error}

@@ -190,7 +190,7 @@ export function WorkflowsPane({ api = window.mixdogDesktop, active = true }: { a
         <WorkflowEditorDialogs
           api={api}
           editors={editors}
-          models={models}
+          catalog={values.quickProviderModels}
           providerSetup={providerSetup}
           webSearchModels={webSearchModels}
           providerNames={providerNames}
