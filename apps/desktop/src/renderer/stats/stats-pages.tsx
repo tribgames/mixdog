@@ -1,5 +1,5 @@
 import { ArrowDown } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import type { ReactNode } from 'react';
 
 import { CapabilityIcon } from '../CapabilityIcon';
 import { ConnectorIcon } from '../connector-icon';
@@ -8,13 +8,11 @@ import { uiFormatLocale, t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
 import { ConnectorAct, connectorName, extensionName, useConnectorServers, useStatsExtensions } from './stats-addons';
 import { PlanFlow, Rod, Spark } from './stats-charts';
-import { CurveChart, spanOf, stepOf } from './stats-curves';
 import {
   type AddonKind,
   addonsOf,
   byLead,
   daysOf,
-  figureOn,
   hasDays,
   type ModelFilter,
   picksOf,
@@ -50,6 +48,7 @@ import {
   Word,
 } from './stats-parts';
 import type { StatsApi, StatsRoutes } from './stats-routes';
+import { MOST_LINES, TrendChart, type TrendScale } from './stats-trend';
 import { uiNumber } from '../ui-format';
 
 /** What every page is drawn from. */
@@ -396,10 +395,7 @@ function LanguagePage({ view, lang }: { view: StatsView; lang: string }) {
   );
 }
 
-/** As many curves as can be told apart. */
-const TREND_MODELS = 6;
-
-/** 성능 추이: one figure of the most used Lead models over the days; the one that was pressed stands in front. */
+/** 성능 추이: one figure of the most used Lead models over the days; the one that was pressed stands out at first. */
 export function SpeedTrendPage({
   view,
   days,
@@ -407,70 +403,45 @@ export function SpeedTrendPage({
   opened,
 }: {
   view: StatsView;
-  /** How far back the curves begin. */
+  /** How far back the lines begin. */
   days: number;
   fact: TrendFact;
   opened: string | null;
 }) {
   const { figures, filter } = view;
-  const { tight, height } = useStatsLayout();
-  const [front, setFront] = useState(opened ?? undefined);
-  const [day, setDay] = useState<number | null>(null);
+  const { tight } = useStatsLayout();
   if (!figures.trend.some((row) => hasDays(row[fact]))) return collecting();
-  const words = speedFacts();
-  const say = { kept: percent, taskMs: words.taskMs.say, tokS: words.tokS.say }[fact];
-  const rows = figures.trend.filter(filter ?? (() => true));
+  const rows = figures.trend.filter(filter ?? (() => true)).sort(byLead(figures));
   if (!rows.length) return nothing(view);
-  const curves = rows
-    .sort(byLead(figures))
-    .flatMap((row) => {
-      const line = daysOf(row[fact]).filter(({ ago }) => ago <= days);
-      const end = line.at(-1)?.value;
-      if (end === undefined) return [];
-      const name = statsModelName(row.model);
-      return [{ id: row.model, name, ink: statsInk(row.maker), days: line, end, said: say(end) }];
-    })
-    .filter(({ id }, index) => index < TREND_MODELS || id === front);
-  if (!curves.length) return <Empty text={t('No data in this period')} />;
-  const values = curves.flatMap(({ days: line }) => line.map(({ value }) => value));
-  const top = Math.max(...values) * 1.12 || 1;
-  const scale = {
-    kept: { top: 100, step: 20, tick: whole },
+  const lines = rows
+    .map(({ model, [fact]: course }) => ({
+      id: model,
+      name: statsModelName(model),
+      days: daysOf(course).filter(({ ago }) => ago <= days),
+    }))
+    .filter((line) => line.days.length)
+    .slice(0, MOST_LINES);
+  if (!lines.length) return <Empty text={t('No data in this period')} />;
+  const { name, say } = speedFacts()[fact];
+  const scale: TrendScale = {
+    kept: { sizes: [1, 2, 5, 10, 20], least: 10, most: 100, tick: whole },
     taskMs: {
-      top,
-      step: stepOf([15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_200_000], top, 6.6),
-      tick: (value: number) => (value ? words.taskMs.say(value) : uiNumber(0)),
+      sizes: [15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_200_000],
+      least: 60_000,
+      tick: (value: number) => (value ? say(value) : uiNumber(0)),
     },
-    tokS: { top, step: stepOf([5, 10, 20, 50, 100, 200, 500], top, 6.6), tick: uiNumber },
+    tokS: { sizes: [5, 10, 20, 50, 100, 200, 500], least: 20, tick: uiNumber },
   }[fact];
   return (
     <div className={tight ? 'pubstats-page pubstats-trend' : 'pubstats-page is-full'}>
-      <section className="pubstats-frame">
-        <CurveChart
-          id="speed"
-          label={words[fact].name}
-          figures={figures}
-          span={spanOf(curves.map(({ days }) => days))}
-          dayNote={fact === 'kept' ? t('Code that turned 24 hours old') : undefined}
-          curves={curves}
-          scale={scale}
-          high={320}
-          fills={tight ? undefined : height - 60}
-          front={front}
-          onFront={setFront}
-          day={day}
-          onDay={setDay}
-          pointed={(at) =>
-            curves
-              .flatMap(({ id, name, days: line }) => {
-                const value = figureOn(line, at);
-                return value === undefined ? [] : [{ id, name, value }];
-              })
-              .sort((a, b) => b.value - a.value)
-              .map(({ id, name, value }) => ({ id, name, says: [say(value)] }))
-          }
-        />
-      </section>
+      <TrendChart
+        label={name}
+        figures={figures}
+        lines={lines}
+        scale={scale}
+        say={fact === 'kept' ? (value) => whole(Math.round(value)) : say}
+        opened={opened}
+      />
     </div>
   );
 }

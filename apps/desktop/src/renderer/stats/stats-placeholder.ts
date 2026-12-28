@@ -55,7 +55,7 @@ function placeholder(): StatsFigures | null {
       lead: rows.map((row) => ({ ...row, gain: 3.3 })),
     },
     speed: Object.fromEntries(['all', ...AGENTS].map((id) => [id, speeds])),
-    trend: rows.slice(0, 6).map(({ maker, model }, index) => ({
+    trend: rows.slice(0, 10).map(({ maker, model }, index) => ({
       maker,
       model,
       kept: month(92 - index * 3),

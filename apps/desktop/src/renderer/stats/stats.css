@@ -58,6 +58,7 @@
     .pubstats-name button,
     .pubstats-worth button,
     .pubstats-curve-names button,
+    .pubstats-side button,
     .pubstats-rungs button
   ),
 .pubstats-title,
@@ -80,6 +81,17 @@
   --stats-gold: oklch(0.78 0.095 85);
   --stats-blue: oklch(0.74 0.095 250);
   --stats-grey: oklch(0.6 0 0);
+  /* The lines of ten models in one chart: here a colour stands for a model, those next to each other far apart. */
+  --stats-line-1: oklch(0.74 0.12 300);
+  --stats-line-2: oklch(0.78 0.1 180);
+  --stats-line-3: oklch(0.82 0.12 88);
+  --stats-line-4: oklch(0.72 0.14 350);
+  --stats-line-5: oklch(0.7 0.12 255);
+  --stats-line-6: oklch(0.8 0.13 145);
+  --stats-line-7: oklch(0.74 0.14 50);
+  --stats-line-8: oklch(0.88 0.07 215);
+  --stats-line-9: oklch(0.62 0.16 25);
+  --stats-line-10: oklch(0.82 0 0);
 }
 :root[data-mixdog-theme="light"] .pubstats-window {
   --stats-purple: oklch(0.6 0.13 300);
@@ -88,6 +100,16 @@
   --stats-gold: oklch(0.66 0.13 80);
   --stats-blue: oklch(0.58 0.13 250);
   --stats-grey: oklch(0.65 0 0);
+  --stats-line-1: oklch(0.56 0.16 300);
+  --stats-line-2: oklch(0.6 0.11 180);
+  --stats-line-3: oklch(0.68 0.14 80);
+  --stats-line-4: oklch(0.6 0.18 350);
+  --stats-line-5: oklch(0.55 0.15 255);
+  --stats-line-6: oklch(0.62 0.15 145);
+  --stats-line-7: oklch(0.64 0.17 50);
+  --stats-line-8: oklch(0.7 0.1 215);
+  --stats-line-9: oklch(0.5 0.18 25);
+  --stats-line-10: oklch(0.5 0 0);
 }
 
 /* The menu: beside the page, or a list of its own on a phone. */
@@ -1129,7 +1151,130 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   font-weight: var(--mx-weight-semibold);
 }
 
-/* The names over the curves. What stands under them is part of their height, which a chart that fills its page leaves them. */
+/* Several models over the days: a line for each, and the list that takes them out and puts them back. */
+.pubstats-lines {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 216px;
+  gap: 20px;
+}
+.pubstats-lines[data-stacked] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.pubstats-across {
+  stroke: var(--stats-line);
+}
+.pubstats-at {
+  stroke: color-mix(in srgb, var(--mx-text) 34%, transparent);
+}
+.pubstats-line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: opacity 0.14s;
+}
+.pubstats-line[data-on] {
+  stroke-width: 3;
+}
+.pubstats-line[data-dim] {
+  opacity: 0.2;
+}
+.pubstats-chart .pubstats-line > circle {
+  fill: var(--ink);
+}
+.pubstats-window .pubstats-chart > .pubstats-none {
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.pubstats-side {
+  min-width: 0;
+}
+.pubstats-side > div {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline-start: 8px;
+  color: var(--mx-text-muted);
+  white-space: nowrap;
+}
+.pubstats-side > div > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pubstats-window .pubstats-side button {
+  border-radius: 6px;
+}
+.pubstats-window .pubstats-side > div > button {
+  height: 28px;
+  padding-inline: 8px;
+}
+.pubstats-side button:hover {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.pubstats-side > ul {
+  display: grid;
+}
+.pubstats-window .pubstats-side li > button {
+  width: 100%;
+  height: 31px;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 8px;
+}
+[data-stacked] > .pubstats-side > div {
+  height: 40px;
+  padding-inline-start: 3px;
+}
+.pubstats-window [data-stacked] > .pubstats-side > div > button {
+  height: 36px;
+  margin-inline-end: -5px;
+}
+[data-stacked] > .pubstats-side > ul {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  column-gap: 4px;
+}
+.pubstats-window [data-stacked] > .pubstats-side li > button {
+  height: 40px;
+  gap: 6px;
+  padding-inline: 3px;
+  font-size: var(--mx-font-micro);
+}
+.pubstats-side li i:not([class]) {
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--mx-popup-bg);
+  background: var(--ink);
+}
+.pubstats-side li span {
+  overflow: hidden;
+  color: var(--mx-text-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pubstats-side li b {
+  font-variant-numeric: tabular-nums;
+}
+.pubstats-side [aria-pressed="false"] > i:not([class]) {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--mx-text) 34%, transparent);
+}
+.pubstats-window .pubstats-side [aria-pressed="false"] > :is(span, b) {
+  color: var(--mx-text-muted);
+  font-weight: var(--mx-weight-regular);
+}
+
+/* The names over the curves. */
 .pubstats-curve-names {
   display: flex;
   flex-wrap: wrap;
@@ -1647,7 +1792,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 [data-loading] :is(.pubstats-whole, .pubstats-tile) {
   background: var(--mx-hover);
 }
-[data-loading] :is(.pubstats-rod > i, .pubstats-curve-names i:not([class])) {
+[data-loading] :is(.pubstats-rod > i, .pubstats-curve-names i:not([class]), .pubstats-side li i:not([class])) {
   background: var(--mx-hover);
 }
 [data-loading] .pubstats-page .pubstats-ring {

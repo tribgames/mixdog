@@ -1,5 +1,5 @@
 // Figures over the days as curves: the names over them, one of them in front, and a day's figures where one points.
-import { type CSSProperties, Fragment, type PointerEvent, useLayoutEffect, useRef, useState } from 'react';
+import { type CSSProperties, Fragment, type PointerEvent, useLayoutEffect, useRef } from 'react';
 
 import { t, uiFormatLocale } from '../i18n';
 import { cut } from './stats-charts';
@@ -134,7 +134,7 @@ export const stepOf = (sizes: readonly number[], top: number, most: number) =>
   sizes.find((size) => top / size <= most) ?? sizes.at(-1) ?? top;
 
 /** The days in a row that a line knows. */
-function runsOf(days: readonly CurveDay[]): CurveDay[][] {
+export function runsOf(days: readonly CurveDay[]): CurveDay[][] {
   const runs: CurveDay[][] = [];
   for (const day of days) {
     const run = runs.at(-1);
@@ -161,17 +161,56 @@ export function daysTold(span: number, wide: number): number[] {
   return told;
 }
 
+/** The figures of a chart's lines across, and the days under it. */
+export function ChartWords({
+  steps,
+  tick,
+  y,
+  days,
+  span,
+  x,
+  told,
+}: {
+  steps: readonly number[];
+  tick(value: number): string;
+  y(value: number): number;
+  /** `ago` each. */
+  days: readonly number[];
+  span: number;
+  x(ago: number): number;
+  told(ago: number): string;
+}) {
+  return (
+    <>
+      {steps.map((value) => (
+        <small key={value} className="pubstats-chart-y" style={{ top: y(value) }}>
+          <Word>{tick(value)}</Word>
+        </small>
+      ))}
+      {days.map((ago) => (
+        <small
+          key={ago}
+          className="pubstats-chart-x"
+          data-first={ago === span ? '' : undefined}
+          data-edge={ago ? undefined : ''}
+          style={{ left: x(ago) }}
+        >
+          <Word>{told(ago)}</Word>
+        </small>
+      ))}
+    </>
+  );
+}
+
 /** An axis, a curve for each line, and over them the names with their figures. */
 export function CurveChart({
   id,
   label,
   figures,
   span,
-  dayNote,
   curves,
   scale: { top, step, tick },
-  high: least,
-  fills = 0,
+  high,
   front: wanted,
   onFront,
   day,
@@ -184,13 +223,9 @@ export function CurveChart({
   figures: StatsFigures;
   /** From how many days before the last one: the first that is known. */
   span: number;
-  /** What is said of the day one points at, beside its name. */
-  dayNote?: string;
   curves: readonly Curve[];
   scale: CurveScale;
   high: number;
-  /** The height the names and the chart fill together, where that leaves the chart more than `high`. */
-  fills?: number;
   front?: string;
   onFront(id: string): void;
   /** The day one points at. */
@@ -200,13 +235,6 @@ export function CurveChart({
   pointed(day: number): readonly PointedRow[];
 }) {
   const { width: room, phone } = useStatsLayout();
-  const names = useRef<HTMLOListElement>(null);
-  const [over, setOver] = useState(0);
-  // They take a second line where one has no room for them.
-  useLayoutEffect(() => {
-    if (fills) setOver(names.current?.offsetHeight ?? 0);
-  });
-  const high = Math.max(least, fills - over);
   // It stands in a frame.
   const width = room - (phone ? 24 : 32);
   const front = curves.find((curve) => curve.id === wanted) ?? curves[0];
@@ -320,7 +348,7 @@ export function CurveChart({
   const cross = day === null ? 0 : x(day);
   return (
     <>
-      <ol ref={names} className="pubstats-curve-names">
+      <ol className="pubstats-curve-names">
         {ends.map(({ curve }) => (
           <li key={curve.id} data-front={lead(curve)} style={own(curve)}>
             <button type="button" aria-pressed={curve === front} onClick={() => onFront(curve.id)}>
@@ -421,22 +449,7 @@ export function CurveChart({
             )
           )}
         </svg>
-        {steps.map((value) => (
-          <small key={value} className="pubstats-chart-y" style={{ top: y(value) }}>
-            <Word>{tick(value)}</Word>
-          </small>
-        ))}
-        {ticks.map((ago) => (
-          <small
-            key={ago}
-            className="pubstats-chart-x"
-            data-first={ago === span ? '' : undefined}
-            data-edge={ago ? undefined : ''}
-            style={{ left: x(ago) }}
-          >
-            <Word>{told(ago)}</Word>
-          </small>
-        ))}
+        <ChartWords steps={steps} tick={tick} y={y} days={ticks} span={span} x={x} told={told} />
         {moves.map(({ ago, date, spot, stacked, lines }) => (
           <p
             key={ago}
@@ -469,7 +482,7 @@ export function CurveChart({
               })}
             </div>
             <PointCard
-              title={dayNote ? `${told(day)} · ${dayNote}` : told(day)}
+              title={told(day)}
               rows={rows}
               front={front.id}
               place={({ offsetWidth: wide }) => ({
