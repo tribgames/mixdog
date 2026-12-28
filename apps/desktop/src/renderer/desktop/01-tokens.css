@@ -132,6 +132,8 @@
   --mx-font-body: calc(15px * var(--mx-content-scale, 1));
   /* Reply and prompt text in the transcript (.message-body). */
   --mx-font-reply: calc(15px * var(--mx-content-scale, 1));
+  /* The lines between the parts of a reply: its tools, the working line and the end line. */
+  --mx-font-line: calc(14.5px * var(--mx-content-scale, 1));
   --mx-font-panel-title: calc(16px * var(--mx-content-scale, 1));
   /* Rail panel titles (세션, 에이전트 …): the 16px panel tier — 18 read too
      large — in the title band (--mx-rail-panel-band).

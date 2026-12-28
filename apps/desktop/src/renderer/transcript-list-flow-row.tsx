@@ -18,7 +18,6 @@ import {
   isTurnPart,
   leadsBand,
   stepsWide,
-  underWords as standsUnderWords,
 } from './transcript-row-estimates';
 import { transcriptRowVariant } from './transcript-list-estimates';
 import { drawsSame } from './transcript-list-row-equality';
@@ -47,7 +46,6 @@ export const ROW_STEP_ATTRIBUTES = [
   'data-band-seat',
   'data-band-lead',
   'data-step-before',
-  'data-under-words',
   'data-after-changes',
   'data-inside',
   'data-divider-step',
@@ -119,9 +117,8 @@ function rowSteps(
     !(row._tag === 'UserMessage' && row.item.pending === true) &&
     (!next || (next._tag === 'TurnGap' && !sentMeanwhile));
   // A turn's changed-files card closes its stack: a row after it in the same
-  // turn takes the turn gap, never the 8px part step (12-transcript.css).
+  // turn takes the turn gap, never the part step (12-transcript.css).
   const afterChanges = stepBefore && stepsWide(before, row);
-  const underWords = (bandLead || stepBefore) && !afterChanges && !blank && standsUnderWords(before, row);
   const within = isInside(row) && !blank;
   const heads = within && !followsWithin(row, before);
   // The stretch is this row and, under words or a thought, the calls they led to: the rail goes on when another follows.
@@ -139,7 +136,6 @@ function rowSteps(
     bandSeat: seated && !blank,
     bandLead,
     stepBefore,
-    underWords,
     turnEnd,
     afterChanges,
     dividerAbove,
@@ -183,7 +179,6 @@ const SAME_INPUT: Readonly<Record<keyof FlowRowProps, (a: unknown, b: unknown) =
   bandLead: Object.is,
   bandIdle: Object.is,
   stepBefore: Object.is,
-  underWords: Object.is,
   turnEnd: Object.is,
   afterChanges: Object.is,
   inside: Object.is,
@@ -235,7 +230,6 @@ const FlowRow = memo(function FlowRow({
     bandSeat,
     bandLead,
     stepBefore,
-    underWords,
     turnEnd,
     afterChanges,
     inside,
@@ -256,7 +250,6 @@ const FlowRow = memo(function FlowRow({
       data-band-seat={bandSeat ? 'true' : undefined}
       data-band-lead={bandLead ? 'true' : undefined}
       data-step-before={stepBefore ? 'true' : undefined}
-      data-under-words={underWords ? 'true' : undefined}
       data-after-changes={afterChanges ? 'true' : undefined}
       data-inside={inside || undefined}
       data-rail={rail || undefined}

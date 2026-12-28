@@ -53,8 +53,7 @@
   /* The bubble column's widest line, of the column: rich bubbles and every
      card (question, approval, answered record) end on this one edge. */
   --mx-agent-bubble-max: 72%;
-  /* What stands under a bubble keeps the step of every other row. */
-  --transcript-words-step: 8px;
+  --transcript-step: 8px;
 }
 /* A row brought into view (keyboard, focus, scrollIntoView) stops below the
    top scroll fade (12-transcript.css, 32px) under the header island, never
@@ -823,12 +822,6 @@ html[data-mixdog-mobile-tabs] .mx-handoff-line > button {
 }
 .mx-task-card[data-status="failed"] .mx-task-card-meta {
   color: var(--mx-danger);
-}
-/* The typing bubble stands where the reply will land: under an earlier
-   bubble it takes the reply's own 8px part step (12-transcript.css), not
-   coding mode's 16px status-slot lead, so the reply replaces it in place. */
-.conversation[data-chat-mode="agent"] .transcript-virtual-row-content[data-tag="Thinking"][data-band-lead="true"] {
-  padding-top: 8px;
 }
 /* The typing bubble: three dots in the agent's bubble while it works;
    static under reduced motion. */

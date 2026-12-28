@@ -18,12 +18,12 @@ export const TRANSCRIPT_VIRTUAL_OVERSCAN = 10;
 export const TRANSCRIPT_MIN_ROW_PX = 24;
 /** Deterministic initial row height priors for coding transcripts (12-transcript.css / 14-live-activity.css). */
 export const TRANSCRIPT_THINKING_ROW_PX = 24;
-export const TRANSCRIPT_BAND_LEAD_PX = 8;
 export const TRANSCRIPT_LIVE_ASSISTANT_ROW_PX = 24;
 export const TRANSCRIPT_COLLAPSED_TOOL_ROW_PX = 24;
-export const TRANSCRIPT_PART_STEP_PX = 8;
-/** What stands under the model's words: the step, or the band's lead, of a part, a band or an end line there. */
-export const TRANSCRIPT_WORDS_STEP_PX = 12;
+/** The step of a part, and the lead of a band or an end line, under what is over it. */
+export const TRANSCRIPT_PART_STEP_PX = 12;
+/** The same within the work opened under a turn's line. */
+export const TRANSCRIPT_INSIDE_STEP_PX = 8;
 export const TRANSCRIPT_AFTER_CHANGES_STEP_PX = 20;
 export const TRANSCRIPT_DIVIDER_STEP_PX = 24;
 // Breathing room above the measured composer footprint. The footprint itself
