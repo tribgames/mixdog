@@ -190,6 +190,170 @@ impl SocketWrite for EndWrite {
 #[path = "../../mixdog-app-server/src/tests/samples.rs"]
 mod sample;
 
+impl Running {
+    /// `outgoing` is the router `core` was composed with as its host channel
+    /// (`ComposeConfig::host`); the server registers its connections there.
+    pub fn build(core: Arc<ComposedCore>, outgoing: Arc<Outgoing>) -> Result<Self, LimitsViolation> {
+        // The limits the core was composed with, not a second construction of them.
+        let limits = core.limits().clone();
+        let hub = ConnectionHub::new(limits.clone())?;
+        let origins = hub.clone();
+        let server = AppServer::new(
+            core.clone(),
+            outgoing.clone(),
+            Arc::new(move |id| origins.origin_of(id)),
+            ServerConfig { native_push: core.native_push_offered(), ..server_config(limits, core.defaults_separation()) },
+        )?;
+        // One sink for every connection line, served or not.
+        let sink = core.log_line_sink();
+        server.set_connection_log(sink.clone()).unwrap_or_else(|_| unreachable!("a server built a line above has no connection log yet"));
+        // Sockets that never reach `drive` (refused, abandoned, handshake failed) leave their line through the same sink.
+        hub.set_log(sink).unwrap_or_else(|_| unreachable!("a hub built a line above has no log yet"));
+        let windows = hub.clone();
+        server
+            .set_window_of(Arc::new(move |id| windows.connection_origin(id).as_ref().and_then(window_scope_of)))
+            .unwrap_or_else(|_| unreachable!("a server built a line above has no window source yet"));
+        Ok(Self { server, hub, outgoing })
+    }
+
+    /// Serves the connections `transport` accepts until it is closed, with the heartbeat running
+    /// for them. The daemon's listeners come in through here.
+    pub async fn serve_transport<T: Transport>(&self, transport: T) {
+        let _heartbeat = self.hub.spawn_heartbeat();
+        self.accept_loop(transport).await;
+    }
+
+    /// The daemon's two listeners (the ordinary loopback one and the ssh one) over one hub: one heartbeat for both accept loops.
+    pub async fn serve_transports<A: Transport, B: Transport>(&self, first: A, second: B) {
+        let _heartbeat = self.hub.spawn_heartbeat();
+        tokio::join!(self.accept_loop(first), self.accept_loop(second));
+    }
+
+    async fn accept_loop<T: Transport>(&self, mut transport: T) {
+        while let Some(accepted) = transport.accept().await {
+            spawn_drive(self.server.clone(), accepted);
+        }
+    }
+}
+pub(crate) fn server_config(limits: Limits, defaults_separation: mixdog_app_protocol::v1::DefaultsSeparation) -> ServerConfig {
+    let version = mixdog_rt::app_version();
+    let server = compat::parse(version).expect("the workspace version is semver");
+    ServerConfig {
+        user_agent: format!("mixdogd/{version}"),
+        platform_family: std::env::consts::FAMILY.to_owned(),
+        platform_os: std::env::consts::OS.to_owned(),
+        server_version: version.to_owned(),
+        server_build: crate::server_ensure::running_build().to_owned(),
+        server_instance_id: new_instance_id(),
+        defaults_separation,
+        capabilities: ServerCapabilities {
+            office: CapabilityState::Available,
+            js_skills: CapabilityState::Available,
+            browser: CapabilityState::Available,
+            computer: CapabilityState::Available,
+            voice: CapabilityState::Available,
+            // Each `initialize` answers it again with the relay's native push offer of that moment (`ServerConfig::native_push`).
+            remote: mixdog_app_protocol::remote_flags::remote_capabilities(false),
+            // The server holds a window-scoped connection to the window method table and echoes its id (`connection.window`).
+            window_scope: 1,
+        },
+        native_push: Arc::new(|| false),
+        limits,
+        version_gate: Arc::new(move |client| match compat::parse(&client.version) {
+            Ok(client) => match compat::order(&client, &server) {
+                compat::Order::Equal => VersionOrder::Equal,
+                compat::Order::ClientNewer => VersionOrder::ClientNewer,
+                compat::Order::ClientOlder => VersionOrder::ClientOlder,
+            },
+            Err(_) => VersionOrder::ClientOlder,
+        }),
+    }
+}
+pub(crate) fn spawn_drive(server: AppServer, accepted: AcceptedConnection) {
+    mixdog_rt::spawn("server.connection", TaskClass::Control, drive(server, accepted));
+}
+/// One connection's life: its requests go to the server in arrival order until it closes.
+async fn drive(server: AppServer, accepted: AcceptedConnection) {
+    let AcceptedConnection { id, origin, authenticated_relay_credential, mut inbound, sink } = accepted;
+    let opened = std::time::Instant::now();
+    let kind = connection_kind(&origin);
+    server.log_connection(&format!("connection open id={} {kind}", id.0));
+    let principal = authenticated_relay_credential.map(Arc::<str>::from);
+    let handle = server.open_with_replay_principal(id, Arc::new(sink.clone()), principal);
+    if let Some(code) = pump(&mut inbound, |message| handle.on_message(message), is_control).await {
+        sink.close(code);
+    }
+    server.log_connection(&close_line(id.0, &kind, sink.close_code(), opened.elapsed(), handle.subscription_count()));
+}
+
+/// `code` is the one this side closed with (`ConnectionWriter::close_code`), `None` when the peer closed first or the socket failed.
+fn close_line(id: u64, kind: &str, code: Option<CloseCode>, lived: std::time::Duration, subscriptions_dropped: usize) -> String {
+    let reason = match code {
+        None => "peerClosed",
+        Some(CloseCode::Normal) => "normal",
+        Some(CloseCode::GoingAway) => "shutdown",
+        Some(CloseCode::SlowConsumer) => "slowConsumer",
+        Some(CloseCode::PeerUnresponsive) => "pingDeadline",
+        Some(CloseCode::VersionRefused) => "versionRefused",
+        Some(CloseCode::UnsupportedData | CloseCode::InvalidFrame | CloseCode::PolicyViolation | CloseCode::FrameTooBig) => "protocolError",
+    };
+    let code = code.map_or_else(|| "none".to_owned(), |code| code.code().to_string());
+    format!("connection close id={id} {kind} reason={reason} code={code} openMs={} subscriptionsDropped={subscriptions_dropped}", lived.as_millis())
+}
+
+/// The ordered stop of the in-process server; the same procedure the daemon runs.
+#[derive(Clone)]
+pub struct Shutdown {
+    hub: ConnectionHub,
+    refusing: Arc<AtomicBool>,
+    core: Arc<ComposedCore>,
+}
+
+impl Shutdown {
+    /// Refuses new connections, closes the open ones with 1001, then runs the stop of
+    /// [`ComposedCore::stop`] as the daemon's release does: the extension host close and the
+    /// registered stop steps, each under its release budget. Resolves once both are done or over
+    /// budget (the step is then named in the log and abandoned).
+    pub async fn run(&self) {
+        self.run_with(ReleaseBudgets::default()).await;
+    }
+
+    async fn run_with(&self, budgets: ReleaseBudgets) {
+        self.refusing.store(true, Ordering::Release);
+        self.hub.close_all();
+        // The in-process server has no daemon stop path in Node (`daemon.mjs` is the process); its reason is its own.
+        self.core.set_stop_reason("in-process shutdown");
+        let core = self.core.clone();
+        supervise_async("closeExtHost", budgets.close_ext_host, async move { core.close_ext_host().await }).await;
+        let core = self.core.clone();
+        supervise_async("stopSteps", budgets.close_data_handles, async move { core.run_stop_steps().await }).await;
+    }
+}
+
+/// Serves `core` to clients of this process: the connector opens in-process connections (scoped
+/// as `Origin::Local`, see `ConnectionOrigin::InProcess`), and `Shutdown::run` stops the core.
+pub fn serve_in_process(core: Arc<ComposedCore>, outgoing: Arc<Outgoing>) -> Result<(Arc<dyn Connector>, Shutdown), LimitsViolation> {
+    let running = Running::build(core.clone(), outgoing)?;
+    let refusing = Arc::new(AtomicBool::new(false));
+    let accept = {
+        let (running, refusing) = (running.clone(), refusing.clone());
+        move |end: ServerEnd| -> Result<(), String> {
+            if refusing.load(Ordering::Acquire) {
+                return Err("the core is shutting down".to_owned());
+            }
+            let ServerEnd { from_client, sender } = end;
+            let accepted = running
+                .hub
+                .attach(ConnectionOrigin::InProcess, EndRead { from_client, closed: false }, EndWrite(sender))
+                .map_err(|_| "too many connections".to_owned())?;
+            spawn_drive(running.server.clone(), accepted);
+            Ok(())
+        }
+    };
+    let connector: Arc<dyn Connector> = Arc::new(InProcessConnector::new(Arc::new(accept)));
+    Ok((connector, Shutdown { hub: running.hub, refusing, core }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -473,168 +637,4 @@ mod tests {
             },
         );
     }
-}
-
-impl Running {
-    /// `outgoing` is the router `core` was composed with as its host channel
-    /// (`ComposeConfig::host`); the server registers its connections there.
-    pub fn build(core: Arc<ComposedCore>, outgoing: Arc<Outgoing>) -> Result<Self, LimitsViolation> {
-        // The limits the core was composed with, not a second construction of them.
-        let limits = core.limits().clone();
-        let hub = ConnectionHub::new(limits.clone())?;
-        let origins = hub.clone();
-        let server = AppServer::new(
-            core.clone(),
-            outgoing.clone(),
-            Arc::new(move |id| origins.origin_of(id)),
-            ServerConfig { native_push: core.native_push_offered(), ..server_config(limits, core.defaults_separation()) },
-        )?;
-        // One sink for every connection line, served or not.
-        let sink = core.log_line_sink();
-        server.set_connection_log(sink.clone()).unwrap_or_else(|_| unreachable!("a server built a line above has no connection log yet"));
-        // Sockets that never reach `drive` (refused, abandoned, handshake failed) leave their line through the same sink.
-        hub.set_log(sink).unwrap_or_else(|_| unreachable!("a hub built a line above has no log yet"));
-        let windows = hub.clone();
-        server
-            .set_window_of(Arc::new(move |id| windows.connection_origin(id).as_ref().and_then(window_scope_of)))
-            .unwrap_or_else(|_| unreachable!("a server built a line above has no window source yet"));
-        Ok(Self { server, hub, outgoing })
-    }
-
-    /// Serves the connections `transport` accepts until it is closed, with the heartbeat running
-    /// for them. The daemon's listeners come in through here.
-    pub async fn serve_transport<T: Transport>(&self, transport: T) {
-        let _heartbeat = self.hub.spawn_heartbeat();
-        self.accept_loop(transport).await;
-    }
-
-    /// The daemon's two listeners (the ordinary loopback one and the ssh one) over one hub: one heartbeat for both accept loops.
-    pub async fn serve_transports<A: Transport, B: Transport>(&self, first: A, second: B) {
-        let _heartbeat = self.hub.spawn_heartbeat();
-        tokio::join!(self.accept_loop(first), self.accept_loop(second));
-    }
-
-    async fn accept_loop<T: Transport>(&self, mut transport: T) {
-        while let Some(accepted) = transport.accept().await {
-            spawn_drive(self.server.clone(), accepted);
-        }
-    }
-}
-pub(crate) fn server_config(limits: Limits, defaults_separation: mixdog_app_protocol::v1::DefaultsSeparation) -> ServerConfig {
-    let version = mixdog_rt::app_version();
-    let server = compat::parse(version).expect("the workspace version is semver");
-    ServerConfig {
-        user_agent: format!("mixdogd/{version}"),
-        platform_family: std::env::consts::FAMILY.to_owned(),
-        platform_os: std::env::consts::OS.to_owned(),
-        server_version: version.to_owned(),
-        server_build: crate::server_ensure::running_build().to_owned(),
-        server_instance_id: new_instance_id(),
-        defaults_separation,
-        capabilities: ServerCapabilities {
-            office: CapabilityState::Available,
-            js_skills: CapabilityState::Available,
-            browser: CapabilityState::Available,
-            computer: CapabilityState::Available,
-            voice: CapabilityState::Available,
-            // Each `initialize` answers it again with the relay's native push offer of that moment (`ServerConfig::native_push`).
-            remote: mixdog_app_protocol::remote_flags::remote_capabilities(false),
-            // The server holds a window-scoped connection to the window method table and echoes its id (`connection.window`).
-            window_scope: 1,
-        },
-        native_push: Arc::new(|| false),
-        limits,
-        version_gate: Arc::new(move |client| match compat::parse(&client.version) {
-            Ok(client) => match compat::order(&client, &server) {
-                compat::Order::Equal => VersionOrder::Equal,
-                compat::Order::ClientNewer => VersionOrder::ClientNewer,
-                compat::Order::ClientOlder => VersionOrder::ClientOlder,
-            },
-            Err(_) => VersionOrder::ClientOlder,
-        }),
-    }
-}
-pub(crate) fn spawn_drive(server: AppServer, accepted: AcceptedConnection) {
-    mixdog_rt::spawn("server.connection", TaskClass::Control, drive(server, accepted));
-}
-/// One connection's life: its requests go to the server in arrival order until it closes.
-async fn drive(server: AppServer, accepted: AcceptedConnection) {
-    let AcceptedConnection { id, origin, authenticated_relay_credential, mut inbound, sink } = accepted;
-    let opened = std::time::Instant::now();
-    let kind = connection_kind(&origin);
-    server.log_connection(&format!("connection open id={} {kind}", id.0));
-    let principal = authenticated_relay_credential.map(Arc::<str>::from);
-    let handle = server.open_with_replay_principal(id, Arc::new(sink.clone()), principal);
-    if let Some(code) = pump(&mut inbound, |message| handle.on_message(message), is_control).await {
-        sink.close(code);
-    }
-    server.log_connection(&close_line(id.0, &kind, sink.close_code(), opened.elapsed(), handle.subscription_count()));
-}
-
-/// `code` is the one this side closed with (`ConnectionWriter::close_code`), `None` when the peer closed first or the socket failed.
-fn close_line(id: u64, kind: &str, code: Option<CloseCode>, lived: std::time::Duration, subscriptions_dropped: usize) -> String {
-    let reason = match code {
-        None => "peerClosed",
-        Some(CloseCode::Normal) => "normal",
-        Some(CloseCode::GoingAway) => "shutdown",
-        Some(CloseCode::SlowConsumer) => "slowConsumer",
-        Some(CloseCode::PeerUnresponsive) => "pingDeadline",
-        Some(CloseCode::VersionRefused) => "versionRefused",
-        Some(CloseCode::UnsupportedData | CloseCode::InvalidFrame | CloseCode::PolicyViolation | CloseCode::FrameTooBig) => "protocolError",
-    };
-    let code = code.map_or_else(|| "none".to_owned(), |code| code.code().to_string());
-    format!("connection close id={id} {kind} reason={reason} code={code} openMs={} subscriptionsDropped={subscriptions_dropped}", lived.as_millis())
-}
-
-/// The ordered stop of the in-process server; the same procedure the daemon runs.
-#[derive(Clone)]
-pub struct Shutdown {
-    hub: ConnectionHub,
-    refusing: Arc<AtomicBool>,
-    core: Arc<ComposedCore>,
-}
-
-impl Shutdown {
-    /// Refuses new connections, closes the open ones with 1001, then runs the stop of
-    /// [`ComposedCore::stop`] as the daemon's release does: the extension host close and the
-    /// registered stop steps, each under its release budget. Resolves once both are done or over
-    /// budget (the step is then named in the log and abandoned).
-    pub async fn run(&self) {
-        self.run_with(ReleaseBudgets::default()).await;
-    }
-
-    async fn run_with(&self, budgets: ReleaseBudgets) {
-        self.refusing.store(true, Ordering::Release);
-        self.hub.close_all();
-        // The in-process server has no daemon stop path in Node (`daemon.mjs` is the process); its reason is its own.
-        self.core.set_stop_reason("in-process shutdown");
-        let core = self.core.clone();
-        supervise_async("closeExtHost", budgets.close_ext_host, async move { core.close_ext_host().await }).await;
-        let core = self.core.clone();
-        supervise_async("stopSteps", budgets.close_data_handles, async move { core.run_stop_steps().await }).await;
-    }
-}
-
-/// Serves `core` to clients of this process: the connector opens in-process connections (scoped
-/// as `Origin::Local`, see `ConnectionOrigin::InProcess`), and `Shutdown::run` stops the core.
-pub fn serve_in_process(core: Arc<ComposedCore>, outgoing: Arc<Outgoing>) -> Result<(Arc<dyn Connector>, Shutdown), LimitsViolation> {
-    let running = Running::build(core.clone(), outgoing)?;
-    let refusing = Arc::new(AtomicBool::new(false));
-    let accept = {
-        let (running, refusing) = (running.clone(), refusing.clone());
-        move |end: ServerEnd| -> Result<(), String> {
-            if refusing.load(Ordering::Acquire) {
-                return Err("the core is shutting down".to_owned());
-            }
-            let ServerEnd { from_client, sender } = end;
-            let accepted = running
-                .hub
-                .attach(ConnectionOrigin::InProcess, EndRead { from_client, closed: false }, EndWrite(sender))
-                .map_err(|_| "too many connections".to_owned())?;
-            spawn_drive(running.server.clone(), accepted);
-            Ok(())
-        }
-    };
-    let connector: Arc<dyn Connector> = Arc::new(InProcessConnector::new(Arc::new(accept)));
-    Ok((connector, Shutdown { hub: running.hub, refusing, core }))
 }

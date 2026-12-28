@@ -120,6 +120,28 @@ test('every job of every workflow has a time limit, a call of another workflow a
   assert.deepEqual(unlimited, []);
 });
 
+// Cargo 1.100 dropped deps/ and .fingerprint/, which prune-core-target, lint-check-cache, forget-kept-programs and
+// sweep-kept-tests read. A called workflow takes no environment from its caller, and a container none from its job.
+test('every workflow that runs cargo or installs Rust, and every container script that does, keeps the old build folder layout', () => {
+  const OPT_OUT = '__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT';
+  const CARGO = /(?:^|[\s;&|(])cargo (?:\+\S+ )?[a-z]|run-(?:nextest|doctest)\.mjs/m;
+  const runs = [];
+  for (const file of readdirSync(new URL('.github/workflows/', ROOT)).filter((name) => name.endsWith('.yml'))) {
+    const workflow = parse(read(`.github/workflows/${file}`));
+    const steps = Object.values(workflow.jobs).flatMap(stepsOf);
+    if (!steps.some((step) => step.uses?.startsWith('dtolnay/rust-toolchain@') || CARGO.test(step.run ?? ''))) continue;
+    runs.push(file);
+    assert.equal(workflow.env?.[OPT_OUT], '1', file);
+  }
+  for (const file of ['release-gate.yml', 'mixdogd-build.yml', 'graph-release.yml', 'desktop-package.yml', 'linux-arm-push.yml'])
+    assert.ok(runs.includes(file), file);
+  for (const script of ['linux-build-core-old-glibc.sh', 'linux-build-native-old-glibc.sh']) {
+    const text = read(`apps/desktop/scripts/${script}`);
+    const set = text.indexOf(`export ${OPT_OUT}=1`);
+    assert.ok(set >= 0 && set < text.indexOf('cargo build'), script);
+  }
+});
+
 // the tables name their workflows by literal file name so the coverage inventory can name every case they register
 for (const label of ['release-gate.yml', 'rust-core-unix.yml']) {
   const workflow = { 'release-gate.yml': gate, 'rust-core-unix.yml': unix }[label];
@@ -1236,6 +1258,11 @@ test('release-gate.yml: a split cache restore never falls back to an entry built
     real.with.key.replace('core-release-${{ matrix.os }}-', ''),
     'relay-rust reads the entry core-real (linux) writes in the shipping profile'
   );
+  for (const step of [relayReleaseStep, real])
+    assert.ok(
+      step.with['restore-keys'].trim().endsWith('-shipping-${{ steps.rust-pin.outputs.version }}-'),
+      `${step.name} falls back to entries of the same compiler only`
+    );
   // actions/cache hashes the path list into the cache version: restoring fewer paths than the writer saved never hits
   const cachePaths = (step) =>
     step.with.path

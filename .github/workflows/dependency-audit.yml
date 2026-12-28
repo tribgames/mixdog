@@ -54,6 +54,9 @@ concurrency:
   group: dependency-audit-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: "1"
+
 jobs:
   audit:
     name: audit-npm

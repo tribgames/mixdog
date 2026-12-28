@@ -47,6 +47,7 @@ test('the relay fingerprint covers what the binary is built from and the deploy 
     relative(join(import.meta.dirname, '..', '..', '..'), input).replaceAll('\\', '/')
   );
   assert.deepEqual(names, [
+    'rust-toolchain.toml',
     'native/core/crates/mixdog-relay',
     'native/core/crates/mixdog-js',
     'native/core/crates/mixdog-fsio',

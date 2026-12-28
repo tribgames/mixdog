@@ -93,7 +93,11 @@ async function isolatedEnvFor(profile, parent) {
 
 async function cargoBuildRelease(args, options, failure) {
   const code = await new Promise((resolve) => {
-    const child = spawn('cargo', ['build', '--locked', '--release', ...args], { stdio: 'inherit', ...options });
+    const child = spawn('cargo', ['build', '--locked', '--release', ...args], {
+      stdio: 'inherit',
+      ...options,
+      env: { ...(options.env ?? process.env), __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: '1' },
+    });
     child.once('error', () => resolve(null));
     child.once('exit', resolve);
   });

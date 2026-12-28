@@ -29,6 +29,9 @@ concurrency:
   group: windows-deps-cache
   cancel-in-progress: false
 
+env:
+  __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: "1"
+
 jobs:
   dependencies:
     if: github.ref == 'refs/heads/main'

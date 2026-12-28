@@ -126,7 +126,7 @@ function Invoke-ReceiptHelper {
 # the local tree. The artifact of a called workflow belongs to the caller's run,
 # so a Deploy run is searched as well as the hand-dispatched mixdogd-build runs.
 # Returns the folder holding it, or $null.
-$relaySources = @('native/core/crates/mixdog-relay', 'native/core/crates/mixdog-js',
+$relaySources = @('rust-toolchain.toml', 'native/core/crates/mixdog-relay', 'native/core/crates/mixdog-js',
     'native/core/crates/mixdog-fsio', 'native/core/crates/mixdog-rt',
     'native/core/crates/mixdog-workspace-hack', 'native/core/vendor/regress',
     'native/core/vendor/icu_collator', 'native/core/vendor/tokio', 'native/core/Cargo.toml', 'native/core/Cargo.lock')

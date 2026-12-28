@@ -108,7 +108,7 @@ const DEADLINE_MS = 3_600_000;
 // The test children skip the user-data backup guard, as Node's own tests do: without it every config open and write in
 // a test makes two backup snapshots (one test: 35.3 s without, 4.6 s with). The one test that asserts on the guard's
 // jobs pins its own environment (mixdog-core-config tests/config_lanes.rs).
-const CHILD_ENV = { ...process.env, MIXDOG_SKIP_USER_DATA_BACKUP: '1' };
+const CHILD_ENV = { ...process.env, MIXDOG_SKIP_USER_DATA_BACKUP: '1', __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: '1' };
 
 /** One cargo command of a lane, to its exit, under the deadline; `label` names the lane and the step in a failure. */
 export function runChild(

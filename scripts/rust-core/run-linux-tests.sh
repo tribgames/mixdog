@@ -16,6 +16,7 @@ docker run --rm --memory 2g -v "$repo:/repo:ro" "$image" sh -c '
   mkdir -p /work && cp -r /repo/scripts /work/scripts
   cd /work
   export CARGO_TARGET_DIR=/work/tree-helper-target
+  export __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1
   cargo build --release --locked --manifest-path scripts/rust-core/tree-helper/Cargo.toml
   cargo test --release --locked --manifest-path scripts/rust-core/tree-helper/Cargo.toml
   export MIXDOG_TREE_HELPER=$CARGO_TARGET_DIR/release/treerun

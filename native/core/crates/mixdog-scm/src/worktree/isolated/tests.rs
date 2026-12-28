@@ -133,6 +133,7 @@ async fn verify_dirty_snapshot_scenario(lead_top: &Path, lead_cwd: &Path, data: 
     write_file(&lead_top.join("untracked_dep.txt"), "dep-value\n");
     write_file(&lead_top.join("ignored.log"), "secret-ignored\n");
     std::fs::remove_file(lead_top.join("deleted.txt")).unwrap();
+    mixdog_rt::uses::listen(true);
 
     let worker = iso
         .create_worker(
@@ -150,6 +151,7 @@ async fn verify_dirty_snapshot_scenario(lead_top: &Path, lead_cwd: &Path, data: 
     let wt_root = PathBuf::from(&worker.worktree_root);
     let eff_cwd = PathBuf::from(&worker.effective_cwd);
     assert!(eff_cwd.exists(), "effective cwd must exist for {label}");
+    assert_eq!(mixdog_rt::uses::take(), ["git"], "an agent that works in a copy uses Git");
 
     // Worker sees staged+unstaged effective tree, untracked dep, and deletion; ignored file excluded.
     assert_eq!(std::fs::read_to_string(wt_root.join("tracked.txt")).unwrap(), "v2\n");

@@ -38,6 +38,9 @@ test('familyOfKey groups successive versions per family without collapsing disti
     familyOfKey(`core-release-linux-X64-shipping-${h1}`),
     familyOfKey(`core-release-windows-X64-shipping-${h1}`)
   );
+  // Entries from before the compiler was in the key belong to the same family, so the first new entry supersedes them.
+  for (const key of [`${h1}-${h2}`, `1.99.1-${h1}-${h2}`, `1.101.0-${h2}-${h1}`])
+    assert.equal(familyOfKey(`core-release-linux-X64-shipping-${key}`), 'core-release-linux-x64-shipping-');
   assert.equal(
     familyOfKey(`desktop-browser-import-v1-x64-windows-2022-${h1}`),
     familyOfKey(`desktop-browser-import-v1-x64-windows-2022-${h2}`)

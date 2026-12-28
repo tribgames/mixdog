@@ -227,7 +227,7 @@ pub fn probe_media<R: Read + Seek>(reader: R, mime: &str, filename: &str) -> Opt
 
 /// `count / rate`, `None` for a zero rate.
 fn ratio(count: u64, rate: u64) -> Option<f64> {
-    (rate > 0).then(|| count as f64 / rate as f64)
+    (rate > 0).then_some(count as f64 / rate as f64)
 }
 
 /// The IFF chunks after the 12-byte form header: `(id, offset of the body, declared size)`, until `visit` returns `false`.

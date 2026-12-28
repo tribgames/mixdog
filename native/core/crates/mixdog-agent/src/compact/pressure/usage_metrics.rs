@@ -116,7 +116,7 @@ pub fn conversation_cache_hit(readout: &Value) -> Option<f64> {
     let sum = |key: &str| positive(readout.get(key));
     let read = sum("cacheRead") - sum("summaryCacheRead");
     let prompt = sum("input") + sum("cacheRead") + sum("cacheWrite") - sum("summaryPrompt");
-    (read > 0.0 && prompt > 0.0).then(|| read / prompt)
+    (read > 0.0 && prompt > 0.0).then_some(read / prompt)
 }
 
 /// `accumulateSessionUsage(session, delta)`.

@@ -25,6 +25,8 @@ import { copyRuntimePackagePayload, runtimePackageSource } from './runtime-packa
 import { copyPptxgenjsData, installProductionModules, launcherRuntimeFiles } from './stage-js-bundle.mjs';
 
 const execFileAsync = promisify(execFile);
+// For every cargo below, the crates' build.ps1 among them.
+process.env.__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT = '1';
 
 const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const rootDir = resolve(desktopDir, '../..');
@@ -198,6 +200,9 @@ const mainNativeBuiltFileName = {
   linux: 'libmixdog_main_native.so',
 }[embeddingTarget.platform];
 
+const rustToolchain = /^channel = "([^"\s]+)"/m.exec(await readFile(join(rootDir, 'rust-toolchain.toml'), 'utf8'))?.[1];
+if (!rustToolchain) throw new Error('rust-toolchain.toml names no channel.');
+
 const explicitCargoTargetDir = String(process.env.CARGO_TARGET_DIR ?? '').trim();
 
 /** Persistent per-tool Cargo target directory so snapshot builds reuse compiled dependencies
@@ -265,7 +270,12 @@ async function prepareMainNative() {
   for (const file of mainNativeSourceFiles) {
     sourceHashes.push(sha256(neutralCargoManifest(await readFile(join(rootDir, file), 'utf8'))));
   }
-  const identity = { schemaVersion: 1, target: embeddingTarget.key, sourceHash: sha256(sourceHashes.join('\n')) };
+  const identity = {
+    schemaVersion: 1,
+    target: embeddingTarget.key,
+    rustToolchain,
+    sourceHash: sha256(sourceHashes.join('\n')),
+  };
   const overrideDir = String(process.env.MIXDOG_NATIVE_TOOLS_OVERRIDE_DIR ?? '').trim();
   if (overrideDir && embeddingTarget.platform === 'linux') {
     const override = join(resolve(overrideDir), mainNativeFileName);
@@ -286,7 +296,11 @@ async function prepareMainNative() {
   const cacheMarker = join(outputDirectory, '.mixdog-main-native-cache.json');
   try {
     const cached = JSON.parse(await readFile(cacheMarker, 'utf8'));
-    if (cached.sourceHash === identity.sourceHash && cached.target === identity.target) {
+    if (
+      cached.sourceHash === identity.sourceHash &&
+      cached.target === identity.target &&
+      cached.rustToolchain === identity.rustToolchain
+    ) {
       await access(output);
       return { binary: output, identity };
     }
@@ -310,7 +324,12 @@ async function prepareMainNative() {
 
 async function prepareComputerNative() {
   const sourceRoot = join(rootDir, 'native', 'mixdog-computer');
-  const identity = { schemaVersion: 1, target: embeddingTarget.key, sourceHash: await sourceTreeHash(sourceRoot) };
+  const identity = {
+    schemaVersion: 1,
+    target: embeddingTarget.key,
+    rustToolchain,
+    sourceHash: await sourceTreeHash(sourceRoot),
+  };
   const configured = String(process.env.MIXDOG_COMPUTER_NATIVE_BIN ?? '').trim();
   if (configured) return { binary: resolve(configured), identity };
   const triple = computerRustTargets[embeddingTarget.key];
@@ -325,7 +344,11 @@ async function prepareComputerNative() {
   const cacheMarker = join(outputDirectory, '.mixdog-computer-cache.json');
   try {
     const cached = JSON.parse(await readFile(cacheMarker, 'utf8'));
-    if (cached.sourceHash === identity.sourceHash && cached.target === identity.target) {
+    if (
+      cached.sourceHash === identity.sourceHash &&
+      cached.target === identity.target &&
+      cached.rustToolchain === identity.rustToolchain
+    ) {
       await access(output);
       return { binary: output, identity };
     }
@@ -409,6 +432,7 @@ async function buildWindowsNativeCrate({ crate, cacheName, label, schemaVersion,
   const cacheIdentity = {
     schemaVersion,
     target: embeddingTarget.key,
+    rustToolchain,
     sourceHash: await sourceTreeHash(sourceRoot),
     buildInputs,
   };
@@ -418,6 +442,7 @@ async function buildWindowsNativeCrate({ crate, cacheName, label, schemaVersion,
     if (
       cached.schemaVersion === cacheIdentity.schemaVersion &&
       cached.target === cacheIdentity.target &&
+      cached.rustToolchain === cacheIdentity.rustToolchain &&
       cached.sourceHash === cacheIdentity.sourceHash &&
       JSON.stringify(cached.buildInputs ?? null) === JSON.stringify(cacheIdentity.buildInputs)
     ) {

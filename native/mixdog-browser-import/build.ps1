@@ -24,6 +24,10 @@ $cargoTarget = switch ($TargetArchitecture) {
     default { '' }
 }
 
+$toolchainFile = Join-Path $PSScriptRoot '..\..\rust-toolchain.toml'
+$rustToolchain = [regex]::Match([IO.File]::ReadAllText($toolchainFile), '(?m)^channel = "([^"\s]+)"').Groups[1].Value
+if (-not $rustToolchain) { throw "No Rust channel in $toolchainFile" }
+
 $ownedUpstream = [string]::IsNullOrWhiteSpace($UpstreamDirectory)
 if ($ownedUpstream) {
     $UpstreamDirectory = Join-Path $env:TEMP "mixdog-browser-import-$UpstreamCommit"
@@ -127,6 +131,9 @@ if ([string]::IsNullOrWhiteSpace($previousCargoTargetDirectory)) {
 }
 $cargoTargetRoot = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR)
 $env:CARGO_NET_GIT_FETCH_WITH_CLI = 'true'
+# The upstream checkout has a rust-toolchain.toml of its own and lies outside this repository's.
+$previousRustToolchain = $env:RUSTUP_TOOLCHAIN
+$env:RUSTUP_TOOLCHAIN = $rustToolchain
 try {
     & cargo @cargoArgs --manifest-path (Join-Path $wrapperDestination 'Cargo.toml')
     if ($LASTEXITCODE -ne 0) { throw 'Unable to build mixdog-browser-import.' }
@@ -140,6 +147,12 @@ try {
     }
 }
 finally {
+    if ($null -eq $previousRustToolchain) {
+        Remove-Item Env:RUSTUP_TOOLCHAIN -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:RUSTUP_TOOLCHAIN = $previousRustToolchain
+    }
     if ($null -eq $previousCargoTargetDirectory) {
         Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
     }

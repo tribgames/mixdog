@@ -1033,11 +1033,13 @@ function Start-LocalCoreBuild {
                 -ArgumentList (@('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $cargoGate) + $cargoArguments)
         }
         else {
+            $env:__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT = '1'
             $process = Start-Process -FilePath (Get-Command cargo -ErrorAction Stop).Source -WorkingDirectory $workingDirectory `
                 -NoNewWindow -PassThru -ArgumentList $cargoArguments
         }
     }
     finally {
+        Remove-Item Env:__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT -ErrorAction SilentlyContinue
         foreach ($variable in $buildEnv) { Remove-Item "Env:$($variable.Name)" -ErrorAction SilentlyContinue }
     }
     $null = $process.Handle

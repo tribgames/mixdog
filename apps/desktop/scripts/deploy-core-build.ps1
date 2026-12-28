@@ -143,7 +143,10 @@ try {
         try {
             foreach ($variable in $buildEnv) { Set-Item "Env:$($variable.Name)" $variable.Value }
             if ($gate) { & $gate @cargoArgs *>&1 | ForEach-Object { & $route "$_" } }
-            else { & cargo @cargoArgs *>&1 | ForEach-Object { & $route "$_" } }
+            else {
+                $env:__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT = '1'
+                & cargo @cargoArgs *>&1 | ForEach-Object { & $route "$_" }
+            }
             $cargoExit = $LASTEXITCODE
         }
         finally {

@@ -183,7 +183,7 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
 fn ratio_of(value: &str) -> Option<f64> {
     let (width, height) = value.split_once(':')?;
     let (width, height) = (width.trim().parse::<f64>().ok()?, height.trim().parse::<f64>().ok()?);
-    (width > 0.0 && height > 0.0).then(|| width / height)
+    (width > 0.0 && height > 0.0).then_some(width / height)
 }
 
 /// The width and height of a size such as `1536x1024`.
@@ -583,7 +583,7 @@ impl Finish {
             let a_sum = w0 + w1;
             if let Some(a_sum) = std::num::NonZeroU32::new(a_sum) {
                 for channel in 0..3 {
-                    pixel[channel] = ((u32::from(pixel[channel]) * w0 + u32::from(over[channel]) * w1) / a_sum.get()) as u8;
+                    pixel[channel] = ((u32::from(pixel[channel]) * w0 + u32::from(over[channel]) * w1) / a_sum) as u8;
                 }
                 pixel[3] = (a_sum.get() / 255) as u8;
             } else {

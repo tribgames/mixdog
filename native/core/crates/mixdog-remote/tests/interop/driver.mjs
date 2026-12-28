@@ -22,6 +22,7 @@ const playwright = require('playwright');
 const fixtures = path.join(here, '..', 'fixtures', 'webrtc');
 mkdirSync(fixtures, { recursive: true });
 const crateRoot = path.join(here, '..', '..');
+process.env.__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT = '1';
 
 class Desktop {
   constructor(env) {

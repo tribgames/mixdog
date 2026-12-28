@@ -16,6 +16,9 @@ concurrency:
   group: price-check
   cancel-in-progress: false
 
+env:
+  __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: "1"
+
 jobs:
   compare:
     runs-on: ubuntu-24.04

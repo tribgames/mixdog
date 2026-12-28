@@ -616,6 +616,7 @@ impl Worktrees {
         match populated {
             Ok((prepared, changes, _carried)) => {
                 repo.touched();
+                mixdog_rt::uses::note("git");
                 Ok(Created { record, prepared, changes })
             }
             Err((failure, carried)) => {

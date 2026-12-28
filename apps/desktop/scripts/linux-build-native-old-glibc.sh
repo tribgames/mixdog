@@ -7,9 +7,10 @@
 set -euo pipefail
 dnf install -y cmake pkgconf-pkg-config
 curl -fsSL -o /tmp/rustup-init.sh https://sh.rustup.rs
-sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.99.1
+sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.101.0
 export PATH=$HOME/.cargo/bin:$PATH
 export RUSTFLAGS="-C link-arg=-Wl,--build-id=sha1"
+export __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1
 mkdir -p /w/native-out
 # MIXDOG_NATIVE_TOOLS (space separated) limits the build to the tools whose
 # cache missed; the tools are independent crates, each with its own target dir,

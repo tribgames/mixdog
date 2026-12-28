@@ -23,6 +23,8 @@ try {
   // that no longer compile together (cc 1.2.51).
   await cp(join(nativeRoot, 'Cargo.lock'), join(staging, 'Cargo.lock'));
   const child = spawn('cargo', ['test', '--manifest-path', join(staging, 'Cargo.toml')], {
+    // rustup takes the toolchain of the working directory: the repository's pin.
+    cwd: source,
     stdio: 'inherit',
     windowsHide: true,
     env: {

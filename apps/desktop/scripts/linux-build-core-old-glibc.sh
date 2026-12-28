@@ -56,6 +56,7 @@ if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
 fi
 export RUSTFLAGS="-C link-arg=-Wl,--build-id=sha1"
 export CARGO_TARGET_DIR=/tmp/target
+export __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1
 # The project's own machine mounts a build folder it keeps at /tmp/target and names the container image; empty it only when
 # the image or rustc changes (cargo already rebuilds what Cargo.lock changed).
 if [ -n "${MIXDOG_BUILD_STAMP:-}" ]; then

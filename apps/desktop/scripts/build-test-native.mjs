@@ -114,7 +114,11 @@ if (built && existsSync(built)) {
 
 console.log(`[build-test-native] building ${libraryFile} (cargo build --release in native/mixdog-main-native)`);
 // The crate's own folder is the working directory: its .cargo/config.toml sets the Windows linker and static CRT.
-const cargo = spawnSync('cargo', ['build', '--locked', '--release'], { cwd: crate, stdio: 'inherit' });
+const cargo = spawnSync('cargo', ['build', '--locked', '--release'], {
+  cwd: crate,
+  env: { ...process.env, __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: '1' },
+  stdio: 'inherit',
+});
 if (cargo.error || cargo.status !== 0) {
   console.error(
     `[build-test-native] The native module could not be built: ${cargo.error?.message ?? `cargo exited ${cargo.status}`}.`

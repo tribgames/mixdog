@@ -67,7 +67,7 @@ export function buildGoldenStep({
   platform = process.platform,
   gatePath = findCargoGateScript(env, { platform }),
 } = {}) {
-  const stepEnv = { ...env, MIXDOG_UPDATE_PROTOCOL_GOLDEN: '1' };
+  const stepEnv = { ...env, MIXDOG_UPDATE_PROTOCOL_GOLDEN: '1', __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: '1' };
   const cwd = join(root, 'native', 'core');
   if (gatePath) {
     return {

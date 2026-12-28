@@ -57,7 +57,12 @@ test('real Mica windows keep a native window procedure that answers deactivation
 }, async () => {
   const crate = join(import.meta.dirname, '..', '..', '..', '..', 'native', 'mixdog-window');
   // The crate's own linker setup (.cargo/config.toml) applies from its directory.
-  execFileSync('cargo', ['build', '--locked', '--release'], { cwd: crate, stdio: 'ignore', windowsHide: true });
+  execFileSync('cargo', ['build', '--locked', '--release'], {
+    cwd: crate,
+    env: { ...process.env, __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: '1' },
+    stdio: 'ignore',
+    windowsHide: true,
+  });
   const library = join(process.env.CARGO_TARGET_DIR || join(crate, 'target'), 'release', MICA_BUILD_FILE);
 
   const koffi = createRequire(import.meta.url)('koffi');

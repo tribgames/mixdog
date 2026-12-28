@@ -161,7 +161,7 @@ function cargoBuild(root, tool) {
     const child = spawn(
       'cargo',
       ['build', '--locked', '--release', '--manifest-path', join(root, tool.dir, 'Cargo.toml')],
-      { stdio: 'inherit' }
+      { stdio: 'inherit', env: { ...process.env, __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: '1' } }
     );
     child.once('error', () => resolve(null));
     child.once('exit', resolve);

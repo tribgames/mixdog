@@ -197,6 +197,7 @@ const runtimeDependencyInputs = [
   join(desktopDir, 'scripts', 'prepare-fast-runtime-code.mjs'),
   join(desktopDir, 'scripts', 'cli-args.mjs'),
   join(desktopDir, 'scripts', 'runtime-package-payload.mjs'),
+  join(repoRoot, 'rust-toolchain.toml'),
   join(repoRoot, 'native', 'mixdog-browser-import'),
   join(repoRoot, 'native', 'mixdog-computer'),
   join(repoRoot, 'native', 'mixdog-secure-desktop'),

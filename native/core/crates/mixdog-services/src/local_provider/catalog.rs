@@ -171,10 +171,7 @@ fn dir_has_usable_runtime(dir: &Path, platform_key: &str, version: &str) -> bool
     {
         return true;
     }
-    if platform_key == "darwin-arm64-metal" && file_has_data(&dir.join("llama-server")) {
-        return true;
-    }
-    false
+    platform_key == "darwin-arm64-metal" && file_has_data(&dir.join("llama-server"))
 }
 
 /// Writes `bytes` to a synced temp file beside `path` in `dir` and renames it over `path`; the temp file is removed when

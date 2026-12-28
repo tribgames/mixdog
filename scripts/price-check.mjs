@@ -717,6 +717,7 @@ function ask(question, probe) {
     : ['cargo', ['run', '--quiet', '--locked', '-p', 'mixdog-ai', '--example', 'price_probe']];
   const run = spawnSync(command, args, {
     cwd: core,
+    env: { ...process.env, __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: '1' },
     input: JSON.stringify(question),
     encoding: 'utf8',
     maxBuffer: 1 << 28,

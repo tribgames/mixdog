@@ -207,6 +207,7 @@ export const rendererInputs = [
 
 // What the relay binary is built from; scripts/deploy-remote.ps1 matches a CI build against the same list.
 export const relayInputs = [
+  join(repoRoot, 'rust-toolchain.toml'),
   ...['mixdog-relay', 'mixdog-js', 'mixdog-fsio', 'mixdog-rt', 'mixdog-workspace-hack'].map((crate) =>
     join(repoRoot, 'native', 'core', 'crates', crate)
   ),

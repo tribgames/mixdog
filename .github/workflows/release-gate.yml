@@ -64,6 +64,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 env:
+  # Cargo 1.100 moved its build folder's files; the scripts that prune, sweep and stash them read the old layout.
+  __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: "1"
   GATE_KEY: ${{ inputs.gate }}-${{ inputs.ref || github.sha }}
   GATE_JOINS: ${{ inputs.joins && 'true' || 'false' }}
   GATE_NAME: ${{ inputs.gate }}
@@ -1959,9 +1961,9 @@ jobs:
             scripts/rust-core/tree-helper/target
           # The key core-real (linux) writes for the shipping profile, the tree-helper lockfile included: the same formula; an
           # entry of another lockfile of the same segment is the fallback. The segment keeps the no-LTO entry out of the prefix.
-          key: core-release-linux-${{ runner.arch }}-shipping-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'scripts/rust-core/tree-helper/Cargo.lock') }}
+          key: core-release-linux-${{ runner.arch }}-shipping-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'scripts/rust-core/tree-helper/Cargo.lock') }}
           restore-keys: |
-            core-release-linux-${{ runner.arch }}-shipping-
+            core-release-linux-${{ runner.arch }}-shipping-${{ steps.rust-pin.outputs.version }}-
       # The key core-build (linux) writes: the same formula, so a pull request reads the entry main saved, exact or cold.
       - name: Restore the compiled test dependencies
         if: github.event_name == 'pull_request' && steps.store.outputs.cache-hit != 'true'
@@ -4796,9 +4798,9 @@ jobs:
             ~/.cargo/git
             native/core/target
             scripts/rust-core/tree-helper/target
-          key: core-release-${{ matrix.os }}-${{ runner.arch }}-shipping-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'scripts/rust-core/tree-helper/Cargo.lock') }}
+          key: core-release-${{ matrix.os }}-${{ runner.arch }}-shipping-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'scripts/rust-core/tree-helper/Cargo.lock') }}
           restore-keys: |
-            core-release-${{ matrix.os }}-${{ runner.arch }}-shipping-
+            core-release-${{ matrix.os }}-${{ runner.arch }}-shipping-${{ steps.rust-pin.outputs.version }}-
       - name: Restore the dependencies the dev mixdogd shares
         if: runner.environment == 'github-hosted' && matrix.unix && github.event_name != 'pull_request' && steps.dev-store.outputs.cache-hit != 'true' && env.SHIPPING != 'true' && env.SHIPPED_BUILD != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

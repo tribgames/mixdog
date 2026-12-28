@@ -70,6 +70,9 @@ defaults:
   run:
     shell: bash
 
+env:
+  __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: "1"
+
 jobs:
   plan:
     runs-on: ubuntu-24.04
@@ -193,7 +196,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         if: ${{ matrix.suite == 'root' || matrix.arch == 'x64' }}
         with:
-          toolchain: "1.99.1"
+          toolchain: "1.101.0"
       - uses: actions/download-artifact@v5
         with:
           name: native-tools-glibc228-${{ matrix.arch }}

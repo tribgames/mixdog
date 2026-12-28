@@ -242,6 +242,7 @@ impl IsolatedWorkers {
                 setup_failures: prepared_env.setup_failures,
             };
             self.store.write_worker(&record, &uncancelled).await?;
+            mixdog_rt::uses::note("git");
             Ok(record)
         }
         .await;

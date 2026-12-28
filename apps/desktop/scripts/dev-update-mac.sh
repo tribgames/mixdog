@@ -177,7 +177,7 @@ build() {
 		npm run build
 		npm run prepare:runtime
 		# The core cargo builds here; prepare:runtime recreated .runtime, so it is staged after it.
-		cargo build --release --locked -p mixdog-cli -p mixdog-askpass --manifest-path "$repo_root/native/core/Cargo.toml"
+		__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1 cargo build --release --locked -p mixdog-cli -p mixdog-askpass --manifest-path "$repo_root/native/core/Cargo.toml"
 		node scripts/stage-core.mjs "--binary=$repo_root/native/core/target/release/mixdogd"
 		# Dev builds never see the Developer ID secrets.
 		if dev_identity_ready; then

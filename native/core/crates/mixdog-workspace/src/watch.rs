@@ -103,10 +103,7 @@ pub fn git_event_delivered(relative_to_git_dir: &Path) -> bool {
     {
         return false;
     }
-    if parts.next().is_none() && is_git_noise_file(first_name) {
-        return false;
-    }
-    true
+    !(parts.next().is_none() && is_git_noise_file(first_name))
 }
 
 fn is_git_noise_dir(name: &OsStr) -> bool {

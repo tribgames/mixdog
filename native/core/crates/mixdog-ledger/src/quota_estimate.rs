@@ -85,7 +85,7 @@ pub(crate) fn quota_value(own: &[&Interval], earlier: &[&Interval], records: imp
     let filled = earlier_points.min(missing);
     let share = |cost: f64, points: f64, weight: f64| if points > 0.0 { cost * weight / points } else { 0.0 };
     let cost = share(own_cost, own_points, held) + share(earlier_cost, earlier_points, filled);
-    (held + filled > 0.0).then(|| Estimate { cost_per_percent: cost / (held + filled), samples: seen.len() })
+    (held + filled > 0.0).then_some(Estimate { cost_per_percent: cost / (held + filled), samples: seen.len() })
 }
 
 /// Dollars per point on a day: the median of what a point was worth on that day and on the days before it, each weighted by

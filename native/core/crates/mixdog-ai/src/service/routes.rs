@@ -277,7 +277,7 @@ fn grok_unsupported(id: &str) -> bool {
     // ^grok-[123](?:[.-]|$)
     id.strip_prefix("grok-").is_some_and(|rest| {
         let mut chars = rest.chars();
-        matches!(chars.next(), Some('1' | '2' | '3')) && matches!(chars.next(), None | Some('.' | '-'))
+        matches!(chars.next(), Some('1'..='3')) && matches!(chars.next(), None | Some('.' | '-'))
     })
 }
 
@@ -306,7 +306,7 @@ fn anthropic_unsupported(id: &str) -> bool {
     }
     rest[word..].strip_prefix('-').is_some_and(|tail| {
         let mut chars = tail.chars();
-        matches!(chars.next(), Some('1' | '2' | '3')) && matches!(chars.next(), None | Some('-' | '.'))
+        matches!(chars.next(), Some('1'..='3')) && matches!(chars.next(), None | Some('-' | '.'))
     })
 }
 

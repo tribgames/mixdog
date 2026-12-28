@@ -779,11 +779,7 @@ impl Run {
         if self.config.limits.is_some_and(|l| l.max_tool_calls.is_some() || l.wrap_up_at_ms.is_some()) {
             return false;
         }
-        let changes = !step.read_like[k];
-        if changes && !(0..k).all(|i| self.clears_the_way(step, decided, i)) {
-            return false;
-        }
-        true
+        step.read_like[k] || (0..k).all(|i| self.clears_the_way(step, decided, i))
     }
 
     /// The call `k` of `step` as it will run (a `call_tool` as its target) when nothing in the batch could answer it
