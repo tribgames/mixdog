@@ -8,6 +8,7 @@ use mixdog_js::js_trim;
 use mixdog_js::to_number;
 use serde_json::Value;
 
+use super::is_context_ack_text;
 use super::is_room_row;
 use super::js::str_of;
 use super::js::truthy;
@@ -34,7 +35,7 @@ fn completion(value: &Value) -> Option<&str> {
 
 fn is_context_ack(message: &Value) -> bool {
     str_of(message.get("meta").unwrap_or(&Value::Null), "source") == Some("context-ack")
-        && message.get("content").and_then(Value::as_str).is_some_and(|c| js_trim(c) == ".")
+        && message.get("content").and_then(Value::as_str).is_some_and(is_context_ack_text)
         && !message.get("toolCalls").is_some_and(Value::is_array)
 }
 

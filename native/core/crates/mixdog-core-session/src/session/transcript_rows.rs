@@ -1152,10 +1152,10 @@ fn restore_inner(record: &ItemRecord, message: &Value, end: Option<TurnEndForm>,
     out
 }
 
-/// `isContextAckMessage` by its typed marker: the bare `.` acknowledgement of injected context.
+/// `isContextAckMessage` by its typed marker: the acknowledgement of injected context.
 fn is_context_ack(message: &Value) -> bool {
     text_field_at(message, "source") == "context-ack"
-        && message.get("content").and_then(Value::as_str).is_some_and(|c| js_trim(c) == ".")
+        && message.get("content").and_then(Value::as_str).is_some_and(mixdog_protocol::message_class::is_context_ack_text)
         && !message.get("toolCalls").is_some_and(Value::is_array)
 }
 

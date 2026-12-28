@@ -288,7 +288,7 @@ fn handoff_text(transcript: &[AgentMessage]) -> String {
             let content = content_text(&m.message.content);
             let content = mixdog_js::js_trim(&content);
             let text = if content.is_empty() { mixdog_js::js_trim(&replay_text(m)).to_owned() } else { content.to_owned() };
-            (!text.is_empty() && text != ".").then_some(text)
+            (!text.is_empty() && !mixdog_protocol::message_class::is_context_ack_text(&text)).then_some(text)
         })
         .collect::<Vec<_>>()
         .join("\n\n")

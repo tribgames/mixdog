@@ -20,6 +20,7 @@ fn rows_keep_conversation_prose_and_drop_synthetic_tool_and_reminder_text() {
             json!({ "role": "user", "content": "[mixdog-runtime] internal nudge" }),
             json!({ "role": "assistant", "content": [{ "type": "text", "text": "Patched login." }, { "type": "tool_use" }] }),
             json!({ "role": "assistant", "content": "." }),
+            json!({ "role": "assistant", "content": mixdog_protocol::message_class::CONTEXT_ACK }),
         ],
     );
     assert_eq!(rows.len(), 2);

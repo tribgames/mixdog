@@ -1113,7 +1113,7 @@ impl Job {
         let left =
             if left { " You ended your turn while it runs: if it only waits for something that has happened or is no longer needed, cancel it." } else { "" };
         let mut result = format!(
-            "This is a check-in; the task is still running.{working}{left} Read its output (task read task_id: {}, or its log file) and look at its processes. If it is stuck, cancel it (task cancel) and do the work another way. If it is making progress or is meant to keep running (a server, a watcher), leave it and end the turn without writing to the user. If another session is waiting for this one's result and the command is meant to keep running, first send that result (session tool, action \"report\"), because nothing reaches it while this command runs. The next check-in comes after another {} minutes without output, later while its processes work.",
+            "This is a check-in; the task is still running.{working}{left} Read its output (task read task_id: {}, or its log file) and look at its processes. If it is stuck, cancel it (task cancel) and do the work another way. If it is making progress or is meant to keep running (a server, a watcher), leave it and end the turn with no text at all, an empty reply. If another session is waiting for this one's result and the command is meant to keep running, first send that result (session tool, action \"report\"), because nothing reaches it while this command runs. The next check-in comes after another {} minutes without output, later while its processes work.",
             self.id,
             next_ms / 60_000
         );
@@ -1126,7 +1126,7 @@ impl Job {
     /// The check-in of a job whose last output line is the prompt `line`, unanswered for `silent_ms`.
     pub(super) fn prompt_notification(&self, silent_ms: u64, line: &str) -> String {
         let result = format!(
-            "This is a check-in; the task is still running. It appears to wait for an answer: its last output line reads as a prompt, it wrote nothing since, and its processes are idle. Nobody can type into a background shell: cancel it (task cancel), then run it again with the answer given up front (a flag such as --yes, an argument, or piped input). If it needs no answer, leave it and end the turn without writing to the user.\n\nPrompt: {line}"
+            "This is a check-in; the task is still running. It appears to wait for an answer: its last output line reads as a prompt, it wrote nothing since, and its processes are idle. Nobody can type into a background shell: cancel it (task cancel), then run it again with the answer given up front (a flag such as --yes, an argument, or piped input). If it needs no answer, leave it and end the turn with no text at all, an empty reply.\n\nPrompt: {line}"
         );
         self.running_notification(silent_ms, &result)
     }

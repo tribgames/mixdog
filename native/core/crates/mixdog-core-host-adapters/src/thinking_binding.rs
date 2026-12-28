@@ -131,7 +131,7 @@ pub fn without_thinking_replay(messages: &[Value]) -> (Vec<Value>, bool) {
 /// The runtime turn that ends an open tool round: a context ack, so the transcript never shows it
 /// and Compact never reads it as a reply.
 fn tool_round_closure() -> Value {
-    json!({ "role": "assistant", "content": ".", "meta": { "source": "context-ack", "synthetic": true } })
+    json!({ "role": "assistant", "content": mixdog_protocol::message_class::CONTEXT_ACK, "meta": { "source": "context-ack", "synthetic": true } })
 }
 
 pub fn rebind_to_changed_prefix(messages: &[Value]) -> (Vec<Value>, bool) {

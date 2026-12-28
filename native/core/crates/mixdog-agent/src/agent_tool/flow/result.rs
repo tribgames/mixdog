@@ -83,13 +83,13 @@ pub fn naming_still_running(mut value: WorkerResult, running: &[RunningTask]) ->
 }
 
 /// `collectSessionAssistantHandoffText`: the assistant text a turn produced, row by row. A row
-/// contributes its content, else its replay text; a bare `.` is no text.
+/// contributes its content, else its replay text; the runtime's own answer to a context is no text.
 fn assistant_handoff_text(rows: &[AssistantText]) -> String {
     rows.iter()
         .filter_map(|row| {
             let content = js_trim(&row.content);
             let text = if content.is_empty() { js_trim(&row.replay) } else { content };
-            (!text.is_empty() && text != ".").then(|| text.to_owned())
+            (!text.is_empty() && !mixdog_protocol::message_class::is_context_ack_text(text)).then(|| text.to_owned())
         })
         .collect::<Vec<_>>()
         .join("\n\n")

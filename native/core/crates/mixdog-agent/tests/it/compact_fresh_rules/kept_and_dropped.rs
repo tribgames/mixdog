@@ -12,7 +12,7 @@ async fn a_rebuild_with_a_handoff_keeps_the_rules_then_the_summary_then_the_curr
     assert_eq!(texts(out)[0], "system rules", "the protected prefix leads");
     assert_eq!(out[1].source, Some(Source::CompactSummary));
     assert_eq!(out[2].source, Some(Source::ContextAck), "a stable acknowledgement closes the injected context turn");
-    assert_eq!(out[2].text(), ".");
+    assert_eq!(out[2].text(), mixdog_protocol::message_class::CONTEXT_ACK);
     let summary = out[1].text();
     assert!(summary.starts_with(SUMMARY_PREFIX), "{summary}");
     assert!(summary.contains("messages=7 ") && summary.contains("roles=user:3, assistant:3, tool:1"), "it names what it replaced: {summary}");

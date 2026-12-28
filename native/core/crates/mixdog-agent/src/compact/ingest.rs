@@ -8,6 +8,7 @@ use mixdog_core_api::domain::provider::Role;
 use mixdog_js::JsRegex;
 use mixdog_js::js_trim;
 use mixdog_js::js_trim_start;
+use mixdog_protocol::message_class::is_context_ack_text;
 
 use crate::project::ACTIVE_TURN_CONTINUATION_ANCHOR;
 use crate::project::SUMMARY_PREFIX_ANCHOR;
@@ -49,12 +50,12 @@ fn excluded_user_text(view: &IngestView<'_>) -> bool {
 }
 
 /// Whether the memory-ingest projection drops this row: synthetic rows
-/// (reference files, summaries, runtime nudges, notifications) and the bare
-/// `.` acknowledgement.
+/// (reference files, summaries, runtime nudges, notifications) and the
+/// acknowledgement of an injected context.
 pub fn should_exclude_ingest_message(view: &IngestView<'_>) -> bool {
     match view.role {
         Role::User => excluded_user_text(view),
-        Role::Assistant => js_trim(view.first_text) == "." && !view.has_tool_calls,
+        Role::Assistant => is_context_ack_text(view.first_text) && !view.has_tool_calls,
         _ => false,
     }
 }

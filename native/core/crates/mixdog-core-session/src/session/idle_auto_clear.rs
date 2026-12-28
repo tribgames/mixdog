@@ -135,7 +135,7 @@ fn part_text(part: &Value) -> String {
     }
 }
 
-/// `hasModelVisibleConversation(session)`: some message the model sees, not a system reminder or a bare `.` turn.
+/// `hasModelVisibleConversation(session)`: some message the model sees, not a system reminder or the runtime's own answer to it.
 fn has_model_visible_conversation(messages: &[Value], text_of_part: &dyn Fn(&Value) -> Option<String>) -> bool {
     messages.iter().any(|message| {
         let role = message.get("role").and_then(Value::as_str).unwrap_or_default();
@@ -147,7 +147,7 @@ fn has_model_visible_conversation(messages: &[Value], text_of_part: &dyn Fn(&Val
         if role == "user" && text.starts_with("<system-reminder>") {
             return false;
         }
-        if role == "assistant" && text == "." && !message.get("toolCalls").is_some_and(Value::is_array) {
+        if role == "assistant" && mixdog_protocol::message_class::is_context_ack_text(text) && !message.get("toolCalls").is_some_and(Value::is_array) {
             return false;
         }
         !text.is_empty() || role == "assistant" || role == "tool"

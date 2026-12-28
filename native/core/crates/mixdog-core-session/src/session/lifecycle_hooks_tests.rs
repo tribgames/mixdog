@@ -99,7 +99,7 @@ async fn a_started_thread_fires_session_start_and_keeps_its_context_ahead_of_the
                 json!({ "role": "user", "content": "<system-reminder>\n# SessionStart Hook Context\nuse the staging database\n\nbe brief\n</system-reminder>" }),
                 false
             ),
-            (json!({ "role": "assistant", "content": ".", "meta": { "source": "context-ack" } }), false),
+            (json!({ "role": "assistant", "content": mixdog_protocol::message_class::CONTEXT_ACK, "meta": { "source": "context-ack" } }), false),
         ]
     );
     turn(&handle, "hello", "op-1").await;

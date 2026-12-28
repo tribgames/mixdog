@@ -103,8 +103,8 @@ pub fn apply_brief_cap(text: &str) -> String {
 }
 
 /// Assistant text a stopped child produced during this run (`partialHandoffTextFromSession`):
-/// each row's own text, else the visible text of its provider replay, trimmed, a lone `.` and
-/// blanks dropped, joined by a blank line.
+/// each row's own text, else the visible text of its provider replay, trimmed, the runtime's own
+/// answers to a context and blanks dropped, joined by a blank line.
 pub fn partial_handoff_text(rows: &[AssistantText]) -> Option<String> {
     let parts: Vec<&str> = rows
         .iter()
@@ -112,7 +112,7 @@ pub fn partial_handoff_text(rows: &[AssistantText]) -> Option<String> {
             let own = mixdog_js::js_trim(&row.content);
             if own.is_empty() { mixdog_js::js_trim(&row.replay) } else { own }
         })
-        .filter(|text| !text.is_empty() && *text != ".")
+        .filter(|text| !text.is_empty() && !mixdog_protocol::message_class::is_context_ack_text(text))
         .collect();
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }

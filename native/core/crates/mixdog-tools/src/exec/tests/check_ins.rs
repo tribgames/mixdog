@@ -183,8 +183,9 @@ async fn a_silent_background_shell_gets_check_ins_that_back_off_and_reset() {
     );
     assert!(text.contains("cancel it (task cancel)") && text.contains("after another 20 minutes") && !text.contains("Other background shells"), "{text}");
     assert!(
-        text.contains("If it is making progress or is meant to keep running (a server, a watcher), leave it and end the turn without writing to the user.")
-            && !text.contains("processes are active")
+        text.contains(
+            "If it is making progress or is meant to keep running (a server, a watcher), leave it and end the turn with no text at all, an empty reply."
+        ) && !text.contains("processes are active")
             && text.contains("first send that result (session tool, action \"report\"), because nothing reaches it while this command runs."),
         "{text}"
     );

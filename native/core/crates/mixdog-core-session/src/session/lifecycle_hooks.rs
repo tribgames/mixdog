@@ -67,7 +67,7 @@ pub fn session_start_rows(context: &[String]) -> Option<Vec<Value>> {
     }
     Some(vec![
         json!({ "role": "user", "content": format!("<system-reminder>\n# SessionStart Hook Context\n{context}\n</system-reminder>") }),
-        json!({ "role": "assistant", "content": ".", "meta": { "source": "context-ack" } }),
+        json!({ "role": "assistant", "content": mixdog_protocol::message_class::CONTEXT_ACK, "meta": { "source": "context-ack" } }),
     ])
 }
 

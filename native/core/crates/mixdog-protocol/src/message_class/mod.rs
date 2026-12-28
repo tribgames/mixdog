@@ -45,6 +45,15 @@ use user_text::tool_result_text;
 static COMPLETION_ERROR_LABEL: LazyLock<JsRegex> = LazyLock::new(|| re(r"^(failed|error|timeout|killed|cancelled)$", "i"));
 static SYNTHETIC_ERROR_LABEL: LazyLock<JsRegex> = LazyLock::new(|| re(r"^(failed|error|killed|cancelled)$", "i"));
 
+/// What stands as the assistant's own message where the runtime closes a turn nobody answers, such as an injected context. It
+/// says what it is: a bare mark reads as the way to end a turn with nothing to say, and models take it up.
+pub const CONTEXT_ACK: &str = "[Context received]";
+
+/// Whether `text` is [`CONTEXT_ACK`], or the `.` that conversations from before 1.5.10 hold.
+pub fn is_context_ack_text(text: &str) -> bool {
+    matches!(js_trim(text), CONTEXT_ACK | ".")
+}
+
 /// What Node's restore shows for one user-role message.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shown {

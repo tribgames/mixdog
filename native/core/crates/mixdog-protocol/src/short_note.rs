@@ -204,7 +204,7 @@ fn check_in(note: &Envelope) -> Option<String> {
         .unwrap_or_default();
     if let Some((_, prompt)) = note.result.split_once("\n\nPrompt: ").filter(|(before, _)| before.contains(" It appears to wait for an answer: ")) {
         let body = format!(
-            "Check-in, not its end. It appears to wait for an answer at this prompt, and nobody can type into it: cancel it, then run it again with the answer given up front (a flag, an argument, piped input). Needs no answer: leave it and end the turn without writing to the user.\nPrompt: {}",
+            "Check-in, not its end. It appears to wait for an answer at this prompt, and nobody can type into it: cancel it, then run it again with the answer given up front (a flag, an argument, piped input). Needs no answer: leave it and end the turn with no text at all, an empty reply.\nPrompt: {}",
             prompt.trim_end()
         );
         return Some(element("task", &attributes.concat(), &body));
@@ -216,7 +216,7 @@ fn check_in(note: &Envelope) -> Option<String> {
         ""
     };
     let mut body = format!(
-        "Check-in, not its end.{working}{left} Read its output and look at its processes. Stuck: cancel it and do the work another way. Progressing, or meant to keep running (a server, a watcher): leave it and end the turn without writing to the user. If another session waits for its result, send that first (session tool, action \"report\").{next}"
+        "Check-in, not its end.{working}{left} Read its output and look at its processes. Stuck: cancel it and do the work another way. Progressing, or meant to keep running (a server, a watcher): leave it and end the turn with no text at all, an empty reply. If another session waits for its result, send that first (session tool, action \"report\").{next}"
     );
     if let Some((_, others)) = note.result.split_once("Other background shells without output:\n") {
         body.push_str(&format!("\nAlso silent:\n{}", short_rows(others)));
