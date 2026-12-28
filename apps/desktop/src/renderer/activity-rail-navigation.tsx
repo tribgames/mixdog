@@ -37,7 +37,8 @@ import { phoneSafeInsets } from './anchored-panel';
 import { t } from './i18n';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import { ScmContextMenu, type ScmContextMenuItem } from './ScmContextMenu';
-import { standsInSidePanel, useSideViewArrangement } from './side-view-title';
+import { isSideViewAttached } from './side-view-groups';
+import { standsWithAnother, useSideViewArrangement } from './side-view-title';
 import type { useActivityRailLayout } from './use-activity-rail-layout';
 import { useRailDrag } from './use-activity-rail-drag';
 import type { WorkbenchSideViewId } from './workbench-side-view-model';
@@ -92,7 +93,7 @@ export function ActivityRailNavigation({
   room: number;
   /** Everything offered here, in the order More lists it. */
   destinations: readonly RailItem[];
-  /** Those on the rail: neither hidden nor in the side panel. */
+  /** Those on the rail: neither hidden, nor in the side panel, nor under another view. */
   items: RailItems;
   layout: ReturnType<typeof useActivityRailLayout>;
   usageHeight: number;
@@ -123,11 +124,11 @@ export function ActivityRailNavigation({
     if (document.activeElement === document.body) (buttonOf(id) ?? moreRef.current)?.focus({ preventScroll: true });
   });
 
-  /** An item put on the rail leaves the side panel. */
+  /** An item put on the rail leaves the side panel, or the view it stands under. */
   const change = (next: ActivityRailLayout, id: ActivityRailItemId) => {
     const view = byId.get(id)?.view;
-    const returns = standsInSidePanel(arrangement, view);
-    const offered = destinations.filter((item) => item.id === id || !standsInSidePanel(arrangement, item.view));
+    const returns = standsWithAnother(arrangement, view);
+    const offered = destinations.filter((item) => item.id === id || !standsWithAnother(arrangement, item.view));
     const place = railPlaceOf(railItems(next, new Set(offered.map((item) => item.id))), id);
     const words = { name: nameOf(id), index: (place?.index ?? 0) + 1 };
     let said = t('{{name}}, hidden', words);
@@ -292,9 +293,10 @@ export function ActivityRailNavigation({
     RAIL_CELL;
   // A phone's rail scrolls as a whole.
   const short = !phone && taken > room ? '' : undefined;
-  // More is lit for what the left shows with no icon here, not for what the side panel shows.
+  // More is lit for what the left shows with no icon here, not for what the side panel shows or what stands under another.
   const activeInMenu = destinations.some(
-    ({ id, active, view }) => active && !railPlaceOf(items, id) && !(view && arrangement?.layout.panel?.includes(view))
+    ({ id, active, view }) =>
+      active && !railPlaceOf(items, id) && !(view && arrangement && isSideViewAttached(arrangement.layout, view))
   );
 
   const menuItem = (item: RailItem): ScmContextMenuItem => {

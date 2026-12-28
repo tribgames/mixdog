@@ -56,9 +56,11 @@ export function useSideViewArrangement(): SideViewArrangement | null {
   return useContext(ArrangementContext);
 }
 
-/** Whether `view` was moved to the side panel, on screen or not: the activity rail has no icon of it then. */
-export function standsInSidePanel(arrangement: SideViewArrangement | null, view?: WorkbenchSideViewId): boolean {
-  return view !== undefined && arrangement?.sideOf(view) === 'panel';
+/** Whether `view` was moved to the side panel or under another view of the left, on screen or not: the activity rail has
+ *  no icon of it then. */
+export function standsWithAnother(arrangement: SideViewArrangement | null, view?: WorkbenchSideViewId): boolean {
+  if (view === undefined || !arrangement) return false;
+  return arrangement.sideOf(view) === 'panel' || isSideViewAttached(arrangement.layout, view);
 }
 
 /** A dock's own menu entry that moves its view `id` to the side panel; none where that cannot be. */

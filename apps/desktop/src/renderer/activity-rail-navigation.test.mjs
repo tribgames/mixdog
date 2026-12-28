@@ -306,7 +306,7 @@ async function mountArranged(t) {
         settingsOpen: false,
         onOpenSettings() {},
         navigationItems: railSideViews(layout).map((id) => ({ id, label: id, icon: () => null })),
-        activeNavigationIds: ['sessions', ...shownViews],
+        activeNavigationIds: [...layout.left.find((group) => group.includes('sessions')), ...shownViews],
         onSelectNavigation: (id) => app.selected.push(id),
         onShowAttachedUsage: () => Boolean(app.selected.push('usage')),
       }),
@@ -355,7 +355,7 @@ async function mountArranged(t) {
   };
 }
 
-test('a view and the usage list dropped in the side panel leave the rail for More, and come back to their places', async (t) => {
+test('a view and the usage list dropped in the side panel, or put under another view, leave the rail for More, and come back to their places', async (t) => {
   const { app, button, more, row, pinned, rail, click, run, fireAt, dragToPanel } = await mountArranged(t);
   const first = [UPPER, ['usage', 'settings']];
   assert.deepEqual(rail(), first);
@@ -406,8 +406,13 @@ test('a view and the usage list dropped in the side panel leave the rail for Mor
   assert.deepEqual(rail(), first);
   assert.equal(window.localStorage.getItem(LAYOUT_KEY), stored, 'the layout the phone shares is not written');
 
-  await run(() => app.arrangement.place('usage', { host: 'left', target: 'sessions', placement: 'after' }));
-  assert.deepEqual([app.workbench.layout.left[0], rail()], [['sessions', 'usage'], first]);
+  for (const id of ['usage', 'agents'])
+    await run(() => app.arrangement.place(id, { host: 'left', target: 'sessions', placement: 'after' }));
+  assert.deepEqual([app.workbench.layout.left[0], rail()], [['sessions', 'agents', 'usage'], without]);
+  assert.equal(more().hasAttribute('aria-current'), false, 'the icon of the view over them is lit, not More');
+  await click(document.querySelector('[data-pin-id="agents"]'));
+  await run(() => app.arrangement.takeOut('usage'));
+  assert.deepEqual([app.workbench.layout.left[0], rail()], [['sessions'], first]);
 });
 
 test('under a host that stores the pins alone only its items move, within the upper section', async (t) => {

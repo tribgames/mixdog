@@ -26,7 +26,7 @@ import { ActivityRailNavigation, type RailItem } from './activity-rail-navigatio
 import { RAIL_CELL, railItems } from './activity-rail-places';
 import { openSharedStats } from './shared-stats-window';
 import { useSideUsageSlot } from './side-usage-slot';
-import { SideViewScope, standsInSidePanel, useSideViewArrangement, useSideViewMenu } from './side-view-title';
+import { SideViewScope, standsWithAnother, useSideViewArrangement, useSideViewMenu } from './side-view-title';
 import { useStatsEntry } from './stats/use-stats-entry';
 import { useActivityRailLayout } from './use-activity-rail-layout';
 import { RemotePcSwitcher, remotePcSurface } from './RemotePcSwitcher';
@@ -386,7 +386,7 @@ export const ActivityRail = memo(function ActivityRail({
   const onRail = railItems(
     railLayout.layout,
     new Set<string>([
-      ...views.filter((id) => !standsInSidePanel(arrangement, id)),
+      ...views.filter((id) => !standsWithAnother(arrangement, id)),
       ...(statsOffered ? ['statistics'] : []),
       ...(settingsOffered ? ['settings'] : []),
     ])
