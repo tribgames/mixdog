@@ -88,6 +88,9 @@ test('the entry route names the desktop to ask, by path or by relay cookie', asy
   // The route is a label, not a credential — but a malformed one is refused.
   assert.equal(readRemoteDeviceId('/', 'mixdog_device=../secrets'), '');
   assert.equal(readRemoteDeviceId('/', ''), '');
+  // Once the relay set its `__Host-` cookies the plain ones may be of a sibling host: they are not read at all.
+  assert.equal(readRemoteDeviceId('/', 'mixdog_device=evil0000; __Host-mixdog_device=abc123de'), 'abc123de');
+  assert.equal(readRemoteDeviceId('/', '__Host-mixdog_v=1; mixdog_device=evil0000'), '');
 
   const cells = new Map([
     [REMOTE_PAIRING_STORAGE_KEYS.token, 'b'.repeat(64)],

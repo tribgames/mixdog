@@ -2,6 +2,7 @@ import { ExternalLink, KeyRound, Link2, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -29,6 +30,9 @@ import { BROWSER_TYPING_LOST, browserInputNotice } from '../shared/browser-input
 import { normalizeAddressInput } from './browser-address';
 import { onBrowserImportRequested, onBrowserPageAddressTaken } from './browser-page-request';
 import { isLoopbackWebUrl } from './remote-external-link';
+import { backWithinLayer, followHistoryBack } from './mobile-back';
+import { RemoteWebPage, WebPageNotice } from './RemoteWebPage';
+import { useRemoteWebPage, useRemoteWebPageTabs } from './use-remote-web-page';
 import { createRemoteBrowserInputQueue } from './remote-browser-input';
 import { createRemoteBrowserInputClient, type RemoteInputFrame } from './remote-browser-input-client';
 import { createPhoneTouchController, createRemoteTouchController } from './remote-browser-touch';
@@ -367,7 +371,14 @@ function useRemoteDockTabs({
       }
     };
   }
-  return { ...remoteTabs, closeDockTab, addressNewTab, createStripTab };
+  /** Opens `url` beside the page that is shown; false where the host has no tabs of a kind. */
+  const openBeside = (url: string, navigate: (url: string) => void): boolean => {
+    if (tabsSupported) void remoteTabs.openTab(url);
+    else if (sessionTabsSupported) void createSessionTab().then((made) => made && navigate(url));
+    else return false;
+    return true;
+  };
+  return { ...remoteTabs, closeDockTab, addressNewTab, createStripTab, openBeside };
 }
 
 type MoreActionOptions = {
@@ -380,6 +391,8 @@ type MoreActionOptions = {
   /** A host that locks the page geometry: fit it to this screen, or back to
    *  its own size, only on this explicit choice. */
   fitPage: { fitted: boolean; toggle(): void } | null;
+  /** The way from the picture to a page the phone draws itself, where there is one. */
+  toPage: (() => void) | null;
 };
 
 /** Stored logins for the page, refreshed whenever a page finishes loading,
@@ -408,7 +421,12 @@ function useRemoteMoreActions({
   });
 }
 
-/** The ⋯ menu: stored-credential fills first, then the surface's extras. */
+/** The ⋯ menu's switch between the PC's browser and a page the phone draws itself. */
+function pcBrowserAction(checked: boolean, onSelect: () => void): DockAction {
+  return { id: 'pc-browser', label: t('View in PC browser'), checked, checkbox: true, onSelect };
+}
+
+/** The ⋯ menu: the page's switch, stored-credential fills, then the surface's extras. */
 function remoteBrowserMoreActions({
   api,
   credentials: { credentialBusy, credentialStatus, credentialSuggestions, fillStoredCredential },
@@ -418,6 +436,7 @@ function remoteBrowserMoreActions({
   externalUrl,
   openImport,
   fitPage,
+  toPage,
 }: MoreActionOptions & {
   credentials: Pick<
     ReturnType<typeof useBrowserCredentials>,
@@ -427,7 +446,7 @@ function remoteBrowserMoreActions({
   let credentialLabel = t('Fill with stored credentials');
   if (credentialStatus === 'success') credentialLabel = t('Filled stored credentials');
   else if (credentialStatus === 'error') credentialLabel = t('Could not fill stored credentials');
-  const moreActions: DockAction[] = credentialSuggestions.map((credential) => ({
+  const credentialActions: DockAction[] = credentialSuggestions.map((credential) => ({
     id: `credential-${credential.id}`,
     label:
       credentialSuggestions.length === 1
@@ -437,13 +456,14 @@ function remoteBrowserMoreActions({
     disabled: credentialBusy,
     onSelect: () => fillStoredCredential(credential.id),
   }));
+  const moreActions = [...(toPage ? [pcBrowserAction(true, toPage)] : []), ...credentialActions];
   if (fitPage) {
     moreActions.push({
       id: 'fit-page',
       label: t('Fit page to screen'),
       checked: fitPage.fitted,
       checkbox: true,
-      separatorBefore: moreActions.length > 0,
+      separatorBefore: credentialActions.length > 0,
       onSelect: fitPage.toggle,
     });
   }
@@ -563,6 +583,14 @@ export default function RemoteBrowserPane({
   // The page this client streams: its own tab until another is selected.
   const [streamId, setStreamId] = useState(sessionId);
   const ownerSessionId = streamId;
+  // The phone sheet takes the PC browser dock's structure (header row with the
+  // tab strip, ⋯ and close); every other surface keeps the pane as it was.
+  const phone = useMobileRemoteSurface();
+  const webPage = useRemoteWebPage({ phone, active, sessionId, ownerSessionId });
+  const { view: pageView, controller: pageController, picture, streaming } = webPage;
+  useEffect(() => {
+    if (!picture) followHistoryBack();
+  }, [picture]);
   const addressFocused = useRef(false);
   const addressRef = useRef<HTMLInputElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -582,9 +610,6 @@ export default function RemoteBrowserPane({
   const [addressHasFocus, setAddressHasFocus] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const narrow = useNarrowToolbar();
-  // The phone sheet takes the PC browser dock's structure (header row with the
-  // tab strip, ⋯ and close); every other surface keeps the pane as it was.
-  const phone = useMobileRemoteSurface();
   // The picture input maps through and zoom transforms: the WebRTC video
   // while it is shown, else the frame image; and the geometry that goes with it.
   const webrtcRef = useRef<ReturnType<typeof useRemoteWebrtc> | null>(null);
@@ -673,7 +698,7 @@ export default function RemoteBrowserPane({
     gestureRef,
     routeRef,
     api,
-    active,
+    active: streaming,
     ownerSessionId,
     setActionFailure,
     frameRef: inputFrameRef,
@@ -687,7 +712,7 @@ export default function RemoteBrowserPane({
   });
   const webrtc = useRemoteWebrtc({
     api,
-    active,
+    active: streaming,
     sessionId: ownerSessionId,
     queue: inputQueue,
     frameRef,
@@ -728,7 +753,7 @@ export default function RemoteBrowserPane({
     onFrame: webrtc.relayFrame,
     onPresented: webrtc.relayPresented,
     api,
-    active,
+    active: streaming,
     ownerSessionId,
     fitOnOpen: phone,
     contentRef,
@@ -769,7 +794,13 @@ export default function RemoteBrowserPane({
   const paneRef = useRef<HTMLDivElement | null>(null);
   const pageBack = useRef((): boolean => false);
   pageBack.current = () => {
-    if (!phone || !active || failure || !frame?.canGoBack || frame.dialog) return false;
+    if (!phone || !active) return false;
+    if (!picture) {
+      if (!pageView.canGoBack || !backWithinLayer()) return false;
+      pageController.go('back');
+      return true;
+    }
+    if (failure || !frame?.canGoBack || frame.dialog) return false;
     void control({ type: 'back' });
     return true;
   };
@@ -792,11 +823,6 @@ export default function RemoteBrowserPane({
     },
     [control]
   );
-  const go = (raw: string) => {
-    setHistorySuggestions([]);
-    if (newTab) void openTab(raw);
-    else navigate(raw);
-  };
 
   useRerenderOnRemoteConnectionReady();
   const {
@@ -810,6 +836,7 @@ export default function RemoteBrowserPane({
     closeDockTab,
     addressNewTab,
     createStripTab,
+    openBeside,
   } = useRemoteDockTabs({
     api,
     active,
@@ -823,14 +850,60 @@ export default function RemoteBrowserPane({
     closeDock,
     borrowed: Boolean(onDockClose),
   });
+  const page = useRemoteWebPageTabs({
+    page: webPage,
+    phone,
+    active,
+    sessionId,
+    ownerSessionId,
+    pcTabs: stripTabs,
+    streamId,
+    pictureFrame: frame,
+    selectPcTab: selectTab,
+    openOnPc: (url, inNewTab) => {
+      if (!(inNewTab && openBeside(url, navigate))) navigate(url);
+    },
+  });
+  /** An address the person gave: a page of the PC the phone can draw, else the PC's browser. */
+  const openAddress = (raw: string, inNewTab: boolean, open = page.open) => {
+    const url = normalizeAddressInput(raw);
+    if (!url) return;
+    if (pageView.notice) pageController.dismiss('notice');
+    if (open(url, inNewTab && tabsSupported)) setNewTab(false);
+    else if (inNewTab && tabsSupported) {
+      page.setAside();
+      void openTab(url);
+    } else if (picture) {
+      page.seenOnPc();
+      navigate(url);
+    } else pageController.leave({ handoff: url });
+  };
+  const go = (raw: string) => {
+    setHistorySuggestions([]);
+    openAddress(raw, newTab);
+  };
+  useEffect(() => {
+    if (!picture && !addressHasFocus) setAddress(pageView.url);
+  }, [picture, addressHasFocus, pageView.url]);
 
   // A chat link or page card asks this session's pane for an address; the
   // host page loads it (the tap usually reveals the pane in the same press).
   const takeAddress = useRef((_request: { url: string; newTab: boolean }) => {});
   takeAddress.current = ({ url, newTab: inNewTab }) => {
-    if (inNewTab && tabsSupported) void openTab(url);
-    else navigate(url);
+    openAddress(url, inNewTab, page.openLink);
   };
+  // A page the phone draws itself starts at the tap, before the panel is open: what it last showed is not seen first.
+  const takesNow = useRef(webPage.opens);
+  takesNow.current = webPage.opens;
+  useLayoutEffect(
+    () =>
+      onBrowserPageAddressTaken(
+        sessionId,
+        (request) => takeAddress.current(request),
+        ({ url, agent }) => (active || !agent) && takesNow.current(url)
+      ),
+    [active, sessionId]
+  );
   useEffect(() => {
     if (!active) return undefined;
     return onBrowserPageAddressTaken(sessionId, (request) => takeAddress.current(request));
@@ -847,7 +920,8 @@ export default function RemoteBrowserPane({
   const { historySuggestions, setHistorySuggestions } = useHistorySuggestions(api, address, addressHasFocus);
   // A loopback page is the PC's own and already shown here; this device's
   // browser would reach itself, so it has no "system browser" to go to.
-  const externalUrl = frame?.url && frame.url !== 'about:blank' && !isLoopbackWebUrl(frame.url) ? frame.url : '';
+  const externalUrl =
+    picture && frame?.url && frame.url !== 'about:blank' && !isLoopbackWebUrl(frame.url) ? frame.url : '';
   // The phone docks the typing bar under the page, always shown, in the
   // chat composer's look with a send button; the soft keyboard lowers with the
   // system back / keyboard dismiss. Elsewhere the toolbar button toggles it.
@@ -858,7 +932,7 @@ export default function RemoteBrowserPane({
       secretFieldRef={secretFieldRef}
       documentId={documentId}
       field={frame?.focusedField}
-      active={active}
+      active={streaming}
       open={phone || keyboardOpen}
       phone={phone}
       onClose={() => setKeyboardOpen(false)}
@@ -870,7 +944,7 @@ export default function RemoteBrowserPane({
   // After the line has taken over the field (its layout effect).
   const fieldPending = frame?.focusedField?.pending === true;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the page having told its field is a trigger; the client reads the field itself.
-  useEffect(() => settle(active ? documentId : ''), [settle, active, documentId, fieldPending]);
+  useEffect(() => settle(streaming ? documentId : ''), [settle, streaming, documentId, fieldPending]);
   const signIn = useSyncExternalStore(onBrowserTakeoverChange, () =>
     browserTakeoverRequest(ownerSessionId, documentId, frame?.tabs)
   );
@@ -878,10 +952,10 @@ export default function RemoteBrowserPane({
   // page whose provider refused the sign-in: its card offers what else there is.
   const takeover = useLoginTakeover(ownerSessionId, signIn?.id ?? '', signIn !== null);
   const signInOpen = takeover !== null && !takeover.refusedProvider;
-  const moreActions = useRemoteMoreActions({
+  const pictureActions = useRemoteMoreActions({
     api,
     ownerSessionId,
-    active,
+    active: streaming,
     frame,
     phone,
     narrow,
@@ -889,7 +963,23 @@ export default function RemoteBrowserPane({
     externalUrl,
     openImport: () => setImportOpen(true),
     fitPage,
+    toPage: page.switchable ? page.toPage : null,
   });
+  const moreActions = picture ? pictureActions : [pcBrowserAction(false, page.toPicture)];
+  const pageControl = async ({ type }: DesktopRemoteBrowserControl) => {
+    if (pageView.view === 'off') pageController.retry();
+    else if (type === 'back' || type === 'forward' || type === 'reload' || type === 'stop') pageController.go(type);
+  };
+  const closeStripTab = async (id: string) => {
+    if (!page.closeTab(id)) await closeDockTab(id);
+    else if (!stripTabs.length) closeDock();
+  };
+  const createTab =
+    createStripTab &&
+    (async () => {
+      if (!tabsSupported) page.setAside();
+      await createStripTab();
+    });
 
   return (
     <div ref={paneRef} className="browser-pane browser-remote-pane" data-surface-active={active ? 'true' : 'false'}>
@@ -898,16 +988,20 @@ export default function RemoteBrowserPane({
           streamId={streamId}
           frame={frame}
           externalUrl={externalUrl}
-          stripTabs={stripTabs}
+          stripTabs={page.stripTabs}
           moreActions={moreActions}
-          selectTab={selectTab}
-          closeDockTab={closeDockTab}
-          createStripTab={createStripTab}
+          selectTab={page.selectTab}
+          closeDockTab={closeStripTab}
+          createStripTab={createTab}
           closeDock={closeDock}
         />
       )}
       <div className="browser-pane-toolbar">
-        <RemoteNavButtons frame={frame} iconSize={phone ? 15 : 16} control={control} />
+        <RemoteNavButtons
+          frame={picture ? frame : pageView}
+          iconSize={phone ? 15 : 16}
+          control={picture ? control : pageControl}
+        />
         <RemoteAddressForm
           addressRef={addressRef}
           addressFocused={addressFocused}
@@ -972,12 +1066,17 @@ export default function RemoteBrowserPane({
           videoRef={webrtc.videoRef}
           showsVideo={webrtc.showsVideo && !awaitingFit}
           covered={awaitingFit}
+          behind={!picture}
           finishComposition={finishComposition}
         />
+        {!picture && <RemoteWebPage view={pageView} controller={pageController} onPicture={page.toPicture} />}
+        {picture && pageView.notice && !actionFailure && (
+          <WebPageNotice onDismiss={() => pageController.dismiss('notice')} />
+        )}
         {/* Every touch on the page drives the PC page, so the phone's
             swipe that pushes this sheet away starts on its own edge strip. */}
         {phone && <div className="browser-remote-swipe-grip" data-edge-swipe-grip="" aria-hidden="true" />}
-        {frame?.list && active && !awaitingFit && (
+        {frame?.list && streaming && !awaitingFit && (
           <BrowserPageList
             key={`${frame.documentId}:${frame.list.id}`}
             list={frame.list}
@@ -990,7 +1089,7 @@ export default function RemoteBrowserPane({
             }
           />
         )}
-        {frame?.dialog && (
+        {picture && frame?.dialog && (
           <BrowserPagePrompts
             key={`${frame.documentId}:${frame.dialog.id}`}
             frame={frame}
@@ -1001,8 +1100,8 @@ export default function RemoteBrowserPane({
           />
         )}
       </div>
-      {signIn && signInOpen && <RemoteTakeoverRow key={signIn.id} request={signIn} />}
-      {phone && keyboardBar}
+      {picture && signIn && signInOpen && <RemoteTakeoverRow key={signIn.id} request={signIn} />}
+      {phone && picture && keyboardBar}
     </div>
   );
 }

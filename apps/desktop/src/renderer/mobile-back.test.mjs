@@ -12,7 +12,9 @@ globalThis.document = dom.window.document;
 globalThis.history = dom.window.history;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const { __resetMobileBackForTest, registerMobileBack } = await import('./mobile-back.ts');
+const { __resetMobileBackForTest, backWithinLayer, followHistoryBack, registerMobileBack } = await import(
+  './mobile-back.ts'
+);
 
 /** jsdom traverses history on its own event loop, so a fixed tick is not a
  *  synchronisation point: wait for the popstate the traversal actually
@@ -357,4 +359,46 @@ test('2 layers -> Back x2 -> Forward x2 stays on /app without calling history.ba
   // Subsequent Back steps past both disarmed sentinels and /app directly onto /previous.
   await waitForPath('/previous', () => dom.window.history.back());
   assert.equal(dom.window.location.pathname, '/previous');
+});
+
+test('a page that shows a frame of another site takes its layers from the watcher to history', async () => {
+  const { watchers, live, uninstall } = installCloseWatcher();
+  try {
+    let closed = 0;
+    const release = registerMobileBack(() => {
+      closed += 1;
+    }, 'shell');
+    assert.equal(live().length, 1);
+    followHistoryBack();
+    assert.equal(live().length, 0);
+    assert.equal(dom.window.history.state?.mixdogBack, 1);
+    await afterPopState(() => dom.window.history.back());
+    assert.equal(closed, 1);
+    release();
+    registerMobileBack(() => {}, 'overlay')();
+    assert.equal(watchers.length, 1, 'later layers too');
+  } finally {
+    uninstall();
+  }
+});
+
+test('a layer whose content went back in history itself stays where Back came to', async () => {
+  const within = [];
+  const release = registerMobileBack(() => {
+    within.push(backWithinLayer());
+    return false;
+  }, 'shell');
+  // A child layer over it, closed by its own button: its entry stays above the panel's.
+  registerMobileBack(() => {}, 'overlay')();
+  const { length } = dom.window.history;
+  const token = dom.window.history.state.mixdogBackToken;
+  assert.equal(await quietWindow(() => dom.window.history.back()), 1, 'no step forward again');
+  assert.deepEqual(within, [true]);
+  assert.notEqual(dom.window.history.state.mixdogBackToken, token);
+  assert.equal(dom.window.history.state.mixdogBack, 1, 'and it is armed there');
+  assert.equal(dom.window.history.length, length);
+  // From the panel's own entry there is nothing to go back to.
+  await afterPopState(() => dom.window.history.back());
+  assert.deepEqual(within, [true, false]);
+  release();
 });

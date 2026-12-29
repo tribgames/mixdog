@@ -4,6 +4,7 @@ import { clearStoredRemotePairing, durableRevokedKey, remotePairingKeys } from '
 import { readSavedPcs, removeSavedPc } from './remote-saved-pcs';
 import { clearControllerKey } from './remote-screen-controller-key';
 import { clearStoredView } from './remote-stored-view-vault';
+import { clearWebPageHost } from './remote-web-page-frames';
 
 /** The app's cookie plugin; only iOS gives a relay page one. */
 type CookiePlugin = { deleteCookie(cookie: { url: string; key: string }): Promise<unknown> };
@@ -22,6 +23,7 @@ function clearPc(deviceId: string): void {
   void clearDurablePairing(keys.token).catch(() => undefined);
   void clearControllerKey(keys.token).catch(() => undefined);
   void clearStoredView(keys.token, deviceId.toLowerCase());
+  void clearWebPageHost().catch(() => undefined);
   removeSavedPc(deviceId);
 }
 

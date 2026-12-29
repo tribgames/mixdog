@@ -892,6 +892,8 @@ export const REMOTE_TRANSPORT_MEDIA_TAG = 0x03;
  *  carries, and it is bounded as that text. Whole or in parts, deflated only
  *  when its bytes shrink. */
 export const REMOTE_TRANSPORT_ATTACHED_TAG = 0x04;
+/** First byte of a data record of a PC page shown on the phone (docs/remote-web-page.md §3, remote-web-page.ts). */
+export const REMOTE_TRANSPORT_WEB_PAGE_TAG = 0x05;
 const PART_HEADER_BYTES = 1 + 4 + 4;
 const MAX_ATTACHMENT_PATH_BYTES = 64;
 const ATTACHMENT_NAME = /^[A-Za-z0-9_]+$/u;

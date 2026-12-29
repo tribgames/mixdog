@@ -1,0 +1,102 @@
+/* A page of the PC's localhost, drawn by the phone (RemoteWebPage.tsx). It covers the picture's place, which keeps its size. The panel's own
+   sheet comes after this one: what it says of the same element is overruled by both class names. */
+.browser-pane-content.remote-web-page {
+  position: absolute;
+  inset: 0;
+  background: var(--mx-workspace-sheet);
+}
+
+.remote-web-page-slot,
+.remote-web-page-place {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* White, as a browser paints behind a page that says no colour of its own. */
+.remote-web-page-frame {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+
+/* Until the first content is on screen only the cover is seen, never the white behind the page. */
+.remote-web-page[data-view="starting"] .remote-web-page-frame {
+  background: none;
+}
+
+.remote-web-page-slow {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-ui);
+}
+
+.remote-web-page-way {
+  position: relative;
+  height: 36px;
+  margin-top: 2px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  background: var(--mx-action-bg);
+  color: var(--mx-text);
+  font-size: var(--mx-font-ui);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+/* The touch target of the phone's rows, around the button's own height. */
+.remote-web-page-way::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
+}
+
+.remote-web-page-way:hover {
+  background: var(--mx-pressed);
+}
+
+.browser-remote-status.remote-web-page-line {
+  z-index: 2;
+}
+
+.remote-web-page-line:not(.remote-web-page[data-view="lost"] > *) {
+  border-color: var(--mx-border);
+}
+
+.remote-web-page-line > .error-notice {
+  flex: 1;
+}
+
+.remote-web-page-line .error-notice-summary {
+  align-items: center;
+}
+
+.remote-web-page-line .error-notice-summary > svg {
+  margin-top: 0;
+}
+
+.remote-web-page-line .error-notice-copy > span {
+  white-space: normal;
+}
+
+.remote-web-page-line .error-notice-actions button {
+  height: auto;
+  min-height: 36px;
+  padding: 0 10px;
+  background: var(--mx-action-bg);
+  color: var(--mx-text);
+}
+
+.remote-web-page-line .error-notice-dismiss {
+  width: 36px;
+  height: 28px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0;
+  justify-content: center;
+  background: transparent;
+  color: var(--mx-text-muted);
+}

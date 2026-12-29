@@ -24,6 +24,7 @@ import { createRemotePairingScreen } from './remote-pairing-screen';
 import { clearControllerKey, ensureControllerKey } from './remote-screen-controller-key';
 import { REMOTE_CONTROLLER_KEY_METHOD } from '../shared/remote-controller-key';
 import { clearRemoteConnectionState, setRemoteConnectionPhase } from './remote-connection-state';
+import { clearWebPageHost, forgetWebPageAddress } from './remote-web-page-frames';
 import {
   DEVICE_STORAGE_KEY,
   REMOTE_CREDENTIAL_READY_EVENT,
@@ -359,6 +360,7 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
     material: RelayE2EEPairingMaterial & { approval?: string }
   ): Promise<boolean> => {
     if (!(await persistApproval(credential, material))) return false;
+    forgetWebPageAddress();
     ctx.storedView?.forget();
     ctx.rosterCache.clear();
     ctx.visualizePages.clear();
@@ -447,6 +449,7 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
   // entry screen, which asks the desktop for a new approval; the device route
   // survives because it is a routing label, not a credential.
   const resetApprovalAndAsk = (message: string): void => {
+    void clearWebPageHost().catch(() => undefined);
     ctx.storedView?.forget();
     ctx.viewBaselines.clear();
     ctx.rosterCache.clear();

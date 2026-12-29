@@ -21,6 +21,7 @@ import {
   REMOTE_TRANSPORT_PART_TAG,
   REMOTE_TRANSPORT_PING_MS,
   REMOTE_TRANSPORT_VERSION,
+  REMOTE_TRANSPORT_WEB_PAGE_TAG,
   RemoteTransportAssemblyPool,
   RemoteTransportMessageAssembler,
   RemoteTransportPartAssembler,
@@ -138,7 +139,7 @@ interface Line {
  *  offers neither `resume` nor binary records, and its records are the JSON ones. `known`: the PC's identity, when a test has more
  *  than one session with it. */
 export async function pc(
-  offer: { resume: boolean; binaryRecords: boolean },
+  offer: { resume: boolean; binaryRecords: boolean; webPage?: number },
   known?: Awaited<ReturnType<typeof generateRelayE2EEServerIdentity>>
 ) {
   const identity = known ?? (await generateRelayE2EEServerIdentity());
@@ -147,6 +148,7 @@ export async function pc(
     transportWebrtc: 1 as const,
     ...(offer.binaryRecords ? { binaryRecords: 1 as const } : {}),
     ...(offer.resume ? { resume: 1 as const } : {}),
+    ...(offer.webPage ? { webPage: offer.webPage } : {}),
   };
   let server: RelayE2EEChannel | undefined;
   let session = '';
@@ -248,7 +250,8 @@ export async function pc(
       const record = await server!.decryptRecord(next.box);
       receiver.commit(next.sequence, 0);
       through = next.sequence;
-      if (record[0] !== REMOTE_TRANSPORT_PART_TAG) delivered.push(readRemoteTransportMessage(record));
+      if (record[0] === REMOTE_TRANSPORT_WEB_PAGE_TAG) delivered.push(record);
+      else if (record[0] !== REMOTE_TRANSPORT_PART_TAG) delivered.push(readRemoteTransportMessage(record));
       else {
         const result = parts.accept(record, 0);
         if (result.state === 'complete') delivered.push(readRemoteTransportMessage(result.bytes));
@@ -262,7 +265,7 @@ export async function pc(
   };
   const acknowledge = (socket: Socket): Promise<void> => say(socket, remoteTransportAck(through));
 
-  /** Sends one message as this session's records; only its first `reach` carrier messages (or the carrier messages of its first
+  /** Sends one message as this session's records (bytes: one record as it is); only its first `reach` carrier messages (or the carrier messages of its first
    *  `reach.records` records) reach `socket` (the rest are lost). */
   const toPhone = async (
     socket: Socket,
@@ -278,7 +281,8 @@ export async function pc(
         ends.push(messages.length);
       }
     } else {
-      const { records, deflate } = remoteTransportRecords(value);
+      const { records, deflate } =
+        value instanceof Uint8Array ? { records: [value], deflate: true } : remoteTransportRecords(value);
       for (const record of records) {
         messages.push(
           ...encodeRemoteTransportRecord(

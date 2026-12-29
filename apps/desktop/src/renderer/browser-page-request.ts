@@ -8,7 +8,7 @@ type AddressListener = (url: string) => void;
 
 const revealListeners = new Set<RevealListener>();
 const addressListeners = new Map<string, Set<AddressListener>>();
-const pendingAddress = new Map<string, { url: string; newTab: boolean; requestId?: string }>();
+const pendingAddress = new Map<string, { url: string; newTab: boolean; requestId?: string; agent?: boolean }>();
 
 /** True while a shell that can reveal a browser pane is mounted. A paired
  *  phone mounts one too: its pane streams the host's browser, so a requested
@@ -35,7 +35,7 @@ export function requestBrowserPage(
   let kept = false;
   askBrowserPane(sessionId, { type: 'page', ...address }, () => {
     kept = true;
-    pendingAddress.set(sessionId, address);
+    pendingAddress.set(sessionId, options?.agent ? { ...address, agent: true } : address);
     for (const listener of revealListeners) listener(request);
     const listeners = addressListeners.get(sessionId);
     if (listeners) for (const listener of [...listeners]) listener(url);
@@ -50,6 +50,7 @@ export function requestBrowserPage(
  *  "브라우저 · 보기" on one page), so the pane does not move to the agent's. */
 export function revealBrowserPane(sessionId: string, options?: { showsTab?: boolean }): void {
   if (!sessionId) return;
+  for (const listener of [...hostPageListeners]) listener(sessionId);
   for (const listener of revealListeners) listener({ sessionId });
   if (options?.showsTab) return;
   askBrowserPane(sessionId, { type: 'reveal' }, () => {
@@ -57,6 +58,14 @@ export function revealBrowserPane(sessionId: string, options?: { showsTab?: bool
     if (panes?.size) for (const listener of [...panes]) listener();
     else pendingPaneReveal.add(sessionId);
   });
+}
+
+const hostPageListeners = new Set<(viewerSessionId: string) => void>();
+
+/** Told, before the panel opens, that a conversation's panel is to show the page its host's browser is on. */
+export function onHostPageRevealed(listener: (viewerSessionId: string) => void): () => void {
+  hostPageListeners.add(listener);
+  return () => void hostPageListeners.delete(listener);
 }
 
 const paneRevealListeners = new Map<string, Set<() => void>>();
@@ -132,6 +141,9 @@ export function onBrowserPageRevealRequested(listener: RevealListener): () => vo
   };
 }
 
+/** The address a session's pane is still to open. */
+export const requestedBrowserAddress = (sessionId: string): string | null => pendingAddress.get(sessionId)?.url ?? null;
+
 /** Subscribe a session's pane to addresses; one still pending (requested
  *  before the pane existed) is delivered at once. Delivery does not settle
  *  it: the pane settles it once the page is loading. */
@@ -152,14 +164,16 @@ export function onBrowserPageAddressRequested(sessionId: string, listener: Addre
 
 /** A pane without a local guest (a paired phone streaming the host's page)
  *  takes each requested address as it arrives, settling it at once: its
- *  navigation is a host command that cannot fail to start locally. */
+ *  navigation is a host command that cannot fail to start locally. One that
+ *  `ready` refuses stays pending. */
 export function onBrowserPageAddressTaken(
   sessionId: string,
-  take: (request: { url: string; newTab: boolean }) => void
+  take: (request: { url: string; newTab: boolean }) => void,
+  ready: (request: { url: string; agent?: boolean }) => boolean = () => true
 ): () => void {
   return onBrowserPageAddressRequested(sessionId, () => {
     const request = pendingAddress.get(sessionId);
-    if (!request) return;
+    if (!request || !ready(request)) return;
     pendingAddress.delete(sessionId);
     take(request);
   });

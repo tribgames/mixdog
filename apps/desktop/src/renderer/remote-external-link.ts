@@ -10,13 +10,16 @@ export function isLoopbackWebUrl(url: string): boolean {
     return false;
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$|\.$/g, '');
   return (
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host === '::1' ||
+    host === '::' ||
     host === '0.0.0.0' ||
-    /^127(?:\.\d{1,3}){3}$/.test(host)
+    /^127(?:\.\d{1,3}){3}$/.test(host) ||
+    // The IPv4 ones as IPv6 writes them.
+    /^::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0)$/.test(host)
   );
 }
 

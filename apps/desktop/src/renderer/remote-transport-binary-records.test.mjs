@@ -32,6 +32,7 @@ import {
   remoteTransportRecords,
   splitRemoteTransportPayload,
 } from '../shared/remote-transport.ts';
+import { encodeWebPageData } from '../shared/remote-web-page.ts';
 import { createRemoteTransportPeer } from './remote-transport-peer.ts';
 
 const until = async (condition, what) => {
@@ -148,6 +149,7 @@ async function session(offer, binaryRecords) {
   const relay = { sent: [] };
   const delivered = [];
   const media = [];
+  const webPage = [];
   const fatal = [];
   const timers = { setTimeout: () => 0, clearTimeout() {} };
   const peer = createRemoteTransportPeer({
@@ -162,6 +164,7 @@ async function session(offer, binaryRecords) {
       delivered.push(payload);
     },
     deliverMedia: (id, frame) => media.push({ id, frame }),
+    deliverWebPageData: (id, flags, bytes) => webPage.push({ id, flags, bytes: [...bytes] }),
     fatal: (error) => fatal.push(error),
     createPeer: () => {
       throw new Error('no direct path in these tests');
@@ -177,7 +180,7 @@ async function session(offer, binaryRecords) {
   }
   await until(() => delivered.length === 1 || fatal.length > 0, 'e2ee-ready');
   assert.deepEqual(fatal, [], 'the session opened');
-  return { peer, desk, relay, delivered, media, fatal, client, server };
+  return { peer, desk, relay, delivered, media, webPage, fatal, client, server };
 }
 
 test('binary records are settled only when the PC offers them and the phone declares them', async () => {
@@ -337,6 +340,48 @@ test('a malformed media record from the PC ends the phone session instead of rea
   for (const raw of await s.desk.seal(record)) s.peer.receiveRelay(raw);
   await until(() => s.fatal.length > 0, 'the session end');
   assert.deepEqual(s.media, []);
+});
+
+test("a page's data record crosses both ways beside the messages, its bytes as they are", async () => {
+  const s = await session(NEW_PC);
+  const bytes = randomBytes(60_000);
+  for (const raw of await s.desk.seal(encodeWebPageData('w1', 0, bytes))) s.peer.receiveRelay(raw);
+  await until(() => s.webPage.length === 1, 'the data record');
+  assert.deepEqual(s.webPage, [{ id: 'w1', flags: 0, bytes: [...bytes] }]);
+  assert.equal(s.delivered.length, 1, 'the client is told nothing of it');
+  await s.peer.sendWebPageData('w2', 3, Uint8Array.of(1, 2, 3));
+  const [record] = s.relay.sent.slice(-1).map(decodeRemoteTransportMessage);
+  s.desk.receiver.accept(record, 0);
+  let last;
+  for (let next = s.desk.receiver.next(); next; next = s.desk.receiver.next()) {
+    last = await s.server.decryptRecord(next.box);
+    s.desk.receiver.commit(next.sequence, 0);
+  }
+  assert.deepEqual([...last], [...encodeWebPageData('w2', 3, Uint8Array.of(1, 2, 3))]);
+  assert.deepEqual(s.fatal, []);
+});
+
+test('a data record of a page cut short, and a message of a page in parts, end the session', async () => {
+  const large = {
+    type: 'web-page',
+    op: 'head',
+    id: 'w1',
+    status: 200,
+    statusText: '',
+    headers: [],
+    end: false,
+    body: { bytes: randomBytes(CHUNK) },
+  };
+  for (const [name, records] of [
+    ['cut short', (desk) => desk.seal(Uint8Array.of(5, 0, 9, 119))],
+    ['a bad id', (desk) => desk.seal(Uint8Array.of(5, 0, 1, 46))],
+    ['in parts', (desk) => desk.records(large)],
+  ]) {
+    const s = await session(NEW_PC);
+    for (const raw of await records(s.desk)) s.peer.receiveRelay(raw);
+    await until(() => s.fatal.length > 0, name);
+    assert.deepEqual([s.webPage, s.delivered.length], [[], 1], name);
+  }
 });
 
 // Attached messages: a message's one byte field crosses raw on a binary-record session.

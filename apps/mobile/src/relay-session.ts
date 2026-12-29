@@ -20,12 +20,14 @@ import {
   createRemoteTransportMediaClient,
   type RemoteTransportMediaClient,
 } from '../../desktop/src/renderer/remote-transport-media-client.ts';
+import { webPageLane, type WebPageSession } from '../../desktop/src/renderer/remote-web-page-client.ts';
 import { SILENT_CALL_PROBE_MS } from '../../desktop/src/renderer/remote-shim-call-watch.ts';
 import {
   FRAME_NOT_SENT_MESSAGE,
   REMOTE_TRANSPORT_CHUNK_BYTES,
   remoteTransportWithBase64,
 } from '../../desktop/src/shared/remote-transport.ts';
+import { WEB_PAGE_VERSION } from '../../desktop/src/shared/remote-web-page.ts';
 import {
   CLOSE_DESKTOP_OFFLINE,
   DEVICE_KEY_REQUIRED_CLOSE,
@@ -178,6 +180,13 @@ export class RelaySession {
   private peer: RemoteTransportPeer | null = null;
   /** The media lane's client on the transport stream, offered to the page's media worker once the session is ready. */
   private media: RemoteTransportMediaClient | null = null;
+  /** This session as the PC pages shown on the phone use it (docs/remote-web-page.md). */
+  private readonly webPage: WebPageSession = {
+    send: (message) => this.peer?.send(message) ?? Promise.reject(new Error(FRAME_NOT_SENT_MESSAGE)),
+    sendData: (id, flags, bytes) =>
+      this.peer?.sendWebPageData(id, flags, bytes) ?? Promise.reject(new Error(FRAME_NOT_SENT_MESSAGE)),
+  };
+  private webPageOffered = false;
   // The current challenge offered the transport: a transcript in `e2ee-ready` is then expected, and without the offer forbidden.
   private offerSeen = false;
   // The hello sent answered a challenge without the device-key offer, so it presented no key.
@@ -373,6 +382,7 @@ export class RelaySession {
     ws.onclose = null;
     closeSocket(ws, code === CLOSE_NORMAL ? CLOSE_NORMAL : CLOSE_PHONE_ENDED, closeCategory(reason));
     void this.peer?.park(false);
+    webPageLane.kept(this.webPage);
     return true;
   }
 
@@ -463,6 +473,7 @@ export class RelaySession {
     this.pingSentMono = this.lastTrafficMono;
     this.endsWith(attempt.ws);
     this.peer?.resumeRelay();
+    webPageLane.resumed(this.webPage);
     this.watchSilence();
     // The PC's proof of the session on this leg is fresh word from it.
     this.sink.progress?.();
@@ -706,6 +717,7 @@ export class RelaySession {
     this.peer?.close();
     if (this.state.active === this.peer) this.state.active = null;
     this.peer = null;
+    webPageLane.ended(this.webPage);
   }
 
   /** Ends this attempt exactly once: before ready it rejects the open, after ready it is the sink's one `closed`. */
@@ -888,6 +900,7 @@ export class RelaySession {
     this.closePeer();
     this.binaryFrames = challenge.binaryFrames === 1;
     this.offerSeen = challenge.transportWebrtc === 1 && challenge.binaryFrames === 1;
+    this.webPageOffered = typeof challenge.webPage === 'number' && challenge.webPage >= WEB_PAGE_VERSION;
     this.arm(HANDSHAKE_DEADLINE_MS);
     const webrtc = this.deps.webrtc;
     const optIn = webrtc !== undefined && remoteTransportOptIn(challenge, true);
@@ -938,9 +951,11 @@ export class RelaySession {
       relay: { send: (bytes) => this.ws.send(bytes), bufferedAmount: () => this.ws.bufferedAmount },
       // The media lane's windows travel on this stream (`transport-media`); everything else is the client's.
       deliver: (message, bytes) => {
-        if (!this.media?.receive(message)) this.deliver(message, bytes);
+        if (this.media?.receive(message) || webPageLane.receive(this.webPage, message)) return;
+        this.deliver(message, bytes);
       },
       deliverMedia: (id, frame) => this.media?.receiveFrame(id, frame),
+      deliverWebPageData: (id, flags, bytes) => webPageLane.receiveData(this.webPage, id, flags, bytes),
       // Each newly authenticated record of a message still arriving is the core's progress (the peer reports it once, before
       // assembly); the relay's pong and the transport's acknowledgements never reach here.
       progress: () => {
@@ -994,6 +1009,7 @@ export class RelaySession {
     const key = channel.mediaKey;
     // The page's media worker takes this session's windows over the stream; one it cannot place there goes on the HTTP lane.
     if (key) this.media?.attach(this.mediaSid);
+    webPageLane.opened(this.webPage, this.webPageOffered && channel.binaryRecords);
     this.deps.ready?.(hello as Record<string, unknown>, key ? { sid: this.mediaSid, key } : undefined);
     this.resolveOpen(this.writer);
   }

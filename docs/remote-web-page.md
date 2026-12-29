@@ -526,7 +526,8 @@ refuses `http://localhost` before a worker sees it), turns links, forms,
 loopback port into `other-port` and all others into `outside`. Links to the page
 host lose `noreferrer`; one with `download` is fetched and saved by the script,
 since browsers ask the relay for it and never the worker. It drops `Domain`
-from `document.cookie` writes and hides the worker's registration, which pages
+from `document.cookie` writes, throws `SyntaxError` for a socket protocol that is
+empty, no token or given twice, as a browser does, and hides the worker's registration, which pages
 that clean up old workers would remove: none is listed, `register` is refused and
 `ready` never settles.
 
@@ -570,8 +571,9 @@ what the proof did not show and the part's design rests on.
   is not read and no log line holds a path; the `Origin` refusal on every main
   route; cookies in every order of releases, and planted; without `PAGE_HOST` every answer is as
   before.
-- In Chrome and WebKit, with a stand-in parent: worker stopped idle, waiting and in
-  mid-body; a new version found during a page's life; the page removes the worker;
+- In Chrome and WebKit, with a stand-in parent: worker stopped in
+  mid-body, and the next request after it; a neighbouring host that posts while a page starts; a new version found during a page's life; the page's own
+  clean-up leaves the worker, and a page without it gets it back;
   strict CSP in both forms; `clear` empties storage and keeps it for the same
   address.
 - Attackers. **A page:** finds the bootstrap, frames it, renames a frame to it,
@@ -637,7 +639,7 @@ made here first, then in the parts.
 - `apps/relay/deploy/`: the three scripts, `+page-host.sh`, both unit files,
   `README.md`
 - `apps/relay/scripts/+web-page.slow.test.mjs`,
-  `scripts/test-support/{+web-page-rig.mjs,+web-page-parent.js}`: the browser runs
+  `scripts/test-support/{+web-page-rig.mjs,+web-page-parent.js,+web-page-certificate.mjs}`: the browser runs
   (`MIXDOG_WEB_PAGE_DRIVER` for another browser than Chrome). The Node relay
   (`server.mjs`, `lib/`) is not touched and offers nothing.
 

@@ -176,7 +176,7 @@ export function RemoteNavButtons({
   iconSize,
   control,
 }: {
-  frame: StreamFrameMeta | null;
+  frame: Pick<StreamFrameMeta, 'canGoBack' | 'canGoForward' | 'loading'> | null;
   iconSize: number;
   control(next: DesktopRemoteBrowserControl): Promise<void>;
 }) {
@@ -446,8 +446,11 @@ export function RemoteBrowserContent({
   videoRef,
   showsVideo,
   covered,
+  behind,
   finishComposition,
 }: {
+  /** A page the phone draws itself stands over the picture. */
+  behind: boolean;
   videoRef: RefObject<HTMLVideoElement | null>;
   /** The WebRTC video is the picture (the image stays underneath, hidden). */
   showsVideo: boolean;
@@ -511,6 +514,7 @@ export function RemoteBrowserContent({
     <div
       ref={contentRef}
       className="browser-pane-content browser-remote-content"
+      inert={behind || undefined}
       onPointerDown={pointerDown}
       onPointerMove={pointerMove}
       onPointerUp={pointerUp}

@@ -5,8 +5,9 @@
 // destroy()/close() restores the free slot. Because at most one CloseWatcher
 // exists at a time, two layers can never share a browser close-watcher group
 // (a prompt veto always protects its parent).
-// Browsers without CloseWatcher (and the Mixdog Android WebView, where
-// MainActivity.java drives hardware Back through history.state.mixdogBack) use
+// Browsers without CloseWatcher, a page that shows a frame of another site
+// (`followHistoryBack`) and the Mixdog Android WebView, where
+// MainActivity.java drives hardware Back through history.state.mixdogBack, use
 // a stack of owned history sentinels (`sentinelStack`) tagged with a
 // per-page-load nonce token so popping a multi-layer stack lands directly on
 // the lower pre-pushed sentinel with zero pushState inside popstate (avoiding
@@ -78,6 +79,20 @@ let restoringStepsRemaining = 0;
 let forwardingDisarmed = false;
 let armedWindow: Window | null = null;
 let popStateAttached = false;
+/** Layers of a browser with CloseWatcher go by history too (`followHistoryBack`). */
+let historyOnly = false;
+/** While a Back asks its layer to close: whether Back only came down to an entry of a layer still open (`within`), and whether the
+ *  layer then went back inside itself from there (`stays`). */
+let backAsk: { within: boolean; stays: boolean } | null = null;
+
+/** For a layer's close handler whose content is about to go back in history itself (a frame's own entries lie over the layer's
+ *  sentinel): the layer is kept at the place Back reached, since stepping forward again would meet the content's own step. False
+ *  when Back already left the layer's entry: the content has nothing above it to go back to. */
+export function backWithinLayer(): boolean {
+  if (!backAsk) return true;
+  backAsk.stays = backAsk.within;
+  return backAsk.within;
+}
 
 function readToken(state: unknown): string | null {
   const token = (state as BackState | null)?.mixdogBackToken;
@@ -306,6 +321,7 @@ function syncWindow(): void {
 export function __resetMobileBackForTest(): void {
   detachPopStateListener();
   armedWindow = null;
+  historyOnly = false;
   resetInternalState();
   syncWindow();
 }
@@ -485,11 +501,19 @@ function continueForwardingDisarmed(landed: string | null, landedSeq: number | n
 function handleArmedBackPop(priorSentinelStack: SentinelEntry[], wasTop: SentinelEntry, landed: string | null): void {
   // Remove the entry FIRST so the owner's cleanup (unregister) sees it gone.
   const top = stack.pop();
+  const ask = { within: landed !== null && topSentinel()?.token === landed, stays: false };
+  backAsk = ask;
   const vetoed = Boolean(top && top.close() === false && !top.released);
+  backAsk = null;
   if (vetoed && top) {
     insertEntry(top);
   }
   if (activeWatcher !== null) return;
+  const reached = topSentinel();
+  if (vetoed && ask.stays && reached && isOnTopSentinel()) {
+    writeSentinelState(reached, true);
+    return;
+  }
   if (vetoed) {
     // Restore the exact popped sentinel via history.go(delta)/forward() so
     // vetoed Back presses perform zero pushState calls inside popstate and
@@ -651,7 +675,7 @@ function closeWatcherConstructor(): CloseWatcherConstructor | null {
   // Inside the Mixdog phone app the Android WebView exposes CloseWatcher but
   // never routes the hardware back to it; the app's back handler pops the
   // history sentinel instead.
-  if (nativeAppInfo()) return null;
+  if (nativeAppInfo() || historyOnly) return null;
   const ctor = (window as unknown as { CloseWatcher?: CloseWatcherConstructor }).CloseWatcher;
   return typeof ctor === 'function' ? ctor : null;
 }
@@ -685,6 +709,17 @@ function disarmSentinelOnEmptyStack(): void {
     sentinelStack.length = 0;
     topHistoryLength = null;
   }
+}
+
+/** From now on Back reaches the layers by history. A browser gives Back to the close watchers of the document with the focus alone:
+ *  with the focus in a frame of another site it steps back in history, past the frame's own entries and out of this page. */
+export function followHistoryBack(): void {
+  if (!mobileBackSurface() || closeWatcherConstructor() === null) return;
+  historyOnly = true;
+  activeWatcher?.destroy();
+  activeWatcher = null;
+  syncWindow();
+  armForStack();
 }
 
 /** Register an open transient layer; returns its unregister cleanup.

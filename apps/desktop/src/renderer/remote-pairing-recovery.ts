@@ -77,6 +77,8 @@ export function migrateLegacyRemotePairing(
 const REMOTE_DEVICE_ID = /^[0-9a-f-]{8,64}$/u;
 const REMOTE_CLIENT_CREDENTIAL = /^[0-9a-f]{32,128}$/u;
 const DEVICE_COOKIE_NAME = 'mixdog_device';
+/** A cookie so named is the relay's own: no other host of its site can set one. */
+const HOST_COOKIE_PREFIX = '__Host-';
 
 /** The per-browser credential format the relay mints on registration and approval. */
 export function isRemoteClientCredential(value: string): boolean {
@@ -141,13 +143,17 @@ export function normalizeRemoteRelayOrigin(value: string): string {
 
 /** Which desktop to ask for approval: the /d/<deviceId>/ route this container
  *  was launched at, or the cookie the relay set for it when a navigation
- *  landed outside that route. Neither is a credential — approval is. */
+ *  landed outside that route. Neither is a credential — approval is. Once a
+ *  relay sets its `__Host-` cookies, the plain name is not read at all. */
 export function readRemoteDeviceId(pathname: string, cookie: string): string {
   const routed = /^\/d\/([0-9a-f-]{8,64})(?:\/|$)/u.exec(String(pathname || ''));
   if (routed) return routed[1];
-  for (const part of String(cookie || '').split(';')) {
+  const parts = String(cookie || '').split(';');
+  const own = parts.some((part) => part.trimStart().startsWith(`${HOST_COOKIE_PREFIX}mixdog_`));
+  const name = own ? HOST_COOKIE_PREFIX + DEVICE_COOKIE_NAME : DEVICE_COOKIE_NAME;
+  for (const part of parts) {
     const eq = part.indexOf('=');
-    if (eq <= 0 || part.slice(0, eq).trim() !== DEVICE_COOKIE_NAME) continue;
+    if (eq <= 0 || part.slice(0, eq).trim() !== name) continue;
     try {
       const value = decodeURIComponent(part.slice(eq + 1).trim());
       return REMOTE_DEVICE_ID.test(value) ? value : '';

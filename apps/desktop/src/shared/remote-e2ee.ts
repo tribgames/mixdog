@@ -107,6 +107,9 @@ export interface RelayE2EEChallenge {
    *  transport is selected and the browser echoes it; otherwise every record
    *  is the JSON one. */
   binaryRecords?: 1;
+  /** The highest version of the web page messages (shared/remote-web-page.ts)
+   *  this host serves on a session with binary records. */
+  webPage?: number;
   /** This host keeps a transport session after its relay leg ends, for the
    *  same phone to take it up again on a new leg (`e2ee-resume`). Effective
    *  only when the transport is selected and the browser echoes it. */

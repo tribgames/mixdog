@@ -5,6 +5,7 @@ import {
   type RelayE2EEControlLane,
 } from '../shared/remote-e2ee';
 import { plaintextShrinks } from '../shared/remote-e2ee-compression';
+import { encodeWebPageData, readWebPageData, WEB_PAGE_TYPE } from '../shared/remote-web-page';
 import {
   REMOTE_TRANSPORT_MAX_DETAIL_CHARS,
   REMOTE_TRANSPORT_BUFFER_HIGH_BYTES,
@@ -187,6 +188,8 @@ export interface RemoteTransportPeerOptions {
   /** One media frame of a binary-record session (`REMOTE_TRANSPORT_MEDIA_TAG`), for the media adapter's stream `id`; it
    *  stands for a `transport-media` `chunk` that `deliver` would have carried. Dropped when absent. */
   deliverMedia?(id: string, frame: Uint8Array): void;
+  /** One data record of a PC page shown on the phone (docs/remote-web-page.md §3). Dropped when absent. */
+  deliverWebPageData?(id: string, flags: number, bytes: Uint8Array): void;
   /** One newly authenticated application record has arrived, before it is assembled into a message: called once per record when it
    *  is accepted, and not again when a held fragment is retried. Never for the relay's pong, an acknowledgement or repair request,
    *  a copy that failed authentication, or a record already accepted (a replay). The protocol client's health machine reads it as
@@ -241,6 +244,9 @@ export interface RemoteTransportPeer {
    *  end's acknowledgement), and rejects when the session or that carrier ended first. Admission alone is not departure. `bytes`:
    *  what its sealed records take on the wire. */
   sendDeparting(payload: unknown): Promise<{ readonly departed: Promise<void>; readonly bytes: number }>;
+  /** Sends one data record of a PC page shown on the phone, after those given before it. It is held outside the message queue while
+   *  the carrier's buffer is over its low mark, so other messages overtake it; resolves once it is sealed. */
+  sendWebPageData(id: string, flags: number, bytes: Uint8Array): Promise<void>;
   /** What carries new sends at the moment: another value once the path changed or started over. */
   link(): string;
   /** The page went hidden: no timer runs from here until `wake`. */
@@ -445,6 +451,8 @@ interface PeerState {
   /** The control boxes received, being opened in the order they came. */
   controls: Promise<void>;
   sending: Promise<unknown>;
+  /** The web page data records given and not yet handed to `sending`, in order. */
+  webPageData: Promise<void>;
   fragmentId: number;
   /** An opened payload the process pool could not take yet (`wait`). */
   held: Opened | null;
@@ -509,6 +517,7 @@ const createPeerState = (options: RemoteTransportPeerOptions): PeerState => {
     inbound: Promise.resolve(),
     controls: Promise.resolve(),
     sending: Promise.resolve(),
+    webPageData: Promise.resolve(),
     fragmentId: 0,
     held: null,
     partialBytes: 0,
@@ -1145,7 +1154,17 @@ const offerPayload = (s: PeerState, opened: Opened, now: number): void => {
     const result = s.parts.accept(record, now);
     if (result.state === 'wait') s.held = opened;
     else if (result.state === 'partial') s.partialBytes += bytes;
-    else s.options.deliver(readRemoteTransportMessage(result.bytes), assembledBytes(s, bytes));
+    else {
+      const message = readRemoteTransportMessage(result.bytes);
+      if ((message as { type?: unknown } | null)?.type === WEB_PAGE_TYPE)
+        throw new Error('Relay sent a web page message in parts.');
+      s.options.deliver(message, assembledBytes(s, bytes));
+    }
+    return;
+  }
+  const page = readWebPageData(record);
+  if (page) {
+    s.options.deliverWebPageData?.(page.id, page.flags, page.bytes);
     return;
   }
   const media = readRemoteTransportMediaRecord(record);
@@ -1388,6 +1407,18 @@ const sendDeparting = async (s: PeerState, payload: unknown): Promise<{ departed
   return { departed, bytes };
 };
 
+const sendWebPageData = (s: PeerState, id: string, flags: number, bytes: Uint8Array): Promise<void> => {
+  const sent = s.webPageData.then(async () => {
+    while (load(s, s.current) > REMOTE_TRANSPORT_BUFFER_LOW_BYTES && !s.ended) {
+      schedule(s);
+      await waitForRoom(s);
+    }
+    await chain(s, () => admit(s, () => [encodeWebPageData(id, flags, bytes)], {}, undefined, false));
+  });
+  s.webPageData = sent.catch(() => undefined);
+  return sent;
+};
+
 const sendPromptly = (s: PeerState, payload: unknown): Promise<boolean> => {
   // Right away: nothing queued ahead of it (a fragmented upload, a
   // message waiting for room) and window room now.
@@ -1562,6 +1593,7 @@ export function createRemoteTransportPeer(options: RemoteTransportPeerOptions): 
     confirm: () => confirm(s),
     send: (payload, sendOptions = {}) => enqueue(s, payload, sendOptions).then((last) => last !== null),
     sendDeparting: (payload) => sendDeparting(s, payload),
+    sendWebPageData: (id, flags, bytes) => sendWebPageData(s, id, flags, bytes),
     sendPromptly: (payload) => sendPromptly(s, payload),
     hidden: () => hidden(s),
     wake: () => wake(s),
