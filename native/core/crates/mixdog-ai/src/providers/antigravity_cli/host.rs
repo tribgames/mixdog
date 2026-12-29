@@ -5454,7 +5454,7 @@ mod tests {
         let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(Arc::clone(&conn), inc_rx, mcp_rx));
 
         let user_msg = Message::new(Role::User, Content::Text("Read huge file and screenshot".into()));
-        let large_body = "x".repeat(10 * 1024);
+        let large_body = "x".repeat(super::super::reconcile::MAX_INLINE_TOOL_RESULT_BYTES + 1);
         let expected_body = large_body.clone();
 
         let driver = mixdog_rt::spawn("test.split_driver", TaskClass::Work, async move {
@@ -5486,7 +5486,7 @@ mod tests {
             let _ = mcp_tx.send(ParkedToolCall::new("call_big".to_owned(), "read_file".to_owned(), json!({"path": "big.txt"}), reply1_tx));
             let _ = mcp_tx.send(ParkedToolCall::new("call_img".to_owned(), "list_dir".to_owned(), json!({"path": "."}), reply2_tx));
 
-            // Step 2 must send a concurrent steering prompt carrying both >8 KiB text AND image block.
+            // Step 2 must send a concurrent steering prompt carrying both the text over the inline limit AND the image block.
             let steer_prompt = prompts_rx.recv().await.expect("steering prompt");
             let steer_text: String = steer_prompt.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
             let has_image =
