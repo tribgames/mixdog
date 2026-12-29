@@ -219,12 +219,23 @@ const odd = (period) => {
 };
 
 const pickNamed = (all, label) => all('.pubstats-tools button').find((one) => one.getAttribute('aria-label') === label);
+/** Its last 7 days, also on a page that opens on more. */
+const choose7Days = async ({ all, click }) => {
+  await click(pickNamed(all, 'Period'));
+  await click(all('[role="option"]')[0]);
+};
 
-test('every page offers the same periods after its other choices, opens on 7 days and keeps the one that is chosen', async (t) => {
+test('every page offers the same periods after its other choices, opens on 7 days or its own and keeps the one that is chosen', async (t) => {
   const { host, all, texts, click } = await open(t);
   const pick = () => pickNamed(all, 'Period');
   const order = ['View', 'Model', 'Agent', 'Period'];
   const periods = ['Last 7 days', 'Last 30 days', 'Custom'];
+  const opensOn = [];
+  for (const button of all('.pubstats-menu button')) {
+    await click(button);
+    if (pick().textContent !== periods[0]) opensOn.push([button.textContent, pick().textContent]);
+  }
+  assert.deepEqual(opensOn, [['Value over time', 'Last 30 days']]);
   for (const period of periods.slice(0, 2)) {
     for (const [at, page] of texts('.pubstats-menu button').entries()) {
       await click(all('.pubstats-menu button')[at]);
@@ -392,7 +403,8 @@ test('a model and a plan have one figure, place and rounding on every page and c
       ],
     },
   });
-  const { window, all, texts, goTo } = await open(t, { answers: { 7: { figures } } });
+  const { window, all, texts, click, goTo } = await open(t, { answers: { 7: { figures } } });
+  await choose7Days({ all, click });
   /** The words of the row or card that tells of it, one after the other. */
   const wordsOf = (selector, name) => {
     const found = all(selector).find(({ textContent }) => textContent.includes(name));
@@ -447,7 +459,8 @@ test('what is told of one day alone has its figure in a card like the others, wi
     speed: { all: models.map(([model, kept]) => ({ model, maker: 'openai', kept })) },
     trend: models.map(([model, , count]) => ({ model, maker: 'openai', kept: known(count) })),
   });
-  const { all, texts, goTo } = await open(t, { page: 'Performance over time', answers: { 7: { figures } } });
+  const { all, texts, click, goTo } = await open(t, { page: 'Performance over time', answers: { 7: { figures } } });
+  await choose7Days({ all, click });
   const drawn = (selector) => all('.pubstats-frame').map((one) => Boolean(one.querySelector(selector)));
   assert.deepEqual(drawn('.pubstats-line'), [true, false], 'the ones without a curve come last');
   assert.match(texts('.pubstats-frame')[1], /90%Last 7 days$/);

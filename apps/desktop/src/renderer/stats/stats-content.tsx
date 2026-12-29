@@ -207,8 +207,8 @@ export function useStatsContent({
   onPage?(page: PageId): void;
 }) {
   const [page, setPage] = useState<PageId>(first);
-  /** One for all pages. */
-  const [period, setPeriod] = useState<StatsPeriod>(STATS_PERIODS[0]);
+  /** One for all pages, once it is chosen. */
+  const [asked, setAsked] = useState<StatsPeriod | null>(null);
   /** In place of the period: the days somebody chose. */
   const [range, setRange] = useState<DayRange | null>(null);
   const [picking, setPicking] = useState(false);
@@ -223,7 +223,8 @@ export function useStatsContent({
   const [speed, setSpeed] = useState<Pick<EffortSpeed, 'model' | 'effort'> | null>(null);
   const routes = person?.routes ?? NOBODY;
 
-  const { title, hint, choices: offered, has } = PAGES[page];
+  const { title, hint, choices: offered, opensOn = STATS_PERIODS[0], has } = PAGES[page];
+  const period = asked ?? opensOn;
   // The open day has no file of its own yet.
   const spans: StatsSpan[] = range ? daysIn(range).map((day) => (day === bounds?.to ? 1 : day)) : [period];
   const figures = useFigures(person?.api, range || picking ? [...new Set<StatsSpan>([1, ...spans])] : spans);
@@ -448,7 +449,7 @@ export function useStatsContent({
                 setPicking(value === CUSTOM);
                 if (value === CUSTOM) return;
                 setRange(null);
-                setPeriod(STATS_PERIODS.find((one) => `${one}` === value) ?? period);
+                setAsked(STATS_PERIODS.find((one) => `${one}` === value) ?? period);
               },
               // In long words the last one is cut on a phone, and not the title: the days are told under it.
               {

@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 
 import { t } from '../i18n';
-import { sharesOf, type StatsFigures, sweetsOf, trendFacts } from './stats-figures';
+import { sharesOf, type StatsFigures, type StatsPeriod, sweetsOf, trendFacts } from './stats-figures';
 
 export type PageId =
   | 'dashboard'
@@ -43,6 +43,8 @@ export interface MenuPage {
   icon: LucideIcon;
   /** In one order on every page. */
   choices: readonly Choice[];
+  /** The days it opens on until somebody chooses a period; the shortest one without it. */
+  opensOn?: StatsPeriod;
   /** Whether there is anything on it yet. */
   has(figures: StatsFigures): boolean;
 }
@@ -151,6 +153,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         hint: VALUE,
         icon: ChartLine,
         choices: [],
+        opensOn: 30,
         has: ({ value }) => value.length > 0,
       },
     ],
