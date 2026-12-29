@@ -1522,6 +1522,12 @@
       "/assets/*/rel",
       "/assets/*/known"
      ]
+    },
+    "/fit": {
+     "source": "native/core/crates/mixdog-workspace/src/fitted.rs FitAsk",
+     "fields": [
+      "/known"
+     ]
     }
    },
    "projectFs/writeTextBatch": {
@@ -4871,6 +4877,7 @@
     "request projectFs/localPage/virtual /ownerId",
     "request projectFs/localPageUrl /ownerId",
     "request projectFs/move /opId",
+    "request projectFs/previewFile /fit/known",
     "request projectFs/previewFile /page/assets/*/known",
     "request projectFs/previewFile /page/known",
     "request projectFs/readText /readId",

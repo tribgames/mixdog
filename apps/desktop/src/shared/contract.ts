@@ -269,6 +269,8 @@ export interface PreviewDownloadOptions {
   signal?: AbortSignal;
   /** Kept by the preview across its loads of one file: a download a lost connection cut short goes on from its bytes so far. */
   resume?: object;
+  /** A visualize pane's file itself (`VisualizePaneSource.file`), to be saved on this device, instead of what shows it. */
+  asFile?: boolean;
 }
 
 /** Small, last-writer-wins UI projection shared by Electron and paired web

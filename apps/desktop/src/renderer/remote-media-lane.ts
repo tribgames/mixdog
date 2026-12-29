@@ -1,5 +1,6 @@
 import { FILE_DOWNLOAD_MEDIA_VARIANT, type FileDownloadTransfer } from '../shared/file-downloads';
 import { MEDIA_SCHEME } from '../shared/remote-media-crypto';
+import type { HeldMediaKey } from './remote-held-media';
 
 const KEY_MESSAGE = 'mixdog:media-key';
 const KEY_REVOKE_MESSAGE = 'mixdog:media-key-revoke';
@@ -11,6 +12,9 @@ const DOWNLOAD_PATH = '/__mixdog-download__/';
 const LEASE_ASSET_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const VERSION = /^[A-Za-z0-9_-]{43}$/;
 
+/** The URL a host's asset is served at on the lane ({@link remoteMediaLaneUrl}), or ''. */
+export type LaneUrl = (assetId: string, variant?: string, version?: string) => string;
+
 /** Where the current session's lane reaches its host. */
 export interface MediaLaneRoute {
   /** The relay origin the page talks to; the worker only reaches its own. */
@@ -20,7 +24,9 @@ export interface MediaLaneRoute {
 }
 
 // Keys of live sessions, kept so a restarted worker can ask for them again.
-const sessionKeys = new Map<string, CryptoKey>();
+const sessionKeys = new Map<string, { key: CryptoKey; held?: HeldMediaKey }>();
+// The live sessions whose lane served a file.
+const answering = new Set<string>();
 let listening = false;
 // The session the newest key belongs to: downloads are leased on it.
 let laneSession: { sid: string; route: MediaLaneRoute } | null = null;
@@ -35,23 +41,36 @@ function listenForKeyRequests(): void {
   navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
     const data = event.data as { type?: unknown; sid?: unknown } | null;
     if (data?.type !== KEY_REQUEST_MESSAGE || typeof data.sid !== 'string') return;
-    const key = sessionKeys.get(data.sid);
-    if (key) controller()?.postMessage({ type: KEY_MESSAGE, sid: data.sid, key });
+    postKeys(data.sid);
   });
+}
+
+function postKeys(sid: string): void {
+  const keys = sessionKeys.get(sid);
+  if (keys) controller()?.postMessage({ type: KEY_MESSAGE, sid, ...keys });
 }
 
 /** Makes `key` available to the service worker for URLs labelled `sid`.
  *  `route` enables download URLs (fileDownloadLaneUrl) for this session. */
 export function publishMediaKey(sid: string, key: CryptoKey, route?: MediaLaneRoute): void {
-  sessionKeys.set(sid, key);
+  sessionKeys.set(sid, { key });
   laneSession = route ? { sid, route } : null;
   listenForKeyRequests();
-  controller()?.postMessage({ type: KEY_MESSAGE, sid, key });
+  postKeys(sid);
+}
+
+/** Lets the worker keep the files of the live session `sid` on this phone, sealed with `held`. */
+export function publishHeldKey(sid: string, held: HeldMediaKey): void {
+  const keys = sessionKeys.get(sid);
+  if (!keys) return;
+  keys.held = held;
+  postKeys(sid);
 }
 
 /** The session ended: neither this page nor the worker may keep its key. */
 export function revokeMediaKey(sid: string): void {
   sessionKeys.delete(sid);
+  answering.delete(sid);
   if (laneSession?.sid === sid) laneSession = null;
   controller()?.postMessage({ type: KEY_REVOKE_MESSAGE, sid });
 }
@@ -85,17 +104,42 @@ export function fileDownloadLaneUrl(transfer: FileDownloadTransfer): string | nu
   return `${location.origin}${DOWNLOAD_PATH}${media.assetId}?${query.toString()}`;
 }
 
+/** The media session a lane URL names; null for any other URL. */
+function laneSid(url: string): string | null {
+  try {
+    const query = new URL(url).searchParams;
+    return query.get('enc') === MEDIA_SCHEME ? query.get('sid') : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Whether `url` is a lane URL of a media session this page no longer holds (the connection it was made on ended): its stream is
  *  dead, and the URL resolved on the next session replaces it. False for any other URL. */
 export function mediaLaneUrlStale(url: string): boolean {
-  let query: URLSearchParams;
+  const sid = laneSid(url);
+  return sid !== null && !sessionKeys.has(sid);
+}
+
+/** Whether the lane really answers for `url`; a relay or host that cannot (version skew) leaves the file to its ranges.
+ *  `streamed`: whoever shows it reports a failure (`mediaLaneFailed`), so a session that served one file is not asked again. */
+export async function mediaLaneAnswers(url: string, streamed = false): Promise<boolean> {
+  const sid = laneSid(url);
+  if (streamed && sid !== null && answering.has(sid)) return true;
   try {
-    query = new URL(url).searchParams;
+    const response = await fetch(url, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' });
+    void response.body?.cancel().catch(() => undefined);
+    if (response.ok && sid !== null && sessionKeys.has(sid)) answering.add(sid);
+    return response.ok;
   } catch {
     return false;
   }
-  const sid = query.get('sid');
-  return query.get('enc') === MEDIA_SCHEME && sid !== null && !sessionKeys.has(sid);
+}
+
+/** A stream of `url` failed: the next one of its session is asked for first. */
+export function mediaLaneFailed(url: string): void {
+  const sid = laneSid(url);
+  if (sid !== null) answering.delete(sid);
 }
 
 /** The lane needs the host's capability AND a worker controlling this page. */
@@ -115,6 +159,8 @@ export function remoteMediaLaneUrl(input: {
   supported: boolean;
   assetId: string;
   variant?: string;
+  /** The file's version as the host names it: what the worker keeps its bytes under (none: not kept). */
+  version?: string;
 }): string {
   if (!input.supported) return '';
   const isProbe = input.assetId === 'healthz';
@@ -123,6 +169,7 @@ export function remoteMediaLaneUrl(input: {
   // `enc` opts into the encrypted protocol; the host answers requests
   // without it as if the media did not exist.
   if (!isProbe && input.sid) query.push(`sid=${encodeURIComponent(input.sid)}`, `enc=${MEDIA_SCHEME}`);
+  if (input.version) query.push(`fv=${encodeURIComponent(input.version)}`);
   if (input.token) query.push(`token=${encodeURIComponent(input.token)}`);
   return `${input.base}/media/${encodeURIComponent(input.assetId)}?${query.join('&')}`;
 }

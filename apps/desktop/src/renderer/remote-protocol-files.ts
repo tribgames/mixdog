@@ -628,9 +628,10 @@ export const adapter: PhoneProtocolAdapter = {
       return void_(rpc(host, 'projectFs/writeTextBatch', { root, files }));
     },
     // ── previews ──
-    previewProjectFile: ([projectPath, relPath, accessToken], host) => {
+    previewProjectFile: ([projectPath, relPath, accessToken, options], host) => {
       const target = fileTarget(projectPath, relPath, accessToken);
-      return rpc(host, 'projectFs/previewFile', target);
+      const { fit } = record(options);
+      return rpc(host, 'projectFs/previewFile', { ...target, ...(fit ? { fit } : {}) });
     },
     // An HTML page for the phone to build: its text, and many of the files it names. An older host refuses the file's type.
     previewProjectPage: ([projectPath, relPath, accessToken, options], host) =>

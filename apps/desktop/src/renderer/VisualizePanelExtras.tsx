@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { VisualizePaneView, VisualizeSessionState } from '../shared/visualize';
 import { dismissDesktopToast, showDesktopToast, showNoticeToast } from './desktop-toasts';
 import { type ScreenNotice, WordedError } from './ErrorNotice';
-import { fileDownloadFailureNotice } from './file-download-transfer';
+import { blobFromUrl, fileDownloadFailureNotice } from './file-download-transfer';
 import { confirmAction } from './app-confirm';
 import { isSshConnectionWindow } from './desktop-connection';
 import { openConfirmedFile } from './file-launch-confirmation';
@@ -12,6 +12,7 @@ import { t } from './i18n';
 import type { DockAction, DockExternalOpen } from './pane-dock-chrome';
 import { downloadBlob, visualizePaneHasSource, visualizeSourceFileName } from './visualize-source';
 import { readVisualizeInlineBody } from './visualize-inline-body';
+import { startPaneDownload } from './visualize-pane-download';
 import { downloadVisualizeExport, visualizeRemoteExportAvailable } from './visualize-remote-export';
 import {
   exportVisualizeTab,
@@ -62,7 +63,19 @@ async function downloadPane(
     await downloadBlob(new Blob([inline.source], { type: 'text/plain' }), visualizeSourceFileName(pane));
     return;
   }
-  const source = await api?.visualizePaneSource?.(sessionId, tabId, index);
+  // An Office document is served as its PDF conversion.
+  const name = pane.kind === 'document' ? `${pane.label}.pdf` : pane.label;
+  const open = () => api?.visualizePaneSource?.(sessionId, tabId, index, { asFile: true });
+  let source = await open();
+  if (source?.file) {
+    const again = async () => {
+      const file = (await open())?.file;
+      if (!file) throw new WordedError(t('Source unavailable'));
+      return file;
+    };
+    if (await startPaneDownload({ sessionId, key: `${tabId}:${index}`, name }, source.file, again)) return;
+    source = await api?.visualizePaneSource?.(sessionId, tabId, index);
+  }
   if (source?.srcdoc !== undefined) {
     try {
       // `srcdoc` may be the page's start alone, and without its large pictures.
@@ -75,9 +88,7 @@ async function downloadPane(
   }
   if (!source?.url) throw new WordedError(t('Source unavailable'));
   try {
-    const blob = await (await fetch(source.url)).blob();
-    // An Office document is served as its PDF conversion.
-    await downloadBlob(blob, pane.kind === 'document' ? `${pane.label}.pdf` : pane.label);
+    await downloadBlob(await blobFromUrl(source.url), name);
   } finally {
     URL.revokeObjectURL(source.url);
   }

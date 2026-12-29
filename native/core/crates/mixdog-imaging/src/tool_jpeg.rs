@@ -78,7 +78,7 @@ pub fn encode_attachment_thumbnail(bytes: &[u8], side: u32, quality: u8) -> Resu
 }
 
 /// The pixel limit of the attachment's type and the budget its bytes leave, as import computes it.
-fn attachment_bounds(bytes: &[u8]) -> Result<(u64, u64), ImagingError> {
+pub(crate) fn attachment_bounds(bytes: &[u8]) -> Result<(u64, u64), ImagingError> {
     let pixel_limit = match Format::sniff(bytes) {
         Some(Format::Jpeg) => DECODE_PIXEL_LIMIT,
         Some(Format::Png | Format::Gif | Format::Webp) => CANVAS_PIXEL_LIMIT,

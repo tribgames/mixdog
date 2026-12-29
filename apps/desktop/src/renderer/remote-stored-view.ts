@@ -8,7 +8,7 @@ import { markPartialCatalog } from '../shared/session-catalog';
 import type { Snapshot } from './desktop-types';
 import { REMOTE_CONNECTION_READY_EVENT, isStoredViewShown, markStoredViewShown } from './remote-connection-state';
 import { holdsOpen, readStoredView, storedRows, storedSnapshot, type StoredView } from './remote-stored-view-content';
-import { clearStoredView, createStoredViewVault, type StoredViewVault } from './remote-stored-view-vault';
+import { clearStoredView, createStoredViewVault, pairingScope, type StoredViewVault } from './remote-stored-view-vault';
 import { LAST_SESSION_STORAGE_KEY, type RemoteShimContext } from './remote-shim-state';
 import { clearSidebarParts, readSidebarParts, showStoredSidebar, type StoredSidebar } from './stored-sidebar';
 
@@ -177,7 +177,7 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
     const pairing = ctx.e2eePairing;
     // No native bridge, no key: a browser page stores nothing.
     if (!pairing || !ctx.deviceId || !nativeAppInfo()?.call) return null;
-    const scope = [ctx.serverBase, ctx.deviceId, pairing.serverPublicKey, pairing.pairingSecret].join('\n');
+    const scope = pairingScope({ serverBase: ctx.serverBase, deviceId: ctx.deviceId, ...pairing });
     if (vault?.scope === scope) return vault.store;
     const made = generation;
     const store = createStoredViewVault({

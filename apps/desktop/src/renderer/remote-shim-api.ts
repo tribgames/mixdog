@@ -133,7 +133,7 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
   const hostSelection = <T>(selection: T): T =>
     ctx.peerRouteEffortAuto === true ? selection : (hostRouteKeys(selection) as T);
   // The worker can only answer same-origin requests.
-  const laneUrl = (assetId: string, variant?: string): string => {
+  const laneUrl = (assetId: string, variant?: string, version?: string): string => {
     const base = ctx.serverBase || location.origin;
     return remoteMediaLaneUrl({
       base,
@@ -142,6 +142,7 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
       supported: base === location.origin && mediaLaneSupported(ctx.peerMediaE2ee),
       assetId,
       variant,
+      version,
     });
   };
   // Host file downloads: thin RPC stubs (the UI and sinks build on them). A

@@ -6,16 +6,14 @@ import { FrameSizeObserver } from './test-support/test-dom.mjs';
 const dom = new JSDOM('<!doctype html><body></body>');
 globalThis.DOMParser = dom.window.DOMParser;
 globalThis.document = dom.window.document;
+globalThis.window = dom.window;
 globalThis.ResizeObserver = FrameSizeObserver;
 
 const { _runIdleReclaimForTest } = await import('./idle-reclaim.ts');
 const { enforceRendererCacheBudget, totalBudgetedChars } = await import('./renderer-cache-budget.ts');
-const {
-  createRemotePreviewApi,
-  getMediaSessionEpoch,
-  retainBlobPreviewUrl,
-  subscribeMediaSession,
-} = await import('./remote-file-preview.ts');
+const { createRemotePreviewApi, getMediaSessionEpoch, retainBlobPreviewUrl, subscribeMediaSession } = await import(
+  './remote-file-preview.ts'
+);
 const { buildPageSrcdoc, resolvePageReference } = await import('./remote-page-inliner.ts');
 const { openSandboxedPagePreview, PREVIEW_LINK, sandboxedPageDocument } = await import('./sandboxed-page-preview.ts');
 const { sandboxStorageShimScript } = await import('../shared/sandbox-storage-shim.ts');
@@ -127,6 +125,39 @@ test('an older host, a missing lane, or a lane that does not answer keeps the RP
   await assert.rejects(pdf.previewProjectFile('p', 'x.pdf'), /too large/);
 });
 
+test('a picture comes as the screen fits it, once per version, and its original only when it is asked for', async () => {
+  const { createRemotePageCache } = await import('./remote-file-preview.ts');
+  const { naturalSize, pictureOriginal } = await import('./fitted-picture.ts');
+  const { blobFromUrl } = await import('./file-download-transfer.ts');
+  let made = 0;
+  globalThis.URL.createObjectURL = () => `blob:test/fitted-${++made}`;
+  globalThis.URL.revokeObjectURL = () => {};
+  const original = Buffer.from('the original');
+  const asked = [];
+  const host = async (method, params) => {
+    asked.push(method);
+    if (method === 'previewProjectFileRange')
+      return { data: original, mime: 'image/png', offset: 0, size: original.length, mtimeMs: 1, version: 'v1' };
+    const { fit } = params[3];
+    assert.deepEqual([fit.width, fit.height], [window.innerWidth, window.innerHeight]);
+    const meta = { kind: 'image', mime: 'image/png', mtimeMs: 1, size: original.length, version: 'v1' };
+    return fit.known === 'v1'
+      ? meta
+      : { ...meta, width: 4000, height: 2000, fitted: 'image/webp', data: Buffer.from('small') };
+  };
+  const cache = createRemotePageCache(() => 'pairing');
+  const first = await createRemotePreviewApi(host, undefined, cache).previewProjectFile('p', 'shot.png');
+  assert.deepEqual(asked, ['previewProjectFile']);
+  assert.equal(pictureOriginal(first.url).fitted, window.innerWidth);
+  assert.deepEqual(naturalSize({ src: first.url, naturalWidth: 1024 }), { width: 4000, height: 2000 });
+  // Another surface: the version is held, so the answer carries no picture and the shown one is still the fitted one.
+  const second = await createRemotePreviewApi(host, undefined, cache).previewProjectFile('p', 'shot.png');
+  assert.equal(pictureOriginal(second.url).width, 4000);
+  assert.deepEqual(asked, ['previewProjectFile', 'previewProjectFile']);
+  assert.equal(await (await blobFromUrl(first.url)).text(), 'the original');
+  assert.equal(asked.at(-1), 'previewProjectFileRange');
+});
+
 test('page references resolve inside the project only', () => {
   assert.equal(resolvePageReference('site/index.html', 'css/a.css?v=1'), 'site/css/a.css');
   assert.equal(resolvePageReference('site/index.html', '../shared/a.js'), 'shared/a.js');
@@ -186,7 +217,6 @@ test('a remote visualize page carries a fetch for its own files only, read throu
 });
 
 test('the viewer frame is sandboxed to scripts only, hands the document over on ready, and closes', async () => {
-  globalThis.window = dom.window;
   const close = openSandboxedPagePreview('<p>x</p>', 'index.html');
   const frame = document.querySelector('iframe');
   assert.equal(frame.getAttribute('sandbox'), 'allow-scripts');
@@ -211,7 +241,6 @@ test('the viewer frame is sandboxed to scripts only, hands the document over on 
 });
 
 test('the app opens only outside web links the framed page hands over, every time', async () => {
-  globalThis.window = dom.window;
   const opened = [];
   dom.window.open = (...args) => opened.push(args);
   const activation = { isActive: false };

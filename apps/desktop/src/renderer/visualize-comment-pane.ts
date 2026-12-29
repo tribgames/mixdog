@@ -2,6 +2,7 @@
 // picture and video, the picture as it is drawn now, the layer's own box,
 // and the region pins on screen.
 import { intersectRect, rectOfBox, rectToFractions, type VisualizeFeedbackRect } from '../shared/visualize-feedback';
+import { naturalSize } from './fitted-picture';
 import type { VisualizePin, VisualizeRegionTarget } from './visualize-feedback-store';
 
 export type PaneMedia = HTMLImageElement | HTMLVideoElement;
@@ -9,7 +10,7 @@ export type PaneMedia = HTMLImageElement | HTMLVideoElement;
 const mediaSize = (element: PaneMedia) =>
   element instanceof HTMLVideoElement
     ? { width: element.videoWidth, height: element.videoHeight }
-    : { width: element.naturalWidth, height: element.naturalHeight };
+    : naturalSize(element);
 
 /** Where the picture of an image or video (drawn `object-fit: contain`,
  *  letterboxed) is now, in window CSS px, and its CSS px per picture pixel;

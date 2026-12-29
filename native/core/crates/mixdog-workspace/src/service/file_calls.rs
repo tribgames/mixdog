@@ -153,7 +153,13 @@ impl WorkspaceService {
         if let Some(page) = params.get("page").filter(|page| !page.is_null()) {
             return value(self.preview_page(req, page).await?);
         }
+        let fit: Option<crate::fitted::FitAsk> = match params.get("fit").filter(|fit| !fit.is_null()) {
+            Some(fit) => Some(serde_json::from_value(fit.clone()).map_err(|_| WsError::invalid("fit is invalid."))?),
+            None => None,
+        };
         let (root, rel) = self.file_target(req, params).await?;
+        let fit = fit.filter(|_| crate::preview::file_preview_type(Path::new(&rel)).is_some_and(|(kind, _)| kind == "image"));
+        let turn = if fit.is_some() { self.picture_turns.turn(&cancel).await? } else { None };
         // A paired device's image, audio or video also gets a lease the relay media lane streams (Node's
         // `authorizedMediaFile`); a pdf, a call of a window and a connection that is no paired device get none and
         // read ranges.
@@ -167,14 +173,11 @@ impl WorkspaceService {
             .flatten();
         value(
             run_fallible(self.lanes.interactive, &cancel, move || {
-                let mut preview = crate::preview::preview_file(&root, &rel)?;
-                if let Some((leases, device, (grant, authorize))) = lease
-                    && preview["kind"] != "pdf"
-                {
-                    let mime = preview["mime"].as_str().unwrap_or_default().to_owned();
-                    preview["mediaAssetId"] = Value::String(leases.mint_with_authority(&root, &rel, &mime, &device, grant, authorize)?);
-                }
-                Ok(preview)
+                let _turn = turn;
+                let mint = lease.map(|(leases, device, (grant, authorize))| {
+                    move |file: LeaseOf<'_>| leases.mint_with_authority(file, &device, grant.clone(), authorize.clone())
+                });
+                crate::preview::preview_file(&root, &rel, fit.as_ref(), mint.as_ref().map(|mint| mint as Mint<'_>))
             })
             .await?,
         )

@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { flushSync } from 'react-dom';
 
+import { naturalSize, useFullPicture } from './fitted-picture';
 import { t } from './i18n';
 import { ZoomPill } from './ZoomPill';
 import {
@@ -229,12 +230,12 @@ export function useImageSize(file: string) {
   const natural = size && size.file === file ? size : null;
   const onNatural = useCallback(
     (event: SyntheticEvent<HTMLImageElement>) => {
-      const { naturalWidth, naturalHeight } = event.currentTarget;
-      const known = naturalWidth > 0 && naturalHeight > 0;
+      const { width, height } = naturalSize(event.currentTarget);
+      const known = width > 0 && height > 0;
       setSize({
         file,
-        width: known ? naturalWidth : FALLBACK_NATURAL.width,
-        height: known ? naturalHeight : FALLBACK_NATURAL.height,
+        width: known ? width : FALLBACK_NATURAL.width,
+        height: known ? height : FALLBACK_NATURAL.height,
       });
     },
     [file]
@@ -261,6 +262,7 @@ export function ZoomImage({
   onLoad?(): void;
   onError?(): void;
 }) {
+  const shown = useFullPicture(src, natural ? natural.width * scale : 0);
   let style: CSSProperties | undefined;
   if (natural) {
     style = {
@@ -274,7 +276,7 @@ export function ZoomImage({
   }
   return (
     <img
-      src={src}
+      src={shown}
       alt={alt}
       style={style}
       draggable={false}

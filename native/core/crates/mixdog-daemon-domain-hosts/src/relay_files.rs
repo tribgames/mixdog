@@ -55,10 +55,12 @@ impl mixdog_exthost::PaneFiles for WorkspacePaneFiles {
         req: &CoreRequest,
         scope: mixdog_exthost::PaneScope,
         index: usize,
+        fit: Option<mixdog_exthost::FitAsk>,
         shown: mixdog_exthost::PaneShown,
     ) -> Result<serde_json::Value, CoreError> {
         let shown = mixdog_workspace::media_lease::PaneHold { pane: shown.pane, shown: shown.shown };
-        self.0.visualize_pane_file(req, scope_of(scope), index, shown).await
+        let fit = fit.map(|fit| mixdog_workspace::fitted::FitAsk { width: fit.width, height: fit.height, known: fit.known });
+        self.0.visualize_pane_file(req, scope_of(scope), index, fit, shown).await
     }
 
     async fn page(
@@ -78,8 +80,10 @@ impl mixdog_exthost::PaneFiles for WorkspacePaneFiles {
         scope: mixdog_exthost::PaneScope,
         asks: Vec<mixdog_exthost::AssetAsk>,
         room: u64,
+        shown: mixdog_exthost::PaneShown,
     ) -> Result<serde_json::Value, CoreError> {
         let asks = asks.into_iter().map(|ask| mixdog_workspace::visualize_pane::AssetAsk { rel: ask.rel, most: ask.most, known: ask.known }).collect();
-        self.0.visualize_pane_assets(req, scope_of(scope), asks, room).await
+        let shown = mixdog_workspace::media_lease::PaneHold { pane: shown.pane, shown: shown.shown };
+        self.0.visualize_pane_assets(req, scope_of(scope), asks, room, shown).await
     }
 }

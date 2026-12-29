@@ -1,7 +1,8 @@
 import { withHeadScript, withSandboxStorageShim } from '../shared/sandbox-storage-shim';
-import type { VisualizePaneSource, VisualizeResourceFailure } from '../shared/visualize';
+import type { PageMediaPlace, VisualizePaneSource, VisualizeResourceFailure } from '../shared/visualize';
 import { t } from './i18n';
 import { PAGE_FETCH_CANCEL, PAGE_FRAME_SOURCE } from './page-frame-bridge';
+import { PAGE_MEDIA_SOURCE } from './page-media-player';
 import { onceConnected } from './remote-connection-state';
 import { RemoteFileChangedError, RemoteFileTooLargeError } from './remote-file-range';
 
@@ -152,7 +153,7 @@ export function pageFetchBridgeScript(page: string, address = ''): string {
     handle.dropped = true;
     if (handle.id && pending[handle.id]) parentWindow.postMessage({ type: CANCEL, id: handle.id }, '*');
   }
-  function request(ref, signal, handle, as) {
+  function request(ref, signal, handle, as, at) {
     return new Promise(function (resolve, reject) {
       if (signal && signal.aborted) { reject(abortReason(signal)); return; }
       // A page is not shown inside itself.
@@ -184,7 +185,7 @@ export function pageFetchBridgeScript(page: string, address = ''): string {
           settled = true;
           resolve(data);
         };
-        parentWindow.postMessage({ type: REQUEST, id: id, reference: ref, as: as }, '*');
+        parentWindow.postMessage({ type: REQUEST, id: id, reference: ref, as: as, at: at }, '*');
       };
       if (active < MAX_INFLIGHT) entry.send();
       else waiting.push(entry);
@@ -308,11 +309,11 @@ export function pageFetchBridgeScript(page: string, address = ''): string {
   var MEDIA_INFLIGHT = ${Math.floor(PAGE_FETCH_MAX_INFLIGHT / 2)};
   var mediaActive = 0;
   var mediaWaiting = [];
-  function mediaRequest(ref, handle, as) {
+  function mediaRequest(ref, handle, as, at) {
     return new Promise(function (resolve) {
       var run = function () {
         mediaActive += 1;
-        request(ref, null, handle, as).then(function (reply) {
+        request(ref, null, handle, as, at).then(function (reply) {
           mediaActive -= 1;
           var next = mediaWaiting.shift();
           if (next) next();
@@ -369,6 +370,7 @@ export function pageFetchBridgeScript(page: string, address = ''): string {
     });
     return entry;
   }
+${PAGE_MEDIA_SOURCE}
   window.addEventListener('pagehide', function () {
     settledUrls.forEach(function (key) {
       var held = objectUrls[key];
@@ -443,7 +445,7 @@ export function pageFetchBridgeScript(page: string, address = ''): string {
           // The blank of a picture still loading, given to another element: it shows the blank too meanwhile.
           if (element.getAttribute('src') !== value) property.set.call(element, value);
         }
-        var entry = objectUrl(ref);
+        var entry = window.MediaSource && playerOf(element) ? playerUrl(ref, element) : objectUrl(ref);
         entry.claims += 1;
         entry.result.then(function (result) {
           entry.claims -= 1;
@@ -536,7 +538,8 @@ type PageFetcher = (reference: string) => Promise<{ bytes: Uint8Array; mime: str
 
 /** What the page's scripts add to it by address: how it is built, and who hears of a frame that is not whole. */
 interface PageBuilds {
-  build: NonNullable<VisualizePaneSource['build']>;
+  build?: VisualizePaneSource['build'];
+  stream?: VisualizePaneSource['stream'];
   onFrameFailure?: (failure: VisualizeResourceFailure) => void;
 }
 
@@ -547,6 +550,13 @@ const frameNotice = (reference: string): Uint8Array =>
   new TextEncoder().encode(
     `<!doctype html><meta name="color-scheme" content="light dark"><style>html{background:Canvas;color:CanvasText}body{margin:0;padding:12px;font:13px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}</style><b>${escapeText(reference)}</b><br>${escapeText(t('Resource failed to load.'))}`
   );
+
+/** Where a page's player asks its stream to go on; null: it opens it. */
+function mediaPlace(value: unknown): PageMediaPlace | null {
+  const { cursor, time } = (value ?? {}) as { cursor?: unknown; time?: unknown };
+  if (typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor >= 0) return { cursor };
+  return typeof time === 'number' && time >= 0 ? { time } : null;
+}
 
 /** The buffer that is `bytes` and no more, to be transferred. */
 const wholeBuffer = (bytes: Uint8Array): ArrayBuffer =>
@@ -611,7 +621,7 @@ export function servePageFetches(
   const onMessage = (event: MessageEvent): void => {
     const target = frame.contentWindow;
     if (!target || event.source !== target) return;
-    const data = event.data as { type?: unknown; id?: unknown; reference?: unknown; as?: unknown } | null;
+    const data = event.data as { type?: unknown; id?: unknown; reference?: unknown; as?: unknown; at?: unknown } | null;
     if (!data || typeof data !== 'object') return;
     if (typeof data.id !== 'number') return;
     if (data.type === PAGE_FETCH_CANCEL) for (const [stop, id] of asked) if (id === data.id) stop.abort();
@@ -626,13 +636,50 @@ export function servePageFetches(
       return;
     }
     const reference = data.reference;
-    const as = data.as === 'frame' || data.as === 'style' || data.as === 'module' ? data.as : null;
-    const reportAs = as === 'frame' ? reportFrame : report;
     const stop = new AbortController();
     asked.set(stop, id);
+    // A document that replaced the frame's earlier one may ask while that one's reads still hold the slots.
+    const inTurn = (start: () => void): void => {
+      if (inflight < PAGE_FETCH_MAX_INFLIGHT) start();
+      else waiting.push(start);
+    };
+    const done = (): void => {
+      inflight -= 1;
+      asked.delete(stop);
+      if (!stopped) waiting.shift()?.();
+    };
+    if (data.as === 'media') {
+      const at = mediaPlace(data.at);
+      const answer = async (): Promise<[Record<string, unknown>, Uint8Array]> => {
+        const stream = await builds?.stream?.(reference);
+        if (!stream) throw new Error('This file is read whole.');
+        if (!at) return [{ mime: stream.mime, duration: stream.duration }, stream.init ?? new Uint8Array()];
+        const { bytes, ...place } = await stream.segment(at, stop.signal);
+        return [place, bytes];
+      };
+      inTurn(() => {
+        inflight += 1;
+        void onceConnected(answer, stop.signal)
+          .then(
+            ([message, bytes]) => {
+              const body = wholeBuffer(at ? bytes : bytes.slice());
+              reply({ ok: true, status: 200, ...message, body }, [body]);
+            },
+            (error) => {
+              if (at && !stop.signal.aborted)
+                report(normalizeResourceReference(reference), resourceFailureReason(error));
+              reply({ ok: false, status: 404 });
+            }
+          )
+          .finally(done);
+      });
+      return;
+    }
+    const as = data.as === 'frame' || data.as === 'style' || data.as === 'module' ? data.as : null;
+    const reportAs = as === 'frame' ? reportFrame : report;
     const read = async (): Promise<{ bytes: Uint8Array; mime: string }> => {
       if (!as) return fetcher(reference);
-      if (!builds) throw new Error(t('The page may only read its own project files.'));
+      if (!builds?.build) throw new Error(t('The page may only read its own project files.'));
       const { failures, ...built } = await builds.build(reference, as, stop.signal);
       if (!stopped) for (const failure of failures) reportAs(failure.reference, failure.reason);
       return built;
@@ -640,10 +687,8 @@ export function servePageFetches(
     const start = (): void => {
       inflight += 1;
       const finish = (message: Record<string, unknown>, transfer: Transferable[] = []): void => {
-        inflight -= 1;
-        asked.delete(stop);
         reply(message, transfer);
-        if (!stopped) waiting.shift()?.();
+        done();
       };
       (isLateReference(reference) ? onceConnected(read, stop.signal) : read()).then(
         ({ bytes, mime }) => {
@@ -662,9 +707,7 @@ export function servePageFetches(
         }
       );
     };
-    // A document that replaced the frame's earlier one may ask while that one's reads still hold the slots.
-    if (inflight < PAGE_FETCH_MAX_INFLIGHT) start();
-    else waiting.push(start);
+    inTurn(start);
   };
   window.addEventListener('message', onMessage);
   return () => {

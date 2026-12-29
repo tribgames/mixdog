@@ -58,6 +58,8 @@ use crate::lanes::run_fallible;
 use crate::lsp::DocumentInput;
 use crate::lsp::LspManager;
 use crate::lsp::LspSink;
+use crate::media_lease::LeaseOf;
+use crate::media_lease::Mint;
 use crate::pathguard::canonical_through_existing;
 use crate::pathguard::project_entry_path;
 use crate::recovery::Action;
@@ -912,6 +914,7 @@ pub struct WorkspaceService {
     /// The text reads answered a window at a time, each held as the one read of its file ([`crate::readwindow`]).
     read_windows: crate::readwindow::ReadWindows,
     page_turns: crate::visualize_pane::PageTurns,
+    picture_turns: crate::visualize_pane::PageTurns,
     watcher: Arc<FolderWatcher>,
     router: Arc<Router>,
     next_watch_id: AtomicU64,
@@ -1364,6 +1367,7 @@ impl WorkspaceService {
             transfers,
             read_windows: crate::readwindow::ReadWindows::default(),
             page_turns: crate::visualize_pane::PageTurns::new(deps.lanes.interactive),
+            picture_turns: crate::visualize_pane::PageTurns::new(deps.lanes.interactive),
             watcher,
             router,
             next_watch_id: AtomicU64::new(1),
@@ -1864,17 +1868,29 @@ impl WorkspaceService {
         self.page_turns.run(&req.ctx.cancel, ask, move |ask| crate::visualize_pane::page(&scope, index, ask)).await.map_err(|error| self.map_error(req, error))
     }
 
-    /// A paired phone's read of many of a page's files at once (`visualize_pane::assets`).
+    /// A paired phone's read of many of a page's files at once (`visualize_pane::assets`). Each picture, sound or video it leaves for
+    /// later gets a lease for the relay media lane, good while `shown` holds (the pane still shows that page).
     pub async fn visualize_pane_assets(
         &self,
         req: &CoreRequest,
         scope: crate::visualize_pane::PaneScope,
         asks: Vec<crate::visualize_pane::AssetAsk>,
         room: u64,
+        shown: crate::media_lease::PaneHold,
     ) -> Result<Value, CoreError> {
-        run_fallible(self.lanes.interactive, &req.ctx.cancel, move || Ok(crate::visualize_pane::assets(&scope, &asks, room)))
-            .await
-            .map_err(|error| self.map_error(req, error))
+        let lease = self.lease_holder(req);
+        run_fallible(self.lanes.interactive, &req.ctx.cancel, move || {
+            let mint = lease.map(|(leases, device)| move |file: LeaseOf<'_>| leases.mint_held(file, &device, shown.clone()));
+            Ok(crate::visualize_pane::assets(&scope, &asks, room, mint.as_ref().map(|mint| mint as Mint<'_>)))
+        })
+        .await
+        .map_err(|error| self.map_error(req, error))
+    }
+
+    /// The media-lane leases and the paired device a relay request comes from, which they are minted for.
+    fn lease_holder(&self, req: &CoreRequest) -> Option<(Arc<crate::media_lease::ProjectFileLeases>, String)> {
+        let (_, device, _) = (req.ctx.origin == mixdog_protocol::Origin::Relay).then(|| self.phone_grants_for(req).ok()).flatten()?;
+        Some((self.project_leases.clone(), device))
     }
 
     /// A private copy of an admitted file's bytes, made through its authorized handle (`visualize_pane::private_copy`).
@@ -1894,22 +1910,19 @@ impl WorkspaceService {
         req: &CoreRequest,
         scope: crate::visualize_pane::PaneScope,
         index: usize,
+        fit: Option<crate::fitted::FitAsk>,
         shown: crate::media_lease::PaneHold,
     ) -> Result<Value, CoreError> {
-        let lease = (req.ctx.origin == mixdog_protocol::Origin::Relay)
-            .then(|| self.phone_grants_for(req).ok().map(|(_, device, _)| (self.project_leases.clone(), device)))
-            .flatten();
+        let lease = self.lease_holder(req);
+        let fit = fit.filter(|_| scope.panes.get(index).is_some_and(|pane| pane.kind == "image"));
+        let turn = match &fit {
+            Some(_) => self.picture_turns.turn(&req.ctx.cancel).await.map_err(|error| self.map_error(req, error))?,
+            None => None,
+        };
         run_fallible(self.lanes.interactive, &req.ctx.cancel, move || {
-            let mut answer = crate::visualize_pane::file(&scope, index)?;
-            if let Some((leases, device)) = lease
-                && matches!(answer["kind"].as_str(), Some("image" | "audio" | "video"))
-                && let Some(pane) = scope.panes.get(index)
-            {
-                let root = crate::pathguard::canonical(&pane.root)?;
-                let (rel, mime) = (answer["rel"].as_str().unwrap_or_default().to_owned(), answer["mime"].as_str().unwrap_or_default().to_owned());
-                answer["mediaAssetId"] = Value::String(leases.mint_held(&root, &rel, &mime, &device, shown)?);
-            }
-            Ok(answer)
+            let _turn = turn;
+            let mint = lease.map(|(leases, device)| move |file: LeaseOf<'_>| leases.mint_held(file, &device, shown.clone()));
+            crate::visualize_pane::file(&scope, index, fit.as_ref(), mint.as_ref().map(|mint| mint as Mint<'_>))
         })
         .await
         .map_err(|error| self.map_error(req, error))

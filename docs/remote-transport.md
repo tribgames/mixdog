@@ -1006,12 +1006,52 @@ of them, charged 8 MiB, however small they really are.
 - On a session with binary records a `chunk` travels as a media record
   (`0x03 | u8 id length | id | frame`, §3): the frame's own bytes, never
   base64, never deflated. The page's media client hands them to the worker
-  unchanged (`receiveFrame`); `public/sw-media.js` already takes frames as
-  bytes and needs no change.
+  unchanged (`receiveFrame`); `public/sw-media.js` takes frames as bytes.
 - These semantics are unchanged: the 64 KiB segment grid, the 1 MiB and 8 MiB
   windows, the authenticated `version`, and the lease and device checks.
 - The session is the stream's own, so a request has no `sid`.
 - At most 32 streams run concurrently.
+
+What the worker (`public/sw-media.js`) does with the windows, on both lanes:
+
+- It asks for the next window while 512 KiB of the open one are still to come,
+  so a stream waits no round trip between two.
+- A stream cut off (the direct path changed to the relay or back) is asked for
+  again from its last byte, four times over some five seconds.
+- A direct window silent for 10 s has the page that carries it asked
+  (`probe`) whether it still does. The page answers `alive` itself, however
+  slow the link is; without an answer in 5 s the page is gone, and the file
+  goes on over the relay.
+- A request whose URL names a version (`fv`) is answered by that version or
+  with 412.
+- It keeps what it streamed on the phone, in blocks of 256 KiB under the
+  version the host names (`mediaVersion`, in the page's URL as `fv`, which the
+  worker does not pass on). A block that is kept does not cross again, for a
+  second opening, a seek back or a download of the same file. The files used
+  longest ago go as each block past 512 MiB is stored. They are sealed with a key derived from the
+  phone app's key store and the pairing (`heldMediaKey`), so a browser without
+  that store keeps nothing, and they go with the PC (`clearHeldMedia`).
+
+### Files in the panel and in previews
+
+- **Pictures.** The page asks what the file is (`paneFile`,
+  `projectFs/previewFile`) with `fit: {width, height, known?}`, the pixels of
+  its screen. The host answers with the picture made for that box (WebP, or the
+  file's own bytes up to 128 KiB) and the original's size, all in one round
+  trip; for the version the page holds (`known`) it answers without the
+  picture. The original crosses once the picture is drawn larger than the copy
+  is, or is saved. An older host ignores `fit`: its pictures come as before.
+- **Sound and video of a page.** The frame of a page can use neither the lane
+  nor the worker, so its player gets a `MediaSource` the app feeds piece by
+  piece (`remote-media-stream.ts`), an MP4 by its own index
+  (`mp4-fragments.ts`). It is read two seconds ahead before it plays and
+  30 seconds ahead while it does. What no player takes in pieces is read whole,
+  and so is an MP4 with more to it than plain tracks that start together.
+- **One version.** What an answer tells of a file, its bytes and its lease are
+  of one version: a file that changes meanwhile has the answer made anew,
+  three times at most, then refused as changed.
+- **Saving a pane's file** goes the way of any other download: progress, stop,
+  going on after a lost connection.
 
 ## 4. Bounds and payload parity
 

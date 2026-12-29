@@ -178,10 +178,11 @@ export const PAGE_FRAME_SOURCE = `
     var asked = state.asked;
     var handle = asked[data.id] = {};
     reads(frame);
-    mediaRequest(data.reference, handle, data.as).then(function (reply) {
+    mediaRequest(data.reference, handle, data.as, data.at).then(function (reply) {
       if (asked[data.id] === handle) delete asked[data.id];
       if (handle.dropped) return;
       var message = { type: RESPONSE, id: data.id, ok: reply.ok, status: reply.status, mime: reply.mime, body: reply.body };
+      if (data.as === 'media') { message.duration = reply.duration; message.next = reply.next; message.to = reply.to; }
       source.postMessage(message, '*', reply.body ? [reply.body] : []);
     });
   }

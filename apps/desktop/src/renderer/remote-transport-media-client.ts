@@ -102,7 +102,10 @@ export function createRemoteTransportMediaClient(deps: {
     const request = parsed;
     windows.set(id, { reply, headed: false });
     reply.onmessage = (event: MessageEvent) => {
-      if ((event.data as { op?: unknown } | null)?.op !== 'cancel' || !windows.has(id)) return;
+      const op = (event.data as { op?: unknown } | null)?.op;
+      if (!windows.has(id)) return;
+      if (op === 'probe') reply.postMessage({ op: 'alive' });
+      if (op !== 'cancel') return;
       windows.delete(id);
       reply.close();
       void Promise.resolve()

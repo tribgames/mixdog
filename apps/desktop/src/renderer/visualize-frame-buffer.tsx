@@ -10,6 +10,7 @@ import {
 } from 'react';
 import type { VisualizePaneView } from '../shared/visualize';
 import { postToPage, visualizeFeedbackPageMessage } from '../shared/visualize-feedback';
+import { pictureOriginal, useFullPicture } from './fitted-picture';
 import { pageMediaPause, pageMediaSeek, useMediaResume } from './media-resume';
 import { isBlankFrame, onceSized } from './visualize-frame-size';
 import { enforceVisualizeFrameCap, noteVisualizeFrame, noteVisualizePageMessage } from './visualize-live-frames';
@@ -376,6 +377,22 @@ function landMedia(node: HTMLMediaElement, { time, playing }: { time: number; pl
   else node.addEventListener('loadedmetadata', land, { once: true });
 }
 
+/** A picture pane: a paired device's copy made for its screen gives way to the original once the zoom draws it larger. */
+function PanePicture({ src, label }: { src: string; label: string }) {
+  const [image, setImage] = useState<HTMLImageElement | null>(null);
+  const [drawn, setDrawn] = useState(0);
+  const shown = useFullPicture(src, drawn);
+  const fitted = pictureOriginal(src) !== undefined;
+  useEffect(() => {
+    if (!image || !fitted) return undefined;
+    const observer = new ResizeObserver(() => setDrawn(image.getBoundingClientRect().width));
+    // `zoom` leaves the picture's own size as it is: its layer grows.
+    for (const node of [image, image.parentElement]) if (node) observer.observe(node);
+    return () => observer.disconnect();
+  }, [image, fitted]);
+  return <img ref={setImage} src={shown} alt={label} />;
+}
+
 export function PaneContent({
   pane,
   revision = 0,
@@ -402,13 +419,28 @@ export function PaneContent({
     keepPosition: true,
   });
   const pageKey = memory ? `${memory.pane}\0${doc}` : '';
+  const streamed = useRef<HTMLMediaElement | null>(null);
+  // A player taken out of the page reads on until it is collected: one of a paired device's stream lets go of it at once.
+  useEffect(
+    () => () => {
+      const node = streamed.current;
+      queueMicrotask(() => {
+        if (!node || node.isConnected) return;
+        node.removeAttribute('src');
+        node.load();
+      });
+    },
+    []
+  );
+  const remote = media !== undefined;
   const player = useCallback(
     (node: HTMLMediaElement | null) => {
       resume(node);
+      if (node && remote) streamed.current = node;
       const landed = node && pageKey ? takeVisualizePageLanding(pageKey)?.media : undefined;
       if (node && landed) landMedia(node, landed);
     },
-    [resume, pageKey]
+    [resume, pageKey, remote]
   );
   if (pane.kind === 'html') {
     // A project page from the tokenized loopback page server: its own origin,
@@ -443,7 +475,7 @@ export function PaneContent({
       />
     );
   }
-  if (pane.kind === 'image') return <img src={pane.url} alt={pane.label} />;
+  if (pane.kind === 'image') return <PanePicture src={pane.url} label={pane.label} />;
   if (pane.kind === 'audio') {
     // biome-ignore lint/a11y/useMediaCaption: agent-produced media carries no caption track.
     return <audio ref={player} src={pane.url} controls />;

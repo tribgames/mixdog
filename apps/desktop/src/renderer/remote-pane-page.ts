@@ -1,4 +1,9 @@
-import type { VisualizePaneSource, VisualizeRemotePaneFile, VisualizeResourceFailure } from '../shared/visualize';
+import type {
+  PageMediaStream,
+  VisualizePaneSource,
+  VisualizeRemotePaneFile,
+  VisualizeResourceFailure,
+} from '../shared/visualize';
 import { t } from './i18n';
 import {
   LATE_MEDIA_ATTRIBUTE,
@@ -7,6 +12,10 @@ import {
   resolvePageReference,
   translateRangeError,
 } from './page-fetch-bridge';
+import type { PictureAsk } from './remote-fitted-picture';
+import { laneBytes, laneFile } from './remote-lane-file';
+import type { LaneUrl } from './remote-media-lane';
+import { openMediaStream } from './remote-media-stream';
 import { onceConnected } from './remote-connection-state';
 import { createPageBuilds } from './remote-page-builds';
 import { KEPT_FILE_MAX_BYTES, type LateFile, type RemotePageCache, type RemotePageParts } from './remote-page-cache';
@@ -27,7 +36,7 @@ import {
 import { downloadCall, untilAborted } from './remote-read-stop';
 import { PAGE_START_CHARS, pageStart } from './sandboxed-page-preview';
 
-/** Pictures read while the frame opens, before it asks for them: the call queue's slots for ranges. */
+/** Pictures and sounds read while the frame opens, before it asks for them: the call queue's slots for ranges. */
 const EARLY_MEDIA = 4;
 
 /** The number each late file is asked for by: always the same one, so a page whose files did not change is the same page. */
@@ -42,8 +51,13 @@ const lateId = (file: string): number => {
 type LateMedia = LateFile & { width?: number; height?: number };
 
 /** What is asked of the page: none of its text when the host has the page of the identity `known`, its start (`first` bytes
- *  from its body on), or pieces of its file. */
-export type PageAsk = { known?: string; first?: number; ranges?: Array<[offset: number, length: number]> };
+ *  from its body on), or pieces of its file. `fit`: a pane that is a picture instead, as this screen fits it. */
+export type PageAsk = {
+  known?: string;
+  first?: number;
+  ranges?: Array<[offset: number, length: number]>;
+  fit?: PictureAsk;
+};
 
 /** A page's text as far as it came, and the rest of it, on its way. */
 interface SentText {
@@ -65,7 +79,8 @@ export function createPanePage(
   cache: RemotePageCache | undefined,
   key: string,
   signal: AbortSignal,
-  servesOwn = true
+  servesOwn = true,
+  laneUrl?: LaneUrl
 ) {
   /** The page kept of the pane, until the load has taken what it needs of it. */
   let kept = cache?.kept(key);
@@ -292,16 +307,53 @@ export function createPanePage(
       const stored = held ? cache?.file(held) : undefined;
       if (stored) return { bytes: stored.bytes.slice(), mime: stored.mime };
       if (part) return readPart(index, part, file.mime ?? '');
+      const found = await files.describe(path);
+      if (found?.mediaAssetId && found.mime && found.size <= REMOTE_PREVIEW_MAX_BYTES) {
+        const release = await fetchBudget.acquire(found.size);
+        try {
+          const bytes = await laneFile(found, laneUrl, signal);
+          if (bytes) {
+            if (found.version) keepFile(found.version, bytes, found.mime);
+            return { bytes, mime: found.mime };
+          }
+        } finally {
+          release();
+        }
+      }
       const { bytes, mime, version } = await readRanges(path);
       if (version) keepFile(version, bytes, mime);
       return { bytes, mime };
     };
+    const streams = new Map<string, Promise<PageMediaStream | null>>();
+    const openStream = async (reference: string): Promise<PageMediaStream | null> => {
+      const file = late.get(reference);
+      const path = file ? file.part === undefined && file.path : servesOwn && resolvePageReference(rel, reference);
+      const found = path ? await files.about(path) : null;
+      if (!path || !found?.mime || !found.version) return null;
+      const bytes = laneBytes(found, laneUrl, (offset, length, stop) =>
+        downloadCall(paneCall, stop)<RangeResult>('previewProjectFileRange', ['', path, null, offset, length])
+      );
+      return openMediaStream(bytes, found.mime, signal);
+    };
+    const stream = (reference: string): Promise<PageMediaStream | null> => {
+      let opened = streams.get(reference);
+      if (!opened) {
+        opened = openStream(reference);
+        streams.set(reference, opened);
+        opened.catch(() => streams.delete(reference));
+      }
+      return opened;
+    };
     const early = new Map<string, ReturnType<typeof read>>();
-    for (const { reference } of [...late.values()].slice(0, EARLY_MEDIA)) {
+    const readEarly = async ({ reference, path, part }: LateFile): Promise<void> => {
+      const mime = part === undefined ? (await files.describe(path))?.mime : undefined;
+      // One a player takes as it comes is not read whole.
+      if (mime && /^(?:audio|video)\//.test(mime) && (await stream(reference))) return;
       const reading = read(reference);
       reading.catch(() => undefined);
       early.set(reference, reading);
-    }
+    };
+    for (const file of [...late.values()].slice(0, EARLY_MEDIA)) readEarly(file).catch(() => undefined);
     signal.addEventListener('abort', () => {
       drawn = null;
       text = null;
@@ -309,6 +361,7 @@ export function createPanePage(
       builder = null;
       parts?.letGo();
       early.clear();
+      streams.clear();
     });
     return {
       kind: 'html',
@@ -341,14 +394,19 @@ export function createPanePage(
         early.delete(reference);
         return started ?? read(reference);
       },
+      stream,
       ...(servesOwn ? { build: buildPart } : {}),
       lateName: (reference) => late.get(reference)?.path,
     };
   }
   return {
     /** The page's file and its text, less what the phone holds of it, and its files again beside it. */
-    open(): Promise<VisualizeRemotePaneFile> {
-      const answer = ask({ first: PAGE_START_CHARS, ...(kept ? { known: kept.contentId } : {}) });
+    open(fit?: PictureAsk): Promise<VisualizeRemotePaneFile> {
+      const answer = ask({
+        first: PAGE_START_CHARS,
+        ...(kept ? { known: kept.contentId } : {}),
+        ...(fit ? { fit } : {}),
+      });
       if (kept) keptFiles.again(kept.files, kept.fetched);
       return answer;
     },

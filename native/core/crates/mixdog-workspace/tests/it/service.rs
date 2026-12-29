@@ -561,6 +561,11 @@ async fn a_paired_devices_image_preview_is_leased_to_that_device_alone() {
     let pic = mint_token(&env, &outside, "pic.png").await;
     let previewed = call(&env, "projectFs/previewFile", granted_target(&outside, "pic.png", &pic)).await.unwrap();
     assert_eq!((previewed["kind"].clone(), previewed["size"].clone()), (json!("image"), json!(8)));
+    assert!(previewed.get("data").is_none(), "a phone that does not ask for the picture gets what the file is");
+    let mut fitted = granted_target(&outside, "pic.png", &pic);
+    fitted["fit"] = json!({ "width": 100, "height": 100 });
+    let fitted = call(&env, "projectFs/previewFile", fitted).await.unwrap();
+    assert_eq!((fitted["data"].clone(), fitted["mediaAssetId"].clone()), (json!("iVBORwECAwQ="), previewed["mediaAssetId"].clone()));
     let lease = previewed["mediaAssetId"].as_str().expect("a paired device's image is leased").to_owned();
     let leases = env.service.project_leases();
     let served = leases.open(&lease, "phone-1").await.expect("the device's lease opens");
@@ -593,7 +598,7 @@ async fn a_paired_devices_visualize_video_pane_is_leased_to_that_device_alone_wh
             Arc::new(move || open.load(Ordering::SeqCst))
         },
     };
-    let file = env.service.visualize_pane_file(&req, scope.clone(), 0, shown.clone()).await.unwrap();
+    let file = env.service.visualize_pane_file(&req, scope.clone(), 0, None, shown.clone()).await.unwrap();
     assert_eq!((file["kind"].clone(), file["size"].clone()), (json!("video"), json!(3000)));
     let lease = file["mediaAssetId"].as_str().expect("a paired device's video pane is leased").to_owned();
     let leases = env.service.project_leases();
@@ -611,14 +616,43 @@ async fn a_paired_devices_visualize_video_pane_is_leased_to_that_device_alone_wh
     assert_eq!(served.read(0, 10).await.unwrap_err().kind(), std::io::ErrorKind::NotFound, "the pane closed mid-stream");
     assert!(leases.open(&lease, "phone-1").await.is_none(), "the pane closed");
     open.store(true, Ordering::SeqCst);
-    let again = env.service.visualize_pane_file(&req, scope.clone(), 0, shown).await.unwrap();
+    let again = env.service.visualize_pane_file(&req, scope.clone(), 0, None, shown).await.unwrap();
     assert_eq!(again["mediaAssetId"].as_str(), Some(lease.as_str()), "the pane shown again is resolved to its lease again");
     let page = env
         .service
-        .visualize_pane_file(&req, scope, 1, mixdog_workspace::media_lease::PaneHold { pane: "pane-1".into(), shown: Arc::new(|| true) })
+        .visualize_pane_file(&req, scope, 1, None, mixdog_workspace::media_lease::PaneHold { pane: "pane-1".into(), shown: Arc::new(|| true) })
         .await
         .unwrap();
     assert!(page.get("mediaAssetId").is_none(), "a page is read by range: {page:?}");
+}
+
+/// A page's video is described with a lease of its own and the version the lane names its bytes by, good while the pane shows the
+/// page; a file that came whole with the answer has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pages_video_is_leased_while_its_pane_shows_the_page() {
+    use mixdog_workspace::visualize_pane::{AssetAsk, PaneScope, TabPane};
+    let (env, _) = granted_env("granted-calls");
+    std::fs::write(env.root.join("clip.mp4"), vec![7_u8; 200_000]).unwrap();
+    std::fs::write(env.root.join("a.css"), "p{}").unwrap();
+    std::fs::write(env.root.join("page.html"), "<video src=clip.mp4></video>").unwrap();
+    let page = TabPane { kind: "html".into(), path: env.root.join("page.html"), root: env.root.clone(), inline: false, version: None };
+    let scope = PaneScope { root: env.root.clone(), panes: vec![page] };
+    let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let shown = {
+        let open = open.clone();
+        mixdog_workspace::media_lease::PaneHold { pane: "pane-0".into(), shown: Arc::new(move || open.load(std::sync::atomic::Ordering::SeqCst)) }
+    };
+    let ask = |rel: &str| AssetAsk { rel: rel.into(), most: 1000, known: None };
+    let req = request("visualize/command", json!({}));
+    let answer = env.service.visualize_pane_assets(&req, scope, vec![ask("clip.mp4"), ask("a.css")], 1000, shown).await.unwrap();
+    let (clip, css) = (&answer["assets"][0], &answer["assets"][1]);
+    assert!(css["at"].is_number() && css.get("mediaAssetId").is_none(), "{css}");
+    let leases = env.service.project_leases();
+    let id = clip["mediaAssetId"].as_str().expect("the page's video is leased");
+    let served = leases.open(id, "phone-1").await.expect("the pane shows the page");
+    assert_eq!((clip["mediaVersion"].as_str(), served.size()), (Some(served.version()), 200_000));
+    open.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(leases.open(id, "phone-1").await.is_none(), "the page closed");
 }
 
 type Attached = Arc<std::sync::Mutex<std::collections::HashMap<u64, String>>>;

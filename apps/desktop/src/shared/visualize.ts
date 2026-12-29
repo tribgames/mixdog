@@ -511,9 +511,17 @@ export interface VisualizeRemotePaneFile {
   /** Image/audio/video panes: a lease the encrypted media lane streams
    *  (absent from older hosts and other kinds). */
   mediaAssetId?: string;
-  /** HTML panes asked with `page`, from a host that serves `visualizePaneAssets` too: the version of the file
-   *  `contentId` was made of (as its ranges name it). */
+  /** The version the media lane names those bytes by: what a device keeps them under (absent from older hosts: not kept). */
+  mediaVersion?: string;
+  /** The version of the file as its ranges name it; of an HTML pane asked with `page` that of the file `contentId` was made
+   *  of. Absent from older hosts. */
   version?: string;
+  /** An image pane asked with `fit`: the size the original is drawn at, with the picture in `data` as the screen fits it,
+   *  re-encoded as `fitted` names or (absent) the file's own bytes. No `data` for the version the device holds and for a
+   *  picture that is read as it is. */
+  width?: number;
+  height?: number;
+  fitted?: string;
   assets?: boolean;
   /** The page's text (`data`, UTF-8) with every large `data:` body in it replaced by `token`, its index in `parts` and a
    *  `z`. Absent when the device holds the page already (`known`). Asked for its start (`first`), a long text comes to
@@ -554,6 +562,9 @@ export interface VisualizePaneAssets {
         width?: number;
         height?: number;
         at?: number;
+        /** A picture, sound or video left for later: as of `VisualizeRemotePaneFile`. */
+        mediaAssetId?: string;
+        mediaVersion?: string;
       }
   >;
   data?: string | Uint8Array;
@@ -565,11 +576,42 @@ export interface VisualizeResourceFailure {
   reason: string;
 }
 
+/** Where a player goes on: at the piece `cursor`, or from the last place before `time` (seconds) it can start at. */
+export type PageMediaPlace = { cursor: number } | { time: number };
+
+/** A sound or video of a remote page, played while it comes. */
+export interface PageMediaStream {
+  /** Type and codecs, as `MediaSource.isTypeSupported` takes them. */
+  mime: string;
+  duration?: number;
+  /** What the player is given before the first piece. */
+  init?: Uint8Array;
+  /** A piece, the cursor of the one after it (null: it was the last) and the time it ends at (seconds). One without `duration`
+   *  is only read in order. */
+  segment(at: PageMediaPlace, signal: AbortSignal): Promise<{ bytes: Uint8Array; next: number | null; to?: number }>;
+}
+
+/** A pane's file as a paired device reads it to save it. */
+export interface VisualizePaneFileRead {
+  mime: string;
+  size: number;
+  version: string;
+  /** Its media-lane URL, or ''. */
+  laneUrl(): string;
+  range(
+    offset: number,
+    length: number,
+    signal?: AbortSignal
+  ): Promise<{ data: string | Uint8Array; offset: number; version?: string }>;
+}
+
 /** A remote pane ready to draw: a blob or media-lane URL, or a
  *  self-contained page. */
 export interface VisualizePaneSource {
   kind: VisualizePaneKind;
   url?: string;
+  /** Alone, for a pane asked `asFile` (absent for a page and from older hosts). */
+  file?: VisualizePaneFileRead;
   srcdoc?: string;
   /** A page's own path (relative to its root), what its requests resolve against. */
   page?: string;
@@ -580,6 +622,8 @@ export interface VisualizePaneSource {
   /** Serves the page's own `fetch`/XHR of a project file (`reference` as the
    *  page wrote it, resolved against `page`); rejects anything else. */
   fetch?(reference: string): Promise<{ bytes: Uint8Array; mime: string }>;
+  /** A sound or video of the page as its player takes it while it comes; null for one that is read whole (`fetch`). */
+  stream?(reference: string): Promise<PageMediaStream | null>;
   /** Builds what a script of the page adds to it by address, with the files that names inside it: the page of a frame (`reference`
    *  with its fragment), a stylesheet, a module script. `failures`: those of its files that could not be read. `signal`
    *  stops once nothing waits for it. */
@@ -605,7 +649,10 @@ export interface VisualizePaneSource {
 /** A project's page for the full-window viewer (`localPageSource`): built like a pane's, but `fetch` serves only what
  *  loads late of it, never a file the page asks for itself. */
 export interface LocalPageSource
-  extends Pick<VisualizePaneSource, 'page' | 'resourceFailures' | 'rest' | 'whole' | 'fetch' | 'lateName' | 'close'> {
+  extends Pick<
+    VisualizePaneSource,
+    'page' | 'resourceFailures' | 'rest' | 'whole' | 'fetch' | 'stream' | 'lateName' | 'close'
+  > {
   html: string;
 }
 

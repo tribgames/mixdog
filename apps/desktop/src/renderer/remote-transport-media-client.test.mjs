@@ -115,6 +115,12 @@ test('the direct media client carries a worker window over the transport and its
   );
   assert.equal(window.answers[0].status, 200);
   assert.deepEqual(Buffer.from(window.answers[1].frame), FRAME);
+  const silent = askWindow(port);
+  await until(() => sent.length === 2);
+  silent.port.postMessage({ op: 'probe' });
+  await until(() => silent.answers.length === 1);
+  assert.deepEqual([silent.answers, sent.length], [[{ op: 'alive' }], 2], 'answered here, whatever the PC does');
+  silent.port.close();
   assert.equal(media.receive({ type: 'transport-media', op: 'chunk', id, frame: FRAME.toString('base64url') }), true);
   assert.equal(media.receive({ type: 'rpc', id: 1 }), false);
   await settle();

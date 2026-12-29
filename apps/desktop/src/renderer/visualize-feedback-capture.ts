@@ -13,6 +13,7 @@ import {
   type VisualizePagePick,
   visualizeFeedbackPageMessage,
 } from '../shared/visualize-feedback';
+import { naturalSize } from './fitted-picture';
 import { t } from './i18n';
 import { loadImage } from './load-image';
 import { pageMediaPause, pageMediaSeek } from './media-resume';
@@ -346,7 +347,14 @@ async function captureMediaArea(
 ): Promise<VisualizePinImage | null> {
   if (natural) {
     try {
-      const image = encodeCrop(element, natural);
+      // The area is in the original's pixels, the element's in those of the copy it shows.
+      const ratio = element instanceof HTMLImageElement ? element.naturalWidth / naturalSize(element).width : 1;
+      const image = encodeCrop(element, {
+        x: natural.x * ratio,
+        y: natural.y * ratio,
+        width: natural.width * ratio,
+        height: natural.height * ratio,
+      });
       if (image) return image;
     } catch {
       // A tainted canvas cannot be read: the window capture below shows the same pixels.

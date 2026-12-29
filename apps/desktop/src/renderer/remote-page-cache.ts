@@ -58,6 +58,9 @@ interface KeptRemotePage extends Omit<CachedRemotePage, 'srcdoc'> {
 interface KeptRemoteFile {
   bytes: Uint8Array;
   mime: string;
+  /** Of a picture as this screen fits it (remote-fitted-picture.ts): the version and drawn size of its original, and whether it is
+   *  smaller than that. */
+  picture?: { version: string; width?: number; height?: number; fitted: boolean };
 }
 
 const pageChars = (page: KeptRemotePage): number => (page.srcdoc?.length ?? 0) + (page.page?.text.length ?? 0);

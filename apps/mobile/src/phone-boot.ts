@@ -21,9 +21,10 @@ import {
 import { connectionTimeline, type ConnectionTimeline } from '../../desktop/src/renderer/remote-connection-timeline.ts';
 import { setRemoteHostName, setRemoteHostOpenAccess } from '../../desktop/src/renderer/remote-host-access-state.ts';
 import { notifyMediaSessionChanged } from '../../desktop/src/renderer/remote-media-session-state.ts';
-import { publishMediaKey, revokeMediaKey } from '../../desktop/src/renderer/remote-media-lane.ts';
+import { publishHeldKey, publishMediaKey, revokeMediaKey } from '../../desktop/src/renderer/remote-media-lane.ts';
 import { currentDeviceId, savePcName } from '../../desktop/src/renderer/remote-saved-pcs.ts';
 import type { SendLink } from '../../desktop/src/renderer/remote-shim-call-watch.ts';
+import { heldMediaKey, pairingScope } from '../../desktop/src/renderer/remote-stored-view-vault.ts';
 import {
   NATIVE_BACKGROUND_EVENT,
   NATIVE_FOREGROUND_EVENT,
@@ -182,6 +183,14 @@ function applyReadyHello(
   if (media) {
     ctx.mediaSid = media.sid;
     publishMediaKey(media.sid, media.key, { base: ctx.serverBase || location.origin, token: ctx.currentToken });
+    if (ctx.e2eePairing && ctx.deviceId) {
+      const scope = pairingScope({ serverBase: ctx.serverBase, deviceId: ctx.deviceId, ...ctx.e2eePairing });
+      heldMediaKey(ctx.deviceId.toLowerCase(), scope).then(
+        (held) => held && publishHeldKey(media.sid, held),
+        // Nothing is kept.
+        () => undefined
+      );
+    }
   }
   ctx.limits.learnRoutingCaps(hello);
   setRemoteHostOpenAccess(hello.remoteOpenAccess === 1);

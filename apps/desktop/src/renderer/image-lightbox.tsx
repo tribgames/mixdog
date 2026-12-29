@@ -15,6 +15,7 @@ import { createPortal } from 'react-dom';
 import { showNoticeToast } from './desktop-toasts';
 import { setImageLightboxOpener } from './image-lightbox-host';
 import { fileDownloadFailureNotice, saveUrlOnDevice } from './file-download-transfer';
+import { naturalSize, useFullPicture } from './fitted-picture';
 import { t } from './i18n';
 import { DownloadSessionContext, startProjectFileDownload } from './project-file-download';
 import { isRemoteHostRenderer } from './remote-ui-projection';
@@ -200,6 +201,7 @@ export function ImageLightbox({
   const zoomed = view.scale !== 1;
   const target = item.target;
   const saveMode = lightboxSaveMode(item);
+  const shown = useFullPicture(item.src, (image.current?.offsetWidth ?? 0) * view.scale);
 
   useEffect(() => {
     if (typeof dialog.current?.showModal === 'function') dialog.current.showModal();
@@ -228,7 +230,8 @@ export function ImageLightbox({
   }, []);
   /** The scale that shows the image at its original resolution: touch's
    *  maximum, however large; the toolbar's 1:1 keeps the desktop range. */
-  const naturalScale = () => (image.current?.naturalWidth ?? 0) / (image.current?.offsetWidth || 1) || 1;
+  const naturalScale = () =>
+    (image.current ? naturalSize(image.current).width : 0) / (image.current?.offsetWidth || 1) || 1;
   const actualScale = () => clampScale(naturalScale());
   // Touch (touch-zoom.ts): two fingers pinch and pan, one finger pans a
   // zoomed image, a double tap goes between fit and the original resolution.
@@ -381,7 +384,7 @@ export function ImageLightbox({
               transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
             }}
           >
-            <img key={item.id} ref={image} src={item.src} alt={item.name} draggable={false} />
+            <img key={item.id} ref={image} src={shown} alt={item.name} draggable={false} />
             <span
               className="approval-target-box"
               aria-hidden="true"
@@ -397,7 +400,7 @@ export function ImageLightbox({
           <img
             key={item.id}
             ref={image}
-            src={item.src}
+            src={shown}
             alt={item.name}
             draggable={false}
             style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}

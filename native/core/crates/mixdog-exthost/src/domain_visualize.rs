@@ -301,7 +301,7 @@ impl VisualizeService {
                             .to_string_lossy()
                             .replace('\\', "/");
                         let (converted, _) = converted_scope(panes.pages().ok_or_else(unavailable)?, req, &pane.root, &rel, pane.version).await?;
-                        let mut answer = files.file(req, converted, 0, shown).await?;
+                        let mut answer = files.file(req, converted, 0, None, shown).await?;
                         answer["kind"] = json!("document");
                         answer["rel"] = json!(rel);
                         answer
@@ -314,14 +314,19 @@ impl VisualizeService {
                         };
                         files.page(req, scope, index, ask).await?
                     }
-                    _ => files.file(req, scope, index, shown).await?,
+                    _ => {
+                        let fit = serde_json::from_value(fields.get("fit").cloned().unwrap_or_default()).map_err(|_| invalid("fit is invalid."))?;
+                        files.file(req, scope, index, fit, shown).await?
+                    }
                 }
             }
             "paneAssets" => {
                 let files = panes.files().ok_or_else(unavailable)?;
-                let scope = panes.scope(&session, &tab, Some(index(fields.get("pane"))?)).map_err(refused)?;
+                let index = index(fields.get("pane"))?;
+                let scope = panes.scope(&session, &tab, Some(index)).map_err(refused)?;
+                let shown = panes.shown(&session, &tab, index, &scope.panes.get(index).map(|pane| pane.path.clone()).unwrap_or_default());
                 let room = fields.get("room").and_then(Value::as_u64).ok_or_else(|| invalid("room is invalid."))?;
-                files.assets(req, scope, asset_asks(fields.get("assets")).map_err(invalid)?, room).await?
+                files.assets(req, scope, asset_asks(fields.get("assets")).map_err(invalid)?, room, shown).await?
             }
             "paneRange" => {
                 let files = panes.files().ok_or_else(unavailable)?;
@@ -714,8 +719,8 @@ mod tests {
             self.seen.lock().unwrap().push((scope, rel));
             Ok(json!({ "mime": "application/pdf" }))
         }
-        async fn file(&self, _: &CoreRequest, scope: PaneScope, index: usize, shown: crate::PaneShown) -> Result<Value, CoreError> {
-            self.seen.lock().unwrap().push((scope, index.to_string()));
+        async fn file(&self, _: &CoreRequest, scope: PaneScope, index: usize, fit: Option<crate::FitAsk>, shown: crate::PaneShown) -> Result<Value, CoreError> {
+            self.seen.lock().unwrap().push((scope, fit.map_or_else(|| index.to_string(), |fit| format!("{index} {fit:?}"))));
             self.shown.lock().unwrap().push(shown);
             Ok(json!({ "kind": "pdf", "mime": "application/pdf", "rel": "converted.pdf" }))
         }
@@ -723,7 +728,7 @@ mod tests {
             self.seen.lock().unwrap().push((scope, format!("page {index} {ask:?}")));
             Ok(json!({ "kind": "html" }))
         }
-        async fn assets(&self, _: &CoreRequest, scope: PaneScope, asks: Vec<AssetAsk>, room: u64) -> Result<Value, CoreError> {
+        async fn assets(&self, _: &CoreRequest, scope: PaneScope, asks: Vec<AssetAsk>, room: u64, _: crate::PaneShown) -> Result<Value, CoreError> {
             self.seen.lock().unwrap().push((scope, format!("{asks:?} in {room}")));
             Ok(json!({ "assets": [] }))
         }
@@ -796,6 +801,11 @@ mod tests {
         let read = |tab: &str| request(Origin::Relay, json!({ "action": "paneFile", "input": { "sessionId": "s1", "tabId": tab, "pane": 0 } }));
         service.call(read("t1")).await.unwrap();
         service.call(read("t2")).await.unwrap();
+        let mut fitted = read("t1");
+        fitted.params["input"]["fit"] = json!({ "width": 9, "height": 8, "known": "v" });
+        service.call(fitted).await.unwrap();
+        let fit = crate::FitAsk { width: 9, height: 8, known: Some("v".into()) };
+        assert_eq!(recorder.seen.lock().unwrap()[2].1, format!("0 {fit:?}"), "the screen a picture is asked for reaches the workspace");
         let shown = recorder.shown.lock().unwrap().clone();
         assert!(shown.iter().all(|shown| (shown.shown)()), "both panes show the file");
         assert_ne!(shown[0].pane, shown[1].pane, "each pane is named apart");
@@ -818,7 +828,7 @@ mod tests {
         async fn range(&self, _: &CoreRequest, _: PaneScope, _: String, _: u64, _: u64) -> Result<Value, CoreError> {
             unreachable!("no range read")
         }
-        async fn file(&self, req: &CoreRequest, scope: PaneScope, index: usize, shown: crate::PaneShown) -> Result<Value, CoreError> {
+        async fn file(&self, req: &CoreRequest, scope: PaneScope, index: usize, _: Option<crate::FitAsk>, shown: crate::PaneShown) -> Result<Value, CoreError> {
             use mixdog_workspace::visualize_pane as ws;
             let panes = scope
                 .panes
@@ -826,12 +836,12 @@ mod tests {
                 .map(|pane| ws::TabPane { kind: pane.kind, path: pane.path, root: pane.root, inline: pane.inline, version: pane.version })
                 .collect();
             let shown = mixdog_workspace::media_lease::PaneHold { pane: shown.pane, shown: shown.shown };
-            self.0.visualize_pane_file(req, ws::PaneScope { root: scope.root, panes }, index, shown).await
+            self.0.visualize_pane_file(req, ws::PaneScope { root: scope.root, panes }, index, None, shown).await
         }
         async fn page(&self, _: &CoreRequest, _: PaneScope, _: usize, _: PageAsk) -> Result<Value, CoreError> {
             unreachable!("no page read")
         }
-        async fn assets(&self, _: &CoreRequest, _: PaneScope, _: Vec<AssetAsk>, _: u64) -> Result<Value, CoreError> {
+        async fn assets(&self, _: &CoreRequest, _: PaneScope, _: Vec<AssetAsk>, _: u64, _: crate::PaneShown) -> Result<Value, CoreError> {
             unreachable!("no asset read")
         }
     }

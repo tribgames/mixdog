@@ -1,4 +1,5 @@
 import type { DesktopApi, PreviewDownloadOptions } from '../shared/contract';
+import { filePreviewTypeForPath } from '../shared/file-preview';
 import {
   MAX_VISUALIZE_SOURCE_BYTES,
   type VisualizePaneSource,
@@ -27,6 +28,10 @@ import { buildPageSrcdoc, buildPageSrcdocDetailed, resolvePageReference } from '
 import { registerIdleReclaim } from './idle-reclaim';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 import type { RemotePageCache } from './remote-page-cache';
+import { dropFittedPicture } from './fitted-picture';
+import { askPicture, takePicture } from './remote-fitted-picture';
+import { laneFile, type LeasedFile } from './remote-lane-file';
+import { type LaneUrl, mediaLaneAnswers } from './remote-media-lane';
 import { createPageBuilds } from './remote-page-builds';
 import { documentReferences } from './remote-page-references';
 import { createPaneFiles } from './remote-pane-files';
@@ -213,16 +218,16 @@ function settleResume<T>(work: Promise<T>, download?: PreviewDownloadOptions): P
  *  the same bounded range reads and caps as file previews, addressed by tab
  *  and working-directory-relative path. Pages become a self-contained
  *  document with their relative assets inlined, plus a `fetch` the page
- *  bridge serves the page's own requests with; image, audio and video stream
- *  on the encrypted media lane when `laneUrl` yields one that answers;
- *  everything else (and media without the lane) becomes a blob: URL the
- *  caller revokes. */
+ *  bridge serves the page's own requests with; an image comes as this screen
+ *  fits it; audio, video and an image the host does not fit stream on the
+ *  encrypted media lane when `laneUrl` yields one that answers; everything
+ *  else (and media without the lane) becomes a blob: URL the caller revokes. */
 export function readRemoteVisualizePane(
   call: Call,
   sessionId: string,
   tabId: string,
   index: number,
-  laneUrl?: (assetId: string, variant?: string) => string,
+  laneUrl?: LaneUrl,
   /** This connection's built pages (none: every page is read). */
   pages?: RemotePageCache,
   /** A media pane read whole (no lane): its progress and stop. */
@@ -236,7 +241,7 @@ async function readPane(
   sessionId: string,
   tabId: string,
   index: number,
-  laneUrl?: (assetId: string, variant?: string) => string,
+  laneUrl?: LaneUrl,
   pages?: RemotePageCache,
   download?: PreviewDownloadOptions
 ): Promise<VisualizePaneSource> {
@@ -251,17 +256,21 @@ async function readPane(
       return over<T>('visualizePaneRange', [sessionId, tabId, params[1], params[3], params[4], index], signal);
     };
   const paneCall = paneCallOver(call);
+  const pane = [sessionId, tabId, index].join('\0');
   const life = pageLife(call, download?.signal);
   const panePage = createPanePage(
     paneCallOver(life.call),
     (asks, room) => life.call('visualizePaneAssets', [sessionId, tabId, index, asks, room]),
     (options) => life.call('visualizePaneFile', [sessionId, tabId, index, { page: true, ...options }]),
     pages,
-    [sessionId, tabId, index].join('\0'),
-    life.signal
+    pane,
+    life.signal,
+    true,
+    laneUrl
   );
+  const fit = askPicture(pages, pane);
   // The host authorizes every load here (containment re-checked), cached or not.
-  const meta = await panePage.open();
+  const meta = await panePage.open(download?.asFile ? undefined : fit);
   if (meta.kind === 'html' && meta.assets) return life.loaded(panePage.load(meta));
   if (meta.kind === 'html') {
     // A revision bump with the same content (a reopen, a reload racing an
@@ -309,12 +318,28 @@ async function readPane(
       }),
     };
   }
+  const { mime, size, version, mediaAssetId } = meta;
+  if (download?.asFile && version) {
+    // Read piece by piece, so over the lane only where its URL names the version (a PC from before it answers ranges that do).
+    const { mediaVersion } = meta;
+    const laneOf = () => (mediaAssetId && mediaVersion && laneUrl?.(mediaAssetId, 'original', mediaVersion)) || '';
+    const range = (offset: number, length: number, signal?: AbortSignal) =>
+      downloadCall(paneCall, signal)<RangeResult>('previewProjectFileRange', ['', meta.rel, null, offset, length]);
+    return { kind: meta.kind, file: { mime, size, version, laneUrl: laneOf, range } };
+  }
+  if (meta.kind === 'image') {
+    const picture = takePicture(pages, pane, fit, meta, (signal) =>
+      readOriginal(paneCall, ['', meta.rel, null], meta, laneUrl, signal)
+    );
+    if (picture) return { kind: meta.kind, url: picture.open() };
+  }
   const streamUrl =
-    meta.mediaAssetId && (meta.kind === 'image' || meta.kind === 'audio' || meta.kind === 'video')
-      ? laneUrl?.(meta.mediaAssetId, 'original')
+    mediaAssetId && (meta.kind === 'image' || meta.kind === 'audio' || meta.kind === 'video')
+      ? laneUrl?.(mediaAssetId, 'original', meta.mediaVersion)
       : '';
-  if (streamUrl && (await mediaLaneAnswers(streamUrl))) return { kind: meta.kind, url: streamUrl };
-  if (meta.size > REMOTE_PREVIEW_MAX_BYTES)
+  if (streamUrl && (await mediaLaneAnswers(streamUrl, meta.kind !== 'image')))
+    return { kind: meta.kind, url: streamUrl };
+  if (size > REMOTE_PREVIEW_MAX_BYTES)
     throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
   const file = await readRemoteFile(
     downloadCall(paneCall, download?.signal),
@@ -322,7 +347,24 @@ async function readPane(
     REMOTE_PREVIEW_MAX_BYTES,
     downloadRead(download)
   ).catch(translateRangeError);
-  return { kind: meta.kind, url: URL.createObjectURL(new Blob(file.parts as BlobPart[], { type: meta.mime })) };
+  return { kind: meta.kind, url: URL.createObjectURL(new Blob(file.parts as BlobPart[], { type: mime })) };
+}
+
+/** The original of a picture shown as the screen fits it. */
+async function readOriginal(
+  call: Call,
+  target: [string, string, string | null],
+  file: LeasedFile & { mime: string },
+  laneUrl: LaneUrl | undefined,
+  signal?: AbortSignal
+): Promise<Blob> {
+  const parts = [await laneFile(file, laneUrl, signal)].filter((bytes) => bytes !== null);
+  if (!parts.length)
+    parts.push(
+      ...(await readRemoteFile(downloadCall(call, signal), target, REMOTE_PREVIEW_MAX_BYTES).catch(translateRangeError))
+        .parts
+    );
+  return new Blob(parts as BlobPart[], { type: file.mime });
 }
 
 /** How long a page's load goes on over `call`: `signal` ends it until the page is there, and the page's `close` from then on. */
@@ -414,18 +456,6 @@ export async function readRemoteVisualizePaneText(
   return { text: new TextDecoder().decode(bytes), truncated: range.size > bytes.length };
 }
 
-/** True when the encrypted media lane really answers for `url`; a relay or
- *  host that cannot (version skew) leaves the preview on the RPC path. */
-async function mediaLaneAnswers(url: string): Promise<boolean> {
-  try {
-    const response = await fetch(url, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' });
-    void response.body?.cancel().catch(() => undefined);
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
-
 let blobCacheSequence = 0;
 
 function blobChars(bytes: number): number {
@@ -503,6 +533,7 @@ function createBlobUrlCache() {
   const revokeUrl = (url: string): void => {
     if (liveBlobUrlOwners.get(url) === owner) liveBlobUrlOwners.delete(url);
     recordRevokedBlobUrl(url);
+    dropFittedPicture(url);
     URL.revokeObjectURL(url);
   };
 
@@ -745,7 +776,7 @@ type SharedRead = {
  *  when the lane is unavailable. */
 export function createRemotePreviewApi(
   call: Call,
-  laneUrl?: (assetId: string, variant?: string) => string,
+  laneUrl?: LaneUrl,
   /** This connection's built pages (none: every page is read). */
   pages?: RemotePageCache
 ): Pick<DesktopApi, 'previewProjectFile' | 'localPageSource' | 'captureFileSnapshot'> {
@@ -840,23 +871,33 @@ export function createRemotePreviewApi(
     const finishPreview = blobCache.beginPreview();
     try {
       const target: [string, string, string | null] = [projectPath, relPath, accessToken ?? null];
-      const meta = await call<{
-        kind: 'image' | 'pdf' | 'audio' | 'video';
-        mime: string;
-        mtimeMs: number;
-        size: number;
-        /** Present when the host can serve this file on the media lane. */
-        mediaAssetId?: string;
-      }>('previewProjectFile', target);
+      const file = target.join('\0');
+      const fit = filePreviewTypeForPath(relPath)?.kind === 'image' ? askPicture(pages, file) : null;
+      const meta = await call<
+        Pick<VisualizeRemotePaneFile, 'mime' | 'mtimeMs' | 'size' | 'mediaAssetId' | 'mediaVersion'> &
+          Pick<VisualizeRemotePaneFile, 'version' | 'width' | 'height' | 'fitted' | 'data'> & {
+            kind: 'image' | 'pdf' | 'audio' | 'video';
+          }
+      >('previewProjectFile', fit ? [...target, { fit }] : target);
+      const picture =
+        fit && takePicture(pages, file, fit, meta, (signal) => readOriginal(call, target, meta, laneUrl, signal));
+      if (picture) {
+        const { kind, mime, mtimeMs, size } = meta;
+        const { bytes, open } = picture;
+        const key = [`fitted:${fit.width}x${fit.height}`, file, meta.version ?? `${mtimeMs}:${size}`].join('\0');
+        const url = await blobCache.getOrCreate(key, bytes, async () => ({ url: open(), bytes }));
+        return { url, kind, mime, mtimeMs, size };
+      }
       // Streamed and seekable: no whole-file download, so no size ceiling.
-      const streamUrl = meta.mediaAssetId && meta.kind !== 'pdf' ? laneUrl?.(meta.mediaAssetId, 'original') : '';
+      const streamUrl =
+        meta.mediaAssetId && meta.kind !== 'pdf' ? laneUrl?.(meta.mediaAssetId, 'original', meta.mediaVersion) : '';
       if (streamUrl && (await mediaLaneAnswers(streamUrl))) {
         return { url: streamUrl, kind: meta.kind, mime: meta.mime, mtimeMs: meta.mtimeMs, size: meta.size };
       }
       if (meta.size > REMOTE_PREVIEW_MAX_BYTES) {
         throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
       }
-      const key = `${target.join('\0')}\0${meta.mtimeMs}:${meta.size}`;
+      const key = `${file}\0${meta.mtimeMs}:${meta.size}`;
       const url = blobCache.getOrCreate(key, meta.size, () => startSharedRead(key, target, meta.mime, download));
       const read = reads.get(key);
       return {
@@ -886,7 +927,8 @@ export function createRemotePreviewApi(
         pages,
         ['file', projectPath, relPath].join('\0'),
         life.signal,
-        false
+        false,
+        laneUrl
       );
       // A host that hands out no page of a project refuses the file's type: its files are read by range.
       const meta = await page.open().catch((error: unknown) => {

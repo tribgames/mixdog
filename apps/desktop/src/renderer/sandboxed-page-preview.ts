@@ -348,11 +348,16 @@ export function openSandboxedPagePreview(source: string | LocalPageSource, title
         })
     );
   const unserve = serve
-    ? servePageFetches(frame, serve, (failure) => {
-        // What the page asks for by its own scripts was never served here.
-        const reference = page.lateName?.(failure.reference);
-        if (reference) fail({ ...failure, reference });
-      })
+    ? servePageFetches(
+        frame,
+        serve,
+        (failure) => {
+          // What the page asks for by its own scripts was never served here.
+          const reference = page.lateName?.(failure.reference);
+          if (reference) fail({ ...failure, reference });
+        },
+        { stream: page.stream }
+      )
     : undefined;
   // The phone's back gesture closes the page instead of leaving the app.
   const unregisterBack = registerMobileBack(() => dismiss());

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 
 import { subscribeMediaSession } from './remote-file-preview';
-import { mediaLaneUrlStale } from './remote-media-lane';
+import { mediaLaneFailed, mediaLaneUrlStale } from './remote-media-lane';
 
 /** Where a shown media item was: kept while its element is dropped (the page in the background) or its stream URL replaced (a
  *  new media session after a reconnect, a renewed lease), so the next element of the same item goes on from there. */
@@ -234,6 +234,7 @@ export function wireMediaResume(
   node.addEventListener('error', () => {
     const failed = sourceOf(node);
     if (!failed || mediaLaneUrlStale(failed)) return;
+    mediaLaneFailed(failed);
     const { renew, onError } = options();
     const item = identity();
     if (recovered.has(item)) {

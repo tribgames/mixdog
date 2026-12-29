@@ -22,6 +22,7 @@ import {
   type NativeFileSaveErrorCode,
 } from '../shared/native-file-save';
 import { caughtNotice, errorMessageText, type ScreenNotice } from './ErrorNotice';
+import { pictureOriginal } from './fitted-picture';
 import { t } from './i18n';
 import { isRemoteCallTimeoutError } from './remote-call-deadline';
 import {
@@ -911,7 +912,7 @@ export async function saveBlobWithSink(
   throw new FileSaveError('device', 'share-failed');
 }
 
-/** The bytes behind a data: / blob: / http(s) URL. data: is decoded here (a
+/** The bytes behind a data: / blob: / http(s) URL, of a picture shown fitted those of its original. data: is decoded here (a
  *  page CSP may refuse fetch of it); the rest is fetched, and a failed fetch
  *  is an error rather than an empty file. */
 export async function blobFromUrl(url: string): Promise<Blob> {
@@ -922,6 +923,8 @@ export async function blobFromUrl(url: string): Promise<Blob> {
     if (/;base64/i.test(data[2])) return new Blob([base64Bytes(payload)], { type: mime });
     return new Blob([decodeURIComponent(payload)], { type: mime });
   }
+  const original = pictureOriginal(url);
+  if (original) return original.read();
   const response = await fetch(url);
   if (!response.ok) throw new FileSaveError('device', `fetch-${response.status}`);
   return response.blob();

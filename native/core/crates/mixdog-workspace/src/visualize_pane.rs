@@ -24,6 +24,8 @@ use crate::error::WsResult;
 use crate::ident::mtime_ms;
 use crate::inplace::open_authorized_ro;
 use crate::lanes::run_fallible;
+use crate::media_lease::LeaseOf;
+use crate::media_lease::Mint;
 use crate::nodeerr::AtPath;
 use crate::pageserver::policy::page_asset_type;
 use crate::pathguard::canonical;
@@ -33,6 +35,8 @@ use crate::pathguard::resolve;
 use crate::preview::file_preview_type;
 use crate::preview::previewed;
 use crate::preview::read_window;
+use crate::preview::settled;
+use crate::preview::whole;
 use crate::preview::window;
 
 /// Largest HTML page file hashed into a `contentId` for client caching; larger pages still open without a content identity
@@ -217,9 +221,11 @@ fn publish_copy(staging: &Path, dir: PathBuf, name: String) -> WsResult<PrivateC
 
 /// `visualizePaneRange`: up to `length` bytes of `rel` from `offset` (base64), as a project file preview's range answers.
 pub fn range(scope: &PaneScope, rel: &str, offset: u64, length: u64) -> WsResult<Value> {
-    let served = served(scope, rel)?;
-    let mut opened = open_authorized_ro(&served.absolute, &served.root)?;
-    read_window(&mut opened.file, &served.absolute, served.mime, offset, length)
+    settled(|| {
+        let served = served(scope, rel)?;
+        let mut opened = open_authorized_ro(&served.absolute, &served.root)?;
+        read_window(&mut opened.file, &served.absolute, served.mime, offset, length)
+    })
 }
 
 use mixdog_js::hex_encode as hex;
@@ -247,19 +253,39 @@ fn content_id(pane: &TabPane, hash: &str) -> String {
 
 /// `visualizePaneFile`: what pane `index` loads. The file is the pane's own, relative to its root; an HTML pane also carries the
 /// content identity its page cache is keyed on (`live` or `v<version>`, and the sha-256 of the bytes) when it is within
-/// [`PAGE_MAX_BYTES`]. The media-lane lease of an image, audio or video pane is the service's (`visualize_pane_file`).
-pub fn file(scope: &PaneScope, index: usize) -> WsResult<Value> {
+/// [`PAGE_MAX_BYTES`], any other the version its ranges name, a picture as `fit` asks for it, and the media-lane lease `mint` gives
+/// of an image, audio or video pane.
+pub(crate) fn file(scope: &PaneScope, index: usize, fit: Option<&crate::fitted::FitAsk>, mint: Option<Mint<'_>>) -> WsResult<Value> {
+    settled(|| file_once(scope, index, fit, mint))
+}
+
+fn file_once(scope: &PaneScope, index: usize, fit: Option<&crate::fitted::FitAsk>, mint: Option<Mint<'_>>) -> WsResult<Value> {
     let OpenPane { pane, rel, served, mut file } = open_pane(scope, index)?;
-    let meta = file.metadata().at("fstat", &served.absolute)?;
-    let mut answer = json!({ "kind": pane.kind, "mime": served.mime, "size": meta.len(), "mtimeMs": mtime_ms(&meta), "rel": rel });
-    if pane.kind == "html" && meta.len() <= PAGE_MAX_BYTES {
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
-        std::io::Read::read_to_end(&mut std::io::Read::take(&mut file, PAGE_MAX_BYTES + 1), &mut bytes).at("read", &served.absolute)?;
-        if bytes.len() as u64 <= PAGE_MAX_BYTES {
-            answer["contentId"] = json!(content_id(pane, &hex(&Sha256::digest(&bytes))));
+    let stamp = window(&mut file, &served.absolute, 0, 0)?;
+    let mut answer = json!({ "kind": pane.kind, "mime": served.mime, "size": stamp.size, "mtimeMs": stamp.mtime_ms, "rel": rel });
+    if pane.kind != "html" {
+        answer["version"] = json!(stamp.version());
+    }
+    if let Some(fit) = fit.filter(|_| pane.kind == "image") {
+        crate::fitted::add(&mut file, &served.absolute, &stamp, fit, &mut answer)?;
+    }
+    if pane.kind == "html" && stamp.size <= PAGE_MAX_BYTES {
+        answer["contentId"] = json!(content_id(pane, &hex(&Sha256::digest(whole(&mut file, &served.absolute, &stamp)?))));
+    }
+    if streamed(served.mime) {
+        let version = stamp.media_version();
+        if let Some(mint) = mint.filter(|_| matches!(pane.kind.as_str(), "image" | "audio" | "video")) {
+            let asset = mint(LeaseOf { root: &served.root, rel: &rel, mime: served.mime, version: Some(&version) })?;
+            answer["mediaAssetId"] = json!(asset);
         }
+        answer["mediaVersion"] = json!(version);
     }
     Ok(answer)
+}
+
+/// A type the media lane may stream.
+fn streamed(mime: &str) -> bool {
+    ["image/", "audio/", "video/"].iter().any(|kind| mime.starts_with(kind))
 }
 
 /// What a phone asks of a page: none of its text when the page is of the identity `known`, its start (`first` bytes from its body
@@ -271,8 +297,8 @@ pub struct PageAsk {
     pub ranges: Option<Vec<(u64, u64)>>,
 }
 
-/// The turns of the reads that hold a page whole: one at a time, so however many a device asks for, one page is held and one thread
-/// reads it. A read of pieces takes none.
+/// The turns of the reads that hold a page (or, in the service's other one, a picture) whole: one at a time, so however many a
+/// device asks for, one is held and one thread reads it. A read of pieces takes none.
 pub(crate) struct PageTurns {
     lane: mixdog_rt::InteractiveIo,
     turn: std::sync::Arc<tokio::sync::Semaphore>,
@@ -290,17 +316,17 @@ impl PageTurns {
         ask: PageAsk,
         read: impl FnOnce(&PageAsk) -> WsResult<Value> + Send + 'static,
     ) -> WsResult<Value> {
-        let turn = if ask.ranges.is_some() {
-            None
-        } else {
-            let turn = cancel.run_until_cancelled(self.turn.clone().acquire_owned()).await;
-            turn.ok_or_else(|| WsError::new(Reason::Cancelled, "The request was cancelled."))?.ok()
-        };
+        let turn = if ask.ranges.is_some() { None } else { self.turn(cancel).await? };
         run_fallible(self.lane, cancel, move || {
             let _turn = turn;
             read(&ask)
         })
         .await
+    }
+
+    pub(crate) async fn turn(&self, cancel: &tokio_util::sync::CancellationToken) -> WsResult<Option<tokio::sync::OwnedSemaphorePermit>> {
+        let turn = cancel.run_until_cancelled(self.turn.clone().acquire_owned()).await;
+        Ok(turn.ok_or_else(|| WsError::new(Reason::Cancelled, "The request was cancelled."))?.ok())
     }
 }
 
@@ -311,18 +337,22 @@ impl PageTurns {
 /// picture crosses once. A text answered only in part goes on at `page.next` in the file. For all of that the file is read whole;
 /// pieces of it are read alone and answered one after another in `data`.
 pub fn page(scope: &PaneScope, index: usize, ask: &PageAsk) -> WsResult<Value> {
-    let OpenPane { pane, rel, served, file } = open_pane(scope, index)?;
-    page_of(file, &served, (pane.kind.as_str(), rel.as_str()), |hash| content_id(pane, hash), ask)
+    settled(|| {
+        let OpenPane { pane, rel, served, file } = open_pane(scope, index)?;
+        page_of(file, &served, (pane.kind.as_str(), rel.as_str()), |hash| content_id(pane, hash), ask)
+    })
 }
 
 /// [`page`] of an HTML file a project's preview may serve (`crate::preview::preview_range`), named `shown` as it was asked for.
 pub fn project_page(root: &Path, rel: &str, shown: &str, ask: &PageAsk) -> WsResult<Value> {
-    let served = project_file(root, rel)?;
-    if !served.mime.starts_with("text/html") {
-        return Err(WsError::plain(UNSUPPORTED));
-    }
-    let file = open_authorized_ro(&served.absolute, &served.root)?.file;
-    page_of(file, &served, ("html", shown), |hash| format!("live:{hash}"), ask)
+    settled(|| {
+        let served = project_file(root, rel)?;
+        if !served.mime.starts_with("text/html") {
+            return Err(WsError::plain(UNSUPPORTED));
+        }
+        let file = open_authorized_ro(&served.absolute, &served.root)?.file;
+        page_of(file, &served, ("html", shown), |hash| format!("live:{hash}"), ask)
+    })
 }
 
 fn project_file(root: &Path, rel: &str) -> WsResult<Served> {
@@ -335,10 +365,10 @@ fn page_of(mut file: std::fs::File, served: &Served, (kind, rel): (&str, &str), 
     let whole = if ask.ranges.is_some() || too_long { 0 } else { PAGE_READ_MAX_BYTES };
     let read = window(&mut file, &served.absolute, 0, whole)?;
     let mut answer = json!({
-        "kind": kind, "mime": served.mime, "size": read.size, "mtimeMs": read.mtime_ms, "rel": rel, "version": read.version, "assets": true,
+        "kind": kind, "mime": served.mime, "size": read.size, "mtimeMs": read.mtime_ms, "rel": rel, "version": read.version(), "assets": true,
     });
     if let Some(ranges) = &ask.ranges {
-        let (data, version) = pieces(&mut file, &served.absolute, ranges, read.version)?;
+        let (data, version) = pieces(&mut file, &served.absolute, ranges, read.version())?;
         answer["data"] = json!(BASE64.encode(data));
         answer["version"] = json!(version);
         return Ok(answer);
@@ -380,7 +410,7 @@ fn pieces(file: &mut std::fs::File, absolute: &Path, ranges: &[(u64, u64)], mut 
     for (offset, length) in ranges {
         let piece = window(file, absolute, *offset, *length)?;
         data.extend_from_slice(&piece.bytes);
-        version = piece.version;
+        version = piece.version();
     }
     Ok((data, version))
 }
@@ -457,40 +487,51 @@ pub struct AssetAsk {
 
 /// `visualizePaneAssets`: many files of a page in one answer, each held to the same checks as [`range`]. `assets[i]` describes the
 /// file asked at `i` (type, size, time, version, a picture's size) or says in `error` why it is not served; the bytes wanted follow
-/// each other in `data` (base64), a file's from its `at`, as far as `room` holds whole files.
-pub fn assets(scope: &PaneScope, asks: &[AssetAsk], room: u64) -> Value {
-    assets_of(asks, room, |ask| served(scope, &ask.rel))
+/// each other in `data` (base64), a file's from its `at`, as far as `room` holds whole files. One left for later that the media lane may
+/// stream has its `mediaVersion` and the lease `mint` gives of it, if any.
+pub(crate) fn assets(scope: &PaneScope, asks: &[AssetAsk], room: u64, mint: Option<Mint<'_>>) -> Value {
+    assets_of(asks, room, mint, |ask| served(scope, &ask.rel))
 }
 
 /// [`assets`] of a page of a project, each held to the checks of a preview's range (`crate::preview::preview_range`) under the folder
 /// and name `target` gives it, or its refusal.
 pub fn project_assets(asks: &[AssetAsk], room: u64, target: impl Fn(&AssetAsk) -> WsResult<(PathBuf, String)>) -> Value {
-    assets_of(asks, room, |ask| target(ask).and_then(|(root, rel)| project_file(&root, &rel)))
+    assets_of(asks, room, None, |ask| target(ask).and_then(|(root, rel)| project_file(&root, &rel)))
 }
 
-fn assets_of(asks: &[AssetAsk], room: u64, serve: impl Fn(&AssetAsk) -> WsResult<Served>) -> Value {
+fn assets_of(asks: &[AssetAsk], room: u64, mint: Option<Mint<'_>>, serve: impl Fn(&AssetAsk) -> WsResult<Served>) -> Value {
     let room = room.min(ASSETS_MAX_BYTES);
     let mut data = Vec::new();
-    let mut answer = |ask: &AssetAsk| serve(ask).and_then(|served| asset(&served, ask, room, &mut data));
+    let mut answer = |ask: &AssetAsk| settled(|| asset(&serve(ask)?, ask, room, mint, &mut data));
     let assets: Vec<Value> = asks.iter().take(ASSETS_MAX).map(|ask| answer(ask).unwrap_or_else(|error| json!({ "error": error.message }))).collect();
     json!({ "assets": assets, "data": BASE64.encode(&data) })
 }
 
-fn asset(served: &Served, ask: &AssetAsk, room: u64, data: &mut Vec<u8>) -> WsResult<Value> {
+fn asset(served: &Served, ask: &AssetAsk, room: u64, mint: Option<Mint<'_>>, data: &mut Vec<u8>) -> WsResult<Value> {
     let mut file = open_authorized_ro(&served.absolute, &served.root)?.file;
     let picture = served.mime.starts_with("image/");
     let head = window(&mut file, &served.absolute, 0, if picture { HEAD_BYTES } else { 0 })?;
-    let mut answer = json!({ "mime": served.mime, "size": head.size, "mtimeMs": head.mtime_ms, "version": head.version });
+    let mut answer = json!({ "mime": served.mime, "size": head.size, "mtimeMs": head.mtime_ms, "version": head.version() });
     if let Some((width, height)) = mixdog_imaging::drawn_size(&head.bytes).filter(|_| picture) {
         answer["width"] = json!(width);
         answer["height"] = json!(height);
     }
-    if (1..=ask.most).contains(&head.size) && ask.known.as_deref() != Some(head.version.as_str()) && data.len() as u64 + head.size <= room {
-        let whole = window(&mut file, &served.absolute, 0, head.size)?;
-        if whole.version == head.version && whole.bytes.len() as u64 == whole.size {
+    if (1..=ask.most).contains(&head.size) && ask.known.as_deref() != answer["version"].as_str() && data.len() as u64 + head.size <= room {
+        let bytes = whole(&mut file, &served.absolute, &head)?;
+        if bytes.len() as u64 == head.size {
             answer["at"] = json!(data.len());
-            data.extend_from_slice(&whole.bytes);
+            data.extend_from_slice(&bytes);
         }
+    }
+    if streamed(served.mime) && head.size > HEAD_BYTES && answer.get("at").is_none() {
+        let version = head.media_version();
+        match mint.map(|mint| mint(LeaseOf { root: &served.root, rel: &ask.rel, mime: served.mime, version: Some(&version) })) {
+            Some(Ok(asset)) => answer["mediaAssetId"] = json!(asset),
+            Some(Err(error)) if error.reason == Reason::Changed => return Err(error),
+            // Without a lease a phone reads the file by its ranges.
+            Some(Err(_)) | None => {}
+        }
+        answer["mediaVersion"] = json!(version);
     }
     Ok(answer)
 }
@@ -510,6 +551,13 @@ fn relative(root: &Path, path: &Path) -> WsResult<String> {
 mod tests {
     use super::*;
 
+    fn file(scope: &PaneScope, index: usize, fit: Option<&crate::fitted::FitAsk>) -> WsResult<Value> {
+        super::file(scope, index, fit, None)
+    }
+
+    fn assets(scope: &PaneScope, asks: &[AssetAsk], room: u64) -> Value {
+        super::assets(scope, asks, room, None)
+    }
     fn pane(kind: &str, path: &Path, root: &Path) -> TabPane {
         TabPane { kind: kind.into(), path: path.to_path_buf(), root: root.to_path_buf(), inline: false, version: None }
     }
@@ -528,19 +576,19 @@ mod tests {
         std::fs::write(root.join("pic.png"), [1, 2, 3]).unwrap();
         let scope =
             PaneScope { root: root.clone(), panes: vec![pane("html", &root.join("site/index.html"), &root), pane("image", &root.join("pic.png"), &root)] };
-        let page = file(&scope, 0).unwrap();
+        let page = file(&scope, 0, None).unwrap();
         assert_eq!((page["kind"].clone(), page["rel"].clone(), page["size"].clone()), (json!("html"), json!("site/index.html"), json!(9)));
         let expected = hex(&Sha256::digest(b"<p>hi</p>"));
         assert_eq!(page["contentId"], json!(format!("live:{expected}")));
-        assert_eq!(file(&scope, 1).unwrap()["mime"], json!("image/png"));
-        assert!(file(&scope, 1).unwrap().get("contentId").is_none());
+        assert_eq!(file(&scope, 1, None).unwrap()["mime"], json!("image/png"));
+        assert!(file(&scope, 1, None).unwrap().get("contentId").is_none());
         let css = range(&scope, "site/app.css", 0, 100).unwrap();
         assert_eq!((css["mime"].clone(), css["size"].clone()), (json!("text/css; charset=utf-8"), json!(3)));
         assert_eq!(range(&scope, "pic.png", 1, 100).unwrap()["offset"], json!(1));
         for refused in ["notes.txt", "site/.git/x.css", "../outside.css"] {
             assert!(range(&scope, refused, 0, 10).is_err(), "{refused}");
         }
-        assert_eq!(file(&scope, 9).unwrap_err().message, "This visualize pane is closed.");
+        assert_eq!(file(&scope, 9, None).unwrap_err().message, "This visualize pane is closed.");
         // Without an HTML pane no folder serves assets: only the pane's own file.
         let images = PaneScope { root: root.clone(), panes: vec![pane("image", &root.join("pic.png"), &root)] };
         assert_eq!(range(&images, "site/app.css", 0, 10).unwrap_err().message, NOT_IN_TAB);
@@ -562,6 +610,38 @@ mod tests {
 
     fn data_of(answer: &Value) -> Vec<u8> {
         BASE64.decode(answer["data"].as_str().unwrap()).unwrap()
+    }
+
+    /// A phone that asks for a picture made for its screen gets it with what the file is: a small file as it is, a large one fitted
+    /// and with its own size, none of it when the phone holds that version, and only its description without the question or when it
+    /// is no picture.
+    #[test]
+    fn a_picture_pane_carries_the_picture_the_phones_screen_fits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonical(dir.path()).unwrap();
+        let small = png_of(40, 20, 0);
+        std::fs::write(root.join("small.png"), &small).unwrap();
+        let mut state = 1_u32;
+        let noise = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        });
+        let noise = noise.take(1000 * 500 * 3).collect();
+        let noisy = mixdog_imaging::Raster { width: 1000, height: 500, has_alpha: false, data: noise };
+        std::fs::write(root.join("large.png"), mixdog_imaging::encode::encode_in_format(&noisy, mixdog_imaging::Format::Png).unwrap()).unwrap();
+        std::fs::write(root.join("broken.png"), png_of(1000, 500, 200_000)).unwrap();
+        let scope =
+            PaneScope { root: root.clone(), panes: ["small.png", "large.png", "broken.png"].map(|name| pane("image", &root.join(name), &root)).to_vec() };
+        let ask = |known: Option<&Value>| crate::fitted::FitAsk { width: 100, height: 400, known: known.and_then(Value::as_str).map(str::to_owned) };
+        assert_eq!(data_of(&file(&scope, 0, Some(&ask(None))).unwrap()), small);
+        let large = file(&scope, 1, Some(&ask(None))).unwrap();
+        assert_eq!((large["width"].clone(), large["height"].clone(), large["fitted"].clone()), (json!(1000), json!(500), json!("image/webp")));
+        assert_eq!(mixdog_imaging::drawn_size(&data_of(&large)), Some((100, 50)));
+        assert_eq!(large["version"], range(&scope, "large.png", 0, 1).unwrap()["version"]);
+        assert_eq!(file(&scope, 1, Some(&ask(None))).unwrap(), large, "asked again");
+        assert!(file(&scope, 1, Some(&ask(Some(&large["version"])))).unwrap().get("data").is_none());
+        assert!(file(&scope, 1, None).unwrap().get("data").is_none());
+        assert!(file(&scope, 2, Some(&ask(None))).unwrap().get("data").is_none());
     }
 
     /// Many files of a page in one answer: the bytes asked for, whole files only and within the room given; a picture's size without

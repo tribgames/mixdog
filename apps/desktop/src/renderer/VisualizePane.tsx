@@ -308,6 +308,7 @@ function visualizePaneContent({
           asPages={asPageImages}
           onPagesUnavailable={onPagesUnavailable}
           onPlaced={onPlaced}
+          live={live}
         />
       ),
       buffered,

@@ -6,9 +6,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 installTestDom(null, { html: '<!doctype html><html><body></body></html>', jsdom: { url: 'https://relay.test/' } });
 globalThis.DOMParser = window.DOMParser;
 
-const { createRemotePageCache, readRemoteVisualizePane } = await import(
-  './remote-file-preview.ts'
-);
+const { createRemotePageCache, readRemoteVisualizePane } = await import('./remote-file-preview.ts');
 const { PAGE_START_CHARS } = await import('./sandboxed-page-preview.ts');
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -194,7 +192,8 @@ test('nothing kept is used for another pairing, or for a file its host no longer
   pairing = 'pairing-b';
   const other = await host.during(() => open(host, cache));
   const [asked] = other.calls;
-  assert.deepEqual(asked.params[3], { page: true, first: PAGE_START_CHARS }, 'no page of the other pairing is named');
+  assert.equal(asked.params[3].first, PAGE_START_CHARS);
+  assert.equal(asked.params[3].known, undefined, 'no page of the other pairing is named');
   assert.ok(other.sent > host.files['site/index.html'].bytes.length, 'everything is read again');
 });
 

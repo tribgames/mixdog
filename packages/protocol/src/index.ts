@@ -5082,7 +5082,11 @@ accessToken?: string,
 /**
  * An HTML page as a paired phone builds it, instead of what the file is: `{known?, first?}` answers its text, `{ranges}` pieces of its file, `{assets, room}` many of the files it names (`visualize_pane::project_page`, `project_assets`).
  */
-page?: JsonValue, };
+page?: JsonValue,
+/**
+ * A picture made for the phone's screen, with what the file is: `{width, height, known?}` in pixels, `known` the version the phone holds (`fitted::FitAsk`).
+ */
+fit?: JsonValue, };
 
 /**
  * Params of `projectFs/previewRange`: one bounded window of a previewable file (Node's `previewProjectFileRange`).

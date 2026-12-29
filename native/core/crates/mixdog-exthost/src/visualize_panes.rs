@@ -68,17 +68,26 @@ pub struct PageAsk {
     pub ranges: Option<Vec<(u64, u64)>>,
 }
 
+/// The picture a phone asks for with an image pane's file: one its screen fits (`mixdog_workspace::fitted::FitAsk`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct FitAsk {
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub known: Option<String>,
+}
+
 /// Reads of a pane's files for a paired phone, on the file system (the workspace owns the containment checks).
 #[async_trait]
 pub trait PaneFiles: Send + Sync {
     async fn range(&self, req: &CoreRequest, scope: PaneScope, rel: String, offset: u64, length: u64) -> Result<Value, CoreError>;
     /// `shown` names the pane and holds while it is open and shows the same file: a media lease of it is that pane's own and good
     /// for no longer.
-    async fn file(&self, req: &CoreRequest, scope: PaneScope, index: usize, shown: PaneShown) -> Result<Value, CoreError>;
+    async fn file(&self, req: &CoreRequest, scope: PaneScope, index: usize, fit: Option<FitAsk>, shown: PaneShown) -> Result<Value, CoreError>;
     /// An HTML pane's file with its page as far as `ask` goes: none of it when the phone holds the page of its identity.
     async fn page(&self, req: &CoreRequest, scope: PaneScope, index: usize, ask: PageAsk) -> Result<Value, CoreError>;
-    /// Many of a page's files in one answer, with at most `room` bytes of them.
-    async fn assets(&self, req: &CoreRequest, scope: PaneScope, asks: Vec<AssetAsk>, room: u64) -> Result<Value, CoreError>;
+    /// Many of a page's files in one answer, with at most `room` bytes of them. `shown` names the page's pane, as in `file`.
+    async fn assets(&self, req: &CoreRequest, scope: PaneScope, asks: Vec<AssetAsk>, room: u64, shown: PaneShown) -> Result<Value, CoreError>;
 }
 
 /// A PDF or Office pane's pages for a paired phone: the document service's `document/previewPages` on the pane's own file.

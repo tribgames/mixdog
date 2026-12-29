@@ -9,6 +9,7 @@ pub mod desktop_grants;
 pub mod editorcfg;
 pub mod error;
 pub mod feedpub;
+pub mod fitted;
 pub mod fsops;
 pub mod glob;
 pub mod grants;

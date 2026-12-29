@@ -10,9 +10,15 @@
 mod webp;
 
 use crate::decode::DEFAULT_PIXEL_LIMIT;
+use crate::decode::Fit;
+use crate::decode::Format;
 use crate::decode::Raster;
 use crate::decode::decode;
+use crate::decode::decode_to_fit;
+use crate::decode::png_reader;
+use crate::resize::fit_inside_owned;
 use crate::resize::fit_inside_view;
+use crate::tool_jpeg::attachment_bounds;
 
 pub(crate) use webp::encode_lossy as encode_webp;
 
@@ -84,4 +90,65 @@ pub fn encode_still(bytes: &[u8], spec: StillSpec) -> Option<Still> {
     let fitted = fit_inside_view(&upright, spec.max_edge, spec.max_edge, true);
     let data = webp::encode_lossy(&fitted, spec.quality).ok()?;
     Some(Still { extension: ".webp", data })
+}
+
+/// A still picture made to be shown on one screen: lossy WebP, upright.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Fitted {
+    /// The size the original is drawn at, upright.
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+/// The picture in `bytes` fitted inside `width` x `height` without enlargement at [`DISPLAY`]'s quality, or `None` for one that
+/// moves (one frame of it is not the picture), one that is drawn at any size (SVG) and one the bounds of an attachment's decode
+/// refuse.
+pub fn encode_fitted(bytes: &[u8], width: u32, height: u32) -> Option<Fitted> {
+    if moves(bytes) {
+        return None;
+    }
+    let (pixel_limit, budget) = attachment_bounds(bytes).ok()?;
+    let edge = width.max(height);
+    let decoded = decode_to_fit(bytes, pixel_limit, budget, Fit { width: edge, height: edge, upright: true }).ok()?;
+    let turned = decoded.orientation >= 5;
+    let (box_width, box_height) = if turned { (height, width) } else { (width, height) };
+    let drawn = if turned { (decoded.height, decoded.width) } else { (decoded.width, decoded.height) };
+    let upright = orient(fit_inside_owned(decoded.raster, box_width, box_height, true), decoded.orientation);
+    let data = webp::encode_lossy(&upright, DISPLAY.quality).ok()?;
+    Some(Fitted { width: drawn.0, height: drawn.1, data })
+}
+
+fn moves(bytes: &[u8]) -> bool {
+    match Format::sniff(bytes) {
+        Some(Format::Gif) => true,
+        Some(Format::Webp) => bytes.get(12..16) == Some(b"VP8X") && bytes.get(20).is_some_and(|flags| flags & 0x02 != 0),
+        Some(Format::Png) => png_reader(bytes).is_ok_and(|reader| reader.info().animation_control.is_some()),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.write_header().unwrap().write_image_data(&vec![120; (width * height * 3) as usize]).unwrap();
+        out
+    }
+
+    /// A picture is fitted inside the box with its shape kept and its own size told; a smaller one keeps its size; what moves is
+    /// left to its original.
+    #[test]
+    fn a_picture_is_fitted_to_the_screen_and_a_moving_one_is_not() {
+        let fitted = encode_fitted(&png(400, 200), 100, 300).unwrap();
+        assert_eq!((fitted.width, fitted.height), (400, 200));
+        assert_eq!(crate::drawn_size(&fitted.data), Some((100, 50)));
+        assert_eq!(crate::drawn_size(&encode_fitted(&png(40, 20), 100, 300).unwrap().data), Some((40, 20)));
+        assert!(encode_fitted(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;", 100, 100).is_none());
+        assert!(encode_fitted(b"not a picture", 100, 100).is_none());
+    }
 }

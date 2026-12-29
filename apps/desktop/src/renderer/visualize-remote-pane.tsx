@@ -28,6 +28,7 @@ import { InlinePaneContent } from './VisualizeInline';
 import { remoteInlinePageSource } from './visualize-inline-remote';
 import { reportVisualizeBlockedNetwork } from './visualize-store';
 import { emptyStateHost } from './empty-state-host';
+import { dropFittedPicture } from './fitted-picture';
 import { rememberVisualizePage, visualizePageKey, visualizePageRecord } from './visualize-page-memory';
 import { type FrameBufferSpec, PaneContent, revokesNetwork, useFrameBuffer } from './visualize-frame-buffer';
 import { onceSized } from './visualize-frame-size';
@@ -210,9 +211,15 @@ function holdSource(source: VisualizePaneSource): () => void {
   };
 }
 
+function revokeSourceUrl(url: string): void {
+  if (!url.startsWith('blob:')) return;
+  dropFittedPicture(url);
+  URL.revokeObjectURL(url);
+}
+
 /** Lets go of a loaded source nothing ever showed. */
 function discardSource(source: VisualizePaneSource | null): void {
-  if (source?.url?.startsWith('blob:')) URL.revokeObjectURL(source.url);
+  revokeSourceUrl(source?.url ?? '');
   source?.close?.();
 }
 
@@ -255,6 +262,7 @@ function mountRemotePage({
   };
   // What the page loads late belongs to the load it was built by, whatever is loaded behind it since.
   const own = sourceRef.current;
+  const servedBy = (reference: string) => (isLateReference(reference) ? own : sourceRef.current);
   const release = own && holdSource(own);
   const rest = own?.srcdoc === srcdoc ? own.rest : undefined;
   const unload = loadSandboxedPage(
@@ -276,14 +284,13 @@ function mountRemotePage({
   const unserve = servesFetches
     ? servePageFetches(
         frame,
-        (reference) =>
-          (isLateReference(reference) ? own : sourceRef.current)?.fetch?.(reference) ??
-          Promise.reject(new Error('The page is not loaded.')),
+        (reference) => servedBy(reference)?.fetch?.(reference) ?? Promise.reject(new Error('The page is not loaded.')),
         (failure) =>
           onResourceFailure?.({ ...failure, reference: own?.lateName?.(failure.reference) ?? failure.reference }),
         {
           build: (reference, as, signal) =>
             sourceRef.current?.build?.(reference, as, signal) ?? Promise.reject(new Error('The page is not loaded.')),
+          stream: async (reference) => (await servedBy(reference)?.stream?.(reference)) ?? null,
           onFrameFailure: onResourceFailure,
         }
       )
@@ -469,6 +476,7 @@ export function RemotePaneContent({
   asPages,
   onPagesUnavailable,
   onPlaced,
+  live = true,
 }: {
   pane: VisualizePaneView;
   sessionId: string;
@@ -487,6 +495,8 @@ export function RemotePaneContent({
   onPagesUnavailable(): void;
   /** The pane shows its page at its place, or why it cannot. */
   onPlaced?(): void;
+  /** Its tab is the one shown: a file still on its way to another one waits, and goes on from its bytes so far. */
+  live?: boolean;
 }) {
   const [source, setSource] = useState<VisualizePaneSource | null>(null);
   // The failed load's message ('' when it carried none); null while no load failed.
@@ -547,7 +557,7 @@ export function RemotePaneContent({
   // or is still out leaves it playing.
   useEffect(() => {
     const url = source?.url ?? '';
-    return url.startsWith('blob:') ? () => URL.revokeObjectURL(url) : undefined;
+    return () => revokeSourceUrl(url);
   }, [source]);
   useEffect(() => (source ? holdSource(source) : undefined), [source]);
   // A load not yet committed as the source; the pane leaving before that commit lets it go.
@@ -581,9 +591,10 @@ export function RemotePaneContent({
     const token = resume.current;
     return () => releaseRemoteFileResume(token);
   }, []);
+  const waits = !live && !source && pane.kind !== 'html';
   // biome-ignore lint/correctness/useExhaustiveDependencies: an attempt and a page's revision are triggers; `interrupted` only says whether the load goes on from the bytes shown
   useEffect(() => {
-    if (asPages) return undefined;
+    if (asPages || waits) return undefined;
     let alive = true;
     // A streamed URL names the media session it was resolved in: one resolved before the session changed is dead on arrival.
     const session = getMediaSessionEpoch();
@@ -638,7 +649,7 @@ export function RemotePaneContent({
       alive = false;
       controller.abort();
     };
-  }, [load, sessionId, tabId, index, asPages, attempt, revision]);
+  }, [load, sessionId, tabId, index, asPages, attempt, revision, waits]);
   const pageComing = !source && error === null && !asPages && (pane.kind === 'html' || !!pane.inline);
   useEffect(() => (pageComing ? warmPreviewFrame() : undefined), [pageComing]);
   const failed = error !== null;

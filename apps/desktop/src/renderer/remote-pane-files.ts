@@ -19,7 +19,10 @@ export type AssetsCall = (asks: VisualizePaneAssetAsk[], room: number) => Promis
 /** A file as the host described it: `first` is what the builder's first range of it answers. */
 interface FoundFile {
   size: number;
+  mime?: string;
   version?: string;
+  mediaAssetId?: string;
+  mediaVersion?: string;
   width?: number;
   height?: number;
   error?: string;
@@ -221,6 +224,16 @@ export function createPaneFiles(
       want(...keptReferences(files));
       want(...keptReferences(own));
       for (const { path } of own) fetched.add(path);
+    },
+    /** The file at `path` as the host describes it, for the shown page to read by itself; null from an older host. */
+    async about(path: string): Promise<FoundFile | null> {
+      if (!assets) return null;
+      const known = await describe(path);
+      if (known) return known;
+      if (!versions.has(path)) fetched.add(path);
+      expect(path);
+      void askTogether([{ rel: path, most: SMALL_PICTURE_BYTES }], false, false);
+      return describe(path);
     },
     /** The file at `path` for the shown page, as the host has it now or has named it to this load once; null when it is too
      *  large for an answer. */

@@ -2,6 +2,7 @@
 // secrets. One is a random key per PC that the phone app keeps in the system's key store (Android Keystore, iOS Keychain) and
 // drops with that PC; the other is the pairing itself, so a new pairing, even with the same PC, reads nothing of the old one's.
 import { nativeAppInfo } from '../shared/native-app';
+import { clearHeldMedia, heldMediaScope, type HeldMediaKey } from './remote-held-media';
 import { defaultIdbFactory, openSingleStoreDatabase, type IdbFactory } from './remote-idb';
 
 const DATABASE = 'mixdog-remote-stored-view';
@@ -37,7 +38,7 @@ function decodeKey(encoded: unknown): Uint8Array<ArrayBuffer> | null {
 }
 
 /** Null on every surface without a system key store: a browser page, an older app, a page with no Web Crypto (plain http). */
-async function sealingKey(hostId: string, scope: string): Promise<CryptoKey | null> {
+async function sealingKey(hostId: string, scope: string, info: string): Promise<CryptoKey | null> {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) return null;
   const native = decodeKey(await nativeAppInfo()?.call?.('getStoredViewKey', { hostId }));
@@ -45,12 +46,29 @@ async function sealingKey(hostId: string, scope: string): Promise<CryptoKey | nu
   const secret = await subtle.importKey('raw', native, 'HKDF', false, ['deriveKey']);
   native.fill(0);
   return subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: bytes(scope), info: bytes('mixdog stored view v1') },
+    { name: 'HKDF', hash: 'SHA-256', salt: bytes(scope), info: bytes(info) },
     secret,
     { name: 'AES-GCM', length: 256 },
     false,
     ['encrypt', 'decrypt']
   );
+}
+
+/** The names a pairing with a PC goes by: another PC, server or pairing secret is another scope. */
+export const pairingScope = (pairing: {
+  serverBase: string;
+  deviceId: string;
+  serverPublicKey: string;
+  pairingSecret: string;
+}): string => [pairing.serverBase, pairing.deviceId, pairing.serverPublicKey, pairing.pairingSecret].join('\n');
+
+/** What the files of `scope` kept on this phone are sealed with (remote-held-media.ts); null where nothing may be kept. */
+export async function heldMediaKey(hostId: string, scope: string): Promise<HeldMediaKey | null> {
+  const key = await sealingKey(hostId, scope, 'mixdog held media v1');
+  if (!key) return null;
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes(scope)));
+  const name = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return { key, scope: heldMediaScope(hostId, name) };
 }
 
 const inStore = async <T>(
@@ -85,10 +103,14 @@ export function createStoredViewVault(
 ): StoredViewVault {
   let derived: Promise<CryptoKey | null> | undefined;
   const key = (): Promise<CryptoKey | null> => {
-    derived ??= sealingKey(hostId, scope).catch(() => null);
+    derived ??= sealingKey(hostId, scope, 'mixdog stored view v1').catch(() => null);
     return derived;
   };
-  const cipher = (iv: Uint8Array<ArrayBuffer>) => ({ name: 'AES-GCM', iv, additionalData: bytes(`${FORMAT}\n${hostId}`) });
+  const cipher = (iv: Uint8Array<ArrayBuffer>) => ({
+    name: 'AES-GCM',
+    iv,
+    additionalData: bytes(`${FORMAT}\n${hostId}`),
+  });
   const put = async (view: unknown): Promise<boolean> => {
     try {
       const seal = await key();
@@ -132,11 +154,13 @@ export function createStoredViewVault(
   };
 }
 
-/** Forgets a PC's stored view: its record, and its key, without which a record that could not be deleted is unreadable. */
+/** Forgets what is stored of a PC: its view's record, its kept files, and their key, without which what could not be deleted is
+ *  unreadable. */
 export async function clearStoredView(recordKey: string, hostId: string, factory?: IdbFactory): Promise<void> {
   if (!nativeAppInfo()?.call) return;
   await Promise.allSettled([
     (async () => inStore(factory ?? defaultIdbFactory(), 'readwrite', (store) => store.delete(recordKey)))(),
+    (async () => clearHeldMedia(hostId, factory))(),
     (async () => nativeAppInfo()?.call?.('dropStoredViewKey', { hostId }))(),
   ]);
 }

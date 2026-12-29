@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { flushSync } from 'react-dom';
 
 import type { VisualizeZoomInput } from '../shared/visualize';
+import { naturalSize } from './fitted-picture';
 import { postToPage, visualizeFeedbackPageMessage } from '../shared/visualize-feedback';
 import { watchTouchZoom } from './touch-zoom';
 import {
@@ -326,12 +327,13 @@ export function useImagePaneTouch(
       doubleTap: (at) => {
         const { scale, setScale } = latest.current;
         const image = content.querySelector('img');
-        if (scale !== 1 || !image?.naturalWidth) {
+        const natural = image ? naturalSize(image).width : 0;
+        if (scale !== 1 || !image || !natural) {
           setScale(1, at);
           return;
         }
         // Drawn CSS px per natural image px, at fit.
-        const fit = image.getBoundingClientRect().width / image.naturalWidth;
+        const fit = image.getBoundingClientRect().width / natural;
         const target = clickZoomTarget(true, fit);
         if (target.mode === 'fixed' && fit > 0) setScale(target.scale / fit, at);
       },

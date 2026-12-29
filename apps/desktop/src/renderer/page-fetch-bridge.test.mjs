@@ -143,6 +143,33 @@ test('in the page, media queued behind max in-flight fetches waits for a slot an
   }
 });
 
+test('pieces of a sound or video take their turn among what a page asks for', async () => {
+  const { dom, frame, inner } = page();
+  globalThis.window = dom.window;
+  const posted = [];
+  inner.postMessage = (message) => posted.push(message);
+  const reading = [];
+  const segment = () => new Promise((resolve) => reading.push(() => resolve({ bytes: new Uint8Array(1), next: null })));
+  const stop = servePageFetches(frame, async () => ({ bytes: new Uint8Array(1), mime: 'text/plain' }), undefined, {
+    stream: async () => ({ mime: 'video/mp4', segment }),
+  });
+  const send = (data) =>
+    dom.window.dispatchEvent(
+      new dom.window.MessageEvent('message', { data: { type: PAGE_FETCH_REQUEST, ...data }, source: inner })
+    );
+  for (let id = 1; id <= PAGE_FETCH_MAX_INFLIGHT + 5; id += 1)
+    send({ id, reference: '/clip.mp4', as: 'media', at: { cursor: id } });
+  send({ id: 100, reference: '/a.txt' });
+  await tick();
+  assert.deepEqual([reading.length, posted.length], [PAGE_FETCH_MAX_INFLIGHT, 0]);
+  for (let turn = 0; turn < 3; turn += 1) {
+    for (const resolve of reading.splice(0)) resolve();
+    await tick();
+  }
+  assert.equal(posted.filter(({ ok }) => ok).length, PAGE_FETCH_MAX_INFLIGHT + 6);
+  stop();
+});
+
 /** Runs the in-page script in a frame whose parent records what it posts. */
 function bridgedFrame(pagePath) {
   const { dom, inner } = page();

@@ -27,6 +27,7 @@ use std::sync::PoisonError;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use crate::error::WsError;
 use crate::error::WsResult;
 use crate::ident::FileId;
 use crate::ident::file_version;
@@ -264,6 +265,19 @@ pub async fn open_within(lanes: Lanes, path: PathBuf, within: PathBuf, mime: Str
     Some(LeasedFile { file: Arc::new(opened.0), lanes, size: opened.2, mime, version: opened.3, valid, authorize: None, lease: None })
 }
 
+/// The file a lease is asked for: `rel` of `root`, streamed as `mime`, and the version ([`LeasedFile::version`]) it was described and
+/// checked as, when it was: another file or content in its place is refused as changed.
+#[derive(Clone, Copy)]
+pub(crate) struct LeaseOf<'a> {
+    pub root: &'a Path,
+    pub rel: &'a str,
+    pub mime: &'a str,
+    pub version: Option<&'a str>,
+}
+
+/// Mints the lease of the file an answer describes, for the device that asked.
+pub(crate) type Mint<'a> = &'a dyn Fn(LeaseOf<'_>) -> WsResult<String>;
+
 fn system_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
@@ -355,25 +369,31 @@ impl ProjectFileLeases {
     /// way, is renewed and keeps its id (a preview resolved again after a reconnect holds one lease, not one per resolve). Blocking:
     /// a lane job.
     pub fn mint(&self, root: &Path, rel: &str, mime: &str, device: &str) -> WsResult<String> {
-        self.mint_as(root, rel, mime, device, None, None)
+        self.mint_as(LeaseOf { root, rel, mime, version: None }, device, None, None)
     }
 
     /// [`Self::mint`] under the permission `grant` names, which `authorize` asks again at every open and read: the lease is that
     /// grant's alone, apart from the device's lease of the same file under another grant, and ends with it.
-    pub(crate) fn mint_with_authority(&self, root: &Path, rel: &str, mime: &str, device: &str, grant: String, authorize: Authorize) -> WsResult<String> {
-        self.mint_as(root, rel, mime, device, Some((grant, authorize)), None)
+    pub(crate) fn mint_with_authority(&self, file: LeaseOf<'_>, device: &str, grant: String, authorize: Authorize) -> WsResult<String> {
+        self.mint_as(file, device, Some((grant, authorize)), None)
     }
 
     /// A lease that holds only while the pane `held` names shows the file: refused at open, at every read and at the commit of every
     /// delivery once it does not, and good again once it does again. Each pane holds its own lease, apart from another pane's or a
     /// preview's of the same file; the same pane resolving the file again renews its lease.
-    pub(crate) fn mint_held(&self, root: &Path, rel: &str, mime: &str, device: &str, held: PaneHold) -> WsResult<String> {
-        self.mint_as(root, rel, mime, device, None, Some(held))
+    pub(crate) fn mint_held(&self, file: LeaseOf<'_>, device: &str, held: PaneHold) -> WsResult<String> {
+        self.mint_as(file, device, None, Some(held))
     }
 
-    fn mint_as(&self, root: &Path, rel: &str, mime: &str, device: &str, authority: Option<(String, Authorize)>, held: Option<PaneHold>) -> WsResult<String> {
+    fn mint_as(&self, file: LeaseOf<'_>, device: &str, authority: Option<(String, Authorize)>, held: Option<PaneHold>) -> WsResult<String> {
+        let LeaseOf { root, rel, mime, version } = file;
         let path = project_entry_path(root, rel)?;
         let opened = open_authorized_ro(&path, root)?;
+        if let Some(version) = version
+            && crate::transfer::version_string(&file_version(&opened.file)?) != version
+        {
+            return Err(WsError::changed());
+        }
         let (grant, authorize) = authority.unzip();
         let mut leases = self.leases();
         let now = (self.now)();
@@ -538,6 +558,8 @@ mod tests {
     use std::io::Write;
     use std::sync::atomic::AtomicU64;
     use std::sync::atomic::Ordering;
+
+    use serde_json::Value;
 
     use super::*;
     use crate::lease_end::Sleeper;
@@ -911,6 +933,68 @@ mod tests {
         assert!(open_swapped.read(4, 4).await.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound));
     }
 
+    fn of<'a>(root: &'a Path, rel: &'a str, mime: &'a str) -> LeaseOf<'a> {
+        LeaseOf { root, rel, mime, version: None }
+    }
+
+    /// What an answer tells of a file and what it leases are one version of it: a file replaced or rewritten between the two has the
+    /// answer made anew, and one that never rests is told as changed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_and_its_lease_are_of_one_version_of_the_file() {
+        use base64::Engine;
+
+        let (_dir, root) = project();
+        let leases = ProjectFileLeases::new(lanes());
+        let pane = |kind: &str, name: &str| crate::visualize_pane::TabPane {
+            kind: kind.into(),
+            path: root.join(name),
+            root: root.clone(),
+            inline: false,
+            version: None,
+        };
+        let scope = crate::visualize_pane::PaneScope { root: root.clone(), panes: vec![pane("image", "a.png"), pane("html", "index.html")] };
+        std::fs::write(root.join("index.html"), b"<p>").unwrap();
+        let fit = crate::fitted::FitAsk { width: 100, height: 100, known: None };
+        let minted = std::cell::Cell::new(0);
+        // The first lease asked for finds another file, or the same one rewritten, in the place of the one answered.
+        let mint = |file: LeaseOf<'_>| {
+            minted.set(minted.get() + 1);
+            if minted.get() == 1 && file.rel == "a.png" {
+                std::fs::write(root.join("new.png"), b"the second").unwrap();
+                std::fs::rename(root.join("new.png"), root.join("a.png")).unwrap();
+            } else if minted.get() == 1 {
+                std::fs::write(root.join(file.rel), vec![2; 90_000]).unwrap();
+            }
+            leases.mint_as(file, "phone-1", None, None)
+        };
+        let answers: [&dyn Fn() -> Value; 2] = [&|| crate::visualize_pane::file(&scope, 0, Some(&fit), Some(&mint)).unwrap(), &|| {
+            crate::preview::preview_file(&root, "a.png", Some(&fit), Some(&mint)).unwrap()
+        }];
+        for answer in answers {
+            std::fs::write(root.join("a.png"), b"first").unwrap();
+            minted.set(0);
+            let answer = answer();
+            let leased = leases.open(answer["mediaAssetId"].as_str().unwrap(), "phone-1").await.unwrap();
+            assert_eq!((answer["mediaVersion"].as_str(), answer["size"].as_u64()), (Some(leased.version()), Some(10)));
+            assert_eq!(answer["data"], base64::engine::general_purpose::STANDARD.encode("the second"));
+        }
+
+        std::fs::write(root.join("clip.mp4"), vec![1; 80_000]).unwrap();
+        minted.set(0);
+        let ask = crate::visualize_pane::AssetAsk { rel: "clip.mp4".into(), most: 100, known: None };
+        let answer = crate::visualize_pane::assets(&scope, &[ask], 1_000, Some(&mint));
+        let clip = &answer["assets"][0];
+        let leased = leases.open(clip["mediaAssetId"].as_str().unwrap(), "phone-1").await.unwrap();
+        assert_eq!((clip["mediaVersion"].as_str(), clip["size"].as_u64()), (Some(leased.version()), Some(90_000)));
+
+        let restless = |file: LeaseOf<'_>| {
+            minted.set(minted.get() + 1);
+            std::fs::write(root.join(file.rel), vec![3; minted.get()]).unwrap();
+            leases.mint_as(file, "phone-1", None, None)
+        };
+        let error = crate::visualize_pane::file(&scope, 0, Some(&fit), Some(&restless)).unwrap_err();
+        assert_eq!(error.reason, crate::error::Reason::Changed);
+    }
     /// The lane serves only the very file that was authorized: a name replaced by another file, or by a link out of the
     /// project, reaches nothing.
     #[tokio::test(flavor = "multi_thread")]
@@ -944,10 +1028,10 @@ mod tests {
             })
         };
         let (mut first, mut second) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(true)));
-        let a = leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-a".into(), grant(&first)).unwrap();
-        let b = leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-b".into(), grant(&second)).unwrap();
+        let a = leases.mint_with_authority(of(&root, "a.webm", "video/webm"), "phone-1", "grant-a".into(), grant(&first)).unwrap();
+        let b = leases.mint_with_authority(of(&root, "a.webm", "video/webm"), "phone-1", "grant-b".into(), grant(&second)).unwrap();
         assert_ne!(a, b, "a lease per grant");
-        assert_eq!(leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-a".into(), grant(&first)).unwrap(), a);
+        assert_eq!(leases.mint_with_authority(of(&root, "a.webm", "video/webm"), "phone-1", "grant-a".into(), grant(&first)).unwrap(), a);
         let open_a = leases.open(&a, "phone-1").await.unwrap();
         assert_eq!(open_a.read(0, 3).await.unwrap(), b"abc");
         first.store(false, Ordering::Release);
@@ -955,8 +1039,8 @@ mod tests {
         assert!(leases.open(&a, "phone-1").await.is_none(), "its own grant ended");
         assert!(leases.open(&b, "phone-1").await.is_some(), "the other grant's lease");
         (first, second) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
-        let a = leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-a".into(), grant(&first)).unwrap();
-        leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-b".into(), grant(&second)).unwrap();
+        let a = leases.mint_with_authority(of(&root, "a.webm", "video/webm"), "phone-1", "grant-a".into(), grant(&first)).unwrap();
+        leases.mint_with_authority(of(&root, "a.webm", "video/webm"), "phone-1", "grant-b".into(), grant(&second)).unwrap();
         assert!(leases.open(&a, "phone-1").await.is_some(), "the later grant's end is not the earlier one's");
         assert!(leases.open(&a, "phone-2").await.is_none(), "another device");
     }
@@ -1023,11 +1107,11 @@ mod tests {
             let shows = shows.clone();
             PaneHold { pane: name.to_owned(), shown: Arc::new(move || shows.load(Ordering::SeqCst)) }
         };
-        let a = leases.mint_held(&root, "a.mp4", "video/mp4", "phone-1", pane("a", &shows_a)).unwrap();
-        let b = leases.mint_held(&root, "a.mp4", "video/mp4", "phone-1", pane("b", &shows_b)).unwrap();
+        let a = leases.mint_held(of(&root, "a.mp4", "video/mp4"), "phone-1", pane("a", &shows_a)).unwrap();
+        let b = leases.mint_held(of(&root, "a.mp4", "video/mp4"), "phone-1", pane("b", &shows_b)).unwrap();
         let preview = leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap();
         assert!(a != b && a != preview && b != preview, "a lease per pane, apart from the preview's");
-        assert_eq!(leases.mint_held(&root, "a.mp4", "video/mp4", "phone-1", pane("a", &shows_a)).unwrap(), a, "pane A again renews its own");
+        assert_eq!(leases.mint_held(of(&root, "a.mp4", "video/mp4"), "phone-1", pane("a", &shows_a)).unwrap(), a, "pane A again renews its own");
         shows_b.store(false, Ordering::SeqCst);
         assert!(leases.open(&a, "phone-1").await.is_some() && leases.open(&b, "phone-1").await.is_none(), "B stopped showing it, A did not");
 
