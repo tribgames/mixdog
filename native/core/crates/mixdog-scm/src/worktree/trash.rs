@@ -1,19 +1,29 @@
 //! Deleting a checkout without following a link out of it. A folder that goes on its own is first
 //! renamed into the store's `.trash`: one step that either takes the whole checkout or none of it
 //! (Windows refuses while a process has anything of it open), so an interrupted removal never
-//! leaves half a worktree in place. What the trash still holds is swept by every later pass.
+//! leaves half a worktree in place. The files go afterwards, in the background ([`Disposal`]). What the trash still holds is
+//! swept by every later pass.
 //!
 //! The sync functions are bodies of lane jobs.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "every blocking std::fs call in this module is the body of a lane job")]
 
+use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use mixdog_fsio::Unlaned;
+use mixdog_rt::LaneKind;
+use mixdog_rt::LaneToken;
+use mixdog_rt::TaskClass;
 use mixdog_statefile::Last;
 use mixdog_statefile::last_check;
 use mixdog_statefile::link_below;
@@ -311,57 +321,252 @@ fn moved_by_us(folder: &Path) -> bool {
 }
 
 /// Every folder an earlier deletion moved into the trash of any repository's store in `data`: what else lies there is not ours to
-/// delete. Nothing is listed through a link.
-fn leftovers(data: &Path) -> std::collections::BTreeSet<PathBuf> {
+/// delete. Nothing is listed through a link. With it why some could not be listed.
+fn leftovers(data: &Path) -> (std::collections::BTreeSet<PathBuf>, Option<std::io::Error>) {
     let store = data.join(STORE_DIR);
-    let list = |dir: &Path| -> Vec<PathBuf> {
+    let mut unread = None;
+    let mut list = |dir: &Path| -> Vec<PathBuf> {
+        let mut found = Vec::new();
         if link_below(&Unlaned, &store, dir).is_some() {
-            return Vec::new();
+            return found;
         }
-        std::fs::read_dir(dir).map(|rows| rows.flatten().map(|row| row.path()).collect()).unwrap_or_default()
+        match std::fs::read_dir(dir) {
+            Ok(rows) => {
+                for row in rows {
+                    match row {
+                        Ok(row) => found.push(row.path()),
+                        Err(error) => unread = Some(error),
+                    }
+                }
+            }
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+            Err(error) => unread = Some(error),
+        }
+        found
     };
     // A record whose folder is gone goes, too.
     let folder = |entry: PathBuf| entry.to_str().and_then(|name| name.strip_suffix(RECORD)).map_or(entry.clone(), PathBuf::from);
-    list(&store).iter().flat_map(|root| list(&root.join(TRASH_DIR))).map(folder).filter(|folder| moved_by_us(folder)).collect()
+    let entries: Vec<PathBuf> = list(&store).iter().flat_map(|root| list(&root.join(TRASH_DIR))).collect();
+    (entries.into_iter().map(folder).filter(|folder| moved_by_us(folder)).collect(), unread)
+}
+
+/// Deletes one folder of the trash of `store`, the root of the worktrees; what it freed counts even when something stays.
+fn delete(store: &Path, folder: &Path, freed: &AtomicU64) -> Cleared {
+    // It was judged before it was moved here, where nothing works.
+    let cleared = remove_tree(store, folder, Last { unused: true, unchanged: true, allowed: true });
+    freed.fetch_add(cleared.bytes, Ordering::Relaxed);
+    if cleared.blocked.is_none() {
+        let _ = std::fs::remove_file(record_of(folder));
+    }
+    if let Some(trash) = folder.parent() {
+        // Only when empty: another deletion may still use it.
+        let _ = std::fs::remove_dir(trash);
+        if let Some(root) = trash.parent() {
+            crate::worktree::housekeeping::prune_empty_root(root);
+        }
+    }
+    cleared
+}
+
+/// So many folders are deleted at once: the maintenance lane keeps threads for what somebody waits for.
+const AT_ONCE: usize = 3;
+
+/// The folders of the trash that are deleted in the background.
+#[derive(Default)]
+pub(crate) struct Disposal {
+    due: Mutex<Due>,
+    /// Told when a folder is done with.
+    ended: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct Due {
+    waiting: VecDeque<PathBuf>,
+    /// Those that wait and those being deleted.
+    known: HashSet<PathBuf>,
+    workers: usize,
+    /// What kept those that stay, until a sweep tells it.
+    stuck: HashMap<PathBuf, String>,
+    /// Those no worker took, until they are taken up again: the lane had no thread left that works, or the core ends.
+    refused: HashSet<PathBuf>,
+}
+
+impl Disposal {
+    fn due(&self) -> MutexGuard<'_, Due> {
+        self.due.lock().expect("folders to delete")
+    }
+
+    /// Takes `folders` up; how many workers they need besides those at work.
+    fn add(&self, folders: impl IntoIterator<Item = PathBuf>) -> usize {
+        let mut due = self.due();
+        for folder in folders {
+            if due.known.insert(folder.clone()) {
+                due.stuck.remove(&folder);
+                due.refused.remove(&folder);
+                due.waiting.push_back(folder);
+            }
+        }
+        let more = due.waiting.len().min(AT_ONCE.saturating_sub(due.workers));
+        due.workers += more;
+        more
+    }
+
+    /// Resolves once none of `folders` is waiting or being deleted.
+    async fn done_with(&self, folders: &HashSet<PathBuf>) {
+        loop {
+            let ended = self.ended.notified();
+            tokio::pin!(ended);
+            ended.as_mut().enable();
+            if self.due().known.is_disjoint(folders) {
+                return;
+            }
+            ended.await;
+        }
+    }
+}
+
+/// One job of the maintenance lane that deletes folders until none waits. Dropped unrun or cut off, it leaves its folders to the
+/// next sweep.
+struct Worker {
+    disposal: Arc<Disposal>,
+    store: PathBuf,
+    freed: Arc<AtomicU64>,
+    at: Option<PathBuf>,
+    left: bool,
+}
+
+impl Worker {
+    fn next(&mut self) -> Option<PathBuf> {
+        let mut due = self.disposal.due();
+        self.at = due.waiting.pop_front();
+        if self.at.is_none() {
+            due.workers -= 1;
+            self.left = true;
+        }
+        self.at.clone()
+    }
+
+    fn run(mut self) {
+        while let Some(folder) = self.next() {
+            let blocker = delete(&self.store, &folder, &self.freed).blocker();
+            let mut due = self.disposal.due();
+            due.known.remove(&folder);
+            if let Some(blocker) = blocker {
+                tracing::warn!("worktree removal: {} is not deleted yet: {blocker}", folder.display());
+                due.stuck.insert(folder, blocker);
+            }
+            drop(due);
+            self.disposal.ended.notify_waiters();
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if self.left {
+            return;
+        }
+        {
+            let mut due = self.disposal.due();
+            due.workers -= 1;
+            if let Some(folder) = &self.at {
+                due.known.remove(folder);
+            }
+            if due.workers == 0 {
+                for folder in std::mem::take(&mut due.waiting) {
+                    due.known.remove(&folder);
+                    due.refused.insert(folder);
+                }
+            }
+        }
+        self.disposal.ended.notify_waiters();
+    }
 }
 
 impl Worktrees {
-    /// Deletes one folder of the trash; what it freed counts even when something stays.
-    pub(crate) async fn empty_trash(&self, folder: PathBuf) -> Result<Cleared, ScmFailure> {
-        let store = self.data_dir().join(STORE_DIR);
-        // Decided already: a cancelled pass still finishes the folder it began.
-        let cleared = on_lane(self.scm().lane, &CancellationToken::new(), move || {
-            // It was judged before it was moved here, where nothing works.
-            let cleared = remove_tree(&store, &folder, Last { unused: true, unchanged: true, allowed: true });
-            if cleared.blocked.is_none() {
-                let _ = std::fs::remove_file(record_of(&folder));
-            }
-            if let Some(trash) = folder.parent() {
-                // Only when empty: another deletion may still use it.
-                let _ = std::fs::remove_dir(trash);
-                if let Some(root) = trash.parent() {
-                    crate::worktree::housekeeping::prune_empty_root(root);
+    /// Has `folders` of the trash deleted in the background, on the maintenance lane whoever asks: while that is full they wait for
+    /// their turn. What a stop of the core leaves is deleted by the next pass.
+    pub(crate) fn dispose(&self, folders: impl IntoIterator<Item = PathBuf>) {
+        for _ in 0..self.disposal().add(folders) {
+            let worker =
+                Worker { disposal: self.disposal().clone(), store: self.data_dir().join(STORE_DIR), freed: self.freed().clone(), at: None, left: false };
+            let lane = self.scm().lane;
+            drop(mixdog_rt::spawn("worktree.deletion", TaskClass::Work, async move {
+                if let Err(refused) = lane.submit_wait(&CancellationToken::new(), move |_| worker.run()).await {
+                    tracing::warn!("worktree removal: the files are deleted later: {refused}");
                 }
-            }
-            cleared
-        })
-        .await?;
-        self.freed().fetch_add(cleared.bytes, Ordering::Relaxed);
-        Ok(cleared)
+            }));
+        }
     }
 
-    /// Finishes what earlier deletions left in the trash: `(folder, what blocks it)` of each that stays.
+    /// Waits until none of `folders` is waiting or being deleted; an error when the lane did not take all of them.
+    async fn end_of(&self, folders: &HashSet<PathBuf>, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        tokio::select! {
+            () = cancel.cancelled() => return Err(ScmFailure::Cancelled),
+            () = self.disposal().done_with(folders) => {}
+        }
+        if self.disposal().due().refused.is_disjoint(folders) {
+            return Ok(());
+        }
+        Err(ScmFailure::QueueFull { queue: LaneKind::MaintenanceIo.name().to_owned() })
+    }
+
+    /// Waits for the deletions that are under way.
+    pub(crate) async fn deletions_end(&self, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        let known = self.disposal().due().known.clone();
+        self.end_of(&known, cancel).await
+    }
+
+    /// The folders worktree `id` left in the trash that are still there; an error when that cannot be told.
+    pub async fn left_of(&self, id: &str, cancel: &CancellationToken) -> Result<Vec<PathBuf>, ScmFailure> {
+        let (data, id) = (self.data_dir().to_path_buf(), id.to_owned());
+        let (mut left, unread) = on_lane(self.scm().lane, cancel, move || leftovers(&data)).await?;
+        if let Some(error) = unread {
+            return Err(error.into());
+        }
+        left.retain(|folder| folder.file_name().and_then(|name| name.to_str()).and_then(label_of) == Some(id.as_str()));
+        Ok(left.into_iter().collect())
+    }
+
+    /// Waits until the files of the removed worktree `id` are gone; what keeps those that stay.
+    pub async fn files_gone(&self, id: &str, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure> {
+        let left: HashSet<PathBuf> = self.left_of(id, cancel).await?.into_iter().collect();
+        self.dispose(left.iter().cloned());
+        self.end_of(&left, cancel).await?;
+        let left = self.left_of(id, cancel).await?;
+        let due = self.disposal().due();
+        Ok(left.first().map(|folder| due.stuck.get(folder).cloned().unwrap_or_else(|| folder.display().to_string())))
+    }
+
+    /// Deletes one folder of the trash now, for a caller that needs its room.
+    pub(crate) async fn empty_trash(&self, folder: PathBuf) {
+        let (store, freed, shown) = (self.data_dir().join(STORE_DIR), self.freed().clone(), folder.display().to_string());
+        // Decided already: a cancelled pass still finishes the folder it began.
+        let deleted = match self.scm().lane.submit_wait(&CancellationToken::new(), move |_| delete(&store, &folder, &freed).blocker()).await {
+            Ok(job) => job.await.unwrap_or_else(|dropped| Some(dropped.to_string())),
+            Err(refused) => Some(refused.to_string()),
+        };
+        if let Some(why) = deleted {
+            tracing::warn!("worktree removal: {shown} is not deleted yet: {why}");
+        }
+    }
+
+    /// Finishes what earlier deletions left in the trash, but for those under way: `(folder, what blocks it)` of each that stays.
     pub(crate) async fn sweep_trash(&self, cancel: &CancellationToken) -> Result<Vec<(PathBuf, String)>, ScmFailure> {
         let data = self.data_dir().to_path_buf();
-        let mut stuck = Vec::new();
-        for folder in on_lane(self.scm().lane, cancel, move || leftovers(&data)).await? {
-            if cancel.is_cancelled() {
-                return Err(ScmFailure::Cancelled);
-            }
-            if let Some(blocker) = self.empty_trash(folder.clone()).await?.blocker() {
-                stuck.push((folder, blocker));
-            }
+        let (mut left, unread) = on_lane(self.scm().lane, cancel, move || leftovers(&data)).await?;
+        if let Some(error) = unread {
+            tracing::warn!("worktree removal: what earlier removals left could not all be listed: {error}");
         }
+        {
+            let due = self.disposal().due();
+            left.retain(|folder| !due.known.contains(folder));
+        }
+        let left: HashSet<PathBuf> = left.into_iter().collect();
+        self.dispose(left.iter().cloned());
+        self.end_of(&left, cancel).await?;
+        let mut stuck: Vec<(PathBuf, String)> = std::mem::take(&mut self.disposal().due().stuck).into_iter().collect();
+        stuck.sort();
         Ok(stuck)
     }
 }
@@ -416,6 +621,23 @@ mod tests {
         }
         assert_eq!(remove_tree(dir.path(), &doomed, LAST).blocked, None);
         assert!(!doomed.exists());
+    }
+
+    /// So many at once and each folder once; a worker that never ran, or was the last and is cut off, leaves the rest to the next sweep
+    /// and says so.
+    #[test]
+    fn folders_are_deleted_a_few_at_once_and_what_no_worker_took_is_given_up() {
+        let disposal = Arc::new(Disposal::default());
+        let worker = || Worker { disposal: disposal.clone(), store: PathBuf::new(), freed: Arc::default(), at: None, left: false };
+        let folders = |count: usize| (0..count).map(|n| PathBuf::from(n.to_string()));
+        assert_eq!((disposal.add(folders(2)), disposal.add(folders(5)), disposal.add(folders(6))), (2, 1, 0));
+        let [mut first, second, third] = [(); 3].map(|()| worker());
+        assert_eq!(first.next(), Some(PathBuf::from("0")));
+        drop((second, third));
+        assert!(matches!(&*disposal.due(), Due { workers: 1, known, .. } if known.len() == 6));
+        drop(first);
+        let due = disposal.due();
+        assert!(due.workers == 0 && due.known.is_empty() && due.waiting.is_empty() && due.refused.len() == 5);
     }
 
     /// Nothing is written for a folder moved away: the name of a record would not fit here.

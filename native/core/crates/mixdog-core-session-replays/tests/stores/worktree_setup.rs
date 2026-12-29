@@ -552,7 +552,8 @@ fn aged(rig: &mixdog_core_session::session::worktree::worktree_tests::Rig, hours
     }
 }
 
-/// The entry for a full volume: a day without a use is enough, although the hourly cleanup still waits for its days.
+/// The entry for a full volume: a day without a use is enough, although the hourly cleanup still waits for its days. A lane that
+/// takes no job is no answer of nothing to free.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_volume_gets_an_open_conversations_idle_worktree() {
     use mixdog_core_base::disk_watch::Reclaim as _;
@@ -564,14 +565,16 @@ async fn a_full_volume_gets_an_open_conversations_idle_worktree() {
     sessions.stored.lock().unwrap().insert("lead".into());
     let maintenance = maintenance(&rig, sessions, &["lead"], Arc::default());
     let cancel = CancellationToken::new();
-    assert_eq!(maintenance.reclaim_for_space(&cancel).await, 0, "it was used just now");
+    let low = mixdog_fsio::space::Space { free: mixdog_fsio::space::GIB, total: 1000 * mixdog_fsio::space::GIB };
+    mixdog_fsio::space::testing::set_space(&rig.data, Some(low));
+    assert_eq!(maintenance.reclaim_for_space(&cancel).await, Some(0), "it was used just now");
     aged(&rig, 25);
     std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0,"rule":2}"#).unwrap();
     assert_eq!(maintenance.run_cleanup(&cancel).await.unwrap()["removed"], json!([]));
-    assert!(maintenance.reclaim_for_space(&cancel).await > 0);
+    assert!(maintenance.reclaim_for_space(&cancel).await.unwrap() > 0);
     assert!(!folder.exists());
     cancel.cancel();
-    assert_eq!(maintenance.reclaim_for_space(&cancel).await, 0);
+    assert_eq!(maintenance.reclaim_for_space(&cancel).await, None);
 }
 
 /// The daemon's jobs: the startup reconcile runs at once and logs what it did; the cleanup task

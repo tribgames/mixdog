@@ -32,7 +32,7 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use mixdog_core_api::domain::ownership::Ownership;
-use mixdog_core_base::support::on_lane;
+use mixdog_core_base::support::on_lane_wait as on_lane;
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_fsio::space::GIB;
 use mixdog_protocol::ThreadId;
@@ -69,18 +69,25 @@ struct Limits {
 const STANDING: Limits =
     Limits { untouched: Duration::from_secs(24 * 60 * 60), session_bytes: 2 * GIB, total_bytes: 10 * GIB, quota_rest: Duration::from_secs(2 * 60 * 60) };
 
-/// One pass: its limits, the time it judges ages at, and the bytes it freed.
+/// One pass: its limits, the time it judges ages at, the bytes it freed, and whether something could not be asked.
 #[derive(Clone)]
 struct Pass {
     limits: Limits,
     now: SystemTime,
     cancel: CancellationToken,
     freed: Arc<AtomicU64>,
+    untold: Arc<AtomicBool>,
 }
 
 impl Pass {
     fn new(limits: Limits, cancel: &CancellationToken) -> Self {
-        Self { limits, now: mixdog_rt::wall_clock!(), cancel: cancel.clone(), freed: Arc::default() }
+        Self { limits, now: mixdog_rt::wall_clock!(), cancel: cancel.clone(), freed: Arc::default(), untold: Arc::default() }
+    }
+
+    /// `answer`, noted when there is none.
+    fn told<R, E>(&self, answer: Result<R, E>) -> Option<R> {
+        self.untold.fetch_or(answer.is_err(), Ordering::Relaxed);
+        answer.ok()
     }
 
     fn freed(&self) -> u64 {
@@ -317,17 +324,17 @@ pub struct LateTemps(pub tokio::sync::watch::Receiver<Option<Arc<TempSweeper>>>,
 
 #[async_trait]
 impl mixdog_core_base::disk_watch::Reclaim for LateTemps {
-    async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
+    async fn reclaim_for_space(&self, cancel: &CancellationToken) -> Option<u64> {
         let (mut bound, stop) = (self.0.clone(), self.1.stop.child_token());
         let reclaim = self.1.during(async {
             let sweeper = tokio::select! {
                 biased;
-                () = stop.cancelled() => return 0,
+                () = stop.cancelled() => return Some(0),
                 bound = bound.wait_for(Option::is_some) => bound.ok().and_then(|sweeper| sweeper.clone()),
             };
             match sweeper {
                 Some(sweeper) => sweeper.reclaim_for_space(&stop).await,
-                None => 0,
+                None => Some(0),
             }
         });
         let mut reclaim = std::pin::pin!(reclaim);
@@ -418,16 +425,17 @@ impl TempSweeper {
         swept.is_none_or(|at| pass.now.duration_since(at).map_or(true, |since| since >= RESULTS_EVERY))
     }
 
-    /// Frees what the sweeps would, now. The bytes freed, what was freed before `cancel` fired included.
-    pub async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
+    /// Frees what the sweeps would, now. The bytes freed, what was freed before `cancel` fired included; `None` when that is nothing
+    /// and something could not be asked.
+    pub async fn reclaim_for_space(&self, cancel: &CancellationToken) -> Option<u64> {
         let _one = tokio::select! {
             biased;
-            () = cancel.cancelled() => return 0,
+            () = cancel.cancelled() => return Some(0),
             one = self.sweeping.lock() => one,
         };
         let pass = Pass::new(STANDING, cancel);
         self.sweep(true, &pass).await;
-        pass.freed()
+        Some(pass.freed()).filter(|freed| *freed > 0 || !pass.untold.load(Ordering::Relaxed))
     }
 
     fn owe(&self, id: &str, wait: Duration) {
@@ -447,7 +455,7 @@ impl TempSweeper {
     /// Sweeps every TEMP, and the results first when `results`, by one reading of the sessions. Whether all results were judged.
     async fn sweep(&self, results: bool, pass: &Pass) -> bool {
         let folders = if results { self.result_folders(pass).await } else { None };
-        let Ok(ids) = self.sessions.known_ids().await else { return false };
+        let Some(ids) = pass.told(self.sessions.known_ids().await) else { return false };
         // What no session has a name for goes by this reading, so it is the results that are judged right after it.
         let judged = match folders {
             Some(folders) => self.sweep_results(folders, &ids, pass).await,
@@ -503,7 +511,7 @@ impl TempSweeper {
             let folders = ids.into_iter().filter_map(|id| session_scratch_dir(&data, &id).map(|folder| (id, folder)));
             folders.inspect(|_| mixdog_rt::job_progress()).filter(|(_, folder)| holds(folder)).collect()
         };
-        on_lane(self.lane, &pass.cancel, job).await.unwrap_or_default()
+        pass.told(on_lane(self.lane, &pass.cancel, job).await).unwrap_or_default()
     }
 
     /// A finished sub-agent's TEMP goes whole; of a conversation's go the entries `pass`'s limits for one session name
@@ -530,7 +538,7 @@ impl TempSweeper {
         let (data, scratch, ownership, now) = (self.data_dir.clone(), folder.clone(), self.ownership.clone(), pass.now);
         let looked =
             move |lane: &InLane<MaintenanceIo>| if ownership.revalidate().is_ok() { held(lane, &data, &scratch, !whole, now) } else { Held::default() };
-        let Held { entries, unmeasured } = on_lane(self.lane, &pass.cancel, looked).await.ok()?;
+        let Held { entries, unmeasured } = pass.told(on_lane(self.lane, &pass.cancel, looked).await)?;
         if unmeasured > 0 {
             tracing::warn!(id, unmeasured, "entries of a session's TEMP are left: part of them cannot be read");
         }
@@ -551,7 +559,7 @@ impl TempSweeper {
             return Err(ClearRefusal::Running);
         }
         let (data, folder, ownership, pass) = (self.data_dir.clone(), folder.to_path_buf(), self.ownership.clone(), pass.clone());
-        let cancel = pass.cancel.clone();
+        let (cancel, asked) = (pass.cancel.clone(), pass.clone());
         let job = move |lane: &InLane<MaintenanceIo>| {
             let Some(temp) = CommandTemp::of(lane, &folder) else { return Ok(()) };
             if ownership.revalidate().is_err() {
@@ -564,7 +572,7 @@ impl TempSweeper {
             remove_taken_out(lane, &data, &temp, &pass);
             Ok(())
         };
-        on_lane(self.lane, &cancel, job).await.unwrap_or(Err(ClearRefusal::Unknown))
+        asked.told(on_lane(self.lane, &cancel, job).await).unwrap_or(Err(ClearRefusal::Unknown))
     }
 
     /// The results in each session's folder; `None` when they cannot be judged now.
@@ -573,7 +581,7 @@ impl TempSweeper {
             return None;
         }
         let data = self.data_dir.clone();
-        on_lane(self.lane, &pass.cancel, move |lane| results(lane, &data)).await.ok()
+        pass.told(on_lane(self.lane, &pass.cancel, move |lane| results(lane, &data)).await)
     }
 
     /// `ids` were asked for after `folders` were listed. The folder of a session that is gone goes with the last of its results.
@@ -602,7 +610,7 @@ impl TempSweeper {
                 }
                 files.iter().filter(|(path, _)| matches!(mixdog_fsio::exists(lane, path), Ok(false))).map(|(_, bytes)| *bytes).sum()
             };
-            pass.freed.fetch_add(on_lane(self.lane, &CancellationToken::new(), gone).await.unwrap_or(0), Ordering::Relaxed);
+            pass.freed.fetch_add(pass.told(on_lane(self.lane, &CancellationToken::new(), gone).await).unwrap_or(0), Ordering::Relaxed);
             if !known {
                 return false;
             }

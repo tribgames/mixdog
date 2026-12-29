@@ -187,7 +187,7 @@ impl mixdog_spawn::tasks::TaskPublisher for NoStrips {
 }
 
 /// Where a session works is taken from its log while the index is known to lack its rows (a full disk, just when a cleanup is due),
-/// and with a log that cannot be read either nothing is said at all.
+/// and with a log that cannot be read either nothing is said at all. One that was deleted since it was listed is in nobody's way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_whose_rows_were_lost_is_placed_by_its_log() {
     use crate::session::worktree::StoredWorktreeSessions;
@@ -195,7 +195,7 @@ async fn a_session_whose_rows_were_lost_is_placed_by_its_log() {
     let (_dir, threads, lanes) = migrated(&golden()).await;
     let stored = Arc::new(StoredSearchSessions::new(threads.clone(), lanes));
     let tasks = Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoStrips), || 0));
-    let sessions = StoredWorktreeSessions::new(stored, tasks, Rig::new().archive.clone());
+    let sessions = StoredWorktreeSessions::new(stored.clone(), tasks, Rig::new().archive.clone());
     let session = "sess_plain";
     let cwd = async || {
         let places = sessions.places().await.expect("the places");
@@ -205,7 +205,13 @@ async fn a_session_whose_rows_were_lost_is_placed_by_its_log() {
         cwd
     };
     let before = cwd().await;
+    let consumers = crate::session::worktree::StoredConsumers::new(stored.clone());
+    let consumer = async || consumers.list().await.expect("the consumers").into_iter().find(|s| s.id == session).and_then(|s| s.cwd);
+    assert_eq!(consumer().await.as_ref(), Some(&before));
     rename_the_project(&threads, session);
+    assert_eq!(consumer().await.as_ref(), Some(&before), "read once while nothing says it changed");
+    drop(mixdog_store::log_epoch::writing(session));
+    assert_eq!(consumer().await, Some(before.replacen("project", "renamed", 1)));
     assert_eq!(cwd().await, before, "the index does not say yet that it is behind");
     threads.lose_rows(session);
     assert_eq!(cwd().await, before.replacen("project", "renamed", 1));
@@ -213,6 +219,14 @@ async fn a_session_whose_rows_were_lost_is_placed_by_its_log() {
     threads.lose_rows("sess_child");
     std::fs::remove_file(threads.sessions_dir().join("sess_child").join(mixdog_store::log::log_name(0))).expect("its log is gone");
     assert!(sessions.places().await.is_err());
+    drop(mixdog_store::log_epoch::writing("sess_child"));
+    let refused = consumers.list().await.expect_err("it is there and cannot be read");
+    assert!(refused.to_string().contains("Cannot inspect session sess_child"), "{refused}");
+    assert!(matches!(stored.listed_header("sess_child").await, Err(None)));
+
+    std::fs::remove_dir_all(threads.sessions_dir().join("sess_child")).expect("deleted");
+    assert!(matches!(stored.listed_header("sess_child").await, Ok(None)));
+    assert!(sessions.places().await.is_ok() && consumers.list().await.is_ok());
 }
 
 /// A record that changes gets a new stamp (Node: a save changes the file-stat stamp), and a

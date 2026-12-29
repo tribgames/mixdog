@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::engine::Repo;
 use crate::engine::Scm;
 use crate::error::ScmFailure;
+use crate::error::answered;
 use crate::git::RunOptions;
 use crate::inspect::status::path_text;
 use crate::locks::path_key;
@@ -145,6 +146,7 @@ pub struct Worktrees {
     cleanups: Vec<Arc<dyn crate::worktree::removal::RootCleanup>>,
     sizes: Arc<crate::worktree::disk::SizeCache>,
     freed: Arc<std::sync::atomic::AtomicU64>,
+    disposal: Arc<crate::worktree::trash::Disposal>,
     folder_users: std::sync::Mutex<Option<Arc<dyn crate::worktree::idle::FolderUsers>>>,
     looked: crate::worktree::looked::Looked,
     /// How many checkouts the idle limits had git and the files asked of.
@@ -315,6 +317,7 @@ impl Worktrees {
             cleanups: Vec::new(),
             sizes: Arc::default(),
             freed: Arc::default(),
+            disposal: Arc::default(),
             folder_users: std::sync::Mutex::new(None),
             looked: Default::default(),
             #[cfg(test)]
@@ -337,8 +340,12 @@ impl Worktrees {
         self.freed.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(crate) fn freed(&self) -> &std::sync::atomic::AtomicU64 {
+    pub(crate) fn freed(&self) -> &Arc<std::sync::atomic::AtomicU64> {
         &self.freed
+    }
+
+    pub(crate) fn disposal(&self) -> &Arc<crate::worktree::trash::Disposal> {
+        &self.disposal
     }
 
     /// Who is asked for a checkout's folder before a cleanup takes it.
@@ -952,7 +959,7 @@ impl Worktrees {
         // A merge, rebase, pick, revert or bisect may hold work that neither the files nor HEAD
         // show yet.
         if !self.is_gone(&path)
-            && let Ok(identity) = self.scm.open(&path, cancel).await
+            && let Some(identity) = answered(self.scm.open(&path, cancel).await)?
             && operation_in_progress(&identity.identity.git_dir).is_some()
         {
             return Err(errors::dirty(Some(record.id.clone()), None, None, None));
@@ -1097,7 +1104,7 @@ impl Worktrees {
         let repo: Repo = self.scm.open(&crate::worktree::housekeeping::repo_cwd(&record), cancel).await?;
         let _lock = repo.lock_repository().await?;
         let source = PathBuf::from(&record.path);
-        let operation = self.scm.open(&source, cancel).await.ok().and_then(|r| operation_in_progress(&r.identity.git_dir));
+        let operation = answered(self.scm.open(&source, cancel).await)?.and_then(|r| operation_in_progress(&r.identity.git_dir));
         let dirty = self.scm.uncommitted_paths(cancel, &source).await?;
         if operation.is_some() || !dirty.is_empty() {
             return Err(errors::dirty(Some(record.id.clone()), operation.map(|o| operation_verb(o).to_owned()), Some(dirty.len() as u64), None));

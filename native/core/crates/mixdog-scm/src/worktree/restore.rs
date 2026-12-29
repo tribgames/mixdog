@@ -27,6 +27,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ScmFailure;
+use crate::error::answered;
 use crate::repo::on_lane;
 use crate::worktree::errors;
 use crate::worktree::housekeeping;
@@ -328,7 +329,7 @@ impl Worktrees {
         }
         let (_, top_level, _, repo) = match self.open_checkout_repo(Path::new(&record.project_path), cancel).await {
             Ok(opened) => opened,
-            Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
+            Err(error) if error.is_unanswered() => return Err(error),
             Err(error) => {
                 return Err(gone(record, format!("The worktree's project folder cannot be opened: {}", crate::worktree::reconcile::describe(&error))));
             }
@@ -455,7 +456,7 @@ impl Worktrees {
     pub(crate) async fn settle_attempts(&self, cancel: &CancellationToken) -> Result<(), ScmFailure> {
         for entry in self.with_registry(cancel, |registry| registry.retired()).await? {
             match self.settle_attempt(&entry, cancel).await {
-                Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
+                Err(error) if error.is_unanswered() => return Err(error),
                 Err(error) => tracing::warn!(id = %entry.record.id, "an interrupted worktree restore was not ended: {error}"),
                 Ok(_) => {}
             }
@@ -560,7 +561,7 @@ impl Worktrees {
                 continue;
             }
             match self.forget_retired(&entry, settings.auto_cleanup && settings.delete_branch, cancel).await {
-                Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
+                Err(error) if error.is_unanswered() => return Err(error),
                 Err(error) => tracing::warn!(id = %entry.record.id, "the removed worktree of a deleted conversation was not given up: {error}"),
                 Ok(()) => {}
             }
@@ -588,14 +589,14 @@ impl Worktrees {
         if delete_branch
             && created
             && let Some(branch) = &record.branch
-            && let Ok(opened) = self.scm().open(&repo_cwd(record), cancel).await
+            && let Some(opened) = answered(self.scm().open(&repo_cwd(record), cancel).await)?
         {
             let _lock = opened.lock_repository().await?;
             // As an automatic removal does: only a branch measured as merged goes, and commits no ref reaches then are kept.
             let mut measured = record.clone();
             measured.extra.insert("deleting".into(), json!({ "automatic": true, "headCommit": entry.head }));
             match self.delete_created_branch(&measured, branch, cancel).await {
-                Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
+                Err(error) if error.is_unanswered() => return Err(error),
                 Err(error) => tracing::warn!(id = %record.id, "worktree cleanup: the branch {branch} was kept: {error}"),
                 Ok(fate) => {
                     let refs = self.keep_unreachable_commits(&measured, fate.head, cancel).await?;

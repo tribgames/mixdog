@@ -266,7 +266,7 @@ async fn a_mixed_folder_of_an_earlier_version_is_left_whole() {
     let folder = rig.folder("agent_old");
     let (temp, kept) = (write(&folder.join("tmp1234").join("a.o"), 9), write(&folder.join("report.docx"), 9));
     assert_eq!(rig.sweep_after(STANDING, 30 * DAY).await, 0);
-    assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, 0);
+    assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, Some(0));
     assert!(temp.exists() && kept.exists());
 }
 
@@ -278,7 +278,7 @@ async fn folders_named_as_temp_that_were_there_before_are_never_touched() {
     let there = ["cmd-temp", "cmd-temp.gone", "t0a1b", "t0a1bx"].map(|name| write(&folder.join(name).join("mine.txt"), 9));
     let temp = rig.temp_file("agent_a", "a.o", 10);
     assert_eq!(rig.sweep_after(STANDING, 30 * DAY).await, 10);
-    assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, 0);
+    assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, Some(0));
     assert!(!temp.exists() && there.iter().all(|file| file.exists()));
 }
 
@@ -397,12 +397,12 @@ async fn a_core_that_lost_the_data_directory_and_an_unreadable_record_delete_not
     let rig = Rig::new();
     let unread = rig.temp_file("agent_unread", "a", 10);
     lock(&rig.sessions.unreadable).insert("agent_unread".into());
-    assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, 0);
+    assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, Some(0));
     assert!(unread.exists());
 
     let (file, result) = (rig.temp_file("agent_a", "a", 10), write(&rig.data().join("tool-results/sess_gone/1.txt"), 10));
     rig.ownership.lose(FenceReason::LockLost);
-    assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, 0);
+    assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, Some(0));
     assert!(file.exists() && result.exists());
 }
 
@@ -422,7 +422,7 @@ async fn reclaim_for_space_frees_what_the_sweeps_would_and_answers_the_bytes() {
         named,
         busy,
     ];
-    assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, 103);
+    assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, Some(103));
     assert_eq!(rig.sessions.readings.load(Ordering::SeqCst), 1, "both sweeps go by one reading of the sessions");
     assert!(own.exists(), "a conversation finds its files there for a day, however low the disk");
     assert!(!agent.exists() && !stray.exists());
@@ -431,7 +431,7 @@ async fn reclaim_for_space_frees_what_the_sweeps_would_and_answers_the_bytes() {
     let more = rig.temp_file("agent_a", "b", 10);
     let cancelled = CancellationToken::new();
     cancelled.cancel();
-    assert_eq!(rig.sweeper.reclaim_for_space(&cancelled).await, 0);
+    assert_eq!(rig.sweeper.reclaim_for_space(&cancelled).await, Some(0));
     assert!(more.exists());
 }
 

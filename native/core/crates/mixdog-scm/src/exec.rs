@@ -315,8 +315,7 @@ fn spawn_failure(error: ProcessError, program: &str, timing: SpawnTiming) -> Scm
         ProcessError::HandleInUse => {
             ScmFailure::Io { os_code: None, message: "internal process start conflict (handle already in use); nothing ran".to_owned() }
         }
-        ProcessError::LimitReached { limit } => ScmFailure::Io { os_code: None, message: format!("process limit reached ({limit}); nothing ran") },
-        ProcessError::Overloaded { .. } => ScmFailure::Io { os_code: None, message: "process manager is overloaded; nothing ran".to_owned() },
+        ProcessError::LimitReached { .. } | ProcessError::Overloaded { .. } => ScmFailure::QueueFull { queue: mixdog_rt::LaneKind::SpawnIo.name().to_owned() },
         ProcessError::Revoked => ScmFailure::Io { os_code: None, message: "process start revoked; nothing ran".to_owned() },
         ProcessError::Io { os_code: None } => ScmFailure::Io { os_code: None, message: format!("could not start {program}; nothing ran") },
         other => ScmFailure::Io { os_code: None, message: format!("internal process start error ({other:?}); nothing ran") },

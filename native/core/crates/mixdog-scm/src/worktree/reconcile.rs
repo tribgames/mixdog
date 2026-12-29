@@ -54,7 +54,8 @@ pub struct ReconcileOptions {
     pub retained: HashSet<String>,
     pub remove_orphans: bool,
     pub repo_common_dir: Option<String>,
-    /// How a worktree whose conversation is kept goes: idle for that long, and to be made again when the conversation goes on.
+    /// How a worktree whose conversation is kept goes: idle for that long, and to be made again when the conversation goes on. One
+    /// with ignored files of its own is idle for as long whosever it is; without this such files keep it.
     pub idle: Option<Idle>,
     pub rules: CleanupRules,
     pub preserve_branch: bool,
@@ -89,6 +90,8 @@ pub struct ReconcileReport {
     pub pruned: Vec<String>,
     pub missing: Vec<String>,
     pub errors: Vec<Value>,
+    /// The last look at a worktree did not end in time: it is kept, but whether it could go is not known.
+    pub undecided: bool,
 }
 
 impl ReconcileReport {
@@ -301,6 +304,7 @@ impl Worktrees {
                 preserve_branch: options.preserve_branch,
                 final_check_timeout: options.final_check_timeout,
                 idle: options.idle.clone().filter(|_| comes_back),
+                cleanup: options.idle.clone(),
                 ..AutoOptions::default()
             };
             let kept_start = report.kept.len();

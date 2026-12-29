@@ -364,6 +364,16 @@ impl ProjectService {
         self.worktrees.remove_chosen(id, agreed, &self.sessions, &self.live, ours, cancel).await
     }
 
+    /// Waits until the files of the deleted worktree `id` are gone; what keeps those that stay ([`Worktrees::files_gone`]).
+    pub async fn deleted_worktree_gone(&self, id: &str, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure> {
+        self.worktrees.files_gone(id, cancel).await
+    }
+
+    /// The folders of the deleted worktree `id` that are still to be deleted.
+    pub async fn left_of_deleted_worktree(&self, id: &str, cancel: &CancellationToken) -> Result<Vec<PathBuf>, ScmFailure> {
+        self.worktrees.left_of(id, cancel).await
+    }
+
     /// Delete managed worktree `entryId` from the worktree list, whoever owns it: an owner that has it open or
     /// whatever works in the folder refuses; dirty or unmerged work needs
     /// `force`.

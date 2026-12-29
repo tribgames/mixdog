@@ -142,19 +142,22 @@ impl Worktrees {
             let opened = self.scm().open(&repo_cwd(checked), cancel).await?;
             let _lock = opened.lock_repository().await?;
             let Ok(mut hold) = self.take_folder(checked, lease.as_ref(), options, cancel).await? else { return Ok(Vec::new()) };
-            let still = match mixdog_rt::time::timeout(options.final_check_timeout, self.large_unused(checked, idle.before, cancel)).await {
-                Ok(Ok(still)) => still,
-                Ok(Err(ScmFailure::Cancelled)) => return Err(ScmFailure::Cancelled),
-                _ => Vec::new(),
-            };
-            large.retain(|folder| still.contains(folder));
-            let moved = self.take_reproducible(checked, large).await;
+            let moved = async {
+                let still = match mixdog_rt::time::timeout(options.final_check_timeout, self.large_unused(checked, idle.before, cancel)).await {
+                    Ok(Ok(still)) => still,
+                    Ok(Err(error)) if error.is_unanswered() => return Err(error),
+                    _ => Vec::new(),
+                };
+                large.retain(|folder| still.contains(folder));
+                self.take_reproducible(checked, large).await
+            }
+            .await;
             self.release_folder(hold.grant.take()).await;
             moved?
         };
         let mut freed = Vec::new();
         for (folder, trash) in moved {
-            self.empty_trash(trash).await?;
+            self.empty_trash(trash).await;
             freed.push(folder.rel);
         }
         self.sizes().forget(Path::new(&checked.path));
@@ -206,8 +209,9 @@ impl Worktrees {
         }
         if !told {
             for (_, trash) in &moved {
-                self.empty_trash(trash.clone()).await?;
+                self.empty_trash(trash.clone()).await;
             }
+            let _ = self.deletions_end(&decided).await;
         }
         let gone: Vec<Reproducible> = moved.iter().map(|(folder, _)| folder.clone()).collect();
         if let Err(error) = self.put_record(&decided, asked(&gone)).await {

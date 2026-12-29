@@ -117,8 +117,12 @@ impl SessionSource for StoredWorktreeSessions {
         }
         let stored = self.stored_session_ids().await?;
         for id in behind.into_iter().filter(|id| stored.contains(id)) {
-            let header = self.stored.header(&id).await.ok_or_else(|| plain(format!("Cannot read where session {id} works.")))?;
-            places.push(place(id, &header));
+            match self.stored.listed_header(&id).await {
+                Ok(Some(header)) => places.push(place(id, &header)),
+                Ok(None) => {}
+                Err(Some(error)) => return Err(listing_failure(error, self.stored.sessions_dir())),
+                Err(None) => return Err(plain(format!("Cannot read where session {id} works."))),
+            }
         }
         Ok(places)
     }

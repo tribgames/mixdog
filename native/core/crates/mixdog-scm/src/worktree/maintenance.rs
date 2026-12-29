@@ -18,6 +18,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ScmFailure;
+use crate::error::answered;
 use crate::locks::path_key;
 use crate::repo::on_lane;
 use crate::worktree::housekeeping::remnant;
@@ -38,7 +39,7 @@ use crate::worktree::removal::AutoOptions;
 use crate::worktree::removal::FINAL_DIRTY_CHECK_TIMEOUT;
 use crate::worktree::removal::Idle;
 use crate::worktree::removal::InUse;
-use crate::worktree::removal::Judged;
+use crate::worktree::removal::KeepReason;
 use crate::worktree::removal::RemoveRequest;
 use crate::worktree::settings::WorktreeSettings;
 
@@ -320,11 +321,13 @@ impl IdlePass<'_> {
     }
 
     fn removal(&self, before: i64) -> AutoOptions {
+        let idle = Idle { before, sessions: self.sessions.clone() };
         AutoOptions {
             in_use: Arc::new(JobsInUse { sessions: self.sessions.clone(), live: self.options.live.clone(), current_live: self.options.current_live.clone() }),
             preserve_branch: true,
             final_check_timeout: self.options.final_check_timeout.unwrap_or(FINAL_DIRTY_CHECK_TIMEOUT),
-            idle: Some(Idle { before, sessions: self.sessions.clone() }),
+            idle: Some(idle.clone()),
+            cleanup: Some(idle),
             ..AutoOptions::default()
         }
     }
@@ -606,7 +609,7 @@ impl Worktrees {
         let checked: Result<(u64, u64, i64), ScmFailure> = async {
             let mark = self.mark(record, cancel).await?;
             let local = self.automatic_keep_paths(record, false, cancel).await?;
-            let mut dirty = (local.dirty.len() + local.ignored.len()) as u64;
+            let mut dirty = local.held();
             let unmerged = u64::from(self.merged_checkout(record, cancel).await?.is_none());
             let (mut nested, mut used) = (None, 0);
             if dirty == 0 && unmerged == 0 {
@@ -628,31 +631,37 @@ impl Worktrees {
                 (row.dirty, row.unmerged) = (dirty, unmerged);
                 row.used_at = row.used_at.max(used);
             }
-            Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
+            Err(error) if error.is_unanswered() => return Err(error),
             Err(_) => (row.dirty, row.unmerged) = (u64::MAX, u64::MAX),
         }
         Ok(())
     }
 
     /// Removes what the idle limits choose, one at a time: what a removal takes or keeps decides the next choice, so one that
-    /// stays (its files were used, something runs in it) never stands in for another.
+    /// stays (its files were used, something runs in it) never stands in for another. On a volume that runs out of space no more go
+    /// than it takes.
     async fn reap_idle(&self, pass: &IdlePass<'_>, report: &mut ReconcileReport, cancel: &CancellationToken) -> Result<Vec<Selected>, ScmFailure> {
+        let for_space = pass.idle_ms.is_some();
         let mut chosen = Vec::new();
         let mut choice = self.choice(pass, cancel).await?;
         let mut removed = 0;
         while removed < pass.max_removals {
+            if for_space && !self.needs_room(cancel).await? {
+                break;
+            }
             let Some((at, pick)) = self.next_idle(pass, &mut choice, cancel).await? else { break };
             let Some(mut record) = choice.records.iter().find(|record| record.id == pick.id).cloned() else { break };
             let outcome = self.remove_automatically(&mut record, &pass.removal(pick.before), cancel).await;
             chosen.push(pick);
             choice.rows[at].in_use = true;
             match outcome {
-                Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
+                Err(error) if error.is_unanswered() => return Err(error),
                 Err(error) => report.errors.push(json!({ "id": record.id, "error": describe(&error) })),
                 Ok(Auto::Kept(kept)) => {
                     if kept.reason.is_work() {
                         choice.rows[at].dirty = u64::MAX;
                     }
+                    report.undecided |= kept.reason == KeepReason::Busy;
                     report.kept.push(kept.of(&record.id));
                 }
                 Ok(Auto::Removed(deletion)) => {
@@ -665,6 +674,28 @@ impl Worktrees {
             }
         }
         Ok(chosen)
+    }
+
+    /// Ends the automatic removals an earlier pass decided and could not finish: until then their worktrees are none of those to
+    /// choose from.
+    async fn settle_decided(&self, report: &mut ReconcileReport, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        for mut record in self.all_records(cancel).await? {
+            if !Self::is_automatic(&record) || !record.shared_session_ids.is_empty() {
+                continue;
+            }
+            let settled = async {
+                let opened = self.scm().open(Path::new(&record.project_path), cancel).await?;
+                let _lock = opened.lock_repository().await?;
+                self.settle_automatic(&mut record, cancel).await
+            };
+            match settled.await {
+                Err(error) if error.is_unanswered() => return Err(error),
+                Err(error) => report.errors.push(json!({ "id": record.id, "error": describe(&error) })),
+                Ok(Some(deletion)) => Self::report_deletion(report, &record, &deletion),
+                Ok(None) => report.kept.push(json!({ "id": record.id, "reason": "in-use" })),
+            }
+        }
+        Ok(())
     }
 
     /// Takes the reproducible folders of what stays, once nothing used it for a week.
@@ -685,13 +716,22 @@ impl Worktrees {
                 continue;
             }
             match self.prune_reproducible(record, &pass.removal(before), cancel).await {
-                Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
+                Err(error) if error.is_unanswered() => return Err(error),
                 Err(error) => report.errors.push(json!({ "id": record.id, "error": describe(&error) })),
                 Ok(folders) if folders.is_empty() => {}
                 Ok(folders) => pruned.push(json!({ "id": record.id, "folders": folders })),
             }
         }
         Ok(pruned)
+    }
+
+    /// Whether the volume of the data folder is still short of room once the deletions under way have ended. One that cannot be read
+    /// is.
+    async fn needs_room(&self, cancel: &CancellationToken) -> Result<bool, ScmFailure> {
+        self.deletions_end(cancel).await?;
+        let data = self.data_dir().to_path_buf();
+        let space = on_lane(self.scm().lane, cancel, move || mixdog_fsio::space::volume_space(&mixdog_fsio::Unlaned, &data)).await?;
+        Ok(space.is_none_or(|space| space.low(true)))
     }
 
     /// Deletes what earlier removals moved away and could not delete yet, naming what stays with what blocks it, and ends the
@@ -768,7 +808,7 @@ impl Worktrees {
         }
         let mut given = 0;
         for record in self.all_records(cancel).await? {
-            if self.assert_recovery_stores_clear(&record, cancel).await.is_err() {
+            if answered(self.assert_recovery_stores_clear(&record, cancel).await)?.is_none() {
                 ids.remove(&record.id);
                 continue;
             }
@@ -781,9 +821,18 @@ impl Worktrees {
             if !given_up || ids.contains(&record.id) || !cleanup_wants(&record, retained, &options.rules) {
                 continue;
             }
-            match self.checkout_keep(&record, None, cancel).await {
-                Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
-                Ok(Judged { keep: None, .. }) if !retained || self.merged_checkout(&record, cancel).await?.is_some() => {
+            let rules = AutoOptions { cleanup: options.idle.clone(), ..AutoOptions::default() };
+            let goes = async {
+                let judged = self.checkout_keep(&record, &rules, cancel).await?;
+                Ok::<_, ScmFailure>(
+                    judged.keep.is_none()
+                        && self.unfit(&record, &rules, judged.ignored, cancel).await?.is_none()
+                        && (!retained || self.merged_checkout(&record, cancel).await?.is_some()),
+                )
+            };
+            match goes.await {
+                Err(error) if error.is_unanswered() => return Err(error),
+                Ok(true) => {
                     ids.insert(record.id);
                     given += 1;
                 }
@@ -822,6 +871,7 @@ impl Worktrees {
 
     fn reconcile_options(
         &self,
+        sessions: &Arc<dyn SessionSource>,
         live: &HashSet<String>,
         retained: &HashSet<String>,
         settings: &WorktreeSettings,
@@ -832,6 +882,7 @@ impl Worktrees {
             live: live.clone(),
             retained: retained.clone(),
             repo_common_dir: options.repo_common_dir.clone(),
+            idle: Some(Idle { before: options.now - DAY_MS, sessions: sessions.clone() }),
             ..ReconcileOptions::default()
         };
         if settings.auto_cleanup {
@@ -892,7 +943,7 @@ impl Worktrees {
         let retained = sessions.stored_session_ids().await?;
         let live = self.live_sessions(sessions, options, cancel).await?;
         let limits = self.select_limit_cleanup(sessions, &settings, &retained, options, cancel).await?;
-        let reconcile = self.reconcile_options(&live, &retained, &settings, &limits, options);
+        let reconcile = self.reconcile_options(sessions, &live, &retained, &settings, &limits, options);
         self.preview_cleanup(&reconcile, cancel).await
     }
 
@@ -911,7 +962,7 @@ impl Worktrees {
         let retained = sessions.stored_session_ids().await?;
         let live = self.live_sessions(sessions, options, cancel).await?;
         let limits = Self::limits(sessions, &settings).await;
-        let reconcile = self.reconcile_options(&live, &retained, &settings, &limits, options);
+        let reconcile = self.reconcile_options(sessions, &live, &retained, &settings, &limits, options);
         let pass = Self::usual_pass(sessions, &settings, &limits, &retained, options);
         self.going(pass.as_ref(), Some(&reconcile), CLEANUP_MAX_REMOVALS, cancel).await
     }
@@ -966,10 +1017,9 @@ impl Worktrees {
         }
         let live = self.live_sessions(sessions, options, cancel).await?;
         let limits = Self::limits(sessions, &settings).await;
-        let mut reconcile = self.reconcile_options(&live, &retained, &settings, &limits, options);
+        let mut reconcile = self.reconcile_options(sessions, &live, &retained, &settings, &limits, options);
         reconcile.preserve_branch = !settings.delete_branch;
         reconcile.max_removals = CLEANUP_MAX_REMOVALS;
-        reconcile.idle = Some(Idle { before: options.now - DAY_MS, sessions: sessions.clone() });
         reconcile.in_use = Arc::new(JobsInUse { sessions: sessions.clone(), live: live.clone(), current_live: options.current_live.clone() });
         if let Some(timeout) = options.final_check_timeout {
             reconcile.final_check_timeout = timeout;
@@ -1002,9 +1052,9 @@ impl Worktrees {
         Ok(report)
     }
 
-    /// Makes room on a volume that runs out of it: what the idle limits would take, after a day
-    /// without a use. The bytes freed. Off with
-    /// autoCleanup, and like every pass nothing without the favorites nor before the first notice's day.
+    /// Makes room on a volume that runs out of it: first what is being deleted already, then as much as it still takes of what the
+    /// idle limits would take, after a day without a use. The bytes freed; an error when nothing was and something could not be told.
+    /// Off with autoCleanup, and like every pass nothing without the favorites nor before the first notice's day.
     pub async fn reclaim_idle_worktrees(
         &self,
         sessions: &Arc<dyn SessionSource>,
@@ -1014,37 +1064,49 @@ impl Worktrees {
         let settings = self.settings_of(options).await;
         let freed = self.freed_bytes();
         let mut report = ReconcileReport::default();
+        self.deletions_end(cancel).await?;
         self.finish_moved_away(&mut report, cancel).await?;
         let limits = Self::limits(sessions, &settings).await;
+        let mut untold = (limits.state == "favorites-unknown").then(|| ScmFailure::git("which worktrees are to stay could not be read"));
         if limits.state == "applied" {
-            let retained = sessions.stored_session_ids().await?;
-            let pass = IdlePass {
-                sessions,
-                settings: &settings,
-                options,
-                favorites: &limits.favorites,
-                retained: &retained,
-                idle_ms: Some(DAY_MS),
-                max_removals: usize::MAX,
-            };
             // A pass stopped half way has freed what it freed.
             let done: Result<(), ScmFailure> = async {
+                if !self.needs_room(cancel).await? {
+                    return Ok(());
+                }
+                let retained = sessions.stored_session_ids().await?;
+                let pass = IdlePass {
+                    sessions,
+                    settings: &settings,
+                    options,
+                    favorites: &limits.favorites,
+                    retained: &retained,
+                    idle_ms: Some(DAY_MS),
+                    max_removals: usize::MAX,
+                };
                 if !self.waits(options, Some(&pass), None, cancel).await? {
+                    self.settle_decided(&mut report, cancel).await?;
                     self.reap_idle(&pass, &mut report, cancel).await?;
                 }
                 Ok(())
             }
             .await;
-            if let Err(error) = done
-                && !matches!(error, ScmFailure::Cancelled)
-            {
-                tracing::warn!("worktree space: the pass stopped: {error}");
-            }
+            untold = done.err().or_else(|| report.undecided.then(|| ScmFailure::git("a worktree could not be judged in time")));
         }
         for left in report.kept.iter().chain(&report.errors) {
             tracing::info!("worktree space: kept {left}");
         }
-        Ok(self.freed_bytes() - freed)
+        // The room is there once the files are gone. A caller that stops waiting is told what went so far.
+        let ended = self.deletions_end(cancel).await;
+        let freed = self.freed_bytes() - freed;
+        match untold.or(ended.err()) {
+            Some(untold) if freed == 0 => Err(untold),
+            Some(untold) => {
+                tracing::warn!("worktree space: the pass stopped: {untold}");
+                Ok(freed)
+            }
+            None => Ok(freed),
+        }
     }
 
     /// After sessions were archived (or restored): with autoCleanup and cleanupArchived on, an

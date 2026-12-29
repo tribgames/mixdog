@@ -85,9 +85,19 @@ pub(crate) fn survey(root: &Path, before: i64) -> Survey {
     found
 }
 
-/// When git last wrote the checkout's own HEAD, its log or the index.
+/// When git last moved the checkout's HEAD or wrote its index. The log is as old as its last entry: `git gc` writes the logs of every
+/// worktree anew.
 fn admin_written(git_dir: &Path) -> i64 {
-    ["HEAD", "logs/HEAD", "index"].iter().filter_map(|name| std::fs::metadata(git_dir.join(name)).ok()).map(|meta| written_at(&meta)).max().unwrap_or(0)
+    let written = |name: &str| std::fs::metadata(git_dir.join(name)).map_or(0, |meta| written_at(&meta));
+    let logged = std::fs::read(git_dir.join("logs/HEAD")).ok().and_then(|log| logged_at(&log)).unwrap_or(0);
+    written("HEAD").max(written("index")).max(logged.min(written("logs/HEAD")))
+}
+
+/// The time of the last entry of a reflog: `<old> <new> <name> <<email>> <seconds> <zone>\t<message>`.
+fn logged_at(log: &[u8]) -> Option<i64> {
+    let last = log.split(|byte| *byte == b'\n').rfind(|line| !line.is_empty())?;
+    let who = String::from_utf8_lossy(last.split(|byte| *byte == b'\t').next()?).into_owned();
+    who.rsplit(' ').nth(1)?.parse::<i64>().ok()?.checked_mul(1000)
 }
 
 /// Who works in a checkout, as the session layer knows it: turns, jobs, commands and terminals.

@@ -239,6 +239,23 @@ impl World {
     fn registered(&self) -> usize {
         git(&self.repo, &["worktree", "list", "--porcelain"]).lines().filter(|line| line.starts_with("worktree ")).count()
     }
+
+    /// From now on the volume of the data folder has too little room, or plenty.
+    fn volume(&self, low: bool) {
+        volume(self.data.path(), low);
+    }
+
+    /// A folder an earlier removal of `record` left in the trash, with a file of `bytes`.
+    fn left(&self, record: &WorktreeRecord, bytes: u64) -> PathBuf {
+        let left = Path::new(&record.path).with_file_name(".trash").join(format!("{}-1-1790000000000-0", record.id));
+        sized(&left.join("built"), bytes);
+        left
+    }
+}
+
+fn volume(data: &Path, low: bool) {
+    let gib = mixdog_fsio::space::GIB;
+    mixdog_fsio::space::testing::set_space(data, Some(mixdog_fsio::space::Space { free: if low { gib } else { 500 * gib }, total: 1000 * gib }));
 }
 
 fn restored(checkout: Checkout) -> WorktreeRecord {
@@ -401,6 +418,28 @@ async fn a_worktree_opened_for_others_goes_by_the_use_of_its_folder() {
     assert_eq!(world.pass(27 * HOUR).await["removed"], json!([second.id]), "a day after the agent");
 }
 
+/// `git gc` writes the HEAD log of every worktree anew, which is no use of one; a commit in it is.
+#[tokio::test]
+async fn gits_own_upkeep_is_no_use_of_a_worktree_and_a_commit_is() {
+    let (world, [first, second]) = world([FIRST, SECOND]).await;
+    let at = |later: i64| std::time::UNIX_EPOCH + std::time::Duration::from_millis((world.began + later) as u64);
+    let admin = |record: &WorktreeRecord| PathBuf::from(git(Path::new(&record.path), &["rev-parse", "--absolute-git-dir"]));
+    let written = |file: &Path, later: i64| std::fs::File::options().write(true).open(file).unwrap().set_modified(at(later)).unwrap();
+    let logs = [&first, &second].map(|record| admin(record).join("logs/HEAD"));
+    logs.iter().for_each(|log| written(log, -DAY));
+    git(&world.repo, &["reflog", "expire", "--all"]);
+    assert!(logs.iter().all(|log| std::fs::metadata(log).unwrap().modified().unwrap() > at(-HOUR)), "git wrote them");
+
+    // A day later, git having done so an hour ago; in the second one somebody had moved HEAD before that.
+    let head = rev(Path::new(&second.path), "HEAD");
+    let entry = format!("{head} {head} Fixture <fixture@example.invalid> {} +0900\treset: moving to HEAD\n", (world.began + 2 * HOUR) / 1000);
+    std::io::Write::write_all(&mut std::fs::File::options().append(true).open(&logs[1]).unwrap(), entry.as_bytes()).unwrap();
+    logs.iter().for_each(|log| written(log, 24 * HOUR));
+    let report = world.pass(25 * HOUR).await;
+    assert_eq!(report["removed"], json!([first.id]), "{report}");
+    assert_eq!(world.pass(27 * HOUR).await["removed"], json!([second.id]));
+}
+
 /// An agent goes on only in the worktree it worked in: not where that is gone, and not in another one at the same place.
 #[tokio::test]
 async fn an_agent_goes_on_only_in_the_worktree_it_worked_in() {
@@ -449,10 +488,17 @@ async fn work_doubt_and_use_keep_an_idle_worktree() {
     std::fs::write(path.join("a.txt"), &tracked).unwrap();
     git(&path, &["update-index", "-q", "--refresh"]);
 
-    std::fs::create_dir_all(path.join("private")).unwrap();
+    // Ignored files keep nothing: these stay to the end. A repository among them does, however deep, and the list says so too.
+    std::fs::create_dir_all(path.join("private/deep/repo")).unwrap();
     std::fs::write(path.join("private/notes.txt"), "mine").unwrap();
-    kept("an ignored folder of unknown content").await;
-    std::fs::remove_dir_all(path.join("private")).unwrap();
+    git(&path.join("private/deep/repo"), &["init", "-q"]);
+    kept("a repository inside an ignored folder").await;
+    let month = world.at(30 * DAY);
+    let rows = world.worktrees.list_with_retention(&world.sessions(), &month.live, true, month.now + DAY, &world.cancel).await.unwrap();
+    assert_eq!((&rows[0]["dirty"], &rows[0]["cleanupReason"]), (&json!(1), &Value::Null), "{rows:?}");
+    std::fs::remove_dir_all(path.join("private/deep")).unwrap();
+    let rows = world.worktrees.list_with_retention(&world.sessions(), &month.live, true, month.now + DAY, &world.cancel).await.unwrap();
+    assert_eq!((&rows[0]["dirty"], &rows[0]["cleanupReason"]), (&json!(1), &json!("age")), "{rows:?}");
 
     std::fs::create_dir_all(path.join("cache/nested")).unwrap();
     std::fs::write(path.join("cache/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
@@ -533,6 +579,16 @@ async fn work_that_arrives_as_the_folder_is_taken_keeps_it() {
     assert!(report["kept"].as_array().unwrap().iter().any(|kept| kept["reason"] == "dirty"), "{report}");
     assert_eq!(std::fs::read_to_string(path.join("src/new.mjs")).unwrap(), "mine");
     assert_eq!(world.record(&first.id).await.unwrap().state, "ready");
+
+    // Git tells nothing of what is inside an ignored folder.
+    std::fs::remove_file(path.join("src/new.mjs")).unwrap();
+    world.ignore("private/\n");
+    std::fs::create_dir_all(path.join("private/repo")).unwrap();
+    std::fs::write(path.join("private/build.log"), "made").unwrap();
+    *world.users.entered.lock().unwrap() = Some(Box::new(|folder| std::fs::create_dir(folder.join("private/repo/.git")).unwrap()));
+    let report = world.pass(25 * HOUR).await;
+    assert!(world.users.entered.lock().unwrap().is_none() && path.join("private/repo/.git").exists(), "{report}");
+    assert_eq!(report["removed"], json!([]), "{report}");
 }
 
 /// Rule 2: a checkout that would not be the one removed is refused, says why, and is not half made; the entry stays for a retry.
@@ -587,6 +643,101 @@ async fn a_removal_that_stopped_half_way_ends_well() {
     std::fs::rename(&path, world.data.path().join("moved-away")).unwrap();
     restored(world.turn(&path, "s1").await.unwrap());
     assert_eq!(rev(&world.repo, &format!("refs/heads/{branch}")), head);
+}
+
+/// A requested removal cut off at any step leaves the whole worktree or a leftover, and the next start ends it: no record without a
+/// folder, no registration, no files, the target of a junction untouched, and the commit nothing else reaches is kept.
+#[tokio::test]
+async fn a_requested_removal_cut_off_at_any_step_is_ended_by_the_next_start() {
+    for step in ["decided", "moved away", "forgotten by git", "half of the files deleted"] {
+        let (world, [first]) = world([FIRST]).await;
+        let (path, shared) = (PathBuf::from(&first.path), world.data.path().join("shared"));
+        world.ignore("node_modules\n");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("kept.txt"), "kept").unwrap();
+        crate::worktree::include::make_link("directory", &shared, &path.join("node_modules")).unwrap();
+        git(&path, &["checkout", "-q", "--detach"]);
+        commit(&path, "on no branch");
+        let head = rev(&path, "HEAD");
+        let mut record = world.record(&first.id).await.unwrap();
+        record.state = "deleting".into();
+        record.extra.insert(
+            "deleting".into(),
+            json!({ "force": true, "safeOnly": false, "headCommit": head, "startedAt": now_ms(), "remaining": [],
+            "held": { "files": {}, "madeAgain": [] } }),
+        );
+        if step != "half of the files deleted" {
+            world.worktrees.put_record(&world.cancel, record).await.unwrap();
+        } else {
+            git(&world.repo, &["update-ref", "refs/heads/kept", &head]);
+            world.worktrees.with_registry(&world.cancel, move |registry| registry.delete(&record.id)).await.unwrap();
+        }
+        let listed = async || {
+            let (sessions, options) = (world.sessions(), world.at(0));
+            let inspected = world.worktrees.inspected(None, false, &sessions, &options.live, &world.cancel).await.unwrap();
+            (world.worktrees.list_with_retention(&sessions, &options.live, true, options.now, &world.cancel).await.unwrap().len(), inspected.len())
+        };
+        if step != "decided" {
+            let trash = path.with_file_name(".trash").join(format!("{}-1-1790000000000-0", first.id));
+            std::fs::create_dir_all(trash.parent().unwrap()).unwrap();
+            std::fs::rename(&path, &trash).unwrap();
+            if step != "moved away" {
+                std::fs::remove_dir_all(world.repo.join(".git/worktrees").join(&first.id)).unwrap();
+            }
+            if step == "half of the files deleted" {
+                std::fs::remove_file(trash.join("a.txt")).unwrap();
+            }
+            assert_eq!(listed().await, (0, 0), "{step}: no list shows one without a folder");
+            let refused = world.worktrees.claim_owner(&first.id, owner("s1"), &world.cancel).await.unwrap_err();
+            assert_eq!(refused.code(), Some(errors::WORKTREE_MISSING), "{step}: nor does anybody enter it");
+        }
+
+        let later = Worktrees::new(scm(), world.data.path().to_path_buf());
+        later.set_folder_users(world.users.clone());
+        let mut options = world.at(0);
+        options.settings = Some(WorktreeSettings { auto_cleanup: false, ..a_day() });
+        let report = later.run_worktree_cleanup(&world.sessions(), &options, &world.cancel).await.unwrap();
+        later.deletions_end(&world.cancel).await.unwrap();
+        assert!(!path.exists() && world.trash() == 0, "{step}: {report}");
+        assert!(world.record(&first.id).await.is_none(), "{step}: {report}");
+        assert_eq!(world.registered(), 1, "{step}");
+        assert_eq!(std::fs::read_to_string(shared.join("kept.txt")).unwrap(), "kept", "{step}");
+        assert_ne!(git(&world.repo, &["for-each-ref", "--contains", &head, "--format=%(refname)"]), "", "{step}");
+    }
+}
+
+/// Files a full lane has no room for stay due, and keep the name from nobody meanwhile: a new worktree of that name is made at
+/// once and is not touched as they go.
+#[tokio::test]
+async fn files_still_to_be_deleted_block_no_new_worktree_of_the_same_name() {
+    let (world, [first]) = world([FIRST]).await;
+    let path = PathBuf::from(&first.path);
+    let link = std::fs::read(path.join(".git")).unwrap();
+    assert_eq!(world.worktrees.remove(&first.id, false, Some("s1"), &world.cancel).await.unwrap()["removed"], true);
+    let left = path.with_file_name(".trash").join(format!("{}-1-1790000000000-0", first.id));
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join(".git"), link).unwrap();
+    std::fs::write(left.join("a.txt"), "a").unwrap();
+    {
+        let full = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::MaintenanceIo);
+        world.worktrees.dispose([left.clone()]);
+        full.met_by_a_submit().await;
+        let mut ended = std::pin::pin!(world.worktrees.deletions_end(&world.cancel));
+        assert!(futures::poll!(&mut ended).is_pending() && left.exists(), "it is not told as done");
+    }
+
+    let request = CreateRequest {
+        project_path: world.repo.clone(),
+        session_id: "s1".into(),
+        tx_id: "t-again".into(),
+        name_hint: FIRST.1.into(),
+        ..CreateRequest::default()
+    };
+    let again = world.worktrees.create(request, &world.cancel).await.unwrap();
+    assert_eq!((&again.id, &again.path), (&first.id, &first.path));
+    world.worktrees.deletions_end(&world.cancel).await.unwrap();
+    assert!(!left.exists() && path.join("a.txt").exists());
+    assert_eq!((world.registered(), git(&path, &["status", "--porcelain"])), (2, String::new()));
 }
 
 /// A restore that was interrupted or fails deletes nothing it did not make: not a person's folder, not another conversation's
@@ -655,6 +806,7 @@ async fn a_volume_without_room_for_a_write_is_freed_first() {
     let reclaim = async |world: &World| world.worktrees.reclaim_idle_worktrees(&world.sessions(), &world.at(25 * HOUR), &world.cancel).await.unwrap();
     for ever in [false, true] {
         let (world, [first]) = world([FIRST]).await;
+        world.volume(true);
         let path = PathBuf::from(&first.path);
         world.ignore("target/\n");
         sized(&path.join("target/app"), LARGE);
@@ -754,8 +906,15 @@ async fn a_blocked_removal_names_the_blocker_and_is_finished_later() {
     assert!(!kept["remaining"][0]["error"].as_str().unwrap().is_empty(), "{report}");
     assert_eq!(world.record(&first.id).await.unwrap().state, "ready");
     assert!(path.join("a.txt").exists() && path.join("src/b.mjs").exists(), "all of it is still there");
+    // The same for a removal somebody asked for: it says so, takes nothing apart, and is ended by a pass once it can be.
+    let left = world.worktrees.remove(&first.id, false, Some("s1"), &world.cancel).await.unwrap();
+    assert_eq!((&left["removed"], &left["retryable"], &left["remaining"][0]["kind"]), (&json!(false), &json!(true), &json!("directory")), "{left}");
+    assert!(left["remaining"][0]["error"].as_str().unwrap().contains("open"), "{left}");
+    assert!(path.join(".git").exists() && path.join("a.txt").exists() && path.join("src/b.mjs").exists(), "all of it is still there");
     held.lock().unwrap().take();
-    assert_eq!(world.pass(25 * HOUR).await["removed"], json!([first.id]));
+    assert_eq!(world.pass(0).await["removed"], json!([first.id]));
+    world.worktrees.deletions_end(&world.cancel).await.unwrap();
+    assert_eq!((path.exists(), world.trash(), world.registered()), (false, 0, 1));
 }
 
 /// A snapshot goes with the turn that made it, its conversation being open or not.
@@ -804,6 +963,7 @@ async fn a_persons_worktree_on_a_drive_that_is_away_is_not_forgotten() {
 #[tokio::test]
 async fn a_full_volume_gets_back_what_one_idle_day_frees() {
     let (world, [first, second]) = world([FIRST, SECOND]).await;
+    world.volume(true);
     let (clean, work) = (PathBuf::from(&first.path), PathBuf::from(&second.path));
     world.ignore("target/\n");
     std::fs::write(work.join("draft.txt"), "mine").unwrap();
@@ -816,6 +976,139 @@ async fn a_full_volume_gets_back_what_one_idle_day_frees() {
     let freed = reclaim(25 * HOUR).await;
     assert!((LARGE..LARGE + 1_000_000).contains(&freed), "{freed}");
     assert!(!clean.exists() && work.join("draft.txt").exists() && work.join("target/app").exists());
+}
+
+/// What is being deleted already goes first, and only then as many worktrees as it still takes. Here the volume has room once
+/// anything is deleted.
+#[tokio::test]
+async fn a_full_volume_gives_no_more_than_it_takes() {
+    let (world, [first, second]) = world([FIRST, SECOND]).await;
+    let left = world.left(&first, LARGE);
+    let there = || [&first, &second].iter().filter(|record| Path::new(&record.path).exists()).count();
+    let reclaim = async || world.worktrees.reclaim_idle_worktrees(&world.sessions(), &world.at(25 * HOUR), &world.cancel).await;
+    world.volume(true);
+    {
+        let _refuses = mixdog_rt::testing::refuse_jobs_on_this_thread();
+        assert!(matches!(reclaim().await, Err(ScmFailure::QueueFull { .. })), "not told as nothing to free");
+        world.worktrees.dispose([left.clone()]);
+        assert!(matches!(reclaim().await, Err(ScmFailure::QueueFull { .. })));
+    }
+    let data = world.data.path().to_path_buf();
+    mixdog_statefile::own(
+        world.data.path(),
+        Arc::new(move || {
+            volume(&data, false);
+            true
+        }),
+    );
+    world.worktrees.dispose([left.clone()]);
+    assert!(reclaim().await.unwrap() >= LARGE);
+    assert_eq!((left.exists(), there()), (false, 2), "that was enough");
+    world.volume(true);
+    assert!(reclaim().await.unwrap() > 0);
+    assert_eq!((world.trash(), there()), (0, 1), "one was enough");
+}
+
+/// Whatever job of the pass finds no place in the lane, and whatever check runs out of time, the pass does not say that there is
+/// nothing to free; a lane that is only full is waited for.
+#[tokio::test]
+async fn a_lane_that_takes_no_job_is_never_told_as_nothing_to_free() {
+    let (world, [first, second]) = world([FIRST, SECOND]).await;
+    world.volume(true);
+    world.ignore("out/\n");
+    for record in [&first, &second] {
+        sized(&Path::new(&record.path).join("out/app"), LARGE);
+    }
+    std::fs::write(Path::new(&second.path).join("draft.txt"), "mine").unwrap();
+    let reclaim = async |options: CleanupOptions| world.worktrees.reclaim_idle_worktrees(&world.sessions(), &options, &world.cancel).await;
+    let hurried = CleanupOptions { final_check_timeout: Some(std::time::Duration::ZERO), ..world.at(25 * HOUR) };
+    assert!(reclaim(hurried).await.is_err(), "a check did not end");
+    let mut refused = 0;
+    let freed = loop {
+        let _refuses = mixdog_rt::testing::refuse_nth_job_on_this_thread(refused);
+        match reclaim(world.at(25 * HOUR)).await {
+            Ok(freed) => break freed,
+            // Each pass takes most of a second: every seventh stands for the steps they are part of.
+            Err(_) => refused += 7,
+        }
+    };
+    assert!(freed >= LARGE && refused > 20, "{freed} once job {refused} was refused");
+    assert!(!Path::new(&first.path).exists() && Path::new(&second.path).join("out/app").exists());
+
+    std::fs::remove_file(Path::new(&second.path).join("draft.txt")).unwrap();
+    let left = world.left(&second, 10);
+    let full = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::MaintenanceIo);
+    let frees = async {
+        full.met_by_a_submit().await;
+        drop(full);
+    };
+    let (known, ()) = tokio::join!(world.worktrees.left_of(&second.id, &world.cancel), frees);
+    assert_eq!(known.unwrap(), [left]);
+    let full = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::MaintenanceIo);
+    let frees = async {
+        full.met_by_a_submit().await;
+        drop(full);
+    };
+    let (freed, ()) = tokio::join!(reclaim(world.at(25 * HOUR)), frees);
+    assert!(freed.unwrap() >= LARGE);
+}
+
+/// A removal that finds no room for its record waits for the deletions under way before it gives up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_on_a_full_volume_waits_for_the_deletions_under_way() {
+    let (world, [first, second]) = world([FIRST, SECOND]).await;
+    let left = world.left(&first, 10);
+    let trash = left.parent().unwrap().to_path_buf();
+    let entries = |trash: &Path| std::fs::read_dir(trash).map_or(0, Iterator::count);
+    let (asked, moved) = (Arc::new(AtomicBool::new(false)), trash.clone());
+    let first_ask = asked.clone();
+    mixdog_statefile::own(
+        world.data.path(),
+        Arc::new(move || {
+            if !first_ask.swap(true, Ordering::SeqCst) {
+                // The deletion of what was left goes on once the other checkout was moved away and deleted.
+                while entries(&moved) < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                while entries(&moved) > 1 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            true
+        }),
+    );
+    world.worktrees.dispose([left.clone()]);
+    while !asked.load(Ordering::SeqCst) {
+        tokio::task::yield_now().await;
+    }
+    world.worktrees.registry().full_while(move || entries(&trash) > 0);
+    let removed = world.worktrees.remove(&second.id, false, Some(SECOND.0), &world.cancel).await.unwrap();
+    assert_eq!((&removed["removed"], left.exists(), Path::new(&second.path).exists()), (&json!(true), false, false), "{removed}");
+}
+
+/// Ignored files of a deleted conversation's worktree wait for the same idle day as any other's; one without such files goes at once.
+#[tokio::test]
+async fn ignored_files_of_a_deleted_conversation_have_their_idle_day() {
+    let (world, [first, second]) = world([FIRST, SECOND]).await;
+    world.ignore("out/\n");
+    sized(&Path::new(&first.path).join("out/app"), 10);
+    orphan(&world, &first).await;
+    orphan(&world, &second).await;
+    let ids = |ids: &[&WorktreeRecord]| ids.iter().map(|record| record.id.clone()).collect::<HashSet<_>>();
+    let plan = async |later: i64| world.worktrees.plan_worktree_cleanup(&world.sessions(), &world.at(later), &world.cancel).await.unwrap();
+    assert_eq!((plan(23 * HOUR).await, plan(25 * HOUR).await), (ids(&[&second]), ids(&[&first, &second])));
+    // One came as the folder is taken: it was not there when it was looked at.
+    let late = Path::new(&second.path).join("out/late");
+    let made = late.clone();
+    *world.users.entered.lock().unwrap() = Some(Box::new(move |_| sized(&made, 10)));
+    assert_eq!(world.pass(23 * HOUR).await["removed"], json!([]));
+    assert!(late.exists());
+    std::fs::remove_dir_all(late.parent().unwrap()).unwrap();
+    let report = world.pass(23 * HOUR).await;
+    assert_eq!(report["removed"], json!([second.id]), "{report}");
+    assert!(Path::new(&first.path).join("out/app").exists());
+    assert_eq!(world.pass(25 * HOUR).await["removed"], json!([first.id]));
 }
 
 /// A deleted conversation is not kept a checkout for: with branches kept, only the entry goes; with them deleted, commits no
@@ -879,9 +1172,9 @@ async fn an_interrupted_restore_is_ended_by_whoever_comes_next() {
     assert_eq!(world.turn(&path, "s1").await.unwrap(), Checkout::Ready);
 }
 
-/// What nothing makes again keeps the checkout: local files of its own, and copies the project no longer holds as they are here.
+/// Copies the project no longer holds as they are here, and one changed here, keep the checkout; ignored files of its own do not.
 #[tokio::test]
-async fn local_files_nothing_makes_again_keep_the_checkout() {
+async fn the_last_copy_of_a_local_file_keeps_the_checkout() {
     let (world, []) = world([]).await;
     world.ignore(".env*\n*.sqlite\n");
     std::fs::write(world.repo.join(".env"), "KEY=one").unwrap();
@@ -893,9 +1186,12 @@ async fn local_files_nothing_makes_again_keep_the_checkout() {
     };
     for name in [".env.local", "app.sqlite"] {
         std::fs::write(path.join(name), "mine").unwrap();
-        kept(name).await;
-        std::fs::remove_file(path.join(name)).unwrap();
     }
+    let copied = std::fs::metadata(path.join(".env")).unwrap().modified().unwrap();
+    std::fs::write(path.join(".env"), "KEY=here").unwrap();
+    kept("a copy changed here").await;
+    std::fs::write(path.join(".env"), "KEY=one").unwrap();
+    std::fs::File::options().write(true).open(path.join(".env")).unwrap().set_modified(copied).unwrap();
     std::fs::write(world.repo.join(".env"), "KEY=two").unwrap();
     kept("a copy whose original changed").await;
     std::fs::remove_file(world.repo.join(".env")).unwrap();
@@ -1217,6 +1513,7 @@ async fn the_first_cleanup_is_announced_and_waits_for_a_day() {
         let report = world.worktrees.run_worktree_cleanup(&world.sessions(), &at(later), &world.cancel).await.unwrap();
         (report["removed"].clone(), std::mem::take(&mut *told.lock().unwrap()))
     };
+    world.volume(true);
     let reclaim = async |later: i64| world.worktrees.reclaim_idle_worktrees(&world.sessions(), &at(later), &world.cancel).await.unwrap();
     assert_eq!(pass(HOUR).await, (json!([]), vec![]), "nothing goes, nothing is said");
     assert_eq!(pass(2 * DAY).await, (json!([]), vec![1]));
@@ -1375,12 +1672,11 @@ async fn a_restored_link_is_of_the_kind_it_was() {
     assert_ne!(std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x10, 0, "a folder's link");
 }
 
-/// Work is what all of it was: when the file that made an ignored folder work goes, what stays beside it does not stand for it.
+/// Work is what all of it was: when the file that made a folder work goes, what stays beside it does not stand for it.
 #[tokio::test]
 async fn work_that_went_is_not_vouched_for_by_what_stayed_beside_it() {
     let (world, [first]) = world([FIRST]).await;
     let folder = Path::new(&first.path).join(".mixdog");
-    world.ignore(".mixdog/\n");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("project.id"), "an-id").unwrap();
     std::fs::write(folder.join("the user's.txt"), "mine").unwrap();

@@ -16,11 +16,11 @@ use mixdog_fsio::space::volume_of;
 use mixdog_fsio::space::volume_space;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::InLane;
-use mixdog_rt::LaneToken;
 use mixdog_rt::MaintenanceIo;
 use mixdog_store::reserve::Reserve;
 
 use crate::maintenance::Clock;
+use crate::support::on_lane_wait;
 
 /// The wait between two checks while every drive has plenty.
 pub const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -33,8 +33,9 @@ const HOUR_MS: i64 = 60 * 60 * 1000;
 /// freed nothing and nothing was done since ([`DiskWatch::may_reclaim`]).
 #[async_trait]
 pub trait Reclaim: Send + Sync {
-    /// Frees what nobody needs, with nothing asked and nothing told; the bytes it freed.
-    async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64;
+    /// Frees what nobody needs, with nothing asked and nothing told; the bytes it freed. `None`: there may be something, but it
+    /// got no turn to free it.
+    async fn reclaim_for_space(&self, cancel: &CancellationToken) -> Option<u64>;
 
     /// Whether what it frees is on `drive`: the data directory's, unless it says otherwise.
     fn helps(&self, drive: &Drive) -> bool {
@@ -53,7 +54,8 @@ pub struct Drive {
 /// The drives to watch, each volume once. One that cannot be read is left out: it counts as fine.
 #[async_trait]
 pub trait DriveProbe: Send + Sync {
-    async fn drives(&self) -> Vec<Drive>;
+    /// `None` when none could be asked.
+    async fn drives(&self) -> Option<Vec<Drive>>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,10 +82,10 @@ pub struct DrivesInUse {
 
 #[async_trait]
 impl DriveProbe for DrivesInUse {
-    async fn drives(&self) -> Vec<Drive> {
+    async fn drives(&self) -> Option<Vec<Drive>> {
         let mut paths = vec![self.data_dir.clone()];
         paths.extend((self.folders)());
-        let job = self.lane.submit(&CancellationToken::new(), move |lane| {
+        let job = move |lane: &InLane<MaintenanceIo>| {
             let mut drives: Vec<Drive> = Vec::new();
             for (at, path) in paths.into_iter().enumerate() {
                 let Some(volume) = volume_of(lane, &path) else { continue };
@@ -94,11 +96,8 @@ impl DriveProbe for DrivesInUse {
                 }
             }
             drives
-        });
-        match job {
-            Ok(job) => job.await.unwrap_or_default(),
-            Err(_) => Vec::new(),
-        }
+        };
+        on_lane_wait(self.lane, &CancellationToken::new(), job).await.ok()
     }
 }
 
@@ -172,7 +171,7 @@ impl DiskWatch {
 
     /// One check: the drives read, cleaned when low, and told when still low. The wait until the next.
     pub async fn check(&mut self, cancel: &CancellationToken) -> Duration {
-        let mut drives = self.read().await;
+        let mut drives = self.read(cancel).await;
         let worked = (self.deps.worked)();
         if worked != self.worked.0 {
             self.worked = (worked, (self.deps.now)());
@@ -183,33 +182,37 @@ impl DiskWatch {
                 continue;
             }
             if drive.data {
-                self.with_reserve(|reserve, lane| {
+                self.with_reserve(cancel, |reserve, lane| {
                     reserve.make_room(lane);
                     Ok(())
                 })
                 .await;
             }
-            let mut freed = 0u64;
+            let (mut freed, mut is_due) = (0u64, false);
             for reclaimer in helpers {
                 if cancel.is_cancelled() {
                     break;
                 }
-                freed = freed.saturating_add(reclaimer.reclaim_for_space(cancel).await);
+                match reclaimer.reclaim_for_space(cancel).await {
+                    Some(bytes) => freed = freed.saturating_add(bytes),
+                    None => is_due = true,
+                }
             }
-            if freed == 0 {
+            if freed > 0 {
+                drives = self.read(cancel).await;
+            } else if !is_due {
                 self.spent.insert(drive.volume.id, Spent { critical: drive.space.critical(), at: (self.deps.now)() });
-            } else {
-                drives = self.read().await;
             }
         }
         self.tell();
-        self.with_reserve(|reserve, lane| reserve.keep(lane)).await;
+        self.with_reserve(cancel, |reserve, lane| reserve.keep(lane)).await;
         let near = |drive: &Drive| drive.space.free < drive.space.low_mark().saturating_mul(2);
         if drives.iter().any(near) { CHECK_EVERY_NEAR } else { CHECK_EVERY }
     }
 
-    async fn read(&mut self) -> Vec<Drive> {
-        let drives = self.deps.probe.drives().await;
+    /// The drives as they are now; while they cannot be asked, those that were low still are.
+    async fn read(&mut self, cancel: &CancellationToken) -> Vec<Drive> {
+        let Some(drives) = cancel.run_until_cancelled(self.deps.probe.drives()).await.flatten() else { return self.low.clone() };
         let low_now = |id: &str, low: &[Drive]| low.iter().any(|low| low.volume.id == id);
         let low = drives.iter().filter(|drive| drive.space.low(low_now(&drive.volume.id, &self.low))).cloned().collect();
         self.low = low;
@@ -256,10 +259,9 @@ impl DiskWatch {
         }
     }
 
-    async fn with_reserve(&self, job: impl FnOnce(&Reserve, &InLane<MaintenanceIo>) -> std::io::Result<()> + Send + 'static) {
+    async fn with_reserve(&self, cancel: &CancellationToken, job: impl FnOnce(&Reserve, &InLane<MaintenanceIo>) -> std::io::Result<()> + Send + 'static) {
         let Some((reserve, lane)) = self.deps.reserve.clone() else { return };
-        let Ok(job) = lane.submit(&CancellationToken::new(), move |lane| job(&reserve, lane)) else { return };
-        if let Ok(Err(error)) = job.await {
+        if let Ok(Err(error)) = on_lane_wait(lane, cancel, move |lane| job(&reserve, lane)).await {
             mixdog_rt::node_stderr!("[disk-watch] the disk reserve was not made: {error}");
         }
     }
@@ -278,9 +280,9 @@ mod tests {
 
     const TOTAL: u64 = 1000 * GIB;
 
-    /// Drives with the free space a test gives them, `None` for one that cannot be read.
+    /// Drives with the free space a test gives them, `None` for one that cannot be read; none can be asked once the flag is set.
     #[derive(Default)]
-    struct Disks(Mutex<Vec<(&'static str, Option<u64>)>>);
+    struct Disks(Mutex<Vec<(&'static str, Option<u64>)>>, std::sync::atomic::AtomicBool);
 
     impl Disks {
         fn set(&self, root: &'static str, free: Option<u64>) {
@@ -292,14 +294,17 @@ mod tests {
 
     #[async_trait]
     impl DriveProbe for Disks {
-        async fn drives(&self) -> Vec<Drive> {
+        async fn drives(&self) -> Option<Vec<Drive>> {
+            if self.1.load(SeqCst) {
+                return None;
+            }
             let disks = self.0.lock().unwrap();
             let drive = |root: &str, free| Drive {
                 volume: Volume { id: root.to_owned(), root: PathBuf::from(root) },
                 space: Space { free, total: TOTAL },
                 data: root == "D:",
             };
-            disks.iter().filter_map(|(root, free)| Some(drive(root, (*free)?))).collect()
+            Some(disks.iter().filter_map(|(root, free)| Some(drive(root, (*free)?))).collect())
         }
     }
 
@@ -322,6 +327,9 @@ mod tests {
         }
     }
 
+    /// Of [`Frees`]: it gets no turn.
+    const NO_TURN: u64 = u64::MAX;
+
     /// Frees `frees` bytes of drive `D:` at each call.
     struct Frees {
         name: &'static str,
@@ -332,15 +340,18 @@ mod tests {
 
     #[async_trait]
     impl Reclaim for Frees {
-        async fn reclaim_for_space(&self, _cancel: &CancellationToken) -> u64 {
+        async fn reclaim_for_space(&self, _cancel: &CancellationToken) -> Option<u64> {
             self.calls.lock().unwrap().push(self.name);
             let freed = self.frees.load(SeqCst);
+            if freed == NO_TURN {
+                return None;
+            }
             for (root, free) in self.disks.0.lock().unwrap().iter_mut() {
                 if *root == "D:" {
                     *free = free.map(|free| free + freed);
                 }
             }
-            freed
+            Some(freed)
         }
     }
 
@@ -418,6 +429,21 @@ mod tests {
         assert_eq!(f.told.take(), ["low D: 10"], "what is free after the cleaning");
     }
 
+    /// One that got no turn did not find nothing: it is asked again at the next check.
+    #[tokio::test]
+    async fn a_cleaner_that_got_no_turn_is_asked_again() {
+        for (frees, again) in [(NO_TURN, vec!["a"]), (0, vec![])] {
+            let mut f = fixture(&[("a", frees)]);
+            f.disks.set("D:", Some(12 * GIB));
+            f.check().await;
+            assert_eq!(f.called(), ["a"]);
+            f.told.take();
+            f.disks.1.store(true, SeqCst);
+            f.check().await;
+            assert_eq!((f.called(), f.told.take()), (again, vec![]), "drives that cannot be asked are as low as they were");
+        }
+    }
+
     /// A project's drive is told with no cleaner asked: what they free is the data directory's.
     #[tokio::test]
     async fn the_cleaners_are_the_data_drives_alone() {
@@ -476,7 +502,11 @@ mod tests {
         let lane = mixdog_rt::testing::tokens().maintenance_io;
         let folders = vec![dir.path().join("project"), dir.path().join("other")];
         let probe = DrivesInUse { data_dir: dir.path().to_path_buf(), folders: Arc::new(move || folders.clone()), lane };
-        assert_eq!(probe.drives().await.iter().map(|drive| drive.space.free).collect::<Vec<_>>(), [100 * GIB]);
+        {
+            let _full = mixdog_rt::testing::refuse_jobs_on_this_thread();
+            assert!(probe.drives().await.is_none(), "not told as fine");
+        }
+        assert_eq!(probe.drives().await.unwrap().iter().map(|drive| drive.space.free).collect::<Vec<_>>(), [100 * GIB]);
         let mut watch = DiskWatch::new(DiskWatchDeps {
             probe: Arc::new(probe),
             reclaimers: Vec::new(),
@@ -496,9 +526,9 @@ mod tests {
         struct Sees(PathBuf, Mutex<Vec<bool>>);
         #[async_trait]
         impl Reclaim for Sees {
-            async fn reclaim_for_space(&self, _cancel: &CancellationToken) -> u64 {
+            async fn reclaim_for_space(&self, _cancel: &CancellationToken) -> Option<u64> {
                 self.1.lock().unwrap().push(self.0.exists());
-                0
+                Some(0)
             }
         }
         for (free, there) in [(GIB, true), (0, false)] {

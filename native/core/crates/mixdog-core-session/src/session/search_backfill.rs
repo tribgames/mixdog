@@ -96,6 +96,15 @@ impl StoredSearchSessions {
         let deleted = self.threads.index().deleted_ids().await.map_err(std::io::Error::other)?;
         Ok(names.into_iter().filter(|name| is_session_id(name) && !deleted.contains(name)).collect())
     }
+
+    /// The header of a session [`Self::listed`] named: `None` when it was deleted since, `Err(None)` when it is there and cannot
+    /// be read, `Err(Some(_))` when the folder cannot be listed again.
+    pub(super) async fn listed_header(&self, session_id: &str) -> std::result::Result<Option<Header>, Option<std::io::Error>> {
+        if let Some(header) = self.header(session_id).await {
+            return Ok(Some(header));
+        }
+        if self.listed().await?.iter().any(|id| id == session_id) { Err(None) } else { Ok(None) }
+    }
 }
 
 #[async_trait]

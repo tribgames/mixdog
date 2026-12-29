@@ -172,7 +172,7 @@ impl Worktrees {
             let base = PathBuf::from(&mark.record.path);
             let base = std::fs::canonicalize(&base).unwrap_or(base);
             let own = |rel: &str| !rel.contains('\u{fffd}') && !includes.iter().any(|root| covered_by(root, rel.trim_end_matches('/')));
-            let entries = local.dirty.iter().map(|rel| (rel, rel.ends_with('/'))).chain(local.ignored.iter().map(|rel| (rel, true)));
+            let entries = local.dirty.iter().map(|rel| (rel, rel.ends_with('/')));
             let mut files = Vec::new();
             let whole = unmerged > 0 || entries.filter(|(rel, _)| own(rel)).all(|(rel, folder)| add_entry(&base, rel, folder, &mut files));
             let nested = nested.map(|rel| below(&base, &rel).join(".git"));

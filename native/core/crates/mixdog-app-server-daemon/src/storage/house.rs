@@ -54,6 +54,8 @@ use super::refs::Logs;
 use super::refs::Refs;
 use super::sizes;
 use super::sizes::Due;
+use super::sizes::Measured;
+use super::sizes::Sizes;
 use super::view::Measurement;
 use super::view::Places;
 use super::view::STAMP_DIGITS;
@@ -555,9 +557,19 @@ impl House {
         Due { known: None, in_use: false, single: self.places.is_single(&path), walk: None, path }
     }
 
-    /// Measures `due`, a turn of the lane at a time: the bytes it takes less than was known. `None` when `stop` fired.
-    async fn measure_all(&self, mut due: Vec<Due>, stop: &CancellationToken) -> Option<u64> {
+    /// Measures `due`: the bytes it takes less than was known. `None` when `stop` fired.
+    async fn measure_all(&self, due: Vec<Due>, stop: &CancellationToken) -> Option<u64> {
         let mut less = 0;
+        let put = |measured| {
+            less += self.lock().change().sizes.put(measured);
+            self.summary_changed.notify_one();
+        };
+        self.measure_each(due, stop, put).await?;
+        Some(less)
+    }
+
+    /// Gives `put` what is measured of `due`, a turn of the lane at a time. `None` when `stop` fired.
+    async fn measure_each(&self, mut due: Vec<Due>, stop: &CancellationToken, mut put: impl FnMut(Vec<Measured>) + Send) -> Option<()> {
         while !due.is_empty() {
             let halt = stop.clone();
             let turn = on_lane(self.parts.lane, stop, move |lane| (sizes::measure_some(lane, &mut due, mixdog_rt::wall_clock!(), &halt), due)).await;
@@ -565,11 +577,10 @@ impl House {
             due = left;
             let measured = measured?;
             if !measured.is_empty() {
-                less += self.lock().change().sizes.put(measured);
-                self.summary_changed.notify_one();
+                put(measured);
             }
         }
-        Some(less)
+        Some(())
     }
 
     // ---- The deletion -----------------------------------------------------------------------------------------------------
@@ -819,7 +830,15 @@ impl House {
         };
         let touched =
             refused.as_ref().is_none_or(|Refused(reason, _)| matches!(reason, StorageRefusal::Locked | StorageRefusal::Refused | StorageRefusal::Unknown));
-        let freed = if touched { self.look_again(paths).await } else { 0 };
+        let mut freed = if touched { self.look_again(paths).await } else { 0 };
+        if refused.is_some() && freed > 0 {
+            let left = match keeper.left_of(subject, &self.parts.work.stop).await {
+                Some(left) => self.still_taken(left).await,
+                None => None,
+            };
+            // Where it cannot be told what is left, nothing is told as freed.
+            freed = left.map_or(0, |left| freed.saturating_sub(left));
+        }
         if refused.is_none()
             && let Some(found) = self.lock().change().found.get_mut(&kind)
         {
@@ -859,6 +878,18 @@ impl House {
         };
         let due = known.into_iter().map(|path| self.due(path)).collect();
         self.measure_all(due, &self.parts.work.stop).await.unwrap_or(0)
+    }
+
+    /// The bytes at `left`, where the files of an item wait that is not where it was any more; `None` when they could not all be
+    /// measured. The trash they lie in counts as taken.
+    async fn still_taken(&self, left: Vec<PathBuf>) -> Option<u64> {
+        let mut sizes = Sizes::default();
+        let due = left.iter().map(|path| self.due(path.clone())).collect();
+        let measured = self.measure_each(due, &self.parts.work.stop, |measured| _ = sizes.put(measured)).await;
+        let trash: BTreeSet<PathBuf> = left.iter().filter_map(|path| path.parent()).map(Path::to_path_buf).collect();
+        self.look_again(trash.into_iter().collect()).await;
+        measured?;
+        sizes.iter().map(|(_, size)| (!size.partial).then_some(size.own)).sum()
     }
 
     /// Takes back the blobs of the conversations that went, those nothing names any more; `false` when that could not be recorded.

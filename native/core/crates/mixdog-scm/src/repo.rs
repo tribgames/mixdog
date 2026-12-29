@@ -14,9 +14,12 @@ use mixdog_core_api::domain::repo::InspectorKey;
 use mixdog_core_api::domain::repo::ObjectId;
 use mixdog_core_api::domain::repo::RepoOperation;
 use mixdog_rt::InteractiveIo;
+use mixdog_rt::JobDropped;
 use mixdog_rt::JobHandle;
+use mixdog_rt::LaneKind;
 use mixdog_rt::LaneToken;
 use mixdog_rt::MaintenanceIo;
+use mixdog_rt::SubmitWaitError;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ScmFailure;
@@ -55,8 +58,22 @@ pub(crate) fn carried<F: std::future::Future>(future: F) -> impl std::future::Fu
 }
 
 /// Runs `job` on the maintenance lane, or on the request's lane inside [`serving`]; the caller's cancellation drops it at dequeue.
+/// Background work waits for its place in a full lane, a request is refused there. `QueueFull` is never an answer about what was
+/// asked ([`ScmFailure::is_unanswered`]).
 pub async fn on_lane<R: Send + 'static>(lane: MaintenanceIo, cancel: &CancellationToken, job: impl FnOnce() -> R + Send + 'static) -> Result<R, ScmFailure> {
-    admit(lane, cancel, job)?.await.map_err(|_| ScmFailure::Cancelled)
+    let full = |queue: LaneKind| ScmFailure::QueueFull { queue: queue.name().to_owned() };
+    let admitted = if SERVING.try_with(|_| ()).is_ok() {
+        admit(lane, cancel, job)?
+    } else {
+        lane.submit_wait(cancel, move |_proof| job()).await.map_err(|refused| match refused {
+            SubmitWaitError::Full(_) | SubmitWaitError::Wedged(_) => full(MaintenanceIo::KIND),
+            SubmitWaitError::Cancelled | SubmitWaitError::ShutDown(_) => ScmFailure::Cancelled,
+        })?
+    };
+    admitted.await.map_err(|dropped| match dropped {
+        JobDropped::Wedged | JobDropped::NotStarted => full(MaintenanceIo::KIND),
+        JobDropped::Dropped | JobDropped::Cancelled | JobDropped::ShutDown => ScmFailure::Cancelled,
+    })
 }
 
 /// Queues `job` on the maintenance lane (the request's lane inside [`serving`]) without waiting for it: a lane that refuses it

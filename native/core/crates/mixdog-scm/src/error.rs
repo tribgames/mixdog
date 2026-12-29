@@ -163,7 +163,22 @@ pub enum ScmFailure {
     ObjectMissing(ObjectId),
 }
 
+/// `result` for a caller that takes a failure as an answer too: `None` for one, but an error for one that is none
+/// ([`ScmFailure::is_unanswered`]).
+pub(crate) fn answered<T>(result: Result<T, ScmFailure>) -> Result<Option<T>, ScmFailure> {
+    match result {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.is_unanswered() => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 impl ScmFailure {
+    /// Nothing was looked at: the caller stopped, or no lane took the job. It says nothing about what was asked.
+    pub fn is_unanswered(&self) -> bool {
+        matches!(self, Self::Cancelled | Self::QueueFull { .. })
+    }
+
     /// A write found no room left on the volume, or in the user's quota.
     pub fn out_of_space(&self) -> bool {
         matches!(self, Self::Io { os_code: Some(code), .. } if mixdog_fsio::space::is_disk_full(&std::io::Error::from_raw_os_error(*code)))

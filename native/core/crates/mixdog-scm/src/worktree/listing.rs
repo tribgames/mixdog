@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,6 +16,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ScmFailure;
+use crate::error::answered;
 use crate::repo::on_lane;
 use crate::worktree::errors;
 use crate::worktree::housekeeping::repo_cwd;
@@ -78,6 +80,13 @@ enum Inspect {
 }
 
 impl Worktrees {
+    /// The records a list shows: one whose removal is decided and whose folder is gone is no worktree any more, whatever of its
+    /// removal the next pass still has to end.
+    async fn shown_records(&self, cancel: &CancellationToken) -> Result<Vec<WorktreeRecord>, ScmFailure> {
+        let ended = |record: &WorktreeRecord| record.state == "deleting" && self.is_gone(Path::new(&record.path));
+        Ok(self.all_records(cancel).await?.into_iter().filter(|record| !ended(record)).collect())
+    }
+
     /// Every managed worktree with who keeps it: `retained` (its session is in `retained`),
     /// `ownerLive`, and `removable`. `inspect` adds, for a ready branch worktree, `dirty`,
     /// `ignored` and `unmerged` (`null` when unreadable); `size` adds `sizeBytes` and
@@ -91,7 +100,8 @@ impl Worktrees {
         cancel: &CancellationToken,
     ) -> Result<Vec<Value>, ScmFailure> {
         let inspect = if inspect { Inspect::Counts } else { Inspect::Nothing };
-        self.rows_of(&self.all_records(cancel).await?, live, retained, None, inspect, size, cancel).await
+        let rows = self.rows_of(&self.all_records(cancel).await?, live, retained, None, inspect, size, cancel).await?;
+        Ok(rows.into_iter().map(|(row, _)| row).collect())
     }
 
     /// The inspected rows of [`Self::list_managed`], of entry `only` alone where one is named, with `stamp`, what its work is like
@@ -110,21 +120,24 @@ impl Worktrees {
         let favorites = sessions.favorites().await;
         let records = match only {
             Some(id) => self.record(cancel, id).await?.into_iter().collect(),
-            None => self.all_records(cancel).await?,
+            None => self.shown_records(cancel).await?,
         };
         let places = sessions.places().await?;
         let mut rows = self.rows_of(&records, live, &retained, Some(&places), if chosen { Inspect::Chosen } else { Inspect::Listed }, false, cancel).await?;
-        for (record, row) in records.iter().zip(&mut rows) {
-            let decided = record.state == "deleting" && !Self::is_automatic(record) && !self.worked_in_since(record, cancel).await.unwrap_or(true);
+        for (record, (row, _)) in records.iter().zip(&mut rows) {
+            let decided = record.state == "deleting"
+                && !Self::is_automatic(record)
+                && answered(self.worked_in_since(record, cancel).await)?.is_some_and(|worked_in| !worked_in);
             let mut sessions = record.owner_session_id.iter().chain(&record.shared_session_ids);
             row["pinned"] = json!(is_pinned(record));
             row["favorite"] = json!(favorites.as_ref().is_none_or(|favorites| sessions.any(|id| favorites.contains(id))));
             row["decided"] = json!(decided);
         }
-        Ok(rows)
+        Ok(rows.into_iter().map(|(row, _)| row).collect())
     }
 
-    /// With `places` a conversation that works elsewhere does not have the worktree open (`ownerLive`).
+    /// With `places` a conversation that works elsewhere does not have the worktree open (`ownerLive`). Beside each inspected row how
+    /// much in it keeps it from the cleanup.
     #[expect(clippy::too_many_arguments, reason = "who keeps the worktrees, as the session layer tells it, and what to read of them")]
     async fn rows_of(
         &self,
@@ -135,7 +148,7 @@ impl Worktrees {
         inspect: Inspect,
         size: bool,
         cancel: &CancellationToken,
-    ) -> Result<Vec<Value>, ScmFailure> {
+    ) -> Result<Vec<(Value, u64)>, ScmFailure> {
         let mut rows = Vec::new();
         for stored in records {
             let mut record = stored.clone();
@@ -149,20 +162,22 @@ impl Worktrees {
             row["retained"] = json!(is_retained);
             row["ownerLive"] = json!(owner_live);
             row["removable"] = json!(removable);
+            let mut held = 0;
             if inspect != Inspect::Nothing && !is_snapshot(&record) && record.state == "ready" {
-                self.add_checkout_counts(&record, &mut row, inspect, cancel).await?;
+                held = self.add_checkout_counts(&record, &mut row, inspect, cancel).await?;
             }
             if size {
                 self.add_folder_size(&record, &mut row, cancel).await?;
             }
-            rows.push(row);
+            rows.push((row, held));
         }
         Ok(rows)
     }
 
-    /// `dirty`, `ignored` and `unmerged` of a ready checkout; `null` when git cannot read them.
-    async fn add_checkout_counts(&self, record: &WorktreeRecord, row: &mut Value, inspect: Inspect, cancel: &CancellationToken) -> Result<(), ScmFailure> {
-        let counts: Result<(usize, usize, usize), ScmFailure> = async {
+    /// `dirty`, `ignored` and `unmerged` of a ready checkout; `null` when git cannot read them. The answer is [`Local::held`], everything
+    /// where nothing could be read.
+    async fn add_checkout_counts(&self, record: &WorktreeRecord, row: &mut Value, inspect: Inspect, cancel: &CancellationToken) -> Result<u64, ScmFailure> {
+        let counts: Result<(usize, usize, usize, u64), ScmFailure> = async {
             let local = self.automatic_keep_paths(record, inspect != Inspect::Chosen, cancel).await?;
             let (tip, unmerged) = self.checkout_unmerged(record, cancel).await?;
             let (dirty, ignored) = (local.dirty.len() + local.ignored.len(), local.ignored.len());
@@ -179,23 +194,24 @@ impl Worktrees {
                 row["files"] = json!(own.iter().take(NAMED).collect::<Vec<_>>());
                 row["copies"] = json!(copies.iter().take(NAMED).collect::<Vec<_>>());
             }
-            Ok((dirty, ignored, unmerged.len()))
+            Ok((dirty, ignored, unmerged.len(), local.held()))
         }
         .await;
         match counts {
-            Ok((dirty, ignored, unmerged)) => {
+            Ok((dirty, ignored, unmerged, held)) => {
                 row["dirty"] = json!(dirty);
                 row["ignored"] = json!(ignored);
                 row["unmerged"] = json!(unmerged);
+                Ok(held)
             }
-            Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
+            Err(error) if error.is_unanswered() => Err(error),
             Err(_) => {
                 row["dirty"] = Value::Null;
                 row["ignored"] = Value::Null;
                 row["unmerged"] = Value::Null;
+                Ok(u64::MAX)
             }
         }
-        Ok(())
     }
 
     async fn add_folder_size(&self, record: &WorktreeRecord, row: &mut Value, cancel: &CancellationToken) -> Result<(), ScmFailure> {
@@ -233,7 +249,7 @@ impl Worktrees {
     }
 
     /// The manual list: every managed worktree with its retention; `removable` also says what the idle limits of the cleanup choose,
-    /// by the work the rows count, without `details` by the work an earlier pass found. `details` adds what the worktree list
+    /// by the work an earlier pass found and with `details` also by what the rows count. `details` adds what the worktree list
     /// shows (counts, size, owner title, archive flag, `lastActiveAt`, `cleanupReason` and whether the user keeps it: `pinned`)
     /// and the retired worktrees (`state: retired`, `retiredAt`). Snapshots are included; the caller drops them for the desktop
     /// list.
@@ -247,7 +263,7 @@ impl Worktrees {
     ) -> Result<Vec<Value>, ScmFailure> {
         let retained = sessions.stored_session_ids().await?;
         let places = sessions.places().await?;
-        let records = self.all_records(cancel).await?;
+        let records = self.shown_records(cancel).await?;
         // An unreadable job record stops the cleanup itself (fail closed), so no limit applies then.
         let jobs = sessions.running_jobs().await.ok();
         let mut live = live.clone();
@@ -255,18 +271,17 @@ impl Worktrees {
             live.extend(jobs.iter().flatten().filter_map(|job| job.owner_session_id.clone()));
         }
         let inspect = if details { Inspect::Counts } else { Inspect::Nothing };
-        let mut rows = self.rows_of(&records, &live, &retained, Some(&places), inspect, details, cancel).await?;
+        let (mut rows, held): (Vec<Value>, Vec<u64>) =
+            self.rows_of(&records, &live, &retained, Some(&places), inspect, details, cancel).await?.into_iter().unzip();
         let mut policy = self.cleanup_rows(&records, &retained, jobs.as_deref().unwrap_or_default(), &places, cancel).await?;
-        if details {
-            for (policy, row) in policy.iter_mut().zip(&rows) {
-                // A count that could not be read is work to keep.
-                let count = |key: &str| row.get(key).map_or(0, |count| count.as_u64().unwrap_or(u64::MAX));
-                (policy.dirty, policy.unmerged) = (count("dirty"), count("unmerged"));
-            }
-        } else {
-            for (at, dirty, unmerged) in self.work_that_stands(&records, cancel).await? {
-                (policy[at].dirty, policy[at].unmerged) = (dirty, unmerged);
-            }
+        for ((policy, row), held) in policy.iter_mut().zip(&rows).zip(held) {
+            // A count that could not be read is work to keep.
+            let unmerged = row.get("unmerged").map_or(0, |count| count.as_u64().unwrap_or(u64::MAX));
+            (policy.dirty, policy.unmerged) = (held, unmerged);
+        }
+        // A repository inside a checkout is told by this alone: the rows do not look for one.
+        for (at, dirty, unmerged) in self.work_that_stands(&records, cancel).await? {
+            (policy[at].dirty, policy[at].unmerged) = (policy[at].dirty.max(dirty), policy[at].unmerged.max(unmerged));
         }
         // `None`: the marks could not be read. A row then carries no `ownerArchived` and no `cleanupReason` (both optional in
         // `DesktopManagedWorktreeRow`): unknown is not "not archived" and not "kept".

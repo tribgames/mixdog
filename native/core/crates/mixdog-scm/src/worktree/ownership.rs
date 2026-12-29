@@ -122,9 +122,11 @@ fn read_lease_file(path: &Path, record_id: &str) -> Result<Option<Lease>, ScmFai
 
 fn write_lease_file(path: &Path, lease: &Lease) -> Result<(), ScmFailure> {
     let dir = path.parent().ok_or_else(|| ScmFailure::invalid("path", "a file path"))?;
-    std::fs::create_dir_all(dir)?;
     let temp = path.with_extension(format!("json.tmp-{}", std::process::id()));
-    std::fs::write(&temp, serde_json::to_vec(lease).map_err(|e| ScmFailure::git(e.to_string()))?)?;
+    let bytes = serde_json::to_vec(lease).map_err(|e| ScmFailure::git(e.to_string()))?;
+    let write = || std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&temp, &bytes));
+    // A deletion that ends in the background removes the empty folder, perhaps right between the two.
+    write().or_else(|error| if error.kind() == std::io::ErrorKind::NotFound { write() } else { Err(error) })?;
     std::fs::rename(&temp, path)?;
     Ok(())
 }

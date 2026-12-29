@@ -43,6 +43,10 @@ struct World {
     worktrees: Mutex<Vec<Value>>,
     /// Each worktree deleted, with the stamp of the work that was agreed to.
     lost: Mutex<Vec<(String, Option<String>)>>,
+    /// What keeps the files of the worktrees deleted from now on.
+    blocker: Mutex<Option<String>>,
+    /// The lane takes none of the jobs that ask what is left of a deleted worktree.
+    full: AtomicBool,
     not_ready: AtomicBool,
     /// Another core owns the data folder.
     fenced: AtomicBool,
@@ -169,9 +173,30 @@ impl keepers::Checkouts for World {
     async fn delete(&self, id: &str, agreed: Option<String>, _: &Ours, _: &CancellationToken) -> Result<Option<String>, ScmFailure> {
         let mut rows = lock(&self.worktrees);
         let at = rows.iter().position(|row| row["id"] == id).unwrap();
-        std::fs::remove_dir_all(rows.remove(at)["path"].as_str().unwrap()).unwrap();
+        std::fs::create_dir_all(self.trash(id).parent().unwrap()).unwrap();
+        std::fs::rename(rows.remove(at)["path"].as_str().unwrap(), self.trash(id)).unwrap();
         lock(&self.lost).push((id.to_owned(), agreed));
         Ok(None)
+    }
+    async fn files_gone(&self, id: &str, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure> {
+        self.left_of(id, cancel).await?;
+        let blocker = lock(&self.blocker).clone();
+        if blocker.is_none() && self.trash(id).exists() {
+            std::fs::remove_dir_all(self.trash(id)).unwrap();
+        }
+        Ok(blocker)
+    }
+    async fn left_of(&self, id: &str, cancel: &CancellationToken) -> Result<Vec<PathBuf>, ScmFailure> {
+        let left = self.trash(id);
+        let _full = self.full.load(SeqCst).then(mixdog_rt::testing::refuse_jobs_on_this_thread);
+        mixdog_scm::repo::on_lane(tokens().maintenance_io, cancel, move || Some(left).filter(|left| left.exists()).into_iter().collect()).await
+    }
+}
+
+impl World {
+    /// Where worktree `id` waits once it was taken away.
+    fn trash(&self, id: &str) -> PathBuf {
+        self.data.join("worktrees-v1/repo/.trash").join(id)
     }
 }
 
@@ -731,6 +756,51 @@ async fn a_worktree_is_safe_only_merged_clean_and_unused() {
     );
     assert_eq!(reasons(&ended(&house).await), [("live", StorageRefusal::Running)]);
     assert_eq!(lock(&rig.world.worktrees).len(), 1);
+}
+
+/// The files of a worktree that was taken away are told as freed once they are gone, and as taken until then: when something keeps
+/// them, and when the app ended before they went.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn files_of_a_worktree_that_still_wait_are_not_told_as_freed() {
+    let rig = Rig::new();
+    let row = |id: &str| {
+        let path = write(&rig.data.join("worktrees-v1/repo").join(id).join("file"), 200_000);
+        json!({ "id": id, "branch": id, "path": path.parent().unwrap(), "state": "ready", "removable": true, "ownerLive": false,
+            "dirty": 0, "unmerged": 0, "ignored": 0 })
+    };
+    *lock(&rig.world.worktrees) = ["held", "unasked", "cut", "stays"].map(row).to_vec();
+    let house = rig.measured().await;
+    let taken = |house: &House| house.summary().kinds.iter().find(|kind| kind.kind == StorageKind::Worktrees).unwrap().bytes;
+    let (items, before) = (listed(&house, StorageKind::Worktrees).await, taken(&house));
+    *lock(&rig.world.blocker) = Some("file: in use".into());
+    let run = cleaned(&house, [named(&items, "held")]).await;
+    assert_eq!((reasons(&run), run.freed_bytes), (vec![("held", StorageRefusal::Locked)], 0));
+    assert_eq!(run.failures[0].message.as_deref(), Some("file: in use"));
+    measure(&house).await;
+    assert_eq!((listed(&house, StorageKind::Worktrees).await.len(), taken(&house)), (3, before));
+
+    rig.world.full.store(true, SeqCst);
+    let run = cleaned(&house, [named(&items, "unasked")]).await;
+    assert_eq!((run.failed, run.freed_bytes), (1, 0), "a lane that takes no job does not say that nothing is left");
+    rig.world.full.store(false, SeqCst);
+    measure(&house).await;
+    assert_eq!(taken(&house), before);
+
+    lock(&rig.world.worktrees).retain(|row| row["id"] != "cut");
+    std::fs::rename(rig.data.join("worktrees-v1/repo/cut"), rig.world.trash("cut")).unwrap();
+    let cut = named(&items, "cut");
+    let item = Chosen { id: cut.id.clone(), subject: Some("cut".into()), kind: Some(StorageKind::Worktrees), name: "cut".into(), loss: Loss::default() };
+    for (blocker, freed) in [(Some("file: in use".to_owned()), 0), (None, cut.bytes)] {
+        lock(&rig.world.blocker).clone_from(&blocker);
+        let measured = std::fs::read(rig.data.join("storage/measured.json")).unwrap();
+        rig.record([Line::Run { run: "r1".into(), kind: None, at: 1, items: vec![item.clone()], left: 0 }, Line::Begin(0)]);
+        let next = rig.open().await;
+        let run = ended(&next).await;
+        assert_eq!((run.freed_bytes, run.failed, rig.world.trash("cut").exists()), (freed, u32::from(blocker.is_some()), blocker.is_some()), "{run:?}");
+        until("measured after it", || next.lock().surveyed.is_some()).await;
+        // The next start knows what the one before the run knew.
+        std::fs::write(rig.data.join("storage/measured.json"), measured).unwrap();
+    }
 }
 
 /// Only the worktree whose loss was agreed to goes with work in it, and only with what was told: the others of the run stay, one that

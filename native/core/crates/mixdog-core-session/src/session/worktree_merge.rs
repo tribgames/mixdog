@@ -265,16 +265,15 @@ impl Inner {
         force: bool,
         cancel: &CancellationToken,
     ) -> Result<JsonValue, ScmFailure> {
-        let row = self.list_rows(cancel).await?.into_iter().find(|r| r["id"] == entry_id);
-        let row = row.ok_or_else(|| errors::missing(Some(entry_id.to_owned()), None, None))?;
-        let owner = row["ownerSessionId"].as_str().map(str::to_owned);
+        let is_snapshot = |record: &WorktreeRecord| record.extra.get("kind").and_then(JsonValue::as_str) == Some("snapshot");
+        let record = self.ops.records(cancel).await?.into_iter().find(|record| record.id == entry_id && !is_snapshot(record));
+        let WorktreeRecord { path, owner_session_id: owner, .. } = record.ok_or_else(|| errors::missing(Some(entry_id.to_owned()), None, None))?;
         if owner.as_deref() != Some(session) {
             return Err(errors::belongs_to_another(owner.into_iter().collect()));
         }
         if self.workspace(session)?.worktree_id.as_deref() == Some(entry_id) {
             return Err(errors::busy_with("folder-in-use", Some(vec![session.to_owned()]), None, None));
         }
-        let path = row["path"].as_str().unwrap_or_default().to_owned();
         let admission = Admission { inner: self.clone(), actor: Some(session.to_owned()), hold_external: false, by_user: false };
         let _admitted = admission.admit(&[PathBuf::from(&path)], true).await?;
         let removed = self.ops.wt.remove(entry_id, force, Some(session), cancel).await?;

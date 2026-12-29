@@ -109,16 +109,19 @@ pub fn cleanup_summary(report: &Value) -> Option<String> {
 
 #[async_trait::async_trait]
 impl mixdog_core_base::disk_watch::Reclaim for WorktreeMaintenance {
-    /// Merged, clean worktrees go after a day without a use.
-    async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
+    /// What is being deleted already first, then merged, clean worktrees after a day without a use.
+    async fn reclaim_for_space(&self, cancel: &CancellationToken) -> Option<u64> {
         let freed =
             self.one_pass(cancel, |this, cancel| async move { this.worktrees.reclaim_idle_worktrees(&this.sessions, &this.options(), &cancel).await }).await;
-        freed.unwrap_or_else(|error| {
-            if !matches!(error, ScmFailure::Cancelled) {
-                tracing::warn!("worktree space: nothing more could be freed: {error}");
+        match freed {
+            Ok(freed) => Some(freed),
+            Err(error) => {
+                if !matches!(error, ScmFailure::Cancelled) {
+                    tracing::warn!("worktree space: what could be freed was not told: {error}");
+                }
+                None
             }
-            0
-        })
+        }
     }
 }
 
