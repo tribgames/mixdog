@@ -61,7 +61,7 @@
     .pubstats-trend-chart button,
     .pubstats-rungs button
   ),
-.pubstats-title,
+button.pubstats-title,
 .pubstats-menu button {
   margin: 0;
   padding: 0;
@@ -199,7 +199,11 @@
   border-end-end-radius: 10px;
 }
 
-/* The choices stand at the end of the title's line, or on a line of their own. */
+/* The choices stand at the end of the title's line, or on a line of their own. The period has one place on every page: it
+   is the title that is cut where there is no room for both. */
+.mx-dialog-tools:has(> .pubstats-tools) {
+  flex: none;
+}
 .pubstats-tools {
   display: flex;
   gap: 8px;
@@ -213,27 +217,79 @@
   margin: 0;
   padding: 0 40px 10px;
 }
+/* One width on every page, however many there are. */
 .pubstats-tools[data-line] > * {
-  flex: 1 1 0;
-}
-.pubstats-tools[data-line] > .mx-pick-room.is-own {
-  flex: 1 1 auto;
+  flex: none;
+  width: calc((100% - 16px) / 3);
 }
 /* A word that fills its field may come closer to the arrow. */
-.pubstats-tools[data-line] .mx-pick:not(#_) > button {
+.pubstats-tools .mx-pick:not(#_) > button {
   gap: 4px;
 }
 [data-fill] .pubstats-tools[data-line] {
-  margin-top: -8px;
+  margin-top: 0;
   padding: 4px 16px 12px;
 }
-[data-fill] .pubstats-tools[data-line][data-many] {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+[data-fill] .pubstats-tools .mx-pick:not(#_) > button {
+  gap: 1px;
+  padding-inline: 9px 7px;
+}
+.pubstats-period {
+  position: relative;
+  flex: none;
+  display: flex;
+}
+/* The days somebody chose. */
+.pubstats-days {
+  margin: 0;
+  color: var(--mx-text-muted);
+  font: var(--mx-weight-regular) var(--mx-font-micro) / var(--mx-line-micro) var(--mx-font-sans);
+  text-align: end;
+  white-space: nowrap;
+}
+.pubstats-period > .pubstats-days {
+  position: absolute;
+  top: 100%;
+  inset-inline-end: 8px;
+}
+.pubstats-window > .pubstats-days {
+  flex: none;
+  padding: 0 24px 4px;
+}
+.pubstats-tools > .pubstats-period > .stats-custom-range {
+  z-index: 6;
+  inset-inline: auto 0;
+  width: max-content;
+}
+/* Under the title, where nothing has to make room for it. */
+.pubstats-lost {
+  position: absolute;
+  z-index: 1;
+  top: -20px;
+  inset-inline-start: 40px;
+  color: var(--mx-danger);
+  font-size: var(--mx-font-micro);
+  font-weight: var(--mx-weight-semibold);
+  line-height: var(--mx-line-micro);
+}
+.pubstats-lost > small {
+  margin-inline-start: 6px;
+  font-weight: var(--mx-weight-regular);
+}
+[data-fill] .pubstats-lost {
+  top: -12px;
+  inset-inline-start: 52px;
+}
+/* A choice beside the title is in its way. */
+[data-fill]:has(.pubstats-tools > * + .pubstats-period) .pubstats-lost {
+  position: static;
+  flex: none;
+  padding: 0 24px 4px 52px;
 }
 
 /* The page: it runs to the lower edge of the window. */
 .pubstats-window {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -511,6 +567,17 @@
   line-height: calc(24px * var(--mx-content-scale, 1));
   letter-spacing: -0.02em;
 }
+/* How much it rose stands before the share, and over it where it is tight. */
+.pubstats-share {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+[data-tight] .pubstats-share {
+  flex-direction: column;
+  align-items: end;
+  gap: 0;
+}
 .pubstats-sort {
   white-space: pre-line;
 }
@@ -529,13 +596,6 @@
 .pubstats-sort[data-up] svg {
   rotate: 180deg;
 }
-.pubstats-speed[data-folded] .pubstats-list-head {
-  height: 44px;
-  align-items: end;
-  padding-bottom: 7px;
-  box-sizing: border-box;
-}
-/* The effort stands beside the name where there is room for both, else under it. */
 .pubstats-room:not([data-tight], [data-slim]) .pubstats-speed .pubstats-name {
   display: flex;
   align-items: baseline;
@@ -543,6 +603,12 @@
 }
 .pubstats-speed .pubstats-name > small {
   flex: none;
+}
+.pubstats-speed[data-folded] .pubstats-list-head {
+  height: 44px;
+  align-items: end;
+  padding-bottom: 7px;
+  box-sizing: border-box;
 }
 [data-tight] .pubstats-speed .pubstats-who {
   gap: 8px;
@@ -570,6 +636,11 @@
 [data-tight] .pubstats-speed .pubstats-row > .pubstats-big {
   font-size: calc(16px * var(--mx-content-scale, 1));
 }
+/* "4 Min. 50 Sek." is wider than its column. */
+.pubstats-window .pubstats-speed .pubstats-row > .pubstats-end {
+  line-height: 1.2;
+  white-space: normal;
+}
 
 /* ── recommended models ── */
 .pubstats-picks {
@@ -595,8 +666,11 @@
 .pubstats-picks li {
   height: 51px;
   display: grid;
-  grid-template-columns: 24px 40px minmax(0, 1fr) 72px 104px;
+  grid-template-columns: 24px 40px minmax(0, 1fr) 72px;
   align-items: center;
+}
+.pubstats-picks[data-own] li {
+  grid-template-columns: 24px 40px minmax(0, 1fr) 72px 104px;
 }
 .pubstats-picks li + li {
   box-shadow: 0 -1px var(--stats-line);
@@ -610,7 +684,7 @@
 [data-tight] .pubstats-picks > section {
   grid-template-columns: 92px minmax(0, 1fr);
 }
-[data-tight] .pubstats-picks li {
+[data-tight] .pubstats-picks[data-own] li {
   grid-template-columns: 20px 40px minmax(0, 1fr) 56px 88px;
 }
 
@@ -766,9 +840,6 @@
 }
 .pubstats-sweet .pubstats-name > span {
   color: var(--mx-text-soft);
-}
-.pubstats-window .pubstats-sweet .pubstats-name > small {
-  line-height: var(--mx-line-ui);
 }
 .pubstats-rungs {
   position: relative;
@@ -1272,12 +1343,9 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   line-height: 16px;
   white-space: nowrap;
 }
-.pubstats-trend-days > :only-child {
-  margin-inline-start: auto;
-}
 .pubstats-trend-days > [style] {
   position: absolute;
-  left: clamp(32px, var(--x), calc(100% - 32px));
+  left: clamp(48px, var(--x), calc(100% - 48px));
   color: var(--mx-text-soft);
   translate: -50%;
 }
@@ -1288,7 +1356,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   flex-wrap: wrap;
   gap: 0 18px;
 }
-.pubstats-window .pubstats-curve-names {
+.pubstats-window .pubstats-curve-names:not(:last-child) {
   padding-bottom: 12px;
 }
 .pubstats-curve-names > li {
@@ -1340,12 +1408,13 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   opacity: 1;
 }
 
-/* ── dashboard: fields on four columns; the gaps stand on the quarters, so the lines within a frame meet them ── */
+/* ── dashboard: fields on four columns; the gaps stand on the quarters, so the lines within a frame meet them. The two
+   upper rows have room for a name on two lines, whether there is one or not: another period moves nothing ── */
 .pubstats-board {
   height: 100%;
   display: grid;
   grid-template:
-    minmax(114px, auto) minmax(130px, auto) minmax(163px, 183fr) minmax(178px, 199fr) /
+    minmax(132px, auto) minmax(150px, auto) minmax(163px, 183fr) minmax(178px, 199fr) /
     repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
@@ -1433,6 +1502,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   padding-bottom: 18px;
 }
 .pubstats-window .is-picks > ol {
+  flex: 1;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
@@ -1481,13 +1551,13 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 }
 .pubstats-window .is-fact > b {
   font-weight: var(--mx-weight-medium);
-  text-wrap: balance;
 }
 .is-fact > b > small {
-  display: block;
+  white-space: nowrap;
 }
 .pubstats-window .is-share > ol {
   flex: 1;
+  min-height: 0;
   display: grid;
   grid-template: repeat(5, minmax(0, 25px)) / 16px minmax(0, max-content) minmax(24px, 1fr) 44px;
   column-gap: 8px;
@@ -1695,8 +1765,8 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   position: static;
   line-height: 32px;
 }
-[data-phone] .pubstats-picks li {
-  grid-template-columns: 20px 40px minmax(0, 1fr) 48px 82px;
+[data-phone] .pubstats-picks[data-own] li {
+  grid-template-columns: 20px 40px minmax(0, 1fr) 56px 82px;
 }
 [data-phone] .pubstats-many {
   margin: 0 8px;

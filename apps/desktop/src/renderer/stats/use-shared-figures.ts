@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { record } from '../record-utils';
-import { readStatsFigures, type StatsFigures, type StatsSpan } from './stats-figures';
+import { DAY, readStatsFigures, type StatsFigures, type StatsSpan } from './stats-figures';
 import type { StatsApi } from './stats-routes';
 
 /** What the core answered for a period or a day: figures, none yet (`few`), or none because the server is out of reach. */
@@ -11,6 +11,8 @@ interface Answer {
   figures: SharedFigures;
   /** The figures as they came: the same text is the same figures. */
   text?: string;
+  /** The server is out of reach, and the figures are those it had then. */
+  since?: number;
   /** After joining: the first `report` is not taken yet, or it is and the `file` with it is about to come. */
   awaits?: unknown;
 }
@@ -19,6 +21,12 @@ const AGAIN_MS = 3_000;
 /** What is in sight is asked for anew no more often: as often as the app looks for an update. An answer that nothing changed
  *  has no file in it. */
 const NEWER_MS = 5 * 60_000;
+/** When what was asked for `at` is asked for anew: at the end of the day (UTC) at the latest, as the last days are others
+ *  from then on. */
+const dueAt = (at: number) => Math.min(at + NEWER_MS, (Math.floor(at / DAY) + 1) * DAY);
+/** A day that is over is asked for once, as soon as the server is there. */
+const isSettled = (span: StatsSpan, answer: Answer | undefined) =>
+  typeof span === 'string' && answer !== undefined && answer.figures !== 'offline' && answer.since === undefined;
 
 const isHidden = () => document.visibilityState === 'hidden';
 
@@ -26,22 +34,23 @@ async function readFigures(api: StatsApi | undefined, span: StatsSpan, held?: tr
   const query = { ...(typeof span === 'string' ? { day: span } : { period: span }), ...(held && { held }) };
   const [answer] = (await api?.readCapabilities?.([{ capability: 'getSharedStats', args: [query] }])) ?? [];
   if (!answer?.ok) return OFFLINE;
-  const { figures, unreachable, sharing } = record(answer.value);
+  const { figures, checkedAt, unreachable, sharing } = record(answer.value);
   const { awaits } = record(sharing);
-  const read = readStatsFigures(figures);
-  if (read) return { figures: read, text: JSON.stringify(figures), awaits };
-  return { figures: unreachable === true ? 'offline' : 'few', awaits };
+  const read = readStatsFigures(figures, span);
+  if (!read) return { figures: unreachable === true ? 'offline' : 'few', awaits };
+  const since = unreachable === true && typeof checkedAt === 'number' ? checkedAt : undefined;
+  return { figures: read, text: JSON.stringify(figures), since, awaits };
 }
 
 /** The figures of the wanted periods and days, and newer ones while they are in sight and the window is not hidden; after
  *  joining until the person's own are in. What the core holds of them stands until they are answered. undefined: not
  *  answered yet. */
 export function useSharedFigures(api: StatsApi | undefined, wanted: readonly StatsSpan[]) {
-  const [read, setRead] = useState<Partial<Record<StatsSpan, SharedFigures>>>({});
+  const [read, setRead] = useState<Partial<Record<StatsSpan, Answer>>>({});
   /** When each was asked for last. */
   const asked = useRef(new Map<StatsSpan, number>());
   const following = useRef(new Set<StatsSpan>());
-  const texts = useRef(new Map<StatsSpan, string | undefined>());
+  const shown = useRef(new Map<StatsSpan, Answer | undefined>());
   const inSight = useRef(wanted);
   const live = useRef(true);
   useEffect(() => {
@@ -51,12 +60,23 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
     };
   }, []);
   const show = useCallback((span: StatsSpan, answer?: Answer) => {
-    texts.current.set(span, answer?.text);
-    if (live.current) setRead((now) => ({ ...now, [span]: answer?.figures }));
+    shown.current.set(span, answer);
+    if (live.current) setRead((now) => ({ ...now, [span]: answer }));
   }, []);
+  /** What there is stays where the answer has no figures, and is not drawn again where it has the same. */
+  const put = useCallback(
+    (span: StatsSpan, answer: Answer) => {
+      const now = shown.current.get(span);
+      const isNew = Boolean(answer.text) && answer.text !== now?.text;
+      if (isNew) show(span, answer);
+      else if (now?.text && answer.text && answer.since !== now.since) show(span, { ...now, since: answer.since });
+      return isNew;
+    },
+    [show]
+  );
   const follow = useCallback(
     async (span: StatsSpan, awaited: unknown) => {
-      if (!awaited || following.current.has(span)) return;
+      if (!awaited || typeof span === 'string' || following.current.has(span)) return;
       following.current.add(span);
       let renewed = false;
       for (let awaits: unknown = awaited; awaits; ) {
@@ -69,8 +89,7 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
         }
         // Until the report is taken, the server has nothing new to say.
         const answer = await readFigures(api, span, awaits === 'report' ? true : undefined).catch(() => OFFLINE);
-        const changed = Boolean(answer.text) && answer.text !== texts.current.get(span);
-        if (changed) show(span, answer);
+        const changed = put(span, answer);
         // The days before joining may come in two files: it ends with one that stays the same.
         if (awaits === 'file' && renewed && !changed) break;
         renewed ||= changed && awaits === 'file';
@@ -78,7 +97,7 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
       }
       following.current.delete(span);
     },
-    [api, show]
+    [api, put]
   );
   const ask = useCallback(
     async (span: StatsSpan) => {
@@ -89,21 +108,20 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
       const first = await Promise.race([newest, held]);
       if (first.text) show(span, first);
       const last = await newest;
-      // Held figures stay where the server is out of reach, and are not drawn again where they are the newest.
-      if (!first.text || (last.text && last.text !== first.text)) show(span, last);
+      if (first.text) put(span, last);
+      else show(span, last);
       void follow(span, last.awaits);
     },
-    [api, show, follow]
+    [api, show, put, follow]
   );
-  /** Newer figures take the place of the ones there are; without any, those stay. */
   const renew = useCallback(
     async (span: StatsSpan) => {
       asked.current.set(span, Date.now());
       const answer = await readFigures(api, span).catch(() => OFFLINE);
-      if (answer.text && answer.text !== texts.current.get(span)) show(span, answer);
+      put(span, answer);
       void follow(span, answer.awaits);
     },
-    [api, show, follow]
+    [api, put, follow]
   );
   useEffect(() => {
     inSight.current = wanted;
@@ -116,9 +134,11 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
     const look = () => {
       clearTimeout(timer);
       if (isHidden()) return;
-      const dueIn = (span: StatsSpan) => (asked.current.get(span) ?? 0) + NEWER_MS - Date.now();
-      for (const span of inSight.current) if (dueIn(span) <= 0) void renew(span);
-      timer = setTimeout(look, Math.min(...inSight.current.map(dueIn)));
+      const open = inSight.current.filter((span) => !isSettled(span, shown.current.get(span)));
+      if (!open.length) return;
+      const dueIn = (span: StatsSpan) => dueAt(asked.current.get(span) ?? 0) - Date.now();
+      for (const span of open) if (dueIn(span) <= 0) void renew(span);
+      timer = setTimeout(look, Math.min(...open.map(dueIn)));
     };
     look();
     document.addEventListener('visibilitychange', look);
@@ -127,10 +147,13 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
       document.removeEventListener('visibilitychange', look);
     };
   }, [names, renew]);
+  const old = wanted.flatMap((span) => read[span]?.since ?? []);
   return {
-    of: (span: StatsSpan) => read[span],
+    of: (span: StatsSpan) => read[span]?.figures,
+    /** Since when the server is out of reach: the time of the oldest figures in sight. */
+    since: old.length ? Math.min(...old) : null,
     again: () => {
-      for (const span of wanted) void ask(span);
+      for (const span of wanted) if (!isSettled(span, shown.current.get(span))) void ask(span);
     },
   };
 }

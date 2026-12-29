@@ -12,7 +12,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { installFocusModality } from '../../focus-modality';
 import { usePhoneSurfaceMarked } from '../../mobile-surface';
 import { TooltipLayer } from '../../TooltipLayer';
-import { type RoomEdges, StatsTools, useStatsContent } from '../stats-content';
+import { type RoomEdges, useStatsContent } from '../stats-content';
 import { type PageId, PAGES } from '../stats-menu';
 import { EmptyMarkContext } from '../stats-parts';
 import { Published, publishedFigures, usePublishedFigures } from './published';
@@ -30,33 +30,24 @@ interface Around {
 
 function Statistics({ page, tools, onPage }: Around & { page: PageId }) {
   const phone = usePhoneSurfaceMarked();
-  const stats = useStatsContent({ first: page, phone, useFigures: usePublishedFigures, edges: EDGES, onPage });
+  const stats = useStatsContent({
+    first: page,
+    phone,
+    useFigures: usePublishedFigures,
+    edges: EDGES,
+    onPage,
+  });
   // biome-ignore lint/correctness/useExhaustiveDependencies: only when it is chosen from outside
   useLayoutEffect(() => {
     if (page !== stats.page) stats.goTo(page);
   }, [page]);
 
-  // The period or the day keeps the end of the line; the rest has it before it, or a line of its own.
-  const when = stats.choices.includes('day') ? 'day' : 'period';
-  const rest = stats.isEmpty ? [] : stats.choices.filter((one) => one !== when);
-  const ownLine = rest.length > (phone || stats.size === 'tight' ? 0 : 3);
-  const choices = (
-    <StatsTools line={ownLine}>
-      {rest.map((one) => stats.choose(one, phone ? (rest.length > 2 ? 72 : undefined) : 132))}
-    </StatsTools>
-  );
   const { icon: Icon } = PAGES[stats.page];
   return (
     <>
-      {createPortal(
-        <>
-          {!ownLine && rest.length > 0 && choices}
-          {stats.choose(when, phone ? 88 : 96)}
-        </>,
-        tools
-      )}
+      {createPortal(stats.head, tools)}
       <div className="pubstats-window" data-fill={phone ? '' : undefined}>
-        {ownLine && choices}
+        {stats.below}
         <EmptyMarkContext.Provider value={<Icon size={28} strokeWidth={1.25} aria-hidden="true" />}>
           {stats.room}
         </EmptyMarkContext.Provider>
@@ -81,7 +72,7 @@ function followDevice(narrow: MediaQueryList) {
 
 /** `room`: where the pages go; `narrow`: where the page around leaves them a phone's room. `ask` looks for the newest figures
  *  of what is in sight, and tells when they were read if the server is out of reach; `onWanted` is called when that is due
- *  at once. */
+ *  at once: other figures are wanted, the page comes back out of the browser's memory, or the connection does. */
 export function createStatistics({
   room,
   narrow,
@@ -90,6 +81,7 @@ export function createStatistics({
 }: Around & { room: HTMLElement; narrow: MediaQueryList; onWanted(): void }) {
   followDevice(narrow);
   const published = publishedFigures(onWanted);
+  for (const event of ['pageshow', 'online']) window.addEventListener(event, onWanted);
   let root: Root | null = null;
   return {
     show(page: PageId) {

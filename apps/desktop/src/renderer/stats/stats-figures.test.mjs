@@ -1,37 +1,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { sharedFigures } from '../test-support/shared-stats-fixture.mjs';
-import {
-  byUse,
-  effortLines,
-  picksOf,
-  placesOf,
-  plansOf,
-  readStatsFigures,
-  sharesOf,
-  speedsOf,
-  trendPlaces,
-  valuesOf,
-} from './stats-figures.ts';
-import { byPercent, points, usedPercent, usedWhole } from './stats-format.ts';
+import { figuresOfDay, sharedFigures } from '../test-support/shared-stats-fixture.mjs';
+import { modelLines, planCurve, plansOf, readStatsFigures, sharesOf, speedsOf, valuesOf } from './stats-figures.ts';
+import { byPercent, points, sharePercent } from './stats-format.ts';
 
-const read = (over) => readStatsFigures(sharedFigures(7, over));
+const read = (over) => readStatsFigures(sharedFigures(7, over), 7);
 
-test('figures of a period there is not are no figures', () => {
-  for (const period of [undefined, null, 0, 14, '7', 1e9])
-    assert.equal(readStatsFigures({ ...sharedFigures(), period }), null, String(period));
+test('figures of other days than the ones that were asked for are no figures', () => {
+  for (const period of [undefined, null, 0, 1, 14, 30, '7', 1e9])
+    assert.equal(readStatsFigures({ ...sharedFigures(), period }, 7), null, String(period));
+  assert.equal(readStatsFigures(figuresOfDay('2026-12-21'), '2026-12-21').to, '2026-12-21');
+  assert.equal(readStatsFigures(figuresOfDay('2026-12-21'), '2026-12-22'), null);
 });
 
 test('figures of another version or kind are no figures', () => {
-  assert.equal(readStatsFigures({ ...sharedFigures(), v: 2 }), null);
-  assert.equal(readStatsFigures({ ...sharedFigures(), kind: 'other' }), null);
-  assert.equal(readStatsFigures(undefined), null);
+  assert.equal(readStatsFigures({ ...sharedFigures(), v: 2 }, 7), null);
+  assert.equal(readStatsFigures({ ...sharedFigures(), kind: 'other' }, 7), null);
+  assert.equal(readStatsFigures(undefined, 7), null);
 });
 
 test('figures whose last day is no day cannot be told by day', () => {
   for (const to of [undefined, null, 20_261_224, '', '24.12.2026', '2026-13-01', '2026-02-30', '2026-12-24T10:00'])
-    assert.equal(readStatsFigures({ ...sharedFigures(), to }), null, String(to));
+    assert.equal(readStatsFigures({ ...sharedFigures(), to }, 7), null, String(to));
 });
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -62,7 +53,10 @@ test('what does not fit is left out, and what is not known has no figure', () =>
         { members: [], share: 40, rank: 2, move: null },
       ],
     },
-    value: [{ provider: 'openai', tier: 'plus', usd: 20, factor: null }],
+    value: [
+      { provider: 'openai', tier: 'plus', usd: 20, worth: 400, factor: null },
+      { provider: 'openai', tier: 'pro', usd: 20, factor: 20 },
+    ],
     extensions: [{ id: 'git', on: 90, used: 'x', rank: 1 }],
   });
   const { sweet, plans, mix, value, extensions } = plain(figures);
@@ -110,9 +104,10 @@ test('an amount beyond what it can be is not known', () => {
       speed: { all: [{ model: 'a', ...all(wrong) }] },
       sweet: [{ model: 'a', efforts: [{ effort: 'low', kept: 80, limit: wrong, ms: wrong, tokens: wrong }] }],
       value: [
-        { provider: 'openai', tier: 'plus', usd: wrong, factor: 9 },
-        { provider: 'openai', tier: 'pro', usd: 20, factor: wrong },
-        { provider: 'xai', tier: 'plus', usd: 20, factor: 9, course: [wrong, 9] },
+        { provider: 'openai', tier: 'plus', usd: wrong, worth: 180, factor: 9 },
+        { provider: 'openai', tier: 'pro', usd: 20, worth: 180, factor: wrong },
+        { provider: 'openai', tier: 'max', usd: 20, worth: wrong, factor: 9 },
+        { provider: 'xai', tier: 'plus', usd: 20, worth: 180, factor: 9, course: [wrong, 9] },
       ],
       share: {
         all: [
@@ -135,106 +130,74 @@ test('an amount beyond what it can be is not known', () => {
   }
 });
 
-test('a model stands at the effort that is best in the column, with the figures and the line of that one', () => {
-  const row = (model, kept, ...efforts) => ({ model, maker: 'openai', effort: 'high', kept, taskMs: 9000, efforts });
+test('models are ranked in one list with each of their efforts, and a row without the figure has no place', () => {
+  // What is told of a model altogether is no row where it has efforts.
+  const row = (model, maker, kept, ...efforts) => ({ model, maker, effort: 'high', kept, efforts });
+  const all = [
+    row('a', 'openai', 99, { effort: 'low', kept: 70 }, { effort: 'high', kept: 90 }),
+    row('b', 'xai', 85),
+    row('c', 'openai', 99, { effort: 'low', taskMs: 95 }),
+  ];
+  const told = (turned, filter) =>
+    speedsOf(read({ speed: { all } }), 'all', { key: 'kept', turned }, filter).map(({ model, effort, rank }) =>
+      [model, effort, rank].join(' ')
+    );
+  assert.deepEqual(told(false), ['a high 1', 'b  2', 'a low 3', 'c low ']);
+  assert.equal(told(true)[0], 'a low 3', 'a place is the same whichever way the column is turned');
+  assert.deepEqual(
+    told(false, ({ maker }) => maker === 'openai'),
+    ['a high 1', 'a low 2', 'c low ']
+  );
+});
+
+test('a curve begins with the first two days in a row, and has the figure and the place that model performance has', () => {
+  const efforts = [
+    ['low', 70, [null, 98, null, 60, 61, 62, null]],
+    ['high', 90, [null, null, null, null, null, 99, 98]],
+    ['max', 95, [null, null, null, null, null, null, 97]],
+    ['none', 50, undefined],
+  ];
   const figures = read({
-    speed: {
-      all: [
-        row('a', 80, { effort: 'low', kept: 70, taskMs: 1000 }, { effort: 'high', kept: 90, taskMs: 5000 }),
-        row('b', 85),
-        row('c', 60, { effort: 'low', taskMs: 2000 }),
-      ],
-    },
+    speed: { all: [{ model: 'a', kept: 80, efforts: efforts.map(([effort, kept]) => ({ effort, kept })) }] },
     trend: [
       {
         model: 'a',
-        kept: [80],
-        efforts: ['low', 'high'].map((effort, at) => ({ effort, kept: [null, 99 - at, 70 + at * 20, null] })),
+        kept: [91, null, 80, 81, null, 82, 83],
+        efforts: efforts.map(([effort, , kept]) => ({ effort, kept })),
       },
-      { model: 'b', kept: [85], tokS: [7] },
     ],
   });
-  const told = (key, turned = false) =>
-    speedsOf(figures, 'all', { key, turned }).map((one) => [one.model, one.effort, one.kept, one.taskMs]);
-  assert.deepEqual(told('kept'), [
-    ['a', 'high', 90, 5000],
-    ['b', undefined, 85, 9000],
-    ['c', undefined, 60, 9000],
+  const linesOf = (from) =>
+    modelLines(from, 'kept').map(({ model, lines }) => [
+      model,
+      ...lines.map(({ effort, value, rank, days }) => [effort, value, rank, days.map(({ ago }) => ago)]),
+    ]);
+  assert.deepEqual(linesOf(figures), [
+    ['a', ['max', 95, 1, []], ['high', 90, 2, [1, 0]], ['low', 70, 3, [3, 2, 1]], ['none', 50, 4, []]],
   ]);
-  assert.deepEqual(told('taskMs', true), [
-    ['b', undefined, 85, 9000],
-    ['c', 'low', undefined, 2000],
-    ['a', 'low', 70, 1000],
+  const speed = { all: ['b', 'a'].map((model, at) => ({ model, kept: 80 + at })) };
+  const trend = [{ model: 'a', kept: [91, null, 80, 81, null, 82, 83] }];
+  assert.deepEqual(linesOf(read({ speed, trend })), [
+    ['a', [undefined, 81, 1, [4, 3, 1, 0]]],
+    ['b', [undefined, 80, 2, []]],
   ]);
-  const [a, b] = figures.trend;
-  const lines = (one, most) =>
-    effortLines(one, 'kept', most).map(({ effort, days }) => [effort, days.at(-1).value, days.length]);
-  const together = [undefined, 80, 1];
-  assert.deepEqual(lines(a, 7), [together, ['high', 90, 2], ['low', 70, 2]], 'no effort has a figure of the last day');
-  assert.deepEqual([lines(a, 0), lines(b, 7)], [[together], [[undefined, 85, 1]]]);
-  const now = { ...a, kept: [null, 80, null] };
-  assert.deepEqual(lines(now, 7), [
-    ['high', 90, 2],
-    ['low', 70, 2],
-  ]);
-  assert.equal(lines(now, 1)[0][2], 1);
-  const left = { ...now, efforts: [{ ...a.efforts[1], kept: [null, 98, null, null] }, a.efforts[0]] };
-  assert.deepEqual(
-    lines(left, 7).map(([effort]) => effort),
-    ['low', 'high'],
-    'an effort nobody uses any more does not stand for the model'
-  );
 });
 
-test('a model has the place in its days that its performance of the last one has, among all, by the figure shown', () => {
-  const models = Array.from({ length: 12 }, (_, at) => ({ model: `m-${at}`, maker: at % 2 ? 'openai' : 'xai' }));
-  // The least used is the best, one is not used any more, and one has its figure at no effort by itself.
-  const keptOf = (at) => (at === 3 ? null : 60 + at);
-  const day = (at) =>
-    at === 5 ? [] : [{ effort: 'low', kept: 40 }, ...(keptOf(at) ? [{ effort: 'high', kept: keptOf(at) }] : [])];
-  const efforts = (at) => (at === 5 ? [{ effort: 'low', kept: [99, null] }] : day(at).map(asCourse));
-  const asCourse = ({ effort, kept }) => ({ effort, kept: [kept] });
-  const figures = read({
-    share: { all: models.map((row, at) => ({ ...row, share: 20 - at, rank: at + 1 })) },
-    speed: {
-      all: models.flatMap((row, at) => (at === 3 ? [] : [{ ...row, kept: at === 5 ? 65 : 50, efforts: day(at) }])),
-    },
-    trend: models.map((row, at) => ({
-      ...row,
-      kept: at === 3 ? [99, null] : [at === 5 ? 65 : 50],
-      efforts: at === 3 ? [] : efforts(at),
-    })),
-  });
-  for (const filter of [undefined, ({ maker }) => maker === 'openai']) {
-    const rows = figures.speed.get('all').filter(filter ?? (() => true));
-    const places = trendPlaces(figures, 'kept', filter);
-    assert.deepEqual([...places], [...placesOf(rows, 'kept')]);
-    assert.deepEqual([places.get('m-11'), places.has('m-3')], [1, false]);
-    const [first] = speedsOf(figures, 'all', { key: 'kept', turned: false }, filter);
-    assert.deepEqual([first.model, first.kept], ['m-11', 71]);
-    for (const row of figures.trend) {
-      const told = effortLines(row, 'kept', 7)[0].days.at(-1).value;
-      const shown = speedsOf(figures, 'all', { key: 'kept', turned: false }).find(({ model }) => model === row.model);
-      if (shown) assert.equal(told, shown.kept, row.model);
-    }
-  }
-});
-
-test('of the models that are chosen each day is shared out among themselves', () => {
-  const row = (model, maker, share, course) => ({ model, maker, share, rank: 1, course });
-  const all = [row('a', 'openai', 20, [6, 1, 0]), row('b', 'openai', 5, [2, 3, 0]), row('c', 'xai', 75, [92, 96, 100])];
-  const shares = sharesOf(read({ share: { all } }), ({ maker }) => maker === 'openai');
-  assert.deepEqual(
-    shares.map(({ share, course }) => [share, course.slice(-3)]),
-    [
-      [80, [75, 25, null]],
-      [20, [25, 75, null]],
-    ]
-  );
+test('a filter leaves models out and changes nothing that is told of the others but their place', () => {
+  const row = (model, maker, share, rank, course) => ({ model, maker, share, rank, move: 1, gain: 2, course });
+  const course = [6, 1, 0, null, 3, 4, 5];
+  const all = [row('a', 'xai', 75, 1, course), row('b', 'openai', 20, 2, course), row('c', 'openai', 5, 3, course)];
+  const figures = read({ share: { all } });
+  const of = (rows) =>
+    rows.map(({ model, share, rank, move, gain, course }) => [model, share, rank, move, gain, course]);
+  assert.deepEqual(of(sharesOf(figures, ({ maker }) => maker === 'openai')), [
+    ['b', 20, 1, 1, 2, course],
+    ['c', 5, 2, 1, 2, course],
+  ]);
 });
 
 test('what was used is no 0%, and no difference is told where there is none', () => {
-  assert.deepEqual([usedPercent(0), usedPercent(0.4), usedWhole(0), usedWhole(3)], ['<0.1%', '0.4%', '<1%', '3%']);
+  assert.deepEqual([0, 0.4, 3, 99.96, 100].map(sharePercent), ['<0.1%', '0.4%', '3.0%', '100%', '100%']);
   assert.deepEqual(
     [byPercent(5, 0), byPercent(1001, 1000), byPercent(999, 1000), byPercent(3, 2)],
     ['', '', '', '+50%']
@@ -244,10 +207,10 @@ test('what was used is no 0%, and no difference is told where there is none', ()
 
 test('a plan has the published figure of each day, and a change where its new level is reached', () => {
   const planOf = (...course) => {
-    const value = [{ provider: 'openai', tier: 'plus', usd: 20, factor: 60, course }];
-    const [{ plans }] = valuesOf(readStatsFigures(sharedFigures(30, { value })));
-    const [{ was, factor, changes, days }] = plain(plans);
-    return { was, factor, changes, days };
+    const value = [{ provider: 'openai', tier: 'plus', usd: 20, worth: 1200, factor: 60, course }];
+    const [{ plans }] = valuesOf(readStatsFigures(sharedFigures(30, { value }), 30));
+    assert.equal(plans[0].factor, 60, 'its own figure is the published one, whatever the days say');
+    return planCurve(plans[0]);
   };
   const level = [54, 55, 40, 52, 59, 54, 44, 51, 50, 45];
   const changed = planOf(...level, 69, 88, null, 129, 130, 129, 133);
@@ -259,7 +222,7 @@ test('a plan has the published figure of each day, and a change where its new le
     changed.days.slice(-5).map(({ ago }) => ago),
     [5, 3, 2, 1, 0]
   );
-  assert.deepEqual([changed.was, changed.factor, changed.changes], [52, 133, [{ ago: 3, factor: 129 }]]);
+  assert.deepEqual([changed.was, changed.changes], [52, [{ ago: 3, factor: 129 }]]);
   for (const odd of [
     [129, ...level],
     [...level, 129, ...level],
@@ -273,9 +236,8 @@ test('no name in the figures or of an agent is one an object has', () => {
   const own = JSON.parse(`{"__proto__": [${JSON.stringify(row)}], "worker": [${JSON.stringify(row)}]}`);
   const figures = read({ share: own, speed: own });
   for (const name of ['constructor', 'toString', 'hasOwnProperty']) {
-    assert.deepEqual(picksOf(figures, name), []);
+    assert.deepEqual(sharesOf(figures, undefined, name), []);
     assert.deepEqual(speedsOf(figures, name, { key: 'kept', turned: false }), []);
   }
-  assert.deepEqual([sharesOf(figures), byUse(figures, 'lead')({ model: 'a' }, { model: 'b' })], [[], 0]);
-  assert.equal(picksOf(figures, 'worker').length, 1);
+  assert.equal(sharesOf(figures, undefined, 'worker').length, 1);
 });

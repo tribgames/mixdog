@@ -1,19 +1,18 @@
 // The statistics without a frame: their pages, what is chosen on them and what comes from where. The app's window
 // (StatsWindow.tsx) and the page of the web (web/) each put them into a frame of their own.
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
+import type { DayRange } from '../DateRangePicker';
 import { t, uiFormatLocale } from '../i18n';
 import type { SettingsSection } from '../slash-commands';
 import { Select } from '../ui/select';
 import { ChartGrounds } from './stats-charts';
-import { dated } from './stats-curves';
 import { DashboardPage } from './stats-dashboard';
 import {
-  daysBehind,
+  type EffortSpeed,
   languageName,
   makerNames,
   type ModelFilter,
-  NO_FIGURES,
   sharesOf,
   type SpeedSort,
   STATS_PERIODS,
@@ -24,9 +23,9 @@ import {
   type TrendFact,
   trendFacts,
 } from './stats-figures';
-import { type Choice, hasAny, type PageId, PAGES } from './stats-menu';
+import { periodName, rangeName } from './stats-format';
+import { type Choice, type PageId, PAGES } from './stats-menu';
 import {
-  collecting,
   ConnectorsPage,
   ExtensionsPage,
   MixPage,
@@ -38,12 +37,14 @@ import {
   SpeedTrendPage,
   type StatsView,
 } from './stats-pages';
-import { Empty, LayoutContext, LoadingContext, type StatsLayout, StatsScroller } from './stats-parts';
+import { Empty, LayoutContext, LoadingContext, NoFigures, type StatsLayout, StatsScroller } from './stats-parts';
 import { placeholderFigures } from './stats-placeholder';
+import { daysIn, rangeAnswer } from './stats-range';
+import { PeriodPick } from './stats-range-picker';
 import type { StatsApi, StatsRoutes } from './stats-routes';
 import { SweetPage } from './stats-sweet';
 import { type OpenedValue, ValuePage, ValueTrendPage } from './stats-value';
-import type { useSharedFigures } from './use-shared-figures';
+import type { SharedFigures, useSharedFigures } from './use-shared-figures';
 import './stats.css';
 
 /** What only the app has: the providers and settings of the person at it. Without them nothing on the pages is about
@@ -68,8 +69,6 @@ const NOBODY: StatsRoutes = {
 /** Reads the figures of the wanted periods and days; from where, and when anew, is its own affair. */
 export type UseFigures = typeof useSharedFigures;
 
-/** Rooms of a window of about 800, 990 and 1040 px. */
-export type RoomSize = 'tight' | 'slim' | 'full';
 export interface RoomEdges {
   /** What of the room's width is not the page's, on a desktop: its edges, and the scrollbar's room. */
   beside: number;
@@ -97,7 +96,7 @@ function StatsRoom({
 }: {
   phone: boolean;
   edges: RoomEdges;
-  onSize(size: RoomSize): void;
+  onSize(size: { width: number; tight: boolean }): void;
   children: ReactNode;
 }) {
   const room = useRef<HTMLDivElement>(null);
@@ -119,7 +118,7 @@ function StatsRoom({
   const tight = phone || (size.width > 0 && size.width < 660);
   const slim = !tight && size.width < 780;
   const small = phone && size.width - besidePhone < least;
-  useLayoutEffect(() => onSize(tight ? 'tight' : slim ? 'slim' : 'full'), [onSize, tight, slim]);
+  useLayoutEffect(() => onSize({ width: size.width, tight }), [onSize, size.width, tight]);
   const layout = useMemo<StatsLayout>(
     () => ({
       phone,
@@ -145,35 +144,23 @@ function StatsRoom({
   );
 }
 
-/** The period all others are a part of. */
-const LONGEST: StatsPeriod = 30;
-
-const ofDays = (count: StatsPeriod) => (count === 1 ? t('1 day') : t('{{count}} days', { count }));
-/** A period with the last day of its figures. */
-const until = (count: StatsPeriod, day: string) => `${ofDays(count)} · ${day}`;
-/** The last days in words: a choice of one is as wide whichever it is. */
-function dayWords(): string[] {
-  const today = { to: new Date().toISOString().slice(0, 10) };
-  return Array.from({ length: LONGEST }, (_, ago) => dated(today, ago));
+/** The figures of the days somebody chose, made once of the same answers. */
+function useRangeAnswer(range: DayRange | null, days: ReadonlyArray<SharedFigures | undefined>) {
+  const made = useRef<{ range: DayRange; days: typeof days; answer: SharedFigures | undefined } | null>(null);
+  if (!range) return undefined;
+  if (made.current?.range !== range || days.some((day, at) => day !== made.current?.days[at]))
+    made.current = { range, days, answer: rangeAnswer(days, range) };
+  return made.current.answer;
 }
+/** Among the periods: the days one chooses oneself. */
+const CUSTOM = 'custom';
 
-/** The row the choices stand in. */
-export function StatsTools({
-  line = false,
-  many = false,
-  children,
-}: {
-  /** On a line of its own. */
-  line?: boolean;
-  many?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <div className="pubstats-tools" data-line={line ? '' : undefined} data-many={many ? '' : undefined}>
-      {children}
-    </div>
-  );
-}
+/** What stands before the period: which figure the curves show, and a page's own choices. */
+type Beside = Choice | 'view';
+/** How wide each is on the title's line, and wider where its words need it: a longer one is cut there. */
+const WIDE: Record<Beside, number> = { view: 120, models: 120, lang: 120, agent: 132 };
+/** On a phone it has what its words need. */
+const PHONE_WIDE = 72;
 
 export function useStatsContent({
   first = 'dashboard',
@@ -181,6 +168,7 @@ export function useStatsContent({
   useFigures,
   person,
   edges,
+  name,
   onPage,
 }: {
   first?: PageId;
@@ -188,71 +176,51 @@ export function useStatsContent({
   useFigures: UseFigures;
   person?: StatsPerson;
   edges: RoomEdges;
+  /** The title, where it may have no room beside the choices. */
+  name?: RefObject<HTMLElement | null>;
   /** Another page is opened, from the menu or from a page. */
   onPage?(page: PageId): void;
 }) {
   const [page, setPage] = useState<PageId>(first);
-  const [period, setPeriod] = useState<StatsPeriod>(1);
-  /** One before the newest. */
-  const [chosenDay, setDay] = useState<string | null>(null);
-  const [today, setToday] = useState<StatsFigures | null>(null);
+  /** One for all pages. */
+  const [period, setPeriod] = useState<StatsPeriod>(STATS_PERIODS[0]);
+  /** In place of the period: the days somebody chose. */
+  const [range, setRange] = useState<DayRange | null>(null);
+  const [picking, setPicking] = useState(false);
+  /** Those of the open day, which say what days there are to choose from. */
+  const [open, setOpen] = useState<StatsFigures | null>(null);
   const [agent, setAgent] = useState('all');
   const [models, setModels] = useState('all');
   const [sort, setSort] = useState<SpeedSort | null>(null);
-  const [spans, setSpans] = useState<Partial<Record<PageId, StatsPeriod>>>({});
   const [spoken, setSpoken] = useState('all');
   const [fact, setFact] = useState<TrendFact>('kept');
   const [opened, setOpened] = useState<OpenedValue | null>(null);
-  const [model, setModel] = useState<string | null>(null);
+  /** The row of model performance that was pressed. */
+  const [speed, setSpeed] = useState<Pick<EffortSpeed, 'model' | 'effort'> | null>(null);
   const routes = person?.routes ?? NOBODY;
 
-  const { title, hint, choices: offered, curves, has } = PAGES[page];
-  const days = offered.includes('day') ? 1 : curves ? (spans[page] ?? LONGEST) : period;
-  const isDay = days === 1 && !curves;
-  // The newest day with figures is not today before the first report of it.
-  const newestDay = today && (today.days[0] ?? today.to);
-  const pickedDay = chosenDay && today?.days.includes(chosenDay) ? chosenDay : null;
-  const day = pickedDay ?? newestDay;
-  // One day has no course of its own: its curves are the end of the seven days'.
-  const from: StatsSpan = isDay && day && day !== today?.to ? day : curves && days === 1 ? 7 : days;
-  /** What is chosen; the newest day is, whichever that comes to be. */
-  const about: StatsSpan = (isDay && pickedDay) || days;
-  // With nothing for the page in this period, the longest one tells whether there is any at all.
-  const [isBare, setBare] = useState(false);
-  // The figures of today name the days there are.
-  const wanted: StatsSpan[] = isDay && from !== 1 ? [1, from] : [from];
-  if (isBare && from !== LONGEST) wanted.push(LONGEST);
-  const figures = useFigures(person?.api, wanted);
+  const { title, hint, choices: offered, has } = PAGES[page];
+  // The open day has no file of its own yet.
+  const spans: StatsSpan[] = range ? daysIn(range).map((day) => (day === open?.to ? 1 : day)) : [period];
+  const figures = useFigures(person?.api, range || picking ? [...new Set<StatsSpan>([1, ...spans])] : spans);
   const newest = figures.of(1);
-  // The day in sight may be another with it: this pass is done over at once.
-  const isNewToday = typeof newest === 'object' && newest !== today;
-  if (isNewToday) setToday(newest);
-  const found = figures.of(from);
-  const bare = typeof found === 'object' && !has(found);
-  if (bare !== isBare) setBare(bare);
-  const longest = figures.of(LONGEST);
-  const answer = bare && longest === undefined ? undefined : found;
-  const isCollecting = bare && typeof longest === 'object' && !hasAny(longest);
-  const isElsewhere = bare && (typeof longest === 'object' ? has(longest) : !hasAny(found));
+  if (typeof newest === 'object' && newest !== open) setOpen(newest);
+  const chosen = useRangeAnswer(range, spans.map(figures.of));
+  const answer = range ? chosen : figures.of(period);
+  const of = range ? `${range.startDay} ${range.endDay}` : `${period}`;
   /** The page has nothing but a word in its middle. */
-  const isEmpty = typeof answer === 'string' || (bare && answer !== undefined);
-  // What the page stood on last. Until those of another period or day are there, its places stay and its words are bars. One
+  const isEmpty = typeof answer === 'string' || (answer !== undefined && !has(answer));
+  // What the page stood on last. Until the figures of another period are there, its places stay and its words are bars. One
   // without the page's figures shows nothing, and another page stands on none but its own.
-  const held = useRef<{ page: PageId; figures: StatsFigures; about: StatsSpan } | null>(null);
-  if (!isNewToday) {
-    if (typeof answer === 'object') held.current = { page, figures: answer, about };
-    else if (answer || held.current?.page !== page) held.current = null;
-  }
-  const standing = held.current && has(held.current.figures) ? held.current : null;
+  const held = useRef<{ page: PageId; of: string; figures: StatsFigures } | null>(null);
+  if (typeof answer === 'object') held.current = { page, of, figures: answer };
+  else if (answer || held.current?.page !== page) held.current = null;
+  const standing = held.current && has(held.current.figures) ? held.current.figures : null;
   const ready = models !== 'ready' || routes.ready;
-  const loading = !ready || (answer === undefined && standing?.about !== about);
+  const loading = !ready || (answer === undefined && !(standing && held.current?.of === of));
   /** Nothing is known of the page yet, or not which of its models are wanted. */
   const isBlank = loading && (!ready || !standing);
-  const shown = isBlank ? placeholderFigures() : held.current?.figures;
-  // Once figures of a period ended before today, the width of its choice counts with their day, whatever is loading.
-  const [isBehind, setBehind] = useState(false);
-  const lasts = [newestDay, typeof about === 'number' && typeof answer === 'object' && answer.to];
-  if (!isBehind && lasts.some((to) => to && daysBehind({ to }))) setBehind(true);
+  const shown = isBlank ? placeholderFigures(period) : held.current?.figures;
 
   const agents = useMemo(() => statsAgents(routes.agents, shown, agent), [routes.agents, shown, agent]);
   // Kept code alone is told by language, of all agents together.
@@ -263,20 +231,19 @@ export function useStatsContent({
   const facts: TrendFact[] =
     shown && page === 'speedTrend' ? ['kept', ...trendFacts(shown).filter((one) => one !== 'kept')] : [];
   const trend = facts.includes(fact) ? fact : 'kept';
-  const choices: ReadonlyArray<Choice | 'view'> = [
+  const choices: readonly Beside[] = [
     ...(facts.length > 1 ? (['view'] as const) : []),
-    ...offered.filter((one) => (one === 'lang' ? loading || languages.length > 0 : one !== 'agent' || lang === 'all')),
+    ...offered.filter((one) => one !== 'lang' || loading || languages.length > 0),
   ];
 
   const goTo = (next: PageId) => {
     setPage(next);
     setOpened(null);
-    setModel(null);
+    setSpeed(null);
     onPage?.(next);
   };
-  /** From a field of the dashboard: its page says the same, of that day and of all. */
+  /** From a field of the dashboard: its page says the same, of those days and of all. */
   const goOn = (next: PageId) => {
-    setPeriod(1);
     setAgent('all');
     setModels('all');
     setSpoken('all');
@@ -296,12 +263,7 @@ export function useStatsContent({
     if (answer === 'offline') {
       return <Empty text={t('Not connected')} action={t('Try again')} onAction={figures.again} />;
     }
-    // The newest day may still come to have them.
-    if (answer && (isCollecting || (isElsewhere && isDay && !pickedDay))) return collecting();
-    if (answer && isElsewhere) return <Empty text={isDay ? t('No data on this day') : t('No data in this period')} />;
-    const known = answer === 'few' ? null : shown;
-    // Before anything that was chosen: it is not what leaves the page empty.
-    if (page !== 'dashboard' && !(known && has(known))) return collecting();
+    if (!shown || isEmpty) return <NoFigures />;
     if (choices.includes('models') && models === 'ready' && ready && !routes.connected) {
       return (
         <Empty
@@ -312,7 +274,7 @@ export function useStatsContent({
       );
     }
     const view: StatsView = {
-      figures: known ?? NO_FIGURES,
+      figures: shown,
       agents,
       filter: filterOf(),
       filterOf,
@@ -320,6 +282,7 @@ export function useStatsContent({
       sort,
       onSort: setSort,
       routes,
+      isOwn: Boolean(person),
       onConnectProvider: () => person?.onLeave('providers'),
     };
     switch (page) {
@@ -327,7 +290,6 @@ export function useStatsContent({
         return (
           <DashboardPage
             view={view}
-            over={typeof from === 'string'}
             onPage={goOn}
             onDiscipline={(key) => {
               setSort({ key, turned: false });
@@ -344,14 +306,15 @@ export function useStatsContent({
           <SpeedPage
             view={view}
             lang={lang}
-            onOpen={(pressed) => {
+            onOpen={(pressed, sorted) => {
               goTo('speedTrend');
-              setModel(pressed);
+              setFact(sorted);
+              setSpeed(pressed);
             }}
           />
         );
       case 'speedTrend':
-        return <SpeedTrendPage view={view} days={days} fact={trend} opened={model} />;
+        return <SpeedTrendPage view={view} fact={trend} opened={speed} />;
       case 'sweet':
         return <SweetPage view={view} />;
       case 'plans':
@@ -369,23 +332,24 @@ export function useStatsContent({
           />
         );
       case 'valueTrend':
-        return <ValueTrendPage figures={view.figures} days={days} opened={opened} />;
+        return <ValueTrendPage view={view} opened={opened} />;
       case 'extensions':
-        return <ExtensionsPage figures={view.figures} api={person?.api} onInstall={() => person?.onLeave('plugins')} />;
+        return <ExtensionsPage view={view} api={person?.api} onInstall={() => person?.onLeave('plugins')} />;
       case 'connectors':
-        return <ConnectorsPage figures={view.figures} onLeave={() => person?.onLeave()} />;
+        return <ConnectorsPage view={view} onLeave={() => person?.onLeave()} />;
     }
   };
 
-  const [lastDays] = useState(dayWords);
-  const ofDay = (one: string) => ({ value: one, label: dated({ to: one }, 0) });
+  /** Under the period: between the title's line and the page, which on a phone makes room for it. */
+  const days = range && <p className="pubstats-days">{rangeName(range)}</p>;
+
   /** A phone's line has room for the longest words of all its choices at once; in other languages it has not. */
   const isBrief = phone && /^(ja|ko|zh)/.test(uiFormatLocale());
   /** A choice as a list, `width` px wide or as wide as its room, and more where its words need it: the same whichever is
    *  chosen, as one that grew with its word would move the others. */
-  const choose = (which: Choice | 'view', width?: number) => {
+  const choose = (which: Beside | 'period', width?: number) => {
     // Of a list of names what stands for all of them is whole, and what stands for some where few share the line.
-    const least = offered.length > 3 || size === 'tight' || !person ? 1 : 2;
+    const least = choices.length > 2 || line.tight || !person ? 1 : 2;
     const forNames = (options: ReadonlyArray<{ label: string }>) =>
       options.slice(0, isBrief ? undefined : least).map((one) => one.label);
     const list = <T extends string>(
@@ -393,7 +357,7 @@ export function useStatsContent({
       value: T,
       options: ReadonlyArray<{ value: T; label: string; description?: string }>,
       onChange: (value: T) => void,
-      words = forNames(options)
+      { words = forNames(options), disabled }: { words?: readonly string[]; disabled?: boolean } = {}
     ) => (
       <Select<T>
         key={which}
@@ -402,6 +366,7 @@ export function useStatsContent({
         words={words}
         value={value}
         options={options}
+        disabled={disabled}
         onChange={onChange}
       />
     );
@@ -415,52 +380,52 @@ export function useStatsContent({
             return { value: key, label: name, description: tip };
           }),
           setFact,
-          facts.map((key) => speedFacts()[key].name)
+          { words: facts.map((key) => speedFacts()[key].name) }
         );
       case 'period': {
-        // Curves tell where they end. Elsewhere figures that do not reach today are told by their last day.
-        const lastOf = (to?: string | null) => (to && !curves && daysBehind({ to }) ? dated({ to }, 0) : '');
-        const old = loading ? '' : lastOf(shown?.to);
-        const newest = lastOf(newestDay) || ofDays(1);
-        return list(
-          t('Period'),
-          String(about),
-          [
-            { value: '1', label: newest },
-            ...(pickedDay && !curves ? [ofDay(pickedDay)] : []),
-            ...STATS_PERIODS.slice(1).map((count) => ({
-              value: String(count),
-              label: count === about && old ? until(count, old) : ofDays(count),
-            })),
-          ],
-          (value) => {
-            const chosen = STATS_PERIODS.find((count) => String(count) === value) ?? 1;
-            if (curves) setSpans((now) => ({ ...now, [page]: chosen }));
-            else setPeriod(chosen);
-            if (!curves && value === '1') setDay(null);
-          },
-          [
-            ...STATS_PERIODS.map(ofDays),
-            newest,
-            // Curves have no dates in it: it is as wide where it stands in the same place as on the other pages.
-            ...(curves && offered.length > 1 ? [] : lastDays),
-            ...(isBehind && !curves ? lastDays.map((day) => until(LONGEST, day)) : []),
-          ]
+        const periods = [
+          ...STATS_PERIODS.map((one) => ({ value: `${one}`, label: periodName(one) })),
+          { value: CUSTOM, label: t('Custom') },
+        ];
+        return (
+          <PeriodPick
+            key={which}
+            range={range}
+            note={!phone && days}
+            bounds={open}
+            picking={picking}
+            onApply={(days) => {
+              setRange(days);
+              setPicking(false);
+            }}
+            onClose={() => setPicking(false)}
+          >
+            {list(
+              t('Period'),
+              range || picking ? CUSTOM : `${period}`,
+              periods,
+              (value) => {
+                setPicking(value === CUSTOM);
+                if (value === CUSTOM) return;
+                setRange(null);
+                setPeriod(STATS_PERIODS.find((one) => `${one}` === value) ?? period);
+              },
+              // In long words the last one is cut on a phone, and not the title: the days are told under it.
+              {
+                words: periods.slice(0, phone && !isBrief ? STATS_PERIODS.length : undefined).map(({ label }) => label),
+              }
+            )}
+          </PeriodPick>
         );
-      }
-      case 'day': {
-        const days = day ? (today?.days.length ? today.days : [day]).map(ofDay) : [{ value: '', label: t('Today') }];
-        return list(t('Statistics: Date'), day ?? '', days, (value) => setDay(value === newestDay ? null : value), [
-          ...days.map((one) => one.label),
-          ...lastDays,
-        ]);
       }
       case 'agent':
         return list(
           t('Agent'),
-          agent,
+          lang === 'all' ? agent : 'all',
           [{ value: 'all', label: t('All agents') }, ...agents.map(({ id, name }) => ({ value: id, label: name }))],
-          setAgent
+          setAgent,
+          // What a language is told of is that of all agents: the choice keeps its place.
+          { disabled: lang !== 'all' }
         );
       case 'models':
         return list(
@@ -486,11 +451,34 @@ export function useStatsContent({
     }
   };
 
-  const [size, setSize] = useState<RoomSize>('full');
+  const [line, setLine] = useState({ width: 0, tight: false });
+  /** The page and the width at which the title would be cut beside the choices: they have a line of their own there. */
+  const [crowded, setCrowded] = useState('');
+  const here = `${page} ${line.width}`;
+  useLayoutEffect(() => {
+    if (name?.current && name.current.scrollWidth > name.current.clientWidth) setCrowded(here);
+  });
+  const isBelow = (line.tight && choices.length > 1) || (choices.length > 0 && crowded === here);
+  const head = (
+    <div className="pubstats-tools">
+      {!isBelow && choices.map((one) => choose(one, phone ? PHONE_WIDE : WIDE[one]))}
+      {choose('period', 88)}
+    </div>
+  );
+  const below = (
+    <>
+      {phone && days}
+      {isBelow && (
+        <div className="pubstats-tools" data-line="">
+          {choices.map((one) => choose(one))}
+        </div>
+      )}
+    </>
+  );
   const room = (
-    <StatsRoom phone={phone} edges={edges} onSize={setSize}>
+    <StatsRoom phone={phone} edges={edges} onSize={setLine}>
       <LoadingContext.Provider value={loading}>
-        <StatsScroller key={`${page} ${about} ${agent} ${models} ${lang} ${loading}`}>
+        <StatsScroller key={`${page} ${of} ${agent} ${models} ${lang} ${loading}`}>
           <div
             className="pubstats-body"
             data-loading={loading ? '' : undefined}
@@ -504,5 +492,6 @@ export function useStatsContent({
       </LoadingContext.Provider>
     </StatsRoom>
   );
-  return { page, goTo, title, hint, isEmpty, choices, choose, size, room };
+  /** `head`: the choices on the title's line; `below`: what has a line of its own under it. */
+  return { page, goTo, title, hint, since: figures.since, head, below, room };
 }

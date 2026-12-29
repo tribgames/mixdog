@@ -207,6 +207,7 @@ export function Empty({ text, action, onAction }: { text: string; action?: strin
     </div>
   );
 }
+export const NoFigures = () => <Empty text={t('Collecting data')} />;
 
 // ── the page that scrolls, and the lists in it ──
 

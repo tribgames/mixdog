@@ -108,6 +108,7 @@ export const valueRows = (count, period = 7) =>
       provider,
       tier,
       usd: 20,
+      worth: 20 * (factor - index),
       factor: factor - index,
       ...(period > 1 && { move: 0, course: days(period, factor - index) }),
     }))

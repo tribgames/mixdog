@@ -2,21 +2,27 @@ import { type CSSProperties, type KeyboardEvent, useState } from 'react';
 
 import { t } from '../i18n';
 import { cut } from './stats-charts';
-import { type EffortRow, effortsOf, statsInk, statsModelName, type SweetRow, sweetsOf } from './stats-figures';
-import { byPercent, duration, onOneLine, perLines, points, tokens, whole } from './stats-format';
+import {
+  type EffortFact,
+  type EffortRow,
+  effortsOf,
+  statsInk,
+  statsModelName,
+  type SweetRow,
+  sweetsOf,
+} from './stats-figures';
+import { byPercent, duration, limitPercent, onOneLine, points, tokens, whole } from './stats-format';
 import { nothing, type StatsView } from './stats-pages';
 import { inked, ModelMark, modelEffort, told, useStatsLayout, Word } from './stats-parts';
-
-type EffortFact = Exclude<keyof EffortRow, 'effort'>;
 
 const facts = (): ReadonlyArray<{ key: EffortFact; name: string; tip: string; say(value: number): string }> => [
   {
     key: 'kept',
     name: onOneLine(t('Code kept')),
-    tip: t('Lines still in git 24 hours after they were written'),
+    tip: t('Lines still there 24 hours after they were written'),
     say: whole,
   },
-  { key: 'limit', name: t('Statistics: Limit'), tip: t('Per 100 kept lines'), say: perLines },
+  { key: 'limit', name: t('Statistics: Limit'), tip: t('Per 100 kept lines'), say: limitPercent },
   { key: 'ms', name: t('Statistics: Time'), tip: t('Per 100 kept lines'), say: duration },
   { key: 'tokens', name: t('Tokens'), tip: t('Per 100 kept lines'), say: tokens },
 ];
@@ -33,7 +39,8 @@ const range = ({ efforts }: SweetRow) => {
   return { low: Math.min(...kept), top: Math.max(...kept) };
 };
 
-/** A model's efforts as the points of a line, each at the place it has in every row; the one that is worth it is full. */
+/** A model's efforts as the points of a line, each at the place it has in every row; the one that is worth it is full. The
+ *  figures are those of the one its name says: that one, or the one that keeps the most, until another is pressed. */
 function SweetLine({
   row,
   marks,
@@ -68,15 +75,9 @@ function SweetLine({
           <b>
             <Word>{statsModelName(row.model)}</Word>
           </b>
-          {spot ? (
-            <span>
-              <Word>{modelEffort(now.effort)}</Word>
-            </span>
-          ) : (
-            <small>
-              <Word>{row.sweet === null ? t('About equal') : t('Collecting data')}</Word>
-            </small>
-          )}
+          <span>
+            <Word>{modelEffort(now.effort)}</Word>
+          </span>
         </span>
       </div>
       <div
@@ -136,7 +137,7 @@ export function SweetPage({ view }: { view: StatsView }) {
   const { figures, filter } = view;
   const { tight } = useStatsLayout();
   const rows = sweetsOf(figures, filter);
-  if (!rows.length) return nothing(view);
+  if (!rows.length) return nothing(sweetsOf(figures).length > 0);
   const marks = effortsOf(figures);
   const high = tight ? 68 : 84;
   // A point of kept code is as high in every row, whichever models are chosen.

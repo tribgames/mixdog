@@ -178,10 +178,10 @@ i18next.addResourceBundle('en', 'translation', {
   // A message's menu quotes the whole of it: a verb, apart from the noun "Quote" (a passage, an editor's block).
   'Action: Quote': 'Quote',
   'Statistics: Plan share': 'Share',
-  'Statistics: Date': 'Date',
   'Statistics: Value': 'Value',
   'Statistics: Value over time': 'Value over time',
   'Statistics: Used': 'Used',
+  'Statistics: As of {{time}}': 'as of {{time}}',
   'Statistics: Limit': 'Limit',
   'Statistics: Rising': 'Rising',
   'Statistics: New': 'NEW',

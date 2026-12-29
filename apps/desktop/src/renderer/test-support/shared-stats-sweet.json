@@ -1,0 +1,101 @@
+{
+  "about": "What the sweet spot of the server and of the pages are both tested by. span: the efforts of a model on some days (null: a day without the model), the figures these come to, each the median of the days that have it, and the choice. choices: the choice from figures as shown. A sweet of null here stands for none, which the published files leave out.",
+  "span": {
+    "days": [
+      [
+        { "effort": "low", "kept": 78, "limit": 0.4, "ms": 240000, "tokens": 50000 },
+        { "effort": "medium", "kept": 86, "limit": 0.7, "ms": 400000, "tokens": 80000 },
+        { "effort": "high", "kept": 88, "limit": 0.76, "ms": 380000, "tokens": 90000 }
+      ],
+      [
+        { "effort": "low", "kept": 80, "limit": 0.5, "ms": 260000, "tokens": 52000 },
+        { "effort": "medium", "kept": 84, "limit": 0.8, "ms": 420000, "tokens": 84000 },
+        { "effort": "high", "kept": 87, "ms": 350000, "tokens": 95000 }
+      ],
+      null,
+      [
+        { "effort": "medium", "kept": 88, "limit": 0.6, "ms": 300000, "tokens": 70000 },
+        { "effort": "high", "kept": 90, "limit": 0.72, "ms": 340000, "tokens": 99000 }
+      ]
+    ],
+    "efforts": [
+      { "effort": "low", "kept": 79, "limit": 0.45, "ms": 250000, "tokens": 51000 },
+      { "effort": "medium", "kept": 86, "limit": 0.7, "ms": 400000, "tokens": 80000 },
+      { "effort": "high", "kept": 88, "limit": 0.74, "ms": 350000, "tokens": 95000 }
+    ],
+    "sweet": "low"
+  },
+  "choices": [
+    {
+      "of": "ten points below the best still count",
+      "efforts": [
+        { "effort": "low", "kept": 76, "limit": 0.3, "ms": 100 },
+        { "effort": "high", "kept": 86, "limit": 0.7, "ms": 300 }
+      ],
+      "sweet": "low"
+    },
+    {
+      "of": "eleven do not",
+      "efforts": [
+        { "effort": "low", "kept": 75, "limit": 0.3, "ms": 100 },
+        { "effort": "high", "kept": 86, "limit": 0.7, "ms": 300 }
+      ],
+      "sweet": "high"
+    },
+    {
+      "of": "ten percent more of the limit, but quicker",
+      "efforts": [
+        { "effort": "low", "kept": 86, "limit": 0.7, "ms": 300 },
+        { "effort": "medium", "kept": 86, "limit": 0.77, "ms": 200 }
+      ],
+      "sweet": "medium"
+    },
+    {
+      "of": "eleven percent more",
+      "efforts": [
+        { "effort": "low", "kept": 86, "limit": 0.7, "ms": 300 },
+        { "effort": "medium", "kept": 86, "limit": 0.78, "ms": 200 }
+      ],
+      "sweet": "low"
+    },
+    {
+      "of": "far more of the limit, however quick",
+      "efforts": [
+        { "effort": "low", "kept": 80, "limit": 1, "ms": 200000 },
+        { "effort": "medium", "kept": 88, "limit": 0.5, "ms": 300000 }
+      ],
+      "sweet": "medium"
+    },
+    {
+      "of": "as quick: the lower effort",
+      "efforts": [
+        { "effort": "low", "kept": 86, "limit": 0.77, "ms": 300 },
+        { "effort": "medium", "kept": 86, "limit": 0.7, "ms": 300 }
+      ],
+      "sweet": "low"
+    },
+    {
+      "of": "a time that is not known is the longest",
+      "efforts": [
+        { "effort": "low", "kept": 86, "limit": 0.7 },
+        { "effort": "medium", "kept": 86, "limit": 0.72, "ms": 900 }
+      ],
+      "sweet": "medium"
+    },
+    {
+      "of": "a limit that is not known is not chosen",
+      "efforts": [{ "effort": "low", "kept": 86, "ms": 10 }, { "effort": "high", "kept": 86, "limit": 0.7, "ms": 300 }],
+      "sweet": "high"
+    },
+    {
+      "of": "no limit is known of the good ones",
+      "efforts": [{ "effort": "low", "kept": 60, "limit": 0.1, "ms": 10 }, { "effort": "high", "kept": 86, "ms": 300 }],
+      "sweet": null
+    },
+    {
+      "of": "one effort is no choice",
+      "efforts": [{ "effort": "high", "kept": 86, "limit": 0.7, "ms": 300 }],
+      "sweet": null
+    }
+  ]
+}

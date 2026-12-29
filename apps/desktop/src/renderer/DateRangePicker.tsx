@@ -101,13 +101,22 @@ function DayClock({
 
 export function DateRangePicker({
   value,
+  minDay = '',
   maxDay,
+  mostDays,
+  timed = true,
   disabled = false,
   onChange,
 }: {
   value: DayRange;
+  /** First selectable date, if there is one: earlier days show as later ones do. */
+  minDay?: string;
   /** Last selectable date. Later days still show, greyed and unpickable. */
   maxDay: string;
+  /** The longest range: once one end is picked, days farther from it are unpickable. */
+  mostDays?: number;
+  /** A clock for each end, for ranges that need not be whole days. */
+  timed?: boolean;
   disabled?: boolean;
   onChange: (next: DayRange) => void;
 }) {
@@ -133,8 +142,11 @@ export function DateRangePicker({
   const from = preview ? preview[0] : value.startDay;
   const to = preview ? preview[1] : value.endDay;
 
+  const reach = anchor && mostDays ? [addDays(anchor, 1 - mostDays), addDays(anchor, mostDays - 1)] : null;
+  const isOut = (day: string) => day < minDay || day > maxDay || Boolean(reach && (day < reach[0] || day > reach[1]));
+
   const pick = (day: string) => {
-    if (day > maxDay) return;
+    if (isOut(day)) return;
     if (!anchor) {
       setAnchor(day);
       setHover(day);
@@ -152,6 +164,7 @@ export function DateRangePicker({
     if (!day || !step) return;
     event.preventDefault();
     const next = addDays(day, step);
+    if (isOut(next)) return;
     setMonth(monthOf(next));
     queueMicrotask(() => grid.current?.querySelector<HTMLButtonElement>(`[data-day="${next}"]`)?.focus());
   };
@@ -164,7 +177,7 @@ export function DateRangePicker({
           className="mx-daterange-step"
           aria-label={t('Previous month')}
           title={t('Previous month')}
-          disabled={disabled}
+          disabled={disabled || month <= minDay}
           onClick={() => setMonth(shiftMonth(month, -1))}
         >
           <ChevronLeft aria-hidden="true" />
@@ -206,7 +219,7 @@ export function DateRangePicker({
               data-range={rangeEdge(day, from, to, selected)}
               aria-label={dayFormat.format(parseDay(day))}
               aria-pressed={selected}
-              disabled={disabled || day > maxDay}
+              disabled={disabled || isOut(day)}
               tabIndex={day === from ? 0 : -1}
               onMouseEnter={() => anchor && setHover(day)}
               onFocus={() => anchor && setHover(day)}
@@ -217,8 +230,8 @@ export function DateRangePicker({
           );
         })}
       </div>
-      <DayClock edge="startTime" range={value} disabled={disabled} onChange={onChange} />
-      <DayClock edge="endTime" range={value} disabled={disabled} onChange={onChange} />
+      {timed && <DayClock edge="startTime" range={value} disabled={disabled} onChange={onChange} />}
+      {timed && <DayClock edge="endTime" range={value} disabled={disabled} onChange={onChange} />}
     </div>
   );
 }

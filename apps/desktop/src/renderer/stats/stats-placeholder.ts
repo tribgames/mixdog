@@ -1,6 +1,6 @@
 // What stands under the bars while the figures load: nobody reads it, it gives the page its places and the bars their
 // lengths.
-import { readStatsFigures, type StatsFigures } from './stats-figures';
+import { readStatsFigures, type StatsFigures, type StatsPeriod } from './stats-figures';
 
 const MODELS = [
   ['anthropic', 'claude-opus-5', 'high'],
@@ -23,35 +23,36 @@ const ADDONS = {
   connectors: ['gmail', 'notion', 'google-calendar', 'google-drive', 'jira', 'linear', 'supabase', 'vercel', 'sentry'],
 };
 
-const month = (value: number) => Array.from({ length: 30 }, () => value);
-
-function placeholder(): StatsFigures | null {
+function placeholder(days: StatsPeriod): StatsFigures | null {
+  const level = (value: number) => Array.from({ length: days }, () => value);
   const rows = Array.from({ length: 14 }, (_, index) => {
     const [maker, name, effort] = MODELS[index % MODELS.length] ?? MODELS[0];
     const model = index < MODELS.length ? name : `${name}-${index}`;
     const share = 24 / (index + 1);
-    return { maker, model, effort, share, rank: index + 1, move: 0, course: month(share) };
+    return { maker, model, effort, share, rank: index + 1, move: 0, gain: index ? 0 : 3.3, course: level(share) };
   });
   const speed = { kept: 88.8, taskTokens: 188_000, taskLimit: 2.2, taskMs: 380_000, tokS: 88 };
-  const speeds = rows.map(({ maker, model, effort }) => ({ maker, model, ...speed, efforts: [{ effort, ...speed }] }));
+  const speeds = rows.map(({ maker, model, effort }) => ({
+    ...{ maker, model, ...speed },
+    efforts: ['medium', effort].map((one) => ({ effort: one, ...speed })),
+  }));
   const courses = (index: number, at: number) => ({
-    kept: month(88 - index * 3 + at * 4),
-    taskMs: month(380_000 - index * 36_000 - at * 20_000),
-    tokS: month(84 - index * 8 + at * 4),
+    kept: level(88 - index * 3 + at * 4),
+    taskMs: level(380_000 - index * 36_000 - at * 20_000),
+    tokS: level(84 - index * 8 + at * 4),
   });
   const addons = (ids: readonly string[]) =>
     ids.map((id, index) => ({ id, on: 88 - index * 8, used: 66 - index * 6, rank: index + 1, move: 0 }));
-  return readStatsFigures({
+  const figures = {
     kind: 'mixdog-stats',
     v: 1,
-    period: 30,
+    period: days,
     to: '2026-01-31',
     share: {
       ...Object.fromEntries(AGENTS.map((id) => [id, rows.slice(0, 3).map((row) => ({ ...row, share: 33 }))])),
       all: rows,
       lead: rows,
     },
-    rising: { model: MODELS[0][1], gain: 3.3 },
     speed: Object.fromEntries(['all', ...AGENTS].map((id) => [id, speeds])),
     trend: rows.slice(0, 10).map(({ maker, model }, index) => ({
       maker,
@@ -84,14 +85,16 @@ function placeholder(): StatsFigures | null {
         provider,
         tier,
         usd: 20,
+        worth: 880,
         factor: share + 10 - index * 4,
-        course: month(share + 10 - index * 4),
+        course: level(share + 10 - index * 4),
       }))
     ),
-  });
+  };
+  return readStatsFigures(figures, days);
 }
-let made: StatsFigures | null = null;
-export const placeholderFigures = () => {
-  made ??= placeholder();
-  return made;
-};
+const made = new Map<number, StatsFigures | null>();
+export function placeholderFigures(days: StatsPeriod): StatsFigures | null {
+  if (!made.has(days)) made.set(days, placeholder(days));
+  return made.get(days) ?? null;
+}

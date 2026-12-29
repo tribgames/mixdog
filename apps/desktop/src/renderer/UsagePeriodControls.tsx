@@ -23,8 +23,8 @@ export function usagePeriodOptions(): PeriodOption[] {
 /** The custom-range editor hangs off its chip as a popover, so it dismisses
  *  like one. Its clock pickers portal their open menus to document.body: a
  *  pick there is still inside the editor, and the first Escape closes only the
- *  menu. */
-function useCustomEditorDismiss(open: boolean, host: RefObject<HTMLElement | null>, close: () => void) {
+ *  menu. Its own Escape is not the one of the dialog around it. */
+export function useCustomEditorDismiss(open: boolean, host: RefObject<HTMLElement | null>, close: () => void) {
   useEffect(() => {
     if (!open) return undefined;
     const openMenus = () =>
@@ -41,7 +41,9 @@ function useCustomEditorDismiss(open: boolean, host: RefObject<HTMLElement | nul
       close();
     };
     const keydown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape' && !openMenus().length) close();
+      if (event.key !== 'Escape' || openMenus().length) return;
+      event.preventDefault();
+      close();
     };
     document.addEventListener('pointerdown', dismiss, true);
     document.addEventListener('keydown', keydown, true);

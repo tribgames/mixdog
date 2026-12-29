@@ -33,15 +33,17 @@ export function publishedFigures(onWanted: () => void) {
     if (answer.status === 404) put(span, 'few');
     else if (answer.status !== 304) {
       if (!answer.ok) throw new Error(String(answer.status));
-      put(span, readStatsFigures(JSON.parse((await answer.json()).signed)) ?? 'few');
+      put(span, readStatsFigures(JSON.parse((await answer.json()).signed), span) ?? 'few');
     }
     const next = answer.headers.get('ETag');
     if (next) tags.set(span, next);
     else tags.delete(span);
     answered.set(span, Date.now());
   }
-  /** Null once it is answered. What is in sight stays there while the server is out of reach: then, since when it is so. */
+  /** Null once it is answered. What is in sight stays there while the server is out of reach: then, since when it is so. A
+   *  day that is over is asked for once. */
   const look = (span: StatsSpan) => {
+    if (typeof span === 'string' && answered.has(span)) return null;
     const under = asking.get(span);
     if (under) return under;
     const look = read(span)
@@ -82,7 +84,10 @@ export const usePublishedFigures: UseFigures = (_api, spans) => {
   const known = useSyncExternalStore(published.subscribe, published.known);
   const names = spans.join();
   useEffect(() => {
-    published.want(names.split(',').map((name) => STATS_PERIODS.find((days) => String(days) === name) ?? name));
+    published.want(
+      names.split(',').map((name) => ([1, ...STATS_PERIODS] as const).find((one) => `${one}` === name) ?? name)
+    );
   }, [published, names]);
-  return { of: (span) => known[span], again: published.again };
+  // The page around says itself since when the server is out of reach (`ask`).
+  return { of: (span) => known[span], since: null, again: published.again };
 };

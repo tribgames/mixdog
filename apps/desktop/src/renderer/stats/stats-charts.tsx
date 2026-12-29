@@ -1,6 +1,6 @@
 import { ProviderIcon } from '../provider-display';
 import { type PlanGroup, planName, subscriptionOf } from './stats-figures';
-import { usedPercent } from './stats-format';
+import { sharePercent } from './stats-format';
 import { inked, useStatsLayout, Word } from './stats-parts';
 
 export const cut = (value: number) => Math.round(value * 10) / 10;
@@ -184,7 +184,7 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
                 </span>
               </span>
               <b>
-                <Word>{usedPercent(share)}</Word>
+                <Word>{sharePercent(share)}</Word>
               </b>
             </li>
           );
@@ -198,7 +198,7 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
                 <Word>{planName(tier)}</Word>
               </span>
               <b>
-                <Word>{usedPercent(share)}</Word>
+                <Word>{sharePercent(share)}</Word>
               </b>
             </li>
           ))

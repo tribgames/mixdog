@@ -4,19 +4,19 @@ import { type CSSProperties, type ReactNode, useContext, useLayoutEffect, useRef
 import { t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
 import { cut } from './stats-charts';
-import { CurveChart, dated, PointCard, type PointedRow, spanOf, stepOf } from './stats-curves';
+import { CurveChart, PointCard, type PointedRow, spanOf, stepOf } from './stats-curves';
 import {
   figureOn,
-  latelyOf,
+  planCurve,
   planName,
   type PlanValue,
   type StatsFigures,
   subscriptionOf,
   valuesOf,
 } from './stats-figures';
-import { dollars, times } from './stats-format';
-import { collecting } from './stats-pages';
-import { Big, inked, ScrollerContext, useStatsLayout, Word } from './stats-parts';
+import { dollars, spanName, times } from './stats-format';
+import type { StatsView } from './stats-pages';
+import { Big, inked, NoFigures, ScrollerContext, useStatsLayout, Word } from './stats-parts';
 
 const WEEKS_A_MONTH = 4.35;
 /** An amount with the words its language puts before or after it. */
@@ -25,17 +25,17 @@ function per(words: (amount: string) => string, usd: number) {
   return { before: before.trim(), figure: dollars(usd), after: after.trim() };
 }
 
-/** A plan with its factor, and what its full limit is worth in a week and in a month. */
-export function worthRow({ tier, usd }: PlanValue, factor: number): PointedRow {
-  const month = Math.round(factor * usd);
+/** A plan with its factor, and what its full limit is worth in a week and in a month; `factor`: that of a day. */
+export function worthRow({ tier, usd, worth, factor: own }: PlanValue, factor = own): PointedRow {
+  const month = own ? (worth * factor) / own : worth;
   return {
     id: tier,
     name: planName(tier),
     note: dollars(usd),
     says: [
       times(factor),
-      per((amount) => t('{{amount}} a week', { amount }), Number((month / WEEKS_A_MONTH).toPrecision(2))),
-      per((amount) => t('{{amount}} a month', { amount }), month),
+      per((amount) => t('{{amount}} a week', { amount }), Math.round(month / WEEKS_A_MONTH)),
+      per((amount) => t('{{amount}} a month', { amount }), Math.round(month)),
     ],
   };
 }
@@ -60,7 +60,7 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
   const page = useRef<HTMLDivElement>(null);
   const [door, setDoor] = useState<HTMLElement | null>(null);
   const all = valuesOf(figures);
-  if (!all.length) return collecting();
+  if (!all.length) return <NoFigures />;
   const mostAcross = small ? 2 : tight ? 3 : 5;
   const stacked = tight || all.length > mostAcross;
   const across = stacked ? mostAcross : Math.max(all.length, LEAST_ACROSS);
@@ -183,8 +183,8 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
         })}
         {pointed && (
           <PointCard
-            title={dated(figures, 0)}
-            rows={pointed.plans.map((plan) => worthRow(plan, plan.factor))}
+            title={spanName(figures)}
+            rows={pointed.plans.map((plan) => worthRow(plan))}
             front={door?.dataset.tier ?? pointed.plans[0]?.tier}
             place={place}
           />
@@ -201,13 +201,10 @@ interface Probe {
 
 /** 효율 추이: a chart per provider. */
 export function ValueTrendPage({
-  figures,
-  days,
+  view: { figures },
   opened,
 }: {
-  figures: StatsFigures;
-  /** How far back the curves begin. */
-  days: number;
+  view: StatsView;
   /** Pressed among the columns: the page stands at that provider, with the plan in front. */
   opened: OpenedValue | null;
 }) {
@@ -228,15 +225,17 @@ export function ValueTrendPage({
     box.scrollTop += field.getBoundingClientRect().top - box.getBoundingClientRect().top;
     field.querySelector<HTMLElement>('[data-front] button')?.focus({ preventScroll: true });
   }, []);
-  const all = valuesOf(figures).map((one) => ({ ...one, plans: one.plans.map((plan) => latelyOf(plan, days)) }));
-  if (!all.length) return collecting();
+  const all = valuesOf(figures).map(({ provider, plans }) => ({
+    provider,
+    plans: plans.map((plan) => ({ ...plan, ...planCurve(plan) })),
+  }));
+  if (!all.length) return <NoFigures />;
   const span = spanOf(all.flatMap(({ plans }) => plans.map(({ days }) => days)));
   return (
     <div ref={page} className="pubstats-page pubstats-trend">
       {all.map(({ provider, plans }) => {
         const { name, icon, ink } = subscriptionOf(provider);
-        // The last day of a plan may lie before the days in sight.
-        const drawn = plans.flatMap(({ factor, days: line }) => [factor, ...line.map(({ value }) => value)]);
+        const drawn = plans.flatMap(({ factor, days }) => [factor, ...days.map(({ value }) => value)]);
         const top = Math.max(...drawn) * 1.12 || 1;
         return (
           <section key={provider} className="pubstats-frame" data-provider={provider} style={inked(ink)}>
@@ -254,11 +253,10 @@ export function ValueTrendPage({
                 name: planName(plan.tier),
                 note: dollars(plan.usd),
                 days: plan.days,
-                end: plan.factor,
                 said: times(plan.factor),
                 changes: plan.changes.map(({ ago, factor }, index) => ({
                   ago,
-                  from: plan.changes[index - 1]?.factor ?? plan.was,
+                  from: plan.changes[index - 1]?.factor ?? plan.was ?? factor,
                   to: factor,
                 })),
               }))}

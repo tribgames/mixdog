@@ -1,38 +1,47 @@
 // How the statistics write their figures: by the app's own formats, in its language.
-import { t } from '../i18n';
+import type { DayRange } from '../DateRangePicker';
+import { t, uiFormatLocale } from '../i18n';
 import { formatTurnDuration } from '../text-format';
 import { uiCurrency, uiNumber, uiTimeUnit } from '../ui-format';
 import { usageCompact } from '../usage-format';
+import { dayStart, type StatsFigures } from './stats-figures';
+
+/** A period up to today, as the app's usage page calls it. */
+export const periodName = (days: number) => (days === 30 ? t('Last 30 days') : t('Last 7 days'));
+/** Days somebody chose; the year where it is another than now. */
+export function rangeName({ startDay, endDay }: DayRange): string {
+  const isPast = new Date(dayStart(endDay)).getUTCFullYear() !== new Date().getUTCFullYear();
+  return new Intl.DateTimeFormat(uiFormatLocale(), {
+    ...(isPast && { year: 'numeric' }),
+    ...{ month: 'short', day: 'numeric', timeZone: 'UTC' },
+  }).formatRange(dayStart(startDay), dayStart(endDay));
+}
+/** The days figures are of. */
+export const spanName = ({ period, from, to }: StatsFigures) =>
+  from ? rangeName({ startDay: from, endDay: to }) : periodName(period);
 
 const rounded = (value: number, digits: number) => Number(value.toFixed(digits));
 
-/** A share, to the tenth; to the hundredth where that would be nothing. */
-export function percent(value: number): string {
-  const short = value === 0 || value >= 99.95;
-  return `${uiNumber(value, short ? 0 : value < 0.095 ? 2 : 1)}%`;
-}
-
-/** The share of something that was used, which the server tells to the tenth. */
-export const usedPercent = (value: number) => (value > 0 ? percent(value) : `<${uiNumber(0.1, 1)}%`);
-/** The same to the whole per cent. */
-export const usedWhole = (value: number) => (value > 0 ? whole(value) : `<${uiNumber(1)}%`);
+/** A share of requests or subscriptions, which the server tells to the tenth. */
+export const sharePercent = (value: number) =>
+  value < 0.05 ? `<${uiNumber(0.1, 1)}%` : `${uiNumber(value, value >= 99.95 ? 0 : 1)}%`;
 
 /** A name on one line: between Japanese or Chinese letters a space is only where a folded head breaks. */
 export const onOneLine = (name: string) =>
   name.replace(/([\p{sc=Han}\p{sc=Hira}\p{sc=Kana}]) (?=[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}])/gu, '$1');
 
-/** Published as whole per cents. */
+/** Code that is kept, and people: published as whole per cents. */
 export const whole = (value: number) => `${uiNumber(rounded(value, 1))}%`;
 
-/** Of a weekly limit, what a task takes. */
-export const perTask = (value: number) => `${value < 1 ? uiNumber(Number(value.toPrecision(2))) : uiNumber(value, 1)}%`;
-/** Of a weekly limit, what a hundred kept lines take. */
-export const perLines = (value: number) =>
-  `${value < 1 ? uiNumber(value, 2) : uiNumber(Number(value.toPrecision(3)))}%`;
+/** Of a weekly limit, what a task or a hundred kept lines take. */
+export const limitPercent = (value: number) =>
+  `${value < 1 ? uiNumber(Number(value.toPrecision(2))) : uiNumber(value, 1)}%`;
 
 export const tokens = (value: number) => usageCompact(value);
 export const perSecond = (value: number) => uiNumber(Math.round(value));
-export const duration = (ms: number) => formatTurnDuration(ms) || uiTimeUnit(rounded(ms / 1000, 1), 'second');
+/** Where it takes two lines, a number stays with its unit. */
+export const duration = (ms: number) =>
+  (formatTurnDuration(ms) || uiTimeUnit(rounded(ms / 1000, 1), 'second')).replace(/(\d) /g, '$1\u00a0');
 export const times = (factor: number) => t('{{factor}}×', { factor: uiNumber(rounded(factor, 1)) });
 export const dollars = (usd: number) => uiCurrency(usd, Number.isInteger(usd) ? 0 : 2);
 

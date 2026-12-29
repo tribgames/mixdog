@@ -4,6 +4,10 @@
 .pubstats-tools:not([data-line]) {
   margin: 0;
 }
+/* On a phone the menu stands beside it. */
+html[data-mixdog-mobile-tabs] .pubstats-period :is(.mx-daterange-weekdays, .mx-daterange-grid) {
+  grid-template-columns: repeat(7, min(44px, calc((100vw - 104px) / 7)));
+}
 [data-fill] .pubstats-tools[data-line] {
   margin-top: 0;
   /* The title's bar lies over the line around a choice. */
@@ -47,24 +51,6 @@ html[data-mixdog-mobile-tabs] .pubstats-empty > .mx-button.is-set {
   display: none;
 }
 
-/* No row has anything to press at its end. */
-.pubstats-picks li > .pubstats-act,
-.pubstats-page:not(.pubstats-speed) > .pubstats-addons :is(.pubstats-list-head, .pubstats-row) > :last-child {
-  display: none;
-}
-.pubstats-room .pubstats-picks li {
-  grid-template-columns: 24px 40px minmax(0, 1fr) 72px;
-}
-.pubstats-page:not(.pubstats-speed) > .pubstats-addons :is(.pubstats-list-head, .pubstats-row) {
-  grid-template-columns: 64px 172px minmax(0, 1fr) 72px 88px;
-}
-[data-tight] .pubstats-page:not(.pubstats-speed) > .pubstats-addons :is(.pubstats-list-head, .pubstats-row) {
-  grid-template-columns: 56px minmax(0, 1fr) 72px 80px;
-}
-[data-phone] .pubstats-page:not(.pubstats-speed) > .pubstats-addons :is(.pubstats-list-head, .pubstats-row) {
-  grid-template-columns: minmax(0, 1fr) 64px 72px;
-}
-
 /* ── a phone with the menu beside the page: a name takes two lines, or has one of its own over its figures ── */
 .pubstats-window:has([data-small]) .pubstats-tools[data-line] {
   gap: 6px;
@@ -97,9 +83,6 @@ html[data-mixdog-mobile-tabs] .pubstats-empty > .mx-button.is-set {
 }
 .pubstats-room[data-small] .pubstats-picks li {
   grid-template-columns: 20px 36px minmax(0, 1fr) 48px;
-}
-[data-small] .pubstats-page:not(.pubstats-speed) > .pubstats-addons :is(.pubstats-list-head, .pubstats-row) {
-  grid-template-columns: minmax(0, 1fr) 50px 54px;
 }
 
 /* performance: a name, and under it its figures side by side */
@@ -146,9 +129,6 @@ html[data-mixdog-mobile-tabs] .pubstats-empty > .mx-button.is-set {
   line-height: 24px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-[data-small] .pubstats-speed > :not(.pubstats-addons) .pubstats-name > small {
-  flex: none;
 }
 [data-small] .pubstats-speed > :not(.pubstats-addons) .pubstats-row > .pubstats-end {
   grid-area: 2 / 2;

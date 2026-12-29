@@ -6,6 +6,7 @@ import { t } from '../i18n';
 import { cut } from './stats-charts';
 import { curved, dated, penned, runsOf } from './stats-curves';
 import { type CurveDay, type EffortLine, figureOn, type StatsFigures } from './stats-figures';
+import { spanName } from './stats-format';
 import { inked, ModelMark, modelEffort, useStatsLayout, Word } from './stats-parts';
 
 /** As many models as there are colours for (stats.css). */
@@ -16,11 +17,14 @@ interface TrendModel {
   name: string;
   maker: string;
   ink: string;
-  /** Its place among all models on the last day; none without a figure of that day, or where it stands alone. */
-  rank?: number;
   /** The best first, one at the least. */
   lines: readonly EffortLine[];
+  /** The effort that is in front to begin with, if not the best. */
+  front?: string;
 }
+
+/** A model that is told of single days alone has its figure, and no chart. */
+const isDrawn = ({ lines }: Pick<TrendModel, 'lines'>) => lines.some(({ days }) => days.length);
 
 /** What the height of the charts stands for: `least` at the least, so that chance is no leap, and nothing over `most`. */
 export interface TrendScale {
@@ -61,8 +65,7 @@ interface Look {
   change(now: number, was: number): string;
 }
 
-const lastOf = ({ days }: EffortLine) => days.at(-1);
-const effortName = ({ effort }: EffortLine) => (effort ? modelEffort(effort) : t('All'));
+const effortName = ({ effort }: EffortLine) => (effort ? modelEffort(effort) : '');
 
 /** Where the names stand: beside the lines' ends as far as they leave each other room. `ys`: the ends, from the top. */
 function placed(ys: readonly number[], high: number, wanted: number): number[] {
@@ -74,57 +77,49 @@ function placed(ys: readonly number[], high: number, wanted: number): number[] {
 }
 
 function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
-  const { id, name, maker, ink, rank, lines } = model;
+  const { id, name, maker, ink, lines } = model;
   const { figures, wide, high, names, step, from, to, say, change } = look;
   const under = useId();
   /** The day one points at, of the line in front. */
   const [day, setDay] = useState<CurveDay | null>(null);
-  const [picked, setPicked] = useState<string>();
-  const front = lines.find(({ effort }) => effort !== undefined && effort === picked) ?? lines[0];
-  const [was, last] = [front?.days[0], front && lastOf(front)];
-  if (!front || !was || !last) return null;
+  const [picked, setPicked] = useState(model.front);
+  const front = lines.find(({ effort }) => effort === picked) ?? lines[0];
+  if (!front) return null;
+  const [was] = front.days;
+  const drawn = isDrawn(model);
   const many = lines.length > 1;
   const chart = many ? wide - names - LEADER : wide;
-  const [first, end] = [
-    Math.max(...lines.map(({ days }) => days[0]?.ago ?? 0)),
-    Math.min(...lines.map((line) => lastOf(line)?.ago ?? 0)),
-  ];
-  const span = Math.max(1, first - end);
-  const x = (ago: number) => cut(1 + (1 - (ago - end) / span) * (chart - 6));
+  const first = Math.max(1, ...lines.map(({ days }) => days[0]?.ago ?? 0));
+  const x = (ago: number) => cut(1 + (1 - ago / first) * (chart - 6));
   const y = (value: number) => cut(high - 5 - ((value - from) / (to - from)) * (high - 11));
   const way = (run: readonly CurveDay[]) => curved(run.map(({ ago, value }) => [x(ago), y(value)] as const));
-  const spot = day ?? last;
+  const shown = day?.value ?? front.value;
   const point = (event: PointerEvent<HTMLElement>) => {
     const at = event.clientX - event.currentTarget.getBoundingClientRect().left;
-    const ago = end + span * (1 - (at - 1) / (chart - 6));
-    setDay(front.days.reduce((best, one) => (Math.abs(one.ago - ago) < Math.abs(best.ago - ago) ? one : best)));
+    const ago = first * (1 - (at - 1) / (chart - 6));
+    setDay([...front.days].sort((a, b) => Math.abs(a.ago - ago) - Math.abs(b.ago - ago))[0] ?? null);
   };
   const toneOf = (line: EffortLine): CSSProperties | undefined => {
     const tone = line === front ? 100 : TONES[Math.min(Math.max(1, lines.indexOf(line)), TONES.length - 1)];
     return tone === 100 ? undefined : inked(`color-mix(in srgb, ${ink} ${tone}%, var(--mx-popup-bg))`);
   };
-  const ends = lines
-    .flatMap((line) => {
-      const till = lastOf(line);
-      return till ? [{ line, x: x(till.ago), y: y(till.value) }] : [];
-    })
-    .sort((a, b) => a.y - b.y);
+  const ends = lines.map((line) => ({ line, y: y(line.days.at(-1)?.value ?? line.value) })).sort((a, b) => a.y - b.y);
   const places = placed(
     ends.map((one) => one.y),
     high,
     step
   );
-  const effort = front.effort || many ? effortName(front) : '';
-  const moved = say(spot.value) === say(was.value) ? '' : change(spot.value, was.value);
+  const effort = effortName(front);
+  // A day is told against the first one, the figure of all days against none of them.
+  const moved = day && was && say(day.value) !== say(was.value) ? change(day.value, was.value) : '';
   return (
     // biome-ignore lint/a11y/useSemanticElements: a drawing with its days under the arrow keys
     <section
       className="pubstats-frame"
       style={inked(ink)}
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: the arrows go through its days
-      tabIndex={0}
+      tabIndex={drawn ? 0 : undefined}
       role="group"
-      aria-label={`${[name, effort, say(spot.value)].filter(Boolean).join(' ')}, ${dated(figures, spot.ago)}`}
+      aria-label={`${[name, effort, say(shown)].filter(Boolean).join(' ')}, ${day ? dated(figures, day.ago) : spanName(figures)}`}
       onPointerLeave={(event) => {
         if (event.pointerType !== 'touch') setDay(null);
       }}
@@ -134,7 +129,8 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
       onKeyDown={(event) => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
         event.preventDefault();
-        setDay(front.days[front.days.indexOf(spot) + (event.key === 'ArrowLeft' ? -1 : 1)] ?? spot);
+        const at = day ? front.days.indexOf(day) : front.days.length;
+        setDay(front.days[at + (event.key === 'ArrowLeft' ? -1 : 1)] ?? day);
       }}
     >
       <h3>
@@ -142,15 +138,13 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
         <span>
           <Word>{name}</Word>
         </span>
-        {rank !== undefined && (
-          <small>
-            <Word>{t('Statistics: No. {{rank}}', { rank })}</Word>
-          </small>
-        )}
+        <small>
+          <Word>{t('Statistics: No. {{rank}}', { rank: front.rank })}</Word>
+        </small>
       </h3>
       <p>
         <strong>
-          <Word>{say(spot.value)}</Word>
+          <Word>{say(shown)}</Word>
         </strong>
         {(effort || moved) && (
           <small>
@@ -159,59 +153,66 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
         )}
       </p>
       <div className="pubstats-trend-chart" style={{ height: high }}>
-        <div style={{ width: chart }} onPointerMove={point} onPointerDown={point}>
-          <svg width={chart} height={high} aria-hidden="true">
-            <defs>
-              <linearGradient id={under} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0" stopColor="var(--ink)" stopOpacity=".18" />
-                <stop offset="1" stopColor="var(--ink)" stopOpacity="0" />
-              </linearGradient>
-            </defs>
-            {runsOf(front.days).map((run) => {
-              const [begin, close] = [run[0], run.at(-1)];
-              return (
-                begin &&
-                close &&
-                begin !== close && (
-                  <path key={begin.ago} fill={`url(#${under})`} d={`${way(run)}V${high}H${x(begin.ago)}Z`} />
-                )
-              );
-            })}
-            {day && <path className="pubstats-at" d={`M${x(day.ago)} 0V${high}`} />}
-            {many &&
-              ends.map((one, at) => (
-                <path
-                  key={one.line.effort ?? ''}
-                  className="pubstats-leader"
-                  style={toneOf(one.line)}
-                  d={`M${one.x + 7} ${one.y}H${chart}L${chart + LEADER - NAME_EDGE - 2} ${places[at]}`}
-                />
-              ))}
-            {/* The one in front over the others. */}
-            {[...lines]
-              .sort((a, b) => Number(a === front) - Number(b === front))
-              .map((line) => {
-                const runs = runsOf(line.days);
-                const over = runs.slice(1).map((run, at) => way([...(runs[at]?.slice(-1) ?? []), ...run.slice(0, 1)]));
-                const here = line.days.find(({ ago }) => ago === (day ?? lastOf(line))?.ago);
+        {drawn && (
+          <div style={{ width: chart }} onPointerMove={point} onPointerDown={point}>
+            <svg width={chart} height={high} aria-hidden="true">
+              <defs>
+                <linearGradient id={under} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stopColor="var(--ink)" stopOpacity=".18" />
+                  <stop offset="1" stopColor="var(--ink)" stopOpacity="0" />
+                </linearGradient>
+              </defs>
+              {runsOf(front.days).map((run) => {
+                const [begin, close] = [run[0], run.at(-1)];
                 return (
-                  <g key={line.effort ?? ''} data-front={line === front ? '' : undefined} style={toneOf(line)}>
-                    <path className="pubstats-line" d={runs.map(way).join('')} />
-                    {/* Over days without a figure. */}
-                    {over.length > 0 && <path className="pubstats-line" strokeDasharray="1 6" d={over.join('')} />}
-                    {runs.flatMap(([only, next]) =>
-                      only && !next ? [<circle key={only.ago} cx={x(only.ago)} cy={y(only.value)} r="3" />] : []
-                    )}
-                    {here && <circle cx={x(here.ago)} cy={y(here.value)} r={line === front ? 4.5 : 3.5} />}
-                  </g>
+                  begin &&
+                  close &&
+                  begin !== close && (
+                    <path key={begin.ago} fill={`url(#${under})`} d={`${way(run)}V${high}H${x(begin.ago)}Z`} />
+                  )
                 );
               })}
-          </svg>
-        </div>
+              {day && <path className="pubstats-at" d={`M${x(day.ago)} 0V${high}`} />}
+              {many &&
+                ends.map(
+                  (one, at) =>
+                    one.line.days.length > 0 && (
+                      <path
+                        key={one.line.effort ?? ''}
+                        className="pubstats-leader"
+                        style={toneOf(one.line)}
+                        d={`M${x(0) + 7} ${one.y}H${chart}L${chart + LEADER - NAME_EDGE - 2} ${places[at]}`}
+                      />
+                    )
+                )}
+              {/* The one in front over the others. */}
+              {[...lines]
+                .sort((a, b) => Number(a === front) - Number(b === front))
+                .map((line) => {
+                  const runs = runsOf(line.days);
+                  const over = runs
+                    .slice(1)
+                    .map((run, at) => way([...(runs[at]?.slice(-1) ?? []), ...run.slice(0, 1)]));
+                  const here = day ? line.days.find(({ ago }) => ago === day.ago) : line.days.at(-1);
+                  return (
+                    <g key={line.effort ?? ''} data-front={line === front ? '' : undefined} style={toneOf(line)}>
+                      <path className="pubstats-line" d={runs.map(way).join('')} />
+                      {/* Over days without a figure. */}
+                      {over.length > 0 && <path className="pubstats-line" strokeDasharray="1 6" d={over.join('')} />}
+                      {runs.flatMap(([only, next]) =>
+                        only && !next ? [<circle key={only.ago} cx={x(only.ago)} cy={y(only.value)} r="3" />] : []
+                      )}
+                      {here && <circle cx={x(here.ago)} cy={y(here.value)} r={line === front ? 4.5 : 3.5} />}
+                    </g>
+                  );
+                })}
+            </svg>
+          </div>
+        )}
         {many && (
           <ul style={{ width: names + 2 * NAME_EDGE }}>
             {ends.map(({ line }, at) => {
-              const value = day ? figureOn(line.days, day.ago) : lastOf(line)?.value;
+              const value = day ? figureOn(line.days, day.ago) : line.value;
               return (
                 <li key={line.effort ?? ''} style={{ top: places[at], height: Math.min(step, 24) }}>
                   <button
@@ -237,9 +238,9 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
         {day ? (
           <span style={{ '--x': `${x(day.ago)}px` } as CSSProperties}>{dated(figures, day.ago)}</span>
         ) : (
-          (first === end ? [end] : [first, end]).map((ago) => (
-            <span key={ago}>
-              <Word>{dated(figures, ago)}</Word>
+          (drawn ? [dated(figures, first), dated(figures, 0)] : [spanName(figures)]).map((words) => (
+            <span key={words}>
+              <Word>{words}</Word>
             </span>
           ))
         )}
@@ -252,7 +253,8 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
 function namesWide(models: readonly TrendModel[], say: Look['say']): number {
   const lines = models.flatMap((model) => (model.lines.length > 1 ? model.lines : []));
   const widest = (texts: readonly string[]) => Math.max(0, ...[...new Set(texts)].map((text) => penned(text, 600)));
-  return widest(lines.map(effortName)) + 8 + widest(lines.flatMap(({ days }) => days.map(({ value }) => say(value))));
+  const figures = lines.flatMap(({ value, days }) => [value, ...days.map((day) => day.value)]);
+  return widest(lines.map(effortName)) + 8 + widest(figures.map(say));
 }
 
 export function TrendCards({
@@ -270,15 +272,18 @@ export function TrendCards({
 } & Pick<Look, 'figures' | 'say' | 'change'>) {
   const { width: room, height, phone } = useStatsLayout();
   const across = phone || models.length === 1 ? 1 : 2;
+  const drawn = models.filter(isDrawn);
   const rows = Math.ceil(models.length / across);
   const wide = Math.floor((room - GAP * (across - 1)) / across) - (phone ? 24 : 32);
   const free = Math.floor((height - 32 - GAP * (rows - 1)) / rows) - AROUND;
   const high = phone ? 128 : Math.max(128, Math.min(free, 220));
-  const values = models.flatMap(({ lines }) => lines.flatMap(({ days }) => days.map(({ value }) => value)));
+  const values = drawn.flatMap(({ lines }) => lines.flatMap(({ days }) => days.map(({ value }) => value)));
+  // Of a single day the names stand by its figures.
+  const alone = models.flatMap(({ lines }) => lines.map(({ value }) => value));
   const look: Look = {
     ...{ figures, wide, high, say, change },
     ...{ names: namesWide(models, say), step: phone ? 24 : 19 },
-    ...spreadOf(values, scale),
+    ...spreadOf(values.length ? values : alone, scale),
   };
   return (
     // biome-ignore lint/a11y/useSemanticElements: the cards of one figure

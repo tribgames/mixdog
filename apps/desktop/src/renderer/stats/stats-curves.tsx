@@ -113,8 +113,7 @@ interface Curve {
   /** Its own; else the one the chart stands in. */
   ink?: string;
   days: readonly CurveDay[];
-  /** Where it ends, and in words. */
-  end: number;
+  /** Its figure, in words. */
   said: string;
   /** Where it went to another level. */
   changes?: ReadonlyArray<{ ago: number; from: number; to: number }>;
@@ -202,7 +201,7 @@ function ChartWords({
   );
 }
 
-/** An axis, a curve for each line, and over them the names with their figures. */
+/** An axis, a curve for each line, and over them the names with their figures, in the order they are given. */
 export function CurveChart({
   id,
   label,
@@ -252,14 +251,6 @@ export function CurveChart({
   const way = (run: readonly CurveDay[]) => curved(run.map(({ ago, value }) => [x(ago), y(value)] as const));
   const steps = Array.from({ length: Math.floor(top / step + 0.001) + 1 }, (_, index) => index * step);
   const ticks = daysTold(span, right - left);
-
-  // As they lie at their ends, the highest first.
-  const ends = curves
-    .map((curve) => {
-      const till = curve.days.at(-1);
-      return { curve, x: x(till?.ago ?? 0), y: y(till ? till.value : curve.end) };
-    })
-    .sort((a, b) => a.y - b.y);
 
   const changes = [...curves]
     .sort((a, b) => Number(b === front) - Number(a === front))
@@ -346,28 +337,32 @@ export function CurveChart({
   const own = ({ ink }: Curve) => (ink ? inked(ink) : undefined);
   const rows = day === null ? [] : pointed(day);
   const cross = day === null ? 0 : x(day);
+  const names = (
+    <ol className="pubstats-curve-names">
+      {curves.map((curve) => (
+        <li key={curve.id} data-front={lead(curve)} style={own(curve)}>
+          <button type="button" aria-pressed={curve === front} onClick={() => onFront(curve.id)}>
+            <i />
+            <span data-word={curve.name}>
+              <Word>{curve.name}</Word>
+            </span>
+            {curve.note && (
+              <small>
+                <Word>{curve.note}</Word>
+              </small>
+            )}
+            <b data-word={curve.said}>
+              <Word>{curve.said}</Word>
+            </b>
+          </button>
+        </li>
+      ))}
+    </ol>
+  );
+  if (!curves.some(({ days }) => days.length > 1)) return names;
   return (
     <>
-      <ol className="pubstats-curve-names">
-        {ends.map(({ curve }) => (
-          <li key={curve.id} data-front={lead(curve)} style={own(curve)}>
-            <button type="button" aria-pressed={curve === front} onClick={() => onFront(curve.id)}>
-              <i />
-              <span data-word={curve.name}>
-                <Word>{curve.name}</Word>
-              </span>
-              {curve.note && (
-                <small>
-                  <Word>{curve.note}</Word>
-                </small>
-              )}
-              <b data-word={curve.said}>
-                <Word>{curve.said}</Word>
-              </b>
-            </button>
-          </li>
-        ))}
-      </ol>
+      {names}
       {/* biome-ignore lint/a11y/useSemanticElements: a drawing with its days under the arrow keys */}
       <div
         className="pubstats-chart"

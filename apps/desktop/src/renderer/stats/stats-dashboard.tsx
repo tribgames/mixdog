@@ -1,4 +1,4 @@
-import { createContext, type CSSProperties, type ReactNode, useContext, useState } from 'react';
+import { type CSSProperties, type ReactNode, useContext, useState } from 'react';
 
 import { t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
@@ -7,9 +7,9 @@ import { cut } from './stats-charts';
 import {
   type AddonKind,
   makerMark,
-  picksOf,
   planLines,
   plansOf,
+  risingOf,
   sharesOf,
   type SpeedFact,
   speedsOf,
@@ -18,15 +18,12 @@ import {
   subscriptionOf,
   valuesOf,
 } from './stats-figures';
-import { points, times, usedPercent, whole } from './stats-format';
+import { points, sharePercent, times, whole } from './stats-format';
 import { AddonMark, speedFacts, type StatsView } from './stats-pages';
 import { Big, hinted, inked, LoadingContext, ModelMark, modelEffort, told, useStatsLayout, Word } from './stats-parts';
 import { worthRow } from './stats-value';
 
 type Target = 'picks' | 'share' | 'plans' | 'value' | 'extensions' | 'connectors';
-
-/** The day is over: what it has no figures of comes no more. */
-const DayOverContext = createContext(false);
 
 /** A field of the dashboard: pressed anywhere it opens its page, for the keys through its head. Without figures it keeps
  *  its place, and has no page yet. */
@@ -48,7 +45,6 @@ function Tile({
   onPress(): void;
   children: ReactNode;
 }) {
-  const over = useContext(DayOverContext);
   const loading = useContext(LoadingContext);
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the button in its head answers to the keys
@@ -70,7 +66,11 @@ function Tile({
       </h3>
       {known
         ? children
-        : (missing ?? <p className="pubstats-wait">{over ? t('No data on this day') : t('Collecting data')}</p>)}
+        : (missing ?? (
+            <p className="pubstats-wait">
+              <Word>{t('Collecting data')}</Word>
+            </p>
+          ))}
     </section>
   );
 }
@@ -82,7 +82,7 @@ const LEADING = new Set(['lead', 'worker', 'reviewer']);
 function PicksTile({ view: { figures, agents, routes }, onPress }: { view: StatsView; onPress(): void }) {
   const loading = useContext(LoadingContext);
   const best = agents.flatMap((agent) => {
-    const [row] = LEADING.has(agent.id) ? picksOf(figures, agent.id, undefined, 1) : [];
+    const [row] = LEADING.has(agent.id) ? sharesOf(figures, undefined, agent.id) : [];
     return row ? [{ agent, row }] : [];
   });
   return (
@@ -137,24 +137,26 @@ function FactTile({
   /** Why there is none, where it is known that there is none. */
   none?: string;
   model?: string;
-  /** The one the figure is of, where it is of one alone. */
   effort?: string;
   onPress(): void;
 }) {
-  const over = useContext(DayOverContext);
   return (
     <Tile
       name="fact"
       title={label}
       tip={tip}
       known={figure !== undefined}
-      missing={<p>{none ?? (over ? t('No data on this day') : t('Collecting data'))}</p>}
+      missing={
+        <p>
+          <Word>{none ?? t('Collecting data')}</Word>
+        </p>
+      }
       onPress={onPress}
     >
       <Big>{figure ?? ''}</Big>
       {model && (
         <b>
-          <Word>{statsModelName(model)}</Word>
+          <Word>{statsModelName(model)}</Word>{' '}
           {effort && (
             <small>
               <Word>{modelEffort(effort)}</Word>
@@ -223,7 +225,7 @@ function PlansTile({ figures, onPress }: { figures: StatsFigures; onPress(): voi
           </svg>
           {shown && (
             <p>
-              <Big>{usedPercent(shown.share)}</Big>
+              <Big>{sharePercent(shown.share)}</Big>
               <small>
                 <Word>{shown.name}</Word>
               </small>
@@ -238,7 +240,7 @@ function PlansTile({ figures, onPress }: { figures: StatsFigures; onPress(): voi
                 <Word>{name}</Word>
               </span>
               <b>
-                <Word>{usedPercent(share)}</Word>
+                <Word>{sharePercent(share)}</Word>
               </b>
             </li>
           ))}
@@ -341,13 +343,10 @@ function AddonsTile({
 
 export function DashboardPage({
   view,
-  over,
   onPage,
   onDiscipline,
 }: {
   view: StatsView;
-  /** The figures are of a day that is over. */
-  over: boolean;
   onPage(page: Target): void;
   /** Opens the performance of the models, sorted by `key`. */
   onDiscipline(key: SpeedFact): void;
@@ -369,70 +368,69 @@ export function DashboardPage({
       />
     );
   };
-  const { rising } = figures;
+  const rising = risingOf(figures);
   const models = sharesOf(figures).slice(0, 5);
   const most = models[0]?.share || 1;
   return (
-    <DayOverContext.Provider value={over}>
-      <div className="pubstats-page is-full">
-        <div className="pubstats-board">
-          <PicksTile view={view} onPress={() => onPage('picks')} />
-          <div className="pubstats-strip is-facts">
-            {first('kept', t('Best kept code'))}
-            {first('taskLimit', t('Lowest limit per task'))}
-            {first('taskMs', t('Fastest'))}
-            <FactTile
-              label={t('Statistics: Rising')}
-              tip={t('Rise over the last 7 days')}
-              figure={rising ? points(rising.gain) : undefined}
-              none={rising === null ? t('No change') : undefined}
-              model={rising?.model}
-              onPress={() => onPage('share')}
-            />
-          </div>
-          <Tile
-            name="share"
-            title={t('Model share')}
-            tip={t('Of all requests')}
-            known={models.length > 0}
+    <div className="pubstats-page is-full">
+      <div className="pubstats-board">
+        <PicksTile view={view} onPress={() => onPage('picks')} />
+        <div className="pubstats-strip is-facts">
+          {first('kept', t('Best kept code'))}
+          {first('taskLimit', t('Lowest limit per task'))}
+          {first('taskMs', t('Fastest'))}
+          <FactTile
+            label={t('Statistics: Rising')}
+            tip={t('Rise against the {{count}} days before', { count: figures.period })}
+            figure={rising ? points(rising.gain) : undefined}
+            // Of days somebody chose there are none before to compare them with.
+            none={figures.from ? '—' : rising === null ? t('No change') : undefined}
+            model={rising?.model}
             onPress={() => onPage('share')}
-          >
-            <ol>
-              {models.map(({ model, maker, share }) => {
-                const icon = makerMark(maker);
-                return (
-                  <li key={model} style={{ '--h': (share / most).toFixed(4) } as CSSProperties}>
-                    <span>{icon && <ProviderIcon provider={icon} width={16} height={16} />}</span>
-                    <span>
-                      <Word>{statsModelName(model)}</Word>
-                    </span>
-                    <i className="pubstats-whole" />
-                    <b>
-                      <Word>{usedPercent(share)}</Word>
-                    </b>
-                  </li>
-                );
-              })}
-            </ol>
-          </Tile>
-          <div className="pubstats-strip">
-            <AddonsTile
-              kind="extensions"
-              figures={figures}
-              title={t('Extensions')}
-              onPress={() => onPage('extensions')}
-            />
-            <AddonsTile
-              kind="connectors"
-              figures={figures}
-              title={t('Connectors')}
-              onPress={() => onPage('connectors')}
-            />
-          </div>
-          <PlansTile figures={figures} onPress={() => onPage('plans')} />
-          <ValueTile figures={figures} onPress={() => onPage('value')} />
+          />
         </div>
+        <Tile
+          name="share"
+          title={t('Model share')}
+          tip={t('Of all requests')}
+          known={models.length > 0}
+          onPress={() => onPage('share')}
+        >
+          <ol>
+            {models.map(({ model, maker, share }) => {
+              const icon = makerMark(maker);
+              return (
+                <li key={model} style={{ '--h': (share / most).toFixed(4) } as CSSProperties}>
+                  <span>{icon && <ProviderIcon provider={icon} width={16} height={16} />}</span>
+                  <span>
+                    <Word>{statsModelName(model)}</Word>
+                  </span>
+                  <i className="pubstats-whole" />
+                  <b>
+                    <Word>{sharePercent(share)}</Word>
+                  </b>
+                </li>
+              );
+            })}
+          </ol>
+        </Tile>
+        <div className="pubstats-strip">
+          <AddonsTile
+            kind="extensions"
+            figures={figures}
+            title={t('Extensions')}
+            onPress={() => onPage('extensions')}
+          />
+          <AddonsTile
+            kind="connectors"
+            figures={figures}
+            title={t('Connectors')}
+            onPress={() => onPage('connectors')}
+          />
+        </div>
+        <PlansTile figures={figures} onPress={() => onPage('plans')} />
+        <ValueTile figures={figures} onPress={() => onPage('value')} />
       </div>
-    </DayOverContext.Provider>
+    </div>
   );
 }

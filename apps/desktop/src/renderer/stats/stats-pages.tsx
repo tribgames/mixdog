@@ -10,19 +10,15 @@ import { ConnectorAct, connectorName, extensionName, useConnectorServers, useSta
 import { PlanFlow, Rod, Spark } from './stats-charts';
 import {
   type AddonKind,
-  betterFirst,
-  byUse,
-  effortLines,
-  hasDays,
+  type EffortSpeed,
+  KEPT,
   type ModelFilter,
-  picksOf,
-  placesOf,
+  modelLines,
   plansOf,
   type ShareRow,
   sharesOf,
   SPEED_FACTS,
   type SpeedFact,
-  type SpeedRow,
   type SpeedSort,
   speedSort,
   speedsOf,
@@ -31,19 +27,19 @@ import {
   statsInk,
   statsModelName,
   subscriptionOf,
+  TREND_FACTS,
   type TrendFact,
-  trendPlaces,
+  trendFacts,
 } from './stats-figures';
 import {
   byPercent,
   duration,
+  limitPercent,
   onOneLine,
   perSecond,
-  perTask,
   points,
+  sharePercent,
   tokens,
-  usedPercent,
-  usedWhole,
   whole,
 } from './stats-format';
 import {
@@ -55,6 +51,7 @@ import {
   inked,
   ModelMark,
   ModelName,
+  NoFigures,
   Rank,
   StatsList,
   useStatsLayout,
@@ -78,11 +75,13 @@ export interface StatsView {
   sort: SpeedSort | null;
   onSort(sort: SpeedSort): void;
   routes: StatsRoutes;
+  /** Whose settings a page can change; without anybody nothing on it is about that. */
+  isOwn: boolean;
   onConnectProvider(): void;
 }
 
-export const collecting = () => <Empty text={t('Collecting data')} />;
-export const nothing = ({ filter }: StatsView) => (filter ? <Empty text={t('No models')} /> : collecting());
+/** What stands where no row is left: `told`, there are some, and the filter leaves none of them. */
+export const nothing = (told: boolean) => (told ? <Empty text={t('No models')} /> : <NoFigures />);
 
 /** The button of a recommendation: only what a connected provider runs can be set, the rest leads to connecting one. */
 function PickAct({ view, agent, row }: { view: StatsView; agent: StatsAgent; row: ShareRow }) {
@@ -101,30 +100,33 @@ function PickAct({ view, agent, row }: { view: StatsView; agent: StatsAgent; row
   );
 }
 
+/** How many of the models an agent uses the most are recommended for it. */
+const MOST_PICKS = 3;
+
 export function PicksPage({ view }: { view: StatsView }) {
-  const { figures, filterOf, agents } = view;
+  const { figures, filterOf, agents, isOwn } = view;
   const all = agents
-    .map((agent) => ({ agent, rows: picksOf(figures, agent.id, filterOf(agent.id)) }))
+    .map((agent) => ({ agent, rows: sharesOf(figures, filterOf(agent.id), agent.id).slice(0, MOST_PICKS) }))
     .filter(({ rows }) => rows.length);
-  if (!all.length) return nothing(view);
+  if (!all.length) return nothing(agents.some(({ id }) => sharesOf(figures, undefined, id).length));
   return (
     <div className="pubstats-page">
-      <div className="pubstats-picks">
+      <div className="pubstats-picks" data-own={isOwn ? '' : undefined}>
         {all.map(({ agent, rows }) => (
           <section key={agent.id}>
             <h3>{agent.name}</h3>
             <ol>
-              {rows.map((row, index) => (
+              {rows.map((row) => (
                 <li key={row.model}>
                   <span className="pubstats-place">
-                    <Word>{uiNumber(index + 1)}</Word>
+                    <Word>{uiNumber(row.rank)}</Word>
                   </span>
                   <ModelMark maker={row.maker} model={row.model} />
                   <ModelName model={row.model} effort={row.effort} />
                   <b className="pubstats-big">
-                    <Word>{usedWhole(row.share)}</Word>
+                    <Word>{sharePercent(row.share)}</Word>
                   </b>
-                  <PickAct view={view} agent={agent} row={row} />
+                  {isOwn && <PickAct view={view} agent={agent} row={row} />}
                 </li>
               ))}
             </ol>
@@ -135,39 +137,37 @@ export function PicksPage({ view }: { view: StatsView }) {
   );
 }
 
-/** `effort`: only where the figures beside it are of that one, not of all its efforts together. */
 const ModelCell = ({
-  row,
+  row: { model, maker },
   effort,
   opens,
 }: {
   row: { model: string; maker: string };
+  /** The one the figures beside it are of. */
   effort?: string;
   opens?: boolean;
 }) => (
   <Cell className="pubstats-who">
-    <ModelMark maker={row.maker} model={row.model} />
-    <ModelName model={row.model} effort={effort} opens={opens} />
+    <ModelMark maker={maker} model={model} />
+    <ModelName model={model} effort={effort} opens={opens} />
   </Cell>
 );
 
 export function SharePage({ view }: { view: StatsView }) {
   const { phone, small, tight } = useStatsLayout();
   const all = sharesOf(view.figures, view.filter);
-  if (!all.length) return nothing(view);
+  if (!all.length) return nothing(sharesOf(view.figures).length > 0);
   const wide = small ? 28 : phone ? 32 : tight ? 88 : 168;
-  // A single day has no course.
-  const course = all.some((row) => (row.course ?? []).filter((day) => day !== null).length > 1);
   return (
     <div className="pubstats-page">
       <StatsList
         label={t('Model share')}
-        cols={`${small ? 32 : phone ? 54 : 64}px minmax(0,1fr) ${course ? `${wide}px ` : ''}${small ? 50 : phone ? 60 : tight ? 96 : 104}px`}
+        cols={`${small ? 32 : phone ? 54 : 64}px minmax(0,1fr) ${wide}px ${small ? 50 : tight ? 60 : 120}px`}
         heads={
           <>
             <Head>{t('Rank')}</Head>
             <Head className="pubstats-in">{t('Model')}</Head>
-            {course && <Head>{t('Trend')}</Head>}
+            <Head>{t('Trend')}</Head>
             <Head className="pubstats-end" tip={t('Of all requests')}>
               {t('Share')}
             </Head>
@@ -183,13 +183,18 @@ export function SharePage({ view }: { view: StatsView }) {
                 <Rank rank={row.rank} move={row.move} />
               </Cell>
               <ModelCell row={row} />
-              {course && (
-                <Cell>
-                  <Spark course={row.course} wide={wide} high={32} />
-                </Cell>
-              )}
-              <Cell className="pubstats-end pubstats-big">
-                <Word>{usedPercent(row.share)}</Word>
+              <Cell>
+                <Spark course={row.course} wide={wide} high={32} />
+              </Cell>
+              <Cell className="pubstats-end pubstats-share">
+                {row.gain !== undefined && (
+                  <small>
+                    <Word>{points(row.gain)}</Word>
+                  </small>
+                )}
+                <span className="pubstats-big">
+                  <Word>{sharePercent(row.share)}</Word>
+                </span>
               </Cell>
             </>
           );
@@ -208,7 +213,7 @@ export const speedFacts = (): Record<
 > => ({
   kept: {
     ...headed(t('Code kept')),
-    tip: t('Lines still in git 24 hours after they were written'),
+    tip: t('Lines still there 24 hours after they were written'),
     say: whole,
     none: t('No measurement'),
   },
@@ -221,7 +226,7 @@ export const speedFacts = (): Record<
   taskLimit: {
     ...headed(t('Limit per task')),
     tip: t('Of a $20 subscription'),
-    say: perTask,
+    say: limitPercent,
     none: t('No such subscription'),
   },
   taskMs: {
@@ -239,7 +244,7 @@ export const speedFacts = (): Record<
 });
 
 function speedFigure(
-  row: SpeedRow,
+  row: EffortSpeed,
   key: SpeedFact,
   { say, none }: { say(value: number): string; none: string }
 ): ReactNode {
@@ -261,6 +266,9 @@ const SPEED_WIDE: Record<'full' | 'tight' | 'phone', Record<SpeedFact, number>> 
   phone: { kept: 48, taskLimit: 56, taskMs: 66, taskTokens: 50, tokS: 44 },
 };
 
+/** Opens a model's figures over time at an effort, with the one that is wanted first. */
+type OpenSpeed = (row: EffortSpeed, fact: TrendFact) => void;
+
 export function SpeedPage({
   view,
   lang,
@@ -269,31 +277,36 @@ export function SpeedPage({
   view: StatsView;
   /** `all`, or one of the languages kept code is told by. */
   lang: string;
-  /** Opens a model's figures over time. */
-  onOpen(model: string): void;
+  onOpen: OpenSpeed;
 }) {
   if (lang !== 'all') return <LanguagePage view={view} lang={lang} />;
   return <AllSpeeds view={view} onOpen={onOpen} />;
 }
 
-function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): void }) {
+/** The models, each at each effort: one list, ranked over all of them. */
+function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen: OpenSpeed }) {
   const { figures, filter, agent, sort: wanted, onSort } = view;
   const { phone, tight } = useStatsLayout();
   // Words of two take two lines where the columns are slim, and in the languages whose words are long.
   const folded = tight || uiFormatLocale() !== 'ko';
-  const rows = (figures.speed.get(agent) ?? []).filter(filter ?? (() => true));
-  // What none of them has a figure for is no column: kept code comes a day after the first reports.
-  const facts = SPEED_FACTS.filter(({ key }) => rows.some((row) => row[key] !== undefined));
+  const known = speedsOf(figures, agent, KEPT);
+  // What the agent has no figure for with any model is no column, whichever are chosen: many write no code that is kept.
+  const facts = SPEED_FACTS.filter(({ key }) => known.some((row) => row[key] !== undefined));
   const shown = phone ? facts.slice(0, 3) : facts;
   const sort = speedSort(
     wanted,
     shown.map(({ key }) => key)
   );
   const all = speedsOf(figures, agent, sort, filter);
-  if (!all.length) return nothing(view);
-  const ranks = placesOf(rows, sort.key);
-  // What only a service runs has no figures over time.
-  const trending = new Set((figures.speed.get('all') ?? []).map(({ model }) => model));
+  if (!all.length) return nothing(known.length > 0);
+  // What is told by day is told of all agents together.
+  const everybody = agent === 'all' ? known : speedsOf(figures, 'all', KEPT);
+  /** What the page of a pressed row stands on: the figure the rows are sorted by, or the first one that is told by day. */
+  const opens = ({ model, effort }: EffortSpeed) => {
+    const row = everybody.find((one) => one.model === model && one.effort === effort);
+    const told = TREND_FACTS.filter((fact) => row?.[fact] !== undefined);
+    return told.find((fact) => fact === sort.key) ?? told[0];
+  };
   const words = speedFacts();
   const wide = SPEED_WIDE[phone ? 'phone' : tight ? 'tight' : 'full'];
   const cols = shown.map(({ key }) => `${wide[key]}px`).join(' ');
@@ -332,17 +345,19 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
         }
         count={all.length}
         onRow={(index) => {
-          const model = all[index]?.model ?? '';
-          return trending.has(model) ? () => onOpen(model) : undefined;
+          const row = all[index];
+          const fact = row && opens(row);
+          return fact && (() => onOpen(row, fact));
         }}
         row={(index) => {
           const row = all[index];
-          const rank = row && ranks.get(row.model);
           return (
             row && (
               <>
-                {!phone && <Cell>{rank ? <Rank rank={rank} /> : <span className="pubstats-none">—</span>}</Cell>}
-                <ModelCell row={row} effort={row.effort} opens={trending.has(row.model)} />
+                {!phone && (
+                  <Cell>{row.rank ? <Rank rank={row.rank} /> : <span className="pubstats-none">—</span>}</Cell>
+                )}
+                <ModelCell row={row} effort={row.effort} opens={opens(row) !== undefined} />
                 {shown.map(({ key }) => (
                   <Cell key={key} className={key === sort.key ? 'pubstats-end pubstats-big' : 'pubstats-end'}>
                     {speedFigure(row, key, words[key])}
@@ -360,8 +375,9 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
 /** Kept code by language: one figure, ranked. The others do not depend on the language. */
 function LanguagePage({ view, lang }: { view: StatsView; lang: string }) {
   const { phone, tight } = useStatsLayout();
-  const all = (view.figures.languages.find((one) => one.lang === lang)?.rows ?? []).filter(view.filter ?? (() => true));
-  if (!all.length) return nothing(view);
+  const known = view.figures.languages.find((one) => one.lang === lang)?.rows ?? [];
+  const all = known.filter(view.filter ?? (() => true));
+  if (!all.length) return nothing(known.length > 0);
   return (
     <div className="pubstats-page pubstats-speed" data-folded={tight ? '' : undefined}>
       <StatsList
@@ -373,7 +389,7 @@ function LanguagePage({ view, lang }: { view: StatsView; lang: string }) {
             {!phone && <Head>{t('Rank')}</Head>}
             <Head className="pubstats-in">{t('Model')}</Head>
             {!tight && <Head />}
-            <Head className="pubstats-end" tip={t('Lines still in git 24 hours after they were written')}>
+            <Head className="pubstats-end" tip={t('Lines still there 24 hours after they were written')}>
               {t('Code kept')}
             </Head>
           </>
@@ -415,47 +431,28 @@ function LanguagePage({ view, lang }: { view: StatsView; lang: string }) {
   );
 }
 
-/** 성능 추이: one figure of the most used models over the days, by their places among all; the one that was pressed comes
- *  before. */
+/** 성능 추이: one figure of the best models over the days, by the best row model performance has of each; the one that was
+ *  pressed comes first with its effort in front, and is there whatever its place. */
 export function SpeedTrendPage({
   view,
-  days,
   fact,
   opened,
 }: {
   view: StatsView;
-  /** How far back the lines begin. */
-  days: number;
   fact: TrendFact;
-  opened: string | null;
+  opened: Pick<EffortSpeed, 'model' | 'effort'> | null;
 }) {
   const { figures, filter } = view;
-  if (!figures.trend.some((row) => hasDays(row[fact]))) return collecting();
-  const byPress = (a: { model: string }, b: { model: string }) =>
-    Number(b.model === opened) - Number(a.model === opened);
-  const use = byUse(figures, 'all');
-  const rows = figures.trend.filter(filter ?? (() => true)).sort((a, b) => byPress(a, b) || use(a, b));
-  if (!rows.length) return nothing(view);
-  const better = betterFirst(fact);
-  const places = trendPlaces(figures, fact, filter);
-  const placeOf = ({ id }: { id: string }) => places.get(id) ?? places.size + 1;
-  const models = rows
-    .map((row) => ({
-      id: row.model,
-      name: statsModelName(row.model),
-      maker: row.maker,
-      lines: effortLines(row, fact, days),
-    }))
-    .flatMap((model) => {
-      const best = model.lines[0]?.days.at(-1)?.value;
-      return best === undefined ? [] : [{ ...model, best }];
-    })
+  const all = modelLines(figures, fact, filter);
+  if (!all.length) return nothing(trendFacts(figures).includes(fact));
+  const models = all
+    .sort((a, b) => Number(b.model === opened?.model) - Number(a.model === opened?.model))
     .slice(0, MOST_MODELS)
-    .map((model, index) => ({ ...model, ink: `var(--stats-line-${index + 1})` }))
-    .sort((a, b) => placeOf(a) - placeOf(b) || better(a.best, b.best))
-    .map((model) => ({ ...model, rank: places.size > 1 ? places.get(model.id) : undefined }))
-    .sort((a, b) => Number(b.id === opened) - Number(a.id === opened));
-  if (!models.length) return <Empty text={t('No data in this period')} />;
+    .map(({ model, maker, lines }, index) => ({
+      ...{ id: model, name: statsModelName(model), maker, lines },
+      ink: `var(--stats-line-${index + 1})`,
+      front: model === opened?.model ? opened.effort : undefined,
+    }));
   const { name, say } = speedFacts()[fact];
   return (
     <div className="pubstats-page">
@@ -470,11 +467,10 @@ export function SpeedTrendPage({
     </div>
   );
 }
-
 export function PlansPage({ view: { figures } }: { view: StatsView }) {
   const { height } = useStatsLayout();
   const groups = plansOf(figures);
-  if (!groups.length) return collecting();
+  if (!groups.length) return <NoFigures />;
   return (
     <div className="pubstats-page">
       <PlanFlow groups={groups} high={height - 32} />
@@ -485,7 +481,7 @@ export function PlansPage({ view: { figures } }: { view: StatsView }) {
 export function MixPage({ view: { figures } }: { view: StatsView }) {
   const { phone, small, tight } = useStatsLayout();
   const all = figures.mix;
-  if (!all.length) return collecting();
+  if (!all.length) return <NoFigures />;
   const providers = [
     ...new Set([...plansOf(figures).map(({ provider }) => provider), ...all.flatMap(({ members }) => members)]),
   ];
@@ -554,7 +550,7 @@ export function MixPage({ view: { figures } }: { view: StatsView }) {
                 </Cell>
               )}
               <Cell className="pubstats-end pubstats-big">
-                <Word>{usedPercent(row.share)}</Word>
+                <Word>{sharePercent(row.share)}</Word>
               </Cell>
             </>
           );
@@ -580,6 +576,14 @@ export function AddonMark({ kind, id, size = 28 }: { kind: AddonKind; id: string
   );
 }
 
+/** The columns of a page of add-ons, with a button at the end of each row and without. */
+const ADDON_COLS = {
+  small: { own: '', none: 'minmax(0,1fr) 50px 54px' },
+  phone: { own: 'minmax(0,1fr) 56px 54px 74px', none: 'minmax(0,1fr) 64px 72px' },
+  tight: { own: '56px minmax(0,1fr) 56px 72px 92px', none: '56px minmax(0,1fr) 72px 80px' },
+  full: { own: '64px 172px minmax(0,1fr) 72px 76px 104px', none: '64px 172px minmax(0,1fr) 72px 88px' },
+};
+
 function AddonsPage({
   kind,
   figures,
@@ -587,19 +591,15 @@ function AddonsPage({
 }: {
   kind: AddonKind;
   figures: StatsFigures;
-  /** What stands at the end of a row. */
-  act(id: string, name: string): ReactNode;
+  /** What stands at the end of a row, where anything does. */
+  act?(id: string, name: string): ReactNode;
 }) {
-  const { phone, tight } = useStatsLayout();
+  const { phone, small, tight } = useStatsLayout();
   const nameOf = kind === 'extensions' ? extensionName : connectorName;
   const all = figures[kind];
-  if (!all.length) return collecting();
+  if (!all.length) return <NoFigures />;
   const title = kind === 'extensions' ? t('Extensions') : t('Connectors');
-  const cols = phone
-    ? 'minmax(0,1fr) 56px 54px 74px'
-    : tight
-      ? '56px minmax(0,1fr) 56px 72px 92px'
-      : '64px 172px minmax(0,1fr) 72px 76px 104px';
+  const cols = ADDON_COLS[small ? 'small' : phone ? 'phone' : tight ? 'tight' : 'full'][act ? 'own' : 'none'];
   return (
     <div className="pubstats-page">
       <StatsList
@@ -619,7 +619,7 @@ function AddonsPage({
               <Swatch soft />
               {t('Enabled')}
             </Head>
-            <Head />
+            {act && <Head />}
           </>
         }
         count={all.length}
@@ -654,7 +654,7 @@ function AddonsPage({
               <Cell className="pubstats-end">
                 <Word>{whole(row.on)}</Word>
               </Cell>
-              <Cell className="pubstats-end">{act(row.id, name)}</Cell>
+              {act && <Cell className="pubstats-end">{act(row.id, name)}</Cell>}
             </>
           );
         }}
@@ -664,43 +664,35 @@ function AddonsPage({
 }
 
 export function ExtensionsPage({
-  figures,
+  view: { figures, isOwn },
   api,
   onInstall,
 }: {
-  figures: StatsFigures;
+  view: StatsView;
   api: StatsApi | undefined;
   /** Opens the settings that install the extension asked for. */
   onInstall(): void;
 }) {
   const { stateOf, adding, add } = useStatsExtensions(api, onInstall);
-  return (
-    <AddonsPage
-      kind="extensions"
-      figures={figures}
-      act={(id, name) => (
-        <Act
-          used={stateOf(id)?.on}
-          label={t('Add')}
-          name={name}
-          busy={adding === id}
-          disabled={Boolean(adding)}
-          onPress={() => void add(id)}
-        />
-      )}
+  const act = (id: string, name: string) => (
+    <Act
+      used={stateOf(id)?.on}
+      label={t('Add')}
+      name={name}
+      busy={adding === id}
+      disabled={Boolean(adding)}
+      onPress={() => void add(id)}
     />
   );
+  return <AddonsPage kind="extensions" figures={figures} act={isOwn ? act : undefined} />;
 }
 
-export function ConnectorsPage({ figures, onLeave }: { figures: StatsFigures; onLeave(): void }) {
+export function ConnectorsPage({ view: { figures, isOwn }, onLeave }: { view: StatsView; onLeave(): void }) {
   const status = useConnectorServers();
+  const act = (id: string) => <ConnectorAct id={id} status={status} onLeave={onLeave} />;
   return (
     <>
-      <AddonsPage
-        kind="connectors"
-        figures={figures}
-        act={(id) => <ConnectorAct id={id} status={status} onLeave={onLeave} />}
-      />
+      <AddonsPage kind="connectors" figures={figures} act={isOwn ? act : undefined} />
       <ConnectorLoginDialogs />
     </>
   );

@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 
 import { t } from '../i18n';
-import { hasDays, sharesOf, type StatsFigures, sweetsOf, trendFacts } from './stats-figures';
+import { sharesOf, type StatsFigures, sweetsOf, trendFacts } from './stats-figures';
 
 export type PageId =
   | 'dashboard'
@@ -31,8 +31,8 @@ export type PageId =
   | 'valueTrend'
   | 'extensions'
   | 'connectors';
-/** `day` in place of `period`: the page is about one day. */
-export type Choice = 'period' | 'day' | 'agent' | 'models' | 'lang';
+/** What can be chosen on a page beside the period, which every one has. */
+export type Choice = 'agent' | 'models' | 'lang';
 
 export interface MenuPage {
   id: PageId;
@@ -41,18 +41,17 @@ export interface MenuPage {
   /** What the title means, where the page's figures are named by nothing else. */
   hint?: string;
   icon: LucideIcon;
+  /** In one order on every page. */
   choices: readonly Choice[];
   /** Whether there is anything on it yet. */
   has(figures: StatsFigures): boolean;
-  /** Curves over the days: each opens on the longest period, and keeps one of its own. */
-  curves?: boolean;
 }
 
 const some = (lists: ReadonlyMap<string, readonly unknown[]>) => [...lists.values()].some(({ length }) => length > 0);
 const VALUE = t('Full limit at API prices and standard speed, against the plan price');
 
 /** Whether any page has something: before the first report there is nothing on all of them. */
-export const hasAny = (figures: StatsFigures): boolean =>
+const hasAny = (figures: StatsFigures): boolean =>
   MENU.some(({ pages }) => pages.some(({ has }) => has !== hasAny && has(figures)));
 
 export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> = [
@@ -64,7 +63,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         label: t('Dashboard'),
         title: t('Dashboard'),
         icon: LayoutDashboard,
-        choices: ['day'],
+        choices: [],
         has: hasAny,
       },
       {
@@ -73,7 +72,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         title: t('Recommended models'),
         hint: t("By share of each agent's requests"),
         icon: ThumbsUp,
-        choices: ['period', 'models'],
+        choices: ['models'],
         has: ({ share }) => [...share].some(([agent, { length }]) => agent !== 'all' && length > 0),
       },
     ],
@@ -86,7 +85,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         label: t('Share'),
         title: t('Model share'),
         icon: TrendingUp,
-        choices: ['period', 'models'],
+        choices: ['models'],
         has: (figures) => sharesOf(figures).length > 0,
       },
       {
@@ -94,7 +93,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         label: t('Performance'),
         title: t('Model performance'),
         icon: Gauge,
-        choices: ['day', 'agent', 'models', 'lang'],
+        choices: ['models', 'lang', 'agent'],
         has: ({ speed }) => some(speed),
       },
       {
@@ -102,17 +101,16 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         label: t('Performance over time'),
         title: t('Performance over time'),
         icon: Activity,
-        choices: ['period', 'models'],
+        choices: ['models'],
         has: (figures) => trendFacts(figures).length > 0,
-        curves: true,
       },
       {
         id: 'sweet',
         label: t('Sweet spot'),
         title: t('Sweet spot'),
-        hint: t('Within 2 points of the best kept code, the least limit per kept line'),
+        hint: t('Within 10 points of the best kept code, the least limit per kept line'),
         icon: Target,
-        choices: ['period', 'models'],
+        choices: ['models'],
         has: (figures) => sweetsOf(figures).length > 0,
       },
     ],
@@ -126,7 +124,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         title: t('Plan share'),
         hint: t('Of all connected subscriptions'),
         icon: LayoutPanelLeft,
-        choices: ['day'],
+        choices: [],
         has: ({ plans }) => plans.length > 0,
       },
       {
@@ -134,7 +132,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         label: t('Combinations'),
         title: t('Plan combinations'),
         icon: Layers,
-        choices: ['day'],
+        choices: [],
         has: ({ mix }) => mix.length > 0,
       },
       {
@@ -143,7 +141,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         title: t('Plan value'),
         hint: VALUE,
         icon: Coins,
-        choices: ['day'],
+        choices: [],
         has: ({ value }) => value.length > 0,
       },
       {
@@ -152,9 +150,8 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         title: t('Value over time'),
         hint: VALUE,
         icon: ChartLine,
-        choices: ['period'],
-        has: ({ value }) => value.some(({ course }) => hasDays(course)),
-        curves: true,
+        choices: [],
+        has: ({ value }) => value.length > 0,
       },
     ],
   },
@@ -166,7 +163,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         label: t('Extensions'),
         title: t('Extensions'),
         icon: Package,
-        choices: ['period'],
+        choices: [],
         has: ({ extensions }) => extensions.length > 0,
       },
       {
@@ -174,7 +171,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         label: t('Connectors'),
         title: t('Connectors'),
         icon: Plug,
-        choices: ['period'],
+        choices: [],
         has: ({ connectors }) => connectors.length > 0,
       },
     ],
