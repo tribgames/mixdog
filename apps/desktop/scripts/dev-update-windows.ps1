@@ -265,8 +265,11 @@ function Start-DetachedDeployWorker {
     # WMI owns the deployment worker, not Mixdog's shell process tree. Stopping
     # the app/daemon therefore cannot kill the worker before the swap it runs --
     # the installed directory for FastDirect.
+    # Hidden from its start: -WindowStyle hides a console only after it is there, and by then Windows may have given it to
+    # Windows Terminal, whose empty window stays and ends the app the worker started when somebody closes it.
     $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-        CommandLine = $commandLine
+        CommandLine               = $commandLine
+        ProcessStartupInformation = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
     }
     if ([int]$created.ReturnValue -ne 0 -or [int]$created.ProcessId -le 0) {
         throw "Failed to start detached $WorkerLabel worker (WMI return $($created.ReturnValue))."

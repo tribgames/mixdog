@@ -68,8 +68,9 @@ if (extraArgs.length) {
   changedSince = parsed.changedSince;
 }
 const isPreflight = changedSince !== null;
+// Every child is hidden: a gate started without a console of its own would open a window for each.
 function gitOutput(args) {
-  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
   return result.status === 0 ? result.stdout.trim() : null;
 }
 // What this run tests: a pass is recorded only for a full run of a commit checked out clean from start to finish.
@@ -107,7 +108,7 @@ async function endUnits() {
 if (!process.env.CI) watchOwner(() => void endUnits(), { snapshot: processSnapshot });
 
 for (const check of ['node scripts/check-changelog-locales.mjs', 'node scripts/check-machine-paths.mjs']) {
-  if (spawnSync(check, { cwd: root, stdio: 'inherit', shell: true }).status !== 0) {
+  if (spawnSync(check, { cwd: root, stdio: 'inherit', shell: true, windowsHide: true }).status !== 0) {
     console.error(`[gate:local] pre-check failed: ${check}`);
     process.exit(1);
   }
@@ -122,6 +123,7 @@ const resourceDir = fs.mkdtempSync(path.join(os.tmpdir(), RESOURCE_PREFIX));
 const commonDir = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
   cwd: root,
   encoding: 'utf8',
+  windowsHide: true,
 });
 const gitCommonDir = commonDir.status === 0 ? commonDir.stdout.trim() : null;
 const historyPath = gitCommonDir ? path.join(gitCommonDir, 'mixdog-gate-timings.json') : null;
@@ -148,7 +150,7 @@ const testLanes = [
   if (program !== 'node')
     throw new Error(`${lane.pkg}/package.json "${lane.script}" must be a node command: ${command}`);
   const listArgs = isPreflight ? [...args, '--changed-since', changedSince, '--list'] : [...args, '--list'];
-  const list = spawnSync(process.execPath, listArgs, { cwd: dir, encoding: 'utf8' });
+  const list = spawnSync(process.execPath, listArgs, { cwd: dir, encoding: 'utf8', windowsHide: true });
   if (list.status !== 0)
     throw new Error(`${command} ${isPreflight ? `--changed-since ${changedSince} ` : ''}--list failed: ${list.stderr}`);
   const files = list.stdout
