@@ -115,6 +115,13 @@ pub(crate) fn prune_registration(mark: &Path, common_dir: &Path, worktree_path: 
     pruned
 }
 
+/// The admin dir of the one registration of the checkout at `worktree_path`; none when there are several.
+pub(crate) fn registration_of(common_dir: &Path, worktree_path: &Path) -> Option<PathBuf> {
+    let wanted = path_key(&canonical_path(worktree_path));
+    let mut of_it = admin_registrations(common_dir).into_iter().filter(|r| path_key(&canonical_path(&r.worktree_path)) == wanted);
+    of_it.next().filter(|_| of_it.next().is_none()).map(|r| r.admin)
+}
+
 /// The unlocked registrations of checkouts in Mixdog's own stores whose folder is gone. Anybody else's keep their HEAD and their
 /// staged files in the registration, and are not Mixdog's to drop.
 pub(crate) fn own_gone_registrations(common_dir: &Path, data_dir: &Path) -> Vec<AdminRegistration> {

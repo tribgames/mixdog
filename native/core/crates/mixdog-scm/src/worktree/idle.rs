@@ -87,7 +87,7 @@ pub(crate) fn survey(root: &Path, before: i64) -> Survey {
 
 /// When git last moved the checkout's HEAD or wrote its index. The log is as old as its last entry: `git gc` writes the logs of every
 /// worktree anew.
-fn admin_written(git_dir: &Path) -> i64 {
+pub(crate) fn admin_written(git_dir: &Path) -> i64 {
     let written = |name: &str| std::fs::metadata(git_dir.join(name)).map_or(0, |meta| written_at(&meta));
     let logged = std::fs::read(git_dir.join("logs/HEAD")).ok().and_then(|log| logged_at(&log)).unwrap_or(0);
     written("HEAD").max(written("index")).max(logged.min(written("logs/HEAD")))

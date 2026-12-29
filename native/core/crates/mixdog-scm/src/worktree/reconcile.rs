@@ -3,7 +3,7 @@
 //!
 //! Always: resumes interrupted deletions, rolls back interrupted creations of no retained
 //! session, releases leases of owners that are neither live nor running, prunes stale
-//! registrations of Mixdog's own checkouts.
+//! registrations of Mixdog's own checkouts. With `idle` also drops, one by one, what stands of a checkout somebody deleted by hand.
 //! `remove_orphans` also removes clean, merged worktrees no stored session
 //! retains (or that a deleted session left disposable) and whose owner is not live, never one a
 //! session in the store still references. The count/age limits (`maintenance`) add
@@ -21,20 +21,35 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ScmFailure;
+use crate::error::answered;
 use crate::locks::path_key;
 use crate::repo::on_lane;
+use crate::repo::operation_in_progress;
 use crate::worktree::errors;
+use crate::worktree::housekeeping::is_gone_from;
 use crate::worktree::housekeeping::own_gone_registrations;
 use crate::worktree::housekeeping::prune_own_registrations;
+use crate::worktree::housekeeping::prune_registration;
+use crate::worktree::housekeeping::registration_of;
+use crate::worktree::housekeeping::repo_cwd;
+use crate::worktree::housekeeping::store_mark;
+use crate::worktree::idle::admin_written;
+use crate::worktree::maintenance::owner_works_in;
+use crate::worktree::maintenance::worked_in;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::manager::is_pinned;
 use crate::worktree::manager::is_snapshot;
+use crate::worktree::no_index_refresh;
+use crate::worktree::ownership::Lease;
+use crate::worktree::path_lock::PathLock;
+use crate::worktree::registry::Retired;
 use crate::worktree::registry::WorktreeRecord;
 use crate::worktree::removal::Auto;
 use crate::worktree::removal::AutoOptions;
 use crate::worktree::removal::Idle;
 use crate::worktree::removal::InUse;
 use crate::worktree::removal::NeverInUse;
+use crate::worktree::removal::lock_reason_is_ours;
 use crate::worktree::removal::snapshot_in_use;
 
 /// The archive and policy rules `cleanup_wants` applies.
@@ -385,7 +400,17 @@ impl Worktrees {
             report.leases_released.push(record.id.clone());
         }
         if self.is_gone(Path::new(&record.path)) {
-            report.missing.push(record.id.clone());
+            if let Some(idle) = &options.idle
+                && is_retained
+                && let Some(entry) = answered(self.leftover_of(record, lease.as_ref(), idle, cancel).await)?.flatten()
+                && self.drop_leftover(entry, cancel).await?
+            {
+                report.pruned.push(record.path.clone());
+                return Ok(None);
+            }
+            if self.is_gone(Path::new(&record.path)) {
+                report.missing.push(record.id.clone());
+            }
         }
         if options.remove_orphans && !owner_live && !is_pinned(record) && cleanup_wants(record, is_retained, &options.rules) {
             let archived = record.extra.get("disposableReason").and_then(Value::as_str) == Some("archived");
@@ -394,6 +419,88 @@ impl Worktrees {
         Ok(None)
     }
 
+    /// What nothing but Mixdog's record and git's registration is left of, a ready worktree whose folder somebody deleted, as the
+    /// cleanup would retire it: its conversation works elsewhere, nothing used it since `idle` began, no recovery data is kept for it,
+    /// and the registration holds no more than the branch it was on. `None`: it is no such leftover.
+    pub(crate) async fn leftover_of(
+        &self,
+        record: &WorktreeRecord,
+        lease: Option<&Lease>,
+        idle: &Idle,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Retired>, ScmFailure> {
+        let places = idle.sessions.places().await?;
+        if record.state != "ready" || is_pinned(record) || self.lease_holds(lease) || owner_works_in(record, &places) || record.created_at > idle.before {
+            return Ok(None);
+        }
+        if worked_in(std::slice::from_ref(record), &places).values().any(|at| *at > idle.before) {
+            return Ok(None);
+        }
+        self.assert_recovery_stores_clear(record, cancel).await?;
+        let (common, path, before) = (PathBuf::from(&record.repo_common_dir), PathBuf::from(&record.path), idle.before);
+        let found = on_lane(self.scm().lane, cancel, move || {
+            let admin = registration_of(&common, &path)?;
+            let ours = match std::fs::read_to_string(admin.join("locked")) {
+                Ok(reason) => lock_reason_is_ours(&reason),
+                // A drop that was cut off had unlocked it.
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            };
+            let branch = std::fs::read_to_string(admin.join("HEAD")).ok()?.trim().strip_prefix("ref: refs/heads/")?.to_owned();
+            let settings = std::fs::metadata(admin.join("config.worktree")).is_ok_and(|meta| meta.len() > 0);
+            (ours && !settings && admin_written(&admin) <= before && operation_in_progress(&admin).is_none()).then_some((admin, branch))
+        })
+        .await?;
+        let Some((admin, branch)) = found else { return Ok(None) };
+        let cwd = repo_cwd(record);
+        let Some(head) = self.branch_commit(&cwd, &branch, cancel).await? else { return Ok(None) };
+        // Staged content lies in the registration alone.
+        let folder = format!("--git-dir={}", admin.to_string_lossy());
+        let staged = self.scm().git.outcome(cancel, &cwd, &[&folder, "diff-index", "--cached", "--quiet", &head, "--"], &no_index_refresh()).await?;
+        if !staged.success() {
+            return Ok(None);
+        }
+        let mut decided = record.clone();
+        decided.extra.insert("deleting".into(), json!({ "retire": { "branch": branch, "head": head } }));
+        Ok(Self::retired_entry(&decided))
+    }
+
+    /// Retires a leftover and drops its registration; no folder is touched. `false`, with nothing written: the folder is there again,
+    /// or another works on it.
+    pub(crate) async fn drop_leftover(&self, entry: Retired, cancel: &CancellationToken) -> Result<bool, ScmFailure> {
+        let record = entry.record.clone();
+        let Some(_held) = answered(PathLock::acquire(self.scm().lane, Path::new(&record.path), cancel).await)? else { return Ok(false) };
+        let (mark, common, path) = (store_mark(self.data_dir()), PathBuf::from(&record.repo_common_dir), PathBuf::from(&record.path));
+        let dropped = self
+            .with_registry(cancel, move |registry| {
+                let Some(locked) = registration_of(&common, &path).map(|admin| admin.join("locked")) else { return Ok(false) };
+                if !is_gone_from(&mark, &path) {
+                    return Ok(false);
+                }
+                // Unlocked first: cut off after this, the prune of the next pass still ends the registration.
+                let reason = std::fs::read(&locked).ok();
+                if reason.is_some() {
+                    std::fs::remove_file(&locked)?;
+                }
+                if let Err(error) = registry.retire(entry) {
+                    if let Some(reason) = reason {
+                        std::fs::write(&locked, reason)?;
+                    }
+                    return Err(error);
+                }
+                prune_registration(&mark, &common, &path, true);
+                Ok(true)
+            })
+            .await?;
+        if dropped {
+            for (name, error) in self.run_root_cleanups(&record, |cleanup| !cleanup.only_when_given_up()).await {
+                tracing::warn!(id = %record.id, "worktree cleanup {name}: {error}");
+            }
+            self.sizes().forget(Path::new(&record.path));
+            self.remove_owner_lease(&record, cancel).await?;
+            self.prune_empty_repo_root(&record.repo_common_dir, cancel).await?;
+        }
+        Ok(dropped)
+    }
     /// A record in `deleting`: a snapshot's unfinished deletion (whatever entered the surviving
     /// folder since still keeps it), an interrupted automatic removal (put back, never resumed
     /// blindly), or a decided deletion, finished unless work came into the folder since.

@@ -609,7 +609,7 @@ impl Worktrees {
         let checked: Result<(u64, u64, i64), ScmFailure> = async {
             let mark = self.mark(record, cancel).await?;
             let local = self.automatic_keep_paths(record, false, cancel).await?;
-            let mut dirty = local.held();
+            let mut dirty = self.held_from_cleanup(record, &local, cancel).await?;
             let unmerged = u64::from(self.merged_checkout(record, cancel).await?.is_none());
             let (mut nested, mut used) = (None, 0);
             if dirty == 0 && unmerged == 0 {

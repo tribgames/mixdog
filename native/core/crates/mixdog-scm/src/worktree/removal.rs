@@ -31,6 +31,7 @@ use crate::worktree::dependencies::dependency_artefacts;
 use crate::worktree::errors;
 use crate::worktree::housekeeping::remnant;
 use crate::worktree::housekeeping::repo_cwd;
+use crate::worktree::in_base::only_unstaged;
 use crate::worktree::include;
 use crate::worktree::maintenance::JobsInUse;
 use crate::worktree::maintenance::SessionPlace;
@@ -138,6 +139,8 @@ pub struct Idle {
 pub(crate) struct Local {
     /// Changed and untracked ones.
     pub dirty: Vec<String>,
+    /// The dirty ones are nothing but edits git knows of that are not staged, and new files.
+    pub unstaged: bool,
     /// Ignored ones no install or build restores.
     pub ignored: Vec<String>,
     /// Those `.worktreeinclude` brought that this checkout has the last one of: all the ignored ones that keep it from the cleanup.
@@ -153,7 +156,7 @@ impl Local {
         self.dirty.iter().chain(&self.ignored).cloned().collect()
     }
 
-    /// How many of them keep the checkout from the cleanup.
+    /// How many of them keep the checkout from the cleanup, unless [`Worktrees::held_from_cleanup`] finds the changes to be none.
     pub(crate) fn held(&self) -> u64 {
         (self.dirty.len() + self.last_includes.len()) as u64
     }
@@ -189,7 +192,7 @@ pub struct AutoOptions {
     pub owner_elsewhere: bool,
     /// The user asked for it: the terminals that stand idle in the folder are closed with it and do not keep it.
     pub by_user: bool,
-    /// The cleanup takes it by its own rules: of the ignored files only [`Local::last_includes`] keep it, the others until it was
+    /// The cleanup takes it by its own rules: changes the base branch has already are none, and of the ignored files only [`Local::last_includes`] keep it, the others until it was
     /// idle for that long.
     pub cleanup: Option<Idle>,
 }
@@ -361,7 +364,7 @@ fn set_deleting(record: &mut WorktreeRecord, key: &str, value: Value) {
     record.extra.insert("deleting".into(), deleting);
 }
 
-fn lock_reason_is_ours(lock: &str) -> bool {
+pub(crate) fn lock_reason_is_ours(lock: &str) -> bool {
     lock.starts_with(MIXDOG_LOCK_PREFIX)
 }
 
@@ -437,7 +440,7 @@ impl Worktrees {
     }
 
     /// What the decided removal keeps to make the checkout again, when its conversation is kept.
-    fn retired_entry(record: &WorktreeRecord) -> Option<Retired> {
+    pub(crate) fn retired_entry(record: &WorktreeRecord) -> Option<Retired> {
         let kept = record.extra.get("deleting")?.get("retire")?;
         let text = |key: &str| kept.get(key).and_then(Value::as_str).map(str::to_owned);
         let mut ready = record.clone();
@@ -1057,7 +1060,14 @@ impl Worktrees {
     pub(crate) async fn automatic_keep_paths(&self, record: &WorktreeRecord, listed: bool, cancel: &CancellationToken) -> Result<Local, ScmFailure> {
         let path = PathBuf::from(&record.path);
         if self.is_gone(&path) {
-            return Ok(Local { dirty: Vec::new(), ignored: Vec::new(), last_includes: Vec::new(), made_again: Vec::new(), artefacts: Vec::new() });
+            return Ok(Local {
+                dirty: Vec::new(),
+                unstaged: true,
+                ignored: Vec::new(),
+                last_includes: Vec::new(),
+                made_again: Vec::new(),
+                artefacts: Vec::new(),
+            });
         }
         // Node runs the two reads together (`Promise.all` in `automaticKeepPaths`).
         let options = no_index_refresh();
@@ -1070,14 +1080,23 @@ impl Worktrees {
         let (changed, ignored) = split_status(&status);
         let roots = self.intact_include_roots(record, cancel).await?;
         let mut dirty = Self::user_status_paths(record, changed, &roots);
+        let mut unstaged = only_unstaged(&status, &dirty);
+        let told = dirty.len();
         dirty.extend(hidden);
         dirty.extend(self.modified_include_copies(record, cancel).await?);
+        unstaged &= dirty.len() == told;
         let (mut ignored, made_again) = self.unreproducible_ignored(record, ignored, artefacts.clone(), cancel).await?;
         let lost: Vec<String> = self.copies_the_project_lost(record, listed, cancel).await?.into_iter().filter(|rel| !dirty.contains(rel)).collect();
         ignored.extend(lost.iter().cloned());
         let mut last_includes = lost;
         last_includes.extend(self.replaced_include_links(record, cancel).await?.into_iter().filter(|rel| !dirty.contains(rel)));
-        Ok(Local { dirty, ignored, last_includes, made_again, artefacts })
+        Ok(Local { dirty, unstaged, ignored, last_includes, made_again, artefacts })
+    }
+
+    /// How many of the `local` files keep the checkout from the cleanup.
+    pub(crate) async fn held_from_cleanup(&self, record: &WorktreeRecord, local: &Local, cancel: &CancellationToken) -> Result<u64, ScmFailure> {
+        let none = local.dirty.is_empty() || local.unstaged && self.base_has(record, &local.dirty, cancel).await?;
+        Ok(if none { local.last_includes.len() as u64 } else { local.held() })
     }
 
     /// The cleanup's last word before a removal, under the folder hold: the full status and
@@ -1103,17 +1122,23 @@ impl Worktrees {
         let (changed, ignored) = split_status(&status);
         let roots = self.intact_include_roots(record, cancel).await?;
         let mut dirty = Self::user_status_paths(record, changed, &roots);
-        if !dirty.is_empty() && agreed.is_empty() {
+        let mut unstaged = options.cleanup.is_some() && agreed.is_empty() && only_unstaged(&status, &dirty);
+        if !dirty.is_empty() && agreed.is_empty() && !unstaged {
             return Ok(Err(kept(KeepReason::Dirty)));
         }
         let left = timeout.saturating_sub(started.elapsed());
         let checks = async {
+            let told = dirty.len();
             dirty.extend(self.modified_include_copies(record, cancel).await?);
             let own = self.unreproducible_ignored(record, ignored, artefacts, cancel).await?.0;
             let (mut ignored, holds) =
                 if options.cleanup.is_some() { (self.replaced_include_links(record, cancel).await?, !own.is_empty()) } else { (own, false) };
             dirty.extend(self.hidden_edits(&path, cancel).await?);
             ignored.extend(self.copies_the_project_lost(record, false, cancel).await?.into_iter().filter(|rel| !dirty.contains(rel)));
+            unstaged &= dirty.len() == told;
+            if unstaged && !dirty.is_empty() && self.base_has(record, &dirty, cancel).await? {
+                dirty.clear();
+            }
             let now =
                 if agreed.is_empty() { Files::new() } else { self.files_now(record, dirty.iter().chain(&ignored).cloned().collect(), false, cancel).await? };
             Ok::<_, ScmFailure>((dirty, ignored, now, holds))
@@ -1161,7 +1186,7 @@ impl Worktrees {
             if stamp_of_work(tip.as_deref(), &unmerged, &files).as_deref() != Some(agreed) {
                 return judged(Some(kept(KeepReason::Changed)), Files::new());
             }
-        } else if !local.dirty.is_empty() {
+        } else if !local.dirty.is_empty() && !(options.cleanup.is_some() && local.unstaged && self.base_has(record, &local.dirty, cancel).await?) {
             return judged(Some(kept(KeepReason::Dirty)), Files::new());
         } else if !unmerged.is_empty() {
             return judged(Some(kept(KeepReason::Unmerged)), Files::new());

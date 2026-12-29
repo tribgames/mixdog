@@ -35,6 +35,7 @@ use crate::worktree::manager::Worktrees;
 use crate::worktree::now_ms;
 use crate::worktree::ownership::Owner;
 use crate::worktree::registry::WorktreeRecord;
+use crate::worktree::removal::Idle;
 use crate::worktree::removal::RemoveRequest;
 use crate::worktree::removal::RootCleanup;
 use crate::worktree::restore::Checkout;
@@ -1170,6 +1171,112 @@ async fn an_interrupted_restore_is_ended_by_whoever_comes_next() {
     assert_eq!(world.record(&first.id).await, Some(made));
     assert!(path.join("since.txt").exists());
     assert_eq!(world.turn(&path, "s1").await.unwrap(), Checkout::Ready);
+}
+
+/// Changes the base branch's history has at the same path, as they are, do not keep a checkout; a change of its own, the same
+/// content somewhere else, staged content and a stash of its branch do. A list still counts them all as changes.
+#[tokio::test]
+async fn changes_the_base_branch_has_already_do_not_keep_a_checkout() {
+    let (world, []) = world([]).await;
+    let write = |at: &Path, name: &str, text: &str| std::fs::write(at.join(name), text).unwrap();
+    write(&world.repo, "known.txt", "one");
+    commit(&world.repo, "one");
+    let entry = world.worktrees.create(env_request(&world), &world.cancel).await.unwrap();
+    let path = PathBuf::from(&entry.path);
+    for text in ["two", "three"] {
+        write(&world.repo, "known.txt", text);
+        write(&world.repo, "new.txt", &format!("new {text}"));
+        commit(&world.repo, text);
+    }
+    let kept = async |why: &str| {
+        let report = world.pass(25 * HOUR).await;
+        assert_eq!(report["removed"], json!([]), "{why}: {report}");
+    };
+    write(&path, "known.txt", "two");
+    git(&path, &["stash"]);
+    write(&path, "known.txt", "two");
+    write(&path, "new.txt", "new two");
+    kept("stashed").await;
+    git(&path, &["stash", "drop", "-q"]);
+    write(&path, "new.txt", "mine");
+    kept("its own").await;
+    write(&path, "new.txt", "new two");
+    write(&path, "copy.txt", "new two");
+    kept("another path").await;
+    std::fs::remove_file(path.join("copy.txt")).unwrap();
+    git(&path, &["add", "new.txt"]);
+    kept("staged").await;
+    git(&path, &["reset", "-q"]);
+
+    assert_eq!(world.pass(23 * HOUR).await["removed"], json!([]));
+    let rows = world.worktrees.list_managed(&HashSet::new(), &HashSet::new(), true, false, &world.cancel).await.unwrap();
+    assert_eq!(rows[0]["dirty"], 2);
+    let report = world.pass(25 * HOUR).await;
+    assert_eq!((&report["removed"], path.exists()), (&json!([entry.id]), false), "{report}");
+}
+
+/// What belongs to a conversation goes only when its worktree is given up.
+#[derive(Default)]
+struct Reviews(AtomicBool);
+
+#[async_trait::async_trait]
+impl RootCleanup for Reviews {
+    fn name(&self) -> &str {
+        "reviews"
+    }
+    fn only_when_given_up(&self) -> bool {
+        true
+    }
+    async fn run(&self, _: &Path, _: &str) -> Result<(), String> {
+        self.0.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A checkout somebody deleted by hand is retired after a day like one the cleanup took, its branch and what its conversation keeps
+/// stay. Staged content, which the registration alone holds, and recovery data keep it as it was, and so does a folder that comes back
+/// meanwhile, which is not touched.
+#[tokio::test]
+async fn what_is_left_of_a_folder_deleted_by_hand_goes_alone() {
+    let (world, [first, second, third]) = world([FIRST, SECOND, ("s3", "third")]).await;
+    let reviews = Arc::new(Reviews::default());
+    let world = World { worktrees: world.worktrees.with_root_cleanup(reviews.clone()), ..world };
+    world.know(|known| known.bound.clear());
+    let mut third = third;
+    third.extra.insert("editorRecoveryStores".into(), json!([{ "root": third.path, "directory": world.data.path() }]));
+    world.worktrees.put_record(&world.cancel, third.clone()).await.unwrap();
+    std::fs::write(Path::new(&second.path).join("staged.txt"), "mine").unwrap();
+    git(Path::new(&second.path), &["add", "staged.txt"]);
+    let elsewhere = world.repo.with_file_name("theirs");
+    git(&world.repo, &["worktree", "add", "-q", "-b", "theirs", elsewhere.to_str().unwrap()]);
+    let (path, away) = (PathBuf::from(&first.path), world.data.path().join("recycled"));
+    std::fs::write(path.join("draft.txt"), "mine").unwrap();
+    std::fs::rename(&path, &away).unwrap();
+    for gone in [Path::new(&second.path), Path::new(&third.path), &elsewhere] {
+        std::fs::remove_dir_all(gone).unwrap();
+    }
+    assert_eq!((&world.pass(23 * HOUR).await["pruned"], world.registered()), (&json!([]), 5));
+
+    let before = world.record(&first.id).await.unwrap();
+    let idle = Idle { before: world.began + HOUR, sessions: world.sessions() };
+    let entry = world.worktrees.leftover_of(&before, None, &idle, &world.cancel).await.unwrap().unwrap();
+    std::fs::rename(&away, &path).unwrap();
+    assert!(!world.worktrees.drop_leftover(entry, &world.cancel).await.unwrap());
+    assert_eq!((world.record(&first.id).await.unwrap(), world.registered()), (before, 5));
+    assert!(git(&world.repo, &["worktree", "list", "--porcelain"]).matches("locked mixdog session=").count() == 3);
+    assert_eq!(world.pass(25 * HOUR).await["pruned"], json!([]));
+    assert!(path.join("draft.txt").exists(), "an ordinary worktree with work in it");
+
+    std::fs::remove_dir_all(&path).unwrap();
+    let report = world.pass(25 * HOUR).await;
+    assert_eq!((&report["pruned"], &report["missing"]), (&json!([first.path]), &json!([second.id, third.id])), "{report}");
+    assert_eq!((&report["errors"], world.registered()), (&json!([]), 4));
+    assert!(world.record(&first.id).await.is_none() && world.record(&second.id).await.is_some());
+    assert_eq!(world.record(&third.id).await, Some(third));
+    let retired = world.worktrees.retired_of_session("s1", &world.cancel).await.unwrap().unwrap();
+    assert_eq!(Some(&retired.branch), first.branch.as_ref());
+    assert_eq!(rev(&world.repo, &format!("refs/heads/{}", retired.branch)), retired.head);
+    assert!(!reviews.0.load(Ordering::SeqCst));
 }
 
 /// Copies the project no longer holds as they are here, and one changed here, keep the checkout; ignored files of its own do not.

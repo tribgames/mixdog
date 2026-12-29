@@ -9,6 +9,7 @@ pub mod disk;
 pub mod errors;
 pub mod housekeeping;
 pub mod idle;
+pub(crate) mod in_base;
 pub mod include;
 pub mod isolated;
 pub mod listing;
