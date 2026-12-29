@@ -228,6 +228,11 @@ pub fn quota_reading_at(conn: &Connection, provider: &str, account: &str, label:
     Ok(reading.optional()?)
 }
 
+/// Since when the last reading of a limit stands: one that says the same again does not count.
+pub fn quota_moved_at(conn: &Connection, provider: &str, account: &str, label: &str) -> Result<Option<i64>> {
+    Ok(last_readings(conn, provider, account, label)?.first().map(|(first, _)| *first))
+}
+
 #[derive(Clone, Debug)]
 struct Series {
     provider: String,

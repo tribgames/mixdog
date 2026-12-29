@@ -34,6 +34,7 @@ use mixdog_ledger::quota::QuotaHistoryOptions;
 use mixdog_ledger::quota::Selection;
 use mixdog_ledger::quota::Shared;
 use mixdog_ledger::quota::Worth;
+use mixdog_ledger::quota::quota_moved_at;
 use mixdog_ledger::quota::quota_reading_at;
 use mixdog_ledger::quota::quota_selection;
 use mixdog_ledger::quota::quota_values_by_day;
@@ -62,6 +63,7 @@ use super::code::Copied;
 use super::house::AppFacts;
 use super::house::Began;
 use super::house::Connection;
+use super::house::Known;
 use super::house::Made;
 use super::house::Past;
 use super::house::Turn;
@@ -236,14 +238,17 @@ pub(super) fn week_at(at: i64, reading: Option<(i64, Option<f64>)>, fable: Optio
 
 /// How far the weekly limit of each of the `accounts` of a plan was used up at the end of each of `days`, or is `now`, by whichever
 /// sign-in it was read last, and what a percent of it was worth on the day; nothing where it has no such limit. The worth rests on all
-/// of them: an account that was not used on a day says nothing of that day. `meters` is [`HostFacts::meter_providers`].
+/// of them: an account that was not used on a day says nothing of that day. `meters` is [`HostFacts::meter_providers`]. What was
+/// `measured` for each account on a single day, and when, stands while none of their limits has moved since: the worth rests on
+/// moves. With each week comes the worth as it was measured, told or not.
 pub(super) fn weeks_of(
     conn: &Connection,
     accounts: &[SignIns],
     meters: &BTreeMap<String, Vec<String>>,
     days: &[(i64, i64)],
     now: i64,
-) -> mixdog_ledger::Result<Vec<Vec<Week>>> {
+    measured: Option<(Vec<Worth>, i64)>,
+) -> mixdog_ledger::Result<Vec<Vec<(Week, Worth)>>> {
     let limit_of = |(provider, account): &(String, String)| -> mixdog_ledger::Result<Option<Selection>> {
         let options = QuotaHistoryOptions {
             provider: Some(provider.clone()),
@@ -274,16 +279,76 @@ pub(super) fn weeks_of(
         Some(Shared { others: others.filter(|other| *other != limit).collect(), limit })
     };
     let shared: Vec<Shared> = accounts.iter().zip(&limits).filter_map(shared).collect();
-    let values = quota_values_by_day(conn, &shared, meters, days, now)?;
+    let moved = |since: i64| -> mixdog_ledger::Result<bool> {
+        for limit in limits.iter().flatten() {
+            for label in [limit.label.as_str(), FABLE_LABEL] {
+                if quota_moved_at(conn, &limit.provider, &limit.account, label)?.is_some_and(|at| at > since) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    };
+    let values: Vec<Vec<Worth>> = match measured {
+        Some((measured, at)) if !moved(at)? => measured.into_iter().map(|worth| vec![worth]).collect(),
+        _ => vec![quota_values_by_day(conn, &shared, meters, days, now)?; limits.len()],
+    };
     let week = |limits: &[Selection], (_, end): (i64, i64), worth: Worth| -> mixdog_ledger::Result<_> {
         let at = (end - 1).min(now);
         let last = |label: Option<&str>| -> mixdog_ledger::Result<_> {
             let read = limits.iter().map(|limit| reading_of(limit, label.unwrap_or(&limit.label), at)).collect::<mixdog_ledger::Result<Vec<_>>>()?;
             Ok(read.into_iter().flatten().max_by_key(|(seen, _)| *seen))
         };
-        Ok(week_at(at, last(None)?, last(Some(FABLE_LABEL))?, worth))
+        Ok((week_at(at, last(None)?, last(Some(FABLE_LABEL))?, worth), worth))
     };
-    limits.iter().map(|limits| days.iter().zip(&values).map(|(day, worth)| week(limits, *day, *worth)).collect()).collect()
+    limits.iter().zip(&values).map(|(limits, values)| days.iter().zip(values).map(|(day, worth)| week(limits, *day, *worth)).collect()).collect()
+}
+
+/// The plans of the `accounts` on each of `days`, by the `ledger`; what is `known` is of a single one. Where the ledger cannot be
+/// read they are as they are known, and measured anew the next time.
+pub(super) async fn plans_of(
+    ledger: &dyn LedgerAccess,
+    meters: &BTreeMap<String, Vec<String>>,
+    now: i64,
+    accounts: Vec<Connected>,
+    days: &[(i64, i64)],
+    known: &Known,
+) -> Vec<Vec<AccountPlan>> {
+    let mut by_plan: Vec<Vec<Connected>> = Vec::new();
+    for account in accounts {
+        let plan = (account.subscription, account.tier);
+        let same = |of: &&mut Vec<Connected>| account.tier != catalogue::NO_TIER && (of[0].subscription, of[0].tier) == plan;
+        match by_plan.iter_mut().find(same) {
+            Some(of) => of.push(account),
+            None => by_plan.push(vec![account]),
+        }
+    }
+    let mut plans = vec![Vec::new(); days.len()];
+    for of in by_plan {
+        let stood = |account: &Connected| known.of(&account.key()).filter(|known| known.row.tier == account.tier);
+        let measured = of.iter().map(|account| stood(account)?.worth).collect::<Option<Vec<_>>>().map(|worths| (worths, known.at));
+        let (sign_ins, meters, spans): (Vec<SignIns>, _, _) = (of.iter().map(Connected::sign_ins).collect(), meters.clone(), days.to_vec());
+        let read = async {
+            let ledger = ledger.ledger().await.ok()?;
+            ledger.writer.settle_writes().await;
+            // Nobody waits for it.
+            ledger.reader.share(false, move |conn| weeks_of(conn, &sign_ins, &meters, &spans, now, measured)).await.ok()
+        };
+        let weeks = read.await;
+        for (at, account) in of.iter().enumerate() {
+            let plan = |(week_pct, told): Week, worth: Option<Worth>| {
+                let (provider, tier, usd_per_pct, fable_usd_per_pct) = (account.subscription, account.tier, told.usd, told.fable_usd);
+                AccountPlan { account: account.key(), row: PlanRow { provider, tier, week_pct, usd_per_pct, fable_usd_per_pct }, worth }
+            };
+            for (day, plans) in plans.iter_mut().enumerate() {
+                plans.push(match &weeks {
+                    Some(weeks) => plan(weeks[at][day].0, Some(weeks[at][day].1)),
+                    None => stood(account).map_or_else(|| plan(Week::default(), None), |known| AccountPlan { worth: None, ..known.clone() }),
+                });
+            }
+        }
+    }
+    plans
 }
 
 /// The extensions that are on: those the app gives its agents a tool of, by the settings of the `agent` section and the `facts` of the
@@ -390,43 +455,8 @@ impl HostFacts {
         accounts
     }
 
-    /// [`weeks_of`] the `accounts`; nothing where the ledger cannot be read.
-    async fn weeks(&self, accounts: &[Connected], days: &[(i64, i64)]) -> Vec<Vec<Week>> {
-        let sign_ins: Vec<SignIns> = accounts.iter().map(Connected::sign_ins).collect();
-        let (now, spans, meters) = ((self.now)(), days.to_vec(), self.meter_providers.clone());
-        let read = move |conn: &Connection| weeks_of(conn, &sign_ins, &meters, &spans, now);
-        let weeks = async {
-            let ledger = self.ledger.ledger().await.ok()?;
-            ledger.writer.settle_writes().await;
-            // Nobody waits for it.
-            ledger.reader.share(false, read).await.ok()
-        };
-        weeks.await.unwrap_or_else(|| vec![vec![(None, Worth::default()); days.len()]; accounts.len()])
-    }
-
-    /// The plans of the `accounts` on each of `days`.
-    async fn plans_of(&self, accounts: Vec<Connected>, days: &[(i64, i64)]) -> Vec<Vec<AccountPlan>> {
-        let mut by_plan: Vec<Vec<Connected>> = Vec::new();
-        for account in accounts {
-            let plan = (account.subscription, account.tier);
-            let same = |of: &&mut Vec<Connected>| account.tier != catalogue::NO_TIER && (of[0].subscription, of[0].tier) == plan;
-            match by_plan.iter_mut().find(same) {
-                Some(of) => of.push(account),
-                None => by_plan.push(vec![account]),
-            }
-        }
-        let mut plans = vec![Vec::new(); days.len()];
-        for of in by_plan {
-            let weeks = self.weeks(&of, days).await;
-            for (account, weeks) in of.iter().zip(weeks) {
-                for (plans, (week_pct, Worth { usd, fable_usd })) in plans.iter_mut().zip(weeks) {
-                    let (provider, tier) = (account.subscription, account.tier);
-                    let row = PlanRow { provider, tier, week_pct, usd_per_pct: usd, fable_usd_per_pct: fable_usd };
-                    plans.push(AccountPlan { account: account.key(), row });
-                }
-            }
-        }
-        plans
+    async fn plans_of(&self, accounts: Vec<Connected>, days: &[(i64, i64)], known: &Known) -> Vec<Vec<AccountPlan>> {
+        plans_of(&*self.ledger, &self.meter_providers, (self.now)(), accounts, days, known).await
     }
 }
 
@@ -442,23 +472,17 @@ impl AppFacts for HostFacts {
         })
     }
 
-    async fn plans(&self, known: &[AccountPlan], day: (i64, i64)) -> Vec<AccountPlan> {
+    async fn plans(&self, known: &Known, day: (i64, i64)) -> Vec<AccountPlan> {
+        let mut accounts = self.connected().await;
         // A plan that cannot be read just now is the one that was.
-        let known = |account: &str, tier: Id| {
-            let same = |known: &&AccountPlan| known.account == account && (tier == catalogue::NO_TIER || tier == known.row.tier);
-            known.iter().find(same).cloned()
-        };
-        let accounts = self.connected().await;
-        let all: Option<Vec<AccountPlan>> = accounts.iter().map(|account| known(&account.key(), account.tier)).collect();
-        if let Some(all) = all {
-            return all;
+        for account in accounts.iter_mut().filter(|account| account.tier == catalogue::NO_TIER) {
+            account.tier = known.of(&account.key()).map_or(account.tier, |known| known.row.tier);
         }
-        let read = self.plans_of(accounts, &[day]).await.remove(0);
-        read.into_iter().map(|plan| known(&plan.account, plan.row.tier).unwrap_or(plan)).collect()
+        self.plans_of(accounts, &[day], known).await.remove(0)
     }
 
     async fn plans_at(&self, days: &[(i64, i64)]) -> Vec<Vec<AccountPlan>> {
-        self.plans_of(self.asked().await, days).await
+        self.plans_of(self.asked().await, days, &Known::default()).await
     }
 
     async fn named(&self) -> BTreeSet<String> {

@@ -28,6 +28,8 @@ use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::TransportFault;
 use mixdog_core_api::domain::provider::WireRequest;
 use mixdog_core_domains::domains::ai_account::collaborators::OAuthProvider;
+use mixdog_core_domains::domains::ai_account::usage::LedgerAccess;
+use mixdog_ledger::LedgerError;
 use mixdog_ledger::append::UsageRecord;
 use mixdog_ledger::db::Connection;
 use mixdog_ledger::ledger::UsageLedger;
@@ -56,6 +58,7 @@ use super::code::Copied;
 use super::house::AppFacts;
 use super::house::Began;
 use super::house::House;
+use super::house::Known;
 use super::house::Made;
 use super::house::Parts;
 use super::house::Past;
@@ -108,6 +111,8 @@ struct Fake {
     refusals: Mutex<VecDeque<u16>>,
     seen: Mutex<Vec<WireRequest>>,
     file: Mutex<Option<String>>,
+    /// The seconds after which a refused one may come again, where it says so.
+    named: AtomicI64,
     /// It gives no file.
     away: AtomicBool,
     /// Whose person leaves while a report is under way.
@@ -131,6 +136,10 @@ impl HttpSend for Fake {
         let mut headers = vec![("date".to_owned(), chrono::DateTime::from_timestamp_millis(now).unwrap().to_rfc2822())];
         let issued = 1 + self.seen("POST").len();
         let refused = if request.method == "GET" { None } else { self.refusals.lock().unwrap().pop_front() };
+        let named = self.named.load(Ordering::Relaxed);
+        if named > 0 && refused.is_some() {
+            headers.push(("retry-after".to_owned(), named.to_string()));
+        }
         let (status, body) = match (refused, request.method.as_str()) {
             (Some(status), _) if status > 0 => (status, String::new()),
             (_, "POST") => (201, json!({ "ticket": format!("ticket-{issued}"), "secret": "secret" }).to_string()),
@@ -212,22 +221,24 @@ impl AppFacts for App {
         (!SETUP_FAILS.load(Ordering::Relaxed)).then_some(setup)
     }
 
-    async fn plans(&self, known: &[AccountPlan], _: (i64, i64)) -> Vec<AccountPlan> {
+    async fn plans(&self, known: &Known, _: (i64, i64)) -> Vec<AccountPlan> {
         let accounts = ACCOUNTS.lock().unwrap().clone();
         let plan = |(account, provider, told, week): (&str, &str, &str, u32)| {
-            if let Some(known) = known.iter().find(|known| known.account == account) {
+            // The limit has not moved since.
+            if let Some(known) = known.of(account).filter(|known| known.row.week_pct == Some(week)) {
                 return known.clone();
             }
             PLANS_READ.fetch_add(1, Ordering::Relaxed);
             let provider = catalogue::provider(provider);
             let tier = catalogue::tier(provider, told).unwrap_or(catalogue::NO_TIER);
-            AccountPlan { account: account.to_owned(), row: PlanRow { provider, tier, week_pct: Some(week), usd_per_pct: Some(3.1), fable_usd_per_pct: None } }
+            let row = PlanRow { provider, tier, week_pct: Some(week), usd_per_pct: Some(3.1), fable_usd_per_pct: None };
+            AccountPlan { account: account.to_owned(), row, worth: None }
         };
         accounts.into_iter().map(plan).collect()
     }
 
     async fn plans_at(&self, days: &[(i64, i64)]) -> Vec<Vec<AccountPlan>> {
-        vec![self.plans(&[], (0, 0)).await; days.len()]
+        vec![self.plans(&Known::default(), (0, 0)).await; days.len()]
     }
 
     async fn named(&self) -> BTreeSet<String> {
@@ -308,6 +319,7 @@ impl Rig {
             clock: clock.clone(),
             ahead: 0.into(),
             refusals: Mutex::default(),
+            named: 0.into(),
             seen: Mutex::default(),
             file: Mutex::default(),
             away: false.into(),
@@ -343,6 +355,16 @@ impl Rig {
         // What goes on behind the answer rests when it is done.
         while self.house.open_rest.load(Ordering::Relaxed) != self.now() + HOUR {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+
+    /// Lets `minutes` pass, with a look at the published file every five and one at the open day after each.
+    async fn looking(&self, minutes: i64) {
+        for minute in 0..minutes {
+            if minute % 5 == 0 {
+                self.house.look().await;
+            }
+            self.minutes(1).await;
         }
     }
 
@@ -699,6 +721,80 @@ async fn every_connected_account_has_a_row_in_every_report_used_or_not() {
 }
 
 #[tokio::test]
+async fn new_use_is_told_soon_once_the_hour_is_over_and_its_limits_are_those_read_last() {
+    let rig = Rig::new("http://stats");
+    let read = |week: u32| *ACCOUNTS.lock().unwrap() = vec![("account-1", "anthropic-oauth", "Max", week)];
+    read(20);
+    rig.join().await;
+    rig.request("a").await;
+    rig.minutes(61).await;
+    assert_eq!(rig.reports().len(), 1);
+    // Nothing new when the hour is over, and for a while after it.
+    rig.minutes(75).await;
+    assert_eq!(rig.reports().len(), 1);
+    rig.request("b").await;
+    read(23);
+    rig.minutes(5).await;
+    let told = rig.reports();
+    assert_eq!(told.len(), 2);
+    assert_eq!((requests(&told[1].1), accounts_in(&told[1].1)), (2, vec![("anthropic", "max", 23)]));
+    // Within the hour the next waits for its end.
+    rig.request("c").await;
+    rig.minutes(50).await;
+    assert_eq!(rig.reports().len(), 2);
+    rig.minutes(10).await;
+    assert_eq!(rig.reports().len(), 3);
+}
+
+#[tokio::test]
+async fn what_waits_goes_out_once_the_server_is_back_and_not_before_the_time_it_named() {
+    let refused = |rig: &Rig, times: usize| rig.server.refusals.lock().unwrap().extend(std::iter::repeat_n(503, times));
+    let retry = |rig: &Rig| rig.stored("share:ctl:retry").pop().map(|row| serde_json::from_str::<Value>(row.split_once('=').unwrap().1).unwrap());
+    let rig = Rig::new("http://stats");
+    rig.join().await;
+    rig.house.look().await;
+    // A night without it.
+    rig.server.away.store(true, Ordering::Relaxed);
+    refused(&rig, 6);
+    rig.request("a").await;
+    while !rig.server.refusals.lock().unwrap().is_empty() {
+        rig.looking(5).await;
+    }
+    let (at, tried) = (retry(&rig).unwrap()["at"].as_i64().unwrap(), rig.reports().len());
+    assert!(at - rig.now() > 3 * HOUR);
+    rig.looking(60).await;
+    assert_eq!(rig.reports().len(), tried);
+    rig.server.away.store(false, Ordering::Relaxed);
+    rig.house.look().await;
+    let soon = retry(&rig).unwrap()["at"].as_i64().unwrap() - rig.now();
+    assert!((0..=15 * MINUTE).contains(&soon), "{soon}");
+    rig.looking(16).await;
+    assert_eq!((rig.reports().len(), retry(&rig)), (tried + 1, None));
+
+    // It gives its files and refuses the reports: brought forward once, not with every look.
+    refused(&rig, 40);
+    rig.request("b").await;
+    rig.looking(12 * 60).await;
+    let tried = 40 - rig.server.refusals.lock().unwrap().len();
+    assert!((5..=9).contains(&tried), "{tried}");
+
+    // It says when.
+    let rig = Rig::new("http://stats");
+    rig.join().await;
+    rig.server.named.store(3 * 3600, Ordering::Relaxed);
+    refused(&rig, 1);
+    rig.request("a").await;
+    while retry(&rig).is_none() {
+        rig.minutes(1).await;
+    }
+    let tried = rig.reports().len();
+    rig.looking(179).await;
+    assert_eq!(rig.reports().len(), tried);
+    rig.looking(17).await;
+    assert_eq!(rig.reports().len(), tried + 1);
+}
+
+#[tokio::test]
 async fn days_that_ended_while_the_pc_was_off_have_the_accounts_too() {
     let rig = Rig::new("http://stats");
     *ACCOUNTS.lock().unwrap() = vec![("account-1", "anthropic-oauth", "Max", 80), ("account-2", "anthropic-oauth", "", 5)];
@@ -846,9 +942,72 @@ async fn an_account_signed_in_twice_has_the_limit_read_last_and_the_worth_of_all
     let conn = Connection::open(rig.dir.path().join("ledger.sqlite")).unwrap();
     let named = |sign_ins: &[&str]| sign_ins.iter().map(|provider| ((*provider).to_owned(), "default".to_owned())).collect::<Vec<_>>();
     let accounts = [named(&sign_ins), named(&sign_ins[1..])];
-    let of = |account: usize| super::host::weeks_of(&conn, &accounts[account..=account], &Default::default(), &[(midnight, midnight + DAY)], NOON).unwrap();
     let worth = |usd: f64| Worth { usd: Some(usd), fable_usd: None };
-    assert_eq!([of(0), of(1)], [[[(Some(20), worth(3.0))]], [[(Some(20), worth(1.0))]]]);
+    let of = |account: usize, measured: Option<i64>| {
+        let (days, measured) = ([(midnight, midnight + DAY)], measured.map(|at| (vec![worth(9.0)], at)));
+        super::host::weeks_of(&conn, &accounts[account..=account], &Default::default(), &days, NOON, measured).unwrap()[0][0].0
+    };
+    assert_eq!([of(0, None), of(1, None)], [(Some(20), worth(3.0)), (Some(20), worth(1.0))]);
+    // What was measured stands until the limit moves.
+    let moved = midnight + 20 * 20 * MINUTE;
+    assert_eq!([of(0, Some(moved)), of(0, Some(moved - 1))], [(Some(20), worth(9.0)), (Some(20), worth(3.0))]);
+}
+
+/// It cannot be opened.
+struct Shut;
+
+#[async_trait]
+impl LedgerAccess for Shut {
+    async fn ledger(&self) -> Result<Arc<UsageLedger>, LedgerError> {
+        Err(LedgerError::Stopped)
+    }
+}
+
+#[tokio::test]
+async fn a_worth_left_out_for_an_old_reading_or_a_failed_read_is_told_again_though_the_limit_stands_still() {
+    let rig = Rig::new("http://stats");
+    let (provider, midnight) = ("antigravity-oauth", NOON - 12 * HOUR);
+    let read = |ts: i64, used_pct: f64| {
+        let sample = QuotaSample { ts, used_pct, reset_at: Some(midnight + 7 * DAY) };
+        let reading = QuotaReading { provider: provider.to_owned(), account: "default".to_owned(), label: "7D".to_owned(), rolling: false, sample };
+        record_quota_samples(&mut Connection::open(rig.dir.path().join("ledger.sqlite")).unwrap(), &[reading]).unwrap();
+    };
+    read(midnight, 0.0);
+    for point in 1..=20 {
+        let at = midnight + point * 20 * MINUTE;
+        let (provider, model, account) = (provider.to_owned(), "gemini-3-pro".to_owned(), "default".to_owned());
+        rig.record(UsageRecord { provider, model, account, cost_usd: Some(3.0), ..record(&point.to_string(), at - MINUTE) }).await;
+        read(at, point as f64);
+    }
+
+    let tokens = mixdog_rt::testing::tokens();
+    let store = AccountStore::new(rig.dir.path().to_path_buf(), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+    let signed_in = json!({ "authenticated": true, "identityId": "g", "plan": "g1-pro-tier" });
+    let providers: Vec<Arc<dyn OAuthProvider>> = vec![Arc::new(SignIns(provider, vec![("default".to_owned(), signed_in)]))];
+    let day = midnight + 2 * DAY;
+    // What a report tells at `hour`, and what is kept of it for the next.
+    let tell = async |ledger: &dyn LedgerAccess, hour: i64, known: &Known| {
+        let (now, accounts) = (day + hour * HOUR, super::host::signed_in(&store, &providers).await);
+        let plans = super::host::plans_of(ledger, &Default::default(), now, accounts, &[(day, day + DAY)], known).await.remove(0);
+        let kept = super::report::account_plans_in(&json!({ "plans": plans }).to_string());
+        assert_eq!(kept, plans);
+        ((plans[0].row.week_pct, plans[0].row.usd_per_pct), Known { plans, at: now })
+    };
+    let (old, mut known) = tell(&rig.ledger, 5, &Known::default()).await;
+    assert_eq!(old, (None, None));
+    // Read again, with the same percent: what was measured is told, not measured anew.
+    read(day + 6 * HOUR, 20.0);
+    assert_eq!(tell(&rig.ledger, 7, &known).await.0, (Some(20), Some(3.0)));
+    known.plans[0].worth = Some(Worth { usd: Some(9.0), fable_usd: None });
+    let (told, known) = tell(&rig.ledger, 7, &known).await;
+    assert_eq!(told, (Some(20), Some(9.0)));
+
+    // What was told before stays while the ledger cannot be read, and is measured anew after it; so is what was never told.
+    for (known, meanwhile) in [(known, (Some(20), Some(9.0))), (Known::default(), (None, None))] {
+        let (told, known) = tell(&Shut, 8, &known).await;
+        assert_eq!(told, meanwhile);
+        assert_eq!(tell(&rig.ledger, 9, &known).await.0, (Some(20), Some(3.0)));
+    }
 }
 
 #[test]

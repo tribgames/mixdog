@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { flushEditorBackups } from './editor-backup-flush.ts';
 import { backupWindow } from './test-support/editor-backup-window.mjs';
-import { createUpdaterController, startUnattendedInstall } from './updater-controller.ts';
+import { createUpdaterController, startRounds, startUnattendedInstall } from './updater-controller.ts';
 import { normalizeUpdaterDevFeed } from './updater-feed.ts';
 
 /** The local core as the controller sees it; each answer defaults to an idle core. */
@@ -21,7 +21,6 @@ function setup({
   latestVersion = '2.0.0',
   busy,
   automaticAllowed,
-  onCheck,
 } = {}) {
   const calls = [];
   const scheduledInstalls = [];
@@ -45,7 +44,6 @@ function setup({
       enabled,
       currentVersion,
       automaticAllowed,
-      onCheck,
       service,
       persistence: {
         get: () => ready,
@@ -110,6 +108,24 @@ test('updater acknowledges install before launching the downloaded update', asyn
   updater.launchScheduledInstall();
   assert.deepEqual(updater.calls, ['check', 'download', 'stop', 'schedule-install', 'install']);
   assert.deepEqual(updater.controller.getState(), { status: 'installing', version: '2.0.0' });
+});
+
+test('the statistics are looked at every round, and an update only while that is allowed', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  for (const allowed of [false, true]) {
+    const updater = setup({ automaticAllowed: async () => allowed, latestVersion: '1.0.0' });
+    let looks = 0;
+    const rounds = startRounds(updater.controller, { everyMs: 1000, look: () => looks++ });
+    await rounds.started;
+    for (let round = 0; round < 2; round++) {
+      t.mock.timers.tick(1000);
+      await updater.controller.check(true);
+    }
+    rounds.stop();
+    t.mock.timers.tick(1000);
+    assert.equal(looks, 3);
+    assert.deepEqual(updater.calls, allowed ? ['check', 'check', 'check'] : []);
+  }
 });
 
 async function installWith(busy, options) {

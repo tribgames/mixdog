@@ -13,7 +13,6 @@ const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 type UpdaterController = ReturnType<typeof import('./updater-controller').createUpdaterController>;
 let controller: UpdaterController | undefined;
-let checkInterval: NodeJS.Timeout | undefined;
 let startPromise: Promise<void> | undefined;
 let state: DesktopUpdaterState = { status: 'disabled' };
 const listeners = new Set<(state: DesktopUpdaterState) => void>();
@@ -71,14 +70,15 @@ export const desktopUpdater = {
 
 export const PACKAGED_USER_DATA_DIRECTORY = 'mixdog-desktop';
 
-/** `stop` disposes the app's own resources after the local core has exited. */
+/** `stop` disposes the app's own resources after the local core has exited. `look` asks for the published statistics, as often as
+ *  an update is looked for and whether or not that is allowed. */
 export function startAutoUpdater(
   stop: () => Promise<void>,
   readAutoUpdate: () => Promise<AutoUpdatePreference>,
-  onCheck: () => void,
+  look: () => void,
   report?: UpdaterLog
 ): void {
-  if (controller || checkInterval || startPromise) return;
+  if (controller || startPromise) return;
   if (!app.isPackaged || process.env.ELECTRON_RENDERER_URL) {
     // Dev/unpackaged builds silently disable updates; the state is already
     // published to the Settings UI. A console.info here leaks into whatever
@@ -103,7 +103,7 @@ export function startAutoUpdater(
     // starting packaged updates after deferred services become ready.
     const [
       electronUpdaterModule,
-      { createUpdaterController, startUnattendedInstall },
+      { createUpdaterController, startRounds, startUnattendedInstall },
       { isRehearsal, normalizeUpdaterDevFeed },
     ] = await Promise.all([import('electron-updater'), import('./updater-controller'), import('./updater-feed')]);
     const electronUpdater = electronUpdaterModule.default;
@@ -143,10 +143,6 @@ export function startAutoUpdater(
         app.exit(0);
       },
       automaticAllowed,
-      // The statistics' server counts every look as a PC that is on.
-      onCheck: isRehearsal(devFeed, process.env, join(app.getPath('appData'), PACKAGED_USER_DATA_DIRECTORY))
-        ? undefined
-        : onCheck,
       // The packaged app's own core (extraResources `core/`) reports the old core's exit.
       core: createCoreUpdateGate({
         waitExit: ctlWaitExit(
@@ -174,17 +170,17 @@ export function startAutoUpdater(
           },
         })
       : undefined;
-    const startup = controller.start();
-    checkInterval = setInterval(() => {
-      void controller?.check(true);
-    }, UPDATE_CHECK_INTERVAL_MS);
-    checkInterval.unref();
+    // The statistics' server counts every look as a PC that is on.
+    const rehearsal = isRehearsal(devFeed, process.env, join(app.getPath('appData'), PACKAGED_USER_DATA_DIRECTORY));
+    const rounds = startRounds(controller, {
+      everyMs: UPDATE_CHECK_INTERVAL_MS,
+      look: rehearsal ? undefined : look,
+    });
     app.once('will-quit', () => {
-      if (checkInterval) clearInterval(checkInterval);
-      checkInterval = undefined;
+      rounds.stop();
       stopUnattendedInstall?.();
     });
-    await startup;
+    await rounds.started;
   })().catch((error) => {
     // Missing or unreachable publish metadata must never delay application startup.
     console.warn('Mixdog auto-update initialization skipped:', error);

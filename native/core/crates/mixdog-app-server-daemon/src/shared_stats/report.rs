@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
+use mixdog_ledger::quota::Worth;
 use mixdog_ledger::share::Counted;
 use mixdog_ledger::share::DAY_MS;
 use mixdog_ledger::share::Spent;
@@ -120,6 +121,10 @@ pub struct AccountPlan {
     pub account: String,
     #[serde(flatten)]
     pub row: PlanRow,
+    /// What a percent of the limit was measured to be worth, which the `row` tells only while the limit is read; none where that
+    /// could not be measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worth: Option<Worth>,
 }
 
 pub fn plan_rows(plans: Vec<AccountPlan>) -> Vec<PlanRow> {
@@ -570,14 +575,15 @@ pub fn account_plans_in(kept: &str) -> Vec<AccountPlan> {
         week_pct: Option<u32>,
         usd_per_pct: Option<f64>,
         fable_usd_per_pct: Option<f64>,
+        worth: Option<Worth>,
     }
     #[derive(Deserialize)]
     struct Body {
         plans: Vec<Row>,
     }
-    let plan = |Row { account, provider, tier, week_pct, usd_per_pct, fable_usd_per_pct }| {
+    let plan = |Row { account, provider, tier, week_pct, usd_per_pct, fable_usd_per_pct, worth }| {
         let (provider, tier) = catalogue::plan(&provider, &tier)?;
-        Some(AccountPlan { account, row: PlanRow { provider, tier, week_pct, usd_per_pct, fable_usd_per_pct } })
+        Some(AccountPlan { account, row: PlanRow { provider, tier, week_pct, usd_per_pct, fable_usd_per_pct }, worth })
     };
     serde_json::from_str(kept).map_or_else(|_| Vec::new(), |body: Body| body.plans.into_iter().filter_map(plan).collect())
 }

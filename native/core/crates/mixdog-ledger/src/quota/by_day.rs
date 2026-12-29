@@ -34,7 +34,8 @@ pub struct Shared {
 }
 
 /// Dollars at list prices per percent of a limit.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Worth {
     /// By all models but Claude's Fable, which uses its plan's limit much faster.
     pub usd: Option<f64>,

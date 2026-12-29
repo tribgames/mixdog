@@ -368,6 +368,12 @@ pub struct Retry {
     /// Nothing is asked of the server before.
     pub at: i64,
     pub tries: u32,
+    /// The server itself named this time.
+    #[serde(default)]
+    pub told: i64,
+    /// `at` was brought forward since the server last took something ([`hasten`]).
+    #[serde(default)]
+    pub hastened: bool,
 }
 
 /// The lines an agent wrote into a file in one task.
@@ -1323,6 +1329,20 @@ pub fn retry(conn: &mut Connection, epoch: &str, untaken: Option<i64>, retry: Re
         }
         if retry == Retry::default() { delete(tx, RETRY) } else { put(tx, RETRY, &retry) }
     })
+}
+
+/// What holds the requests back after a failure.
+pub fn waiting(conn: &Connection) -> Result<Option<Retry>> {
+    get(conn, RETRY)
+}
+
+/// Puts `sooner` in the place of `retry`, while that one stands.
+pub fn hasten(conn: &mut Connection, retry: Retry, sooner: Retry) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if get(&tx, RETRY)? == Some(retry) {
+        put(&tx, RETRY, &sooner)?;
+    }
+    Ok(tx.commit()?)
 }
 
 #[derive(Serialize, Deserialize)]

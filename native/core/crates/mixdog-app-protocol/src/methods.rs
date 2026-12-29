@@ -3127,7 +3127,7 @@ crate::client_request_definitions! {
         mutation: none,
         origins: [Local, Ssh, Relay],
     },
-    /// The desktop looks for an update: the core asks for the published statistics with it, in the background.
+    /// The desktop is on, as it says every few minutes: the core asks for the published statistics, in the background.
     StatsLookIn => "stats/lookIn" {
         params: v2::stats::StatsLookInParams,
         result: JsonValue,

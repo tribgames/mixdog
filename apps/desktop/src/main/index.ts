@@ -1884,7 +1884,7 @@ function scheduleDeferredDesktopServices(window: BrowserWindow): void {
           const update = (await localProtocol.call('config/getUpdateSettings', {})) as { autoUpdate?: boolean } | null;
           return typeof update?.autoUpdate === 'boolean' ? update.autoUpdate : undefined;
         },
-        // The core looks at the published statistics with each check; what fails is left to the next one.
+        // The core looks at the published statistics; what fails is left to the next look.
         () => void localProtocol.call('stats/lookIn', {}).catch(() => undefined),
         (message, data) => {
           diagnostics?.write('updater', { message, ...data });

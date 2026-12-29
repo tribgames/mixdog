@@ -87,6 +87,20 @@ export function startUnattendedInstall(
   };
 }
 
+/** At once and every `everyMs`: `look`, whatever the updates are set to or come to, and a check for an update. */
+export function startRounds(
+  controller: Pick<UpdaterController, 'check' | 'start'>,
+  { everyMs, look }: { everyMs: number; look?: () => void }
+): { started: Promise<UpdaterState>; stop: () => void } {
+  look?.();
+  const timer = setInterval(() => {
+    look?.();
+    void controller.check(true);
+  }, everyMs);
+  timer.unref();
+  return { started: controller.start(), stop: () => clearInterval(timer) };
+}
+
 export function createUpdaterController(input: {
   enabled: boolean;
   currentVersion: string;
@@ -94,8 +108,6 @@ export function createUpdaterController(input: {
   persistence: UpdaterPersistence;
   stop: () => Promise<void>;
   automaticAllowed?: () => Promise<AutoUpdatePreference>;
-  /** The feed is being asked. */
-  onCheck?: () => void;
   /** The local core (LR §5.4). `running` is the work running now; `hold`
    *  defers new work and reports what runs in one step (0 = idle, the hold
    *  stays; a count = busy, the hold is released); `release` undoes a hold or
@@ -181,7 +193,6 @@ export function createUpdaterController(input: {
         if (!readyAtStart && state.status !== 'checking' && (manualRequested || state.status === 'idle')) {
           transition({ status: 'checking' });
         }
-        input.onCheck?.();
         const result = await input.service.checkForUpdates();
         if (installing) return state;
         const version = result?.isUpdateAvailable ? result.updateInfo?.version : undefined;
