@@ -348,13 +348,13 @@ pub(in crate::fs) fn reads_whole(path: &Path) -> bool {
 /// container under any name, for sites serve it under names of their own. Any other file is read as text or binary,
 /// whatever its bytes.
 pub(super) fn document_kind(bytes: &[u8], raw: &str) -> Option<Document> {
-    match Path::new(raw).extension() {
+    let ext = Path::new(raw).extension();
+    ext.and_then(document_ext).or_else(|| match ext {
         None if bytes.starts_with(b"%PDF-") => Some(Document::Pdf),
-        Some(ext) if document_ext(ext).is_some() => document_ext(ext),
         // The bare signature of a 3.x file is also how a text about it may begin.
         _ if !bytes.starts_with(b"HWP") && hangul_format(bytes).is_some() => Some(Document::Ooxml),
         _ => None,
-    }
+    })
 }
 
 /// Node's `Buffer.from(text, 'base64')`: the standard and URL-safe alphabets, every other character (line breaks

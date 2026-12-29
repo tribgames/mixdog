@@ -3146,12 +3146,12 @@ impl GrepTool {
         let paths: Vec<String> = arg_strings(args, "path").iter().map(|path| mixdog_js::js_trim(path).to_owned()).collect();
         let fit = bare_fit.map(|fit| (fit.offset, fit.limit, fit.keep, fit.fanout));
         let key = serde_json::to_string(&(scope, paths, pattern, mode as u8, bound, fit)).unwrap_or_default();
-        if let Ok(Some(made)) = CALL_SCANS.try_with(|scans| scans.sections.borrow().get(&key).cloned()) {
+        if let Some(made) = CALL_SCANS.with(|scans| scans.sections.borrow().get(&key).cloned()) {
             return made;
         }
         let found = self.collect_with(ctx, args, pattern, mode, bound, bare_fit, SearchClass::Interactive).await.map(Arc::new);
         if !found.as_ref().is_err_and(|e| matches!(e.code, ToolErrorCode::Cancelled)) {
-            let _ = CALL_SCANS.try_with(|scans| scans.sections.borrow_mut().insert(key, found.clone()));
+            CALL_SCANS.with(|scans| scans.sections.borrow_mut().insert(key, found.clone()));
         }
         found
     }
@@ -3318,11 +3318,11 @@ impl GrepTool {
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     async fn combined_collect(&self, ctx: &ToolContext, args: &JsonValue, list: &[String], patterns: &[String]) -> Result<Option<CombinedPaths>, ToolError> {
         let key = serde_json::to_string(&(args, list, patterns)).unwrap_or_default();
-        if let Ok(Some(made)) = CALL_SCANS.try_with(|scans| scans.paths.borrow().get(&key).cloned()) {
+        if let Some(made) = CALL_SCANS.with(|scans| scans.paths.borrow().get(&key).cloned()) {
             return Ok(made);
         }
         let found = self.combined_scan(ctx, args, list, patterns).await?;
-        let _ = CALL_SCANS.try_with(|scans| scans.paths.borrow_mut().insert(key, found.clone()));
+        CALL_SCANS.with(|scans| scans.paths.borrow_mut().insert(key, found.clone()));
         Ok(found)
     }
 

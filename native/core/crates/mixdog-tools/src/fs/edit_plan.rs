@@ -855,7 +855,7 @@ fn chosen(mut found: impl Iterator<Item = (usize, usize)>, replace_all: bool) ->
     let mut spans = vec![first];
     if replace_all {
         for (start, end) in found {
-            if spans.last().is_none_or(|last| start >= last.1) {
+            if start >= spans[spans.len() - 1].1 {
                 spans.push((start, end));
             }
         }

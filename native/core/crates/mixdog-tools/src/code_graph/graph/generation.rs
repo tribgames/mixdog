@@ -448,10 +448,9 @@ impl Graph {
         // The files whose edges alone changed, when the links were made again over what `base` or the disk holds.
         let mut relinked_rels: Option<Vec<String>> = None;
         let mut from: Option<StoredCell> = base.map(|base| base.stored.clone());
-        let mut stored_edges: Option<EdgePostings> = None;
+        // The edges the disk holds, and by node whether one of them is to a file that is gone.
+        let mut stored_edges: Option<(EdgePostings, Vec<bool>)> = None;
         let mut stored_inputs: Option<Vec<ObservedInput>> = None;
-        // By node, whether the disk holds an edge of it to a file that is gone.
-        let mut lost: Vec<bool> = Vec::new();
         if let Some(StoredLinks { toc_rels, live_rels, edges, inputs, at }) = stored {
             from = at.map(|at| Arc::new(at.into()));
             removed_rels = live_rels.into_iter().filter(|rel| position(rel).is_none()).collect();
@@ -459,7 +458,7 @@ impl Graph {
             let stands = !added_or_removed && edges.iter().all(Option::is_some);
             let toc_to_node: Vec<u32> = toc_rels.iter().map(|rel| position(rel).unwrap_or(u32::MAX)).collect();
             if inputs.is_some() {
-                lost = edges
+                let lost = edges
                     .iter()
                     .map(|edges| match edges {
                         Some(DecodedEdges::Base(ids)) => ids.iter().any(|&id| toc_to_node[id as usize] == u32::MAX),
@@ -467,7 +466,7 @@ impl Graph {
                         None => true,
                     })
                     .collect();
-                stored_edges = Some(EdgePostings::build_forward_from_decoded(nodes.len(), &edges, &toc_to_node, position));
+                stored_edges = Some((EdgePostings::build_forward_from_decoded(nodes.len(), &edges, &toc_to_node, position), lost));
                 stored_inputs = inputs.filter(|inputs| stands && inputs.iter().all(ObservedInput::is_current));
             }
         }
@@ -483,7 +482,7 @@ impl Graph {
             carried_resolver = resolver;
             (fwd, rev, base.inputs.clone())
         } else if let Some(inputs) = stored_inputs
-            && let Some(edges) = stored_edges.take()
+            && let Some((edges, _)) = stored_edges.take()
         {
             let forward = Arc::new(edges);
             let reverse = Arc::new(EdgePostings::build_reverse(&nodes, &forward));
@@ -494,11 +493,11 @@ impl Graph {
             super::super::cache::note(|t| t.link_ms += super::super::cache::elapsed_ms(started));
             let forward = Arc::new(EdgePostings::build_forward_from_rels(nodes.len(), &rel_edges, position));
             drop(rel_edges);
-            relinked_rels = Some(match (base, &stored_edges) {
-                (Some(base), _) => base.relinked_in(&nodes, position, &forward, &upserted_rels),
-                (None, stored) => {
+            relinked_rels = Some(match base {
+                Some(base) => base.relinked_in(position, &forward, &upserted_rels),
+                None => {
                     let upserted: HashSet<&str> = upserted_rels.iter().map(String::as_str).collect();
-                    let differs = |at: usize| lost.get(at) != Some(&false) || stored.as_ref().is_none_or(|was| was.slice(at) != forward.slice(at));
+                    let differs = |at: usize| stored_edges.as_ref().is_none_or(|(was, lost)| lost[at] || was.slice(at) != forward.slice(at));
                     (0..nodes.len()).filter(|&at| !upserted.contains(nodes[at].rel.as_str()) && differs(at)).map(|at| nodes[at].rel.clone()).collect()
                 }
             });
@@ -704,9 +703,10 @@ impl Graph {
             let linking = std::time::Instant::now();
             let (rel_edges, linked) = link_stable(&self.origin.root, &nodes, cancel)?;
             super::super::cache::note(|t| t.link_ms += super::super::cache::elapsed_ms(linking));
-            let forward = Arc::new(EdgePostings::build_forward_from_rels(nodes.len(), &rel_edges, |rel| position_in(&nodes, &index, &hasher, rel)));
+            let position = |rel: &str| position_in(&nodes, &index, &hasher, rel);
+            let forward = Arc::new(EdgePostings::build_forward_from_rels(nodes.len(), &rel_edges, position));
             drop(rel_edges);
-            relinked_rels = Some(self.relinked_in(&nodes, |rel| position_in(&nodes, &index, &hasher, rel), &forward, &upserted_rels));
+            relinked_rels = Some(self.relinked_in(position, &forward, &upserted_rels));
             let reverse = Arc::new(EdgePostings::build_reverse(&nodes, &forward));
             (forward, reverse, Arc::new(linked))
         } else {
@@ -751,16 +751,16 @@ impl Graph {
         Ok((Arc::new(graph), PersistDelta { from: self.stored.clone(), upserted_rels, removed_rels, relinked_rels }))
     }
 
-    /// The files, not in `upserted`, whose imports resolve in `forward` (over `nodes`) to others than they did in this
-    /// generation; one that is gone counts, as the disk holds that edge still and a file of its name may come again.
-    fn relinked_in(&self, nodes: &[Node], position: impl Fn(&str) -> Option<u32>, forward: &EdgePostings, upserted: &[String]) -> Vec<String> {
+    /// The files, not in `upserted`, whose imports resolve in `forward` (over the nodes `position` finds) to others than they
+    /// did in this generation; one that is gone counts, as the disk holds that edge still and a file of its name may come again.
+    fn relinked_in(&self, position: impl Fn(&str) -> Option<u32>, forward: &EdgePostings, upserted: &[String]) -> Vec<String> {
         let upserted: HashSet<&str> = upserted.iter().map(String::as_str).collect();
         let to_new: Vec<u32> = self.nodes.iter().map(|node| position(&node.rel).unwrap_or(u32::MAX)).collect();
         let was = |from: usize| self.forward.slice(from).iter().map(|&to| to_new[to as usize]);
         (0..self.nodes.len())
             .filter(|&from| to_new[from] != u32::MAX && !upserted.contains(self.nodes[from].rel.as_str()))
             .filter(|&from| !was(from).eq(forward.slice(to_new[from] as usize).iter().copied()))
-            .map(|from| nodes[to_new[from] as usize].rel.clone())
+            .map(|from| self.nodes[from].rel.clone())
             .collect()
     }
 

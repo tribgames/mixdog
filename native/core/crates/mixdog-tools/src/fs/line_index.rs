@@ -257,7 +257,7 @@ mod tests {
 
         index.note("b", version, None, Some(1));
         mixdog_rt::time::sleep(IDLE * 2 + Duration::from_secs(1)).await;
-        assert!(locked(&index.entries).list.is_empty());
+        assert_eq!(index.lines("b", &version), None);
     }
 
     #[test]

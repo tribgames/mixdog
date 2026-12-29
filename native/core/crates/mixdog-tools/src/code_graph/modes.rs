@@ -338,9 +338,7 @@ pub(super) fn impact(ctx: &Ctx<'_>, listing: &mut Option<Listing>) -> String {
     if let Some(shown) = Listing::page(page, limit, total, lines.len() + 2) {
         lines.push(String::new());
         lines.push(if page > 1 { shown.heading("symbol name matches", page) } else { "# symbol name matches".to_string() });
-        if shown.more() > 0 {
-            after.push(format!("... +{} more of {total} symbols (pass page:{} to continue)", shown.more(), page + 1));
-        }
+        after.extend(shown.rest("symbols", page));
         rows = rows.split_off(shown.start);
         rows.truncate(shown.rows);
         *listing = Some(shown);
@@ -480,9 +478,7 @@ pub(super) fn importers(ctx: &Ctx<'_>, listing: &mut Option<Listing>) -> Result<
         lines.push(shown.heading("importers", page));
     }
     lines.extend(all[shown.start..shown.start + shown.rows].iter().map(|dep| import_line_ref(ctx.graph, dep, &needles)));
-    if shown.more() > 0 {
-        lines.push(format!("... +{} more of {total} importers (pass page:{} to continue)", shown.more(), page + 1));
-    }
+    lines.extend(shown.rest("importers", page));
     *listing = Some(shown);
     Ok(lines.join("\n"))
 }

@@ -267,12 +267,10 @@ async fn a_file_replaced_as_it_is_read_is_read_again_as_what_it_became() {
             assert!(most <= 10 * 1024 * 1024 + 1, "{most} bytes held of a file past the limit");
             // A whole read that ended before the file changed is an answer from one state too.
             let whole_before = !before && !counted && count <= 60_000;
-            let width = if whole_before { 80 } else { 81 };
-            for row in [9_000, 9_002, 9_100, 9_102] {
-                assert!(
-                    text.lines().any(|line| line == format!("{row}\trow {row:07} {}", "x".repeat(width))) || whole_before,
-                    "{count} {counted} {before}: {text}"
-                );
+            let widths: &[usize] = if whole_before { &[80, 81] } else { &[81] };
+            for rows in [[9_000, 9_002], [9_100, 9_102]] {
+                let all_of = |width: &usize| rows.iter().all(|row| text.lines().any(|line| line == format!("{row}\trow {row:07} {}", "x".repeat(*width))));
+                assert!(widths.iter().any(all_of), "{count} {counted} {before}: {text}");
             }
             if !whole_before {
                 assert_eq!(text, text_of(reader().call(&ctx, asked).await).1);

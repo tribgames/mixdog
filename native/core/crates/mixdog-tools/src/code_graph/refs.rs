@@ -951,9 +951,7 @@ pub(super) fn format_callers(
         let line_text = source_line(graph, &mut sources, &e.file, e.line);
         format!("{}:{}:{}\t{}{caller}\t{}", e.file, e.line, e.col, e.kind, head_chars(line_text, 80))
     }));
-    if shown.more() > 0 {
-        rows.push(format!("... +{} more of {total} call sites (pass page:{} to continue)", shown.more(), page + 1));
-    }
+    rows.extend(shown.rest("call sites", page));
     *listing = Some(shown);
     rows.join("\n")
 }

@@ -142,9 +142,10 @@ impl Listing {
         format!("# {what} page {page}, items {}-{} of {}", self.start + 1, self.start + self.rows, self.total)
     }
 
-    /// How many rows follow the page.
-    pub fn more(&self) -> usize {
-        self.total - self.start - self.rows
+    /// What tells how many rows follow the page `page` and the call that goes on with them; `None` after the last.
+    pub fn rest(&self, what: &str, page: usize) -> Option<String> {
+        let more = self.total - self.start - self.rows;
+        (more > 0).then(|| format!("... +{more} more of {} {what} (pass page:{} to continue)", self.total, page + 1))
     }
 
     /// Of an answer cut after `kept` lines: how many of them to keep, and what tells what is left out and the call that goes

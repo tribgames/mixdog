@@ -2160,12 +2160,11 @@ impl GraphCache {
         let staged = std::mem::take(&mut *self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         self.uses_due.store(false, Ordering::SeqCst);
         let uses = std::mem::take(&mut *self.uses.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        let used = || {
+        if staged.is_empty() {
             let manifest = self.catalog.read_manifest();
-            uses.keys().any(|key| manifest.contains_key(key))
-        };
-        if staged.is_empty() && !used() {
-            return Ok(());
+            if !uses.keys().any(|key| manifest.contains_key(key)) {
+                return Ok(());
+            }
         }
         let _lock = match std::fs::create_dir_all(&self.catalog.dir).and_then(|()| self.catalog.lock()) {
             Ok(lock) => lock,

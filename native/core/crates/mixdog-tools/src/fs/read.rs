@@ -281,7 +281,7 @@ tokio::task_local! {
 /// Tells the call's result which bytes of a small file its answer was made of ([`ToolOutput::read_files`]).
 fn note_read(abs: &AbsPath, bytes: &[u8], hash: impl FnOnce() -> String) {
     if bytes.len() as u64 <= CACHEABLE_BYTES {
-        let _ = CALL_FILES.try_with(|files| files.hashes.borrow_mut().push((abs.as_path().to_path_buf(), hash())));
+        CALL_FILES.with(|files| files.hashes.borrow_mut().push((abs.as_path().to_path_buf(), hash())));
     }
 }
 
@@ -292,7 +292,7 @@ fn note_read(abs: &AbsPath, bytes: &[u8], hash: impl FnOnce() -> String) {
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 async fn whole_file(ctx: &ToolContext, abs: &AbsPath, stat: &FileStat, last: bool) -> Result<Result<Option<Arc<FileText>>, FsError>, ToolError> {
     let version = settled(stat);
-    let slot = CALL_FILES.try_with(|files| files.slot(abs)).unwrap_or_default();
+    let slot = CALL_FILES.with(|files| files.slot(abs));
     let mut slot = slot.lock().await;
     if let Some(held) = slot.as_ref()
         && let (Some(now), Some(then)) = (&version, &held.version)
@@ -328,7 +328,7 @@ async fn whole_file(ctx: &ToolContext, abs: &AbsPath, stat: &FileStat, last: boo
     if state != State::Unknown {
         note_read(abs, &file.bytes, || file.hash().to_owned());
     }
-    let _ = CALL_FILES.try_with(|files| files.hold(&mut slot, &file));
+    CALL_FILES.with(|files| files.hold(&mut slot, &file));
     Ok(Ok(Some(file)))
 }
 
@@ -411,13 +411,13 @@ enum DecodedOutcome {
         meta: SnapshotMeta,
         bytes_hash: Option<String>,
     },
-    /// `lines`: how many a file too large for a view has, and where some of them start.
+    /// `lines`: of a file too large for a view, the version its bytes are of, where some of its lines start and how many it has.
     Text {
         numbered: String,
         meta: SnapshotMeta,
         bytes_hash: Option<String>,
         retained: Option<RetainedRead>,
-        lines: Option<(Marks, u64)>,
+        lines: Option<(FileVersion, (Marks, u64))>,
     },
 }
 
@@ -904,7 +904,7 @@ fn decode_and_render_bytes(
             let tail_lines = if e.tail.is_some() { text.lines().count() as u64 } else { 0 };
             let (resolved_entry, was_tail) = resolve_tail_entry(e, tail_lines);
             let (numbered, meta) = render_text_window(&text, invalid_bytes, &resolved_entry, file_len, mode, output_max);
-            let lines = (file.version.is_some() && file_len > super::view::MAX_VIEW_FILE_BYTES && invalid_bytes == 0).then(|| Marks::of(&text));
+            let lines = file.version.filter(|_| file_len > super::view::MAX_VIEW_FILE_BYTES && invalid_bytes == 0).map(|version| (version, Marks::of(&text)));
             let text_len = text.len();
             let retained = retain.and_then(|budget| budget.try_reserve(text_len)).map(|alloc| {
                 RetainedRead::Decoded(Box::new(DecodedRead {
@@ -2748,7 +2748,7 @@ impl ReadTool {
         let output_max = output_max_bytes();
         let need_hash = self.state.is_some() && cache_key.is_some() && cacheable;
         let file_len = stat.len;
-        let (read_as, state) = (file.version, file.state);
+        let state = file.state;
         let decoded = guarded(
             ctx,
             "read",
@@ -2770,7 +2770,7 @@ impl ReadTool {
             }
             DecodedOutcome::Text { mut numbered, meta, bytes_hash, retained, lines } => {
                 cache(&numbered, &meta, bytes_hash.as_deref());
-                if let (Some(version), Some((marks, total))) = (read_as, lines) {
+                if let Some((version, (marks, total))) = lines {
                     self.lines.note(&key_path, version, Some(marks), Some(total));
                 }
                 if state == State::Unknown {
@@ -2946,7 +2946,7 @@ impl ReadTool {
         e: &Entry,
         (mode, last): (Mode, bool),
     ) -> Result<Option<(String, WindowFacts, State)>, ToolError> {
-        let slot = CALL_FILES.try_with(|files| files.slot(abs)).unwrap_or_default();
+        let slot = CALL_FILES.with(|files| files.slot(abs));
         let _turn = slot.lock().await;
         let version = settled(stat);
         let from = version.and_then(|version| self.lines.before(key, &version, e.offset)).unwrap_or(FILE_START);

@@ -178,8 +178,8 @@ struct Cluster {
     offset: u64,
     end: Option<u64>,
     items: Vec<Item>,
-    has_implicit: bool,
-    has_explicit: bool,
+    /// Of the one entry that names no window, which is read alone.
+    implicit: bool,
 }
 
 fn window_clusters(mut items: Vec<Item>, entries: &[BEntry]) -> Vec<Cluster> {
@@ -194,24 +194,14 @@ fn window_clusters(mut items: Vec<Item>, entries: &[BEntry]) -> Vec<Cluster> {
     let mut clusters: Vec<Cluster> = Vec::new();
     for item in items {
         let implicit = entries[item.index].implicit();
-        let explicit = !implicit;
-        let can_merge = clusters.last().is_some_and(|c| {
-            (c.end.is_none() || item.offset <= c.end.unwrap_or(0))
-                && !(c.has_implicit && explicit)
-                && !(implicit && c.has_explicit)
-                && !(implicit && c.has_implicit)
-        });
-        if !can_merge {
-            clusters.push(Cluster { offset: item.offset, end: item.end, has_implicit: implicit, has_explicit: explicit, items: vec![item] });
-            continue;
-        }
-        if let Some(c) = clusters.last_mut() {
-            c.has_implicit |= implicit;
-            c.has_explicit |= explicit;
-            if let Some(end) = c.end {
-                c.end = item.end.map(|e| e.max(end));
+        match clusters.last_mut() {
+            Some(c) if !implicit && !c.implicit && c.end.is_none_or(|end| item.offset <= end) => {
+                if let Some(end) = c.end {
+                    c.end = item.end.map(|e| e.max(end));
+                }
+                c.items.push(item);
             }
-            c.items.push(item);
+            _ => clusters.push(Cluster { offset: item.offset, end: item.end, implicit, items: vec![item] }),
         }
     }
     clusters
