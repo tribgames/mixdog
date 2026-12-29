@@ -193,6 +193,8 @@ function createBrowserPageConfigTools(
     urlPolicy: BrowserUrlPolicy;
     sendToRenderer: (channel: string, ...args: unknown[]) => void;
     beginViewportChange: (guest: WebContents) => () => void;
+    onOwnMetrics: (guest: WebContents) => void;
+    onMetricsCleared: (guest: WebContents) => Promise<void>;
   }
 ) {
   const emulation = createBrowserEmulation({
@@ -207,6 +209,8 @@ function createBrowserPageConfigTools(
       send: (change) => options.sendToRenderer(DESKTOP_IPC.browserGuestViewportChanged, change),
     }),
     beginViewportChange: options.beginViewportChange,
+    onOwnMetrics: options.onOwnMetrics,
+    onMetricsCleared: options.onMetricsCleared,
   });
   const pageState = createBrowserPageState({
     partitionSession: options.partitionSession,
@@ -230,6 +234,8 @@ export function createBrowserCommandToolkit(options: {
   urlPolicy: BrowserUrlPolicy;
   sendToRenderer: (channel: string, ...args: unknown[]) => void;
   beginViewportChange: (guest: WebContents) => () => void;
+  onOwnMetrics: (guest: WebContents) => void;
+  onMetricsCleared: (guest: WebContents) => Promise<void>;
   whilePictured: (guest: WebContents) => () => void;
 }) {
   const { state, cdp, documents, sessions } = options;
@@ -248,6 +254,8 @@ export function createBrowserCommandToolkit(options: {
     urlPolicy: options.urlPolicy,
     sendToRenderer: options.sendToRenderer,
     beginViewportChange: options.beginViewportChange,
+    onOwnMetrics: options.onOwnMetrics,
+    onMetricsCleared: options.onMetricsCleared,
   });
   return { ...reading, ...actions, ...config };
 }

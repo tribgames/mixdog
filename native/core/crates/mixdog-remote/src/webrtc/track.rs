@@ -11,6 +11,8 @@
 //! newest frame is held, so motion the path cannot carry costs frames and never builds a queue of
 //! old pictures. A requested keyframe waits for neither.
 //!
+//! What a picture costs this PC is held to what it has to spare ([`super::load`]).
+//!
 //! A source that hands over only changes ([`Shot::only_changes`]) leaves the still picture to this
 //! thread: it is encoded again until it is sharp, and then once a second ([`Still`]).
 
@@ -48,6 +50,10 @@ use super::encoder::Vp8Encoder;
 const RING: usize = 4;
 /// The pause between encodes of a still picture when no frame rate is set.
 const UNCAPPED_PAUSE: Duration = Duration::from_millis(33);
+
+/// A picture in motion may be made this long before the path has carried the last one. The longer it waits the further it has moved, and
+/// past the encoder's search it costs as much as the one it waited for: a scroll would stay slow until it ends.
+const MOTION_CREDIT: Duration = Duration::from_millis(50);
 
 /// Encodes a still picture gets after a change that fitted one picture's share of the bitrate. Text that stops moving goes from
 /// 31 dB to its first plateau of 39 dB in eight at 1440p; the rest of the picture was sharp already.
@@ -166,6 +172,7 @@ impl Vp8Track {
             control.keyframe = true;
             id
         };
+        self.shared.source.show(true);
         self.shared.wake.notify_one();
         Subscription { id, rx, shared: Arc::clone(&self.shared), need_keyframe: true }
     }
@@ -277,6 +284,7 @@ impl Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         lock(&self.shared.control).estimates.remove(&self.id);
+        self.shared.source.show(false);
     }
 }
 
@@ -368,12 +376,12 @@ impl Still {
         self.changed = changed;
     }
 
-    /// From the last encode to the next one of the same picture. After a change the source gets one interval more: in motion its next
-    /// picture is on its way, and would have to wait for this one's slot.
-    fn pause(&self, interval: Duration) -> Duration {
+    /// From the last encode to the next one of the same picture. After a change the source gets the time to its next capture as well: in
+    /// motion that picture is on its way, and would have to wait for this one.
+    fn pause(&self, interval: Duration, capture: Duration) -> Duration {
         match (self.left, self.changed) {
             (0, _) => STILL_INTERVAL.max(interval),
-            (_, true) => interval * 2,
+            (_, true) => interval + capture,
             (_, false) => interval,
         }
     }
@@ -385,8 +393,10 @@ struct Pipeline {
     encoder: Option<Vp8Encoder>,
     /// When this viewer came: a picture taken before that is shown as of now.
     began: Instant,
-    /// When the last picture was encoded, on this thread's clock (the frame-rate cap's reference).
+    /// When the last picture was encoded, on this thread's clock, and when the last new one was. The frame-rate cap counts from that:
+    /// what a tap changes does not wait for a still picture that was only being sharpened.
     last_encode_at: Option<Instant>,
+    last_change_at: Option<Instant>,
     /// `picture` is one of the current source's (for encoding it again).
     has_picture: bool,
     link: LinkQueue,
@@ -404,6 +414,7 @@ impl Pipeline {
             encoder: None,
             began,
             last_encode_at: None,
+            last_change_at: None,
             has_picture: false,
             link: LinkQueue::new(began),
             still: Still::default(),
@@ -414,16 +425,23 @@ impl Pipeline {
     /// Encodes `shot`, or the newest picture again when `shot` is `None`. Takes a pending
     /// keyframe request.
     fn encode(&mut self, shot: Option<&Shot>, target_bps: u32) {
+        let began = Instant::now();
         if !self.load_picture(shot) {
             return;
         }
+        // The next slot counts from here: decoding this picture is part of its time.
+        self.last_encode_at = Some(began);
+        if shot.is_some() {
+            self.last_change_at = Some(began);
+        }
         let mut force_keyframe = std::mem::take(&mut lock(&self.shared.control).keyframe);
         let started = Instant::now();
-        self.last_encode_at = Some(started);
         let (width, height) = (self.picture.width, self.picture.height);
-        if !self.encoder.as_ref().is_some_and(|e| e.fits(width, height)) {
+        let search = self.shared.source.step().search;
+        // A search is an encoder's for life; a picture that rests is not started over for another.
+        if !self.encoder.as_ref().is_some_and(|e| e.fits(width, height) && (shot.is_none() || e.search() == search)) {
             // A new size starts a new stream: a keyframe at the new geometry.
-            match Vp8Encoder::new(width, height, target_bps) {
+            match Vp8Encoder::new(width, height, target_bps, search) {
                 Ok(encoder) => self.encoder = Some(encoder),
                 Err(error) => return self.encoder_failed(error),
             }
@@ -435,7 +453,7 @@ impl Pipeline {
         if let Err(error) = encoder.set_bitrate(target_bps) {
             return self.encoder_failed(error);
         }
-        let encoded = match encoder.encode(&self.picture, force_keyframe) {
+        let encoded = match encoder.encode(&self.picture, shot.is_some_and(|shot| shot.only_changes), force_keyframe) {
             Ok(Some(encoded)) => encoded,
             Ok(None) => return,
             Err(error) => return self.encoder_failed(error),
@@ -446,6 +464,10 @@ impl Pipeline {
         self.still.encoded(shot.is_some() || encoded.keyframe, overspent);
         self.has_picture = true;
         let at = shot.map_or(started, |shot| shot.taken_at.max(self.began));
+        // A picture drawn whole for a new viewer, size or encoder says nothing of the ones after it.
+        if shot.is_some() && !encoded.keyframe {
+            self.shared.source.paid(began.elapsed(), overspent);
+        }
         self.publish(encoded, at, elapsed, bitrate_bps);
     }
 
@@ -497,21 +519,25 @@ impl Pipeline {
 
     fn reset_for_new_source(&mut self) {
         self.last_encode_at = None;
+        self.last_change_at = None;
         self.has_picture = false;
     }
 
     /// When the next encode's slot opens, on this thread's clock: that of a newer frame (`held`), else the still picture's next one.
-    /// Encodes are at least one interval apart however late frames arrive, so load can delay pictures but never exceed the cap.
+    /// New pictures are at least one interval apart however late frames arrive, so load can delay them but never exceed the cap.
     fn next_encode(&self, params: &EncodingParams, held: bool) -> Option<Instant> {
         let interval = min_interval(params);
-        let slot = if held {
-            self.last_encode_at.zip(interval).map(|(last, interval)| last + interval)
+        let carried = self.link.empty_at();
+        let (slot, carried) = if held {
+            let credited = carried.map(|at| at.checked_sub(MOTION_CREDIT).unwrap_or(at));
+            (self.last_change_at.zip(interval).map(|(last, interval)| last + interval), credited)
         } else {
             let watched = self.shared.out.receiver_count() > 0;
             let last = self.last_encode_at.filter(|_| self.only_changes && watched && self.has_picture)?;
-            Some(last + self.still.pause(interval.unwrap_or(UNCAPPED_PAUSE)))
+            let capture = Duration::from_millis(self.shared.source.step().capture.interval_ms.into());
+            (Some(last + self.still.pause(interval.unwrap_or(UNCAPPED_PAUSE), capture)), carried)
         };
-        Some(slot.max(self.link.empty_at()).unwrap_or_else(Instant::now))
+        Some(slot.max(carried).unwrap_or_else(Instant::now))
     }
 }
 
@@ -662,8 +688,8 @@ mod tests {
         let mut older_bits = 0.0;
         loop {
             let picture = next(&mut viewer).await;
-            let carried = f64::from(PATH_BPS) * start.elapsed().as_secs_f64() + LinkQueue::burst(PATH_BPS);
-            assert!(older_bits <= carried, "a picture queues behind older ones: {older_bits} bits, {carried} carried");
+            let carried = f64::from(PATH_BPS) * (start.elapsed() + MOTION_CREDIT).as_secs_f64() + LinkQueue::burst(PATH_BPS);
+            assert!(older_bits <= carried, "a picture queues longer than its credit behind older ones: {older_bits} bits, {carried} carried");
             older_bits += (picture.data.len() * 8) as f64;
             if picture.width == 64 {
                 break;
@@ -671,6 +697,58 @@ mod tests {
         }
         drop(motion.await);
         shared.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_video_asks_for_its_capture_only_while_it_is_shown() {
+        let tokens = mixdog_rt::testing::tokens();
+        let (_frames, shared) = capture(true);
+        let mut demand = shared.demand();
+        let mut asked = async || {
+            mixdog_rt::time::timeout(BOUND, demand.changed()).await.unwrap().unwrap();
+            *demand.borrow_and_update()
+        };
+        let track = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
+        let viewer = track.subscribe();
+        let whole = asked().await.expect("a video is shown");
+        assert!(!whole.light);
+        let other = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
+        let second = other.subscribe();
+        // The videos fall behind together: both are made on this PC.
+        for _ in 0..5 {
+            shared.paid(Duration::from_millis(200), false);
+        }
+        assert!(asked().await.expect("both are shown").light);
+        drop((viewer, second));
+        assert_eq!(asked().await, None, "a connection that failed leaves the pictures as they were");
+        let _later = track.subscribe();
+        assert_eq!(asked().await, Some(whole), "a new video starts afresh");
+        shared.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_picture_known_to_move_is_drawn_coarser() {
+        let tokens = mixdog_rt::testing::tokens();
+        let mut sizes = Vec::new();
+        for only_changes in [false, true] {
+            let (frames, shared) = capture(only_changes);
+            let track = Vp8Track::start(tokens.media_thread, Arc::clone(&shared)).unwrap();
+            let mut viewer = track.subscribe();
+            frames.send(noise(0)).unwrap();
+            sizes.push(next(&mut viewer).await.data.len());
+            shared.stop();
+        }
+        assert!(sizes[0] > sizes[1] * 3 / 2, "{sizes:?}");
+    }
+
+    #[test]
+    fn a_picture_that_changed_is_sharpened_once_its_capture_brought_no_newer_one() {
+        let (interval, capture) = (Duration::from_millis(33), Duration::from_millis(84));
+        let mut still = Still::default();
+        still.encoded(true, false);
+        assert_eq!(still.pause(interval, capture), interval + capture);
+        still.encoded(false, false);
+        assert_eq!(still.pause(interval, capture), interval);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

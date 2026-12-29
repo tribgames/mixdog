@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use std::time::Duration;
 use std::time::Instant;
 
 use mixdog_core_api::domain::media::MediaError;
@@ -15,6 +16,9 @@ use mixdog_rt::TaskClass;
 use tokio::sync::Notify;
 use tokio::sync::watch;
 
+use super::load::Load;
+use super::load::Step;
+
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum SourceState {
     #[default]
@@ -22,6 +26,15 @@ pub enum SourceState {
     /// The source returned `Ok(None)`.
     Ended,
     Failed(MediaError),
+}
+
+/// What the videos made of a source ask of its capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureRate {
+    /// Few pixels while the picture moves, every one once it rests.
+    pub light: bool,
+    /// Between two pictures.
+    pub interval_ms: u32,
 }
 
 /// The newest picture of a source. `generation` changes when the source is replaced.
@@ -45,6 +58,9 @@ pub struct SharedSource {
     wake: Notify,
     shots: watch::Sender<Option<Shot>>,
     state: Mutex<SourceState>,
+    /// How many viewers are shown a video of it, and what those take of the PC: all are made on this one.
+    videos: Mutex<(usize, Load)>,
+    demand: watch::Sender<Option<CaptureRate>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -60,6 +76,8 @@ impl SharedSource {
             wake: Notify::new(),
             shots,
             state: Mutex::new(SourceState::Live),
+            videos: Mutex::default(),
+            demand: watch::channel(None).0,
         });
         mixdog_rt::spawn("webrtc-capture", TaskClass::Work, read_loop(Arc::clone(&this), source));
         this
@@ -81,6 +99,41 @@ impl SharedSource {
         let shots = self.shots.subscribe();
         self.wake.notify_one();
         shots
+    }
+
+    /// One viewer more is shown a video of this source, or one less.
+    pub(super) fn show(&self, one_more: bool) {
+        self.change_videos(|(shown, load)| match one_more {
+            true => {
+                *shown += 1;
+                if *shown == 1 {
+                    *load = Load::default();
+                }
+            }
+            false => *shown -= 1,
+        });
+    }
+
+    /// A new picture of one of the videos took `time` here, and more than its share of the path if `large`.
+    pub(super) fn paid(&self, time: Duration, large: bool) {
+        self.change_videos(|(_, load)| load.made(time, large, Instant::now()));
+    }
+
+    fn change_videos(&self, change: impl FnOnce(&mut (usize, Load))) {
+        let mut videos = lock(&self.videos);
+        change(&mut videos);
+        let demand = (videos.0 > 0).then(|| videos.1.step().capture);
+        self.demand.send_if_modified(|held| std::mem::replace(held, demand) != demand);
+    }
+
+    /// What the next picture of a video may take.
+    pub(super) fn step(&self) -> &'static Step {
+        lock(&self.videos).1.step()
+    }
+
+    /// What the videos made of this source ask of its capture; `None` while there is none.
+    pub fn demand(&self) -> watch::Receiver<Option<CaptureRate>> {
+        self.demand.subscribe()
     }
 
     pub fn state(&self) -> SourceState {

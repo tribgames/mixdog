@@ -180,6 +180,9 @@ struct Stream {
     stream_id: u32,
     sink: Mutex<FrameSink>,
     shared: Arc<SharedSource>,
+    /// What the session's viewers last asked of the desktop; `None` once the last of them left. Held while the desktop is told, so that
+    /// it hears the newest last.
+    options: Mutex<Option<Value>>,
 }
 
 impl Stream {
@@ -392,28 +395,58 @@ impl Inner {
             if let Some(stream) = ended {
                 self.media.unbind(stream.stream_id);
                 stream.shared.stop();
+                let mut told = lock(&stream.options);
+                *told = None;
                 self.view_frames(session, stream.stream_id, false, Value::Null);
             }
             return;
         };
-        let (stream_id, created) = {
+        let (stream, created) = {
             let mut state = lock(&self.state);
             match state.streams.get(session) {
-                Some(stream) => (stream.stream_id, false),
+                Some(stream) => (Arc::clone(stream), false),
                 None => {
                     state.next_stream += 1;
                     let stream_id = state.next_stream;
                     let (sink, feed) = frame_feed(FrameSourceKind::BrowserView { tab_id: session.to_owned() });
                     let shared = SharedSource::start(Box::new(feed));
-                    state.streams.insert(session.to_owned(), Arc::new(Stream { stream_id, sink: Mutex::new(sink), shared }));
-                    (stream_id, true)
+                    let stream = Arc::new(Stream { stream_id, sink: Mutex::new(sink), shared, options: Mutex::default() });
+                    state.streams.insert(session.to_owned(), Arc::clone(&stream));
+                    (stream, true)
                 }
             }
         };
         if created {
-            self.media.bind(stream_id, Arc::new(LiveViewFeed { inner: Arc::downgrade(self), session: session.to_owned() }));
+            self.media.bind(stream.stream_id, Arc::new(LiveViewFeed { inner: Arc::downgrade(self), session: session.to_owned() }));
+            self.follow_videos(session, &stream);
         }
-        self.view_frames(session, stream_id, true, options);
+        *lock(&stream.options) = Some(options);
+        self.tell_desktop(session, &stream);
+    }
+
+    /// Tells the desktop whenever the stream's videos ask something else of its capture, the last one's end included.
+    fn follow_videos(self: &Arc<Self>, session: &str, stream: &Arc<Stream>) {
+        let mut demand = stream.shared.demand();
+        let (inner, stream, session) = (Arc::downgrade(self), Arc::downgrade(stream), session.to_owned());
+        mixdog_rt::spawn("live-view-videos", TaskClass::Work, async move {
+            while demand.changed().await.is_ok() {
+                let (Some(inner), Some(stream)) = (inner.upgrade(), stream.upgrade()) else { break };
+                inner.tell_desktop(&session, &stream);
+            }
+        });
+    }
+
+    /// What the desktop captures the session's page for: the largest options of its viewers and, while any is shown a video, what
+    /// that asks for (`video`). Without it the pictures go out as they are, on a way they share with the conversation.
+    fn tell_desktop(&self, session: &str, stream: &Stream) {
+        let options = lock(&stream.options);
+        let Some(mut request) = options.clone() else { return };
+        if let Some(rate) = *stream.shared.demand().borrow()
+            && let Some(request) = request.as_object_mut()
+        {
+            request.insert("video".to_owned(), json!({ "intervalMs": rate.interval_ms, "light": rate.light }));
+        }
+        self.view_frames(session, stream.stream_id, true, request);
     }
 
     /// The host's facts of a frame: published at once, or, when they announce a picture, with the X17 frame that follows.

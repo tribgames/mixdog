@@ -5,26 +5,21 @@ import type { DesktopRemoteBrowserStreamFrame } from '../../shared/contract';
 import type { DesktopRemoteBrowserFocusedField } from '../../shared/contract-browser';
 import { browserLoadId } from './host-state';
 import { CDP_REQUEST_TIMEOUT_MS } from './host-types';
-import { dropNewestFrame, freeFrames, handOffEnded, pictureMade } from './remote-capture-pace';
+import { capturedWhole, freeFrames, handOffEnded, restartCapture } from './remote-capture-pace';
 import { createFocusMemory, type FocusMemory, type FocusReaderPage, readFocus } from './remote-field';
 import { buildFrame, frameSignature } from './remote-frame';
 import { schedulePublish } from './remote-frame-publish';
 import { lockRemoteGeometry, readRemotePagePixelRatio } from './remote-geometry';
 import { jpegSize } from './remote-jpeg-size';
-import { fitHolds, fitPage, giveBack } from './remote-guest-drive';
+import { fitHolds, fitPage, fittedPixels, giveBack } from './remote-guest-drive';
 import { createPageAnswers } from './remote-page-answers';
-import {
-  captureFirstFrame,
-  captureViewportScreenshot,
-  picturesRun,
-  runMatches,
-  startScreencastRun,
-  stopRun,
-} from './remote-screencast';
+import { picturesRun, runMatches, startScreencastRun, stopRun } from './remote-screencast';
 import {
   type BrowserRemoteControlHost,
   type PictureView,
   type RemoteStream,
+  type RemoteVideoCapture,
+  reactsAtOnce,
   type ScreencastRun,
   sizeKey,
 } from './remote-stream';
@@ -42,6 +37,8 @@ type StreamEngineHost = Pick<
   | 'geometryChanged'
   | 'captured'
 >;
+
+type Size = PictureView['size'];
 
 const NO_PICTURE: PictureView = { size: { width: 0, height: 0 }, viewport: { width: 0, height: 0 } };
 
@@ -67,31 +64,19 @@ function createGeometryLock(host: StreamEngineHost) {
   const ratios = new WeakMap<WebContents, number>();
   const readings = new WeakMap<WebContents, object>();
 
-  /** Lock the page as the screencast describes it (`css`) at its pixel
+  /** Lock the page as the screencast describes it (`css`), pictures it (`size`) and at its pixel
    *  ratio, unless it already is: a new generation for the viewers. */
-  function lock(
-    sessionId: string,
-    stream: RemoteStream,
-    guest: WebContents,
-    css: { width: number; height: number }
-  ): void {
+  function lock(sessionId: string, stream: RemoteStream, guest: WebContents, css: Size, size: Size): void {
     const ratio = ratios.get(guest) ?? 1;
-    const current = stream.geometry?.geometry;
-    if (
-      current &&
-      current.cssWidth === Math.round(css.width) &&
-      current.cssHeight === Math.round(css.height) &&
-      current.deviceScaleFactor === ratio
-    ) {
-      return;
-    }
     const generation = (generations.get(sessionId) ?? 0) + 1;
-    generations.set(sessionId, generation);
-    stream.geometry = lockRemoteGeometry(
+    const next = lockRemoteGeometry(
       { cssWidth: css.width, cssHeight: css.height, devicePixelRatio: ratio },
-      stream.options,
+      size,
       generation
     );
+    if (stream.geometry?.key === next.key) return;
+    generations.set(sessionId, generation);
+    stream.geometry = next;
     host.geometryChanged?.(sessionId, stream.geometry.geometry);
   }
 
@@ -107,23 +92,24 @@ function createGeometryLock(host: StreamEngineHost) {
   function lockRatio(sessionId: string, stream: RemoteStream, guest: WebContents): void {
     const locked = stream.geometry?.geometry;
     if (locked && ratios.has(guest)) {
-      lock(sessionId, stream, guest, { width: locked.cssWidth, height: locked.cssHeight });
+      lock(
+        sessionId,
+        stream,
+        guest,
+        { width: locked.cssWidth, height: locked.cssHeight },
+        { width: locked.pixelWidth, height: locked.pixelHeight }
+      );
     }
   }
 
   /** The page's CSS size changed under the lock (a PC-side resize or zoom):
    *  read its pixel ratio again, then lock the new layout. */
-  async function relock(
-    sessionId: string,
-    stream: RemoteStream,
-    run: ScreencastRun,
-    css: { width: number; height: number }
-  ) {
+  async function relock(sessionId: string, stream: RemoteStream, run: ScreencastRun, css: Size, size: Size) {
     if (relocking.has(run)) return;
     relocking.add(run);
     try {
       await readPage(run.guest);
-      if (stream.run === run) lock(sessionId, stream, run.guest, css);
+      if (stream.run === run) lock(sessionId, stream, run.guest, css, size);
     } finally {
       relocking.delete(run);
     }
@@ -146,66 +132,40 @@ function createStreamFeed(
     host.currentGuest(sessionId) === run.guest &&
     run.commits === state.for(run.guest).documentCommits;
 
-  /** Screenshot capture of the run's page: one in flight, newest only. */
-  async function shoot(
-    sessionId: string,
-    stream: RemoteStream,
-    run: ScreencastRun,
-    viewport: { width: number; height: number }
-  ) {
-    if (run.shooting) {
-      run.dirty = true;
-      return;
-    }
-    run.shooting = true;
-    let queued = false;
-    try {
-      do {
-        run.dirty = false;
-        queued = false;
-        run.refreshed = true;
-        const data = await captureViewportScreenshot(cdp, stream, run);
-        if (!picturesRun(stream, run) || stream.geometry?.capture !== 'screenshot') return;
-        queued = Boolean(data) && queueImage(sessionId, stream, run, data, viewport);
-      } while (run.dirty);
-    } catch {
-      // The page went away or refused the capture; the next repaint retries.
-    } finally {
-      run.shooting = false;
-      if (queued) pictureMade(cdp, stream, run);
-      else dropNewestFrame(cdp, stream, run);
-    }
+  /** What the run's page takes captured with every pixel, within the stream's bound. */
+  function pixelsOf(stream: RemoteStream, run: ScreencastRun, size: Size): Size {
+    const whole = fittedPixels(run.guest, stream.viewport)?.whole ?? size;
+    const { maxWidth, maxHeight } = stream.options;
+    const scale = Math.min(1, maxWidth / whole.width, maxHeight / whole.height);
+    return { width: Math.round(whole.width * scale), height: Math.round(whole.height * scale) };
   }
 
-  /** A screencast frame: the picture itself, or — when the locked geometry
-   *  captures at the page's device pixels — the signal that it repainted.
-   *  False when it is dropped, a paint of our own making included. */
+  /** A picture of the run's page, `viewport` DIPs of it. False when it is dropped, a paint of our own making included. */
   function onScreencastImage(
     sessionId: string,
     stream: RemoteStream,
     run: ScreencastRun,
     data: string,
-    viewport: { width: number; height: number }
+    viewport: Size
   ): boolean {
     if (!shown(sessionId, stream, run)) return false;
-    if (viewport.width > 0 && viewport.height > 0) {
+    const zoom = run.guest.getZoomFactor();
+    const css = { width: Math.round(viewport.width / zoom), height: Math.round(viewport.height / zoom) };
+    const size = jpegSize(data) ?? css;
+    if (css.width > 0 && css.height > 0) {
       const locked = stream.geometry?.geometry;
-      if (!locked) lock(sessionId, stream, run.guest, viewport);
-      else if (locked.cssWidth !== Math.round(viewport.width) || locked.cssHeight !== Math.round(viewport.height)) {
-        // Chromium enlarges an emulated page for its screenshot; the size of a fitted one changes for nothing else.
-        if (run.shooting && stream.viewport) return false;
-        void relock(sessionId, stream, run, viewport);
-      }
+      const same = locked?.cssWidth === css.width && locked.cssHeight === css.height;
+      // The lock stands for the page with every pixel: one captured without some of them says nothing new of it.
+      const light = !!run.light && size.width <= run.light.width;
+      const pixels = light ? pixelsOf(stream, run, size) : size;
+      if (!locked || (same && !light)) lock(sessionId, stream, run.guest, css, pixels);
+      else if (!same) void relock(sessionId, stream, run, css, pixels);
     }
     const again = run.refreshed && data === run.seen;
     run.refreshed = false;
     if (again) return false;
     run.seen = data;
-    if (stream.geometry?.capture === 'screenshot') {
-      void shoot(sessionId, stream, run, viewport);
-      return true;
-    }
-    return queueImage(sessionId, stream, run, data, viewport);
+    return queueImage(sessionId, stream, run, data, { size, viewport: css });
   }
 
   /** Queue a frame of a page's document: its facts, and the picture `view`
@@ -233,7 +193,7 @@ function createStreamFeed(
       const { documentCommits: commits } = state.for(guest);
       const settled =
         stream.layout !== 'undecided' &&
-        fitHolds(stream, { guest, documentId, commits }) &&
+        fitHolds(host.drive, stream, { guest, documentId, commits }) &&
         current &&
         view.size.width > 0;
       stream.pending = settled ? { ...frame, fitSettled: true } : frame;
@@ -247,13 +207,13 @@ function createStreamFeed(
     stream: RemoteStream,
     run: ScreencastRun,
     data: string,
-    viewport: { width: number; height: number }
+    view: PictureView
   ): boolean {
     const { guest } = run;
     if (!shown(sessionId, stream, run) || guest.isDestroyed()) return false;
     // A frame from before a navigation must not carry the new document's id.
     if (browserLoadId(state, guest) !== run.documentId) return false;
-    run.view = { size: jpegSize(data) ?? viewport, viewport };
+    run.view = view;
     composeFrame(
       sessionId,
       stream,
@@ -286,13 +246,13 @@ function createStreamFeed(
     composeFrame(sessionId, stream, guest, documentId, view, waiting, live && run.fitted);
   }
 
-  return { shoot, onScreencastImage, publishFacts };
+  return { onScreencastImage, publishFacts };
 }
 
 export function createRemoteStreamEngine(host: StreamEngineHost, streams: ReadonlyMap<string, RemoteStream>) {
   const { state, cdp, ensureGuest } = host;
   const geometry = createGeometryLock(host);
-  const { shoot, onScreencastImage, publishFacts } = createStreamFeed(host, streams, geometry);
+  const { onScreencastImage, publishFacts } = createStreamFeed(host, streams, geometry);
 
   const focusPage = (guest: WebContents, port: Electron.Debugger): FocusReaderPage => ({
     port,
@@ -363,7 +323,9 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
     /** The page and the stream as they are now: both move on while an answer is waited for. */
     const aim = () => {
       const page = { guest, documentId: browserLoadId(state, guest), commits: state.for(guest).documentCommits };
-      return { ...page, port, size: sizeKey(stream), fit: stream.fit, fitted: fitHolds(stream, page) };
+      const fitted = fitHolds(host.drive, stream, page);
+      const light = fittedPixels(guest, stream.viewport)?.light ?? null;
+      return { ...page, port, size: sizeKey(stream), fit: stream.fit, fitted, light };
     };
     if (runMatches(stream.run, aim())) return;
     await answered(stopRun(cdp, stream));
@@ -394,18 +356,6 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
       },
       onPageEvent: () => void check(sessionId, stream),
       onImage: (run, data, viewport) => onScreencastImage(sessionId, stream, run, data, viewport),
-      // A failed capture leaves the screencast to deliver the first frame.
-      onFirstFrameDue: (run) => {
-        if (stream.geometry?.capture === 'screenshot') {
-          if (stream.run !== run || run.view) return;
-          const locked = stream.geometry.geometry;
-          void shoot(sessionId, stream, run, { width: locked.cssWidth, height: locked.cssHeight });
-          return;
-        }
-        void captureFirstFrame(cdp, stream, run, (data, viewport) =>
-          onScreencastImage(sessionId, stream, run, data, viewport)
-        ).catch(() => undefined);
-      },
     });
     await Promise.all([answered(capture), fitting, reading]);
     // The page answers again, maybe with another document, and its fit is confirmed: captured anew, its pictures can be marked settled.
@@ -417,8 +367,18 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
   function react(stream: RemoteStream): void {
     stream.reactingUntil = Date.now() + REACTION_MS;
     if (!stream.run) return;
-    freeFrames(cdp, stream, stream.run);
+    if (reactsAtOnce(stream)) freeFrames(cdp, stream, stream.run);
     stream.run.readField();
+  }
+
+  /** What the page is captured for changed: the videos made of it, or that there are any. */
+  function setVideo(stream: RemoteStream, video: RemoteVideoCapture | null): void {
+    // Then the page may be captured small because it moves.
+    const under = !!stream.video && !!video?.light;
+    stream.video = video;
+    const { run } = stream;
+    const whole = capturedWhole(stream, false);
+    if (run?.light && run.whole !== whole && !under) restartCapture(cdp, run, whole);
   }
 
   /** The focused field of `guest` as it is now; null when it cannot be told. */
@@ -446,6 +406,7 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
   return {
     publishFacts,
     react,
+    setVideo,
     focusOf,
     check,
     reconcile,

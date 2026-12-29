@@ -23,6 +23,10 @@ interface BrowserEmulationHost {
   cdp: BrowserCdpPort;
   /** An override changes the page, so refs taken before it are no longer safe. */
   invalidateInteractionState(guest: WebContents): void;
+  /** An emulate command's own metrics are about to be sent. */
+  onOwnMetrics?(guest: WebContents): void;
+  /** An emulate command cleared the metrics, a phone's fit among them. */
+  onMetricsCleared?(guest: WebContents): Promise<void>;
   /** Hold presentation until the complete metrics override has settled. */
   beginViewportChange?(guest: WebContents): () => void;
   /** Device metrics were set (size) or cleared (null) on this guest. The pane
@@ -106,6 +110,7 @@ export function createBrowserEmulation(host: BrowserEmulationHost) {
       if (metrics) baseMetrics.set(guest, metrics);
       else baseMetrics.delete(guest);
       report = viewportReport(guest);
+      if (metrics) host.onOwnMetrics?.(guest);
     };
     try {
       const applied: string[] = [];
@@ -123,6 +128,7 @@ export function createBrowserEmulation(host: BrowserEmulationHost) {
         report?.(viewport);
       } else if (command.reset) {
         report?.(null);
+        await host.onMetricsCleared?.(guest);
       }
       applied.push(...(await applyIdentityOverrides(cdp, guest, effective, signal)));
       applied.push(...(await applyPreferenceOverrides(cdp, guest, effective, validated.networkProfile, signal)));
@@ -175,7 +181,8 @@ export function createBrowserEmulation(host: BrowserEmulationHost) {
 
   async function fitMetrics(
     guest: WebContents,
-    viewport: { width: number; height: number; deviceScaleFactor: number }
+    viewport: { width: number; height: number; deviceScaleFactor: number },
+    frame: { width: number; height: number }
   ): Promise<void> {
     const base = baseMetrics.get(guest);
     const metrics: BrowserDeviceMetrics = {
@@ -191,7 +198,7 @@ export function createBrowserEmulation(host: BrowserEmulationHost) {
     fitted.add(guest);
     await changeMetrics(guest, async () => {
       await cdp.call(guest, 'Emulation.setDeviceMetricsOverride', metrics, undefined, CDP_ANSWERED_LATE);
-      return { width: viewport.width, height: viewport.height };
+      return { width: frame.width, height: frame.height };
     });
   }
 
@@ -211,5 +218,7 @@ export function createBrowserEmulation(host: BrowserEmulationHost) {
     });
   }
 
-  return { applyEmulation, configureEmulation, fitMetrics, unfitMetrics };
+  const mobile = (guest: WebContents): boolean => baseMetrics.get(guest)?.mobile ?? false;
+
+  return { applyEmulation, configureEmulation, fitMetrics, unfitMetrics, mobile };
 }

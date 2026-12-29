@@ -7031,7 +7031,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "jpeg-decoder",
  "mixdog-app-protocol",
  "mixdog-app-server",
  "mixdog-app-server-transport",
@@ -7072,6 +7071,8 @@ dependencies = [
  "windows-sys 0.61.2",
  "zeroize",
  "zlib-rs",
+ "zune-core 0.5.3",
+ "zune-jpeg 0.5.12",
 ]
 
 [[package]]

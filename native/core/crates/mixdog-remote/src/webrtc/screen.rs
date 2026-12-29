@@ -29,6 +29,7 @@ use mixdog_core_api::domain::media::VideoFrame;
 use tokio::sync::watch;
 
 use super::convert::MAX_DIMENSION;
+use super::convert::open_jpeg;
 
 /// The pixel size the phone's video is locked to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,58 +51,39 @@ fn invalid(reason: impl Into<String>) -> MediaError {
     MediaError::InvalidFrame { reason: reason.into() }
 }
 
-/// Pixels as a picture reads them: where red, green and blue sit inside one pixel, and the rows.
+/// Rows of B, G, R and a fourth byte that is ignored.
 struct Raster<'a> {
     data: &'a [u8],
     stride: usize,
     width: usize,
     height: usize,
-    bytes_per_pixel: usize,
-    red: usize,
-    green: usize,
-    blue: usize,
 }
 
 impl<'a> Raster<'a> {
-    /// B, G, R and a fourth byte that is ignored.
-    fn bgrx(data: &'a [u8], stride: usize, width: usize, height: usize) -> Result<Self, MediaError> {
+    fn new(data: &'a [u8], stride: usize, width: usize, height: usize) -> Result<Self, MediaError> {
         if width == 0 || height == 0 || stride < width * 4 || data.len() < (height - 1) * stride + width * 4 {
             return Err(invalid("raster shorter than its geometry"));
         }
-        Ok(Self { data, stride, width, height, bytes_per_pixel: 4, red: 2, green: 1, blue: 0 })
-    }
-
-    fn rgb(data: &'a [u8], width: usize, height: usize) -> Result<Self, MediaError> {
-        if width == 0 || height == 0 || data.len() < width * height * 3 {
-            return Err(invalid("raster shorter than its geometry"));
-        }
-        Ok(Self { data, stride: width * 3, width, height, bytes_per_pixel: 3, red: 0, green: 1, blue: 2 })
-    }
-
-    fn gray(data: &'a [u8], width: usize, height: usize) -> Result<Self, MediaError> {
-        if width == 0 || height == 0 || data.len() < width * height {
-            return Err(invalid("raster shorter than its geometry"));
-        }
-        Ok(Self { data, stride: width, width, height, bytes_per_pixel: 1, red: 0, green: 0, blue: 0 })
+        Ok(Self { data, stride, width, height })
     }
 
     fn at(&self, x: usize, y: usize) -> [u32; 3] {
-        let at = y * self.stride + x * self.bytes_per_pixel;
-        [u32::from(self.data[at + self.red]), u32::from(self.data[at + self.green]), u32::from(self.data[at + self.blue])]
+        let at = y * self.stride + x * 4;
+        [u32::from(self.data[at + 2]), u32::from(self.data[at + 1]), u32::from(self.data[at])]
     }
 }
 
 /// Where one destination column or row samples from: two source indices and the weight of the second, in 1/256.
 #[derive(Clone, Copy)]
-struct Tap {
-    first: usize,
-    second: usize,
-    weight: u32,
+pub(super) struct Tap {
+    pub(super) first: usize,
+    pub(super) second: usize,
+    pub(super) weight: u32,
 }
 
 /// The taps of destination pixels `range`: destination `to_start..to_start + to_len` shows source `from_start..from_start + from_len` of a
 /// picture `limit` pixels long (a sample never leaves the picture or the span).
-fn taps(range: Range<usize>, to_start: f64, to_len: f64, from_start: f64, from_len: f64, limit: usize) -> Vec<Tap> {
+pub(super) fn taps(range: Range<usize>, to_start: f64, to_len: f64, from_start: f64, from_len: f64, limit: usize) -> Vec<Tap> {
     let last_pixel = (limit - 1) as f64;
     let low = from_start.clamp(0.0, last_pixel);
     let high = (from_start + from_len - 1.0).min(last_pixel).max(low);
@@ -229,7 +211,7 @@ fn compose(drawn: &DrawnPicture) -> Result<(Vec<u8>, LockedSize), MediaError> {
     let stride = picture.stride as usize;
     let rows = picture.rows.start * stride..picture.rows.end * stride;
     let data = picture.pixels.get(rows).ok_or_else(|| invalid("helper rows outside the frame"))?;
-    let raster = Raster::bgrx(data, stride, picture.width as usize, picture.height as usize)?;
+    let raster = Raster::new(data, stride, picture.width as usize, picture.height as usize)?;
     let mut pixels = vec![0u8; width * height * 4];
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel[3] = 0xff;
@@ -273,13 +255,12 @@ pub fn lock_frame(frame: &VideoFrame, size: LockedSize) -> Result<VideoFrame, Me
     }
     let pixels = match frame.format {
         PixelFormat::Bgra | PixelFormat::Bgrx => {
-            whole_onto(&Raster::bgrx(&frame.data, frame.stride as usize, frame.width as usize, frame.height as usize)?, width, height)
+            whole_onto(&Raster::new(&frame.data, frame.stride as usize, frame.width as usize, frame.height as usize)?, width, height)
         }
         PixelFormat::Jpeg => {
-            let mut decoder = jpeg_decoder::Decoder::new(&frame.data[..]);
-            let decoded = decoder.decode().map_err(|error| invalid(format!("jpeg: {error}")))?;
-            let info = decoder.info().ok_or_else(|| invalid("jpeg: no header"))?;
-            scaled_bgrx(&decoded, info, size)?
+            // Decoded once, by the encoder, which draws it at the size the frame names.
+            open_jpeg(&frame.data)?;
+            return Ok(VideoFrame { width: size.width, height: size.height, ..frame.clone() });
         }
         PixelFormat::I420 => return Err(invalid("an I420 picture of another size cannot be scaled")),
     };
@@ -294,17 +275,6 @@ fn whole_onto(source: &Raster<'_>, width: usize, height: usize) -> Vec<u8> {
     pixels
 }
 
-/// A decoded JPEG scaled whole onto `size`, as BGRX rows.
-pub(super) fn scaled_bgrx(decoded: &[u8], info: jpeg_decoder::ImageInfo, size: LockedSize) -> Result<Vec<u8>, MediaError> {
-    let (width, height) = checked_size(size)?;
-    let (picture_width, picture_height) = (usize::from(info.width), usize::from(info.height));
-    let raster = match info.pixel_format {
-        jpeg_decoder::PixelFormat::RGB24 => Raster::rgb(decoded, picture_width, picture_height)?,
-        jpeg_decoder::PixelFormat::L8 => Raster::gray(decoded, picture_width, picture_height)?,
-        other => return Err(invalid(format!("jpeg pixel format {other:?}"))),
-    };
-    Ok(whole_onto(&raster, width, height))
-}
 #[async_trait]
 impl MediaFrameSource for LockedCapture {
     fn kind(&self) -> FrameSourceKind {

@@ -12,7 +12,7 @@ async function settle() {
   for (let index = 0; index < 8; index++) await flush();
 }
 
-function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot, video } = {}) {
+function fixture(t, { tabs, dialog, leave, pixelRatio, video, zoom = 1 } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const state = new BrowserGuestStateStore();
   const changes = [];
@@ -34,7 +34,7 @@ function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot, video } = {})
       getURL: () => guest.url,
       getTitle: () => guest.title,
       isLoadingMainFrame: () => false,
-      getZoomFactor: () => 1,
+      getZoomFactor: () => (viewports.get(id) === 'phone' ? zoom : 1),
       navigationHistory: { canGoBack: () => false, canGoForward: () => false },
     });
     state.for(guest);
@@ -66,7 +66,6 @@ function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot, video } = {})
         if (method === 'Page.getLayoutMetrics' && pixelRatio) {
           return { cssVisualViewport: { clientWidth: 100 }, visualViewport: { clientWidth: 100 * pixelRatio } };
         }
-        if (method === 'Page.captureScreenshot' && screenshot) return { data: screenshot };
         return {};
       },
     },
@@ -88,6 +87,7 @@ function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot, video } = {})
     },
     assertResolvedUrlAllowed: async () => {},
     drive: {
+      zoomFor: () => zoom,
       apply: async (sessionId, guest, viewport) => {
         calls.push([guest.id, 'drive.apply', { sessionId, ...viewport }]);
         // Something happens while this apply runs (once), then it may fail
@@ -235,8 +235,7 @@ test('every screencast frame is acked and published with its document and viewpo
 });
 
 /** Chromium's side of a guest's screencast (its page_handler.cc): it leaves at most three frames unacknowledged, drops what the page
- *  paints past that for good, and a start counts from zero. Only one after a stop sends the page as it is now: a running capturer may refuse.
- *  A screenshot draws the page once more, which is another frame. */
+ *  paints past that for good, and a start counts from zero. Only one after a stop sends the page as it is now: a running capturer may refuse. */
 function chromium(f, guest) {
   const page = { paints: 0, session: 0, running: false, inFlight: 0, captured: [], acked: 0, overAcked: false };
   const capture = () => {
@@ -259,9 +258,6 @@ function chromium(f, guest) {
       page.acked += 1;
       if (params.sessionId === page.session) page.inFlight -= 1;
       if (page.inFlight < 0) page.overAcked = true;
-    } else if (method === 'Page.captureScreenshot') {
-      if (page.running && page.inFlight < 3) capture();
-      return new Promise((resolve) => setTimeout(resolve, 24));
     }
   };
   f.gates.call = (target, method, params) => (target === guest ? page.answer(method, params) : undefined);
@@ -324,6 +320,48 @@ test('a frame is acknowledged once its hand-off ended, also a refused, a throwin
   assert.equal(images(f).at(-1), picture(page.paints), 'the stream goes on');
 });
 
+test('a fitted page is captured with every pixel for a video alone, and under load only while it rests', async (t) => {
+  const f = fixture(t, { zoom: 2.625 });
+  const page = chromium(f, f.a);
+  const stream = (video) =>
+    f.remote.remoteBrowserStream('s', { maxWidth: 1_082, maxHeight: 2_056, fit: FIT, ...(video ? { video } : {}) });
+  const bound = () => f.calls.filter(([, method]) => method === 'Page.startScreencast').at(-1)[2].maxWidth;
+  const rate = async (paint) => {
+    const from = images(f).length;
+    await animate(f, page, 1_600);
+    if (paint) assert.equal(bound(), paint);
+    return Math.round((images(f).length - from) / 1.6);
+  };
+  await stream();
+  page.paint();
+  await rest(f, 400);
+  assert.equal(bound(), 411, 'the pixels a page of its size has on this PC');
+  assert.deepEqual(
+    f.geometries.map(([, locked]) => [locked.pixelWidth, locked.pixelHeight]),
+    [[1_078, 2_052]],
+    'a video starts at the size it keeps'
+  );
+  assert.ok((await rate(411)) <= 12);
+
+  await stream({ intervalMs: 30, light: false });
+  await rest(f, 400);
+  assert.equal(bound(), 1_082, 'a page at rest is taken anew');
+  assert.ok((await rate(1_082)) > 20);
+
+  await stream({ intervalMs: 84, light: true });
+  assert.ok((await rate(411)) <= 12);
+  await stream({ intervalMs: 84, light: true });
+  assert.equal(bound(), 411, 'a renewal changes nothing');
+  await rest(f, 400);
+  assert.equal(bound(), 1_082);
+  assert.equal(images(f).at(-1), picture(page.paints));
+
+  await stream();
+  await rest(f, 400);
+  assert.ok((await rate(411)) <= 12, 'the video failed: back to what its pictures had');
+  assert.equal(f.geometries.length, 1);
+});
+
 test('a tab switch and a navigation each push a frame with the new document and url', async (t) => {
   const f = fixture(t);
   await f.remote.remoteBrowserStream('s', SIZE);
@@ -364,8 +402,7 @@ test('a tab switch and a navigation each push a frame with the new document and 
 function unanswering(f, guest) {
   let free;
   const answer = new Promise((resolve) => (free = resolve));
-  const atOnce = ['Page.screencastFrameAck', 'Page.captureScreenshot'];
-  f.gates.call = (page, method) => (page === guest && !atOnce.includes(method) ? answer : undefined);
+  f.gates.call = (page, method) => (page === guest && method !== 'Page.screencastFrameAck' ? answer : undefined);
   f.gates.drive = (page) => (page === guest ? answer : undefined);
   return () => {
     f.gates.call = undefined;

@@ -10,6 +10,7 @@ import type {
   HostBrowserViewFramesParams,
 } from '../../../../../packages/protocol/src/index.ts';
 import type { DesktopRemoteBrowserStreamFrame, DesktopRemoteBrowserStreamOptions } from '../../shared/contract';
+import type { RemoteStreamRequest } from '../browser/remote-stream';
 import { HOST_INVALID_PARAMS, HOST_METHOD, type HostConnection, HostRpcError, objectParams } from './connection';
 import { encodeMediaFrame, MEDIA_FLAG_FIT_FAILED, MEDIA_FLAG_FIT_SETTLED } from './media-frame';
 
@@ -18,18 +19,19 @@ const LEASE_RENEW_MS = 2_000;
 
 export interface BrowserViewControl {
   /** Start or renew (options) or stop (null) streaming a session's page. */
-  remoteBrowserStream(sessionId: string, options: DesktopRemoteBrowserStreamOptions | null): Promise<void>;
+  remoteBrowserStream(sessionId: string, options: RemoteStreamRequest | null): Promise<void>;
 }
 
 interface Viewing {
   streamId: number;
-  options: DesktopRemoteBrowserStreamOptions;
+  options: RemoteStreamRequest;
   renew: NodeJS.Timeout;
 }
 
-function streamOptions(request: unknown): DesktopRemoteBrowserStreamOptions {
+function streamOptions(request: unknown): RemoteStreamRequest {
   const value = objectParams(request, HOST_METHOD.browserViewFrames);
   const { maxWidth, maxHeight, fit } = value;
+  const video = value.video as RemoteStreamRequest['video'];
   if (!Number.isFinite(maxWidth) || !Number.isFinite(maxHeight) || Number(maxWidth) <= 0 || Number(maxHeight) <= 0) {
     throw new HostRpcError(HOST_INVALID_PARAMS, 'viewFrames request needs positive maxWidth and maxHeight.');
   }
@@ -38,6 +40,9 @@ function streamOptions(request: unknown): DesktopRemoteBrowserStreamOptions {
     maxHeight: Number(maxHeight),
     ...(fit === null || (fit && typeof fit === 'object')
       ? { fit: fit as DesktopRemoteBrowserStreamOptions['fit'] }
+      : {}),
+    ...(Number(video?.intervalMs) > 0
+      ? { video: { intervalMs: Number(video?.intervalMs), light: video?.light === true } }
       : {}),
   };
 }
@@ -63,7 +68,7 @@ export function createBrowserView(
     tabId: string;
     streamId: number;
     on: boolean;
-    options: DesktopRemoteBrowserStreamOptions | null;
+    options: RemoteStreamRequest | null;
   } {
     const { tabId, streamId, on, request } = objectParams<HostBrowserViewFramesParams>(
       params,

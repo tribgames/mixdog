@@ -1,14 +1,16 @@
-import type {
-  DesktopBrowserTabControlResult,
-  DesktopRemoteBrowserControl,
-  DesktopRemoteBrowserStreamOptions,
-} from '../../shared/contract';
+import type { DesktopBrowserTabControlResult, DesktopRemoteBrowserControl } from '../../shared/contract';
 import type { RemoteWebrtcGeometry, RemoteWebrtcResize, RemoteWebrtcVideoLimit } from '../../shared/remote-webrtc';
 import { browserLoadId } from './host-state';
 import { navigatePage } from './page-surface-control';
 import { createSecretInput, isPageInputControl, pageInputGuard } from './remote-input';
 import { createRemoteStreamEngine } from './remote-stream-engine';
-import { type BrowserRemoteControlHost, createRemoteStream, type RemoteStream, viewportKey } from './remote-stream';
+import {
+  type BrowserRemoteControlHost,
+  createRemoteStream,
+  type RemoteStream,
+  type RemoteStreamRequest,
+  viewportKey,
+} from './remote-stream';
 import { controlSessionTab, isSessionTabControl } from './tabs-close-result';
 import { normalizePageUrl } from './url-policy';
 
@@ -53,10 +55,8 @@ export function createBrowserRemoteControl(
    *  until it settles: the session's next stream waits for it, so a stale
    *  restore can never undo the viewport a newer stream applied. */
   const teardowns = new Map<string, Promise<void>>();
-  const { publishFacts, react, focusOf, check, reconcile, unfit, release, forgetGeometry } = createRemoteStreamEngine(
-    engineHost,
-    streams
-  );
+  const { publishFacts, react, setVideo, focusOf, check, reconcile, unfit, release, forgetGeometry } =
+    createRemoteStreamEngine(engineHost, streams);
   const dispatchSecret = createSecretInput(focusOf);
 
   /** Nobody streams this session any more: stop composing frames for it. */
@@ -88,10 +88,7 @@ export function createBrowserRemoteControl(
   }
 
   /** Start or renew (options) or stop (null) streaming a session's page. */
-  async function remoteBrowserStream(
-    sessionId: string,
-    options: DesktopRemoteBrowserStreamOptions | null
-  ): Promise<void> {
+  async function remoteBrowserStream(sessionId: string, options: RemoteStreamRequest | null): Promise<void> {
     if (!options) {
       stopStream(sessionId);
       return;
@@ -121,6 +118,7 @@ export function createBrowserRemoteControl(
     // The frame bound is the one the stream started with: a renewal (the
     // keyboard, a rotation) never restarts the capture or changes its size.
     armExpiry(sessionId, stream);
+    setVideo(stream, options.video ?? null);
     // The page's facts go first: starting the screencast may wait on the page.
     publishFacts(sessionId, stream);
     await reconcile(sessionId, stream);
@@ -154,9 +152,9 @@ export function createBrowserRemoteControl(
     await reconcile(sessionId, stream);
   }
 
-  /** A WebRTC viewer's video limit: when it exceeds the frame bound the stream
-   *  started with, the capture widens to it and the next frame locks a new
-   *  geometry generation (JPEG frames grow with it). Never shrinks. */
+  /** A WebRTC viewer's video limit: when it exceeds the frame bound the
+   *  stream started with, the capture widens to it and the next frame locks a
+   *  new geometry generation (JPEG frames grow with it). Never shrinks. */
   function widenVideo(sessionId: string, limit: RemoteWebrtcVideoLimit): void {
     const stream = streams.get(sessionId);
     if (!stream) return;

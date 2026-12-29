@@ -754,20 +754,24 @@ impl<E: ViewerEffects> Viewer<E> {
                     };
                     self.effects.release(releases).await;
                 }
-                Some(Job::Dispatch { entry, input_epoch }) => self.dispatch(entry, input_epoch).await,
+                Some(Job::Dispatch { mut entry, input_epoch }) => {
+                    let joined = join_scrolls(&mut lock(&self.inner).lane, &mut entry, input_epoch);
+                    self.dispatch(entry, joined, input_epoch).await;
+                }
             }
         }
     }
 
-    async fn dispatch(&self, entry: Held, input_epoch: u64) {
+    /// Applies `entry`, and with it the scrolls behind it that it took in (`joined`).
+    async fn dispatch(&self, entry: Held, joined: Vec<Held>, input_epoch: u64) {
         let started = {
             let mut inner = lock(&self.inner);
-            inner.queued -= 1;
+            inner.queued -= 1 + joined.len();
             let m = Machine { i: &mut inner, e: &self.effects, source: &self.source };
+            let refuse = |m: &Machine<'_, E>| std::iter::once(&entry).chain(&joined).for_each(|entry| m.ack(entry, false, 0.0, 0.0));
             // Demoted meanwhile: this epoch's input is never applied.
             if m.i.epoch != input_epoch || m.i.state != TransportState::Webrtc {
-                m.ack(&entry, false, 0.0, 0.0);
-                return;
+                return refuse(&m);
             }
             let page = m.e.page();
             let kind = entry.control["type"].as_str();
@@ -789,20 +793,59 @@ impl<E: ViewerEffects> Viewer<E> {
                 if pressing {
                     m.i.refused.push(button.to_owned());
                 }
-                m.ack(&entry, false, 0.0, 0.0);
-                return;
+                return refuse(&m);
             }
             self.effects.now()
         };
         let outcome = self.effects.dispatch(&entry.control).await;
         let mut inner = lock(&self.inner);
         let m = Machine { i: &mut inner, e: &self.effects, source: &self.source };
-        let (queued_ms, dispatch_ms) = (started - entry.received_at, m.e.now() - started);
+        let dispatch_ms = m.e.now() - started;
         if outcome.is_ok() {
             track(&mut m.i.pressed, &entry.control);
         }
-        m.ack(&entry, outcome.is_ok(), queued_ms, dispatch_ms);
+        for entry in std::iter::once(&entry).chain(&joined) {
+            m.ack(entry, outcome.is_ok(), started - entry.received_at, dispatch_ms);
+        }
     }
+}
+
+/// The largest scroll the page's input check takes.
+const MAX_SCROLL: f64 = 20_000.0;
+
+/// Takes the scrolls waiting right behind `first` at the same place into it. A page answers a scroll once it has drawn it, and a phone
+/// that draws faster sends more: one at a time, they would go on scrolling the page long after the finger stopped.
+fn join_scrolls(lane: &mut VecDeque<Job>, first: &mut Held, epoch: u64) -> Vec<Held> {
+    let mut joined = Vec::new();
+    while let Some(Job::Dispatch { entry, input_epoch }) = lane.front()
+        && *input_epoch == epoch
+        && entry.geometry_generation == first.geometry_generation
+        && let Some(sum) = joined_scroll(&first.control, &entry.control)
+        && let Some(Job::Dispatch { entry, .. }) = lane.pop_front()
+    {
+        first.control = sum;
+        joined.push(entry);
+    }
+    joined
+}
+
+/// Two scrolls of one page as one; `None` unless they are alike in all but how far they go.
+fn joined_scroll(first: &Value, next: &Value) -> Option<Value> {
+    const DELTAS: [&str; 2] = ["deltaX", "deltaY"];
+    let (first, next) = (first.as_object()?, next.as_object()?);
+    let alike = first.len() == next.len() && first.iter().all(|(key, value)| DELTAS.contains(&key.as_str()) || next.get(key) == Some(value));
+    if !alike || first.get("type")?.as_str() != Some("wheel") {
+        return None;
+    }
+    let mut sum = first.clone();
+    for delta in DELTAS {
+        let far = first.get(delta)?.as_f64()? + next.get(delta)?.as_f64()?;
+        if far.abs() > MAX_SCROLL {
+            return None;
+        }
+        sum.insert(delta.to_owned(), json!(far));
+    }
+    Some(Value::Object(sum))
 }
 
 /// Tracks what an applied channel pointer input leaves pressed.
@@ -828,5 +871,40 @@ fn track(pressed: &mut Vec<(String, Value)>, control: &Value) {
         }
         Some("mouseReleased") => pressed.retain(|(held, _)| held != button),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn held(seq: u64, control: Value) -> Held {
+        Held { epoch: 1, seq, geometry_generation: 1, sent_at: 0.0, control, received_at: 0.0 }
+    }
+
+    fn wheel(y: u32, delta_y: f64) -> Value {
+        json!({ "type": "wheel", "x": 5, "y": y, "deltaX": 0, "deltaY": delta_y, "documentId": "d" })
+    }
+
+    #[test]
+    fn a_scroll_takes_in_the_ones_right_behind_it_at_its_place_and_nothing_past_them() {
+        let key = json!({ "type": "key", "key": "a", "documentId": "d" });
+        let mut lane: VecDeque<Job> = [(2, wheel(5, 20.0)), (3, wheel(5, 12.0)), (4, wheel(9, 7.0)), (5, wheel(9, 20_000.0)), (6, key), (7, wheel(9, 1.0))]
+            .into_iter()
+            .map(|(seq, control)| Job::Dispatch { entry: held(seq, control), input_epoch: 1 })
+            .collect();
+        let mut applied = Vec::new();
+        let mut first = held(1, wheel(5, 10.0));
+        loop {
+            let joined = join_scrolls(&mut lane, &mut first, 1);
+            applied.push((first.seq, first.control["deltaY"].as_f64(), joined.iter().map(|entry| entry.seq).collect::<Vec<_>>()));
+            let Some(Job::Dispatch { entry, .. }) = lane.pop_front() else { break };
+            first = entry;
+        }
+        assert_eq!(
+            applied,
+            [(1, Some(42.0), vec![2, 3]), (4, Some(7.0), vec![]), (5, Some(20_000.0), vec![]), (6, None, vec![]), (7, Some(1.0), vec![])],
+            "in order, up to the largest scroll the page's input check takes"
+        );
     }
 }

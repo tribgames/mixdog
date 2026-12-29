@@ -11,16 +11,44 @@ interface FittedPage {
   commits: number;
 }
 
-const isFitOf = (fit: StreamFit | null, page: FittedPage, viewport: DesktopRemoteBrowserViewport): fit is StreamFit =>
+/** Also names the size the page's view has for the viewport, which changes as a window of this PC shows the page or lets it go. */
+const fitKey = (drive: Drive, guest: WebContents, viewport: DesktopRemoteBrowserViewport): string =>
+  `${viewportKey(viewport)}*${drive?.zoomFor(guest, viewport) ?? 1}`;
+
+const isFitOf = (
+  drive: Drive,
+  fit: StreamFit | null,
+  page: FittedPage,
+  viewport: DesktopRemoteBrowserViewport
+): fit is StreamFit =>
   !!fit &&
   fit.guest === page.guest &&
   fit.documentId === page.documentId &&
   fit.commits === page.commits &&
-  fit.key === viewportKey(viewport);
+  fit.key === fitKey(drive, page.guest, viewport);
 
 /** Whether this very page and document has the viewport the stream asks for, if it asks for any, and said so. */
-export const fitHolds = (stream: FittedStream, page: FittedPage): boolean =>
-  !stream.viewport || (isFitOf(stream.fit, page, stream.viewport) && stream.fit.confirmed);
+export const fitHolds = (drive: Drive, stream: FittedStream, page: FittedPage): boolean =>
+  !stream.viewport || (isFitOf(drive, stream.fit, page, stream.viewport) && stream.fit.confirmed);
+
+/** The picture of a fitted page without the pixels it is zoomed for, those of a page as large on this PC's display, and with them; null
+ *  when it is not zoomed. */
+export function fittedPixels(
+  guest: WebContents,
+  viewport: DesktopRemoteBrowserViewport | null
+): Record<'light' | 'whole', { width: number; height: number }> | null {
+  const zoom = guest.getZoomFactor();
+  if (!viewport || zoom <= 1) return null;
+  const ratio = viewport.deviceScaleFactor / zoom;
+  const at = ({ width, height }: Pick<DesktopRemoteBrowserViewport, 'width' | 'height'>) => ({
+    width: Math.round(width * ratio),
+    height: Math.round(height * ratio),
+  });
+  return {
+    light: at(viewport),
+    whole: at({ width: Math.ceil(viewport.width * zoom), height: Math.ceil(viewport.height * zoom) }),
+  };
+}
 
 /** Give the page the stream fitted its own layout back; settles when the page answers. The one end of a fit: whatever
  *  answers it still gets change nothing. */
@@ -35,13 +63,13 @@ export async function giveBack(drive: Drive, stream: Pick<RemoteStream, 'fit'>):
 export function fitPage(drive: Drive, sessionId: string, stream: FittedStream, page: FittedPage): Promise<void> {
   const { viewport } = stream;
   if (!viewport) return Promise.resolve();
-  if (isFitOf(stream.fit, page, viewport)) return stream.fit.answered;
+  if (isFitOf(drive, stream.fit, page, viewport)) return stream.fit.answered;
   const { guest, documentId, commits } = page;
   const fit: StreamFit = {
     guest,
     documentId,
     commits,
-    key: viewportKey(viewport),
+    key: fitKey(drive, guest, viewport),
     confirmed: false,
     answered: Promise.resolve(),
   };

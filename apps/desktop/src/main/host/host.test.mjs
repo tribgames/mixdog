@@ -275,7 +275,7 @@ test('an abandoned command aborts and a closed claimed connection stops the brow
 
 test('view frames start the lease, send X17 JPEG frames only while viewed, and stop on off', async () => {
   const { wire, host, calls } = build();
-  const request = { maxWidth: 800, maxHeight: 600 };
+  const request = { maxWidth: 800, maxHeight: 600, video: { intervalMs: 30, light: false } };
   // A notification in the protocol (server → host): pushed, never answered.
   wire.push('host/browser/viewFrames', { tabId: 's1', streamId: 7, on: true, request });
   await flush();

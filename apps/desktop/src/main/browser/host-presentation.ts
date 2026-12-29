@@ -191,8 +191,9 @@ export function createBrowserHostPresentation(options: {
     emulate: async (guest, config) => {
       await options.emulationOwner.applyPane(guest, config);
     },
-    fitMetrics: (guest, viewport) => tools.emulation.fitMetrics(guest, viewport),
-    unfitMetrics: (guest) => tools.emulation.unfitMetrics(guest),
+    fitMetrics: tools.emulation.fitMetrics,
+    unfitMetrics: tools.emulation.unfitMetrics,
+    mobile: tools.emulation.mobile,
     pageSize: browserPageSize,
     capturing: (guest) => cdp.capturing(guest),
     drivingChanged: (sessionId, driving) =>

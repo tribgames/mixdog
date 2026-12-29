@@ -15,12 +15,13 @@ mixdog-app-protocol = { workspace = true }
 mixdog-core-api = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true, features = ["std", "async-await"] }
-jpeg-decoder = { workspace = true }
 rtc = { workspace = true }
 shiguredo_libvpx = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net", "io-util"] }
 tracing = { workspace = true }
 webrtc = { workspace = true }
+zune-core = { workspace = true }
+zune-jpeg = { workspace = true }
 # TURN over TLS: the verifier of `turns:` servers handed to the vendored webrtc (src/webrtc/peer.rs `turn_tls`).
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 rustls-native-certs = { workspace = true }

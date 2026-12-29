@@ -58,7 +58,7 @@ export interface BrowserRemoteControlHost {
   captured?(sessionId: string, picture: RemoteCapturedPicture): boolean | undefined;
   /** Renders a streamed page at the client's explicitly requested viewport,
    *  and restores the pane's. */
-  drive?: Pick<BrowserRemoteDrive, 'apply' | 'restore'>;
+  drive?: Pick<BrowserRemoteDrive, 'apply' | 'restore' | 'zoomFor'>;
   /** The session's tab strip, the very one the local pane shows and drives. */
   tabs?: SessionTabStrip;
 }
@@ -69,6 +69,24 @@ export interface RemoteCapturedPicture {
   mimeType: 'image/jpeg';
   data: string;
 }
+
+/** Pictures a phone is shown as they are, over the traffic of its conversation: 12 a second. */
+const JPEG_INTERVAL_MS = 84;
+
+/** What the videos made of a page ask of its capture, as this PC's load allows (`video` of a `host/browser/viewFrames` request). */
+export interface RemoteVideoCapture {
+  /** Between two pictures. */
+  intervalMs: number;
+  /** Few pixels while the page moves, every one once it rests. */
+  light: boolean;
+}
+
+/** The shortest time between two published pictures. */
+export const captureInterval = ({ video }: { video: RemoteVideoCapture | null }): number =>
+  video?.intervalMs ?? JPEG_INTERVAL_MS;
+
+/** What the page is streamed for: without `video`, for phones shown its pictures as they are. */
+export type RemoteStreamRequest = DesktopRemoteBrowserStreamOptions & { video?: RemoteVideoCapture };
 
 /** Follows guest, tab and document changes while streaming. */
 const STREAM_WATCH_MS = 150;
@@ -95,17 +113,18 @@ export interface ScreencastRun {
   view: PictureView | null;
   detachGuest(): void;
   firstFrameTimer: ReturnType<typeof setTimeout> | null;
-  /** Screenshot capture: one in flight, and whether the page repainted since. */
-  shooting: boolean;
-  dirty: boolean;
   /** Start the run's screencast; Chromium then counts no frame as unacknowledged. */
   start(): Promise<unknown>;
+  /** The bound of a picture that leaves out the pixels the page was zoomed for; null when it was not. */
+  light: PictureView['size'] | null;
+  /** The screencast is started for every pixel. */
+  whole: boolean;
   pace: CapturePace;
   /** A WebRTC viewer's video is made of every picture, not only of those published. */
   video: boolean;
   /** The page's newest frame as Chromium sent it. */
   seen: string;
-  /** A screenshot or a restart made Chromium send the page again: the next frame may show nothing new. */
+  /** A restart made Chromium send the page again: the next frame may show nothing new. */
   refreshed: boolean;
   /** Asks the page which field has the focus (remote-field.ts). */
   readField(): void;
@@ -135,6 +154,8 @@ export interface RemoteStream {
   watch: ReturnType<typeof setInterval>;
   pending: DesktopRemoteBrowserStreamFrame | null;
   lastPublishedAt: number;
+  /** What the videos made of the pictures ask for; null while there is none. */
+  video: RemoteVideoCapture | null;
   /** The page reacts to the viewer's own input until then: its frames are acknowledged at once. */
   reactingUntil: number;
   publishTimer: ReturnType<typeof setTimeout> | null;
@@ -165,6 +186,11 @@ export const viewportKey = (viewport: DesktopRemoteBrowserViewport): string =>
 export const sizeKey = (stream: Pick<RemoteStream, 'options' | 'viewport'>): string =>
   `${stream.options.maxWidth}x${stream.options.maxHeight}${stream.viewport ? `:${viewportKey(stream.viewport)}` : ''}`;
 
+/** Whether the page's reaction to the viewer is captured without holding any paint back. At a video's rate the next picture is due so
+ *  soon that all the paints between two of them would only be captured to be thrown away. */
+export const reactsAtOnce = (stream: Pick<RemoteStream, 'video' | 'reactingUntil'>): boolean =>
+  !stream.video && Date.now() < stream.reactingUntil;
+
 /** A fresh stream: `work` is what it must wait for, `onWatch` runs on every watch tick. */
 export function createRemoteStream(
   options: DesktopRemoteBrowserStreamOptions,
@@ -182,6 +208,7 @@ export function createRemoteStream(
     watch: setInterval(() => onWatch(created), STREAM_WATCH_MS),
     pending: null,
     lastPublishedAt: Number.NEGATIVE_INFINITY,
+    video: null,
     reactingUntil: Number.NEGATIVE_INFINITY,
     publishTimer: null,
     publishing: false,

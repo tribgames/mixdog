@@ -585,6 +585,8 @@ export function createBrowserHost(
     urlPolicy: base.urlPolicy,
     sendToRenderer,
     beginViewportChange: (guest) => shown.pageSurface.beginViewportChange(guest),
+    onOwnMetrics: (guest) => shown.remoteDrive.emulated(guest),
+    onMetricsCleared: (guest) => shown.remoteDrive.cleared(guest),
     whilePictured: base.display.power.picture,
   });
   const newTabs = createNewTabWaiters();

@@ -2,6 +2,7 @@
 import type { WebContents } from 'electron';
 
 import type { DesktopBrowserViewportConfig, DesktopRemoteBrowserViewport } from '../../shared/contract';
+import { parkedPagePixelRatio } from './remote-view-pixels';
 
 type Size = { width: number; height: number };
 
@@ -12,10 +13,12 @@ interface BrowserRemoteDriveHost {
   paneGeometry(guest: WebContents): { size?: Size; zoom?: number };
   /** The pane's own viewport emulation path (a preset: every domain). */
   emulate(guest: WebContents, config: DesktopBrowserViewportConfig): Promise<void>;
-  /** Lay the phone's device metrics over the page, touching no other
+  /** Lay the phone's device metrics over the page, which its pane is to frame at `frame`, touching no other
    *  emulation domain; `unfitMetrics` restores exactly the metrics before. */
-  fitMetrics(guest: WebContents, viewport: DesktopRemoteBrowserViewport): Promise<void>;
+  fitMetrics(guest: WebContents, viewport: DesktopRemoteBrowserViewport, frame: Size): Promise<void>;
   unfitMetrics(guest: WebContents): Promise<void>;
+  /** The page is emulated as a mobile one, which no zoom changes the layout of. */
+  mobile?(guest: WebContents): boolean;
   /** The page's own size, which a page no pane ever sized gets back. */
   pageSize?(guest: WebContents): Size | undefined;
   /** Settles, and never rejects, when the screenshots of the page in flight ended; undefined while there is none. */
@@ -36,7 +39,16 @@ interface Driven {
   laying: Promise<void> | null;
 }
 
-export function createBrowserRemoteDrive(host: BrowserRemoteDriveHost) {
+export function createBrowserRemoteDrive(
+  host: BrowserRemoteDriveHost,
+  parkedPixelRatio: (guest: WebContents) => number | null = parkedPagePixelRatio
+) {
+  /** The zoom that gives the page's own view every pixel of the phone's screen. Chromium captures no more pixels than the view has,
+   *  however large a device pixel ratio is emulated. A page shown on this PC keeps the size its pane frames it at. */
+  const zoomFor = (guest: WebContents, viewport: DesktopRemoteBrowserViewport): number => {
+    const ratio = parkedPixelRatio(guest);
+    return ratio === null ? 1 : Math.max(1, viewport.deviceScaleFactor / ratio);
+  };
   /** A pane preset chosen while a phone drove the page: applied when it stops. */
   const heldPaneConfigs = new WeakMap<WebContents, DesktopBrowserViewportConfig>();
   /** Pages a phone drives, until their own layout is really sent. */
@@ -59,8 +71,11 @@ export function createBrowserRemoteDrive(host: BrowserRemoteDriveHost) {
     const { wanted, sessionId } = entry;
     if (wanted) {
       if (guest.isDestroyed()) return;
-      host.setGeometry(guest, { width: wanted.width, height: wanted.height }, 1);
-      await host.fitMetrics(guest, wanted);
+      const zoom = host.mobile?.(guest) ? 1 : zoomFor(guest, wanted);
+      const width = Math.ceil(wanted.width * zoom);
+      const height = Math.ceil(wanted.height * zoom);
+      host.setGeometry(guest, { width, height }, zoom);
+      await host.fitMetrics(guest, { width, height, deviceScaleFactor: wanted.deviceScaleFactor / zoom }, wanted);
       return;
     }
     driven.delete(guest);
@@ -92,6 +107,19 @@ export function createBrowserRemoteDrive(host: BrowserRemoteDriveHost) {
 
   return {
     driven: (guest: WebContents): boolean => driven.has(guest),
+    zoomFor,
+    /** An agent's own metrics take the place of the fit's: under its zoom the page would not get the size asked for. */
+    emulated(guest: WebContents): void {
+      const wanted = driven.get(guest)?.wanted;
+      if (wanted && guest.getZoomFactor() !== 1) {
+        host.setGeometry(guest, { width: wanted.width, height: wanted.height }, 1);
+      }
+    },
+    /** Nothing stands in the way of the fit any more. */
+    async cleared(guest: WebContents): Promise<void> {
+      const entry = driven.get(guest);
+      if (entry?.wanted) await lay(guest, entry);
+    },
     /** The pane's preset: applied, or held back while a phone drives the page. */
     async configurePane(guest: WebContents, config: DesktopBrowserViewportConfig): Promise<void> {
       if (driven.has(guest)) {

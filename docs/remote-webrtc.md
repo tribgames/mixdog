@@ -240,21 +240,24 @@ certificate, on a direct path or a relayed one.
 
 Main is authoritative. The stream locks the page **as it is**: its CSS size as
 the screencast describes it, and its device pixel ratio from
-`Page.getLayoutMetrics` (device ÷ CSS visual viewport). The capture pixel size
-honours that ratio within the frame bound the stream started with:
+`Page.getLayoutMetrics` (device ÷ CSS visual viewport). Every picture is a
+screencast frame, as large as the page's own view in real pixels and scaled
+down to the frame bound the stream started with. Chromium never captures more
+pixels than the view has, whatever device scale factor is emulated, so a fitted
+page's view is made as large as the phone's screen in pixels (see below).
 
-- device pixels more than CSS pixels and within the bound: frames are
-  `Page.captureScreenshot` of the viewport at device pixels (the screencast,
-  which Chromium sizes in CSS pixels and only scales down, is then only the
-  repaint signal; one screenshot in flight, newest only);
-- otherwise: screencast frames, scaled down to the bound.
-
-The WebRTC track has exactly that size, and its pixel sizes are even. A
-screenshot is not held to it: Chromium's can be odd or a pixel off, so the
-sender scales each picture onto the locked size. Which geometry a picture
+The WebRTC track has the picture's size, rounded down to even. A picture one
+pixel larger is cropped to it, never scaled: that would blur all of its text.
+One of another size is scaled onto the locked size. Which geometry a picture
 belongs to is told by the layout its frame facts name
 (`viewportWidth`/`viewportHeight` against `cssWidth`/`cssHeight`), never by its
 own size.
+
+A fitted page is captured with all those pixels only for a video. For phones
+shown the JPEGs themselves, and for a video in motion on a PC under load (see
+below), the screencast is bound to the pixels the page has on this PC without
+the zoom of the fit. The lock is of the whole size all the same, so a video
+starts, and goes on, at one size.
 
 ### Default layout: watching vs take-over
 
@@ -320,6 +323,16 @@ issue only `Emulation.setDeviceMetricsOverride`). When the stream ends the
 exact device metrics before the fit come back (or none), the page's zoom before
 the fit and the pane's size return — a pane preset or zoom the PC chose during
 the take-over wins — again without a reload.
+
+A fitted page no window of this PC shows gets every pixel of the phone's screen:
+its view is the phone's box times a page zoom of the phone's scale ÷ the PC's
+(`zoomFor` in `remote-drive.ts`), so the page lays out at the phone's CSS width
+and device pixel ratio as before, though its `screen.width` names the larger
+view. A page a pane of this PC shows keeps the size the pane frames it at, and
+its picture has the CSS size times the PC's display scale. The page is fitted
+anew when it passes from one case to the other. No zoom is used under mobile
+emulation, which page zoom does not widen, nor while an agent's own metrics hold
+during a fit; once the agent resets them, the fit comes back.
 
 A take-over joining a stream that is already running unfitted is never shown
 the unfitted page: frames carry `fitSettled: true` once the stream's layout is
@@ -396,6 +409,10 @@ One reliable, ordered channel (`mixdog-input`), JSON text:
   `control` is the relay's document-bound page input (pointer, wheel, key,
   text, composition, composition-end), dispatched through the same path as
   relay input (`remote-input.ts` guard, serialized with agent work).
+- Scrolls that wait behind one another at the same place are applied as one, each
+  with its own ack: the page answers a scroll only once it has drawn it, and a
+  phone at 120 Hz sends more of them than a page at 60 Hz draws. Applied one by
+  one, they went on scrolling the page for seconds after the finger stopped.
 - desktop → phone `input-ack`: `{epoch, seq, outcome, sentAt, queuedMs, dispatchMs}`.
   Every channel input gets a definite outcome. A `rejected` one (stale
   document, unacknowledged geometry, failed dispatch) does **not** poison the
@@ -448,24 +465,64 @@ next one feeds guest shared textures as `VideoFrame`s.
 The core's sender (`native/core/crates/mixdog-remote/src/webrtc/track.rs`), one
 encoder per viewer on one shared capture:
 
-- **When a picture is encoded.** One `maxFramerate` interval after the last one,
+- **When a picture is encoded.** One `maxFramerate` interval after the last new one,
   and not before the path has carried the last one at its estimated rate, a
   tenth of a second of it ahead (the connection's pacer works by the same rule,
-  so a picture made earlier would only wait there). Only the newest frame waits;
-  motion the path can't carry costs frames and never shows late. A keyframe a
-  viewer asks for waits for neither.
+  so a picture made earlier would only wait there). A picture in motion may come
+  50 ms before that: the longer it waits the further it has moved, and past the
+  encoder's search it costs as much as the one it waited for. Only the newest
+  frame waits; motion the path can't carry costs frames and shows late by no
+  more than those 50 ms. A keyframe a viewer asks for waits for neither.
+- **Text that scrolls** is found again in the last picture instead of drawn
+  anew, which takes a third of the bytes and keeps it sharp. libvpx looks far
+  only at a fixed speed: 50 pixels at −6, over 100 at −3 for twice the time
+  (left to choose for itself, it takes a speed that does not look at all and
+  stays there). A video starts at −6 and goes over to −3 when its pictures take
+  more than their share of the bitrate and there is time for it; that starts a
+  new encoder, on a keyframe. While a source that hands over only changes
+  moves, the finest quantizer is 28, at rest 4: a movement that is not found
+  then costs little enough for the next picture to come in time. A source that
+  cannot tell keeps 4 throughout.
+- **A PC under load** (`load.rs`). The time from a picture's JPEG to its encoded
+  bytes says what the machine and everything else on it leave to the video. There
+  are three steps, shared by all the videos of a capture: speed −3, speed −6, and
+  speed −6 with a capture every 84 ms, of few pixels while the page moves (a page
+  at rest is always taken again with all of them). When the middle one of the
+  last five pictures takes longer than its step allows (50, 60 ms), or the last
+  ten take more than 84 ms on average, the videos give way by one step. They
+  climb back when half as long again as the average would fit the step above; one
+  that did not hold is left alone for a second, and twice as long after every
+  further failure, up to a minute. Keyframes do not count, nor do pictures from
+  before a pause of a second.
 - **Before an estimate** the frame rate alone decides. The first estimate comes
-  with the first picture sent and is 1 Mbps, the rate the pacer opens at; each
+  with the first picture sent and is 4 Mbps, the rate the pacer opens at; each
   later one times what still waits anew.
+- **Bitrate**: up to 8 Mbps, within what the path is estimated to carry. A
+  phone's whole screen of small text takes 3 to 6 while it scrolls at 30
+  pictures a second; a page at rest takes next to nothing.
+- **Shown at once.** Every packet carries the playout-delay extension with no
+  delay at all, where the phone offers it. Its receiver otherwise holds each
+  picture back 60–150 ms to even out their spacing.
+- **Timers.** While a viewer is connected on Windows, the process holds the 1 ms
+  timer resolution: with the usual 15.6 ms neither the pacer nor 30 pictures a
+  second can be kept.
+- **Page capture.** What the videos of a page ask of its capture is told to the
+  desktop as `video: { intervalMs, light }` in the request of
+  `host/browser/viewFrames`, with every change: from the moment a viewer's
+  connection is up until the last one is gone. Without `video` the page is
+  captured every 84 ms with the pixels it has on this PC. The service hands each
+  JPEG viewer a picture at most every 84 ms in any case.
 - **Keyframes** are made only on request (a new viewer, picture loss, a viewer
   that fell behind) and for a new size, never on a timer. Another display is
   another session with a stream of its own, and so starts on one; a new source
   of the same size (the secure desktop) goes on in the same stream, which costs
   the viewer neither the bytes nor the coarser first picture of a keyframe.
 - **A still picture.** A source that hands over only changes (a screen, a
-  browser page) is silent while nothing moves. The encoder then takes the last picture again until it is sharp:
-  10 times after a small change, 120 after one that took more than its share of
-  the bitrate (a scroll, a keyframe), then once a second. The repeat keeps the
+  browser page) is silent while nothing moves. The encoder then takes the last
+  picture again until it is sharp: 10 times after a small change, 120 after one
+  that took more than its share of the bitrate (a scroll, a keyframe), then once
+  a second. The first of them waits for the capture's interval as well, so that a
+  page in motion is not encoded twice. The repeat keeps the
   receiver from taking the silence for a loss and lets it notice a lost last
   packet.
 - **Time stamps**: the step to a picture is the time since the last one this
@@ -539,6 +596,10 @@ Logged as `remote-webrtc-*` diagnostics:
 - Input → visible latency on a real phone: input `sentAt` → `input-ack`
   (round trip, desktop queue and dispatch time) → first presented frame whose
   `requestVideoFrameCallback` `captureTime` follows the dispatch.
+
+Sharpness is measured against the page itself: a PNG of the page at the scroll
+offset the decoded phone frame shows, the luma SSIM of both over the 8×8 blocks
+that hold text (variance of 100 or more).
 
 ## JPEG fallback
 

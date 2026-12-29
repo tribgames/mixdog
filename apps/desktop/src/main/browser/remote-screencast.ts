@@ -3,9 +3,16 @@ import type { WebContents } from 'electron';
 import type { DesktopRemoteBrowserFocusedField } from '../../shared/contract-browser';
 import type { BrowserGuestCdp } from './cdp';
 import { CDP_ANSWERED_LATE } from './host-types';
-import { acknowledge, createCapturePace, endPace, frameArrived } from './remote-capture-pace';
+import {
+  acknowledge,
+  capturedWhole,
+  createCapturePace,
+  endPace,
+  frameArrived,
+  restartCapture,
+} from './remote-capture-pace';
 import { createFocusReader, type FocusMemory, type FocusReaderPage } from './remote-field';
-import { type RemoteStream, type ScreencastRun, sizeKey } from './remote-stream';
+import { captureInterval, reactsAtOnce, type RemoteStream, type ScreencastRun, sizeKey } from './remote-stream';
 
 /** Guest events that change what a frame reports; each triggers an immediate check. */
 const PAGE_EVENTS = [
@@ -18,7 +25,7 @@ const PAGE_EVENTS = [
   'zoom-changed',
 ] as const;
 const STREAM_JPEG_QUALITY = 50;
-/** A static page may never repaint; the first frame is then captured directly. */
+/** A static page may never repaint; the screencast is then started anew, which sends it as it is. */
 const STREAM_FIRST_FRAME_MS = 300;
 
 interface ScreencastTarget {
@@ -29,6 +36,7 @@ interface ScreencastTarget {
   size: string;
   fit: ScreencastRun['fit'];
   fitted: boolean;
+  light: ScreencastRun['light'];
 }
 
 interface ScreencastHandlers {
@@ -36,8 +44,6 @@ interface ScreencastHandlers {
   onPageEvent(): void;
   /** The screencast delivered an image of the run's page. False when it is dropped for good. */
   onImage(run: ScreencastRun, data: string, viewport: { width: number; height: number }): boolean;
-  /** No frame arrived in time; capture one directly. */
-  onFirstFrameDue(run: ScreencastRun): void;
   /** Where the focused field is read, and what earlier reads of the document learned. */
   focusPage: FocusReaderPage;
   focusMemory: FocusMemory;
@@ -75,63 +81,6 @@ export async function stopRun(cdp: Pick<BrowserGuestCdp, 'call'>, stream: Pick<R
 export const picturesRun = (stream: Pick<RemoteStream, 'run' | 'options' | 'viewport'>, run: ScreencastRun): boolean =>
   stream.run === run && run.size === sizeKey(stream);
 
-/** The page's visible viewport at its own device pixels (no clip, so no
- *  emulation override and nothing the PC pane could see flicker). */
-export async function captureViewportScreenshot(
-  cdp: Pick<BrowserGuestCdp, 'call'>,
-  stream: Pick<RemoteStream, 'run' | 'options' | 'viewport'>,
-  run: ScreencastRun
-) {
-  const params = { format: 'jpeg', quality: STREAM_JPEG_QUALITY };
-  const shot = await cdp.call<{ data?: string }>(
-    run.guest,
-    'Page.captureScreenshot',
-    params,
-    undefined,
-    whileCurrent(() => picturesRun(stream, run))
-  );
-  return shot.data ?? '';
-}
-
-/** Capture the run's first image directly, for a page that never repaints.
- *  `queue` receives the image and the CSS viewport it depicts. */
-export async function captureFirstFrame(
-  cdp: Pick<BrowserGuestCdp, 'call'>,
-  stream: Pick<RemoteStream, 'run' | 'options' | 'viewport'>,
-  run: ScreencastRun,
-  queue: (data: string, viewport: { width: number; height: number }) => void
-): Promise<void> {
-  if (stream.run !== run || run.view) return;
-  const metrics = await cdp.call<{ cssVisualViewport?: { clientWidth: number; clientHeight: number } }>(
-    run.guest,
-    'Page.getLayoutMetrics',
-    {},
-    undefined,
-    CDP_ANSWERED_LATE
-  );
-  const viewport = metrics.cssVisualViewport;
-  if (!viewport?.clientWidth || !viewport.clientHeight) return;
-  const scale = Math.min(
-    1,
-    stream.options.maxWidth / viewport.clientWidth,
-    stream.options.maxHeight / viewport.clientHeight
-  );
-  const params = {
-    format: 'jpeg',
-    quality: STREAM_JPEG_QUALITY,
-    clip: { x: 0, y: 0, width: viewport.clientWidth, height: viewport.clientHeight, scale },
-  };
-  const shot = await cdp.call<{ data: string }>(
-    run.guest,
-    'Page.captureScreenshot',
-    params,
-    undefined,
-    whileCurrent(() => picturesRun(stream, run))
-  );
-  if (run.view) return;
-  queue(shot.data, { width: viewport.clientWidth, height: viewport.clientHeight });
-}
-
 /** Whether `run` already is the screencast of this page, document, size and fit. */
 export function runMatches(run: ScreencastRun | null, target: ScreencastTarget): boolean {
   return (
@@ -142,18 +91,22 @@ export function runMatches(run: ScreencastRun | null, target: ScreencastTarget):
     run.commits === target.commits &&
     run.size === target.size &&
     run.fit === target.fit &&
-    run.fitted === target.fitted
+    run.fitted === target.fitted &&
+    !run.light === !target.light
   );
 }
 
 /** Begin the screencast of `target` as the stream's run. */
 export async function startScreencastRun(
   cdp: Pick<BrowserGuestCdp, 'call'>,
-  stream: Pick<RemoteStream, 'run' | 'pending' | 'publishing' | 'lastPublishedAt' | 'reactingUntil' | 'options'>,
+  stream: Pick<
+    RemoteStream,
+    'run' | 'pending' | 'publishing' | 'lastPublishedAt' | 'video' | 'reactingUntil' | 'options'
+  >,
   target: ScreencastTarget,
   handlers: ScreencastHandlers
 ): Promise<void> {
-  const { guest, port, documentId, commits, size, fit, fitted } = target;
+  const { guest, port, documentId, commits, size, fit, fitted, light } = target;
   // The bound the stream started with: renewals never restart the capture.
   const { maxWidth, maxHeight } = stream.options;
   const run: ScreencastRun = {
@@ -165,17 +118,22 @@ export async function startScreencastRun(
     fit,
     fitted,
     view: null,
-    shooting: false,
-    dirty: false,
-    start: () =>
-      cdp.call(
+    light,
+    whole: capturedWhole(stream, false),
+    start: () => {
+      const bound =
+        light && !run.whole
+          ? { maxWidth: Math.min(maxWidth, light.width), maxHeight: Math.min(maxHeight, light.height) }
+          : { maxWidth, maxHeight };
+      return cdp.call(
         guest,
         'Page.startScreencast',
-        { format: 'jpeg', quality: STREAM_JPEG_QUALITY, maxWidth, maxHeight },
+        { format: 'jpeg', quality: STREAM_JPEG_QUALITY, ...bound },
         undefined,
         whileCurrent(() => stream.run === run)
-      ),
-    pace: createCapturePace(),
+      );
+    },
+    pace: createCapturePace(captureInterval(stream)),
     video: false,
     seen: '',
     refreshed: false,
@@ -187,7 +145,7 @@ export async function startScreencastRun(
     listener: (_event, method, params, cdpSession) => {
       if (cdpSession || method !== 'Page.screencastFrame' || stream.run !== run) return;
       const frame = Number(params.sessionId);
-      const atOnce = run.video || Date.now() < stream.reactingUntil;
+      const atOnce = run.video || reactsAtOnce(stream);
       if (atOnce) acknowledge(cdp, run, [frame]);
       else run.pace.unacked.push(frame);
       const metadata = (params.metadata ?? {}) as { deviceWidth?: number; deviceHeight?: number };
@@ -203,7 +161,7 @@ export async function startScreencastRun(
   run.readField();
   run.firstFrameTimer = setTimeout(() => {
     run.firstFrameTimer = null;
-    handlers.onFirstFrameDue(run);
+    if (!run.view) restartCapture(cdp, run, run.whole);
   }, STREAM_FIRST_FRAME_MS);
   run.firstFrameTimer.unref?.();
   try {

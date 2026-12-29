@@ -41,6 +41,9 @@ use serde_json::Value;
 
 /// A frame is sent again after this long even if its ack never arrived (`REMOTE_BROWSER_FRAME_ACK_TIMEOUT_MS`).
 pub const ACK_TIMEOUT_MS: f64 = 1_500.0;
+/// Between two pictures to one phone: the desktop captures more of them for a video, and the JPEG view shares its way with the
+/// conversation (`JPEG_INTERVAL_MS` of the desktop's `remote-stream.ts`).
+pub const PICTURE_INTERVAL_MS: f64 = 84.0;
 /// A subscription not renewed within this window is dropped (`SUBSCRIPTION_EXPIRY_MS`).
 pub const SUBSCRIPTION_EXPIRY_MS: f64 = 4_000.0;
 
@@ -497,14 +500,18 @@ impl BrowserStreams {
         SendFrame::NoImage(frame)
     }
 
-    /// Sends the slot's frame unless one is in flight and its ack window is open; then a retry fires when the window closes.
+    /// Sends the slot's frame unless one is in flight and its ack window is open, or the last one is too recent for a picture; then a
+    /// retry fires when that has passed.
     fn flush(&self, state: &mut State, session: &str, client: &str, effects: &mut Vec<Effect>) {
         let (waiting, retrying) = {
             let Some(subscription) = state.subscription(session, client) else { return };
-            if subscription.slot.is_none() {
-                return;
-            }
-            let waiting = if subscription.inflight.is_some() { subscription.sent_at + ACK_TIMEOUT_MS - self.clock.now() } else { 0.0 };
+            let Some(slot) = &subscription.slot else { return };
+            let gap = match (subscription.inflight.is_some(), slot.has_image()) {
+                (true, _) => ACK_TIMEOUT_MS,
+                (false, true) => PICTURE_INTERVAL_MS,
+                (false, false) => 0.0,
+            };
+            let waiting = subscription.sent_at + gap - self.clock.now();
             (waiting, subscription.retry.is_some())
         };
         if waiting > 0.0 {

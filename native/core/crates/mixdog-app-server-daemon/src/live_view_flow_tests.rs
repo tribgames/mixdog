@@ -421,3 +421,44 @@ async fn a_page_at_rest_becomes_the_video_and_stays_it_through_a_tab_change() {
     assert!(lines.iter().any(|line| line == "[mixdog-remote-webrtc] stream-ended {\"source\":\"browser\",\"cause\":\"stopped\"}"), "{lines:?}");
     assert!(!lines.iter().any(|line| line.contains("] failed ") || line.contains("peer-failed")), "{lines:?}");
 }
+
+/// Shown a video, a phone has the page captured for one; the way back to the pictures brings back their capture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_page_is_captured_for_a_video_only_while_one_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    mixdog_rt::testing::tokens();
+    let (acks, _acked) = tokio::sync::mpsc::unbounded_channel();
+    let peers = Arc::new(EncodingPeers { ids: AtomicU64::new(0), acks, track: Mutex::default(), events: Mutex::default() });
+    let desktop = Arc::new(Desktop(Mutex::default()));
+    let service = LiveViewService::with_peers(
+        desktop.clone(),
+        Arc::new(Phones),
+        HostMedia::new(1 << 20),
+        runtime(dir.path()),
+        peers.clone(),
+        Arc::new(PairedScreenAccess::new(Arc::new(|_| None), Arc::new(|_| false), Arc::new(|_| true))),
+    );
+    service.call(stream_call(1, true)).await.unwrap();
+    locked(&service, "p1:1", 1, (65, 49), (64, 48));
+    pictured(&service, "p1:1", (65, 49));
+    let ready = json!({ "v": 1, "source": { "kind": "browser", "sessionId": "sess_1" }, "type": "ready", "receiveCodecs": ["video/VP8"] });
+    service.call(signal_call(1, ready)).await.unwrap();
+    let requests = || -> Vec<Value> {
+        lock(&desktop.0).iter().filter(|(method, _)| method == "host/browser/viewFrames").map(|(_, params)| params["request"].clone()).collect()
+    };
+    let told = async |video: bool| {
+        let last = async {
+            while requests().last().is_none_or(|request| request.get("video").is_some() != video) {
+                mixdog_rt::time::sleep(Duration::from_millis(5)).await
+            }
+        };
+        mixdog_rt::time::timeout(Duration::from_secs(10), last).await.expect("the desktop is told");
+        requests().last().cloned().unwrap()
+    };
+    assert!(requests().iter().all(|request| request.get("video").is_none()), "a phone that is only connecting is shown the pictures");
+    let video = lock(&peers.track).as_ref().expect("the viewer opened its peer").subscribe();
+    let request = told(true).await;
+    assert_eq!((&request["maxWidth"], &request["video"]), (&json!(1170), &json!({ "intervalMs": 30, "light": false })));
+    drop(video);
+    assert_eq!(told(false).await["maxWidth"], 1170);
+}
