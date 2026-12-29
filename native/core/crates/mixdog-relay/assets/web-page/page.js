@@ -26,14 +26,16 @@
     } catch {
       return {};
     }
-    if (url.host === location.host && /^(https|wss):$/u.test(url.protocol)) return { url, own: url.href };
     if (!/^(https?|wss?):$/u.test(url.protocol)) return {};
-    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/u.test(url.hostname)) return { url, outside: url.href };
     const secure = /s:$/u.test(url.protocol);
+    const here = location.origin + url.pathname + url.search + url.hash;
+    // A page of an http server also puts `ws:` or `http:` before the host it is on.
+    if (url.host === location.host) return { url, own: here, moved: !secure };
+    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/u.test(url.hostname)) return { url, outside: url.href };
     const port = url.port || (secure ? '443' : '80');
     const socket = url.protocol.startsWith('ws');
     if (port === (ADDRESS.port || '80') && (!secure || socket))
-      return { url, own: location.origin + url.pathname + url.search + url.hash, moved: true };
+      return { url, own: here, moved: true };
     return { url, port: Number(port) };
   };
   /** Tells the parent of a place this frame cannot go to; whether it was one. */
@@ -223,6 +225,8 @@
   }
   constants(WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
   window.WebSocket = WebSocket;
+  // A socket opened in one is not ours: Vite waits there for its server to come back, and in the page where there is none.
+  delete window.SharedWorker;
 
   // One that went through the worker would end whenever the browser stops the worker.
   const NativeEventSource = window.EventSource;

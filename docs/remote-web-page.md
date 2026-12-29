@@ -32,7 +32,7 @@ Sizes are bytes; text is measured as UTF-8.
   WebSocket, server-sent events, cookies, strict CSP, hot reload.
 - **Out**, by the menu to the picture stream: a second port (an API beside the dev
   server; the phone says so, §5), `https:` pages, other loopback names (`0.0.0.0`,
-  `*.localhost`), sockets opened inside a Worker, the page's own service worker,
+  `*.localhost`), sockets opened inside a Worker, shared workers (§6), the page's own service worker,
   several pages at once, caching between loads, request bodies over 64 MiB,
   `alert`/`confirm`/`prompt` (browsers block them in a frame of another origin),
   pages that need the real `localhost` origin (OAuth returns, passkeys), a second
@@ -519,14 +519,16 @@ lies behind it.
 
 **Page script.** Served inside the worker, never by itself; ASCII only, or its hash
 would not match in a page of another encoding. Before the page's own
-scripts it replaces `WebSocket` and `EventSource` for the address (ports of §5),
+scripts it replaces `WebSocket` and `EventSource` for the address, which its own host
+with `ws:` or `http:` before it is too (ports of §5),
 sends `fetch` and `XMLHttpRequest` to the address over the page host (WebKit
 refuses `http://localhost` before a worker sees it), turns links, forms,
 `window.open` and `location` changes to the address into the page host's, another
 loopback port into `other-port` and all others into `outside`. Links to the page
 host lose `noreferrer`; one with `download` is fetched and saved by the script,
 since browsers ask the relay for it and never the worker. It drops `Domain`
-from `document.cookie` writes, throws `SyntaxError` for a socket protocol that is
+from `document.cookie` writes, takes `SharedWorker` away (a socket opened in one would
+be the relay's; Vite then waits for its server in the page), throws `SyntaxError` for a socket protocol that is
 empty, no token or given twice, as a browser does, and hides the worker's registration, which pages
 that clean up old workers would remove: none is listed, `register` is refused and
 `ready` never settles.

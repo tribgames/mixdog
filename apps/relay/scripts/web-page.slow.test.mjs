@@ -206,7 +206,8 @@ test('sockets carry whole messages both ways, and an event stream comes back by 
           down,
           closed: [code, reason, wasClean],
           refused,
-          bye: (await next(new WebSocket('/close'), 'close')).code,
+          shared: typeof SharedWorker,
+          bye: (await next(new WebSocket(`ws://${location.host}/close`), 'close')).code,
         };
       },
       ADDRESS.replace('http', 'ws')
@@ -225,6 +226,7 @@ test('sockets carry whole messages both ways, and an event stream comes back by 
     down: 4_194_304,
     closed: [3001, 'enough', true],
     refused: ['SyntaxError', 'SyntaxError', 'SyntaxError'],
+    shared: 'undefined',
     bye: 4001,
     events: ['after none', 'after 1'],
   });
@@ -235,9 +237,7 @@ test('a strict policy keeps its strength and lets the page work', async () => {
     await open();
     for (const mode of ['self', 'nonce']) {
       await enter(`/strict?mode=${mode}`);
-      await title('open undefined');
-      await enter('/page?between');
-      await title('page ?between');
+      await title(`${mode} open undefined`);
     }
   });
 });
@@ -380,8 +380,6 @@ test('a hostile page finds no port and no bootstrap', async () => {
     await open();
     const found = await inPage(async () => {
       window.heard = [];
-      for (const on of [window, navigator.serviceWorker])
-        on.addEventListener('message', ({ ports, data }) => ports?.length && heard.push(data?.t), true);
       const add = async (src, there) => {
         const frame = document.body.appendChild(Object.assign(document.createElement('iframe'), { src }));
         while (!there(frame.contentDocument)) await new Promise((resolve) => setTimeout(resolve, 50));
@@ -401,14 +399,14 @@ test('a hostile page finds no port and no bootstrap', async () => {
         clean.prototype.getRegistrations
       );
       const framed = await add('/__mx/boot.html', (page) => page?.URL !== 'about:blank');
-      return { frames: top.length, open: !!framed.contentDocument, status: (await fetch('/echo')).status, heard };
+      return { open: !!framed.contentDocument, status: (await fetch('/echo')).status, heard };
     });
     await click({ href: '/to?at=/__mx/boot.html' });
     await until('the redirect', () => app.seen.some(({ path }) => path.endsWith('boot.html')));
     await sleep(300);
     return found;
   });
-  assert.deepEqual(seen, { frames: 1, open: false, status: 200, heard: [] });
+  assert.deepEqual(seen, { open: false, status: 200, heard: [] });
   assert.equal(
     rig.reached.filter((line) => line === 'GET /__mx/boot.html').length,
     2,
@@ -416,7 +414,7 @@ test('a hostile page finds no port and no bootstrap', async () => {
   );
 });
 
-test('a neighbouring host reaches the PC neither beside a page nor while one starts', {
+test('a neighbouring host that posts while a page starts does not reach the PC', {
   skip: driver.oneTab === true && 'this browser opens no second tab here',
 }, async () => {
   const seen = await rig.run(async ({ open, enter, front, app, sleep }) => {

@@ -14,7 +14,7 @@ async function until(what, test) {
 }
 
 /** What the page asked of the PC, and the ports of its event streams. */
-const app = { seen: [], streams: [], late: [] };
+const app = { seen: [], streams: [] };
 const HOOK = `addEventListener('message', async ({ data }) => {
   if (!data?.hook) return;
   const answer = await (0, eval)(data.code).then((value) => ({ value: value ?? null }), (error) => ({ error: String(error) }));
@@ -67,7 +67,7 @@ function serve({ method, path, headers, cookie }, body) {
       return page(html('quiet', '<meta name="referrer" content="no-referrer">'));
     case '/strict': {
       const mode = url.searchParams.get('mode');
-      const script = `<script nonce="abc" src="/strict.js"></script><script>window.foreign = 1</script>`;
+      const script = `<script nonce="abc" src="/strict.js?${mode}"></script><script>window.foreign = 1</script>`;
       return page(`<!doctype html><title>strict</title>${script}`, [
         ['content-security-policy', POLICIES[mode]],
         ['x-frame-options', 'DENY'],
@@ -76,14 +76,14 @@ function serve({ method, path, headers, cookie }, body) {
     case '/strict.js':
       return {
         headers: [['content-type', 'text/javascript']],
-        body: `new WebSocket('${ADDRESS.replace('http', 'ws')}/echo').onopen = () => { document.title = 'open ' + typeof foreign; };`,
+        body: `new WebSocket('${ADDRESS.replace('http', 'ws')}/echo').onopen = () => { document.title = '${url.search.slice(1)} open ' + typeof foreign; };`,
       };
     default:
       return page(html(`page ${url.search}`));
   }
 }
 
-const told = { locations: [], loading: [], outside: [], ports: [], unserved: [], gates: [], painted: 0, links: 0 };
+const told = { locations: [], loading: [], outside: [], ports: [], unserved: [], gates: [], painted: 0 };
 const waiting = [];
 const heard = (test) => new Promise((resolve) => waiting.push({ test, resolve }));
 function settle(message) {
@@ -160,7 +160,6 @@ const frames = { boot: null, page: null };
 let port = null;
 function link() {
   port?.close();
-  told.links += 1;
   const { port1, port2 } = new MessageChannel();
   port = port1;
   serveWorker(port1);
