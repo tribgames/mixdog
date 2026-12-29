@@ -940,7 +940,7 @@ impl SessionDirectory {
     /// beyond `notification` (`card`).
     #[allow(clippy::too_many_arguments)]
     async fn report(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, card: Option<Value>, hop: u32) -> bool {
-        if self.completion_suppressed(owner, task_id) {
+        if self.completion_suppressed(owner, task_id) || self.is_past(owner, task_id).await {
             return false;
         }
         let mut meta = json!({ "execution_surface": surface, "execution_id": task_id, "status": status });
@@ -997,6 +997,19 @@ impl SessionDirectory {
 
     pub fn undo_work(&self) -> Option<Arc<super::undo_work::UndoWorkController>> {
         lock(&self.inner.undo_work).clone()
+    }
+
+    /// Whether `owner` completed a turn after the command `task_id` of an earlier run had ended untold, in a run that began since: it
+    /// went on without it, and telling it now would open an old session for a command long past.
+    async fn is_past(&self, owner: &ThreadId, task_id: &str) -> bool {
+        let wakes = &self.inner.deps.wakes;
+        let Some(ended) = wakes.ended_before(task_id) else { return false };
+        let header = self.inner.stored_fields(owner, &["lastTurnCompletedAt"]).await.unwrap_or_default();
+        let past = header.get("lastTurnCompletedAt").and_then(Value::as_f64).is_some_and(|at| at > ended as f64);
+        if past {
+            wakes.end_passed(task_id, ended);
+        }
+        past
     }
 
     /// Whether the provenance store discarded the completion wake of job `task_id` in `owner`.
@@ -1063,7 +1076,8 @@ impl SessionDirectory {
 
     /// `wakes_opened`: a thread opened for the notice starts its turn, as a loaded one does; so does one opened for the end of a
     /// command its model awaits. Any other command's end waits for the next turn of an owner nobody has loaded, and that of a command
-    /// of an earlier run for the next turn of any.
+    /// of an earlier run for the next turn of any; so does the end of one of an earlier run that was cancelled, awaited or not:
+    /// somebody stopped it, since what that run's own end cut is told as failed.
     #[allow(clippy::too_many_arguments)]
     async fn send_notice(
         &self,
@@ -1088,7 +1102,9 @@ impl SessionDirectory {
         let hold = if origin.is_none() && !task_id.is_empty() { self.provenance().and_then(|prov| prov.hold(task_id)) } else { None };
         let loaded = self.inner.loaded_for_notice(owner);
         let awaited = || self.provenance().and_then(|provenance| provenance.get(task_id)).is_some_and(|work| work.awaited);
-        let live = wakes_opened || awaited() || (loaded.is_some() && !self.inner.deps.wakes.of_earlier_run(task_id));
+        let earlier = self.inner.deps.wakes.of_earlier_run(task_id);
+        let stopped = earlier && status == "cancelled";
+        let live = wakes_opened || (!stopped && awaited()) || (loaded.is_some() && !earlier);
         let (handle, loaded) = match loaded {
             Some(held) => held,
             None => loop {

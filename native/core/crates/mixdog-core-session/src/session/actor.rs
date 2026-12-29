@@ -5329,8 +5329,14 @@ impl SessionActor {
         // The lead ended the command and has its answer: an agent that has reported owes no second report for it. One whose turn runs
         // learns of it as of any other end.
         let unwoken = card.as_ref().is_some_and(mixdog_tools::exec::ended_by_lead) && !self.turn_busy();
-        if unwoken {
+        // The end of an earlier run's command that wakes nobody now wakes nobody when the thread is opened again either. It never wakes a
+        // thread the person archived meanwhile.
+        let earlier = self.deps.wakes.of_earlier_run(&task_id);
+        let live = live && !(earlier && self.deps.archive.resolve(self.id.as_str(), self.acked.header.get("archivedAt")).archived());
+        if unwoken || (!live && earlier) {
             completions::keep_unwoken(&mut entry);
+        }
+        if unwoken {
             // No turn follows to have the agents' list read again without the command.
             self.deps.agent_signals.session_record(self.id.as_str());
         }

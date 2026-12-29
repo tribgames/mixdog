@@ -397,18 +397,31 @@ impl TaskNotifier for Channel {
     }
 }
 
-/// The app closes while commands run, the owner's own or an agent's (`agent`: their ends go to its own queue): the next start tells
-/// of each that the app's close ended it, and wakes the owner only where it awaited one of them, however many there are. One the
-/// person had stopped before is not told again.
+/// The app closes while commands run, the owner's own or an agent's (`agent`: their ends go to its own queue), or its core is
+/// `killed`: the next start tells of each why it ended, once, in the conversation and in its one card, and wakes the owner only
+/// where it awaited one of them, however many there are. One the person had stopped before is not told again; one whose stop the
+/// owner had not stored is told and wakes nothing, awaited or not; so is any of a conversation the person `archived`, which stays
+/// so. A core started after that tells nothing more and wakes nobody.
+/// The calls' ids are as a session makes them after a compaction (`distinct_id`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_command_the_apps_exit_ended_is_told_at_the_next_start() {
+async fn a_command_the_end_of_the_core_ended_is_told_at_the_next_start() {
     use super::core_stop_tests::runs_begun;
+    use super::run::{DrainRequest, DrainStage, Priority};
     use super::tests::{echo, settled_idle, start_thread, turn};
     use mixdog_agent::agent_tool::flow::seams::WorkerInbox;
     use mixdog_store::schema::{blob::Slot, record::QueueAction, record::Record};
 
-    for (agent, awaited) in [(false, false), (false, true), (true, true)] {
-        let case = format!("agent: {agent}, awaited: {awaited}");
+    for (agent, awaited, killed, archived) in [
+        (false, false, false, false),
+        (false, true, false, false),
+        (true, true, false, false),
+        (false, false, true, false),
+        (false, true, true, false),
+        (false, true, false, true),
+        (false, true, true, true),
+    ] {
+        let case = format!("agent: {agent}, awaited: {awaited}, killed: {killed}, archived: {archived}");
+        let wakes = awaited && !archived;
         let files = tempfile::tempdir().unwrap();
         let path = files.path().join("work-provenance.json");
         let h = UndoHarness::new(Some(path.clone())).await;
@@ -425,7 +438,7 @@ async fn a_command_the_apps_exit_ended_is_told_at_the_next_start() {
         crate::eventually_on!(&[&lead.cell.stepped], || settled_idle(&lead).then_some(())).await;
 
         let shell = ShellTool::new(runtime.clone());
-        let ran: &[&str] = if awaited { &["task-server", "task-watch", "task-suite"] } else { &["task-server", "task-watch"] };
+        let ran: &[&str] = if awaited { &["task-server~3", "task-watch~3.2", "task-suite~3"] } else { &["task-server~3", "task-halted~3"] };
         for call in ran.iter().map(|task| &task["task-".len()..]).chain(["stopped"]) {
             let mut ctx = h.shell_ctx(owner.as_str(), "turn-1", call, None);
             if agent {
@@ -434,9 +447,10 @@ async fn a_command_the_apps_exit_ended_is_told_at_the_next_start() {
             }
             shell.call(&ctx, json!({ "command": "npm run dev", "background": true })).await.unwrap();
         }
-        h.provenance.set_awaited(&["task-suite".to_owned()], awaited).await;
+        h.provenance.set_awaited(&["task-suite~3".to_owned(), "task-halted~3".to_owned()], true).await;
+        let record_of = |task: &str| files.path().join("spill").join(format!("{task}.owner.json"));
         let on_record = |task: &str| {
-            let text = std::fs::read_to_string(files.path().join("spill").join(format!("{task}.owner.json"))).unwrap_or_default();
+            let text = std::fs::read_to_string(record_of(task)).unwrap_or_default();
             serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|record| record["state"].as_str().map(str::to_owned))
         };
         let finished = async |task: &str| {
@@ -460,35 +474,183 @@ async fn a_command_the_apps_exit_ended_is_told_at_the_next_start() {
         assert_eq!(shells.stop_job(&owner, "task-stopped").await, json!({ "stopped": true }), "{case}");
         finished("task-stopped").await;
         assert_eq!(told("task-stopped").len(), 1, "{case}");
+        crate::eventually_on!(&[&lead.cell.stepped], || settled_idle(&lead).then_some(())).await;
 
         let jobs: Vec<_> = ran.iter().map(|task| runtime.get(&owner, task).unwrap()).collect();
-        awaiting(|| format!("the app's exit, {case}"), h.directory.shutdown_for("no live session clients")).await;
+        if !killed {
+            awaiting(|| format!("the app's exit, {case}"), h.directory.shutdown_for("no live session clients")).await;
+        }
         for (task, job) in ran.iter().zip(&jobs) {
-            awaiting(|| format!("the end of {task}, {case}"), job.settled()).await;
+            if !killed {
+                awaiting(|| format!("the end of {task}, {case}"), job.settled()).await;
+            }
+            let on_disk = async {
+                while on_record(task).is_none() {
+                    tokio::task::yield_now().await;
+                }
+            };
+            awaiting(|| format!("the record of {task}, {case}"), on_disk).await;
             assert_eq!((told(task).len(), on_record(task).as_deref()), (0, Some("running")), "{case}: its owner took nothing");
+            let shown = h.rig.store.records(&owner).into_iter().any(|(_, record)| match record {
+                Record::Item(item) => matches!(&item.body, Slot::Inline(body) if body.get("completion").is_some_and(|card| card.to_string().contains(task))),
+                _ => false,
+            });
+            assert!(!shown, "{case}: {task} is shown by the core that tells it");
+        }
+        if !awaited {
+            // The person stopped it just before.
+            let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(record_of("task-halted~3")).unwrap()).unwrap();
+            record["appClosed"] = false.into();
+            record["status"] = "cancelled".into();
+            std::fs::write(record_of("task-halted~3"), record.to_string()).unwrap();
+        }
+        if archived {
+            let mark = super::archive_trees::Mark::Archive(Box::new(|| 1.0));
+            assert!(h.directory.mark_archived(owner.as_str(), &lead.cell.header.load_full(), mark).await.unwrap(), "{case}");
         }
         let before = runs_begun(&h.rig, &owner);
 
-        let next = Arc::new(SessionDirectory::new(h.rig.deps()));
-        let provenance = WorkProvenanceStore::open(path, h.tokens.durability_io).await.unwrap();
-        next.set_provenance(provenance.clone());
-        let runtime = exec_runtime_on(files.path(), Some(Arc::new(Channel(next.clone()))), h.rig.wakes.clone());
-        runtime.set_provenance(provenance);
-        runtime.reconcile_lost_jobs(Arc::new(|_| false)).await;
+        let start = async || {
+            let next = Arc::new(SessionDirectory::new(h.rig.deps()));
+            let provenance = WorkProvenanceStore::open(path.clone(), h.tokens.durability_io).await.unwrap();
+            next.set_provenance(provenance.clone());
+            let runtime = exec_runtime_on(files.path(), Some(Arc::new(Channel(next.clone()))), h.rig.wakes.clone());
+            runtime.set_provenance(provenance);
+            runtime.reconcile_lost_jobs(Arc::new(|_| false)).await;
+            (next, runtime)
+        };
+        let (next, _runtime) = start().await;
         for task in ran {
             finished(task).await;
+            let why = match (*task, killed) {
+                ("task-halted~3", _) => "<status>cancelled</status>",
+                (_, true) => "its outcome was lost",
+                (_, false) => "the app closed while this shell task was running",
+            };
             let ends = told(task);
-            assert!(ends.len() == 1 && ends[0].contains("the app closed while this shell task was running"), "{case}: {ends:?}");
+            assert!(ends.len() == 1 && ends[0].contains(why), "{case}: {ends:?}");
         }
         assert_eq!(told("task-stopped").len(), 1, "{case}");
-        let owner = next.handle(&owner).expect("opened for the end");
-        if awaited {
-            crate::eventually_on!(&[&owner.cell.stepped], || (runs_begun(&h.rig, &owner.id) > before).then_some(())).await;
-        } else {
-            crate::eventually_on!(&[&owner.cell.stepped], || settled_idle(&owner).then_some(())).await;
-            assert_eq!(runs_begun(&h.rig, &owner.id), before, "{case}");
+        let lead = next.handle(&owner).expect("opened for the end");
+        if wakes {
+            crate::eventually_on!(&[&lead.cell.stepped], || (runs_begun(&h.rig, &owner) > before).then_some(())).await;
         }
+        crate::eventually_on!(&[&lead.cell.stepped], || settled_idle(&lead).then_some(())).await;
+        let begun = runs_begun(&h.rig, &owner);
+        assert_eq!(begun - before, usize::from(wakes), "{case}");
         awaiting(|| format!("the next core's stop, {case}"), next.shutdown()).await;
+
+        let (third, _runtime) = start().await;
+        let lead = third.open_handle(&owner, &CallContext::internal("test")).await.unwrap();
+        let passes = lead.cell.drain_passes.load(Ordering::SeqCst);
+        lead.cell.deliver(super::control::Ctl::Resumed);
+        crate::eventually_on!(&[&lead.cell.stepped], || (lead.cell.drain_passes.load(Ordering::SeqCst) > passes && settled_idle(&lead)).then_some(())).await;
+        assert_eq!(runs_begun(&h.rig, &owner), begun, "{case}: a later core wakes nobody");
+        // The awaited one's turn may have taken the others with it.
+        assert!(wakes || lead.cell.queued.load().len() == ran.len(), "{case}");
+        assert_eq!(third.archive_state(owner.as_str(), &lead.cell.header.load()).archived(), archived, "{case}");
+        h.rig.set_script(Arc::new(|run| {
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                let rest = DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next };
+                run.port.take_steers(rest).await.expect("take");
+                super::RunOutcome::Completed(Default::default())
+            })
+        }));
+        turn(&lead, "go on", "op-2").await;
+        crate::eventually_on!(&[&lead.cell.stepped], || (runs_begun(&h.rig, &owner) > begun && settled_idle(&lead)).then_some(())).await;
+        assert!(lead.cell.queued.load().is_empty(), "{case}: the person's next turn is told the rest");
+        assert_eq!(runs_begun(&h.rig, &owner), begun + 1, "{case}");
+        assert!(ran.iter().all(|task| told(task).len() == 1), "{case}: told once");
+        awaiting(|| format!("the third core's stop, {case}"), third.shutdown()).await;
+    }
+}
+
+/// A core that told nobody ran since the commands' own. Where their owner completed a turn in it, or after it, it went on without
+/// them: they are settled untold, awaited or not, and the session is not even opened. Where it did not, they are told as any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_end_of_a_command_its_session_went_on_without_is_not_told() {
+    use super::core_stop_tests::runs_begun;
+    use super::tests::{echo, settled_idle, start_thread, turn};
+    use mixdog_store::schema::record::{QueueAction, Record};
+
+    const STARTED: u64 = 1_700_000_000_000;
+    for went_on in [true, false] {
+        let files = tempfile::tempdir().unwrap();
+        let path = files.path().join("work-provenance.json");
+        let h = UndoHarness::new(Some(path.clone())).await;
+        h.rig.set_script(echo());
+        h.rig.clock.0.store(STARTED, Ordering::SeqCst);
+        let runtime = exec_runtime_on(files.path(), Some(Arc::new(Channel(h.directory.clone()))), h.rig.wakes.clone());
+        runtime.set_provenance(h.provenance.clone());
+        let lead = start_thread(&h.directory).await;
+        let owner = lead.id.clone();
+        turn(&lead, "hi", "op-1").await;
+        crate::eventually_on!(&[&lead.cell.stepped], || settled_idle(&lead).then_some(())).await;
+        let shell = ShellTool::new(runtime.clone());
+        let tasks = ["task-server", "task-suite"];
+        for task in tasks {
+            shell
+                .call(&h.shell_ctx(owner.as_str(), "turn-1", &task["task-".len()..], None), json!({ "command": "npm run dev", "background": true }))
+                .await
+                .unwrap();
+        }
+        h.provenance.set_awaited(&["task-suite".to_owned()], true).await;
+        let record = |task: &str| {
+            let text = std::fs::read(files.path().join("spill").join(format!("{task}.owner.json"))).unwrap_or_default();
+            serde_json::from_slice::<serde_json::Value>(&text).unwrap_or_default()
+        };
+        let reaches = async |state: &str| {
+            for task in tasks {
+                let reached = async {
+                    while record(task)["state"] != state {
+                        tokio::task::yield_now().await;
+                    }
+                };
+                awaiting(|| format!("{task} {state}, went on: {went_on}"), reached).await;
+            }
+        };
+        reaches("running").await;
+
+        let since = WorkProvenanceStore::open(path.clone(), h.tokens.durability_io).await.unwrap();
+        let mut other = since.get("task-server").unwrap();
+        (other.task_id, other.origin_thread, other.runtime_id, other.admitted_at_ms) = ("task-other".into(), "other".into(), String::new(), STARTED + 5);
+        drop(since.admit(other).await.unwrap());
+        let between = Arc::new(SessionDirectory::new(h.rig.deps()));
+        if went_on {
+            h.rig.clock.0.store(STARTED + 6, Ordering::SeqCst);
+            let lead = between.open_handle(&owner, &CallContext::internal("test")).await.unwrap();
+            turn(&lead, "go on", "op-2").await;
+            crate::eventually_on!(&[&lead.cell.stepped], || settled_idle(&lead).then_some(())).await;
+        }
+        awaiting(|| "the stop of the core between".to_owned(), between.shutdown()).await;
+        let before = runs_begun(&h.rig, &owner);
+
+        let next = Arc::new(SessionDirectory::new(h.rig.deps()));
+        let provenance = WorkProvenanceStore::open(path.clone(), h.tokens.durability_io).await.unwrap();
+        next.set_provenance(provenance.clone());
+        let runtime = exec_runtime_on(files.path(), Some(Arc::new(Channel(next.clone()))), h.rig.wakes.clone());
+        runtime.set_provenance(provenance.clone());
+        runtime.reconcile_lost_jobs(Arc::new(|_| false)).await;
+        reaches("finished").await;
+        let told = h
+            .rig
+            .store
+            .records(&owner)
+            .into_iter()
+            .filter(|(_, record)| matches!(record, Record::Queue(queue) if queue.action == QueueAction::Enqueue))
+            .count();
+        if went_on {
+            assert_eq!(told, 0);
+            assert!(next.handle(&owner).is_none(), "the session stays closed");
+            assert_eq!(runs_begun(&h.rig, &owner), before);
+            assert!(provenance.holding(owner.as_str()).is_empty());
+        } else {
+            assert_eq!(told, tasks.len());
+            let lead = next.handle(&owner).expect("opened for the ends");
+            crate::eventually_on!(&[&lead.cell.stepped], || (runs_begun(&h.rig, &owner) > before && settled_idle(&lead)).then_some(())).await;
+        }
+        awaiting(|| "the next core's stop".to_owned(), next.shutdown()).await;
     }
 }
 

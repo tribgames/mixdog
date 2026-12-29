@@ -4,6 +4,7 @@
 use std::time::SystemTime;
 
 use super::super::log_index::Known;
+use super::registry::Leases;
 use super::registry::ProcessStarts;
 use super::registry::RETENTION_MS;
 use super::*;
@@ -37,15 +38,14 @@ impl ExecRuntime {
         if !self.log_index.awaits_pass() {
             return;
         }
-        let (mut lost, whole) = self.tidy_logs().await;
         let Some(alive) = self.alive.get().filter(|_| self.is_reconciled()) else {
-            *lock(&self.unsettled) = Some((lost, whole));
+            let found = self.tidy_logs(None).await;
+            *lock(&self.unsettled) = Some(found);
             return;
         };
+        let (_, whole) = self.tidy_logs(Some((&mut Leases::new(), alive))).await;
         drop(one);
-        // One this process wrote and holds no more has ended here.
-        lost.retain(|kept| kept.writer() != std::process::id());
-        self.settle_lost(HashMap::new(), lost, whole, alive).await;
+        self.settled(whole);
     }
 
     /// What the passes learned once they got to `wanted`, or [`Known::Nothing`] on `cancel`.
@@ -70,29 +70,30 @@ impl ExecRuntime {
 
     /// One pass over the folder, `log_gate` held, the newest records first: every record not read before is read into the index,
     /// and a job whose files have all aged goes with them. The background jobs whose record says a runtime that is gone left them
-    /// running, and whether every record was read.
+    /// running, and whether every record was read. With `settle` those jobs are settled as the pass comes to them
+    /// ([`Self::settle_found`]) and none is left: the whole folder can take minutes, and a model may wait for one of them.
     ///
     /// Of the aged ones only those stay whose command may still run: a background one is ended by the start's reconcile first;
     /// a foreground one cut off by its runtime's end has nobody left to end it, so it goes once its process is gone.
-    pub(super) async fn tidy_logs(&self) -> (Vec<KeptJob>, bool) {
+    pub(super) async fn tidy_logs(&self, mut settle: Option<(&mut Leases, &Alive)>) -> (Vec<KeptJob>, bool) {
         let (lane, dir, stop) = (self.config.lanes.maintenance, &self.config.spill_dir, &self.log_stop);
-        let (known, open) = self.log_index.begin(self.now_ms());
+        let known = self.log_index.begin(self.now_ms());
         let Some(mut listed) = spill::list_jobs(lane, stop, dir).await else {
             self.log_index.end(false, &HashSet::new());
             return (Vec::new(), false);
         };
         let gone: HashSet<String> = {
-            let there: HashSet<&str> = listed.jobs.iter().map(|job| job.id.as_str()).collect();
-            known.iter().filter(|id| !there.contains(id.as_str()) && !self.holds_job(id)).cloned().collect()
+            let there: HashSet<&str> = listed.jobs.iter().map(|job| job.file.as_str()).collect();
+            known.iter().filter(|(file, (id, _))| !there.contains(file.as_str()) && !self.holds_job(id)).map(|(_, (id, _))| id.clone()).collect()
         };
         // Deleted by a core that ended before it came to all of their jobs; this one may know some already.
         let mut removed = true;
         for owner in &listed.purged {
             removed &= self.purge_known(&ThreadId::from(owner.as_str())).await;
         }
-        listed.jobs.retain(|job| job.aged || open.contains(&job.id) || !known.contains(&job.id));
+        listed.jobs.retain(|job| job.aged || known.get(&job.file).is_none_or(|(_, open)| *open));
         listed.jobs.sort_unstable_by_key(|job| std::cmp::Reverse(job.at));
-        self.log_index.expect(listed.jobs.iter().filter(|job| spill::job_file_id(&job.id)).map(|job| job.id.clone()));
+        self.log_index.expect(listed.jobs.iter().filter(|job| spill::id_named(&job.file)).map(|job| job.file.clone()));
         let fresh = SystemTime::now() - Duration::from_millis(RETENTION_MS);
         let mut lost = Vec::new();
         let mut whole = listed.whole;
@@ -101,31 +102,36 @@ impl ExecRuntime {
                 self.log_index.fresh_known();
             }
             let began = tokio::time::Instant::now();
-            let (records, read) = spill::read_records(lane, stop, dir, jobs.iter().map(|job| job.id.clone()).collect(), None).await;
+            let (records, read) = spill::read_records(lane, stop, dir, jobs.iter().map(|job| job.file.clone()).collect(), None).await;
             whole &= read;
             if stop.is_cancelled() {
                 break;
             }
-            let aged: HashSet<&str> = jobs.iter().filter(|job| job.aged).map(|job| job.id.as_str()).collect();
+            let aged: HashSet<&str> = jobs.iter().filter(|job| job.aged).map(|job| job.file.as_str()).collect();
             let mut remove = Vec::new();
-            for (id, record) in records {
-                let aged = aged.contains(id.as_str()) && !self.holds_job(&id);
+            for (file, record) in records {
+                let id = record.as_ref().and_then(|record| spill::id_of(&file, record));
+                let aged = aged.contains(file.as_str()) && !self.holds_job(id.as_ref().unwrap_or(&file));
                 let Some(record) = record else {
-                    remove.extend(aged.then_some(id));
+                    remove.extend(aged.then_some(file));
                     continue;
                 };
-                let kept = KeptJob { id, record };
+                let named = id.is_some();
+                let kept = KeptJob { id: id.unwrap_or_else(|| file.clone()), record };
                 let owner = kept.owner();
                 if aged && kept.is_over(self.alive.get(), self.process_starts.get()) {
                     self.log_index.remove(owner.as_str(), &kept.id);
-                    remove.push(kept.id);
-                } else if spill::job_file_id(&kept.id) {
+                    remove.push(file);
+                } else if named {
                     if !self.log_index.found(owner.as_str(), &kept.id, spill::entry_of(&kept.record)) {
-                        remove.push(kept.id);
+                        remove.push(file);
                     } else if kept.left_running() {
                         lost.push(kept);
                     }
                 }
+            }
+            if let Some((leases, alive)) = &mut settle {
+                whole &= self.settle_found(leases, std::mem::take(&mut lost), alive).await;
             }
             removed &= spill::remove_jobs(lane, dir, remove).await;
             // What a reader waits for is read: the rest leaves the disk to others half of the time.
@@ -172,10 +178,10 @@ impl ExecRuntime {
                 logs.purge().await;
             }
         }
-        let mut ids = self.log_index.purge(owner.as_str());
-        ids.extend(held.iter().map(|job| job.id.clone()));
+        let mut files = self.log_index.purge(owner.as_str());
+        files.extend(held.iter().map(|job| spill::job_file(&job.id)));
         lock(&self.recovered_viewers).retain(|_, entry| &entry.owner != owner);
-        spill::remove_jobs(self.config.lanes.maintenance, &self.config.spill_dir, ids).await
+        spill::remove_jobs(self.config.lanes.maintenance, &self.config.spill_dir, files).await
     }
 
     /// What `owner`'s results carried of its commands' output may no longer be in its conversation: the next reads and the ends
@@ -226,6 +232,19 @@ impl super::super::wake::EndNotices for ExecRuntime {
         lock(&self.untold).contains_key(execution_id)
     }
 
+    fn ended_before(&self, execution_id: &str) -> Option<u64> {
+        let (runtime, since) = lock(&self.untold).get(execution_id).map(KeptJob::last_run)?;
+        self.provenance()?.succeeded_at(&runtime, since)
+    }
+
+    fn end_passed(&self, execution_id: &str, at: u64) {
+        if let Some(kept) = lock(&self.untold).get_mut(execution_id) {
+            let end = kept.number("finishedAtMs").map_or(at, |end| end.min(at));
+            kept.record.insert("finishedAtMs".into(), end.into());
+        }
+        self.end_stored(execution_id);
+    }
+
     fn app_closes(&self) {
         self.note_app_closes();
     }
@@ -254,9 +273,14 @@ impl KeptJob {
     /// whose folder a second one started. A process younger than the job only got that core's id. The job's own process may be
     /// younger: a queued job is recorded as started before its process is.
     pub(super) fn may_run(&self, alive: &Alive, starts: Option<&ProcessStarts>) -> bool {
-        let runs = |pid: u32| pid > 0 && alive(pid);
+        let pid = self.job_pid();
+        (pid > 0 && alive(pid)) || self.has_writer(alive, starts)
+    }
+
+    /// Whether the core that wrote the record still runs, beside this one.
+    pub(super) fn has_writer(&self, alive: &Alive, starts: Option<&ProcessStarts>) -> bool {
         let writer = self.writer();
         let reused = || starts.and_then(|starts| starts(writer)).zip(self.number("startedAtMs")).is_some_and(|(process, job)| process > job);
-        runs(self.job_pid()) || (writer != std::process::id() && runs(writer) && !reused())
+        writer > 0 && writer != std::process::id() && alive(writer) && !reused()
     }
 }

@@ -11,6 +11,8 @@ use mixdog_protocol::short_note::names_task;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+use super::spill::job_file;
+
 /// How long after one pass over the folder a command starts the next.
 const PASS_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
 /// The same after a pass that could not read everything.
@@ -24,6 +26,15 @@ pub(super) struct LogEntry {
     pub(super) open: bool,
     /// Its own process; 0 when the record names none.
     pub(super) pid: u32,
+    /// Its files are named by its id, as an earlier version did, whatever the id.
+    pub(super) id_named: bool,
+}
+
+impl LogEntry {
+    /// What the files of the job `id` are named by.
+    fn file(&self, id: &str) -> String {
+        if self.id_named { id.to_owned() } else { job_file(id) }
+    }
 }
 
 /// How far the passes got.
@@ -40,7 +51,7 @@ pub(super) enum Known {
 
 struct State {
     owners: HashMap<String, HashMap<String, LogEntry>>,
-    /// The ids the pass found and has not read yet.
+    /// What the files of the jobs are named by which the pass found and has not read yet.
     unread: HashSet<String>,
     /// The deleted conversations whose files a pass may still find.
     purged: HashSet<String>,
@@ -83,21 +94,21 @@ impl LogIndex {
         self.state().asked
     }
 
-    /// A pass begins: the ids known before it lists the folder, and those among them of background jobs not known to be over.
-    pub(super) fn begin(&self, now_ms: u64) -> (HashSet<String>, HashSet<String>) {
+    /// A pass begins: the jobs known before it lists the folder, by what their files are named by, and whether each is a background
+    /// one not known to be over.
+    pub(super) fn begin(&self, now_ms: u64) -> HashMap<String, (String, bool)> {
         let mut state = self.state();
         state.begun_ms = Some(now_ms);
         state.asked = false;
         if *self.known.borrow() == (Known::All { whole: true }) {
             state.purged.clear();
         }
-        let entries = || state.owners.values().flatten();
-        let open = entries().filter(|(_, entry)| entry.background && entry.open).map(|(id, _)| id.clone()).collect();
-        (entries().map(|(id, _)| id.clone()).collect(), open)
+        let entries = state.owners.values().flatten();
+        entries.map(|(id, entry)| (entry.file(id), (id.clone(), entry.background && entry.open))).collect()
     }
 
-    pub(super) fn expect(&self, ids: impl Iterator<Item = String>) {
-        self.state().unread = ids.collect();
+    pub(super) fn expect(&self, files: impl Iterator<Item = String>) {
+        self.state().unread = files.collect();
     }
 
     pub(super) fn fresh_known(&self) {
@@ -147,7 +158,7 @@ impl LogIndex {
     /// The pass read `id`'s record; `false` when its conversation was deleted meanwhile, whose files go.
     pub(super) fn found(&self, owner: &str, id: &str, entry: LogEntry) -> bool {
         let mut state = self.state();
-        state.unread.remove(id);
+        state.unread.remove(&entry.file(id));
         if state.purged.contains(owner) {
             return false;
         }
@@ -158,6 +169,7 @@ impl LogIndex {
     pub(super) fn remove(&self, owner: &str, id: &str) {
         let mut state = self.state();
         state.unread.remove(id);
+        state.unread.remove(&job_file(id));
         if let Some(jobs) = state.owners.get_mut(owner) {
             jobs.remove(id);
             if jobs.is_empty() {
@@ -166,30 +178,32 @@ impl LogIndex {
         }
     }
 
-    /// `owner` is deleted: the ids of its jobs, forgotten here.
+    /// `owner` is deleted: what the files of its jobs are named by, which are forgotten here.
     pub(super) fn purge(&self, owner: &str) -> Vec<String> {
         let mut state = self.state();
         state.purged.insert(owner.to_owned());
-        state.owners.remove(owner).into_iter().flatten().map(|(id, _)| id).collect()
+        state.owners.remove(owner).into_iter().flatten().map(|(id, entry)| entry.file(&id)).collect()
     }
 
     pub(super) fn is_purged(&self, owner: &str) -> bool {
         self.state().purged.contains(owner)
     }
 
-    /// `owner`'s background jobs, by id.
-    pub(super) fn background(&self, owner: &str) -> Vec<String> {
+    /// `owner`'s background jobs, by id, with what their files are named by.
+    pub(super) fn background(&self, owner: &str) -> Vec<(String, String)> {
         let state = self.state();
-        let mut ids: Vec<String> = state.owners.get(owner).into_iter().flatten().filter(|(_, entry)| entry.background).map(|(id, _)| id.clone()).collect();
-        ids.sort_unstable();
-        ids
+        let own = state.owners.get(owner).into_iter().flatten().filter(|(_, entry)| entry.background);
+        let mut jobs: Vec<_> = own.map(|(id, entry)| (id.clone(), entry.file(id))).collect();
+        jobs.sort_unstable();
+        jobs
     }
 
-    /// The jobs the short id `given` names: `owner`'s, and those whose record is not read yet.
-    pub(super) fn named(&self, owner: &str, given: &str) -> Vec<String> {
+    /// The jobs the short id `given` names, as [`Self::background`] has them: `owner`'s, and those whose record is not read yet and
+    /// whose files are named by their id.
+    pub(super) fn named(&self, owner: &str, given: &str) -> Vec<(String, String)> {
         let state = self.state();
-        let own = state.owners.get(owner).into_iter().flat_map(HashMap::keys);
-        own.chain(&state.unread).filter(|id| names_task(id, given)).cloned().collect()
+        let own = state.owners.get(owner).into_iter().flatten().map(|(id, entry)| (id.clone(), entry.file(id)));
+        own.chain(state.unread.iter().map(|file| (file.clone(), file.clone()))).filter(|(id, _)| names_task(id, given)).collect()
     }
 
     /// The jobs that may have left a process, by id, with their owner and that process.

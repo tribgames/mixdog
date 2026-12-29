@@ -223,6 +223,8 @@ struct StoreState {
     /// The last moment each earlier runtime is known to have been alive: its work that ends with no moment of its own ended
     /// by then, as far as this runtime can know.
     alive: HashMap<Arc<str>, u64>,
+    /// The first such moment.
+    began: HashMap<Arc<str>, u64>,
     /// The suppressions added since the last write, by task id.
     unsaved_suppressions: HashSet<String>,
     /// Something changed that a journal entry cannot say (a record taken back): the next write is the whole file.
@@ -237,6 +239,14 @@ impl StoreState {
         let name: Arc<str> = Arc::from(text);
         self.names.insert(name.clone());
         name
+    }
+
+    /// The earlier runtime `runtime_id` was at work `at`.
+    fn seen_alive(&mut self, runtime_id: Arc<str>, at: u64) {
+        let began = self.began.entry(runtime_id.clone()).or_insert(at);
+        *began = (*began).min(at);
+        let alive = self.alive.entry(runtime_id).or_default();
+        *alive = (*alive).max(at);
     }
 
     /// Lets go of the shared texts no record names any more, after a record was replaced, changed or taken back.
@@ -271,8 +281,7 @@ impl StoreState {
         let mut state = persisted.records.0;
         let mut reconciled_agents = false;
         if let (Some(saved_at), Some(saved_by)) = (persisted.saved_at_ms, persisted.saved_by) {
-            let at = state.alive.entry(saved_by.into()).or_default();
-            *at = (*at).max(saved_at);
+            state.seen_alive(saved_by.into(), saved_at);
         }
         for (id, record) in &mut state.records {
             record.unsaved = false;
@@ -560,8 +569,7 @@ fn replay(persisted: &mut PersistedState<RestoredRecords>, entries: Vec<Persiste
     let state = &mut persisted.records.0;
     for record in records.into_values() {
         let runtime_id = state.name(&record.runtime_id);
-        let at = state.alive.entry(runtime_id).or_default();
-        *at = (*at).max(record.admitted_at_ms);
+        state.seen_alive(runtime_id, record.admitted_at_ms);
         state.put(record);
     }
     state.tidy();
@@ -1153,6 +1161,14 @@ impl WorkProvenance for WorkProvenanceStore {
             .filter(|(id, ..)| Self::loop_threads_locked(&state, id).iter().any(|held| held == thread))
             .map(|(_, rec, leased)| Holding { work: rec.full(), running: leased.running > 0, reporting: leased.reports > 0 })
             .collect()
+    }
+
+    fn succeeded_at(&self, runtime_id: &str, since_ms: u64) -> Option<u64> {
+        if runtime_id == self.runtime_id {
+            return None;
+        }
+        let state = lock(&self.state);
+        state.began.iter().filter(|(id, at)| &***id != runtime_id && **at > since_ms).map(|(_, at)| *at).min()
     }
 
     fn released_at(&self, task_id: &str) -> Option<u64> {

@@ -25,7 +25,7 @@ use super::temp_folder::CommandTemp;
 
 const STDOUT_SUFFIX: &str = ".stdout.log";
 const STDERR_SUFFIX: &str = ".stderr.log";
-/// The ownership record of a job's logs, `<task id>.owner.json` beside them: who wrote them and whether that job has
+/// The ownership record of a job's logs, `<job_file>.owner.json` beside them: who wrote them and whether that job has
 /// ended. It is the only thing the sweep goes by, so it is readable by every process sharing the folder. A job moved to
 /// the background also keeps there what a runtime that does not hold it answers for it (`shell-job-records.mjs`).
 const OWNER_SUFFIX: &str = ".owner.json";
@@ -104,26 +104,70 @@ fn publish_record(owner: &Path, body: &[u8]) -> std::io::Result<()> {
 pub(super) fn entry_of(record: &serde_json::Map<String, serde_json::Value>) -> LogEntry {
     let says = |key: &str| record.get(key).and_then(serde_json::Value::as_bool) == Some(true);
     let pid = record.get("pid").and_then(serde_json::Value::as_u64).and_then(|pid| u32::try_from(pid).ok()).unwrap_or(0);
-    LogEntry { background: says("background"), open: !says("processTreeGone"), pid }
+    LogEntry { background: says("background"), open: !says("processTreeGone"), pid, id_named: !record.contains_key(TASK_ID) }
 }
 
 impl Shared {
     /// The job's owner and id, once it was named to an owner.
     fn named(&self) -> Option<(String, String)> {
-        let owner = lock(&self.fields).get("ownerSessionId")?.as_str()?.to_owned();
-        let id = self.logs[0].file_name()?.to_str()?.strip_suffix(STDOUT_SUFFIX)?.to_owned();
-        (!owner.is_empty()).then_some((owner, id))
+        let fields = lock(&self.fields);
+        let text = |key: &str| Some(fields.get(key)?.as_str()?.to_owned());
+        let owner = text("ownerSessionId")?;
+        (!owner.is_empty()).then_some((owner, text(TASK_ID)?))
     }
 }
 
-/// Whether `id` can name a job's files: a shell task id, nothing that reaches outside the folder (`validJobId`).
-pub(super) fn job_file_id(id: &str) -> bool {
-    id.strip_prefix("task-").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+/// Of an ownership record: the job's id. A record without it is of a version that named the files by the id itself.
+const TASK_ID: &str = "taskId";
+
+/// Whether an earlier version named a job's files `name`, its id: a shell task's, nothing that reaches outside the folder.
+pub(super) fn id_named(name: &str) -> bool {
+    name.strip_prefix("task-").is_some_and(|rest| !rest.is_empty() && !rest.contains(std::path::is_separator))
 }
 
-/// The two logs of job `id` in `dir` (stdout, stderr).
+/// What the files of job `id` are named by. The id holds the call's, in whatever characters and length its provider made it: one
+/// that is a file name everywhere, and the same one where case does not count, stands as it is; any other by its hash, behind
+/// a mark no such id has.
+pub(super) fn job_file(id: &str) -> String {
+    use sha2::Digest;
+    let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-' | b'.' | b'~');
+    if id.len() <= PLAIN_ID && id_named(id) && id.bytes().all(plain) {
+        return id.to_owned();
+    }
+    let mut name: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')).take(READABLE).collect();
+    name.push('+');
+    for byte in &sha2::Sha256::digest(id.as_bytes())[..12] {
+        name.push_str(&format!("{byte:02x}"));
+    }
+    name
+}
+
+/// The longest id that names its files itself, and how much of any other their name shows. The ids of the providers in use have up
+/// to about 50 characters; a file name may have 255.
+const PLAIN_ID: usize = 64;
+const READABLE: usize = 24;
+
+/// What the files of job `id` are named by, whose ownership record is `record`.
+pub(super) fn file_of(id: &str, record: &serde_json::Map<String, serde_json::Value>) -> String {
+    if record.contains_key(TASK_ID) { job_file(id) } else { id.to_owned() }
+}
+
+/// The job whose ownership record `record` stands under the name `file`; `None` for one that is not there as its job's.
+pub(super) fn id_of(file: &str, record: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    match record.get(TASK_ID) {
+        Some(id) => id.as_str().filter(|id| job_file(id) == file).map(str::to_owned),
+        None => id_named(file).then(|| file.to_owned()),
+    }
+}
+
+/// The two logs (stdout, stderr) of a new job `id` in `dir`.
 pub fn log_paths(dir: &Path, id: &str) -> [PathBuf; 2] {
-    [dir.join(format!("{id}{STDOUT_SUFFIX}")), dir.join(format!("{id}{STDERR_SUFFIX}"))]
+    logs_of(dir, &job_file(id))
+}
+
+/// The two logs (stdout, stderr) of the job whose files in `dir` are named by `file`.
+pub(super) fn logs_of(dir: &Path, file: &str) -> [PathBuf; 2] {
+    [dir.join(format!("{file}{STDOUT_SUFFIX}")), dir.join(format!("{file}{STDERR_SUFFIX}"))]
 }
 
 fn parse_record(path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
@@ -134,29 +178,32 @@ fn parse_record(path: &Path) -> Option<serde_json::Map<String, serde_json::Value
 }
 
 /// The ownership record of job `id` in `dir`, for a runtime that does not hold the job (`readShellJobRecord`). `None` when
-/// there is none, it cannot be read, or `id` cannot name a job's files.
+/// there is none or it cannot be read.
 pub async fn read_record(lane: impl LaneToken, cancel: &CancellationToken, dir: &Path, id: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
-    if !job_file_id(id) {
-        return None;
-    }
-    let path = dir.join(format!("{id}{OWNER_SUFFIX}"));
-    let job = lane.submit(cancel, move |_| parse_record(&path)).ok()?;
+    let (dir, id) = (dir.to_owned(), id.to_owned());
+    let job = lane
+        .submit(cancel, move |_| {
+            let file = job_file(&id);
+            let read = |file: &str| parse_record(&dir.join(format!("{file}{OWNER_SUFFIX}"))).filter(|record| id_of(file, record).as_ref() == Some(&id));
+            read(&file).or_else(|| (file != id && id_named(&id)).then(|| read(&id)).flatten())
+        })
+        .ok()?;
     job.await.ok()?
 }
 
-/// An ownership record as it was read: `None` for a file that holds no JSON object.
+/// An ownership record as it was read, with what its job's files are named by: `None` for a file that holds no JSON object.
 pub(super) type ReadRecord = (String, Option<serde_json::Map<String, serde_json::Value>>);
 
-/// The ownership records of the jobs `ids` in `dir`, in that order, those last written more than `within` ago left out, and
+/// The ownership records of the jobs whose files in `dir` are named by `files`, in that order, those last written more than `within` ago left out, and
 /// whether every one of them could be read. One that is not there is no record.
 pub(super) async fn read_records(
     lane: impl LaneToken,
     cancel: &CancellationToken,
     dir: &Path,
-    ids: Vec<String>,
+    files: Vec<String>,
     within: Option<std::time::Duration>,
 ) -> (Vec<ReadRecord>, bool) {
-    if ids.is_empty() {
+    if files.is_empty() {
         return (Vec::new(), true);
     }
     let (dir, stop) = (dir.to_owned(), cancel.clone());
@@ -164,11 +211,11 @@ pub(super) async fn read_records(
         let since = within.and_then(|within| std::time::SystemTime::now().checked_sub(within));
         let mut records = Vec::new();
         let mut whole = true;
-        for id in ids {
+        for file in files {
             if stop.is_cancelled() {
                 return (records, false);
             }
-            let path = dir.join(format!("{id}{OWNER_SUFFIX}"));
+            let path = dir.join(format!("{file}{OWNER_SUFFIX}"));
             if since.is_some_and(|since| !std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|at| at >= since)) {
                 continue;
             }
@@ -178,7 +225,7 @@ pub(super) async fn read_records(
                         Ok(serde_json::Value::Object(record)) => Some(record),
                         _ => None,
                     };
-                    records.push((id, record));
+                    records.push((file, record));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => whole = false,
@@ -195,10 +242,7 @@ pub(super) async fn read_records(
 /// Writes job `id`'s ownership record in `dir` as `record` (`completeShellJobRecord` of a job a runtime that is gone left
 /// running). Best effort, as Node's; whether it was written.
 pub async fn write_record(lane: impl LaneToken, cancel: &CancellationToken, dir: &Path, id: &str, record: serde_json::Map<String, serde_json::Value>) -> bool {
-    if !job_file_id(id) {
-        return false;
-    }
-    let path = dir.join(format!("{id}{OWNER_SUFFIX}"));
+    let path = dir.join(format!("{}{OWNER_SUFFIX}", file_of(id, &record)));
     let body = serde_json::Value::Object(record).to_string();
     match lane.submit(cancel, move |_| publish_record(&path, body.as_bytes())) {
         Ok(job) => matches!(job.await, Ok(Ok(()))),
@@ -257,7 +301,8 @@ pub const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// One job's files, as a listing of the folder shows them.
 pub(super) struct ListedJob {
-    pub(super) id: String,
+    /// What they are named by.
+    pub(super) file: String,
     /// When its ownership record was last written.
     pub(super) at: std::time::SystemTime,
     /// The record and both logs were last modified more than [`RETENTION_MS`] ago, by the system clock the modification
@@ -300,10 +345,10 @@ pub(super) async fn list_jobs(lane: impl LaneToken, cancel: &CancellationToken, 
                 purged.push(owner.to_owned());
                 continue;
             }
-            let Some((id, owner)) = name
+            let Some((file, owner)) = name
                 .strip_suffix(OWNER_SUFFIX)
-                .map(|id| (id, true))
-                .or_else(|| [STDOUT_SUFFIX, STDERR_SUFFIX].iter().find_map(|suffix| name.strip_suffix(suffix)).map(|id| (id, false)))
+                .map(|file| (file, true))
+                .or_else(|| [STDOUT_SUFFIX, STDERR_SUFFIX].iter().find_map(|suffix| name.strip_suffix(suffix)).map(|file| (file, false)))
             else {
                 continue;
             };
@@ -313,7 +358,7 @@ pub(super) async fn list_jobs(lane: impl LaneToken, cancel: &CancellationToken, 
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => std::time::SystemTime::now(),
             };
-            let job = found.entry(id.to_owned()).or_insert((None, true, 0));
+            let job = found.entry(file.to_owned()).or_insert((None, true, 0));
             job.1 &= at < cutoff;
             if owner {
                 job.0 = Some(at);
@@ -322,9 +367,9 @@ pub(super) async fn list_jobs(lane: impl LaneToken, cancel: &CancellationToken, 
             }
         }
         let mut listed = Listed { whole, purged, ..Listed::default() };
-        for (id, (owner, aged, logs)) in found {
+        for (file, (owner, aged, logs)) in found {
             match owner {
-                Some(at) => listed.jobs.push(ListedJob { id, at, aged }),
+                Some(at) => listed.jobs.push(ListedJob { file, at, aged }),
                 None => listed.unowned += logs,
             }
         }
@@ -361,17 +406,17 @@ pub(super) async fn unmark_purged(lane: impl LaneToken, dir: &Path, owners: Vec<
     }
 }
 
-/// Removes the logs and the ownership records of the jobs `ids`, each record last: a removal cut short leaves the job to the
+/// Removes the logs and the ownership records of the jobs whose files are named by `files`, each record last: a removal cut short leaves the job to the
 /// next. Best effort: a file that cannot be removed stays; whether none did.
-pub(super) async fn remove_jobs(lane: impl LaneToken, dir: &Path, ids: Vec<String>) -> bool {
-    if ids.is_empty() {
+pub(super) async fn remove_jobs(lane: impl LaneToken, dir: &Path, files: Vec<String>) -> bool {
+    if files.is_empty() {
         return true;
     }
     let (dir, never) = (dir.to_owned(), CancellationToken::new());
     let removal = lane.submit_wait(&never, move |_| {
         let mut all = true;
-        for id in ids {
-            all &= remove_files(&log_paths(&dir, &id), &dir.join(format!("{id}{OWNER_SUFFIX}")));
+        for file in files {
+            all &= remove_files(&logs_of(&dir, &file), &dir.join(format!("{file}{OWNER_SUFFIX}")));
         }
         all
     });
@@ -549,6 +594,8 @@ struct WriterState {
 /// How a job's writer keeps its output.
 #[derive(Default)]
 pub(super) struct Keeping {
+    /// The job's id, which its record names; empty for a writer without a job.
+    pub(super) task_id: String,
     /// In memory while nothing names the logs ([`LogWriter::keep`], [`LogWriter::discard`]): most commands end within their
     /// call, whose result has all of their output.
     pub(super) held: bool,
@@ -620,7 +667,11 @@ impl LogWriter {
         Self::with(lane, stdout, stderr, Keeping::default())
     }
 
-    pub(super) fn with(lane: PtyIo, stdout: &Path, stderr: &Path, Keeping { held, tells_running, index }: Keeping) -> Self {
+    pub(super) fn with(lane: PtyIo, stdout: &Path, stderr: &Path, Keeping { task_id, held, tells_running, index }: Keeping) -> Self {
+        let mut fields = serde_json::Map::new();
+        if !task_id.is_empty() {
+            fields.insert(TASK_ID.into(), task_id.into());
+        }
         let shared = Shared {
             logs: [stdout.to_owned(), stderr.to_owned()],
             state: Mutex::new(WriterState { held, ..WriterState::default() }),
@@ -632,7 +683,7 @@ impl LogWriter {
             tells_running,
             index,
             record: Mutex::new(()),
-            fields: Mutex::new(serde_json::Map::new()),
+            fields: Mutex::new(fields),
         };
         Self { lane, shared: Arc::new(shared) }
     }

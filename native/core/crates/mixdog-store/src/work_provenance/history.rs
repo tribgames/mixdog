@@ -115,8 +115,7 @@ impl Loader {
     pub(super) fn push(&mut self, state: &mut StoreState, json: &RawValue) -> serde_json::Result<()> {
         let header: Header<'_> = serde_json::from_str(json.get())?;
         let runtime_id = state.name(&header.runtime_id);
-        let at = state.alive.entry(runtime_id.clone()).or_default();
-        *at = (*at).max(header.admitted_at_ms);
+        state.seen_alive(runtime_id.clone(), header.admitted_at_ms);
         if !header.state.is_terminal() {
             state.put(serde_json::from_str(json.get())?);
             return Ok(());

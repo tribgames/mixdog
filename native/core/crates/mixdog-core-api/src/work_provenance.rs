@@ -375,6 +375,12 @@ pub trait WorkProvenance: Send + Sync {
         self.get(task_id).and_then(|record| record.settled_at_ms)
     }
 
+    /// When a runtime between `runtime_id` and this one was first at work, as far as known: work `runtime_id` still had at `since_ms`
+    /// ended before. `runtime_id` is empty for a runtime from before there was a provenance. `None` when none is known.
+    fn succeeded_at(&self, _runtime_id: &str, _since_ms: u64) -> Option<u64> {
+        None
+    }
+
     /// Calls `listener` with the threads of work that let go of the loops it may have held, the work as it was then, and when,
     /// where that is known ([`Self::released_at`]).
     fn on_release(&self, _listener: ReleaseListener) {}

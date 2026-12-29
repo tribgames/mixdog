@@ -6,6 +6,10 @@ impl SessionActor {
     /// amended when a later completion extends it), so it is one occurrence where it showed, live and reopened; the
     /// completion's queued copy names it, and the row its turn stores shows nothing beside it.
     pub(super) fn completion_card(&mut self, content: &str, meta: &Value, expect_notification: bool) {
+        // A stopping core takes no command's end: the next start tells it, and shows it then.
+        if self.core_stops() && meta.get("execution_surface").and_then(Value::as_str) == Some("shell") {
+            return;
+        }
         let Some(card) = self.cards.admit(content, meta) else { return };
         let shown = if card { self.store_card(content, meta) } else { None };
         if !expect_notification

@@ -29,6 +29,9 @@ const QUEUED: &str = "queued";
 /// Of the record of a job that ran or waited when the app closed ([`ExecRuntime::note_app_closes`]).
 const APP_CLOSED: &str = "appClosed";
 
+/// Of the record of a job: when the runtime it names, which did not start it, found it running.
+const ADOPTED_AT: &str = "adoptedAtMs";
+
 /// Of the record of an ended job: the processes it left.
 const LEFT_PIDS: &str = "leftPids";
 
@@ -50,6 +53,11 @@ impl KeptJob {
 
     pub(crate) fn command(&self) -> String {
         self.text("command")
+    }
+
+    /// Its logs in `dir` (stdout, stderr).
+    fn logs(&self, dir: &Path) -> [PathBuf; 2] {
+        spill::logs_of(dir, &spill::file_of(&self.id, &self.record))
     }
 
     pub(crate) fn description(&self) -> Option<String> {
@@ -94,6 +102,11 @@ impl KeptJob {
 
     fn says(&self, key: &str) -> bool {
         self.record.get(key) == Some(&true.into())
+    }
+
+    /// The last runtime that saw the job run, and since when.
+    pub(super) fn last_run(&self) -> (String, u64) {
+        (self.text("runtimeId"), self.number(ADOPTED_AT).or_else(|| self.number("startedAtMs")).unwrap_or(0))
     }
 
     pub(super) fn owner(&self) -> ThreadId {
@@ -211,6 +224,9 @@ impl Drop for ReapGuard<'_> {
 
 /// A command with the remembered secrets of the thread that ran it hidden.
 pub type CommandMask = Box<dyn Fn(&ThreadId, &str) -> String + Send + Sync>;
+
+/// The holds of the jobs earlier runtimes left on their loops, by task id.
+pub(super) type Leases = HashMap<String, mixdog_core_api::work_provenance::WorkLease>;
 
 /// When the process of an id started, in Unix ms; `None` where the system does not tell.
 pub type ProcessStarts = Arc<dyn Fn(u32) -> Option<u64> + Send + Sync>;
@@ -949,7 +965,7 @@ impl ExecRuntime {
         let label = self.title(&owner, description.as_deref(), written.as_ref().unwrap_or(&command));
         let [stdout_log, stderr_log] = spill::log_paths(&self.config.spill_dir, &task_id);
         // On Windows a command ends with its runtime, whatever ends that; elsewhere it may live on.
-        let logs = self.log_writer(&stdout_log, &stderr_log, true, cfg!(unix));
+        let logs = self.log_writer(&task_id, [&stdout_log, &stderr_log], true, cfg!(unix));
         self.ensure_log_pass();
         let pty = ask::PtySlot::new();
         let filter = request.pty.is_some().then(|| ask::open_pty(&pty));
@@ -1027,7 +1043,7 @@ impl ExecRuntime {
     ) -> (Arc<Job>, CancellationToken, spill::LogWriter) {
         let [stdout_log, stderr_log] = spill::log_paths(&self.config.spill_dir, &task_id);
         let label = self.title(&owner, description.as_deref(), written.as_ref().unwrap_or(&command));
-        let logs = self.log_writer(&stdout_log, &stderr_log, false, false);
+        let logs = self.log_writer(&task_id, [&stdout_log, &stderr_log], false, false);
         self.ensure_log_pass();
         let (settled, _) = watch::channel(false);
         let started_ms = self.now_ms();
@@ -1210,9 +1226,10 @@ impl ExecRuntime {
         spill::write_record(self.config.lanes.durability, &CancellationToken::new(), &self.config.spill_dir, &kept.id, kept.record.clone()).await
     }
 
-    /// The writer of a job's logs; `held`, `tells_running`: [`spill::Keeping`].
-    fn log_writer(&self, stdout: &Path, stderr: &Path, held: bool, tells_running: bool) -> spill::LogWriter {
-        spill::LogWriter::with(self.config.lanes.pty, stdout, stderr, spill::Keeping { held, tells_running, index: Some(self.log_index.clone()) })
+    /// The writer of the logs of job `task_id`; `held`, `tells_running`: [`spill::Keeping`].
+    fn log_writer(&self, task_id: &str, [stdout, stderr]: [&Path; 2], held: bool, tells_running: bool) -> spill::LogWriter {
+        let keeping = spill::Keeping { task_id: task_id.to_owned(), held, tells_running, index: Some(self.log_index.clone()) };
+        spill::LogWriter::with(self.config.lanes.pty, stdout, stderr, keeping)
     }
 
     async fn spawn_or_claim(
@@ -1720,12 +1737,12 @@ impl ExecRuntime {
     pub(crate) async fn kept_named(&self, owner: &ThreadId, given: &str, wait: bool, cancel: &CancellationToken) -> Vec<KeptJob> {
         let mut named: Vec<KeptJob> = self.kept(owner, given, cancel).await.into_iter().collect();
         if mixdog_protocol::short_note::is_short_id(given) {
-            let mut ids = self.log_index.named(owner.as_str(), given);
-            if ids.is_empty() && wait {
+            let mut jobs = self.log_index.named(owner.as_str(), given);
+            if jobs.is_empty() && wait {
                 self.logs_known(Known::Fresh, cancel).await;
-                ids = self.log_index.named(owner.as_str(), given);
+                jobs = self.log_index.named(owner.as_str(), given);
             }
-            named.extend(self.kept_of(owner, ids, None, cancel).await);
+            named.extend(self.kept_of(owner, jobs, None, cancel).await);
         }
         let held = lock(&self.jobs);
         named.retain(|kept| !held.contains_key(&kept.id));
@@ -1741,13 +1758,14 @@ impl ExecRuntime {
         (kept, known >= Known::Fresh)
     }
 
-    /// The records of the jobs `ids` this runtime does not hold that answer for `owner`, those last written more than `within`
-    /// ago left out.
-    async fn kept_of(&self, owner: &ThreadId, mut ids: Vec<String>, within: Option<Duration>, cancel: &CancellationToken) -> Vec<KeptJob> {
-        ids.retain(|id| !lock(&self.jobs).contains_key(id));
-        let (records, _) = spill::read_records(self.config.lanes.interactive, cancel, &self.config.spill_dir, ids, within).await;
+    /// The records of the `jobs` (each its id and what its files are named by) this runtime does not hold that answer for `owner`,
+    /// those last written more than `within` ago left out.
+    async fn kept_of(&self, owner: &ThreadId, jobs: Vec<(String, String)>, within: Option<Duration>, cancel: &CancellationToken) -> Vec<KeptJob> {
+        let files = jobs.into_iter().filter(|(id, _)| !lock(&self.jobs).contains_key(id)).map(|(_, file)| file).collect();
+        let (records, _) = spill::read_records(self.config.lanes.interactive, cancel, &self.config.spill_dir, files, within).await;
         let now = self.now_ms();
-        records.into_iter().filter_map(|(id, record)| Some(KeptJob { id, record: record? })).filter(|kept| kept.answers_for(owner, now)).collect()
+        let kept = records.into_iter().filter_map(|(file, record)| record.and_then(|record| Some(KeptJob { id: spill::id_of(&file, &record)?, record })));
+        kept.filter(|kept| kept.answers_for(owner, now)).collect()
     }
 
     /// The job `kept` names, ended as `end`, as its record and logs keep it (`registerBackgroundTask` +
@@ -1755,7 +1773,7 @@ impl ExecRuntime {
     pub(crate) async fn recovered_job(&self, kept: &KeptJob, end: ExitFacts, cancel: &CancellationToken) -> Job {
         use mixdog_rt::LaneToken;
 
-        let paths = spill::log_paths(&self.config.spill_dir, &kept.id);
+        let paths = kept.logs(&self.config.spill_dir);
         let oem = self.config.oem;
         let cancel_read = cancel.clone();
         let [stdout, stderr] =
@@ -1775,7 +1793,7 @@ impl ExecRuntime {
 
     /// The job `kept` names, as `state` has it.
     fn kept_job(&self, kept: &KeptJob, state: JobState, recovered: Option<ExitFacts>, incarnation: Option<TaskIncarnation>) -> Job {
-        let [stdout_log, stderr_log] = spill::log_paths(&self.config.spill_dir, &kept.id);
+        let [stdout_log, stderr_log] = kept.logs(&self.config.spill_dir);
         let (settled, _) = watch::channel(state.finished);
         Job {
             id: kept.id.clone(),
@@ -1884,7 +1902,7 @@ impl ExecRuntime {
         let Some(end) = kept.end() else {
             return JobOutputChunk::not_found();
         };
-        let paths = spill::log_paths(&self.config.spill_dir, &kept.id);
+        let paths = kept.logs(&self.config.spill_dir);
         let oem = self.config.oem;
         let cancel_read = cancel.clone();
         let recovered = match self.config.lanes.interactive.submit(cancel, move |lane| recover_viewer_from_logs(lane, &paths, oem, &cancel_read)) {
@@ -1932,22 +1950,22 @@ impl ExecRuntime {
         // lost one by its report (which holds on by its own lease), one this runtime cannot watch by nothing more. One still
         // alive holds on until its process is gone; any other ended by the time its runtime was last seen alive (one that never
         // started too).
-        let leases: HashMap<String, mixdog_core_api::work_provenance::WorkLease> = self
+        let mut leases: Leases = self
             .provenance()
             .map(|prov| prov.adopt(&|record| record.kind == mixdog_core_api::work_provenance::WorkKind::ShellJob))
             .unwrap_or_default()
             .into_iter()
             .map(|lease| (lease.task_id().to_owned(), lease))
             .collect();
-        let (lost, whole) = {
+        let whole = {
             let _one = self.log_gate.lock().await;
             let earlier = lock(&self.unsettled).take();
             match earlier {
-                Some(found) => found,
-                None => self.tidy_logs().await,
+                Some((lost, whole)) => self.settle_found(&mut leases, lost, &alive).await && whole,
+                None => self.tidy_logs(Some((&mut leases, &alive))).await.1,
             }
         };
-        self.settle_lost(leases, lost, whole, &alive).await;
+        self.settled(whole);
     }
 
     pub(super) fn is_reconciled(&self) -> bool {
@@ -1955,26 +1973,39 @@ impl ExecRuntime {
     }
 
     /// The end or the watch of each of the `lost` jobs, which a pass over the folder of logs found that a gone runtime left
-    /// running; `whole`: it read every record.
-    pub(super) async fn settle_lost(
-        &self,
-        mut leases: HashMap<String, mixdog_core_api::work_provenance::WorkLease>,
-        lost: Vec<KeptJob>,
-        mut whole: bool,
-        alive: &super::tidy::Alive,
-    ) {
-        let mut live = Vec::new();
-        for kept in lost {
+    /// running; `false` when the end of one could not be written.
+    pub(super) async fn settle_found(&self, leases: &mut Leases, mut lost: Vec<KeptJob>, alive: &super::tidy::Alive) -> bool {
+        if self.is_reconciled() {
+            // One this process wrote and holds no more has ended here.
+            lost.retain(|kept| kept.writer() != std::process::id());
+        }
+        let (mut live, mut whole) = (Vec::new(), true);
+        for mut kept in lost {
             if lock(&self.jobs).contains_key(&kept.id) || lock(&self.adopted).contains_key(&kept.id) {
                 continue;
             }
+            let lease = leases.remove(&kept.id);
             if kept.may_run(alive, self.process_starts.get()) {
                 self.adopt(&kept);
-                live.push((leases.remove(&kept.id), kept));
+                // Its end comes in this run or later, whatever its owner did before. A core that still runs writes the record itself.
+                if let Some(provenance) = self.provenance()
+                    && !kept.has_writer(alive, self.process_starts.get())
+                {
+                    kept.record.insert("runtimeId".into(), provenance.runtime_id().into());
+                    kept.record.insert(ADOPTED_AT.into(), self.now_ms().into());
+                    self.write_kept(&kept).await;
+                }
+                live.push((lease, kept));
                 continue;
             }
             whole &= self.end_if_lost(kept).await;
         }
+        self.watch_adopted(live, alive.clone());
+        whole
+    }
+
+    /// A pass has settled every job it found a gone runtime left running; `whole`: it read every record and wrote every end.
+    pub(super) fn settled(&self, whole: bool) {
         // A record that could not be read may say a job runs, and one whose end was not written says so still: the next
         // start tells its owner again, so the owners' receipts of this start are not let go of. That is an I/O failure
         // (the folder or a record's file not read, a lane that refused the job, the ended record not written); a record cut
@@ -1982,7 +2013,6 @@ impl ExecRuntime {
         if !whole {
             tracing::warn!("[shell] the records of the jobs an earlier runtime left were not all read and settled; completion receipts stay");
         }
-        self.watch_adopted(live, alive.clone());
         self.reconciled.send_replace(Some(whole));
     }
 

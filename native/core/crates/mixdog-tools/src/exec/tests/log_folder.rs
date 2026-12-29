@@ -78,7 +78,7 @@ async fn a_held_job_that_may_outlive_its_runtime_is_on_record_until_nothing_of_i
     let (dir, minute) = (tempfile::tempdir().unwrap(), std::time::Duration::from_secs(60));
     let logs = spill::log_paths(&dir.path().join("l"), "task-u");
     let record = || std::fs::read_to_string(dir.path().join("l").join("task-u.owner.json")).ok();
-    let keeping = spill::Keeping { held: true, tells_running: true, index: None };
+    let keeping = spill::Keeping { task_id: "task-u".into(), held: true, tells_running: true, index: None };
     let writer = spill::LogWriter::with(mixdog_rt::testing::tokens().pty_io, &logs[0], &logs[1], keeping);
     writer.name_process("t", 7);
     writer.open().await;
@@ -175,6 +175,28 @@ async fn a_later_pass_leaves_another_running_processs_job_alone() {
     assert!(std::fs::read_to_string(folder(&rig).join("task-theirs.owner.json")).unwrap().contains(r#""state":"running""#));
 }
 
+/// The owner of a job a gone core left is told as the start's pass comes to its record, not once the whole folder is read.
+#[tokio::test]
+async fn a_lost_job_is_told_while_the_pass_goes_on() {
+    #[derive(Default)]
+    struct During(std::sync::OnceLock<std::sync::Weak<ExecRuntime>>, std::sync::Mutex<Vec<bool>>);
+    #[async_trait]
+    impl TaskNotifier for During {
+        async fn finished(&self, _: &ThreadId, _: &str, _: &str, _: &str, _: String) -> bool {
+            let runtime = self.0.get().and_then(std::sync::Weak::upgrade).unwrap();
+            self.1.lock().unwrap().push(runtime.log_gate.try_lock().is_err());
+            true
+        }
+    }
+    let told = Arc::new(During::default());
+    let rig = rig_full(Arc::new(OsPromptElevation), Some(told.clone()));
+    told.0.set(Arc::downgrade(&rig.runtime)).unwrap();
+    let left = serde_json::json!({"pid": 7, "ownerSessionId": "u", "state": "running", "background": true, "command": "x", "startedAtMs": golden_ms()});
+    kept_job(&rig, "task-left", left, "");
+    rig.runtime.reconcile_lost_jobs(Arc::new(|_| false)).await;
+    assert_eq!(*told.1.lock().unwrap(), [true]);
+}
+
 /// A command that waited for its slot when its core ended, killed or closed with the app, is told as never run.
 #[tokio::test]
 async fn a_queued_command_whose_core_ended_is_told_as_never_run() {
@@ -226,7 +248,7 @@ async fn the_record_of_an_ended_command_names_the_processes_it_left() {
 
 /// A notifier whose owners store what they are told later.
 #[derive(Default)]
-struct Later(Told);
+pub(super) struct Later(Told);
 
 #[async_trait]
 impl TaskNotifier for Later {
@@ -343,6 +365,68 @@ async fn the_note_of_a_delete_reaches_the_jobs_a_core_knew_before_it() {
     .await
     .expect("the note goes");
     assert_eq!(ids(&rig), ["task-other"]);
+}
+
+/// A provider makes its call ids of any characters and length. Whatever they are, a command keeps files of its own, which a later
+/// core finds, tells the end of and removes, once deleted or aged; so do the files an earlier version named by the id itself.
+#[tokio::test]
+async fn a_command_of_any_call_id_has_files_of_its_own_until_they_go() {
+    let long = "x".repeat(300);
+    let calls =
+        ["functions.shell:0", "functions.shell:1", "toolu_01Ab", "toolu_01aB", "a<>:\"/\\|?*\u{1}b", "dot. ", "../up", "한글", &long, &format!("{long}y")];
+    let earlier = "task-toolu_01Zz~2";
+    for deleted in [true, false] {
+        let told = Arc::new(Later::default());
+        let rig = rig_full(Arc::new(OsPromptElevation), Some(told.clone()));
+        let owner = ThreadId::from("t");
+        let mut tasks = vec![earlier.to_owned()];
+        for call in calls {
+            rig.shell.call(&ctx(&rig, call), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+            tasks.push(format!("task-{call}"));
+        }
+        let left = serde_json::json!({"pid": 7, "ownerSessionId": "t", "state": "running", "background": true, "command": "x", "startedAtMs": golden_ms()});
+        kept_job(&rig, earlier, left, "");
+        tasks.sort();
+        let names = || std::fs::read_dir(folder(&rig)).into_iter().flatten().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+        let files = 3 * tasks.len();
+        let all = async {
+            while names().iter().filter(|name| !name.ends_with(".tmp")).count() < files {
+                tokio::task::yield_now().await;
+            }
+        };
+        assert!(mixdog_rt::time::timeout(std::time::Duration::from_secs(20), all).await.is_ok(), "{:?}", names());
+        for job in calls.map(|call| rig.runtime.get(&owner, &format!("task-{call}")).unwrap()) {
+            job.held_logs().unwrap().idle().await;
+        }
+
+        let next = ExecRuntime::new(rig.runtime.config.clone_for_test());
+        next.reconcile_lost_jobs(Arc::new(|_| false)).await;
+        let mut ends: Vec<_> = told.0.0.lock().unwrap().iter().map(|(_, what, _)| what.clone()).collect();
+        ends.sort();
+        assert_eq!(ends, tasks.iter().map(|task| format!("shell/{task}/failed")).collect::<Vec<_>>());
+        for task in &tasks {
+            next.end_told(task).await;
+        }
+        let third = ExecRuntime::new(rig.runtime.config.clone_for_test());
+        third.reconcile_lost_jobs(Arc::new(|_| false)).await;
+        assert_eq!(told.0.0.lock().unwrap().len(), tasks.len(), "each is told once");
+        assert_eq!(third.held_by(&owner).await, Some(tasks.clone()), "each still answers a read");
+        for task in &tasks {
+            assert!(third.kept(&owner, task, &CancellationToken::new()).await.is_some_and(|kept| &kept.id == task && kept.end().is_some()), "{task}");
+        }
+        assert_eq!(names().len(), files, "{:?}", names());
+
+        if deleted {
+            third.purge_logs(&owner).await;
+        } else {
+            for name in names() {
+                age(&rig, name.split_once(".owner.json").map_or("", |(file, _)| file));
+            }
+            let fourth = ExecRuntime::new(rig.runtime.config.clone_for_test());
+            fourth.reconcile_lost_jobs(Arc::new(|_| false)).await;
+        }
+        assert_eq!(names(), Vec::<String>::new(), "deleted: {deleted}");
+    }
 }
 
 /// The folder is gone over again a day after the last time, on a runtime that never restarts.

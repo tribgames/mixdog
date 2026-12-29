@@ -47,6 +47,15 @@ pub trait EndNotices: Send + Sync {
         false
     }
 
+    /// Of a command of an earlier run ([`Self::of_earlier_run`]): when a run after that one, before this, was first at work, by
+    /// which the command had ended; `None` when none is known.
+    fn ended_before(&self, _execution_id: &str) -> Option<u64> {
+        None
+    }
+
+    /// The owner of `execution_id` is not told its end, which came before `at`: it is long past it.
+    fn end_passed(&self, _execution_id: &str, _at: u64) {}
+
     /// The app closes: what still runs is ended by that.
     fn app_closes(&self) {}
 }
@@ -203,6 +212,18 @@ impl WakeHub {
     /// [`EndNotices::of_earlier_run`]; `false` with nobody to tell.
     pub fn of_earlier_run(&self, execution_id: &str) -> bool {
         self.notices().is_some_and(|notices| notices.of_earlier_run(execution_id))
+    }
+
+    /// [`EndNotices::ended_before`]; `None` with nobody to tell.
+    pub fn ended_before(&self, execution_id: &str) -> Option<u64> {
+        self.notices()?.ended_before(execution_id)
+    }
+
+    /// [`EndNotices::end_passed`].
+    pub fn end_passed(&self, execution_id: &str, at: u64) {
+        if let Some(notices) = self.notices() {
+            notices.end_passed(execution_id, at);
+        }
     }
 
     /// [`EndNotices::app_closes`].
