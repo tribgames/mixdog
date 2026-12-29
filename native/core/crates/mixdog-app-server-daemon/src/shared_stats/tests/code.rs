@@ -66,7 +66,7 @@ impl Work {
         let lines = |sign: &str, text: &str| text.lines().map(|line| format!("{sign}{line}\n")).collect::<String>();
         let patch = format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n{}{}", lines("-", &before), lines("+", text));
         let record = json!({
-            "checkpointId": format!("{session}-{path}"), "kind": "git", "root": root,
+            "checkpointId": format!("{session}-{path}"), "kind": if root.ends_with("plain") { "tracked" } else { "git" }, "root": root,
             "files": [{ "path": path, "status": "M", "state": "applied", "patch": patch, "patchEncoding": "utf8" }]
         });
         self.records.upsert_turn_change_record(session, record.as_object().unwrap()).await.unwrap();
@@ -143,7 +143,7 @@ async fn lines_that_stand_a_day_later_are_kept_wherever_they_went() {
     std::fs::rename(top.join("old name.rs"), top.join("moved/new name.rs")).unwrap();
     std::fs::rename(top.join("fresh.rs"), top.join("moved/fresh.rs")).unwrap();
     work.commit();
-    // What stands in the work tree alone is no committed state, and no file of it is read.
+    // What is taken out in the work tree alone still stands where its branch is.
     put(&top, "kept.rs", "");
     assert_eq!(
         work.standing(noted.clone()).await,
@@ -159,6 +159,149 @@ async fn lines_that_stand_a_day_later_are_kept_wherever_they_went() {
     // Without the commit they were written on, nobody knows whether a file that is not there was moved.
     let lost = noted.into_iter().map(|(day, file)| (day, Written { base: "1".repeat(40), ..file })).collect();
     assert_eq!(work.standing(lost).await, [row("kept.rs", 5, 5), row("reformatted.rs", 4, 4), row("rewritten.rs", 4, 1)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_nobody_committed_stands_in_the_files() {
+    let work = Work::new(&[("changed.rs", &lines("before", 0..4)), ("old.rs", &lines("before", 0..20)), ("other.rs", "fn other() {}\n")]);
+    let top = work.top.clone();
+    work.write("a", &top, "changed.rs", &format!("{}{}", lines("before", 0..4), lines("a", 0..4))).await;
+    work.write("a", &top, "old.rs", &format!("{}{}", lines("before", 0..20), lines("a", 0..4))).await;
+    for path in ["web/new.rs", "rewritten.rs", "deleted.rs"] {
+        work.write("a", &top, path, &lines("a", 0..4)).await;
+    }
+    let noted = work.noted(&["a"], &[]).await;
+    put(&top, "rewritten.rs", &lines("a", 0..1));
+    std::fs::remove_file(top.join("deleted.rs")).unwrap();
+    let stand = [row("changed.rs", 4, 4), row("deleted.rs", 4, 0), row("old.rs", 4, 4), row("rewritten.rs", 4, 1), row("web/new.rs", 4, 4)];
+    assert_eq!(work.standing(noted.clone()).await, stand, "no commit since");
+    put(&top, "other.rs", "fn another() {}\n");
+    work.git(&["commit", "-q", "-m", "c", "other.rs"]);
+    assert_eq!(work.standing(noted.clone()).await, stand, "one of another file");
+    let earlier = noted.iter().map(|(day, file)| (*day, Written { top: String::new(), ..file.clone() })).collect();
+    assert_eq!(work.standing(earlier).await, stand, "noted before the update");
+    // The new name is committed, and the lines are not.
+    work.git(&["mv", "old.rs", "new name.rs"]);
+    work.git(&["commit", "-q", "-m", "c"]);
+    assert_eq!(work.standing(noted.clone()).await, stand);
+
+    // With another branch checked out nothing tells of them.
+    work.git(&["checkout", "-q", "-b", "other"]);
+    assert_eq!(work.standing(noted.clone()).await, []);
+    work.git(&["checkout", "-q", "main"]);
+    assert_eq!(work.standing(noted).await, stand);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_of_another_branch_say_nothing_of_the_noted_one() {
+    let common = "    return Ok(());\n";
+    let work = Work::new(&[("a.rs", &format!("fn a() {{}}\n{common}")), ("b.rs", "fn b() {}\n")]);
+    let top = work.top.clone();
+    work.git(&["checkout", "-q", "-b", "topic"]);
+    for path in ["a.rs", "b.rs"] {
+        let record = json!({
+            "checkpointId": path, "kind": "git", "root": top,
+            "files": [{ "path": path, "status": "M", "state": "applied", "patch": format!("@@ -1 +1 @@\n+{common}{}", lines("a", 0..3).replace("    let", "+    let")), "patchEncoding": "utf8" }]
+        });
+        work.records.upsert_turn_change_record("a", record.as_object().unwrap()).await.unwrap();
+        put(&top, path, &format!("{common}{}", lines("a", 0..3)));
+    }
+    let noted = work.noted(&["a"], &[]).await;
+    work.git(&["stash", "-q"]);
+    work.git(&["checkout", "-q", "main"]);
+    put(&top, "b.rs", &format!("fn of_main() {{}}\n{common}"));
+    work.commit();
+    assert_eq!(work.standing(noted.clone()).await, [], "put away");
+    // A commit of another file on it changes nothing of that.
+    work.git(&["checkout", "-q", "topic"]);
+    put(&top, "c.rs", "fn c() {}\n");
+    work.commit();
+    work.git(&["checkout", "-q", "main"]);
+    assert_eq!(work.standing(noted.clone()).await, []);
+
+    work.git(&["checkout", "-q", "topic"]);
+    work.git(&["stash", "pop", "-q"]);
+    work.commit();
+    work.git(&["checkout", "-q", "main"]);
+    #[cfg(windows)]
+    let _shut = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(top.join("a.rs")).unwrap();
+    assert_eq!(work.standing(noted).await, [row("a.rs", 4, 4), row("b.rs", 4, 4)], "what is there now need not be read");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_without_a_commit_is_measured_by_its_files() {
+    let work = Work::new(&[]);
+    let new = work.dir.path().join("new");
+    std::fs::create_dir(&new).unwrap();
+    git_at(&new, 0, &["init", "-q", "-b", "main"]);
+    for path in ["a.rs", "b.rs"] {
+        work.write("a", &new, path, &lines("a", 0..4)).await;
+    }
+    let noted = work.noted(&["a"], &[]).await;
+    std::fs::remove_file(new.join("b.rs")).unwrap();
+    assert_eq!(work.standing(noted).await, [row("a.rs", 4, 4), row("b.rs", 4, 0)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_work_tree_of_its_own_is_looked_at_while_it_is_there() {
+    let work = Work::new(&[]);
+    let linked = work.dir.path().join("linked");
+    work.git(&["worktree", "add", "-q", "-b", "feature", linked.to_str().unwrap()]);
+    work.write("a", &linked, "a.rs", &lines("a", 0..4)).await;
+    let noted = work.noted(&["a"], &[]).await;
+    put(&work.top, "a.rs", &lines("a", 0..1));
+    assert_eq!(work.standing(noted.clone()).await, [row("a.rs", 4, 4)]);
+    work.git(&["worktree", "remove", "--force", linked.to_str().unwrap()]);
+    assert_eq!(work.standing(noted).await, []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_without_git_is_measured_by_its_files() {
+    let work = Work::new(&[]);
+    let plain = work.dir.path().join("plain");
+    for path in ["src/kept.rs", "changed.rs", "deleted.rs", "node_modules/of/a.js", "package-lock.json"] {
+        work.write("worker", &plain, path, &lines("a", 0..4)).await;
+    }
+    let first = work.noted(&["worker"], &[]).await;
+    // Another task, in a folder of it, has the lines it added.
+    let patch = format!("@@ -0,0 +1 @@\n{}", lines("a", 0..6).lines().map(|line| format!("+{line}\n")).collect::<String>());
+    let file = json!({ "path": "kept.rs", "status": "M", "state": "applied", "patch": patch, "patchEncoding": "utf8" });
+    let record = json!({ "checkpointId": "lead", "kind": "tracked", "root": plain.join("src"), "files": [file] });
+    work.records.upsert_turn_change_record("lead", record.as_object().unwrap()).await.unwrap();
+    let noted = [first.clone(), work.noted(&["lead"], &first).await].concat();
+    put(&plain, "src/kept.rs", &lines("a", 0..6));
+    put(&plain, "changed.rs", &lines("a", 0..3));
+    std::fs::remove_file(plain.join("deleted.rs")).unwrap();
+    assert_eq!(work.standing(noted.clone()).await, [row("changed.rs", 4, 3), row("deleted.rs", 4, 0), row("kept.rs", 2, 2), row("src/kept.rs", 4, 4)]);
+    assert_eq!(work.stood(noted.clone(), Some(real_now())).await, [], "nobody kept what it was like");
+    std::fs::remove_dir_all(&plain).unwrap();
+    assert_eq!(work.standing(noted.clone()).await, []);
+    if cfg!(windows) {
+        let far = noted.into_iter().map(|(day, file)| (day, Written { top: r"\\mixdog-nowhere\share".to_owned(), ..file })).collect();
+        assert_eq!(work.standing(far).await, []);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_cannot_be_read_is_not_measured() {
+    let work = Work::new(&[]);
+    let top = work.top.clone();
+    for path in ["read.rs", "shut.rs", "away.rs"] {
+        work.write("a", &top, path, &lines("a", 0..4)).await;
+    }
+    let noted = work.noted(&["a"], &[]).await;
+    // A cloud drive marks so what it keeps elsewhere. Of macOS's own mark no test can be made: only the system sets it.
+    #[cfg(windows)]
+    assert!(Command::new("attrib").arg("+O").arg(top.join("away.rs")).status().unwrap().success());
+    #[cfg(windows)]
+    let _shut = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(top.join("shut.rs")).unwrap();
+    // A link may lead anywhere.
+    #[cfg(unix)]
+    for path in ["shut.rs", "away.rs"] {
+        std::fs::rename(top.join(path), work.dir.path().join(path)).unwrap();
+        std::os::unix::fs::symlink(work.dir.path().join(path), top.join(path)).unwrap();
+    }
+    assert_eq!(work.standing(noted).await, [row("read.rs", 4, 4)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -333,28 +476,31 @@ async fn a_line_is_whose_who_wrote_it_first_and_never_the_persons() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_late_look_sees_what_stood_a_day_after_the_writing() {
-    let work = Work::new(&[]);
+async fn of_the_days_before_it_is_told_what_was_committed_a_day_after_the_writing() {
+    let work = Work::new(&[("changed.rs", "fn of_main() {}\n")]);
     let top = work.top.clone();
-    work.write("worker", &top, "a.rs", &lines("a", 0..4)).await;
-    work.write("worker", &top, "never.rs", &lines("n", 0..4)).await;
+    for path in ["a.rs", "never.rs", "changed.rs", "deleted.rs"] {
+        work.write("worker", &top, path, &lines("a", 0..4)).await;
+    }
     let noted = work.noted(&["worker"], &[]).await;
     let (now, due) = (real_now(), noted[0].1.due());
-    git_at(&top, now, &["add", "a.rs"]);
+    git_at(&top, now, &["add", "a.rs", "deleted.rs"]);
     git_at(&top, now, &["commit", "-q", "-m", "c"]);
     put(&top, "a.rs", &lines("a", 0..3));
-    git_at(&top, now + 20 * HOUR, &["commit", "-q", "-a", "-m", "c"]);
+    std::fs::remove_file(top.join("deleted.rs")).unwrap();
+    git_at(&top, now + 20 * HOUR, &["commit", "-q", "-m", "c", "a.rs", "deleted.rs"]);
     put(&top, "a.rs", "");
     work.commit_at(now + 30 * HOUR);
-    assert_eq!(work.standing(noted.clone()).await, [row("a.rs", 4, 0), row("never.rs", 4, 4)]);
-    assert_eq!(work.stood(noted.clone(), Some(due)).await, [row("a.rs", 4, 3), row("never.rs", 4, 0)]);
+    assert_eq!(work.standing(noted.clone()).await, [row("a.rs", 4, 0), row("changed.rs", 4, 4), row("deleted.rs", 4, 0), row("never.rs", 4, 4)]);
+    // The other two may have stood uncommitted then.
+    assert_eq!(work.stood(noted.clone(), Some(due)).await, [row("a.rs", 4, 3), row("deleted.rs", 4, 0)]);
     // No state is known of before the first commit or without Git's log. Of a branch that was deleted and made again since, that of
     // `HEAD` is, where its lines were.
     assert_eq!(work.stood(noted.clone(), Some(now - 2 * DAY)).await, []);
     git_at(&top, now + 40 * HOUR, &["checkout", "-q", "-b", "other"]);
     git_at(&top, now + 40 * HOUR, &["branch", "-q", "-D", "main"]);
     git_at(&top, now + 40 * HOUR, &["branch", "-q", "main"]);
-    assert_eq!(work.stood(noted.clone(), Some(due)).await, [row("a.rs", 4, 3), row("never.rs", 4, 0)]);
+    assert_eq!(work.stood(noted.clone(), Some(due)).await, [row("a.rs", 4, 3), row("deleted.rs", 4, 0)]);
     std::fs::remove_dir_all(top.join(".git/logs")).unwrap();
     assert_eq!(work.stood(noted, Some(due)).await, []);
 }

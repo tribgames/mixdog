@@ -3,6 +3,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use mixdog_ledger::share::LATE_DAYS;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -38,6 +39,15 @@ impl Page {
             Self::Period(name) => name,
             Self::Day(day) => day,
         }
+    }
+
+    /// Whether its file, or that there is none, stays so for good when it is `at` by the server's clock: the server makes the file of
+    /// a day anew no more once it takes no report for it.
+    pub fn is_settled(&self, at: i64) -> bool {
+        let Self::Day(day) = self else { return false };
+        let day = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok();
+        let today = chrono::DateTime::from_timestamp_millis(at).map(|at| at.date_naive());
+        today.zip(day).is_some_and(|(today, day)| (today - day).num_days() > LATE_DAYS)
     }
 
     fn is_of(&self, figures: &Value) -> bool {

@@ -20,7 +20,10 @@ use super::catalogue::Id;
 pub(super) const UNTOLD: &str = "untold";
 /// The number of the way the figures are measured. It goes up with every change of what one of them means: the server can then
 /// leave out those that were measured wrongly, and the app tells the last days anew.
-pub(super) const MEASURE: u32 = 6;
+pub(super) const MEASURE: u32 = 7;
+/// Since this one a line is kept that stands in the work tree, committed or not. What was looked at before is told no more: which of
+/// its lines stood uncommitted is not known.
+const KEPT_SINCE: u32 = 7;
 /// The server takes no larger report than 32 KB, the revision ([`sent`]) included.
 const MAX_BYTES: usize = 32 * 1024 - 64;
 /// So many languages of a day go by their names, those with the most lines.
@@ -75,7 +78,7 @@ pub struct ModelRow {
     pub task_ms: Option<u64>,
 }
 
-/// The lines an agent wrote whose 24 hours ended on the day of the report, how many of them stood then, and what the tasks that
+/// The lines an agent wrote whose 24 hours ended on the day of the report, how many of them stood as they were looked at after that, and what the tasks that
 /// wrote them took together. A task that wrote in several languages, or lines that are not all counted here, is shared out by its
 /// lines. `usd` is none where one of them ran at a paid speed.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -256,9 +259,10 @@ fn sum(one: Option<f64>, other: Option<f64>) -> Option<f64> {
 
 /// The rows for the lines that were looked at for a day, the largest first.
 pub fn code_rows(standing: &[Standing], tasks: &Tasks) -> Vec<CodeRow> {
+    let standing: Vec<&Standing> = standing.iter().filter(|file| file.measure >= KEPT_SINCE).collect();
     let mut of_task: HashMap<&str, u32> = HashMap::new();
     let mut languages: BTreeMap<Id, u32> = BTreeMap::new();
-    for file in standing {
+    for file in &standing {
         *of_task.entry(&file.turn).or_default() += file.written;
         *languages.entry(catalogue::language(&file.path)).or_default() += file.written;
     }

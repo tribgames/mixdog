@@ -80,9 +80,6 @@ const SETTLED: i64 = 10 * MINUTE;
 const EVERY: i64 = HOUR;
 /// What is due waits this long for a quiet moment. A PC whose tasks never pause has none.
 const PATIENCE: i64 = 10 * MINUTE;
-/// A noted file is looked at as it stands now up to this long after its time: the longest it waits for the hourly round and a quiet
-/// moment. Later, as it stood then.
-const ON_TIME: i64 = EVERY + PATIENCE;
 /// The report of a closed day goes out at a random time this long after the day was summed.
 const SPREAD: i64 = 6 * HOUR;
 /// The first wait after a failure; each further one doubles it, up to 32 times.
@@ -95,6 +92,8 @@ const NOTICED: i64 = 5 * MINUTE;
 const APPEARS: i64 = 2 * MINUTE;
 /// The answer to one window is also that to another which asks within this time after it.
 const JUST: i64 = 2_000;
+/// So many published files are asked for at the same time, as a browser does of one server: a range has up to 90.
+pub(super) const AT_ONCE: usize = 6;
 /// A look at the published file only says that this PC is on while the file held is this new; then it asks for the file, which
 /// names the new models.
 const FRESH: i64 = 6 * HOUR;
@@ -230,7 +229,10 @@ pub struct House {
     id: String,
     /// One talk with the server at a time.
     talking: tokio::sync::Semaphore,
-    fetching: tokio::sync::Semaphore,
+    /// One request for the same published file at a time.
+    fetching: Mutex<BTreeMap<Page, Arc<tokio::sync::Semaphore>>>,
+    /// [`AT_ONCE`]
+    asking: tokio::sync::Semaphore,
     fetched: Mutex<BTreeMap<Page, Fetched>>,
     /// Nothing is due before.
     rest: AtomicI64,
@@ -499,7 +501,8 @@ impl House {
             now,
             id: format!("{:032x}", rand::random::<u128>()),
             talking: tokio::sync::Semaphore::new(1),
-            fetching: tokio::sync::Semaphore::new(1),
+            fetching: Mutex::default(),
+            asking: tokio::sync::Semaphore::new(AT_ONCE),
             fetched: Mutex::default(),
             rest: AtomicI64::new(0),
             open_rest: AtomicI64::new(0),
@@ -1136,18 +1139,17 @@ impl House {
         if self.code.stopped() { Err("a task started".to_owned()) } else { Ok(()) }
     }
 
-    /// Looks at the noted files whose 24 hours are over, each once: what of them stands counts for the day they ended on. Of a file
-    /// whose time was a while ago it is what stood then. What was looked at of a day and a repository is kept before the next.
+    /// Looks at the noted files whose 24 hours are over, each once, however long ago that was: what of them stands now counts for the
+    /// day they ended on. What was looked at of a day and a project is kept before the next.
     async fn look_again(&self, state: &State, now: i64) -> Result<(), Failed> {
         let of = state.clone();
         let mut groups: BTreeMap<(i64, String), Vec<Due>> = BTreeMap::new();
         for due in self.read(false, move |conn| share::due(conn, &of, now)).await? {
-            groups.entry((due.day, due.file.repo.clone())).or_default().push(due);
+            groups.entry((due.day, due.file.project().to_owned())).or_default().push(due);
         }
         for ((day, _), files) in groups {
             let (wanted, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|due| due.wanted);
-            let at = |due: &Due| (now - due.file.due() > ON_TIME).then(|| due.file.due());
-            let standing = self.code.standing(wanted.iter().map(|due| (due.file.clone(), at(due))).collect()).await;
+            let standing = self.code.standing(wanted.iter().map(|due| (due.file.clone(), None)).collect()).await;
             self.whole()?;
             let files = wanted.into_iter().zip(standing).chain(others.into_iter().map(|due| (due, None))).collect();
             let epoch = state.epoch.clone();
@@ -1521,9 +1523,15 @@ impl House {
         }
     }
 
+    fn turn_of(&self, page: &Page) -> Arc<tokio::sync::Semaphore> {
+        let mut fetching = self.fetching.lock().unwrap_or_else(PoisonError::into_inner);
+        fetching.entry(page.clone()).or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1))).clone()
+    }
+
     /// What fails, or finds one still under way, is left to the next look.
     pub(super) async fn look(&self) {
-        if let Ok(_one) = self.fetching.try_acquire() {
+        if let Ok(_one) = self.turn_of(&DEFAULT).try_acquire() {
+            let _slot = self.asking.acquire().await.expect("semaphore is never closed");
             let _ = self.ask_file(&DEFAULT, (self.now)(), true).await;
         }
     }
@@ -1539,7 +1547,7 @@ impl House {
         answered.or(asked.map(|asked| asked.at))
     }
 
-    /// Asks for the file of `page`, under `fetching`, and writes what changed. A `look` leaves it at saying that this PC is on
+    /// Asks for the file of `page`, under `fetching` and `asking`, and writes what changed. A `look` leaves it at saying that this PC is on
     /// while the file held is `FRESH`.
     async fn ask_file(&self, page: &Page, now: i64, look: bool) -> Result<bool, Failed> {
         let (kept, asked) = self.kept(page, !look).await?;
@@ -1566,26 +1574,30 @@ impl House {
             return Ok(false);
         };
         let etag = answer.header("etag").map_or_else(|| asked.etag.clone(), str::to_owned);
+        // The server's clock decides, and only what it says once the day is settled is the last of it.
+        let for_good = answer.date().is_some_and(|at| page.is_settled(at));
         let (file, refused) = match answer.status {
             200 => {
                 let file = String::from_utf8(answer.body).ok().filter(|file| published::open(file, &self.keys, page).is_some());
                 let refused = file.is_none();
                 (file, refused)
             }
-            // Not changed, or none made yet.
-            304 | 404 => (None, asked.refused),
+            304 => (None, asked.refused),
+            // None made yet, or none ever.
+            404 => (None, asked.refused && !for_good),
             _ => {
                 self.away.store(true, Ordering::Relaxed);
                 return Ok(false);
             }
         };
+        let settled = (for_good && !refused).then_some(answer.status != 404);
         self.reached(!look, now).await?;
         // Then nobody said that the file held is the newest.
         let unsaid = minimal && file.is_none();
-        if file.is_some() || etag != asked.etag || refused != asked.refused {
+        if file.is_some() || etag != asked.etag || refused != asked.refused || settled != asked.settled {
             let at = if refused || unsaid { asked.at } else { now };
-            let (page, oldest) = (page.clone(), day_text(now.div_euclid(DAY_MS) - LATE_DAYS));
-            self.write(move |conn| share::keep(conn, page.name(), file.as_deref(), &Asked { at, etag, refused }, &oldest)).await?;
+            let page = page.clone();
+            self.write(move |conn| share::keep(conn, page.name(), file.as_deref(), &Asked { at, etag, refused, settled })).await?;
         }
         if refused {
             return Ok(false);
@@ -1601,26 +1613,40 @@ impl House {
     async fn newest(&self, page: &Page) -> Result<bool, Failed> {
         let fetched = || self.fetched.lock().unwrap_or_else(PoisonError::into_inner).get(page).copied().unwrap_or_default();
         let before = fetched().count;
-        let _one = self.fetching.acquire().await.expect("semaphore is never closed");
-        let (last, now) = (fetched(), (self.now)());
-        if last.count != before || (last.reached && (0..JUST).contains(&(now - last.ended))) {
+        let turn = self.turn_of(page);
+        let _one = turn.acquire().await.expect("semaphore is never closed");
+        let last = fetched();
+        if last.count != before || (last.reached && (0..JUST).contains(&((self.now)() - last.ended))) {
             return Ok(last.reached);
         }
-        let reached = self.ask_file(page, now, false).await?;
+        let _slot = self.asking.acquire().await.expect("semaphore is never closed");
+        let reached = self.ask_file(page, (self.now)(), false).await?;
         let this = Fetched { count: last.count + 1, ended: (self.now)(), reached };
         self.fetched.lock().unwrap_or_else(PoisonError::into_inner).insert(page.clone(), this);
         Ok(reached)
     }
 
-    /// The newest figures of `page`, or those `held` without asking the server.
+    /// The figures of `page` this PC has, and whether they, or that there are none, stay so for good.
+    async fn here(&self, page: &Page) -> Result<(Figures, bool), Failed> {
+        let (kept, asked) = self.kept(page, true).await?;
+        let figures = kept.and_then(|file| published::open(&file, &self.keys, page));
+        let checked_at = self.answered_at(page, asked.as_ref()).filter(|_| figures.is_some());
+        let settled = asked.and_then(|asked| asked.settled).is_some_and(|has_file| has_file == figures.is_some());
+        Ok((Figures { checked_at, figures, unreachable: false }, settled))
+    }
+
+    /// The newest figures of `page`, or those `held` without asking the server. It is not asked for a day that is settled here.
     pub async fn figures(&self, page: &Page, held: bool) -> Result<Figures, Failed> {
         if !self.offered() {
             return Ok(Figures::default());
         }
-        let unreachable = !held && !self.newest(page).await?;
-        let (kept, asked) = self.kept(page, true).await?;
-        let figures = kept.and_then(|file| published::open(&file, &self.keys, page));
-        let checked_at = self.answered_at(page, asked.as_ref()).filter(|_| figures.is_some());
-        Ok(Figures { checked_at, figures, unreachable })
+        if held || matches!(page, Page::Day(_)) {
+            let (figures, settled) = self.here(page).await?;
+            if held || settled {
+                return Ok(figures);
+            }
+        }
+        let unreachable = !self.newest(page).await?;
+        Ok(Figures { unreachable, ..self.here(page).await?.0 })
     }
 }

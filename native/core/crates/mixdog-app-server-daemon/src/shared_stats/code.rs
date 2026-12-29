@@ -1,10 +1,10 @@
 //! The code agents wrote and what still stands of it a day later. What was written is read from the change records of the
 //! turns (`mixdog-core-review`), which hold the patches of the agents' own file tools and nothing a shell command or the person
-//! changed; what stands, from the blobs of those files at the committed state, as it is or as Git's logs of its refs tell it was. Of a
-//! line only a short hash is kept.
+//! changed; what stands, from those files alone, in the work tree and at the commits their lines went into. For the days before the
+//! person took part, of which a file of now says nothing, it is the committed state as Git's logs of its refs tell it was. Of a line
+//! only a short hash is kept.
 //!
-//! All of it runs in the background, at a quiet moment where one comes in time. A project's files are never read, and a repository
-//! on a network drive is left alone.
+//! All of it runs in the background, at a quiet moment where one comes in time. What is on a network drive is left alone.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -38,6 +38,8 @@ use sha2::Digest;
 use sha2::Sha256;
 use tokio_util::sync::CancellationToken;
 
+use super::report::MEASURE;
+
 /// Shorter lines (a lone brace) stand everywhere and say nothing.
 const MIN_CHARS: usize = 4;
 type Line = [u8; 6];
@@ -46,7 +48,8 @@ const FILE_LINES: usize = 5000;
 /// What is noted of one day at the most, less than a megabyte. The server takes no more of a row either.
 const DAY_LINES: usize = 100_000;
 /// The blobs read of one repository for the files of one day that are looked at together; one with more is not measured. Branches
-/// that are gone have what the others leave of it, and one that does not fit is not measured alone.
+/// that are gone have what the others leave of it, and one that does not fit is not measured alone. As much is read of the files of
+/// its work trees, and one that does not fit is not measured.
 const MAX_BLOBS: u64 = 64 * 1024 * 1024;
 
 /// Names the default branch of the repository a clone was made of.
@@ -104,7 +107,8 @@ impl Change {
     }
 }
 
-/// Where a work tree is of, and what was checked out in it.
+/// Where a work tree is of, and what was checked out in it; a project without Git has its folder alone.
+#[derive(Default)]
 struct Checkout {
     top: PathBuf,
     common: String,
@@ -116,11 +120,70 @@ struct Checkout {
     submodules: bool,
 }
 
-/// A noted file that is looked at, as of a time or now.
+/// A noted file that is looked at now, or as it was committed at a time.
 struct Looked {
     number: usize,
     file: Written,
     at: Option<i64>,
+}
+
+impl Looked {
+    /// The top of its work tree. An earlier version did not note it: there it is that of the repository itself.
+    fn top(&self) -> Option<PathBuf> {
+        if !self.file.top.is_empty() {
+            return Some(PathBuf::from(&self.file.top));
+        }
+        Path::new(&self.file.repo).parent().filter(|top| Path::new(&self.file.repo) == top.join(".git")).map(Path::to_path_buf)
+    }
+
+    fn tree(&self) -> Option<Tree> {
+        let Written { repo, branch, base, .. } = &self.file;
+        let base = if branch.is_empty() { base.clone() } else { String::new() };
+        Some(Tree { top: self.top()?, repo: repo.clone(), branch: branch.clone(), base })
+    }
+}
+
+/// A work tree with what was checked out as a file was noted: the branch, or without one the commit. With another checked out, the
+/// files there are that one's.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Tree {
+    top: PathBuf,
+    repo: String,
+    branch: String,
+    base: String,
+}
+
+impl Tree {
+    #[allow(clippy::disallowed_methods, reason = "one folder, in a job of the maintenance lane")]
+    fn stands(&self) -> bool {
+        let same = |now: Checkout| now.common == self.repo && now.branch == self.branch && (!now.branch.is_empty() || now.base == self.base);
+        on_this_pc(&self.top) && self.top.is_dir() && (self.repo.is_empty() || checkout(&self.top, false).is_some_and(same))
+    }
+}
+
+/// What the commits say of a file; nothing where none was made since, or nobody knows where its branch went.
+enum Committed {
+    /// It is not there under its name, and nobody can tell where it went.
+    Lost,
+    /// Its lines that are there, and its path; `says` that it lacks the others, as a commit had the file since it was noted.
+    Holds { lines: HashSet<Line>, path: String, says: bool },
+}
+
+/// Where a file went that a state lacks.
+enum Went {
+    /// The way to the state is not known any more.
+    Unknown,
+    /// No commit took it away.
+    Nowhere,
+    /// Its path there, which is its own where it was deleted.
+    To(String),
+}
+
+enum OnDisk {
+    Gone,
+    /// It cannot be read, or not without a network, or is too large.
+    Unread,
+    Lines(HashSet<Line>),
 }
 
 /// What is known of `HEAD` and of branches by their names.
@@ -146,6 +209,8 @@ struct Ways {
 struct Placed {
     number: usize,
     file: Written,
+    /// Its base is from before the task: nothing the task wrote is in it.
+    before: bool,
     places: Vec<Place>,
 }
 
@@ -276,7 +341,11 @@ fn on_this_pc(path: &Path) -> bool {
 
 #[allow(clippy::disallowed_methods, reason = "small files, in a job of the maintenance lane")]
 fn checkout(root: &Path, past: bool) -> Option<Checkout> {
-    let identity = repo::discover(root).ok()?;
+    let Ok(identity) = repo::discover(root) else {
+        // A repository that cannot be opened is no project without one.
+        let plain = root.is_dir() && !root.ancestors().any(|folder| folder.join(".git").exists());
+        return plain.then(|| Checkout { top: root.to_owned(), ..Checkout::default() });
+    };
     let head = std::fs::read_to_string(identity.git_dir.join("HEAD")).ok()?;
     let log = if past { std::fs::read(identity.git_dir.join("logs/HEAD")).unwrap_or_default() } else { Vec::new() };
     Some(Checkout {
@@ -290,11 +359,63 @@ fn checkout(root: &Path, past: bool) -> Option<Checkout> {
     })
 }
 
+/// Whether reading it asks no network for its contents, as a file does that a cloud drive keeps elsewhere.
+fn is_held_here(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_OFFLINE;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_RECALL_ON_OPEN;
+        meta.file_attributes() & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) == 0
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // `sys/stat.h`: its contents are not on the disk.
+        const SF_DATALESS: u32 = 0x4000_0000;
+        std::os::macos::fs::MetadataExt::st_flags(meta) & SF_DATALESS == 0
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = meta;
+        true
+    }
+}
+
+/// The lines of a file below `top`, no larger than what is `left` to read. A link is not followed: it may lead to another drive.
+#[allow(clippy::disallowed_methods, reason = "noted files, in a job of the maintenance lane")]
+fn on_disk(top: &Path, path: &str, left: &mut u64) -> OnDisk {
+    let failed = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => OnDisk::Gone,
+        _ => OnDisk::Unread,
+    };
+    let (mut at, mut size) = (top.to_path_buf(), None);
+    for name in path.split('/') {
+        at.push(name);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() || !is_held_here(&meta) => return OnDisk::Unread,
+            Ok(meta) => size = meta.is_file().then_some(meta.len()),
+            Err(error) => return failed(error),
+        }
+    }
+    let Some(size) = size else { return OnDisk::Gone };
+    let Some(rest) = left.checked_sub(size) else { return OnDisk::Unread };
+    *left = rest;
+    std::fs::read(&at).map_or_else(failed, |text| OnDisk::Lines(String::from_utf8_lossy(&text).lines().filter_map(hash).collect()))
+}
+
 /// The path of a record below the top of its work tree.
 fn below(top: &Path, root: &Path, path: &str) -> Option<String> {
     let path = lexical(&root.join(path));
     let below = path.strip_prefix(lexical(top)).ok()?.to_str()?.replace('\\', "/");
     (!below.is_empty() && !below.contains('\n')).then_some(below)
+}
+
+/// Tells a file from all others, in whichever work tree of its repository it is.
+fn place_of(repo: &str, top: &Path, path: String) -> (String, String) {
+    // Without Git one project may be a folder of another.
+    let path = if repo.is_empty() { top.join(path).to_string_lossy().replace('\\', "/") } else { path };
+    (repo.to_owned(), path)
 }
 
 /// The new lines of `changes`, each with its day and the folder its project is found by, those `known` to be somebody's left out.
@@ -305,7 +426,7 @@ fn fresh(changes: Vec<(i64, PathBuf, Change)>, known: Vec<(i64, Written)>, trees
         mixdog_rt::job_progress();
         let lines = unpacked(&file.lines);
         *a_day.entry(day).or_default() += lines.len();
-        somebodys.entry((file.repo, file.path)).or_default().extend(lines);
+        somebodys.entry(place_of(&file.repo, Path::new(&file.top), file.path)).or_default().extend(lines);
     }
     let mut files = Vec::new();
     for (day, project, change) in changes {
@@ -318,8 +439,8 @@ fn fresh(changes: Vec<(i64, PathBuf, Change)>, known: Vec<(i64, Written)>, trees
             None => Some(tree.top.as_path()),
         };
         let Some(top) = top else { continue };
-        let stood = if past { tree.stood(last) } else { Some((tree.branch.clone(), tree.base.clone())) };
-        let Some((branch, base)) = stood else { continue };
+        let stood = if past && !tree.common.is_empty() { tree.stood(last) } else { Some((tree.branch.clone(), tree.base.clone())) };
+        let (Some((branch, base)), Some(work_tree)) = (stood, tree.top.to_str()) else { continue };
         for file in record.get("files").and_then(Value::as_array).into_iter().flatten() {
             mixdog_rt::job_progress();
             let text = |key: &str| file.get(key).and_then(Value::as_str).unwrap_or_default();
@@ -331,15 +452,15 @@ fn fresh(changes: Vec<(i64, PathBuf, Change)>, known: Vec<(i64, Written)>, trees
             if lines.len() > FILE_LINES {
                 continue;
             }
-            let theirs = somebodys.entry((tree.common.clone(), path.clone())).or_default();
+            let theirs = somebodys.entry(place_of(&tree.common, &tree.top, path.clone())).or_default();
             lines.retain(|line| theirs.insert(*line));
             let count = a_day.entry(day).or_default();
             if lines.is_empty() || *count + lines.len() > DAY_LINES {
                 continue;
             }
             *count += lines.len();
-            let (repo, branch, base) = (tree.common.clone(), branch.clone(), base.clone());
-            files.push((project.clone(), day, Written { turn: turn.clone(), at: since, last, of: 0, repo, branch, base, path, lines: packed(&lines) }));
+            let (turn, repo, branch, base, top) = (turn.clone(), tree.common.clone(), branch.clone(), base.clone(), work_tree.to_owned());
+            files.push((project.clone(), day, Written { turn, at: since, last, of: 0, repo, branch, base, top, path, lines: packed(&lines) }));
         }
     }
     files
@@ -468,11 +589,11 @@ impl Code {
         Some(files)
     }
 
-    /// Leaves out what Git is told to ignore, and what the project itself marks as generated.
+    /// Leaves out what Git is told to ignore, and what the project itself marks as generated. Without Git nothing tells.
     async fn without_ignored(&self, mut files: Vec<(PathBuf, i64, Written)>, trees: &HashMap<PathBuf, Option<Checkout>>) -> Vec<(i64, Written)> {
         for (project, tree) in trees {
             let paths: HashSet<&str> = files.iter().filter(|(of, ..)| of == project).map(|(.., file)| file.path.as_str()).collect();
-            let Some(tree) = tree.as_ref().filter(|_| !paths.is_empty()) else { continue };
+            let Some(tree) = tree.as_ref().filter(|tree| !paths.is_empty() && !tree.common.is_empty()) else { continue };
             let input = paths.into_iter().flat_map(|path| [path, "\0"]).collect::<String>().into_bytes();
             let marked = self.git(&tree.top, &["check-attr", "-z", "--stdin", "linguist-generated"], Some(input.clone())).await;
             // A file that Git has is not ignored, but of a large project the list of these takes long to read. Without it no file is
@@ -495,19 +616,92 @@ impl Code {
         files.into_iter().map(|(_, day, file)| (day, file)).collect()
     }
 
-    /// What stands of each of `files`, now or, where a time is given, what stood by then; none of one that cannot be measured.
+    /// What stands of each of `files` now, in its work tree or where its branch is or went; where a time is given, what was
+    /// committed there by then. None of one that cannot be measured.
     pub async fn standing(&self, files: Vec<(Written, Option<i64>)>) -> Vec<Option<Standing>> {
         let mut standing: Vec<Option<Standing>> = files.iter().map(|_| None).collect();
-        let mut repos: BTreeMap<String, Vec<Looked>> = BTreeMap::new();
+        let mut projects: BTreeMap<String, Vec<Looked>> = BTreeMap::new();
         for (number, (file, at)) in files.into_iter().enumerate() {
-            repos.entry(file.repo.clone()).or_default().push(Looked { number, file, at });
+            projects.entry(file.project().to_owned()).or_default().push(Looked { number, file, at });
         }
-        for (repo, files) in repos {
-            for (number, stood) in self.standing_in(Path::new(&repo), files).await.unwrap_or_default() {
+        for files in projects.into_values() {
+            for (number, stood) in self.standing_in(&files).await.unwrap_or_default() {
                 standing[number] = Some(stood);
             }
         }
         standing
+    }
+
+    async fn standing_in(&self, files: &[Looked]) -> Option<Vec<(usize, Standing)>> {
+        let repo = &files.first()?.file.repo;
+        let committed = if repo.is_empty() { HashMap::new() } else { self.committed(Path::new(repo), files).await? };
+        // Its own path, and the one it was moved to.
+        let paths = |looked: &Looked| {
+            let moved = match committed.get(&looked.number) {
+                Some(Committed::Holds { path, .. }) if *path != looked.file.path => Some(path.clone()),
+                _ => None,
+            };
+            std::iter::once(looked.file.path.clone()).chain(moved)
+        };
+        let mut asked: BTreeMap<Tree, BTreeSet<String>> = BTreeMap::new();
+        for looked in files.iter().filter(|looked| looked.at.is_none()) {
+            if let Some(tree) = looked.tree() {
+                asked.entry(tree).or_default().extend(paths(looked));
+            }
+        }
+        let trees = self.trees(asked).await?;
+        let stands = |looked: &Looked| {
+            let Looked { number, file, at } = looked;
+            let committed = committed.get(number);
+            let (mut there, mut known) = match committed {
+                Some(Committed::Holds { lines, says, .. }) => (lines.clone(), *says),
+                _ => (HashSet::new(), false),
+            };
+            if at.is_none()
+                && let Some(files) = looked.tree().and_then(|tree| trees.get(&tree))
+            {
+                for path in paths(looked) {
+                    match files.get(&path)? {
+                        OnDisk::Unread => return None,
+                        OnDisk::Gone => known |= !matches!(committed, Some(Committed::Lost)),
+                        OnDisk::Lines(lines) => {
+                            known = true;
+                            there.extend(lines);
+                        }
+                    }
+                }
+            }
+            let lines = unpacked(&file.lines);
+            let (written, kept) = (lines.len() as u32, lines.iter().filter(|line| there.contains(*line)).count() as u32);
+            let standing = Standing { turn: file.turn.clone(), path: file.path.clone(), written, kept, of: file.of, measure: MEASURE };
+            known.then_some((*number, standing))
+        };
+        Some(files.iter().filter_map(stands).collect())
+    }
+
+    /// The work trees that still stand so, each with the files at the paths that are `asked` for.
+    async fn trees(&self, asked: BTreeMap<Tree, BTreeSet<String>>) -> Option<HashMap<Tree, HashMap<String, OnDisk>>> {
+        if asked.is_empty() {
+            return Some(HashMap::new());
+        }
+        let (stop, mut left) = (self.stop(), self.max_blobs);
+        let read = move || {
+            let mut trees = HashMap::new();
+            for (tree, paths) in asked.into_iter().filter(|(tree, _)| tree.stands()) {
+                let mut files = HashMap::new();
+                for path in paths {
+                    if stop.is_cancelled() {
+                        return None;
+                    }
+                    mixdog_rt::job_progress();
+                    let file = on_disk(&tree.top, &path, &mut left);
+                    files.insert(path, file);
+                }
+                trees.insert(tree, files);
+            }
+            Some(trees)
+        };
+        self.on_lane(read).await?
     }
 
     /// The commits `HEAD`, the default branch of `origin` and the `branches` are at.
@@ -536,7 +730,8 @@ impl Code {
         self.on_lane(read).await
     }
 
-    async fn standing_in(&self, repo: &Path, files: Vec<Looked>) -> Option<Vec<(usize, Standing)>> {
+    /// What the commits of `repo` say of the `files`, by their numbers.
+    async fn committed(&self, repo: &Path, files: &[Looked]) -> Option<HashMap<usize, Committed>> {
         if !on_this_pc(repo) {
             return None;
         }
@@ -552,8 +747,12 @@ impl Code {
             let into = [refs.head.as_ref(), origin].into_iter().filter_map(commit).collect();
             Ways { into, has_branch: branch.is_some(), tip: branch.unwrap_or_else(|| file.base.clone()) }
         };
-        let files: Vec<_> = files.into_iter().map(|looked| (ways(&looked), looked)).collect();
-        let commits: HashSet<&String> = files.iter().map(|(ways, _)| &ways.tip).filter(|tip| !tip.is_empty()).collect();
+        let files: Vec<_> = files.iter().map(|looked| (ways(looked), looked)).collect();
+        let commits: HashSet<&String> = files.iter().flat_map(|(ways, looked)| [&ways.tip, &looked.file.base]).filter(|commit| !commit.is_empty()).collect();
+        if commits.is_empty() {
+            // Git takes `HEAD` where it is asked for none, and fails without a first commit.
+            return Some(HashMap::new());
+        }
         let asked = commits.iter().map(|commit| format!("{commit}\n")).collect::<String>().into_bytes();
         let times = self.git(repo, &["log", "--no-walk", "--ignore-missing", "--format=%H %ct", "--stdin"], Some(asked)).await?;
         let times = String::from_utf8_lossy(&times).into_owned();
@@ -561,7 +760,7 @@ impl Code {
         let mut forks: HashMap<(String, String), Option<String>> = HashMap::new();
         let mut placed = Vec::new();
         for (Ways { into, has_branch, tip }, Looked { number, file, .. }) in files {
-            // With no commit on it since, nobody has said yet whether the lines stay.
+            // With no commit on it since, it says nothing of the lines.
             let committed = times.get(tip.as_str()).is_some_and(|committed| *committed >= file.at / 1000);
             let gone = !has_branch && !file.branch.is_empty();
             let mut places = Vec::new();
@@ -588,10 +787,11 @@ impl Code {
                 places.push(Place { state: tip, fork: None });
             }
             if !places.is_empty() {
-                placed.push(Placed { number, file, places });
+                let before = times.get(file.base.as_str()).is_none_or(|committed| *committed < file.at / 1000);
+                placed.push(Placed { number: *number, file: file.clone(), before, places });
             }
         }
-        self.standing_at(repo, &placed).await
+        self.held(repo, &placed).await
     }
 
     async fn merge_base(&self, repo: &Path, one: &str, other: &str) -> Option<String> {
@@ -599,14 +799,15 @@ impl Code {
         Some(String::from_utf8_lossy(&common).trim().to_owned()).filter(|common| !common.is_empty())
     }
 
-    /// What stood of each file at the first of its places that has it. A branch that is gone arrived in a state that has more of the
+    /// What the first of its places that has it holds of each file. A branch that is gone arrived in a state that has more of the
     /// lines of one of its files than their fork has, whichever way it was merged. What several of them have in common is read once.
-    async fn standing_at(&self, repo: &Path, placed: &[Placed]) -> Option<Vec<(usize, Standing)>> {
+    async fn held(&self, repo: &Path, placed: &[Placed]) -> Option<HashMap<usize, Committed>> {
         let places = || placed.iter().flat_map(|of| of.places.iter().map(move |place| (&of.file, place)));
         let mut asked = HashSet::new();
         for (file, place) in places() {
             asked.extend([Some(&place.state), place.fork.as_ref()].into_iter().flatten().map(|state| (state.clone(), file.path.clone())));
         }
+        asked.extend(placed.iter().filter(|of| !of.file.base.is_empty()).map(|of| (of.file.base.clone(), of.file.path.clone())));
         let mut blobs = self.blobs(repo, asked).await?;
         let mut missing: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
         for (file, place) in places() {
@@ -614,19 +815,22 @@ impl Code {
                 missing.entry((&file.base, &place.state)).or_default().insert(&file.path);
             }
         }
-        // Where each of them is now; none when that is not known.
-        let mut moved: HashMap<(&str, &str, &str), Option<String>> = HashMap::new();
+        let mut moved: HashMap<(&str, &str, &str), Went> = HashMap::new();
         for ((base, state), paths) in missing {
             let mut now = self.moved(repo, base, state, &paths).await;
-            moved.extend(paths.into_iter().map(|path| ((base, state, path), now.as_mut().and_then(|now| now.remove(path)))));
+            let mut went = |path: &str| now.as_mut().map_or(Went::Unknown, |now| now.remove(path).map_or(Went::Nowhere, Went::To));
+            moved.extend(paths.into_iter().map(|path| ((base, state, path), went(path))));
         }
-        let there = moved.iter().filter_map(|((_, state, old), path)| Some(((*state).to_owned(), path.clone().filter(|path| path != old)?))).collect();
-        blobs.extend(self.blobs(repo, there).await?);
+        let there = moved.iter().filter_map(|((_, state, old), went)| match went {
+            Went::To(path) if path != old => Some(((*state).to_owned(), path.clone())),
+            _ => None,
+        });
+        blobs.extend(self.blobs(repo, there.collect()).await?);
 
         let blob = |state: &str, path: &str| blobs.get(&(state.to_owned(), path.to_owned()));
         let at_state = |file: &Written, place: &Place| match moved.get(&(file.base.as_str(), place.state.as_str(), file.path.as_str())) {
-            Some(moved) => blob(&place.state, moved.as_ref()?),
-            None => blob(&place.state, &file.path),
+            Some(Went::To(path)) => blob(&place.state, path),
+            _ => blob(&place.state, &file.path),
         };
         let at_fork = |file: &Written, place: &Place| blob(place.fork.as_ref()?, &file.path);
         let changed = |(file, place): &(&Written, &Place)| at_state(file, place).is_some_and(|there| at_fork(file, place) != Some(there));
@@ -651,26 +855,37 @@ impl Code {
             fits
         });
         let lines = self.lines(repo, read).await?;
-        let kept = |file: &Written, blob: Option<&(String, u64)>| {
+        let kept = |file: &Written, blob: Option<&(String, u64)>| -> HashSet<Line> {
             let there = blob.and_then(|(blob, _)| lines.get(blob));
-            there.map_or(0, |there| unpacked(&file.lines).iter().filter(|line| there.contains(*line)).count())
+            there.map_or_else(HashSet::new, |there| unpacked(&file.lines).into_iter().filter(|line| there.contains(line)).collect())
         };
-        let more = |of: &(&Written, &Place)| changed(of) && kept(of.0, at_state(of.0, of.1)) > kept(of.0, at_fork(of.0, of.1));
+        let more = |of: &(&Written, &Place)| changed(of) && kept(of.0, at_state(of.0, of.1)).len() > kept(of.0, at_fork(of.0, of.1)).len();
         let arrived: HashSet<(&str, &str)> = gone.iter().filter(|(_, files)| files.iter().any(more)).map(|(way, _)| *way).collect();
-        let standing = placed.iter().filter_map(|Placed { number, file, places }| {
+        let held = placed.iter().filter_map(|Placed { number, file, before, places }| {
             let has_it = |place: &&Place| place.fork.is_none() || arrived.contains(&(file.branch.as_str(), place.state.as_str()));
             let place = places.iter().find(has_it)?;
-            if moved.get(&(file.base.as_str(), place.state.as_str(), file.path.as_str())).is_some_and(Option::is_none) {
-                return None;
+            let went = moved.get(&(file.base.as_str(), place.state.as_str(), file.path.as_str()));
+            let path = match went {
+                Some(Went::Unknown) => return Some((*number, Committed::Lost)),
+                Some(Went::To(path)) => path.clone(),
+                _ => file.path.clone(),
+            };
+            let there = at_state(file, place);
+            let mut lines = kept(file, there);
+            // As it was when it was noted, whatever its name, or never there: they may stand uncommitted. A line of theirs that it had
+            // before the task is another's.
+            let same = if there.is_some() { there == blob(&file.base, &file.path) } else { !matches!(went, Some(Went::To(_))) };
+            let says = !same || !(*before || lines.is_empty());
+            if !says {
+                lines.clear();
             }
-            let (written, kept) = (unpacked(&file.lines).len() as u32, kept(file, at_state(file, place)) as u32);
-            Some((*number, Standing { turn: file.turn.clone(), path: file.path.clone(), written, kept, of: file.of }))
+            Some((*number, Committed::Holds { lines, path, says }))
         });
-        Some(standing.collect())
+        Some(held.collect())
     }
 
-    /// Where the `paths` a state lacks went by the renames since `base`, each that was not renamed as it is; `None` when the way
-    /// between them is not known any more. Renames are looked for in the commits alone that took one of them away.
+    /// Where those of the `paths` a state lacks went that a commit since `base` took away, each that was not renamed as it is; `None`
+    /// when the way between them is not known any more. Renames are looked for in the commits alone that took one of them away.
     async fn moved(&self, repo: &Path, base: &str, state: &str, paths: &BTreeSet<&str>) -> Option<HashMap<String, String>> {
         let since = if base.is_empty() { String::new() } else { format!("^{base}\n") };
         let mut names: BTreeSet<String> = paths.iter().map(|path| (*path).to_owned()).collect();
@@ -681,21 +896,25 @@ impl Code {
             let took = ["log", "--stdin", "--full-history", "--reverse", "--no-renames", "--diff-filter=D", "--format=%H"];
             let took = self.git(repo, &took, Some(asked)).await?;
             if took.is_empty() {
-                return Some(now);
+                return Some(HashMap::new());
             }
-            let renames = ["diff-tree", "--stdin", "-r", "-M", "-z", "--diff-filter=R", "--name-status", "--no-commit-id"];
-            let renames = self.git(repo, &renames, Some(took)).await?;
-            let renames = String::from_utf8_lossy(&renames).into_owned();
-            let mut fields = renames.split('\0');
-            let known = names.len();
-            while let (Some(_), Some(old), Some(new)) = (fields.next(), fields.next(), fields.next()) {
-                for path in now.values_mut().filter(|path| *path == old) {
-                    new.clone_into(path);
+            let taken = ["diff-tree", "--stdin", "-r", "-M", "-z", "--diff-filter=RD", "--name-status", "--no-commit-id"];
+            let taken = self.git(repo, &taken, Some(took)).await?;
+            let taken = String::from_utf8_lossy(&taken).into_owned();
+            // `R<how alike>`, the old name and the new one, or `D` and the name.
+            let mut fields = taken.split('\0');
+            let (known, mut went) = (names.len(), HashSet::new());
+            while let (Some(how), Some(old)) = (fields.next(), fields.next()) {
+                let Some(new) = (if how.starts_with('R') { fields.next() } else { Some(old) }) else { break };
+                for (path, now) in now.iter_mut().filter(|(_, now)| *now == old) {
+                    new.clone_into(now);
                     names.insert(new.to_owned());
+                    went.insert(path.clone());
                 }
             }
             // A name that is new may have been taken away as well.
             if names.len() == known {
+                now.retain(|path, _| went.contains(path));
                 return Some(now);
             }
         }

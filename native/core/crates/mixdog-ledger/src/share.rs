@@ -34,6 +34,10 @@ pub const DAY_MS: i64 = 86_400_000;
 pub const LATE_DAYS: i64 = 30;
 /// What was counted of a day stays for so many days.
 pub const EXACT_DAYS: i64 = 7;
+/// The published files of so many days are held: twice the longest range the pages can show.
+const MOST_DAYS: usize = 180;
+/// What they may take together. One is some 50 KB.
+const MOST_BYTES: i64 = 16 * 1024 * 1024;
 /// A lease nobody renewed for this long is free: its holder ended without giving it back.
 const LEASE_MS: i64 = 120_000;
 
@@ -386,11 +390,14 @@ pub struct Written {
     pub last: i64,
     /// How many lines the task wrote in all.
     pub of: u32,
-    /// The repository's common Git folder, and the branch and commit that were checked out.
+    /// The repository's common Git folder, and the branch and commit that were checked out; empty in a project without Git.
     pub repo: String,
     pub branch: String,
     pub base: String,
-    /// Below the top of the work tree.
+    /// The top of the work tree, or the project's folder without Git; empty where an earlier version noted the file.
+    #[serde(default)]
+    pub top: String,
+    /// Below `top`.
     pub path: String,
     /// A short hash of each line, no text of it.
     pub lines: String,
@@ -400,6 +407,11 @@ impl Written {
     /// When it is looked at again.
     pub fn due(&self) -> i64 {
         self.last + KEPT_DAYS * DAY_MS
+    }
+
+    /// The files of one are looked at together.
+    pub fn project(&self) -> &str {
+        if self.repo.is_empty() { &self.top } else { &self.repo }
     }
 }
 
@@ -430,6 +442,9 @@ pub struct Standing {
     /// [`Written::of`]
     #[serde(default)]
     pub of: u32,
+    /// The number of the way of measuring it was looked at by; 0 where an earlier version did.
+    #[serde(default)]
+    pub measure: u32,
 }
 
 /// What still stood of the code that was looked at for the reports of a day, and what its tasks took.
@@ -494,6 +509,9 @@ pub struct Asked {
     /// The `etag` is of a file that was not taken: its signature is wrong.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refused: bool,
+    /// Whether there is a file, once that stays so for good and the one held is the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<bool>,
 }
 
 fn get<T: for<'de> Deserialize<'de>>(conn: &Connection, key: &str) -> Result<Option<T>> {
@@ -1022,18 +1040,46 @@ pub fn kept(conn: &Connection, name: &str) -> Result<(Option<String>, Option<Ask
     Ok((get(conn, &format!("{PUBLISHED}{name}"))?, get(conn, &format!("{ASKED}{name}"))?))
 }
 
-/// The server answered for the file called `name`, with `file` where it is another than the one kept. Files of days before
-/// `oldest` (`YYYY-MM-DD`) go.
-pub fn keep(conn: &mut Connection, name: &str, file: Option<&str>, asked: &Asked, oldest: &str) -> Result<()> {
+/// The server answered for the file called `name`, with `file` where it is another than the one kept. Of the files of days
+/// [`MOST_DAYS`] and [`MOST_BYTES`] stay, those answered for last.
+pub fn keep(conn: &mut Connection, name: &str, file: Option<&str>, asked: &Asked) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    put(&tx, &format!("{ASKED}{name}"), asked)?;
+    if asked.settled == Some(false) {
+        delete(&tx, &format!("{PUBLISHED}{name}"))?;
+    }
     if let Some(file) = file {
         put(&tx, &format!("{PUBLISHED}{name}"), &file)?;
-    }
-    put(&tx, &format!("{ASKED}{name}"), asked)?;
-    for prefix in [PUBLISHED, ASKED] {
-        delete_range(&tx, &format!("{prefix}2"), &format!("{prefix}{oldest}"))?;
+        bound_days(&tx, name)?;
     }
     Ok(tx.commit()?)
+}
+
+/// The file called `newest` stays in any case. A day that has none for good takes no file's place.
+fn bound_days(conn: &Connection, newest: &str) -> Result<()> {
+    let days: Vec<(Asked, String, i64)> = conn
+        .prepare_cached(
+            "SELECT substr(a.key,length(?1)+1), a.value, coalesce(octet_length(p.value),0) FROM metadata a
+             LEFT JOIN metadata p ON p.key=?2||substr(a.key,length(?1)+1) WHERE a.key>=?1||'2' AND a.key<?1||'3'",
+        )?
+        .query_map([ASKED, PUBLISHED], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?)))?
+        .map(|row| {
+            let (name, asked, size) = row?;
+            Ok((serde_json::from_str(&asked).unwrap_or_default(), name, size))
+        })
+        .collect::<Result<_>>()?;
+    let files = days.into_iter().filter(|(asked, ..)| asked.settled != Some(false));
+    let mut days: Vec<_> = files.map(|(asked, name, size)| (if name == newest { i64::MAX } else { asked.at }, name, size)).collect();
+    days.sort_unstable_by(|a, b| b.cmp(a));
+    let mut bytes = 0;
+    for (n, (_, name, size)) in days.iter().enumerate() {
+        bytes += size;
+        if n > 0 && (n >= MOST_DAYS || bytes > MOST_BYTES) {
+            delete(conn, &format!("{PUBLISHED}{name}"))?;
+            delete(conn, &format!("{ASKED}{name}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Runs `change` on the stored consent of `epoch` in one transaction; does nothing when it was withdrawn.
@@ -1458,6 +1504,45 @@ mod tests {
         assert_eq!(rows(&conn).len(), 2);
     }
 
+    #[test]
+    fn the_files_of_the_days_answered_for_last_stay_within_a_number_and_a_size() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&mut conn).unwrap();
+        let held = |conn: &Connection| {
+            let names = |prefix| under(conn, prefix).unwrap().into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+            assert_eq!(names(PUBLISHED), names(ASKED));
+            names(PUBLISHED)
+        };
+        let mut answer = |name: &str, at: i64, file: Option<&str>| {
+            keep(&mut conn, name, file, &Asked { at, ..Asked::default() }).unwrap();
+            held(&conn)
+        };
+        let day = |n: usize| format!("{}-01-01", 2001 + n);
+        answer("30", 0, Some("file"));
+        for n in 0..MOST_DAYS {
+            answer(&day(n), n as i64 + 1, Some("file"));
+        }
+        // The first of them is answered for once more, so the second is the one that goes, whichever day is the older one.
+        assert_eq!(answer(&day(0), 1000, None).len(), MOST_DAYS + 1);
+        let left = answer("2000-12-31", 0, Some("file"));
+        assert_eq!((left.len(), left.contains(&day(0)), left.contains(&day(1))), (MOST_DAYS + 1, true, false));
+
+        let large = "a".repeat(MOST_BYTES as usize / 2);
+        answer("2000-12-30", 1001, Some(&large));
+        assert_eq!(answer("2000-12-29", 1002, Some(&large)), ["2000-12-29", "30"]);
+        assert_eq!(answer("7", 1003, Some(&large)), ["2000-12-29", "30", "7"]);
+
+        let none = Asked { at: 2000, settled: Some(false), ..Asked::default() };
+        for n in 0..MOST_DAYS {
+            keep(&mut conn, &day(n), None, &none).unwrap();
+        }
+        keep(&mut conn, "2000-12-28", Some("file"), &Asked::default()).unwrap();
+        let is_held = |conn: &Connection, name: &str| kept(conn, name).unwrap().0.is_some();
+        assert!(is_held(&conn, "2000-12-29") && is_held(&conn, "2000-12-28"));
+        keep(&mut conn, "2000-12-29", None, &none).unwrap();
+        assert_eq!((is_held(&conn, "2000-12-29"), kept(&conn, "2000-12-29").unwrap().1), (false, Some(none)));
+    }
+
     /// A consent with a ticket, begun at noon of day 100, whose days up to `last` are closed: each has two requests.
     fn closed_up_to(last: i64) -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -1584,7 +1669,7 @@ mod tests {
         assert_eq!(due(&conn, &state, at + DAY_MS - 1).unwrap(), []);
         let first = due(&conn, &state, at + DAY_MS).unwrap();
         assert_eq!(first.iter().map(|due| (due.file.turn.as_str(), due.wanted)).collect::<Vec<_>>(), [("a", true), ("nobody", false)]);
-        let stood = |due: Due| (due.clone(), due.wanted.then(|| Standing { turn: due.file.turn, path: String::new(), written: 2, kept: 1, of: 4 }));
+        let stood = |due: Due| (due.clone(), due.wanted.then(|| Standing { turn: due.file.turn, path: String::new(), written: 2, kept: 1, of: 4, measure: 0 }));
         for _core in 0..2 {
             note_looked(&mut conn, "e", 100, first.iter().cloned().map(stood).collect()).unwrap();
         }
