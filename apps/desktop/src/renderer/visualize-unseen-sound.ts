@@ -9,18 +9,23 @@ const QUIET_MS = 1_000;
 
 const playersIn = (area: Element) => area.querySelectorAll<HTMLMediaElement>('audio, video');
 
-/** Silences what `area` shows at once: its players, and its pages through their sound script (visualize-sound.ts). */
-export function restVisualizeSound(area: Element): void {
-  for (const node of playersIn(area)) pageMediaRest(node);
-  for (const frame of area.querySelectorAll('iframe')) postToPage(frame, { type: 'seen', on: false });
+/** Tells the pages in `area`, through their sound script (visualize-sound.ts), whether they are seen. */
+function tellPages(area: Element, on: boolean): void {
+  for (const frame of area.querySelectorAll('iframe')) postToPage(frame, { type: 'seen', on });
 }
 
-/** Lets a pane sound only while it is `seen`. Shown again, nothing in it goes on before the user says so. */
+/** Silences what `area` shows at once: its players and its pages. */
+export function restVisualizeSound(area: Element): void {
+  for (const node of playersIn(area)) pageMediaRest(node);
+  tellPages(area, false);
+}
+
+/** Lets the pages of a pane play only while it is `seen`. Shown again, nothing that sounds goes on before the user says so.
+ *  A player of the pane's own rests by itself (useUnseenMediaRest). */
 export function useSeenSound(area: HTMLElement | null, seen: boolean): void {
   useLayoutEffect(() => {
     if (!area) return undefined;
-    if (seen) for (const frame of area.querySelectorAll('iframe')) postToPage(frame, { type: 'seen', on: true });
-    else restVisualizeSound(area);
+    tellPages(area, seen);
     const checks = new Map<HTMLIFrameElement, ReturnType<typeof setTimeout>>();
     let ended = false;
     // The window's sound is all that can be asked: another sound in it unloads such a frame as well.
@@ -43,17 +48,11 @@ export function useSeenSound(area: HTMLElement | null, seen: boolean): void {
         );
       }
     };
-    // The keyboard's play key, or a stream that came back.
-    const onPlay = (event: Event) => {
-      if (!seen) pageMediaRest(event.target as HTMLMediaElement);
-    };
     window.addEventListener('message', onMessage);
-    area.addEventListener('play', onPlay, true);
     return () => {
       ended = true;
       for (const check of checks.values()) clearTimeout(check);
       window.removeEventListener('message', onMessage);
-      area.removeEventListener('play', onPlay, true);
     };
   }, [area, seen]);
 }

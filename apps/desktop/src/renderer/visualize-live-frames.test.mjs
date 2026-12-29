@@ -21,13 +21,13 @@ window.mixdogDesktop = { visualizeCommand: async () => ({}) };
 const { VisualizePane } = await import('./VisualizePane.tsx');
 const { applyVisualizeEvent } = await import('./visualize-store.ts');
 const { SurfaceActiveContext } = await import('./surface-activity.ts');
-const { IDLE_RECLAIM_EVENT } = await import('./idle-reclaim.ts');
 const { addVisualizePin, requestVisualizePinOpen, resetVisualizeFeedback } = await import(
   './visualize-feedback-store.ts'
 );
 
 /** The window's cap and the rest an unseen page is given, as the user is promised them. */
 const FRAMES = 4;
+const UNSEEN = 10_000;
 
 const tab = (id, revision = 0) => ({
   id,
@@ -39,15 +39,25 @@ const count = () => document.querySelectorAll('iframe').length;
 const frame = (id) => document.querySelector(`iframe[src$="/${id}.html"]`);
 const names = () => [...document.querySelectorAll('iframe')].map(({ src }) => /([\w-]+)\.html$/.exec(src)[1]).sort();
 
-/** A window of Visualize panels, one per session, on a mocked clock unless told. */
+/** A window of Visualize panels, one per session, on a mocked clock unless told; there every page's script runs at once. */
 async function openWindow(t, sessions, clock = 'mocked') {
   const root = createRoot(document.getElementById('root'));
   t.after(() => act(async () => root.unmount()));
   if (clock === 'mocked') t.mock.timers.enable({ apis: ['setTimeout'] });
   const surfaces = Object.fromEntries(sessions.map((id) => [id, true]));
-  const render = (next = {}) => {
+  const told = new WeakSet();
+  const scripts = () =>
+    act(async () => {
+      for (const page of clock === 'mocked' ? document.querySelectorAll('iframe') : []) {
+        if (told.has(page)) continue;
+        told.add(page);
+        const ready = { data: { __mixdogVisualize: 1, type: 'ready' }, source: page.contentWindow };
+        window.dispatchEvent(new window.MessageEvent('message', ready));
+      }
+    });
+  const render = async (next = {}) => {
     Object.assign(surfaces, next);
-    return act(async () =>
+    await act(async () =>
       root.render(
         sessions
           .filter((id) => surfaces[id] !== 'gone')
@@ -60,14 +70,18 @@ async function openWindow(t, sessions, clock = 'mocked') {
           )
       )
     );
+    await scripts();
   };
-  const show = (sessionId, ids, active) =>
-    act(async () => applyVisualizeEvent({ sessionId, state: { sessionId, tabs: ids.map((id) => tab(id)), active } }));
+  const show = async (sessionId, ids, active) => {
+    await act(async () =>
+      applyVisualizeEvent({ sessionId, state: { sessionId, tabs: ids.map((id) => tab(id)), active } })
+    );
+    await scripts();
+  };
   return {
     render,
     show,
     tick: (ms) => act(async () => t.mock.timers.tick(ms)),
-    idle: () => act(async () => window.dispatchEvent(new window.Event(IDLE_RECLAIM_EVENT))),
     say: (id, message) =>
       act(async () =>
         window.dispatchEvent(
@@ -99,7 +113,7 @@ test('the window keeps four page frames, whatever the panels and tabs: the shown
 
 const field = { selector: '#name', value: 'half a letter' };
 
-test('the cap takes a filled page last; a password it never takes', async (t) => {
+test('neither the cap nor the time takes a page the user did something in, or whose sound cannot be put back', async (t) => {
   const panels = await openWindow(t, ['u', 'x']);
   const [left, right] = [
     ['u1', 'u2', 'u3'],
@@ -108,18 +122,96 @@ test('the cap takes a filled page last; a password it never takes', async (t) =>
   await panels.show('u', left, 'u1');
   await panels.show('x', right, 'x1');
   await panels.render();
-  await panels.say('u1', { type: 'filled', held: true, untold: false, fields: [field] });
+  await panels.say('u1', { type: 'used', fields: [field] });
   await panels.show('u', left, 'u2');
   await panels.show('u', left, 'u3');
   await panels.show('x', right, 'x2');
-  assert.deepEqual(names(), ['u1', 'u3', 'x1', 'x2'], 'the plain page went, though seen after the filled one');
+  assert.deepEqual(names(), ['u1', 'u3', 'x1', 'x2'], 'the plain page went, though seen after the used one');
 
-  await panels.say('x2', { type: 'filled', held: true, untold: true, fields: [] });
-  await panels.say('u3', { type: 'media', held: true, places: [] });
+  await panels.say('x2', { type: 'used', fields: [] });
+  await panels.say('u3', { type: 'media', untold: true, places: [] });
   await panels.show('x', right, 'x3');
-  assert.deepEqual(names(), ['u1', 'u3', 'x2', 'x3']);
   await panels.show('u', left, 'u2');
-  assert.deepEqual(names(), ['u2', 'u3', 'x2', 'x3']);
+  assert.deepEqual(names(), ['u1', 'u2', 'u3', 'x2', 'x3'], 'over the cap, by what is held');
+  await panels.tick(60 * 60_000);
+  assert.deepEqual(names(), ['u1', 'u2', 'u3', 'x2', 'x3']);
+
+  await panels.say('u1', { type: 'used', fields: [] });
+  await panels.say('u3', { type: 'media', untold: false, places: [{ at: 0, time: 4 }] });
+  await panels.tick(UNSEEN);
+  assert.deepEqual(
+    names(),
+    ['u1', 'u2', 'x2', 'x3'],
+    'emptied fields still hold; a player whose place is told does not'
+  );
+});
+
+test('a page whose script never told anything stays: what is in it is not known', async (t) => {
+  const panels = await openWindow(t, ['u'], 'real');
+  await panels.show('u', ['m1'], 'm1');
+  await panels.render();
+  const page = frame('m1');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await panels.render({ u: 'parked' });
+  await panels.tick(60 * 60_000);
+  assert.equal(frame('m1'), page);
+});
+
+test('ten seconds unseen lets a page go, however it is unseen; keyboard focus does not matter', async (t) => {
+  const panels = await openWindow(t, ['u']);
+  await panels.show('u', ['p1', 'p2'], 'p1');
+  await panels.render();
+  const visible = (state) =>
+    act(async () => {
+      if (state) Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      else delete document.visibilityState;
+      document.dispatchEvent(new window.Event('visibilitychange'));
+    });
+  await visible('visible');
+  t.after(() => visible(null));
+  await act(async () => window.dispatchEvent(new window.Event('blur')));
+  await panels.tick(60 * 60_000);
+  assert.deepEqual(names(), ['p1']);
+
+  const ways = {
+    'the window is hidden': [() => visible('hidden'), () => visible('visible')],
+    'the panel is closed': [() => panels.render({ u: 'closed' }), () => panels.render({ u: true })],
+    'another tab is shown': [() => panels.show('u', ['p1', 'p2'], 'p2'), () => panels.show('u', ['p1', 'p2'], 'p1')],
+    'its conversation is parked': [() => panels.render({ u: 'parked' }), () => panels.render({ u: true })],
+  };
+  for (const [how, [away, back]] of Object.entries(ways)) {
+    const page = frame('p1');
+    await away();
+    await panels.tick(UNSEEN - 1);
+    assert.equal(frame('p1'), page, `${how}: a look away finds it as it was`);
+    await panels.tick(1);
+    assert.equal(frame('p1'), null, how);
+    await back();
+    assert.ok(frame('p1'), `${how}: back again`);
+  }
+});
+
+test('a page watched in picture-in-picture is seen wherever the panel is, until that ends', async (t) => {
+  const panels = await openWindow(t, ['w']);
+  await panels.show('w', ['w1', 'w2'], 'w1');
+  await panels.render();
+  const page = frame('w1');
+  const heard = [];
+  page.contentWindow.postMessage = (message) => message.type === 'seen' && heard.push(message.on);
+  const unseen = () => page.closest('.visualize-pane-cell').getAttribute('data-unseen');
+  await panels.load('w1');
+  await panels.say('w1', { type: 'media', watched: true, untold: false, places: [] });
+  await panels.show('w', ['w1', 'w2'], 'w2');
+  await panels.render({ w: 'parked' });
+  await panels.tick(60 * 60_000);
+  assert.equal(frame('w1'), page);
+  assert.deepEqual([unseen(), heard.includes(false)], [null, false]);
+
+  await panels.say('w1', { type: 'media', watched: false, untold: false, places: [] });
+  assert.equal(unseen(), 'resting');
+  assert.equal(heard.at(-1), false);
+  await panels.tick(UNSEEN);
+  assert.equal(frame('w1'), null);
 });
 
 const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -136,7 +228,7 @@ test('shown again, a page is put back at its place with its texts, under its las
   await panels.say('k1', { type: 'ready' });
   assert.equal(document.querySelector('.visualize-last-picture'), null, 'a first load has no last picture');
   await panels.say('k1', { type: 'scrolled', x: 0, y: 740, height: 500 });
-  await panels.say('k1', { type: 'filled', held: true, untold: false, fields: [field] });
+  await panels.say('k1', { type: 'used', fields: [field] });
   await panels.render({ u: 'gone' });
   assert.equal(count(), 0);
 
@@ -158,6 +250,46 @@ test('shown again, a page is put back at its place with its texts, under its las
   );
   await until(() => !cover());
   assert.equal(cover(), null, 'the page is there');
+});
+
+test('a page that loses its box is put back where the user left it once it has one again', async (t) => {
+  const Observer = globalThis.ResizeObserver;
+  t.after(() => {
+    globalThis.ResizeObserver = Observer;
+  });
+  const tells = new Set();
+  globalThis.ResizeObserver = class extends Observer {
+    constructor(tell) {
+      super(tell);
+      this.tell = tell;
+    }
+    observe(element) {
+      if (element.tagName === 'IFRAME') tells.add(this.tell);
+      super.observe(element);
+    }
+    disconnect() {
+      tells.delete(this.tell);
+      super.disconnect();
+    }
+  };
+  const box = (size) =>
+    act(async () => {
+      for (const tell of tells) tell([{ contentRect: { width: size, height: size } }]);
+    });
+  const panels = await openWindow(t, ['u'], 'real');
+  await panels.show('u', ['b1'], 'b1');
+  await panels.render();
+  await panels.say('b1', { type: 'ready' });
+  await panels.say('b1', { type: 'scrolled', x: 0, y: 740, height: 500 });
+  await box(0);
+  await panels.say('b1', { type: 'scrolled', x: 0, y: 0, height: 500 });
+  const sent = [];
+  frame('b1').contentWindow.postMessage = (message) => sent.push(message);
+  await box(500);
+  assert.deepEqual(
+    sent.filter(({ type }) => type === 'scroll-to').map(({ y }) => y),
+    [740]
+  );
 });
 
 test('a comment being written comes back with its conversation', async (t) => {
@@ -191,7 +323,7 @@ test('a file that changes under a filled page takes none of its texts', async (t
   await panels.load('c1');
   await panels.say('c1', { type: 'ready' });
   await panels.say('c1', { type: 'scrolled', x: 0, y: 200, height: 500 });
-  await panels.say('c1', { type: 'filled', held: true, untold: false, fields: [field] });
+  await panels.say('c1', { type: 'used', fields: [field] });
   await act(async () =>
     applyVisualizeEvent({ sessionId: 'u', state: { sessionId: 'u', tabs: [tab('c1', 1)], active: 'c1' } })
   );

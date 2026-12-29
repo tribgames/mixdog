@@ -6,6 +6,7 @@ import {
   type VisualizeSessionState,
   withDeferredInline,
 } from '../../shared/visualize';
+import { UNSEEN_PAGE_MS } from '../../shared/unseen-time';
 import type { VisualizeServiceContext } from './context';
 import type { HistoryEntry } from './history';
 import {
@@ -327,6 +328,8 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
   /** Sessions restored for one card's drawing only: parked again right after it. */
   const wokenToDraw = new Set<string>();
   const lifecycleChains = new Map<string, Promise<void>>();
+  /** Hidden sessions whose panes are still loaded in a window, asked about again: nothing tells when it lets them go. */
+  const waiting = new Map<string, ReturnType<typeof setTimeout>>();
 
   const touchSession = (sessionId: string): void => {
     sessionEpochs.set(sessionId, (sessionEpochs.get(sessionId) ?? 0) + 1);
@@ -351,9 +354,30 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
     !ctx.holds.has(sessionId) &&
     (activeOps.get(sessionId) ?? 0) === 0;
 
+  /** A window that nobody sees keeps some pages for a while, and those the user left something in (unseen.ts): parked under
+   *  them, their session would take their files away and load them again on return. */
+  const panesLoaded = (sessionId: string): boolean => {
+    const panes = (sessions.get(sessionId)?.tabs ?? []).flatMap((tab) => [...tab.panes, ...(tab.shown?.panes ?? [])]);
+    return deps.panesLoaded?.(panes.map(({ url }) => url)) === true;
+  };
+
+  const askAgain = (sessionId: string): void => {
+    clearTimeout(waiting.get(sessionId));
+    const timer = setTimeout(() => {
+      waiting.delete(sessionId);
+      void parkIfHidden(sessionId);
+    }, UNSEEN_PAGE_MS);
+    timer.unref?.();
+    waiting.set(sessionId, timer);
+  };
+
   const parkNow = async (sessionId: string): Promise<void> => {
     if (!canPark(sessionId)) return;
     if (await deps.remoteViewing?.(sessionId).catch(() => false)) return;
+    if (panesLoaded(sessionId)) {
+      askAgain(sessionId);
+      return;
+    }
     for (let attempt = 0; attempt < MAX_PARK_RETRIES; attempt += 1) {
       if (!canPark(sessionId)) return;
       const state = sessions.get(sessionId);
@@ -739,6 +763,8 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
       return null;
     },
     clearSessionState(sessionId: string): void {
+      clearTimeout(waiting.get(sessionId));
+      waiting.delete(sessionId);
       parkedSessions.delete(sessionId);
       unpublishedHydrations.delete(sessionId);
       shownSessions.delete(sessionId);
@@ -758,6 +784,8 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
       await parkStore.settled();
     },
     dispose(clearLiveSessions: () => void): void {
+      for (const timer of waiting.values()) clearTimeout(timer);
+      waiting.clear();
       parkedSessions.clear();
       unpublishedHydrations.clear();
       shownSessions.clear();

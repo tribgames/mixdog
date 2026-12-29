@@ -1,7 +1,7 @@
 import { withHeadScript } from './sandbox-storage-shim';
 import { VISUALIZE_FEEDBACK_TAG } from './visualize-feedback';
 
-// Plain ES5, run in a page and, on the desktop, in every frame inside it: what cannot be seen makes no sound. `target` is
+// Plain ES5, run in a page and, on the desktop, in every frame inside it: what cannot be seen plays nothing. `target` is
 // the window above, whose word (`seen`) it takes and hands on to the frames below. `alone`: nothing runs this in the
 // frames below, so one that may sound is emptied while unseen and loaded again when shown.
 // It is run from outside, after a short page has run, and could not find what that already plays with no element in its
@@ -16,6 +16,7 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
   var roots = [document];
   var below = new WeakSet();
   var heldBelow = [];
+  var watchedBelow = [];
   var pressed = [];
   var emptied = [];
   var lateBelow = new WeakSet();
@@ -23,7 +24,7 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
   // What this frame started before the script came may be out of its reach.
   var late = typeof early !== 'function' && (document.readyState !== 'loading' || document.scripts.length > 0);
   var places = null;
-  var told = '[false,[]]';
+  var told = '[false,false,false,[]]';
   var tellTimer = 0;
   var Media = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
   var play = Media && Media.play;
@@ -43,7 +44,8 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
   }
   function without(list, item) { return list.filter(function (one) { return one !== item; }); }
 
-  // A muted loop that starts by itself is decoration, and so is a clip without a sound track; a video the user started is not.
+  // A muted loop that starts by itself is decoration, and so is a clip without a sound track: seen again it goes on by itself.
+  // A video the user started waits for him.
   function silent(node) {
     return node.muted || node.volume === 0 ||
       (node.currentTime > 0 && node.webkitVideoDecodedByteCount > 0 && node.webkitAudioDecodedByteCount === 0);
@@ -57,9 +59,9 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
     var player = playerOf(node);
     if (player) return player;
     players = players.filter(function (one) { return one.node.isConnected || !one.node.paused || one.rested; });
-    player = { node: node, asked: false, rested: false, place: null, started: false };
+    player = { node: node, asked: false, rested: false, goes: false, wake: null, place: null, started: false };
     players.push(player);
-    var events = ['playing', 'volumechange', 'timeupdate', 'pause', 'ended', 'emptied'];
+    var events = ['playing', 'volumechange', 'timeupdate', 'pause', 'ended', 'emptied', 'enterpictureinpicture', 'leavepictureinpicture'];
     for (var e = 0; e < events.length; e++) node.addEventListener(events[e], check);
     return player;
   }
@@ -74,8 +76,9 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
   function check(event) {
     for (var i = 0; !on && i < players.length; i++) {
       var player = players[i];
-      if (player.node.paused || player.node.ended || !matters(player)) continue;
+      if (player.node.paused || player.node.ended) continue;
       player.rested = true;
+      player.goes = !matters(player);
       pause.call(player.node);
     }
     if (event && event.type === 'timeupdate') {
@@ -119,13 +122,16 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
       if (player && player.place !== null) standing.push({ at: i, time: player.place });
       else if (player && matters(player) && list[i].currentTime > 0 && !list[i].ended) standing.push({ at: i, time: list[i].currentTime });
     }
-    var held = heldBelow.length > 0 ||
-      contexts.some(function (entry) { return entry.rested; }) ||
-      players.some(function (one) { return one.rested && one.node.paused && !one.node.ended; });
-    var now = JSON.stringify([held, standing]);
+    // A sound the page makes itself and a frame's players tell no place; one the user never pressed for loses nothing.
+    var placeless = heldBelow.length > 0 || contexts.some(function (entry) { return entry.rested; });
+    var untold = placeless && !!navigator.userActivation && navigator.userActivation.hasBeenActive;
+    var held = placeless ||
+      players.some(function (one) { return one.rested && !one.goes && one.node.paused && !one.node.ended; });
+    var watched = watchedBelow.length > 0 || !!document.pictureInPictureElement;
+    var now = JSON.stringify([held, untold, watched, standing]);
     if (now === told) return;
     told = now;
-    send(target, { type: 'media', held: held, places: standing });
+    send(target, { type: 'media', held: held, untold: untold, watched: watched, places: standing });
   }
 
   function wrap(owner, name, make) {
@@ -140,6 +146,10 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
       if (places) place();
       if (player.place !== null && !pressedNow()) return never();
       if (!on && matters(player)) return never();
+      if (!on) {
+        player.rested = player.goes = true;
+        return new Promise(function (played) { player.wake = played; });
+      }
       var result = original.apply(this, arguments);
       onPlay(this);
       return result;
@@ -192,6 +202,19 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
     onPlay(event.target);
   }
   addEventListener('play', heardPlay, true);
+
+  function goOn() {
+    players.forEach(function (player) {
+      if (!player.rested || !player.goes || !player.node.paused) return;
+      player.goes = false;
+      if (matters(player)) return;
+      player.rested = false;
+      var playing = play.call(player.node);
+      if (player.wake) player.wake(playing);
+      else if (playing) playing.catch(function () {});
+      player.wake = null;
+    });
+  }
 
   function emptyFrame(frame) {
     if (emptied.indexOf(frame) >= 0 || (!frame.src && !frame.hasAttribute('srcdoc'))) return;
@@ -250,6 +273,7 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
       emptied = [];
       pressed = [];
       back.forEach(fillFrame);
+      goOn();
       return;
     }
     if (window.speechSynthesis && window.speechSynthesis.speaking) window.speechSynthesis.cancel();
@@ -304,6 +328,7 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
     if (!player.started) {
       pause.call(node);
       player.rested = true;
+      player.goes = false;
     }
     if (node.readyState < 1) return;
     var ranges = node.seekable;
@@ -337,13 +362,17 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
     if (!mine) return;
     if (message.type === 'late') { send(target, { type: 'late' }); return; }
     heldBelow = without(heldBelow, event.source);
+    watchedBelow = without(watchedBelow, event.source);
     if (message.type === 'sounds') {
       below.add(event.source);
       if (message.late === true) lateBelow.add(event.source);
       else lateBelow.delete(event.source);
       if (!on && message.late === true) send(target, { type: 'late' });
       send(event.source, { type: 'seen', on: on });
-    } else if (message.held === true) heldBelow.push(event.source);
+    } else {
+      if (message.held === true) heldBelow.push(event.source);
+      if (message.watched === true) watchedBelow.push(event.source);
+    }
     tell();
   }, true);
   if (typeof early === 'function') {

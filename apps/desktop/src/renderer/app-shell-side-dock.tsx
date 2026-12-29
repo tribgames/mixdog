@@ -26,7 +26,7 @@ import { EDITOR_STARTUP_DELAY_MS, ReadyEditorPane } from './app-shell-components
 import { DesktopLoadingSurface } from './RendererRecovery';
 import { t } from './i18n';
 import { sideFileDirtyKey, type createSideFileGuard } from './side-file-guard';
-import { sideFileKey, sideFileTabDirtyKey } from './side-file-tabs';
+import { sideFileKey } from './side-file-tabs';
 import type { EditorSaveHandle } from './use-pane-tab-close';
 import {
   isSessionSidePanelView,
@@ -267,7 +267,6 @@ export function renderPaneSideDockView(
           focused={focused}
           prewarm={prewarm}
           onFocusPane={() => context.paneWorkspace.focusLeaf(leaf.id)}
-          isFileDirty={(fileKey) => context.paneSideDocks.dirtyKeysRef.current.has(sideFileTabDirtyKey(fileKey))}
           onSelect={(id) => context.selectWorkbenchSideView(id, leaf.id)}
           onClose={() => context.closePaneRightRegion(leaf.id)}
           onCloseDiff={() => {
@@ -331,10 +330,9 @@ export function renderPaneSideDockView(
   );
 }
 
-/** A side file with unsaved edits keeps its one editor while any dock holds
- *  its tab, whether or not a pane draws its slot (side-file-editor-portals). */
+/** A side file keeps its one editor while any dock holds its tab, whether or
+ *  not a pane draws its slot (side-file-editor-portals). */
 export function sideFileEditorKept(paneSideDocks: PaneDockContext['paneSideDocks'], fileKey: string): boolean {
-  if (!paneSideDocks.dirtyKeysRef.current.has(sideFileTabDirtyKey(fileKey))) return false;
   return Object.values(paneSideDocks.docks).some((entry) =>
     [entry, ...Object.values(entry.held ?? {})].some((part) =>
       part.files?.some((file) => sideFileKey(file) === fileKey)

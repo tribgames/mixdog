@@ -12,7 +12,6 @@ import { useSessionTabMode } from './session-tab-mode';
 export function PaneDockFileSurface({
   leafId,
   files,
-  heldFiles,
   onFocusPane,
   activeFile,
   active,
@@ -30,9 +29,6 @@ export function PaneDockFileSurface({
   leafId: string;
   /** The open file tabs, in order. */
   files: readonly PaneSideDockFile[];
-  /** Other tabs' file tabs with unsaved edits, held behind these: their
-   *  editors stay, unseen (a clean held tab has none until it is in front). */
-  heldFiles: readonly PaneSideDockFile[];
   /** Focuses the pane on a click inside an editor (absent while focused). */
   onFocusPane?(): void;
   activeFile: PaneSideDockFile | null;
@@ -68,11 +64,11 @@ export function PaneDockFileSurface({
   const fileChrome = activeFileId ? (fileChromes[activeFileId] ?? null) : null;
   // One editor per file tab, so unsaved edits survive a tab switch; only the
   // active tab's editor shows. The editor follows the file, not this pane
-  // (side-file-editor-portals): this is only its slot.
-  const frontIds = new Set(files.map(sideFileKey));
-  const fileSurface = [...files, ...heldFiles.filter((file) => !frontIds.has(sideFileKey(file)))].map((file) => {
+  // (side-file-editor-portals): this is only its slot, and the files of another
+  // conversation's tab keep theirs without one.
+  const fileSurface = files.map((file) => {
     const fileId = sideFileKey(file);
-    const shown = frontIds.has(fileId) && fileId === activeFileId;
+    const shown = fileId === activeFileId;
     const side = { onChrome: chromeSetter(fileId), onShowProblems: toggleFileProblems };
     return (
       <SideFileEditorSlot
@@ -81,7 +77,6 @@ export function PaneDockFileSurface({
         slotId={`side-file-slot:${leafId}:${fileId}`}
         shown={shown}
         onFocusPane={onFocusPane}
-        hidden={renderFileSurface?.(file, false, side) ?? null}
       >
         {renderFileSurface?.(file, active && shown, side) ?? null}
       </SideFileEditorSlot>

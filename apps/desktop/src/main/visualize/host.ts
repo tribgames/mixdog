@@ -45,6 +45,7 @@ import {
   isLiveWindow,
   leasePrefix,
   sessionBodyShown,
+  paneLoadedIn,
   shownBody,
   windowAccess,
   windowShowing,
@@ -54,6 +55,7 @@ import { watchPageContents, watchPageRequests } from './host-page-observer';
 import { annotatePanes, inspectPanes, requireShownWindow, shownHtmlFrames } from './host-page-ops';
 import { watchVisualizeZoomInput } from './host-zoom-input';
 import { watchPaneSound } from './host-sound';
+import { watchViewerPlace } from './host-viewer-place';
 import { PAGE_SETTLE_LIMIT_MS, pauseAbortable, showsContent, stabilitySample } from './page-content';
 import { preparePaneFrame } from './host-pane-frame';
 import {
@@ -98,18 +100,25 @@ async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<{
 function htmlPaneFrames(window: BrowserWindow, tab: VisualizeTabView) {
   const all = window.webContents.mainFrame.framesInSubtree;
   return tab.panes
-    .filter((pane) => pane.kind === 'html' && pane.url)
-    .map((pane) => {
+    .map((pane, index) => ({ pane, index }))
+    .filter(({ pane }) => pane.kind === 'html' && pane.url)
+    .map(({ pane, index }) => {
       const prefix = leasePrefix(pane.url as string);
-      return { pane, frames: all.filter((frame) => !frame.isDestroyed() && frame.url.startsWith(prefix)) };
+      return { pane, index, frames: all.filter((frame) => !frame.isDestroyed() && frame.url.startsWith(prefix)) };
     });
 }
 
 /** Awaits in-page readiness (DOM interactive/complete, fonts, same-origin
  *  subframes, chart attribute, two paint frames) once across every HTML pane
- *  of `tab` without hanging on endless subresources (`waitForLoad: false`). */
-async function awaitPagesReady(window: BrowserWindow, tab: VisualizeTabView, signal: AbortSignal): Promise<boolean> {
-  const panes = htmlPaneFrames(window, tab);
+ *  of `tab` that draws (`alone`: the one shown by itself) without hanging on
+ *  endless subresources (`waitForLoad: false`). */
+async function awaitPagesReady(
+  window: BrowserWindow,
+  tab: VisualizeTabView,
+  alone: number | undefined,
+  signal: AbortSignal
+): Promise<boolean> {
+  const panes = htmlPaneFrames(window, tab).filter(({ index }) => alone === undefined || index === alone);
   if (!panes.length) return true;
   if (panes.some(({ frames }) => !frames.length)) return false;
   const ready = Promise.all(
@@ -148,6 +157,8 @@ interface BodyCaptureResult {
   refused: boolean;
   /** False when the pages were still loading, or the picture still moving, as it was taken. */
   settled: boolean;
+  /** The tab lies under something else of the app: the window has no picture of it. */
+  covered?: true;
 }
 
 /** Whether every page pane of the tab has finished loading. */
@@ -181,13 +192,15 @@ export async function settledBodyCapture(
   if (signal.aborted || window.isDestroyed()) return empty;
   const initialRect = await bodyRectNow(window, sessionId, tab.id).catch(() => null);
   if (!initialRect || signal.aborted) return empty;
-  if (!(await awaitPagesReady(window, tab, signal))) return empty;
+  if (initialRect.covered) return { ...empty, covered: true };
+  if (!(await awaitPagesReady(window, tab, initialRect.alone, signal))) return empty;
   let image: NativeImage | null = null;
   let previous: Buffer | null = null;
   for (let round = 0; round < STABILITY_ROUNDS; round += 1) {
     if (signal.aborted || window.isDestroyed()) return empty;
     const rect = await bodyRectNow(window, sessionId, tab.id).catch(() => null);
     if (!rect || signal.aborted) return empty;
+    if (rect.covered) return { ...empty, covered: true };
     if (htmlPaneFrames(window, tab).some(({ frames }) => !frames.length)) return empty;
     // Privacy check runs across all pane frames before any bitmap is captured.
     if (guarded && (await showsPassword(window, tab))) return refused;
@@ -256,9 +269,10 @@ export async function captureTabBody(
     if (tab.panes.some(isBufferedPane) && !ready.isReady() && !(await ready.waitReady(controller.signal))) {
       throw ended('the tab changed while it was being captured; capture it again');
     }
-    const { image } = await settledBodyCapture(window, sessionId, tab, controller.signal, pauseAbortable, {
+    const { image, covered } = await settledBodyCapture(window, sessionId, tab, controller.signal, pauseAbortable, {
       checkPassword: false,
     });
+    if (covered) throw new Error('something in the Mixdog window covers the tab; close it, then retry');
     if (!image) throw ended('the tab left the screen while it was being captured');
     return capturedPng(image);
   } finally {
@@ -298,6 +312,7 @@ async function shownThumbnail(
   const result = await settledBodyCapture(window, sessionId, tab, signal);
   // A page showing a password field (or failing the check) is never pictured or stood in for.
   if (result.refused) return { png: null, refused: true };
+  if (result.covered) return { png: null, fallbackOffscreen: true };
   if (!result.image) return null;
   if (await showsNothing(window, tab, result.image)) return { png: null, fallbackOffscreen: true };
   const png = fitVisualizeThumbnail(result.image);
@@ -395,6 +410,7 @@ export function createDesktopVisualize(options: {
     watchPageContents(contents, service);
     watchVisualizeZoomInput(contents);
     watchPaneSound(contents, (url) => service.isPaneFrame(url));
+    watchViewerPlace(contents);
     // A pane page that loaded again within its revision gets the tab's marks back.
     contents.on('did-frame-finish-load', (_event, isMainFrame, processId, routingId) => {
       if (isMainFrame) return;
@@ -511,6 +527,7 @@ export function createDesktopVisualize(options: {
     prepareInlinePage: (content) => inlinePageUrl(content, liveWindow()?.webContents, observePageProblems),
     revokeInlinePage: revokeInlinePageUrl,
     remoteViewing: viewer.remoteViewing,
+    panesLoaded: (urls) => allWindows().some((window) => paneLoadedIn(window, urls)),
     preparePane: (target) =>
       panePreviewUrl(target, {
         contents: () => liveWindow()?.webContents,

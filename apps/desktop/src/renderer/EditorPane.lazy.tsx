@@ -1,6 +1,6 @@
 // Monaco file editor with per-path models, persistent dirty buffers, Ctrl+S,
 // and guarded changed-on-disk handling.
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DownloadSessionContext } from './project-file-download';
 import { caughtNotice, ErrorNotice, screenNoticeProps, screenNoticeText } from './ErrorNotice';
@@ -22,7 +22,7 @@ import {
 } from './editor-pane-surfaces';
 import { editorViewKindForPath } from './editor-delimited';
 import { EditorPaneTextBody } from './editor-pane-text-body';
-import { pageMediaPause } from './media-resume';
+import { useUnseenMediaRest } from './media-resume';
 import { useEditorPaneLayout } from './editor-pane-session-layout';
 import { useEditorPaneStatus } from './editor-pane-session-status';
 import { formatEditorDocumentForSave } from './editor-pane-session-format';
@@ -30,7 +30,8 @@ import type { DesktopEditorSettings } from '../shared/contract';
 import type { EditorCodeGraphMode } from './editor-code-graph';
 import { normalizedFilePath } from './editor-lsp-conversion';
 import type { EditorOutlineItem } from './editor-language-store';
-import { useForegroundMedia } from './media-lifecycle';
+import { ParkedSurfaceContext } from './side-file-editor-portals';
+import { UNSEEN_VIEWER_MS, useSeen, useUnseenKept, useUnseenRelease, useViewKept } from './unseen';
 import { readEditorViewState, type EditorGraphContext } from './editor-monaco-providers';
 import { useEditorActiveDocument } from './use-editor-active-document';
 import { useEditorSurfaceLifecycle } from './use-editor-surface-lifecycle';
@@ -58,7 +59,7 @@ export default function EditorPane({
   accessToken,
   workspaceFile,
   surfaceKey,
-  active,
+  active: shown,
   focused,
   onDirty,
   onSaveHandle,
@@ -111,7 +112,13 @@ export default function EditorPane({
   const [wordWrapOverride, setWordWrapOverride] = useState<DesktopEditorSettings['wordWrap'] | null>(null);
   const phoneLayout = useMobileRemoteSurface();
   const downloadSessionId = useContext(DownloadSessionContext);
-  const mediaForeground = useForegroundMedia(active);
+  // Its view and its watchers go once nobody has seen it for a while; the model stays.
+  const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const active = useViewKept(shown, mediaRef);
+  const seen = useSeen(shown, mediaRef);
+  const viewerKept = useUnseenKept(seen, UNSEEN_VIEWER_MS);
+  // The password that opened a document is not kept to ask for its pages again.
+  const unlocked = useRef(false);
   // SVG opens as an image, Markdown and CSV/TSV as text; the toggle shows the
   // other view while the hidden editor (and its unsaved edits) stays mounted.
   const viewKind = editorViewKindForPath(relPath);
@@ -138,11 +145,11 @@ export default function EditorPane({
   focusedRef.current = focused;
   // Opening or previewing a file on the phone never takes focus: the soft
   // keyboard would cover half of it. A tap into the text does.
+  const takesFocusRef = useRef(true);
   const autoFocus = !phoneLayout;
   const autoFocusRef = useRef(autoFocus);
-  autoFocusRef.current = autoFocus;
+  autoFocusRef.current = autoFocus && takesFocusRef.current;
   const callHierarchyContextKey = useRef<import('monaco-editor').editor.IContextKey<boolean> | null>(null);
-  const mediaRef = useRef<HTMLMediaElement | null>(null);
   const graphContextRef = useRef<EditorGraphContext>({
     projectPath,
     relPath,
@@ -179,6 +186,7 @@ export default function EditorPane({
     documentPageErrors,
     documentPagesLoading,
     loadDocumentPages,
+    releaseDocumentPages,
     error,
     dirty,
     saving,
@@ -231,6 +239,7 @@ export default function EditorPane({
       readOnly: Boolean(load?.readOnly),
     });
   const [tocOpen, setTocOpen] = useState(false);
+  const richHeld = useRef(false);
   const toggleToc = useCallback(() => setTocOpen((open) => !open), []);
   const openPreviewToSide = onOpenPreviewToSide
     ? () => onOpenPreviewToSide(projectPath, relPath, accessToken)
@@ -294,10 +303,23 @@ export default function EditorPane({
       void startCallHierarchy();
     },
   };
-  useEffect(() => {
-    if (mediaForeground) return;
-    if (mediaRef.current) pageMediaPause(mediaRef.current);
-  }, [mediaForeground]);
+  useUnseenMediaRest(mediaRef, seen, active);
+  const letGo = useContext(ParkedSurfaceContext);
+  // Opened again, a file is as it was only when nothing but its disk text and its cursor are here: a viewer keeps the place
+  // it stands at (its pictures go on their own), a password may be half typed, and a line it was opened at would be jumped to
+  // again.
+  const viewer = Boolean(documentPreview) || (Boolean(preview) && viewKind !== 'svg');
+  const plain =
+    !viewer && !documentPassword && viewMode === 'source' && !tocOpen && wordWrapOverride === null && !reveal;
+  const settled = !dirty && !saving && !reverting && !diskChanged && !recovery && !saveError && !revertError;
+  useUnseenRelease({
+    seen: seen || !letGo || !plain || !settled,
+    after: UNSEEN_VIEWER_MS,
+    held: () => richHeld.current || Boolean(modelRef.current?.canUndo() || modelRef.current?.canRedo()),
+    // Nobody edits it unseen.
+    once: true,
+    release: () => letGo?.(),
+  });
   useEditorActiveDocument({
     editorRef,
     editorLayoutSize,
@@ -306,6 +328,7 @@ export default function EditorPane({
     active,
     focused,
     autoFocus,
+    takesFocusRef,
     revealed,
     loaded: load,
     viewMode,
@@ -400,6 +423,7 @@ export default function EditorPane({
     disposeLsp,
     releaseAnsiOutput,
     releaseQuickDiff,
+    takesFocusRef,
   });
   const { formattingAvailable, formatDocument, gotoLine } = useEditorDocumentCommands({
     editorRef,
@@ -495,7 +519,8 @@ export default function EditorPane({
         zoomKey={zoomKey}
         loaded={previewLoaded}
         error={previewError}
-        mediaForeground={mediaForeground}
+        playable={active}
+        kept={viewerKept}
         mediaRef={mediaRef}
         onComplete={completePreview}
         onFail={failPreview}
@@ -516,6 +541,9 @@ export default function EditorPane({
         loading={documentPagesLoading}
         onRequestPages={loadDocumentPages}
         onFirstPageLoad={completePreview}
+        seen={seen}
+        kept={viewerKept || unlocked.current}
+        onLetGo={releaseDocumentPages}
       />
     );
   }
@@ -528,7 +556,14 @@ export default function EditorPane({
         officeMissing={documentOfficeMissing}
         password={
           documentPassword
-            ? { ...documentPassword, onSubmit: unlockDocument, onCancel: cancelDocumentPassword }
+            ? {
+                ...documentPassword,
+                onSubmit: (password) => {
+                  unlocked.current = true;
+                  unlockDocument(password);
+                },
+                onCancel: cancelDocumentPassword,
+              }
             : undefined
         }
         active={active}
@@ -598,7 +633,10 @@ export default function EditorPane({
           onFail={failPreview}
           onOpenFile={onOpenFile}
           onSave={saveFile}
-          onRichHeldChange={setRichHeld}
+          onRichHeldChange={(held, heldText) => {
+            richHeld.current = held;
+            setRichHeld(held, heldText);
+          }}
           onMount={onMonacoMount}
           onRelease={releaseEditorSurface}
         />

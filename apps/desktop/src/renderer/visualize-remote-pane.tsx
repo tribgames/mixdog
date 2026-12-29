@@ -391,6 +391,7 @@ function RemotePageFrame({
     <iframe
       ref={setFrame}
       title={title}
+      data-visualize-page=""
       sandbox="allow-scripts allow-forms allow-modals"
       referrerPolicy="no-referrer"
       allow="fullscreen"

@@ -157,34 +157,29 @@ async function mountApp(initialLeaves, initialFocus, { singleTab = false } = {})
   };
 }
 
-test("another tab's file keeps an editor only while it holds unsaved edits", async () => {
+test("another tab's file keeps its one editor behind it, its undo with it, until the file's tab closes", async () => {
   const tabs = [session('s1'), session('s2')];
   const app = await mountApp([paneOf('L1', tabs, 'session:s1')], 'L1');
   try {
     await app.open('L1', 'a.ts');
     await app.settle();
-    assert.ok(app.editor('L1', 'a.ts'), "s1's file has its editor");
-    // Clean behind s2: nothing of it stays mounted.
-    await app.show([paneOf('L1', tabs, 'session:s2')], 'L1');
-    await app.settle();
-    assert.equal(app.editors(), 0, 'a clean held file costs nothing');
-    // In front again it opens as a file tab opens.
-    await app.show([paneOf('L1', tabs, 'session:s1')], 'L1');
-    await app.settle();
-    assert.ok(app.editor('L1', 'a.ts'));
-    // Unsaved: behind s2 its editor stays, unseen, and is the same one back in front.
-    await app.markDirty('a.ts');
     const editor = app.editor('L1', 'a.ts');
     const body = editor.firstElementChild;
+    assert.ok(body, "s1's file has its editor");
     await app.show([paneOf('L1', tabs, 'session:s2')], 'L1');
     await app.settle();
-    assert.strictEqual(app.editor('L1', 'a.ts'), editor);
-    assert.equal(editor.parentElement.hidden, true);
+    assert.equal(app.editor('L1', 'a.ts'), null, 's2 shows none of it');
+    assert.equal(editor.isConnected, true, 'never out of the document');
+    assert.ok(editor.closest('[inert][aria-hidden="true"]'));
     await app.show([paneOf('L1', tabs, 'session:s1')], 'L1');
     await app.settle();
     assert.strictEqual(app.editor('L1', 'a.ts'), editor);
     assert.strictEqual(editor.firstElementChild, body, 'not remounted');
     assert.equal(editor.parentElement.hidden, false);
+    const { sideFileKey } = await import('./side-file-tabs.ts');
+    await act(async () => app.api.guard.closeSideFileTab('L1', sideFileKey({ project: 'C:/p', rel: 'a.ts' })));
+    await app.settle();
+    assert.equal(app.editors(), 0);
   } finally {
     await app.unmount();
   }

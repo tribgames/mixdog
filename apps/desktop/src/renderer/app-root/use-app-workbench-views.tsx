@@ -313,7 +313,13 @@ export function useAppWorkbenchViews({
     if (id === 'ports') return sidebarPanel(<ServerPortsPanel active={active} />);
     if (isSessionSideView(id)) {
       if (!pane) return null;
-      return renderSessionSideView(id, active, pane, { sessions, registeredProjectPath, paneSideDocks, sideFileGuard });
+      return renderSessionSideView(id, active, pane, {
+        sessions,
+        registeredProjectPath,
+        paneSideDocks,
+        sideFileGuard,
+        focusPane: paneWorkspace.focusLeaf,
+      });
     }
     if (id === 'agent-session') {
       const target = pane ? sessionPaneSurfaces.agentSessionPanels.get(pane.sessionId) : undefined;

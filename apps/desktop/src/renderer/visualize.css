@@ -59,9 +59,8 @@
    (VisualizePane keptTabs). A kept body stays laid out at the same size but
    transparent: hidden with display:none, a page frame (its own renderer)
    dropped its picture and came back as one blank frame when shown again.
-   Transparent alone, its page still ran every frame unseen: at rest
-   (VisualizePane useBodyRest) it lies out of the clip, where it gets none, and
-   it wakes under the shown body before it is shown (useShownTab). */
+   Transparent alone, its page still ran every frame unseen: its panes rest
+   (below), and it wakes under the shown body before it is shown (useShownTab). */
 .visualize-bodies {
   position: relative;
   isolation: isolate;
@@ -77,15 +76,18 @@
   opacity: 0;
   pointer-events: none;
 }
-.visualize-bodies > .visualize-body[data-kept="resting"] {
-  transform: translateX(-200%);
+/* What fills the screen stays the user's though another tab is opened behind it. */
+.visualize-body[data-kept] :fullscreen {
+  pointer-events: auto;
+}
+/* A pane nobody sees: of a kept tab, behind the one shown alone, or of a panel that lies covered. At rest (VisualizePane
+   useBodyRest) it lies out of the window, wherever in the split it is, and the browser gives its pages no frames. */
+.visualize-pane-cell[data-unseen="resting"] {
+  transform: translateX(-200vw);
 }
 /* An inline frame has the app's own origin: Chromium runs its animations out of the clip too, each step a frame of the
    app's window. In this process it is drawn again in the frame that shows it, so it need not wait to rest. */
-.visualize-bodies > .visualize-body[data-kept] .visualize-zoom-layer:has(> iframe[data-visualize-inline]),
-.visualize-body.is-solo
-  > .visualize-pane-cell:not(.is-solo)
-  .visualize-zoom-layer:has(> iframe[data-visualize-inline]) {
+.visualize-pane-cell[data-unseen] .visualize-zoom-layer:has(> iframe[data-visualize-inline]) {
   content-visibility: hidden;
 }
 /* Too narrow for side by side: panes stack and split the height. */
@@ -186,8 +188,7 @@ html[data-mixdog-mobile-tabs] .visualize-pane-enlarge > svg {
   color: var(--mx-text-muted);
   box-shadow: var(--mx-floating);
 }
-/* One pane shown alone: the others stay mounted, unseen, each in the box it has when it is shown alone. A capture of the
-   tab waits for its pages to draw, so these are transparent, in the clip: hidden otherwise, a page may get no frame. */
+/* One pane shown alone: the others stay mounted, unseen, each in the box it has when it is shown alone. */
 .visualize-body.is-solo > .visualize-pane-cell:not(.is-solo) {
   position: absolute;
   inset: 0;

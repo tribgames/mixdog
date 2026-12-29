@@ -10,7 +10,7 @@ import {
 } from 'react';
 import { StudioSlotsProvider } from './studio-attach-drag';
 import { t } from './i18n';
-import { useForegroundMedia } from './media-lifecycle';
+import { useSeen, useViewKept } from './unseen';
 import {
   isMobileDeviceSurface,
   isMobileRemoteSurface,
@@ -229,7 +229,8 @@ function StudioPaneSurface({
   // the web app. Only a local host may fall back to shrinking a full-size
   // asset here; remotely that transfer is exactly the cost being removed.
   const { assetUrl, laneReady, localTransport, markUrlBroken } = useStudioMediaUrls(api, active);
-  const mediaForeground = useForegroundMedia(active);
+  const mediaForeground = useSeen(active, studioRootRef);
+  const mediaKept = useViewKept(active, studioRootRef);
   const gridRef = useRef<HTMLDivElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -977,6 +978,7 @@ function StudioPaneSurface({
               makeVideoState={makeVideoState}
               markUrlBroken={markUrlBroken}
               mediaForeground={mediaForeground}
+              mediaKept={mediaKept}
               modelLabelOf={modelLabelOf}
               nextAsset={nextAsset}
               openAsset={openAsset}

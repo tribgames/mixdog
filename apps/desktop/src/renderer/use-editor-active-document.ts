@@ -14,6 +14,7 @@ export function useEditorActiveDocument({
   active,
   focused,
   autoFocus,
+  takesFocusRef,
   revealed,
   loaded,
   viewMode,
@@ -31,6 +32,8 @@ export function useEditorActiveDocument({
   /** False on the phone: its soft keyboard would cover the file just opened,
    *  so only a tap into the text takes focus there. */
   autoFocus: boolean;
+  /** Whether this showing asks for the keyboard; the next one does again. */
+  takesFocusRef: MutableRefObject<boolean>;
   revealed: boolean;
   loaded: unknown;
   viewMode: string;
@@ -39,7 +42,7 @@ export function useEditorActiveDocument({
   relPath: string;
   updateOutline(): Promise<void>;
 }) {
-  // biome-ignore lint/correctness/useExhaustiveDependencies: editorRef and editorLayoutSize are stable refs owned by the pane; only the listed values re-run the relayout.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: editorRef, editorLayoutSize and takesFocusRef are stable refs owned by the pane; only the listed values re-run the relayout.
   useLayoutEffect(() => {
     if (!active || !loaded) return;
     const editor = editorRef.current;
@@ -48,7 +51,9 @@ export function useEditorActiveDocument({
       editorLayoutSize.current = null;
       layoutEditorToHost(editor, layoutHost);
     }
-    if (autoFocus && focused && revealed && viewMode === 'source') editor?.focus();
+    const takesFocus = takesFocusRef.current;
+    takesFocusRef.current = true;
+    if (autoFocus && takesFocus && focused && revealed && viewMode === 'source') editor?.focus();
   }, [active, autoFocus, focused, layoutEditorToHost, loaded, revealed, viewMode]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: editorRef and onNavigationLocationRef are stable refs owned by the pane; only the listed values re-run the publish.
   useEffect(() => {

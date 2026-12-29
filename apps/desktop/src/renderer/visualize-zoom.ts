@@ -122,6 +122,21 @@ function placePaneDocument(place: DocumentPlace, dy: number): void {
   if (place.frame.contentWindow) pageScrolls.set(place.frame.contentWindow, { x: place.x, y });
 }
 
+/** The zoom each tab was left at, by its scope key; one at 1 has none. */
+const leftScales = new Map<string, number>();
+
+export const visualizeZoomKey = (sessionId: string, tabId: string): string => `${sessionId}\0${tabId}`;
+
+export const visualizeZoomLeft = (sessionId: string, tabId: string): number =>
+  leftScales.get(visualizeZoomKey(sessionId, tabId)) ?? 1;
+
+/** The zoom of a session's closed tabs is forgotten. */
+export function pruneVisualizeZoom(sessionId: string, tabs: readonly { id: string }[]): void {
+  const open = new Set(tabs.map(({ id }) => visualizeZoomKey(sessionId, id)));
+  for (const key of [...leftScales.keys()])
+    if (key.startsWith(visualizeZoomKey(sessionId, '')) && !open.has(key)) leftScales.delete(key);
+}
+
 export function useVisualizeZoom({
   panel,
   scopeKey,
@@ -129,14 +144,17 @@ export function useVisualizeZoom({
   initial,
 }: {
   panel: HTMLElement | null;
-  /** Another key (session, tab) starts again at 1. */
+  /** Another key (session, tab) starts where it was left. */
   scopeKey: string;
   enabled: boolean;
   /** What the panel starts with, its tab perhaps not there yet. */
   initial?: { key: string; scale: number };
 }) {
-  const [choice, setChoice] = useState(initial ?? { key: scopeKey, scale: 1 });
-  const scale = choice.key === scopeKey ? choice.scale : 1;
+  const [choice, setChoice] = useState(() => {
+    if (initial && initial.scale !== 1) leftScales.set(initial.key, initial.scale);
+    return initial ?? { key: scopeKey, scale: leftScales.get(scopeKey) ?? 1 };
+  });
+  const scale = choice.key === scopeKey ? choice.scale : (leftScales.get(scopeKey) ?? 1);
   const live = useRef({ scale, scopeKey });
   live.current = { scale, scopeKey };
   const anchors = useRef<ScrollAnchor[]>([]);
@@ -150,13 +168,16 @@ export function useVisualizeZoom({
       const ratio = next / live.current.scale;
       anchors.current =
         panel && Math.abs(ratio - 1) > 1e-9
-          ? [...panel.querySelectorAll<HTMLElement>('.visualize-pane-content')].map((content) => {
+          ? // A kept tab has a zoom of its own.
+            [...panel.querySelectorAll<HTMLElement>('[data-visualize-body] .visualize-pane-content')].map((content) => {
               const box = content.getBoundingClientRect();
               const within = (offset: number, size: number) => Math.min(size, Math.max(0, offset));
+              // A pane behind the one shown alone is not where the pointer is.
+              const by = content.closest('[data-unseen]') ? undefined : at;
               return {
                 content,
-                px: within(at ? at.x - box.left - content.clientLeft : content.clientWidth / 2, content.clientWidth),
-                py: within(at ? at.y - box.top - content.clientTop : content.clientHeight / 2, content.clientHeight),
+                px: within(by ? by.x - box.left - content.clientLeft : content.clientWidth / 2, content.clientWidth),
+                py: within(by ? by.y - box.top - content.clientTop : content.clientHeight / 2, content.clientHeight),
                 left: content.scrollLeft,
                 top: content.scrollTop,
                 ratio,
@@ -167,6 +188,8 @@ export function useVisualizeZoom({
             })
           : [];
       live.current = { ...live.current, scale: next };
+      if (next === 1) leftScales.delete(live.current.scopeKey);
+      else leftScales.set(live.current.scopeKey, next);
       flushSync(() => setChoice({ key: live.current.scopeKey, scale: next }));
     },
     [panel]

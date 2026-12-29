@@ -386,9 +386,12 @@ test('page messages: a tweaks report is bounded text or null', () => {
 const jsdomUtils = createRequire(import.meta.url)('jsdom/lib/jsdom/living/generated/utils.js');
 function userInput(window, node, change) {
   change(node);
-  const event = jsdomUtils.implForWrapper(new window.Event('input', { bubbles: true, composed: true }));
-  event.isTrusted = true;
-  jsdomUtils.implForWrapper(node)._dispatch(event);
+  userEvent(node, new window.Event('input', { bubbles: true, composed: true }));
+}
+function userEvent(node, event) {
+  const own = jsdomUtils.implForWrapper(event);
+  own.isTrusted = true;
+  jsdomUtils.implForWrapper(node)._dispatch(own);
 }
 const settled = () => new Promise((resolve) => setTimeout(resolve, 140));
 const FORM = `<form>
@@ -405,9 +408,9 @@ test('what the user filled in is told as it changes, and given to a page that lo
   userInput(window, get('agree'), (node) => (node.checked = true));
   userInput(window, get('plan'), (node) => (node.selectedIndex = 1));
   await settled();
-  const last = () => visualizeFeedbackPageMessage(sent.filter(({ type }) => type === 'filled').at(-1));
+  const last = () => visualizeFeedbackPageMessage(sent.filter(({ type }) => type === 'used').at(-1));
   const told = last();
-  assert.deepEqual([told.held, told.untold, told.fields.length], [true, false, 3]);
+  assert.equal(told.fields.length, 3);
 
   const second = page(t, FORM);
   const heard = [];
@@ -432,23 +435,72 @@ test('what the user filled in is told as it changes, and given to a page that lo
   ])
     change();
   await settled();
-  assert.equal(last().held, false, 'emptied again, nothing holds the page');
+  assert.deepEqual(last().fields, [], 'emptied again, nothing is put back');
 });
 
-test('a password is held, never told; a page that sets its own fields holds nothing', async (t) => {
+test('a password is never told; a page that sets its own fields is not used', async (t) => {
   const { window, document, sent } = page(t, FORM);
   document.getElementById('letter').value = 'by the page';
   document.getElementById('letter').dispatchEvent(new window.Event('input', { bubbles: true }));
   await settled();
   assert.equal(
-    sent.some(({ type }) => type === 'filled'),
+    sent.some(({ type }) => type === 'used'),
     false
   );
   userInput(window, document.getElementById('pw'), (node) => (node.value = 'hunter2-secret'));
   await settled();
-  const told = sent.filter(({ type }) => type === 'filled').at(-1);
-  assert.deepEqual([told.held, told.untold, told.fields], [true, true, []]);
+  const told = sent.filter(({ type }) => type === 'used').at(-1);
+  assert.deepEqual(told.fields, []);
   assert.doesNotMatch(JSON.stringify(sent), /hunter2/);
+});
+
+test('anything the user did beyond scrolling is told, whether or not a field shows it', async (t) => {
+  const pointer = (window, type, init) =>
+    Object.assign(new window.MouseEvent(type, { bubbles: true, ...init }), { pointerType: init.pointerType });
+  const uses = {
+    'a press on a canvas': (window, node) => userEvent(node, pointer(window, 'pointerdown', { pointerType: 'mouse' })),
+    'a finger that taps': (window, node) => userEvent(node, pointer(window, 'pointerup', { pointerType: 'touch' })),
+    'a key': (window, node) => userEvent(node, new window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })),
+    'a wheel the page takes': (window, node) => {
+      node.addEventListener('wheel', (event) => event.preventDefault());
+      userEvent(node, new window.WheelEvent('wheel', { bubbles: true, cancelable: true }));
+    },
+    'a press inside a page of its own, seen as it goes out of sight': (window) => {
+      Object.defineProperty(window.navigator, 'userActivation', { value: { hasBeenActive: true } });
+      window.dispatchEvent(
+        new window.MessageEvent('message', { data: { type: 'seen', on: false, ...tag }, source: window.__panel })
+      );
+    },
+    'a field its form took away': (window, node) => {
+      userInput(window, node.nextElementSibling, (field) => (field.value = 'sent'));
+      node.nextElementSibling.remove();
+    },
+  };
+  const none = {
+    'a finger that pans': (window, node) => userEvent(node, pointer(window, 'pointerdown', { pointerType: 'touch' })),
+    'a wheel that scrolls': (window, node) => userEvent(node, new window.WheelEvent('wheel', { bubbles: true })),
+    'a bare modifier': (window, node) =>
+      userEvent(node, new window.KeyboardEvent('keydown', { key: 'Control', bubbles: true })),
+    'the scrollbar': (window) =>
+      userEvent(
+        window.document.documentElement,
+        pointer(window, 'pointerdown', { pointerType: 'mouse', clientX: 9_000 })
+      ),
+    'an event of the page': (window, node) =>
+      node.dispatchEvent(pointer(window, 'pointerdown', { pointerType: 'mouse' })),
+  };
+  for (const [acts, told] of [
+    [uses, true],
+    [none, false],
+  ])
+    for (const [what, act] of Object.entries(acts)) {
+      const { window, document, sent } = page(t, '<canvas></canvas><input>');
+      act(window, document.querySelector('canvas'));
+      const heard = () => sent.some(({ type }) => type === 'used');
+      await settled();
+      for (let turn = 0; told && !heard() && turn < 20; turn += 1) await settled();
+      assert.equal(heard(), told, what);
+    }
 });
 
 /** A page with the sound script in it, its media elements standing in for the browser's. */
@@ -523,31 +575,47 @@ function soundPage(t, body, alone = false, before = () => {}) {
   };
 }
 
-test('out of sight a page is silent at once; shown again its video stands where it was, and a muted loop never stopped', (t) => {
-  const page = soundPage(t, '<video id="film"></video><video id="loop" muted loop></video><audio id="late"></audio>');
+test('out of sight a page plays nothing at once; shown again its video stands where it was, and a muted loop goes on', async (t) => {
+  const page = soundPage(
+    t,
+    '<video id="film"></video><video id="loop"></video><video id="still"></video><video id="next"></video><audio id="late"></audio>'
+  );
   const { document, say, sent } = page;
-  const [film, loop, late] = ['film', 'loop', 'late'].map((id) => document.getElementById(id));
+  const [film, loop, still, next, late] = ['film', 'loop', 'still', 'next', 'late'].map((id) =>
+    document.getElementById(id)
+  );
   assert.deepEqual(sent, [{ type: 'sounds', ...tag }], 'it asks whether it is seen');
-  loop.muted = true;
+  for (const silent of [loop, still, next]) silent.muted = true;
   loop.play();
+  still.play();
   film.play();
   film.currentTime = 42;
   say({ type: 'seen', on: false });
-  assert.deepEqual([film.paused, loop.paused], [true, false]);
-  assert.deepEqual(page.media(), { type: 'media', held: true, places: [{ at: 0, time: 42 }] });
+  assert.deepEqual([film.paused, loop.paused, still.paused], [true, true, true]);
+  assert.deepEqual(page.media(), { type: 'media', watched: false, untold: false, places: [{ at: 0, time: 42 }] });
 
   // Nothing in it starts meanwhile, by its script, by an attribute or a key, or by turning its sound on.
   film.play();
   late.play();
-  assert.deepEqual([film.paused, late.paused], [true, true]);
-  loop.muted = false;
-  loop.dispatchEvent(new page.window.Event('volumechange'));
-  assert.equal(loop.paused, true);
+  const started = next.play();
+  assert.deepEqual([film.paused, late.paused, next.paused], [true, true, true]);
+  still.muted = false;
 
   say({ type: 'seen', on: true });
   assert.deepEqual([film.paused, film.currentTime], [true, 42]);
+  assert.deepEqual([loop.paused, next.paused, still.paused], [false, false, true]);
+  await started;
   film.play();
   assert.equal(film.paused, false);
+
+  for (const [type, value] of [
+    ['enterpictureinpicture', film],
+    ['leavepictureinpicture', null],
+  ]) {
+    Object.defineProperty(document, 'pictureInPictureElement', { configurable: true, value });
+    film.dispatchEvent(new page.window.Event(type, { bubbles: true }));
+    assert.equal(page.media().watched, value === film);
+  }
 });
 
 test('a page cannot tell itself that it is seen', (t) => {

@@ -377,8 +377,8 @@ export type DesktopVisualizeTabCommand =
    *  or, on the remote command path, the remote one). */
   | { sessionId: string; tabId: string; action: 'render'; pane: number; renderId: string; error?: string }
   /** The desktop panel's buffered pane frame(s) finished loading or swapping
-   *  for `revision`: main can capture the shown tab without scraping the DOM. */
-  | { sessionId: string; tabId: string; action: 'ready'; revision: number }
+   *  for `revision`: main can capture the shown tab without scraping the DOM. Null: the panel let go of them. */
+  | { sessionId: string; tabId: string; action: 'ready'; revision: number | null }
   /** A paired device's page frame refused a request to the outside network
    *  (its CSP stands in for the desktop's session filter): `url` is the refused
    *  address, `resource` what asked for it (an Electron `resourceType`). It is

@@ -18,10 +18,10 @@ globalThis.requestAnimationFrame = (callback) => setTimeout(callback, 0);
 globalThis.cancelAnimationFrame = (handle) => clearTimeout(handle);
 window.mixdogDesktop = { visualizeCommand: async () => ({}) };
 
-const { VisualizePane, visualizeKeptTabs, VISUALIZE_KEPT_TABS, VISUALIZE_REST_MS } = await import(
-  './VisualizePane.tsx'
-);
+const { VisualizePane, VISUALIZE_REST_MS } = await import('./VisualizePane.tsx');
 const { applyVisualizeEvent } = await import('./visualize-store.ts');
+const { dispatchZoomAt } = await import('./zoom-target.ts');
+const { setVisualizeSoloPane } = await import('./visualize-solo-pane.ts');
 const { addVisualizePin, requestVisualizePinOpen, resetVisualizeFeedback } = await import(
   './visualize-feedback-store.ts'
 );
@@ -62,7 +62,7 @@ test('switching tabs keeps recent pages mounted (hidden), so switching back does
     revision: 0,
     panes: [{ kind: 'html', label: `${id}.html`, target: `${id}.html`, url: `http://127.0.0.1:1/tok/${id}.html` }],
   });
-  const tabs = ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'].map(page);
+  const tabs = ['k1', 'k2'].map(page);
   const show = (active) =>
     act(async () => applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs, active } }));
   applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs, active: 'k1' } });
@@ -79,13 +79,71 @@ test('switching tabs keeps recent pages mounted (hidden), so switching back does
     await show('k1');
     assert.equal(frameOf('k1'), first, 'switching back shows the same frame, not a reload');
     assert.equal(first.closest('.visualize-body').hasAttribute('data-kept'), false);
-    for (const id of ['k3', 'k4', 'k5', 'k6']) await show(id);
-    assert.equal(frameOf('k1'), null, `at most ${VISUALIZE_KEPT_TABS} pages stay mounted`);
-    assert.equal(document.querySelectorAll('.visualize-body').length, VISUALIZE_KEPT_TABS);
   } finally {
     await act(async () => root.unmount());
   }
-  assert.deepEqual(visualizeKeptTabs('b', ['a', 'b', 'c', 'd', 'e']), ['b', 'a', 'c', 'd']);
+});
+
+test('a pane behind the one shown alone rests, and wakes before it is shown', async (t) => {
+  const pane = await keptPage(t);
+  const html = (name) => ({ kind: 'html', label: name, target: name, url: `http://127.0.0.1:1/tok/${name}` });
+  const tabs = [{ id: 'q1', label: 'q1.html', revision: 0, panes: [html('q1.html'), html('q2.html')] }];
+  await act(async () => applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs, active: 'q1' } }));
+  t.after(() => act(async () => setVisualizeSoloPane('s1', 'q1', null)));
+  const alone = (index) => act(async () => setVisualizeSoloPane('s1', 'q1', index));
+  const states = () =>
+    [...document.querySelectorAll('.visualize-pane-cell')].map((cell) =>
+      cell.matches('.is-solo') ? 'shown' : cell.dataset.unseen === 'resting' ? 'resting' : 'drawing'
+    );
+  await alone(0);
+  await pane.load('q1');
+  await pane.tick();
+  assert.deepEqual(states(), ['shown', 'drawing'], 'its page is not loaded yet');
+  await pane.load('q2');
+  await pane.tick();
+  assert.deepEqual(states(), ['shown', 'resting']);
+
+  await alone(1);
+  assert.deepEqual(states(), ['shown', 'drawing']);
+  await pane.tick(1);
+  await pane.tick(1);
+  assert.deepEqual(states(), ['resting', 'shown']);
+  await alone(null);
+  await pane.tick(1);
+  await pane.tick(1);
+  assert.deepEqual(states(), ['drawing', 'drawing']);
+});
+
+test('a kept page that never finishes loading rests all the same', async (t) => {
+  const pane = await keptPage(t);
+  await pane.publish('q2');
+  const unseen = () => pane.frames('q1')[0].closest('.visualize-pane-cell').dataset.unseen;
+  await pane.tick();
+  await pane.tick(6_900);
+  assert.equal(unseen(), '');
+  await pane.tick(100);
+  assert.equal(unseen(), 'resting');
+});
+
+test('a kept tab keeps its zoom and its place, whatever the shown one is zoomed to', async (t) => {
+  const pane = await keptPage(t);
+  const layer = (id) => pane.frames(id)[0].closest('.visualize-zoom-layer');
+  const zoomIn = () => act(async () => dispatchZoomAt('in', { x: 1, y: 1 }));
+  document.elementFromPoint = () => document.querySelector('.visualize-pane');
+  t.after(() => delete document.elementFromPoint);
+  await zoomIn();
+  const left = layer('q1').style.transform;
+  assert.match(left, /^scale\(1\.\d+\)$/);
+  const content = layer('q1').parentElement;
+  content.scrollLeft = 90;
+  await pane.publish('q2');
+  assert.equal(layer('q1').style.transform, left);
+  await zoomIn();
+  await zoomIn();
+  assert.notEqual(layer('q2').style.transform, left);
+  assert.deepEqual([layer('q1').style.transform, content.scrollLeft], [left, 90]);
+  await pane.publish('q1');
+  assert.deepEqual([layer('q1').style.transform, content.scrollLeft], [left, 90]);
 });
 
 /** Two page tabs, `q1` and `q2`, the first shown, on a mocked clock. `kept` and `load` are of the first unless told. */
@@ -105,8 +163,11 @@ async function keptPage(t) {
     );
   await publish('q1');
   let hidden = false;
-  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
-  t.after(() => delete document.hidden);
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => (hidden ? 'hidden' : 'visible'),
+  });
+  t.after(() => delete document.visibilityState);
   const root = await mount();
   t.after(() => act(async () => root.unmount()));
   const render = (shown) =>
@@ -128,6 +189,74 @@ async function keptPage(t) {
       }),
   };
 }
+
+test('a document let go of is ready again, and uncovered, once its viewer stands at its place', async (t) => {
+  const ready = [];
+  t.mock.method(window.mixdogDesktop, 'visualizeCommand', async (command) => {
+    if (command.action === 'ready') ready.push(command.revision);
+  });
+  const tab = {
+    id: 'd1',
+    label: 'd1.pdf',
+    revision: 3,
+    panes: [{ kind: 'pdf', label: 'd1.pdf', target: 'd1.pdf', url: 'mixdog-media://preview/one/d1.pdf' }],
+  };
+  await act(async () =>
+    applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs: [tab], active: 'd1' } })
+  );
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const root = await mount();
+  t.after(() => act(async () => root.unmount()));
+  const render = (active) =>
+    act(async () => root.render(React.createElement(VisualizePane, { sessionId: 's1', active, onClose() {} })));
+  const frame = () => document.querySelector('iframe.visualize-document-frame');
+  const ports = [];
+  t.after(() => {
+    for (const port of ports) port.close();
+  });
+  /** Its file is read: the viewer hands over its port, and stands at `at` until it is told another place. */
+  const viewer = (at) => {
+    const { port1, port2 } = new MessageChannel();
+    ports.push(port1);
+    const heard = [];
+    port1.onmessage = ({ data }) => {
+      heard.push(data.put?.y);
+      port1.postMessage({ id: data.id, place: data.put ? undefined : at });
+    };
+    const message = new window.MessageEvent('message', {
+      data: { mixdogViewer: true },
+      origin: 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai',
+    });
+    Object.defineProperty(message, 'ports', { value: [port2] });
+    Object.defineProperty(message, 'source', { value: { parent: frame().contentWindow } });
+    window.dispatchEvent(message);
+    return heard;
+  };
+  const until = async (done) => {
+    for (let turn = 0; turn < 200 && !done(); turn += 1)
+      await act(() => new Promise((resolve) => setImmediate(resolve)));
+  };
+  const load = () => act(async () => frame().dispatchEvent(new window.Event('load')));
+
+  await load();
+  viewer({ x: 0, y: 900, zoom: 1.5, fit: 'none' });
+  assert.deepEqual(ready, [3]);
+  await render(false);
+  await act(async () => t.mock.timers.tick(IDLE_RELEASE_MS));
+  await until(() => !frame());
+  assert.equal(frame(), null);
+  assert.deepEqual(ready.splice(0), [3, null], 'a capture is not to take the frame that went for the one to come');
+
+  await render(true);
+  await load();
+  assert.ok(document.querySelector('.visualize-last-picture'), 'its first page is not shown on the way');
+  assert.deepEqual(ready, []);
+  const heard = viewer({ x: 0, y: 0, zoom: 1, fit: 'none' });
+  await until(() => ready.length);
+  assert.deepEqual(heard, [900]);
+  assert.equal(document.querySelector('.visualize-last-picture'), null);
+  assert.deepEqual(ready, [3]);
+});
 
 const regionPin = (pane, note) =>
   addVisualizePin('s1', {

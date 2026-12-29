@@ -119,7 +119,15 @@ export function useEditorDocumentPages({
     [accessToken, api, projectPath, relPath]
   );
 
+  /** Lets go of the page images; their sizes stay, so the document keeps its layout until they are asked for again. */
+  const releaseDocumentPages = useCallback(() => {
+    setDocumentPreview(
+      (current) => current && { ...current, pages: current.pages.map((page) => ({ ...page, base64: '' })) }
+    );
+  }, []);
+
   return {
+    releaseDocumentPages,
     documentPreview,
     setDocumentPreview,
     documentError,

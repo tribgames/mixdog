@@ -27,17 +27,29 @@ export function windowAccess(source: () => BrowserWindow | null) {
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export type BodyRect = { x: number; y: number; width: number; height: number };
+/** `alone`: the one pane of a split tab that is shown; the pages of the others draw nothing. `covered`: something else of
+ *  the app lies over the whole tab, and none of its pages draws. */
+export type ShownBodyRect = BodyRect & { alone?: number; covered?: boolean };
 
 /** The displayed tab body's rect right now, or null when it is not on screen. */
-export async function bodyRectNow(window: BrowserWindow, sessionId: string, tabId: string): Promise<BodyRect | null> {
+export async function bodyRectNow(
+  window: BrowserWindow,
+  sessionId: string,
+  tabId: string
+): Promise<ShownBodyRect | null> {
   return (await window.webContents.executeJavaScript(
     displayedBodyQuery(
       sessionId,
       tabId,
-      'return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };',
+      `const alone = node.querySelector(':scope > .visualize-pane-cell.is-solo')?.dataset.visualizePane;
+      return {
+        x: rect.left, y: rect.top, width: rect.width, height: rect.height,
+        alone: alone === undefined ? undefined : Number(alone),
+        covered: node.dataset.visualizeBody === 'covered',
+      };`,
       'return null;'
     )
-  )) as BodyRect | null;
+  )) as ShownBodyRect | null;
 }
 
 /** Whether any tab body of the session's panel is displayed right now. */
@@ -107,6 +119,14 @@ export function leasePrefix(url: string): string {
   const parsed = new URL(url);
   const token = parsed.pathname.split('/')[1] ?? '';
   return `${parsed.origin}/${token}/`;
+}
+
+/** Whether a frame of `window` still shows one of these pane addresses, on screen or not. */
+export function paneLoadedIn(window: BrowserWindow, urls: readonly string[]): boolean {
+  const starts = urls.filter(Boolean).map((url) => (url.startsWith('http') ? leasePrefix(url) : url));
+  return window.webContents.mainFrame.framesInSubtree.some(
+    (frame) => !frame.isDestroyed() && starts.some((start) => frame.url.startsWith(start))
+  );
 }
 
 /** Polls `find` until it yields something; throws NOT_ON_SCREEN otherwise. */

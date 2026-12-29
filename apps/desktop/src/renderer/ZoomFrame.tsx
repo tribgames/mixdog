@@ -254,7 +254,8 @@ export function ZoomImage({
   onLoad,
   onError,
 }: {
-  src: string;
+  /** Absent, the picture's box stands empty. */
+  src: string | undefined;
   alt: string;
   natural: { width: number; height: number } | null;
   scale: number;
@@ -262,7 +263,7 @@ export function ZoomImage({
   onLoad?(): void;
   onError?(): void;
 }) {
-  const shown = useFullPicture(src, natural ? natural.width * scale : 0);
+  const shown = useFullPicture(src ?? '', natural ? natural.width * scale : 0);
   let style: CSSProperties | undefined;
   if (natural) {
     style = {
@@ -276,7 +277,7 @@ export function ZoomImage({
   }
   return (
     <img
-      src={shown}
+      src={src && shown}
       alt={alt}
       style={style}
       draggable={false}

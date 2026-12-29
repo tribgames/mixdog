@@ -1,24 +1,22 @@
 import { type RefObject, useEffect } from 'react';
 
 import type { VisualizeFeedbackPageMessage } from '../shared/visualize-feedback';
-import { registerIdleReclaim } from './idle-reclaim';
 import { visualizeCaptureRunning } from './visualize-feedback-gate';
+import { noteWatchedFrame } from './unseen';
 import { isBlankFrame } from './visualize-frame-size';
 
 /** The page frames the window keeps, shown and unseen together: the shown page and the ones viewed just before it. Each is
- *  a document of its own with its scripts, tens of MB. Shown ones always stay, so a split that shows more keeps no other. */
+ *  a document of its own with its scripts, tens of MB. Shown and held ones always stay. */
 const VISUALIZE_LIVE_FRAMES = 4;
-
-/** How long a page nobody sees goes on before its frame goes: a look at another tab and back finds it as it was. Only the
- *  frame's end stops its scripts and timers; coming back later loads it again at its place, under its last picture. */
-export const VISUALIZE_UNSEEN_MS = 10_000;
 
 /** What the page in a frame says of itself (visualize-feedback.ts); it goes with the frame. */
 interface FrameState {
-  /** The user filled something in: all of it `told`, so it can be given back, or not. */
-  filled?: 'told' | 'untold' | false;
-  /** Something in it was stopped as it went out of sight (visualize-sound.ts). */
-  stopped?: boolean;
+  /** Its page script runs, so what the user leaves in it is told. */
+  tells?: boolean;
+  /** The user did something in it, for as long as it is there: its answer to a form is of his doing too. */
+  used?: boolean;
+  /** Something he had going was stopped as it went out of sight, and its place is not told (visualize-sound.ts). */
+  untold?: boolean;
   /** Its picture may differ from the last one kept. */
   changed?: boolean;
 }
@@ -32,11 +30,14 @@ export function visualizeFrameState(frame: HTMLIFrameElement): FrameState {
   return frameStates.get(frame) ?? {};
 }
 
-/** Notes what a page says that decides whether it is held. */
+/** Notes what a page says that decides whether it is held, or seen. */
 export function noteVisualizePageMessage(frame: HTMLIFrameElement | null, message: VisualizeFeedbackPageMessage): void {
-  if (message.type === 'filled') {
-    noteVisualizeFrame(frame, { filled: message.held && (message.untold ? 'untold' : 'told'), changed: true });
-  } else if (message.type === 'media') noteVisualizeFrame(frame, { stopped: message.held, changed: true });
+  // `sounds`: another page starts in the frame.
+  if (frame && (message.type === 'sounds' || message.type === 'media'))
+    noteWatchedFrame(frame, message.type === 'media' && message.watched);
+  if (message.type === 'ready') noteVisualizeFrame(frame, { tells: true });
+  else if (message.type === 'used') noteVisualizeFrame(frame, { used: true, changed: true });
+  else if (message.type === 'media') noteVisualizeFrame(frame, { untold: message.untold, changed: true });
   else if (message.type === 'scrolled') noteVisualizeFrame(frame, { changed: true });
 }
 
@@ -46,22 +47,21 @@ export function holdsCommentText(body: HTMLElement | null): boolean {
   return [...notes].some((note) => note.value.trim() !== '');
 }
 
-/** Why an unseen body keeps its pages: `work` goes on in them (a comment, a capture, a password half typed), or they are
- *  `left` in the middle: filled in, or stopped while playing, all of it remembered (visualize-page-memory.ts) should the
- *  cap need the frame. What was playing holds nothing once its panel is closed. */
-function heldBy({ body: { current: body }, open }: Pick<LiveBody, 'body' | 'open'>): 'work' | 'left' | null {
-  if (!body) return null;
-  const frames = [...body.querySelectorAll('iframe')].map(visualizeFrameState);
-  if (holdsCommentText(body) || visualizeCaptureRunning() || frames.some(({ filled }) => filled === 'untold'))
-    return 'work';
-  return frames.some(({ filled, stopped }) => filled || (open && stopped)) ? 'left' : null;
+/** Whether an unseen body keeps its pages, whatever the time or the cap: something in them could not be given back. A page
+ *  the user did anything in is one: texts can be put back (visualize-page-memory.ts), what its scripts made of what he did
+ *  cannot. So is a loaded page whose script does not tell. */
+export function holdsVisualizePages(body: HTMLElement | null): boolean {
+  if (!body) return false;
+  if (holdsCommentText(body) || visualizeCaptureRunning()) return true;
+  return [...body.querySelectorAll('iframe')].some((frame) => {
+    const { tells, used, untold } = visualizeFrameState(frame);
+    return used || untold || (!tells && 'visualizePage' in frame.dataset && !isBlankFrame(frame));
+  });
 }
 
 interface LiveBody {
   body: RefObject<HTMLElement | null>;
   seen: boolean;
-  /** Its panel is open, seen or not. */
-  open: boolean;
   /** When it was last seen, in the order bodies went out of sight. */
   order: number;
   unload(): void;
@@ -72,22 +72,14 @@ let unseenOrder = 0;
 const framesIn = ({ body }: LiveBody): number =>
   [...(body.current?.querySelectorAll('iframe') ?? [])].filter((frame) => !isBlankFrame(frame)).length;
 
-/** The Visualize page frames alive in the window. */
-function visualizeLiveFrames(): number {
-  let frames = 0;
-  for (const entry of bodies) frames += framesIn(entry);
-  return frames;
-}
-
-/** Lets unseen pages go, the longest unseen first and those the user filled in last, until the window keeps no more than
- *  its cap. Called as a frame is given its page, and as a page mounts or goes out of sight. */
+/** Lets unseen pages go, the longest unseen first, until the window keeps no more than its cap. Called as a frame is given
+ *  its page, and as a page mounts or goes out of sight. */
 export function enforceVisualizeFrameCap(): void {
-  let over = visualizeLiveFrames() - VISUALIZE_LIVE_FRAMES;
+  let over = [...bodies].reduce((frames, entry) => frames + framesIn(entry), 0) - VISUALIZE_LIVE_FRAMES;
   if (over <= 0) return;
-  const rank = (entry: LiveBody) => (heldBy(entry) === 'left' ? 1 : 0);
   const giving = [...bodies]
-    .filter((entry) => !entry.seen && framesIn(entry) > 0 && heldBy(entry) !== 'work')
-    .sort((a, b) => rank(a) - rank(b) || a.order - b.order);
+    .filter((entry) => !entry.seen && framesIn(entry) > 0 && !holdsVisualizePages(entry.body.current))
+    .sort((a, b) => a.order - b.order);
   for (const entry of giving) {
     if (over <= 0) return;
     over -= framesIn(entry);
@@ -95,43 +87,24 @@ export function enforceVisualizeFrameCap(): void {
   }
 }
 
-registerIdleReclaim(() => {
-  for (const entry of [...bodies]) if (!entry.seen && !heldBy(entry)) entry.unload();
-});
-
-/** Counts a tab body's frames toward the window's cap, and lets them go once it was not `seen` for `after`, at the next
- *  idle reclaim, or when the cap needs them. */
-export function useUnseenRelease({
+/** Counts the frames of a tab body that `runs` pages toward the window's cap, which may let them go before their time. */
+export function useVisualizeFrameCap({
   body,
   seen,
-  open,
-  after,
-  goesWithPanel,
+  runs,
   unload,
 }: {
   body: RefObject<HTMLElement | null>;
   seen: boolean;
-  open: boolean;
-  after: number;
-  /** Its pages go as the panel closes, unless they are held: what they play ends with their frames. */
-  goesWithPanel: boolean;
+  runs: boolean;
   unload(): void;
 }): void {
   useEffect(() => {
+    if (!runs) return undefined;
     unseenOrder += 1;
-    const entry: LiveBody = { body, seen, open, order: unseenOrder, unload };
+    const entry: LiveBody = { body, seen, order: unseenOrder, unload };
     bodies.add(entry);
     enforceVisualizeFrameCap();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // What holds a page (a text, a stopped video) tells no end of it here, so a held one is asked again after as long.
-    const wait = () => {
-      timer = setTimeout(() => (heldBy(entry) ? wait() : unload()), after);
-    };
-    if (!seen && !open && goesWithPanel && !heldBy(entry)) unload();
-    else if (!seen) wait();
-    return () => {
-      clearTimeout(timer);
-      bodies.delete(entry);
-    };
-  }, [body, seen, open, after, goesWithPanel, unload]);
+    return () => void bodies.delete(entry);
+  }, [body, seen, runs, unload]);
 }

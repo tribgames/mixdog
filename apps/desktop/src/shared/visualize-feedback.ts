@@ -125,14 +125,15 @@ export type VisualizeFeedbackPageMessage =
   /** The page's document scroll position (settled), so a reload of the same file can restore it,
    *  and the viewport height it was read at. */
   | { type: 'scrolled'; x: number; y: number; height: number }
-  /** What the user has filled in: `held` while anything is, `fields` those the page can be given back. */
-  | { type: 'filled'; held: boolean; untold: boolean; fields: VisualizePageField[] }
+  /** The user did more in the page than scroll it. `fields`: what he filled in that it can be given back. */
+  | { type: 'used'; fields: VisualizePageField[] }
   /** From the sound script (visualize-sound.ts), as it starts: it waits to hear whether the page is `seen`. */
   | { type: 'sounds' }
   /** From the same, out of sight: a frame inside the page may go on sounding out of its reach. */
   | { type: 'late' }
-  /** From the same: where the page's players stand, and whether something in it was stopped as it went out of sight. */
-  | { type: 'media'; held: boolean; places: VisualizeMediaPlace[] }
+  /** From the same: where the page's players stand; `untold`: whether something the user had going, whose place is not among
+   *  them, was stopped as it went out of sight; `watched`: whether one of them is in picture-in-picture. */
+  | { type: 'media'; watched: boolean; untold: boolean; places: VisualizeMediaPlace[] }
   /** The answer to `picture`: whether a picture of the page may be kept (it shows no secret field and no other page). */
   | { type: 'pictured'; id: string; ok: boolean };
 
@@ -182,7 +183,7 @@ export type VisualizeFeedbackParentMessage =
   | { type: 'scroll-to'; x: number; y: number }
   /** Fill in what the user had filled in a page that was let go. */
   | { type: 'fill'; fields: VisualizePageField[] }
-  /** To the sound script: whether the page can be seen. Out of sight it makes no sound. */
+  /** Whether the page can be seen. Out of sight its sound script lets it make no sound. */
   | { type: 'seen'; on: boolean }
   /** To the same: that frame does sound; it is unloaded until the page is seen. */
   | { type: 'empty' }
@@ -261,13 +262,18 @@ export function visualizeFeedbackPageMessage(value: unknown): VisualizeFeedbackP
   if (data.type === 'scrolled') {
     return { type: 'scrolled', x: finite(data.x), y: finite(data.y), height: finite(data.height) };
   }
-  if (data.type === 'filled') {
+  if (data.type === 'used') {
     const raw = Array.isArray(data.fields) ? data.fields.slice(0, MAX_VISUALIZE_FIELDS) : [];
-    return { type: 'filled', held: data.held === true, untold: data.untold === true, fields: raw.flatMap(pageField) };
+    return { type: 'used', fields: raw.flatMap(pageField) };
   }
   if (data.type === 'media') {
     const raw = Array.isArray(data.places) ? data.places.slice(0, MAX_VISUALIZE_PLACES) : [];
-    return { type: 'media', held: data.held === true, places: raw.flatMap(mediaPlace) };
+    return {
+      type: 'media',
+      watched: data.watched === true,
+      untold: data.untold === true,
+      places: raw.flatMap(mediaPlace),
+    };
   }
   if (data.type === 'pictured') {
     const id = clip(data.id, 64);
@@ -1008,64 +1014,86 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     }
   }
 
-  // What the user filled in is told as it changes: a page let go while nobody
-  // sees it is given it back. A secret-looking field or value, a file and an
-  // editable box are only said to be held, never told.
+  // What the page's own scripts made of anything the user did in it cannot be
+  // read, nor given back: that he did anything is told. What he filled in is
+  // told as it changes, but never a secret-looking field or value.
   var MAX_FIELDS = ${MAX_VISUALIZE_FIELDS};
   var MAX_FIELD = ${MAX_VISUALIZE_FIELD_CHARS};
   var touched = [];
-  var fillTimer = 0;
+  var useTimer = 0;
+  var used = false;
+  var bar = false;
   function pickedOf(node, byDefault) {
     var out = [];
     for (var i = 0; i < node.options.length; i++) if (byDefault ? node.options[i].defaultSelected : node.options[i].selected) out.push(i);
     if (byDefault && !out.length && !node.multiple && node.options.length) out.push(0);
     return out;
   }
-  // Null: as the page made it. {}: held, but not to be told.
+  // Null: as the page made it, or not to be told.
   function fieldOf(node) {
-    if (!node.isConnected) return null;
     var tag = node.tagName.toLowerCase();
     var type = tag === 'input' ? node.type : '';
-    if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') return {};
+    if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') return null;
+    if (node.getRootNode() !== document) return null;
     if (type === 'checkbox' || type === 'radio') {
-      if (node.checked === node.defaultChecked) return null;
-      return node.getRootNode() === document ? { selector: selectorFor(node), checked: node.checked } : {};
+      return node.checked === node.defaultChecked ? null : { selector: selectorFor(node), checked: node.checked };
     }
     if (tag === 'select') {
       var picked = pickedOf(node, false);
-      if (picked.join() === pickedOf(node, true).join()) return null;
-      return node.getRootNode() === document ? { selector: selectorFor(node), picked: picked } : {};
+      return picked.join() === pickedOf(node, true).join() ? null : { selector: selectorFor(node), picked: picked };
     }
-    if (node.value === node.defaultValue) return null;
-    if (type === 'file' || secretField(node) || node.getRootNode() !== document || node.value.length > MAX_FIELD) return {};
-    return redact(node.value) === node.value ? { selector: selectorFor(node), value: node.value } : {};
+    if (node.value === node.defaultValue || node.value.length > MAX_FIELD) return null;
+    if (type === 'file' || secretField(node) || redact(node.value) !== node.value) return null;
+    return { selector: selectorFor(node), value: node.value };
   }
-  function tellFilled() {
-    fillTimer = 0;
-    var fields = [];
-    var left = [];
-    for (var i = 0; i < touched.length; i++) {
-      var field = fieldOf(touched[i]);
-      if (!field) continue;
-      left.push(touched[i]);
-      if (field.selector) fields.push(field);
-    }
-    touched = left;
-    if (left.length > MAX_FIELDS) fields = [];
-    post({ type: 'filled', held: left.length > 0, untold: fields.length < left.length, fields: fields });
+  function tellUsed() {
+    useTimer = 0;
+    touched = touched.filter(function (node) { return node.isConnected; });
+    var fields = touched.map(fieldOf).filter(Boolean);
+    post({ type: 'used', fields: fields.length > MAX_FIELDS ? [] : fields });
+  }
+  function use() {
+    used = true;
+    if (!useTimer) useTimer = setTimeout(tellUsed, 100);
   }
   function touch(node) {
     if (!node || node.nodeType !== 1) return;
     if (touched.indexOf(node) < 0) touched.push(node);
-    if (!fillTimer) fillTimer = setTimeout(tellFilled, 100);
+    use();
   }
+  // A finger that pans the page ends in a cancel, never in an up; a press on
+  // the page's own scrollbar is no more than a scroll.
+  function onAct(event) {
+    if (used || !event.isTrusted) return;
+    if (event.type === 'keydown' && /^(Shift|Control|Alt|AltGraph|Meta|Escape)$/.test(event.key)) return;
+    if (event.type === 'pointerdown' || event.type === 'pointerup') {
+      if ((event.type === 'pointerdown') !== (event.pointerType === 'mouse')) return;
+      var root = document.documentElement;
+      if (event.target === root && (event.clientX >= root.clientWidth || event.clientY >= root.clientHeight)) {
+        bar = true;
+        return;
+      }
+    }
+    use();
+  }
+  // What this did not hear: done before it came, or in a page inside this one.
+  function noteUsed() {
+    var active = navigator.userActivation;
+    var inside = document.activeElement && /^i?frame$/i.test(document.activeElement.tagName);
+    if (!used && active && active.hasBeenActive && (!bar || inside)) use();
+  }
+  ['pointerdown', 'pointerup', 'keydown', 'drop'].forEach(function (type) { addEventListener(type, onAct, true); });
+  // A wheel the page took for itself, as a chart does to zoom.
+  addEventListener('wheel', function (event) {
+    if (!used && event.isTrusted) setTimeout(function () { if (event.defaultPrevented) use(); }, 0);
+  }, { capture: true, passive: true });
   function onFill(event) {
     if (!event.isTrusted) return;
     touch(event.composedPath ? event.composedPath()[0] : event.target);
   }
   addEventListener('input', onFill, true);
   addEventListener('change', onFill, true);
-  addEventListener('reset', function () { if (!fillTimer) fillTimer = setTimeout(tellFilled, 100); }, true);
+  addEventListener('reset', function () { if (used) use(); }, true);
   // Through the element's own setter, with its events: a page that keeps its
   // fields' values itself takes them as typed.
   function setNative(node, name, value) {
@@ -1238,6 +1266,7 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
       if (typeof message.id === 'string') post({ type: 'pictured', id: message.id, ok: picturable(document) });
       return;
     }
+    if (message.type === 'seen') { noteUsed(); return; }
     if (message.type !== 'state') return;
     state.comment = message.comment === true;
     if (!state.comment) { state.hover = null; state.lifted = null; }
@@ -1279,6 +1308,7 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     }
     post({ type: 'ready' });
     post({ type: 'tweaks', raw: readTweaks() });
+    noteUsed();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install);
   else install();

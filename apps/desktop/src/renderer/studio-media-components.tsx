@@ -30,6 +30,7 @@ export function StudioDetailViewer({
   filmThumb,
   localTransport,
   mediaForeground,
+  mediaKept = mediaForeground,
   modelLabel,
   previewUrl,
   promptOpen,
@@ -72,6 +73,8 @@ export function StudioDetailViewer({
   filmThumb: (asset: MediaAsset) => string;
   localTransport: boolean;
   mediaForeground: boolean;
+  /** Whether a player has its source (useViewKept). */
+  mediaKept?: boolean;
   modelLabel: string;
   previewUrl: string;
   promptOpen: boolean;
@@ -186,7 +189,7 @@ export function StudioDetailViewer({
             asset={asset}
             displayUrl={displayUrl}
             posterUrl={posterUrl}
-            mediaSrc={mediaForeground ? originalUrl || undefined : undefined}
+            mediaSrc={mediaKept ? originalUrl || undefined : undefined}
             localTransport={localTransport}
             mediaForeground={mediaForeground}
             onClose={onClose}

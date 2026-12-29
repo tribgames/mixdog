@@ -14,6 +14,16 @@ export function onceSized(element: Element, run: () => void): () => void {
   return () => observer.disconnect();
 }
 
+/** Tells whether `element` has a box, now and whenever it is given or loses one. Returns the end of it. */
+export function watchBox(element: Element, tell: (boxed: boolean) => void): () => void {
+  const observer = new ResizeObserver((entries) => {
+    const box = entries.at(-1)?.contentRect;
+    tell(Boolean(box?.width && box.height));
+  });
+  observer.observe(element);
+  return () => observer.disconnect();
+}
+
 /** Whether `frame` has not been given its page yet; the empty document it holds tells a load too. */
 export function isBlankFrame(frame: Element): boolean {
   return !frame.hasAttribute('src') && !frame.hasAttribute('srcdoc');

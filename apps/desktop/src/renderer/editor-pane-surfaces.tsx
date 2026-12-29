@@ -233,7 +233,8 @@ export function EditorPanePreviewSurface({
   zoomKey,
   loaded,
   error,
-  mediaForeground,
+  playable,
+  kept,
   mediaRef,
   onComplete,
   onFail,
@@ -247,7 +248,10 @@ export function EditorPanePreviewSurface({
   zoomKey?: string;
   loaded: boolean;
   error: string;
-  mediaForeground: boolean;
+  /** Whether a player has its source (useViewKept): without it, it neither buffers nor holds a decoder. */
+  playable: boolean;
+  /** No longer kept, a picture is let go of; its box stays, and with it the zoom and the scroll. */
+  kept: boolean;
   mediaRef: RefObject<HTMLMediaElement | null>;
   onComplete(): void;
   onFail(): void;
@@ -261,7 +265,7 @@ export function EditorPanePreviewSurface({
   // The user's own file carries no caption track to offer.
   const Media = preview.kind === 'video' ? 'video' : 'audio';
   const file = zoomKey ?? relPath;
-  // A playing file goes on where it was when its stream is replaced or its element made again (a reconnect, the app's return).
+  // A playing file goes on where it was when its stream is replaced (a reconnect) or given back.
   const resume = useMediaResume(file, { renew: onRenew, onError: onFail });
   const { natural, onNatural } = useImageSize(file);
   const body = (zoom: { scale: number } | null) => (
@@ -278,7 +282,7 @@ export function EditorPanePreviewSurface({
       )}
       {preview.kind === 'image' && zoom && (
         <ZoomImage
-          src={preview.url}
+          src={kept ? preview.url : undefined}
           alt={name}
           natural={natural}
           scale={zoom.scale}
@@ -288,16 +292,14 @@ export function EditorPanePreviewSurface({
         />
       )}
       {(preview.kind === 'audio' || preview.kind === 'video') && (
-        // A background tab holds no media source, so it neither buffers nor plays.
         <Media
-          key={mediaForeground ? 'foreground' : 'suspended'}
           ref={(node: HTMLMediaElement | null) => {
             mediaRef.current = node;
             resume(node);
           }}
-          src={mediaForeground ? preview.url : undefined}
-          controls={mediaForeground}
-          preload={mediaForeground ? 'metadata' : 'none'}
+          src={playable ? preview.url : undefined}
+          controls={playable}
+          preload={playable ? 'metadata' : 'none'}
           onLoadedMetadata={onComplete}
         />
       )}

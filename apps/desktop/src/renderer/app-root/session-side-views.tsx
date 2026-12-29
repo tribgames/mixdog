@@ -24,6 +24,7 @@ import { SessionDiffLoadingShell } from '../session-diff-chrome';
 import { useSessionDiffTurnLifetime } from '../session-diff-focus';
 import { isAbsolutePath } from '../session-diff-model';
 import { useSessionLaneSelector } from '../session-lane-store';
+import { SessionPanelSlot } from '../side-file-editor-portals';
 import type { createSideFileGuard } from '../side-file-guard';
 import { sideFileKey } from '../side-file-tabs';
 import type { useAppSideDocks } from '../use-app-side-docks';
@@ -36,6 +37,7 @@ interface SessionSideViewContext {
   registeredProjectPath: (path: string) => string;
   paneSideDocks: ReturnType<typeof useAppSideDocks>['paneSideDocks'];
   sideFileGuard: ReturnType<typeof createSideFileGuard>;
+  focusPane(leafId: string): void;
 }
 
 type SessionSideView = 'session-diff' | 'routines' | 'room' | 'visualize';
@@ -107,7 +109,7 @@ export function renderSessionSideView(
   id: SessionSideView,
   active: boolean,
   pane: { leafId: string; projectPath: string; sessionId: string },
-  { sessions, registeredProjectPath, paneSideDocks, sideFileGuard }: SessionSideViewContext
+  { sessions, registeredProjectPath, paneSideDocks, sideFileGuard, focusPane }: SessionSideViewContext
 ): React.ReactNode {
   if (id === 'session-diff') {
     const sessionId = pane.sessionId;
@@ -150,7 +152,14 @@ export function renderSessionSideView(
     if (panelWindow('visualize', pane.sessionId)) return null;
     return (
       <ArrivedPanel key={pane.sessionId} kind="visualize" sessionId={pane.sessionId}>
-        <VisualizePane sessionId={pane.sessionId} active={active} onClose={() => requestPaneDockClose('visualize')} />
+        <SessionPanelSlot
+          panelKey={`visualize:${pane.sessionId}`}
+          leafId={pane.leafId}
+          kept={() => panelWindow('visualize', pane.sessionId) === null}
+          onFocusPane={() => focusPane(pane.leafId)}
+        >
+          <VisualizePane sessionId={pane.sessionId} active={active} onClose={() => requestPaneDockClose('visualize')} />
+        </SessionPanelSlot>
       </ArrivedPanel>
     );
   }

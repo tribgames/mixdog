@@ -80,7 +80,7 @@ import {
 import { t } from './i18n';
 import { syncZoneFits } from './composer-zone-fit';
 import { syncTranscriptWidths } from './transcript-list-resize-patch';
-import { sideFileKey, type PaneSideDockFile } from './side-file-tabs';
+import type { PaneSideDockFile } from './side-file-tabs';
 import { SessionRailCard, type SidePanelPart } from './SessionRailCard';
 import { paneDockRailLayout } from './pane-side-dock-layout';
 import {
@@ -337,8 +337,6 @@ type PaneSideDockProps = {
    *  DockHeaderRow in its slot. */
   renderFilesSurface?(folder: PaneSideDockFolder, active: boolean, side: { onClose: () => void }): ReactNode;
   onFocusPane(): void;
-  /** A side file tab holds unsaved edits (`fileKey`: sideFileKey). */
-  isFileDirty?(fileKey: string): boolean;
   openFileTab(project: string, rel: string, line?: number, accessToken?: string): void;
   /** `exiting`: the dock closed, but its sheet's exit slide still carries the
    *  surface (useSheetExit) — it keeps its pixels and nothing else: inert,
@@ -440,7 +438,6 @@ function renderPaneDockSurfaces(
     | 'entry'
     | 'focused'
     | 'onFocusPane'
-    | 'isFileDirty'
     | 'onClose'
     | 'onCloseFile'
     | 'onCloseFileTab'
@@ -476,7 +473,6 @@ function renderPaneDockSurfaces(
     entry,
     focused,
     onFocusPane,
-    isFileDirty,
     onClose,
     onCloseFile,
     onCloseFileTab,
@@ -503,18 +499,12 @@ function renderPaneDockSurfaces(
   );
   const browserSurface = dockBodyMounted ? (renderBrowserSurface?.(browserShowing, exiting) ?? null) : null;
   const terminalSurface = dockBodyMounted ? (renderTerminalSurface?.(terminalShowing, exiting) ?? null) : null;
-  // Other tabs' file tabs held behind the front keep their editors only while
-  // they hold unsaved edits; a clean one opens again when it is in front.
-  const heldFiles = Object.values(entry.held ?? {}).flatMap((part) =>
-    (part.files ?? []).filter((file) => isFileDirty?.(sideFileKey(file)))
-  );
   const onFocusPaneForFiles = focused ? undefined : onFocusPane;
   const fileSurface =
-    dockBodyMounted && (entry.files?.length || heldFiles.length) ? (
+    dockBodyMounted && entry.files?.length ? (
       <PaneDockFileSurface
         leafId={leafId}
-        files={entry.files ?? []}
-        heldFiles={heldFiles}
+        files={entry.files}
         onFocusPane={onFocusPaneForFiles}
         activeFile={activeFile}
         active={fileShowing}

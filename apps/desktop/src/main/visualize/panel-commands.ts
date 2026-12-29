@@ -141,7 +141,8 @@ export function createPanelCommands(
       return;
     }
     if (command.action === 'ready') {
-      ctx.thumbnails.onTabReady(command.sessionId, tab, command.revision);
+      if (command.revision === null) ctx.thumbnails.clearReady(tab);
+      else ctx.thumbnails.onTabReady(command.sessionId, tab, command.revision);
       return;
     }
     if (command.action === 'blocked') {

@@ -8,11 +8,14 @@ import {
   useRef,
   useState,
 } from 'react';
+import type { ViewerPlace } from '../shared/viewer-place';
 import type { VisualizePaneView } from '../shared/visualize';
 import { postToPage, visualizeFeedbackPageMessage } from '../shared/visualize-feedback';
 import { pictureOriginal, useFullPicture } from './fitted-picture';
-import { pageMediaPause, pageMediaSeek, useMediaResume } from './media-resume';
-import { isBlankFrame, onceSized } from './visualize-frame-size';
+import { pageMediaPause, pageMediaSeek, useMediaResume, useUnseenMediaRest } from './media-resume';
+import { useSeen, useViewKept } from './unseen';
+import { askViewerPlace, returnViewer } from './viewer-place';
+import { isBlankFrame, onceSized, watchBox } from './visualize-frame-size';
 import { enforceVisualizeFrameCap, noteVisualizeFrame, noteVisualizePageMessage } from './visualize-live-frames';
 import {
   rememberVisualizePage,
@@ -27,6 +30,9 @@ import {
 const SCROLL_RESTORE_WAIT_MS = 1_500;
 /** Lets the restored scroll reach the page and paint before the swap. */
 const SCROLL_RESTORE_SETTLE_MS = 60;
+/** How long a document viewer may take to stand at its place again before it is shown without: it told that place itself, so it
+ *  can be asked to go there once its file is read, however long. */
+const VIEWER_RETURN_WAIT_MS = 8_000;
 
 export interface FrameBufferSpec {
   /** Same value = same document (the file), so its scroll position carries over. */
@@ -136,6 +142,20 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
     return () => cancelAnimationFrame(handle);
   }, [frontPainted, front.id]);
 
+  // A frame without a box (its panel closed) has its document scrolled to the top: that is not where the user left it, and it
+  // goes back there once it has a box again.
+  const boxless = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another shown page has a frame of its own
+  useEffect(() => {
+    const frame = frontFrame.current;
+    if (!page || !frame) return undefined;
+    return watchBox(frame, (boxed) => {
+      const left = boxed && boxless.current && !putBack.current ? scroll.current : null;
+      boxless.current = !boxed;
+      if (left) postToPage(frame, { type: 'scroll-to', x: left.x, y: left.y });
+    });
+  }, [page, front.id]);
+
   // The shown page's scroll, as its page script reports it; the pending
   // page's `ready` says its script is there to take the restored scroll (and
   // lets an endless-subresource page report ready without waiting for `load`).
@@ -146,6 +166,7 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
       const message = visualizeFeedbackPageMessage(event.data);
       if (!message) return;
       const fromFront = event.source === frontFrame.current?.contentWindow;
+      if (fromFront && message.type === 'scrolled' && boxless.current) return;
       if (fromFront) {
         noteVisualizePageMessage(frontFrame.current, message);
         const key = frontKeyRef.current;
@@ -157,7 +178,7 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
         // Until it is put back, what the page says is not yet the user's.
         else if (key && !putBack.current && message.type === 'media')
           rememberVisualizePage(key, { media: { places: message.places, revision: frontRevisionRef.current } });
-        else if (key && !putBack.current && message.type === 'filled')
+        else if (key && !putBack.current && message.type === 'used')
           rememberVisualizePage(key, { fields: message.fields, revision: frontRevisionRef.current });
         else if (key && !putBack.current && message.type === 'scrolled')
           rememberVisualizePage(key, { x: message.x, y: message.y });
@@ -169,7 +190,7 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
       } else if (
         (message.type === 'ready' ||
           message.type === 'tweaks' ||
-          message.type === 'filled' ||
+          message.type === 'used' ||
           message.type === 'media') &&
         event.source === backFrame.current?.contentWindow
       ) {
@@ -263,6 +284,7 @@ function PageFrame({
   src,
   pending,
   onLoad,
+  place,
   className,
   ...frame
 }: ComponentProps<'iframe'> & {
@@ -270,7 +292,34 @@ function PageFrame({
   src: string;
   pending: boolean;
   onLoad(): void;
+  /** Where the document viewer it holds is to stand, if anywhere: it is loaded once it stands there. */
+  place?(): ViewerPlace | undefined;
 }) {
+  const latest = useRef({ onLoad, place });
+  latest.current = { onLoad, place };
+  const [standing] = useState(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const loaded = () => {
+      clearTimeout(timer);
+      latest.current.onLoad();
+    };
+    return {
+      loaded,
+      await: () => {
+        timer = setTimeout(loaded, VIEWER_RETURN_WAIT_MS);
+      },
+      end: () => clearTimeout(timer),
+    };
+  });
+  useLayoutEffect(() => {
+    const element = frameRef.current;
+    if (!element || !latest.current.place) return undefined;
+    const end = returnViewer(element, () => latest.current.place?.(), standing.loaded);
+    return () => {
+      end();
+      standing.end();
+    };
+  }, [frameRef, standing]);
   useLayoutEffect(() => {
     const element = frameRef.current;
     // A parked session's pane has no address yet: its frame stays blank for the one that comes.
@@ -288,7 +337,9 @@ function PageFrame({
       aria-hidden={pending || undefined}
       tabIndex={pending ? -1 : undefined}
       onLoad={(event) => {
-        if (!isBlankFrame(event.currentTarget)) onLoad();
+        if (isBlankFrame(event.currentTarget)) return;
+        if (place?.()) standing.await();
+        else onLoad();
       }}
     />
   );
@@ -306,6 +357,7 @@ function BufferedFrame({
   networkAllowed = false,
   onReady,
   memory,
+  viewerPane,
 }: {
   src: string;
   revision: number;
@@ -319,6 +371,8 @@ function BufferedFrame({
   referrerPolicy?: 'no-referrer';
   onReady?(revision: number): void;
   memory?: { pane: string; onPlaced?(): void };
+  /** The pane whose document viewers are put back where they stood (`visualizePageKey` without the document). */
+  viewerPane?: string;
 }) {
   const spec = useMemo(() => ({ src, revision, doc, networkAllowed }), [src, revision, doc, networkAllowed]);
   const { front, back, loadedId, frontFrame, backFrame, frontLoaded, backLoaded } = useFrameBuffer(
@@ -329,6 +383,17 @@ function BufferedFrame({
     true,
     memory
   );
+  const placeOf = (shown: { doc: string }) =>
+    viewerPane === undefined ? undefined : () => visualizePageRecord(`${viewerPane}\0${shown.doc}`)?.viewer;
+  // The viewer that takes another's place stands where that one did.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another frame on its way is the trigger
+  useEffect(() => {
+    if (!back || viewerPane === undefined) return;
+    const key = `${viewerPane}\0${front.doc}`;
+    void askViewerPlace(frontFrame.current).then((viewer) => {
+      if (viewer) rememberVisualizePage(key, { viewer });
+    });
+  }, [back?.id]);
   const reported = useRef<number | null>(null);
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
@@ -339,7 +404,14 @@ function BufferedFrame({
   }, [back, loadedId, front.id, front.revision]);
   // `allow` lets a page's own video fullscreen button work; the sandbox still
   // isolates everything else.
-  const frameProps = { title, className, sandbox, referrerPolicy, allow: 'fullscreen' };
+  const frameProps = {
+    title,
+    className,
+    sandbox,
+    referrerPolicy,
+    allow: 'fullscreen',
+    'data-visualize-page': page ? '' : undefined,
+  };
   return (
     <div className="visualize-frame-stack">
       <PageFrame
@@ -349,6 +421,7 @@ function BufferedFrame({
         pending={false}
         {...frameProps}
         {...embeddedPolicy(page, front)}
+        place={placeOf(front)}
         onLoad={() => frontLoaded(front.id)}
       />
       {back ? (
@@ -359,6 +432,7 @@ function BufferedFrame({
           pending
           {...frameProps}
           {...embeddedPolicy(page, back)}
+          place={placeOf(back)}
           onLoad={backLoaded}
         />
       ) : null}
@@ -412,13 +486,18 @@ export function PaneContent({
   media?: { identity: string; renew(): Promise<unknown>; onError(): void };
 }) {
   const doc = `${pane.target}\0${pane.version ?? ''}`;
-  // A playing pane goes on where it was when its stream is replaced (a reconnect) or its lease renewed.
-  const resume = useMediaResume(media?.identity ?? `${pane.target}\0${pane.url}`, {
+  const pageKey = memory ? `${memory.pane}\0${doc}` : '';
+  // A playing pane goes on where it was when its stream is replaced (a reconnect, a session that was parked) or its lease
+  // renewed.
+  const resume = useMediaResume(media?.identity ?? (pageKey || `${pane.target}\0${pane.url}`), {
     renew: media?.renew,
     onError: media?.onError,
     keepPosition: true,
   });
-  const pageKey = memory ? `${memory.pane}\0${doc}` : '';
+  const viewer = pane.kind === 'pdf' || pane.kind === 'document';
+  const shown = useRef<HTMLMediaElement | null>(null);
+  const playable = useViewKept(true, shown);
+  useUnseenMediaRest(shown, useSeen(true, shown), playable);
   const streamed = useRef<HTMLMediaElement | null>(null);
   // A player taken out of the page reads on until it is collected: one of a paired device's stream lets go of it at once.
   useEffect(
@@ -436,6 +515,7 @@ export function PaneContent({
   const player = useCallback(
     (node: HTMLMediaElement | null) => {
       resume(node);
+      shown.current = node;
       if (node && remote) streamed.current = node;
       const landed = node && pageKey ? takeVisualizePageLanding(pageKey)?.media : undefined;
       if (node && landed) landMedia(node, landed);
@@ -462,7 +542,7 @@ export function PaneContent({
   }
   // PDFs and converted Office documents use Chromium's built-in viewer,
   // which a sandboxed frame would refuse.
-  if (pane.kind === 'pdf' || pane.kind === 'document') {
+  if (viewer) {
     return (
       <BufferedFrame
         src={pane.url}
@@ -472,16 +552,17 @@ export function PaneContent({
         title={pane.label}
         className="visualize-document-frame"
         onReady={onReady}
+        viewerPane={memory?.pane}
       />
     );
   }
   if (pane.kind === 'image') return <PanePicture src={pane.url} label={pane.label} />;
   if (pane.kind === 'audio') {
     // biome-ignore lint/a11y/useMediaCaption: agent-produced media carries no caption track.
-    return <audio ref={player} src={pane.url} controls />;
+    return <audio ref={player} src={playable ? pane.url : undefined} controls />;
   }
   // biome-ignore lint/a11y/useMediaCaption: agent-produced media carries no caption track.
-  return <video ref={player} src={pane.url} controls />;
+  return <video ref={player} src={playable ? pane.url : undefined} controls />;
 }
 
 /** Revoked outside network: the permissive page must not keep running while its replacement loads. */

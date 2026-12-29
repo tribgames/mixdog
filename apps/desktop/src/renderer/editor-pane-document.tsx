@@ -65,6 +65,9 @@ export function EditorPaneDocumentSurface({
   pageErrors = NO_PAGE_ERRORS,
   onRequestPages,
   onFirstPageLoad,
+  seen = true,
+  kept = true,
+  onLetGo,
 }: {
   breadcrumbs: ReactNode;
   preview: DocumentPreview;
@@ -76,8 +79,17 @@ export function EditorPaneDocumentSurface({
   loading: boolean;
   onRequestPages: RequestPages;
   onFirstPageLoad(): void;
+  /** Unseen, it asks for no page; no longer `kept`, it lets go of the ones it has. */
+  seen?: boolean;
+  kept?: boolean;
+  onLetGo?(): void;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const letGo = useRef(onLetGo);
+  letGo.current = onLetGo;
+  useEffect(() => {
+    if (!kept) letGo.current?.();
+  }, [kept]);
   return (
     <div className="editor-pane">
       {breadcrumbs}
@@ -94,6 +106,8 @@ export function EditorPaneDocumentSurface({
             // A new revision starts the viewer's page bookkeeping over; the
             // scroller (and with it the scroll position) lives above.
             key={documentRevision(preview)}
+            seen={seen}
+            kept={kept}
             scrollRef={scrollRef}
             pageErrors={pageErrors}
             scale={scale}
@@ -113,6 +127,8 @@ export function EditorPaneDocumentSurface({
 }
 
 function DocumentPages({
+  seen,
+  kept,
   scrollRef,
   pageErrors,
   scale,
@@ -123,6 +139,8 @@ function DocumentPages({
   onRequestPages,
   onFirstPageLoad,
 }: {
+  seen: boolean;
+  kept: boolean;
   scrollRef: RefObject<HTMLDivElement | null>;
   pageErrors: Record<number, DocumentPageError>;
   scale: number;
@@ -135,7 +153,13 @@ function DocumentPages({
 }) {
   const [visiblePages, setVisiblePages] = useState<number[]>([1]);
   const requestedWidth = useRef(new Map<number, number>());
-  const loaded = useMemo(() => new Map(preview.pages.map((page) => [page.page, page])), [preview.pages]);
+  useEffect(() => {
+    if (!kept) requestedWidth.current.clear();
+  }, [kept]);
+  const loaded = useMemo(
+    () => new Map(preview.pages.filter((page) => page.base64).map((page) => [page.page, page])),
+    [preview.pages]
+  );
   const measured = viewport.width > 0;
   const pageWidth = measured ? scaledSize(DOCUMENT_PAGE_WIDTH, scale) : 0;
   const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
@@ -178,7 +202,7 @@ function DocumentPages({
   // One batch in flight at a time; finishing it re-runs this and takes the
   // next. A failed request stops the loop instead of retrying forever.
   useEffect(() => {
-    if (error || loading || !measured) return;
+    if (!seen || error || loading || !measured) return;
     const wanted: number[] = [];
     for (const page of visiblePages) {
       // A failed batch waits for its Retry instead of looping on the failure.
@@ -192,7 +216,7 @@ function DocumentPages({
     const width = Math.max(targetWidth, DEFAULT_RENDER_WIDTH);
     for (const page of wanted) requestedWidth.current.set(page, width);
     onRequestPages(wanted, width);
-  }, [error, loaded, loading, measured, onRequestPages, pageErrors, targetWidth, visiblePages]);
+  }, [seen, error, loaded, loading, measured, onRequestPages, pageErrors, targetWidth, visiblePages]);
 
   return (
     <>

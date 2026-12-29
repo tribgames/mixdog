@@ -47,7 +47,7 @@ window.mixdogDesktop = {
   visualizeExport: async () => ({ source: { kind: 'export', sessionId: 's1', exportId: 'x' }, name: 'a.png' }),
 };
 
-const { VisualizePane } = await import('./VisualizePane.tsx');
+const { VisualizePane, VISUALIZE_REST_MS } = await import('./VisualizePane.tsx');
 const { applyVisualizeEvent } = await import('./visualize-store.ts');
 const { BLOCKED_NETWORK_CSP } = await import('../shared/visualize-network-policy.ts');
 
@@ -211,6 +211,33 @@ async function downloadedPane() {
   }
   return read;
 }
+
+test('a remote page behind another tab rests once it has painted, not before', async () => {
+  const b = { ...page, label: 'b.html', target: 'b.html' };
+  const tabs = [page, b].map((pane, at) => ({ id: `rest${at}`, label: pane.label, revision: 0, panes: [pane] }));
+  const show = (active) =>
+    act(async () => applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs, active } }));
+  await show('rest0');
+  const root = await mount();
+  try {
+    const { frame } = await framedDocument();
+    const kept = () => frame.closest('.visualize-pane-cell').getAttribute('data-unseen');
+    const rest = () => act(async () => new Promise((resolve) => setTimeout(resolve, VISUALIZE_REST_MS + 50)));
+    await act(async () => frame.dispatchEvent(new window.Event('load')));
+    await show('rest1');
+    await rest();
+    assert.equal(kept(), '');
+    await act(async () =>
+      window.dispatchEvent(
+        new window.MessageEvent('message', { data: { type: 'mixdog-preview-painted' }, source: frame.contentWindow })
+      )
+    );
+    for (let wait = 0; wait < 5 && kept() !== 'resting'; wait += 1) await rest();
+    assert.equal(kept(), 'resting');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 test('Download / Share on a split tab with one file enlarged downloads that file, not the first', async () => {
   const b = { kind: 'html', label: 'b.html', target: 'b.html', url: '' };

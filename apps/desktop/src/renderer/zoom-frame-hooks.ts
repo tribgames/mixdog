@@ -58,7 +58,10 @@ export function useZoomViewport({
   useEffect(() => {
     const node = scroller.current;
     if (!node) return undefined;
+    // Hidden, it has no size and no scroll of its own: what it shows keeps the ones it was left at.
+    const laidOut = () => node.clientWidth > 0 && node.clientHeight > 0;
     const trackCentre = () => {
+      if (!laidOut()) return;
       const origin = contentOrigin(node);
       centre.current = {
         cx: node.scrollLeft + node.clientWidth / 2 - origin.x,
@@ -66,6 +69,7 @@ export function useZoomViewport({
       };
     };
     const onResize = () => {
+      if (!laidOut()) return;
       const width = node.clientWidth;
       const height = node.clientHeight;
       setViewport((current) => (current.width === width && current.height === height ? current : { width, height }));

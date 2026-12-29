@@ -39,19 +39,16 @@ test('visualize controls: bounded declarations and values; idle drops the declar
   tweaks.resetVisualizeTweakStore();
 });
 
-test('visualize pages: their number and the characters of what the user filled in are bounded', () => {
+test('visualize pages: what the user left in them goes with their tab only, whatever their number and the idle reclaim', () => {
   pages.resetVisualizePageMemory();
   const key = (n) => pages.visualizePageKey('p', `t${n}`, 0, { target: 'a.html' });
-  for (let n = 0; n < 200; n += 1) pages.rememberVisualizePage(key(n), { y: n });
-  assert.equal(pages.visualizePageMemoryStats().pages, 64);
-  assert.equal(pages.visualizePageRecord(key(199)).y, 199);
-  const text = 'x'.repeat(4_000);
-  const fields = Array.from({ length: 64 }, (_, index) => ({ selector: `#f${index}`, value: text }));
-  for (let n = 0; n < 40; n += 1) pages.rememberVisualizePage(key(n), { fields });
-  assert.ok(pages.visualizePageMemoryStats().chars <= 512 * 1024 + 64 * 200);
-  assert.equal(pages.visualizePageRecord(key(39)).fields.length, 64);
-  const before = pages.visualizePageMemoryStats();
+  const fields = Array.from({ length: 64 }, (_, index) => ({ selector: `#f${index}`, value: 'x'.repeat(4_000) }));
+  for (let n = 0; n < 200; n += 1) pages.rememberVisualizePage(key(n), { y: n, fields });
   runIdleReclaim();
-  assert.deepEqual(pages.visualizePageMemoryStats(), before, 'nothing of the user’s goes at the idle reclaim');
+  assert.equal(pages.visualizePageMemoryStats().pages, 200);
+  assert.equal(pages.visualizePageRecord(key(0)).fields, fields);
+  pages.pruneVisualizePages('p', [{ id: 't7', panes: [{}] }]);
+  assert.equal(pages.visualizePageMemoryStats().pages, 1);
+  assert.equal(pages.visualizePageRecord(key(7)).y, 7);
   pages.resetVisualizePageMemory();
 });

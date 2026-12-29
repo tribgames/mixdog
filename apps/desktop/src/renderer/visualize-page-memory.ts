@@ -1,5 +1,6 @@
 import type { VisualizePaneView, VisualizeTabView } from '../shared/visualize';
 import type { VisualizeMediaPlace, VisualizePageField } from '../shared/visualize-feedback';
+import type { ViewerPlace } from '../shared/viewer-place';
 import { registerIdleReclaim } from './idle-reclaim';
 import { registerBudgetedCache } from './renderer-cache-budget';
 import { RendererLruCache } from './renderer-lru-cache';
@@ -16,6 +17,8 @@ interface PageRecord {
   fields: readonly VisualizePageField[];
   /** The revision of the file `fields` were filled in: another one may be a different form. */
   revision?: number;
+  /** Where a document viewer stood (viewer-place.ts). */
+  viewer?: ViewerPlace;
   /** Where its players stood, and in which revision of the file. */
   media?: { places: readonly VisualizeMediaPlace[]; revision?: number };
   /** What came with the page from another window, for the element that shows it here first. */
@@ -28,12 +31,8 @@ export interface VisualizePageLanding {
   scroll?: { x: number; y: number };
 }
 
-/** Pages remembered: eight tabs (the host's most per session) of the last eight conversations. A field's text is at most
- *  MAX_VISUALIZE_FIELD_CHARS, and the least recently used page goes first. */
-const VISUALIZE_PAGES_REMEMBERED = 64;
-/** The characters all remembered fields hold together: many long letters, and little beside the cache budget. */
-const VISUALIZE_FIELDS_MAX_CHARS = 512 * 1024;
 const EMPTY: PageRecord = { x: 0, y: 0, left: 0, top: 0, fields: [] };
+/** Kept until the tab or the session goes (`pruneVisualizePages`): a page has at most MAX_VISUALIZE_FIELDS short texts. */
 const pages = new Map<string, PageRecord>();
 
 const fieldChars = (record: PageRecord): number =>
@@ -68,16 +67,7 @@ export function visualizePagePlaces(key: string, revision: number | undefined): 
 }
 
 export function rememberVisualizePage(key: string, part: Partial<PageRecord>): void {
-  const record = { ...(pages.get(key) ?? EMPTY), ...part };
-  pages.delete(key);
-  pages.set(key, record);
-  let chars = 0;
-  for (const kept of pages.values()) chars += fieldChars(kept);
-  for (const [oldest, kept] of pages) {
-    if (oldest === key || (pages.size <= VISUALIZE_PAGES_REMEMBERED && chars <= VISUALIZE_FIELDS_MAX_CHARS)) break;
-    chars -= fieldChars(kept);
-    pages.delete(oldest);
-  }
+  pages.set(key, { ...(pages.get(key) ?? EMPTY), ...part });
 }
 
 /** Return pictures remembered, about 50 KB each: the tabs of a few panels switched among. They show the page as the user
@@ -146,22 +136,19 @@ export function takeVisualizePages(taken: VisualizePagesTaken): void {
   for (const [key, kept] of taken.drafts) drafts.set(key, kept);
 }
 
-/** Comments being written, by pane: a few at a time, one open card per pane. */
-const DRAFTS_REMEMBERED = 32;
 interface KeptDraft {
   draft: CommentDraft;
   note: string;
 }
+/** Comments being written, by pane: one open card each. */
 const drafts = new Map<string, KeptDraft>();
 const draftKey = (sessionId: string, tabId: string, index: number): string => `${sessionId}\0${tabId}\0${index}`;
 
 /** The comment `index`'s card is writing, kept while its page is not shown; null once it is saved, closed or empty. */
 export function keepCommentDraft(sessionId: string, tabId: string, index: number, kept: KeptDraft | null): void {
   const key = draftKey(sessionId, tabId, index);
-  drafts.delete(key);
-  if (!kept) return;
-  drafts.set(key, kept);
-  while (drafts.size > DRAFTS_REMEMBERED) drafts.delete(drafts.keys().next().value as string);
+  if (kept) drafts.set(key, kept);
+  else drafts.delete(key);
 }
 
 export function keptCommentDraft(sessionId: string, tabId: string, index: number): KeptDraft | undefined {

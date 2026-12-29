@@ -91,6 +91,8 @@ export interface VisualizeServiceDeps {
   revokeInlinePage?(url: string): void | Promise<void>;
   /** True while a paired remote device is viewing `sessionId`; keeps it unparked. */
   remoteViewing?(sessionId: string): Promise<boolean>;
+  /** Whether a window still has one of these pane addresses loaded, on screen or not: its page goes on needing them. */
+  panesLoaded?(urls: readonly string[]): boolean;
   /** Number of most-recently-shown sessions kept warm in memory across thread switches. */
   recentShownLimit?: number;
   /** The same change with each pane's resolved file, for paired remote clients. */

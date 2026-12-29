@@ -847,6 +847,27 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .pane-side-dock-heade
 .pane-side-file-tab > .side-file-persistent-surface {
   flex-direction: column;
 }
+.session-panel-slot {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+}
+/* Editors and panels no pane shows (side-file-editor-portals): out of every
+   clip, so they draw nothing, each at the size it was last shown at. */
+#parked-surfaces {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+#parked-surfaces > div {
+  position: absolute;
+  display: flex;
+}
 .pane-side-file-editor > .editor-pane,
 .side-file-persistent-surface > .editor-pane {
   flex: 1 1 0;

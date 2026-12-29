@@ -285,7 +285,13 @@ export default function ConversationDock({
         sessionWorkspaceCwdFor: (id) => sessions.find((session) => session?.id === id)?.workspace?.cwd || null,
         renderRightView: (id, active, pane) =>
           isSessionSideView(id)
-            ? renderSessionSideView(id, active, pane, { sessions, registeredProjectPath, paneSideDocks, sideFileGuard })
+            ? renderSessionSideView(id, active, pane, {
+                sessions,
+                registeredProjectPath,
+                paneSideDocks,
+                sideFileGuard,
+                focusPane: noop,
+              })
             : null,
       })}
       {createPortal(

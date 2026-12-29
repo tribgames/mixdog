@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useReducer, useRef } from 'react';
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useReducer, useRef } from 'react';
 
 import { subscribeMediaSession } from './remote-file-preview';
 import { mediaLaneFailed, mediaLaneUrlStale } from './remote-media-lane';
+import { watchedIn, windowSeen } from './unseen';
 
-/** Where a shown media item was: kept while its element is dropped (the page in the background) or its stream URL replaced (a
+/** Where a shown media item was: kept while its element is dropped (nobody sees the page) or its stream URL replaced (a
  *  new media session after a reconnect, a renewed lease), so the next element of the same item goes on from there. */
 interface Position {
   time: number;
@@ -18,13 +19,13 @@ interface MediaResumeOptions {
   renew?: () => Promise<unknown> | void;
   /** A failure that is the item's own: not a media session that ended, and not recovered automatically. */
   onError?: () => void;
-  /** A player that leaves with the page in front keeps its position too: its surface lets it go while nobody sees it. */
+  /** A player that leaves while the window is seen keeps its position too: its surface lets it go while nobody sees it. */
   keepPosition?: boolean;
 }
 
 const MAX_POSITIONS = 32;
 const positions = new Map<string, Position>();
-/** Mounted users of each identity: a position is forgotten only when the last one leaves with the page in front. */
+/** Mounted users of each identity: a position is forgotten only when the last one leaves while the window is seen. */
 const held = new Map<string, number>();
 /** Identities recovered automatically from a failure (asked again, or their URL resolved again), by how far the failing element had
  *  the item ({@link reachedOf}): until the user acts on the item or it plays on past there (`wireMediaResume`), no element of it is
@@ -47,18 +48,6 @@ function markRecovered(identity: string, reached: number): void {
     if (recovered.size <= MAX_POSITIONS) return;
     if (item !== identity && !held.has(item)) recovered.delete(item);
   }
-}
-
-/** The page is in front and focused: an element dropped or paused now is the user's doing, not the page going away. */
-function pageInFront(): boolean {
-  if (typeof document === 'undefined') return true;
-  let focused = true;
-  try {
-    focused = typeof document.hasFocus !== 'function' || document.hasFocus();
-  } catch {
-    // No focus introspection: the visibility alone decides.
-  }
-  return document.visibilityState !== 'hidden' && focused;
 }
 
 function sourceOf(node: HTMLMediaElement): string {
@@ -128,6 +117,29 @@ export function pageMediaRest(node: HTMLMediaElement): void {
   const position = identity === undefined ? undefined : positions.get(identity);
   if (identity !== undefined && position)
     remember(identity, { time: node.currentTime || position.time, playing: false });
+}
+
+/** Whether the item stands somewhere already: it was shown before, so its player does not start by itself. */
+export function hasMediaPlace(identity: string): boolean {
+  return positions.has(identity);
+}
+
+/** While it is not `seen`, a player rests, a play key notwithstanding, and stands where it was, paused, as it is seen again.
+ *  Its surface takes its source away once it is no longer `kept` (useViewKept), and it lets go of its decoder. */
+export function useUnseenMediaRest(node: RefObject<HTMLMediaElement | null>, seen: boolean, kept: boolean): void {
+  useLayoutEffect(() => {
+    const player = node.current;
+    if (seen || !player) return undefined;
+    const rest = () => pageMediaRest(player);
+    rest();
+    player.addEventListener('play', rest);
+    return () => player.removeEventListener('play', rest);
+  }, [node, seen]);
+  useLayoutEffect(() => {
+    const player = node.current;
+    // Without its attribute the source stays loaded until the element is told to load again.
+    if (!kept && player && !player.hasAttribute('src')) player.load();
+  }, [node, kept]);
 }
 
 /** Moves `node` to `time` for the page, not the user (a capture, a restored position): it does not count as the user's act, at
@@ -218,14 +230,15 @@ export function wireMediaResume(
     remember(identity(), { time: positions.get(identity())?.time ?? node.currentTime, playing: !node.paused });
   });
   node.addEventListener('pause', () => {
-    // A pause by the page leaving (the OS, the window losing focus) is no choice of the user's: the item plays on when back.
-    // Neither is one at the end, or one a failure brought.
+    // A pause while nobody sees the window (the OS) is no choice of the user's. Neither is one at the end, or one a failure
+    // brought.
     const own = acts.pauses > 0;
     if (own) acts.pauses -= 1;
-    const theirs = !own && pageInFront() && !node.ended && !node.error;
+    const seen = windowSeen() || watchedIn(node);
+    const theirs = !own && seen && !node.ended && !node.error;
     if (theirs) userActed();
     const position = positions.get(identity());
-    if (restoring || !position || !pageInFront()) return;
+    if (restoring || !position || !seen) return;
     remember(identity(), { ...position, playing: false });
   });
   node.addEventListener('ended', () => {
@@ -277,8 +290,8 @@ export function useMediaResume(
       const left = (held.get(identity) ?? 1) - 1;
       if (left > 0) held.set(identity, left);
       else held.delete(identity);
-      // Closed with the page in front: the next open starts over. Dropped with the page away: kept for its return.
-      if (!pageInFront() || optionsRef.current.keepPosition) return;
+      // Closed in sight: the next open starts over. Dropped while nobody sees the window: kept for its return.
+      if (!windowSeen() || optionsRef.current.keepPosition) return;
       queueMicrotask(() => {
         if (held.has(identity)) return;
         positions.delete(identity);

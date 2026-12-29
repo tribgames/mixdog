@@ -129,6 +129,48 @@ test('hidden session releases file watchers, inline sources and thumbnails, then
   }
 });
 
+test('a hidden session keeps the address of a page a window still has loaded, and releases it once that is gone', async (t) => {
+  const root = makeTempRoot('mixdog-vis-park-loaded-');
+  writeFileSync(join(root, 'page.html'), '<input>', 'utf8');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const loaded = new Set();
+  const service = createVisualizeService({
+    windowAvailable: () => true,
+    browserAvailable: () => false,
+    recentShownLimit: 0,
+    versions: { directory: join(root, 'versions') },
+    preparePane: async (target) => `http://127.0.0.1:4100/lease/${target.label}`,
+    panesLoaded: (urls) => urls.some((url) => loaded.has(url)),
+    publish: () => {},
+    watch: () => () => {},
+    annotate: async () => [],
+    capture: async () => Buffer.from('PNG'),
+    onScreen: async () => 'visible',
+    thumbnail: async () => Buffer.from('PNG'),
+    thumbnailOffscreen: async () => Buffer.from('PNG'),
+    delay: async () => {},
+  });
+  const url = () => service.snapshot().find((entry) => entry.sessionId === 's1').tabs[0].panes[0].url;
+  try {
+    await service.setShownSessions(['s1']);
+    await service.execute({ action: 'open', sessionId: 's1', cwd: root, input: { targets: ['page.html'] } });
+    await service.settled();
+    const address = url();
+    loaded.add(address);
+    await service.setShownSessions([]);
+    await service.settled();
+    t.mock.timers.tick(60_000);
+    await service.settled();
+    assert.equal(url(), address);
+    loaded.clear();
+    t.mock.timers.tick(60_000);
+    await service.settled();
+    assert.equal(url(), '');
+  } finally {
+    await service.dispose();
+  }
+});
+
 test('failed park save preserves live tabs and watchers instead of dropping them', async () => {
   const root = makeTempRoot('mixdog-vis-park-fail-');
   const filePath = join(root, 'page.html');

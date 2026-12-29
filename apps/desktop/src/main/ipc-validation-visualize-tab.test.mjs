@@ -138,7 +138,8 @@ test('visualize network, ready, history, simple actions and gesture target', () 
   assert.throws(() => cmd({ action: 'network', allow: 1 }), TypeError);
   assert.deepEqual(cmd({ action: 'ready', revision: 0 }), { ...ids, action: 'ready', revision: 0 });
   assert.deepEqual(cmd({ action: 'ready', revision: 42 }), { ...ids, action: 'ready', revision: 42 });
-  for (const bad of [-1, 1.5, '1', 1_000_000_001, undefined, null]) {
+  assert.deepEqual(cmd({ action: 'ready', revision: null }), { ...ids, action: 'ready', revision: null });
+  for (const bad of [-1, 1.5, '1', 1_000_000_001, undefined]) {
     assert.throws(() => cmd({ action: 'ready', revision: bad }), TypeError);
   }
   assert.deepEqual(cmd({ action: 'activate' }), { ...ids, action: 'activate' });

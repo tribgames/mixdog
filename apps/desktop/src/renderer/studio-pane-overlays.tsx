@@ -25,6 +25,7 @@ export function StudioPaneOverlays({
   makeVideoState,
   markUrlBroken,
   mediaForeground,
+  mediaKept,
   modelLabelOf,
   nextAsset,
   openAsset,
@@ -69,6 +70,7 @@ export function StudioPaneOverlays({
   makeVideoState: (asset: MediaAsset) => StudioActionState;
   markUrlBroken: (assetId: string, variant: string) => void;
   mediaForeground: boolean;
+  mediaKept: boolean;
   modelLabelOf: (asset: MediaAsset) => string;
   nextAsset: MediaAsset | null;
   openAsset: (asset: MediaAsset) => Promise<void>;
@@ -122,6 +124,7 @@ export function StudioPaneOverlays({
           filmThumb={(asset) => thumbs[asset.id] || assetUrl(asset.id, 'thumb')}
           localTransport={localTransport}
           mediaForeground={mediaForeground}
+          mediaKept={mediaKept}
           modelLabel={modelLabelOf(selected)}
           onEdit={(asset, model, editOptions) => void editAsset(asset, model, editOptions)}
           onEditImage={(asset, edit) => void editImage(asset, edit)}

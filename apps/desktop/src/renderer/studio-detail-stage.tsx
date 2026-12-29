@@ -1,8 +1,8 @@
 import { AudioLines, ChevronLeft, ChevronRight, X } from 'lucide-react';
-import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef } from 'react';
+import { type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useRef } from 'react';
 
 import { t } from './i18n';
-import { useMediaResume } from './media-resume';
+import { hasMediaPlace, useMediaResume, useUnseenMediaRest } from './media-resume';
 import { StudioPicture } from './studio-input-icon';
 import { assetLabel, type MediaAsset } from './studio-support';
 import { StudioZoomImage } from './studio-zoom-image';
@@ -55,7 +55,7 @@ export function StudioDetailStage({
   asset: MediaAsset;
   displayUrl: string;
   posterUrl: string | undefined;
-  /** The clip a video or a sound plays, absent while the window is in the background. */
+  /** The clip a video or a sound plays, absent once nobody saw it for a while. */
   mediaSrc: string | undefined;
   localTransport: boolean;
   mediaForeground: boolean;
@@ -65,26 +65,34 @@ export function StudioDetailStage({
   onUrlBroken: (assetId: string, variant: string) => void;
   onZoomedChange: (zoomed: boolean) => void;
 }) {
-  const videoKey = mediaForeground ? 'foreground' : 'suspended';
   const videoPreload = mediaForeground && localTransport ? 'metadata' : 'none';
   const activeMediaSrc = mediaSrc || undefined;
   const activePosterUrl = posterUrl || undefined;
   const { swiped, startSwipe, endSwipe, cancelSwipe } = useSwipePaging(onNext, onPrevious);
-  // A playing clip goes on where it was when its element is made again (the app's return) or its URL is (a reconnect).
-  const resume = useMediaResume(`studio\0${asset.id}`, {
+  // A clip goes on where it was when its source is given back or its URL is made again (a reconnect).
+  const identity = `studio\0${asset.id}`;
+  const wire = useMediaResume(identity, {
     onError: activeMediaSrc ? () => onUrlBroken(asset.id, 'original') : undefined,
   });
+  const player = useRef<HTMLMediaElement | null>(null);
+  const resume = useCallback(
+    (node: HTMLMediaElement | null) => {
+      player.current = node;
+      wire(node);
+    },
+    [wire]
+  );
+  useUnseenMediaRest(player, mediaForeground, activeMediaSrc !== undefined);
   let media: ReactNode;
   if (asset.kind === 'video') {
     media = (
       // biome-ignore lint/a11y/useMediaCaption: generated clips have no caption track
       <video
-        key={videoKey}
         ref={resume}
         src={activeMediaSrc}
         poster={activePosterUrl}
         controls={mediaForeground}
-        autoPlay={mediaForeground && localTransport}
+        autoPlay={mediaForeground && localTransport && !hasMediaPlace(identity)}
         playsInline
         preload={videoPreload}
       />
@@ -95,7 +103,7 @@ export function StudioDetailStage({
       <div className="studio-detail-audio">
         <AudioLines size={56} aria-hidden="true" />
         {/* biome-ignore lint/a11y/useMediaCaption: generated sound has no caption track */}
-        <audio key={videoKey} ref={resume} src={activeMediaSrc} controls={mediaForeground} preload={videoPreload} />
+        <audio ref={resume} src={activeMediaSrc} controls={mediaForeground} preload={videoPreload} />
       </div>
     );
   }

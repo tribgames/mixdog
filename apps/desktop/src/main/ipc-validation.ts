@@ -163,6 +163,7 @@ export function requiredVisualizeTabCommand(value: unknown): DesktopVisualizeTab
   if (action === 'render') return visualizeRenderCommand(base, command);
   if (action === 'ready') {
     const { revision } = command;
+    if (revision === null) return { ...base, action, revision };
     if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 0 || revision > 1_000_000_000) {
       throw new TypeError('visualize ready revision is invalid.');
     }

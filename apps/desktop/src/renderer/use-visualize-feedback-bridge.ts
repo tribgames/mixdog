@@ -194,24 +194,6 @@ export function useVisualizeFeedbackBridge({
     return () => window.removeEventListener('message', onMessage);
   }, [body]);
 
-  // Desktop: main runs the page script in each loaded HTML pane (a remote
-  // client inlines it into the pane's document instead).
-  useEffect(() => {
-    const attach = window.mixdogDesktop?.visualizeFeedbackAttach;
-    if (!body || !attach) return;
-    const onLoad = (event: Event) => {
-      const frame = event.target;
-      if (!(frame instanceof HTMLIFrameElement)) return;
-      const cell = frame.closest<HTMLElement>('[data-visualize-pane]');
-      const { sessionId: session, tab: shown } = live.current;
-      const pane = cell && shown ? shown.panes[Number(cell.dataset.visualizePane)] : undefined;
-      if (!shown || !pane || !visualizeCommentPage(pane.kind)) return;
-      void attach(session, shown.id).catch(() => {});
-    };
-    body.addEventListener('load', onLoad, true);
-    return () => body.removeEventListener('load', onLoad, true);
-  }, [body]);
-
   void tweaksRevision;
   const pageKey =
     body && tab

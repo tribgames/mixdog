@@ -5,6 +5,46 @@ import { settledBodyCapture } from './host.ts';
 
 const noWait = async () => {};
 
+test('a capture does not wait for pages that draw nothing: the others of one shown alone, or a covered tab', async () => {
+  const urls = ['a', 'b'].map((lease) => `http://127.0.0.1:1/${lease.repeat(32)}/index.html`);
+  const frames = urls.map((url, at) => ({
+    url,
+    isDestroyed: () => false,
+    executeJavaScript: (script) => {
+      if (script.includes('input[type="password"]')) return Promise.resolve(false);
+      return at === 1 && script.includes('requestAnimationFrame') ? new Promise(() => {}) : Promise.resolve(true);
+    },
+  }));
+  for (const frame of frames) frame.framesInSubtree = [frame];
+  const picture = { isEmpty: () => false, getSize: () => ({ width: 8, height: 6 }), toBitmap: () => Buffer.alloc(4) };
+  let shows = { alone: 0 };
+  const window = {
+    isDestroyed: () => false,
+    webContents: {
+      executeJavaScript: async () => ({ x: 0, y: 0, width: 8, height: 6, ...shows }),
+      getZoomFactor: () => 1,
+      mainFrame: { framesInSubtree: frames },
+      capturePage: async () => ({ ...picture, resize: () => picture }),
+    },
+  };
+  const tab = {
+    id: 'v1',
+    panes: urls.map((url) => ({ kind: 'html', label: 'index.html', target: 'index.html', url })),
+  };
+  const alone = await settledBodyCapture(window, 's1', tab, AbortSignal.timeout(3_000), noWait);
+  assert.ok(alone.image);
+  assert.equal(alone.settled, true);
+
+  shows = { covered: true };
+  const never = new AbortController().signal;
+  assert.deepEqual(await settledBodyCapture(window, 's1', tab, never, noWait), {
+    image: null,
+    refused: false,
+    settled: false,
+    covered: true,
+  });
+});
+
 test('settledBodyCapture checks password fields across framesInSubtree and fails closed on check errors before any bitmap', async () => {
   const leaseUrl = `http://127.0.0.1:1/${'a'.repeat(32)}/index.html`;
   const htmlTab = {

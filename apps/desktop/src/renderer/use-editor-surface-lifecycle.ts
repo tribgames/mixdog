@@ -12,6 +12,7 @@ import {
 } from './editor-monaco-providers';
 import { cancelLayoutFrame } from './interaction-frame-scheduler';
 import type { EditorLayoutDimension } from './editor-layout';
+import { windowSeen } from './unseen';
 
 export function useEditorSurfaceLifecycle({
   editorRef,
@@ -25,6 +26,7 @@ export function useEditorSurfaceLifecycle({
   disposeLsp,
   releaseAnsiOutput,
   releaseQuickDiff,
+  takesFocusRef,
 }: {
   editorRef: MutableRefObject<editor.IStandaloneCodeEditor | null>;
   modelRef: MutableRefObject<editor.ITextModel | null>;
@@ -37,6 +39,8 @@ export function useEditorSurfaceLifecycle({
   disposeLsp(model: editor.ITextModel | null): void;
   releaseAnsiOutput(): void;
   releaseQuickDiff(): void;
+  /** Whether the editor asks for the keyboard as its view is made again. */
+  takesFocusRef: MutableRefObject<boolean>;
 }) {
   const modelChangeListener = useRef<IDisposable | null>(null);
   const onMonacoMount = (editor: editor.IStandaloneCodeEditor) => {
@@ -48,6 +52,8 @@ export function useEditorSurfaceLifecycle({
   };
   const releaseEditorSurface = (editor: editor.IStandaloneCodeEditor) => {
     const model = editor.getModel();
+    // Let go with the window, it has the keyboard back only if it had it: the user may have been writing elsewhere.
+    takesFocusRef.current = windowSeen() || editor.getDomNode()?.contains(document.activeElement) === true;
     const viewState = editor.saveViewState();
     if (viewState) writeEditorViewState(viewStateKey, viewState);
     graphContextsByEditor.delete(editor);

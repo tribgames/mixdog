@@ -24,6 +24,7 @@ import { pruneVisualizeProposals, releaseVisualizeProposals } from './visualize-
 import { pruneVisualizeInlineBodies } from './visualize-inline-body';
 import { dropVisualizeTweakDefs, pruneVisualizeTweaks, releaseVisualizeTweaks } from './visualize-tweaks-store';
 import { pruneVisualizePages } from './visualize-page-memory';
+import { pruneVisualizeZoom } from './visualize-zoom';
 import {
   onVisualizeNote,
   tellVisualizeWindows,
@@ -250,6 +251,7 @@ function pruneSessionPaneState(sessionId: string, state: VisualizeSessionState |
   pruneVisualizeTweaks(sessionId, tabs);
   pruneVisualizeProposals(sessionId, tabs);
   pruneVisualizePages(sessionId, tabs);
+  pruneVisualizeZoom(sessionId, tabs);
 }
 
 function isActiveSession(sessionId: string): boolean {
@@ -696,6 +698,7 @@ export function releaseVisualizeSession(sessionId: string): void {
   releaseVisualizeTweaks(sessionId);
   releaseVisualizeProposals(sessionId);
   pruneVisualizePages(sessionId, []);
+  pruneVisualizeZoom(sessionId, []);
   releaseVisualizeSessionCards(sessionId);
 }
 
@@ -1522,8 +1525,9 @@ export function useVisualizeEmptyReason(sessionId: string): 'loading' | 'failed'
   );
 }
 
-export function useVisualizeState(sessionId: string): VisualizeSessionState {
-  const surfaceActive = useSurfaceActive();
+/** `held`: the reader keeps the session's state while it is out of sight too: it has pages of it loaded. */
+export function useVisualizeState(sessionId: string, held = false): VisualizeSessionState {
+  const surfaceActive = useSurfaceActive() || held;
   const subscribeSession = useCallback(
     (listener: Listener) => {
       const unsubscribe = subscribe(listener);
