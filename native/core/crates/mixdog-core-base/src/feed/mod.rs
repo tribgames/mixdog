@@ -22,6 +22,7 @@ mod snapshot;
 mod tests;
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -46,6 +47,7 @@ use mixdog_core_api::feed::Held;
 use mixdog_core_api::feed::PublishError;
 use mixdog_core_api::feed::ResumeFrom;
 use mixdog_core_api::feed::Window;
+use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::FeedEpoch;
 use mixdog_core_api::ids::FeedId;
 use mixdog_core_api::ids::SubscriptionId;
@@ -104,6 +106,9 @@ struct State {
     /// already describes have no reader (an attach is served the view and the frames after it), and the ring keeps none of
     /// them: a session nobody watches, a delegated agent's, would otherwise hold a full ring for as long as it is loaded.
     watched: bool,
+    /// The connections whose subscription that was not positioned ended, but for those that hold a positioned one since (a
+    /// new thread's subscription gives way to the window's): their clients may come back to resume from a frame's plain form.
+    plain_left: HashSet<Option<ConnectionId>>,
     /// Monotonic id assigned to each recorded unit delivery (starts at 1).
     next_deliver_id: u64,
     subs: HashMap<SubscriptionId, Subscriber>,
@@ -112,6 +117,17 @@ struct State {
     snapshots: SnapshotCache,
     /// Set by [`CoreFeed::close`]: the answer to every later attach.
     closed: Option<CoreError>,
+}
+
+impl State {
+    /// Lets go of what the ring holds of the frames the view describes and no client can resume from.
+    fn release_described(&mut self) {
+        if !self.watched {
+            self.ring.drop_through(self.view_seq);
+        } else if self.plain_left.is_empty() && self.subs.values().all(|subscriber| subscriber.positioned.is_some()) {
+            self.ring.drop_plain(self.view_seq);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -245,6 +261,7 @@ impl CoreFeed {
                     view_seq: 0,
                     ring: Ring::new(limits.ring_bytes),
                     watched: false,
+                    plain_left: HashSet::new(),
                     next_deliver_id: 1,
                     subs: HashMap::new(),
                     detached: VecDeque::new(),
@@ -452,6 +469,7 @@ impl FeedSource for CoreFeed {
             })
         };
         let version = positioned.as_ref().map(|p| p.grant.version);
+        let positioned_on = positioned.as_ref().and_then(|_| lane.connection());
         if decision.mode == AttachMode::Replay
             && let Some(size) = state.snapshots.size(&window)
         {
@@ -489,6 +507,9 @@ impl FeedSource for CoreFeed {
         }
         state.subs.insert(req.sub, Subscriber { lane, window, since: decision.start_seq - 1, positioned });
         state.watched = true;
+        if let Some(connection) = positioned_on {
+            state.plain_left.remove(&Some(connection));
+        }
         drop(state);
 
         if let Some(PendingSnapshot { slot, flight, encode }) = pending {
@@ -515,12 +536,18 @@ impl FeedSource for CoreFeed {
             let removed = state.subs.remove(&sub);
             if state.closed.is_none()
                 && let Some(subscriber) = &removed
-                && let Some(positioned) = &subscriber.positioned
             {
-                state.detached.retain(|(id, _)| *id != sub);
-                state.detached.push_back((sub, positioned.clone()));
-                while state.detached.len() > MAX_DETACHED_GRANTS {
-                    state.detached.pop_front();
+                if let Some(positioned) = &subscriber.positioned {
+                    state.detached.retain(|(id, _)| *id != sub);
+                    state.detached.push_back((sub, positioned.clone()));
+                    while state.detached.len() > MAX_DETACHED_GRANTS {
+                        state.detached.pop_front();
+                    }
+                } else {
+                    let connection = subscriber.lane.connection();
+                    if connection.is_none() || !state.subs.values().any(|other| other.positioned.is_some() && other.lane.connection() == connection) {
+                        state.plain_left.insert(connection);
+                    }
                 }
             }
             let last_detached = removed.is_some() && state.subs.is_empty() && state.closed.is_none();
@@ -596,9 +623,7 @@ impl Feed for CoreFeed {
             state.view = view;
         }
         state.view_seq = state.seq;
-        if !state.watched {
-            state.ring.drop_through(state.view_seq);
-        }
+        state.release_described();
         Ok(())
     }
 
@@ -704,9 +729,7 @@ impl Feed for CoreFeed {
             state.snapshots.clear();
             state.view = view;
             state.view_seq = state.seq;
-            if !state.watched {
-                state.ring.drop_through(state.view_seq);
-            }
+            state.release_described();
         }
     }
 

@@ -432,6 +432,14 @@ struct Inner {
     noted: Vec<Noted>,
 }
 
+impl Inner {
+    /// The text a view already holds of the same file bytes, in any session, else `lines`: agents that read one file hold it once.
+    fn held_text(&self, digest: &Hash, raw: &Hash, lines: Arc<Lines>) -> Arc<Lines> {
+        let mut views = self.files.values().flat_map(|file| &file.views);
+        views.find(|view| view.digest == *digest && view.raw == *raw && view.lines.text == lines.text).map_or(lines, |view| Arc::clone(&view.lines))
+    }
+}
+
 /// What one call's result showed, kept while its response is its session's newest: a result cut short afterwards takes
 /// back its own rows and no other call's.
 struct Noted {
@@ -774,7 +782,7 @@ impl ViewStore {
         let (mut view, revived) = match held {
             Some(view) if view.raw == raw => (view, None),
             _ => (
-                View::new(id, digest, raw, lines, matches!(source, Source::Read(_))),
+                View::new(id, digest, raw, inner.held_text(&digest, &raw, lines), matches!(source, Source::Read(_))),
                 inner.retired.iter().position(|r| r.of(scope, path) && r.key == id && r.raw == raw),
             ),
         };
@@ -1619,6 +1627,20 @@ mod tests {
         let (now, next) = (view.delivered_before(7), view.delivered_before(8));
         assert!(now.shows(1, 1) && !now.shows(2, 2), "response 7's rows do not serve response 7");
         assert!(next.shows(1, 2) && !next.shows(3, 3), "nor do rows of a read in no numbered response");
+    }
+
+    #[test]
+    fn sessions_that_read_one_file_hold_its_text_once() {
+        let store = ViewStore::default();
+        let read = |scope: &str, text: &str| {
+            let tag = store.record(scope, "a.txt", Arc::new(lines(text)), digest_bytes(text.as_bytes()), &Shown::of(vec![1], vec![1]), Source::Read(None));
+            store.find(scope, "a.txt", &tag.unwrap()).unwrap()
+        };
+        let (one, two) = (read("one", "a\nb\n"), read("two", "a\nb\n"));
+        assert!(Arc::ptr_eq(&one.lines, &two.lines));
+        assert!(!Arc::ptr_eq(&one.lines, &read("three", "a\r\nb\r\n").lines), "other line ends are another text");
+        store.forget_scope("one");
+        assert!(store.latest("one", "a.txt").is_none() && store.latest("two", "a.txt").is_some_and(|view| view.shows(1, 1)));
     }
 
     #[test]

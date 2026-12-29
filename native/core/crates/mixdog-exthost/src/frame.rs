@@ -14,8 +14,10 @@ use std::task::Poll;
 use std::task::Waker;
 
 use bytes::Buf;
+use bytes::BufMut;
 use bytes::Bytes;
 use bytes::BytesMut;
+use bytes::buf::Limit;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -182,6 +184,20 @@ impl Inbound {
     }
 }
 
+/// The most one pipe read or write moves. The pipe's own buffer (tokio's, one per handle) grows to the largest and stays
+/// so for as long as the worker lives.
+pub(crate) const PIPE_CHUNK: usize = 64 * 1024;
+
+/// Room for one read behind what `buf` holds. An empty one starts anew: after a large frame it would hold on to that
+/// frame's bytes for as long as the worker lives.
+fn room(buf: &mut BytesMut) -> Limit<&mut BytesMut> {
+    if buf.is_empty() {
+        *buf = BytesMut::new();
+    }
+    buf.reserve(PIPE_CHUNK);
+    buf.limit(PIPE_CHUNK)
+}
+
 /// Reads frames from a worker's stdout. `next` is cancel-safe: bytes read so far stay buffered.
 pub struct FrameReader<R> {
     io: R,
@@ -228,8 +244,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
             if self.eof {
                 return self.at_eof();
             }
-            self.buf.reserve(64 * 1024);
-            let n = self.io.read_buf(&mut self.buf).await.map_err(FrameError::Io)?;
+            let n = self.io.read_buf(&mut room(&mut self.buf)).await.map_err(FrameError::Io)?;
             if n == 0 {
                 self.eof = true;
             }
@@ -246,8 +261,8 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
             if self.eof {
                 return self.at_eof();
             }
-            self.buf.reserve(64 * 1024);
-            let mut read = pin!(self.io.read_buf(&mut self.buf));
+            let mut into = room(&mut self.buf);
+            let mut read = pin!(self.io.read_buf(&mut into));
             match read.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
                 Poll::Ready(Ok(0)) => self.eof = true,
                 Poll::Ready(Ok(_)) => {}
@@ -300,6 +315,18 @@ mod tests {
         let cut = raw(kind::CHUNK, 1, b"abcdef");
         let mut reader = FrameReader::new(&cut[..cut.len() - 2]);
         assert!(matches!(reader.next().await, Err(FrameError::Truncated)));
+    }
+
+    #[tokio::test]
+    async fn a_large_frame_leaves_no_large_buffer_behind() {
+        let body = vec![7u8; 3 << 20];
+        let mut wire = raw(kind::CHUNK, 1, &body);
+        wire.extend(raw(kind::READY, 0, &[]));
+        let mut reader = FrameReader::new(&wire[..]);
+        assert_eq!(reader.next().await.unwrap(), Some(Inbound::Chunk { call: 1, bytes: Bytes::from(body) }));
+        assert_eq!(reader.next().await.unwrap(), Some(Inbound::Ready));
+        assert_eq!(reader.next().await.unwrap(), None);
+        assert!(reader.buf.capacity() <= PIPE_CHUNK, "{}", reader.buf.capacity());
     }
 
     #[tokio::test]

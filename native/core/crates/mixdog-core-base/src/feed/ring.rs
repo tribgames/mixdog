@@ -15,12 +15,14 @@ use mixdog_core_api::feed::FeedFrame;
 pub(super) struct Ring {
     limit: usize,
     frames: VecDeque<RingFrame>,
-    /// Encoded frame bytes held: Σ `frame.held_bytes()`, ≤ `limit` between pushes.
+    /// Σ `cost` of the frames, ≤ `limit` between pushes.
     frame_held: usize,
     /// Cumulative plain bytes (`frame.bytes.len()`) of every frame ever pushed.
     plain_total: u64,
     /// Highest `seq` of any evicted or dropped frame.
     evicted_frame_seq: Option<u64>,
+    /// The frames through this seq hold no plain form beside their positioned one ([`Self::drop_plain`]).
+    plain_dropped: u64,
     deliveries: VecDeque<DeliveredEntry>,
     /// Encoded delivery bytes held: Σ `delivered.held_bytes()`, ≤ `limit` between pushes.
     deliver_held: usize,
@@ -32,6 +34,8 @@ struct RingFrame {
     frame: FeedFrame,
     /// Cumulative plain bytes through this frame.
     end: u64,
+    /// `frame.held_bytes()` as it was pushed: a dropped plain form still counts, so what the ring replays does not depend on it.
+    cost: usize,
 }
 
 pub(super) struct DeliveredEntry {
@@ -104,6 +108,7 @@ impl Ring {
             frame_held: 0,
             plain_total: 0,
             evicted_frame_seq: None,
+            plain_dropped: 0,
             deliveries: VecDeque::new(),
             deliver_held: 0,
             evicted_deliver: None,
@@ -122,12 +127,13 @@ impl Ring {
     /// Appends `frame` (the feed's next seq) and evicts the oldest frames above `limit`.
     pub fn push(&mut self, frame: FeedFrame) {
         self.plain_total += frame.bytes.len() as u64;
-        self.frame_held += frame.held_bytes();
-        self.frames.push_back(RingFrame { frame, end: self.plain_total });
+        let cost = frame.held_bytes();
+        self.frame_held += cost;
+        self.frames.push_back(RingFrame { frame, end: self.plain_total, cost });
         while self.frame_held > self.limit {
             let evicted = self.frames.pop_front().expect("the ring holds the counted bytes");
             self.record_evicted_frame(evicted.frame.seq);
-            self.frame_held -= evicted.frame.held_bytes();
+            self.frame_held -= evicted.cost;
         }
     }
 
@@ -148,13 +154,24 @@ impl Ring {
         while self.frames.front().is_some_and(|entry| entry.frame.seq <= seq) {
             let dropped = self.frames.pop_front().expect("the front was just seen");
             self.record_evicted_frame(dropped.frame.seq);
-            self.frame_held -= dropped.frame.held_bytes();
+            self.frame_held -= dropped.cost;
         }
         while self.deliveries.front().is_some_and(|entry| entry.seq <= seq) {
             let dropped = self.deliveries.pop_front().expect("the front was just seen");
             self.record_evicted_deliver(&dropped);
             self.deliver_held -= dropped.held_bytes();
         }
+    }
+
+    /// Lets go of the plain form of the frames through `seq` that have a positioned one. A plain replay from before `seq` is
+    /// then refused ([`Self::after`]); a positioned one is not touched.
+    pub fn drop_plain(&mut self, seq: u64) {
+        for entry in self.frames.iter_mut().rev().take_while(|entry| entry.frame.seq > self.plain_dropped).filter(|entry| entry.frame.seq <= seq) {
+            if let Some(positioned) = &entry.frame.positioned {
+                entry.frame.bytes = positioned.clone();
+            }
+        }
+        self.plain_dropped = self.plain_dropped.max(seq);
     }
 
     /// [`Self::drop_through`] for a feed gone quiet: the space the dropped entries took goes too.
@@ -167,7 +184,7 @@ impl Ring {
     /// The frames `(after, head]` when every one of them is still held (P §6.3 condition 2):
     /// `after ≤ head` and no frame after `after` has been evicted.
     pub fn after(&self, after: u64, head: u64) -> Option<Replay<'_>> {
-        if after > head || self.evicted_frame_seq.is_some_and(|evicted| after < evicted) {
+        if after > head || after < self.plain_dropped || self.evicted_frame_seq.is_some_and(|evicted| after < evicted) {
             return None;
         }
         let skip = self.frames.partition_point(|entry| entry.frame.seq <= after);
@@ -197,6 +214,8 @@ impl Ring {
     /// Encoded bytes held across frames and deliveries.
     #[cfg(test)]
     pub fn held(&self) -> usize {
-        self.frame_held + self.deliver_held
+        let shared = |frame: &FeedFrame| frame.positioned.as_ref().is_some_and(|positioned| positioned.as_ptr() == frame.bytes.as_ptr());
+        let frames = self.frames.iter().map(|entry| entry.frame.held_bytes() - if shared(&entry.frame) { entry.frame.bytes.len() } else { 0 });
+        frames.sum::<usize>() + self.deliver_held
     }
 }

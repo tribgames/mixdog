@@ -1065,9 +1065,9 @@ mod positioned {
     fn the_ring_counts_every_form_of_a_frame_it_holds() {
         let limits = MockLimits::default();
         let feed = feed(limits);
-        // Watched, so the ring keeps what it is given.
+        // Watched by a client that is not positioned, so the ring keeps what it is given.
         let a = MockConnection::new(ConnectionId(1), limits);
-        attach(&feed, &a, "a", Window::Positioned(3), None);
+        attach(&feed, &a, "a", Window::LastItems(3), None);
         let (tagged, plain) = (row(1), FeedFrame::new(2, Bytes::from_static(b"evt@2")));
         let held = "legacy@1".len() + "progress@1".len() + "evt@2".len();
         assert_eq!(tagged.held_bytes() + plain.held_bytes(), held);
@@ -1302,6 +1302,56 @@ mod positioned {
         feed.rest();
         assert!(record_deliver(9).is_empty());
         assert!(record_deliver(13).is_empty());
+    }
+
+    /// While every client that attached is positioned, the ring holds a described frame's rows once, not beside its positioned
+    /// form: a positioned client still resumes, a plain one is served the view, and from its first attach on it resumes too.
+    #[test]
+    fn a_feed_only_positioned_clients_watch_keeps_no_plain_form_its_view_describes() {
+        let limits = MockLimits::default();
+        let feed = feed(limits);
+        let conn = |id| MockConnection::new(ConnectionId(id), limits);
+        let a = conn(1);
+        attach(&feed, &a, "a", Window::Positioned(3), None);
+        feed.publish(&[row(1), row(2)], Some(Arc::new(TailView))).unwrap();
+        feed.publish_deferred(&[row(3)]).unwrap();
+        assert_eq!(feed.ring_held(), "progress@1progress@2legacy@3progress@3".len(), "the view does not describe the third yet");
+        assert_eq!(lanes(&a), ["a:snap@0v0", "a:progress@1", "a:progress@2", "a:progress@3"]);
+
+        let plain = |seq| Some(ResumeFrom { position: FeedPosition { epoch: feed.position().epoch, seq }, window: Window::LastItems(3), positioned: None });
+        let p = conn(2);
+        assert_eq!(attach(&feed, &p, "p", Window::LastItems(3), plain(1)).mode, AttachMode::Snapshot);
+        assert_eq!(lanes(&p), ["p:snap@2", "p:legacy@3"]);
+        feed.publish(&[row(4)], Some(Arc::new(TailView))).unwrap();
+        let q = conn(3);
+        assert_eq!(attach(&feed, &q, "q", Window::LastItems(3), plain(2)).mode, AttachMode::Replay);
+        assert_eq!(lanes(&q), ["q:legacy@3", "q:legacy@4"]);
+
+        let b = conn(4);
+        let decision = attach(&feed, &b, "b", Window::Positioned(3), Some(positioned_resume(&feed, 0, Window::Positioned(3), "a", 0)));
+        assert_eq!(decision.mode, AttachMode::Replay);
+        assert_eq!(lanes(&b), ["b:progress@1", "b:progress@2", "b:progress@3", "b:progress@4"]);
+    }
+
+    /// A new thread is subscribed by its start with a window that is not positioned, and then by the same connection with one
+    /// that is: the first is given up and its client does not come back to it. A client that left while it was not positioned may.
+    #[test]
+    fn a_plain_subscription_its_own_connection_replaced_leaves_no_plain_form_kept() {
+        let limits = MockLimits::default();
+        for (replaced, after_detach) in [(true, false), (true, true), (false, false)] {
+            let feed = feed(limits);
+            let (started, other) = (MockConnection::new(ConnectionId(1), limits), MockConnection::new(ConnectionId(2), limits));
+            attach(&feed, &started, "start", Window::LastItems(3), None);
+            let next = if replaced { &started } else { &other };
+            if after_detach {
+                feed.detach(sub("start"));
+            }
+            attach(&feed, next, "window", Window::Positioned(3), None);
+            feed.detach(sub("start"));
+            feed.publish(&[row(1)], Some(Arc::new(TailView))).unwrap();
+            let held = if replaced { "progress@1".len() } else { "legacy@1progress@1".len() };
+            assert_eq!(feed.ring_held(), held, "replaced {replaced}, after its end {after_detach}");
+        }
     }
 
     #[test]

@@ -184,8 +184,10 @@ pub(crate) fn start_worker(worker: u32, proc: Proc, events: UnboundedSender<Even
     mixdog_rt::spawn("exthost.worker.write", TaskClass::Work, async move {
         let Some(mut stdin) = stdin else { return };
         while let Some(bytes) = outbox.recv().await {
-            if stdin.write_all(&bytes).await.is_err() {
-                break;
+            for chunk in bytes.chunks(frame::PIPE_CHUNK) {
+                if stdin.write_all(chunk).await.is_err() {
+                    return;
+                }
             }
         }
     });

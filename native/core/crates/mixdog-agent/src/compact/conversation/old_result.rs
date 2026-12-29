@@ -59,14 +59,13 @@ impl Limits {
     }
 }
 
-/// A note that names the file holding the whole output.
+/// A note in brackets that names the file holding the whole output; [`names_output_file`] finds the one without.
 static WHOLE_OUTPUT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)^\s*\[.*?\bfull (?:log|output)(?:: | saved at )\S|^\s*\[full \w+: \S|^\s*\[tool output offloaded: ",
-        r"|^\s*(?:[\w ]{0,30}\s)?(?:log|output)(?: file)?: \S*[/\\]\S|^\s*<output-file>\S",
-    ))
-    .expect("static pattern")
+    Regex::new(concat!(r"(?i)^\s*\[.*?\bfull (?:log|output)(?:: | saved at )\S|^\s*\[full \w+: \S|^\s*\[tool output offloaded: ", r"|^\s*<output-file>\S",))
+        .expect("static pattern")
 });
+
+static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w ]*$").expect("static pattern"));
 
 /// What stands for a picture, PDF or file part of the result.
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\[(?:image|pdf|file|video|audio|document)\b[^\]]*\]$").expect("static pattern"));
@@ -116,7 +115,37 @@ fn cut_to(body: &str, kind: BodyKind, limits: Limits) -> Option<String> {
 }
 
 fn must_stay(line: &str) -> bool {
-    PLACEHOLDER.is_match(line.trim_end()) || WHOLE_OUTPUT.is_match(line)
+    is_placeholder(line) || names_whole_output(line).is_some()
+}
+
+fn is_placeholder(line: &str) -> bool {
+    line.starts_with('[') && PLACEHOLDER.is_match(line.trim_end())
+}
+
+/// Where the note that names the file holding the whole output ends in `line`.
+fn names_whole_output(line: &str) -> Option<usize> {
+    if line.trim_start().starts_with(['[', '<']) { WHOLE_OUTPUT.find(line).map(|note| note.end()) } else { names_output_file(line) }
+}
+
+/// `^\s*(?:[\w ]{0,30}\s)?(?:log|output)(?: file)?: \S*[/\\]\S` in any case, by hand: the counted repeat of `\w` made a matcher
+/// of megabytes for each thread that ran it.
+fn names_output_file(line: &str) -> Option<usize> {
+    let without = |text: &'_ str, end: &str| {
+        let at = text.len().checked_sub(end.len()).filter(|&at| text.is_char_boundary(at) && text[at..].eq_ignore_ascii_case(end))?;
+        Some(at)
+    };
+    let (name, path) = line.trim_start().split_once(": ")?;
+    let name = &name[..without(name, " file").unwrap_or(name.len())];
+    let lead = &name[..without(name, "log").or_else(|| without(name, "output"))?];
+    if let Some(space) = lead.chars().next_back() {
+        let words = &lead[..lead.len() - space.len_utf8()];
+        if !space.is_whitespace() || words.chars().count() > 30 || !WORDS.is_match(words) {
+            return None;
+        }
+    }
+    let path = path.split(char::is_whitespace).next().unwrap_or_default();
+    let named = path.char_indices().skip(1).filter(|&(at, _)| path[..at].ends_with(['/', '\\'])).last();
+    named.map(|(at, first)| line.len() - line.trim_start().split_once(": ").map_or(0, |(_, rest)| rest.len()) + at + first.len_utf8())
 }
 
 /// What two ranges share, empty where they do not meet.
@@ -162,10 +191,10 @@ fn kept_lines(body: &str, gap: &Range<usize>, kind: BodyKind, room: usize) -> Ve
             at + part.start..at + part.end
         };
         let outcome = outcome(line, kind);
-        if PLACEHOLDER.is_match(line.trim_end()) {
+        if is_placeholder(line) {
             notes.push(vec![around(0, NOTE_MAX_CHARS)]);
-        } else if let Some(note) = WHOLE_OUTPUT.find(line) {
-            notes.push(vec![around(note.end(), NOTE_MAX_CHARS)]);
+        } else if let Some(end) = names_whole_output(line) {
+            notes.push(vec![around(end, NOTE_MAX_CHARS)]);
         } else if outcome == Some(OutcomeKind::Failure) {
             let max = if matches!(kind, BodyKind::Output { .. }) { LINE_MAX_CHARS } else { usize::MAX };
             failures.push(vec![around(0, max)]);
@@ -244,6 +273,44 @@ fn first_units(text: &str, units: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_note_that_names_an_output_file_is_found_as_its_pattern_finds_it() {
+        let whole = Regex::new(&format!(r"{}|^\s*(?:[\w ]{{0,30}}\s)?(?:log|output)(?: file)?: \S*[/\\]\S", WHOLE_OUTPUT.as_str())).unwrap();
+        let spaces = ["", " ", "\t ", "\u{3000}", "\u{feff}"];
+        let starts = [
+            "[",
+            "[… 3 lines — ",
+            "[3 lines ",
+            "<output-file>",
+            "<other>",
+            "the build ",
+            "Build\t",
+            "빌드 ",
+            "",
+            "a-b ",
+            "x: ",
+            "very long words that are over the ",
+            "twenty nine letters and spaces",
+            "thirty letters and spaces here ",
+            "thirty letters and  spaces here ",
+            "a\u{a0}",
+            "²",
+        ];
+        let names =
+            ["full log", "FULL OUTPUT saved at ", "full text", "log", "Output", "LOG file", "output\u{a0}file", "tool output offloaded", "syslog", "file", ""];
+        let ends = [": C:\\a.txt", ": /tmp/a", ": a/", ":/tmp/a", ": word", "x", "]", " /tmp/a: /b/c", ": /", ": a//b c/d", ": 가/나 /x", ": \\\\pc\\a"];
+        let mut found = 0;
+        for (space, start) in spaces.iter().flat_map(|space| starts.map(|start| (space, start))) {
+            for (name, end) in names.iter().flat_map(|name| ends.map(|end| (name, end))) {
+                let line = format!("{space}{start}{name}{end}");
+                let note = whole.find(&line).map(|note| note.end());
+                assert_eq!(names_whole_output(&line), note, "{line:?}");
+                found += usize::from(note.is_some());
+            }
+        }
+        assert!(found > 100, "{found}");
+    }
 
     /// Defect caught: a header split by the end of the head and clipped to less than the head shows of it was sliced
     /// backwards, and the compaction ended in a panic.

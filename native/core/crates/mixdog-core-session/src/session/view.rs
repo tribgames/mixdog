@@ -269,19 +269,35 @@ impl SessionView {
                 let params = PositionedSnapshotParams { thread: &self.summary, state: &self.state, items, has_older, window };
                 Note::new("thread/snapshot", &params)
             }
-            window => {
-                let items = self.select(window);
-                let params = SnapshotParams {
-                    thread: &self.summary,
-                    state: &self.state,
-                    has_older: snapshot_has_older(self.has_older, window, items.len(), self.items.len()),
-                    items,
-                    window: None,
-                };
-                Note::new("thread/snapshot", &params)
-            }
+            window => return self.encode_rows(&at, window),
         };
         frame(&note, &self.feed, &at.epoch, at.seq)
+    }
+
+    /// The snapshot of a window that is not positioned: its rows, less the oldest ones where all of them are more than a
+    /// frame may have. A frame over the budget is never delivered: the lane would be recovered by the same frame, over and over.
+    fn encode_rows(&self, at: &FeedPosition, window: &Window) -> Bytes {
+        let encode = |items: Vec<&ThreadItem>, cut: bool| {
+            let has_older = cut || snapshot_has_older(self.has_older, window, items.len(), self.items.len());
+            let params = SnapshotParams { thread: &self.summary, state: &self.state, items, has_older, window: None };
+            frame(&Note::new("thread/snapshot", &params), &self.feed, &at.epoch, at.seq)
+        };
+        let whole = encode(self.select(window), false);
+        // `at_delivery` may write a longer wait over the encoded one.
+        const RETRY_DIGITS: usize = 20;
+        let mut over = whole.len().saturating_add(RETRY_DIGITS).saturating_sub(self.tail.budget);
+        if over == 0 {
+            return whole;
+        }
+        let mut items = self.select(window);
+        let dropped = items.iter().take_while(|item| {
+            let more = over > 0;
+            over = over.saturating_sub(super::reads::json_bytes(*item) + 1);
+            more
+        });
+        let dropped = dropped.count();
+        items.drain(..dropped);
+        encode(items, true)
     }
 }
 
@@ -473,6 +489,32 @@ mod has_older_tests {
         let (carried, has_older) = solo.carried(50);
         assert!(carried.is_empty());
         assert!(has_older);
+    }
+
+    /// Defect caught: the terminal (`mixdog`), whose window asks for up to 512 rows, was sent nothing for a conversation
+    /// whose rows were over the snapshot budget, while the core encoded the same frame again without an end.
+    #[test]
+    fn a_window_of_rows_over_the_frame_budget_is_sent_its_newest_rows() {
+        let budget = 4096;
+        let mut view = view_with_tail(Vec::new(), false, budget);
+        view.items = (0..40u64).flat_map(|n| stored_unit(n, &format!("i{n}"), &"r".repeat(200), None).items.clone()).collect();
+        let snapshot = |view: &SessionView, window: &Window| {
+            let frame = view.encode_frame(FeedPosition { epoch: mixdog_core_api::ids::FeedEpoch::from("e".to_owned()), seq: 7 }, window);
+            let params = serde_json::from_slice::<serde_json::Value>(&frame).expect("valid snapshot json")["params"].take();
+            let ids: Vec<String> = params["items"].as_array().expect("rows").iter().map(|item| item["id"].as_str().expect("id").to_owned()).collect();
+            (frame.len(), ids, params["hasOlder"] == serde_json::json!(true))
+        };
+        for window in [Window::LastItems(512), Window::LastTurns(3), Window::Fixed] {
+            let (bytes, ids, older) = snapshot(&view, &window);
+            assert!(bytes <= budget && bytes > budget / 2, "{window:?}: {bytes}");
+            let newest: Vec<String> = (40 - ids.len()..40).map(|n| format!("i{n}")).collect();
+            assert!(ids == newest && older, "{window:?}: {ids:?}");
+        }
+        let (_, ids, _) = snapshot(&view, &Window::LastItems(3));
+        assert_eq!(ids, ["i37", "i38", "i39"], "a window that fits is sent whole");
+        view.tail.budget = usize::MAX;
+        let (_, ids, older) = snapshot(&view, &Window::LastItems(512));
+        assert!(ids.len() == 40 && !older);
     }
 
     #[test]
