@@ -208,14 +208,15 @@ impl SessionActor {
 
     /// `evictable` (`retention.mjs`): unwatched with nothing live ([`Self::quiet`]) and not busy ([`Self::session_busy`]), with no
     /// in-core start waiting out the core's hold on it (`ControlCell::deferring`) or `turn_start` waiting on pre-admission gates,
-    /// no side question waiting for its answer (an unload cancels it), and no request of another session waiting here
-    /// ([`Self::shows_waiting_request`]). The background work `sessionBusy` also counts is read apart, off the actor
-    /// ([`Self::on_idle_evict`]).
+    /// no side question waiting for its answer (an unload cancels it), no request of another session waiting here
+    /// ([`Self::shows_waiting_request`]), and no active Goal waiting for work, be it an agent's, whose end only a loaded thread
+    /// hears. The background work `sessionBusy` also counts is read apart, off the actor ([`Self::on_idle_evict`]).
     fn evictable(&self) -> bool {
         self.quiet()
             && !self.session_busy()
             && !self.side_asks.in_flight()
             && !self.shows_waiting_request()
+            && !self.goal_waits()
             && self.cell.deferring.load(SeqCst) == 0
             && self.cell.starting_turns.load(SeqCst) == 0
             && !self.cell.retention.held()
@@ -498,6 +499,7 @@ impl SessionActor {
             (self.turn_busy(), "turn-busy"),
             (self.pending_undo_blocking(), "pending-undo"),
             (self.goal_scheduled, "goal-scheduled"),
+            (self.goal_waits(), "goal-waiting"),
             (self.compactions > 0, "compacting"),
             (self.compaction_held(), "compaction-held"),
             (self.cell.deferring.load(SeqCst) != 0, "deferring"),

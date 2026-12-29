@@ -763,11 +763,38 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 }
 /* The footer stays one line. The status takes the room the others leave, up to its whole phrase, so it gives way
    first, cut with an ellipsis down to its 16px mark; then the changes pill cuts its label; the time and copy keep
-   their width. */
+   their width. The commands that still run are there whole or not at all: for them the time gives way first, and where that
+   is not enough they do (`fitRunningCommands`, transcript-status.tsx). */
 .response-footer > .turn-status.complete {
   flex: 1 1 0;
   min-width: 16px;
   max-width: max-content;
+}
+.response-footer > .running-commands {
+  flex: none;
+  /* The row's gap is in the dot's own space. */
+  margin-left: -6px;
+}
+/* First in the line: the dot is out of it, its 12px kept, for the width goes into what fits (`fitRunningCommands`). */
+.response-footer > .running-commands:first-child,
+.response-footer[data-drops="time"] > .response-time:first-child + .running-commands {
+  margin-left: -12px;
+}
+.response-footer > .running-commands:first-child > span::before,
+.response-footer[data-drops="time"] > .response-time:first-child + .running-commands > span::before {
+  visibility: hidden;
+}
+.response-footer[data-holds-room] > .running-commands {
+  display: flex;
+  flex: 0 1 var(--running-commands-room);
+}
+/* Out of the line and out of sight, still measured and still read out. */
+.response-footer[data-drops="time"] > .response-time,
+.response-footer[data-drops="count"] > .running-commands {
+  position: absolute;
+  left: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 /* The waiting dots hop out of their 3px line box: only the phrase clips. */
 .response-footer > .turn-status.complete > span:not(.turn-status-dots) {

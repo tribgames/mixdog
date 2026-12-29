@@ -1044,6 +1044,7 @@ impl Real {
         migration_ready: Arc<std::sync::atomic::AtomicBool>,
     ) -> Arc<crate::temp_sweep::TempSweeper> {
         let sessions = Arc::new(crate::temp_sweep::CoreTempSessions {
+            lane: self.maintenance_io,
             index: self.catalog_index.clone(),
             held: self.held_sessions(),
             directory: self.directory.clone(),
@@ -1085,6 +1086,9 @@ impl Real {
         let files = mixdog_ai::providers::antigravity_cli::SessionFiles::new(&data, lane)
             .with_retired_server(self.acp_agents.preset_of_route("acp-antigravity").is_none());
         let blobs = mixdog_store::blobs::BlobStore::new(&data);
+        crate::storage::shared_copies::share(blobs.clone(), lane, conversations.clone(), &self.storage.work);
+        #[cfg(windows)]
+        crate::storage::packed::pack(&blobs, data.clone(), lane, conversations.clone(), &self.storage.work);
         let mut keepers: Vec<Arc<dyn keepers::Keeper>> = vec![
             Arc::new(crate::storage::conversations::ConversationKeeper { data: data.clone(), lane, sessions: conversations.clone() }),
             Arc::new(keepers::Media(self.storage.media.clone())),
@@ -1794,6 +1798,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // compaction and the workspace change; a session the read state releases or forgets loses them.
     let reuses: Arc<mixdog_core::run_host::result_reuse::LiveReuses> = Arc::default();
     reuses.bind(&read_state);
+    reuses.bind_shells(b.exec.clone());
     let sensitive = Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default());
     let process = ProcessServices::production(ProcessInputs {
         attachment_facts: attachment_facts.clone(),
@@ -3563,6 +3568,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         worker_turns: worker_turns.clone(),
         retention: archive_retention.clone(), // wp-session-40: a delete forgets the restore Node's record kept
         agents: agent_registry.clone(),
+        shells: b.exec.clone(),
     });
     // The compaction world, built once: the session compactors take it (run-host-33, passed into the path), and so does the inheritance fit below.
     // One summary host per process (`summary_host.rs`); no tool is offered to a summary, so its file/process services and progress sink are never used by it.
@@ -3774,12 +3780,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                         mixdog_protocol::ProviderId::from(provider),
                     )
                     .with_model(model)
-                    .with_route(Arc::new(mixdog_core::run_host::media_route::MediaRoute::new(
-                        thread.clone(),
-                        provider,
-                        model,
-                        route_traits.clone(),
-                    ))),
+                    .with_route(Arc::new(mixdog_core::run_host::media_route::MediaRoute::new(provider, model, route_traits.clone()))),
                 );
                 (
                     lowering.clone() as Arc<dyn mixdog_agent::compact::estimate::MediaMeter>,
@@ -4114,6 +4115,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                     Arc::new(move |provider: &str| routes.native_pdf(provider))
                 },
                 media: route_traits.clone(),
+                resizer: Arc::new(mixdog_exthost::ExtImageCodec::new(b.ext_host.clone())),
             });
             let live_workspace: Arc<dyn mixdog_core_session::session::worktree::LiveWorkspace> = late_live_workspace.clone();
             let context_status: Arc<dyn mixdog_core_session::session::thread_context::ContextStatusHost> =
@@ -4336,6 +4338,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let directory = path.directory.clone();
     folder_releases.add(directory.head_release());
     directory.set_provenance(work_provenance.clone());
+    hub.set_conversations(Arc::new(crate::compose_core::TopConversations(Arc::downgrade(&directory))));
     // Every tool gate of the runtime refuses a call to a tool a setting switched off, as the settings stand at that call (a turn already running included).
     path.gate_env.bind_feature_gates(run_workflow_surface.clone());
     late.bind(&directory);
@@ -4786,6 +4789,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // failed and their owners are told, on a Work task beside the start, not on its path.
     {
         let exec = b.exec.clone();
+        exec.set_process_starts(Arc::new(|pid| {
+            let process = mixdog_launch::process::ProcessTable::query(&mixdog_launch::process::OsProcessTable, u64::from(pid)).ok()??;
+            // 0: the system denies it.
+            Some(process.identity.start_ms).filter(|at| *at > 0)
+        }));
         drop(mixdog_rt::spawn("shell-restart-reconcile", mixdog_rt::TaskClass::Work, async move {
             let alive = |pid: u32| mixdog_core_session::session::agent_registry::restart::ProcessProbe::alive(&crate::os_probe::OsProbe, u64::from(pid));
             exec.reconcile_lost_jobs(Arc::new(alive)).await;

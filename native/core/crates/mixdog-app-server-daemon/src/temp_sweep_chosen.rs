@@ -98,7 +98,7 @@ fn part_of(lane: &InLane<MaintenanceIo>, dir: &Path, names: &[OsString]) -> Opti
 }
 
 /// The names in `dir`, none where it is not there; `None` when they cannot be read.
-fn names_in(lane: &InLane<MaintenanceIo>, dir: &Path) -> Option<Vec<OsString>> {
+pub(super) fn names_in(lane: &InLane<MaintenanceIo>, dir: &Path) -> Option<Vec<OsString>> {
     match mixdog_fsio::read_dir(lane, dir) {
         Ok(listed) => listed.map(|entry| Some(entry.ok()?.file_name())).collect(),
         Err(error) => (error.kind() == std::io::ErrorKind::NotFound).then(Vec::new),
@@ -117,23 +117,17 @@ fn parts(lane: &InLane<MaintenanceIo>, data: &Path, name: &str, session: Option<
         Some(Scratch { folder: name.to_owned(), part, session: session.map(str::to_owned), paths, stamp, changed, unread })
     };
     let unseen = |dir: &Path| Looked { paths: vec![dir.to_path_buf()], stamp: String::new(), changed: SystemTime::UNIX_EPOCH, unread: true };
-    let all = names_in(lane, &folder);
     if session.is_none() {
         let part = if crate::sweep_store::ScratchReaper::is_session_folder(name) { ScratchPart::Orphan } else { ScratchPart::Unnamed };
         let own = mixdog_fsio::symlink_metadata(lane, &folder).map_or(SystemTime::UNIX_EPOCH, |meta| changed_at(&meta));
-        let held = match &all {
-            Some(all) => part_of(lane, &folder, all).unwrap_or_else(|| Looked { unread: false, ..unseen(&folder) }),
+        let held = match names_in(lane, &folder) {
+            Some(all) => part_of(lane, &folder, &all).unwrap_or_else(|| Looked { unread: false, ..unseen(&folder) }),
             None => unseen(&folder),
         };
         return told(part, Some(Looked { paths: vec![folder.clone()], changed: held.changed.max(own), ..held })).into_iter().collect();
     }
     let temp = CommandTemp::of(lane, &folder);
-    let own: Vec<OsString> = temp.iter().flat_map(|temp| [temp.dir(), temp.taken_out()]).filter_map(|dir| dir.file_name().map(OsString::from)).collect();
-    let beside = all.map(|all| {
-        let mine = |name: &OsString| own.contains(name) || name.to_string_lossy().starts_with(mixdog_tools::exec::TEMP_RECORD);
-        all.into_iter().filter(|name| !mine(name)).collect::<Vec<_>>()
-    });
-    let beside = beside.map_or_else(|| Some(unseen(&folder)), |beside| part_of(lane, &folder, &beside));
+    let beside = aside::names_beside(lane, &folder).map_or_else(|| Some(unseen(&folder)), |(beside, _)| part_of(lane, &folder, &beside));
     let temp = temp.filter(|temp| !is_linked(lane, data, &temp.dir()));
     let in_temp = temp.and_then(|temp| names_in(lane, &temp.dir()).map_or_else(|| Some(unseen(&temp.dir())), |names| part_of(lane, &temp.dir(), &names)));
     [told(ScratchPart::Temp, in_temp), told(ScratchPart::SetAside, beside)].into_iter().flatten().collect()
@@ -161,7 +155,7 @@ impl TempSweeper {
         Some(found)
     }
 
-    /// Why `scratch` cannot be cleared now, and whether a sweep would clear it by itself once it is old enough.
+    /// Why `scratch` cannot be cleared now, and whether a sweep would clear all of it by itself once it is old enough.
     pub async fn judge(&self, scratch: &Scratch) -> Result<bool, ClearRefusal> {
         if scratch.unread {
             return Err(ClearRefusal::Unknown);
@@ -253,8 +247,7 @@ impl TempSweeper {
         let (data, cancel, ownership) = (self.data_dir.clone(), pass.cancel.clone(), self.ownership.clone());
         let dir = data.join("scratch").join(folder);
         let job = move |lane: &InLane<MaintenanceIo>| {
-            let last = Last { unused: true, unchanged: true, allowed: true };
-            if !remove_folder(lane, &data, &dir, last, &pass.cancel, &pass.freed) && ownership.revalidate().is_err() {
+            if !remove_folder(lane, &data, &dir, UNNEEDED, &pass.cancel, &pass.freed) && ownership.revalidate().is_err() {
                 return Err(ClearRefusal::Unknown);
             }
             Ok(())

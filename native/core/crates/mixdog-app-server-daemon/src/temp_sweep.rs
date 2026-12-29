@@ -5,11 +5,14 @@
 //!   session holds more than 2 GB or all sessions at rest more than 10 GB, but for these two limits none that changed in the
 //!   last two hours. A low disk only makes the next sweep come at once: a conversation finds its files there for the day.
 //! - The tool results (`<data>/tool-results`) no stored conversation references.
+//! - The office previews (`<data>/previews`), a folder per office session, which a render makes again: those nothing in changed
+//!   for a week, then the oldest while they hold more than 256 MB.
+//! - The folders of earlier versions nothing reads any more ([`RETIRED`]), a few files a minute until they are gone.
 //!
 //! Each session is judged by itself, whatever the others do: one that runs a turn, a command or a job, or left a process, is
 //! skipped, counts towards no limit, and is looked at again every minute until it is free. What lies beside TEMP in a
-//! session's folder is kept for as long as the session's record is, as is the whole folder of a session from before the two
-//! were told apart.
+//! session's folder, all of it for one from before the two were told apart, is kept for as long as the session's record is; of
+//! a finished sub-agent's only documents and what its answers or those above it name ([`aside`]).
 //!
 //! What a session's TEMP holds is judged and taken out as one step: nothing goes when a command, a turn or a terminal of the
 //! session ran at any moment between the two. Entries leave TEMP by a rename while no command of the session can begin, and
@@ -41,13 +44,23 @@ use mixdog_rt::MaintenanceIo;
 use mixdog_statefile::Last;
 use mixdog_store::offload_sources::safe_segment;
 use mixdog_store::offload_sources::segment_key;
+use mixdog_store::sqlite::DbError;
+use mixdog_store::sqlite::SessionLog;
 use mixdog_store::sqlite::SqliteStore;
+use mixdog_store::tool_results::is_result;
 use mixdog_tools::exec::CommandTemp;
 use mixdog_tools::exec::ExecRuntime;
 use mixdog_tools::exec::TempWatch;
+use mixdog_tools::exec::lies_in_scratch;
 use mixdog_tools::exec::session_scratch_dir;
+use mixdog_workspace::removal::freed_by;
+use mixdog_workspace::removal::mounted;
+pub(crate) use mixdog_workspace::removal::remove_folder;
+pub(crate) use mixdog_workspace::removal::remove_if_empty;
 use tokio_util::sync::CancellationToken;
 
+/// The messages one lane job reads of a conversation.
+const SAID_PORTION: usize = 256;
 /// How often a session found in use is looked at again.
 const RETRY_EVERY: Duration = Duration::from_secs(60);
 /// How often a sub-agent whose parent has not read its report yet is.
@@ -62,12 +75,28 @@ struct Limits {
     untouched: Duration,
     session_bytes: u64,
     total_bytes: u64,
-    /// What changed within this is not taken for the two limits above.
+    /// What changed within this is not taken for a limit of size.
     quota_rest: Duration,
+    previews_untouched: Duration,
+    previews_bytes: u64,
 }
 
-const STANDING: Limits =
-    Limits { untouched: Duration::from_secs(24 * 60 * 60), session_bytes: 2 * GIB, total_bytes: 10 * GIB, quota_rest: Duration::from_secs(2 * 60 * 60) };
+const STANDING: Limits = Limits {
+    untouched: Duration::from_secs(24 * 60 * 60),
+    session_bytes: 2 * GIB,
+    total_bytes: 10 * GIB,
+    quota_rest: Duration::from_secs(2 * 60 * 60),
+    previews_untouched: Duration::from_secs(7 * 24 * 60 * 60),
+    previews_bytes: GIB / 4,
+};
+
+/// Shell output and the line index of files read, as the Node runtime kept them. No version since it writes or reads either.
+const RETIRED: [&str; 2] = ["shell-output", "read-range-index"];
+/// The files of them one lane job deletes, and the jobs of a minute: there may be over a hundred thousand.
+const RETIRED_STEP: usize = 500;
+const RETIRED_STEPS: usize = 4;
+/// What is deleted here nobody works with or needs; whose the data folder is, the last check asks itself.
+const UNNEEDED: Last = Last { unused: true, unchanged: true, allowed: true };
 
 /// One pass: its limits, the time it judges ages at, the bytes it freed, and whether something could not be asked.
 #[derive(Clone)]
@@ -127,6 +156,15 @@ pub trait TempSessions: Send + Sync {
     async fn known_ids(&self) -> Result<Vec<String>, String>;
     /// `Err` when the session's record cannot be read.
     async fn standing(&self, id: &str) -> Result<Standing, String>;
+    /// When the sub-agent `id` last did anything. `Err` when that cannot be read.
+    async fn last_worked(&self, id: &str) -> Result<SystemTime, String>;
+    /// Every conversation above the sub-agent `id`, and when it was made. `Err` when none is known, one cannot be told or is gone,
+    /// or one of them had no chance yet to read what was reported to it.
+    async fn above(&self, id: &str) -> Result<(Vec<String>, SystemTime), String>;
+    /// The record of conversation `id` before which nothing was said after `since`.
+    async fn began(&self, id: &str, since: SystemTime) -> Result<u64, String>;
+    /// A portion of what conversation `id` said and showed from the record `from` on. `Err` when any of it cannot be read.
+    async fn said(&self, id: &str, from: u64) -> Result<Said, String>;
     /// Whether anything of the session may use its files now; `true` when that is not known.
     async fn in_use(&self, id: &str) -> bool;
     /// Looks at the session's TEMP from here on.
@@ -136,15 +174,30 @@ pub trait TempSessions: Send + Sync {
     async fn prune_results(&self, own: &str, listed: bool, candidates: Vec<PathBuf>, cancel: &CancellationToken) -> bool;
 }
 
+/// What [`TempSessions::said`] read.
+#[derive(Clone, Default)]
+pub struct Said {
+    /// Names the log the records are counted in.
+    pub log: String,
+    pub texts: Vec<Arc<str>>,
+    /// The record to read on from; none where this was all of it.
+    pub next: u64,
+    pub whole: bool,
+}
+
 /// One session's TEMP, watched.
 pub trait UnusedTemp: Send + Sync {
     /// Runs `work` while no command of the session can begin; `false`, without running it, when the session is in use or a
     /// command, a turn or a terminal of it ran since the watch began.
     fn while_unused(&self, work: &mut dyn FnMut()) -> bool;
+    /// [`Self::while_unused`] of a session that is closed: `look` runs while no command can begin, and where it answers `true`
+    /// `work` at once after it, while the session cannot be opened either, so that no turn of it can begin.
+    fn while_closed(&self, look: &mut dyn FnMut() -> bool, work: &mut dyn FnMut()) -> bool;
 }
 
 /// [`TempSessions`] of the running core.
 pub struct CoreTempSessions {
+    pub lane: MaintenanceIo,
     pub index: Arc<SqliteStore>,
     pub held: HeldSessions,
     pub directory: Arc<SessionDirectory>,
@@ -152,7 +205,7 @@ pub struct CoreTempSessions {
     pub terminal: Arc<mixdog_spawn::service::TerminalService>,
     pub ownership: Arc<dyn Ownership>,
     /// The commands an earlier core may have left running, read once; `None` until they were read whole.
-    pub earlier: Mutex<Option<Vec<(ThreadId, u32)>>>,
+    pub earlier: Mutex<Option<Vec<(ThreadId, u32, String)>>>,
 }
 
 /// Whether the command of root process `pid` may still run: the process, or on Unix a member of the group it led.
@@ -172,15 +225,32 @@ fn command_alive(pid: u32) -> bool {
     false
 }
 
+/// What a `message` of the model says, and what it shows.
+fn told_in(message: &serde_json::Value) -> Vec<Arc<str>> {
+    let calls = message.get("toolCalls").and_then(serde_json::Value::as_array).into_iter().flatten();
+    let shown = calls.filter_map(|call| {
+        let (name, input) = mixdog_protocol::tool_visibility::call_display_identity(call.get("name")?.as_str()?, call.get("arguments"));
+        input.filter(|_| name == "visualize").map(|input| input.to_string())
+    });
+    let text = message.get("content").map(mixdog_store::session_text::session_message_text);
+    text.into_iter().chain(shown).filter(|text| !text.is_empty()).map(Arc::from).collect()
+}
+
 impl CoreTempSessions {
+    async fn read_log<T: Send + 'static>(&self, id: &str, read: impl FnOnce(&mut SessionLog) -> Result<T, DbError> + Send + 'static) -> Result<T, String> {
+        let (index, id) = (self.index.clone(), id.to_owned());
+        let read = move |lane: &InLane<MaintenanceIo>| read(&mut index.log_on_lane(lane, &id));
+        on_lane(self.lane, &CancellationToken::new(), read).await.map_err(|error| format!("{error:?}"))?.map_err(|error| error.to_string())
+    }
+
     async fn earlier_command_runs(&self, id: &ThreadId) -> bool {
         if lock(&self.earlier).is_none() {
-            let Some(commands) = self.exec.earlier_commands(&CancellationToken::new()).await else { return true };
+            let Some(commands) = self.exec.earlier_commands(&command_alive, &CancellationToken::new()).await else { return true };
             *lock(&self.earlier) = Some(commands);
         }
         lock(&self.earlier).as_mut().is_none_or(|commands| {
-            commands.retain(|(_, pid)| command_alive(*pid));
-            commands.iter().any(|(owner, _)| owner == id)
+            commands.retain(|(_, pid, _)| command_alive(*pid));
+            commands.iter().any(|(owner, _, cwd)| owner == id || lies_in_scratch(cwd, id))
         })
     }
 }
@@ -215,21 +285,32 @@ impl CoreTemp {
             id,
         }
     }
+
+    /// Whether no terminal of the session runs or did anything since the watch began.
+    fn terminals_rest(&self) -> bool {
+        let tabs = tabs_of(&self.terminal, &self.id);
+        tabs == self.tabs && !tabs.iter().any(|(tab, _)| tab.running)
+    }
 }
 
 impl UnusedTemp for CoreTemp {
     fn while_unused(&self, work: &mut dyn FnMut()) -> bool {
         let ran = self.commands.while_unused(|| {
-            let tabs = tabs_of(&self.terminal, &self.id);
             let still = self.log.is_some()
                 && mixdog_store::log_epoch::settled(self.id.as_str()) == self.log
                 && !self.directory.thread_working(&self.id)
-                && tabs == self.tabs
-                && !tabs.iter().any(|(tab, _)| tab.running);
+                && self.terminals_rest();
             if still {
                 work();
             }
             still
+        });
+        ran.unwrap_or(false)
+    }
+
+    fn while_closed(&self, look: &mut dyn FnMut() -> bool, work: &mut dyn FnMut()) -> bool {
+        let ran = self.commands.while_unused(|| {
+            self.terminals_rest() && look() && self.terminals_rest() && self.log.is_some_and(|log| self.directory.while_closed(&self.id, log, work))
         });
         ran.unwrap_or(false)
     }
@@ -255,9 +336,76 @@ impl TempSessions for CoreTempSessions {
         Ok(Standing::Agent { heard })
     }
 
+    async fn last_worked(&self, id: &str) -> Result<SystemTime, String> {
+        use mixdog_core_session::session::sub_agent_retention::activity_at;
+        use mixdog_core_session::session::turn_ended_at;
+        let header = self.directory.try_stored_header(&ThreadId::from(id)).await.map_err(|error| format!("{error:?}"))?;
+        let header = header.ok_or_else(|| "its record was not read".to_owned())?;
+        let at = activity_at(&header).max(turn_ended_at(&header));
+        if at > 0.0 && at.is_finite() { Ok(SystemTime::UNIX_EPOCH + Duration::from_millis(at as u64)) } else { Err("its record tells no time".to_owned()) }
+    }
+
+    async fn above(&self, id: &str) -> Result<(Vec<String>, SystemTime), String> {
+        use mixdog_core_session::session::sub_agent_retention::made_at;
+        use mixdog_core_session::session::sub_agent_retention::member;
+        use mixdog_core_session::session::turn_ended_at;
+        let mut made = None;
+        let mut above = vec![id.to_owned()];
+        let mut at = 0;
+        while let Some(id) = above.get(at).cloned() {
+            let header = self.directory.try_stored_header(&ThreadId::from(id.as_str())).await.map_err(|error| format!("{error:?}"))?;
+            let header = header.ok_or_else(|| format!("{id} is gone"))?;
+            made.get_or_insert_with(|| made_at(&header));
+            if let Some(agent) = member(&id, &header) {
+                if agent.parent_ids.is_empty() {
+                    return Err(format!("no conversation above {id} is known"));
+                }
+                let ended = agent.last_active.max(turn_ended_at(&header));
+                for parent in agent.parent_ids {
+                    if !self.directory.heard_by(&ThreadId::from(parent.as_str()), ended).await {
+                        return Err(format!("{parent} has not read the report of {id}"));
+                    }
+                    if !above.contains(&parent) {
+                        above.push(parent);
+                    }
+                }
+            }
+            at += 1;
+        }
+        above.remove(0);
+        Ok((above, SystemTime::UNIX_EPOCH + Duration::from_millis(made.unwrap_or_default() as u64)))
+    }
+
+    async fn began(&self, id: &str, since: SystemTime) -> Result<u64, String> {
+        // Answers once the index holds all that was written.
+        self.directory.transcript_tail_items(&ThreadId::from(id), 1).await.map_err(|error| format!("{error:?}"))?;
+        let since = since.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        // The names of turns sort by the time they began.
+        let turn = uuid::Builder::from_unix_timestamp_millis(since, &[0; 10]).into_uuid().to_string();
+        let dated = |turn: &str| uuid::Uuid::parse_str(turn).is_ok_and(|turn| turn.get_version_num() == 7);
+        self.read_log(id, move |log| log.turn_by(&turn, dated)).await
+    }
+
+    async fn said(&self, id: &str, from: u64) -> Result<Said, String> {
+        let read = move |log: &mut SessionLog| {
+            let Some((name, written)) = log.written(from, SAID_PORTION)? else { return Ok(None) };
+            let mut said = Said { log: name, next: from, whole: written.len() < SAID_PORTION, texts: Vec::new() };
+            for at in written {
+                said.next = at.ordinal() + 1;
+                let message = log.read(at);
+                if message.is_null() {
+                    return Ok(None);
+                }
+                said.texts.extend(told_in(&message));
+            }
+            Ok(Some(said))
+        };
+        self.read_log(id, read).await?.ok_or_else(|| "a message is kept apart or damaged".to_owned())
+    }
+
     async fn in_use(&self, id: &str) -> bool {
         let thread = ThreadId::from(id);
-        self.directory.thread_or_its_work_running(&thread).await
+        self.directory.goes_on(&thread).await
             || self.exec.may_use_temp(&thread)
             || self.terminal.tabs().session_tabs(id).iter().any(|tab| tab.running)
             || self.earlier_command_runs(&thread).await
@@ -313,6 +461,7 @@ pub struct TempSweeper {
     sessions: Arc<dyn TempSessions>,
     /// Sessions whose TEMP could not be judged yet, and when each is looked at again.
     owed: Mutex<HashMap<String, tokio::time::Instant>>,
+    aside: aside::Aside,
     /// One sweep at a time.
     #[allow(clippy::disallowed_types, reason = "held across a whole sweep, which awaits lane jobs")]
     sweeping: tokio::sync::Mutex<()>,
@@ -353,7 +502,7 @@ impl TempSweeper {
     #[allow(clippy::disallowed_types, reason = "see TempSweeper::sweeping")]
     pub fn new(data_dir: &Path, lane: MaintenanceIo, ownership: Arc<dyn Ownership>, migration_ready: Arc<AtomicBool>, sessions: Arc<dyn TempSessions>) -> Self {
         let sweeping = tokio::sync::Mutex::new(());
-        Self { data_dir: data_dir.to_path_buf(), lane, ownership, migration_ready, sessions, owed: Mutex::default(), sweeping }
+        Self { data_dir: data_dir.to_path_buf(), lane, ownership, migration_ready, sessions, owed: Mutex::default(), aside: aside::Aside::default(), sweeping }
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -370,6 +519,7 @@ impl TempSweeper {
         let mut temps_due = tokio::time::Instant::now() + crate::session_sweep::CLEANUP_INTERVAL;
         let mut tick = mixdog_rt::time::interval_at(tokio::time::Instant::now() + RETRY_EVERY, RETRY_EVERY);
         tick.set_missed_tick_behavior(mixdog_rt::time::MissedTickBehavior::Delay);
+        let mut retired = false;
         loop {
             tokio::select! {
                 biased;
@@ -386,10 +536,14 @@ impl TempSweeper {
                 } else {
                     self.sweep_owed(&pass).await;
                 }
+                self.sweep_aside(true, &pass).await;
+            }
+            for _ in 0..RETIRED_STEPS {
+                retired = retired || self.retire(RETIRED_STEP, &pass).await;
             }
             let bytes = pass.freed();
             if bytes > 0 {
-                tracing::info!(bytes, "temporary files of sessions were removed");
+                tracing::info!(bytes, "files no longer needed were removed");
             }
         }
     }
@@ -435,6 +589,7 @@ impl TempSweeper {
         };
         let pass = Pass::new(STANDING, cancel);
         self.sweep(true, &pass).await;
+        self.sweep_aside(false, &pass).await;
         Some(pass.freed()).filter(|freed| *freed > 0 || !pass.untold.load(Ordering::Relaxed))
     }
 
@@ -452,8 +607,49 @@ impl TempSweeper {
         }
     }
 
-    /// Sweeps every TEMP, and the results first when `results`, by one reading of the sessions. Whether all results were judged.
+    /// Deletes up to `step` files of the [`RETIRED`] folders. Whether that is over with, for this run of the app: they are gone, or
+    /// what is left does not go.
+    async fn retire(&self, step: usize, pass: &Pass) -> bool {
+        let (data, cancel, freed) = (self.data_dir.clone(), pass.cancel.clone(), pass.freed.clone());
+        let job = move |lane: &InLane<MaintenanceIo>| {
+            for folder in RETIRED.map(|name| data.join(name)) {
+                if remove_some(lane, &data, &folder, step, &cancel, &freed) {
+                    return false;
+                }
+            }
+            true
+        };
+        on_lane(self.lane, &pass.cancel, job).await.unwrap_or(false)
+    }
+
+    async fn sweep_previews(&self, pass: &Pass) {
+        let (data, asked) = (self.data_dir.clone(), pass.clone());
+        let job = move |lane: &InLane<MaintenanceIo>| {
+            let root = data.join("previews");
+            // The real path, which on Windows reaches below the path limit.
+            let Ok(real) = mixdog_fsio::canonicalize(lane, &root) else { return };
+            let names = mixdog_statefile::list_dir(lane, &root).unwrap_or_default();
+            let mut folders: Vec<_> =
+                names.into_iter().filter_map(|name| measure(lane, real.join(&name)).map(|measured| (measured, root.join(name)))).collect();
+            folders.sort_by_key(|((_, changed), _)| *changed);
+            let mut held: u64 = folders.iter().map(|((bytes, _), _)| bytes).sum();
+            for ((bytes, changed), folder) in folders {
+                let rest = asked.now.duration_since(changed).unwrap_or_default();
+                if rest < asked.limits.previews_untouched && (held <= asked.limits.previews_bytes || rest < asked.limits.quota_rest) {
+                    continue;
+                }
+                if remove_folder(lane, &data, &folder, UNNEEDED, &asked.cancel, &asked.freed) {
+                    held -= bytes;
+                }
+            }
+        };
+        pass.told(on_lane(self.lane, &pass.cancel, job).await);
+    }
+
+    /// Sweeps the previews and every TEMP, and the results before TEMP when `results`, by one reading of the sessions. Whether all
+    /// results were judged.
     async fn sweep(&self, results: bool, pass: &Pass) -> bool {
+        self.sweep_previews(pass).await;
         let folders = if results { self.result_folders(pass).await } else { None };
         let Some(ids) = pass.told(self.sessions.known_ids().await) else { return false };
         // What no session has a name for goes by this reading, so it is the results that are judged right after it.
@@ -461,6 +657,7 @@ impl TempSweeper {
             Some(folders) => self.sweep_results(folders, &ids, pass).await,
             None => false,
         };
+        self.aside_is_due(&ids);
         self.sweep_temps(ids, pass).await;
         judged
     }
@@ -677,23 +874,6 @@ fn changed_at(meta: &std::fs::Metadata) -> SystemTime {
     time(meta.modified()).max(time(meta.created()))
 }
 
-/// The bytes the removal of this name frees: none of a link, or while the file has another name.
-fn freed_by(meta: &std::fs::Metadata) -> u64 {
-    if !meta.is_file() {
-        return 0;
-    }
-    #[cfg(unix)]
-    if std::os::unix::fs::MetadataExt::nlink(meta) > 1 {
-        return 0;
-    }
-    meta.len()
-}
-
-/// Whether something is mounted at or below `path` (real path); `true` when the mounts cannot be told.
-fn mounted(mounts: Option<&[PathBuf]>, path: &Path) -> bool {
-    mounts.is_none_or(|mounts| mounts.iter().any(|point| point.starts_with(path)))
-}
-
 /// Whether `path` of the data folder `data` is behind a link below the root of its kind, which itself the person may keep elsewhere.
 pub(crate) fn is_linked(lane: &InLane<MaintenanceIo>, data: &Path, path: &Path) -> bool {
     mixdog_statefile::link_below(lane, &mixdog_statefile::kind_root(data, path), path).is_some()
@@ -770,78 +950,34 @@ fn take_out(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path, out: &Path, n
 
 /// Deletes what was taken out of a session's TEMP. What was taken out is nobody's any more: no command knows its name.
 fn remove_taken_out(lane: &InLane<MaintenanceIo>, data: &Path, temp: &CommandTemp, pass: &Pass) {
-    let last = Last { unused: true, unchanged: true, allowed: true };
-    remove_folder(lane, data, &temp.taken_out(), last, &pass.cancel, &pass.freed);
+    remove_folder(lane, data, &temp.taken_out(), UNNEEDED, &pass.cancel, &pass.freed);
 }
 
-/// Removes `dir`, a folder under `data` nobody uses, unless something is in it.
-pub(crate) fn remove_if_empty(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path) {
-    let last = Last { unused: true, unchanged: true, allowed: true };
-    if mixdog_statefile::last_check(lane, &mixdog_statefile::kind_root(data, dir), dir, last).is_ok() {
-        let _ = mixdog_fsio::remove_dir(lane, dir);
-    }
-}
-
-/// Removes `dir`, a folder under `data`, and all it holds, if `last` and [`mixdog_statefile::last_check`] let it go; whether it
-/// is gone. A link, `dir` itself included, is removed and what it leads to left alone; nothing is removed where something is
-/// mounted below it. What cannot be removed is passed over and the rest goes.
-pub(crate) fn remove_folder(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path, last: Last, stop: &CancellationToken, freed: &AtomicU64) -> bool {
-    let unlink = |path: &Path| mixdog_fsio::remove_file(lane, path).or_else(|_| mixdog_fsio::remove_dir(lane, path)).is_ok();
-    if let Err(why) = mixdog_statefile::last_check(lane, &mixdog_statefile::kind_root(data, dir), dir, last) {
-        tracing::debug!(dir = %dir.display(), why, "a folder is left");
+/// Deletes up to `step` files right in `dir`, and `dir` with its last. Whether to go on: false once nothing is left, or nothing of
+/// what is left goes.
+fn remove_some(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path, step: usize, stop: &CancellationToken, freed: &AtomicU64) -> bool {
+    if is_linked(lane, data, dir) || mixdog_statefile::last_check(lane, data, dir, UNNEEDED).is_err() {
         return false;
     }
-    if mixdog_fsio::is_symlink(lane, dir) {
-        return unlink(dir);
-    }
-    let Ok(real) = mixdog_fsio::canonicalize(lane, dir) else { return false };
-    if mounted(mixdog_workspace::localfs::mount_points().as_deref(), &real) {
+    let Ok(listed) = mixdog_fsio::read_dir(lane, dir) else { return false };
+    let some: Vec<PathBuf> = listed.flatten().take(step).map(|entry| entry.path()).collect();
+    if some.len() < step {
+        remove_folder(lane, data, dir, UNNEEDED, stop, freed);
         return false;
     }
-    // Each folder comes up twice: to remove what it holds, then, everything pushed after it done, to be removed itself, with
-    // the bytes of its files that would not go one by one.
-    let mut folders: Vec<(PathBuf, Option<u64>)> = vec![(real, None)];
-    while let Some((path, visited)) = folders.pop() {
+    let mut went = false;
+    for path in some {
         mixdog_rt::job_progress();
         if stop.is_cancelled() {
-            return false;
+            return true;
         }
-        if let Some(refused) = visited {
-            // Windows refuses a read-only file by itself, not as part of its folder; clearing the attribute would clear it on
-            // the file's other hard links too.
-            let removed = if cfg!(windows) { mixdog_fsio::remove_dir_all(lane, &path) } else { mixdog_fsio::remove_dir(lane, &path) };
-            if removed.is_ok() {
-                freed.fetch_add(refused, Ordering::Relaxed);
-            }
-            continue;
+        let Ok(meta) = mixdog_fsio::symlink_metadata(lane, &path) else { continue };
+        if !meta.is_dir() && mixdog_fsio::remove_file(lane, &path).is_ok() {
+            freed.fetch_add(freed_by(&meta), Ordering::Relaxed);
+            went = true;
         }
-        #[cfg(unix)]
-        {
-            // A read-only folder (a Go module cache) lets nothing in it go.
-            use std::os::unix::fs::PermissionsExt;
-            let _ = mixdog_fsio::set_permissions(lane, &path, std::fs::Permissions::from_mode(0o700));
-        }
-        let Ok(listed) = mixdog_fsio::read_dir(lane, &path) else { continue };
-        let (mut below, mut refused) = (Vec::new(), 0u64);
-        for entry in listed.flatten() {
-            mixdog_rt::job_progress();
-            if stop.is_cancelled() {
-                return false;
-            }
-            let path = entry.path();
-            let Ok(meta) = mixdog_fsio::symlink_metadata(lane, &path) else { continue };
-            if meta.is_dir() {
-                below.push((path, None));
-            } else if unlink(&path) {
-                freed.fetch_add(freed_by(&meta), Ordering::Relaxed);
-            } else {
-                refused = refused.saturating_add(freed_by(&meta));
-            }
-        }
-        folders.push((path, Some(refused)));
-        folders.append(&mut below);
     }
-    matches!(mixdog_fsio::exists(lane, dir), Ok(false))
+    went
 }
 
 /// The results in each folder of `<data>/tool-results`, with their size. Only the files a session's results are, in folders
@@ -859,13 +995,15 @@ fn results(lane: &InLane<MaintenanceIo>, data: &Path) -> Vec<(String, Vec<(PathB
             mixdog_rt::job_progress();
             Some(mixdog_fsio::symlink_metadata(lane, path).ok().filter(std::fs::Metadata::is_file)?.len())
         };
-        let results = listed.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|extension| extension == "txt"));
+        let results = listed.flatten().filter(|entry| is_result(&entry.file_name().to_string_lossy())).map(|entry| entry.path());
         let files: Vec<(PathBuf, u64)> = results.filter_map(|path| size(&path).map(|bytes| (path, bytes))).collect();
         found.push((segment, files));
     }
     found
 }
 
+#[path = "temp_sweep_aside.rs"]
+mod aside;
 #[path = "temp_sweep_chosen.rs"]
 mod chosen;
 pub use chosen::ClearRefusal;

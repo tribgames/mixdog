@@ -394,6 +394,7 @@ impl SessionActor {
 
     pub(super) fn undo_commit_cut(&mut self, durable: DurablePendingUndo, skip_rewind: bool, tx: oneshot::Sender<Result<(), CoreError>>) {
         self.undo_cut_epoch += 1;
+        self.cut_goal_wait();
         if let Some(deferred) = self.deferred_start.take() {
             self.refuse_start(deferred.reply, &undo_cancelled());
         }

@@ -223,18 +223,23 @@ async fn known_copy_transcripts(deps: &SessionDeps, own: &ThreadId, cancel: &Can
 }
 
 /// A prune of `candidates`, the tool results of session `own`, by what is stored alone, each delete run by `delete`. `listed`:
-/// the session is stored; one with input still queued, or that cannot be read, keeps them. `false` when no session's can be
+/// the session is stored; one with input still queued, or that cannot be read, keeps them, and those of the agents below it stay
+/// for as long as it does. `false` when no session's can be
 /// judged now: whom the results are referenced by is not known.
 pub(in crate::session) async fn prune_stored(
     deps: &Arc<SessionDeps>,
     own: &ThreadId,
     listed: bool,
-    candidates: Vec<std::path::PathBuf>,
+    mut candidates: Vec<std::path::PathBuf>,
     delete: mixdog_core_run::run_host::artifact::DeleteGuard,
     cancel: &CancellationToken,
 ) -> bool {
     let mut lists = Vec::new();
     if listed {
+        candidates.retain(|path| !mixdog_store::tool_results::is_an_agents(path));
+        if candidates.is_empty() {
+            return true;
+        }
         let (store, read) = (deps.store.clone(), own.clone());
         let queued = mixdog_core_base::support::on_lane(deps.lanes.io, cancel, move |lane| store.queued_ids(lane, &read)).await;
         if !matches!(queued, Ok(Ok(queued)) if queued.is_empty()) {
@@ -288,7 +293,7 @@ impl SessionActor {
                 () = cancel.cancelled() => Vec::new(),
                 candidates = engine.offload_candidates(&thread) => candidates,
             };
-            ending.listed(candidates);
+            ending.listed(candidates.into_iter().filter(|path| !mixdog_store::tool_results::is_an_agents(path)).collect());
         });
     }
 

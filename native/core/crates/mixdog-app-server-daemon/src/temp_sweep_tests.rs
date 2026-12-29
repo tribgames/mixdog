@@ -21,10 +21,22 @@ struct Sessions {
     in_use: Mutex<HashSet<String>>,
     unreadable: Mutex<HashSet<String>>,
     standing: Mutex<HashMap<String, Standing>>,
+    /// When a sub-agent last worked, where not long ago.
+    worked: Mutex<HashMap<String, SystemTime>>,
+    /// What a session answered; an error for one whose answers cannot be read.
+    answers: Mutex<HashMap<String, Result<Vec<String>, String>>>,
+    /// The conversations above a sub-agent.
+    above: Mutex<HashMap<String, Vec<String>>>,
+    /// The portions read of them.
+    portions: Mutex<Vec<(String, u64)>>,
+    /// An answer the conversation above named gives once all it said was read.
+    comes: Mutex<Option<(String, String)>>,
     /// The questions asked, in order.
     asked: Mutex<Vec<&'static str>>,
     /// A command begins between the look at TEMP and the step that empties it.
     command_begins: AtomicBool,
+    /// A file that is written once the session is held.
+    written_last: Mutex<Option<PathBuf>>,
     references_unknown: AtomicBool,
     /// Results a stored conversation references.
     referenced: Mutex<HashSet<PathBuf>>,
@@ -33,7 +45,8 @@ struct Sessions {
     lost_at_standing: Mutex<Option<Arc<MockOwnership>>>,
 }
 
-struct Watch(bool);
+/// Whether nothing uses it, and a file someone writes just before what goes is looked at for the last time.
+struct Watch(bool, Option<PathBuf>);
 
 impl UnusedTemp for Watch {
     fn while_unused(&self, work: &mut dyn FnMut()) -> bool {
@@ -41,6 +54,12 @@ impl UnusedTemp for Watch {
             work();
         }
         self.0
+    }
+    fn while_closed(&self, look: &mut dyn FnMut() -> bool, work: &mut dyn FnMut()) -> bool {
+        if let Some(path) = &self.1 {
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(SystemTime::now() + 2 * DAY).unwrap();
+        }
+        look() && self.while_unused(work)
     }
 }
 
@@ -64,13 +83,31 @@ impl TempSessions for Sessions {
         let finished = Standing::Agent { heard: true };
         Ok(given.unwrap_or(if id.starts_with("agent_") { finished } else { Standing::Conversation }))
     }
+    async fn last_worked(&self, id: &str) -> Result<SystemTime, String> {
+        Ok(lock(&self.worked).get(id).copied().unwrap_or(SystemTime::UNIX_EPOCH + DAY))
+    }
+    async fn above(&self, id: &str) -> Result<(Vec<String>, SystemTime), String> {
+        Ok((lock(&self.above).get(id).cloned().unwrap_or_default(), SystemTime::now()))
+    }
+    async fn began(&self, _: &str, _: SystemTime) -> Result<u64, String> {
+        Ok(0)
+    }
+    async fn said(&self, id: &str, from: u64) -> Result<Said, String> {
+        let told = lock(&self.answers).get(id).cloned().unwrap_or_else(|| Ok(Vec::new()))?;
+        lock(&self.portions).push((id.to_owned(), from));
+        let texts: Vec<Arc<str>> = told.iter().skip(from as usize).take(2).map(|text| Arc::from(text.as_str())).collect();
+        if let Some((_, answer)) = lock(&self.comes).take_if(|(from, _)| from == id && texts.len() < 2) {
+            lock(&self.answers).get_mut(id).unwrap().as_mut().unwrap().push(answer);
+        }
+        Ok(Said { log: "log".into(), next: from + texts.len() as u64, whole: texts.len() < 2, texts })
+    }
     async fn in_use(&self, id: &str) -> bool {
         lock(&self.asked).push("in_use");
         lock(&self.in_use).contains(id)
     }
     fn watch(&self, _: &str) -> Arc<dyn UnusedTemp> {
         lock(&self.asked).push("watch");
-        Arc::new(Watch(!self.command_begins.load(Ordering::SeqCst)))
+        Arc::new(Watch(!self.command_begins.load(Ordering::SeqCst), lock(&self.written_last).clone()))
     }
     async fn prune_results(&self, own: &str, listed: bool, candidates: Vec<PathBuf>, _: &CancellationToken) -> bool {
         lock(&self.pruned).push((own.to_owned(), listed));
@@ -470,6 +507,51 @@ async fn results_are_judged_by_folder_only_when_the_references_can_be_known() {
     assert_eq!(stays, [true, false, false, true], "the empty folder of a session that is gone goes too");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn previews_go_after_a_week_or_the_oldest_over_their_limit() {
+    let rig = Rig::new();
+    let preview = |session: &str| write(&rig.data().join("previews").join(session).join("deck.pptx.mixdog-preview.pdf"), 100);
+    let (first, second) = (preview("office_a"), preview("office_b"));
+    assert_eq!(rig.sweep_after(STANDING, 6 * DAY).await, 0, "within the limit they stay for a week");
+    let tight = Limits { previews_bytes: 100, ..STANDING };
+    assert_eq!(rig.sweep_after(tight, HOUR).await, 0, "a render under way keeps its files");
+    assert_eq!(rig.sweep_after(tight, 3 * HOUR).await, 100);
+    assert!(!first.exists() && second.exists());
+    assert_eq!(rig.sweep_after(STANDING, 8 * DAY).await, 100);
+    assert!(!rig.data().join("previews/office_b").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_earlier_versions_left_goes_a_step_at_a_time() {
+    let rig = Rig::new();
+    for at in 0..25 {
+        write(&rig.data().join(format!("shell-output/shell_{at}.stdout")), 2);
+    }
+    let left = || std::fs::read_dir(rig.data().join("shell-output")).map_or(0, Iterator::count);
+    let pass = after(STANDING, Duration::ZERO);
+    assert!(!rig.sweeper.retire(10, &pass).await);
+    assert_eq!(left(), 15);
+    rig.ownership.lose(FenceReason::LockLost);
+    rig.sweeper.retire(10, &pass).await;
+    assert_eq!(left(), 15, "another core owns the folder");
+
+    let rig = Rig::new();
+    for at in 0..25 {
+        write(&rig.data().join(format!("shell-output/shell_{at}.stdout")), 2);
+    }
+    write(&rig.data().join("shell-output/nested/a.json"), 3);
+    let kept = write(&rig.data().join("shell-jobs/a.log"), 5);
+    let outside = write(&rig.dir.path().join("elsewhere/a"), 5);
+    link_dir(outside.parent().unwrap(), &rig.data().join("read-range-index"));
+    let pass = after(STANDING, Duration::ZERO);
+    let mut steps = 0;
+    while !rig.sweeper.retire(10, &pass).await {
+        steps += 1;
+    }
+    assert_eq!((steps, pass.freed()), (2, 53));
+    assert!(!rig.data().join("shell-output").exists() && kept.exists() && outside.exists());
+}
+
 /// A pass over the results reads every conversation: one a day, however often the app starts. One that could not judge them all
 /// is not the day's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -485,18 +567,19 @@ async fn a_start_of_the_app_does_not_bring_the_next_pass_over_the_results_forwar
     }
 }
 
-/// The running core's watch: anything written to the session's log and anything its terminal printed since it began refuses the
-/// removal, though neither runs any more.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_turn_or_a_terminal_that_came_and_went_during_the_look_keeps_temp() {
-    use mixdog_core_api::call::CallContext;
-    use mixdog_core_api::call::CoreRequest;
-    use mixdog_core_api::ids::ConnectionId;
-    use mixdog_core_api::ids::Method;
+/// What of the running core tells who uses a session's files, over a directory of stored sessions in memory.
+struct Core {
+    dir: tempfile::TempDir,
+    _rig: mixdog_core_session::session::testing::Rig,
+    directory: Arc<SessionDirectory>,
+    exec: Arc<ExecRuntime>,
+    terminal: Arc<mixdog_spawn::service::TerminalService>,
+}
+
+fn core() -> Core {
     use mixdog_core_api::mock::MockLimits;
     use mixdog_core_api::mock::MockScopedFeeds;
     use mixdog_core_api::mock::MockStatePublisher;
-    use mixdog_core_api::service::DomainService as _;
     use mixdog_spawn::LocalProcessManager;
     use mixdog_spawn::ProcessConfig;
     use mixdog_spawn::service::ProcessFeeds;
@@ -519,8 +602,105 @@ async fn a_turn_or_a_terminal_that_came_and_went_during_the_look_keeps_temp() {
         mixdog_tools::exec::SkillRuntime { platform: "win32".into(), interpreter: "node".into(), entry: "skill-entry.mjs".into(), electron: false },
         crate::exec::ExecHosts { ext_pool: Arc::new(mixdog_core_api::domain::mock::MockExtPool::new(1)), processes: manager },
     );
+    Core { dir, _rig: rig, directory, exec: exec.runtime.clone(), terminal }
+}
+
+/// While the files of a closed session are moved out it cannot be opened, so no turn of it begins; an open one keeps them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_turn_begins_while_a_sessions_files_are_moved_out() {
+    use mixdog_core_api::call::CallContext;
+    let core = core();
+    let id = ThreadId::from("agent_a");
+    core.directory.create_with_id(id.clone(), Default::default(), serde_json::json!({})).await.unwrap();
+    let watch = || CoreTemp::watch(&core.exec, &core.terminal, &core.directory, id.clone());
+    assert!(!watch().while_closed(&mut || true, &mut || panic!("it is open")));
+    core.directory.release(&id).await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while core.directory.handle(&id).is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut opening = None;
+    let moved = tokio::task::block_in_place(|| {
+        watch().while_closed(&mut || true, &mut || {
+            let (directory, id) = (core.directory.clone(), id.clone());
+            let open = tokio::spawn(async move { directory.open_handle(&id, &CallContext::internal("resume")).await.is_ok() });
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!open.is_finished(), "the resume waits");
+            opening = Some(open);
+        })
+    });
+    assert!(moved && opening.unwrap().await.unwrap(), "it goes on after");
+    assert!(!watch().while_closed(&mut || true, &mut || panic!("it is open again")));
+}
+
+/// Only an agent all conversations above which are known and ended a turn after what was reported to them is judged; one whose
+/// queue holds input, or cannot be read, is in use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_is_judged_only_once_all_above_it_read_what_was_reported() {
+    let core = core();
+    let made = async |id: &str, header: serde_json::Value| {
+        core.directory.create_with_id(ThreadId::from(id), header.as_object().cloned().unwrap(), serde_json::json!({})).await.unwrap();
+    };
+    let agent = |parent: Option<&str>, last: u64, ended: u64| {
+        let mut header = serde_json::json!({ "agent": "worker", "visibility": "agent-only", "createdAt": 1, "lastUsedAt": last, "newsEndedAt": ended });
+        if let Some(parent) = parent {
+            header["ownerSessionId"] = parent.into();
+        }
+        header
+    };
+    made("sess_lead", serde_json::json!({ "agent": "lead", "newsEndedAt": 50 })).await;
+    made("sess_middle", agent(Some("sess_lead"), 40, 40)).await;
+    made("sess_ahead", agent(Some("sess_lead"), 60, 60)).await;
+    made("sess_read", agent(Some("sess_middle"), 30, 30)).await;
+    made("sess_unread", agent(Some("sess_middle"), 45, 45)).await;
+    made("sess_unread_above", agent(Some("sess_ahead"), 30, 30)).await;
+    made("sess_nobodys", agent(None, 30, 30)).await;
+    made("sess_orphan", agent(Some("sess_gone"), 30, 30)).await;
+    let (index, tokens) = (core.dir.path().join("index"), mixdog_rt::testing::tokens());
+    let open = move |lane: &InLane<MaintenanceIo>| SqliteStore::open(lane, tokens.sqlite_writer_thread, tokens.interactive_io, &index);
+    let sessions = CoreTempSessions {
+        lane: tokens.maintenance_io,
+        index: Arc::new(on_lane(tokens.maintenance_io, &CancellationToken::new(), open).await.unwrap().unwrap()),
+        held: Arc::new(Vec::new),
+        directory: core.directory.clone(),
+        exec: core.exec.clone(),
+        terminal: core.terminal.clone(),
+        ownership: Arc::new(MockOwnership::default()),
+        earlier: Mutex::new(Some(Vec::new())),
+    };
+    assert_eq!(sessions.above("sess_read").await.unwrap().0, ["sess_middle", "sess_lead"]);
+    for kept in ["sess_unread", "sess_unread_above", "sess_nobodys", "sess_orphan"] {
+        assert!(sessions.above(kept).await.is_err(), "{kept}");
+    }
+    let top = async |id: &str| core.directory.top_conversation(&ThreadId::from(id)).await.map(|top| top.as_str().to_owned());
+    for id in ["sess_read", "sess_middle", "sess_lead"] {
+        assert_eq!(top(id).await.as_deref(), Some("sess_lead"), "{id}");
+    }
+    assert_eq!((top("sess_nobodys").await, top("sess_orphan").await), (None, None));
+    assert!(!sessions.in_use("sess_read").await);
+    // What an earlier core left running in its folder, whoever began it.
+    let within = session_scratch_dir(core.dir.path(), "sess_read").unwrap().join("copy").display().to_string();
+    *lock(&sessions.earlier) = Some(vec![(ThreadId::from("sess_lead"), std::process::id(), within)]);
+    assert!(sessions.in_use("sess_read").await);
+    assert!(sessions.in_use("sess_never_stored").await, "what waits in its queue is not known");
+}
+
+/// The running core's watch: anything written to the session's log and anything its terminal printed since it began refuses the
+/// removal, though neither runs any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_or_a_terminal_that_came_and_went_during_the_look_keeps_temp() {
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::call::CoreRequest;
+    use mixdog_core_api::ids::ConnectionId;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::service::DomainService as _;
+
+    let Core { dir, _rig, directory, exec, terminal } = core();
     let id = ThreadId::from("sess_look");
-    let watch = || CoreTemp::watch(&exec.runtime, &terminal, &directory, id.clone());
+    let watch = || CoreTemp::watch(&exec, &terminal, &directory, id.clone());
     let unused = |watch: &CoreTemp| watch.while_unused(&mut || ());
 
     let quiet = watch();
@@ -536,6 +716,295 @@ async fn a_turn_or_a_terminal_that_came_and_went_during_the_look_keeps_temp() {
     assert_eq!(terminal.tabs().session_tabs("sess_look").len(), 1);
     assert!(!unused(&without), "a terminal opened");
     terminal.tabs().dispose_all();
+}
+
+// ---- What lies beside TEMP of a finished sub-agent ------------------------------------------------------------------------
+
+impl Rig {
+    /// Lists session `id` and writes `names` beside its TEMP.
+    fn beside(&self, id: &str, names: &[&str]) -> Vec<PathBuf> {
+        lock(&self.sessions.ids).push(id.to_owned());
+        names.iter().map(|name| write(&self.folder(id).join(name), 10)).collect()
+    }
+
+    fn answered(&self, id: &str, answer: &str) {
+        lock(&self.sessions.answers).insert(id.to_owned(), Ok(vec!["Working on it.".into(), answer.to_owned()]));
+    }
+
+    /// The whole sweep a day and an hour from now; the bytes that went.
+    async fn sweep_idle(&self) -> u64 {
+        let pass = after(STANDING, DAY + HOUR);
+        self.sweeper.sweep(false, &pass).await;
+        self.sweeper.sweep_aside(false, &pass).await;
+        pass.freed()
+    }
+
+    fn left(&self, id: &str) -> Vec<String> {
+        fn files(dir: &Path, base: &Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    files(&path, base, found);
+                } else if !path.ends_with(mixdog_tools::exec::TEMP_RECORD) {
+                    found.push(path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        files(&self.folder(id), &self.folder(id), &mut found);
+        found.sort();
+        found
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_finished_sub_agent_left_goes_after_a_day_of_rest() {
+    let rig = Rig::new();
+    rig.beside("agent_old", &["copy/src/main.rs", "data.json", "run.log"]);
+    // Told apart from TEMP, and in use a moment ago.
+    rig.temp_file("agent_new", "build", 0);
+    write(&rig.folder("agent_new").join("copy/deep/lib.rs"), 10);
+    let pass = after(STANDING, DAY - HOUR);
+    rig.sweeper.sweep(false, &pass).await;
+    rig.sweeper.sweep_aside(false, &pass).await;
+    assert_eq!(pass.freed(), 0, "an hour short of a day");
+    assert_eq!(rig.sweep_idle().await, 40);
+    assert!(rig.left("agent_old").is_empty() && rig.left("agent_new").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_or_an_entry_used_within_the_day_keeps_it() {
+    let rig = Rig::new();
+    rig.beside("agent_worked", &["copy/main.rs"]);
+    lock(&rig.sessions.worked).insert("agent_worked".into(), SystemTime::now() + 2 * HOUR);
+    let entries = rig.beside("agent_a", &["touched/deep/a.bin", "touched/b.bin", "idle/c.bin"]);
+    std::fs::File::options().write(true).open(&entries[0]).unwrap().set_modified(SystemTime::now() + 2 * HOUR).unwrap();
+    assert_eq!(rig.sweep_idle().await, 10);
+    assert_eq!(rig.left("agent_worked"), ["copy/main.rs"]);
+    assert_eq!(rig.left("agent_a"), ["touched/b.bin", "touched/deep/a.bin"], "the entry stays whole");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_written_just_before_it_goes_stays() {
+    let rig = Rig::new();
+    let entries = rig.beside("agent_a", &["copy/deep/a.bin", "copy/b.bin", "idle.bin"]);
+    lock(&rig.sessions.written_last).replace(entries[0].clone());
+    assert_eq!(rig.sweep_idle().await, 10);
+    assert_eq!(rig.left("agent_a"), ["copy/b.bin", "copy/deep/a.bin"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_an_answer_names_by_a_path_stays() {
+    let rig = Rig::new();
+    let names = [
+        "shots/one.png",
+        "shots/two.png",
+        "deep/build/out.bin",
+        "deep/build/obj.o",
+        "phone/chat.png",
+        "table.json",
+        "table.json.bak",
+        "src/kept.rs",
+        "src/gone.rs",
+        "캡처/화면 1.png",
+        "캡처/화면 2.png",
+        "glob/x_1.png",
+        "word/a.bin",
+        "quoted/b.bin",
+        "encoded name/c.bin",
+        "var/d.bin",
+        "var/e.bin",
+    ];
+    rig.beside("agent_a", &names);
+    let folder = rig.folder("agent_a");
+    let (native, slashed) = (folder.display().to_string(), folder.display().to_string().replace('\\', "/"));
+    rig.answered(
+        "agent_a",
+        &format!(
+            "The shots are in `{native}{sep}shots{sep}`, the binary is {slashed}/DEEP/build/out.bin. Beside it `chat.png`; see `phone/chat.png`, table.json에 표. \
+             {escaped}\\\\캡처\\\\화면 1.png and {slashed}/glob/x_*.png; src/kept.rs changed, other/src/gone.rs too, a word on word, `quoted`, \
+             file:///{slashed}/encoded%20name/c.bin and $MIXDOG_SCRATCH/var/d.bin",
+            sep = std::path::MAIN_SEPARATOR,
+            escaped = native.replace('\\', "\\\\"),
+        ),
+    );
+    rig.sweep_idle().await;
+    let mut stay = vec![
+        "shots/one.png",
+        "shots/two.png",
+        "deep/build/out.bin",
+        "phone/chat.png",
+        "table.json",
+        "src/kept.rs",
+        "캡처/화면 1.png",
+        "glob/x_1.png",
+        "quoted/b.bin",
+        "encoded name/c.bin",
+        "var/d.bin",
+    ];
+    stay.sort_unstable();
+    assert_eq!(rig.left("agent_a"), stay);
+
+    rig.beside("agent_all", &["a.bin", "b/c.bin"]);
+    rig.answered("agent_all", &format!("All of it is in {}.", rig.folder("agent_all").display()));
+    rig.beside("agent_temp", &["a.bin"]);
+    rig.answered("agent_temp", &format!("It was in {}/t12ab/x.", rig.folder("agent_temp").display()));
+    rig.sweep_idle().await;
+    assert_eq!(rig.left("agent_all"), ["a.bin", "b/c.bin"], "the folder itself is named");
+    assert!(rig.left("agent_temp").is_empty(), "a path to what is gone names nothing");
+}
+
+/// The user reads the answers of the conversations above, not the agent's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_an_answer_above_names_by_a_path_stays() {
+    let rig = Rig::new();
+    let above = |id: &str, above: &[&str]| lock(&rig.sessions.above).insert(id.into(), above.iter().map(|&id| id.to_owned()).collect());
+    let say = |id: &str, answers: Vec<String>| lock(&rig.sessions.answers).insert(id.into(), Ok(answers));
+    for id in ["agent_a", "agent_b", "agent_mute", "agent_late"] {
+        rig.beside(id, &["shots/one.png", "shots/two.png", "far.bin", "gone.bin"]);
+    }
+    above("agent_a", &["agent_lead", "sess_lead"]);
+    above("agent_b", &["sess_lead"]);
+    above("agent_mute", &["sess_mute"]);
+    say("agent_lead", vec!["`shots/two.png` shows it.".into()]);
+    let mut said = vec!["Nothing yet.".to_owned(); 5];
+    said.insert(3, format!("See {}.", rig.folder("agent_a").join("shots").join("one.png").display()));
+    said.push(format!("And {}/far.bin", rig.folder("agent_b").display().to_string().replace('\\', "/")));
+    say("sess_lead", said);
+    lock(&rig.sessions.answers).insert("sess_mute".into(), Err("unreadable".into()));
+    say("sess_late", Vec::new());
+    // Named after the look, before anything went, by one of two above it and by each kind of path.
+    say("sess_first", vec!["One.".into()]);
+    above("agent_late", &["sess_first", "sess_late"]);
+    lock(&rig.sessions.ids).retain(|id| id == "agent_late");
+    lock(&rig.sessions.comes).replace(("sess_first".into(), format!("Look at {}.", rig.folder("agent_late").join("gone.bin").display())));
+    rig.sweep_idle().await;
+    assert_eq!(rig.left("agent_late"), ["gone.bin"]);
+    for (id, path) in [("agent_relative", "`shots/one.png`"), ("agent_var", "$MIXDOG_SCRATCH/shots/one.png")] {
+        lock(&rig.sessions.ids).clear();
+        rig.beside(id, &["shots/one.png", "shots/two.png"]);
+        above(id, &["sess_first", "sess_late"]);
+        lock(&rig.sessions.comes).replace(("sess_first".into(), format!("Look at {path}.")));
+        rig.sweep_idle().await;
+        assert_eq!(rig.left(id), ["shots/one.png"], "{path}");
+    }
+    *lock(&rig.sessions.ids) = ["agent_a", "agent_b", "agent_mute"].map(String::from).into();
+    lock(&rig.sessions.portions).clear();
+    rig.sweep_idle().await;
+    assert_eq!(rig.left("agent_a"), ["shots/one.png", "shots/two.png"]);
+    assert_eq!(rig.left("agent_b"), ["far.bin"]);
+    assert_eq!(rig.left("agent_mute").len(), 4, "what cannot be read keeps all");
+    let of_lead: Vec<u64> = lock(&rig.sessions.portions).iter().filter(|(id, _)| id == "sess_lead").map(|(_, from)| *from).collect();
+    assert_eq!(of_lead[..4], [0, 2, 4, 6]);
+    assert!(of_lead[4..].iter().all(|from| *from == 7), "read once for all below it: {of_lead:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn documents_stay_with_what_they_show_and_dumps_go() {
+    let rig = Rig::new();
+    rig.beside(
+        "agent_a",
+        &[
+            "out/report.PDF",
+            "out/plan.docx",
+            "out/sheet.xlsx",
+            "out/deck.pptx",
+            "out/한글.hwpx",
+            "dump/rows.csv",
+            "dump/rows.json",
+            "dump/run.log",
+            "dump/all.txt",
+        ],
+    );
+    rig.beside("agent_a", &["web/style/page.css", "web/pic.png", "web/other.png", "shared.png", "notes.md"]);
+    std::fs::write(rig.folder("agent_a").join("web/index.html"), r#"<link href="style/page.css?v=2"><img src='./pic.png'><img src=../shared.png>"#).unwrap();
+    rig.sweep_idle().await;
+    let mut stay = vec![
+        "out/report.PDF",
+        "out/plan.docx",
+        "out/sheet.xlsx",
+        "out/deck.pptx",
+        "out/한글.hwpx",
+        "web/index.html",
+        "web/style/page.css",
+        "web/pic.png",
+        "shared.png",
+        "notes.md",
+    ];
+    stay.sort_unstable();
+    assert_eq!(rig.left("agent_a"), stay);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_finished_agent_whose_report_was_read_and_whose_answers_can_be_is_cleared() {
+    let rig = Rig::new();
+    // `sess_*` stands for a main conversation, a task session, a bot and a group room: none is a sub-agent by its record.
+    let ids = ["sess_main", "agent_unheard", "agent_busy", "agent_unreadable", "agent_mute", "agent_begins"];
+    for id in ids {
+        rig.beside(id, &["copy/a.bin"]);
+    }
+    lock(&rig.sessions.standing).insert("agent_unheard".into(), Standing::Agent { heard: false });
+    rig.set_in_use("agent_busy", true);
+    lock(&rig.sessions.unreadable).insert("agent_unreadable".into());
+    lock(&rig.sessions.answers).insert("agent_mute".into(), Err("unreadable".into()));
+    rig.sessions.command_begins.store(true, Ordering::SeqCst);
+    assert_eq!(rig.sweep_idle().await, 0, "a command began after the look");
+    rig.sessions.command_begins.store(false, Ordering::SeqCst);
+    assert_eq!(rig.sweep_idle().await, 10);
+    for id in ids {
+        assert_eq!(rig.left(id).len(), usize::from(id != "agent_begins"), "{id}");
+    }
+    rig.set_in_use("agent_busy", false);
+    rig.ownership.lose(FenceReason::LockLost);
+    assert_eq!(rig.sweep_idle().await, 0, "another core owns the data folder");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_beside_temp_goes_and_what_it_leads_to_stays() {
+    let rig = Rig::new();
+    rig.beside("agent_a", &["copy/a.bin"]);
+    let outside = write(&rig.dir.path().join("outside/theirs.txt"), 5);
+    link_dir(outside.parent().unwrap(), &rig.folder("agent_a").join("copy").join("linked"));
+    link_dir(outside.parent().unwrap(), &rig.folder("agent_a").join("linked"));
+    // Nor is a link opened that is named as a page.
+    link_dir(outside.parent().unwrap(), &rig.folder("agent_a").join("page.html"));
+    // The scratch folder of an agent may itself be a link: nothing in it is looked at.
+    lock(&rig.sessions.ids).push("agent_linked".into());
+    link_dir(outside.parent().unwrap(), &rig.folder("agent_linked"));
+    assert_eq!(rig.sweep_idle().await, 10);
+    assert!(!rig.folder("agent_a").join("copy").exists() && !rig.folder("agent_a").join("linked").exists() && outside.exists());
+    assert!(rig.folder("agent_a").join("page.html").symlink_metadata().is_ok());
+}
+
+/// A stop ends a look at once: nothing is judged by half of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_that_is_stopped_takes_nothing() {
+    let rig = Rig::new();
+    rig.beside("agent_a", &["a.bin"]);
+    let (data, folder) = (rig.data(), rig.folder("agent_a"));
+    let looked = move |lane: &InLane<MaintenanceIo>| {
+        let stop = CancellationToken::new();
+        let look = |stop: &CancellationToken| aside::plan(lane, &data, &folder, &[], SystemTime::now() + 2 * DAY, stop);
+        let whole = look(&stop).is_some_and(|plan| plan.going.len() == 1);
+        stop.cancel();
+        (whole, look(&stop).is_none())
+    };
+    assert_eq!(on_lane(rig.sweeper.lane, &CancellationToken::new(), looked).await.unwrap(), (true, true));
+}
+
+/// A clearing stops when its minute's work is done and goes on with the next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_left_of_a_clearing_goes_first() {
+    let rig = Rig::new();
+    rig.beside("agent_a", &["a.bin"]);
+    let taken = write(&CommandTemp::ensure(&mixdog_fsio::Unlaned, &rig.folder("agent_a")).unwrap().taken_out().join("ab/b.bin"), 7);
+    lock(&rig.sessions.worked).insert("agent_a".into(), SystemTime::now() + 2 * HOUR);
+    let pass = after(STANDING, DAY + HOUR);
+    rig.sweeper.aside_is_due(&["agent_a".into()]);
+    rig.sweeper.sweep_aside(true, &pass).await;
+    assert_eq!(pass.freed(), 7, "though the agent worked again");
+    assert!(!taken.exists());
+    assert_eq!(rig.left("agent_a"), ["a.bin"]);
 }
 
 // ---- What is chosen by hand -----------------------------------------------------------------------------------------------

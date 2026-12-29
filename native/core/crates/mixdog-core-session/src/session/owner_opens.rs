@@ -239,6 +239,7 @@ mod tests {
                     owns_worker_session: true,
                     promoted: false,
                     has_survivors: false,
+                    awaited: false,
                     host_pid: 0,
                     runtime_id: "test-rt".to_owned(),
                     state: WorkState::Running,

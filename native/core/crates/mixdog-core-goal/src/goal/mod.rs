@@ -32,4 +32,4 @@ pub use mutations::{CreateArgs, assert_expected_goal, goal_finished, goal_stalle
 pub use runtime::{
     Admission, GoalClock, GoalConfig, GoalEnv, GoalEvent, GoalRuntime, GoalTimers, GoalTitles, Subscription, SystemClock, TickerTimers, Timer, TimerKind,
 };
-pub use turns::{Continuation, ContinuationInput};
+pub use turns::{AWAITING_WORK, Continuation, ContinuationInput};

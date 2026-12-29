@@ -112,6 +112,10 @@ impl TaskNotifier for ChannelNotifier {
         false
     }
 
+    fn stores_later(&self) -> bool {
+        true
+    }
+
     async fn withdraw(&self, owner: &ThreadId, execution_id: &str) {
         let _ = self
             .0

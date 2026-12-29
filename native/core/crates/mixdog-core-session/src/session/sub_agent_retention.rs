@@ -4,7 +4,7 @@
 //! under a Lead with every sub-agent below it, joined by any owner or parent link) is archived
 //! once each member has been idle 3 days and deleted once each has been idle 7; otherwise the
 //! whole tree stays. (Node deleted after 30. A finished sub-agent's record serves only a look back at
-//! what it did, and its scratch folder and tool results stay on disk for as long as it does.) Never a member: a root Lead, a task session, a bot home chat or a group
+//! what it did, and its tool results and what its answers name of its scratch folder stay on disk for as long as it does.) Never a member: a root Lead, a task session, a bot home chat or a group
 //! room's log or member session.
 //!
 //! The desktop's archive flag is the header's `archivedAt` here, which goes with a deleted
@@ -75,6 +75,11 @@ pub fn activity_at(header: &Map<String, Value>) -> f64 {
         .find(|n| *n > 0.0)
         .unwrap_or(0.0);
     turn.max(positive(header.get("lastHeartbeatAt")))
+}
+
+/// When the session was made, as its record tells.
+pub fn made_at(header: &Map<String, Value>) -> f64 {
+    positive(header.get("createdAt"))
 }
 
 fn permanent(id: &str) -> bool {

@@ -8,6 +8,7 @@
   "{{count}} checks failing": "{{count}} check failing",
   "{{count}} checks pending": "{{count}} check pending",
   "{{count}} commands": "{{count}} command",
+  "{{count}} commands running": "{{count}} command running",
   "Change {{count}} files": "Change {{count}} file",
   "Create {{count}} files": "Create {{count}} file",
   "Delete {{count}} files": "Delete {{count}} file",

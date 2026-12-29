@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use mixdog_ai::service::admin_route::Obj;
 use mixdog_ai::service::admin_route::resolve_route_context_state;
 use mixdog_ai::service::admin_route::truthy;
+use mixdog_core_api::work_provenance::{Holding, WorkKind};
 use mixdog_tools::orch::agent::AgentReply;
 use mixdog_tools::orch::agent::QueuedView;
 use serde_json::Map;
@@ -346,6 +347,7 @@ async fn admit_queued_send(
         owns_worker_session: false,
         promoted: false,
         has_survivors: false,
+        awaited: false,
         host_pid: std::process::id(),
         runtime_id: prov.runtime_id().to_owned(),
         state: mixdog_core_api::work_provenance::WorkState::Admitted,
@@ -355,6 +357,20 @@ async fn admit_queued_send(
     };
     let lease = prov.admit(record).await.map_err(|error| error.to_string())?;
     Ok((queued_task_id, lease))
+}
+
+/// The work of worker `session_id` whose word wakes it, of the work `held`: one whose report is on its way or queued, an awaited
+/// one before others; a record names one, so the others of a batch are not told. With no report it is a check-in, which says
+/// nothing of its command here: the running command, unless several run that different tasks launched.
+fn waking_work(held: &[Holding], session_id: &str) -> Option<String> {
+    let own = || held.iter().filter(|held| held.work.origin_thread == session_id);
+    let reported = own().filter(|held| held.reporting).max_by_key(|held| held.work.may_hold_loops());
+    let woke = reported.or_else(|| {
+        let mut commands = own().filter(|held| held.work.kind == WorkKind::ShellJob && !held.work.has_survivors);
+        let first = commands.next()?;
+        commands.all(|other| other.work.parent_task_id == first.work.parent_task_id).then_some(first)
+    });
+    woke.map(|held| held.work.task_id.clone())
 }
 
 /// What [`agent_route_to_follow`] decided.
@@ -776,11 +792,13 @@ impl SendFlowImpl {
             sessions.reveal_session(&id).await;
         }
         let owner = either(&session, "ownerSessionId", "parentSessionId");
+        let parent_task_id = self.starter.provenance().and_then(|provenance| waking_work(&provenance.holding(&id), &id));
         let notify = SpawnContext {
             caller_session_id: Some(owner.clone()).filter(|o| !o.is_empty()),
             session_id: None,
             owner_session_id: Some(owner).filter(|o| !o.is_empty()),
             client_host_pid: session.get("clientHostPid").and_then(Value::as_u64),
+            parent_task_id,
             ..SpawnContext::default()
         };
         let prepared = Prepared { args: Value::Object(Map::new()), session: facts_of(&session), session_id: id, prompt: Some(String::new()), route: None };

@@ -261,7 +261,7 @@ pub(crate) enum InputState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunError {
-    /// The actor is gone (thread closing).
+    /// The actor is gone (thread closing), or the thread will never take what it was handed.
     Closed,
     /// The record failed its barrier and was not applied.
     NotApplied,

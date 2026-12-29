@@ -42,7 +42,7 @@ import {
 } from './markdown-worker-client';
 import { CopyControl } from './transcript-primitives';
 import { useTranscriptTextReveal } from './use-transcript-text-reveal';
-import { CompletionStatus, ModelSwitchDivider, useTurnEndWaiting } from './transcript-status';
+import { CompletionStatus, ModelSwitchDivider, RunningCommands, useTurnEndWaiting } from './transcript-status';
 import { replyEndedAt, useTurnLoopEnd } from './turn-loop';
 import { SteerStatus } from './transcript-steer-status';
 import { AppliedSkills, SkillMentionText, appliedSkillsOf } from './composer-skill-mentions';
@@ -374,6 +374,7 @@ export function TranscriptResponseFooter({
       <CompletionStatus item={completion} toolless={toolless} />
       {trailingAction}
       {endedAt ? <MessageTime at={endedAt} className="response-time" /> : null}
+      {!waitingOn && <RunningCommands end={completion} />}
       {text && <CopyControl value={text} label="Copy response" className="message-actions response-copy" />}
       <ReplyMoreMenu text={text} forkPosition={historyPositionOf(item) ?? historyPositionOf(completion)} />
     </footer>
@@ -645,7 +646,7 @@ export const TranscriptRow = memo(
     );
     const { menuProps, menuElement, pressOf } = useAttachmentContextMenu(useContext(MarkdownOpenFileContext));
     if (item.kind === 'statusdone' || item.kind === 'turndone') {
-      return <CompletionStatus item={item} />;
+      return <CompletionStatus item={item} alone />;
     }
     if (item.kind === 'notice') return <NoticeRow item={item} sessionId={sessionScope} />;
     if (item.kind !== 'user' && item.kind !== 'assistant') return null;

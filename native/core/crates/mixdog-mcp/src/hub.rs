@@ -177,7 +177,7 @@ pub struct ToolTarget {
 }
 
 impl McpHub {
-    /// `artifact_dir` receives the full text of over-cap results (a directory of the data dir).
+    /// `artifact_dir` receives the full text of over-cap results, in a folder per conversation (`<data>/tool-results`).
     pub fn new(io: McpIo, artifact_dir: PathBuf, policy: OutputPolicy) -> Arc<Self> {
         Arc::new(Self(Box::new(HubState {
             servers: ArcSwap::from_pointee(Registry::new()),
@@ -287,6 +287,11 @@ impl McpHub {
         };
         let wanted = args.get("account").and_then(Value::as_str);
         accounts.choose(&ChooseCall { tool: &leaf, wanted, conversation: js_trim(conversation) }).await.map(Some)
+    }
+
+    /// Sets who tells the conversation whose folder keeps what a result leaves out; until then it is the caller's own.
+    pub fn set_conversations(&self, conversations: Arc<dyn crate::result::Conversations>) {
+        self.spiller.bind_conversations(conversations);
     }
 
     /// Sets where sign-ins are stored; applies to servers `apply` creates afterwards.

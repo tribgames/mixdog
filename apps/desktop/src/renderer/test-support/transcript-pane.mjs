@@ -5,6 +5,7 @@ import React, { act } from 'react';
 import { installTestDom } from './test-dom.mjs';
 import { TranscriptList } from '../TranscriptList.tsx';
 import { TurnEndWorkContext } from '../transcript-status.tsx';
+import { TurnLoopContext } from '../turn-loop.ts';
 import { MarkdownProjectContext } from '../MarkdownLink.tsx';
 import { TurnCardsDrawnContext, TurnChangesContext, TurnRowsContext } from '../TurnChangesCard.tsx';
 import { createDrawnTurnChanges, resetTurnChangesCache } from '../turn-changes-model.ts';
@@ -24,6 +25,7 @@ function Pane({
   shellJobs,
   agentWorkers,
   agentJobs,
+  turnLoop: openLoop = null,
   liveItem = null,
   activityAt = 0,
   steerItems = [],
@@ -64,11 +66,11 @@ function Pane({
     }
   );
   const sessionWork = React.useMemo(
-    () => ({ sessionId: '', of: () => ({ shellJobs, agentWorkers, agentJobs }) }),
-    [shellJobs, agentWorkers, agentJobs]
+    () => ({ sessionId: '', of: () => ({ shellJobs, agentWorkers, agentJobs, turnLoop: openLoop }) }),
+    [shellJobs, agentWorkers, agentJobs, openLoop]
   );
-  const { renderTranscriptRow, turnEndWork } = useConversationRowRenderer({
-    snapshot: { sessionId: 's1', busy },
+  const { renderTranscriptRow, turnLoop, turnEndWork } = useConversationRowRenderer({
+    snapshot: { sessionId: 's1', busy, turnLoop: openLoop },
     sessionWork,
     disclosureScope: 's1',
     readOnly: false,
@@ -91,6 +93,25 @@ function Pane({
     const node = renderTranscriptRow(row, index, rows);
     return node == null ? node : h('div', { 'data-row-key': row.key }, node);
   };
+  const drawn = view.list
+    ? h(
+        'div',
+        { className: 'transcript', ref: viewport },
+        h(TranscriptList, {
+          sessionKey: 's1',
+          rows: transcriptRows,
+          viewport,
+          content,
+          shouldAnchorBottom: true,
+          scrollToEndRef,
+          renderRow: keyed,
+          hasScrollGesture: () => false,
+          onSelectionAutoScroll() {},
+        })
+      )
+    : transcriptRows.map((row, index) =>
+        h('div', { key: row.key, 'data-row-key': row.key }, renderTranscriptRow(row, index, transcriptRows))
+      );
   return h(
     MarkdownProjectContext.Provider,
     { value: view.rootDir },
@@ -104,27 +125,9 @@ function Pane({
           TurnCardsDrawnContext.Provider,
           { value: drawnCards },
           h(
-            TurnEndWorkContext.Provider,
-            { value: turnEndWork },
-            view.list
-              ? h(
-                  'div',
-                  { className: 'transcript', ref: viewport },
-                  h(TranscriptList, {
-                    sessionKey: 's1',
-                    rows: transcriptRows,
-                    viewport,
-                    content,
-                    shouldAnchorBottom: true,
-                    scrollToEndRef,
-                    renderRow: keyed,
-                    hasScrollGesture: () => false,
-                    onSelectionAutoScroll() {},
-                  })
-                )
-              : transcriptRows.map((row, index) =>
-                  h('div', { key: row.key, 'data-row-key': row.key }, renderTranscriptRow(row, index, transcriptRows))
-                )
+            TurnLoopContext.Provider,
+            { value: turnLoop },
+            h(TurnEndWorkContext.Provider, { value: turnEndWork }, drawn)
           )
         )
       )

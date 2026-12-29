@@ -122,6 +122,7 @@ impl Tx<'_> {
         if args.start_in_current_turn {
             let mut mem = self.slot.mem();
             mem.turn_goal_id = Some(clean(goal.get("id")));
+            mem.turn_counted = None;
             mem.turn_started_at = Some(super::js::number(&goal, "lastStartedAt"));
             mem.turn_objective_revision = Some(super::js::number(&goal, "objectiveRevision"));
         }

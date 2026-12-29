@@ -127,7 +127,8 @@ async fn a_github_raw_output_the_stored_transcript_no_longer_names_goes_at_the_o
     let store = ToolResultArtifacts::new(io(), data.path(), id.as_str());
     let shown = persist(&store, r#"{"data":{"repository":{"pullRequests":{"nodes":[{"number":7}]}}}}"#).await;
     let orphan = persist(&store, r#"{"data":{"repository":{"issues":{"nodes":[{"number":3}]}}}}"#).await;
-    for path in [&shown, &orphan] {
+    let agents = agents(persist(&store, "what a server told an agent below").await);
+    for path in [&shown, &orphan, &agents] {
         age(path);
     }
 
@@ -158,6 +159,16 @@ async fn a_github_raw_output_the_stored_transcript_no_longer_names_goes_at_the_o
     assert_eq!(directory.commit_compaction(&id, snapshot, compaction, None).await.expect("answered"), CompactionCommit::Applied);
     within("the compaction's prune ends", pruned.wait_for(|count| *count >= 2)).await.expect("pruned");
     assert!(!exists(&shown), "the raw output the stored compaction no longer names is removed");
+    assert!(exists(&agents), "an agent's stays for as long as the conversation does");
+}
+
+/// `path`, the result, as one of an agent below the conversation.
+fn agents(path: String) -> String {
+    let file = std::path::Path::new(&path);
+    let name = mixdog_store::tool_results::agents_name(&file.file_name().expect("its name").to_string_lossy());
+    let marked = file.with_file_name(name);
+    std::fs::rename(file, &marked).expect("rename");
+    marked.to_string_lossy().into_owned()
 }
 
 /// The results of a session that is not open go by what is stored alone: its own transcript and archives, and those of the
@@ -173,7 +184,8 @@ async fn stored_tool_results_no_conversation_references_go() {
     let stray = persist(&store, "nothing names this").await;
     let copied = persist(&deleted, "a copy names this").await;
     let lost = persist(&deleted, "its session is gone").await;
-    for path in [&reached, &kept, &stray, &copied, &lost] {
+    let (agents_kept, agents_lost) = (agents(persist(&store, "an agent's").await), agents(persist(&deleted, "an agent's").await));
+    for path in [&reached, &kept, &stray, &copied, &lost, &agents_kept, &agents_lost] {
         age(path);
     }
     let rig = Rig::new();
@@ -189,9 +201,10 @@ async fn stored_tool_results_no_conversation_references_go() {
     let directory = SessionDirectory::new(Arc::new(deps));
     let cancel = tokio_util::sync::CancellationToken::new();
     let paths = |paths: &[&String]| paths.iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
-    assert!(directory.prune_stored_tool_results(&id, true, paths(&[&reached, &kept, &stray]), Arc::new(|| true), &cancel).await);
-    assert!(directory.prune_stored_tool_results(&ThreadId::from("sess_gone"), false, paths(&[&copied, &lost]), Arc::new(|| true), &cancel).await);
+    assert!(directory.prune_stored_tool_results(&id, true, paths(&[&reached, &kept, &stray, &agents_kept]), Arc::new(|| true), &cancel).await);
+    assert!(directory.prune_stored_tool_results(&ThreadId::from("sess_gone"), false, paths(&[&copied, &lost, &agents_lost]), Arc::new(|| true), &cancel).await);
     assert_eq!([&reached, &kept, &stray, &copied, &lost].map(|path| exists(path)), [true, true, false, true, false]);
+    assert_eq!([&agents_kept, &agents_lost].map(|path| exists(path)), [true, false], "an agent's go with the conversation above it");
 
     // Work in the background uses the session's files after its turn; an open session's own prune judges its results.
     assert!(!directory.thread_or_its_work_running(&id).await);

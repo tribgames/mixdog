@@ -391,15 +391,19 @@ kept verbatim in the body) and the record's own slot blobs (an item's `body` and
 (`src/blob_gc.rs`, `blob_gc::collect_blobs`, run paced from the idle sweep) scans the
 on-disk roots directly without depending on SQLite index state.
 
-**Phase 1 reclamation (JSON slot blobs only).** Only unreferenced, single-link (`nlink == 1`)
-regular files larger than `INLINE_MAX` whose bytes parse strictly (`deny_unknown_fields`) as
-a store-exclusive JSON slot schema (`CheckpointState`, non-empty `Vec<ReplacementEntry>` with
-object bodies, `HeaderChange`, or `ModelSwitchEntry`) are reclaimed. Non-JSON blobs (images
-in `image-vault`, attachments, staged originals), untyped JSON blobs (user uploads and
-arbitrary `Value` slots whose namespace is shared with `blob/put` and attachments), and
-hard-linked legacy names (`nlink > 1`) are never deleted in Phase 1. A pass over the blobs a
-deleted session's log named as its own slots (`blob_gc::collect_chosen_blobs`) also takes the
-session's header, whose schema is open: the log is what tells its kind. A log rewrite deletes no
+**Reclamation.** Only unreferenced, single-link (`nlink == 1`) regular files larger than `INLINE_MAX`
+that a session's log is proven to have written are reclaimed. The proof is a line (64 hex) in
+`<D>/migration/.blobs-written.tmp-0000000000000000`, added when a log's writer puts a
+blob larger than `INLINE_MAX` no file had the name of, and taken out by the pass that finds the blob
+gone, given or with another name. Every other blob
+(images, attachments, staged originals, what an older core or the migration stored) is never deleted,
+however long nothing names it. Whoever else stores a blob (`BlobStore::put`, `put_with`), or asks by a
+digest whether one is there (`len`, `verify`: a client that finds it does not upload it), marks it by an
+empty file `<D>/blobs/given/<64 hex>` when its bytes are JSON a slot could hold, and it is never taken:
+a draft, a request under way, a room or a report may name it where no pass looks. An older core makes
+no such mark, but every one of them sweeps the tmp names below `migration/` at each start, and with them
+this file; the next start of this core begins it anew, and what was written before stays. `blob_gc::collect_chosen_blobs`, for a session a person deletes, goes
+by the slots its log names, marks included. A log rewrite deletes no
 blob directly (§13); its unreferenced slot blobs become eligible for the collector once the
 rewrite folder is removed.
 
@@ -410,7 +414,8 @@ running). The mark phase scans only an explicit set of log roots under `<D>`: `s
 `sessions-rewrite/*` (`intent`, `old/`, `new/`, `building/`), `migration/stage/`,
 `quarantine/`, and top-level `sessions-backup*` sibling copies of `sessions/` placed directly
 beside `sessions/`. It traces `CheckpointState::header_blobs` inside out-of-line checkpoint
-state blobs. Non-root folders under `<D>` are never stat'd or walked and cannot fail a pass.
+state blobs. Every run of 64 lowercase hex digits counts as a reference, with `sha256:` before it or
+without. Non-root folders under `<D>` are never stat'd or walked and cannot fail a pass.
 Any scan error, unexpected symlink/junction/non-regular entry under a scanned root, or
 concurrent directory move (`log_rewrite`, `repair_damage`) aborts the pass and deletes
 nothing. In-process writers serialise per-digest puts (including dedupe hits) with collection
@@ -421,7 +426,22 @@ delete-pending; readers ignore tombstones and later passes remove any leftover t
 crash or cancellation during deletion leaves only unreferenced files, and the next pass
 finishes.
 
-Nothing in 1.4.5's `prompt-attachments/` (its census files, staged-original holds, cut writes)
+A blob has no name or extension, so what needs a path gets a copy of it,
+`<D>/prompt-attachments/files/<64 hex>/<name>` (`BlobStore::copies_dir`). A picture's copy shares the
+blob's bytes where the disk can (`named_copies`): on Windows it is a hard link and the file's access
+list denies writing to everybody, so the blob stays whole; on macOS, and on Linux where the file
+system clones, it is a clone. Elsewhere, and for any other file, it is a second file. A path that is
+asked for gets a copy only where no file is, whatever the file holds: people work in them. The copies made
+before, by an older core or by a move or a restore are turned into these by a round a week, which asks
+the disk where the bytes lie; `<D>/prompt-attachments/shared` holds the time (epoch ms) of the last. A
+core that does not know of this reads, replaces and deletes them as before.
+
+On NTFS the blobs but pictures, and the files of `<D>/tool-results`, are packed a day after they were
+written (`packed`, XPRESS16K, a round a week, its time in `<D>/storage/packed`). What does not get
+smaller is tried once: `<D>/storage/never-packed` lists it. The system hands every reader the bytes as
+they were.
+
+Nothing else in 1.4.5's `prompt-attachments/` (its census files, staged-original holds, cut writes)
 is read or written; the tracked Node tree (`src/runtime/attachments/`) has no census or staging
 either. Development builds of the index (`user_version` 17, 18) kept `blob_refs`,
 `refs_unknown` and `refs_backfill` tables; they are no longer made or read, an index that still

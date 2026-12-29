@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { desktopAgentActivityState, isAwaitingTaskDesktopAgentEntry } from '../shared/agent-activity';
 import type { DesktopAgentPoolRow } from '../shared/contract';
+import type { DesktopShellJobsState } from '../shared/contract-session';
 import { sessionAttention, type SessionAttention } from '../shared/session-attention';
 import { agentPoolStore, startAgentPool } from './agent-activity-model';
 import { withoutDismissedAgentRows } from './agent-dismiss';
@@ -11,6 +12,7 @@ import {
   catalogQuestionSessionIds,
   subscribeCatalogApprovalSessions,
 } from './session-catalog-approvals';
+import { windowSectionStore } from './section-store';
 import { defaultSessionLaneStore } from './session-lane-store';
 import { shellPromptSessionIds, subscribeShellPrompts } from './shell-prompts';
 
@@ -20,8 +22,10 @@ interface SessionAttentionIndex {
    *  other's from the catalog's `awaitingQuestion`) or a running command's. */
   asking: ReadonlySet<string>;
   failed: ReadonlySet<string>;
-  /** Sessions whose own agent waits on background work it handed off. */
+  /** Sessions whose own agent, or one under them, waits on background work it handed off: their loop stays open for it. */
   waiting: ReadonlySet<string>;
+  /** The waiting sessions whose own agent waits. */
+  parked: ReadonlySet<string>;
 }
 
 const EMPTY_INDEX: SessionAttentionIndex = {
@@ -29,6 +33,7 @@ const EMPTY_INDEX: SessionAttentionIndex = {
   asking: new Set(),
   failed: new Set(),
   waiting: new Set(),
+  parked: new Set(),
 };
 
 /** An agent's state belongs to its own session and to the sessions above it
@@ -38,6 +43,18 @@ function agentSessionChain(agent: DesktopAgentPoolRow): string[] {
   return [agent.sessionId, agent.parentSessionId, agent.ownerSessionId]
     .map((id) => String(id || '').trim())
     .filter(Boolean);
+}
+
+/** The sessions with a command running in the background, their own or one of their agents', whether or not a window shows
+ *  them or their loop waits for it. As it is now: nothing is told when it changes. An older core names no session here, and
+ *  marks each of them as waiting. */
+export function commandSessionIds(): ReadonlySet<string> {
+  const strip = windowSectionStore()?.get('hostShellJobs')?.value as DesktopShellJobsState | undefined;
+  const ids = new Set((strip?.jobs ?? []).map((job) => job.threadId ?? '').filter(Boolean));
+  for (const agent of agentPoolStore(window.mixdogDesktop).getSnapshot() ?? []) {
+    if (ids.has(String(agent.sessionId))) for (const id of agentSessionChain(agent)) ids.add(id);
+  }
+  return ids;
 }
 
 /** The sessions waiting on a tool approval, each from its one current source:
@@ -70,6 +87,7 @@ export function sessionAttentionIndex(
   ]);
   const failed = new Set<string>();
   const waiting = new Set<string>();
+  const parked = new Set<string>();
   for (const agent of pool || []) {
     const state = desktopAgentActivityState(agent);
     if (state === 'needs-user') for (const id of agentSessionChain(agent)) needsUser.add(id);
@@ -79,11 +97,10 @@ export function sessionAttentionIndex(
     else if (state === 'failed') {
       const own = String(agent.sessionId || '').trim();
       if (own) failed.add(own);
-    }
-    // Only the agent's own session: its owner may still be working.
-    else if (state === 'waiting' && isAwaitingTaskDesktopAgentEntry(agent)) {
+    } else if (state === 'waiting' && isAwaitingTaskDesktopAgentEntry(agent)) {
       const own = String(agent.sessionId || '').trim();
-      if (own) waiting.add(own);
+      if (own) parked.add(own);
+      for (const id of agentSessionChain(agent)) waiting.add(id);
     }
   }
   // A pool agent's approval on the same session outranks the question mark.
@@ -92,7 +109,7 @@ export function sessionAttentionIndex(
   }
   for (const id of browserApprovalSessionIds) asking.delete(id);
   if (needsUser.size === 0 && failed.size === 0 && waiting.size === 0) return EMPTY_INDEX;
-  return { needsUser, asking, failed, waiting };
+  return { needsUser, asking, failed, waiting, parked };
 }
 
 /** The status one session shows, from the index plus the caller's own
@@ -106,7 +123,8 @@ export function sessionAttentionOf(
     needsUser: index.needsUser.has(sessionId),
     asking: index.asking.has(sessionId),
     failed: index.failed.has(sessionId),
-    waiting: index.waiting.has(sessionId),
+    // A session above a waiting agent may be working itself.
+    waiting: index.waiting.has(sessionId) && (!running || index.parked.has(sessionId)),
     running,
     unread,
   });
@@ -180,7 +198,8 @@ function selectSessionAttentionIndex(store: AttentionPoolStore): SessionAttentio
     needsUser === kept.needsUser &&
     sameIds(kept.asking, next.asking) &&
     sameIds(kept.failed, next.failed) &&
-    sameIds(kept.waiting, next.waiting)
+    sameIds(kept.waiting, next.waiting) &&
+    sameIds(kept.parked, next.parked)
       ? kept
       : { ...next, needsUser };
   selections.set(store, {

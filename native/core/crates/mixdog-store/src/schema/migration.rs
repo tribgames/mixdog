@@ -21,6 +21,9 @@ pub const MANIFEST_PATH: &str = "migration/manifest.json";
 /// The journal is one framed file, `migration/journal.000000`, ordinals from 0.
 pub const JOURNAL_PATH: &str = "migration/journal.000000";
 pub const STAGE_DIR: &str = "migration/stage";
+/// Which blobs the logs of sessions wrote (`crate::written`). Every core before this file sweeps the tmp names of the migration's
+/// folder at each start, before it serves, and this is one: it is there only while no such core had the folder.
+pub const WRITTEN_BLOBS_PATH: &str = "migration/.blobs-written.tmp-0000000000000000";
 pub const COMPLETE_PATH: &str = "migration/complete.json";
 /// The generation marker of the profile files a completed migration moves later (`supplement` of the desktop profile group):
 /// `{generation, profile, items:[{file, kind, target, sha256, size, secret, state}]}`. Absent = generation 1 (the first pass only).

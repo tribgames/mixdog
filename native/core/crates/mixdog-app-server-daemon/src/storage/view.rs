@@ -93,9 +93,9 @@ impl Places {
         Some(first.and_then(|name| self.roots.get(name)).copied().unwrap_or(StorageKind::Other))
     }
 
-    /// Whether the files at `path` have one name each: those the app writes and shares with nobody.
+    /// Whether the files at `path` have one name each, or count here by the one: those the app writes and shares with nobody.
     pub fn is_single(&self, path: &Path) -> bool {
-        let single = [StorageKind::Conversations, StorageKind::Media, StorageKind::Attachments, StorageKind::AgentWork];
+        let single = [StorageKind::Conversations, StorageKind::Media, StorageKind::AgentWork];
         self.kind_of(path).is_some_and(|kind| single.contains(&kind))
     }
 
@@ -119,6 +119,10 @@ impl Places {
                         outside.insert(path, *kind);
                     }
                 }
+                if *kind == StorageKind::Attachments && bytes == 0 && known && !partial {
+                    // Another name of its blob: nothing comes of deleting it.
+                    continue;
+                }
                 let item = StorageItem {
                     id: found.id.clone(),
                     subject: which(&found.id).unwrap_or_default(),
@@ -139,7 +143,9 @@ impl Places {
         let mut counted = HashSet::new();
         for (path, size) in measured.sizes.iter() {
             let kind = self.kind_of(path).or_else(|| path.ancestors().find_map(|at| outside.get(at).copied())).unwrap_or(StorageKind::Other);
-            let linked = size.linked.iter().filter(|(volume, number, _)| counted.insert((*volume, *number))).map(|(.., bytes)| bytes).sum::<u64>();
+            // The other name of an attachment's copy is its blob, which counts with the conversations.
+            let linked = size.linked.iter().filter(|(volume, number, _)| kind != StorageKind::Attachments && counted.insert((*volume, *number)));
+            let linked = linked.map(|(.., bytes)| bytes).sum::<u64>();
             *totals.entry(kind).or_default() += size.own + linked;
             if size.partial {
                 view.partial.insert(kind);

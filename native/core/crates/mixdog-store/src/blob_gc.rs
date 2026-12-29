@@ -15,11 +15,14 @@
 //!      scan that overlaps any layout mutation aborts and deletes nothing.
 //! - **Cross-process writers**: `collect_blobs` requires an [`Ownership`] handle (`daemon-owner.lock`, LR §2.1) and calls
 //!   `ownership.revalidate()` before scanning, after scanning, and before every `remove_file`.
-//! - **Phase 1 scope**: only single-link (`nlink == 1`) regular files larger than `INLINE_MAX` whose bytes parse strictly
-//!   (`deny_unknown_fields`) as a store-exclusive JSON slot schema (`CheckpointState`, non-empty `Vec<ReplacementEntry>`
-//!   with object bodies, `HeaderChange`, or `ModelSwitchEntry`) are eligible; of the chosen blobs of a deleted session its
-//!   header too. Non-JSON blobs (images, attachments) and untyped JSON slots are left untouched until their owners hold
-//!   explicit references.
+//! - **Scope**: only single-link (`nlink == 1`) regular files larger than `INLINE_MAX` that a session's log is proven to have
+//!   written ([`crate::written`]). What an older core wrote, what the migration took in, and whatever else has no proof stays,
+//!   however long nothing names it. A pass over chosen blobs ([`collect_chosen_blobs`]) goes by the log of the session a person
+//!   deletes, which names them as its own slots.
+//! - **Uploads**: a file somebody gave may have a slot's bytes. Its digest stands bare in a log (`attachmentRef`), so every run
+//!   of 64 hex digits counts as a reference; and whoever stores one, or asks by its digest whether it is stored already, marks it
+//!   as given ([`BlobStore::put`], [`BlobStore::len`], [`BlobStore::verify`]), since a draft, a request under way, a room or a report may name it
+//!   where no pass looks.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "blob GC file I/O runs only in maintenance lane jobs (lane proof arguments)")]
 
 use std::collections::HashMap;
@@ -45,6 +48,7 @@ use mixdog_rt::CancellationToken;
 use mixdog_rt::InLane;
 use mixdog_rt::MaintenanceIo;
 
+use crate::blobs::BlobStore;
 use crate::blobs::blob_root;
 use crate::blobs::hex;
 use crate::fsio::IoError;
@@ -58,13 +62,9 @@ use crate::schema::migration::COMPLETE_PATH;
 use crate::schema::migration::MANIFEST_PATH;
 use crate::schema::migration::QUARANTINE_DIR;
 use crate::schema::migration::STAGE_DIR;
-use crate::schema::record::Header;
-use crate::schema::record::HeaderChange;
-use crate::schema::record::ModelSwitchEntry;
-use crate::schema::record::ReplacementEntry;
 
 /// 32-byte binary SHA-256 digest key.
-type Key = [u8; 32];
+pub(crate) type Key = [u8; 32];
 
 const STRIPES: usize = 256;
 const SCAN_CHUNK: usize = 64 * 1024;
@@ -282,7 +282,7 @@ pub struct BlobReapReport {
     pub freed_bytes: u64,
     /// Unreferenced files skipped because their OS hard-link count is not 1.
     pub skipped_hardlinked: u64,
-    /// Unreferenced files skipped because they are not a Phase 1 strict JSON slot schema.
+    /// Unreferenced files skipped because nothing proves that a session's log wrote them, or somebody gave them.
     pub skipped_non_slot: u64,
     /// Unreferenced candidates skipped because an in-process put/pin touched them during this epoch.
     pub skipped_active: u64,
@@ -371,6 +371,10 @@ fn collect_blobs_of(
     }
 
     let collection = ActiveCollection::begin();
+    let written = if chosen.is_none() { crate::written::read(data) } else { HashSet::new() };
+    if chosen.is_none() && written.is_empty() {
+        return Ok(BlobReapReport::default());
+    }
 
     let Some(layout_before) = layout_snapshot_if_idle() else {
         return Ok(BlobReapReport::skipped(BlobReapSkip::ConcurrentMutation));
@@ -394,7 +398,10 @@ fn collect_blobs_of(
     hooks.after_scan();
 
     let mut report = BlobReapReport { live_digests: marks.live.len(), ..BlobReapReport::default() };
-    sweep_blobs(data, collection.epoch, &marks.live, chosen, ownership, cancel, hooks, &mut report)?;
+    let (mut spent, may_go) = (HashSet::new(), chosen.unwrap_or(&written));
+    let swept = sweep_blobs(data, collection.epoch, &Wanted { live: &marks.live, may_go }, ownership, cancel, hooks, &mut report, &mut spent);
+    crate::written::forget(data, &spent);
+    swept?;
     Ok(report)
 }
 
@@ -516,7 +523,11 @@ fn scan_sessions_root(root: &Path, cancel: &CancellationToken, marks: &mut Marks
             scan_if_matching(&entry, &path, FileFilter::LogsOnly, marks, hooks)?;
             continue;
         }
-        let sub = std::fs::read_dir(&path).map_err(err(IoOp::List, &path))?;
+        let sub = match std::fs::read_dir(&path) {
+            // A removed session names nothing any more; a folder that was moved is a layout mutation.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            sub => sub.map_err(err(IoOp::List, &path))?,
+        };
         for item in sub {
             if cancel.is_cancelled() {
                 return Ok(Some(BlobReapSkip::Cancelled));
@@ -527,7 +538,10 @@ fn scan_sessions_root(root: &Path, cancel: &CancellationToken, marks: &mut Marks
             if item_ft.is_symlink() || !item_ft.is_file() {
                 return Err(unexpected_entry_err(&item_path, "unexpected non-file entry inside session folder"));
             }
-            scan_if_matching(&item, &item_path, FileFilter::LogsOnly, marks, hooks)?;
+            match scan_if_matching(&item, &item_path, FileFilter::LogsOnly, marks, hooks) {
+                Err(e) if e.source.kind() == io::ErrorKind::NotFound => {}
+                scanned => scanned?,
+            }
         }
     }
     Ok(None)
@@ -601,7 +615,7 @@ fn scan_tree_dir(
     Ok(None)
 }
 
-/// Streams `path` in fixed-size chunks, recording every `sha256:<64 lowercase hex>` into `marks.live`
+/// Streams `path` in fixed-size chunks, recording every run of 64 lowercase hex digits into `marks.live`
 /// and every digest appearing on a line that mentions `checkpoint` into `marks.checkpoint_candidates`.
 fn scan_file(path: &Path, marks: &mut Marks) -> Result<(), IoError> {
     let mut file = File::open(path).map_err(err(IoOp::Open, path))?;
@@ -663,7 +677,7 @@ fn scan_segment(seg: &[u8], marks: &mut Marks, line_has_checkpoint: &mut bool, l
     scan_segment_prefix(seg, seg.len(), marks, line_has_checkpoint, line_digests);
 }
 
-/// Scans `seg` for `checkpoint` and `sha256:<64 hex>` starting at offsets `< scan_limit`.
+/// Scans `seg` for `checkpoint` and digests starting at offsets `< scan_limit`.
 fn scan_segment_prefix(seg: &[u8], scan_limit: usize, marks: &mut Marks, line_has_checkpoint: &mut bool, line_digests: &mut Vec<Key>) {
     const CHECKPOINT: &[u8] = b"checkpoint";
 
@@ -687,22 +701,20 @@ fn scan_segment_prefix(seg: &[u8], scan_limit: usize, marks: &mut Marks, line_ha
     }
 }
 
-/// The `sha256:<64 lowercase hex>` digests in `seg` that start at offsets `< scan_limit`.
+/// The digests in `seg` that start at offsets `< scan_limit`: every run of 64 lowercase hex digits, with `sha256:` before it or
+/// without, as a message names an attachment. A longer run gives keys nothing is stored under.
 fn digest_tokens(seg: &[u8], scan_limit: usize) -> impl Iterator<Item = Key> + '_ {
-    const PREFIX: &[u8] = b"sha256:";
-    let max_pos = if seg.len() < DIGEST_TOKEN_LEN { 0 } else { scan_limit.min(seg.len() - DIGEST_TOKEN_LEN + 1) };
     let mut i = 0usize;
     std::iter::from_fn(move || {
-        while i < max_pos {
-            let rel = seg[i..max_pos].iter().position(|&b| b == b's')?;
-            i += rel;
-            if seg[i..].starts_with(PREFIX)
-                && let Some(key) = parse_hex_32_bytes(&seg[i + PREFIX.len()..i + DIGEST_TOKEN_LEN])
-            {
-                i += DIGEST_TOKEN_LEN;
-                return Some(key);
+        while i < scan_limit {
+            let run = seg.get(i..i + 64)?;
+            // None can start before the last other byte of these.
+            if let Some(other) = run.iter().rposition(|&b| !is_lower_hex(b)) {
+                i += other + 1;
+                continue;
             }
-            i += 1;
+            i += 64;
+            return parse_hex_32_bytes(run);
         }
         None
     })
@@ -765,23 +777,13 @@ fn scan_raw_digests(bytes: &[u8], out: &mut HashSet<Key>) {
     out.extend(digest_tokens(bytes, bytes.len()));
 }
 
-/// Returns `true` iff `bytes` is provably a Phase 1 out-of-line JSON slot blob written by
-/// `encode::encode_record` (`> INLINE_MAX`, compact JSON, strict `deny_unknown_fields` store schema).
-pub(crate) fn is_reclaimable_slot_blob(bytes: &[u8]) -> bool {
-    if bytes.len() <= INLINE_MAX || bytes.len() as u64 > MAX_BLOB_BYTES {
-        return false;
-    }
-    match (bytes.first().copied(), bytes.last().copied()) {
-        (Some(b'['), Some(b']')) => {
-            serde_json::from_slice::<Vec<ReplacementEntry>>(bytes).is_ok_and(|entries| !entries.is_empty() && entries.iter().all(|e| e.body.is_object()))
-        }
-        (Some(b'{'), Some(b'}')) => {
-            serde_json::from_slice::<CheckpointState>(bytes).is_ok()
-                || serde_json::from_slice::<HeaderChange>(bytes).is_ok()
-                || serde_json::from_slice::<ModelSwitchEntry>(bytes).is_ok()
-        }
-        _ => false,
-    }
+/// Whether the blob `name` may be a file somebody gave: it was marked so, or what is kept of attachments names it.
+fn is_given(data: &Path, name: &str) -> bool {
+    let attachments = data.join("prompt-attachments");
+    let marks = [BlobStore::given_mark(data, name), attachments.join("files").join(name), attachments.join("origins").join(name)];
+    // One that cannot be asked for may be there.
+    let is_there = |path: &PathBuf| !std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    marks.iter().any(is_there)
 }
 
 /// Non-hex tombstone prefix in `<D>/blobs/sha256/<ab>/`: renaming a reclaimed blob out of its
@@ -798,19 +800,29 @@ fn tombstone_path(shard_path: &Path) -> PathBuf {
     shard_path.join(format!("{TOMBSTONE_PREFIX}{:016x}", rand::random::<u64>()))
 }
 
+/// What a pass goes by.
+struct Wanted<'a> {
+    live: &'a HashSet<Key>,
+    /// The only ones it may take.
+    may_go: &'a HashSet<Key>,
+}
+
+/// Puts into `spent` what needs no proof any more: what is not there, and what no later pass may take either.
 #[allow(clippy::too_many_arguments, reason = "one pass's marks, its bounds and its report are independent inputs")]
 fn sweep_blobs(
     data: &Path,
     epoch: u64,
-    live: &HashSet<Key>,
-    chosen: Option<&HashSet<Key>>,
+    wanted: &Wanted<'_>,
     ownership: &dyn Ownership,
     cancel: &CancellationToken,
     hooks: &mut dyn Hooks,
     report: &mut BlobReapReport,
+    spent: &mut HashSet<Key>,
 ) -> Result<(), IoError> {
     let blob_root = blob_root(data);
+    let mut missing = wanted.may_go.clone();
     if mixdog_statefile::link_below(&mixdog_fsio::Unlaned, data, &blob_root).is_some() {
+        spent.extend(missing);
         return Ok(());
     }
     let shards = match std::fs::read_dir(&blob_root) {
@@ -866,7 +878,12 @@ fn sweep_blobs(
                 continue;
             }
             let Some(key) = parse_hex_32(&name_str) else { continue };
-            if live.contains(&key) || chosen.is_some_and(|chosen| !chosen.contains(&key)) {
+            missing.remove(&key);
+            if wanted.live.contains(&key) {
+                continue;
+            }
+            if !wanted.may_go.contains(&key) {
+                report.skipped_non_slot += 1;
                 continue;
             }
             let path = entry.path();
@@ -876,24 +893,15 @@ fn sweep_blobs(
             }
             let len = meta.len();
             if len <= INLINE_MAX as u64 || len > MAX_BLOB_BYTES {
+                spent.insert(key);
                 report.skipped_non_slot += 1;
                 continue;
             }
 
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if meta.nlink() != 1 {
-                    report.skipped_hardlinked += 1;
-                    continue;
-                }
-            }
-
-            let Some((reclaimable, disk_bytes)) = inspect_candidate(&path, &meta, chosen.is_some(), report) else {
-                continue;
-            };
-            if !reclaimable {
-                report.skipped_non_slot += 1;
+            let Some((links, disk_bytes)) = links_and_disk_bytes(&path, &meta) else { continue };
+            if links != 1 {
+                spent.insert(key);
+                report.skipped_hardlinked += 1;
                 continue;
             }
 
@@ -912,6 +920,12 @@ fn sweep_blobs(
                 report.skipped_active += 1;
                 continue;
             }
+            // Under the stripe's lock, as whoever gives it marks it.
+            if is_given(data, &name_str) {
+                spent.insert(key);
+                report.skipped_non_slot += 1;
+                continue;
+            }
             // Rename out of the digest name before unlinking so on Windows an open handle on the
             // old inode leaves only the non-hex tombstone delete-pending and an immediate put of
             // the same digest never hits `ERROR_ACCESS_DENIED`.
@@ -923,6 +937,7 @@ fn sweep_blobs(
                     }
                     report.deleted_files += 1;
                     report.deleted_bytes += len;
+                    spent.insert(key);
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => {
@@ -931,6 +946,7 @@ fn sweep_blobs(
             }
         }
     }
+    spent.extend(missing);
     Ok(())
 }
 
@@ -942,43 +958,21 @@ fn interrupted(ownership: &dyn Ownership, cancel: &CancellationToken) -> Option<
     cancel.is_cancelled().then_some(BlobReapSkip::Cancelled)
 }
 
-/// Opens `path`, verifies link count == 1 on Windows, peeks the leading byte, and classifies the blob: whether it goes, and
-/// the bytes the disk gives it. `chosen`: a session's log named it as its own slot, so it is a slot whatever its value; the
-/// `session` record's is the session's opaque header, which no strict schema tells from another JSON object.
-/// Returns `None` if the file was skipped (vanished, unreadable, or hard-linked) so the caller should
-/// not count it under `skipped_non_slot`. The file handle is dropped before returning.
-fn inspect_candidate(path: &Path, meta: &std::fs::Metadata, chosen: bool, report: &mut BlobReapReport) -> Option<(bool, u64)> {
-    let mut file = File::open(path).ok()?;
-    #[cfg(windows)]
-    let disk_bytes = match windows_links_and_disk_bytes(&file) {
-        Some((1, bytes)) => bytes,
-        _ => {
-            report.skipped_hardlinked += 1;
-            return None;
-        }
-    };
-    #[cfg(unix)]
-    let disk_bytes = {
-        use std::os::unix::fs::MetadataExt;
-        let _ = report;
-        meta.blocks() * 512
-    };
+/// How many names the blob at `path` has, and the bytes the disk gives it; `None` when it cannot be asked now.
+#[cfg(windows)]
+fn links_and_disk_bytes(path: &Path, _: &std::fs::Metadata) -> Option<(u64, u64)> {
+    windows_links_and_disk_bytes(&File::open(path).ok()?).map(|(links, bytes)| (links.into(), bytes))
+}
 
-    let mut first = [0u8; 1];
-    file.read_exact(&mut first).ok()?;
-    if first[0] != b'{' && first[0] != b'[' {
-        return Some((false, disk_bytes));
-    }
-    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0).min(MAX_BLOB_BYTES as usize + 1));
-    bytes.push(first[0]);
-    file.take(MAX_BLOB_BYTES).read_to_end(&mut bytes).ok()?;
-    let is_slot = is_reclaimable_slot_blob(&bytes) || (chosen && serde_json::from_slice::<Header>(&bytes).is_ok());
-    Some((is_slot, disk_bytes))
+#[cfg(unix)]
+fn links_and_disk_bytes(_: &Path, meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.nlink(), meta.blocks() * 512))
 }
 
 /// How many names the file has, and the bytes the disk gives it.
 #[cfg(windows)]
-fn windows_links_and_disk_bytes(file: &File) -> Option<(u32, u64)> {
+pub(crate) fn windows_links_and_disk_bytes(file: &File) -> Option<(u32, u64)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::FILE_STANDARD_INFO;
     use windows_sys::Win32::Storage::FileSystem::FileStandardInfo;
@@ -1003,7 +997,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-fn parse_hex_32(s: &str) -> Option<Key> {
+pub(crate) fn parse_hex_32(s: &str) -> Option<Key> {
     parse_hex_32_bytes(s.as_bytes())
 }
 
@@ -1020,7 +1014,7 @@ fn parse_hex_32_bytes(bytes: &[u8]) -> Option<Key> {
     Some(out)
 }
 
-fn encode_hex_32(key: &Key) -> String {
+pub(crate) fn encode_hex_32(key: &Key) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(64);
     for &b in key {

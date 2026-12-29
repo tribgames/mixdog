@@ -39,7 +39,7 @@ import {
   type SidebarSectionContext,
   sidebarSectionShown,
 } from './session-sidebar-render';
-import { sessionAttentionOf, useSessionAttentionIndex } from './session-attention-index';
+import { commandSessionIds, sessionAttentionOf, useSessionAttentionIndex } from './session-attention-index';
 import {
   PLACING_GROUPS,
   placeStatusSessions,
@@ -155,7 +155,9 @@ function useBusyGuardedActions({
     attentionIndex.waiting.has(sessionId);
   const [busyPrompt, setBusyPrompt] = useState<BusyPrompt | null>(null);
   const guardBusy = useStableEvent<Parameters<BusyGuard>, void>((kind, ids, run, confirmedRun = run) => {
-    const busyIds = ids.filter(isBusy);
+    // The commands a finished answer left running show on no row.
+    const withCommands = commandSessionIds();
+    const busyIds = ids.filter((id) => isBusy(id) || withCommands.has(id));
     if (busyIds.length === 0) {
       run();
       return;

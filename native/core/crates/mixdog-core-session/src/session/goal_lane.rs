@@ -40,8 +40,8 @@ pub(crate) async fn decision_hold(thread: &str) {
 }
 
 /// The `goalContinuation` inputs of the facade (`goal-facade-api.mjs`): the session's todo list
-/// as the Goal's block, and whether the session waits on an agent or an awaited background
-/// shell job (`awaitingBackgroundWork`).
+/// as the Goal's block, whether the session waits on an agent or a background command its model
+/// awaits (`awaitingBackgroundWork`), and the background commands that run.
 pub async fn continuation_input(
     todos: &dyn mixdog_tools::state::todo::TodoStore,
     work: &dyn mixdog_core_run::run_host::guards::RunningWork,
@@ -49,7 +49,11 @@ pub async fn continuation_input(
 ) -> mixdog_core_goal::goal::ContinuationInput {
     let todo = todos.read(thread).await.context_block("Todo list for this Goal:", true);
     let awaiting_work = mixdog_core_run::run_host::guards::awaiting_background_work(work, thread.as_str()).await;
-    mixdog_core_goal::goal::ContinuationInput { awaiting_work, todo }
+    let commands = work.running(thread.as_str(), "shell").into_iter().map(|task| {
+        let age = task.running_ms.map(mixdog_tools::exec::most_significant_duration).filter(|age| !age.is_empty());
+        format!("{}{}: {}", task.task_id, age.map(|age| format!(" ({age})")).unwrap_or_default(), task.label)
+    });
+    mixdog_core_goal::goal::ContinuationInput { awaiting_work, commands: commands.collect(), todo }
 }
 
 /// Whether the shell strip `next` lists an ended shell, new to the strip `shown`, whose report never reaches its session (an
@@ -286,8 +290,9 @@ pub fn usage_limited(error: &mixdog_protocol::TurnError) -> bool {
 }
 
 /// `onGoalTurnSettled`'s detail. `goes_on`: nobody stopped the work with the turn (the user's message took it over, or the core
-/// stopped under it), so the Goal is left as it is.
-pub fn settle_detail(status: &str, error: Option<&mixdog_protocol::TurnError>, automatic: bool, tool_calls: u64, goes_on: bool) -> Value {
+/// stopped under it), so the Goal is left as it is. `quiet_check_in`: only a check-in started the turn, which had nothing to say,
+/// so it was none of the Goal's.
+pub fn settle_detail(status: &str, error: Option<&mixdog_protocol::TurnError>, automatic: bool, tool_calls: u64, goes_on: bool, quiet_check_in: bool) -> Value {
     json!({
         "status": status,
         "error": error.map(|e| Value::String(e.message.clone())).unwrap_or(Value::Null),
@@ -295,6 +300,7 @@ pub fn settle_detail(status: &str, error: Option<&mixdog_protocol::TurnError>, a
         "automatic": automatic,
         "toolCalls": tool_calls,
         "preserveGoalState": goes_on,
+        "quietCheckIn": quiet_check_in,
     })
 }
 

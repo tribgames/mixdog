@@ -3,7 +3,7 @@
 use super::*;
 
 /// The ownership record and logs of a job another runtime ran, as it left them in `rig`'s log folder.
-fn kept_job(rig: &Rig, id: &str, record: serde_json::Value, stdout: &str) {
+pub(super) fn kept_job(rig: &Rig, id: &str, record: serde_json::Value, stdout: &str) {
     let jobs = rig.dir.path().join("l");
     std::fs::create_dir_all(&jobs).unwrap();
     std::fs::write(jobs.join(format!("{id}.owner.json")), record.to_string()).unwrap();
@@ -78,15 +78,17 @@ async fn a_job_another_runtime_left_running_can_be_neither_read_nor_controlled()
 
 /// What an earlier runtime may have left running keeps its session's TEMP: every record that does not say the tree is gone.
 #[tokio::test]
-async fn the_commands_an_earlier_runtime_may_have_left_are_told_with_their_owner() {
+async fn the_commands_an_earlier_runtime_may_have_left_are_told_with_their_owner_and_folder() {
     let rig = rig();
     let record = |pid: u32, gone: serde_json::Value| serde_json::json!({"pid": pid, "ownerSessionId": "t", "state": "finished", "processTreeGone": gone});
     kept_job(&rig, "task-gone", record(11, true.into()), "");
     kept_job(&rig, "task-left", record(12, false.into()), "");
-    kept_job(&rig, "task-cut", serde_json::json!({"pid": 13, "ownerSessionId": "u"}), "");
-    let mut left = rig.runtime.earlier_commands(&CancellationToken::new()).await.expect("the records read");
-    left.sort_by_key(|(_, pid)| *pid);
-    assert_eq!(left, [(ThreadId::from("t"), 12), (ThreadId::from("u"), 13)]);
+    kept_job(&rig, "task-cut", serde_json::json!({"pid": 13, "ownerSessionId": "u", "cwd": "/work"}), "");
+    let mut left = rig.runtime.earlier_commands(&|_| true, &CancellationToken::new()).await.expect("the records read");
+    left.sort_by_key(|(_, pid, _)| *pid);
+    assert_eq!(left, [(ThreadId::from("t"), 12, String::new()), (ThreadId::from("u"), 13, "/work".to_owned())]);
+    let left = rig.runtime.earlier_commands(&|pid| pid == 13, &CancellationToken::new()).await.expect("the records read");
+    assert_eq!(left.len(), 1, "of those that still run");
 }
 
 #[tokio::test]
@@ -190,6 +192,7 @@ async fn the_restart_reconcile_holds_a_shell_job_an_earlier_runtime_left_while_i
         owns_worker_session: false,
         promoted: false,
         has_survivors: false,
+        awaited: false,
         host_pid: 0,
         runtime_id: String::new(),
         state: mixdog_core_api::work_provenance::WorkState::Admitted,
@@ -215,11 +218,22 @@ async fn the_restart_reconcile_holds_a_shell_job_an_earlier_runtime_left_while_i
     let probe = elsewhere.clone();
     let released = Arc::new(tokio::sync::Notify::new());
     let tell = released.clone();
-    provenance.on_release(Arc::new(move |_: &[String], _: u64| tell.notify_one()));
+    provenance.on_release(Arc::new(move |_: &[String], _: &mixdog_core_api::work_provenance::LaunchProvenance, _: Option<u64>| tell.notify_one()));
     rig.runtime.reconcile_lost_jobs(Arc::new(move |pid: u32| pid == live && probe.load(std::sync::atomic::Ordering::SeqCst))).await;
     assert_eq!(told.0.lock().unwrap().len(), 1, "the lost one is told");
     assert_eq!(holding(), ["task-elsewhere"], "the one still alive holds on");
     let owner = ThreadId::from("t");
+    provenance.set_awaited(&["task-elsewhere".to_owned()], true).await;
+    let counted = || (rig.runtime.has_active(&owner, false), rig.runtime.active(&owner), rig.runtime.awaited_owners().contains(&owner));
+    assert_eq!(counted(), (true, vec![("task-elsewhere".to_owned(), "sleep 9".to_owned(), 0)], true), "it counts as running, as its loop has it");
+    let beyond = "started before the app restarted: its output cannot be read and it cannot be cancelled";
+    let lines = rig.runtime.background_lines(std::slice::from_ref(&owner)).await.remove(0);
+    assert!(lines.len() == 1 && lines[0].starts_with("task-elsewhere ") && lines[0].contains(beyond), "{lines:?}");
+    assert_eq!(rig.runtime.config.tasks.thread_state("t").count, 1, "the strip counts it");
+    let list = async |call: &str| body(rig.task.call(&ctx(&rig, call), serde_json::json!({"action": "list"})).await);
+    let listed = list("l1").await;
+    assert!(listed.contains(&format!("- task-elsewhere shell/shell running label=sleep 9 — awaited — {beyond}")), "{listed}");
+    assert!(!listed.contains("state-unavailable"), "{listed}");
     assert_eq!(
         rig.runtime.held_by(&owner).await,
         Some(vec!["task-lost".to_owned(), "task-elsewhere".to_owned()]),
@@ -232,6 +246,11 @@ async fn the_restart_reconcile_holds_a_shell_job_an_earlier_runtime_left_while_i
     while !holding().is_empty() {
         released.notified().await;
     }
+    assert_eq!(counted(), (false, Vec::new(), false));
+    assert_eq!(rig.runtime.background_lines(std::slice::from_ref(&owner)).await, [Vec::<String>::new()]);
+    assert_eq!(rig.runtime.config.tasks.thread_state("t").count, 0);
+    let listed = list("l2").await;
+    assert!(listed.contains("- task-elsewhere shell failed recovered=true"), "{listed}");
     assert_eq!(provenance.released_at("task-elsewhere"), Some(golden_ms()), "let go of when a probe found its process gone");
     let told_of = || told.0.lock().unwrap().iter().map(|(owner, what, _)| format!("{owner} {what}")).collect::<Vec<_>>();
     let both = ["t shell/task-lost/failed", "t shell/task-elsewhere/failed"];

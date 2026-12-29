@@ -7,6 +7,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
@@ -82,6 +83,8 @@ pub struct PurgeOwners {
     pub worker_turns: WorkerTurns,
     /// The worker index (`registry.forgetDeletedSession`).
     pub agents: Arc<AgentRegistry>,
+    /// The shell runtime, which keeps the logs of the session's commands.
+    pub shells: Arc<mixdog_tools::exec::ExecRuntime>,
     /// The desktop's auto-retention record (`sessionRetention.forget`).
     pub retention: Arc<dyn super::thread_settings::ArchiveRetention>,
 }
@@ -127,24 +130,21 @@ pub fn project_slug(cwd: &str) -> String {
 /// What a session leaves once it is deleted: nothing uses it, and that it goes was decided with it.
 const DELETED: mixdog_statefile::Last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
 
-/// Whether the last check lets `path` of the data folder `data` go.
-fn may_go(lane: &InLane<MaintenanceIo>, data: &Path, path: &Path) -> bool {
-    mixdog_statefile::last_check(lane, &mixdog_statefile::kind_root(data, path), path, DELETED).is_ok()
-}
-
-/// `clearOffloadSessionSync`: the session's offloaded tool results (`*.txt`), then its folder.
-fn clear_offloaded(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path) {
-    let Ok(names) = mixdog_statefile::list_dir(lane, dir) else { return };
-    for path in names.iter().filter(|name| name.ends_with(".txt")).map(|name| dir.join(name)) {
+/// Deletes those of `files` of the data folder `data` the last check lets go.
+fn remove_files(lane: &InLane<MaintenanceIo>, data: &Path, files: impl IntoIterator<Item = PathBuf>) {
+    for file in files {
         mixdog_rt::job_progress();
-        if may_go(lane, data, &path) {
-            let _ = mixdog_statefile::remove_file(lane, &path);
+        if mixdog_statefile::last_check(lane, &mixdog_statefile::kind_root(data, &file), &file, DELETED).is_ok() {
+            let _ = mixdog_statefile::remove_file(lane, &file);
         }
     }
-    // `rmdirSync`: only an empty folder goes.
-    if mixdog_statefile::list_dir(lane, dir).is_ok_and(|left| left.is_empty()) && may_go(lane, data, dir) {
-        let _ = mixdog_statefile::remove_dir_all(lane, dir);
-    }
+}
+
+/// `clearOffloadSessionSync`: the session's offloaded tool results ([`mixdog_store::tool_results::is_result`]), then its folder.
+fn clear_offloaded(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path) {
+    let Ok(names) = mixdog_statefile::list_dir(lane, dir) else { return };
+    remove_files(lane, data, names.iter().filter(|name| mixdog_store::tool_results::is_result(name)).map(|name| dir.join(name)));
+    mixdog_workspace::removal::remove_if_empty(lane, data, dir);
 }
 
 /// `purgeSessionTranscripts`: `<id>.jsonl` and its rotated `.1` under each known cwd's project.
@@ -157,22 +157,6 @@ fn remove_transcripts(paths: &[PathBuf]) {
                 tracing::warn!(path = %target.display(), ?failure, "session delete: could not remove the transcript");
             }
         }
-    }
-}
-
-/// `rmSync(dir, { recursive: true, force: true })` / `unlinkSync` that ignores what is gone: what a session that is deleted
-/// leaves in `data`.
-fn remove_all(lane: &InLane<MaintenanceIo>, data: &Path, targets: &[PathBuf]) {
-    for target in targets {
-        mixdog_rt::job_progress();
-        if !may_go(lane, data, target) {
-            continue;
-        }
-        let _ = match mixdog_statefile::metadata(lane, target) {
-            Ok(meta) if meta.is_dir() => mixdog_statefile::remove_dir_all(lane, target),
-            Ok(_) => mixdog_statefile::remove_file(lane, target),
-            Err(error) => Err(error),
-        };
     }
 }
 
@@ -286,14 +270,18 @@ impl FileHooks {
             let sessions = data.join("sessions");
             let paths = [format!("{id}.compaction-archive.jsonl"), format!("{id}.compaction-archive.pending")].map(|name| sessions.join(name));
             let data = data.clone();
-            on_lane(lane, move |lane| remove_all(lane, &data, &paths))
+            on_lane(lane, move |lane| remove_files(lane, &data, paths))
         });
         let scratch_dir = hook(move |id, _| {
             let Some(dir) = mixdog_tools::exec::session_scratch_dir(&data_dir, id) else { return done() };
             // Earlier versions named the folder after the full id.
             let legacy = data_dir.join("scratch").join(id);
             let data = data_dir.clone();
-            on_lane(lane, move |lane| remove_all(lane, &data, &[dir, legacy]))
+            on_lane(lane, move |lane| {
+                for folder in [dir, legacy] {
+                    mixdog_workspace::removal::remove_folder(lane, &data, &folder, DELETED, &CancellationToken::new(), &AtomicU64::new(0));
+                }
+            })
         });
         Self { transcript_export, tool_result_offload, transcripts, read_cache, connector_accounts, compaction_archive, scratch_dir }
     }
@@ -302,7 +290,8 @@ impl FileHooks {
 impl PurgeHooks {
     /// The hooks bound to `owners`, in a booted 1.4.5 daemon's order.
     pub fn new(owners: PurgeOwners) -> Self {
-        let PurgeOwners { data_dir, mixdog_home, maintenance, read_state, warm, memory, transcripts, providers, worker_turns, agents, retention } = owners;
+        let PurgeOwners { data_dir, mixdog_home, maintenance, read_state, warm, memory, transcripts, providers, worker_turns, agents, shells, retention } =
+            owners;
         let provider_files = Arc::new(mixdog_ai::providers::antigravity_cli::SessionFiles::new(&data_dir, maintenance));
         let files = FileHooks::new(FileOwners { data_dir, mixdog_home, maintenance, read_state, memory, transcripts });
         let cache_warm = hook(move |id, _| {
@@ -324,6 +313,10 @@ impl PurgeHooks {
                 agents.forget_deleted_session(&id).await;
             })
         });
+        let shell_logs = hook(move |id, _| {
+            let (shells, id) = (shells.clone(), ThreadId::from(id));
+            Box::pin(async move { shells.purge_logs(&id).await })
+        });
         let retention = hook(move |id, _| {
             let (retention, id) = (retention.clone(), id.to_owned());
             Box::pin(async move {
@@ -333,7 +326,7 @@ impl PurgeHooks {
                 }
             })
         });
-        Self::with_files(files, cache_warm, provider_connections, worker_turns, agent_status, retention)
+        Self::with_files(files, cache_warm, provider_connections, worker_turns, agent_status, shell_logs, retention)
     }
 
     /// The hooks over `files` and the hooks of the owners that keep a session's state in memory or in their own stores.
@@ -343,6 +336,7 @@ impl PurgeHooks {
         provider_connections: Arc<dyn PurgeHook>,
         worker_turns: Arc<dyn PurgeHook>,
         agent_status: Arc<dyn PurgeHook>,
+        shell_logs: Arc<dyn PurgeHook>,
         retention: Arc<dyn PurgeHook>,
     ) -> Self {
         let FileHooks { transcript_export, tool_result_offload, transcripts, read_cache, connector_accounts, compaction_archive, scratch_dir } = files;
@@ -357,6 +351,7 @@ impl PurgeHooks {
             worker_turns,
             agent_status,
             compaction_archive,
+            shell_logs,
             scratch_dir,
             retention,
         }

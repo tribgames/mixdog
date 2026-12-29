@@ -2,11 +2,12 @@
 //! becomes parts, and `isError` is a failure that carries Node's `Error:` message. What a success says
 //! in `structuredContent` and not in `content` follows as compact JSON. Output over the cap keeps its
 //! first 1200 and last 400 lines, or as large a share of the byte cap where that leaves no line out;
-//! the full text is saved as an artifact in the data dir and the note names its path.
+//! the full text is saved with the other results of the conversation and the note names its path.
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::OnceLock;
 
 use base64::Engine;
 use mixdog_ai::providers::file_text::FileKind;
@@ -17,8 +18,9 @@ use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_core_api::domain::tool::TruncationNote;
 use mixdog_js::js_trim;
 use mixdog_rt::DurabilityIo;
-use mixdog_rt::InLane;
 use mixdog_rt::LaneToken;
+use mixdog_store::offload_sources::safe_segment;
+use mixdog_store::tool_results;
 use serde_json::Value;
 use sha2::Digest;
 use sha2::Sha256;
@@ -47,20 +49,21 @@ impl Default for OutputPolicy {
     }
 }
 
-/// Where artifacts go.
+/// Tells which conversation a session belongs to.
+#[async_trait::async_trait]
+pub trait Conversations: Send + Sync {
+    /// The conversation at the top above session `id`, itself where no agent; `None` when none is known.
+    async fn top_of(&self, id: &str) -> Option<String>;
+}
+
+/// Where what a result holds beyond what the model is shown goes: `<data>/tool-results`, in the folder of the conversation at
+/// the top above the caller, whose agents' answers name it.
 #[derive(Clone)]
 pub struct Spiller {
     dir: PathBuf,
     io: DurabilityIo,
-}
-
-#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job (InLane proof)")]
-fn write_artifact(_lane: &InLane<DurabilityIo>, dir: &Path, target: &Path, bytes: &[u8], create_only: bool) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    if create_only && target.exists() {
-        return Ok(());
-    }
-    std::fs::write(target, bytes)
+    conversations: Arc<OnceLock<Arc<dyn Conversations>>>,
+    owner: Option<String>,
 }
 
 /// A server-reported tool failure (`isError: true`) as the model reads it.
@@ -173,7 +176,7 @@ async fn audio_part(data: Option<&str>, raw_mime: Option<&str>, spiller: &Spille
         Some(Canon::Bytes(bytes)) => {
             let subtype = mime.split(';').next().unwrap_or("").split('/').nth(1).unwrap_or("");
             let size = bytes.len();
-            match spiller.write_binary(bytes, &extension_of(subtype)).await {
+            match spiller.write(bytes, &extension_of(subtype)).await {
                 Ok(path) => Part::Text(format!("[MCP audio content: {mime} ({size} bytes) saved to {}; open it from disk with read.]", path.display())),
                 Err(_) => Part::Text(format!("[MCP audio content: {mime}]")),
             }
@@ -226,7 +229,7 @@ async fn file_part(blob: &str, raw_mime: Option<&str>, uri: &str, spiller: &Spil
             .filter(|e| (1..=8).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()))
             .map_or_else(|| "bin".to_owned(), str::to_lowercase);
         let size = bytes.len();
-        return match spiller.write_binary(bytes, &extension).await {
+        return match spiller.write(bytes, &extension).await {
             Ok(path) => Part::Text(format!("[MCP resource {filename} ({mime}, {size} bytes) saved to {}; open it from disk with read.]", path.display())),
             Err(_) => Part::Text(format!("[MCP resource omitted: {filename} ({mime}, {size} bytes) could not be saved]")),
         };
@@ -386,7 +389,7 @@ fn apply_cut(parts: Vec<Part>, plan: &Plan, spill_note: &str) -> Vec<Part> {
 pub async fn cap_parts(parts: Vec<Part>, policy: OutputPolicy, spiller: &Spiller) -> (Vec<Part>, Option<TruncationNote>) {
     let joined = parts.iter().filter_map(|p| if let Part::Text(t) = p { Some(t.as_str()) } else { None }).collect::<Vec<_>>().join("\n");
     let Some(plan) = plan_cut(&joined, policy) else { return (parts, None) };
-    let (spill_note, full_path) = match spiller.write_text(joined.clone()).await {
+    let (spill_note, full_path) = match spiller.write(joined.clone().into_bytes(), "txt").await {
         Ok(path) => (format!("\n\n... [full output spilled to {}] ...", path.display()), mixdog_core_api::domain::common::AbsPath::new(path)),
         Err(_) => (String::new(), None),
     };
@@ -580,31 +583,42 @@ pub async fn map_call_result(result: &Value, policy: OutputPolicy, spiller: &Spi
 }
 
 impl Spiller {
+    /// `dir`: the folder of all sessions' results.
     pub fn new(dir: PathBuf, io: DurabilityIo) -> Self {
-        Self { dir, io }
+        Self { dir, io, conversations: Arc::default(), owner: None }
     }
 
-    async fn write(&self, name: String, bytes: Vec<u8>, create_only: bool) -> std::io::Result<PathBuf> {
-        let path = self.dir.join(name);
-        let (dir, target) = (self.dir.clone(), path.clone());
+    /// Where every spiller cloned from this one asks from here on.
+    pub fn bind_conversations(&self, conversations: Arc<dyn Conversations>) {
+        let _ = self.conversations.set(conversations);
+    }
+
+    /// The spiller of session `owner`'s results.
+    pub(crate) fn of(&self, owner: &str) -> Self {
+        Self { owner: Some(owner.to_owned()), ..self.clone() }
+    }
+
+    /// The file for the result `name`.
+    async fn place(&self, name: String) -> PathBuf {
+        let Some(owner) = &self.owner else { return self.dir.join(name) };
+        let top = match self.conversations.get() {
+            Some(conversations) => conversations.top_of(owner).await,
+            None => None,
+        };
+        match top.filter(|top| top != owner) {
+            Some(top) => self.dir.join(safe_segment(&top)).join(tool_results::agents_name(&name)),
+            None => self.dir.join(safe_segment(owner)).join(name),
+        }
+    }
+
+    async fn write(&self, bytes: Vec<u8>, extension: &str) -> std::io::Result<PathBuf> {
+        let sha256 = mixdog_js::hex_encode(&Sha256::digest(&bytes));
+        let path = self.place(format!("{sha256}.{extension}")).await;
+        let target = path.clone();
         let job = self
             .io
-            .submit(&CancellationToken::new(), move |lane| write_artifact(lane, &dir, &target, &bytes, create_only))
+            .submit(&CancellationToken::new(), move |lane| tool_results::keep(lane, &target, &sha256, &bytes))
             .map_err(|_| std::io::Error::other("the durability lane is full"))?;
-        job.await.map_err(std::io::Error::other)??;
-        Ok(path)
-    }
-
-    /// The full text of an over-cap result: `mcp-<ms>-<8 hex>.txt`.
-    async fn write_text(&self, text: String) -> std::io::Result<PathBuf> {
-        let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        self.write(format!("mcp-{millis}-{}.txt", &id[..8]), text.into_bytes(), false).await
-    }
-
-    /// Media with no inline form, named by its content hash.
-    async fn write_binary(&self, bytes: Vec<u8>, extension: &str) -> std::io::Result<PathBuf> {
-        let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-        self.write(format!("mcp-{hash}.{extension}"), bytes, true).await
+        if job.await.map_err(std::io::Error::other)? { Ok(path) } else { Err(std::io::Error::other("the result was not kept")) }
     }
 }

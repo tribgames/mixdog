@@ -55,7 +55,7 @@ impl LogRefs {
     }
 }
 
-/// The kinds of records whose slot the blob collector takes back once nothing names it (`blob_gc::is_reclaimable_slot_blob`).
+/// The kinds of records whose slots go with a session a person deletes ([`crate::blob_gc::collect_chosen_blobs`]).
 const SLOT_KINDS: [&[u8]; 5] = [b"session", b"meta", b"checkpoint", b"compacted", b"model_switch"];
 
 /// What the log file at `path` names. Reports progress to the lane as it goes.

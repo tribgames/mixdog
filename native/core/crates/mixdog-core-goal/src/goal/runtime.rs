@@ -180,6 +180,12 @@ pub(crate) struct TitleJob {
     pub cancel: CancellationToken,
 }
 
+/// The wait and the objective a Goal had before the turn under way was counted on it.
+pub(crate) struct CountedTurn {
+    pub idle_review: Option<String>,
+    pub objective_revision: f64,
+}
+
 #[derive(Default)]
 pub(crate) struct SlotMem {
     /// The committed record as last read or written; `None` before the first load.
@@ -191,6 +197,8 @@ pub(crate) struct SlotMem {
     pub turn_started_at: Option<f64>,
     pub turn_objective_revision: Option<f64>,
     pub idle_review: Option<String>,
+    /// The turn under way was counted on the Goal: what a quiet check-in's end takes back.
+    pub turn_counted: Option<CountedTurn>,
     pub continuation_tier: Option<String>,
     pub unsaved_stop: Option<String>,
     pub anchor: Option<(f64, f64)>,

@@ -54,6 +54,9 @@ pub fn guess_context_window(model: &str, provider: &str) -> f64 {
     if local_provider && local_family.iter().any(|family| m.contains(family)) {
         return 8192.0;
     }
+    if let Some(window) = mixdog_ai::providers::anthropic::versioned_context(m) {
+        return window as f64;
+    }
     let opus_class = ["opus", "sonnet", "fable", "mythos"].iter().any(|kind| m.strip_prefix("claude-").is_some_and(|rest| rest.starts_with(kind)));
     if opus_class {
         return 1_000_000.0;
@@ -368,6 +371,21 @@ mod tests {
         assert_eq!(pick(row(json!({ "context_window": 2000000, "contextWindow": 272000 })), row(json!({ "contextWindow": 1000000 }))), 2_000_000);
         assert_eq!(pick(None, row(json!({ "maxContextWindow": 640000 }))), 640_000);
         assert_eq!(pick(None, None), 1_000_000);
+    }
+
+    #[test]
+    fn a_claude_model_the_catalog_does_not_know_yet_has_the_window_of_its_version() {
+        for (model, window) in [
+            ("claude-opus-4-5", 200_000.0),
+            ("claude-sonnet-4-5-20250929", 200_000.0),
+            ("claude-opus-4-6", 1_000_000.0),
+            ("claude-opus-5-6", 1_000_000.0),
+            ("claude-haiku-4-5", 200_000.0),
+            ("claude-opus", 1_000_000.0),
+            ("claude-3-5-sonnet", 200_000.0),
+        ] {
+            assert_eq!(guess_context_window(model, "anthropic"), window, "{model}");
+        }
     }
 
     #[test]

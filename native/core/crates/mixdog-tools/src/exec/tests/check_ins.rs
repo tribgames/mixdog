@@ -186,7 +186,7 @@ async fn a_silent_background_shell_gets_check_ins_that_back_off_and_reset() {
         text.contains(
             "If it is making progress or is meant to keep running (a server, a watcher), leave it and end the turn with no text at all, an empty reply."
         ) && !text.contains("processes are active")
-            && text.contains("first send that result (session tool, action \"report\"), because nothing reaches it while this command runs."),
+            && text.contains("first take that back (task unawait), because this session counts as working while you do."),
         "{text}"
     );
 

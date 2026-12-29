@@ -114,6 +114,10 @@ pub(super) struct JobState {
     pub(super) last_output_ms: Option<u64>,
     /// The command wrote past [`OUTPUT_DISK_CAP`] and was killed for it.
     pub(super) output_capped: bool,
+    /// Its cancel was asked for ([`Job::cancel_queued`]).
+    pub(super) cancel_asked: bool,
+    /// Another runtime started it, and only that one held its output and its process.
+    pub(super) out_of_reach: bool,
     /// Cancels a queued shell task before or during its admission wait.
     pub(super) queued_cancel: Option<CancellationToken>,
     /// Terminal outcome of a queued task that ended before a process exited (cancelled while queued or spawn failed).
@@ -162,6 +166,12 @@ pub(super) struct JobState {
     /// Where the output stood (`writes` of the prompt's last line) when a person last answered or closed a prompt, and how surely
     /// that one asked: the same is not asked again.
     pub(super) dealt_with: Option<(u64, ask::PromptCertainty)>,
+    /// The calls whose results carried its output to the owner ([`ReadOptions::call`]).
+    pub(super) carriers: Vec<String>,
+    /// The end's notice leaves out what earlier results gave, and the owner's conversation still holds them.
+    pub(super) given_stands: bool,
+    /// That notice with all of the output, until the owner's queue takes it ([`super::super::wake::EndNotices`]).
+    pub(super) whole_notice: Option<String>,
 }
 
 impl JobState {
@@ -186,6 +196,8 @@ impl JobState {
             promoted_ms: None,
             last_output_ms: None,
             output_capped: false,
+            cancel_asked: false,
+            out_of_reach: false,
             queued_cancel: None,
             terminal_override: None,
             has_logs: true,
@@ -208,7 +220,28 @@ impl JobState {
             input: None,
             last_exit_code: None,
             dealt_with: None,
+            carriers: Vec::new(),
+            given_stands: false,
+            whole_notice: None,
         }
+    }
+
+    /// What the owner was given of the output counts as given no more: all of it is new again, to the next read and the end.
+    pub(super) fn forget_given(&mut self) {
+        self.carriers.clear();
+        self.given_stands = false;
+        match &self.finished_tail {
+            Some(tail) if self.completion_output.is_some() => self.completion_output = Some(tail.body.clone()),
+            Some(_) => {}
+            None => {
+                self.stdout.forget_given();
+                self.stderr.forget_given();
+            }
+        }
+    }
+
+    pub(super) fn carried_by(&self, calls: &[String]) -> bool {
+        self.carriers.iter().any(|call| calls.contains(call))
     }
 
     /// One chunk of the process's output: kept, and `true` once, when the two logs together pass `cap` and the process
@@ -322,6 +355,11 @@ impl Job {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
+    /// The writer of the logs, which may hold its output back from them still.
+    pub(in crate::exec) fn held_logs(&self) -> Option<&spill::LogWriter> {
+        self.logs.as_ref()
+    }
+
     pub(super) fn state(&self) -> MutexGuard<'_, JobState> {
         lock(&self.state)
     }
@@ -378,9 +416,14 @@ impl Job {
         self.state().by_lead = true;
     }
 
-    /// Cancels a queued shell job's admission wait; `true` when the job was started as a queued task.
+    /// Every cancel of a running command begins here: cancels a queued shell job's admission wait; `true` when the job was
+    /// started as a queued task.
     pub(crate) fn cancel_queued(&self) -> bool {
-        let token = self.state().queued_cancel.clone();
+        let token = {
+            let mut state = self.state();
+            state.cancel_asked = true;
+            state.queued_cancel.clone()
+        };
         match token {
             Some(token) => {
                 token.cancel();
@@ -388,6 +431,11 @@ impl Job {
             }
             None => false,
         }
+    }
+
+    /// What a reader is told of a command another runtime started, whose output and process nothing here reaches.
+    pub(in crate::exec) fn out_of_reach(&self) -> Option<&'static str> {
+        self.state().out_of_reach.then_some("started before the app restarted: its output cannot be read and it cannot be cancelled")
     }
 
     pub fn is_running(&self) -> bool {
@@ -533,9 +581,10 @@ impl Job {
         fields
     }
 
-    pub(super) fn counts_as_active(&self, awaited_only: bool) -> bool {
+    /// `commands_only`: not one of which only processes it left run.
+    pub(super) fn counts_as_active(&self, commands_only: bool) -> bool {
         let state = self.state();
-        (state.promoted_ms.is_some() || self.survivors) && !state.finished && !(awaited_only && self.survivors)
+        (state.promoted_ms.is_some() || self.survivors) && !state.finished && !(commands_only && self.survivors)
     }
 
     /// The task started when it moved to the background, not when the process did.
@@ -740,13 +789,33 @@ impl Job {
         self.read_streams_locked(state, &options, false).0
     }
 
+    /// The lines earlier results cut out, before what is `new` since: whole when memory holds them and one delivery has room for
+    /// them beside it, else by their numbers and log.
+    fn owed_sections(&self, state: &JobState, new: &str) -> Vec<String> {
+        let owed: Vec<_> = [("stdout", &state.stdout, &self.stdout_log), ("stderr", &state.stderr, &self.stderr_log)]
+            .into_iter()
+            .filter_map(|(name, stream, log)| Some((format!("[{name}, {} cut out of earlier results", stream.owed_lines()?), stream.owed_text(), log)))
+            .collect();
+        let texts: Option<Vec<&str>> = owed.iter().map(|(_, text, _)| text.as_deref()).collect();
+        let room = delivery_full_chars() as usize;
+        let texts = texts.filter(|texts| mixdog_js::utf16_len(new) + texts.iter().map(|text| mixdog_js::utf16_len(text)).sum::<usize>() <= room);
+        match texts {
+            Some(texts) => owed.iter().zip(texts).map(|((head, ..), text)| format!("{head}]\n{text}")).collect(),
+            None => owed.iter().map(|(head, _, log)| format!("{head}, full log: {}]", shown_path(log))).collect(),
+        }
+    }
+
     /// Captures the terminal unread completion output and immutable tail replay for a finished
     /// detached job, sharing one allocation when both are identical, then releases raw stream buffers.
-    pub(super) fn capture_detached_completion_locked(&self, state: &mut JobState) -> SharedText {
+    /// Beside it, when earlier results gave some of the output, what the end gives without them.
+    pub(super) fn capture_detached_completion_locked(&self, state: &mut JobState) -> (SharedText, Option<SharedText>) {
+        state.stdout.go_on_from_told();
+        state.stderr.go_on_from_told();
         let same_as_tail = state.stdout.cursor.offset == 0
             && state.stderr.cursor.offset == 0
             && state.stdout.end() <= FULL_READ_BYTES as u64
             && state.stderr.end() <= FULL_READ_BYTES as u64;
+        let given = state.stdout.cursor.offset > 0 || state.stderr.cursor.offset > 0;
         let (completion_body, completion_empty, completion_digest) =
             self.read_streams_locked(state, &ReadOptions { terminal: true, ..ReadOptions::default() }, same_as_tail);
         let completion = if completion_empty { SharedText::Static("(no new output)") } else { SharedText::from_string(completion_body) };
@@ -767,25 +836,46 @@ impl Job {
         };
         // Nothing new after output already read is not the same as a command that wrote nothing.
         let completion = if completion_empty && finished_tail.empty { SharedText::Static("(no output)") } else { completion };
+        let mut sections = self.owed_sections(state, completion.as_str());
+        let completion = if sections.is_empty() {
+            completion
+        } else {
+            sections.push(completion.as_str().to_owned());
+            SharedText::from_string(sections.join("\n"))
+        };
         state.completion_output = Some(completion.clone());
+        let whole = given.then(|| finished_tail.body.clone());
+        state.given_stands = given;
         state.finished_tail = Some(finished_tail);
         state.stdout.release_detached_finished();
         state.stderr.release_detached_finished();
-        completion
+        (completion, whole)
     }
 
     fn read_streams_locked(&self, state: &mut JobState, options: &ReadOptions, need_digest: bool) -> (String, bool, TailDigest) {
         let replay = options.tail;
         let mut growth = Vec::new();
         let mut sections: Vec<(String, Piece<'static>)> = Vec::new();
+        let mut covered = Vec::new();
         for (name, stream, log) in [("stdout", &mut state.stdout, &self.stdout_log), ("stderr", &mut state.stderr, &self.stderr_log)] {
-            let (section, range) = read_stream(name, stream, log, options);
+            let StreamRead { section, range, seen, shown } = read_stream(name, stream, log, options);
+            if section.is_some() {
+                covered.push((name, seen, shown));
+            }
             sections.extend(section);
             growth.push(range);
         }
         let fixed: usize = sections.iter().map(|(p, _)| mixdog_js::utf16_len(p)).sum::<usize>() + 2 * sections.len().saturating_sub(1);
         let (prefixes, pieces): (Vec<String>, Vec<Piece>) = sections.into_iter().unzip();
-        let bodies = fit_pieces(&pieces, fixed);
+        let (bodies, gaps): (Vec<String>, Vec<Gaps>) = fit_pieces_and_gaps(&pieces, fixed).into_iter().unzip();
+        // The end's own reads are made for no call: what they cut is named where they cut it, not owed.
+        if let Some(call) = &options.call {
+            for ((name, seen, shown), gaps) in covered.iter().zip(&gaps) {
+                let stream = if *name == "stderr" { &mut state.stderr } else { &mut state.stdout };
+                stream.note_carried(*seen, shown, gaps);
+            }
+            state.carriers.push(call.clone());
+        }
         let empty = prefixes.is_empty();
         if options.initial && empty {
             return (String::new(), true, TailDigest::default());
@@ -886,9 +976,10 @@ impl Job {
         describe_silence(self.silent_ms(&state, now_ms))
     }
 
-    /// [`Self::quiet_ms`]; none while a person is asked on a card: the owner is told of that by itself.
+    /// [`Self::quiet_ms`]; none while a person is asked on a card, the owner being told of that by itself, nor of output nobody
+    /// here sees.
     pub(super) fn silent_ms(&self, state: &JobState, now_ms: u64) -> u64 {
-        if state.input.as_ref().is_some_and(InputNote::asked) { 0 } else { self.quiet_ms(state, now_ms) }
+        if state.out_of_reach || state.input.as_ref().is_some_and(InputNote::asked) { 0 } else { self.quiet_ms(state, now_ms) }
     }
 
     /// Milliseconds since the task last wrote output, floored at when it became a task and when its process started.
@@ -1002,16 +1093,17 @@ impl Job {
     /// A detached job's end (`notifyToolCompletion`): the launching call's hook first, and only a
     /// declined delivery (`false`) falls back to the owner's notifier. The meta is the completion's
     /// identity the receiver files it under. The report goes with a hold of its own on the turn loops waiting on the job.
+    /// Whether it was handed to anyone.
     pub(super) async fn report_finished(
         &self,
         notifier: Option<&dyn TaskNotifier>,
         provenance: Option<&dyn mixdog_core_api::work_provenance::WorkProvenance>,
         status: &str,
         notification: String,
-    ) {
+    ) -> bool {
         if provenance.is_some_and(|p| p.is_completion_suppressed(self.owner.as_str(), Some(&self.id), None)) {
             self.mark_undeliverable();
-            return;
+            return false;
         }
         let card = self.notice_card(status);
         if let Some(notify) = &self.notify {
@@ -1027,17 +1119,18 @@ impl Job {
             });
             if notify.deliver(&notification, &meta) {
                 self.mark_notice_sent();
-                return;
+                return true;
             }
         }
-        if let Some(notifier) = notifier {
-            let hold = provenance.and_then(|prov| prov.hold(&self.id));
-            if notifier.finished_held(&self.owner, "shell", &self.id, self.incarnation, status, notification, Some(card), hold).await {
-                self.mark_notice_sent();
-            }
-        } else {
+        let Some(notifier) = notifier else {
             self.mark_undeliverable();
+            return false;
+        };
+        let hold = provenance.and_then(|prov| prov.hold(&self.id));
+        if notifier.finished_held(&self.owner, "shell", &self.id, self.incarnation, status, notification, Some(card), hold).await {
+            self.mark_notice_sent();
         }
+        true
     }
 
     /// The command as the agent wrote it, for a person who judges by it.
@@ -1113,7 +1206,7 @@ impl Job {
         let left =
             if left { " You ended your turn while it runs: if it only waits for something that has happened or is no longer needed, cancel it." } else { "" };
         let mut result = format!(
-            "This is a check-in; the task is still running.{working}{left} Read its output (task read task_id: {}, or its log file) and look at its processes. If it is stuck, cancel it (task cancel) and do the work another way. If it is making progress or is meant to keep running (a server, a watcher), leave it and end the turn with no text at all, an empty reply. If another session is waiting for this one's result and the command is meant to keep running, first send that result (session tool, action \"report\"), because nothing reaches it while this command runs. The next check-in comes after another {} minutes without output, later while its processes work.",
+            "This is a check-in; the task is still running.{working}{left} Read its output (task read task_id: {}, or its log file) and look at its processes. If it is stuck, cancel it (task cancel) and do the work another way. If it is making progress or is meant to keep running (a server, a watcher), leave it and end the turn with no text at all, an empty reply. If you await it and it is meant to keep running, first take that back (task unawait), because this session counts as working while you do. The next check-in comes after another {} minutes without output, later while its processes work.",
             self.id,
             next_ms / 60_000
         );

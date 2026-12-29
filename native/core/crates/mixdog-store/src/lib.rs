@@ -25,7 +25,10 @@ pub mod log_rewrite;
 pub mod message_facets;
 pub mod message_index;
 pub mod message_state;
+pub mod named_copies;
 pub mod offload_sources;
+#[cfg(windows)]
+pub mod packed;
 pub mod paths;
 pub mod projection;
 #[cfg(any(test, feature = "test-support"))]
@@ -40,10 +43,12 @@ pub mod state;
 pub mod state_rebuild;
 pub mod summary;
 pub mod title;
+pub mod tool_results;
 pub mod user_message_kind;
 pub mod work_provenance;
 pub mod work_stops;
 pub mod worker;
+mod written;
 
 #[cfg(test)]
 mod lost_blob_tests;

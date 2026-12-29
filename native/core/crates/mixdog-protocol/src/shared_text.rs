@@ -17,6 +17,20 @@ struct Text {
     /// The hash of the bytes of a text the table knows; 0 for a shorter one.
     key: u64,
     text: String,
+    price: std::sync::OnceLock<Price>,
+}
+
+impl Text {
+    fn new(key: u64, text: String) -> Self {
+        Self { key, text, price: std::sync::OnceLock::new() }
+    }
+}
+
+/// What a text was found to cost, and under which reading of it.
+struct Price {
+    rate: u16,
+    suffix: Box<str>,
+    tokens: u64,
 }
 
 /// The shortest text the process holds once. Shorter ones are their own allocation: a table entry and a hash would cost
@@ -54,20 +68,20 @@ fn key_of(text: &str) -> u64 {
     hasher.finish()
 }
 
-static EMPTY: std::sync::LazyLock<std::sync::Arc<Text>> = std::sync::LazyLock::new(|| std::sync::Arc::new(Text { key: 0, text: String::new() }));
+static EMPTY: std::sync::LazyLock<std::sync::Arc<Text>> = std::sync::LazyLock::new(|| std::sync::Arc::new(Text::new(0, String::new())));
 
 /// The allocation of `text` every holder shares: the one held now, else its own, which is the string itself when it was
 /// given one.
 fn held(text: std::borrow::Cow<'_, str>) -> std::sync::Arc<Text> {
     if text.len() < SHARED_MIN {
-        return std::sync::Arc::new(Text { key: 0, text: text.into_owned() });
+        return std::sync::Arc::new(Text::new(0, text.into_owned()));
     }
     let key = key_of(&text);
     if let Some(held) = known(|known| known.get(&key).and_then(std::sync::Weak::upgrade)) {
         // Another text under the same hash is held apart.
-        return if held.text == *text { held } else { std::sync::Arc::new(Text { key, text: text.into_owned() }) };
+        return if held.text == *text { held } else { std::sync::Arc::new(Text::new(key, text.into_owned())) };
     }
-    let own = std::sync::Arc::new(Text { key, text: text.into_owned() });
+    let own = std::sync::Arc::new(Text::new(key, text.into_owned()));
     // One made between the lookup and here is the one held: this one is then let go (its own removal leaves that entry).
     let other = known(|known| match known.get(&key).and_then(std::sync::Weak::upgrade) {
         Some(held) => Some(held),
@@ -111,6 +125,29 @@ impl SharedText {
     /// Whether the two are one allocation.
     pub fn shares(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// The hash of the text's bytes, the same for equal texts of this process: known already for a long one.
+    pub fn fingerprint(&self) -> u64 {
+        if self.0.key == 0 { key_of(&self.0.text) } else { self.0.key }
+    }
+
+    /// The tokens the text costs, read at `rate` with `suffix` after it: `count` says so once and the text keeps the answer as
+    /// long as anything holds it, so a history priced for every request is not read again. One reading is kept, the first; a
+    /// short text keeps none.
+    pub fn priced(&self, rate: u16, suffix: &str, count: impl FnOnce() -> u64) -> u64 {
+        if self.0.text.len() < SHARED_MIN {
+            return count();
+        }
+        match self.0.price.get() {
+            Some(known) if known.rate == rate && *known.suffix == *suffix => known.tokens,
+            Some(_) => count(),
+            None => {
+                let tokens = count();
+                let _ = self.0.price.set(Price { rate, suffix: suffix.into(), tokens });
+                tokens
+            }
+        }
     }
 }
 
@@ -250,7 +287,7 @@ impl SharedText {
             if let Some(held) = decoded.iter().filter_map(std::sync::Weak::upgrade).find(|held| held.text == text) {
                 return Self(held);
             }
-            let own = std::sync::Arc::new(Text { key: 0, text: text.to_owned() });
+            let own = std::sync::Arc::new(Text::new(0, text.to_owned()));
             decoded.swap(0, 1);
             decoded[0] = std::sync::Arc::downgrade(&own);
             Self(own)
@@ -285,6 +322,17 @@ impl<'de> Deserialize<'de> for SharedText {
 #[cfg(test)]
 mod shared_text_tests {
     use super::*;
+
+    #[test]
+    fn a_price_is_counted_once_per_text_and_never_answers_another_reading() {
+        let body = "a priced text ".repeat(40);
+        let (held, again) = (SharedText::from(body.as_str()), SharedText::from(body.as_str()));
+        assert_eq!(held.priced(0, "call_1", || 7), 7);
+        assert_eq!(again.priced(0, "call_1", || unreachable!("the same text is priced already")), 7);
+        assert_eq!(held.priced(0, "call_2", || 8), 8);
+        assert_eq!(held.priced(300, "call_1", || 9), 9);
+        assert_eq!(held.priced(0, "call_1", || unreachable!("the first reading stays")), 7);
+    }
 
     fn is_known(text: &str) -> bool {
         known(|known| known.contains_key(&key_of(text)))

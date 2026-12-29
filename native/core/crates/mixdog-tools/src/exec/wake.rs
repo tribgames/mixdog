@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use std::sync::Weak;
 
 use mixdog_protocol::ThreadId;
 use tokio::sync::Notify;
@@ -25,6 +26,29 @@ pub trait QueuedWake: Send + Sync {
     fn agent_left(&self, _thread: &ThreadId) -> bool {
         false
     }
+}
+
+/// The notices of the commands' ends, which leave out the output earlier results gave.
+pub trait EndNotices: Send + Sync {
+    /// What `thread`'s results gave may be in its conversation no longer.
+    fn forget_given(&self, thread: &ThreadId);
+
+    /// The notice of the end of `execution_id` with what the one sent leaves out; `None` when it leaves out nothing, or once taken.
+    fn take_whole(&self, thread: &ThreadId, execution_id: &str) -> Option<String>;
+
+    /// Whether `thread`'s conversation still holds what the notice of `execution_id` leaves out; `false` when that is not known.
+    fn given_stands(&self, thread: &ThreadId, execution_id: &str) -> bool;
+
+    /// The owner of `execution_id` has stored its end, or will never take it.
+    fn end_stored(&self, _execution_id: &str) {}
+
+    /// Whether `execution_id` is a command an earlier run of the app started, whose end its owner has yet to store.
+    fn of_earlier_run(&self, _execution_id: &str) -> bool {
+        false
+    }
+
+    /// The app closes: what still runs is ended by that.
+    fn app_closes(&self) {}
 }
 
 #[derive(Default)]
@@ -63,6 +87,7 @@ struct WakeState {
 pub struct WakeHub {
     state: Mutex<WakeState>,
     queued: Mutex<Vec<Arc<dyn QueuedWake>>>,
+    notices: Mutex<Option<Weak<dyn EndNotices>>>,
     /// Counts every user prompt of every thread, so a watcher of the counts learns of one as it is sent.
     prompted: tokio::sync::watch::Sender<u64>,
 }
@@ -140,6 +165,51 @@ impl WakeHub {
     pub fn agent_left(&self, thread: &ThreadId) -> bool {
         let sources: Vec<Arc<dyn QueuedWake>> = lock(&self.queued).clone();
         sources.iter().any(|source| source.agent_left(thread))
+    }
+
+    /// Binds the runtime whose commands' ends are told in the threads.
+    pub fn bind_notices(&self, notices: Weak<dyn EndNotices>) {
+        *lock(&self.notices) = Some(notices);
+    }
+
+    fn notices(&self) -> Option<Arc<dyn EndNotices>> {
+        lock(&self.notices).as_ref()?.upgrade()
+    }
+
+    /// [`EndNotices::forget_given`].
+    pub fn forget_given(&self, thread: &ThreadId) {
+        if let Some(notices) = self.notices() {
+            notices.forget_given(thread);
+        }
+    }
+
+    /// [`EndNotices::take_whole`].
+    pub fn take_whole(&self, thread: &ThreadId, execution_id: &str) -> Option<String> {
+        self.notices()?.take_whole(thread, execution_id)
+    }
+
+    /// [`EndNotices::given_stands`]; `false` with nobody to tell.
+    pub fn given_stands(&self, thread: &ThreadId, execution_id: &str) -> bool {
+        self.notices().is_some_and(|notices| notices.given_stands(thread, execution_id))
+    }
+
+    /// [`EndNotices::end_stored`].
+    pub fn end_stored(&self, execution_id: &str) {
+        if let Some(notices) = self.notices() {
+            notices.end_stored(execution_id);
+        }
+    }
+
+    /// [`EndNotices::of_earlier_run`]; `false` with nobody to tell.
+    pub fn of_earlier_run(&self, execution_id: &str) -> bool {
+        self.notices().is_some_and(|notices| notices.of_earlier_run(execution_id))
+    }
+
+    /// [`EndNotices::app_closes`].
+    pub fn app_closes(&self) {
+        if let Some(notices) = self.notices() {
+            notices.app_closes();
+        }
     }
 
     /// `thread`'s user sent a prompt.

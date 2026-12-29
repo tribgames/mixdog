@@ -795,7 +795,15 @@ async fn completed(
     };
     output.last_exit_code = output.last_exit_code.or_else(|| job.last_exit_code());
     output.input = job.input_note();
-    // The result points at the logs: say when one of them lacks part of the output.
+    // The result points at the logs where it cuts the output: only then is there anything to keep in them.
+    if let Some(logs) = job.held_logs() {
+        if [&job.stdout_log, &job.stderr_log].iter().any(|log| output.payload.contains(&shown_path(log))) {
+            logs.keep(spill::LOG_STALL).await;
+        } else {
+            logs.discard();
+        }
+    }
+    // Say when one of them lacks part of the output.
     if let Some(note) = job.log_note() {
         output.payload.push_str(&format!("\n\n{note}"));
     }
@@ -943,9 +951,9 @@ fn render_foreground_result(
 
 /// The result of a command that outlived the hold (`renderBackgroundedResult`).
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
-fn backgrounded(job: &Job, command: &str, guard_note: &str, message: &str) -> ToolOutcome {
+fn backgrounded(job: &Job, call: &ToolCallId, command: &str, guard_note: &str, message: &str) -> ToolOutcome {
     let block = job.render(true, None);
-    let partial = job.read_output(ReadOptions { digest: true, initial: true, ..ReadOptions::default() });
+    let partial = job.read_output(ReadOptions { digest: true, initial: true, call: Some(call.to_string()), ..ReadOptions::default() });
     let mut lines = Vec::new();
     if !guard_note.is_empty() {
         lines.push(guard_note.to_owned());
@@ -957,7 +965,7 @@ fn backgrounded(job: &Job, command: &str, guard_note: &str, message: &str) -> To
     }
     let mut output = text_output(prepend_warning(command, lines.join("\n")));
     // The task-report chain reads this meta: a reported turn's answer waits for this job's completion turn.
-    let mut meta = mixdog_protocol::short_note::start_meta(&job.id);
+    let mut meta = mixdog_protocol::short_note::shell_start_meta(&job.id);
     meta["card"] = job.start_card();
     output.meta = Some(meta);
     Ok(output)
@@ -1290,9 +1298,13 @@ struct QueuedShell {
     thread_id: ThreadId,
     call_id: ToolCallId,
     plan: RunPlan,
+    /// Told once the job is on record.
+    recorded: tokio::sync::oneshot::Sender<()>,
 }
 
 async fn run_queued_shell(q: QueuedShell) {
+    q.runtime.record_queued(&q.job, &q.logs).await;
+    let _ = q.recorded.send(());
     let lease = match q.admission.acquire_shell(q.thread_id.as_str(), &q.queued_cancel).await {
         Ok(lease) => lease,
         Err(error) => {
@@ -1408,6 +1420,7 @@ async fn queue_saturated(
         job.hold(lease);
     }
     let command = plan.command.clone();
+    let (recorded, on_record) = tokio::sync::oneshot::channel();
     drop(mixdog_rt::spawn(
         "shell-queued",
         mixdog_rt::TaskClass::Work,
@@ -1421,13 +1434,16 @@ async fn queue_saturated(
             thread_id: ctx.thread_id.clone(),
             call_id: ctx.call_id.clone(),
             plan,
+            recorded,
         }),
     ));
+    // The model learns the id once a restart would tell it what became of the command.
+    let _ = on_record.await;
     let queued_msg = format!(
         "shell admission wait exceeded {sat_ms}ms; queued as background task [task_id: {}] that starts when an execution slot frees. Completion arrives automatically as a notification that starts your next turn; do not poll it with task read.",
         job.id
     );
-    backgrounded(&job, &command, guard_note, &queued_msg)
+    backgrounded(&job, &ctx.call_id, &command, guard_note, &queued_msg)
 }
 
 async fn discard(runtime: &ExecRuntime, unused: impl IntoIterator<Item = PathBuf>) {
@@ -1469,7 +1485,7 @@ async fn release_when_settled(runtime: &Arc<ExecRuntime>, job: &Arc<Job>) -> boo
     }
     runtime.hold_unconfirmed(job);
     let (runtime, job) = (runtime.clone(), job.clone());
-    let temp_use = runtime.temp_uses.enter(&job.owner).await;
+    let temp_use = runtime.temp_uses.enter(&job.owner, &job.cwd).await;
     mixdog_rt::spawn("shell-unconfirmed-exit", mixdog_rt::TaskClass::Work, async move {
         // Between the job's release and the tracking of what it left running, nothing else names those processes.
         let _temp_use = temp_use;
@@ -1672,6 +1688,7 @@ fn build_shell_provenance(
         owns_worker_session: false,
         promoted: spec.promoted,
         has_survivors: false,
+        awaited: false,
         host_pid: std::process::id(),
         runtime_id: prov_store.map(|p| p.runtime_id().to_owned()).unwrap_or_default(),
         state: spec.state,
@@ -1706,9 +1723,10 @@ impl ShellTool {
         let slot_answer_by = background_enabled.then_some(ctx.options.answer_by).flatten();
 
         // Held until the call ends: the job it leaves in the background is seen by itself (`ExecRuntime::may_use_temp`).
+        let working = cwd.as_path().to_string_lossy();
         let _temp_use = tokio::select! {
             biased;
-            held = runtime.temp_uses.enter(&ctx.thread_id) => held,
+            held = runtime.temp_uses.enter(&ctx.thread_id, &working) => held,
             () = ctx.cancel.cancelled() => {
                 discard(runtime, hoist_path).await;
                 return Err(failed(ToolErrorCode::Cancelled, tool_failure("command cancelled")));
@@ -2084,7 +2102,7 @@ impl StartedCommand<'_> {
             if let Some(tee) = self.tee_path.clone() {
                 runtime.remove_when_settled(job, tee).await;
             }
-            backgrounded(job, &self.command, &self.guard_note, &background_message(reason, runtime.now_ms().saturating_sub(job.started_ms)))
+            backgrounded(job, &ctx.call_id, &self.command, &self.guard_note, &background_message(reason, runtime.now_ms().saturating_sub(job.started_ms)))
         } else {
             drop(lease);
             runtime.release(job);

@@ -125,7 +125,7 @@ fn steer_row_body(input: &SteerInput, stage: DrainStage, now_ms: i64) -> Option<
     let merged = mixdog_agent::steer::normalize(&steer_entry_of(input))?;
     let (message, _) = mixdog_agent::steer::inject(merged, stage, now_ms, || uuid::Uuid::new_v4().to_string());
     let mut row = mixdog_agent::message_row::row_of(&message);
-    mixdog_agent::message_row::keep_file_fields(&mut row, &input.content);
+    mixdog_agent::message_row::keep_file_fields(&mut row, &mut input.content.as_array().cloned().unwrap_or_default());
     Some(row)
 }
 

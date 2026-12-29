@@ -319,7 +319,7 @@ impl ConversationKeeper {
                 let held = names_in(lane, &folder).ok().map(|mut names| {
                     names.sort();
                     let stamp = names.join("\n");
-                    (names.into_iter().filter(|name| name.ends_with(".txt")).map(|name| folder.join(name)).collect(), stamp)
+                    (names.into_iter().filter(|name| mixdog_store::tool_results::is_result(name)).map(|name| folder.join(name)).collect(), stamp)
                 });
                 found.push(Results { segment, held });
             }

@@ -48,21 +48,22 @@ async fn held_command_moves_to_background_and_task_cancels_it() {
     assert!(read.ends_with("\n\n(no output)"), "{read}");
 }
 
-/// A command moved to the background is work its owner waits on until it ends; another owner's, and an ended one, are not.
+/// A command moved to the background is its owner's work until it ends, and waited on only when awaited; another owner's, and an
+/// ended one, are neither.
 #[tokio::test]
-async fn a_background_command_is_work_its_owner_waits_on_until_it_ends() {
+async fn a_background_command_is_its_owners_work_until_it_ends() {
     let rig = rig();
     let owner = ThreadId::from("t");
     assert!(!rig.runtime.has_active(&owner, false), "nothing is running yet");
     rig.shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
-    assert!(rig.runtime.has_active(&owner, true));
+    assert!(!rig.runtime.has_active(&owner, true), "its model does not wait for it");
     assert!(rig.runtime.has_active(&owner, false));
     assert!(!rig.runtime.has_active(&ThreadId::from("other"), false));
-    assert_eq!(rig.runtime.active(&owner, true), [("task-c1".to_owned(), "sleep 100".to_owned(), 0)], "named by its id and what it runs");
-    assert!(rig.runtime.active(&ThreadId::from("other"), true).is_empty());
+    assert_eq!(rig.runtime.active(&owner), [("task-c1".to_owned(), "sleep 100".to_owned(), 0)], "named by its id and what it runs");
+    assert!(rig.runtime.active(&ThreadId::from("other")).is_empty());
     rig.task.call(&ctx(&rig, "c2"), serde_json::json!({"action": "cancel", "task_id": "task-c1"})).await.unwrap();
     assert!(!rig.runtime.has_active(&owner, false), "an ended task is not work");
-    assert!(rig.runtime.active(&owner, false).is_empty());
+    assert!(rig.runtime.active(&owner).is_empty());
 }
 
 /// A hook that declines (`false`) falls through to the owner, as Node's `enqueueFallback` does; a

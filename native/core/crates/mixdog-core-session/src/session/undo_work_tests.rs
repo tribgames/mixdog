@@ -18,7 +18,7 @@ use mixdog_core_api::domain::mock::{MockApprovalGate, MockFileService, MockProgr
 use mixdog_core_api::domain::process::{
     ExitStatus, KillReason, ProcessError, ProcessEvent, ProcessExit, ProcessInfo, ProcessManager, PtySize, SpawnRequest, SpawnedProcess,
 };
-use mixdog_core_api::domain::tool::{SurfaceKind, Tool, ToolContext, ToolIo};
+use mixdog_core_api::domain::tool::{SurfaceKind, Tool, ToolContext, ToolIo, ToolNotify};
 use mixdog_core_api::ids::{Method, OpId, ThreadId, TurnId};
 use mixdog_core_api::work_provenance::{LaunchProvenance, StopOutcome, WorkKind, WorkProvenance, WorkState};
 use mixdog_protocol::{ProcessHandle, ToolCallId};
@@ -282,6 +282,11 @@ impl TurnSessions for NoopTurnSessions {
 }
 
 pub(super) fn exec_runtime(dir: &std::path::Path, notifier: Option<Arc<dyn mixdog_tools::exec::TaskNotifier>>) -> Arc<ExecRuntime> {
+    exec_runtime_on(dir, notifier, WakeHub::new())
+}
+
+/// [`exec_runtime`] over the wakes of the sessions whose commands it runs.
+fn exec_runtime_on(dir: &std::path::Path, notifier: Option<Arc<dyn TaskNotifier>>, wake: Arc<WakeHub>) -> Arc<ExecRuntime> {
     let tokens = mixdog_rt::testing::tokens();
     ExecRuntime::new(ExecConfig {
         tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoopStrips), || 1_700_000_000_000)),
@@ -297,7 +302,7 @@ pub(super) fn exec_runtime(dir: &std::path::Path, notifier: Option<Arc<dyn mixdo
         skill_launcher_dir: None,
         notifier,
         survivors: None,
-        wake: WakeHub::new(),
+        wake,
         policy: Arc::new(mixdog_tools::policy::exec::NodeCommandPolicy),
         elevation: Arc::new(OsPromptElevation),
         oem: None,
@@ -376,6 +381,114 @@ impl UndoHarness {
             options,
             review: None,
         }
+    }
+}
+
+/// The directory as the daemon's channel hands it the ends: stored later than told.
+struct Channel(Arc<SessionDirectory>);
+
+#[async_trait]
+impl TaskNotifier for Channel {
+    async fn finished(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String) -> bool {
+        self.0.finished(owner, surface, task_id, status, notification).await
+    }
+    fn stores_later(&self) -> bool {
+        true
+    }
+}
+
+/// The app closes while commands run, the owner's own or an agent's (`agent`: their ends go to its own queue): the next start tells
+/// of each that the app's close ended it, and wakes the owner only where it awaited one of them, however many there are. One the
+/// person had stopped before is not told again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_the_apps_exit_ended_is_told_at_the_next_start() {
+    use super::core_stop_tests::runs_begun;
+    use super::tests::{echo, settled_idle, start_thread, turn};
+    use mixdog_agent::agent_tool::flow::seams::WorkerInbox;
+    use mixdog_store::schema::{blob::Slot, record::QueueAction, record::Record};
+
+    for (agent, awaited) in [(false, false), (false, true), (true, true)] {
+        let case = format!("agent: {agent}, awaited: {awaited}");
+        let files = tempfile::tempdir().unwrap();
+        let path = files.path().join("work-provenance.json");
+        let h = UndoHarness::new(Some(path.clone())).await;
+        h.rig.set_script(echo());
+        let runtime = exec_runtime_on(files.path(), Some(Arc::new(Channel(h.directory.clone()))), h.rig.wakes.clone());
+        runtime.set_provenance(h.provenance.clone());
+        let shells = Arc::new(ShellControl::new(runtime.clone(), h.processes.clone()));
+        let providers = Arc::new(mixdog_ai::registry::providers::ProviderRegistry::new(Arc::new(super::testing::NoProviders)));
+        let close = super::close::SessionClose::new(h.directory.clone(), providers, shells.clone(), Arc::new(mixdog_tools::fs::ReadState::new(None)));
+        h.directory.set_exit_close(Arc::new(close)).map_err(|_| "bound").unwrap();
+        let lead = start_thread(&h.directory).await;
+        let owner = lead.id.clone();
+        turn(&lead, "hi", "op-1").await;
+        crate::eventually_on!(&[&lead.cell.stepped], || settled_idle(&lead).then_some(())).await;
+
+        let shell = ShellTool::new(runtime.clone());
+        let ran: &[&str] = if awaited { &["task-server", "task-watch", "task-suite"] } else { &["task-server", "task-watch"] };
+        for call in ran.iter().map(|task| &task["task-".len()..]).chain(["stopped"]) {
+            let mut ctx = h.shell_ctx(owner.as_str(), "turn-1", call, None);
+            if agent {
+                let (inbox, worker) = (super::agent_registry::SessionCompletions::new(h.directory.clone()), owner.clone());
+                ctx.options.notify = Some(ToolNotify(Arc::new(move |text, meta| inbox.enqueue_completion(worker.as_str(), text, meta))));
+            }
+            shell.call(&ctx, json!({ "command": "npm run dev", "background": true })).await.unwrap();
+        }
+        h.provenance.set_awaited(&["task-suite".to_owned()], awaited).await;
+        let on_record = |task: &str| {
+            let text = std::fs::read_to_string(files.path().join("spill").join(format!("{task}.owner.json"))).unwrap_or_default();
+            serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|record| record["state"].as_str().map(str::to_owned))
+        };
+        let finished = async |task: &str| {
+            let ended = async {
+                while on_record(task).as_deref() != Some("finished") {
+                    tokio::task::yield_now().await;
+                }
+            };
+            awaiting(|| format!("the stored end of {task}, {case}"), ended).await;
+        };
+        let told = |task: &str| {
+            let ends = h.rig.store.records(&owner).into_iter().filter_map(|(_, record)| match record {
+                Record::Queue(queue) if queue.action == QueueAction::Enqueue => match queue.entry {
+                    Some(Slot::Inline(entry)) if entry["executionId"] == task => Some(entry.to_string()),
+                    _ => None,
+                },
+                _ => None,
+            });
+            ends.collect::<Vec<_>>()
+        };
+        assert_eq!(shells.stop_job(&owner, "task-stopped").await, json!({ "stopped": true }), "{case}");
+        finished("task-stopped").await;
+        assert_eq!(told("task-stopped").len(), 1, "{case}");
+
+        let jobs: Vec<_> = ran.iter().map(|task| runtime.get(&owner, task).unwrap()).collect();
+        awaiting(|| format!("the app's exit, {case}"), h.directory.shutdown_for("no live session clients")).await;
+        for (task, job) in ran.iter().zip(&jobs) {
+            awaiting(|| format!("the end of {task}, {case}"), job.settled()).await;
+            assert_eq!((told(task).len(), on_record(task).as_deref()), (0, Some("running")), "{case}: its owner took nothing");
+        }
+        let before = runs_begun(&h.rig, &owner);
+
+        let next = Arc::new(SessionDirectory::new(h.rig.deps()));
+        let provenance = WorkProvenanceStore::open(path, h.tokens.durability_io).await.unwrap();
+        next.set_provenance(provenance.clone());
+        let runtime = exec_runtime_on(files.path(), Some(Arc::new(Channel(next.clone()))), h.rig.wakes.clone());
+        runtime.set_provenance(provenance);
+        runtime.reconcile_lost_jobs(Arc::new(|_| false)).await;
+        for task in ran {
+            finished(task).await;
+            let ends = told(task);
+            assert!(ends.len() == 1 && ends[0].contains("the app closed while this shell task was running"), "{case}: {ends:?}");
+        }
+        assert_eq!(told("task-stopped").len(), 1, "{case}");
+        let owner = next.handle(&owner).expect("opened for the end");
+        if awaited {
+            crate::eventually_on!(&[&owner.cell.stepped], || (runs_begun(&h.rig, &owner.id) > before).then_some(())).await;
+        } else {
+            crate::eventually_on!(&[&owner.cell.stepped], || settled_idle(&owner).then_some(())).await;
+            assert_eq!(runs_begun(&h.rig, &owner.id), before, "{case}");
+        }
+        awaiting(|| format!("the next core's stop, {case}"), next.shutdown()).await;
     }
 }
 
@@ -630,6 +743,7 @@ async fn queued_send_on_busy_pooled_worker_removes_only_affected_queued_entry() 
             owns_worker_session: false,
             promoted: false,
             has_survivors: false,
+            awaited: false,
             host_pid: std::process::id(),
             runtime_id: h.provenance.runtime_id().to_owned(),
             state: WorkState::Admitted,
@@ -675,6 +789,7 @@ async fn late_completion_after_stop_is_durably_suppressed_while_unrelated_wake_i
             owns_worker_session: true,
             promoted: false,
             has_survivors: false,
+            awaited: false,
             host_pid: std::process::id(),
             runtime_id: h.provenance.runtime_id().to_owned(),
             state: WorkState::Completed,
@@ -702,6 +817,7 @@ async fn late_completion_after_stop_is_durably_suppressed_while_unrelated_wake_i
             owns_worker_session: true,
             promoted: false,
             has_survivors: false,
+            awaited: false,
             host_pid: std::process::id(),
             runtime_id: h.provenance.runtime_id().to_owned(),
             state: WorkState::Completed,
@@ -778,6 +894,7 @@ async fn restart_with_unknown_state_job_reports_unavailable_after_restart_blocke
                 owns_worker_session: true,
                 promoted: false,
                 has_survivors: false,
+                awaited: false,
                 host_pid: 1111,
                 runtime_id: h1.provenance.runtime_id().to_owned(),
                 state: WorkState::Running,
@@ -804,6 +921,7 @@ async fn restart_with_unknown_state_job_reports_unavailable_after_restart_blocke
                 owns_worker_session: false,
                 promoted: false,
                 has_survivors: false,
+                awaited: false,
                 host_pid: 1111,
                 runtime_id: h1.provenance.runtime_id().to_owned(),
                 state: WorkState::Running,
@@ -986,6 +1104,7 @@ async fn dequeued_worker_followup_is_unconfirmed_unless_worker_turn_stopped() {
             owns_worker_session: false,
             promoted: false,
             has_survivors: false,
+            awaited: false,
             host_pid: std::process::id(),
             runtime_id: h.provenance.runtime_id().to_owned(),
             state: WorkState::Admitted,
@@ -1150,6 +1269,7 @@ async fn stop_turns_waits_for_worker_detached_tool_after_worker_run_clears() {
             owns_worker_session: true,
             promoted: false,
             has_survivors: false,
+            awaited: false,
             host_pid: 0,
             runtime_id: h.provenance.runtime_id().to_owned(),
             state: WorkState::Cancelled,
@@ -1211,6 +1331,7 @@ async fn undo_stops_a_call_moved_to_the_background_and_drops_its_report() {
             owns_worker_session: false,
             promoted: false,
             has_survivors: false,
+            awaited: false,
             host_pid: std::process::id(),
             runtime_id: h.provenance.runtime_id().to_owned(),
             state: WorkState::Running,

@@ -147,7 +147,7 @@ fn stored_queue(rig: &Rig, id: &ThreadId) -> Vec<(String, Value)> {
     queue
 }
 
-fn runs_begun(rig: &Rig, id: &ThreadId) -> usize {
+pub(super) fn runs_begun(rig: &Rig, id: &ThreadId) -> usize {
     rig.store.records(id).iter().filter(|(_, record)| matches!(record, Record::Run(run) if run.phase == RunPhase::Started)).count()
 }
 

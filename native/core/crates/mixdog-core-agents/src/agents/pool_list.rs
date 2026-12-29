@@ -161,7 +161,7 @@ pub trait PoolLive: Send + Sync {
     /// The sessions a turn works on (`inFlightSessionActivity().working`, and those that hold their turn's run): from
     /// before the turn is counted on the row until after its end is written there, so a row outside it has ended.
     fn running(&self) -> HashSet<String>;
-    /// `activeBackgroundTaskSessionIds({ surface: 'shell', awaitedOnly: true })`.
+    /// The sessions with a running command their model waits for: a command left running alone makes no row wait.
     fn awaiting_shell(&self) -> HashSet<String>;
     /// The live session record of `session_id` (`_liveSessions.get`), when this process holds one: the header as the
     /// session holds it, shared and not copied (a list reads it for every agent row).

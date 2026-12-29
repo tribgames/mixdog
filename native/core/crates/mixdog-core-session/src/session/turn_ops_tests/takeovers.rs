@@ -498,6 +498,7 @@ async fn a_pending_retry_does_not_start_ahead_of_the_message_sent_now() {
     // The retry is pending when the taken-over turn's end drains the queue.
     let retry = super::super::quota_lane::RetryTurn {
         input: TurnInput { prompt: PromptContent::Text("again".into()), options: None },
+        stored: Value::Null,
         continuation: false,
         provenance: None,
         prior: None,

@@ -66,15 +66,16 @@ export function tabGlyph(tab: WorkspaceTab, size = 14) {
   }
 }
 
-/** The title pill's glyph slot: the spinner while the tab works, else its glyph. */
-export function compactTitleGlyph(activeTab: WorkspaceTab | undefined, working: boolean) {
-  if (working) {
+/** The title pill's glyph slot: the spinner while the tab works or waits on background work, else its glyph. */
+export function compactTitleGlyph(activeTab: WorkspaceTab | undefined, working: boolean, waiting: boolean) {
+  if (working || waiting) {
+    const name = activeTab?.title ?? '';
     return (
       <ProgressSpinner
         size={14}
         className="workspace-tab-status"
         role="status"
-        aria-label={t('{{name}} is working', { name: activeTab?.title ?? '' })}
+        aria-label={waiting ? `${name}: ${t('Waiting for tasks')}` : t('{{name}} is working', { name })}
       />
     );
   }

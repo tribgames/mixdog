@@ -93,8 +93,14 @@ fn item_rec(iid: &str, content: &str) -> Encoded {
 }
 
 fn publish_raw(data: &Path, bytes: &[u8]) -> Digest {
-    let blobs = BlobStore::new(data);
-    blobs.put_unlaned(bytes, |p, b| OsIo.publish(p, b)).unwrap()
+    BlobStore::new(data).put_written(bytes)
+}
+
+/// A blob nothing tells the origin of: an older core's, or one the migration took in.
+fn publish_unproven(data: &Path, bytes: &[u8]) -> Digest {
+    let digest = crate::blobs::digest_of(bytes);
+    crate::fsio::publish_file_with(&BlobStore::new(data).path(&digest), bytes, crate::fsio::Access::Inherit).unwrap();
+    digest
 }
 
 fn publish_header_change(data: &Path, tag: &str) -> Digest {
@@ -146,6 +152,7 @@ fn publish_model_switch(data: &Path, tag: &str) -> Digest {
 
 fn write_log_records(data: &Path, dir: &Path, records: Vec<Encoded>) {
     std::fs::create_dir_all(dir).unwrap();
+    crate::written::begin(data);
     let blobs = BlobStore::new(data);
     let mut buf = Vec::new();
     for (ordinal, rec) in records.into_iter().enumerate() {
@@ -198,71 +205,92 @@ async fn a_pass_over_chosen_blobs_takes_no_other() {
     assert!(!blobs.path(&chosen).exists() && blobs.path(&shared).exists() && blobs.path(&other).exists());
 }
 
-/// Phase 1 reclaims all 4 strict JSON slot schemas when unreferenced, keeps referenced ones, and
-/// conservatively leaves non-JSON blobs, small blobs, and untyped JSON blobs untouched.
-#[test]
-fn unreferenced_strict_json_slot_blobs_are_reclaimed_and_referenced_or_non_slot_blobs_stay() {
+/// Of the blobs nothing names those go a session's log wrote, whatever their schema; those that came from elsewhere stay, and
+/// those no core told the origin of, their bytes a slot's or not.
+#[tokio::test(flavor = "current_thread")]
+async fn only_what_a_log_is_proven_to_have_written_goes() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path();
     let blobs = BlobStore::new(data);
 
-    // Referenced strict slot blobs in a stored session.
-    let kept_meta = meta_rec("kept", &big("kept-meta"));
-    let kept_meta_d = kept_meta.blobs()[0].digest.clone();
-    let kept_comp = compacted_rec("c1", &big("kept-compaction"));
-    let kept_comp_d = kept_comp.blobs()[0].digest.clone();
-    let kept_ms = model_switch_rec(&big("kept-switch"));
-    let kept_ms_d = kept_ms.blobs()[0].digest.clone();
-    write_log_records(data, &data.join("sessions").join("s1"), vec![session_rec("s1", None), kept_meta, kept_comp, kept_ms]);
+    let kept = [meta_rec("kept", &big("kept-meta")), compacted_rec("c1", &big("kept-compaction")), model_switch_rec(&big("kept-switch"))];
+    let kept_d: Vec<Digest> = kept.iter().map(|rec| rec.blobs()[0].digest.clone()).collect();
+    write_log_records(data, &data.join("sessions").join("s1"), std::iter::once(session_rec("s1", None)).chain(kept).collect());
 
-    // Unreferenced strict slot blobs of all 4 Phase 1 schemas.
-    let dead_meta = publish_header_change(data, "dead-meta");
-    let dead_comp = publish_compaction_replacement(data, "dead-comp");
-    let dead_cp = publish_checkpoint_state(data, "dead-cp", BTreeMap::new());
-    let dead_ms = publish_model_switch(data, "dead-ms");
+    let gone = [
+        publish_header_change(data, "dead-meta"),
+        publish_compaction_replacement(data, "dead-comp"),
+        publish_checkpoint_state(data, "dead-cp", BTreeMap::new()),
+        publish_model_switch(data, "dead-ms"),
+        publish_raw(data, &item_rec("i1", &big("untyped-item")).blobs()[0].bytes),
+        publish_raw(data, &serde_json::to_vec(&json!({"title": big("header")})).unwrap()),
+    ];
 
-    // Unreferenced blobs that Phase 1 must leave untouched:
-    // 1. Binary image (PNG header, > INLINE_MAX)
+    let slot = |tag: &str| serde_json::to_vec(&ModelSwitchEntry { provider: "openai".into(), model_id: big(tag), at: 1 }).unwrap();
     let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     png.resize(INLINE_MAX + 512, 0xAB);
-    let image_d = publish_raw(data, &png);
-    // 2. Arbitrary user JSON upload (> INLINE_MAX, does not match any strict slot schema)
-    let user_json = serde_json::to_vec(&json!({"package": "demo", "payload": big("user-json")})).unwrap();
-    let user_json_d = publish_raw(data, &user_json);
-    // 3. Untyped Item body JSON (> INLINE_MAX)
-    let dead_item = item_rec("i1", &big("untyped-item"));
-    let dead_item_d = publish_raw(data, &dead_item.blobs()[0].bytes);
-    // 4. Small strict-shaped JSON (<= INLINE_MAX)
-    let small_hc = serde_json::to_vec(&HeaderChange::default()).unwrap();
-    let small_d = publish_raw(data, &small_hc);
+    let unproven = publish_unproven(data, &slot("of an older core"));
+    // A log that writes what is there already did not write it.
+    assert_eq!(publish_raw(data, &slot("of an older core")), unproven);
+    let (given, image, found) = (slot("given"), png, publish_raw(data, &slot("found by its digest")));
+    let (store, looked) = (blobs.clone(), found.clone());
+    let given = on_durability(move |lane| {
+        assert!(store.len(lane, &looked).unwrap().is_some());
+        [store.put(lane, &given).unwrap(), store.put(lane, &image).unwrap()]
+    })
+    .await;
+    let small = publish_raw(data, &serde_json::to_vec(&HeaderChange::default()).unwrap());
+    std::fs::remove_file(blobs.path(&publish_model_switch(data, "gone otherwise"))).unwrap();
 
     let report = collect(data).unwrap();
     assert!(report.completed());
-    assert_eq!(report.deleted_files, 4);
-    assert_eq!(report.skipped_non_slot, 4);
+    assert_eq!((report.deleted_files, report.skipped_non_slot), (6, 5));
+    assert!(gone.iter().all(|digest| !blobs.path(digest).exists()));
+    assert!(kept_d.iter().chain(&given).chain([&unproven, &found, &small]).all(|digest| blobs.path(digest).is_file()));
 
-    for dead in [&dead_meta, &dead_comp, &dead_cp, &dead_ms] {
-        assert!(!blobs.path(dead).exists(), "unreferenced strict slot blob {dead} must be deleted");
-    }
-    for kept in [&kept_meta_d, &kept_comp_d, &kept_ms_d, &image_d, &user_json_d, &dead_item_d, &small_d] {
-        assert!(blobs.path(kept).is_file(), "referenced or non-Phase-1 blob {kept} must stay");
-    }
+    // One that went and is stored again by somebody is no log's any more.
+    let again = publish_unproven(data, &slot("dead-ms"));
+    assert_eq!(again, gone[3]);
+    assert_eq!(collect(data).unwrap().deleted_files, 0);
+
+    // Those a log named go once it is gone.
+    std::fs::remove_dir_all(data.join("sessions").join("s1")).unwrap();
+    assert_eq!(collect(data).unwrap().deleted_files, 3);
+    assert!(kept_d.iter().all(|digest| !blobs.path(digest).exists()));
+    assert!(given.iter().chain([&unproven, &found, &small, &again]).all(|digest| blobs.path(digest).is_file()));
+}
+
+/// An older core that had the folder in between proves nothing: what the logs wrote before stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_written_before_an_older_core_ran_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path();
+    let blobs = BlobStore::new(data);
+    open_index(data).close();
+    let first = publish_header_change(data, "first");
+    open_index(data).close();
+    assert_eq!(collect(data).unwrap().deleted_files, 1, "the next start of this core goes on with what was written");
+    assert!(!blobs.path(&first).exists());
+    let before = publish_header_change(data, "before");
+    // What an older core does with the folder at its start.
+    assert_eq!(crate::fsio::sweep_tmp_unlaned(&data.join("migration")).unwrap(), 1);
+    open_index(data).close();
+    let after = publish_header_change(data, "after");
+    assert_eq!(collect(data).unwrap().deleted_files, 1);
+    assert!(blobs.path(&before).is_file() && !blobs.path(&after).exists());
 }
 
 /// A blob referenced ONLY inside `CheckpointState::header_blobs` of an out-of-line checkpoint state blob
-/// is traced and kept, even when its bytes match a reclaimable strict slot schema.
+/// is traced and kept.
 #[test]
 fn a_ref_only_inside_checkpoint_header_blobs_is_kept() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path();
     let blobs = BlobStore::new(data);
 
-    // Use a strict `HeaderChange` blob inside `header_blobs` so this test is non-vacuous:
-    // the exact same shape is reclaimed when unreferenced (`unreferenced` below).
     let mut set = serde_json::Map::new();
     set.insert("only_via_header_blobs".into(), json!(big("header-blob-target")));
     let header_val_bytes = serde_json::to_vec(&HeaderChange { set, unset: Vec::new(), patch: BTreeMap::new() }).unwrap();
-    assert!(is_reclaimable_slot_blob(&header_val_bytes));
     let header_val_d = publish_raw(data, &header_val_bytes);
     let header_body_blob = body_blob(&header_val_bytes);
 
@@ -535,8 +563,7 @@ fn a_symlink_or_junction_under_any_scanned_root_aborts_and_deletes_nothing() {
     }
 }
 
-/// A hard-linked legacy blob (link count > 1) is skipped because unlinking one name frees nothing
-/// and legacy rollback shares the inode; once single-link, it is reclaimed.
+/// A blob with another name (link count > 1) is shared with whoever made that name: it stays, and stays when that name is gone.
 #[test]
 fn a_hard_linked_legacy_name_is_skipped() {
     let tmp = tempfile::tempdir().unwrap();
@@ -557,12 +584,9 @@ fn a_hard_linked_legacy_name_is_skipped() {
     assert!(core_path.is_file(), "hard-linked core name stays");
     assert!(legacy_path.is_file(), "legacy hard-linked name stays");
 
-    // Removing the legacy link drops link count to 1; the next pass reclaims it.
     std::fs::remove_file(&legacy_path).unwrap();
-    let report = collect(data).unwrap();
-    assert!(report.completed());
-    assert_eq!(report.deleted_files, 1);
-    assert!(!core_path.exists());
+    assert_eq!(collect(data).unwrap().deleted_files, 0);
+    assert!(core_path.is_file());
 }
 
 /// A record written during a collection that reuses an existing blob by dedupe (same bytes, old mtime)
@@ -880,7 +904,7 @@ async fn writer_pins_protect_blob_put_before_collection_whose_frame_lands_after_
         }
     }
 
-    // 1. `LogWriter::create` pin: header bytes strictly match `HeaderChange` (> INLINE_MAX) so the test is non-vacuous.
+    // 1. `LogWriter::create` pin.
     let dead_create = publish_header_change(&data, "dead-during-create");
     let create_rec = encoded(json!({
         "k": "session",
@@ -890,7 +914,6 @@ async fn writer_pins_protect_blob_put_before_collection_whose_frame_lands_after_
         "header": {"inline": {"set": {"k": big("create-pin-slot")}, "unset": []}}
     }));
     let create_blob = create_rec.blobs()[0].digest.clone();
-    assert!(is_reclaimable_slot_blob(&create_rec.blobs()[0].bytes), "create blob must be Phase-1 reclaimable if unpinned");
 
     let ctrl = Arc::new(CollectBeforeLogWrite { data: data.clone(), on_create_log: AtomicBool::new(true), create_report: std::sync::Mutex::new(None) });
     let append_armed = Arc::new(AtomicBool::new(false));
@@ -917,7 +940,6 @@ async fn writer_pins_protect_blob_put_before_collection_whose_frame_lands_after_
     let dead_append = publish_header_change(&data, "dead-during-append");
     let append_meta = meta_rec("k", &big("append-pin-slot"));
     let append_blob = append_meta.blobs()[0].digest.clone();
-    assert!(is_reclaimable_slot_blob(&append_meta.blobs()[0].bytes));
     append_armed.store(true, Ordering::SeqCst);
 
     let (w, ack) = on_durability(move |l| {
@@ -1175,4 +1197,91 @@ fn a_vanished_temp_file_during_sessions_scan_does_not_fail_collection() {
     assert_eq!(report.deleted_files, 1);
     assert!(blobs.path(&live_d).is_file());
     assert!(!blobs.path(&dead_d).exists());
+}
+
+/// A file somebody gave stays though its bytes are a slot's and no log names it as one: while a message names it by its bare
+/// digest, while it is marked as given, and while anything kept of attachments names it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_given_file_with_a_slots_bytes_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().to_path_buf();
+    let blobs = BlobStore::new(&data);
+    let slot = |tag: &str| serde_json::to_vec(&json!({"set": {"k": big(tag)}, "unset": []})).unwrap();
+    let marked = {
+        let (blobs, bytes) = (blobs.clone(), slot("marked"));
+        publish_raw(&data, &bytes);
+        on_durability(move |lane| blobs.put(lane, &bytes).unwrap()).await
+    };
+    let [named, copied, picked] = ["named", "copied", "picked"].map(|tag| publish_raw(&data, &slot(tag)));
+    let dir = data.join("sessions").join("s1");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(log_name(0)), format!("{{\"attachmentRef\":\"{}\"}}\n", hex(&named))).unwrap();
+    let attachments = data.join("prompt-attachments");
+    std::fs::create_dir_all(attachments.join("files").join(hex(&copied))).unwrap();
+    std::fs::create_dir_all(attachments.join("origins").join(hex(&picked))).unwrap();
+    let dead = publish_raw(&data, &slot("dead"));
+
+    let report = collect(&data).unwrap();
+    assert_eq!((report.skipped, report.deleted_files), (None, 1));
+    assert!(!blobs.path(&dead).exists());
+    for kept in [&marked, &named, &copied, &picked] {
+        assert!(blobs.path(kept).is_file(), "{kept}");
+    }
+}
+
+/// Once a session is removed, all its log wrote goes: its header, which no shape tells, and the values its checkpoints kept
+/// beside them. What another session names stays until that one goes. A line of the proof cut short by a crash is none.
+#[test]
+fn all_slots_of_a_removed_session_go_with_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path();
+    let blobs = BlobStore::new(data);
+    let header = |id: &str, title: &str| encoded(json!({"k":"session","v":2,"id":id,"log_id":LOG_ID,"header":{"inline":{"title":big(title)}}}));
+    let catalog = serde_json::to_vec(&json!([{ "name": big("catalog") }])).unwrap();
+    let catalog_d = publish_raw(data, &catalog);
+    let state_d = publish_checkpoint_state(data, "state", BTreeMap::from([("tools".to_owned(), body_blob(&catalog))]));
+    let state = std::fs::read(blobs.path(&state_d)).unwrap();
+    let checkpoint = || Encoded::new(Record::Checkpoint(crate::schema::record::CheckpointRecord { state: Slot::Blob(body_blob(&state)) }), Vec::new()).unwrap();
+    let (own, shared) = (header("s1", "own"), meta_rec("k", &big("shared")));
+    let own_d = own.blobs()[0].digest.clone();
+    let shared_d = shared.blobs()[0].digest.clone();
+    write_log_records(data, &data.join("sessions").join("s1"), vec![own, meta_rec("k", &big("shared")), checkpoint()]);
+    let mut proof = std::fs::OpenOptions::new().append(true).open(data.join(crate::schema::migration::WRITTEN_BLOBS_PATH)).unwrap();
+    std::io::Write::write_all(&mut proof, &hex(&shared_d).as_bytes()[..20]).unwrap();
+    drop(proof);
+    let cut = publish_header_change(data, "beside a line cut short");
+    write_log_records(data, &data.join("sessions").join("s2"), vec![session_rec("s2", None), shared, checkpoint()]);
+    let there = || [&own_d, &shared_d, &state_d, &catalog_d].map(|digest| blobs.path(digest).is_file());
+    for (id, left) in [("s1", [false, true, true, true]), ("s2", [false; 4])] {
+        std::fs::remove_dir_all(data.join("sessions").join(id)).unwrap();
+        assert!(collect(data).unwrap().completed());
+        assert_eq!(there(), left, "{id}");
+    }
+    assert!(blobs.path(&cut).is_file());
+}
+
+/// A session removed while the logs are read ends no pass: agents come and go all the time a large store is read.
+#[test]
+fn a_session_removed_during_the_scan_does_not_end_the_pass() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path();
+    let blobs = BlobStore::new(data);
+    let (live, gone) = (meta_rec("live", &big("live")), meta_rec("gone", &big("gone")));
+    let (live_d, gone_d) = (live.blobs()[0].digest.clone(), gone.blobs()[0].digest.clone());
+    write_log_records(data, &data.join("sessions").join("s_live"), vec![session_rec("s_live", None), live]);
+    let going = data.join("sessions").join("s_gone");
+    write_log_records(data, &going, vec![session_rec("s_gone", None), gone]);
+
+    struct RemoveSession(PathBuf);
+    impl Hooks for RemoveSession {
+        fn before_entry_type(&mut self, path: &Path) {
+            if path == self.0 {
+                std::fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+    let hook = &mut RemoveSession(going);
+    let report = collect_blobs_inner(data, &MockOwnership::default(), &CancellationToken::new(), hook).unwrap();
+    assert!(report.completed());
+    assert!(blobs.path(&live_d).is_file() && !blobs.path(&gone_d).exists());
 }

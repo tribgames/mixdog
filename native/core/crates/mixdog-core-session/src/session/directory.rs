@@ -952,7 +952,7 @@ impl SessionDirectory {
         }
         self.show_completion(owner, notification.clone(), meta).await;
         // An agent's owner waits for the report with no turn running, and may have been unloaded meanwhile: the report wakes it
-        // all the same. A detached shell's end waits for the next turn of an owner nobody has loaded.
+        // all the same.
         self.queue_notice(owner, surface, task_id, status, notification, card, None, None, hop, surface == "agent").await
     }
 
@@ -960,11 +960,14 @@ impl SessionDirectory {
     /// some work stopped holding is told, to see whether the loop is over.
     pub fn set_provenance(&self, provenance: Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>) {
         let directory = Arc::downgrade(&self.inner);
-        provenance.on_release(Arc::new(move |threads: &[String], at: u64| {
+        provenance.on_release(Arc::new(move |threads: &[String], work: &mixdog_core_api::work_provenance::LaunchProvenance, at: Option<u64>| {
             let Some(directory) = directory.upgrade() else { return };
             for thread in threads {
-                if let Some(handle) = directory.loaded(&ThreadId::from(thread.as_str())) {
-                    tell_loop(&handle, Some(i64::try_from(at).unwrap_or(i64::MAX)));
+                // Work that never held the loop dates no closing of it.
+                if let Some(handle) = directory.loaded(&ThreadId::from(thread.as_str()))
+                    && (work.may_hold_loops() || super::turn_loop::waits_for_commands(&handle.cell.header.load()))
+                {
+                    tell_loop(&handle, at.map(|at| i64::try_from(at).unwrap_or(i64::MAX)));
                 }
             }
         }));
@@ -1030,9 +1033,41 @@ impl SessionDirectory {
         self.queue_notice(owner, "", "", "", text, None, Some(super::completions::ORIGIN_CHANNEL), None, 0, true).await
     }
 
-    /// `wakes_opened`: a thread opened for the notice starts its turn, as a loaded one does.
+    /// [`Self::send_notice`]. The end of a command counts as told once `owner` has stored it, and is given up where it never will
+    /// ([`RunError::Closed`](super::run::RunError::Closed)); any other is left to the next start.
     #[allow(clippy::too_many_arguments)]
     async fn queue_notice(
+        &self,
+        owner: &ThreadId,
+        surface: &str,
+        task_id: &str,
+        status: &str,
+        text: String,
+        card: Option<Value>,
+        origin: Option<&'static str>,
+        durable: Option<tokio::sync::oneshot::Sender<Result<(), super::run::RunError>>>,
+        hop: u32,
+        wakes_opened: bool,
+    ) -> bool {
+        if surface != "shell" || durable.is_some() {
+            return self.send_notice(owner, surface, task_id, status, text, card, origin, durable, hop, wakes_opened).await;
+        }
+        let (durable, stored) = oneshot::channel();
+        let taken = self.send_notice(owner, surface, task_id, status, text, card, origin, Some(durable), hop, wakes_opened).await;
+        let (wakes, task) = (self.inner.deps.wakes.clone(), task_id.to_owned());
+        drop(mixdog_rt::spawn("command-end-stored", TaskClass::Work, async move {
+            if matches!(stored.await, Ok(Ok(()) | Err(super::run::RunError::Closed))) {
+                wakes.end_stored(&task);
+            }
+        }));
+        taken
+    }
+
+    /// `wakes_opened`: a thread opened for the notice starts its turn, as a loaded one does; so does one opened for the end of a
+    /// command its model awaits. Any other command's end waits for the next turn of an owner nobody has loaded, and that of a command
+    /// of an earlier run for the next turn of any.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_notice(
         &self,
         owner: &ThreadId,
         surface: &str,
@@ -1054,11 +1089,17 @@ impl SessionDirectory {
         // The report goes into the owner's inbox with a hold of its own, taken while the one it came with still lives.
         let hold = if origin.is_none() && !task_id.is_empty() { self.provenance().and_then(|prov| prov.hold(task_id)) } else { None };
         let loaded = self.inner.loaded_for_notice(owner);
-        let live = loaded.is_some() || wakes_opened;
+        let awaited = || self.provenance().and_then(|provenance| provenance.get(task_id)).is_some_and(|work| work.awaited);
+        let live = wakes_opened || awaited() || (loaded.is_some() && !self.inner.deps.wakes.of_earlier_run(task_id));
         let (handle, loaded) = match loaded {
             Some(held) => held,
             None => loop {
                 if self.inner.open(owner, &CallContext::internal("task-notification")).await.is_err() {
+                    if let Some(durable) = durable
+                        && matches!(self.try_stored_presence(owner).await, Ok(false))
+                    {
+                        let _ = durable.send(Err(super::run::RunError::Closed));
+                    }
                     return false;
                 }
                 // An unload that came before the hold let the opened thread go again: the next open loads it anew.
@@ -2321,6 +2362,34 @@ impl SessionDirectory {
         }
     }
 
+    /// The conversation at the top above session `id`, itself where no agent; `None` when none is known.
+    pub async fn top_conversation(&self, id: &ThreadId) -> Option<ThreadId> {
+        let mut above = vec![id.clone()];
+        let mut at = 0;
+        while let Some(next) = above.get(at).cloned() {
+            at += 1;
+            let Ok(Some(header)) = self.try_stored_header(&next).await else { continue };
+            let Some(agent) = super::sub_agent_retention::member(next.as_str(), &header) else { return Some(next) };
+            for parent in agent.parent_ids.iter().map(|id| ThreadId::from(id.as_str())) {
+                if !above.contains(&parent) {
+                    above.push(parent);
+                }
+            }
+        }
+        None
+    }
+
+    /// Runs `work` while session `id` is closed and its log at `version`, under the lock an open takes its slot by: no turn of it
+    /// can begin meanwhile. `false`, without running it, when the session is open, being opened or created, or was written to.
+    pub fn while_closed(&self, id: &ThreadId, version: u64, work: &mut dyn FnMut()) -> bool {
+        let shard = self.inner.lock_shard(id);
+        let closed = !shard.contains_key(id) && mixdog_store::log_epoch::settled(id.as_str()) == Some(version);
+        if closed {
+            work();
+        }
+        closed
+    }
+
     /// Deletes of `candidates`, old tool results of session `own`, those no stored conversation references
     /// ([`super::actor::prune_stored`]). An open session is left alone: its own prune judges by what it has not saved yet too.
     /// Each delete runs only while the session is still closed, under the lock an open takes its slot by, nothing was written
@@ -2621,6 +2690,8 @@ impl SessionDirectory {
 
     /// The core stops for certain: every turn that runs ends as its stop ends it, and nothing starts in any session from here on.
     pub fn stop_starts(&self) {
+        // Before anything is ended for it: what ends from here on ended because the app closes.
+        self.inner.deps.wakes.app_closes();
         self.inner.stop_latches.stop_core();
     }
 

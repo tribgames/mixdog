@@ -1299,6 +1299,7 @@ fn launched(task: &str, origin: &str, operation: &str) -> LaunchProvenance {
         owns_worker_session: false,
         promoted: false,
         has_survivors: false,
+        awaited: false,
         host_pid: 0,
         runtime_id: String::new(),
         state: WorkState::Admitted,
@@ -1311,6 +1312,40 @@ fn launched(task: &str, origin: &str, operation: &str) -> LaunchProvenance {
 /// The work holding `thread`'s turn loop.
 fn holding(provenance: &WorkProvenanceStore, thread: &str) -> Vec<String> {
     provenance.holding(thread).into_iter().map(|held| held.work.task_id).collect()
+}
+
+/// A wake's launch record names the work that woke the agent: the command whose report is due, before others that run or that
+/// nobody awaits; for a check-in the command that runs, and none when it could be one of two tasks' commands.
+#[tokio::test(start_paused = true)]
+async fn a_wake_is_recorded_under_the_work_that_woke_the_agent() {
+    backend();
+    let command = |task: &str, parent: &str, awaited| LaunchProvenance {
+        kind: WorkKind::ShellJob,
+        parent_task_id: Some(parent.into()),
+        awaited,
+        ..launched(task, "sess_w1", "shell")
+    };
+    let cases = [
+        (vec![command("ended", "task_1", true), command("runs", "task_2", true)], vec!["ended"], Some("ended")),
+        (vec![command("awaited", "task_1", true), command("server", "task_1", false)], vec!["awaited", "server"], Some("awaited")),
+        (vec![command("runs", "task_1", true)], vec![], Some("runs")),
+        (vec![command("one", "task_1", true), command("two", "task_2", true)], vec![], None),
+        (vec![], vec![], None),
+    ];
+    for (commands, reporting, woke) in cases {
+        let rig = rig(&send_scenario("process", false, json!([{ "return": { "content": "seen" } }])), None);
+        let provenance = WorkProvenanceStore::in_memory();
+        rig.shared.board.set_provenance(provenance.clone());
+        let mut held = Vec::new();
+        for command in commands {
+            held.push(provenance.admit(command).await.unwrap());
+        }
+        held.extend(reporting.iter().map(|task| provenance.hold(task).unwrap()));
+        rig.send.wake_worker("sess_w1", Box::new(())).await.expect("woken");
+        let job = rig.shared.board.list_jobs(&Scope::default()).remove(0).task_id;
+        assert_eq!(provenance.get(&job).expect("recorded").parent_task_id.as_deref(), woke);
+        settle().await;
+    }
 }
 
 /// A brief the running worker refuses to queue is no work of its caller's: its queued send is settled cancelled, so neither

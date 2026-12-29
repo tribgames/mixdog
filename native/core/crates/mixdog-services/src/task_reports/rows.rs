@@ -3,12 +3,12 @@
 //! on, and each update reads only what the log gained since the one before. A rewind or a clear past the send's prompt takes
 //! them out of the log's history too, while the work they started goes on: the rows already read are kept then.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use mixdog_store::sqlite::rewind::MessageSpan;
 use serde_json::Value;
 
-use super::chain::{Chain, Outcome, chain_row, decides_chain, submission_outcome, takes_submission, turn_chain};
+use super::chain::{Chain, Launchers, Outcome, chain_row, decides_chain, submission_outcome, takes_submission, told_of, turn_chain};
 
 /// How many messages one read toward the send's turn takes.
 pub(super) const PAGE: usize = 64;
@@ -48,6 +48,8 @@ pub struct ChainRows {
     /// The rows read before the history revision last moved, until the log is read anew.
     before: BTreeMap<u64, (String, Value)>,
     unsaved: Vec<UnsavedMessage>,
+    /// What launched the work met so far ([`Self::learn_launchers`]); it never changes.
+    pub(super) launchers: Launchers,
 }
 
 fn older(before: u64) -> MessageSpan {
@@ -56,7 +58,16 @@ fn older(before: u64) -> MessageSpan {
 
 impl ChainRows {
     pub fn new(run_id: &str) -> Self {
-        Self { run_id: run_id.to_owned(), history_rev: 0, tail: None, unread_below: None, rows: BTreeMap::new(), before: BTreeMap::new(), unsaved: Vec::new() }
+        Self {
+            run_id: run_id.to_owned(),
+            history_rev: 0,
+            tail: None,
+            unread_below: None,
+            rows: BTreeMap::new(),
+            before: BTreeMap::new(),
+            unsaved: Vec::new(),
+            launchers: Launchers::new(),
+        }
     }
 
     /// Begins an update: the first span of the log to read. `unsaved` is what the session held unsaved before any of it is read,
@@ -121,9 +132,29 @@ impl ChainRows {
         self.history_rev > 0
     }
 
+    /// Asks `launched_by` once for what launched each task the rows tell of or `work` names, and for what launched that; `None`
+    /// from it: no record tells yet.
+    pub(super) fn learn_launchers(&mut self, work: &[String], launched_by: impl Fn(&str) -> Option<Option<String>>) {
+        let mut wanted: Vec<String> =
+            self.rows.values().map(|(_, message)| message).chain(self.unsaved.iter().map(|held| &held.message)).flat_map(told_of).collect();
+        wanted.extend_from_slice(work);
+        let mut seen = HashSet::new();
+        while let Some(task) = wanted.pop() {
+            if !seen.insert(task.clone()) {
+                continue;
+            }
+            if !self.launchers.contains_key(&task)
+                && let Some(launcher) = launched_by(&task)
+            {
+                self.launchers.insert(task.clone(), launcher);
+            }
+            wanted.extend(self.launchers.get(&task).cloned().flatten());
+        }
+    }
+
     /// The submission's chain; `None` when no turn took it.
     pub fn chain(&self) -> Option<Chain> {
-        turn_chain(&self.messages(), &self.run_id)
+        turn_chain(&self.messages(), &self.run_id, &self.launchers)
     }
 
     /// How the turn that took the submission ended; `None` when no turn took it.

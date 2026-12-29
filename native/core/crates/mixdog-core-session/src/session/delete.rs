@@ -53,6 +53,8 @@ pub struct PurgeHooks {
     pub agent_status: Arc<dyn PurgeHook>,
     /// After the hooks (`_deleteSession`): `deleteCompactionArchive`.
     pub compaction_archive: Arc<dyn PurgeHook>,
+    /// The logs and records of the session's shell commands, wherever its transcripts named them.
+    pub shell_logs: Arc<dyn PurgeHook>,
     /// After the hooks: `removeSessionScratchDir` (a locked file never fails the delete).
     pub scratch_dir: Arc<dyn PurgeHook>,
     /// Last, once the store's delete is done: the desktop's `forgetDeletedSession`
@@ -88,7 +90,7 @@ impl PurgeHooks {
         if stored {
             hooks.push(&self.compaction_archive);
         }
-        hooks.extend([&self.scratch_dir, &self.retention]);
+        hooks.extend([&self.shell_logs, &self.scratch_dir, &self.retention]);
         hooks
     }
 
@@ -145,6 +147,7 @@ mod unconverted_purge_tests {
             worker_turns: hook("workerTurns"),
             agent_status: hook("agentStatus"),
             compaction_archive: hook("compactionArchive"),
+            shell_logs: hook("shellLogs"),
             scratch_dir: hook("scratchDir"),
             retention: hook("retention"),
         };
@@ -157,9 +160,9 @@ mod unconverted_purge_tests {
             ran.lock().unwrap().clone()
         };
         let deleted = names(true);
-        assert_eq!(deleted.len(), 12, "a delete runs every hook: {deleted:?}");
+        assert_eq!(deleted.len(), 13, "a delete runs every hook: {deleted:?}");
         let unconverted = names(false);
-        assert!(unconverted.contains(&"readCache") && unconverted.contains(&"transcripts") && unconverted.contains(&"scratchDir"));
+        assert!(unconverted.contains(&"readCache") && unconverted.contains(&"transcripts") && unconverted.contains(&"shellLogs"));
         assert_eq!(unconverted, deleted.into_iter().filter(|name| !matches!(*name, "transcriptExport" | "compactionArchive")).collect::<Vec<_>>());
     }
 }

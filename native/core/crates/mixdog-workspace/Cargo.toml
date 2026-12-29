@@ -47,6 +47,7 @@ sha2 = { workspace = true }
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "macros", "time", "net", "io-util"] }
 tokio-util = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
+tracing = { workspace = true }
 mixdog-workspace-hack = { version = "0.1", path = "../mixdog-workspace-hack" }
 
 [target.'cfg(windows)'.dependencies]

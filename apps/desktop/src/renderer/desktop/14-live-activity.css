@@ -258,6 +258,40 @@ html[data-pet-over-transcript] .live-activity-tokens,
   color: currentColor;
   transform: none;
 }
+/* The commands that still run after a finished answer: the status's own text, behind the quiet middot, never cut. Its box is
+   one line high and starts with a strut: in a box too narrow for them the words wrap below the strut, out of sight. */
+.running-commands {
+  min-width: 0;
+  height: var(--mx-line-ui);
+  display: flex;
+  flex-wrap: wrap;
+  overflow: hidden;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-line);
+  line-height: var(--mx-line-ui);
+  font-variant-numeric: tabular-nums;
+}
+.running-commands:empty {
+  display: none;
+}
+.running-commands::before {
+  content: "";
+  height: 100%;
+}
+.running-commands > span {
+  flex: none;
+  white-space: nowrap;
+}
+.running-commands > span::before {
+  content: "\00B7";
+  display: inline-block;
+  width: 12px;
+  text-align: center;
+  color: var(--mx-text-faint);
+}
+.turn-status > .running-commands {
+  margin-left: -7px;
+}
 /* Waiting on background work reuses .turn-status.complete's 24px row; three
    accent dots hop in turn ahead of the label, so finishing swaps content in
    place without a height change. */

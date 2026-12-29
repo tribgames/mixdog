@@ -105,6 +105,7 @@ export function workspaceMobileTabPill({
   activeKey,
   activeBusy,
   workingSessionIds,
+  attentionIndex,
   pendingNewTask,
   setTabMenu,
   onSelectTab,
@@ -115,6 +116,7 @@ export function workspaceMobileTabPill({
   activeKey: string;
   activeBusy: boolean;
   workingSessionIds: ReadonlySet<string> | undefined;
+  attentionIndex: ReturnType<typeof useSessionAttentionIndex>;
   /** The + was just tapped: name the new task now, before the navigation commits. */
   pendingNewTask: boolean;
   /** The tab menu on a right-click; absent, the pill has none. */
@@ -124,9 +126,14 @@ export function workspaceMobileTabPill({
 }) {
   const activeTab = titledTab(tabs, activeKey, pendingNewTask);
   const working = !pendingNewTask && tabIsWorking(activeTab, true, activeBusy, workingSessionIds);
+  const waiting =
+    !pendingNewTask &&
+    activeTab?.selection.kind === 'session' &&
+    sessionAttentionOf(attentionIndex, activeTab.selection.id, { running: working }) === 'waiting';
+  const glyph = compactTitleGlyph(activeTab, working, waiting);
   const rename = activeTab && !pendingNewTask ? (tabRename?.(activeTab) ?? null) : null;
   if (activeTab && rename?.draft != null) {
-    return <CompactTitleField tab={activeTab} rename={rename} glyph={compactTitleGlyph(activeTab, working)} />;
+    return <CompactTitleField tab={activeTab} rename={rename} glyph={glyph} />;
   }
   return (
     <button
@@ -147,7 +154,7 @@ export function workspaceMobileTabPill({
         })
       }
     >
-      {compactTitleGlyph(activeTab, working)}
+      {glyph}
       <span>{activeTab?.title ?? ''}</span>
     </button>
   );
@@ -311,6 +318,7 @@ export function WorkspaceTabStrip({
           activeKey,
           activeBusy,
           workingSessionIds,
+          attentionIndex,
           pendingNewTask: newTaskPending,
           setTabMenu,
           onSelectTab: selectTab,

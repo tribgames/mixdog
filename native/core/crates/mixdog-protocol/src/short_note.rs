@@ -215,8 +215,14 @@ fn check_in(note: &Envelope) -> Option<String> {
     } else {
         ""
     };
+    // A check-in stored while every running command held a session's report reads as it was sent.
+    let held = if note.result.contains(" (session tool, action \"report\"), ") {
+        " If another session waits for its result, send that first (session tool, action \"report\")."
+    } else {
+        " Awaited, though meant to keep running: task unawait it first."
+    };
     let mut body = format!(
-        "Check-in, not its end.{working}{left} Read its output and look at its processes. Stuck: cancel it and do the work another way. Progressing, or meant to keep running (a server, a watcher): leave it and end the turn with no text at all, an empty reply. If another session waits for its result, send that first (session tool, action \"report\").{next}"
+        "Check-in, not its end.{working}{left} Read its output and look at its processes. Stuck: cancel it and do the work another way. Progressing, or meant to keep running (a server, a watcher): leave it and end the turn with no text at all, an empty reply.{held}{next}"
     );
     if let Some((_, others)) = note.result.split_once("Other background shells without output:\n") {
         body.push_str(&format!("\nAlso silent:\n{}", short_rows(others)));
@@ -228,6 +234,13 @@ fn check_in(note: &Envelope) -> Option<String> {
 /// with the row, and has it sent short: a row without one reads as it was sent.
 pub fn start_meta(id: &str) -> Value {
     serde_json::json!({ "code": "shell-report", "executionId": id, "notice": RESULT_COMES })
+}
+
+/// [`start_meta`] of a shell command, whose result may or may not be waited for: only the model knows which.
+pub fn shell_start_meta(id: &str) -> Value {
+    let mut meta = start_meta(id);
+    meta["notice"] = format!("{RESULT_COMES} {AWAIT_RESULT}").into();
+    meta
 }
 
 /// The `toolMeta` of the result that told how the task `id` ended.
@@ -345,6 +358,8 @@ fn end_words(fields: &[(&str, &str)]) -> String {
 
 /// What the model that started a task is told of its end.
 const RESULT_COMES: &str = "Its result arrives as a notice; do not poll for it.";
+/// What the model that started a command is reminded of beside it.
+const AWAIT_RESULT: &str = "If you will act on it (not a server), task await it before ending the turn.";
 
 fn start(text: &str, id: &str, left: bool, notice: Option<&str>) -> Option<String> {
     let (before, lines, rest) = task_block(text, &format!("background task\ntask_id: {id}\n"))?;
@@ -598,6 +613,12 @@ mod tests {
         assert_eq!(
             short_result(&latest, &start_meta("task-same")).as_deref(),
             Some("task bpzv7sn: in background after 7s. Its result arrives as a notice; do not poll for it.\n[stdout]\ntick")
+        );
+        assert_eq!(
+            short_result(&latest, &shell_start_meta("task-same")).as_deref(),
+            Some(
+                "task bpzv7sn: in background after 7s. Its result arrives as a notice; do not poll for it. If you will act on it (not a server), task await it before ending the turn.\n[stdout]\ntick"
+            )
         );
     }
 

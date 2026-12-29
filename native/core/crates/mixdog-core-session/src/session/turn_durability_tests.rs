@@ -130,6 +130,26 @@ async fn a_completion_receipt_ack_requires_the_terminal_result_to_be_durable() {
     restarted.shutdown().await;
 }
 
+/// The end of a command whose place in the queue could not be saved is still owed; the next one, stored, is told.
+#[tokio::test(start_paused = true)]
+async fn a_commands_end_that_could_not_be_saved_does_not_count_as_told() {
+    use mixdog_tools::exec::TaskNotifier;
+    let rig = Rig::new();
+    rig.set_script(super::tests::echo());
+    let ends = super::testing::TestEnds::bound(&rig.wakes);
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    *rig.store.failing.lock().unwrap() = Some("EIO: queue".into());
+    assert!(directory.finished(&handle.id, "shell", "job-1", "completed", "job-1 finished.".into()).await);
+    mixdog_rt::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(handle.cell.queue.load().is_empty(), "the save failed");
+    *rig.store.failing.lock().unwrap() = None;
+    assert!(directory.finished(&handle.id, "shell", "job-2", "completed", "job-2 finished.".into()).await);
+    crate::eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || (!ends.told.lock().unwrap().is_empty()).then_some(())).await;
+    assert_eq!(*ends.told.lock().unwrap(), ["job-2"]);
+    directory.shutdown().await;
+}
+
 /// The item texts the store holds, empty ones left out.
 fn texts(rig: &Rig, id: &mixdog_core_api::ids::ThreadId) -> Vec<String> {
     stored(rig, id).into_iter().filter(|text| !text.is_empty()).collect()

@@ -468,6 +468,44 @@ fn user_position_at(handle: &SessionHandle, idx: usize) -> String {
         .expect("user message at index")
 }
 
+/// A turn that read a background command's output is undone: what only that turn was given counts as given no more, so the
+/// command's end tells it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undo_forgets_what_the_undone_turn_was_given_of_a_command() {
+    let env = UndoTestEnv::new();
+    let ends = super::testing::TestEnds::bound(&env.rig.wakes);
+    let handle = env.start_thread().await;
+    env.run_turn(&handle, "starts it", "sub-1").await;
+    let reads = env.run_turn(&handle, "reads it", "sub-2").await;
+    assert!(!ends.forgotten.load(Ordering::SeqCst));
+    let preview = env.preview(&handle, &reads).await;
+    env.execute(&handle, &preview.position, &preview.preview_token, UndoMode::ConversationOnly, "op-undo").await.expect("undone");
+    assert!(ends.forgotten.load(Ordering::SeqCst));
+}
+
+/// The work an active Goal waits for keeps its thread loaded until an undo takes that work back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undo_of_the_work_a_goal_waits_for_lets_its_thread_unload() {
+    use mixdog_core_goal::goal::hooks::GoalViewHooks;
+    let env = UndoTestEnv::new();
+    let handle = env.start_thread().await;
+    let first = env.run_turn(&handle, "start a build", "sub-1").await;
+    env.rig.work.0.store(true, Ordering::SeqCst);
+    env.rig.goals.goal_control(&handle.id, json!({ "action": "create", "objective": "Ship it" })).await.expect("create");
+    wait_until(|| handle.cell.view.load_full().state.goal.is_some()).await;
+    caught_up(&handle).await;
+    wait_until(|| !handle.cell.goal_pending.load(Ordering::SeqCst)).await;
+    env.rig.work.0.store(false, Ordering::SeqCst);
+    env.directory.release(&handle.id).await;
+    assert!(env.directory.handle(&handle.id).is_some(), "the Goal still waits to hear of its work's end");
+
+    let preview = env.preview(&handle, &first).await;
+    env.execute(&handle, &preview.position, &preview.preview_token, UndoMode::ConversationOnly, "op-undo").await.expect("undone");
+    caught_up(&handle).await;
+    env.directory.release(&handle.id).await;
+    assert!(env.directory.handle(&handle.id).is_none(), "nothing keeps it loaded");
+}
+
 // ── 1. Happy path: ConversationOnly + idempotent receipt + legacy thread/rewind ──
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4324,6 +4362,7 @@ async fn undo_waits_for_worker_turn_detached_tool_write_before_prepare() {
             owns_worker_session: true,
             promoted: false,
             has_survivors: false,
+            awaited: false,
             host_pid: 0,
             runtime_id: provenance.runtime_id().to_owned(),
             state: mixdog_core_api::work_provenance::WorkState::Cancelled,

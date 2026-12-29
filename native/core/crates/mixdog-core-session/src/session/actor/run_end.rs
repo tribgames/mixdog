@@ -246,7 +246,9 @@ impl SessionActor {
         // The user's stop of a turn the core's stop was already ending is still the user's.
         let core_stopped = slot.cancel.close_reason() == mixdog_agent::interrupt::AbortReason::CoreStop;
         let goes_on = matches!(outcome, RunOutcome::Interrupted) && (taken_over || (core_stopped && slot.stop.is_none()));
-        let settle = super::super::goal_lane::settle_detail(status, error, slot.automatic, slot.tool_calls, goes_on);
+        let quiet = matches!(&outcome, RunOutcome::Completed(result) if result.termination == Some(mixdog_agent::response::Termination::Quiet));
+        let quiet_check_in = quiet && slot.check_in && slot.injected.is_empty();
+        let settle = super::super::goal_lane::settle_detail(status, error, slot.automatic, slot.tool_calls, goes_on, quiet_check_in);
         // The next turn waits for the settlement, as Node's queue drains after `runTurn` returns.
         self.settling = true;
         self.settling_turn = Some(turn.clone());
@@ -296,7 +298,6 @@ impl SessionActor {
             hold.end_at(u64::try_from(ended_at).unwrap_or_default());
         }
         let turn_loop = self.close_loop(&turn, ended_at);
-        let quiet = matches!(&outcome, RunOutcome::Completed(result) if result.termination == Some(mixdog_agent::response::Termination::Quiet));
         match error {
             Some(error) => {
                 // `transcriptMeta` carries the turn's `completionVerb` (`beginTurn`), which the failure's end and completion name.

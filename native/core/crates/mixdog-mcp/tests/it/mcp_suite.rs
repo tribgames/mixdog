@@ -83,6 +83,55 @@ async fn lists_every_page_and_calls_a_tool() {
     assert!(matches!(call(&server, "nope", json!({})).await, Err(CallError::UnknownTool { .. })));
     server.close().await;
 }
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_result_leaves_out_is_kept_with_the_callers_other_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = ready(json!({}), dir.path()).await;
+    for owner in ["sess_a", "sess_a", "../b"] {
+        server.call_tool(owner, "big", json!({}), &CancellationToken::new(), None).await.unwrap();
+    }
+    server.close().await;
+    let names =
+        |folder: &str| std::fs::read_dir(dir.path().join(folder)).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    let mut folders = names("");
+    folders.sort();
+    assert_eq!(folders, ["___b", "sess_a"], "nothing lies beside the sessions' folders");
+    let kept = names("sess_a");
+    assert_eq!(kept.len(), 1, "the same text is kept once");
+    assert!(kept[0].len() == 68 && mixdog_store::tool_results::is_result(&kept[0]), "{kept:?}");
+}
+
+struct Lead;
+
+#[async_trait::async_trait]
+impl mixdog_mcp::result::Conversations for Lead {
+    async fn top_of(&self, id: &str) -> Option<String> {
+        (id != "sess_unknown").then(|| "sess_lead".to_owned())
+    }
+}
+
+/// An agent's lies from the start with the conversation at the top above it, told apart from that one's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_agents_result_leaves_out_is_kept_with_the_conversation_above() {
+    let dir = tempfile::tempdir().unwrap();
+    let spiller = Spiller::new(dir.path().to_path_buf(), io().durability);
+    let server = McpServer::new(config("mock", json!({})), io(), spiller.clone(), OutputPolicy::default(), None);
+    spiller.bind_conversations(std::sync::Arc::new(Lead));
+    server.connect().await.unwrap();
+    for owner in ["sess_agent", "sess_lead", "sess_unknown"] {
+        server.call_tool(owner, "big", json!({}), &CancellationToken::new(), None).await.unwrap();
+    }
+    server.close().await;
+    let names = |folder: &str| {
+        let mut names: Vec<_> = std::fs::read_dir(dir.path().join(folder)).unwrap().map(|entry| entry.unwrap().path()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names("").len(), 2, "none for the agent");
+    let marked: Vec<bool> = names("sess_lead").iter().map(|path| mixdog_store::tool_results::is_an_agents(path)).collect();
+    assert_eq!(marked.iter().filter(|agents| **agents).count(), 1);
+    assert_eq!((marked.len(), names("sess_unknown").len()), (2, 1));
+}
 /// The clock moves only where this test advances it, and the server reports a progress only when asked for one, so how fast either
 /// side runs decides nothing.
 #[tokio::test(start_paused = true)]

@@ -1,6 +1,6 @@
 //! `followTaskToFinal` (`agent-task-sessions.mjs`): waits for the final answer of a task turn - the
 //! end of the latest turn of its chain, once that chain has no turn running and no pending work
-//! (its agents, its background shell jobs) for the settle period. An earlier answer of the chain is
+//! (its agents, the background shell jobs it awaits) for the settle period. An earlier answer of the chain is
 //! interim and goes nowhere: the agent sees the work as working until the final one.
 
 use std::collections::HashSet;
@@ -13,7 +13,7 @@ use serde_json::Value;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use super::chain::{Answer, Owed, owed_of};
+use super::chain::{Answer, Owed, launched_within, owed_of};
 use super::rows::ChainRows;
 use crate::bots::delivery::env::RetryTimer;
 use crate::memory::cycles::requests::{spawn_work, wait};
@@ -50,8 +50,13 @@ pub trait FollowHost: Send + Sync + 'static {
     async fn deliver_completion(&self, session_id: &str, text: &str, meta: &Value) -> Result<bool, String>;
     /// `pendingWork(sessionId, { taskIds })`. Without `task_ids` it reads the session's agent work, not its shell jobs.
     async fn pending_work(&self, session_id: &str, task_ids: Option<&HashSet<String>>) -> bool;
-    /// Whether a background shell job of the session runs, or its completion is on its way or queued.
-    fn shells_held(&self, session_id: &str) -> bool;
+    /// The awaited shell jobs and background tool calls of the session and of what it launched that run, or whose completion is on
+    /// its way or queued.
+    fn shell_holds(&self, session_id: &str) -> HashSet<String>;
+    /// The agent tasks of this process that run.
+    fn running_tasks(&self) -> Vec<String>;
+    /// What launched `task_id` ([`super::chain::Launchers`]), `None` while it has no record.
+    fn launched_by(&self, task_id: &str) -> Option<Option<String>>;
     /// How the follow waits: the daemon's retry timer, a test's own.
     fn timer(&self) -> Arc<dyn RetryTimer>;
 }
@@ -149,14 +154,13 @@ impl Follow {
     /// `wakeForOwed` (a restarted watch): delivers the agent results queued for the idle session
     /// through the notification bus so a turn takes them, at most [`OWED_WAKE_TRIES`] times, a poll
     /// apart. Only the results of the chain's tasks hold the report or fail it.
-    async fn wake_for_owed(&self, task_ids: Option<&HashSet<String>>) -> Woke {
+    async fn wake_for_owed(&self, owed: &[Owed], task_ids: Option<&HashSet<String>>) -> Woke {
         let session = &self.args.session_id;
-        let owed = self.host.owed_results(session).await;
         if owed.is_empty() {
             return Woke::Continue;
         }
         let in_chain: Vec<bool> = {
-            let chain = owed_of(&owed, task_ids);
+            let chain = owed_of(owed, task_ids);
             owed.iter().map(|r| chain.iter().any(|c| std::ptr::eq(*c, r))).collect()
         };
         let chain_size = in_chain.iter().filter(|c| **c).count();
@@ -233,12 +237,8 @@ impl Follow {
     /// The end to report now, or none while the task still works or its session could not be read.
     async fn ready(&self) -> Option<End> {
         let session = &self.args.session_id;
-        let (read, latest) = {
-            let mut rows = self.rows.lock().await;
-            let read = self.host.read_chain(session, &mut rows).await;
-            (read, rows.chain())
-        };
-        match read {
+        let mut rows = self.rows.lock().await;
+        match self.host.read_chain(session, &mut rows).await {
             Ok(SessionRecord::Read) => {}
             // A closed session ends the wait, whatever work it left.
             Ok(SessionRecord::Gone) => {
@@ -252,8 +252,16 @@ impl Follow {
                 return None;
             }
         }
-        // The chain's tasks; the whole session when its provenance is missing or none of its rows is left.
-        let task_ids = latest.as_ref().filter(|l| !l.ambiguous).map(|l| l.task_ids.clone());
+        let (held, owed) = (self.host.shell_holds(session), self.host.owed_results(session).await);
+        let work: Vec<String> = held.iter().cloned().chain(owed.iter().filter_map(Owed::task_id)).chain(self.host.running_tasks()).collect();
+        rows.learn_launchers(&work, |task| self.host.launched_by(task));
+        let latest = rows.chain();
+        // The chain's tasks and what they launched; the whole session when its provenance is missing or none of its rows is left.
+        let task_ids = latest.as_ref().filter(|l| !l.ambiguous).map(|l| {
+            let launched = work.into_iter().filter(|task| launched_within(task, &l.task_ids, &rows.launchers));
+            l.task_ids.iter().cloned().chain(launched).collect::<HashSet<String>>()
+        });
+        drop(rows);
         let answers = self.answers_of(latest.as_ref().map_or(&[][..], |l| &l.answers), latest.as_ref().map(|l| l.first.as_str()));
         let latest_id = latest.as_ref().map_or(self.args.run_id.as_str(), |l| l.last.as_str());
         let answer = answers.last().filter(|a| a.id == latest_id).cloned();
@@ -263,14 +271,14 @@ impl Follow {
             return None;
         }
         if self.args.wake_owed && !busy {
-            match self.wake_for_owed(task_ids.as_ref()).await {
+            match self.wake_for_owed(&owed, task_ids.as_ref()).await {
                 Woke::Continue => {}
                 Woke::Hold => return None,
                 Woke::End(end) => return Some(end),
             }
         }
         // Any work of the session may be that of an unknown chain.
-        if self.host.pending_work(session, task_ids.as_ref()).await || (task_ids.is_none() && self.host.shells_held(session)) {
+        if held.iter().any(|job| task_ids.as_ref().is_none_or(|ids| ids.contains(job))) || self.host.pending_work(session, task_ids.as_ref()).await {
             return None;
         }
         answer.map(|a| End { key: format!("{}:{}", a.id, a.status), status: a.status, text: a.text, now: false, id: a.id })

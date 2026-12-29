@@ -31,6 +31,8 @@ pub(super) struct Cursor {
     pub(super) fold: CarriageReturnFolder,
     /// The stream's failure lines before `offset`.
     pub(super) failures: usize,
+    /// The newlines before `offset`.
+    pub(super) lines: usize,
     /// What memory dropped of the unread range from `offset` (`Stream::keep_dropped`).
     pub(super) dropped: Option<Dropped>,
 }
@@ -40,6 +42,7 @@ impl Cursor {
         Self {
             offset: 0,
             failures: 0,
+            lines: 0,
             decoder: ShellStreamDecoder::new(oem, None),
             sniffer: Sniffer::new(oem),
             committed: false,
@@ -55,6 +58,30 @@ impl Cursor {
 pub(super) struct Dropped {
     pub(super) lines_before: usize,
     pub(super) head: Vec<u8>,
+}
+
+/// Keeps what `cursor` needs of the bytes `dropped` (from absolute `from`, behind `lines` newlines) memory lets go of.
+fn keep_unread(cursor: &mut Cursor, lines: usize, from: u64, dropped: &[u8]) {
+    let offset = cursor.offset;
+    if offset < from + dropped.len() as u64 {
+        let kept = cursor
+            .dropped
+            .get_or_insert_with(|| Dropped { lines_before: lines + count_newlines(&dropped[..offset.saturating_sub(from) as usize]), head: Vec::new() });
+        keep_head(&mut kept.head, offset, from, dropped);
+    }
+}
+
+/// Spans in order, those that touch joined.
+fn joined(mut spans: Gaps) -> Gaps {
+    spans.sort_unstable();
+    let mut out = Gaps::new();
+    for (first, last) in spans {
+        match out.last_mut() {
+            Some(before) if first <= before.1 + 1 => before.1 = before.1.max(last),
+            _ => out.push((first, last)),
+        }
+    }
+    out
 }
 
 /// Appends to `head`, the bytes kept from absolute `at`, those of `dropped` (from absolute `from`) within
@@ -77,6 +104,10 @@ pub(super) struct Stream {
     /// Whether live trimming ever dropped bytes before `base` (preserved after post-finish release).
     pub(super) spilled: bool,
     pub(super) cursor: Cursor,
+    /// Where a replay the owner was given got to when that is past `cursor`: a read goes on from `cursor`, the end from here.
+    told: Option<Cursor>,
+    /// The log lines (1-based, in order) the owner's results passed over and did not carry whole.
+    pub(super) owed: Gaps,
     /// Newlines in the bytes before `base`.
     pub(super) dropped_lines: usize,
     /// The stream's first `EDGE_READ_BYTES`, the head of a read from its start once memory dropped them.
@@ -101,6 +132,8 @@ impl Stream {
             base: 0,
             spilled: false,
             cursor: Cursor::new(oem),
+            told: None,
+            owed: Gaps::new(),
             dropped_lines: 0,
             first: Vec::new(),
             window: None,
@@ -216,6 +249,81 @@ impl Stream {
         self.window = None;
         self.outcomes = OutcomeScan::default();
         self.cursor = Cursor { offset: end, ..Cursor::new(self.oem) };
+        self.told = None;
+        self.owed = Gaps::new();
+    }
+
+    /// The owner's conversation may no longer hold what its results carried: the next read starts at the first byte.
+    pub(super) fn forget_given(&mut self) {
+        let dropped = (self.base > 0).then(|| Dropped { lines_before: 0, head: self.first.clone() });
+        self.cursor = Cursor { dropped, ..Cursor::new(self.oem) };
+        self.told = None;
+        self.owed = Gaps::new();
+    }
+
+    /// The end reads on from what any result carried, a replay's too.
+    pub(super) fn go_on_from_told(&mut self) {
+        if let Some(told) = self.told.take().filter(|told| told.offset > self.cursor.offset) {
+            self.cursor = told;
+        }
+    }
+
+    /// A result carried the lines of `shown` but `gaps`; the lines after `seen` were in none before.
+    pub(super) fn note_carried(&mut self, seen: usize, shown: &Shown, gaps: &Gaps) {
+        let mut owed = Gaps::new();
+        let whole_from = shown.first + usize::from(shown.starts_inside);
+        for &(first, last) in &self.owed {
+            if first < whole_from {
+                owed.push((first, last.min(whole_from - 1)));
+            }
+            if last > shown.last {
+                owed.push((first.max(shown.last + 1), last));
+            }
+        }
+        let skipped_to = if shown.skips { whole_from - 1 } else { shown.first - 1 };
+        if seen < skipped_to {
+            owed.push((seen + 1, skipped_to));
+        }
+        for &(from, to) in gaps {
+            for &(first, last) in self.owed.iter().chain([&(seen + 1, shown.last)]) {
+                owed.push((from.max(first), to.min(last)));
+            }
+        }
+        owed.retain(|(first, last)| first <= last);
+        self.owed = joined(owed);
+    }
+
+    /// The owed lines' text, one after another; `None` when memory no longer holds one of them whole.
+    pub(super) fn owed_text(&self) -> Option<String> {
+        let bytes = self.bytes();
+        let starts: Vec<usize> = [0].into_iter().chain(bytes.iter().enumerate().filter(|(_, b)| **b == b'\n').map(|(at, _)| at + 1)).collect();
+        // Memory may start inside its first line.
+        let first_whole = self.dropped_lines + 1 + usize::from(self.base > 0);
+        let label = self.probe(&mut Sniffer::new(self.oem), true);
+        let mut text = String::new();
+        for &(first, last) in &self.owed {
+            if first < first_whole {
+                return None;
+            }
+            let at = |line: usize| starts.get(line - self.dropped_lines - 1).copied().unwrap_or(bytes.len());
+            let mut decoder = ShellStreamDecoder::new(self.oem, label);
+            let span = decoder.write(&bytes[at(first)..at(last + 1)]) + &decoder.end();
+            text.push_str(&prepare_shell_text(&span, &mut CarriageReturnFolder::default()));
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+        }
+        Some(escape_harness_tags(&text))
+    }
+
+    /// The owed lines by their numbers; how far they reach once they are many.
+    pub(super) fn owed_lines(&self) -> Option<String> {
+        const NAMED: usize = 8;
+        let (first, last) = (self.owed.first()?.0, self.owed.last()?.1);
+        Some(match self.owed.len() {
+            ..=NAMED => self.owed.iter().map(|&(first, last)| line_range(first, last)).collect::<Vec<_>>().join(", "),
+            _ => format!("parts of {}", line_range(first, last)),
+        })
     }
 
     #[cfg(test)]
@@ -225,7 +333,7 @@ impl Stream {
             + self.outcomes.retained_bytes()
             + self.window.as_ref().map_or(0, |(_, w)| w.capacity())
             + self.cursor.ansi.capacity()
-            + self.cursor.dropped.as_ref().map_or(0, |d| d.head.capacity())
+            + [Some(&self.cursor), self.told.as_ref()].into_iter().flatten().filter_map(|c| c.dropped.as_ref()).map(|d| d.head.capacity()).sum::<usize>()
     }
 }
 
@@ -269,18 +377,12 @@ impl Stream {
     }
 
     /// Keeps what a read from before `base` needs of the first `len` bytes, about to leave memory: their newlines, the
-    /// stream's head and the head of the cursor's unread range.
+    /// stream's head and the head of each cursor's unread range.
     fn keep_dropped(&mut self, len: usize) {
         let (from, dropped) = (self.base, &self.buf[self.dead..self.dead + len]);
         keep_head(&mut self.first, 0, from, dropped);
-        let offset = self.cursor.offset;
-        if offset < from + len as u64 {
-            let before = self.dropped_lines;
-            let kept = self
-                .cursor
-                .dropped
-                .get_or_insert_with(|| Dropped { lines_before: before + count_newlines(&dropped[..offset.saturating_sub(from) as usize]), head: Vec::new() });
-            keep_head(&mut kept.head, offset, from, dropped);
+        for cursor in [Some(&mut self.cursor), self.told.as_mut()].into_iter().flatten() {
+            keep_unread(cursor, self.dropped_lines, from, dropped);
         }
         self.dropped_lines += count_newlines(dropped);
     }
@@ -413,6 +515,25 @@ pub(super) struct Range {
     pub(super) text: String,
 }
 
+/// The log lines (1-based) a read covered.
+pub(super) struct Shown {
+    first: usize,
+    last: usize,
+    /// It starts after the first of them does.
+    starts_inside: bool,
+    /// It starts after the end of what was given before.
+    skips: bool,
+}
+
+/// One stream's read: its section when there is one, the range it covered, and what [`Stream::note_carried`] needs once the
+/// section is cut to its share.
+pub(super) struct StreamRead {
+    pub(super) section: Option<(String, Piece<'static>)>,
+    pub(super) range: Range,
+    pub(super) seen: usize,
+    pub(super) shown: Shown,
+}
+
 pub(super) fn pending_ansi_start(value: &str) -> Option<usize> {
     for (at, c) in value.char_indices() {
         if c != '\u{1b}' {
@@ -484,8 +605,9 @@ pub(super) fn aligned(stream: &Stream, at: u64, label: Option<Label>) -> u64 {
 /// The unread part of one stream as a labelled section (none when it is empty), with the range it covered. A replay reads
 /// with a fresh cursor and leaves the stream's own where it was; otherwise the stream's cursor is taken out for the read
 /// and put back moved.
-pub(super) fn read_stream(name: &str, stream: &mut Stream, log: &Path, options: &ReadOptions) -> (Option<(String, Piece<'static>)>, Range) {
+pub(super) fn read_stream(name: &str, stream: &mut Stream, log: &Path, options: &ReadOptions) -> StreamRead {
     let replay = options.tail;
+    let seen = [Some(&stream.cursor), stream.told.as_ref()].into_iter().flatten().map(|cursor| cursor.lines).max().unwrap_or(0);
     let path = shown_path(log);
     let mut cursor = if replay { Cursor::new(stream.oem) } else { std::mem::replace(&mut stream.cursor, Cursor::new(stream.oem)) };
     let size = stream.end();
@@ -505,16 +627,28 @@ pub(super) fn read_stream(name: &str, stream: &mut Stream, log: &Path, options: 
         cursor.decoder = ShellStreamDecoder::new(stream.oem, label);
     }
     let flush = options.terminal && read_end == size;
+    let ends_inside = read_end > stream.base && stream.slice(read_end - 1, read_end) != b"\n";
+    let lines = stream.lines_before(read_end);
+    let given = [Some(&stream.cursor), stream.told.as_ref()].into_iter().flatten().map(|cursor| cursor.offset).max().unwrap_or(0).max(cursor.offset);
+    let shown = Shown {
+        first: stream.line_base(start, cursor.dropped.as_ref()) + 1,
+        last: lines + usize::from(ends_inside),
+        starts_inside: start > 0 && (start <= stream.base || stream.slice(start - 1, start) != b"\n"),
+        skips: start > given,
+    };
     let mut range = read_range(stream, &mut cursor, start, read_end, flush, label, &path, name == "stderr");
+    cursor.offset = read_end;
+    cursor.failures = stream.failures_before(read_end);
+    cursor.lines = lines;
+    cursor.dropped = None;
     if !replay {
-        cursor.offset = read_end;
-        cursor.failures = stream.failures_before(read_end);
-        cursor.dropped = None;
         stream.cursor = cursor;
+    } else if options.call.is_some() && stream.told.as_ref().is_none_or(|told| told.offset < read_end) {
+        stream.told = Some(cursor);
     }
     let piece = std::mem::replace(&mut range.piece, Piece::empty());
     let section = (!piece.is_empty()).then(|| (format!("[{name}]\n{earlier}"), piece));
-    (section, range)
+    StreamRead { section, range, seen, shown }
 }
 
 /// `readRange`: `[start, end)` of `stream`, read with `cursor`. Of a range that starts before memory's `base`, the head

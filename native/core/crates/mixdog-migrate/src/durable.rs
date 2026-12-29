@@ -20,6 +20,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use mixdog_store::fsio;
+use mixdog_store::schema::migration::WRITTEN_BLOBS_PATH;
 use sha2::Digest as _;
 use sha2::Sha256;
 
@@ -424,10 +425,11 @@ pub fn hash_file(path: &Path) -> Result<(u64, String)> {
 }
 
 /// Deletes the tmp files of an interrupted `publish_file` under `dir`, at any depth (SM §7.4: a tmp is never
-/// published, only deleted). The migration creates every file there, so none is anyone's data.
+/// published, only deleted). The migration creates every file there but [`WRITTEN_BLOBS_PATH`], so none is anyone's data.
 pub fn sweep_tmp(dir: &Path) -> Result<()> {
     for rel in walk_files(dir)? {
-        if fsio::is_tmp_name(rel.rsplit('/').next().unwrap_or(&rel)) {
+        let name = rel.rsplit('/').next().unwrap_or(&rel);
+        if fsio::is_tmp_name(name) && !WRITTEN_BLOBS_PATH.ends_with(name) {
             remove_file(&dir.join(&rel))?;
         }
     }

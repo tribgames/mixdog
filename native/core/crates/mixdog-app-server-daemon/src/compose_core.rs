@@ -41,6 +41,17 @@ pub fn build_policy(tokens: &LaneTokens, data_dir: &Path) -> PolicyParts {
     PolicyParts { policy: Arc::new(ToolPolicy::new(grants.clone(), connectors.clone())), connectors, grants, connector_policy }
 }
 
+/// The conversations the hub keeps what results leave out with.
+pub struct TopConversations(pub std::sync::Weak<mixdog_core_session::session::SessionDirectory>);
+
+#[async_trait::async_trait]
+impl mixdog_mcp::result::Conversations for TopConversations {
+    async fn top_of(&self, id: &str) -> Option<String> {
+        let top = self.0.upgrade()?.top_conversation(&mixdog_protocol::ThreadId::from(id)).await?;
+        Some(top.as_str().to_owned())
+    }
+}
+
 /// The one MCP hub and the hook bus that dispatches through it. Tool-result artifacts land under
 /// `<data>/tool-results`.
 pub struct McpParts {

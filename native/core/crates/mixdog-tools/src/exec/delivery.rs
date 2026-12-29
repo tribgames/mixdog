@@ -65,7 +65,7 @@ pub fn omission_marker(omitted: &Omitted<'_>) -> String {
 }
 
 /// Log lines `first` to `last`, 1-based.
-fn line_range(first: usize, last: usize) -> String {
+pub(super) fn line_range(first: usize, last: usize) -> String {
     if last > first { format!("lines {first}-{last}") } else { format!("line {first}") }
 }
 
@@ -414,7 +414,12 @@ impl<'a> Reduced<'a> {
         format!("{note}{sep}{}\n", omission_marker(&Omitted { lines: self.hidden_lines, bytes: self.hidden_bytes + self.cut, place: "", path }))
     }
 
-    fn cut(&self, share: f64, path: &str, stderr: bool) -> String {
+    /// The lines shown only in part when all of it is shown.
+    fn clipped(&self) -> Gaps {
+        self.rows.iter().filter(|row| self.numbered && row.removed > 0).map(|row| (row.line, row.line)).collect()
+    }
+
+    fn cut(&self, share: f64, path: &str, stderr: bool) -> (String, Gaps) {
         let scale = share / CUT_MAX_CHARS;
         let text = &self.text;
         let (head, head_units) = head_cut(text, scale);
@@ -471,7 +476,9 @@ impl<'a> Reduced<'a> {
         let shown = displayed(&head.head(text), stderr).into_owned();
         let shown_tail = format!("{}{note}", displayed(&tail.tail(text), stderr));
         let room = (share as usize).saturating_sub(utf16_len(&shown) + utf16_len(&shown_tail));
-        middle.between(shown, &shown_tail, room, path)
+        let (shown, mut gaps) = middle.between(shown, &shown_tail, room, path);
+        gaps.extend(self.clipped());
+        (shown, gaps)
     }
 }
 
@@ -545,7 +552,8 @@ impl Middle<'_> {
         widths
     }
 
-    fn between(self, head: String, tail: &str, room: usize, path: &str) -> String {
+    /// The delivery, and the lines it leaves out or shows only in part.
+    fn between(self, head: String, tail: &str, room: usize, path: &str) -> (String, Gaps) {
         let final_marker = |lines, bytes, place: &str| omission_marker(&Omitted { lines, bytes, place, path });
         let longest = format!(" in all; here {}; {} more failure lines among them", line_range(self.last, self.last + 1), self.failures);
         let widths = self.choose(room.saturating_sub(utf16_len(&final_marker(self.lines, self.bytes, &longest)) + 2));
@@ -555,14 +563,19 @@ impl Middle<'_> {
         }
         let (mut lines, mut bytes, mut next, mut gaps) = (self.lines, self.bytes, self.first, 0);
         let mut missed = self.failures;
+        let mut left_out = Gaps::new();
         for (candidate, width) in self.outcomes.iter().zip(widths).filter(|(_, width)| *width > 0) {
             missed = missed.saturating_sub(usize::from(candidate.kind == Kind::Failure));
             if candidate.line > next {
                 gaps += 1;
                 let what = if self.numbered { line_range(next, candidate.line - 1) } else { format!("{} lines", candidate.line - next) };
                 let _ = writeln!(out, "[… {what} omitted]");
+                left_out.push((next, candidate.line - 1));
             }
             let (text, shown) = candidate.shown(width);
+            if text != candidate.text {
+                left_out.push((candidate.line, candidate.line));
+            }
             let _ = writeln!(out, "{text}");
             lines = lines.saturating_sub(1);
             bytes = bytes.saturating_sub(shown + 1);
@@ -580,14 +593,17 @@ impl Middle<'_> {
             let _ = write!(place, "; {missed} more failure lines among them");
         }
         let _ = write!(out, "{}\n{tail}", final_marker(lines, bytes, &place));
-        out
+        if next <= self.last {
+            left_out.push((next, self.last));
+        }
+        (out, if self.numbered { left_out } else { Gaps::new() })
     }
 }
 
 /// What precedes a tail replay: its outcome lines and the marker of the rest.
 pub fn earlier_output(lines: usize, bytes: usize, failures: usize, outcomes: Vec<Candidate<'_>>, path: &str) -> String {
     let outcomes = outcomes.into_iter().filter(|c| c.line <= lines).collect();
-    Middle { first: 1, last: lines, lines, bytes, numbered: true, outcomes, failures }.between(String::new(), "", EARLIER_OUTCOME_CHARS, path)
+    Middle { first: 1, last: lines, lines, bytes, numbered: true, outcomes, failures }.between(String::new(), "", EARLIER_OUTCOME_CHARS, path).0
 }
 
 /// Max-min fair split of `budget` over the streams' natural lengths.
@@ -616,11 +632,20 @@ fn share_budget(lengths: &[f64], budget: f64) -> Vec<f64> {
 /// Delivers streams within one shared budget, each escaped: all whole, or within the cut budget.
 /// `fixed` is what the result spends beside them.
 pub fn fit_pieces(pieces: &[Piece<'_>], fixed: usize) -> Vec<String> {
+    fit_pieces_and_gaps(pieces, fixed).into_iter().map(|(text, _)| text).collect()
+}
+
+/// Log lines, 1-based and inclusive, in any order.
+pub type Gaps = Vec<(usize, usize)>;
+
+/// [`fit_pieces`], each with the lines it leaves out or shows only in part. A folded run of repeats or progress is none: the
+/// line above it stands for it.
+pub fn fit_pieces_and_gaps(pieces: &[Piece<'_>], fixed: usize) -> Vec<(String, Gaps)> {
     let full = delivery_full_chars();
     fit_pieces_at(pieces, full - fixed as f64, full.min(CUT_MAX_CHARS) - fixed as f64)
 }
 
-fn fit_pieces_at(pieces: &[Piece<'_>], whole_budget: f64, cut_budget: f64) -> Vec<String> {
+fn fit_pieces_at(pieces: &[Piece<'_>], whole_budget: f64, cut_budget: f64) -> Vec<(String, Gaps)> {
     let escaped = |text: String| if text.contains('<') { escape_harness_tags(&text) } else { text };
     if pieces.iter().map(Piece::natural).sum::<f64>() <= whole_budget {
         return pieces
@@ -629,6 +654,7 @@ fn fit_pieces_at(pieces: &[Piece<'_>], whole_budget: f64, cut_budget: f64) -> Ve
                 Body::Text { text, redraws, .. } => escaped(format!("{}{}", displayed(text, piece.stderr), redraw_note(text, *redraws))),
                 Body::Empty | Body::Edges(_) => String::new(),
             })
+            .map(|text| (text, Gaps::new()))
             .collect();
     }
     let reduced: Vec<Option<Reduced>> = pieces
@@ -649,12 +675,13 @@ fn fit_pieces_at(pieces: &[Piece<'_>], whole_budget: f64, cut_budget: f64) -> Ve
         .zip(reduced)
         .zip(lengths.into_iter().zip(shares))
         .map(|((piece, reduced), (length, share))| {
-            escaped(match (&piece.body, reduced) {
+            let (text, gaps) = match (&piece.body, reduced) {
                 (Body::Edges(edges), _) => edges.cut(share, &piece.path, piece.stderr),
-                (_, Some(text)) if length <= share => format!("{}{}", displayed(&text.text, piece.stderr), text.suffix(&piece.path)),
+                (_, Some(text)) if length <= share => (format!("{}{}", displayed(&text.text, piece.stderr), text.suffix(&piece.path)), text.clipped()),
                 (_, Some(text)) => text.cut(share, &piece.path, piece.stderr),
-                (_, None) => String::new(),
-            })
+                (_, None) => (String::new(), Gaps::new()),
+            };
+            (escaped(text), gaps)
         })
         .collect()
 }
@@ -776,7 +803,7 @@ pub fn edges_piece(edges: Edges, path: &str, stderr: bool) -> Piece<'static> {
 }
 
 impl Edges {
-    fn cut(&self, share: f64, path: &str, stderr: bool) -> String {
+    fn cut(&self, share: f64, path: &str, stderr: bool) -> (String, Gaps) {
         let scale = share / CUT_MAX_CHARS;
         let head_text = escape_harness_tags(&self.head);
         let tail_text = escape_harness_tags(&self.tail);

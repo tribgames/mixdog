@@ -24,6 +24,7 @@ use mixdog_js::device_paths;
 use mixdog_js::utf16_len;
 use mixdog_protocol::JsonValue;
 use mixdog_rt::{CancellationToken, InLane, InteractiveIo, LaneToken};
+use mixdog_tools::exec::ExecRuntime;
 use mixdog_tools::fs::ReadState;
 use mixdog_workspace::pathguard;
 
@@ -308,6 +309,7 @@ pub struct LiveReuses {
     sessions: Sessions,
     mutations: Arc<AtomicUsize>,
     snapshots: std::sync::OnceLock<Arc<ReadState>>,
+    shells: std::sync::OnceLock<Arc<ExecRuntime>>,
     revision: std::sync::OnceLock<Revision>,
 }
 
@@ -458,6 +460,8 @@ pub struct ToolResultReuse {
     mutations: Arc<AtomicUsize>,
     /// The session's read snapshots, which a compaction resets together with the cached results.
     snapshots: Option<Arc<ReadState>>,
+    /// The shell runtime, which tells the end of a background command without what its owner was given already.
+    shells: Option<Arc<ExecRuntime>>,
     revision: Option<Revision>,
 }
 
@@ -790,11 +794,14 @@ impl ResultReuse for ToolResultReuse {
     }
 
     fn after_compaction(&self) {
-        reset_reads(&self.sessions, self.snapshots.as_ref(), &self.session_id);
+        reset_reads(&self.sessions, self.snapshots.as_ref(), self.shells.as_ref(), &self.session_id);
     }
     fn results_cut(&self, response: u64, calls: &[String]) {
         if let Some(snapshots) = &self.snapshots {
             snapshots.withhold_results(&self.session_id, response, calls);
+        }
+        if let Some(shells) = &self.shells {
+            shells.results_cut(&self.session_id, calls);
         }
     }
 }
@@ -850,13 +857,17 @@ impl ReuseWrite for Write {
     }
 }
 
-/// `resetReadStateAfterCompaction(session_id)`: a fresh read epoch, and the session's read snapshots forgotten.
-fn reset_reads(sessions: &Sessions, snapshots: Option<&Arc<ReadState>>, session_id: &str) {
+/// `resetReadStateAfterCompaction(session_id)`: a fresh read epoch, and the session's read snapshots forgotten, as is what its
+/// results carried of its background commands' output.
+fn reset_reads(sessions: &Sessions, snapshots: Option<&Arc<ReadState>>, shells: Option<&Arc<ExecRuntime>>, session_id: &str) {
     if let Some(inner) = sessions.lock().unwrap_or_else(|e| e.into_inner()).get_mut(session_id) {
         inner.reset_read();
     }
     if let Some(snapshots) = snapshots {
         snapshots.forget_snapshots(session_id);
+    }
+    if let Some(shells) = shells {
+        shells.forget_given(session_id);
     }
 }
 
@@ -877,6 +888,11 @@ impl LiveReuses {
         }));
     }
 
+    /// Ties the shell runtime to them: what a compaction or a cut took out of a session's results counts as not given.
+    pub fn bind_shells(&self, shells: Arc<ExecRuntime>) {
+        let _ = self.shells.set(shells);
+    }
+
     /// A run's view of its session's cache; it finds the cache by the session id at every use.
     pub fn run(&self, io: ToolIo, session_id: &str, clock: Arc<dyn Clock>) -> Arc<ToolResultReuse> {
         Arc::new(ToolResultReuse {
@@ -886,6 +902,7 @@ impl LiveReuses {
             sessions: self.sessions.clone(),
             mutations: self.mutations.clone(),
             snapshots: self.snapshots.get().cloned(),
+            shells: self.shells.get().cloned(),
             revision: self.revision.get().cloned(),
         })
     }
@@ -903,7 +920,7 @@ impl LiveReuses {
 
     /// `resetReadStateAfterCompaction(session_id)`, for a compaction that ran outside a turn.
     pub fn compacted(&self, session_id: &str) {
-        reset_reads(&self.sessions, self.snapshots.get(), session_id);
+        reset_reads(&self.sessions, self.snapshots.get(), self.shells.get(), session_id);
     }
 }
 

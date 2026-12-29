@@ -86,6 +86,10 @@ export function listedShellKeys(
   return lane && lane.transcriptPreview !== true ? new Set(rows.map((row) => row.key)) : null;
 }
 
+/** How many commands run in the background of a session, whether or not its turn loop waits for them. */
+export const runningCommands = (work: Pick<Snapshot, 'shellJobs'> | null | undefined): number =>
+  Math.max(Number(work?.shellJobs?.count) || 0, work?.shellJobs?.jobs?.length || 0);
+
 const titleOf = (job: { label?: unknown; command?: unknown }): string => String(job.label || job.command || '').trim();
 
 /** Running shell jobs newest first, then finished shells (not in `dismissed`,

@@ -141,12 +141,22 @@ pub fn thread_strip(state: &mixdog_spawn::tasks::ShellJobsState, is_delivered: i
     })
 }
 
+/// A running row of the host's strip: the thread's row and the session whose command it is, so that a session no window opened is known
+/// to have commands running.
+fn host_row_json(row: &ShellJobRow) -> Value {
+    let mut job = row_json(row);
+    if let Some(owner) = &row.owner {
+        job["threadId"] = json!(owner);
+    }
+    job
+}
+
 /// The host's strip as the `hostShellJobs` section carries it: every running background shell, and the held shells whose owner thread closed.
 pub fn host_strip(state: &mixdog_spawn::tasks::HostShellJobs) -> Value {
     json!({
         "count": state.count,
         "elapsedLabel": "",
-        "jobs": state.jobs.iter().map(row_json).collect::<Vec<_>>(),
+        "jobs": state.jobs.iter().map(host_row_json).collect::<Vec<_>>(),
         "orphaned": state.orphaned.iter().map(row_json).collect::<Vec<_>>(),
     })
 }
@@ -497,6 +507,20 @@ mod tests {
         if held {
             tasks.set_termination_unconfirmed(id, true).unwrap();
         }
+    }
+
+    /// The host's strip names the session of every running command, so a delete is warned of commands no window has shown.
+    #[test]
+    fn the_host_strip_names_the_session_of_each_running_command() {
+        let tasks = TaskRegistry::new(Arc::new(NoPublisher), || 1_767_323_000_000);
+        start(&tasks, "a", "shell", Some("sess_a"), "npm run dev", "/work", false);
+        start(&tasks, "b", "shell", Some("sess_a"), "cargo build", "/work", false);
+        start(&tasks, "c", "shell", Some("sess_b"), "npm test", "/work", false);
+        let strip = host_strip(&tasks.host_state());
+        let mut owners: Vec<_> =
+            strip["jobs"].as_array().unwrap().iter().map(|job| (job["taskId"].as_str().unwrap(), job["threadId"].as_str().unwrap())).collect();
+        owners.sort_unstable();
+        assert_eq!(owners, [("a", "sess_a"), ("b", "sess_a"), ("c", "sess_b")]);
     }
 
     /// A session's release (its close or its delete) ends the calls of its tools that went on in the background, beside its

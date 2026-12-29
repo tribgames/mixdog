@@ -35,8 +35,8 @@ import { uiCurrency } from './ui-format';
 import { useClock } from './use-clock';
 import { liveLoopOf, type LoopWaiting, loopWaitingOf, type TurnLoopEnd, useTurnLoopEnd } from './turn-loop';
 import { liveAgentRows } from './agent-activity-model';
+import { runningCommands } from './background-jobs-model';
 import { onSessionPreviewsDeleted } from './image-preview-store';
-import { goalHasBackgroundWork } from './session-goal-presentation';
 import { MxIcon } from './MxIcon';
 import { NoticeDetailDisclosure } from './ErrorNotice';
 import { showLocalizedErrorToast } from './notifications';
@@ -991,6 +991,82 @@ function fitLiveLine(status: HTMLElement): { again(): void; stop(): void } {
   };
 }
 
+/** The parts of a reply's foot whose words an ellipsis may cut. */
+const CUT_PARTS = '.turn-status, .turn-changes-footer-pill';
+
+/** How wide a part of a reply's foot is with none of its words cut. */
+function wholeWidth(part: Element): number {
+  const words = part.matches(CUT_PARTS) ? part.querySelector(':scope > span') : null;
+  const cut = words ? Math.max(0, wordsWidth(words) - words.getBoundingClientRect().width) : 0;
+  return part.getBoundingClientRect().width + cut;
+}
+
+/** Fits a reply's `foot` that names, in `count`, the commands still running: too narrow for all its words, it drops the end
+ *  time first, and the count itself where that is not enough (`data-drops`, 12-transcript.css). It goes by the widest count
+ *  it showed at this width, so a count that changes its width brings nothing back. While a pointer is in the foot the count
+ *  keeps the room it had as the pointer came, so no action moves from under it. */
+function fitRunningCommands(foot: HTMLElement, count: HTMLElement): () => void {
+  let room = 0;
+  let widest = 0;
+  const dropsFor = (label: Element): string => {
+    const time = foot.querySelector(':scope > .response-time');
+    const others = [...foot.children].filter((part) => part !== count && part !== time);
+    const gap = Number.parseFloat(getComputedStyle(foot).columnGap);
+    widest = Math.max(widest, label.getBoundingClientRect().width);
+    // The count's own margin takes back its gap.
+    const least = others.reduce((sum, part) => sum + wholeWidth(part), widest + gap * (others.length - 1));
+    if (least > room) return 'count';
+    return time && least + gap + time.getBoundingClientRect().width > room ? 'time' : '';
+  };
+  const reader = layoutReader(() => {
+    const width = foot.getBoundingClientRect().width;
+    if (width === 0 || foot.hasAttribute('data-holds-room')) return undefined;
+    const label = count.firstElementChild;
+    if (!label || width !== room) widest = 0;
+    room = width;
+    const drops = label ? dropsFor(label) : '';
+    if (drops === (foot.dataset.drops ?? '')) return undefined;
+    return () => {
+      if (drops) foot.dataset.drops = drops;
+      else delete foot.dataset.drops;
+    };
+  });
+  const refit = () => {
+    widest = 0;
+    reader.again();
+  };
+  // Another count or time of day; or another part in the line, which is then another line.
+  const written = new MutationObserver((records) =>
+    records.some(({ target }) => target === foot) ? refit() : reader.again()
+  );
+  const hold = (width: number) => {
+    foot.style.setProperty('--running-commands-room', `${width}px`);
+    foot.setAttribute('data-holds-room', '');
+  };
+  const enter = () => hold(foot.dataset.drops === 'count' ? 0 : count.getBoundingClientRect().width);
+  const leave = () => {
+    foot.style.removeProperty('--running-commands-room');
+    foot.removeAttribute('data-holds-room');
+    reader.again();
+  };
+  reader.observe(foot);
+  written.observe(foot, { childList: true, characterData: true, subtree: true });
+  foot.addEventListener('pointerenter', enter);
+  foot.addEventListener('pointerleave', leave);
+  const stopType = onTypeChange(refit);
+  // The answer finished under the pointer. A phone's last touched part stays `:hover` with no finger on it.
+  if (!isPhoneSurfaceMarked() && foot.matches(':hover')) hold(0);
+  return () => {
+    stopType();
+    foot.removeEventListener('pointerenter', enter);
+    foot.removeEventListener('pointerleave', leave);
+    written.disconnect();
+    leave();
+    reader.disconnect();
+    delete foot.dataset.drops;
+  };
+}
+
 /** The session's working line, in a row of its own under the turn's work. */
 export function LiveActivity({
   snapshot,
@@ -1309,19 +1385,23 @@ onSessionPreviewsDeleted((sessionId) => {
   for (const key of enteredActivityTurns) if (key.startsWith(prefix)) enteredActivityTurns.delete(key);
 });
 
-/** Background work still running for the session, or undefined when none.
- *  Same facts as goalHasBackgroundWork: shell jobs plus non-queued agents. */
+/** The non-queued agents at work for the session and the commands beside them, or undefined with no agent at work: with no
+ *  loop open, commands alone leave an answer finished. */
 function backgroundWorkCounts(work: Omit<SessionWorkFacts, 'turnLoop'>): LoopWaiting | undefined {
   const agent = liveAgentRows(work).filter((row) => !row.queued).length;
-  const shell = Math.max(Number(work.shellJobs?.count) || 0, work.shellJobs?.jobs?.length || 0);
-  return goalHasBackgroundWork(work, agent > 0) ? { shell, agent } : undefined;
+  return agent > 0 ? { shell: runningCommands(work), agent } : undefined;
 }
 
 export type TurnEndWork = SessionWork & {
-  /** The end the session's own work is named at while no turn runs (an end stored before loops were recorded). */
+  /** The conversation's last end, while no turn runs: the commands that still run are named at it, and the agents still at
+   *  work too when it was stored before loops were recorded. */
   latest: TranscriptItem | undefined;
 };
 export const TurnEndWorkContext = createContext<TurnEndWork | null>(null);
+
+/** By id: a history window holds the live rows' last end as an object of its own. */
+const isLatestEnd = (work: TurnEndWork | null, item: TranscriptItem): boolean =>
+  work?.latest !== undefined && (work.latest === item || (item.id != null && work.latest.id === item.id));
 
 function openLoopWork(work: SessionWorkFacts): LoopWaiting | undefined {
   const { open } = liveLoopOf(work, false);
@@ -1334,7 +1414,7 @@ const sameWork = (left: LoopWaiting | undefined, right: LoopWaiting | undefined)
 export function useTurnEndWaiting(item: TranscriptItem, loop: TurnLoopEnd | undefined): LoopWaiting | undefined {
   const work = useContext(TurnEndWorkContext);
   const inOpenLoop = Boolean(loop?.waiting);
-  const heard = inOpenLoop || (loop?.waiting === undefined && work?.latest === item) ? work : null;
+  const heard = inOpenLoop || (loop?.waiting === undefined && isLatestEnd(work, item)) ? work : null;
   const waiting = useSessionLaneSelector<LoopWaiting | undefined>(
     heard?.sessionId ?? '',
     (lane) => (heard ? (inOpenLoop ? openLoopWork : backgroundWorkCounts)(heard.of(lane)) : undefined),
@@ -1349,6 +1429,55 @@ function backgroundWorkLabel({ shell, agent }: LoopWaiting): string {
   const commands = shell > 0 ? t('{{count}} commands', { count: shell }) : '';
   const agents = agent > 0 ? t('{{count}} agents', { count: agent }) : '';
   return t('{{work}} running', { work: [commands, agents].filter(Boolean).join(' · ') });
+}
+
+/** The commands that still run once the conversation's last answer, ended by `end`, is finished; nothing at any other end
+ *  or while none runs, where its empty box takes no room but what the footer holds under a pointer. An end that still waits
+ *  (`useTurnEndWaiting`) names its own work instead. */
+export function RunningCommands({ end }: { end: TranscriptItem }) {
+  const work = useContext(TurnEndWorkContext);
+  const heard = completionTone(end) === 'complete' && isLatestEnd(work, end) ? work : null;
+  const count = useSessionLaneSelector<number>(
+    heard?.sessionId ?? '',
+    (lane) => (heard ? runningCommands(heard.of(lane)) : 0),
+    defaultSessionLaneStore,
+    Object.is,
+    Boolean(heard)
+  );
+  const names = Boolean(heard) && count > 0;
+  const box = useRef<HTMLSpanElement>(null);
+  const stopFit = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => {
+    const foot = box.current?.closest<HTMLElement>('.response-footer');
+    if (!foot || !box.current) return undefined;
+    if (names) {
+      stopFit.current ??= fitRunningCommands(foot, box.current);
+      return undefined;
+    }
+    const stop = () => {
+      stopFit.current?.();
+      stopFit.current = undefined;
+    };
+    // The room a pointer holds stays until it leaves.
+    if (!stopFit.current || !foot.hasAttribute('data-holds-room')) {
+      stop();
+      return undefined;
+    }
+    foot.addEventListener('pointerleave', stop, { once: true });
+    return () => foot.removeEventListener('pointerleave', stop);
+  }, [names]);
+  useLayoutEffect(
+    () => () => {
+      stopFit.current?.();
+      stopFit.current = undefined;
+    },
+    []
+  );
+  return (
+    <span ref={box} className="running-commands">
+      {names && <span>{t('{{count}} commands running', { count })}</span>}
+    </span>
+  );
 }
 
 export function ModelSwitchDivider({ label, detail }: { label: string; detail?: string }) {
@@ -1465,10 +1594,13 @@ function completedLabel(item: TranscriptItem, label: string): string {
 export function CompletionStatus({
   item,
   toolless = false,
+  alone = false,
 }: {
   item: TranscriptItem;
   /** The turn did no tool work: a finished turn's "Worked for" stays out. */
   toolless?: boolean;
+  /** No reply's footer holds this line: it names the commands that still run itself. */
+  alone?: boolean;
 }) {
   const waitingOn = useTurnEndWaiting(item, useTurnLoopEnd(item));
   const tone = completionTone(item);
@@ -1496,6 +1628,7 @@ export function CompletionStatus({
       <MxIcon name="check" className="turn-status-icon" size={16} />
       <span>{completedLabel(item, label)}</span>
       {item.kind === 'statusdone' && displayDetail && <small>· {displayDetail}</small>}
+      {alone && <RunningCommands end={item} />}
     </div>
   );
 }

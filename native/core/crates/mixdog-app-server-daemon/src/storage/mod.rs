@@ -15,10 +15,14 @@ pub mod conversations;
 pub mod house;
 mod journal;
 pub mod keepers;
+#[cfg(windows)]
+pub mod packed;
 pub mod refs;
 pub mod service;
+pub mod shared_copies;
 pub mod sizes;
 mod view;
+mod weekly;
 
 /// The tasks that delete stored data on their own time. They end before the sessions they ask are taken down: a session that is
 /// gone from the directory looks like one at rest.

@@ -50,6 +50,13 @@ pub mod unlaned {
         super::is_owner_only_platform(&Unlaned, path)
     }
 
+    /// Denies everybody to write to the file `path` or to add to it, whatever else they may do with it: it can still be read,
+    /// renamed, replaced and deleted, and given further names.
+    #[cfg(windows)]
+    pub fn refuse_writes(path: &Path) -> io::Result<()> {
+        super::owner_only::refuse_writes(path)
+    }
+
     /// [`super::sync_dir`].
     pub fn sync_dir(dir: &Path) -> io::Result<()> {
         super::open_dir(&Unlaned, dir)?.sync_all(&Unlaned)
@@ -405,6 +412,37 @@ mod owner_only {
     }
 
     pub fn is_owner_only(path: &Path) -> io::Result<bool> {
+        let actual = dacl_of(path)?;
+        Ok(actual == canonical_dacl(&owner_only_sddl(false)?)? || actual == canonical_dacl(&owner_only_sddl(true)?)?)
+    }
+
+    /// Everybody, refused `FILE_WRITE_DATA` and `FILE_APPEND_DATA`.
+    const NO_WRITES: &str = "(D;;DCLC;;;WD)";
+
+    pub fn refuse_writes(path: &Path) -> io::Result<()> {
+        let now = dacl_of(path)?;
+        if now.contains(NO_WRITES) {
+            return Ok(());
+        }
+        // What is refused stands before what is allowed; the flags before the first entry stay.
+        let at = now.find('(').unwrap_or(now.len());
+        let sddl = wide(std::ffi::OsStr::new(&format!("{}{NO_WRITES}{}", &now[..at], &now[at..])));
+        let mut descriptor = null_mut();
+        // SAFETY: `sddl` is NUL-terminated; the descriptor is freed below.
+        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut descriptor, null_mut()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let (mut present, mut defaulted, mut dacl) = (0, 0, null_mut());
+        // SAFETY: `descriptor` was just built; the ACL it yields lives as long as it does.
+        let got = unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) };
+        let result = if got == 0 || present == 0 { Err(io::Error::last_os_error()) } else { set_dacl(path, dacl, now[..at].contains('P')) };
+        // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
+        unsafe { LocalFree(descriptor) };
+        result
+    }
+
+    /// The access list of `path` as the text the system writes for it.
+    fn dacl_of(path: &Path) -> io::Result<String> {
         let name = super::verbatim_wide(path)?;
         let mut descriptor = null_mut();
         // SAFETY: `name` is NUL-terminated; the descriptor is freed below.
@@ -425,8 +463,7 @@ mod owner_only {
             return Err(error);
         }
         // SAFETY: allocated by the conversion above.
-        let actual = unsafe { take_wide(text) };
-        Ok(actual == canonical_dacl(&owner_only_sddl(false)?)? || actual == canonical_dacl(&owner_only_sddl(true)?)?)
+        Ok(unsafe { take_wide(text) })
     }
 
     /// `sddl` as the DACL text the system writes for it, the form `is_owner_only` reads: the

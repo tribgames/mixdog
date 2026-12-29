@@ -42,7 +42,7 @@ use super::extract_host::PageExtractor;
 use super::format::FetchItem;
 use super::format::continuation;
 use super::format::format_fetch;
-use super::format::paginate;
+use super::format::windows;
 use super::http::Fetcher;
 use super::http::Redirect;
 use super::lanes::WebLanes;
@@ -433,6 +433,50 @@ fn saved_binary_text(mime: &str, bytes_len: usize, path: &Path) -> String {
     lines.join("\n")
 }
 
+/// What one address of a bounded batch gave.
+enum Fetched {
+    /// A page, cut once every address of the call has answered.
+    Page {
+        url: String,
+        body: String,
+    },
+    Parts(Vec<ToolPart>),
+}
+
+impl Fetched {
+    fn text(text: String) -> Self {
+        Self::Parts(vec![ToolPart::Text(text)])
+    }
+
+    /// The parts of `slots`, whose pages share what one result holds.
+    fn parts(slots: Vec<Self>, args: &FetchArgs) -> Vec<ToolPart> {
+        let several = args.urls.len() > 1;
+        let (mut bodies, mut fixed) = (Vec::new(), 0);
+        for slot in &slots {
+            match slot {
+                Self::Page { url, body } => {
+                    bodies.push(body.as_str());
+                    fixed += mixdog_js::utf16_len(url) + 2;
+                }
+                Self::Parts(parts) => {
+                    fixed += parts.iter().map(|part| if let ToolPart::Text(text) = part { mixdog_js::utf16_len(text) } else { 0 }).sum::<usize>()
+                }
+            }
+        }
+        let mut windows = windows(&bodies, fixed, several, args.start_index, args.max_length).into_iter();
+        let mut parts = Vec::new();
+        for slot in slots {
+            match slot {
+                Self::Page { url, .. } => {
+                    parts.extend(windows.next().map(|window| ToolPart::Text(format!("{url}\n\n{}{}", window.content, continuation(&window, several)))));
+                }
+                Self::Parts(given) => parts.extend(given),
+            }
+        }
+        parts
+    }
+}
+
 impl WebService {
     pub fn new(config: WebConfig) -> Result<Arc<Self>, FetchError> {
         let data_dir = config.data_dir.or_else(|| config.cache_file.as_ref().and_then(|file| file.path.parent().map(Path::to_path_buf)));
@@ -463,7 +507,7 @@ impl WebService {
         ]
     }
 
-    async fn fetch_one(&self, url: &str, args: &FetchArgs, ctx: &ToolContext, flights: &Arc<BatchFlights>) -> FetchItem {
+    async fn fetch_one(&self, url: &str, ctx: &ToolContext, flights: &Arc<BatchFlights>) -> FetchItem {
         let error_item = |error: &FetchError, code: &str| FetchItem::Error { url: url.to_string(), error: error.message.clone(), error_code: code.to_string() };
         // Node's `assertPublicUrl` throws a plain `Error` before the pipeline runs: the item
         // carries the message and the error's name as its code, and no diagnostics.
@@ -475,8 +519,9 @@ impl WebService {
         let requested_url = target.as_str().to_string();
         match flights.fetch(target, 0).await {
             Ok(page) => {
+                let mut saved = None;
                 if let Some(binary) = &page.binary {
-                    return match binary_store::save(
+                    match binary_store::save(
                         ctx.io.durability,
                         &ctx.cancel,
                         self.data_dir.as_deref(),
@@ -487,22 +532,11 @@ impl WebService {
                     )
                     .await
                     {
-                        Ok(path) => {
-                            let content = saved_binary_text(&binary.mime, binary.bytes.len(), &path);
-                            FetchItem::Success {
-                                requested_url,
-                                url: page.url.clone(),
-                                title: String::new(),
-                                window: paginate(&content, 0, Some(0)),
-                                truncated: page.truncated,
-                                failures: page.failures.clone(),
-                                attempts: page.attempts.clone(),
-                            }
-                        }
-                        Err(error) => error_item(&error, error.code()),
-                    };
+                        Ok(path) => saved = Some(saved_binary_text(&binary.mime, binary.bytes.len(), &path)),
+                        Err(error) => return error_item(&error, error.code()),
+                    }
                 }
-                success_item(&requested_url, &page, args)
+                FetchItem::Success { requested_url, page, saved }
             }
             Err(failure) => error_item(&failure.error, failure.code),
         }
@@ -526,21 +560,19 @@ impl WebService {
             .collect();
         let gate = Semaphore::new(fetch_concurrency());
         let flights = Arc::new(BatchFlights::new(self.pipeline.clone(), self.cache.clone(), self.timeout, ctx.cancel.clone()));
-        let (gate, args, flights) = (&gate, &args, &flights);
+        let (gate, flights) = (&gate, &flights);
         let fetched = join_all(unique.into_iter().map(|url| async move {
             let _turn = gate.acquire().await;
-            self.fetch_one(url, args, ctx, flights).await
+            self.fetch_one(url, ctx, flights).await
         }))
         .await;
         self.cache.flush().await;
         let items: Vec<_> = positions.into_iter().map(|index| &fetched[index]).collect();
-        let text = format_fetch(&items, truncated);
         let failures = items.iter().filter(|item| matches!(item, FetchItem::Error { .. })).count();
-        match failures {
-            0 => Ok(text_output(text)),
-            n if n == items.len() => Err(failed(text)),
-            n => Ok(text_output(format!("[web_fetch] {n}/{} failed\n\n{text}", items.len()))),
-        }
+        let all_failed = failures == items.len();
+        let lead = if failures == 0 || all_failed { String::new() } else { format!("[web_fetch] {failures}/{} failed\n\n", items.len()) };
+        let text = format_fetch(&items, &lead, truncated, args.start_index, args.max_length);
+        if all_failed { Err(failed(text)) } else { Ok(text_output(text)) }
     }
 
     #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
@@ -626,8 +658,7 @@ impl WebService {
         self.bounded_batch("local_fetch", &args, cancel, |url| async move {
             let parsed = self.loopback.parse_url(&url)?;
             let body = self.loopback.fetch_text(&parsed).await?;
-            let window = paginate(&body, args.start_index, args.max_length);
-            Ok(vec![ToolPart::Text(format!("{url}\n\n{}{}", window.content, continuation(&window)))])
+            Ok(Fetched::Page { url, body })
         })
         .await
     }
@@ -637,10 +668,10 @@ impl WebService {
         self.bounded_batch("image_fetch", &args, cancel, |url| async move {
             let parsed = self.public.parse_url(&url)?;
             let (mime, bytes) = self.public.fetch_image(&parsed).await?;
-            Ok(vec![
+            Ok(Fetched::Parts(vec![
                 ToolPart::Text(format!("Downloaded image: {url} ({mime}, {} bytes)", bytes.len())),
                 ToolPart::Image { mime, data: ImageData::Bytes(bytes), width: None, height: None },
-            ])
+            ]))
         })
         .await
     }
@@ -650,7 +681,7 @@ impl WebService {
     async fn bounded_batch<F, Fut>(&self, surface: &str, args: &FetchArgs, cancel: &CancellationToken, each: F) -> ToolOutcome
     where
         F: Fn(String) -> Fut,
-        Fut: std::future::Future<Output = Result<Vec<ToolPart>, FetchError>>,
+        Fut: std::future::Future<Output = Result<Fetched, FetchError>>,
     {
         if args.urls.len() > LOCAL_BATCH_CAP {
             return Err(ToolError::new(
@@ -658,7 +689,7 @@ impl WebService {
                 format!("Error: fetch batch exceeds maximum of {LOCAL_BATCH_CAP} URLs."),
             ));
         }
-        let mut parts = Vec::new();
+        let mut slots = Vec::new();
         let mut errors = Vec::new();
         let mut successes = 0;
         let run = async {
@@ -666,12 +697,12 @@ impl WebService {
                 match each(url.clone()).await {
                     Ok(slot) => {
                         successes += 1;
-                        parts.extend(slot);
+                        slots.push(slot);
                     }
                     Err(error) if error.kind == FetchKind::Cancelled => return Err(error),
                     Err(error) => {
                         let message = format!("Fetch failed: {}", failure_text(&error.message, surface));
-                        parts.push(ToolPart::Text(format!("[{url}] {message}")));
+                        slots.push(Fetched::text(format!("[{url}] {message}")));
                         errors.push(message);
                     }
                 }
@@ -691,21 +722,21 @@ impl WebService {
         };
         let stopped = outcome.is_err();
         let mut error = match outcome {
-            Ok(()) if errors.is_empty() => return Ok(ToolOutput { parts, ..ToolOutput::default() }),
+            Ok(()) if errors.is_empty() => return Ok(ToolOutput { parts: Fetched::parts(slots, args), ..ToolOutput::default() }),
             Ok(()) if successes == 0 => return Err(failed(errors.join("\n"))),
             Ok(()) => {
                 let summary = format!("[{surface}] {}/{} failed", errors.len(), args.urls.len());
-                parts.insert(0, ToolPart::Text(summary));
-                return Ok(ToolOutput { parts, ..ToolOutput::default() });
+                slots.insert(0, Fetched::text(summary));
+                return Ok(ToolOutput { parts: Fetched::parts(slots, args), ..ToolOutput::default() });
             }
             Err(error) if error.kind == FetchKind::Cancelled => ToolError::new(ToolErrorCode::Cancelled, "Fetch cancelled"),
             Err(error) => failed(format!("Fetch failed: {}", failure_text(&error.message, surface))),
         };
         if successes > 0 {
             if stopped {
-                parts.push(ToolPart::Text(error.message_for_model.clone()));
+                slots.push(Fetched::text(error.message_for_model.clone()));
             }
-            error.partial = Some(Box::new(ToolOutput { parts, ..ToolOutput::default() }));
+            error.partial = Some(Box::new(ToolOutput { parts: Fetched::parts(slots, args), ..ToolOutput::default() }));
         }
         Err(error)
     }
@@ -768,18 +799,6 @@ pub(super) fn excerpt_size_gap(page: &Page) -> usize {
     page.excerpt_json_len - shown
 }
 
-fn success_item(requested_url: &str, page: &Page, args: &FetchArgs) -> FetchItem {
-    FetchItem::Success {
-        requested_url: requested_url.to_string(),
-        url: page.url.clone(),
-        title: page.title.clone(),
-        window: paginate(&page.content, args.start_index, args.max_length),
-        truncated: page.truncated,
-        failures: page.failures.clone(),
-        attempts: page.attempts.clone(),
-    }
-}
-
 fn fetch_schema(url_description: &str) -> JsonValue {
     json!({
         "type": "object",
@@ -789,7 +808,7 @@ fn fetch_schema(url_description: &str) -> JsonValue {
                 "description": url_description,
             },
             "startIndex": { "type": "integer", "minimum": 0, "description": "UTF-16 offset." },
-            "maxLength": { "type": "integer", "minimum": 0, "description": "UTF-16 length; default 48000, 0 unlimited." },
+            "maxLength": { "type": "integer", "minimum": 0, "description": "UTF-16 length; default 48000, shared by the URLs of a call; 0 unlimited." },
         },
         "required": ["url"],
         "additionalProperties": false,

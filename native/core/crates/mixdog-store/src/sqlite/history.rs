@@ -502,6 +502,39 @@ impl SessionLog<'_> {
         })
     }
 
+    /// The ordinal of the first message of the last turn whose name is not after `turn`. 0 where the names do not tell in which
+    /// order the turns came: one is not `dated`, or a later turn has an earlier name, as after the clock was set back.
+    pub fn turn_by(&self, turn: &str, dated: impl Fn(&str) -> bool) -> Result<u64, DbError> {
+        self.indexed(|c| {
+            let mut turns = c.prepare_cached(TURN_BEGINS_SQL)?;
+            let mut turns = turns.query([self.session])?;
+            let (mut found, mut last) = (0, None);
+            while let Some(row) = turns.next()? {
+                let (name, began): (String, i64) = (row.get(0)?, row.get(1)?);
+                if !dated(&name) || last.is_some_and(|last| last >= began) {
+                    return Ok(0);
+                }
+                if name.as_str() <= turn {
+                    found = began as u64;
+                }
+                last = Some(began);
+            }
+            Ok(found)
+        })
+    }
+
+    /// The messages the model wrote from the record `from` on, amended ones once more as they became, the oldest first: at most
+    /// `most`, with the name of the log their ordinals are of. None where the index has no such session whole.
+    pub fn written(&self, from: u64, most: usize) -> Result<Option<(String, Vec<MessageAt>)>, DbError> {
+        self.indexed(|c| {
+            let log = "SELECT log_id FROM sessions WHERE id = ?1 AND deleted = 0 AND status = 'ok'";
+            let Some(log) = c.prepare_cached(log)?.query_row([self.session], |r| r.get(0)).optional()? else { return Ok(None) };
+            let mut rows = c.prepare_cached(WRITTEN_SQL)?;
+            let rows = rows.query_map(params![self.session, clamp_i64(from), most as i64], |r| frame_at(r, 0))?;
+            Ok(Some((log, rows.collect::<rusqlite::Result<Vec<_>>>()?)))
+        })
+    }
+
     /// `Null` for a message the log cannot tell, or keeps apart for its size.
     pub fn read(&mut self, MessageAt(pos, len): MessageAt) -> serde_json::Value {
         let body = match self.reader.read(self.lane, &self.folder, pos, len) {
@@ -580,6 +613,17 @@ const TURN_BEGAN_SQL: &str = "SELECT ordinal, file_no, frame_offset, frame_len F
 const TURN_ANSWERS_SQL: &str = "SELECT ordinal, file_no, frame_offset, frame_len FROM history INDEXED BY history_turn
      WHERE session = ?1 AND turn = ?2 AND model = 1 AND json_extract(facets, '$.role') = 'assistant' ORDER BY ordinal";
 
+const TURN_BEGINS_SQL: &str = "SELECT turn, min(ordinal) FROM history INDEXED BY history_turn
+     WHERE session = ?1 AND model = 1 AND turn IS NOT NULL GROUP BY turn ORDER BY turn";
+
+/// A row that does not tell its role may be the model's.
+const WRITTEN_SQL: &str = "SELECT ordinal, file_no, frame_offset, frame_len FROM history
+     WHERE session = ?1 AND ordinal >= ?2 AND model = 1 AND COALESCE(json_extract(facets, '$.role'), 'assistant') = 'assistant'
+     UNION ALL SELECT a.ordinal, a.file_no, a.frame_offset, a.frame_len FROM amends a
+     JOIN history h ON h.session = a.session AND h.ordinal = a.target_ordinal
+     WHERE a.session = ?1 AND a.ordinal >= ?2 AND h.model = 1 AND COALESCE(json_extract(h.facets, '$.role'), 'assistant') = 'assistant'
+     ORDER BY 1 LIMIT ?3";
+
 /// The last `?3` rows of the completed turn `?2` that are no messages, the last first: its end is one of them.
 const TURN_SHOWN_SQL: &str = "SELECT h.ordinal, h.file_no, h.frame_offset, h.frame_len FROM turns t
      CROSS JOIN history h ON h.session = t.session AND h.ordinal > t.started_ordinal AND h.ordinal < t.end_ordinal
@@ -599,6 +643,12 @@ pub struct TurnWorked {
 /// Where a message is in the log of its session, and how long its frame is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageAt(FramePos, u64);
+
+impl MessageAt {
+    pub fn ordinal(&self) -> u64 {
+        self.0.ordinal
+    }
+}
 
 /// In four columns from `first` on.
 fn frame_at(r: &rusqlite::Row, first: usize) -> rusqlite::Result<MessageAt> {

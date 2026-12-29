@@ -17,8 +17,12 @@ const row = (id, extra = {}) => ({
   ...extra,
 });
 
-async function mount(t, props = {}) {
+async function mount(t, props = {}, sections = []) {
   const { root, document } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement', 'CustomEvent'] });
+  const entries = sections.map(([section, value]) => ({ section, key: null, revision: 1, value }));
+  window.mixdogDesktop = {
+    sections: { snapshot: async () => ({ status: 'ready', entries }), subscribe: () => () => {} },
+  };
   const { SessionSidebar } = await import('./session-sidebar.tsx');
   const calls = [];
   await act(async () =>
@@ -98,6 +102,31 @@ test('a busy session asks before delete by the context menu and the archived row
   assert.deepEqual(calls, ['delete:busy']);
   await act(async () => button(dialog(document), 'Cancel').click());
   assert.deepEqual(calls, ['delete:busy']);
+});
+
+test('a finished session no window opened asks before delete and archive while a command of it or of its agent runs', async (t) => {
+  const job = (taskId, threadId) => ({ taskId, command: 'npm run dev', cwd: '', startedAt: 1, threadId });
+  const agent = { sessionId: 'agent-1', ownerSessionId: 'lead', agent: 'worker', status: 'idle', idleSince: 1 };
+  const { document, calls } = await mount(
+    t,
+    { sessions: [row('server'), row('lead'), row('quiet')], workingSessionIds: new Set() },
+    [
+      ['hostShellJobs', { count: 2, elapsedLabel: '', jobs: [job('a', 'server'), job('b', 'agent-1')] }],
+      ['agentPool', [agent]],
+    ]
+  );
+  await flush();
+  for (const id of ['server', 'lead']) {
+    await contextMenuItem(document, id, 'Delete');
+    assert.ok(dialog(document), id);
+    await act(async () => button(dialog(document), 'Cancel').click());
+    await act(async () => sessionRow(document, id).querySelector('.session-row-archive').click());
+    assert.ok(dialog(document), id);
+    await act(async () => button(dialog(document), 'Cancel').click());
+  }
+  assert.deepEqual(calls, []);
+  await act(async () => sessionRow(document, 'quiet').querySelector('.session-row-archive').click());
+  assert.deepEqual(calls, ['archive:quiet:true']);
 });
 
 test('archiving or deleting waits for the save question of the session, after its own confirmation', async (t) => {

@@ -19,6 +19,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::codepage::Label;
 use super::codepage::decode_shell_bytes;
+use super::log_index::LogEntry;
+use super::log_index::LogIndex;
 use super::temp_folder::CommandTemp;
 
 const STDOUT_SUFFIX: &str = ".stdout.log";
@@ -27,6 +29,8 @@ const STDERR_SUFFIX: &str = ".stderr.log";
 /// ended. It is the only thing the sweep goes by, so it is readable by every process sharing the folder. A job moved to
 /// the background also keeps there what a runtime that does not hold it answers for it (`shell-job-records.mjs`).
 const OWNER_SUFFIX: &str = ".owner.json";
+/// Of the note that a conversation was deleted, named by its id ([`mark_purged`]).
+const PURGED_SUFFIX: &str = ".purged";
 
 /// The ownership record of the logs whose stdout log is `out`.
 fn owner_path(out: &Path) -> Option<PathBuf> {
@@ -34,26 +38,86 @@ fn owner_path(out: &Path) -> Option<PathBuf> {
     Some(out.with_file_name(format!("{name}{OWNER_SUFFIX}")))
 }
 
-/// The ownership record as it stands: what the job put in it, this process and whether the job has ended.
+/// The ownership record as it stands: what the job put in it, this process and whether the job has ended and nobody is still
+/// to be told.
 fn record_body(shared: &Shared) -> Vec<u8> {
-    let state = if shared.ended.load(Ordering::Acquire) { "finished" } else { "running" };
+    let finished = shared.ended.load(Ordering::Acquire) && !shared.untold.load(Ordering::Acquire);
+    let state = if finished { "finished" } else { "running" };
     let mut record = lock(&shared.fields).clone();
     record.insert("clientHostPid".into(), std::process::id().into());
     record.insert("state".into(), state.into());
     serde_json::Value::Object(record).to_string().into_bytes()
 }
 
-/// Writes the ownership record again as it stands, once its logs' creation has written it.
+/// Writes the ownership record again as it stands, once its logs' creation has written it. Of a job that holds its output it
+/// stands alone, and goes once the job has ended and left nothing.
 fn rewrite_record(shared: &Shared, owner: &Path) -> std::io::Result<()> {
     let _record = lock(&shared.record);
+    if shared.purged.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    if lock(&shared.state).held {
+        let left_nothing = shared.ended.load(Ordering::Acquire) && lock(&shared.fields).get("processTreeGone") == Some(&true.into());
+        if left_nothing {
+            if let (Some(index), Some((of, id))) = (&shared.index, shared.named()) {
+                index.remove(&of, &id);
+            }
+            return std::fs::remove_file(owner);
+        }
+        if let Some(dir) = owner.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        return write_body(shared, owner);
+    }
     if std::fs::exists(owner)? {
-        std::fs::write(owner, record_body(shared))?;
+        write_body(shared, owner)?;
     }
     Ok(())
 }
 
+/// Writes the ownership record, `record` held, and tells the index what it says.
+fn write_body(shared: &Shared, owner: &Path) -> std::io::Result<()> {
+    if let (Some(index), Some((of, id))) = (&shared.index, shared.named()) {
+        index.put(&of, &id, entry_of(&lock(&shared.fields)));
+    }
+    publish_record(owner, &record_body(shared))
+}
+
+/// Where an ownership record is written before it takes its name.
+fn unpublished(owner: &Path) -> PathBuf {
+    owner.with_extension("json.tmp")
+}
+
+/// Writes the ownership record `owner` whole or not at all: one cut short by a kill names nobody, and its logs would go once aged
+/// with their command still running.
+fn publish_record(owner: &Path, body: &[u8]) -> std::io::Result<()> {
+    let unpublished = unpublished(owner);
+    std::fs::write(&unpublished, body)?;
+    std::fs::rename(&unpublished, owner).or_else(|_| {
+        // Windows replaces no file that another program (a scanner) holds open without sharing its delete, but writes to it.
+        let _ = std::fs::remove_file(&unpublished);
+        std::fs::write(owner, body)
+    })
+}
+
+/// What the index keeps of a record.
+pub(super) fn entry_of(record: &serde_json::Map<String, serde_json::Value>) -> LogEntry {
+    let says = |key: &str| record.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+    let pid = record.get("pid").and_then(serde_json::Value::as_u64).and_then(|pid| u32::try_from(pid).ok()).unwrap_or(0);
+    LogEntry { background: says("background"), open: !says("processTreeGone"), pid }
+}
+
+impl Shared {
+    /// The job's owner and id, once it was named to an owner.
+    fn named(&self) -> Option<(String, String)> {
+        let owner = lock(&self.fields).get("ownerSessionId")?.as_str()?.to_owned();
+        let id = self.logs[0].file_name()?.to_str()?.strip_suffix(STDOUT_SUFFIX)?.to_owned();
+        (!owner.is_empty()).then_some((owner, id))
+    }
+}
+
 /// Whether `id` can name a job's files: a shell task id, nothing that reaches outside the folder (`validJobId`).
-fn job_file_id(id: &str) -> bool {
+pub(super) fn job_file_id(id: &str) -> bool {
     id.strip_prefix("task-").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
 }
 
@@ -80,88 +144,52 @@ pub async fn read_record(lane: impl LaneToken, cancel: &CancellationToken, dir: 
     job.await.ok()?
 }
 
-/// The ownership records of `dir` whose task the short id `given` names. Only those are read.
-pub async fn named_records(
-    lane: impl LaneToken,
-    cancel: &CancellationToken,
-    dir: &Path,
-    given: &str,
-) -> Vec<(String, serde_json::Map<String, serde_json::Value>)> {
-    let (dir, given) = (dir.to_owned(), given.to_owned());
-    let Ok(job) = lane.submit(cancel, move |_| {
-        let entries = std::fs::read_dir(&dir).into_iter().flatten().flatten();
-        entries
-            .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
-                let id = name.strip_suffix(OWNER_SUFFIX).filter(|id| job_file_id(id) && mixdog_protocol::short_note::names_task(id, &given))?;
-                Some((id.to_owned(), parse_record(&entry.path())?))
-            })
-            .collect()
-    }) else {
-        return Vec::new();
-    };
-    job.await.unwrap_or_default()
-}
+/// An ownership record as it was read: `None` for a file that holds no JSON object.
+pub(super) type ReadRecord = (String, Option<serde_json::Map<String, serde_json::Value>>);
 
-/// The ownership records of `dir` by task id, in name order, those last written more than `within` ago left out
-/// (`listShellJobRecords`). Best effort: a record that cannot be read is left out.
-pub async fn read_records(
+/// The ownership records of the jobs `ids` in `dir`, in that order, those last written more than `within` ago left out, and
+/// whether every one of them could be read. One that is not there is no record.
+pub(super) async fn read_records(
     lane: impl LaneToken,
     cancel: &CancellationToken,
     dir: &Path,
+    ids: Vec<String>,
     within: Option<std::time::Duration>,
-) -> Vec<(String, serde_json::Map<String, serde_json::Value>)> {
-    scan_records(lane, cancel, dir, within).await.0
-}
-
-/// [`read_records`], and whether that is every record of `dir`: false when the directory or one of its records could not
-/// be read (a record read but not a JSON object is no record). A directory that is not there holds none.
-pub async fn scan_records(
-    lane: impl LaneToken,
-    cancel: &CancellationToken,
-    dir: &Path,
-    within: Option<std::time::Duration>,
-) -> (Vec<(String, serde_json::Map<String, serde_json::Value>)>, bool) {
-    let dir = dir.to_owned();
-    let Ok(job) = lane.submit(cancel, move |_| {
+) -> (Vec<ReadRecord>, bool) {
+    if ids.is_empty() {
+        return (Vec::new(), true);
+    }
+    let (dir, stop) = (dir.to_owned(), cancel.clone());
+    let reading = lane.submit_wait(cancel, move |_| {
         let since = within.and_then(|within| std::time::SystemTime::now().checked_sub(within));
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) => return (Vec::new(), error.kind() == std::io::ErrorKind::NotFound),
-        };
-        let mut whole = true;
-        let mut names = Vec::new();
-        for entry in entries {
-            match entry {
-                Ok(entry) => names.extend(entry.file_name().into_string().ok()),
-                Err(_) => whole = false,
-            }
-        }
-        names.sort();
         let mut records = Vec::new();
-        for name in names {
-            let Some(id) = name.strip_suffix(OWNER_SUFFIX).filter(|id| job_file_id(id)) else { continue };
-            let path = dir.join(&name);
-            let fresh = since.is_none_or(|since| std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|at| at >= since));
-            if !fresh {
+        let mut whole = true;
+        for id in ids {
+            if stop.is_cancelled() {
+                return (records, false);
+            }
+            let path = dir.join(format!("{id}{OWNER_SUFFIX}"));
+            if since.is_some_and(|since| !std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|at| at >= since)) {
                 continue;
             }
             match std::fs::read(&path) {
                 Ok(bytes) => {
-                    if let Ok(serde_json::Value::Object(record)) = serde_json::from_slice(&bytes) {
-                        records.push((id.to_owned(), record));
-                    }
+                    let record = match serde_json::from_slice(&bytes) {
+                        Ok(serde_json::Value::Object(record)) => Some(record),
+                        _ => None,
+                    };
+                    records.push((id, record));
                 }
-                // Removed since the listing: no record.
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => whole = false,
             }
         }
         (records, whole)
-    }) else {
-        return (Vec::new(), false);
-    };
-    job.await.unwrap_or_default()
+    });
+    match reading.await {
+        Ok(reading) => reading.await.unwrap_or_default(),
+        Err(_) => (Vec::new(), false),
+    }
 }
 
 /// Writes job `id`'s ownership record in `dir` as `record` (`completeShellJobRecord` of a job a runtime that is gone left
@@ -172,7 +200,7 @@ pub async fn write_record(lane: impl LaneToken, cancel: &CancellationToken, dir:
     }
     let path = dir.join(format!("{id}{OWNER_SUFFIX}"));
     let body = serde_json::Value::Object(record).to_string();
-    match lane.submit(cancel, move |_| std::fs::write(&path, body)) {
+    match lane.submit(cancel, move |_| publish_record(&path, body.as_bytes())) {
         Ok(job) => matches!(job.await, Ok(Ok(()))),
         Err(_) => false,
     }
@@ -227,55 +255,136 @@ fn capture_log(path: &Path, size: u64) -> std::io::Result<Option<Vec<u8>>> {
 /// a session resumed days later may still read them.
 pub const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
-/// Removes the logs of the jobs of `dir` that their ownership record shows ended, when the record and both logs were
-/// last modified more than `RETENTION_MS` ago, by the system clock the modification times are written with
-/// (`sweepExpiredShellOutput`). A running job's logs, this process's or another's, are never taken, however long they
-/// have been silent; a file named like a log that has no ownership record (a user's, an older version's) stays, and
-/// is counted in a log line. Returns that count. Best effort: a file that cannot be read or removed stays.
-pub async fn sweep_expired(lane: impl LaneToken, cancel: &CancellationToken, dir: &Path) -> usize {
-    #[cfg(test)]
-    sweep_gate::pass(dir).await;
-    let dir = dir.to_owned();
-    let Ok(handle) = lane.submit(cancel, move |_| {
-        let cutoff = std::time::SystemTime::now() - std::time::Duration::from_millis(RETENTION_MS);
-        let aged = |path: &Path| match std::fs::metadata(path).and_then(|m| m.modified()) {
-            Ok(modified) => modified < cutoff,
-            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-        };
-        let names: Vec<String> = std::fs::read_dir(&dir)?.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
-        let unowned = unowned_logs(&names);
-        for name in &names {
-            let Some(id) = name.strip_suffix(OWNER_SUFFIX) else { continue };
-            let owner = dir.join(name);
-            let logs = log_paths(&dir, id);
-            // The file times first: only a record that is old enough is opened. Read first, every record of the folder was
-            // parsed at each start (8,497 of them, 35 MB here) though nearly all were too recent to remove.
-            if !(aged(&owner) && logs.iter().all(|log| aged(log))) {
-                continue;
-            }
-            let finished = parse_record(&owner).is_some_and(|record| record.get("state").and_then(serde_json::Value::as_str) == Some("finished"));
-            if finished {
-                for log in &logs {
-                    let _ = std::fs::remove_file(log);
-                }
-                let _ = std::fs::remove_file(&owner);
-            }
-        }
-        if unowned > 0 {
-            tracing::info!(dir = %dir.display(), unowned, "shell log sweep left files named like job logs that have no ownership record");
-        }
-        Ok::<usize, std::io::Error>(unowned)
-    }) else {
-        return 0;
-    };
-    handle.await.ok().and_then(Result::ok).unwrap_or(0)
+/// One job's files, as a listing of the folder shows them.
+pub(super) struct ListedJob {
+    pub(super) id: String,
+    /// When its ownership record was last written.
+    pub(super) at: std::time::SystemTime,
+    /// The record and both logs were last modified more than [`RETENTION_MS`] ago, by the system clock the modification
+    /// times are written with.
+    pub(super) aged: bool,
 }
 
-/// How many of a directory's `names` are named like a job's log but have no ownership record beside them, the records
-/// indexed once.
-fn unowned_logs(names: &[String]) -> usize {
-    let owned: std::collections::HashSet<&str> = names.iter().filter_map(|name| name.strip_suffix(OWNER_SUFFIX)).collect();
-    names.iter().filter_map(|name| [STDOUT_SUFFIX, STDERR_SUFFIX].iter().find_map(|suffix| name.strip_suffix(suffix))).filter(|id| !owned.contains(id)).count()
+#[derive(Default)]
+pub(super) struct Listed {
+    pub(super) jobs: Vec<ListedJob>,
+    /// How many files are named like a job's log but have no ownership record beside them (a user's, an older version's).
+    pub(super) unowned: usize,
+    /// The conversations deleted before all of their jobs were known ([`mark_purged`]).
+    pub(super) purged: Vec<String>,
+    /// Whether every entry of the folder could be read.
+    pub(super) whole: bool,
+}
+
+/// The jobs of `dir` by their ownership records. A folder that is not there holds none; `None` when it cannot be read.
+pub(super) async fn list_jobs(lane: impl LaneToken, cancel: &CancellationToken, dir: &Path) -> Option<Listed> {
+    let (dir, stop) = (dir.to_owned(), cancel.clone());
+    let listing = lane.submit_wait(cancel, move |_| {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) => return (error.kind() == std::io::ErrorKind::NotFound).then(|| Listed { whole: true, ..Listed::default() }),
+        };
+        let cutoff = std::time::SystemTime::now() - std::time::Duration::from_millis(RETENTION_MS);
+        let mut found: std::collections::HashMap<String, (Option<std::time::SystemTime>, bool, usize)> = std::collections::HashMap::new();
+        let (mut whole, mut purged) = (true, Vec::new());
+        for entry in entries {
+            if stop.is_cancelled() {
+                return None;
+            }
+            let Ok(entry) = entry else {
+                whole = false;
+                continue;
+            };
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if let Some(owner) = name.strip_suffix(PURGED_SUFFIX) {
+                purged.push(owner.to_owned());
+                continue;
+            }
+            let Some((id, owner)) = name
+                .strip_suffix(OWNER_SUFFIX)
+                .map(|id| (id, true))
+                .or_else(|| [STDOUT_SUFFIX, STDERR_SUFFIX].iter().find_map(|suffix| name.strip_suffix(suffix)).map(|id| (id, false)))
+            else {
+                continue;
+            };
+            let at = match entry.metadata().and_then(|meta| meta.modified()) {
+                Ok(at) => at,
+                // Removed since the listing.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => std::time::SystemTime::now(),
+            };
+            let job = found.entry(id.to_owned()).or_insert((None, true, 0));
+            job.1 &= at < cutoff;
+            if owner {
+                job.0 = Some(at);
+            } else {
+                job.2 += 1;
+            }
+        }
+        let mut listed = Listed { whole, purged, ..Listed::default() };
+        for (id, (owner, aged, logs)) in found {
+            match owner {
+                Some(at) => listed.jobs.push(ListedJob { id, at, aged }),
+                None => listed.unowned += logs,
+            }
+        }
+        Some(listed)
+    });
+    listing.await.ok()?.await.ok()?
+}
+
+/// Notes in the folder that the conversation `owner` was deleted, for the pass that comes to its jobs, one of the next start too.
+pub(super) async fn mark_purged(lane: impl LaneToken, dir: &Path, owner: &str) {
+    // What is no plain file name is no conversation's id.
+    if owner.is_empty() || !owner.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) {
+        return;
+    }
+    let path = dir.join(format!("{owner}{PURGED_SUFFIX}"));
+    if let Ok(marking) = lane.submit_wait(&CancellationToken::new(), move |_| std::fs::write(path, "")).await {
+        let _ = marking.await;
+    }
+}
+
+/// Removes the notes [`mark_purged`] left of `owners`: a pass has seen every job of theirs.
+pub(super) async fn unmark_purged(lane: impl LaneToken, dir: &Path, owners: Vec<String>) {
+    if owners.is_empty() {
+        return;
+    }
+    let (dir, never) = (dir.to_owned(), CancellationToken::new());
+    let removal = lane.submit_wait(&never, move |_| {
+        for owner in owners {
+            let _ = std::fs::remove_file(dir.join(format!("{owner}{PURGED_SUFFIX}")));
+        }
+    });
+    if let Ok(removal) = removal.await {
+        let _ = removal.await;
+    }
+}
+
+/// Removes the logs and the ownership records of the jobs `ids`, each record last: a removal cut short leaves the job to the
+/// next. Best effort: a file that cannot be removed stays; whether none did.
+pub(super) async fn remove_jobs(lane: impl LaneToken, dir: &Path, ids: Vec<String>) -> bool {
+    if ids.is_empty() {
+        return true;
+    }
+    let (dir, never) = (dir.to_owned(), CancellationToken::new());
+    let removal = lane.submit_wait(&never, move |_| {
+        let mut all = true;
+        for id in ids {
+            all &= remove_files(&log_paths(&dir, &id), &dir.join(format!("{id}{OWNER_SUFFIX}")));
+        }
+        all
+    });
+    match removal.await {
+        Ok(removal) => removal.await.unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+/// Removes `logs`, then the ownership record `owner`, which stays while a log does; whether all are gone.
+fn remove_files(logs: &[PathBuf; 2], owner: &Path) -> bool {
+    let gone = |path: &Path| std::fs::remove_file(path).map_or_else(|error| error.kind() == std::io::ErrorKind::NotFound, |()| true);
+    logs.iter().all(|log| gone(log)) && gone(&unpublished(owner)) && gone(owner)
 }
 
 #[cfg(test)]
@@ -311,26 +420,6 @@ mod tests {
     }
 }
 
-/// Holds the log sweep of one directory until released, so a test can show the command does not wait for it.
-#[cfg(test)]
-pub(crate) mod sweep_gate {
-    use std::path::Path;
-    use std::path::PathBuf;
-    use std::sync::Arc;
-    use std::sync::Mutex;
-
-    use tokio::sync::Notify;
-
-    static HELD: Mutex<Option<(PathBuf, Arc<Notify>)>> = Mutex::new(None);
-
-    pub(super) async fn pass(dir: &Path) {
-        let gate = HELD.lock().unwrap().as_ref().filter(|(held, _)| held == dir).map(|(_, gate)| Arc::clone(gate));
-        if let Some(gate) = gate {
-            gate.notified().await;
-        }
-    }
-}
-
 use super::invocation::SkillRuntime;
 use super::invocation::skill_launcher_dir;
 use super::invocation::skill_launcher_files;
@@ -345,6 +434,9 @@ fn create_logs(shared: &Shared) {
     let logs = &shared.logs;
     #[cfg(test)]
     write_gate::pass(&logs[0]);
+    if shared.purged.load(Ordering::Acquire) {
+        return;
+    }
     if let Some(dir) = logs[0].parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -352,10 +444,18 @@ fn create_logs(shared: &Shared) {
     // job's end records the job as ended: nothing would mark a record written as running after the end's mark.
     if let Some(owner) = owner_path(&logs[0]) {
         let _record = lock(&shared.record);
-        let _ = std::fs::write(owner, record_body(shared));
+        let _ = write_body(shared, &owner);
     }
     for log in logs {
         let _ = std::fs::File::create(log);
+    }
+}
+
+/// Removes the logs and the ownership record of a purged job.
+fn remove_own(shared: &Shared) {
+    let _record = lock(&shared.record);
+    if let Some(owner) = owner_path(&shared.logs[0]) {
+        remove_files(&shared.logs, &owner);
     }
 }
 
@@ -408,6 +508,13 @@ struct Shared {
     stop: CancellationToken,
     /// The job has ended ([`LogWriter::mark_finished`]).
     ended: AtomicBool,
+    /// [`LogWriter::owe_end`].
+    untold: AtomicBool,
+    /// The job's conversation is deleted ([`LogWriter::purge`]).
+    purged: AtomicBool,
+    /// [`Keeping::tells_running`].
+    tells_running: bool,
+    index: Option<Arc<LogIndex>>,
     /// Held across each write of the ownership record, so its writers (the first drain's creation, the end's mark and
     /// [`LogWriter::describe`]) never interleave.
     record: Mutex<()>,
@@ -431,9 +538,41 @@ struct WriterState {
     gaps: [Option<u64>; 2],
     /// Given up: nothing more is written.
     abandoned: bool,
+    /// No file yet: the output waits here, up to [`HELD_CAP`], for whether anything will name the logs.
+    held: bool,
+    /// Nothing will: what is held and what still comes is dropped.
+    discarded: bool,
+    /// Held no more, and the logs' creation is on its way ([`LogWriter::describe`]).
+    opening: bool,
 }
 
+/// How a job's writer keeps its output.
+#[derive(Default)]
+pub(super) struct Keeping {
+    /// In memory while nothing names the logs ([`LogWriter::keep`], [`LogWriter::discard`]): most commands end within their
+    /// call, whose result has all of their output.
+    pub(super) held: bool,
+    /// Of a held one, whether its record says on disk that the command runs, for a command that outlives a killed runtime.
+    pub(super) tells_running: bool,
+    pub(super) index: Option<Arc<LogIndex>>,
+}
+
+/// The output a job holds before it goes to its logs, no more than what memory keeps of one stream: a stream whose start
+/// memory dropped is always read back from its log.
+const HELD_CAP: usize = 128 * 1024;
+
 impl WriterState {
+    fn queue(&mut self, stream: usize, bytes: Vec<u8>) {
+        self.bytes += bytes.len();
+        self.offered[stream] += bytes.len() as u64;
+        self.queued.push((stream, bytes));
+    }
+
+    /// What is queued is not written. The batch a drain writes now stays counted until it is written.
+    fn drop_queued(&mut self) {
+        self.bytes -= std::mem::take(&mut self.queued).iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
+    }
+
     /// Nothing more will be written: each log that lacks output given to it records its gap at
     /// the bytes it holds.
     fn note_gaps(&mut self) {
@@ -476,13 +615,22 @@ impl Drop for DrainExit {
 }
 
 impl LogWriter {
+    #[cfg(test)]
     pub fn new(lane: PtyIo, stdout: &Path, stderr: &Path) -> Self {
+        Self::with(lane, stdout, stderr, Keeping::default())
+    }
+
+    pub(super) fn with(lane: PtyIo, stdout: &Path, stderr: &Path, Keeping { held, tells_running, index }: Keeping) -> Self {
         let shared = Shared {
             logs: [stdout.to_owned(), stderr.to_owned()],
-            state: Mutex::new(WriterState::default()),
+            state: Mutex::new(WriterState { held, ..WriterState::default() }),
             progress: Notify::new(),
             stop: CancellationToken::new(),
             ended: AtomicBool::new(false),
+            untold: AtomicBool::new(false),
+            purged: AtomicBool::new(false),
+            tells_running,
+            index,
             record: Mutex::new(()),
             fields: Mutex::new(serde_json::Map::new()),
         };
@@ -493,34 +641,45 @@ impl LogWriter {
     /// unwritten bytes; after [`LOG_STALL`] without a batch written the writer is given up and
     /// the bytes are recorded as missing. Cancel-safe: dropped while it waits, it has queued
     /// nothing.
-    pub async fn push(&self, stream: usize, bytes: Vec<u8>) {
+    pub async fn push(&self, stream: usize, mut bytes: Vec<u8>) {
         loop {
             let written = self.shared.progress.notified();
             tokio::pin!(written);
             written.as_mut().enable();
-            {
+            let (queued, start) = {
                 let mut state = lock(&self.shared.state);
+                if state.discarded {
+                    return;
+                }
+                if state.held && state.bytes + bytes.len() <= HELD_CAP {
+                    state.queue(stream, bytes);
+                    return;
+                }
+                // Held no more: the drain creates the logs.
+                state.held = false;
+                state.opening = false;
                 if state.stopped[stream] {
                     state.offered[stream] += bytes.len() as u64;
                     let at = state.written[stream];
                     state.gaps[stream].get_or_insert(at);
                     return;
                 }
-                if state.bytes == 0 || state.bytes + bytes.len() <= LOG_PENDING_CAP {
-                    state.bytes += bytes.len();
-                    state.offered[stream] += bytes.len() as u64;
-                    state.queued.push((stream, bytes));
-                    if std::mem::replace(&mut state.draining, true) {
-                        return;
-                    }
-                    break;
+                let room = state.bytes == 0 || state.bytes + bytes.len() <= LOG_PENDING_CAP;
+                if room {
+                    state.queue(stream, std::mem::take(&mut bytes));
                 }
+                (room, !std::mem::replace(&mut state.draining, true))
+            };
+            if start {
+                self.start_drain().await;
+            }
+            if queued {
+                return;
             }
             if mixdog_rt::time::timeout(LOG_STALL, written).await.is_err() {
                 self.abandon();
             }
         }
-        self.start_drain().await;
     }
 
     /// Gives the writer up: nothing more is written, a drain waiting for a thread leaves the
@@ -531,8 +690,7 @@ impl LogWriter {
             let mut state = lock(&self.shared.state);
             state.abandoned = true;
             state.stopped = [true, true];
-            let dropped: usize = state.queued.drain(..).map(|(_, bytes)| bytes.len()).sum();
-            state.bytes -= dropped;
+            state.drop_queued();
             state.note_gaps();
         }
         self.shared.stop.cancel();
@@ -548,8 +706,21 @@ impl LogWriter {
     /// Creates the logs, on the first drain. The job calls it once it is subscribed to the
     /// process's output, so output that comes meanwhile is queued, not lost.
     pub async fn open(&self) {
-        if std::mem::replace(&mut lock(&self.shared.state).draining, true) {
+        if self.holds() {
+            if self.shared.tells_running
+                && let Some(owner) = owner_path(&self.shared.logs[0])
+            {
+                let shared = self.shared.clone();
+                let _ = self.lane.submit(&CancellationToken::new(), move |_| rewrite_record(&shared, &owner));
+            }
             return;
+        }
+        {
+            let mut state = lock(&self.shared.state);
+            state.opening = false;
+            if std::mem::replace(&mut state.draining, true) {
+                return;
+            }
         }
         self.start_drain().await;
     }
@@ -568,6 +739,10 @@ impl LogWriter {
     /// Waits until everything queued is written (or its log stopped), for at most `deadline`;
     /// a writer not done by then is given up. The outcome names whether the logs are whole.
     pub async fn close(&self, deadline: std::time::Duration) -> LogsClosed {
+        let opening = lock(&self.shared.state).opening;
+        if opening {
+            self.open().await;
+        }
         let done = async {
             loop {
                 let written = self.shared.progress.notified();
@@ -596,12 +771,45 @@ impl LogWriter {
     }
 
     /// Adds `fields` to the job's ownership record (`publishShellJobRecord` of a promoted job): the record is written again
-    /// with them on the logs' lane, not waited for; one the logs' creation has not written yet is written with them.
+    /// with them on the logs' lane, not waited for; one the logs' creation has not written yet is written with them. Held
+    /// output goes to its logs from here on.
     pub fn describe(&self, fields: serde_json::Map<String, serde_json::Value>) {
         lock(&self.shared.fields).extend(fields);
+        let held = {
+            let mut state = lock(&self.shared.state);
+            state.opening |= state.held;
+            std::mem::replace(&mut state.held, false)
+        };
+        if held {
+            let writer = self.clone();
+            drop(mixdog_rt::spawn("shell-log-keep", mixdog_rt::TaskClass::Work, async move { writer.open().await }));
+            return;
+        }
+        self.rewrite();
+    }
+
+    fn rewrite(&self) {
         let Some(owner) = owner_path(&self.shared.logs[0]) else { return };
         let shared = self.shared.clone();
         let _ = self.lane.submit(&CancellationToken::new(), move |_| rewrite_record(&shared, &owner));
+    }
+
+    /// Creates the logs now, after their ownership record with `fields` in it, and waits until they are there.
+    pub(super) async fn create(&self, fields: serde_json::Map<String, serde_json::Value>) {
+        lock(&self.shared.fields).extend(fields);
+        self.open().await;
+        self.close(LOG_STALL).await;
+    }
+
+    /// The job's owner is about to be told its end: until [`Self::end_told`] the record says the job runs, whatever end is put in
+    /// it, so that the next start tells an owner this process did not come to.
+    pub(super) fn owe_end(&self) {
+        self.shared.untold.store(true, Ordering::Release);
+    }
+
+    pub(super) fn end_told(&self) {
+        self.shared.untold.store(false, Ordering::Release);
+        self.rewrite();
     }
 
     /// Records in the logs' ownership record that the job has ended, with `end` (how it ended, `completeShellJobRecord`):
@@ -613,11 +821,52 @@ impl LogWriter {
         let Some(owner) = owner_path(&self.shared.logs[0]) else { return };
         lock(&self.shared.fields).extend(end);
         self.shared.ended.store(true, Ordering::Release);
+        if self.holds() && !self.shared.tells_running {
+            return;
+        }
         let shared = self.shared.clone();
         let Ok(marked) = self.lane.submit(&CancellationToken::new(), move |_| rewrite_record(&shared, &owner)) else {
             return;
         };
         let _ = mixdog_rt::time::timeout(deadline, marked).await;
+    }
+
+    fn holds(&self) -> bool {
+        lock(&self.shared.state).held
+    }
+
+    /// A result names the logs: what is held goes to them, waited for at most `deadline`.
+    pub async fn keep(&self, deadline: std::time::Duration) {
+        if std::mem::replace(&mut lock(&self.shared.state).held, false) {
+            self.open().await;
+            self.close(deadline).await;
+        }
+    }
+
+    /// No result names the logs: what is held, and what may still come, is for nobody.
+    pub fn discard(&self) {
+        let mut state = lock(&self.shared.state);
+        if state.held {
+            state.discarded = true;
+            state.drop_queued();
+        }
+    }
+
+    /// The job's conversation is deleted: nothing of the job is written from here on. Its files are the caller's to remove.
+    pub(super) async fn purge(&self) {
+        {
+            let mut state = lock(&self.shared.state);
+            // Under the state's lock: a drain ends either before it or sees it.
+            self.shared.purged.store(true, Ordering::Release);
+            state.discarded = true;
+            state.drop_queued();
+        }
+        self.close(LOG_STALL).await;
+        let shared = self.shared.clone();
+        // A record being written now is written before the caller removes it.
+        if let Ok(settled) = self.lane.submit(&CancellationToken::new(), move |_| drop(lock(&shared.record))) {
+            let _ = mixdog_rt::time::timeout(LOG_STALL, settled).await;
+        }
     }
 
     /// Bytes queued or being written.
@@ -642,16 +891,22 @@ impl LogWriter {
 }
 
 /// Writes the queued chunks in batches, each log's run of a batch in one append, until nothing is
-/// queued.
+/// queued. The files of a job purged meanwhile go before the drain ends: its caller may have waited no longer.
 fn drain(shared: &Shared, exit: DrainExit) {
     if !lock(&shared.state).created {
         create_logs(shared);
         lock(&shared.state).created = true;
     }
+    let mut removed = false;
     loop {
         let (batch, stopped) = {
             let mut state = lock(&shared.state);
             if state.queued.is_empty() {
+                if shared.purged.load(Ordering::Acquire) && !std::mem::replace(&mut removed, true) {
+                    drop(state);
+                    remove_own(shared);
+                    continue;
+                }
                 exit.done(&mut state);
                 drop(state);
                 shared.progress.notify_waiters();

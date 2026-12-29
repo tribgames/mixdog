@@ -90,7 +90,7 @@ impl mixdog_core_run::run_host::guards::RunningWork for EndsWhileAsked {
         }
         false
     }
-    fn running(&self, _: &str, _: &str, _: bool) -> Vec<mixdog_agent::agent_tool::flow::seams::RunningTask> {
+    fn running(&self, _: &str, _: &str) -> Vec<mixdog_agent::agent_tool::flow::seams::RunningTask> {
         Vec::new()
     }
 }

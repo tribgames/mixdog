@@ -297,11 +297,21 @@ impl SessionPrompt {
 }
 
 /// `scratchEnvironmentLine(sessionId)`.
-pub fn scratch_environment_line(session_id: &str, sources: &dyn PromptSources) -> String {
+pub fn scratch_environment_line(session_id: &str, owner_is_agent: bool, sources: &dyn PromptSources) -> String {
     sources.scratch_dir(session_id).filter(|dir| !dir.is_empty()).map_or_else(String::new, |dir| {
         let var = mixdog_tools::exec::SCRATCH_VAR;
-        format!("- Scratch: {dir} — kept with this session, {var} in shell commands; put what is to be kept or reported there, as their TEMP, TMP and TMPDIR are thrown away.")
+        let stays = scratch_stays(owner_is_agent);
+        format!("- Scratch: {dir} — {var} in shell commands; only for files you report or show to the user. {stays} Copies, builds and other working files go to TEMP, which is cleaned up.")
     })
+}
+
+/// How long files stay in a Scratch folder, for the agent whose it is or the conversation above it.
+pub(crate) const fn scratch_stays(owner_is_agent: bool) -> &'static str {
+    if owner_is_agent {
+        "What stays there for 7 days after you finish is what an answer names by its path."
+    } else {
+        "What stays for 7 days in a finished agent's Scratch is what an answer names by its path."
+    }
 }
 
 /// Compact notice telling an isolated worker (or sub-agent confined to the same copy) its copy root,
@@ -332,11 +342,18 @@ fn shell_environment_context(
         Some(cwd) => sources.cwd_entries(cwd),
         None => calls.cwd.and(cwd_startup_entries).unwrap_or_default().to_owned(),
     };
-    [cwd_line, format!("- Shell: {shell}; use its syntax."), scratch_environment_line(session_id, sources), sources.shell_tools_line(), git, entries]
-        .into_iter()
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+    [
+        cwd_line,
+        format!("- Shell: {shell}; use its syntax."),
+        scratch_environment_line(session_id, owner_is_agent, sources),
+        sources.shell_tools_line(),
+        git,
+        entries,
+    ]
+    .into_iter()
+    .filter(|line| !line.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 /// What `buildWorkspacePromptContext` reads of a session being re-rooted.

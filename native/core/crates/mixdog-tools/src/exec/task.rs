@@ -162,7 +162,8 @@ fn unavailable(text: String) -> ToolOutcome {
 
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 async fn list(runtime: &ExecRuntime, tables: &[Arc<dyn AgentTasks>], leads: Option<&dyn AgentLeads>, ctx: &ToolContext) -> ToolOutcome {
-    let jobs = runtime.list(&ctx.thread_id);
+    let mut jobs = runtime.list(&ctx.thread_id);
+    jobs.extend(runtime.adopted(&ctx.thread_id));
     let agent_rows: Vec<(&str, AgentTaskRow)> =
         tables.iter().flat_map(|tasks| tasks.list(&ctx.thread_id).into_iter().map(|row| (tasks.surface(), row))).collect();
     let led = led_commands(runtime, leads, &ctx.thread_id).await;
@@ -175,9 +176,15 @@ async fn list(runtime: &ExecRuntime, tables: &[Arc<dyn AgentTasks>], leads: Opti
         .filter_map(|j| j.silence_note(runtime.now_ms()).map(|note| format!("- {} {note}", j.id)))
         .collect();
     // What is told of a command stands in its row's label: every reader of these rows knows no other place for it.
+    let provenance = runtime.provenance();
     for (job, left) in jobs.iter().zip(left.by_ref()) {
         let left = left.map(|left| format!("left running: {left}; task cancel ends them"));
-        let label = [Some(job.label()).filter(|label| !label.is_empty()), left].into_iter().flatten().collect::<Vec<_>>().join(" — ");
+        let awaited = commands_run(job) && provenance.as_ref().and_then(|provenance| provenance.get(&job.id)).is_some_and(|work| work.awaited);
+        let label = [Some(job.label()).filter(|label| !label.is_empty()), awaited.then(|| "awaited".to_owned()), left, job.out_of_reach().map(str::to_owned)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" — ");
         let label = if label.is_empty() { String::new() } else { format!(" label={label}") };
         let error = job.failure_error().map_or(String::new(), |e| format!(" error={e}"));
         out.push(format!("- {} shell/shell {}{label}{error}", job.id, job.shown_status().as_str()));
@@ -199,17 +206,20 @@ async fn list(runtime: &ExecRuntime, tables: &[Arc<dyn AgentTasks>], leads: Opti
     if !quiet.is_empty() {
         out.push(format!("[output silence]\n{}", quiet.join("\n")));
     }
-    // `listTasks`: the jobs of this thread the runtime does not hold, as their kept records say.
-    let recovered: Vec<String> = runtime
-        .kept_jobs(&ctx.thread_id, &ctx.cancel)
-        .await
+    // `listTasks`: the jobs of this thread the runtime does not hold, as their kept records say. Tasks it knows wait for none.
+    let (kept, all) = runtime.kept_jobs(&ctx.thread_id, out.len() == 1, &ctx.cancel).await;
+    let mut recovered: Vec<String> = kept
         .iter()
+        .filter(|kept| !jobs.iter().any(|job| job.id == kept.id))
         .map(|kept| {
             let status = kept.end().map_or("state-unavailable", |end| end.status.as_str());
             let label = runtime.title(&ctx.thread_id, kept.description().as_deref(), &kept.command());
             format!("- {} shell {status} recovered=true label={label}", kept.id)
         })
         .collect();
+    if !all {
+        recovered.push("(the commands of an earlier run are still being looked up; list again to see them all)".to_owned());
+    }
     if !recovered.is_empty() {
         out.push(format!("[recovered shell tasks]\n{}", recovered.join("\n")));
     }
@@ -222,6 +232,11 @@ async fn list(runtime: &ExecRuntime, tables: &[Arc<dyn AgentTasks>], leads: Opti
         ));
     }
     seen(TASK_LIST, "", out.join("\n"))
+}
+
+/// Whether the command of `job` itself still runs or waits to start.
+fn commands_run(job: &Job) -> bool {
+    job.is_running() && !job.survivors
 }
 
 /// The background commands of the agents `lead` leads, each with its agent's name.
@@ -262,14 +277,25 @@ impl Named {
     }
 }
 
+fn ambiguous<'a>(id: &str, tasks: impl Iterator<Item = &'a Named>) -> String {
+    let ids: Vec<String> = tasks.map(Named::whole_id).collect();
+    format!("Error: \"{id}\" names more than one task: {}. Nothing was done; use one of these ids.", ids.join(", "))
+}
+
+/// The refusal of a read or a cancel of a running command another runtime started.
+#[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
+fn out_of_reach(id: &str, cancelling: bool) -> ToolOutcome {
+    let what = if cancelling { "process control" } else { "state" };
+    unavailable(format!("Error: task {what} is unavailable after restart: {id}"))
+}
+
 /// `executeTaskTool` for a task this runtime does not hold (task-tool.mjs:411-444): the record the runtime that ran it kept
 /// answers for it. Nothing can control a process after a restart, so a read shows what is kept. `id`: what the caller named it by.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 async fn kept_task(runtime: &ExecRuntime, ctx: &ToolContext, (id, kept): (&str, KeptJob), cancelling: bool, tail: bool) -> ToolOutcome {
     match (kept.end(), cancelling) {
         (Some(end), true) => unavailable(format!("Error: task already {}: {id}", end.status.as_str())),
-        (None, true) => unavailable(format!("Error: task process control is unavailable after restart: {id}")),
-        (None, false) => unavailable(format!("Error: task state is unavailable after restart: {id}")),
+        (None, _) => out_of_reach(id, cancelling),
         (Some(end), false) => {
             let job = runtime.recovered_job(&kept, end, &ctx.cancel).await;
             read_task(runtime, ctx, Arc::new(job), tail, false).await
@@ -306,7 +332,10 @@ async fn read_task(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>, tail
     } else {
         pending
     }
-    .unwrap_or_else(|| job.read_output(ReadOptions { tail, terminal: !running, ..ReadOptions::default() }));
+    .unwrap_or_else(|| {
+        let call = (!peek).then(|| ctx.call_id.to_string());
+        job.read_output(ReadOptions { tail, terminal: !running, call, ..ReadOptions::default() })
+    });
     let silence = if running && !job.survivors { job.silence_note(runtime.now_ms()) } else { None };
     let rendered = job.render_with(false, Some(&body), silence.as_deref(), left.as_deref());
     if !running && !peek {
@@ -556,8 +585,11 @@ fn guard_task_args(args: JsonValue) -> Result<JsonValue, String> {
     let Some(raw_action) = a.get("action") else {
         return Err("Error: task requires explicit \"action\"".to_owned());
     };
-    if !matches!(action.as_str(), "list" | "read" | "cancel") {
-        return Err(format!("Error: task arg \"action\" must be one of list|read|cancel (got {})", serde_json::to_string(raw_action).unwrap_or_default()));
+    if !matches!(action.as_str(), "list" | "read" | "cancel" | "await" | "unawait") {
+        return Err(format!(
+            "Error: task arg \"action\" must be one of list|read|cancel|await|unawait (got {})",
+            serde_json::to_string(raw_action).unwrap_or_default()
+        ));
     }
     if let Some(key) = a.keys().find(|k| !matches!(k.as_str(), "action" | "task_id" | "output")) {
         return Err(format!("Error: task arg \"{key}\" is unsupported; use only action, task_id, and output"));
@@ -610,19 +642,21 @@ impl TaskTool {
             return invalid("action", WAIT_REMOVED.to_owned());
         }
         // The guard trims for its check only: a padded action is refused here for every id, before the task is looked up.
-        if !matches!(action.as_str(), "read" | "cancel") {
+        if !matches!(action.as_str(), "read" | "cancel" | "await" | "unawait") {
             let got = serde_json::to_string(&args["action"]).unwrap_or_default();
-            return invalid("action", format!("Error: task action must be one of list|read|cancel (got {got})"));
+            return invalid("action", format!("Error: task action must be one of list|read|cancel|await|unawait (got {got})"));
+        }
+        if matches!(action.as_str(), "await" | "unawait") {
+            return self.mark(ctx, id, action == "await").await;
         }
         let tail = args.get("output").and_then(JsonValue::as_str) == Some("tail");
         let mut named = self.named(ctx, id).await;
-        named.extend(self.of_led_agents(ctx, id).await);
         let Some(task) = named.pop() else { return not_found(id) };
         if !named.is_empty() {
-            let ids: Vec<String> = named.iter().chain([&task]).map(Named::whole_id).collect();
-            return invalid("task_id", format!("Error: \"{id}\" names more than one task: {}. Nothing was done; use one of these ids.", ids.join(", ")));
+            return invalid("task_id", ambiguous(id, named.iter().chain([&task])));
         }
         match task {
+            Named::Shell(job) if job.out_of_reach().is_some() => out_of_reach(id, action == "cancel"),
             Named::Shell(job) if action == "cancel" => cancel(&self.runtime, ctx, job, id).await,
             Named::Shell(job) => {
                 let led = job.owner != ctx.thread_id;
@@ -631,6 +665,53 @@ impl TaskTool {
             Named::Row(tasks, own, view) => agent_task(&self.runtime, tasks.as_ref(), ctx, (&own, id), view, &action, tail),
             Named::Kept(kept) => kept_task(&self.runtime, ctx, (id, kept), action == "cancel", tail).await,
         }
+    }
+
+    /// Marks the commands `ids` names as ones whose results the caller waits for, or takes the marks back. One that ended meanwhile
+    /// is told as always (a mark holds until that notice is delivered), and an agent's task or a tool call is waited for anyway:
+    /// neither is an error.
+    #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
+    async fn mark(&self, ctx: &ToolContext, ids: &str, awaited: bool) -> ToolOutcome {
+        let (mut commands, mut ended, mut always, mut refusals) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for id in ids.split(|c: char| c == ',' || c.is_whitespace()).filter(|id| !id.is_empty()) {
+            let mut named = self.named(ctx, id).await;
+            let Some(task) = named.pop() else {
+                refusals.push(format!("Error: task not found: {id}"));
+                continue;
+            };
+            if !named.is_empty() {
+                refusals.push(ambiguous(id, named.iter().chain([&task])));
+                continue;
+            }
+            match task {
+                Named::Row(_, _, view) if view.status == "running" => always.push(id),
+                Named::Row(..) => ended.push(id),
+                Named::Shell(job) => commands.push((id, job.id.clone(), Some(job))),
+                Named::Kept(kept) if kept.end().is_some() => ended.push(id),
+                Named::Kept(kept) => commands.push((id, kept.id, None)),
+            }
+        }
+        if commands.is_empty() && ended.is_empty() && always.is_empty() {
+            return invalid("task_id", refusals.join("\n"));
+        }
+        let provenance = self.runtime.provenance();
+        if let Some(provenance) = &provenance {
+            let jobs: Vec<String> = commands.iter().map(|(_, job, _)| job.clone()).collect();
+            provenance.set_awaited(&jobs, awaited).await;
+        }
+        let mut marked = Vec::new();
+        for (id, task_id, job) in &commands {
+            // Read after the mark, so none that ended before it is told of as awaited.
+            let runs = match job {
+                Some(job) => commands_run(job),
+                None => !provenance.as_ref().and_then(|provenance| provenance.get(task_id)).is_some_and(|work| work.state.is_terminal()),
+            };
+            if runs { marked.push(*id) } else { ended.push(*id) }
+        }
+        let told = if awaited { "awaited" } else { "no longer awaited" };
+        let lines = [(told, marked), ("already ended, its notice comes as always", ended), ("an agent or tool call, awaited without a mark", always)];
+        let told = lines.into_iter().filter(|(_, ids)| !ids.is_empty()).map(|(told, ids)| format!("{told}: {}", ids.join(", ")));
+        Ok(ToolOutput { parts: vec![ToolPart::Text(told.chain(refusals).collect::<Vec<_>>().join("\n"))], ..ToolOutput::default() })
     }
 
     /// The shell commands `given` names of the agents the caller leads.
@@ -645,7 +726,8 @@ impl TaskTool {
         named
     }
 
-    /// Every task of the caller's conversation that `given` names: by its own id, its short one, or an agent's tag.
+    /// Every task the caller may name that `given` names: of its own conversation by its own id, its short one, or an agent's tag,
+    /// and the commands of the agents it leads. One this process knows never waits for the look through the kept logs.
     async fn named(&self, ctx: &ToolContext, given: &str) -> Vec<Named> {
         let owner = &ctx.thread_id;
         let mut named: Vec<Named> = self.runtime.list(owner).into_iter().filter(|job| names_task(&job.id, given)).map(Named::Shell).collect();
@@ -655,7 +737,10 @@ impl TaskTool {
             ids.extend(short.chain(tasks.tagged(owner, given).filter(|id| id != given)));
             named.extend(ids.into_iter().filter_map(|id| Some(Named::Row(tasks.clone(), id.clone(), tasks.view(owner, &id)?))));
         }
-        named.extend(self.runtime.kept_named(owner, given, &ctx.cancel).await.into_iter().map(Named::Kept));
+        let led = self.of_led_agents(ctx, given).await;
+        let unknown = named.is_empty() && led.is_empty();
+        named.extend(self.runtime.kept_named(owner, given, unknown, &ctx.cancel).await.into_iter().map(Named::Kept));
+        named.extend(led);
         named
     }
 }

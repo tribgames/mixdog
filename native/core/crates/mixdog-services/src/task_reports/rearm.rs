@@ -331,7 +331,7 @@ impl Rearm {
             return None;
         }
         // A rewind may have taken the turn's rows while a shell it started runs on.
-        if rewound && self.host.shells_held(session) {
+        if rewound && !self.host.shell_holds(session).is_empty() {
             return None;
         }
         Some(("cancelled".into(), LOST_TEXT.into()))
@@ -367,8 +367,14 @@ impl FollowHost for HostView {
     async fn pending_work(&self, session_id: &str, task_ids: Option<&HashSet<String>>) -> bool {
         self.0.pending_work(session_id, task_ids).await
     }
-    fn shells_held(&self, session_id: &str) -> bool {
-        self.0.shells_held(session_id)
+    fn shell_holds(&self, session_id: &str) -> HashSet<String> {
+        self.0.shell_holds(session_id)
+    }
+    fn running_tasks(&self) -> Vec<String> {
+        self.0.running_tasks()
+    }
+    fn launched_by(&self, task_id: &str) -> Option<Option<String>> {
+        self.0.launched_by(task_id)
     }
     fn timer(&self) -> Arc<dyn RetryTimer> {
         self.0.timer()

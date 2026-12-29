@@ -673,6 +673,8 @@ struct RunSlot {
     input_item: mixdog_core_api::ids::ItemId,
     /// An automatic Goal turn (`promptSource === 'goal-continuation'`).
     automatic: bool,
+    /// Only check-ins on commands that still run started it.
+    check_in: bool,
     /// A completion wake. Node wakes only the session it has current, so a wake of any other
     /// thread has no Node counterpart holding the ask lock (see [`Actor::ask_lock_held`]).
     wake: bool,
@@ -2237,6 +2239,8 @@ pub(crate) struct SessionActor {
     goal_suppressed: String,
     /// A continuation decision is on its way.
     goal_scheduled: bool,
+    /// The Goal's last decision found work it waits for: the end of that work decides it again, so it keeps the thread loaded.
+    goal_waiting: bool,
     /// A person's Retry revived the Goal with no retry turn of its own: the continuation it decides next is theirs.
     goal_retried_by_user: bool,
     /// The Goal the lane last saw and the deadline warning it last delivered.
@@ -2307,7 +2311,8 @@ pub(crate) struct SessionActor {
     unload_stopped: Option<oneshot::Sender<()>>,
     /// What an archive preparation of this thread must not cross, as the last step left it ([`super::archive_trees::RetentionMark`]).
     retention_seen: Option<super::archive_trees::RetentionFacts>,
-    /// A continuation was asked for while that check ran; it is decided once the check is back.
+    /// A continuation was asked for while that check or a decision ran: it is decided once the check is back, or again when the
+    /// decision found work to wait for.
     goal_deferred: bool,
     /// The last Goal runtime call: each waits for the one before.
     goal_tail: Option<tokio::task::JoinHandle<()>>,
@@ -2707,6 +2712,7 @@ impl SessionActor {
             closed_acks: Vec::new(),
             goal_suppressed: String::new(),
             goal_scheduled: false,
+            goal_waiting: false,
             goal_retried_by_user: false,
             settling: false,
             settling_wake: false,
@@ -3123,6 +3129,7 @@ impl SessionActor {
         self.receipts_due();
         if rows_leave {
             self.calls_left(class);
+            self.deps.wakes.forget_given(&self.id);
         }
         entry
     }
@@ -5103,6 +5110,7 @@ impl SessionActor {
                     }
                     self.loop_check = true;
                 }
+                self.goal_work_released();
             }
             Inbox::CompletionsHeld(held) => self.receipts_listed(held),
             Inbox::SensitiveCarried => {
@@ -5298,15 +5306,11 @@ impl SessionActor {
         // (!open) return handled`): the close cancels the session's shells, and their completions must not enqueue
         // model work for it. Nor does the owner in a core that stops, which ends its agents and shells: its queue is the next
         // start's.
-        if origin.is_none()
-            && (self.deleting
-                || self.tombstoned
-                || self.core_stops()
-                || self.cell.closed.load(SeqCst)
-                || self.acked.header.get("closed") == Some(&Value::Bool(true)))
-        {
+        let closed = self.acked.header.get("closed") == Some(&Value::Bool(true));
+        if origin.is_none() && (self.deleting || self.tombstoned || self.core_stops() || self.cell.closed.load(SeqCst) || closed) {
             if let Some(durable) = durable {
-                let _ = durable.send(Err(RunError::NotApplied));
+                // Only the stored tombstone is for good: another close can be undone, and the session opened again.
+                let _ = durable.send(Err(if closed { RunError::Closed } else { RunError::NotApplied }));
             }
             return;
         }
@@ -5317,7 +5321,7 @@ impl SessionActor {
         };
         let Some((qid, mut entry)) = built else {
             if let Some(durable) = durable {
-                let _ = durable.send(Err(RunError::NotApplied));
+                let _ = durable.send(Err(RunError::Closed));
             }
             return;
         };
@@ -5334,6 +5338,11 @@ impl SessionActor {
             && let Some(execution) = entry.get_mut("execution").and_then(Value::as_object_mut)
         {
             execution.insert("card".into(), card);
+        }
+        if origin.is_none()
+            && let Some(whole) = self.deps.wakes.take_whole(&self.id, mixdog_js::js_trim(&task_id))
+        {
+            completions::keep_whole(&mut entry, whole);
         }
         // Queued by the listener that showed it (`execution-delivery.mjs` `suppressDisplay`).
         if let Some(card) = listened {
@@ -5358,7 +5367,7 @@ impl SessionActor {
             || (origin.is_none() && self.completion_suppressed_by_provenance((!task_id.is_empty()).then_some(task_id.as_str()), Some(&qid)))
         {
             if let Some(durable) = durable {
-                let _ = durable.send(Err(RunError::NotApplied));
+                let _ = durable.send(Err(RunError::Closed));
             }
             return;
         }

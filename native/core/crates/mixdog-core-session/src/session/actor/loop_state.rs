@@ -1,12 +1,21 @@
+use mixdog_core_api::work_provenance::Holding;
+use mixdog_core_api::work_provenance::WorkKind;
 use mixdog_core_api::work_provenance::WorkProvenance;
 
 use super::*;
 
 impl SessionActor {
+    /// The work with a live lease that holds this session's loop.
+    pub(super) fn loop_work(&self) -> Vec<Holding> {
+        let leased = self.provenance().map(|provenance| provenance.holding(self.id.as_str())).unwrap_or_default();
+        let all = super::super::turn_loop::waits_for_commands(&self.projected.header);
+        leased.into_iter().filter(|held| all || held.holds_loops()).collect()
+    }
+
     /// What holds the open loop while no turn runs ([`super::super::turn_loop`]): the work of this session's that holds it, and the
     /// queue entries that run with no new decision.
     pub(super) fn loop_holds(&self) -> super::super::turn_loop::Holds {
-        let work = self.provenance().map(|provenance| provenance.holding(self.id.as_str())).unwrap_or_default();
+        let work = self.loop_work();
         let wake = std::cell::OnceCell::new();
         let owed = self.projected.queue.iter().filter(|q| self.drains_unasked(q, &wake)).map(|q| q.qid.clone()).collect();
         let queued = self.queue_holds.values().flatten().map(|hold| hold.task_id().to_owned()).collect();
@@ -60,9 +69,9 @@ impl SessionActor {
     }
 
     /// What an earlier runtime left holding this thread's loop goes on holding it only when the loop the header kept waited on
-    /// it (a send it queued on a worker, a shell job): no later loop of this thread is that work's. As a worker, the sends
-    /// queued on it before the restart are its queue's to hold while their entries run unasked; one its queue no longer holds was
-    /// taken or dropped before that runtime died.
+    /// it (a send it queued on a worker): no later loop of this thread is that work's. A command's lease is the restart
+    /// reconcile's, not this thread's to drop. As a worker, the sends queued on it before the restart are its queue's to hold while
+    /// their entries run unasked; one its queue no longer holds was taken or dropped before that runtime died.
     ///
     /// Known limits, accepted as the loop is a display fact a restart may close early: a queued send whose record names no
     /// queue id (`enqueue_turn` returned none) is let go of here, and a descendant's report queued before the restart held
@@ -76,8 +85,8 @@ impl SessionActor {
         }
         let Some(provenance) = self.provenance() else { return };
         let kept: std::collections::HashSet<String> = self.turn_loop.as_ref().map(|open| open.work.iter().cloned().collect()).unwrap_or_default();
-        let stale: std::collections::HashSet<String> =
-            provenance.holding(self.id.as_str()).into_iter().map(|held| held.work.task_id).filter(|task| !kept.contains(task)).collect();
+        let earlier = provenance.holding(self.id.as_str()).into_iter().map(|held| held.work).filter(|work| work.kind != WorkKind::ShellJob);
+        let stale: std::collections::HashSet<String> = earlier.map(|work| work.task_id).filter(|task| !kept.contains(task)).collect();
         drop(provenance.adopt(&|record| stale.contains(&record.task_id)));
         let me = self.id.as_str().to_owned();
         let queued = provenance.adopt(&|record| record.operation.as_deref() == Some("queued-send") && record.worker_session_id.as_deref() == Some(&me));
@@ -230,16 +239,24 @@ impl SessionActor {
         let holds = self.loop_holds();
         let held = holds.work_ids();
         let provenance = self.provenance();
-        let open = self.turn_loop.as_mut()?;
+        let commands = super::super::turn_loop::waits_for_commands(&self.projected.header);
         // Work it waited on when it was last written that holds it no more let go meanwhile, whether or not this thread was told
-        // (a reload, a release while it loaded).
-        let released: Vec<i64> = open
+        // (a reload, a release while it loaded). A header of a version whose loops every command held may name one nobody waits
+        // for: its end dates no loop.
+        let released: Vec<i64> = self
+            .turn_loop
+            .as_ref()?
             .work
             .iter()
             .filter(|task| !held.contains(task))
-            .filter_map(|task| provenance.as_ref()?.released_at(task))
+            .filter_map(|task| {
+                let provenance = provenance.as_ref()?;
+                provenance.get(task).filter(|work| commands || work.may_hold_loops())?;
+                provenance.released_at(task)
+            })
             .map(|at| i64::try_from(at).unwrap_or(i64::MAX))
             .collect();
+        let open = self.turn_loop.as_mut()?;
         for at in released {
             open.ended(at);
         }

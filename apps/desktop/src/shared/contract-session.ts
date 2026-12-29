@@ -301,6 +301,8 @@ export interface DesktopShellJobsState {
 
 export interface DesktopShellJobRow extends Readonly<Record<string, unknown>> {
   taskId: string;
+  /** The session whose command it is, in `hostShellJobs`; an older core names none. */
+  threadId?: string;
   command: string;
   /** What the core names the command by on its row (`row_label`). */
   label?: string;

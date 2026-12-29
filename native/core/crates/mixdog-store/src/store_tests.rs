@@ -276,6 +276,53 @@ async fn the_turns_of_a_session_are_read_in_portions() {
     assert_eq!(tokens().maintenance_io.submit(&CancellationToken::new(), read).unwrap().await.unwrap(), ["b1", "b3"]);
 }
 
+/// What the model wrote is read from any record on, a portion after another, an amended message as it was and as it became.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_model_wrote_is_read_in_portions() {
+    let env = Env::new();
+    let item = |iid: &str, turn: Option<&str>, role: &str| {
+        let mut item =
+            json!({"k":"item","iid":iid,"role":role,"form":"message","model":true,"visible":true,"refs":[],"body":{"inline":{"content":iid,"role":role}}});
+        item.as_object_mut().unwrap().extend(turn.map(|turn| ("turn".to_owned(), json!(turn))));
+        rec(item)
+    };
+    let amend = rec(json!({"k":"amend","iid":"b1","refs":[],"body":{"inline":{"content":"b1!","role":"assistant"}}}));
+    let rows = vec![
+        item("a", Some("t1"), "user"),
+        item("a1", Some("t1"), "assistant"),
+        item("n1", None, "assistant"),
+        item("b", Some("t2"), "user"),
+        item("b1", Some("t2"), "assistant"),
+        item("c1", Some("t3"), "assistant"),
+        amend,
+    ];
+    let w = env.create("s1", None).await;
+    let (_w, _) = env.commit(w, rows).await;
+    let store = env.store.clone();
+    let read = move |lane: &InLane<mixdog_rt::MaintenanceIo>| {
+        let mut log = store.log_on_lane(lane, "s1");
+        let dated = |turn: &str| turn.starts_with('t');
+        assert_eq!(log.turn_by("t0", dated).unwrap(), 0);
+        let second = log.turn_by("t2x", dated).unwrap();
+        assert!(second > log.turn_by("t1", dated).unwrap());
+        assert_eq!(log.turn_by("t2x", |turn| turn != "t3").unwrap(), 0, "a name that tells no time");
+        let mut told = |from: u64, most: usize| {
+            let (_, found) = log.written(from, most).unwrap().unwrap();
+            let next = found.last().map_or(from, |at| at.ordinal() + 1);
+            (found.into_iter().map(|at| log.read(at)["content"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), next)
+        };
+        let (first, next) = told(0, 2);
+        assert_eq!(first, ["a1", "n1"]);
+        assert_eq!(told(next, 9).0, ["b1", "c1", "b1!"]);
+        assert_eq!(told(second, 1).0, ["b1"]);
+        assert!(store.log_on_lane(lane, "nope").written(0, 1).unwrap().is_none());
+        assert_eq!(store.log_on_lane(lane, "s2").turn_by("t9", dated).unwrap(), 0, "the clock went back between two turns");
+    };
+    let back = env.create("s2", None).await;
+    let _back = env.commit(back, vec![item("x", Some("t5"), "user"), item("y", Some("t4"), "user")]).await;
+    tokens().maintenance_io.submit(&CancellationToken::new(), read).unwrap().await.unwrap();
+}
+
 /// How long a turn was at work is told where its end leaves out what it waited on the person, across the files of a log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn how_long_a_turn_was_at_work_is_told_without_its_waits_alone() {

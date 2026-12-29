@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::error::GoalResult;
 use super::js::{Goal, clean, count, number, put, put_num, string, truthy};
 use super::mutations::goal_finished;
-use super::runtime::{Admission, GoalRuntime, Tx};
+use super::runtime::{Admission, CountedTurn, GoalRuntime, Tx};
 use super::state::{assert_session_id, checkpoint_active_clock, clear_turn_failures, resume_goal_state, start_active_clock, stop_active_clock};
 use super::text::continuation_prompt;
 
@@ -74,13 +74,18 @@ fn automatic_without_activity(detail: &Value, goal: Option<&Goal>) -> bool {
 }
 
 /// What the session tells the continuation decision: `awaiting_work` is whether the session waits
-/// on a running agent or an awaited background shell job (it wakes the session when it ends);
-/// `todo` is the session's open step list as text.
+/// on a running agent or a background shell command its model awaits (it wakes the session when it
+/// ends); `commands` names the background commands that run, a line each; `todo` is the session's
+/// open step list as text.
 #[derive(Default, Clone)]
 pub struct ContinuationInput {
     pub awaiting_work: bool,
+    pub commands: Vec<String>,
     pub todo: String,
 }
+
+/// The reason of a [`Continuation`] that waits for the session's running work.
+pub const AWAITING_WORK: &str = "awaiting-work";
 
 /// The answer of `continuation`: whether an idle session should start a Goal turn.
 #[derive(Clone, PartialEq, Debug)]
@@ -106,6 +111,7 @@ impl Continuation {
 
 impl Tx<'_> {
     fn start_turn(&mut self) -> GoalResult<Option<Goal>> {
+        self.slot.mem().turn_counted = None;
         let goal = self.read_record()?;
         let Some(mut goal) = goal.filter(|g| !truthy(g.get("archivedAt"))) else {
             let mut mem = self.slot.mem();
@@ -128,23 +134,36 @@ impl Tx<'_> {
         put_num(&mut goal, "turnCount", turns);
         start_active_clock(&mut goal, at);
         put_num(&mut goal, "updatedAt", at);
-        self.slot.mem().idle_review = None;
-        self.commit(Some(goal), None)
+        let objective_revision = number(&goal, "objectiveRevision");
+        let idle_review = self.slot.mem().idle_review.take();
+        let started = self.commit(Some(goal), None)?;
+        self.slot.mem().turn_counted = Some(CountedTurn { idle_review, objective_revision });
+        Ok(started)
     }
 
     fn settle_turn(&mut self, detail: &Value) -> GoalResult<Option<Goal>> {
-        let expected = {
+        let (expected, counted) = {
             let mut mem = self.slot.mem();
             let expected = mem.turn_goal_id.take().unwrap_or_default();
             mem.turn_started_at = None;
             mem.turn_objective_revision = None;
-            expected
+            (expected, mem.turn_counted.take())
         };
         let goal = self.read_record()?;
         let Some(mut goal) = goal.filter(|g| !truthy(g.get("archivedAt")) && (expected.is_empty() || string(g, "id") == expected)) else {
             return Ok(self.visible_snapshot());
         };
         let at = self.now();
+        // A check-in that ended quietly was no turn of the Goal: one that waited for the user waits on, unless the turn changed it.
+        if detail.get("quietCheckIn") == Some(&json!(true)) {
+            let Some(counted) = counted else { return Ok(self.visible_snapshot()) };
+            if string(&goal, "status") == "active" && number(&goal, "objectiveRevision") == counted.objective_revision {
+                let turns = (count(&goal, "turnCount") - 1.0).max(0.0);
+                put_num(&mut goal, "turnCount", turns);
+                self.slot.mem().idle_review = counted.idle_review;
+                return self.commit(Some(goal), None);
+            }
+        }
         if detail.get("preserveGoalState") == Some(&json!(true)) {
             if string(&goal, "status") == "active" {
                 checkpoint_active_clock(&mut goal, at);
@@ -217,7 +236,7 @@ impl GoalRuntime {
         let slot = self.inner.slot(&id);
         let stop = |reason: &str, goal: Option<Goal>| Continuation { run: false, reason: reason.into(), goal, prompt: None };
         if input.awaiting_work {
-            return Ok(stop("awaiting-work", goal));
+            return Ok(stop(AWAITING_WORK, goal));
         }
         let goal_id = string(active, "id");
         let mut mem = slot.mem();
@@ -229,7 +248,7 @@ impl GoalRuntime {
         }
         let include_rules = mem.continuation_tier.as_deref() != Some(goal_id.as_str());
         mem.continuation_tier = Some(goal_id);
-        let prompt = continuation_prompt(active, include_rules, &input.todo);
+        let prompt = continuation_prompt(active, include_rules, &input.todo, &input.commands);
         drop(mem);
         Ok(Continuation { run: true, reason: "idle".into(), goal, prompt: Some(prompt) })
     }

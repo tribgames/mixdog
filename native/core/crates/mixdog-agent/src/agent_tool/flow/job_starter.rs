@@ -207,6 +207,7 @@ impl JobStarter {
             owns_worker_session: input.context.owns_worker_session,
             promoted: false,
             has_survivors: false,
+            awaited: false,
             host_pid: std::process::id(),
             runtime_id: prov.runtime_id().to_owned(),
             state: mixdog_core_api::work_provenance::WorkState::Admitted,

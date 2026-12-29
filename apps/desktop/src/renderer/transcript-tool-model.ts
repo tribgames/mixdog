@@ -77,7 +77,7 @@ import {
   localizeToolHeaderFailure,
   toolActivityBackgroundFailureHint,
   toolActivityBackgroundTask,
-  toolActivityCancelReceipt,
+  toolActivityTaskReceipt,
   toolActivityCleanOutput,
   toolActivityIsCompleted,
   toolActivityOutputText,
@@ -604,8 +604,8 @@ function presentationRawOutput(
     restoredNotice && String(args.status ?? '').toLowerCase() === 'check-in'
       ? execCheckInElapsed(String(item.rawResult ?? ''), rawOutputText)
       : null;
-  const cancelReceipt = normalizedName === 'task' ? toolActivityCancelReceipt(rawOutputText) : null;
-  return { rawOutput, rawOutputText, backgroundTask, restoredNotice, checkIn, cancelReceipt };
+  const taskReceipt = normalizedName === 'task' ? toolActivityTaskReceipt(rawOutputText) : null;
+  return { rawOutput, rawOutputText, backgroundTask, restoredNotice, checkIn, taskReceipt };
 }
 
 /** A silent shell's check-in (mixdog-tools `check_in_notification`): its envelope's summary names the silence; its
@@ -658,10 +658,10 @@ function presentationOutputBody(input: {
   backgroundTask: PresentationBackgroundTask;
   restoredNotice: boolean;
   checkIn: string | null;
-  cancelReceipt: string | null;
+  taskReceipt: string | null;
 }): { outputText: string; outputNote: string } {
-  const { normalizedName, backgroundTask, restoredNotice, checkIn, cancelReceipt } = input;
-  if (cancelReceipt !== null) return { outputText: cancelReceipt, outputNote: '' };
+  const { normalizedName, backgroundTask, restoredNotice, checkIn, taskReceipt } = input;
+  if (taskReceipt !== null) return { outputText: taskReceipt, outputNote: '' };
   if (checkIn !== null) {
     return checkIn
       ? {
@@ -1097,7 +1097,7 @@ export function desktopToolActivityItemPresentation(
   const item = shellExitHeadTaken(wired) ? { ...wired, result: wired.rawResult } : wired;
   const call = presentationCall(wireItem, item, nowMs);
   const { name, originalName, normalizedName, model, facts } = call;
-  const { rawOutput, rawOutputText, backgroundTask, restoredNotice, checkIn, cancelReceipt } = presentationRawOutput(
+  const { rawOutput, rawOutputText, backgroundTask, restoredNotice, checkIn, taskReceipt } = presentationRawOutput(
     item,
     model.displayedResultBodyText,
     normalizedName,
@@ -1149,7 +1149,7 @@ export function desktopToolActivityItemPresentation(
     backgroundTask,
     restoredNotice,
     checkIn,
-    cancelReceipt,
+    taskReceipt,
   });
   const metaOnRow = completion && Boolean(command);
   // The row says so itself, without the id.
@@ -1258,7 +1258,7 @@ export function desktopToolActivityItemPresentation(
     : fileHeaderSubject(subject, subjectIsTarget ? targetPath : '');
   const headerSubject = importedCount ? `×${importedCount}` : rowSubject(normalizedName, headerTarget);
   // The row of a completion and of a cancel says how it ended; a line of the text it says it with is no second outcome.
-  const saidOnRow = cancelReceipt !== null || (metaOnRow && tone === 'neutral');
+  const saidOnRow = taskReceipt !== null || (metaOnRow && tone === 'neutral');
   let resultLabel = saidOnRow || reportText !== null ? '' : outcome.resultLabel;
   if (missingTask) resultLabel = t('Not found');
   // "task already completed: <id>": the row names no task by its id.

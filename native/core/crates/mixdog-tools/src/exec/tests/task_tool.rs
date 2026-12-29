@@ -89,7 +89,7 @@ async fn task_lists_reads_and_cancels_agent_tasks() {
 
     // Node's handler lowercases the action without trimming: a padded one is refused for an agent task too.
     let padded = body(task.call(&c, serde_json::json!({"action": " READ ", "task_id": "task_agent_1"})).await);
-    assert_eq!(padded, "Error: task action must be one of list|read|cancel (got \" READ \")");
+    assert_eq!(padded, "Error: task action must be one of list|read|cancel|await|unawait (got \" READ \")");
     let read = body(task.call(&c, serde_json::json!({"action": "READ", "task_id": "\u{feff}task_agent_1 "})).await);
     assert_eq!(read, "background task\ntask_id: task_agent_1\nstatus: running");
     assert!(agents.acknowledged.lock().unwrap().is_empty(), "a running task is not acknowledged");
@@ -164,6 +164,64 @@ async fn task_cancel_refuses_protected_agent_task_without_cancelling_it() {
     assert_eq!(*protected.status.lock().unwrap(), "running");
 }
 
+/// One call marks several running commands as awaited and another takes a mark back; one that just ended, an agent's task and an
+/// unknown id beside them stop nothing. A session shows as waiting for a marked command alone, and so does its lead; every one
+/// keeps it. One that ended with its notice still on its way is told of as ended and waited for until it is delivered.
+#[tokio::test]
+async fn await_marks_running_commands_and_unawait_takes_the_mark_back() {
+    use mixdog_core_api::work_provenance::WorkProvenance;
+
+    let rig = rig();
+    let provenance = mixdog_store::work_provenance::WorkProvenanceStore::in_memory();
+    rig.runtime.set_provenance(provenance.clone());
+    let task = TaskTool::new(rig.runtime.clone()).with_agent_tasks(FakeAgentTasks::running());
+    let c = ctx(&rig, "t1");
+    let agent = serde_json::json!({"taskId": "a1", "kind": "agent_task", "originThread": "lead", "state": "running", "admittedAtMs": 0});
+    drop(provenance.admit(serde_json::from_value(agent).unwrap()).await.unwrap());
+    provenance.bind_live_turn(c.thread_id.as_str(), c.turn_id.as_str(), "a1");
+    let lead_waits = || rig.runtime.has_active(&ThreadId::from("lead"), true);
+    let start = serde_json::json!({"command": "sleep 100", "background": true});
+    rig.shell.call(&ctx(&rig, "ended"), start.clone()).await.unwrap();
+    let ended = rig.runtime.get(&c.thread_id, "task-ended").unwrap();
+    {
+        let mut senders = rig.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.get_mut(&ended.handle).unwrap();
+        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+    }
+    ended.settled().await;
+    let short = told_id(rig.shell.call(&ctx(&rig, "same"), start.clone()).await.unwrap());
+    rig.shell.call(&ctx(&rig, "b"), start).await.unwrap();
+    let awaited = || ["task-same", "task-b", "task-ended"].map(|id| provenance.get(id).unwrap().awaited);
+    let waiting = || rig.runtime.has_active(&c.thread_id, true);
+    assert!(!waiting() && rig.runtime.has_active(&c.thread_id, false), "a command nobody waits for only keeps its session");
+
+    let call = |action: &str, ids: &str| serde_json::json!({"action": action, "task_id": ids});
+    let told = body(task.call(&c, call("await", &format!("{short}, task-b task-ended task_agent_1 task-nope"))).await);
+    assert_eq!(
+        told,
+        format!(
+            "awaited: {short}, task-b\nalready ended, its notice comes as always: task-ended\nan agent or tool call, awaited without a mark: task_agent_1\nError: task not found: task-nope"
+        )
+    );
+    assert_eq!(awaited(), [true, true, false]);
+    assert!(waiting() && lead_waits());
+    let listed = body(task.call(&c, serde_json::json!({"action": "list"})).await);
+    assert!(listed.contains("- task-b shell/shell running label=sleep 100 — awaited\n"), "{listed}");
+
+    assert_eq!(body(task.call(&c, call("unawait", "task-b")).await), "no longer awaited: task-b");
+    assert_eq!(awaited(), [true, false, false]);
+    assert!(waiting(), "the other command is still awaited");
+    body(task.call(&c, call("unawait", "task-same")).await);
+    assert!(!waiting() && !lead_waits() && rig.runtime.has_active(&c.thread_id, false));
+    assert_eq!(body(task.call(&c, call("await", "task-nope")).await), "Error: task not found: task-nope");
+
+    let notice = provenance.hold("task-ended");
+    assert_eq!(body(task.call(&c, call("await", "task-ended")).await), "already ended, its notice comes as always: task-ended");
+    assert!(waiting());
+    drop(notice);
+    assert!(!waiting());
+}
+
 /// What the task tool answers for an empty list, a call with no or a wrong action, a missing id and an id of no task.
 #[tokio::test]
 async fn the_task_tool_answers_a_bad_call_with_the_rule_it_broke() {
@@ -177,7 +235,7 @@ async fn the_task_tool_answers_a_bad_call_with_the_rule_it_broke() {
             serde_json::json!({"action": "read", "task_id": "sess_abc"}),
             "Error: \"sess_abc\" is an agent/session id, not a background task_id. Agent tasks deliver completion notifications; use agent list/read only for manual recovery.",
         ),
-        (serde_json::json!({"action": "poke", "task_id": "x"}), "Error: task action must be one of list|read|cancel (got \"poke\")"),
+        (serde_json::json!({"action": "poke", "task_id": "x"}), "Error: task action must be one of list|read|cancel|await|unawait (got \"poke\")"),
         (serde_json::json!({"action": "read", "task_id": "task-missing"}), "Error: task not found: task-missing"),
         (
             serde_json::json!({"action": "wait", "task_id": "task-missing"}),

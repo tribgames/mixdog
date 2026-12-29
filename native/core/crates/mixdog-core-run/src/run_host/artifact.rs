@@ -2,7 +2,6 @@
 //! content-addressed and verified, exactly as the earlier runtime laid it out (the model sees
 //! the path, so it is part of the contract).
 
-use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -12,8 +11,7 @@ use mixdog_agent::offload::ArtifactStore;
 use mixdog_core_api::domain::tool::ToolIo;
 use mixdog_rt::{CancellationToken, DurabilityIo, InLane, LaneToken};
 use mixdog_statefile::Last;
-use mixdog_store::fsio::Access;
-use mixdog_store::fsio::publish_file_with;
+use mixdog_store::tool_results;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -41,47 +39,23 @@ fn display(path: &Path) -> String {
 
 use mixdog_js::hex_encode as hex;
 
-/// What a crash leaves of a file whose data never reached disk: only NUL and whitespace.
-fn holds_no_data(bytes: &[u8]) -> bool {
-    bytes.iter().all(|b| matches!(b, 0 | b' ' | b'\t' | b'\n' | b'\r'))
-}
-
-enum State {
-    Absent,
-    Intact,
-    /// A file a crash left without data: replaced whole.
-    Damaged,
-    /// Anything else (other bytes, a link, a directory, unreadable): evidence, never touched.
-    Foreign,
-}
-
 /// Only a sidecar at least this old can be pruned (`OFFLOAD_PRUNE_MIN_AGE_MS`).
 const PRUNE_MIN_AGE_MS: u64 = 10 * 60 * 1000;
 
-/// Held while a sidecar is checked for reuse and while a prune deletes: a reused sidecar is
-/// touched first, so a prune either sees it young or deletes it before the reuse finds it absent
-/// and writes it again. A turn's tool result is never lost to a prune running beside it.
-static SIDECARS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn sidecars() -> std::sync::MutexGuard<'static, ()> {
-    SIDECARS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// The `\b[a-f0-9]{64}\.txt\b` names in `text`, in order.
+/// The `\b(agent_)?[a-f0-9]{64}\.[A-Za-z0-9]{1,8}\b` names in `text`, in order.
 fn sidecar_names(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
     let mut names = Vec::new();
     let mut i = 0;
-    while i + 68 <= bytes.len() {
-        let found = (i == 0 || !word(bytes[i - 1]))
-            && bytes[i..i + 64].iter().all(|b| hex(*b))
-            && &bytes[i + 64..i + 68] == b".txt"
-            && bytes.get(i + 68).is_none_or(|b| !word(*b));
-        if found {
-            names.push(text[i..i + 68].to_owned());
-            i += 68;
+    while i + 66 <= bytes.len() {
+        let start = if bytes[..i].ends_with(tool_results::AGENTS.as_bytes()) { i - tool_results::AGENTS.len() } else { i };
+        let named = (start == 0 || !word(bytes[start - 1])) && bytes[i..i + 64].iter().all(|b| hex(*b)) && bytes[i + 64] == b'.';
+        let end = if named { i + 65 + bytes[i + 65..].iter().take_while(|b| word(**b)).count() } else { i };
+        if named && tool_results::is_result(&text[start..end]) {
+            names.push(text[start..end].to_owned());
+            i = end;
         } else {
             i += 1;
         }
@@ -92,7 +66,7 @@ fn sidecar_names(text: &str) -> Vec<String> {
 #[allow(clippy::disallowed_methods, reason = "takes the durability lane's proof: it runs inside a lane job body")]
 fn listed_sidecars(_lane: &InLane<DurabilityIo>, dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    entries.flatten().filter(|entry| entry.file_name().to_string_lossy().ends_with(".txt")).map(|entry| entry.path()).collect()
+    entries.flatten().filter(|entry| tool_results::is_result(&entry.file_name().to_string_lossy())).map(|entry| entry.path()).collect()
 }
 
 /// Every archive a prune has read, in order (tests count them).
@@ -103,6 +77,12 @@ static ARCHIVE_READS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec
 #[allow(clippy::disallowed_methods, reason = "test setup writes and reads fixture files")]
 mod tests {
     use super::*;
+
+    impl ToolResultArtifacts {
+        async fn prune(&self, candidates: Vec<PathBuf>, transcripts: String, copies: impl Future<Output = Option<String>> + Send, now_ms: u64) {
+            self.prune_guarded(candidates, transcripts, copies, unguarded(), now_ms).await;
+        }
+    }
 
     fn io() -> ToolIo {
         let tokens = mixdog_rt::testing::tokens();
@@ -148,19 +128,25 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let name = |c: char| format!("{}.txt", c.to_string().repeat(64));
         let (shown, chained, gone, young) = (name('a'), name('b'), name('c'), name('d'));
-        std::fs::write(dir.join(&shown), format!("see {chained}")).unwrap();
+        let (named_media, unnamed_media) = (format!("{}.mp3", "e".repeat(64)), format!("{}.zip", "f".repeat(64)));
+        let [agents, unnamed_agents] = [&named_media, &unnamed_media].map(|name| tool_results::agents_name(name));
+        std::fs::write(dir.join(&agents), [0xff]).unwrap();
+        std::fs::write(dir.join(&unnamed_agents), [0xff]).unwrap();
+        std::fs::write(dir.join(&shown), format!("see {chained}, {named_media}, sess_p/{agents}")).unwrap();
+        std::fs::write(dir.join(&named_media), [0xff]).unwrap();
+        std::fs::write(dir.join(&unnamed_media), [0xff]).unwrap();
         std::fs::write(dir.join(&chained), "end").unwrap();
         std::fs::write(dir.join(&gone), "old").unwrap();
         std::fs::write(dir.join(&young), "new").unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(11 * 60);
-        for file in [&shown, &chained, &gone] {
+        for file in [&shown, &chained, &gone, &named_media, &unnamed_media, &agents, &unnamed_agents] {
             std::fs::File::options().write(true).open(dir.join(file)).unwrap().set_modified(old).unwrap();
         }
         let haystack = serde_json::json!([{"content": format!("[tool output offloaded: {}]", display(&dir.join(&shown)))}]).to_string();
         let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
         store.prune(store.prune_candidates().await, haystack, std::future::ready(Some(String::new())), now_ms).await;
-        let left: Vec<bool> = [&shown, &chained, &gone, &young].iter().map(|file| dir.join(file).exists()).collect();
-        assert_eq!(left, [true, true, false, true]);
+        let files = [&shown, &chained, &gone, &young, &named_media, &unnamed_media, &agents, &unnamed_agents];
+        assert_eq!(files.map(|file| dir.join(file).exists()), [true, true, false, true, true, false, true, false]);
     }
     /// A prune with nothing to delete (every old sidecar named, the unnamed one young) lists the folder and reads no
     /// archive; once the unnamed one is old, the archive the transcript names is read and the unnamed one goes.
@@ -256,43 +242,6 @@ pub struct ToolResultArtifacts {
     dir: PathBuf,
     session_ok: bool,
 }
-#[allow(clippy::disallowed_methods, reason = "takes the durability lane's proof: it runs inside a lane job body")]
-fn existing_state(lane: &InLane<DurabilityIo>, path: &Path, sha256: &str, bytes: u64) -> State {
-    let info = match std::fs::symlink_metadata(path) {
-        Ok(info) => info,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return State::Absent,
-        Err(_) => return State::Foreign,
-    };
-    if !info.is_file() {
-        return State::Foreign;
-    }
-    if info.len() != bytes {
-        return if info.len() == 0 { State::Damaged } else { State::Foreign };
-    }
-    let Ok(mut file) = mixdog_fsio::File::open(lane, path) else {
-        return State::Foreign;
-    };
-    let mut hash = Sha256::new();
-    let mut blank = true;
-    let mut buf = [0u8; 16 * 1024];
-    loop {
-        let n = match io::Read::read(&mut file, &mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return State::Foreign,
-        };
-        hash.update(&buf[..n]);
-        blank &= holds_no_data(&buf[..n]);
-    }
-    if hex(&hash.finalize()) == sha256 {
-        State::Intact
-    } else if blank {
-        State::Damaged
-    } else {
-        State::Foreign
-    }
-}
 impl ToolResultArtifacts {
     /// `data_dir` is the data root; `session_id` names the session whose results are stored.
     pub fn new(io: ToolIo, data_dir: &Path, session_id: &str) -> Self {
@@ -309,13 +258,6 @@ impl ToolResultArtifacts {
 fn age_ms(modified: std::time::SystemTime, now_ms: u64) -> Option<u64> {
     let modified_ms = modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
     Some(now_ms.saturating_sub(modified_ms))
-}
-/// A reused sidecar is young again: its mtime is now.
-#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "takes the durability lane's proof: it runs inside a lane job body")]
-fn touch(_lane: &InLane<DurabilityIo>, path: &Path) {
-    if let Ok(file) = std::fs::File::options().write(true).open(path) {
-        let _ = file.set_modified(std::time::SystemTime::now());
-    }
 }
 impl ToolResultArtifacts {
     /// `pruneOffloadSession`'s listing: the session's sidecars, by name only (one directory listing: a
@@ -351,12 +293,7 @@ impl ToolResultArtifacts {
     /// path or file name nor reach through the archives they name, and old at `now_ms`. `copies` is
     /// awaited only once an old sidecar `transcripts` does not keep remains, and its `None` (a copy
     /// that cannot be read) deletes nothing. Best-effort: an unreadable archive deletes nothing (a
-    /// later prune, the next open's, finds it again).
-    pub async fn prune(&self, candidates: Vec<PathBuf>, transcripts: String, copies: impl std::future::Future<Output = Option<String>> + Send, now_ms: u64) {
-        self.prune_guarded(candidates, transcripts, copies, unguarded(), now_ms).await;
-    }
-
-    /// [`Self::prune`], each delete run by `guard`.
+    /// later prune, the next open's, finds it again). Each delete is run by `guard`.
     pub async fn prune_guarded(
         &self,
         candidates: Vec<PathBuf>,
@@ -391,24 +328,22 @@ impl ToolResultArtifacts {
 fn old(path: &Path, now_ms: u64) -> bool {
     std::fs::metadata(path).ok().and_then(|info| info.modified().ok()).and_then(|modified| age_ms(modified, now_ms)).is_some_and(|age| age >= PRUNE_MIN_AGE_MS)
 }
-/// Of `candidates` (this session's own sidecars only), the ones `transcripts` neither names by path or file name
-/// nor names among its sidecar names, and old at `now_ms`, with every sidecar name it names: what only the
-/// archive walk can still keep. Reads no archive; a sidecar's age only once nothing names it.
+/// Of `candidates` (this session's own sidecars only), the ones whose file name `transcripts` does not hold, and old at
+/// `now_ms`, with every sidecar name it names: what only the archive walk can still keep. Reads no archive; a sidecar's age
+/// only once nothing names it.
 #[allow(clippy::disallowed_methods, reason = "takes the durability lane's proof: it runs inside a lane job body")]
 fn unkept(_lane: &InLane<DurabilityIo>, dir: &Path, candidates: Vec<PathBuf>, transcripts: &str, now_ms: u64) -> (Vec<(String, PathBuf)>, Vec<String>) {
     let candidates =
         candidates.into_iter().filter(|path| path.parent() == Some(dir)).filter_map(|path| Some((path.file_name()?.to_string_lossy().into_owned(), path)));
     let fold = |text: &str| if cfg!(windows) { text.to_lowercase() } else { text.to_owned() };
     let haystack = fold(transcripts);
-    let mut unreferenced: Vec<(String, PathBuf)> =
-        candidates.filter(|(name, path)| ![display(path), name.clone()].iter().any(|needle| haystack.contains(&fold(needle)))).collect();
+    let mut unreferenced: Vec<(String, PathBuf)> = candidates.filter(|(name, _)| !haystack.contains(&fold(name))).collect();
     let mut reachable: Vec<String> = Vec::new();
     for name in sidecar_names(&haystack) {
         if !reachable.contains(&name) {
             reachable.push(name);
         }
     }
-    unreferenced.retain(|(name, _)| !reachable.contains(name));
     // Only an old sidecar can be deleted: without one, the archives are not walked.
     unreferenced.retain(|(_, path)| old(path, now_ms));
     (unreferenced, reachable)
@@ -416,44 +351,43 @@ fn unkept(_lane: &InLane<DurabilityIo>, dir: &Path, candidates: Vec<PathBuf>, tr
 #[allow(clippy::disallowed_methods, reason = "takes the durability lane's proof: it runs inside a lane job body")]
 fn prune_dir(lane: &InLane<DurabilityIo>, dir: &Path, candidates: Vec<PathBuf>, transcripts: &str, guard: &DeleteGuard, now_ms: u64) {
     let (mut unreferenced, mut reachable) = unkept(lane, dir, candidates, transcripts, now_ms);
-    let mut retain = |reachable: &[String]| {
-        unreferenced.retain(|(name, _)| !reachable.contains(name));
-        !unreferenced.is_empty()
-    };
-    if !retain(&reachable) {
+    if unreferenced.is_empty() {
         return;
     }
     let mut i = 0;
     while i < reachable.len() {
         #[cfg(test)]
         ARCHIVE_READS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(dir.join(&reachable[i]));
-        // An unreadable root must not destroy recovery evidence.
-        let Ok(text) = std::fs::read_to_string(dir.join(&reachable[i])) else { return };
+        // Only a text names others; an unreadable root must not destroy recovery evidence.
+        let text = if reachable[i].ends_with(".txt") { std::fs::read(dir.join(&reachable[i])) } else { Ok(Vec::new()) };
+        let Ok(text) = text else { return };
         let mut grew = false;
-        for name in sidecar_names(&text) {
+        for name in sidecar_names(&String::from_utf8_lossy(&text)) {
             if !reachable.contains(&name) {
                 reachable.push(name);
                 grew = true;
             }
         }
-        if grew && !retain(&reachable) {
-            return;
+        if grew {
+            unreferenced.retain(|(name, _)| !reachable.contains(name));
+            if unreferenced.is_empty() {
+                return;
+            }
         }
         i += 1;
     }
-    let _held = sidecars();
-    for (_, path) in unreferenced {
-        // Reused since it was listed: a turn holds it now.
-        let still_old = old(&path, now_ms);
+    let _held = tool_results::hold();
+    // One reused since it was listed is young: a turn holds it now.
+    for (_, path) in unreferenced.into_iter().filter(|(_, path)| old(path, now_ms)) {
         // `<data>/tool-results/<session>`. The guard answers for who uses the session.
-        let (root, last) = (dir.parent().unwrap_or(dir), Last { unused: true, unchanged: still_old, allowed: true });
+        let (root, last) = (dir.parent().unwrap_or(dir), Last { unused: true, unchanged: true, allowed: true });
         // Best-effort, as Node's `unlink(...).catch(() => {})`: a sidecar that cannot be deleted stays.
         let mut delete = || {
             if mixdog_statefile::last_check(lane, root, &path, last).is_ok() {
                 let _ = std::fs::remove_file(&path);
             }
         };
-        if still_old && !guard(&mut delete) {
+        if !guard(&mut delete) {
             return;
         }
     }
@@ -467,20 +401,7 @@ impl ArtifactStore for ToolResultArtifacts {
         let (path, artifact) = self.describe(content);
         let text = content.to_owned();
         let sha = artifact.sha256.clone();
-        let job = self.io.durability.submit(&CancellationToken::new(), move |lane| {
-            let len = text.len() as u64;
-            let _held = sidecars();
-            match existing_state(lane, &path, &sha, len) {
-                State::Intact => {
-                    touch(lane, &path);
-                    true
-                }
-                State::Foreign => false,
-                State::Damaged | State::Absent => {
-                    publish_file_with(&path, text.as_bytes(), Access::OwnerOnly).is_ok() && matches!(existing_state(lane, &path, &sha, len), State::Intact)
-                }
-            }
-        });
+        let job = self.io.durability.submit(&CancellationToken::new(), move |lane| tool_results::keep(lane, &path, &sha, text.as_bytes()));
         job.ok()?.await.ok()?.then_some(artifact)
     }
 

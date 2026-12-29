@@ -89,6 +89,44 @@ async fn a_restart_neither_repeats_a_read_result_nor_loses_an_undelivered_one() 
     restarted.shutdown().await;
 }
 
+/// The end of a command waits in the queue and leaves out what an earlier result gave. The model gets that too once a compaction
+/// in between may have taken it, or a restart, after which nobody knows.
+#[tokio::test(start_paused = true)]
+async fn a_queued_end_gives_what_the_conversation_may_hold_no_more() {
+    use mixdog_tools::exec::TaskNotifier;
+    for (how, told) in [("held", "LAST"), ("compacted", "GIVEN LAST"), ("restarted", "GIVEN LAST")] {
+        let rig = Rig::new();
+        let ends = crate::session::testing::TestEnds::bound(&rig.wakes);
+        let stage = Arc::new(tokio::sync::Notify::new());
+        let taken: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (gate, seen) = (stage.clone(), taken.clone());
+        rig.set_script(Arc::new(move |run| {
+            let (gate, seen) = (gate.clone(), seen.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                gate.notified().await;
+                if how == "compacted" {
+                    run.port.compacted(compaction_record("sum", 5, 4)).await.expect("the compaction");
+                }
+                let steers = run.port.take_steers(drain(DrainStage::PreSend)).await.expect("take");
+                lock(&seen).extend(steers.into_iter().map(|steer| steer.content.as_str().unwrap_or_default().to_owned()));
+                RunOutcome::Completed(Default::default())
+            })
+        }));
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+        turn(&handle, "build", "op-1").await;
+        directory.finished(&handle.id, "shell", "job-7", "completed", "LAST".into()).await;
+        eventually_on!(&[&handle.cell.stepped], || (rig.wakes.notification_queued(&handle.id, "job-7") == Some(true)).then_some(())).await;
+        if how == "restarted" {
+            drop(ends);
+        }
+        stage.notify_one();
+        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+        assert_eq!(*lock(&taken), [told], "{how}");
+    }
+}
+
 /// A completion queued while the run goes on, then consumed by the run's own read of that task (the `task` tool's row, or the
 /// `agent` tool's): neither the run's next boundaries nor a turn of its own deliver it again.
 #[tokio::test(start_paused = true)]

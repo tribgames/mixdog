@@ -61,6 +61,11 @@ fn facts(_: &InLane<MaintenanceIo>, _: &Path, meta: &std::fs::Metadata) -> Optio
 
 #[cfg(windows)]
 fn facts(lane: &InLane<MaintenanceIo>, path: &Path, _: &std::fs::Metadata) -> Option<(u64, u64, (u64, u64))> {
+    told_of(lane, path)
+}
+
+#[cfg(windows)]
+fn told_of(lane: &InLane<MaintenanceIo>, path: &Path) -> Option<(u64, u64, (u64, u64))> {
     use std::os::windows::io::AsRawHandle;
 
     use windows_sys::Win32::Storage::FileSystem as fs;
@@ -124,15 +129,18 @@ fn told_by(lane: &InLane<MaintenanceIo>, dir: &Path, folders: &mut Vec<PathBuf>,
             let entry = at.cast::<fs::FILE_FULL_DIR_INFO>();
             // SAFETY: the system filled the buffer with entries, each at the offset the one before states and aligned to 8, its
             // name of the stated length behind it.
-            let (next, attributes, allocated, name) = unsafe {
+            let (next, attributes, allocated, length, name) = unsafe {
                 let length = (*entry).FileNameLength as usize / size_of::<u16>();
                 let name = std::slice::from_raw_parts(std::ptr::addr_of!((*entry).FileName).cast::<u16>(), length);
-                ((*entry).NextEntryOffset as usize, (*entry).FileAttributes, (*entry).AllocationSize, name)
+                ((*entry).NextEntryOffset as usize, (*entry).FileAttributes, (*entry).AllocationSize, (*entry).EndOfFile, name)
             };
             if attributes & fs::FILE_ATTRIBUTE_REPARSE_POINT != 0 {
                 // A link leads elsewhere.
             } else if attributes & fs::FILE_ATTRIBUTE_DIRECTORY == 0 {
-                *bytes += u64::try_from(allocated).unwrap_or(0);
+                // Of a packed file ([`mixdog_store::packed`]) the folder knows no size: it says itself.
+                let packed = (allocated == 0 && length > 4096).then(|| dir.join(std::ffi::OsString::from_wide(name)));
+                let own = packed.and_then(|path| told_of(lane, &path));
+                *bytes += own.map_or(u64::try_from(allocated).unwrap_or(0), |(bytes, ..)| bytes);
             } else if name != [u16::from(b'.')] && name != [u16::from(b'.'); 2] {
                 folders.push(dir.join(std::ffi::OsString::from_wide(name)));
             }

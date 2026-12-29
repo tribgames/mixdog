@@ -18,19 +18,19 @@ use mixdog_tools::state::todo::{TodoList, TodoStore};
 /// The running background work of the process (`hasActiveBackgroundTasks`).
 #[async_trait]
 pub trait RunningWork: Send + Sync {
-    /// Whether a task owned by `session_id` on `surface` is running. `awaited_only` leaves out
-    /// `detached` tasks.
+    /// Whether a task owned by `session_id` on `surface` is running. `awaited_only` leaves out the shell commands the model
+    /// did not say it waits for.
     async fn has_active(&self, session_id: &str, surface: &str, awaited_only: bool) -> bool;
-    /// The tasks [`Self::has_active`] counts, in the order they started.
-    fn running(&self, session_id: &str, surface: &str, awaited_only: bool) -> Vec<RunningTask>;
+    /// The tasks of `session_id` that run on `surface`, awaited or not, in the order they started.
+    fn running(&self, session_id: &str, surface: &str) -> Vec<RunningTask>;
 }
 
-/// The surfaces a session waits on, each with its `awaited_only`: a detached shell job wakes nobody.
+/// The surfaces a session waits on, each with its `awaited_only`: a shell command may be a server that never ends.
 const AWAITED_SURFACES: [(&str, bool); 3] = [("agent", false), ("tool", false), ("shell", true)];
 
 /// Whether the session waits on work that will wake it: an agent it started is still running, a call of its tools that
-/// went on in the background is, or a background shell job it started is, for as long as it runs: a question the user asks
-/// meanwhile does not end the wait.
+/// went on in the background is, or a background shell command it said it waits for is, for as long as it runs: a question the
+/// user asks meanwhile does not end the wait.
 pub async fn awaiting_background_work(work: &dyn RunningWork, session_id: &str) -> bool {
     let id = mixdog_js::js_trim(session_id);
     if id.is_empty() {
@@ -44,13 +44,13 @@ pub async fn awaiting_background_work(work: &dyn RunningWork, session_id: &str) 
     false
 }
 
-/// The tasks [`awaiting_background_work`] waits on, one by one.
+/// The tasks the session left running, one by one, those it does not wait for among them.
 pub fn background_tasks(work: &dyn RunningWork, session_id: &str) -> Vec<RunningTask> {
     let id = mixdog_js::js_trim(session_id);
     if id.is_empty() {
         return Vec::new();
     }
-    AWAITED_SURFACES.into_iter().flat_map(|(surface, awaited_only)| work.running(id, surface, awaited_only)).collect()
+    AWAITED_SURFACES.into_iter().flat_map(|(surface, _)| work.running(id, surface)).collect()
 }
 
 /// What the guards read, from the session's own stores.
@@ -185,16 +185,16 @@ mod tests {
         }
     }
 
-    /// Running tasks as `(session, surface, detached)`.
+    /// Running tasks as `(session, surface, not awaited)`.
     struct Work(Vec<(&'static str, &'static str, bool)>);
 
     #[async_trait]
     impl RunningWork for Work {
         async fn has_active(&self, session_id: &str, surface: &str, awaited_only: bool) -> bool {
-            !self.running(session_id, surface, awaited_only).is_empty()
+            self.0.iter().any(|(s, sf, unawaited)| *s == session_id && *sf == surface && !(awaited_only && *unawaited))
         }
-        fn running(&self, session_id: &str, surface: &str, awaited_only: bool) -> Vec<RunningTask> {
-            let counted = self.0.iter().filter(|(s, sf, detached)| *s == session_id && *sf == surface && !(awaited_only && *detached));
+        fn running(&self, session_id: &str, surface: &str) -> Vec<RunningTask> {
+            let counted = self.0.iter().filter(|(s, sf, _)| *s == session_id && *sf == surface);
             counted.map(|(_, sf, _)| RunningTask { task_id: format!("{sf}-task"), surface: (*sf).to_owned(), label: String::new(), running_ms: None }).collect()
         }
     }
@@ -214,15 +214,15 @@ mod tests {
 
     #[tokio::test]
     async fn the_goal_audit_waits_out_a_background_job_across_the_users_next_prompts() {
-        // A running shell job is waited on however many prompts the user sent since it started;
-        // a detached one never is; a running agent always is.
+        // An awaited command is waited on however many prompts the user sent since it started; one left running never is; a
+        // running agent always is.
         let closed = |work| guards(list("completed"), Some("active"), Work(work)).0;
         let g = closed(vec![("s1", "shell", false)]);
         g.begin_turn(true).await;
         assert!(g.guards().completion_reminder(false).await.is_none());
         g.begin_turn(true).await;
         assert!(g.guards().completion_reminder(false).await.is_none(), "a question asked meanwhile does not end the wait");
-        assert!(closed(vec![("s1", "shell", true)]).guards().completion_reminder(false).await.is_some(), "a detached process is not awaited");
+        assert!(closed(vec![("s1", "shell", true)]).guards().completion_reminder(false).await.is_some(), "a server left running is not awaited");
         assert!(closed(vec![("s1", "agent", false)]).guards().completion_reminder(false).await.is_none());
         assert!(closed(vec![("other", "agent", false)]).guards().completion_reminder(false).await.is_some(), "another session's agent is not ours");
     }

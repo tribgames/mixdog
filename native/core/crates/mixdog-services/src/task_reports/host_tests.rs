@@ -183,7 +183,7 @@ struct Agents {
     shells: Mutex<HashSet<String>>,
     /// The launch book whose shell leases hold the session, read instead of `shells`.
     provenance: Option<Arc<dyn WorkProvenance>>,
-    owed: Vec<Owed>,
+    owed: Mutex<Vec<Owed>>,
     pool: Vec<Value>,
     owed_reads: AtomicUsize,
     pool_reads: AtomicUsize,
@@ -194,7 +194,7 @@ struct Agents {
 impl AgentRegistry for Agents {
     async fn owed_results(&self, _session_id: &str) -> Vec<Owed> {
         self.owed_reads.fetch_add(1, Ordering::SeqCst);
-        self.owed.clone()
+        self.owed.lock().unwrap().clone()
     }
     fn in_flight(&self) -> InFlight {
         self.in_flight.clone()
@@ -210,6 +210,9 @@ impl AgentRegistry for Agents {
             Some(provenance) => provenance.holding(session_id).into_iter().map(|held| held.work.task_id).collect(),
             None => self.shells.lock().unwrap().clone(),
         }
+    }
+    fn launched_by(&self, task_id: &str) -> Option<Option<String>> {
+        self.provenance.as_ref()?.get(task_id).map(|work| work.parent_task_id)
     }
     async fn stored_workers(&self, _running: &HashSet<String>) -> Vec<Value> {
         self.pool_reads.fetch_add(1, Ordering::SeqCst);
@@ -528,7 +531,144 @@ async fn a_turn_that_leaves_its_build_running_reports_nothing_until_the_build_s_
     assert_eq!(rig.reports().len(), 1, "the verdict goes out once");
 }
 
-/// A turn that leaves a dev server running reports explicitly: the report goes out once, consumes the send's watch and ends
+/// The record of work `task_id` that a turn of session `origin` starts.
+fn launched(task_id: &str, kind: WorkKind, origin: &str) -> LaunchProvenance {
+    LaunchProvenance {
+        task_id: task_id.into(),
+        kind,
+        origin_thread: origin.into(),
+        turn_id: None,
+        tool_call_id: None,
+        parent_task_id: None,
+        operation: None,
+        label: None,
+        worker_session_id: None,
+        worker_turn_id: None,
+        queued_id: None,
+        owns_worker_session: false,
+        promoted: false,
+        has_survivors: false,
+        awaited: false,
+        host_pid: 0,
+        runtime_id: String::new(),
+        state: WorkState::Admitted,
+        admitted_at_ms: 1_000,
+        settled_at_ms: None,
+        completion_qid: None,
+    }
+}
+
+/// Turn `send` of the lead starts agent task `task` and ends; the task's answer, `interim`, wakes a turn that passes it on.
+fn agent_turn(send: &str, task: &str, interim: &str) -> Vec<Value> {
+    let mut rows = json!([
+        prompt(send),
+        {"content": "", "role": "assistant", "toolCalls": [{"arguments": {"action": "spawn"}, "id": send, "name": "agent"}]},
+        {"agentTaskIds": [task], "content": "started", "role": "tool", "toolCallId": send},
+        answer("An agent is on it.")
+    ]);
+    let rows = rows.as_array_mut().unwrap();
+    rows.extend(completion_turn(task, interim).as_array().unwrap().iter().cloned());
+    std::mem::take(rows)
+}
+
+/// The record of work `task_id` of session `origin`, launched by the turn that ran task `parent` or woken by command `parent`.
+fn launched_by_task(task_id: &str, kind: WorkKind, origin: &str, parent: &str) -> LaunchProvenance {
+    LaunchProvenance { parent_task_id: Some(parent.into()), awaited: kind == WorkKind::ShellJob, ..launched(task_id, kind, origin) }
+}
+
+/// An agent that answered while a build it awaits runs, its own or that of an agent it started, holds the report, and so does the
+/// build that the turn the first one woke starts: the lead's answers until then are interim, and the one to the last verdict goes
+/// out, once. No board or pool row of the agents is left.
+#[tokio::test(start_paused = true)]
+async fn an_agent_s_awaited_build_holds_the_report_until_the_answer_to_its_verdict() {
+    for (builder, parent, owner) in [("w1", "task_agent_1", "known"), ("w2", "task_agent_2", "w1")] {
+        let book = WorkProvenanceStore::in_memory();
+        drop(book.admit(launched("task_agent_1", WorkKind::AgentTask, "known")).await.unwrap());
+        drop(book.admit(launched_by_task("task_agent_2", WorkKind::AgentTask, "w1", "task_agent_1")).await.unwrap());
+        let build = book.admit(launched_by_task("task-b1", WorkKind::ShellJob, builder, parent)).await.unwrap();
+        let rig = SendRig::over(FINAL_SETTLE, Agents { provenance: Some(book.clone()), ..Agents::default() });
+        let end = rig.send("r1").await;
+        rig.store(json!(agent_turn("r1", "task_agent_1", "The agent waits for its build.")));
+        rig.idle();
+        end.send(completed("An agent is on it.")).unwrap();
+        rig.pass(Duration::from_secs(20 * 60)).await;
+        assert!(rig.reports().is_empty(), "the build of {builder} runs: {:?}", rig.reports());
+
+        drop(book.admit(launched_by_task("task_agent_3", WorkKind::AgentTask, owner, "task-b1")).await.unwrap());
+        let second = book.admit(launched_by_task("task-b2", WorkKind::ShellJob, builder, "task_agent_3")).await.unwrap();
+        drop(build);
+        rig.pass(Duration::from_secs(20 * 60)).await;
+        assert!(rig.reports().is_empty(), "the second build of {builder} runs: {:?}", rig.reports());
+
+        drop(book.admit(launched_by_task("task_agent_4", WorkKind::AgentTask, owner, "task-b2")).await.unwrap());
+        *rig.agents.owed.lock().unwrap() = vec![Owed { text: "passed".into(), meta: json!({"execution_id": "task_agent_4"}) }];
+        drop(second);
+        rig.pass(Duration::from_secs(5 * 60)).await;
+        assert!(rig.reports().is_empty(), "the woken turn's result is queued: {:?}", rig.reports());
+
+        rig.agents.owed.lock().unwrap().clear();
+        rig.append(completion_turn("task_agent_4", "The agent's build passed."));
+        rig.pass(Duration::from_secs(5 * 60)).await;
+        assert_eq!(rig.reports(), vec![("r1".to_owned(), "The agent's build passed.".to_owned())], "{builder}");
+    }
+}
+
+/// Two sends gave work to one agent, and each left a build of its own running there: whichever build ends first, its verdict
+/// ends its own send alone, and neither holds the other.
+#[tokio::test(start_paused = true)]
+async fn builds_of_one_agent_hold_and_answer_only_the_send_that_launched_them() {
+    for order in [[1, 2], [2, 1]] {
+        let book = WorkProvenanceStore::in_memory();
+        let mut builds = HashMap::new();
+        for n in [1, 2] {
+            drop(book.admit(launched(&format!("task_agent_{n}"), WorkKind::AgentTask, "known")).await.unwrap());
+            let build = launched_by_task(&format!("task-b{n}"), WorkKind::ShellJob, "w1", &format!("task_agent_{n}"));
+            builds.insert(n, book.admit(build).await.unwrap());
+            let wake = launched_by_task(&format!("task_wake_{n}"), WorkKind::AgentTask, "known", &format!("task-b{n}"));
+            drop(book.admit(wake).await.unwrap());
+        }
+        let row = |n: u32| json!({"sessionId": "w1", "ownerSessionId": "known", "taskId": format!("task_agent_{n}"), "status": "idle"});
+        let rig = SendRig::over(FINAL_SETTLE, Agents { provenance: Some(book.clone()), pool: vec![row(1), row(2)], ..Agents::default() });
+        let ends = [rig.send("r1").await, rig.send("r2").await];
+        let turns = [1, 2].map(|n| agent_turn(&format!("r{n}"), &format!("task_agent_{n}"), "The agent waits."));
+        rig.store(json!(turns.concat()));
+        rig.idle();
+        for end in ends {
+            end.send(completed("An agent is on it.")).unwrap();
+        }
+        rig.pass(Duration::from_secs(60)).await;
+        assert!(rig.reports().is_empty(), "{:?}", rig.reports());
+
+        let mut told = Vec::new();
+        for n in order {
+            drop(builds.remove(&n));
+            rig.append(completion_turn(&format!("task_wake_{n}"), &format!("Build {n} passed.")));
+            rig.pass(Duration::from_secs(60)).await;
+            told.push((format!("r{n}"), format!("Build {n} passed.")));
+            assert_eq!(rig.reports(), told);
+        }
+    }
+}
+
+/// A turn that leaves a server running it does not await ends with its final answer: that goes out at once, and the turn the
+/// server's own end wakes later reports nothing more.
+#[tokio::test(start_paused = true)]
+async fn a_server_left_running_does_not_hold_the_final_report() {
+    let rig = SendRig::new(FINAL_SETTLE);
+    let end = rig.send("r1").await;
+    let [call, result] = background_shell("c2", "task-c2", "npm run dev");
+    rig.store(json!([prompt("r1"), call, result, answer("The dev server is up on :3000.")]));
+    rig.idle();
+    end.send(completed("The dev server is up on :3000.")).unwrap();
+    rig.pass(Duration::from_secs(30)).await;
+    assert_eq!(rig.reports(), vec![("r1".to_owned(), "The dev server is up on :3000.".to_owned())]);
+    assert!(rig.bot_work.by_session().is_empty());
+    rig.append(completion_turn("task-c2", "The server stopped."));
+    rig.pass(Duration::from_secs(60)).await;
+    assert_eq!(rig.reports().len(), 1, "the send had its report");
+}
+
+/// A turn that leaves awaited work running reports explicitly: the report goes out once, consumes the send's watch and ends
 /// the agent's work; the turn's own end, and the server's exit later, report nothing more.
 #[tokio::test(start_paused = true)]
 async fn an_explicit_report_ends_a_send_whose_server_keeps_running() {
@@ -787,28 +927,7 @@ async fn an_adopted_job_whose_process_goes_away_is_one_completion_and_one_final_
     let dir = tempfile::tempdir().unwrap();
     let (jobs, book) = (dir.path().join("jobs"), dir.path().join("work-provenance.json"));
     let durability = mixdog_rt::testing::tokens().durability_io;
-    let launch = LaunchProvenance {
-        task_id: "task-c1".into(),
-        kind: WorkKind::ShellJob,
-        origin_thread: "known".into(),
-        turn_id: Some("r1".into()),
-        tool_call_id: None,
-        parent_task_id: None,
-        operation: Some("shell".into()),
-        label: None,
-        worker_session_id: None,
-        worker_turn_id: None,
-        queued_id: None,
-        owns_worker_session: false,
-        promoted: false,
-        has_survivors: false,
-        host_pid: 0,
-        runtime_id: String::new(),
-        state: WorkState::Admitted,
-        admitted_at_ms: 1_000,
-        settled_at_ms: None,
-        completion_qid: None,
-    };
+    let launch = LaunchProvenance { turn_id: Some("r1".into()), operation: Some("shell".into()), ..launched("task-c1", WorkKind::ShellJob, "known") };
     let last = WorkProvenanceStore::open(book.clone(), durability).await.unwrap();
     drop(last.admit(launch).await.unwrap());
     drop(last);

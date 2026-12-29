@@ -8,22 +8,24 @@
     "idempotentHint": false,
     "openWorldHint": false
   },
-  "description": "Manage background work by task_id: b… (shell), c… (tool call), or an agent's tag; sess_* rejected. Completions and check-ins arrive automatically as notifications that start your next turn—never poll or sleep. When only waiting remains, say what is still running and end the turn; never state or predict a pending task's result. Read output only on a check-in or when the user asks for progress. Read gives only what no notice or read gave you yet (tail prioritized on completion); a shell read also names the log file: read or grep it for omitted or live output.",
+  "description": "Manage background work by task_id: b… (shell), c… (tool call), or an agent's tag; sess_* rejected. Completions and check-ins arrive automatically as notifications that start your next turn—never poll or sleep. When only waiting remains, say what is still running and end the turn; never state or predict a pending task's result. Before ending the turn, await each shell command whose result you will act on (build, tests), never a server or a watcher: the conversation shows as in progress until it ends. It marks, never blocks. Read output only on a check-in or when the user asks for progress. Read gives only what no notice or read gave you yet (tail prioritized on completion); a shell read also names the log file: read or grep it for omitted or live output.",
   "inputSchema": {
     "type": "object",
     "properties": {
       "task_id": {
         "type": "string",
-        "description": "Required for read/cancel: the id in the note, or an agent's tag."
+        "description": "Required for all but list: the id in the note, or an agent's tag. await/unawait: one or more, space-separated."
       },
       "action": {
         "type": "string",
         "enum": [
           "list",
           "read",
-          "cancel"
+          "cancel",
+          "await",
+          "unawait"
         ],
-        "description": "list: all; read: next output; cancel: stop task."
+        "description": "list: all; read: next output; cancel: stop task; await: mark commands you wait for; unawait: take that back."
       },
       "output": {
         "type": "string",

@@ -453,10 +453,9 @@ impl Attachments for Stored {
     }
 }
 
-/// Whether this core deletes stored data on its own: an agent's session files (at a session's delete, at the start and
-/// in the idle sweep) and unreferenced JSON slot blobs. Off in a shipped core until what decides ownership is closed
-/// against a catalog still converting, a damaged header read, an agent session two threads name, and an upload whose
-/// bytes have a slot's shape; the tests keep the paths exercised.
+/// Whether this core deletes an agent's session files on its own (at a session's delete, at the start and in the idle
+/// sweep). Off in a shipped core until what decides ownership is closed against a catalog still converting, a damaged
+/// header read, and an agent session two threads name; the tests keep the paths exercised.
 pub(crate) const DELETES_STORED_DATA: bool = cfg!(test);
 
 /// The sessions' side of the ACP agents: a session's own agent process, and the agents its sub-agents run on.

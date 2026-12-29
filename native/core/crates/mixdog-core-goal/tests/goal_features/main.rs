@@ -414,7 +414,7 @@ async fn a_settled_turn_moves_the_goal_by_how_it_ended() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_session_continues_an_active_goal_and_repeats_the_rules_only_after_a_reset() {
     let rig = Rig::new();
-    let wait = |awaiting_work| ContinuationInput { awaiting_work, todo: String::new() };
+    let wait = |awaiting_work| ContinuationInput { awaiting_work, ..Default::default() };
 
     let none = rig.runtime.continuation("s1", wait(false)).await.unwrap();
     assert_eq!((none.run, none.reason.as_str()), (false, "missing"));
@@ -429,6 +429,11 @@ async fn an_idle_session_continues_an_active_goal_and_repeats_the_rules_only_aft
     assert!(!second.contains("Rules:"), "the rules are delivered once per goal");
     rig.runtime.reset_continuation_rules("s1").unwrap();
     assert!(rig.runtime.continuation("s1", wait(false)).await.unwrap().prompt.unwrap().contains("Rules:"));
+
+    let running = ContinuationInput { commands: vec!["task-b (3m): cargo build && echo <ok>".into()], ..Default::default() };
+    let named = rig.runtime.continuation("s1", running).await.unwrap().prompt.unwrap();
+    assert!(named.contains("running in the background:\n- task-b (3m): cargo build &amp;&amp; echo &lt;ok&gt;\nIf the Goal needs"), "{named}");
+    assert!(!second.contains("in the background"));
 
     let waiting = rig.runtime.continuation("s1", wait(true)).await.unwrap();
     assert_eq!((waiting.run, waiting.reason.as_str()), (false, "awaiting-work"));
@@ -447,6 +452,25 @@ async fn an_automatic_turn_without_a_tool_call_waits_for_the_user() {
     rig.runtime.settle_turn("s1", json!({ "automatic": true, "toolCalls": 0 })).await.unwrap();
     let held = rig.runtime.continuation("s1", ContinuationInput::default()).await.unwrap();
     assert_eq!((held.run, held.reason.as_str()), (false, "no-progress-wait"));
+    rig.runtime.close().await;
+}
+
+/// A check-in that ended quietly is no turn of a Goal: one that waits for the user waits on. Any other turn ends the wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quiet_check_in_leaves_the_goal_as_it_was() {
+    let rig = Rig::new();
+    rig.say("ship it").await;
+    let turn = async |detail: Value| {
+        rig.runtime.start_turn("s1").await.unwrap();
+        rig.runtime.settle_turn("s1", detail).await.unwrap().unwrap()
+    };
+    let decided = async || rig.runtime.continuation("s1", ContinuationInput::default()).await.unwrap().reason;
+
+    turn(json!({ "automatic": true, "toolCalls": 0 })).await;
+    assert_eq!(turn(json!({ "status": "done", "quietCheckIn": true })).await["turnCount"], json!(1));
+    assert_eq!(decided().await, "no-progress-wait");
+    assert_eq!(turn(json!({ "status": "done" })).await["turnCount"], json!(2));
+    assert_eq!(decided().await, "idle");
     rig.runtime.close().await;
 }
 

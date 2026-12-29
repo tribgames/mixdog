@@ -68,6 +68,7 @@ fn record(task: &str, kind: WorkKind, origin: &str, turn: Option<&str>, parent: 
         owns_worker_session: false,
         promoted: false,
         has_survivors: false,
+        awaited: false,
         host_pid: 0,
         runtime_id: String::new(),
         state: WorkState::Admitted,
@@ -82,10 +83,14 @@ fn record(task: &str, kind: WorkKind, origin: &str, turn: Option<&str>, parent: 
 struct Next {
     /// The work it launches as its own: `(task id, kind, fast)`, a fast one ended with its report on its way before the turn ends.
     launch: Vec<(&'static str, WorkKind, bool)>,
+    /// The commands it then marks as awaited, or no longer.
+    marks: Vec<(&'static str, bool)>,
     /// Told once it launched its work.
     launched: Option<Arc<Notify>>,
     /// A gate it waits for then (one never opened: the process dies in the turn).
     gate: Option<Arc<Notify>>,
+    /// It ends with nothing to say, which nobody asked it to.
+    quiet: bool,
     /// The execution leases of the work that runs, as the jobs running it hold them.
     runs: HashMap<String, WorkLease>,
     /// The leases of the reports on their way, as the hops carrying them hold them.
@@ -100,9 +105,9 @@ fn launching(rig: &Rig, provenance: &Arc<WorkProvenanceStore>) -> Plan {
     let (next, provenance, clock) = (plan.clone(), provenance.clone(), rig.clock.clone());
     rig.set_script(Arc::new(move |run| {
         let (provenance, clock, held) = (provenance.clone(), clock.clone(), next.clone());
-        let (launch, launched, gate) = {
+        let (launch, marks, launched, gate, quiet) = {
             let mut next = lock(&next);
-            (std::mem::take(&mut next.launch), next.launched.take(), next.gate.take())
+            (std::mem::take(&mut next.launch), std::mem::take(&mut next.marks), next.launched.take(), next.gate.take(), std::mem::take(&mut next.quiet))
         };
         Box::pin(async move {
             run.port.input_durable().await.expect("input durable");
@@ -118,11 +123,18 @@ fn launching(rig: &Rig, provenance: &Arc<WorkProvenanceStore>) -> Plan {
                     lock(&held).runs.insert(task.to_owned(), lease);
                 }
             }
+            for (task, awaited) in marks {
+                provenance.set_awaited(&[task.to_owned()], awaited).await;
+            }
             if let Some(launched) = launched {
                 launched.notify_one();
             }
             if let Some(gate) = gate {
                 gate.notified().await;
+            }
+            if quiet {
+                let termination = Some(mixdog_agent::response::Termination::Quiet);
+                return RunOutcome::Completed(Box::new(TurnResult { iterations: 1, termination, ..Default::default() }));
             }
             answer()
         })
@@ -217,7 +229,9 @@ async fn reported(directory: &SessionDirectory, provenance: &WorkProvenanceStore
 
 /// The report of `task` reaches `owner`, which takes it with a lease of its own, then the hop that carried it lets go of its.
 async fn delivered(directory: &SessionDirectory, next: &Plan, owner: &ThreadId, task: &str) {
-    directory.finished(owner, "agent", task, "completed", format!("{task} finished.")).await;
+    let kind = directory.provenance().and_then(|provenance| provenance.get(task)).expect("its record").kind;
+    let surface = if kind == SHELL { "shell" } else { "agent" };
+    directory.finished(owner, surface, task, "completed", format!("{task} finished.")).await;
     let carried = lock(next).reports.remove(task);
     drop(carried);
 }
@@ -259,6 +273,239 @@ async fn work_the_loop_launched_holds_it_and_the_turn_of_its_report_closes_it() 
     at(&rig, 9_000);
     turn(&handle, "next", "op-2").await;
     assert_eq!(shown(&handle, 3).await[2], end(9_000, Some(9_000)), "after the loop closed: a loop of its own");
+}
+
+/// A background command holds no loop: the turn that started it closes its own, with its own time, while the command still runs
+/// and is still the session's work. Its end wakes a loop of its own, open while that turn runs.
+#[tokio::test(start_paused = true)]
+async fn a_running_command_holds_no_loop_and_its_end_wakes_one_of_its_own() {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let handle = start_thread(&directory).await;
+    plan(&next, &[("s1", SHELL, false)]);
+    at(&rig, 1_000);
+    turn(&handle, "start a server", "op-1").await;
+    assert_eq!(shown(&handle, 1).await, [end(1_000, Some(1_000))]);
+    assert_eq!(open_loop(&handle), (None, None));
+    assert!(!rig.store.stored_header(&handle.id).expect("the header").contains_key(HEADER_KEY));
+    assert_eq!(held(&provenance, &handle.id), [("s1".to_owned(), true)], "the command is still the session's running work");
+
+    at(&rig, 5_000);
+    let (running, gate) = gated(&next);
+    reported(&directory, &provenance, &next, &handle.id, "s1", WorkState::Completed, 4_000).await;
+    running.notified().await;
+    eventually_on!(&[&handle.cell.stepped], || (open_loop(&handle) == (Some(5_000), Some(5_000))).then_some(())).await;
+    at(&rig, 6_000);
+    gate.notify_one();
+    assert_eq!(shown(&handle, 2).await[1], end(5_000, Some(6_000)));
+    assert_eq!(open_loop(&handle), (None, None));
+}
+
+/// A Lead's loop waits for the worker it started, not for a command the worker left running once it answered. What the worker
+/// reports after that command ended still reaches the Lead, in a loop of its own.
+#[tokio::test(start_paused = true)]
+async fn a_command_of_a_worker_that_answered_holds_no_loop_of_its_lead() {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let [lead, worker] = [start_thread(&directory).await, start_thread(&directory).await];
+    plan(&next, &[("a1", AGENT, false)]);
+    at(&rig, 1_000);
+    turn(&lead, "start an agent", "op-1").await;
+    assert_eq!(shown(&lead, 1).await, [end(1_000, None)], "the worker holds the Lead's loop");
+    let command = provenance.admit(record("s1", SHELL, worker.id.as_str(), Some("w-1"), Some("a1"))).await.expect("admitted");
+
+    at(&rig, 5_000);
+    reported(&directory, &provenance, &next, &lead.id, "a1", WorkState::Completed, 4_000).await;
+    assert_eq!(shown(&lead, 2).await[1], end(1_000, Some(5_000)));
+    assert_eq!(held(&provenance, &lead.id), [("s1".to_owned(), true)], "the worker's command runs on");
+    assert_eq!(open_loop(&lead), (None, None));
+
+    let woken = provenance.admit(record("a2", AGENT, lead.id.as_str(), None, None)).await.expect("admitted");
+    command.end_at(7_000);
+    lock(&next).runs.insert("a2".into(), woken);
+    at(&rig, 9_000);
+    reported(&directory, &provenance, &next, &lead.id, "a2", WorkState::Completed, 8_000).await;
+    assert_eq!(shown(&lead, 3).await[2], end(9_000, Some(9_000)), "the worker's later report");
+}
+
+/// Of two commands the turn marked one as awaited: that one alone holds the loop, also through a silent check-in on it, until the
+/// turn its end wakes closes the loop. The other runs on.
+#[tokio::test(start_paused = true)]
+async fn an_awaited_command_holds_the_loop_until_its_end_is_answered() {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let handle = start_thread(&directory).await;
+    plan(&next, &[("s1", SHELL, false), ("s2", SHELL, false)]);
+    lock(&next).marks = vec![("s1", true)];
+    at(&rig, 1_000);
+    turn(&handle, "start a build and a server", "op-1").await;
+    assert_eq!(shown(&handle, 1).await, [end(1_000, None)]);
+    assert_eq!(shown_loop(&handle).expect("open")["shells"], json!(1), "the loop names the command it waits for");
+
+    lock(&next).quiet = true;
+    at(&rig, 700_000);
+    directory.finished(&handle.id, "shell", "s1:check-in:700000", "check-in", "s1 wrote no output.".into()).await;
+    assert_eq!(shown(&handle, 2).await[1], end(1_000, None), "the check-in closes nothing");
+    assert_eq!(quiet_ends(&handle), (vec![false, true], Some(700_000), Some(1_000)));
+    assert_eq!(open_loop(&handle), (Some(1_000), Some(1_000)));
+
+    at(&rig, 800_000);
+    reported(&directory, &provenance, &next, &handle.id, "s1", WorkState::Completed, 790_000).await;
+    assert_eq!(shown(&handle, 3).await[2], end(1_000, Some(800_000)));
+    assert_eq!(held(&provenance, &handle.id), [("s2".to_owned(), true)]);
+}
+
+/// A command that ended just before the turn marked it holds the loop until its notice, still on its way as the turn ends, was
+/// answered.
+#[tokio::test(start_paused = true)]
+async fn a_mark_on_a_command_that_just_ended_holds_the_loop_until_its_notice_is_answered() {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let handle = start_thread(&directory).await;
+    plan(&next, &[("s1", SHELL, true)]);
+    lock(&next).marks = vec![("s1", true)];
+    at(&rig, 1_000);
+    turn(&handle, "start a build", "op-1").await;
+    assert_eq!(shown(&handle, 1).await, [end(1_000, None)]);
+    at(&rig, 5_000);
+    delivered(&directory, &next, &handle.id, "s1").await;
+    assert_eq!(shown(&handle, 2).await[1], end(1_000, Some(5_000)));
+}
+
+/// A turn that takes the mark back closes the loop as it ends; the command's end still wakes the agent, in a loop of its own.
+#[tokio::test(start_paused = true)]
+async fn a_mark_taken_back_lets_go_of_the_loop() {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let handle = start_thread(&directory).await;
+    plan(&next, &[("s1", SHELL, false)]);
+    lock(&next).marks = vec![("s1", true)];
+    at(&rig, 1_000);
+    turn(&handle, "start a build", "op-1").await;
+    assert_eq!(shown(&handle, 1).await, [end(1_000, None)]);
+    lock(&next).marks = vec![("s1", false)];
+    at(&rig, 5_000);
+    turn(&handle, "do not wait for it", "op-2").await;
+    assert_eq!(shown(&handle, 2).await[1], end(1_000, Some(5_000)));
+    at(&rig, 9_000);
+    reported(&directory, &provenance, &next, &handle.id, "s1", WorkState::Completed, 8_000).await;
+    assert_eq!(shown(&handle, 3).await[2], end(9_000, Some(9_000)));
+}
+
+/// An awaited command that ends and leaves a server running holds the loop until its end was answered, not while the server runs.
+#[tokio::test(start_paused = true)]
+async fn what_an_awaited_command_left_running_holds_no_loop() {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let handle = start_thread(&directory).await;
+    plan(&next, &[("s1", SHELL, false)]);
+    lock(&next).marks = vec![("s1", true)];
+    at(&rig, 1_000);
+    turn(&handle, "start it", "op-1").await;
+    assert_eq!(shown(&handle, 1).await, [end(1_000, None)]);
+    let report = provenance.hold("s1").expect("a report's lease");
+    provenance.mark_shell_survivors("s1").await.expect("stored");
+    lock(&next).reports.insert("s1".to_owned(), report);
+    at(&rig, 5_000);
+    let (running, gate) = gated(&next);
+    delivered(&directory, &next, &handle.id, "s1").await;
+    running.notified().await;
+    // The survivors' mark is dated by the store's own clock: the turn ends after it.
+    let ended = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after the epoch").as_millis() as u64 + 60_000;
+    at(&rig, ended);
+    gate.notify_one();
+    let ended = i64::try_from(ended).expect("a time");
+    assert_eq!(shown(&handle, 2).await[1], end(1_000, Some(ended)));
+    assert_eq!(held(&provenance, &handle.id), [("s1".to_owned(), true)], "the server runs on");
+}
+
+/// A command a worker awaits holds its Lead's loop past the worker's answer, until the worker answered its end.
+#[tokio::test(start_paused = true)]
+async fn a_command_a_worker_awaits_holds_its_leads_loop() {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let [lead, worker] = [start_thread(&directory).await, start_thread(&directory).await];
+    plan(&next, &[("a1", AGENT, false)]);
+    at(&rig, 1_000);
+    turn(&lead, "start an agent", "op-1").await;
+    shown(&lead, 1).await;
+    let command = provenance.admit(record("s1", SHELL, worker.id.as_str(), Some("w-1"), Some("a1"))).await.expect("admitted");
+    provenance.set_awaited(&["s1".to_owned()], true).await;
+    at(&rig, 5_000);
+    reported(&directory, &provenance, &next, &lead.id, "a1", WorkState::Completed, 4_000).await;
+    assert_eq!(shown(&lead, 2).await[1], end(1_000, None), "the worker answered, its build runs");
+
+    let report = provenance.hold("s1").expect("a report's lease");
+    command.end_at(7_000);
+    let woken = provenance.admit(record("a2", AGENT, lead.id.as_str(), None, None)).await.expect("admitted");
+    drop(report);
+    lock(&next).runs.insert("a2".into(), woken);
+    at(&rig, 9_000);
+    reported(&directory, &provenance, &next, &lead.id, "a2", WorkState::Completed, 8_000).await;
+    assert_eq!(shown(&lead, 3).await[2], end(1_000, Some(9_000)), "the worker's later report closes the loop");
+}
+
+/// Whether the turn ends `handle` shows ended with nothing to say, and when its last such end and its last other one were.
+fn quiet_ends(handle: &SessionHandle) -> (Vec<bool>, Option<i64>, Option<i64>) {
+    let quiet = handle
+        .cell
+        .view
+        .load_full()
+        .items
+        .iter()
+        .filter_map(|item| match item.as_ref() {
+            ThreadItem::TurnEnd { meta, .. } => Some(meta.ext.get("reacted") == Some(&json!(true))),
+            _ => None,
+        })
+        .collect();
+    let header = handle.cell.header.load();
+    let at = |key: &str| header.get(key).and_then(Value::as_i64);
+    (quiet, at("quietEndedAt"), at("newsEndedAt"))
+}
+
+/// A check-in on a command that runs on wakes a loop of its own. One with nothing to say closes it with no row but its quiet end,
+/// which no client shows, counts as news or notifies of; one that says something ends as any turn.
+#[tokio::test(start_paused = true)]
+async fn a_silent_check_in_leaves_the_finished_loop_as_it_was() {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let handle = start_thread(&directory).await;
+    plan(&next, &[("s1", SHELL, false)]);
+    at(&rig, 1_000);
+    turn(&handle, "start a server", "op-1").await;
+    shown(&handle, 1).await;
+
+    lock(&next).quiet = true;
+    at(&rig, 700_000);
+    directory.finished(&handle.id, "shell", "s1:check-in:700000", "check-in", "s1 wrote no output.".into()).await;
+    assert_eq!(shown(&handle, 2).await, [end(1_000, Some(1_000)), end(700_000, Some(700_000))], "no row of its own closes the loop");
+    assert_eq!(quiet_ends(&handle), (vec![false, true], Some(700_000), Some(1_000)));
+    assert_eq!(open_loop(&handle), (None, None));
+
+    at(&rig, 1_900_000);
+    directory.finished(&handle.id, "shell", "s1:check-in:1900000", "check-in", "s1 wrote no output.".into()).await;
+    assert_eq!(shown(&handle, 3).await[2], end(1_900_000, Some(1_900_000)));
+    assert_eq!(quiet_ends(&handle), (vec![false, true, false], Some(700_000), Some(1_900_000)));
+}
+
+/// The process of a one-shot run ends with its loop: its commands hold it until what they deliver was answered, or they ended
+/// with nothing to tell.
+#[tokio::test(start_paused = true)]
+async fn a_one_shot_runs_commands_hold_its_loop() {
+    let (rig, directory, provenance) = rigged();
+    let next = launching(&rig, &provenance);
+    let handle = start_with_session(&directory, json!({ "toolProfile": "headless", "approvalMode": "implicit" })).await;
+    plan(&next, &[("s1", SHELL, false), ("s2", SHELL, false)]);
+    at(&rig, 1_000);
+    turn(&handle, "start two builds", "op-1").await;
+    assert_eq!(shown(&handle, 1).await, [end(1_000, None)]);
+    assert_eq!(shown_loop(&handle).expect("open")["shells"], json!(2));
+    at(&rig, 5_000);
+    reported(&directory, &provenance, &next, &handle.id, "s1", WorkState::Completed, 4_000).await;
+    assert_eq!(shown(&handle, 2).await[1], end(1_000, None));
+    at(&rig, 8_000);
+    ended(&next, &provenance, "s2", WorkState::Cancelled, 7_000).await;
+    assert_eq!(shown(&handle, 3).await[2], done(1_000, 7_000));
 }
 
 /// A cancel that reports continues the loop through its report's turn; one told to nobody lets the loop go at its settlement.
@@ -342,16 +589,18 @@ async fn process(rig: &Rig, path: &std::path::Path) -> (SessionDirectory, Arc<Wo
     (directory, provenance, next)
 }
 
-/// A shell job outlives the process, and so does a report its owner took in before the process stopped: after the restart the
-/// loop goes on, and the turn of each report joins it.
+/// An awaited shell job outlives the process with its mark, and so does a report its owner took in before the process stopped:
+/// after the restart the loop goes on, and the turn of each report joins it. The shell job's end wakes its owner though nobody
+/// has it open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_shell_job_and_a_taken_report_carry_their_loops_across_a_restart() {
+async fn an_awaited_shell_job_and_a_taken_report_carry_their_loops_across_a_restart() {
     let rig = Rig::new();
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("work-provenance.json");
     let (first, _provenance, next) = process(&rig, &path).await;
     let shell = start_thread(&first).await;
     plan(&next, &[("s1", SHELL, false)]);
+    lock(&next).marks = vec![("s1", true)];
     at(&rig, 1_000);
     turn(&shell, "start a shell job", "op-1").await;
     shown(&shell, 1).await;
@@ -384,13 +633,14 @@ async fn a_shell_job_and_a_taken_report_carry_their_loops_across_a_restart() {
     first.shutdown().await;
 
     let (second, provenance, next) = process(&rig, &path).await;
-    let shell = second.open_handle(&shell_id, &CallContext::internal("test")).await.expect("open");
     // The restart's reconcile of the shell jobs adopts it.
     for lease in provenance.adopt(&|record| record.kind == SHELL) {
         lock(&next).runs.insert(lease.task_id().to_owned(), lease);
     }
     at(&rig, 5_000);
+    assert!(second.handle(&shell_id).is_none(), "nobody has it open");
     reported(&second, &provenance, &next, &shell_id, "s1", WorkState::Completed, 4_000).await;
+    let shell = second.handle(&shell_id).expect("opened for the end");
     assert_eq!(shown(&shell, 2).await, [end(1_000, None), end(1_000, Some(5_000))]);
 
     let quiet = second.open_handle(&quiet_id, &CallContext::internal("test")).await.expect("open");
@@ -583,31 +833,57 @@ async fn a_kill_at_any_write_of_a_loops_last_turn_close_leaves_it_settled_once()
     }
 }
 
-/// Work that let go of a session's loop while the session was not loaded (here the restart's reconcile let a shell job go
-/// before anything opened the session) is seen once the session opens: its loop closes as of that work's end.
+/// A loop the previous version stored open for a command alone closes once its session opens, as of its last turn's end, whether
+/// the command runs on, ended while the session was not loaded, or ends after: neither that end nor the opening dates it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn work_let_go_of_while_the_session_was_not_loaded_closes_its_loop_when_it_opens() {
-    let rig = Rig::new();
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("work-provenance.json");
-    let (first, _provenance, next) = process(&rig, &path).await;
-    let handle = start_thread(&first).await;
-    plan(&next, &[("s1", SHELL, false)]);
-    at(&rig, 1_000);
-    turn(&handle, "start a shell job", "op-1").await;
-    shown(&handle, 1).await;
-    let id = handle.id.clone();
-    drop(handle);
-    first.shutdown().await;
+async fn a_loop_stored_open_for_a_command_closes_once_when_its_session_opens() {
+    use mixdog_store::schema::blob::Slot;
+    use mixdog_store::schema::record::HeaderChange;
+    use mixdog_store::schema::record::MetaRecord;
 
-    let (second, provenance, _next) = process(&rig, &path).await;
-    for lease in provenance.adopt(&|record| record.kind == SHELL) {
-        lease.end_at(4_000);
+    for ended_before in [false, true] {
+        let rig = Rig::new();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("work-provenance.json");
+        let (first, _provenance, next) = process(&rig, &path).await;
+        let handle = start_thread(&first).await;
+        plan(&next, &[("a1", AGENT, false), ("s1", SHELL, false)]);
+        at(&rig, 1_000);
+        turn(&handle, "start a server", "op-1").await;
+        assert_eq!(shown(&handle, 1).await, [end(1_000, None)]);
+        let id = handle.id.clone();
+        drop(handle);
+        first.shutdown().await;
+        // What the previous version kept once the command alone held the loop.
+        let mut kept = rig.store.stored_header(&id).and_then(|header| header.get(HEADER_KEY).cloned()).expect("kept");
+        kept["work"] = json!(["s1"]);
+        let set = serde_json::Map::from_iter([(HEADER_KEY.to_owned(), kept)]);
+        rig.store.append_record(&id, Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, ..Default::default() }) }));
+
+        let (second, provenance, next) = process(&rig, &path).await;
+        let mut leases = provenance.adopt(&|record| record.kind == SHELL);
+        if ended_before {
+            leases.drain(..).for_each(|lease| lease.end_at(4_000));
+        }
+        at(&rig, 6_000);
+        let handle = second.open_handle(&id, &CallContext::internal("test")).await.expect("open");
+        let closed = [end(1_000, None), done(1_000, 1_000)];
+        assert_eq!(shown(&handle, 2).await, closed, "ended before: {ended_before}");
+        assert!(!handle.cell.header.load().contains_key(HEADER_KEY));
+        if !ended_before {
+            assert_eq!(held(&provenance, &id), [("s1".to_owned(), true)], "the command runs on as the session's work");
+            lock(&next).runs.extend(leases.into_iter().map(|lease| (lease.task_id().to_owned(), lease)));
+            at(&rig, 9_000);
+            reported(&second, &provenance, &next, &id, "s1", WorkState::Completed, 8_000).await;
+            assert_eq!(shown(&handle, 3).await[2], end(9_000, Some(9_000)));
+        }
+        let before = rows(&handle);
+        drop(handle);
+        second.shutdown().await;
+        let (third, ..) = process(&rig, &path).await;
+        let handle = third.open_handle(&id, &CallContext::internal("test")).await.expect("open");
+        assert_eq!(shown(&handle, before.len()).await, before, "closed once");
     }
-    at(&rig, 6_000);
-    let handle = second.open_handle(&id, &CallContext::internal("test")).await.expect("open");
-    assert_eq!(shown(&handle, 2).await, [end(1_000, None), done(1_000, 4_000)]);
-    assert!(!handle.cell.header.load().contains_key(HEADER_KEY));
 }
 
 /// A Lead's follow-up waits in a running worker's queue, the Lead's loop waiting for it, when the process dies. After the restart a
@@ -846,16 +1122,16 @@ async fn after(handle: &SessionHandle) -> Vec<Row> {
     eventually_on!(&[&handle.cell.stepped], || (settled_idle(handle) && rows(handle).iter().any(|row| matches!(row, Row::End(..)))).then(|| rows(handle))).await
 }
 
-/// A turn starts a shell job and ends, its loop held open by the job; then the conversation loses that turn. The loop goes with it,
-/// unsettled, and no later turn joins it. The job runs on: neither a clear nor a rewind stops background work, and it is still this
-/// thread's work, so it holds the loop a later turn opens while it runs; its end shows no closing of the removed turn's loop.
+/// A turn starts background work and ends, its loop held open by the work; then the conversation loses that turn. The loop goes with it,
+/// unsettled, and no later turn joins it. The work runs on as this thread's, so it holds the loop a later turn opens while it runs;
+/// its end shows no closing of the removed turn's loop.
 async fn a_removed_turns_loop_goes_with_it(removal: Removal) {
     let (rig, directory, provenance) = rigged();
     let next = launching(&rig, &provenance);
     let handle = start_thread(&directory).await;
-    plan(&next, &[("s1", SHELL, false)]);
+    plan(&next, &[("a1", AGENT, false)]);
     at(&rig, 1_000);
-    turn(&handle, "start a shell job", "op-1").await;
+    turn(&handle, "start an agent", "op-1").await;
     assert_eq!(shown(&handle, 1).await, [end(1_000, None)]);
     at(&rig, 2_000);
     handle.request(removal_request(&handle, removal)).await.expect("the turn is removed");
@@ -864,17 +1140,17 @@ async fn a_removed_turns_loop_goes_with_it(removal: Removal) {
     match removal {
         Removal::Clear => {
             at(&rig, 4_000);
-            ended(&next, &provenance, "s1", WorkState::Completed, 3_000).await;
+            ended(&next, &provenance, "a1", WorkState::Completed, 3_000).await;
             at(&rig, 5_000);
             turn(&handle, "next", "op-2").await;
-            assert_eq!(after(&handle).await, [end(5_000, Some(5_000))], "the job's end closed nothing; the next turn is a loop of its own");
+            assert_eq!(after(&handle).await, [end(5_000, Some(5_000))], "the work's end closed nothing; the next turn is a loop of its own");
         }
         Removal::Rewind => {
             at(&rig, 5_000);
             turn(&handle, "next", "op-2").await;
-            assert_eq!(after(&handle).await, [end(5_000, None)], "a loop of its own, which the job still running holds");
+            assert_eq!(after(&handle).await, [end(5_000, None)], "a loop of its own, which the work still running holds");
             at(&rig, 8_000);
-            ended(&next, &provenance, "s1", WorkState::Completed, 7_000).await;
+            ended(&next, &provenance, "a1", WorkState::Completed, 7_000).await;
             assert_eq!(shown(&handle, 2).await, [end(5_000, None), done(5_000, 7_000)]);
         }
     }

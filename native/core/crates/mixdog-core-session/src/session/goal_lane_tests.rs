@@ -241,6 +241,223 @@ async fn a_shell_that_ends_unreported_lets_a_waiting_goal_go_on() {
     assert_eq!(sources(&seen)[0], "goal-continuation");
 }
 
+/// One background command, awaited or not.
+#[derive(Default)]
+struct Command {
+    awaited: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl mixdog_core_run::run_host::guards::RunningWork for Command {
+    async fn has_active(&self, _: &str, surface: &str, awaited_only: bool) -> bool {
+        surface == "shell" && (!awaited_only || self.awaited.load(std::sync::atomic::Ordering::SeqCst))
+    }
+    fn running(&self, _: &str, surface: &str) -> Vec<mixdog_agent::agent_tool::flow::seams::RunningTask> {
+        let task = mixdog_agent::agent_tool::flow::seams::RunningTask {
+            task_id: "task-b".into(),
+            surface: surface.into(),
+            label: "cargo build".into(),
+            running_ms: Some(180_000),
+        };
+        (surface == "shell").then_some(task).into_iter().collect()
+    }
+}
+
+/// A command nobody awaits does not hold an active Goal: its next turn comes and is told of the command. That turn awaits it and
+/// does nothing else, and no further turn follows while the command runs.
+#[tokio::test(start_paused = true)]
+async fn a_goal_goes_on_beside_a_command_until_a_turn_awaits_it() {
+    let rig = Rig::new();
+    let command = Arc::new(Command::default());
+    let (seen, in_run) = (Arc::new(Mutex::new(Vec::<Value>::new())), command.clone());
+    let seen_in = seen.clone();
+    rig.set_script(Arc::new(move |run| {
+        let (seen, command) = (seen_in.clone(), in_run.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            lock(&seen).push(run.input_body.clone());
+            command.awaited.store(true, std::sync::atomic::Ordering::SeqCst);
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let spy = Spy::new(&rig);
+    let mut parts = rig.deps_parts(rig.store.clone());
+    parts.goals = spy.clone();
+    parts.work = command.clone();
+    let directory = SessionDirectory::new(Arc::new(parts));
+    let handle = start_thread(&directory).await;
+    spy.inner.goal_control(&handle.id, json!({ "action": "create", "objective": "Ship the feature" })).await.expect("create");
+    eventually_on!(&[&spy.called, &handle.cell.stepped], || (lock(&spy.inputs).last().is_some_and(|input| input.awaiting_work) && idle(&handle)).then_some(()))
+        .await;
+    mixdog_rt::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(sources(&seen), ["goal-continuation"], "one turn, then the Goal waits for the command");
+    let prompt = lock(&seen)[0]["content"].as_str().unwrap_or_default().to_owned();
+    assert!(prompt.contains("- task-b (3m): cargo build\n") && prompt.contains("task await it"), "{prompt}");
+}
+
+/// The commands awaited for a session by what its provenance holds, none of them its own.
+struct Held(Arc<mixdog_store::work_provenance::WorkProvenanceStore>);
+
+#[async_trait]
+impl mixdog_core_run::run_host::guards::RunningWork for Held {
+    async fn has_active(&self, session: &str, surface: &str, awaited_only: bool) -> bool {
+        use mixdog_core_api::work_provenance::WorkProvenance;
+        surface == "shell" && awaited_only && self.0.holding(session).iter().any(|held| held.holds_loops())
+    }
+    fn running(&self, _: &str, _: &str) -> Vec<mixdog_agent::agent_tool::flow::seams::RunningTask> {
+        Vec::new()
+    }
+}
+
+/// The sessions of a process over `provenance`.
+fn over(rig: &Rig, spy: &Arc<Spy>, provenance: &Arc<mixdog_store::work_provenance::WorkProvenanceStore>) -> SessionDirectory {
+    let mut parts = rig.deps_parts(rig.store.clone());
+    parts.goals = spy.clone();
+    parts.work = Arc::new(Held(provenance.clone()));
+    let directory = SessionDirectory::new(Arc::new(parts));
+    directory.set_provenance(provenance.clone());
+    directory
+}
+
+/// A lead with an active Goal whose agent answered and awaits the command `s1`, and the command's lease.
+async fn lead_of_a_build(
+    spy: &Spy,
+    directory: &SessionDirectory,
+    provenance: &mixdog_store::work_provenance::WorkProvenanceStore,
+) -> (Arc<SessionHandle>, mixdog_core_api::work_provenance::WorkLease) {
+    use mixdog_core_api::work_provenance::WorkProvenance;
+    let handle = start_thread(directory).await;
+    let work = |id: &str, kind: &str, origin: &str, parent: Option<&str>| {
+        let work = json!({ "taskId": id, "kind": kind, "originThread": origin, "parentTaskId": parent, "state": "running", "admittedAtMs": 0 });
+        serde_json::from_value(work).expect("a record")
+    };
+    drop(provenance.admit(work("a1", "agent_task", handle.id.as_str(), None)).await.expect("admitted"));
+    let build = provenance.admit(work("s1", "shell_job", "worker", Some("a1"))).await.expect("admitted");
+    provenance.set_awaited(&["s1".into()], true).await;
+    spy.inner.goal_control(&handle.id, json!({ "action": "create", "objective": "Ship the feature" })).await.expect("create");
+    (handle, build)
+}
+
+/// The Goal of `id` waits: it runs nothing, and nobody watching its thread does not unload it.
+async fn waits(spy: &Spy, seen: &Mutex<Vec<Value>>, directory: &SessionDirectory, id: &ThreadId) {
+    let handle = directory.handle(id).expect("loaded");
+    eventually_on!(&[&spy.called, &handle.cell.stepped], || lock(&spy.inputs).last().is_some_and(|input| input.awaiting_work).then_some(())).await;
+    mixdog_rt::time::sleep(Duration::from_millis(200)).await;
+    directory.release(id).await;
+    assert!(directory.handle(id).is_some(), "what the Goal waits for keeps it loaded");
+    assert!(sources(seen).is_empty(), "the Goal waits for the agent's command");
+}
+
+/// The Goal went on by one turn, which made no progress.
+async fn went_on_once(seen: &Mutex<Vec<Value>>, directory: &SessionDirectory, id: &ThreadId) {
+    let handle = directory.handle(id).expect("loaded");
+    eventually_on!(&[&handle.cell.stepped], || (!lock(seen).is_empty() && idle(&handle)).then_some(())).await;
+    mixdog_rt::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(sources(seen), ["goal-continuation"]);
+}
+
+/// A lead's Goal waits for a command its agent awaits, also when nobody watches the lead. However that command lets go, with nothing
+/// told to the lead, the Goal goes on, once.
+#[tokio::test(start_paused = true)]
+async fn a_goal_goes_on_once_however_an_agents_awaited_command_lets_go() {
+    use mixdog_core_api::work_provenance::WorkProvenance;
+    for way in ["ended", "mark taken back", "only what it left runs"] {
+        let rig = Rig::new();
+        let (gate, seen) = recording(&rig);
+        gate.notify_one();
+        let spy = Spy::new(&rig);
+        let provenance = mixdog_store::work_provenance::WorkProvenanceStore::in_memory();
+        let directory = over(&rig, &spy, &provenance);
+        let (handle, build) = lead_of_a_build(&spy, &directory, &provenance).await;
+        waits(&spy, &seen, &directory, &handle.id).await;
+
+        let _left_running = match way {
+            "ended" => {
+                build.end_at(1);
+                None
+            }
+            "mark taken back" => {
+                provenance.set_awaited(&["s1".into()], false).await;
+                Some(build)
+            }
+            _ => {
+                let report = provenance.hold("s1");
+                provenance.mark_shell_survivors("s1").await.expect("stored");
+                waits(&spy, &seen, &directory, &handle.id).await;
+                drop(report);
+                Some(build)
+            }
+        };
+        went_on_once(&seen, &directory, &handle.id).await;
+    }
+}
+
+/// The core restarts while a lead's Goal waits for a command its agent awaits: the Goal waits on in the next process, and goes on once
+/// the command is found to have ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_goal_that_waits_for_an_agents_command_goes_on_after_a_restart() {
+    use mixdog_core_api::work_provenance::WorkProvenance;
+    use mixdog_store::work_provenance::WorkProvenanceStore;
+    let rig = Rig::new();
+    let (gate, seen) = recording(&rig);
+    gate.notify_one();
+    let spy = Spy::new(&rig);
+    let dir = tempfile::tempdir().expect("temp dir");
+    let open = || WorkProvenanceStore::open(dir.path().join("work-provenance.json"), mixdog_rt::testing::tokens().durability_io);
+    let earlier = open().await.expect("provenance");
+    let first = over(&rig, &spy, &earlier);
+    let (handle, _build) = lead_of_a_build(&spy, &first, &earlier).await;
+    waits(&spy, &seen, &first, &handle.id).await;
+    first.shutdown().await;
+
+    lock(&spy.inputs).clear();
+    let provenance = open().await.expect("provenance");
+    let second = over(&rig, &spy, &provenance);
+    second.open_handle(&handle.id, &CallContext::internal("goal-recovery")).await.expect("open");
+    waits(&spy, &seen, &second, &handle.id).await;
+    drop(provenance.adopt(&|work| work.task_id == "s1"));
+    went_on_once(&seen, &second, &handle.id).await;
+}
+
+/// A Goal that waits for the user after a turn without progress waits on through a check-in with nothing to say; one that says
+/// something is a turn after which the Goal goes on.
+#[tokio::test(start_paused = true)]
+async fn only_a_check_in_that_says_something_wakes_a_waiting_goal() {
+    use mixdog_tools::exec::TaskNotifier;
+    let rig = Rig::new();
+    let (seen, quiet) = (Arc::new(Mutex::new(Vec::<Value>::new())), Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let (seen_in, quiet_in) = (seen.clone(), quiet.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (seen, quiet) = (seen_in.clone(), quiet_in.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            lock(&seen).push(run.input_body.clone());
+            let silent = quiet.load(std::sync::atomic::Ordering::SeqCst) && !super::goal_lane::automatic(&run.input_body);
+            let termination = silent.then_some(mixdog_agent::response::Termination::Quiet);
+            RunOutcome::Completed(Box::new(mixdog_agent::agent_tool::flow::seams::TurnResult { termination, ..Default::default() }))
+        })
+    }));
+    let spy = Spy::new(&rig);
+    let directory = directory(&rig, &spy);
+    let handle = start_thread(&directory).await;
+    spy.inner.goal_control(&handle.id, json!({ "action": "create", "objective": "Ship the feature" })).await.expect("create");
+    let ran = async |count: usize| {
+        eventually_on!(&[&spy.called, &handle.cell.stepped], || (lock(&seen).len() >= count && idle(&handle)).then_some(())).await;
+        mixdog_rt::time::sleep(Duration::from_millis(200)).await;
+        let goal = spy.inner.goal_status(&handle.id).await.expect("read").expect("a Goal");
+        (sources(&seen), goal["turnCount"].as_u64())
+    };
+    assert_eq!(ran(1).await, (vec!["goal-continuation".to_owned()], Some(1)), "it waits for the user");
+
+    directory.finished(&handle.id, "shell", "s1:check-in:700000", "check-in", "s1 wrote no output.".into()).await;
+    assert_eq!(ran(2).await, (["goal-continuation", "task-notification"].map(str::to_owned).to_vec(), Some(1)));
+
+    quiet.store(false, std::sync::atomic::Ordering::SeqCst);
+    directory.finished(&handle.id, "shell", "s1:check-in:1900000", "check-in", "s1 wrote no output.".into()).await;
+    let (sources, turns) = ran(4).await;
+    assert_eq!((sources[2..].to_vec(), turns), (["task-notification", "goal-continuation"].map(str::to_owned).to_vec(), Some(3)));
+}
+
 /// Holds the first run open until released and keeps every run's input row.
 fn recording(rig: &Rig) -> (Arc<tokio::sync::Notify>, Arc<Mutex<Vec<Value>>>) {
     let gate = Arc::new(tokio::sync::Notify::new());

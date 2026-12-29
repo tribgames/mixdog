@@ -69,11 +69,17 @@ impl FollowHost for Mock {
         Ok(self.taken)
     }
     async fn pending_work(&self, session_id: &str, task_ids: Option<&HashSet<String>>) -> bool {
-        let state = Pending { owed: self.queued.lock().unwrap().clone(), shell_held: self.shells.lock().unwrap().clone(), ..Pending::default() };
+        let state = Pending { owed: self.queued.lock().unwrap().clone(), ..Pending::default() };
         *self.pending.lock().unwrap() || pending_work_of(session_id, &state, task_ids)
     }
-    fn shells_held(&self, _session_id: &str) -> bool {
-        !self.shells.lock().unwrap().is_empty()
+    fn shell_holds(&self, _session_id: &str) -> HashSet<String> {
+        self.shells.lock().unwrap().clone()
+    }
+    fn running_tasks(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn launched_by(&self, _task_id: &str) -> Option<Option<String>> {
+        None
     }
     fn timer(&self) -> Arc<dyn RetryTimer> {
         Arc::new(SleepRetry)
@@ -449,7 +455,7 @@ fn ended(text: &str, id: &str) -> Vec<(String, String, String)> {
 async fn a_background_build_holds_the_report_until_its_completion_turn_answers() {
     let host = Arc::new(Mock { messages: Mutex::new(Some(build_turn(true))), ..Mock::default() });
     hold(&host, &["task-c1"]);
-    let chain = turn_chain(&build_turn(true), "r1").expect("the submission's chain");
+    let chain = turn_chain(&build_turn(true), "r1", &Launchers::new()).expect("the submission's chain");
     assert_eq!((chain.task_ids, chain.ambiguous), (HashSet::from(["task-c1".to_owned()]), false));
     let (follow, finished) = follow_of(Arc::clone(&host), "r1", false, None);
     follow.check().await;

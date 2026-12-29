@@ -539,7 +539,7 @@ export function useConversationRowRenderer({
     turnLoopRef.current = { shown, read };
     return shown;
   }, [settledItems, liveItems, liveLoop, silentEnds]);
-  const latestEnd = turnRuns ? undefined : (silentEnds.get(String(latestCompletion?.id)) ?? latestCompletion);
+  const latestEnd = running ? undefined : (silentEnds.get(String(latestCompletion?.id)) ?? latestCompletion);
   const turnEndWork = useMemo<TurnEndWork | null>(
     () => (sessionWork ? { ...sessionWork, latest: latestEnd } : null),
     [sessionWork, latestEnd]

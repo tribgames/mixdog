@@ -55,9 +55,13 @@ pub trait AgentRegistry: Send + Sync + 'static {
     fn agent_task_owners(&self) -> HashSet<String>;
     /// This process's agent tasks (`listBackgroundTasks({ surface: 'agent' })`).
     fn agent_tasks(&self) -> Vec<AgentTask>;
-    /// The background shell jobs and tool calls whose work still holds session `session_id`'s turn loop: running, or with
-    /// their completion on its way or queued. A job left only to its survivors does not count.
+    /// The awaited background shell jobs and the tool calls session `session_id`'s report waits for, its own and those launched by
+    /// what it launched: running, or with their completion on its way or queued. A job left only to its survivors does not count.
     fn shell_holds(&self, session_id: &str) -> HashSet<String>;
+    /// [`FollowHost::launched_by`].
+    fn launched_by(&self, _task_id: &str) -> Option<Option<String>> {
+        None
+    }
     /// `listStoredAgentWorkersAsync({ runningSessionIds })`: the pool rows.
     async fn stored_workers(&self, running: &HashSet<String>) -> Vec<Value>;
     /// `settleRestartFailures`: the agents the restart killed become queued failure results.
@@ -353,6 +357,7 @@ impl TaskReportHost {
             if self.sessions.read_chain(session_id, &mut rows).await.map_err(OwnReportError::Unread)? == SessionRecord::Damaged {
                 return Err(OwnReportError::Failed(DAMAGED_TEXT.to_owned()));
             }
+            rows.learn_launchers(&[], |task| self.agents.launched_by(task));
             // A send still queued has no turn yet: this turn is not its.
             let Some(chain) = rows.chain() else { continue };
             // The latest turn known to be the chain's has no end yet: it is the turn running, this one, whatever else the
@@ -408,7 +413,6 @@ impl FollowHost for TaskReportHost {
             agent_working,
             agent_task_owners: self.agents.agent_task_owners(),
             agent_tasks: if task_ids.is_some() { self.agents.agent_tasks() } else { Vec::new() },
-            shell_held: if task_ids.is_some() { self.agents.shell_holds(session_id) } else { HashSet::new() },
             working,
             ..Pending::default()
         };
@@ -423,8 +427,16 @@ impl FollowHost for TaskReportHost {
         pending_work_of(session_id, &pending, task_ids)
     }
 
-    fn shells_held(&self, session_id: &str) -> bool {
-        !self.agents.shell_holds(session_id).is_empty()
+    fn shell_holds(&self, session_id: &str) -> HashSet<String> {
+        self.agents.shell_holds(session_id)
+    }
+
+    fn running_tasks(&self) -> Vec<String> {
+        self.agents.agent_tasks().into_iter().filter(|task| task.running).map(|task| task.task_id).collect()
+    }
+
+    fn launched_by(&self, task_id: &str) -> Option<Option<String>> {
+        self.agents.launched_by(task_id)
     }
 }
 

@@ -20,5 +20,5 @@
   draft unsent.
 - Back up only when changes risk irreversible loss, not for routine code edits;
   keep backups unless the user requests removal.
-- A temp workspace is a uniquely named new folder under Scratch, never an
+- A temp workspace is a uniquely named new folder under TEMP, never an
   existing path cleared.

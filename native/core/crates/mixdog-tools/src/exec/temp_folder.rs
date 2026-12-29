@@ -1,5 +1,7 @@
 //! The folder that is TEMP of a session's commands, below the session's scratch folder. All it holds is disposable; what lies
-//! beside it (downloads, captures, produced files, and everything of a session from before the two were told apart) is kept.
+//! beside it (downloads, captures, produced files, and everything of a session from before the two were told apart) is kept for
+//! as long as the session's record is; of a finished sub-agent's that rested for a day only documents, and what its answers or
+//! those of a conversation above it name.
 //!
 //! Only a folder this app made is ever emptied: both folders are created under a name nothing had, and the record beside
 //! them says which they are. The name is short, as what builds in TEMP is near Windows' path limit.

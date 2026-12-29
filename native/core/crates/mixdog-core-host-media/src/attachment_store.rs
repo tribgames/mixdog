@@ -23,8 +23,8 @@ use mixdog_core_base::support::on_lane_wait as on_lane;
 use mixdog_protocol::ThreadId;
 use mixdog_protocol::media::media_format;
 use mixdog_rt::{DurabilityIo, InLane, InteractiveIo, LaneTokens};
-use mixdog_statefile::IoLane;
 use mixdog_store::blobs::{BlobStore, LaneBlobs, digest_of, digest_of_reference};
+use mixdog_store::schema::bounded::Digest;
 use tokio_util::sync::CancellationToken;
 
 use super::attachment_reference::{AttachmentFiles, InvalidReference, OriginalFile, StoredFile};
@@ -78,8 +78,11 @@ pub struct StoreFacts {
     interactive: InteractiveIo,
     docs: Option<Arc<dyn DocumentText>>,
     counted: Mutex<HashMap<String, Option<PdfCounts>>>,
-    drawn: Mutex<HashMap<String, Option<(f64, f64)>>>,
+    drawn: Mutex<HashMap<String, Option<Drawn>>>,
 }
+
+/// The pixel size of a stored image, and whether it was made for its model's own size.
+type Drawn = ((f64, f64), bool);
 
 /// The extension host queues work by thread; the store's counting is no session's.
 const COUNTING_THREAD: &str = "attachment-facts";
@@ -110,8 +113,8 @@ impl StoreFacts {
         .await
     }
 
-    /// The pixel size the header of a stored image states, read once per blob; `None` for any other blob.
-    async fn drawn(&self, reference: &str, path: PathBuf) -> Option<(f64, f64)> {
+    /// What the header of a stored image states, read once per blob; `None` for any other blob.
+    async fn drawn(&self, reference: &str, path: PathBuf) -> Option<Drawn> {
         if let Some(known) = self.drawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(reference) {
             return *known;
         }
@@ -119,7 +122,8 @@ impl StoreFacts {
             .await
             .ok()?
             .ok()?;
-        let size = mixdog_imaging::drawn_size(&head).map(|(width, height)| (f64::from(width), f64::from(height)));
+        let full = mixdog_imaging::full::is_full(&head);
+        let size = mixdog_imaging::drawn_size(&head).map(|(width, height)| ((f64::from(width), f64::from(height)), full));
         let mut drawn = self.drawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if drawn.len() >= COUNTED_CAP {
             drawn.clear();
@@ -173,7 +177,11 @@ impl AttachmentFacts for StoreFacts {
             .ok()?
             .ok()?;
         let drawn = self.drawn(reference, path.clone()).await;
-        Some(StoredFacts { drawn, ..facts_of(size, self.pdf_counts(reference, path).await) })
+        Some(StoredFacts {
+            drawn: drawn.map(|(size, _)| size),
+            full: drawn.is_some_and(|(_, full)| full),
+            ..facts_of(size, self.pdf_counts(reference, path).await)
+        })
     }
 
     /// The same inspector over the inline payload, counted once per payload as a stored PDF is per blob.
@@ -306,23 +314,17 @@ fn canonical_base64(data: &str) -> Option<Vec<u8>> {
     (!bytes.is_empty() && STANDARD.encode(&bytes) == data).then_some(bytes)
 }
 
-/// The bytes of a stored blob; an empty one is invalid (`readAttachmentBuffer`).
-fn read_blob<L: IoLane>(lane: &InLane<L>, blobs: &BlobStore, reference: &str) -> Option<Vec<u8>> {
-    let bytes = blobs.read(lane, &digest_of_reference(reference)?).ok()?;
-    (!bytes.is_empty()).then_some(bytes)
-}
-
-/// One named copy to publish (`namedCopyPlan`): its folder, its file, and the bytes to write, none when a copy of
-/// the blob's size is already there.
+/// One named copy to publish (`namedCopyPlan`): its folder, its file, and the blob it is of, none when a file is
+/// already there.
 struct CopyPlan {
     dir: PathBuf,
     target: PathBuf,
-    buffer: Option<Vec<u8>>,
+    blob: Option<Digest>,
 }
 
-/// `namedCopyPlan`: the blob is proven by its size on disk (a file of 1 to `MAX_BLOB_BYTES` bytes), and a copy
-/// that is already there by a stat (a file of the blob's size). Neither is read then; only a missing or torn copy
-/// has the blob read.
+/// `namedCopyPlan`: the blob is proven by its size on disk (a file of 1 to `MAX_BLOB_BYTES` bytes); only a missing copy
+/// has it read. Whatever is there stays: a document is worked in where it is, and no version gave a copy its name
+/// before its bytes were on the disk.
 fn copy_plan(
     lane: &InLane<DurabilityIo>,
     blobs: &BlobStore,
@@ -338,22 +340,24 @@ fn copy_plan(
     }
     let dir = files_dir.join(key_ref);
     let name = if filename.is_empty() {
-        let existing = mixdog_statefile::list_dir(lane, &dir).ok().and_then(|names| names.into_iter().find(|n| !n.contains(".mixdog-tmp-")));
+        let existing = mixdog_statefile::list_dir(lane, &dir)
+            .ok()
+            .and_then(|names| names.into_iter().find(|n| !n.contains(".mixdog-tmp-") && !mixdog_store::fsio::is_tmp_name(n)));
         existing.unwrap_or_else(|| attachment_file_name("", mime_type, if mime_type.starts_with("image/") { "image" } else { "attachment" }))
     } else {
         attachment_file_name(filename, type_for_name, "attachment")
     };
     let target = dir.join(&name);
-    let present = mixdog_statefile::metadata(lane, &target).is_ok_and(|copy| copy.is_file() && copy.len() == size);
-    let buffer = if present { None } else { Some(read_blob(lane, blobs, key_ref)?) };
-    Some(CopyPlan { dir, target, buffer })
+    let missing = mixdog_statefile::metadata(lane, &target).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    let blob = if missing { Some(digest_of_reference(key_ref).filter(|digest| blobs.verify(lane, digest).is_ok())?) } else { None };
+    Some(CopyPlan { dir, target, blob })
 }
 
 /// `publishNamedCopy`: writes the copy the plan asks for; a write that fails is the failure.
-fn publish_copy(lane: &InLane<DurabilityIo>, plan: CopyPlan) -> Option<String> {
-    if let Some(buffer) = &plan.buffer {
+fn publish_copy(lane: &InLane<DurabilityIo>, blobs: &BlobStore, plan: CopyPlan) -> Option<String> {
+    if let Some(blob) = &plan.blob {
         mixdog_statefile::create_private_dir_all(lane, &plan.dir).ok()?;
-        mixdog_statefile::write_file(lane, &plan.target, buffer, &mixdog_statefile::Opts::default()).ok()?;
+        blobs.name_copy(lane, blob, &plan.target).ok()?;
     }
     Some(plan.target.to_string_lossy().into_owned())
 }
@@ -374,10 +378,10 @@ fn named_copy(
     if let Some(original) = original {
         let own_type = original.mime_type.as_deref().filter(|m| !m.is_empty()).unwrap_or(mime_type);
         if let Some(plan) = copy_plan(lane, blobs, files_dir, &original.attachment_ref, own_type, filename, mime_type) {
-            return publish_copy(lane, plan);
+            return publish_copy(lane, blobs, plan);
         }
     }
-    publish_copy(lane, copy_plan(lane, blobs, files_dir, reference, mime_type, filename, mime_type)?)
+    publish_copy(lane, blobs, copy_plan(lane, blobs, files_dir, reference, mime_type, filename, mime_type)?)
 }
 
 /// The attachment store's files (`storeInlineImagePart` / `storeInlineDocumentPart`,
@@ -410,6 +414,11 @@ impl mixdog_agent::offload::ImageIntake for StoreFiles {
             mixdog_image_egress::Outcome::Refused { .. } => "image/*",
         };
         Some((manifest.original, mime.to_owned()))
+    }
+
+    async fn read_blob(&self, reference: &str) -> Option<Vec<u8>> {
+        let (blobs, digest) = (self.blobs.clone(), digest_of_reference(reference)?);
+        on_lane(self.durability, &CancellationToken::new(), move |lane| blobs.read(lane, &digest).ok()).await.ok().flatten()
     }
 }
 

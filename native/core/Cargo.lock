@@ -7772,6 +7772,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "tracing",
  "trash",
  "uuid",
  "windows-sys 0.61.2",

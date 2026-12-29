@@ -840,6 +840,8 @@ impl SessionActor {
             ),
             input_item: input_iid.clone(),
             automatic: super::super::goal_lane::automatic(&input_body),
+            // Such a turn of a session that owes a report is one only check-ins started.
+            check_in: mixdog_agent::notice_turn::NoticeTurn::started_by([&input_body], true).is_some(),
             wake,
             hidden: hold_runtime,
             tool_calls: 0,

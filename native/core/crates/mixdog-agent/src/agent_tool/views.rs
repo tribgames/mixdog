@@ -872,6 +872,7 @@ mod route_sync_tests {
                 owns_worker_session: false,
                 promoted: false,
                 has_survivors: false,
+                awaited: false,
                 host_pid: 0,
                 runtime_id: String::new(),
                 state: WorkState::Admitted,

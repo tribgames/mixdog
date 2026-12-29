@@ -303,10 +303,10 @@ impl ScratchReaper {
     }
 }
 
-/// Minimum interval between completed blob-reap passes when sessions were purged or rewritten.
-const BLOB_REAP_WORK_COOLDOWN: Duration = Duration::from_secs(60 * 60);
+/// Minimum interval between completed blob-reap passes when sessions were purged or rewritten: each reads every log.
+const BLOB_REAP_WORK_COOLDOWN: Duration = Duration::from_secs(24 * 60 * 60);
 /// Periodic fallback interval when no purges or rewrites occurred (reclaims orphans from failed writes).
-const BLOB_REAP_FALLBACK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const BLOB_REAP_FALLBACK_INTERVAL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Backoff after a scan error or concurrent rewrite/repair aborted a pass.
 const BLOB_REAP_RETRY_BACKOFF: Duration = Duration::from_secs(15 * 60);
 
@@ -382,7 +382,7 @@ impl BlobReaper {
             }
             Ok(Err(error)) => {
                 self.pacer.lock().unwrap_or_else(|e| e.into_inner()).record_backoff(Instant::now());
-                tracing::warn!(%error, "idle sweep: blob reap scan failed; deleted nothing");
+                mixdog_rt::node_stderr!("[session-store] the logs were not all read, no blob was removed: {error}");
                 return None;
             }
         };
@@ -392,14 +392,14 @@ impl BlobReaper {
             None => {
                 pacer.record_completed(finished, work_before);
                 if report.deleted_files > 0 {
-                    tracing::info!(
-                        deleted_files = report.deleted_files,
-                        deleted_bytes = report.deleted_bytes,
-                        skipped_hardlinked = report.skipped_hardlinked,
-                        skipped_non_slot = report.skipped_non_slot,
-                        skipped_active = report.skipped_active,
-                        live_digests = report.live_digests,
-                        "idle sweep: reclaimed unreferenced JSON slot blobs"
+                    mixdog_rt::node_stderr!(
+                        "[session-store] {} blobs no log names were removed: {} bytes, {} freed; left: {} with another name, {} no slot of a log, {} in use",
+                        report.deleted_files,
+                        report.deleted_bytes,
+                        report.freed_bytes,
+                        report.skipped_hardlinked,
+                        report.skipped_non_slot,
+                        report.skipped_active
                     );
                 }
             }
@@ -837,24 +837,16 @@ mod tests {
         use mixdog_protocol::INLINE_MAX;
         use mixdog_rt::testing::tokens;
         use mixdog_store::blobs::BlobStore;
-        use mixdog_store::blobs::digest_of;
         use mixdog_store::schema::record::HeaderChange;
 
         let tmp = tempfile::tempdir().unwrap();
         let data = tmp.path().to_path_buf();
         let blobs = BlobStore::new(&data);
-        let seed_blob = |bytes: &[u8]| {
-            let d = digest_of(bytes);
-            let p = blobs.path(&d);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(&p, bytes).unwrap();
-            d
-        };
 
         let mut set = serde_json::Map::new();
         set.insert("k".into(), serde_json::json!("x".repeat(INLINE_MAX + 128)));
         let bytes = serde_json::to_vec(&HeaderChange { set, unset: Vec::new(), patch: std::collections::BTreeMap::new() }).unwrap();
-        let dead = seed_blob(&bytes);
+        let dead = blobs.put_written(&bytes);
 
         let migration_ready = Arc::new(AtomicBool::new(false));
         let runtime = Arc::new(Runtime::default());
@@ -874,7 +866,7 @@ mod tests {
         let mut set2 = serde_json::Map::new();
         set2.insert("k2".into(), serde_json::json!("y".repeat(INLINE_MAX + 128)));
         let bytes2 = serde_json::to_vec(&HeaderChange { set: set2, unset: Vec::new(), patch: std::collections::BTreeMap::new() }).unwrap();
-        let dead2 = seed_blob(&bytes2);
+        let dead2 = blobs.put_written(&bytes2);
         sweep_once(&store, NOW).await.unwrap();
         assert!(blobs.path(&dead2).is_file(), "pacer skips immediate back-to-back scan");
     }

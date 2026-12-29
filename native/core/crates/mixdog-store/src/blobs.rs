@@ -2,9 +2,9 @@
 //! core's own directory: no 1.4.5 code names it, and the migration gives it every 1.4.5 blob once
 //! (`mixdog_migrate::legacy_blobs`).
 //!
-//! Unreferenced store-internal JSON slot blobs are reclaimed only by [`crate::blob_gc::collect_blobs`] during the idle
-//! sweep (FORMAT.md §4.3); non-JSON blobs (images, attachments) and untyped JSON blobs are never deleted in Phase 1, and
-//! log rewrites delete no blob directly. Every `put_unlaned` serialises with collection per digest through `blob_gc`.
+//! Unreferenced blobs a session's log is proven to have written are reclaimed only by [`crate::blob_gc::collect_blobs`] during
+//! the idle sweep (FORMAT.md §4.3); every other blob (images, attachments, what an older core wrote) is never deleted, and log
+//! rewrites delete no blob directly. Every `put_unlaned` serialises with collection per digest through `blob_gc`.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "blob file I/O runs only in lane jobs (lane proof arguments)")]
 
 use std::io::Read;
@@ -12,6 +12,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use mixdog_protocol::BlobDescriptor;
+use mixdog_protocol::INLINE_MAX;
 use mixdog_protocol::MAX_BLOB_BYTES;
 use mixdog_protocol::message_class::user_text::Blobs;
 use mixdog_protocol::message_class::user_text::ReadError;
@@ -96,6 +97,11 @@ pub enum CopiesRemoved {
     Only,
 }
 
+/// A name a copy has only while it is written.
+pub(crate) fn is_leftover(name: &str) -> bool {
+    crate::fsio::is_tmp_name(name) || name.contains(".mixdog-tmp-")
+}
+
 /// Handle to the blob store; cheap to clone.
 #[derive(Clone)]
 pub struct BlobStore {
@@ -119,8 +125,11 @@ impl BlobStore {
 
     /// Where copies of attachments under their own names live: `<D>/prompt-attachments/files/<reference>/<name>`.
     pub fn copies_dir(&self) -> PathBuf {
-        let data_dir = self.root.ancestors().nth(BLOB_DIR.split('/').count()).unwrap_or(&self.root);
-        data_dir.join(ATTACHMENTS_DIR).join(COPIES_DIR)
+        self.data_dir().join(ATTACHMENTS_DIR).join(COPIES_DIR)
+    }
+
+    pub(crate) fn data_dir(&self) -> &Path {
+        self.root.ancestors().nth(BLOB_DIR.split('/').count()).unwrap_or(&self.root)
     }
 
     /// Every folder of [`Self::copies_dir`]: the copies made of one attachment.
@@ -132,7 +141,8 @@ impl BlobStore {
         }
     }
 
-    /// The copies of attachment `reference`; `None` where there are none, or its folder is reached through a link.
+    /// The copies of attachment `reference`; `None` where there are none, or its folder is reached through a link. What a write
+    /// that was cut short left beside them is none.
     pub fn copies_of(&self, proof: &impl mixdog_fsio::ReadProof, reference: &str) -> Option<Copies> {
         let digest = digest_of_reference(reference)?;
         let (all, folder) = (self.copies_dir(), self.copies_dir().join(reference));
@@ -140,6 +150,7 @@ impl BlobStore {
             return None;
         }
         let mut names = mixdog_statefile::list_dir(proof, &folder).ok()?;
+        names.retain(|name| !is_leftover(name));
         names.sort();
         let files = names.into_iter().map(|name| {
             let meta = mixdog_fsio::symlink_metadata(proof, folder.join(&name)).ok();
@@ -165,11 +176,10 @@ impl BlobStore {
         if copies.only || !attached(self.path(&digest)) || !copies.files.iter().all(|(name, ..)| attached(copies.folder.join(name))) {
             return Ok(CopiesRemoved::Only);
         }
-        let data = self.root.ancestors().nth(BLOB_DIR.split('/').count()).unwrap_or(&self.root);
         let last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
         let copy = copies.folder.join("copy");
-        mixdog_statefile::last_check(proof, &mixdog_statefile::kind_root(data, &copy), &copy, last).map_err(std::io::Error::other)?;
-        for (name, ..) in &copies.files {
+        mixdog_statefile::last_check(proof, &mixdog_statefile::kind_root(self.data_dir(), &copy), &copy, last).map_err(std::io::Error::other)?;
+        for name in mixdog_statefile::list_dir(proof, &copies.folder)? {
             mixdog_fsio::remove_file(proof, copies.folder.join(name))?;
         }
         mixdog_fsio::remove_dir(proof, &copies.folder)?;
@@ -188,11 +198,10 @@ impl BlobStore {
             return own();
         }
         if !target.is_file() {
-            match self.read(lane, &digest) {
-                // A copy that cannot be written leaves the path as it is: reading it says what is wrong.
-                Ok(bytes) if crate::fsio::publish_file_with(&target, &bytes, Access::Inherit).is_err() => return own(),
-                Ok(_) => {}
+            match self.name_copy(lane, &digest, &target) {
+                Ok(()) => {}
                 Err(BlobError::Missing { .. } | BlobError::Corrupt { .. }) => return None,
+                // A copy that cannot be written leaves the path as it is: reading it says what is wrong.
                 Err(_) => return own(),
             }
         }
@@ -210,18 +219,72 @@ impl BlobStore {
     /// [`Self::put_unlaned`] creating the file with `access` ([`crate::fsio::publish_file_with`], which needs no write
     /// lane): the session's prompt-attachment intake and staged originals publish from the lane they run on.
     pub fn put_with<L: IoLane>(&self, _lane: &InLane<L>, bytes: &[u8], access: Access) -> Result<Digest, BlobError> {
-        self.put_unlaned(bytes, |path, bytes| crate::fsio::publish_file_with(path, bytes, access))
+        self.put_given(bytes, |path, bytes| crate::fsio::publish_file_with(path, bytes, access))
+    }
+
+    /// The mark of a blob that is a file somebody gave, not a slot of a log: an empty file.
+    pub(crate) fn given_mark(data_dir: &Path, name: &str) -> PathBuf {
+        data_dir.join("blobs").join("given").join(name)
+    }
+
+    /// Marks the blob of `digest`, `len` bytes that start with `first`, as given where a log may have written it: a draft, a request
+    /// under way or a room names it where no pass looks. Where it cannot be marked, no blob goes any more.
+    fn mark_given(&self, digest: impl FnOnce() -> Digest, len: u64, first: Option<&u8>) {
+        if len <= INLINE_MAX as u64 || !matches!(first, Some(b'{' | b'[' | b'"')) {
+            return;
+        }
+        let mark = Self::given_mark(self.data_dir(), hex(&digest()));
+        if !mark.is_file() && crate::fsio::publish_file_with(&mark, b"", Access::Inherit).is_err() {
+            crate::written::distrust(self.data_dir());
+        }
+    }
+
+    /// [`Self::mark_given`] of a blob that is there: whoever asks for one by its digest from outside may name it, or not store it
+    /// since it is there.
+    fn give(&self, digest: &Digest) {
+        let _put_lock = crate::blob_gc::lock_for_put(digest);
+        let mut first = [0; 1];
+        if let Ok(mut file) = open_blob(&self.path(digest), digest)
+            && let Ok(meta) = file.metadata()
+            && file.read_exact(&mut first).is_ok()
+        {
+            self.mark_given(|| digest.clone(), meta.len(), first.first());
+        }
     }
 
     /// [`Self::put_unlaned`] on a write lane.
     pub fn put<L: crate::fsio::WriteLane>(&self, lane: &InLane<L>, bytes: &[u8]) -> Result<Digest, BlobError> {
-        self.put_unlaned(bytes, |path, bytes| crate::fsio::publish_file(lane, path, bytes))
+        self.put_given(bytes, |path, bytes| crate::fsio::publish_file(lane, path, bytes))
+    }
+
+    /// Publishes `bytes` that come from anywhere but a session's log. Marked first: a collection that did not see the mark took
+    /// the blob before it is looked for here.
+    fn put_given(&self, bytes: &[u8], publish: impl FnOnce(&Path, &[u8]) -> Result<(), IoError>) -> Result<Digest, BlobError> {
+        self.mark_given(|| digest_of(bytes), bytes.len() as u64, bytes.first());
+        Ok(self.store(bytes, publish)?.0)
     }
 
     /// Publishes `bytes` (SM §7.5 step 1) for a frame about to be committed and returns their digest. An existing file whose
     /// bytes hash to its name is kept; any other (unreadable, or cut short by a crash) is replaced by the publish's rename:
     /// these bytes are the ones the name stands for (`saveBuffer`, `attachments/store.mjs:146-160`).
     pub(crate) fn put_unlaned(&self, bytes: &[u8], publish: impl FnOnce(&Path, &[u8]) -> Result<(), IoError>) -> Result<Digest, BlobError> {
+        let (digest, is_new) = self.store(bytes, publish)?;
+        // No pass takes a smaller one.
+        if is_new && bytes.len() > INLINE_MAX {
+            crate::written::note(self.data_dir(), hex(&digest));
+        }
+        Ok(digest)
+    }
+
+    /// Puts `bytes` as a session's log does, in a made-up data folder.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn put_written(&self, bytes: &[u8]) -> Digest {
+        crate::written::begin(self.data_dir());
+        self.put_unlaned(bytes, crate::fsio::publish_file_unlaned).expect("a blob of a test")
+    }
+
+    /// The digest, and whether no file had its name before.
+    fn store(&self, bytes: &[u8], publish: impl FnOnce(&Path, &[u8]) -> Result<(), IoError>) -> Result<(Digest, bool), BlobError> {
         if bytes.len() as u64 > MAX_BLOB_BYTES {
             return Err(BlobError::ItemTooLarge { bytes: bytes.len() as u64 });
         }
@@ -230,10 +293,11 @@ impl BlobStore {
         // Serialise put (including dedupe hits) with blob GC on the same digest and mark it active for any
         // in-progress collection epoch.
         let _put_lock = crate::blob_gc::lock_for_put(&digest);
+        let is_new = std::fs::symlink_metadata(&path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
         if read_verified(&path, &digest).is_err() {
             publish(&path, bytes)?;
         }
-        Ok(digest)
+        Ok((digest, is_new))
     }
 
     /// The bytes of `digest`, verified (`blobCorrupt` on a mismatch).
@@ -242,8 +306,9 @@ impl BlobStore {
     }
 
     /// The size of the stored file of `digest` (`statSync(attachmentPath(ref)).size`, no
-    /// verification); `None` when it is not there.
+    /// verification); `None` when it is not there. The blob is given from now on ([`Self::put`]).
     pub fn len<L: IoLane>(&self, _lane: &InLane<L>, digest: &Digest) -> Result<Option<u64>, BlobError> {
+        self.give(digest);
         let path = self.path(digest);
         match std::fs::metadata(&path) {
             Ok(meta) => Ok(Some(meta.len())),
@@ -254,8 +319,9 @@ impl BlobStore {
 
     /// Streams the file of `digest` through SHA-256 without holding its bytes: its length when they hash to its name
     /// (`blobCorrupt` otherwise). A reader that pages a blob verifies it once with this, then reads pages with
-    /// [`Self::read_range`].
+    /// [`Self::read_range`]. The blob is given from now on ([`Self::put`]).
     pub fn verify<L: IoLane>(&self, _lane: &InLane<L>, digest: &Digest) -> Result<u64, BlobError> {
+        self.give(digest);
         let path = self.path(digest);
         let file = open_blob(&path, digest)?;
         let mut hasher = Sha256::new();

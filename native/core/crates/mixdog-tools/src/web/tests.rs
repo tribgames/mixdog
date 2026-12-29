@@ -356,6 +356,45 @@ mod tools {
         assert!(big.encode_utf16().count() <= crate::fs::RESULT_INLINE_MAX, "a default window reaches the model whole, not as a preview");
     }
     #[tokio::test]
+    async fn the_addresses_of_a_call_share_one_result() {
+        let server = MockServer::start().await;
+        for (route, letter) in [("/a", "a"), ("/b", "b"), ("/c", "c")] {
+            page(&server, route, &letter.repeat(100_000)).await;
+        }
+        page(&server, "/wide", &format!("x{}", "😀".repeat(50_000))).await;
+        page(&server, "/short", "just this").await;
+        Mock::given(path("/gone")).respond_with(ResponseTemplate::new(404)).mount(&server).await;
+        let web = service(|_| {});
+        let url = |route: &str| format!("{}{route}", server.uri());
+        let routes = ["/a", "/short", "/gone", "/b", "/wide", "/c"];
+        for name in ["web_fetch", "local_fetch"] {
+            for length in [None, Some(40_000)] {
+                let mut args = json!({"url": routes.map(url)});
+                if let Some(length) = length {
+                    args["maxLength"] = json!(length);
+                }
+                let out = call(&web, name, args).await;
+                assert!(out.is_ok(), "{out:?}");
+                let shown = text(&out);
+                let held = shown.encode_utf16().count();
+                assert!((48_000..=crate::fs::RESULT_INLINE_MAX).contains(&held), "{name}: {held}");
+                assert!(shown.contains("just this") && shown.contains("404"), "a short page and a failure stand whole");
+                let parts = ["a", "b", "c"].map(|letter| shown.matches(letter).count());
+                assert!(parts.iter().all(|part| (11_000..13_000).contains(part)), "{name}: {parts:?}");
+                assert_eq!(shown.matches("; fetch this URL alone with startIndex:").count(), 4, "{name}");
+                assert!(!shown.contains('\u{fffd}'));
+            }
+        }
+        let next: u64 = {
+            let shown = text(&call(&web, "web_fetch", json!({"url": [url("/a"), url("/b")]})).await);
+            shown.split_once("startIndex:").unwrap().1.split(' ').next().unwrap().parse().unwrap()
+        };
+        let rest = text(&call(&web, "web_fetch", json!({"url": url("/a"), "startIndex": next})).await);
+        assert!(rest.contains(&format!("range={next}..{}/100000", next + 48_000)), "the named place goes on where the part ended");
+        let whole = text(&call(&web, "web_fetch", json!({"url": [url("/a"), url("/b")], "maxLength": 0})).await);
+        assert!(whole.len() > 200_000, "0 stays unlimited");
+    }
+    #[tokio::test]
     async fn declared_charset_is_decoded() {
         let server = MockServer::start().await;
         let (bytes, _, _) = encoding_rs::EUC_KR.encode("<main><p>한국어 문서</p></main>");

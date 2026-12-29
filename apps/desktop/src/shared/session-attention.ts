@@ -23,7 +23,7 @@ interface SessionAttentionSignals {
   asking?: boolean;
   /** The session or an agent it owns ended in a failure not yet cleared. */
   failed?: boolean;
-  /** The session's own agent waits on background work it handed off. */
+  /** The session waits on background work it, or an agent under it, handed off. */
   waiting?: boolean;
   /** A turn of the session or of its agents is in flight. */
   running?: boolean;

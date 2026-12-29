@@ -2,7 +2,7 @@
 //! work: where a submission's turn ended, the chain of turns an agent task started, and whether the
 //! chain still waits on agent work (`runtime/shared/pending-agent-work.mjs`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use mixdog_js::{JsRegex, js_trim, json_parse, value_to_string};
@@ -244,7 +244,8 @@ pub struct Chain {
     pub last: String,
     /// Every turn of the chain that recorded its end, oldest first; when it is `ambiguous`, those that may be its too.
     pub answers: Vec<Answer>,
-    /// The agent tasks, background shell jobs and background tool calls the chain's turns started.
+    /// The agent tasks, background shell jobs and background tool calls the chain's turns started, and what those
+    /// launched whose results it took.
     pub task_ids: HashSet<String>,
     pub busy_is_others: bool,
 }
@@ -308,7 +309,8 @@ fn turn_start_in(list: &[Value], at: usize) -> Option<usize> {
 /// Whether `list`, the newest rows of a session, tells the chain of submission `run_id` as all its rows would: it holds the
 /// start of the turn that took it, and no provenance is missing (which the work of older turns helps to tell).
 pub(super) fn decides_chain(list: &[Value], run_id: &str) -> bool {
-    taken_at(list, run_id).is_some_and(|at| turn_start_in(list, at).is_some()) && turn_chain(list, run_id).is_some_and(|chain| !chain.ambiguous)
+    taken_at(list, run_id).is_some_and(|at| turn_start_in(list, at).is_some())
+        && turn_chain(list, run_id, &Launchers::new()).is_some_and(|chain| !chain.ambiguous)
 }
 
 fn checkpoint_of(message: &Value) -> String {
@@ -361,9 +363,30 @@ fn possible_turns(list: &[Value], start: usize, chain: &[(usize, String)]) -> Ve
     possible
 }
 
+/// The tasks the prompt row `message` told of; none for a row that is no task notification.
+pub(super) fn told_of(message: &Value) -> Vec<String> {
+    delivered_by(message).iter().flatten().filter_map(Delivered::task).map(str::to_owned).collect()
+}
+
+/// What launched each task, by its id: the task whose turn did, or the work that woke the turn; none for work a conversation's own
+/// call launched.
+pub type Launchers = HashMap<String, Option<String>>;
+
+/// Whether the line of what launched `task` leads to one of `started`.
+pub(super) fn launched_within(task: &str, started: &HashSet<String>, launchers: &Launchers) -> bool {
+    let (mut seen, mut next) = (HashSet::new(), Some(task));
+    while let Some(id) = next.filter(|id| seen.insert(*id)) {
+        if started.contains(id) {
+            return true;
+        }
+        next = launchers.get(id).and_then(Option::as_deref);
+    }
+    false
+}
+
 /// `turnChain`: the latest turn of the chain that submission `run_id` started, from structured
 /// provenance only. `ambiguous` is set when provenance a chain decision needs is missing.
-pub fn turn_chain(messages: &[Value], run_id: &str) -> Option<Chain> {
+pub fn turn_chain(messages: &[Value], run_id: &str, launchers: &Launchers) -> Option<Chain> {
     let list = messages;
     let asked = taken_at(list, run_id)?;
     // The chain starts with the whole turn that took run_id, named by that turn.
@@ -386,6 +409,9 @@ pub fn turn_chain(messages: &[Value], run_id: &str) -> Option<Chain> {
         for item in delivered.iter().flatten() {
             // A job that checked in still runs: only its result is taken.
             if let Delivered::Result(task) = item {
+                if launched_within(task, &started, launchers) {
+                    started.insert(task.clone());
+                }
                 taken.insert(task.clone());
             }
         }
@@ -543,8 +569,6 @@ pub struct Pending {
     pub agent_task_owners: HashSet<String>,
     pub working: HashSet<String>,
     pub agent_tasks: Vec<AgentTask>,
-    /// The shell jobs and background tool calls whose work still holds the session's turn loop: running, or their completion on its way or queued.
-    pub shell_held: HashSet<String>,
 }
 
 /// `pendingWorkOf`: whether task session `session_id` still waits on agent work it handed off;
@@ -564,7 +588,7 @@ pub fn pending_work_of(session_id: &str, pending: &Pending, task_ids: Option<&Ha
 
 fn chain_pending_work(session_id: &str, task_ids: &HashSet<String>, pending: &Pending) -> bool {
     let sessions = closure_sessions(session_id, task_ids, pending);
-    let mut session_of = std::collections::HashMap::new();
+    let mut session_of = HashMap::new();
     for row in &pending.pool {
         if truthy(row.get("taskId")) {
             session_of.insert(text_of(row, "taskId"), text_of(row, "sessionId"));
@@ -582,9 +606,6 @@ fn chain_pending_work(session_id: &str, task_ids: &HashSet<String>, pending: &Pe
     if pending.agent_tasks.iter().any(|t| t.running && of_chain(&t.task_id)) {
         return true;
     }
-    if pending.shell_held.iter().any(|job| task_ids.contains(job)) {
-        return true;
-    }
     if sessions.iter().any(|s| pending.working.contains(s) || pending.agent_task_owners.contains(s)) {
         return true;
     }
@@ -593,7 +614,7 @@ fn chain_pending_work(session_id: &str, task_ids: &HashSet<String>, pending: &Pe
 
 /// chainClosure: the chain's tasks, the Agent sessions they run in and every Agent session under
 /// one. Never the Lead - work there may be another's.
-pub(crate) fn closure_sessions(session_id: &str, task_ids: &HashSet<String>, pending: &Pending) -> HashSet<String> {
+fn closure_sessions(session_id: &str, task_ids: &HashSet<String>, pending: &Pending) -> HashSet<String> {
     let mut sessions = HashSet::new();
     let eligible = |id: &str| !id.is_empty() && id != session_id;
     for task in pending.agent_tasks.iter().filter(|t| task_ids.contains(&t.task_id)) {

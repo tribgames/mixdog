@@ -33,6 +33,7 @@ pub mod rank;
 pub mod readwindow;
 pub mod recovery;
 pub mod release;
+pub mod removal;
 #[cfg(feature = "replay-controls")]
 pub mod replay_controls;
 pub mod search;

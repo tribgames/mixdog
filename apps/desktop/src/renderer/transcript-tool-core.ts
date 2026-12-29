@@ -239,6 +239,10 @@ function localizedToolActivityUnit(category: string, done: string, noun: string)
       return t('Stop agent');
     case 'Task|Stopped|background task':
       return t('Stop background task');
+    case 'Task|Awaited|command':
+      return t('Wait for command');
+    case 'Task|Released|command':
+      return t('Stop waiting for command');
     default:
       return localizedToolActivityCategory(category);
   }

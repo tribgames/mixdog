@@ -59,15 +59,20 @@ use super::codepage::aligned_offset;
 use super::codepage::decode_shell_bytes;
 use super::delivery::Candidate;
 use super::delivery::Edges;
+use super::delivery::Gaps;
 use super::delivery::LineRest;
 use super::delivery::Piece;
 use super::delivery::collapse_line_ending_warnings;
+use super::delivery::delivery_full_chars;
 use super::delivery::earlier_output;
 use super::delivery::edges_piece;
-use super::delivery::fit_pieces;
+use super::delivery::fit_pieces_and_gaps;
+use super::delivery::line_range;
 use super::delivery::prepare_shell_text;
 use super::delivery::text_piece;
 use super::guard::without_data;
+use super::log_index::Known;
+use super::log_index::LogIndex;
 use super::outcome::OutcomeScan;
 use super::outcome::failures_in;
 use super::scan::JsRegex;
@@ -89,6 +94,7 @@ mod prompt;
 mod registry;
 mod state;
 mod stream;
+mod tidy;
 mod viewer;
 
 pub use activity::TreeUse;
@@ -204,6 +210,12 @@ pub trait TaskNotifier: Send + Sync {
         let delivered = self.finished_tracked(owner, surface, task_id, incarnation, status, notification).await;
         drop(hold);
         delivered
+    }
+
+    /// Whether whoever stores the end of a job for its owner says so ([`super::wake::EndNotices::end_stored`]), by which way the end
+    /// went to it; until then the end is owed.
+    fn stores_later(&self) -> bool {
+        false
     }
 
     /// Takes the notification of `execution_id` (a quiet check-in) back out of `owner`'s queue if a turn has not taken it yet.
@@ -647,6 +659,9 @@ pub(super) fn row_label(command: &str, powershell: bool) -> String {
 pub struct ReadOptions {
     /// `output: "tail"`: a replay that never moves the cursors.
     pub tail: bool,
+    /// The call whose result carries the read to the job's owner. The end repeats nothing of it, and takes it for lost when
+    /// that result is ([`ExecRuntime::results_cut`]).
+    pub call: Option<String>,
     pub terminal: bool,
     /// Prefix the progress digest of a job reported while still running.
     pub digest: bool,
@@ -806,6 +821,7 @@ impl ExecConfig {
 
 #[cfg(test)]
 mod tests {
+    use super::super::delivery::fit_pieces;
     use super::registry::*;
     use super::*;
 
@@ -1111,10 +1127,10 @@ mod tests {
         assert!(finished.contains(shown) && finished.contains(" in all; here lines 5003-"), "{finished}");
         assert!(finished.len() < 6_000);
 
-        let (tail, _) = read_stream("stdout", &mut stream, &log, &ReadOptions { tail: true, terminal: true, ..ReadOptions::default() });
+        let StreamRead { section: tail, .. } = read_stream("stdout", &mut stream, &log, &ReadOptions { tail: true, terminal: true, ..ReadOptions::default() });
         let earlier = tail.unwrap().0;
         assert!(earlier.starts_with("[stdout]\n[… lines 1-4999 omitted]\nerror: 한글\n  at 한글.c\ncompile unit-"), "{earlier}");
-        let (section, _) = read_stream("stdout", &mut stream, &log, &ReadOptions { terminal: true, ..ReadOptions::default() });
+        let StreamRead { section, .. } = read_stream("stdout", &mut stream, &log, &ReadOptions { terminal: true, ..ReadOptions::default() });
         assert_eq!(fit_pieces(&[section.unwrap().1], 1).remove(0), finished);
     }
 

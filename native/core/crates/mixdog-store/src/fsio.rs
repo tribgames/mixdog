@@ -96,7 +96,7 @@ pub fn sync_dir(dir: &Path) -> Result<(), IoError> {
     mixdog_statefile::unlaned::sync_dir(dir).map_err(err(IoOp::SyncDir, dir))
 }
 
-fn parent(path: &Path) -> &Path {
+pub(crate) fn parent(path: &Path) -> &Path {
     match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),

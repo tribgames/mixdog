@@ -82,6 +82,9 @@ impl UnusedTemp for Watch {
         work();
         true
     }
+    fn while_closed(&self, look: &mut dyn FnMut() -> bool, work: &mut dyn FnMut()) -> bool {
+        look() && self.while_unused(work)
+    }
 }
 
 #[async_trait]
@@ -91,6 +94,18 @@ impl TempSessions for World {
     }
     async fn standing(&self, _: &str) -> Result<Standing, String> {
         Ok(Standing::Conversation)
+    }
+    async fn last_worked(&self, _: &str) -> Result<std::time::SystemTime, String> {
+        Err("no sub-agent".into())
+    }
+    async fn above(&self, _: &str) -> Result<(Vec<String>, std::time::SystemTime), String> {
+        Err("no sub-agent".into())
+    }
+    async fn began(&self, _: &str, _: std::time::SystemTime) -> Result<u64, String> {
+        Err("no sub-agent".into())
+    }
+    async fn said(&self, _: &str, _: u64) -> Result<crate::temp_sweep::Said, String> {
+        Err("no sub-agent".into())
     }
     async fn in_use(&self, id: &str) -> bool {
         lock(&self.in_use).contains(id)

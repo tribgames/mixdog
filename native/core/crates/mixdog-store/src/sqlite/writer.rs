@@ -1481,6 +1481,7 @@ impl Writer {
             }
         };
         steps.push(("rebuilt", Instant::now()));
+        crate::written::begin(data);
         writer.boot_purge(lane, data, &incomplete)?;
         steps.push(("purged", Instant::now()));
         for session in rewritten {

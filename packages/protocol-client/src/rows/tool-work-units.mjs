@@ -561,6 +561,10 @@ export function taskControlLabel(a) {
       return 'Check result';
     case 'cancel':
       return 'Stop background task';
+    case 'await':
+      return 'Wait for command';
+    case 'unawait':
+      return 'Stop waiting for command';
     default:
       return '';
   }
@@ -572,6 +576,10 @@ function taskUnit(a) {
   if (action === 'cancel') {
     return unitDescriptor('Task', { count, active: 'Stopping', done: 'Stopped', noun: 'background task' });
   }
+  if (action === 'await')
+    return unitDescriptor('Task', { count, active: 'Awaiting', done: 'Awaited', noun: 'command' });
+  if (action === 'unawait')
+    return unitDescriptor('Task', { count, active: 'Releasing', done: 'Released', noun: 'command' });
   if (action === 'list') return unitDescriptor('Task', { noun: 'running task list' });
   if (!action && String(a.type || '').toLowerCase() === 'result') {
     return unitDescriptor('Task', { count, active: 'Finishing', done: 'Finished', noun: 'background task' });

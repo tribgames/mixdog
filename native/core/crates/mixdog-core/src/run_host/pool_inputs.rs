@@ -102,7 +102,7 @@ impl PoolStore for RegistryPoolStore {
     }
 }
 
-/// `activeBackgroundTaskSessionIds({ surface: 'shell', awaitedOnly: true })`.
+/// The sessions with a running command their model waits for.
 pub trait AwaitedShells: Send + Sync {
     fn awaited_owners(&self) -> HashSet<String>;
 }

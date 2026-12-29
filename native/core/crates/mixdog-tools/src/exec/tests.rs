@@ -723,6 +723,7 @@ mod interactive;
 mod interactive_unix;
 mod job_lifecycle;
 mod job_logs;
+mod log_folder;
 mod output_and_policy;
 mod powershell_and_spawn_setup;
 mod real_io_lanes;

@@ -58,7 +58,7 @@ async fn no_command_begins_while_entries_are_taken_out() {
     let owner = ThreadId::from("t");
     let uses = &rig.runtime.temp_uses;
     let before = rig.runtime.watch_temp(&owner);
-    let mut waiting = Box::pin(uses.enter(&owner));
+    let mut waiting = Box::pin(uses.enter(&owner, "/work"));
     let polled = before.while_unused(|| waiting.as_mut().now_or_never().is_some());
     assert_eq!(polled, Some(false), "it waits");
     let running = waiting.await;
@@ -74,10 +74,42 @@ async fn no_command_begins_while_entries_are_taken_out() {
 async fn a_command_that_ends_during_the_look_at_temp_keeps_it() {
     let rig = rig();
     let owner = ThreadId::from("t");
-    let running = rig.runtime.temp_uses.enter(&owner).await;
+    let running = rig.runtime.temp_uses.enter(&owner, "/work").await;
     let watch = rig.runtime.watch_temp(&owner);
     drop(running);
     assert!(watch.while_unused(|| ()).is_none());
+}
+
+/// A command of any session uses the scratch folder its working folder lies in, however the path is written.
+#[tokio::test]
+async fn a_command_of_another_session_uses_the_folder_it_works_in() {
+    let rig = rig();
+    let (owner, lead) = (ThreadId::from("t"), ThreadId::from("lead"));
+    let scratch = session_scratch_dir(&rig.dir.path().join("data"), "t").unwrap();
+    let within = scratch.join("copy");
+    std::fs::create_dir_all(&within).unwrap();
+    let free = || rig.runtime.watch_temp(&owner).while_unused(|| ()).is_some();
+
+    let before = rig.runtime.watch_temp(&owner);
+    let uses = &rig.runtime.temp_uses;
+    let spelled = within.to_string_lossy().replace('\\', "/").to_uppercase();
+    let mut waiting = Box::pin(uses.enter(&lead, &spelled));
+    assert_eq!(before.while_unused(|| waiting.as_mut().now_or_never().is_some()), Some(false), "it waits");
+    let foreground = waiting.await;
+    assert!(!free());
+    drop(foreground);
+    drop(before);
+    assert!(free());
+
+    let mut call = ctx(&rig, "b1");
+    (call.thread_id, call.cwd) = (lead.clone(), AbsPath::new(&within).unwrap());
+    rig.shell.call(&call, serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    assert!(rig.runtime.may_use_temp(&owner) && !free(), "a background command works in it");
+    assert!(rig.runtime.watch_temp(&ThreadId::from("other")).while_unused(|| ()).is_some());
+    let mut stop = ctx(&rig, "b2");
+    stop.thread_id = lead;
+    rig.task.call(&stop, serde_json::json!({"action": "cancel", "task_id": "task-b1"})).await.unwrap();
+    unused(&rig.runtime).await;
 }
 
 /// A folder that was there before is not this app's, whatever it is named.
