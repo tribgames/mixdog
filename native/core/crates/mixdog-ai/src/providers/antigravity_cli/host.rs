@@ -137,8 +137,9 @@ pub const CANCEL_TIMEOUT_MS: u64 = 5_000;
 /// Maximum wait for an active `session/prompt` to settle after `session/cancel`.
 pub const CANCEL_TIMEOUT: Duration = Duration::from_millis(CANCEL_TIMEOUT_MS);
 
-/// Maximum wait for a previous `session/prompt` to settle when a concurrent steering prompt is sent.
-pub const STEER_SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Maximum wait for a previous `session/prompt` to settle when a concurrent steering prompt is sent. A starved `agy` was
+/// measured to take up to 37 s, and starting another in its place over 60 s, so it gets as long as a new one gets to answer.
+pub const STEER_SETTLE_TIMEOUT: Duration = STARTUP_TIMEOUT;
 
 /// Idle duration (ms) after which an unused host shuts down its child `agy acp` process at the latest.
 pub const IDLE_STOP_MS: u64 = 1_800_000;
@@ -1650,12 +1651,20 @@ impl AgyHost {
                         return Err((err, is_lost));
                     }
                 };
-                self.active_prompt = Some(next_prompt);
+                let next_prompt = self.active_prompt.insert(next_prompt);
 
                 if let Some(prev) = previous {
-                    let settle_res = race_cancel(cancel, mixdog_rt::time::timeout(self.timers.steer_settle_timeout, prev)).await;
+                    // A refused steering prompt leaves the previous one open for as long as the tool is held.
+                    let settled = async {
+                        tokio::select! {
+                            biased;
+                            res = prev => res.map(Some),
+                            res = next_prompt => res.map(|_| None),
+                        }
+                    };
+                    let settle_res = race_cancel(cancel, mixdog_rt::time::timeout(self.timers.steer_settle_timeout, settled)).await;
                     match settle_res {
-                        Ok(Ok(Ok(prev_result))) => {
+                        Ok(Ok(Ok(Some(prev_result)))) => {
                             let settled_at = Instant::now();
                             self.drain_settled_prompt_cost(&session_id);
                             self.prompt_timing.settle_at(prev_result.usage.as_ref(), settled_at);
@@ -1669,14 +1678,12 @@ impl AgyHost {
                             self.reset_session().await;
                             return Err((err, is_lost));
                         }
-                        Ok(Err(_elapsed)) => {
+                        Ok(Ok(Ok(None)) | Err(_)) => {
                             for (parked, _) in parked_replies {
                                 let _ = parked.reply.send(McpToolReply::error("Antigravity CLI did not accept steering."));
                             }
                             self.reset_session().await;
-                            let mut err = transient_error("Antigravity CLI did not accept steering", DeliveryState::Accepted);
-                            err.timed_out = true;
-                            return Err((err, false));
+                            return Err((lost_session_error("Antigravity CLI did not accept steering"), true));
                         }
                         Err(mut cancelled) => {
                             for (parked, _) in parked_replies {
@@ -5943,6 +5950,102 @@ mod tests {
             .collect();
         assert_eq!(text, "Recovered with real result");
         assert!(matches!(events2.last(), Some(Ok(StreamEvent::Completed { stop: Some(StopReason::EndTurn), .. }))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn steering_waits_for_a_slow_program_replaces_a_hung_one_and_tells_a_refusal() {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Case {
+            Slow,
+            Hung,
+            Refused,
+            Cancelled,
+        }
+        let _ = mixdog_rt::testing::tokens();
+        let done = || Ok(PromptResult { stop_reason: Some("end_turn".into()), usage: None, raw: Value::Null });
+        for case in [Case::Slow, Case::Hung, Case::Refused, Case::Cancelled] {
+            let mut slots = Vec::new();
+            let mut ends = Vec::new();
+            for id in ["sess-first", "sess-second"] {
+                let (connection, prompts) = FakeAcpConnection::new(id);
+                let (incoming, incoming_rx) = mpsc::unbounded_channel();
+                let (mcp, mcp_rx) = mpsc::unbounded_channel();
+                slots.push(FakeSessionSlot { connection, incoming_rx, mcp_rx });
+                ends.push((prompts, incoming, mcp));
+            }
+            let (mut second, incoming2, _mcp2) = ends.pop().unwrap();
+            let (mut first, incoming1, mcp) = ends.pop().unwrap();
+            let answer = |incoming: &mpsc::UnboundedSender<AcpIncoming>, id: &str| {
+                let _ = incoming.send(AcpIncoming::Update { session_id: id.to_owned(), update: AcpNotification::TextChunk("Summary".to_owned()) });
+            };
+            let transport = FakeAgyTransport::sequence(slots);
+            let mut host = AgyHost::with_transport(AgyHostTimers::default(), Arc::clone(&transport) as Arc<dyn AgyTransport>);
+            let user = Message::new(Role::User, Content::Text("Check file".into()));
+            let (reply_tx, reply) = oneshot::channel();
+            let _ = mcp.send(ParkedToolCall::new("call_1".to_owned(), "read_file".to_owned(), json!({"path": "a.rs"}), reply_tx));
+            let (tx, rx) = mpsc::channel(64);
+            host.run_step(make_step_params(vec![user.clone()], sample_tools()), tx, CancellationToken::new()).await;
+            let call = collect_events(rx).await.into_iter().find_map(|event| match event {
+                Ok(StreamEvent::ToolCallDone(call)) => Some(call),
+                _ => None,
+            });
+            let old = first.recv().await.expect("first prompt");
+
+            let mut assistant = Message::new(Role::Assistant, Content::Text("".into()));
+            assistant.tool_calls = vec![call.expect("tool call")];
+            let mut result = Message::new(Role::Tool, Content::Text("the result".into()));
+            result.tool_call_id = Some("call_1".to_owned());
+            let steer = Message::new(Role::User, Content::Text("also summarize".into()));
+            let (tx, rx) = mpsc::channel(64);
+            let (started, cancel) = (Instant::now(), CancellationToken::new());
+            let step = host.run_step(make_step_params(vec![user, assistant, result, steer], sample_tools()), tx, cancel.clone());
+            let driver = async {
+                let steered = first.recv().await.expect("steering prompt");
+                match case {
+                    Case::Slow => {
+                        tokio::time::sleep(Duration::from_secs(37)).await;
+                        let _ = old.responder.send(done());
+                        assert_eq!(reply.await.expect("tool reply"), McpToolReply::text("the result"));
+                        answer(&incoming1, "sess-first");
+                        let _ = steered.responder.send(done());
+                    }
+                    Case::Hung => {
+                        let replay = second.recv().await.expect("replay");
+                        let text: String = replay.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
+                        assert_eq!((text.matches("the result").count(), text.matches("also summarize").count()), (1, 1), "{text}");
+                        assert!(reply.await.expect("tool reply").is_error);
+                        answer(&incoming2, "sess-second");
+                        let _ = replay.responder.send(done());
+                    }
+                    Case::Refused => {
+                        let refusal = "Invalid prompt: prompt[5]: total inline media exceeds 30MB limit";
+                        let _ = steered.responder.send(Err(AcpRpcError::Rpc { code: -32602, message: refusal.to_owned(), data: Value::Null }));
+                        assert!(reply.await.expect("tool reply").is_error);
+                    }
+                    Case::Cancelled => {
+                        cancel.cancel();
+                        assert!(reply.await.expect("tool reply").is_error);
+                        let cancelled = PromptResult { stop_reason: Some("cancelled".into()), usage: None, raw: Value::Null };
+                        let _ = steered.responder.send(Ok(cancelled));
+                    }
+                }
+            };
+            tokio::join!(step, driver);
+            let took = started.elapsed().as_secs();
+            let expected = match case {
+                Case::Slow => 37,
+                Case::Hung => STEER_SETTLE_TIMEOUT.as_secs(),
+                Case::Refused | Case::Cancelled => 0,
+            };
+            assert_eq!(took, expected, "{case:?}");
+            assert_eq!(transport.start_count(), if case == Case::Hung { 2 } else { 1 }, "{case:?}");
+            let events = collect_events(rx).await;
+            match case {
+                Case::Slow | Case::Hung => assert!(matches!(events.last(), Some(Ok(StreamEvent::Completed { .. }))), "{case:?}: {events:?}"),
+                Case::Refused => assert!(matches!(events.last(), Some(Err(err)) if err.message.contains("30MB limit")), "{events:?}"),
+                Case::Cancelled => assert!(events.is_empty(), "{events:?}"),
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
