@@ -13,6 +13,7 @@
 // scroller's `scrollTop`, and its scrollable distance (0 = the list cannot
 // scroll).
 import { type RefObject, useEffect } from 'react';
+import { layoutReader } from './layout-reader';
 
 const TOP = '--mx-scroll-top';
 const MAX = '--mx-scroll-max';
@@ -20,71 +21,59 @@ const writers = new WeakMap<HTMLElement, () => void>();
 
 /** Mirrors `scroller`'s scroll position onto itself and onto `hosts` (a
  *  selector matched among the scroller's parent's descendants: sibling
- *  elements whose fades follow this scroller). One passive listener, one write
- *  per frame; returns the unbind. */
-export function bindScrollProgress(scroller: HTMLElement, hosts?: string): () => void {
-  const targets = [scroller, ...(hosts ? (scroller.parentElement?.querySelectorAll<HTMLElement>(hosts) ?? []) : [])];
-  let frame = 0;
+ *  elements whose fades follow this scroller), or onto the hosts alone where
+ *  only they read it (`hostsOnly`): a write has its element laid out again,
+ *  which a transcript pays for at each step of a reply. One passive listener,
+ *  one write per frame, in the frame that moved; returns the unbind. */
+export function bindScrollProgress(scroller: HTMLElement, hosts?: string, hostsOnly = false): () => void {
+  const targets = [
+    ...(hostsOnly ? [] : [scroller]),
+    ...(hosts ? (scroller.parentElement?.querySelectorAll<HTMLElement>(hosts) ?? []) : []),
+  ];
   let top = Number.NaN;
   let max = Number.NaN;
-  const write = (): void => {
+  const read = (): (() => void) | undefined => {
     const nextTop = scroller.scrollTop;
     const nextMax = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-    if (nextTop === top && nextMax === max) return;
+    if (nextTop === top && nextMax === max) return undefined;
     top = nextTop;
     max = nextMax;
-    for (const target of targets) {
-      target.style.setProperty(TOP, String(top));
-      target.style.setProperty(MAX, String(max));
-    }
-  };
-  const onFrame = (): void => {
-    frame = 0;
-    write();
-  };
-  const schedule = (): void => {
-    if (frame === 0) frame = requestAnimationFrame(onFrame);
+    return () => {
+      for (const target of targets) {
+        target.style.setProperty(TOP, String(top));
+        target.style.setProperty(MAX, String(max));
+      }
+    };
   };
   // Content growing without a scroll event (rows arriving, a palette
   // filtering) changes the scrollable distance: watch the scroller and the
-  // boxes it holds. The observer only schedules the frame's write: styles
-  // written from inside its callback made the browser lay the frame out again
-  // (and report an undelivered resize loop) on every row a reply grew by.
-  const resize = new ResizeObserver(schedule);
-  const watched = new Set<Element>();
+  // boxes it holds.
+  const reader = layoutReader(read);
   const watch = (): void => {
-    for (const child of scroller.children) {
-      if (watched.has(child)) continue;
-      watched.add(child);
-      resize.observe(child);
-    }
+    for (const child of scroller.children) reader.observe(child);
   };
   // The document's own realm, like mobile-surface's marker observer.
   const children = new (scroller.ownerDocument.defaultView as Window & typeof globalThis).MutationObserver(
     (records) => {
       // Rows that left the list are released, not kept observed until unmount.
       for (const record of records) {
-        for (const node of record.removedNodes) {
-          if (!watched.delete(node as Element)) continue;
-          resize.unobserve(node as Element);
-        }
+        for (const node of record.removedNodes) reader.unobserve(node as Element);
       }
       watch();
-      schedule();
+      reader.again();
     }
   );
-  scroller.addEventListener('scroll', schedule, { passive: true });
-  resize.observe(scroller);
+  const write = (): void => read()?.();
+  scroller.addEventListener('scroll', reader.again, { passive: true });
+  reader.observe(scroller);
   children.observe(scroller, { childList: true });
   watch();
-  write();
   writers.set(scroller, write);
   return () => {
     if (writers.get(scroller) === write) writers.delete(scroller);
-    scroller.removeEventListener('scroll', schedule);
-    resize.disconnect();
+    scroller.removeEventListener('scroll', reader.again);
+    reader.disconnect();
     children.disconnect();
-    if (frame !== 0) cancelAnimationFrame(frame);
     for (const target of targets) {
       target.style.removeProperty(TOP);
       target.style.removeProperty(MAX);
@@ -100,11 +89,16 @@ export function syncScrollProgress(scroller: HTMLElement): void {
 
 /** Binds the scroller in `ref`. `remount` re-binds when the element behind
  *  the ref was replaced. */
-export function useScrollProgress(ref: RefObject<HTMLElement | null>, hosts?: string, remount?: unknown): void {
+export function useScrollProgress(
+  ref: RefObject<HTMLElement | null>,
+  hosts?: string,
+  remount?: unknown,
+  hostsOnly = false
+): void {
   // biome-ignore lint/correctness/useExhaustiveDependencies: remount re-binds when the element behind the ref was replaced
   useEffect(() => {
     const scroller = ref.current;
     if (!scroller) return;
-    return bindScrollProgress(scroller, hosts);
-  }, [ref, hosts, remount]);
+    return bindScrollProgress(scroller, hosts, hostsOnly);
+  }, [ref, hosts, remount, hostsOnly]);
 }

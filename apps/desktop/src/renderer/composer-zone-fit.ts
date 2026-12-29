@@ -1,4 +1,6 @@
 import { type RefObject, useLayoutEffect, useMemo } from 'react';
+import { flushSync } from 'react-dom';
+import { onTypeChange } from './appearance/type-changes';
 import {
   evictOldest,
   FIT_EXPAND_MARGIN_PX,
@@ -10,10 +12,12 @@ import {
   restOnNothing,
   rootFitKey,
   sameFoldFit,
+  ZONE_ELEMENT,
 } from './composer-island-layout';
 import { petIslandReserveFor, subscribePetIslandReserve } from './composer-island-state';
 import { fitZone, idleSeparators, separatorKind, type Zone, type ZoneFit, type ZoneMeasure } from './composer-layout';
 import { type ComposerView, isPinned } from './composer-surface-layout';
+import { frameLaidOut, layoutReader } from './layout-reader';
 import { useSurfaceActive } from './surface-activity';
 
 /** The boxes 15-composer-zones.css gives a zone, in px; a separator's own is read with the elements. */
@@ -23,6 +27,7 @@ const CAPSULE = 10;
 const MEASURES_MAX = 200;
 const LAST_STEP = FOLD_FORMS - 1;
 const PET_RESERVE = '--island-pet-reserve';
+const MEASURING = 'data-measuring';
 
 const ITEM = '.composer-item';
 const PENDING = '[data-island-pending]';
@@ -39,12 +44,14 @@ interface Measure {
   /** How many of the steps' forms are read, from the words on. */
   forms: number;
 }
+/** An island in which nothing shows. */
+const NOTHING: Pick<Measure, 'widths' | 'pinned'> = { widths: new Map(), pinned: new Set() };
 /** Told what a zone hides, whenever it is fitted. */
 export type ZoneHidden = (zone: Zone, hidden: readonly string[]) => void;
 
 /** Each content's widths by what decides them (contentKey): a zone drawn again with the same content reads nothing. */
 const measures = new Map<string, Measure>();
-const zoneFits = new Set<() => void>();
+const commitFits = new Set<() => void>();
 /** How many font faces had loaded when `measures` was read. */
 let facesRead = 0;
 
@@ -59,9 +66,10 @@ function forgetOtherType(): void {
   measures.clear();
 }
 
-/** Fits every shown composer again, in the caller's layout effect: a pane whose width changed in this commit. */
+/** Fits the zones fitted with their commit, in the caller's layout effect: a pane whose width changed in this one. The
+ *  others are fitted by that frame's layout. */
 export function syncZoneFits(): void {
-  for (const sync of [...zoneFits]) sync();
+  for (const fit of [...commitFits]) fit();
 }
 
 const itemId = (item: Element) => item.getAttribute('data-item') ?? '';
@@ -85,10 +93,15 @@ function drawnWidth(item: Element, scale: number): number {
 const steadyValue = (node: Node) =>
   Boolean((node instanceof Element ? node : node.parentElement)?.closest('.composer-readout-steady'));
 
+/** What changes no width of what it stands on, the fit's own marks included. */
+const WIDTHLESS_NAMES = 'data-(?:folded|idle|empty)|title|aria-[a-z]+|stroke-dasharray';
+const WIDTHLESS = new RegExp(`^(?:${WIDTHLESS_NAMES})$`);
+const WIDTHLESS_MARKUP = new RegExp(` (?:${WIDTHLESS_NAMES})="[^"]*"`, 'g');
+
 /** The markup less what lays out to the same width whatever it says, plus the root's attributes. */
 function contentKey(content: Element, zone: Zone, scale: number): string {
   const markup = content.innerHTML
-    .replace(/ (?:data-(?:folded|idle|empty)|title|aria-[a-z]+|stroke-dasharray)="[^"]*"/g, '')
+    .replace(WIDTHLESS_MARKUP, '')
     .replace(/(class="composer-readout-steady"[^>]*>)[^<]*/g, '$1');
   return `${rootFitKey()}|${zone}|${scale}|${markup}`;
 }
@@ -113,19 +126,31 @@ class ZoneFitter {
   private readonly zone: Zone;
   private readonly view: ComposerView;
   private readonly onHidden: ZoneHidden | undefined;
+  /** Fitted with the commit (useZoneFit), not by the layout of its frame. */
+  private readonly withCommit: boolean;
+  // A render told of what the zone hides is drawn in the same frame.
+  private readonly reader = layoutReader(() => {
+    const fit = this.look(false);
+    return () => flushSync(fit);
+  });
+  private readonly rest = layoutReader(() =>
+    this.mode() === 'pill' && ![MEASURING, 'data-bare'].some((name) => this.frame.hasAttribute(name))
+      ? this.readRest()
+      : undefined
+  );
   private content!: HTMLElement;
   private frame!: HTMLElement;
   private stage: HTMLElement | null = null;
-  private padding = 0;
   private room = 0;
   /** Of the settings page's preview, drawn under a CSS `zoom`: boxes are read in it, the room is not. */
   private scale = 1;
   private shown: ZoneFit | undefined;
 
-  constructor(zone: Zone, view: ComposerView, onHidden?: ZoneHidden) {
+  constructor(zone: Zone, view: ComposerView, onHidden: ZoneHidden | undefined, withCommit: boolean) {
     this.zone = zone;
     this.view = view;
     this.onHidden = onHidden;
+    this.withCommit = withCommit;
   }
 
   watch(content: HTMLElement): () => void {
@@ -134,85 +159,109 @@ class ZoneFitter {
     const island = zone === 'island' ? content.parentElement : null;
     this.frame = island ?? content;
     this.stage = island?.parentElement ?? null;
-    const style = window.getComputedStyle(content);
-    this.padding = island ? 0 : Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight) || 0;
     forgetOtherType();
-    this.resize();
-    const resized = new ResizeObserver(() => this.resize());
-    resized.observe(this.stage ?? this.content);
-    // Type that lands later (a font, another text size) resizes what stands there, with no change of room or content. The
-    // places of an island of one capsule have no box: the pill resizes there.
-    if (this.stage) resized.observe(this.content);
-    for (const place of this.content.querySelectorAll('.composer-place')) resized.observe(place);
-    // Of the content's own attributes only the island pill's `hidden` counts: the line folds by its own.
+    this.reader.observe(this.stage ?? this.content);
+    if (this.stage) this.rest.observe(this.content);
+    const ask = () => {
+      if (!this.fitsNow()) this.reader.again();
+    };
+    this.fitsNow();
+    // Its markup and the type it is drawn in decide its widths (contentKey): no size of what stands in it is watched, which
+    // the fit itself changes. Of the line's own attributes none counts: it folds by them.
     const changed = new MutationObserver((records) => {
-      const asks = records.some(({ target, type }) =>
-        target === this.content ? this.stage !== null : type === 'attributes' || !steadyValue(target)
-      );
-      if (asks) this.fit();
+      const asks = records.some(({ target, type, attributeName }) => {
+        if (type === 'attributes' && WIDTHLESS.test(attributeName ?? '')) return false;
+        return target === this.content ? this.stage !== null : type === 'attributes' || !steadyValue(target);
+      });
+      if (asks) ask();
     });
-    changed.observe(this.content, {
-      subtree: true,
-      childList: true,
-      characterData: true,
-      attributeFilter: ['hidden', 'data-active', 'data-fit'],
-    });
+    changed.observe(this.content, { subtree: true, childList: true, characterData: true, attributes: true });
     const slot = this.stage?.parentElement;
     if (slot) changed.observe(slot, { attributeFilter: ['data-presence'] });
-    const reread = () => {
+    const stopType = onTypeChange(() => {
       forgetOtherType();
-      this.fit();
-    };
-    document.fonts?.addEventListener?.('loadingdone', reread);
-    const stopReserve = this.stage ? subscribePetIslandReserve(() => this.resize()) : undefined;
-    const sync = () => this.resize();
-    zoneFits.add(sync);
+      ask();
+    });
+    const stopReserve = this.stage ? subscribePetIslandReserve(ask) : undefined;
+    if (this.withCommit) commitFits.add(ask);
     return () => {
-      zoneFits.delete(sync);
+      commitFits.delete(ask);
       stopReserve?.();
-      document.fonts?.removeEventListener?.('loadingdone', reread);
+      stopType();
       changed.disconnect();
-      resized.disconnect();
+      this.reader.disconnect();
+      this.rest.disconnect();
+      this.frame.removeAttribute(MEASURING);
     };
   }
 
-  private resize(): void {
+  /** Fits where the frame's own layout comes too late for it, and an island with nothing in it, whose slot takes no box to
+   *  be told of. Otherwise that layout is what it is fitted from, and words not read yet are laid out to be read there. */
+  private fitsNow(): boolean {
+    if (this.stage && this.mode() === 'pill' && !this.content.querySelector(ZONE_ELEMENT)) {
+      this.show(NOTHING, { step: 0, hidden: [] }, true);
+      return true;
+    }
+    if (this.withCommit || frameLaidOut()) {
+      this.look(true)();
+      return true;
+    }
+    if (this.mode() === 'pill' && this.known().forms === 0) layOutFold(this.frame, 0);
+    return false;
+  }
+
+  /** Reads the zone as it is laid out; what it returns fits it. A hidden surface has no room to decide by, and an open
+   *  panel, a card or a notice stands in the island's place. An empty island's slot is closed, before any resize tells:
+   *  what is read there would be remembered as no width. */
+  private look(settled: boolean): () => void {
+    const box = this.stage ?? this.content;
     const reserve = this.stage ? petIslandReserveFor(this.frame) : 0;
-    this.stage?.style.setProperty(PET_RESERVE, `${reserve}px`);
-    const room = (this.stage ?? this.content).clientWidth - this.padding - 2 * reserve;
-    const moved = room !== this.room;
-    this.room = room;
-    if (moved && room > 0 && this.mode() === 'panel') this.fitBehindPanel();
-    else this.fit();
+    const style = this.stage ? null : window.getComputedStyle(this.content);
+    const padding = style ? Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight) || 0 : 0;
+    const room = box.clientWidth - padding - 2 * reserve;
+    const boxed = box.getClientRects().length > 0;
+    this.scale = this.content.currentCSSZoom ?? 1;
+    const measure = boxed && room > 0 && this.mode() === 'pill' ? this.known() : null;
+    const asked = this.frame.hasAttribute(MEASURING);
+    if (measure?.forms === 0 && asked) this.read(measure, 1);
+    return () => {
+      this.stage?.style.setProperty(PET_RESERVE, `${reserve}px`);
+      const moved = room !== this.room;
+      this.room = room;
+      if (measure) this.fitContent(measure, settled);
+      else if (room > 0 && this.mode() === 'panel' && (moved || asked)) this.fitBehindPanel();
+      else if (boxed && asked) {
+        this.frame.removeAttribute(MEASURING);
+        foldTo(this.frame, this.shown?.step ?? 0);
+      }
+    };
   }
 
   private mode(): string | null {
     return this.stage ? this.frame.getAttribute('data-mode') : 'pill';
   }
 
-  /** A hidden surface has no room to decide by, and an open panel, a card or a notice stands in the island's place. An
-   *  empty island's slot is closed, before any resize tells: what is read there would be remembered as no width. */
-  private fit(): void {
-    const boxed = (this.stage ?? this.content).getClientRects().length > 0;
-    if (boxed && this.room > 0 && this.mode() === 'pill') this.fitContent();
+  private known(): Measure {
+    return rememberedMeasure(contentKey(this.content, this.zone, this.scale));
   }
 
   /** The panel keeps the width and the floor of the pill it opened from, which the new room may have changed. */
   private fitBehindPanel(): void {
     this.frame.style.setProperty('--island-measure-room', `${this.room}px`);
     this.frame.setAttribute('data-measuring-rest', '');
-    this.fitContent();
+    this.fitContent(this.known(), true);
     this.frame.removeAttribute('data-measuring-rest');
     this.frame.style.removeProperty('--island-measure-room');
   }
 
-  private fitContent(): void {
-    this.scale = this.content.currentCSSZoom ?? 1;
-    const measure = rememberedMeasure(contentKey(this.content, this.zone, this.scale));
-    const fit = this.solve(measure);
-    this.frame.removeAttribute('data-measuring');
+  private fitContent(measure: Measure, settled: boolean): void {
+    this.show(measure, this.solve(measure), settled);
+  }
+
+  private show(measure: Pick<Measure, 'widths' | 'pinned'>, fit: ZoneFit, settled: boolean): void {
+    this.frame.removeAttribute(MEASURING);
     this.shown = fit;
-    this.draw(measure, fit);
+    this.draw(measure, fit, settled);
   }
 
   /** The words are read first; the narrower forms only where the words do not fit. */
@@ -275,7 +324,8 @@ class ZoneFitter {
     }
   }
 
-  private draw(measure: Measure, { step, hidden }: ZoneFit): void {
+  /** `settled`: this frame's sizes are told already, or a panel is over the pill: its size at rest is read here. */
+  private draw(measure: Pick<Measure, 'widths' | 'pinned'>, { step, hidden }: ZoneFit, settled: boolean): void {
     foldTo(this.frame, step);
     for (const item of itemsIn(this.content)) item.toggleAttribute('data-folded', hidden.includes(itemId(item)));
     const isShown = (id: string) => measure.pinned.has(id) || (measure.widths.has(id) && !hidden.includes(id));
@@ -297,7 +347,9 @@ class ZoneFitter {
     this.stage.toggleAttribute('data-bare', !any);
     this.frame.removeAttribute('data-crowded');
     if (step === LAST_STEP) this.frame.toggleAttribute('data-crowded', this.isCrowded());
-    this.rest(any);
+    if (!any) restOnNothing(this.stage);
+    else if (settled) this.readRest()();
+    else this.rest.again();
   }
 
   /** Whether what never hides, a branch's name included, takes more than the island's room. */
@@ -307,20 +359,19 @@ class ZoneFitter {
     return span > this.room * this.scale + 1;
   }
 
-  /** The pill's size at rest, which an opened panel takes; over an empty island one opens right above the composer. */
-  private rest(any: boolean): void {
+  /** The pill's size at rest, which an opened panel takes. */
+  private readRest(): () => void {
     const stage = this.stage as HTMLElement;
-    if (!any) {
-      restOnNothing(stage);
-      return;
-    }
     const drawn = this.frame.hasAttribute('data-spread')
       ? [...this.content.querySelectorAll(DRAWN_CAPSULE)]
       : [this.content];
     const boxes = drawn.map((element) => element.getBoundingClientRect());
-    const width = Math.max(...boxes.map((box) => box.width));
-    if (width > 0) stage.style.setProperty(REST_WIDTH, `${width}px`);
-    if (boxes[0].height > 0) stage.style.setProperty(REST_HEIGHT, `${boxes[0].height}px`);
+    const width = Math.max(0, ...boxes.map((box) => box.width));
+    const height = boxes[0]?.height ?? 0;
+    return () => {
+      if (width > 0) stage.style.setProperty(REST_WIDTH, `${width}px`);
+      if (height > 0) stage.style.setProperty(REST_HEIGHT, `${height}px`);
+    };
   }
 }
 
@@ -334,16 +385,18 @@ export function leaveZone(island: HTMLElement): void {
 
 /** Folds a zone of the composer into its room: `fitZone` decides, from the items' natural widths. It works on the
  *  drawn zone, outside React, so neither a keystroke nor a streamed value renders or reads anything for it. A surface kept
- *  off screen fits nothing; the commit that shows it does. */
+ *  off screen fits nothing; the commit that shows it does. `withCommit`: the caller reads what is drawn in that very
+ *  commit, as the dock does of rows that make its height. */
 export function useZoneFit(
   content: RefObject<HTMLElement | null>,
   zone: Zone,
   view: ComposerView,
   enabled = true,
-  onHidden?: ZoneHidden
+  onHidden?: ZoneHidden,
+  withCommit = view.wraps === zone
 ): void {
   const active = useSurfaceActive();
-  const fitter = useMemo(() => new ZoneFitter(zone, view, onHidden), [zone, view, onHidden]);
+  const fitter = useMemo(() => new ZoneFitter(zone, view, onHidden, withCommit), [zone, view, onHidden, withCommit]);
   useLayoutEffect(() => {
     if (!enabled || !active || !content.current) return undefined;
     return fitter.watch(content.current);

@@ -76,7 +76,7 @@ export function useDockInset({
   bottomInset: MutableRefObject<number>;
   /** The inset changed in an observer pass: re-pin or restore anchor in the same frame. */
   onChange: () => void;
-}): () => boolean {
+}): { syncDockInset: () => boolean; readDockInset: () => () => boolean } {
   const watched = useRef<{ element: HTMLDivElement; dock: HTMLElement | null; stop(): void } | null>(null);
   const latest = useRef(onChange);
   latest.current = onChange;
@@ -84,24 +84,28 @@ export function useDockInset({
     const element = viewport.current ?? spacer.current?.closest<HTMLDivElement>(DOCKED_VIEWPORT) ?? null;
     return element?.parentElement && element.matches(DOCKED_VIEWPORT) ? element : null;
   }, [viewport, spacer]);
-  const sync = useCallback((): boolean => {
+  /** Reads the dock now; what it returns takes the inset in and says whether it changed: other reads go in between. */
+  const read = useCallback((): (() => boolean) => {
     const element = docked();
     const shell = element?.parentElement;
-    if (!element || !shell) return false;
+    if (!element || !shell) return () => false;
     const inset = measureDockInset(element, shell);
     // A pane laid out at no size (hidden) keeps the inset it had.
-    if (inset < 0) return false;
-    const value = `${inset}px`;
-    if (transcriptDockInset(element) !== inset) {
-      element.style.setProperty(TRANSCRIPT_DOCK_INSET, value);
-    }
-    if ((Number.parseFloat(shell.style.getPropertyValue(TRANSCRIPT_DOCK_INSET)) || 0) !== inset) {
-      shell.style.setProperty(TRANSCRIPT_DOCK_INSET, value);
-    }
-    if (inset === bottomInset.current) return false;
-    bottomInset.current = inset;
-    return true;
+    if (inset < 0) return () => false;
+    return () => {
+      const value = `${inset}px`;
+      if (transcriptDockInset(element) !== inset) {
+        element.style.setProperty(TRANSCRIPT_DOCK_INSET, value);
+      }
+      if ((Number.parseFloat(shell.style.getPropertyValue(TRANSCRIPT_DOCK_INSET)) || 0) !== inset) {
+        shell.style.setProperty(TRANSCRIPT_DOCK_INSET, value);
+      }
+      if (inset === bottomInset.current) return false;
+      bottomInset.current = inset;
+      return true;
+    };
   }, [bottomInset, docked]);
+  const sync = useCallback((): boolean => read()(), [read]);
   const watch = () => {
     const element = docked();
     const shell = element?.parentElement;
@@ -132,5 +136,5 @@ export function useDockInset({
     },
     []
   );
-  return sync;
+  return { syncDockInset: sync, readDockInset: read };
 }

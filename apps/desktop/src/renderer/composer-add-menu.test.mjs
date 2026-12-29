@@ -10,6 +10,7 @@ const { dom } = installTestDom(null, {
 });
 globalThis.ResizeObserver = class {
   observe() {}
+  unobserve() {}
   disconnect() {}
 };
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;

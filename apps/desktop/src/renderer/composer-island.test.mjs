@@ -30,6 +30,7 @@ function mount(t) {
     globals: {
       ResizeObserver: class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       },
     },

@@ -148,6 +148,10 @@ function Shell() {
                 onWheel={follow.handleWheel}
                 onPointerDown={follow.handlePointerDown}
                 onPointerUp={follow.handlePointerUp}
+                onTouchStart={follow.handleTouchStart}
+                onTouchMove={follow.handleTouchMove}
+                onTouchEnd={follow.handleTouchEnd}
+                onTouchCancel={follow.handleTouchEnd}
                 style={revealed ? undefined : { visibility: 'hidden' }}
               >
                 <div className="thread">

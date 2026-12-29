@@ -124,6 +124,65 @@ const HARNESS = `
       }
       return worst;
     },
+    /** \`act\` opens a conversation, and in the frame that first shows it, or \`later\` frames after, the reader begins with
+     *  \`begin\`: what each of \`steps\` (in views, one a frame) shows blank as it is painted unheard. */
+    async blankAtOpening(act, begin, steps, later = 0) {
+      act();
+      while (!(await asPainted(() => view()?.style.visibility !== 'hidden')));
+      if (later > 0) window.fixture[begin](Math.sign(steps[0]));
+      for (let at = 0; at < later; at += 1) await frame();
+      const blanks = [];
+      for (const step of steps) {
+        if (later === 0) window.fixture[begin](Math.sign(step));
+        pane.follow.pause();
+        window.fixture.scroll(step * view().clientHeight);
+        blanks.push(blank());
+        await frame();
+      }
+      return blanks;
+    },
+    /** A finger comes down on the view and stays there. */
+    finger() {
+      const target = rowsInView()[0];
+      const box = target.getBoundingClientRect();
+      const touch = new Touch({ identifier: 1, target, clientX: box.left + 20, clientY: 400 });
+      target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [touch], targetTouches: [touch], changedTouches: [touch] }));
+    },
+    key(sign) { view().dispatchEvent(new KeyboardEvent('keydown', { key: sign < 0 ? 'PageUp' : 'PageDown', bubbles: true })); },
+    /** The conversation is left for another and come back to. */
+    async leave() { set({ active: false }); await settle(); },
+    comeBack() { set({ active: true, visit: conversationState().visit + 1 }); },
+    /** A part of the first row in view that takes a size only the frame's layout tells of, and then \`px\` more of its row. */
+    async lateRow(px) {
+      const [row] = rowsInView();
+      const part = document.createElement('i');
+      part.style.cssText = 'position:absolute;height:1px;width:var(--late-part,1px)';
+      row.append(part);
+      await settle();
+      const observer = new ResizeObserver(([{ contentRect }]) => {
+        if (contentRect.width < 2) return;
+        observer.disconnect();
+        const more = document.createElement('div');
+        more.style.height = px + 'px';
+        row.append(more);
+      });
+      observer.observe(part);
+      await settle();
+    },
+    /** It takes that size: how far, in px, the view stands from its end in each frame then painted. */
+    async lateRowGrows(frames) {
+      const before = view().scrollHeight;
+      await frame();
+      document.documentElement.style.setProperty('--late-part', '9px');
+      const gaps = [];
+      for (let at = 0; at < frames; at += 1) {
+        if (at > 0) await frame();
+        // The frame has been painted.
+        await new Promise(resolve => { const { port1, port2 } = new MessageChannel(); port1.onmessage = resolve; port2.postMessage(0); });
+        gaps.push(Math.round(view().scrollHeight - view().clientHeight - view().scrollTop));
+      }
+      return { gaps, grown: Math.round(view().scrollHeight - before) };
+    },
     /** The conversation is left and one of \`items\` is entered. */
     enter(items) {
       root.unmount();
@@ -286,7 +345,7 @@ const HARNESS = `
 const PROBE = `(() => {
   const work = (window.work = {
     reset() {
-      Object.assign(work, { measured: new Set(), reads: 0, forced: 0, changes: 0, rendered: 0 });
+      Object.assign(work, { measured: new Set(), reads: 0, forced: 0, changes: 0, rendered: 0, commits: 0 });
       changes.takeRecords();
       told.takeRecords();
       dirty = false;
@@ -302,7 +361,10 @@ const PROBE = `(() => {
   // A read of layout is forced when the page changed since it was last laid out.
   const read = () => {
     if (changes.takeRecords().length > 0) dirty = true;
-    if (dirty) work.forced += 1;
+    if (dirty) {
+      work.forced += 1;
+      work.onForced?.();
+    }
     dirty = false;
   };
   const laidOut = () => { changes.takeRecords(); dirty = false; };
@@ -345,7 +407,7 @@ const PROBE = `(() => {
   work.reset();
   window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
     supportsFiber: true, renderers: new Map(), inject: () => 1, checkDCE() {},
-    onCommitFiberRoot: (_id, root) => visit(root.current), onCommitFiberUnmount() {}, onPostCommitFiberRoot() {},
+    onCommitFiberRoot: (_id, root) => { work.commits += 1; visit(root.current); }, onCommitFiberUnmount() {}, onPostCommitFiberRoot() {},
   };
 })()`;
 

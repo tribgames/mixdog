@@ -14,6 +14,7 @@ function setupPaneRenderer() {
   });
   globalThis.ResizeObserver = class {
     observe() {}
+    unobserve() {}
     disconnect() {}
   };
   globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);

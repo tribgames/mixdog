@@ -19,6 +19,12 @@ const MOVED_PX = 1;
 const STARTS_PX = 4;
 /** Wider than anything a row draws outside its box: only its foot is cut. */
 const UNCUT_PX = 6000;
+/** What is drawn, or cut, lies no farther than this from where the spring has it. */
+const CLOSE_PX = 0.03;
+/** The longest stretch drawn straight: a row comes to rest within one. */
+const STRAIGHT_MS = 12;
+/** Such a row is cut by its own box, or masked, where it stands: its content does not move within it. */
+const CUTS_ITSELF = '[data-disclosure-animating], [data-leaving]';
 
 /** How far below its place something is drawn (above 0: lower), and how fast that changes. */
 export interface Glide {
@@ -51,13 +57,86 @@ export function moveGlide(glide: Glide, px: number): void {
   else glide.v = x > 0 ? Math.max(speed, full) : Math.min(speed, full);
 }
 
-const drawnBelow = new WeakMap<Element, number>();
+const STILL: Readonly<Glide> = { x: 0, v: 0 };
+const rests = ({ x, v }: Glide): boolean => Math.abs(x) < REST_PX && Math.abs(v) < REST_SPEED;
+/** `a` as seen from what glides by `b`: a spring of the same rate. */
+const apart = (a: Glide, b: Glide): Glide => ({ x: a.x - b.x, v: a.v - b.v });
+const eased = (glide: Glide, ms: number): Glide => {
+  const later = { ...glide };
+  easeGlide(later, ms);
+  return later;
+};
+
+/** A row reaches over another by `over` px and what `glide` adds to them. */
+export interface Cut {
+  over: number;
+  glide: Glide;
+}
+
+/** Whether the row reaches over the other now or at any time from now. */
+export function reaches({ over, glide: { x, v } }: Cut): boolean {
+  if (over + Math.max(x, 0) > CLOSE_PX) return true;
+  const toward = v + RATE * x;
+  const turns = v / (RATE * toward);
+  return turns > 0 && over + (toward / RATE) * Math.exp(-RATE * turns) > CLOSE_PX;
+}
+
+const cutBy = (px: number): string => `inset(-${UNCUT_PX}px -${UNCUT_PX}px ${px.toFixed(3)}px -${UNCUT_PX}px)`;
+
+/** `glide` until it rests, and the cuts that change meanwhile, as frames with straight lines between them: the way every
+ *  browser's compositor draws. They lie close where it bends. */
+export function glideFrames(glide: Glide, cuts: readonly Cut[] = []): { ms: number; frames: Keyframe[] } {
+  const springs = [glide, ...cuts.map((cut) => cut.glide)];
+  const drawn: { at: number; transform: string; clipPath?: string }[] = [];
+  for (let at = 0; ; ) {
+    const now = springs.map((spring) => eased(spring, at));
+    const [own, ...others] = now;
+    const over = Math.max(...cuts.map((cut, index) => cut.over + (others[index]?.x ?? 0)));
+    drawn.push({
+      at,
+      transform: `translateY(${(own?.x ?? 0).toFixed(3)}px)`,
+      ...(cuts.length > 0 && { clipPath: cutBy(over > 0 ? over : -UNCUT_PX) }),
+    });
+    const bend = Math.max(...now.map(({ x, v }) => RATE * (RATE * Math.abs(x) + 2 * Math.abs(v))));
+    if (bend === 0) {
+      const ms = at || 1;
+      return { ms, frames: drawn.map(({ at: offset, ...frame }) => ({ ...frame, offset: offset / ms })) };
+    }
+    at += Math.min(STRAIGHT_MS, Math.sqrt((8 * CLOSE_PX) / bend));
+  }
+}
+
+const drawnBelow = new WeakMap<Element, (row: Element) => number>();
 
 /** How far below its place the transcript row around `node` is drawn right now: what a rect read there is off by. */
 export function glideOffset(node: Node | null): number {
   const from = node?.nodeType === 1 ? (node as Element) : node?.parentElement;
   const row = from?.closest('.transcript-virtual-row');
-  return (row && drawnBelow.get(row)) ?? 0;
+  return (row && drawnBelow.get(row)?.(row)) ?? 0;
+}
+
+/** What the browser draws an element by, on its own, from `since` on the glides' clock. */
+interface Drawn {
+  glide: Glide;
+  cuts: readonly Cut[];
+  since: number;
+  animation: Animation;
+}
+
+/** Whether what is drawn already is what is wanted, `ms` after it was told. */
+function goesOn(drawn: Drawn, glide: Glide, cuts: readonly Cut[], ms: number): boolean {
+  const same = (told: Glide, wanted: Glide): boolean => {
+    const { x, v } = apart(eased(told, ms), wanted);
+    return Math.abs(x) < CLOSE_PX && Math.abs(v) < CLOSE_PX / GLIDE_MS;
+  };
+  return (
+    same(drawn.glide, glide) &&
+    drawn.cuts.length === cuts.length &&
+    cuts.every((cut, index) => {
+      const told = drawn.cuts[index];
+      return told !== undefined && Math.abs(told.over - cut.over) < CLOSE_PX && same(told.glide, cut.glide);
+    })
+  );
 }
 
 interface RowPlace {
@@ -74,7 +153,7 @@ interface RowPlace {
 function placeOf(row: HTMLElement, viewTop: number): RowPlace | null {
   const content = row.firstElementChild as HTMLElement | null;
   if (!content) return null;
-  const from = viewTop + (drawnBelow.get(row) ?? 0);
+  const from = viewTop + glideOffset(row);
   const top = content.getBoundingClientRect().top - from;
   let first = content.firstElementChild;
   if (first?.classList.contains('turn-work-sign')) first = first.nextElementSibling;
@@ -97,10 +176,19 @@ function placeOf(row: HTMLElement, viewTop: number): RowPlace | null {
 /** The rows of a followed transcript glide to their places. The end pin puts them there at once, and each row in view is
  *  drawn where it stood, easing from there: what moved together glides together, and what stood still (the working band, a
  *  row whose own step came over it) stands. Only the picture lags. The offsets, the heights and the scroll are the ones
- *  the pin wrote, and what reads a row's place on the page reads it through `still`, or less `glideOffset`. */
+ *  the pin wrote, and what reads a row's place on the page reads it through `still`, or less `glideOffset`.
+ *
+ *  The browser is told a glide once, as a pin changes it, and draws it without the page. What a row reaches over cuts it in
+ *  that one's place, which a cut that moves with the row cannot show without the page: the row goes with what is under it,
+ *  its cut standing in it, and its content goes by the rest of the glide. */
 export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: RefObject<HTMLElement | null>) {
   const glide = useMemo(() => {
+    /** The rows' glides, as they stood `at` on the clock of what the browser draws. */
     const gliding = new Map<HTMLElement, Glide>();
+    let at = 0;
+    const layers = new Map<Element, Drawn>();
+    /** `still` has every row at its place. */
+    let stilled = false;
     /** The rows in view as last pinned, the last one first. */
     let places: readonly RowPlace[] = [];
     /** The rows still stand there: what the next pin moves may glide. */
@@ -109,7 +197,6 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
     /** The last pin was made behind the entry's cover: nobody saw the rows where it left them. */
     let unshown = true;
     let frame: { view: Window; id: number } | null = null;
-    let at = 0;
     /** What this frame has moved each row up by, move for move: at once (`jumped`) and as a glide (`given`). */
     const moved = new Map<HTMLElement, { jumped: number; given: number; at: number }[]>();
     /** The rows no frame has painted yet, and when they came: they have no place to glide from. */
@@ -138,51 +225,115 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
       if (glide.x !== 0 || glide.v !== 0) gliding.set(row, glide);
     };
 
-    /** The rows cut at their foot. */
-    const cut = new Set<HTMLElement>();
-    const uncut = (row: HTMLElement) => {
-      if (cut.delete(row)) row.style.removeProperty('clip-path');
+    /** All of them start at one time. */
+    const clock = (): number =>
+      stilled || layers.size === 0
+        ? at
+        : Math.max(...[...layers.values()].map(({ animation }) => Number(animation.currentTime ?? 0)));
+    const below = (row: Element): number => {
+      const glide = !stilled && gliding.get(row as HTMLElement);
+      return glide ? eased(glide, clock() - at).x : 0;
     };
-    const rest = (row: HTMLElement) => {
-      drawnBelow.delete(row);
-      row.style.removeProperty('transform');
-      row.style.removeProperty('will-change');
-    };
-    /** Draws every row where its glide has it, cut where it would reach over what stands under it: no cut outlasts the
-     *  glides. */
-    const draw = () => {
-      if (gliding.size === 0) {
-        for (const row of cut) uncut(row);
-        return;
+    const ease = () => {
+      const now = clock();
+      for (const [row, glide] of gliding) {
+        easeGlide(glide, now - at);
+        if (glide.x === 0) gliding.delete(row);
       }
-      let under = Number.POSITIVE_INFINITY;
-      let foot = Number.POSITIVE_INFINITY;
-      for (const { row, top, shows, band } of places) {
-        const glide = gliding.get(row);
-        const x = glide ? Number(glide.x.toFixed(2)) : 0;
-        if (glide) {
-          drawnBelow.set(row, x);
-          row.style.willChange = 'transform';
-          row.style.transform = `translateY(${x}px)`;
+      at = now;
+      // One that has ended stands at its end, whatever time goes by: what comes next does not begin on its clock.
+      for (const [element, { animation }] of layers)
+        if (animation.playState === 'finished') {
+          layers.delete(element);
+          animation.cancel();
         }
-        const over = foot + x - under;
-        if (over > 0) {
-          cut.add(row);
-          row.style.clipPath = `inset(-${UNCUT_PX}px -${UNCUT_PX}px ${over.toFixed(2)}px -${UNCUT_PX}px)`;
-        } else uncut(row);
-        under = Math.min(under, (band ? top : shows) + x);
+    };
+
+    /** The rows cut where they stand, by the `clip-path` each has. */
+    const cut = new Map<HTMLElement, string>();
+    /** Has the browser draw every row as its glide has it, cut where it would reach over what stands under it: no cut
+     *  outlasts the glides. What is not in `places`, out of view or off the page, has nothing left to show. */
+    const draw = () => {
+      if (stilled) return;
+      const wanted = new Map<Element, Pick<Drawn, 'glide' | 'cuts'>>();
+      const clips = new Map<HTMLElement, string>();
+      const want = (element: Element | null, glide: Glide, cuts: readonly Cut[] = []) => {
+        if (element && (cuts.length > 0 || !rests(glide))) wanted.set(element, { glide: { ...glide }, cuts });
+      };
+      const near = new Set(places.map(({ row }) => row));
+      for (const row of gliding.keys()) {
+        if (near.has(row)) drawnBelow.set(row, below);
+        else gliding.delete(row);
+      }
+      const under: { edge: number; glide: Glide }[] = [];
+      let foot = Number.POSITIVE_INFINITY;
+      for (const { row, top, shows, band } of gliding.size > 0 ? places : []) {
+        const glide = gliding.get(row) ?? STILL;
+        const cuts = under
+          .map((other) => ({ over: foot - other.edge, glide: apart(glide, other.glide) }))
+          .filter(reaches);
+        const within = cuts[0]?.glide ?? STILL;
+        const inOne = cuts.every((other) => rests(apart(other.glide, within)));
+        if (inOne && (rests(within) || !row.matches(CUTS_ITSELF))) {
+          want(row, rests(within) ? glide : apart(glide, within));
+          want(row.firstElementChild, within);
+          if (cuts.length > 0) clips.set(row, cutBy(Math.max(...cuts.map(({ over }) => over))));
+        } else want(row, glide, cuts);
+        under.push({ edge: band ? top : shows, glide });
         foot = top;
       }
-    };
-    /** What is not in `places`, out of view or off the page, has nothing left to show. */
-    const restOthers = () => {
-      const near = new Set(places.map(({ row }) => row));
-      for (const row of cut) if (!near.has(row)) uncut(row);
-      for (const row of gliding.keys())
-        if (!near.has(row)) {
-          gliding.delete(row);
-          rest(row);
+
+      const before = [...layers.values()];
+      if (before.length === 0) at = 0;
+      let start: Animation['startTime'] | undefined;
+      /** When all of them start. The browser starts the first ones as it first draws them; what joins or changes them
+       *  before it has told when starts them now. */
+      const started = () => {
+        if (start !== undefined) return start;
+        const first = before[0]?.animation;
+        start = first?.startTime ?? null;
+        if (first && start === null) {
+          start = first.timeline?.currentTime ?? null;
+          for (const { animation } of before) animation.startTime = start;
         }
+        return start;
+      };
+      for (const [element, { glide, cuts }] of wanted) {
+        const had = layers.get(element);
+        if (had && goesOn(had, glide, cuts, at - had.since)) continue;
+        const from = started();
+        const { ms, frames } = glideFrames(glide, cuts);
+        const timing = { delay: at, duration: ms, fill: 'backwards' } as const;
+        let animation = had?.animation;
+        if (animation) {
+          const effect = animation.effect as KeyframeEffect;
+          effect.setKeyframes(frames);
+          effect.updateTiming(timing);
+        } else {
+          animation = element.animate(frames, timing);
+          if (from !== null) animation.startTime = from;
+          animation.onfinish = settle;
+        }
+        layers.set(element, { glide, cuts, since: at, animation });
+      }
+      for (const [element, { animation }] of layers)
+        if (!wanted.has(element)) {
+          layers.delete(element);
+          animation.cancel();
+        }
+      for (const row of cut.keys())
+        if (!clips.has(row)) {
+          cut.delete(row);
+          row.style.removeProperty('clip-path');
+        }
+      for (const [row, clip] of clips) {
+        if (cut.get(row) !== clip) row.style.clipPath = clip;
+        cut.set(row, clip);
+      }
+    };
+    const settle = () => {
+      ease();
+      draw();
     };
     /** The rows over `row`, nearest first. */
     function* rowsOver(row: Element | null | undefined): Generator<HTMLElement> {
@@ -197,35 +348,29 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
     };
     const land = () => {
       stop();
-      for (const row of gliding.keys()) rest(row);
-      for (const row of cut) uncut(row);
       gliding.clear();
       moved.clear();
       unseen.clear();
+      for (const { animation } of layers.values()) animation.cancel();
+      layers.clear();
+      for (const row of cut.keys()) row.style.removeProperty('clip-path');
+      cut.clear();
+      at = 0;
     };
+    /** What was done before this frame began has been painted. */
     const step = (now: number) => {
       frame = null;
-      // What was done before this frame began has been painted.
       for (const [row, moves] of moved) {
         const left = moves.filter((own) => own.at >= now);
         if (left.length > 0) moved.set(row, left);
         else moved.delete(row);
       }
       for (const [row, came] of unseen) if (came < now) unseen.delete(row);
-      const ms = Math.max(0, now - at);
-      at = now;
-      for (const [row, glide] of gliding) {
-        easeGlide(glide, ms);
-        if (glide.x !== 0 && row.isConnected) continue;
-        gliding.delete(row);
-        rest(row);
-      }
-      draw();
       schedule();
     };
     const schedule = () => {
       const view = viewport.current?.ownerDocument.defaultView;
-      if (frame || gliding.size + moved.size + unseen.size === 0 || !view) return;
+      if (frame || moved.size + unseen.size === 0 || !view) return;
       frame = { view, id: view.requestAnimationFrame(step) };
     };
 
@@ -238,6 +383,7 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
       const resized = size !== `${box.width} ${box.height}`;
       size = `${box.width} ${box.height}`;
       const was = new Map(known ? places.map((place) => [place.row, place]) : []);
+      ease();
       const now: RowPlace[] = [];
       for (const row of rowsOver(spacer.current?.lastElementChild)) {
         const place = placeOf(row, box.top);
@@ -251,7 +397,7 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
       const covered = element.style.visibility === 'hidden' || element.closest('[data-transcript-entering="true"]');
       const lifted = unshown;
       unshown = Boolean(covered);
-      if (resized || covered || lifted || element.ownerDocument.hidden || reducedMotion()) {
+      if (resized || covered || lifted || element.ownerDocument.hidden || !element.animate || reducedMotion()) {
         land();
         return;
       }
@@ -273,8 +419,7 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
         ] as const)
           if (Math.abs(px) >= MOVED_PX) move(row, px, slow && (gliding.has(row) || Math.abs(px) >= STARTS_PX));
       }
-      restOthers();
-      if (gliding.size + cut.size === 0) {
+      if (gliding.size + layers.size + cut.size === 0) {
         schedule();
         return;
       }
@@ -287,31 +432,29 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
         }
         const along = under && gliding.get(under);
         if (along) gliding.set(row, { ...along });
-        else if (gliding.delete(row)) rest(row);
+        else gliding.delete(row);
       }
       draw();
-      if (!frame) at = view.performance.now();
       schedule();
     };
 
     /** Runs `read` with every row drawn at its place. */
     const still = <T>(read: () => T): T => {
-      const drawn = [...gliding.keys()].filter((row) => row.style.transform);
-      if (drawn.length === 0) return read();
-      const lower = drawn.map((row) => {
-        const px = drawnBelow.get(row) ?? 0;
-        row.style.removeProperty('transform');
-        drawnBelow.delete(row);
-        return px;
-      });
+      if (stilled || layers.size === 0) return read();
+      ease();
+      const drawn = [...layers].map(([element, { animation }]) => ({ element, animation, start: animation.startTime }));
+      stilled = true;
+      for (const { animation } of drawn) animation.cancel();
       try {
         return read();
       } finally {
-        for (const [index, row] of drawn.entries()) {
-          if (!gliding.has(row)) continue;
-          drawnBelow.set(row, lower[index] ?? 0);
-          row.style.transform = `translateY(${lower[index]}px)`;
+        stilled = false;
+        for (const { element, animation, start } of drawn) {
+          if (layers.get(element)?.animation !== animation) continue;
+          if (start === null) animation.play();
+          else animation.startTime = start;
         }
+        draw();
       }
     };
     return {
@@ -323,20 +466,33 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
        *  rows over it with it: the reader may scroll them into view. */
       forget: () => {
         known = false;
+        if (gliding.size === 0) return;
+        settle();
         const top = places.at(-1)?.row;
         const glide = top?.isConnected && gliding.get(top);
-        const box = viewport.current?.getBoundingClientRect();
+        const box = glide && viewport.current?.getBoundingClientRect();
         if (!glide || !box) return;
         const above = [...rowsOver(top)];
         if (above.length === 0) return;
         // The reader may have scrolled since the pin: the rows are drawn by places all read under one scroll.
         places = [...rowsOver(spacer.current?.lastElementChild)].flatMap((row) => placeOf(row, box.top) ?? []);
         for (const row of above) gliding.set(row, { ...glide });
-        restOthers();
         draw();
       },
     };
   }, [spacer, viewport]);
-  useLayoutEffect(() => glide.land, [glide]);
+  useLayoutEffect(() => {
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const end = () => {
+      if (document.hidden || reducedMotion()) glide.land();
+    };
+    document.addEventListener('visibilitychange', end);
+    reduced?.addEventListener?.('change', end);
+    return () => {
+      document.removeEventListener('visibilitychange', end);
+      reduced?.removeEventListener?.('change', end);
+      glide.land();
+    };
+  }, [glide]);
   return glide;
 }

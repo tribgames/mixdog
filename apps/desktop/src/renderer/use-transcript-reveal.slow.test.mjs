@@ -102,7 +102,12 @@ const HARNESS = `
       visible: getComputedStyle(view).visibility === 'visible',
       rows: view.querySelectorAll('.transcript-virtual-row').length,
       gap: view.scrollHeight - view.clientHeight - view.scrollTop,
-      top: view.scrollTop,
+      // Where each row in view stands on the screen.
+      lines: Object.fromEntries([...view.querySelectorAll('.transcript-virtual-row')].flatMap((row) => {
+        const box = row.getBoundingClientRect();
+        const port = view.getBoundingClientRect();
+        return box.bottom > port.top && box.top < port.bottom ? [[row.dataset.timelineKey, box.top - port.top]] : [];
+      })),
     };
   };
   window.settle = async () => {
@@ -219,7 +224,10 @@ test('a revisit paints only rows at their final boxes, from its first frame when
     for (const [index, frame] of frames.entries()) {
       if (!frame.visible) continue;
       expect(Math.abs(frame.gap) <= 1, `${label}: frame ${index + 1} painted ${frame.gap}px off the end`);
-      expect(Math.abs(frame.top - final.top) <= 1, `${label}: frame ${index + 1} scroll jumped to ${frame.top}`);
+      // The offset itself may change: a row over the view that takes its real height moves nothing seen.
+      const keys = [...new Set([...Object.keys(final.lines), ...Object.keys(frame.lines)])];
+      const wrong = keys.filter((key) => !(Math.abs(frame.lines[key] - final.lines[key]) <= 1));
+      expect(keys.length > 0 && wrong.length === 0, `${label}: frame ${index + 1} painted rows elsewhere: ${wrong}`);
     }
   };
 

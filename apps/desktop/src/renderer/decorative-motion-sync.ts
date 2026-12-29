@@ -147,22 +147,34 @@ function signalHolds(target: Element, attribute: string): boolean {
   return target.getAttribute(attribute) === 'true';
 }
 
-/** Phase-locks the running decorative loops on `hosts` to the timeline origin. A held loop is left alone: a start time would play
- *  it and detach it from its CSS play state for good. Every loop is read before any is written (a written start time invalidates
- *  style), and one document-wide `getAnimations` call serves all hosts (it collects every animation of the document). A loop on
- *  a host's pseudo-element reports the host as its target. */
+/** Easing of the whole effect that keeps a loop's progress still between its 1/60 s steps. In every main frame Chromium restyles
+ *  each element whose progress moved, also when the compositor runs the loop, and `animation-timing-function` acts per keyframe,
+ *  after that check. `jump-both` puts step k of n at (k + 1) / (n + 1), strictly inside the CSS step k, so the CSS still picks
+ *  every pose; k / n, on the edge between two, rounds into the wrong one. */
+function stepEasing(timing: EffectTiming): string {
+  return `steps(${Math.round((Number(timing.duration) * 60) / 1000)}, jump-both)`;
+}
+
+/** Steps the running decorative loops on `hosts` as a whole and phase-locks them to the timeline origin, except on an icon that
+ *  turns from rest. A held loop is left alone: a start time would play it and detach it from its CSS play state for good. Every
+ *  loop is read before any is written (a write invalidates style), and one document-wide `getAnimations` call serves all hosts
+ *  (it collects every animation of the document). A loop on a host's pseudo-element reports the host as its target. */
 function syncDecorativeLoops(hosts: ReadonlySet<Element>): void {
   const [first] = hosts;
   if (!first) return;
   const unlocked: Animation[] = [];
+  const unstepped: { effect: AnimationEffect; easing: string }[] = [];
   for (const animation of first.ownerDocument.getAnimations()) {
     // Only CSS animations carry a name; transitions and script animations do not.
     if (!DECORATIVE_LOOPS.has((animation as CSSAnimation).animationName)) continue;
-    const target = (animation.effect as KeyframeEffect | null)?.target;
-    if (!target || !hosts.has(target)) continue;
-    if (animation.playState !== 'running' || animation.startTime === 0) continue;
-    unlocked.push(animation);
+    const effect = animation.effect as KeyframeEffect | null;
+    if (!effect?.target || !hosts.has(effect.target) || animation.playState !== 'running') continue;
+    const timing = effect.getTiming();
+    const easing = stepEasing(timing);
+    if (timing.easing !== easing) unstepped.push({ effect, easing });
+    if (animation.startTime !== 0 && !fromRest.has(effect.target)) unlocked.push(animation);
   }
+  for (const { effect, easing } of unstepped) effect.updateTiming({ easing });
   for (const animation of unlocked) animation.startTime = 0;
 }
 
@@ -218,7 +230,7 @@ export function declineIterationEvents(): () => void {
 export function installDecorativeMotionSync(root: HTMLElement = document.documentElement): () => void {
   const acceptIterationEvents = declineIterationEvents();
   boxes = new ResizeObserver((entries) => {
-    const hosts = entries.map((entry) => entry.target).filter((host) => host.isConnected && !fromRest.has(host));
+    const hosts = entries.map((entry) => entry.target).filter((host) => host.isConnected);
     syncDecorativeLoops(new Set(hosts));
     // Mounts and root modes reach the phone's shimmer here, ahead of the paint.
     refreshShimmerMasks();

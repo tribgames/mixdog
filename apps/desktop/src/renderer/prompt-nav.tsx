@@ -11,8 +11,10 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { flushSync } from 'react-dom';
 import './desktop/prompt-nav.css';
 import { t } from './i18n';
+import { type LayoutReader, layoutReader } from './layout-reader';
 import {
   clamp,
   createWheelStepper,
@@ -200,12 +202,13 @@ interface PromptNavProps {
 }
 
 /** The jumps to one of the prompts `listed` now, and which of them the reader is at: a jump opens the prompt at the top of
- *  the view and tints it a moment. `onCurrent` is told the prompt the reader is at as the view moves; without it a scroll
+ *  the view and tints it a moment. `onCurrent` is told the prompt jumped to, and `onMoved` of each scroll; a scroll itself
  *  reads nothing but whether the last jump still stands. */
 function usePromptJumps(
   { rows, viewport, sessionKey, liveEnd, pauseFollow, toEnd }: PromptNavProps,
   listed: RefObject<readonly NavPrompt[]>,
-  onCurrent?: (index: number) => void
+  onCurrent?: (index: number) => void,
+  onMoved?: () => void
 ) {
   const readerPane = useReaderPane();
   const rowsRef = useRef(rows);
@@ -344,11 +347,11 @@ function usePromptJumps(
         anchor.current = null;
         stopLanding.current?.();
       }
-      if (onCurrent) setCurrent(readNow());
+      onMoved?.();
     };
     view.addEventListener('scroll', onScroll, { passive: true });
     return () => view.removeEventListener('scroll', onScroll);
-  }, [viewport, jumpStands, onCurrent, readNow, setCurrent]);
+  }, [viewport, jumpStands, onMoved]);
 
   useEffect(() => () => stopLanding.current?.(), []);
 
@@ -482,6 +485,8 @@ function PromptRail(props: PromptNavProps) {
   const [hover, setHoverState] = useState<number | null>(null);
   const [windowStart, setWindowStart] = useState(0);
   const [gutter, setGutter] = useState<number | null>(null);
+  const gutterNow = useRef(gutter);
+  gutterNow.current = gutter;
   const promptsRef = useRef<readonly NavPrompt[]>(prompts);
   promptsRef.current = prompts;
   const hoverRef = useRef(hover);
@@ -489,39 +494,54 @@ function PromptRail(props: PromptNavProps) {
   const zoneRef = useRef<HTMLDivElement | null>(null);
   const hitRef = useRef<HTMLButtonElement | null>(null);
   const listRef = useRef<HTMLOListElement | null>(null);
-  const { currentRef, land, readNow, setCurrent, step } = usePromptJumps(props, promptsRef, setCurrentMark);
+  const place = useRef<LayoutReader | null>(null);
+  const readPlace = useCallback(() => place.current?.again(), []);
+  const { currentRef, land, readNow, setCurrent, step } = usePromptJumps(props, promptsRef, setCurrentMark, readPlace);
   usePromptKeys(viewport, step);
 
-  // Read again only as the list changes and as the view scrolls, never for a streamed delta: that read would lay the page
-  // out inside its commit.
+  // Read again only as the list changes and as the view scrolls, never for a streamed delta, and only while the rail is
+  // drawn.
+  useLayoutEffect(() => {
+    const nav = zoneRef.current;
+    if (!shown || !nav) return undefined;
+    const reader = layoutReader(() => {
+      const index = readNow();
+      return index === currentRef.current ? undefined : () => flushSync(() => setCurrent(index));
+    });
+    place.current = reader;
+    reader.observe(nav);
+    return () => {
+      reader.disconnect();
+      place.current = null;
+    };
+  }, [shown, readNow, setCurrent, currentRef]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `prompts` and `liveEnd` are what the read is of
-  useLayoutEffect(() => setCurrent(readNow()), [readNow, setCurrent, prompts, liveEnd]);
+  useLayoutEffect(readPlace, [readPlace, prompts, liveEnd]);
 
   // The gutter is every row's: once a row drawn gave it, only the view's size and look change it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: another session's rows are measured again
   useLayoutEffect(() => {
     const view = viewport.current;
     if (!view || !shown) return undefined;
-    const measure = () => {
+    const reader = layoutReader(() => {
       const width = readGutter(view);
       if (width === null) {
         drawn.observe(view, { childList: true, subtree: true, attributeFilter: ['data-blank'] });
-        return;
+        return undefined;
       }
       drawn.disconnect();
       // A gutter the whole rail fits is one width to it: a pane being resized renders nothing here.
-      setGutter(Math.min(Math.round(width), RAIL_GUTTER));
-    };
+      const next = Math.min(Math.round(width), RAIL_GUTTER);
+      return next === gutterNow.current ? undefined : () => flushSync(() => setGutter(next));
+    });
     // While no row is drawn to measure: the first one drawn is.
-    const drawn = new MutationObserver(measure);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(view);
-    const look = new MutationObserver(measure);
+    const drawn = new MutationObserver(reader.again);
+    reader.observe(view);
+    const look = new MutationObserver(reader.again);
     look.observe(view.ownerDocument.documentElement, { attributeFilter: GUTTER_ATTRIBUTES });
     return () => {
       drawn.disconnect();
-      observer.disconnect();
+      reader.disconnect();
       look.disconnect();
     };
   }, [sessionKey, shown, viewport]);

@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { currentMatchRect } from './conversation-find-highlight';
+import { layoutReader, noteFrameLaidOut, placesAhead } from './layout-reader';
 import { rowsStandStill, useActiveRowIndexes } from './transcript-list-active-rows';
 import { useSessionsNeedingUser } from './session-attention-index';
 import { useSurfaceActive } from './surface-activity';
@@ -345,7 +346,7 @@ export function TranscriptList({
   const lastWidthRef = useRef(0);
   const lastHeightRef = useRef(0);
   const laidOutRef = useRef(false);
-  /** Not painted since it was last put up: at its end it mounts the rows of the view first (`entryLeadOf`). */
+  /** Not painted since it was last put up: it mounts what the reader's first step reaches. */
   const unpaintedRef = useRef(true);
   /** The rows it held when it was last put away: those it mounts again. */
   const heldWindowRef = useRef<FlowWindow | null>(null);
@@ -1258,6 +1259,7 @@ export function TranscriptList({
   // already, and a document-space drift would count it twice.
   const keepReadingPoint = useCallback<KeepReadingPoint>(
     (point, commit, still) => {
+      viewportBindingRef.current?.settleWaiting();
       const element = viewport.current;
       if (
         (followingRef.current && !(still && readerAboveRef.current)) ||
@@ -1296,7 +1298,7 @@ export function TranscriptList({
 
   // Direct dock-inset measurement on `.composer-region`: updates bottomSpacer
   // and re-pins / restores reading anchor in the same observer pass.
-  const syncDockInset = useDockInset({
+  const { syncDockInset, readDockInset } = useDockInset({
     viewport,
     spacer,
     bottomInset,
@@ -1310,7 +1312,9 @@ export function TranscriptList({
   });
 
   // FlowReaderHost for `useFlowReaderPlace`.
-  const updateWindowRef = useRef<(anchorIndex?: number, useHysteresis?: boolean) => void>(() => {});
+  const updateWindowRef = useRef<
+    (anchorIndex?: number, useHysteresis?: boolean, fromScroll?: boolean, full?: boolean) => void
+  >(() => {});
   const host: FlowReaderHost = {
     isFollowing: () => followingRef.current,
     getViewportHeight: () => lastHeightRef.current || viewport.current?.clientHeight || 0,
@@ -1463,8 +1467,9 @@ export function TranscriptList({
    *  while the viewport is hidden for the visit. Taken after the
    *  commit that applied the position has ended (a jump sets its place in a later layout effect of that commit), never
    *  while a place is still to land, so no row is parsed for a position the reader is not shown at. A reply not parsed
-   *  yet draws no body, so the rows in view are known only as they parse: one row at a time, the nearest the reader's
-   *  anchor first (the end, or the row its place is on), each parsed and placed before the next is looked for. */
+   *  yet draws no body, so the rows in view are known only as they parse: the nearest the reader's anchor first (the end,
+   *  or the row its place is on), each round as many as all before it, parsed and placed in one commit before the next
+   *  are looked for. */
   const entryRowsRef = useRef<Set<unknown> | null>(null);
   /** Rows were taken for the entry parse: the commit that parses them measures and places them. */
   const entryRowsDirtyRef = useRef(false);
@@ -1493,7 +1498,7 @@ export function TranscriptList({
           let anchor = visibleRangeRef.current.start;
           if (followingRef.current) anchor = currentRows.length - 1;
           else if (held) anchor = model.indexOfKey(held.key, held.index);
-          let next: { key: unknown; distance: number } | null = null;
+          const waiting: { key: unknown; distance: number }[] = [];
           for (let i = Math.max(0, win.start); win.start >= 0 && i <= win.end && i < currentRows.length; i += 1) {
             const key = currentRows[i]?.key;
             const el = key === undefined ? undefined : rowElementsRef.current.get(key);
@@ -1504,13 +1509,17 @@ export function TranscriptList({
             // are parsed with the entry too, so its reader is shown where its place puts it, never at a clamp.
             if (rect.top >= viewRect.bottom - bottomInset.current && !owedPlaceRef.current) continue;
             // Below the anchor before above it at the same distance: a place's row reads downward from its top.
-            const distance = Math.abs(i - anchor) * 2 + (i < anchor ? 1 : 0);
-            if (!next || distance < next.distance) next = { key, distance };
+            waiting.push({ key, distance: Math.abs(i - anchor) * 2 + (i < anchor ? 1 : 0) });
           }
-          if (!next) return;
-          taken.add(next.key);
+          if (waiting.length === 0) return;
+          waiting.sort((a, b) => a.distance - b.distance);
+          // A body that parses taller puts the ones past it out of the view, not the nearest on the anchor's other side.
+          const sides = new Set(waiting.map(({ distance }) => distance % 2)).size;
+          for (const { key } of waiting.slice(0, Math.max(sides, taken.size))) {
+            taken.add(key);
+            exactRowHeightsRef.current.delete(key);
+          }
           entryRowsRef.current = taken;
-          exactRowHeightsRef.current.delete(next.key);
           entryRowsDirtyRef.current = true;
           // Parsed and placed before the reveal looks at the rows (use-transcript-reveal.ts).
           flushSync(() => setEntryRowsVersion((version) => version + 1));
@@ -1523,7 +1532,12 @@ export function TranscriptList({
 
   // Compute initial / updated contiguous mounted window (pure calculation).
   const computeNextWindow = useCallback(
-    (anchorIndex = -1, useHysteresis = false, prevWin: FlowWindow | null = windowRef.current): FlowWindow => {
+    (
+      anchorIndex = -1,
+      useHysteresis = false,
+      prevWin: FlowWindow | null = windowRef.current,
+      full = false
+    ): FlowWindow => {
       // Put away at rest, it keeps the rows of its view until a change of rows lets them go. One with a turn running
       // keeps its live rows alone: the others change before it is shown again.
       if (
@@ -1560,20 +1574,20 @@ export function TranscriptList({
       };
       if (vh <= 0) return model.computeWindow({ ...place, overscanRows: INITIAL_ENTRY_OVERSCAN_ROWS });
       const held = followingRef.current ? heldWindowRef.current : null;
+      const { leastPx, overscanPx } = transcriptReach(vh, readerScrolledPx());
       const next = model.computeWindow({
         ...place,
         ...(held ? { previous: held, useHysteresis: true } : {}),
-        ...transcriptReach(vh, readerScrolledPx()),
+        overscanPx,
+        leastPx: full ? overscanPx : leastPx,
       });
-      if (!unpaintedRef.current || !followingRef.current) return next;
+      if (!unpaintedRef.current) return next;
       if (prevWin && prevWin.start >= 0 && prevWin.start <= next.start && prevWin.end >= next.end) return next;
-      const lead = entryLeadOf(vh);
-      const first = model.computeWindow({ ...place, overscanPx: lead, leastPx: lead });
-      // A row whose height is not known yet moves the end as it mounts: it mounts before the paint.
-      for (let i = next.start; i >= 0 && i <= next.end; i += 1) {
-        if ((i < first.start || i > first.end) && !model.hasMeasured(rowsRef.current[i]?.key)) return next;
-      }
-      return first;
+      // What the reader's first step can reach is there as it is shown; what lies beyond mounts once it has painted: what
+      // that turns out taller or shorter by is made up for in its commit.
+      // Rows mounted already stay: one taken off and put back is a commit for nothing.
+      // Some room over the step: rows lower than their estimate would else call for a second commit.
+      return model.computeWindow({ ...place, useHysteresis: true, overscanPx: (leastPx + overscanPx) / 2, leastPx });
     },
     [
       activeIndexesRef,
@@ -1609,11 +1623,12 @@ export function TranscriptList({
     }
   }, []);
 
-  /** `fromScroll`: the view may stand on rows only asked for so far. */
+  /** `fromScroll`: the view may stand on rows only asked for so far. `full`: the whole reach is mounted, not only what a
+   *  step needs. */
   const commitWindowIfChanged = useCallback(
-    (anchorIndex = -1, useHysteresis = false, fromScroll = false) => {
+    (anchorIndex = -1, useHysteresis = false, fromScroll = false, full = false) => {
       const prev = requestedWindowRef.current;
-      const next = computeNextWindow(anchorIndex, useHysteresis, prev);
+      const next = computeNextWindow(anchorIndex, useHysteresis, prev, full);
       const visChanged =
         visibleRangeRef.current.start !== next.visibleStart || visibleRangeRef.current.end !== next.visibleEnd;
       const changed = !flowMountedWindowsEqual(prev, next);
@@ -1662,8 +1677,8 @@ export function TranscriptList({
   );
   updateWindowRef.current = commitWindowIfChanged;
 
-  // The rows past the view mount in a frame of their own once the view has painted: together they held the switch, and
-  // every key pressed in it, for as long as both took.
+  // The rows past the reader's first step mount in a frame of their own once the view has painted: together they held the
+  // switch, and every key pressed in it, for as long as both took.
   // A cover can stay for good (a stored preview no live read answers), so its end is heard and no frame looks for it.
   const readAheadRef = useRef<() => () => void>(() => () => {});
   useEffect(() => {
@@ -1672,8 +1687,13 @@ export function TranscriptList({
     let frame = 0;
     let endReadAhead = () => {};
     const fill = () => {
+      // The reader's scroll mounts what it needs itself: the rest waits until it is over.
+      if (hasScrollGestureRef.current()) {
+        frame = window.requestAnimationFrame(fill);
+        return;
+      }
       unpaintedRef.current = false;
-      if (laidOutRef.current) updateWindowRef.current(-1, true);
+      if (laidOutRef.current) updateWindowRef.current(-1, true, false, true);
       heldWindowRef.current = null;
       endReadAhead = readAheadRef.current();
     };
@@ -1777,8 +1797,9 @@ export function TranscriptList({
         }
       }
       if (prevWidth > 0) model.clearMeasuredExcept(mountedKeys);
+      const takeDockInset = readDockInset();
       measureMountedRows();
-      syncDockInset();
+      takeDockInset();
       applySpacers();
       if (followingRef.current) pinEndNow(false);
       else compensateReadingAnchor(true, prevWidth > 0);
@@ -1794,6 +1815,7 @@ export function TranscriptList({
       measureMountedRows,
       model,
       pinEndNow,
+      readDockInset,
       readScrollInset,
       reconcileInitialWidthCache,
       syncDockInset,
@@ -1955,11 +1977,10 @@ export function TranscriptList({
         model.invalidateEstimates();
       }
       // Read with the rows, before any of them is written.
-      if (!wasLaidOut || widthChanged || rowsChanged) {
-        syncDockInset();
-      }
+      const takeDockInset = !wasLaidOut || widthChanged || rowsChanged ? readDockInset() : undefined;
       const told = viewportBindingRef.current?.takeChanges() !== undefined;
       const measuredChanged = measureMountedRows(!told || !wasLaidOut || widthChanged);
+      takeDockInset?.();
       holdAnswerStart();
       const grownOver = applySpacers(renderWindow);
       // Rows at the pane's foot begin wherever their height leaves them.
@@ -2318,7 +2339,7 @@ export function TranscriptList({
     reconcileInitialWidthCache,
     releaseEndedStreamingFloors,
     sizeChangedRows,
-    syncDockInset,
+    readDockInset,
     syncLayoutReadiness,
     syncStreamingShrinkHold,
     captureLiveAnchor,
@@ -2338,6 +2359,8 @@ export function TranscriptList({
     takeChanges(): readonly Element[] | undefined;
     /** What changed since `takeChanges` are the list's own writes. */
     dropOwnWrites(): void;
+    /** Settles now what waits for the frame's layout: the view is about to be read or moved. */
+    settleWaiting(): void;
     /** Settles the rows of `rows` still to be measured once the commit under way is over, as their own report, taken by
      *  `takeChanges`, would have. */
     settleLeft(rows: readonly Element[]): void;
@@ -2356,8 +2379,21 @@ export function TranscriptList({
     scrollClampedTopRef.current = null;
 
     let observer: ResizeObserver | null = null;
+    let settleWaits = false;
+    const settleWaiting = () => {
+      if (settleWaits) settleNow();
+    };
+    const settleReader =
+      typeof ResizeObserver === 'function'
+        ? layoutReader(() => {
+            settleWaiting();
+            return undefined;
+          }, true)
+        : null;
+    if (columnRef.current) settleReader?.observe(columnRef.current);
     if (typeof ResizeObserver === 'function') {
       observer = new ResizeObserver((entries) => {
+        noteFrameLaidOut();
         for (const { target, borderBoxSize } of entries) {
           if (borderBoxSize?.[0]) paintedHeightsRef.current.set(target, borderBoxSize[0].blockSize);
         }
@@ -2398,8 +2434,9 @@ export function TranscriptList({
             h.clearHeldEstimates();
             model.clearMeasuredExcept();
           }
+          const takeDockInset = h.readDockInset();
           h.measureMountedRows();
-          h.syncDockInset();
+          takeDockInset();
           h.applySpacers();
           if (followingRef.current) h.pinEndNow(false);
           else if (h.pendingPlace) {
@@ -2515,6 +2552,7 @@ export function TranscriptList({
     }
 
     const onScroll = () => {
+      settleWaiting();
       const h = latestViewportHandlers.current;
       deviation.landAtEdge();
       if (pressedRoom.kept()) {
@@ -2613,20 +2651,23 @@ export function TranscriptList({
 
     const unregisterGeometry = registerTranscriptScrollGeometry(root, {
       viewportHeight: () => root.clientHeight || lastHeightRef.current,
-      contentHeight: () =>
-        root.scrollHeight > 0
+      contentHeight: () => {
+        settleWaiting();
+        return root.scrollHeight > 0
           ? root.scrollHeight + Math.max(0, deviation.amount())
-          : latestViewportHandlers.current.readScrollInset() + model.totalExtent(bottomInset.current),
+          : latestViewportHandlers.current.readScrollInset() + model.totalExtent(bottomInset.current);
+      },
       scrollTop: () => root.scrollTop + deviation.amount(),
       deviation: () => deviation.amount(),
       dropDeviation: () => deviation.drop(),
     });
 
     // In normal flow, async child DOM changes (paced streaming reveal, async
-    // markdown parse landing, or deferred row growth) shift layout immediately
-    // before ResizeObserver runs after rAF. Compensate in the same microtask
-    // (pin end while following; preserve reading anchor while scrolled up) so
-    // rAF readers, input handlers, and the upcoming paint never see a 1-frame jump.
+    // markdown parse landing, or deferred row growth) shift the rows as they are
+    // laid out: made up for at once (pin end while following; preserve reading
+    // anchor while scrolled up), so no reader and no paint sees a 1-frame jump. What
+    // a frame of the reveal brings, the reader's hand off the view, is made up for
+    // once, in that frame's pass, or ahead of whoever reads the view before it.
     let mutationObserver: MutationObserver | null = null;
     let mutationObserving = false;
     let hiddenPendingRaf = 0;
@@ -2659,6 +2700,12 @@ export function TranscriptList({
       return told && [...told];
     };
     const settleChanges = () => {
+      const held = hasScrollGestureRef.current() || hasTouchScrollRef.current();
+      if (held || !placesAhead() || root.style.visibility === 'hidden') settleNow();
+      else settleWaits = true;
+    };
+    const settleNow = () => {
+      settleWaits = false;
       if (!shownRef.current || !laidOutRef.current) return;
       // Behind the entry cover, ResizeObserver batches landing markdown row changes in one frame. What it does not tell
       // of (a row as tall as its placeholder was, or taller by less than it reports) is read in the next, once: a cover
@@ -2679,15 +2726,14 @@ export function TranscriptList({
       const h = latestViewportHandlers.current;
       if (h.pendingPlace) return;
       if (!root.isConnected || lastHeightRef.current <= 0) return;
-      if (followingRef.current) {
-        if (heldEndRef.current) return;
-        // The end is put back before any later frame callback reads the view.
-        h.releaseEndedStreamingFloors();
-      }
+      if (followingRef.current && heldEndRef.current) return;
+      const released = followingRef.current && h.releaseEndedStreamingFloors();
       const resized = h.sizeChangedRows();
       if (resized) h.applySpacers();
-      if (followingRef.current) h.pinEndNow(true, true);
-      else h.compensateReadingAnchor();
+      // Rows all as tall as they were leave the end where it was.
+      if (followingRef.current) {
+        if (resized || released || changedRowsRef.current.size > 0) h.pinEndNow(true, true);
+      } else h.compensateReadingAnchor();
       if (resized) h.commitWindowIfChanged(-1, true);
       h.landPressedLine();
     };
@@ -2782,8 +2828,9 @@ export function TranscriptList({
           h.clearHeldEstimates();
           model.invalidateEstimates();
         }
+        const takeDockInset = h.readDockInset();
         h.measureMountedRows();
-        h.syncDockInset();
+        takeDockInset();
         h.applySpacers();
         if (followingRef.current) h.pinEndNow(false);
         else if (h.pendingPlace) {
@@ -2804,11 +2851,14 @@ export function TranscriptList({
       dropOwnWrites: () => {
         mutationObserver?.takeRecords();
       },
+      settleWaiting,
       settleLeft: (rows) =>
         queueMicrotask(() => {
           if (rows.some((row) => row.isConnected && changedRowsRef.current.has(row))) settleChanges();
         }),
       release: () => {
+        settleReader?.disconnect();
+        settleWaits = false;
         if (hiddenPendingRaf) {
           window.cancelAnimationFrame(hiddenPendingRaf);
           hiddenPendingRaf = 0;
@@ -2855,6 +2905,7 @@ export function TranscriptList({
   useLayoutEffect(() => {
     if (!setAnchorBottomRef) return undefined;
     const setAnchorBottom = (bottom: boolean, held = false) => {
+      viewportBindingRef.current?.settleWaiting();
       const wasFollowing = followingRef.current;
       anchorOverride.current = bottom;
       followingRef.current = bottom;

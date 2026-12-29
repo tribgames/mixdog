@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { isPhoneSurfaceMarked } from './mobile-surface';
 import { useSurfaceActive } from './surface-activity';
 import { petIslandReserveFor, subscribePetIslandReserve } from './composer-island-state';
+import { noteFrameLaidOut } from './layout-reader';
 
 /** Most recent last: drops the oldest entries past `max`. */
 export function evictOldest<K>(map: Map<K, unknown>, max: number): void {
@@ -124,10 +125,9 @@ export const REST_HEIGHT = '--island-rest-pill-height';
 
 /** Over an island with nothing in it a panel opens right above the composer; undone by what it returns. */
 export function restOnNothing(stage: HTMLElement): () => void {
-  const gap = Number.parseFloat(window.getComputedStyle(stage).getPropertyValue('--island-stage-gap')) || 0;
   const taken = [REST_WIDTH, REST_HEIGHT].map((name) => [name, stage.style.getPropertyValue(name)]);
   stage.style.removeProperty(REST_WIDTH);
-  stage.style.setProperty(REST_HEIGHT, `${-gap}px`);
+  stage.style.setProperty(REST_HEIGHT, 'calc(-1 * var(--island-stage-gap))');
   stage.toggleAttribute('data-bare', true);
   return () => {
     stage.toggleAttribute('data-bare', false);
@@ -138,6 +138,25 @@ export function restOnNothing(stage: HTMLElement): () => void {
 function applyFit(island: HTMLElement, fit: number): void {
   setAttribute(island, 'data-fit', fitTokens(fit));
 }
+
+/** The room of each mounted island of the phone's own look, as last laid out. */
+const toldRooms = new Map<Element, number>();
+let lastRoom = 0;
+let watchesWindow = false;
+
+function tellRoom(stage: Element, room: number): void {
+  if (!watchesWindow) {
+    watchesWindow = true;
+    window.addEventListener('resize', () => {
+      lastRoom = 0;
+    });
+  }
+  toldRooms.set(stage, room);
+  lastRoom = room;
+}
+
+/** The room an island mounting now has, or 0 where only a layout can tell it. */
+const roomAhead = () => (new Set(toldRooms.values()).size > 1 ? 0 : lastRoom);
 
 function rememberFit(fit: number, room: number): void {
   lastFit = fit;
@@ -158,8 +177,8 @@ export function useIslandFit(
     const pill = pillRef.current;
     const stage = island?.parentElement;
     if (!island || !pill || !stage) return undefined;
-    let room = -1;
-    let fit = fitByRoom.get(stage.clientWidth) ?? lastFit;
+    let room = roomAhead();
+    let fit = fitByRoom.get(room) ?? lastFit;
     let widths: FormWidth[] = [];
     let widthsKey = '';
     let singleLineHeight = 0;
@@ -195,7 +214,14 @@ export function useIslandFit(
     // The width a form takes in this room. The capped worktree name squeezes
     // only against the room's own edge: no style holds the bot's reserve.
     const needIn = (known: FormWidth, reserve: number) => known.width - (reserve > 0 ? 0 : known.squeeze);
+    /** Set where a form would have to be read that must not be. */
+    let unread = false;
+    let mayRead = true;
     const needOf = (form: number, reserve: number) => {
+      if (!widths[form] && !mayRead) {
+        unread = true;
+        return 0;
+      }
       const known = widths[form] ?? readForm(form);
       widths[form] = known;
       return needIn(known, reserve);
@@ -223,6 +249,17 @@ export function useIslandFit(
       const fits = needOf(next, reserve) <= budget;
       island.removeAttribute('data-measuring');
       return { next, fits };
+    };
+    // Every width and the room known, it is fitted unread, and the frame's own layout confirms it (the observer below).
+    // Any other pill may take one more line, which makes the dock's height: it is fitted with the commit.
+    const fitUnread = (): boolean => {
+      if (room <= 0 || island.getAttribute('data-mode') !== 'pill') return false;
+      readWidths(labelFitKey(pill), false);
+      mayRead = false;
+      const { next } = decide();
+      mayRead = true;
+      if (!unread) fit = next;
+      return !unread;
     };
     const overflows = () => pill.scrollWidth > pill.clientWidth;
     const fitPill = () => {
@@ -280,10 +317,12 @@ export function useIslandFit(
         stage.style.setProperty(REST_HEIGHT, `${wrappedHeight}px`);
       }
     };
-    const initialRoom = stage.clientWidth;
-    applyFit(island, fit);
-    if (initialRoom > 0) {
-      room = initialRoom;
+    if (fitUnread()) applyFit(island, fit);
+    else {
+      room = stage.clientWidth;
+      if (room > 0) tellRoom(stage, room);
+      fit = fitByRoom.get(room) ?? lastFit;
+      applyFit(island, fit);
       refit();
     }
     // Delivered after the frame's layout: the room's read costs no layout.
@@ -295,6 +334,7 @@ export function useIslandFit(
       if (next <= 0) return;
       const roomChanged = next !== room;
       room = next;
+      tellRoom(stage, room);
       const mode = island.getAttribute('data-mode');
       if (mode === 'pill') {
         refit();
@@ -322,6 +362,7 @@ export function useIslandFit(
     return () => {
       resize.disconnect();
       mutation.disconnect();
+      toldRooms.delete(stage);
       stopReserve();
       fonts?.removeEventListener?.('loadingdone', reread);
     };
@@ -344,8 +385,8 @@ export const ISLAND_COLLAPSE_GRACE_MS = 500;
 const ISLAND_CONTENT =
   '.composer-island-seg, .session-goal-island, .composer-island-approval, .composer-island-flash, .composer-island-quota, .composer-island-panel, .turn-review-bar';
 /** Any element may stand in an arranged pill (one with nothing to tell draws nothing, or an empty form)... */
-const ZONE_CONTENT =
-  '.composer-island-approval, .composer-island-flash, .composer-item > :not(:empty):not([hidden]):not([data-island-pending])';
+export const ZONE_ELEMENT = '.composer-item > :not(:empty):not([hidden]):not([data-island-pending])';
+const ZONE_CONTENT = `.composer-island-approval, .composer-island-flash, ${ZONE_ELEMENT}`;
 /** ...and one that stands in another zone opens its tab here. */
 const carries = (island: Element): boolean =>
   island.hasAttribute('data-zone')
@@ -403,6 +444,19 @@ function rememberSlotHeight(sessionId: string, height: number): void {
 }
 /** The slot's eased height; the stylesheet rounds it to whole pixels. */
 export const SLOT_HEIGHT = '--island-slot-height';
+/** The height the slot would be given for what stands in it, `least` at the least. */
+const ownSlotHeight = (least: number) => `calc-size(auto, max(round(size, 1px), round(${least}px, 1px)))`;
+/** What the fit of a zone writes on the island and in it. */
+const FOLD_MARKS = new Set([
+  'data-composer-fold',
+  'data-fit',
+  'data-measuring',
+  'data-folded',
+  'data-idle',
+  'data-empty',
+  'data-bare',
+  'data-crowded',
+]);
 /** Pane height above an open panel's floor; the stylesheet caps the panel to it. */
 const PANEL_ROOM = '--island-panel-room';
 /** The pane's height above the dock's floor: a docked approval may take all of
@@ -464,8 +518,10 @@ function fitDockedApproval(slot: HTMLElement, island: HTMLElement): void {
  *  the pane's top down to that floor (the dock's height varies). */
 function measurePanelRoom(slot: HTMLElement, stage: HTMLElement, pane: Element) {
   const style = window.getComputedStyle(stage);
-  const pillHeight =
-    Number.parseFloat(style.getPropertyValue(REST_HEIGHT) || style.getPropertyValue('--island-pill-height')) || 0;
+  const px = (name: string) => Number.parseFloat(style.getPropertyValue(name)) || 0;
+  const pillHeight = stage.hasAttribute('data-bare')
+    ? -px('--island-stage-gap')
+    : px(REST_HEIGHT) || px('--island-pill-height');
   const room = stage.getBoundingClientRect().top - pane.getBoundingClientRect().top + pillHeight;
   slot.style.setProperty(PANEL_ROOM, `${Math.max(0, Math.floor(room))}px`);
 }
@@ -502,6 +558,7 @@ function observeIslandSizes(
   const observedHeights = new WeakMap<Element, number>();
   const region = slot.closest('.composer-region');
   const resizeObserver = new ResizeObserver((entries) => {
+    noteFrameLaidOut();
     const changed = new Set<Element>();
     for (const { target, borderBoxSize, contentRect } of entries) {
       const height = borderBoxSize?.[0]?.blockSize ?? contentRect.height;
@@ -582,6 +639,13 @@ export function useIslandSlotPresence(
     let motion: Animation | null = null;
     // The island changed height while the slot eased: the easing's own doing, unless a sync at its end reads otherwise.
     let resizedInMotion = false;
+    /** Not laid out yet: the slot of a resting pill takes the pill's height by itself, and the dock is read once that frame
+     *  has been laid out (observeIslandSizes). */
+    let unread = typeof ResizeObserver === 'function' && window.CSS?.supports?.('height', ownSlotHeight(0)) === true;
+    const standAlone = (least: number) => {
+      height = -1;
+      slot.style.setProperty('height', ownSlotHeight(least));
+    };
     const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     const presence = (value: SlotPresence) => setAttribute(slot, 'data-presence', value);
     const stopMotion = () => {
@@ -595,6 +659,7 @@ export function useIslandSlotPresence(
     // `shifted`: the other members changed under the slot, which takes that up even at an unchanged height. `from` may
     // be negative: a composer back taller than the card it replaces overdraws the slot (15-composer.css).
     const resize = (requested: number, from?: number, done?: () => void, shifted = false) => {
+      slot.style.removeProperty('height');
       if (requested === height && !shifted) {
         if (!motion) done?.();
         return;
@@ -647,7 +712,7 @@ export function useIslandSlotPresence(
     const approvalHidesComposer = () =>
       Boolean(island.querySelector('.composer-island-approval > .approval-prompt:not([data-settled])'));
     const others = () => (region ? region.getBoundingClientRect().height - share() : 0);
-    let othersHeight = others();
+    let othersHeight: number | null = unread ? null : others();
     let composerHiddenByApproval = approvalHidesComposer();
     // The stage's own height, unshrunk by the slot.
     const natural = () => {
@@ -689,7 +754,8 @@ export function useIslandSlotPresence(
     };
     // `mutated`: the island's content changed in the commit not yet laid out, with the composer hidden or shown by it.
     // A size change seen by the observers is already laid out, and the transcript already rides on it.
-    const sync = (mutated = false, snapClose = false) => {
+    // `landing`: its first frame is laid out and not painted.
+    const sync = (mutated = false, snapClose = false, landing = false) => {
       if (!shownRef.current) {
         missedRef.current = true;
         return;
@@ -697,14 +763,16 @@ export function useIslandSlotPresence(
       missedRef.current = false;
       resizedInMotion = false;
       const mode = island.getAttribute('data-mode');
-      if (pane && (mode === 'pill' || mode === 'panel')) measurePanelRoom(slot, stage, pane);
-      const painted = share();
+      if (mode !== 'pill') unread = false;
+      if (!unread && pane && (mode === 'pill' || mode === 'panel')) measurePanelRoom(slot, stage, pane);
+      const painted = unread ? 0 : share();
       const othersBefore = othersHeight;
-      othersHeight = others();
+      if (!unread) othersHeight = others();
       const nextHiddenByApproval = approvalHidesComposer();
       const approvalSwap = nextHiddenByApproval !== composerHiddenByApproval;
       composerHiddenByApproval = nextHiddenByApproval;
-      const shift = mutated && approvalSwap ? othersBefore - othersHeight : 0;
+      const shift =
+        mutated && approvalSwap && othersBefore !== null && othersHeight !== null ? othersBefore - othersHeight : 0;
       const shifted = Math.abs(shift) >= 1;
       const nextRoute = sessionIdRef.current;
       const routeChanged = nextRoute !== route;
@@ -731,9 +799,10 @@ export function useIslandSlotPresence(
         collapse();
         return;
       }
-      const snap = entering || routeChanged || placementSettling || initialSettling;
+      const snap = entering || routeChanged || placementSettling || initialSettling || landing;
+      const settled = armed && !unread;
       // Where the slot starts for the dock to keep its painted height through this commit.
-      const from = armed && !snap ? painted + shift : undefined;
+      const from = settled && !snap ? painted + shift : undefined;
       if (content) {
         cancelGrace();
         reserve(false);
@@ -741,6 +810,10 @@ export function useIslandSlotPresence(
         placementSettling = false;
         // Shown first: a closed slot has no box to measure.
         presence('open');
+        if (unread) {
+          standAlone(undecided ? resting : 0);
+          return;
+        }
         if (pane && mode === 'approval') measureApprovalRoom(slot, island, stage, pane);
         const own = natural();
         const target = undecided ? Math.max(own, resting) : own;
@@ -764,7 +837,7 @@ export function useIslandSlotPresence(
         collapse();
         return;
       }
-      if (!armed) {
+      if (!settled) {
         cancelGrace();
         if (held > 0) {
           presence('grace');
@@ -780,7 +853,7 @@ export function useIslandSlotPresence(
       // what the other members take back with the content leaving (the composer returning under an answered card)
       // comes out of the slot, and the transcript does not move. A composer taller than the card eases out at once.
       if (state === 'open') {
-        const kept = (motion ? painted : height) + shift;
+        const kept = (motion || height < 0 ? painted : height) + shift;
         resize(kept, kept, undefined, true);
       }
       if (state !== 'open' && !(state === 'grace' && !grace)) return;
@@ -808,7 +881,12 @@ export function useIslandSlotPresence(
       armed = true;
       if (slot.getAttribute('data-presence') === 'grace') sync();
     });
-    const mutation = new MutationObserver(() => sync(true));
+    const mutation = new MutationObserver((records) => {
+      // How a zone folds changes no height (composer-zone-fit.ts); the phone's own look may wrap.
+      const folded = island.hasAttribute('data-zone');
+      if (folded && records.every(({ attributeName }) => FOLD_MARKS.has(attributeName ?? ''))) return;
+      sync(true);
+    });
     mutation.observe(island, { subtree: true, childList: true, characterData: true, attributes: true });
     const stopObserving = observeIslandSizes(
       slot,
@@ -816,14 +894,18 @@ export function useIslandSlotPresence(
       pane,
       (paneMoved) => {
         if (motion && !paneMoved) resizedInMotion = true;
-        else sync();
+        else {
+          const landing = unread;
+          unread = false;
+          sync(false, false, landing);
+        }
       },
       (regionHeight, slotHeight) => {
         const before = othersHeight;
         othersHeight = slot.hasAttribute('data-overdrawn') ? others() : regionHeight - slotHeight;
         const mode = island.getAttribute('data-mode');
         // A docked approval's room ends where the other members begin.
-        if (mode === 'approval' && Math.abs(othersHeight - before) >= 1) sync();
+        if (mode === 'approval' && Math.abs(othersHeight - (before ?? othersHeight)) >= 1) sync();
         else if (pane && mode === 'panel') measurePanelRoom(slot, stage, pane);
       }
     );

@@ -64,18 +64,19 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
     };
   };
 
+  const branchOf = (section: HTMLElement) =>
+    section.dataset.category === 'info' ? section.querySelector<HTMLElement>('.session-rail-branch') : null;
   const resize = folds
     ? new ResizeObserver((entries) => {
-        for (const entry of entries) {
-          const section = entry.target as HTMLElement;
+        const told = new Map(entries.map((entry) => [entry.target as HTMLElement, entry.borderBoxSize[0]]));
+        for (const [section, size] of told) {
+          if (!isSection(section)) continue;
           const previous = present.get(section);
-          const size = entry.borderBoxSize[0];
           present.set(section, size);
-          const branch =
-            section.dataset.category === 'info' ? section.querySelector<HTMLElement>('.session-rail-branch') : null;
-          const before = branch && branchHeights.get(branch);
-          const height = branch?.offsetHeight;
-          if (branch && height !== undefined) branchHeights.set(branch, height);
+          const branch = branchOf(section);
+          const before = branch ? branchHeights.get(branch) : undefined;
+          const height = (branch && told.get(branch)?.blockSize) ?? before;
+          if (branch && height === undefined) resize?.observe(branch, { box: 'border-box' });
           if (
             !previous ||
             previous.inlineSize !== size.inlineSize ||
@@ -84,18 +85,26 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
           ) {
             continue;
           }
-          if (branch && before != null && before !== height) {
+          if (branch && before !== undefined && before !== height) {
             fold(section, { height: `${before}px` }, { height: `${height}px` }, branch);
             continue;
           }
           // Another row may arrive during the fold. Land at this size, then ease from it to the next.
           fold(section, { height: `${previous.blockSize}px` }, { height: `${size.blockSize}px` });
         }
+        for (const [element, size] of told) if (!isSection(element)) branchHeights.set(element, size.blockSize);
       })
     : null;
   const watch = (section: HTMLElement, size?: ResizeObserverSize) => {
     present.set(section, size);
     resize?.observe(section, { box: 'border-box' });
+    const branch = branchOf(section);
+    if (branch) resize?.observe(branch, { box: 'border-box' });
+  };
+  const unwatch = (section: HTMLElement) => {
+    resize?.unobserve(section);
+    const branch = branchOf(section);
+    if (branch) resize?.unobserve(branch);
   };
 
   const settle = (section: HTMLElement) => {
@@ -114,7 +123,7 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
   const fold = (section: HTMLElement, from: Keyframe, to: Keyframe, target = section) => {
     moving.get(section)?.cancel();
     // The fold changes the observed height itself. Resume at the new natural size.
-    resize?.unobserve(section);
+    unwatch(section);
     // Hidden, not clipped: a column's item is no shorter than its content unless it scrolls.
     if (target === section) {
       section.style.overflow = 'hidden';
@@ -127,7 +136,7 @@ function railMotion(root: HTMLElement, initialSettling: boolean): RailMotion {
 
   const leave = (section: HTMLElement, record: MutationRecord) => {
     present.delete(section);
-    resize?.unobserve(section);
+    unwatch(section);
     if (still()) return;
     // The section React let go of stands in its place, inert, while it closes.
     const next = record.nextSibling?.parentNode === root ? record.nextSibling : null;

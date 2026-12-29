@@ -378,7 +378,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
   mask-image: linear-gradient(to top, transparent, #000 var(--mx-line-prose));
 }
 /* The lead grows above an existing status line, not across its text. */
-.transcript-virtual-row[data-disclosure-animating]:has(> [data-tag="Thinking"]) {
+.transcript-virtual-row[data-holds="Thinking"][data-disclosure-animating] {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;

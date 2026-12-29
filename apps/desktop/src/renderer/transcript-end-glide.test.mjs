@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { easeGlide, moveGlide } from './transcript-list-end-glide.ts';
+import { easeGlide, glideFrames, moveGlide, reaches } from './transcript-list-end-glide.ts';
 
 const LINE = 26;
 /** `lines` coming `apart` ms from each other, at 60 frames a second: how far behind and how fast each frame shows it. */
@@ -38,6 +38,44 @@ test('lines a quarter of a second apart go on as one scroll that never stands an
       `${apart} ms apart: no part of a line lands at once`
     );
   }
+});
+
+/** What the browser draws of `frames` at `at` ms: straight from one to the next. */
+function drawnAt({ ms, frames }, at) {
+  const next = frames.findIndex(({ offset }) => offset * ms >= at);
+  const [a, b] = [frames[Math.max(0, next - 1)], frames[next]];
+  const [from, to] = [a, b].map(({ transform }) => Number.parseFloat(/\((.*)px/.exec(transform)[1]));
+  const share = a === b ? 0 : (at / ms - a.offset) / (b.offset - a.offset);
+  return from + (to - from) * share;
+}
+
+test('what the browser is told of a glide goes as the glide does, from any place at any speed', () => {
+  for (const start of [
+    { x: 26, v: 0 },
+    { x: 60, v: -1 },
+    { x: 39, v: -0.2 },
+    { x: -40, v: 0.1 },
+    { x: 12, v: 0.3 },
+  ]) {
+    const told = glideFrames(start);
+    const last = told.frames.at(-2).offset * told.ms;
+    for (let at = 0; at < last; at += 1) {
+      const glide = { ...start };
+      easeGlide(glide, at);
+      const off = Math.abs(drawnAt(told, at) - glide.x);
+      assert.ok(off < 0.05, `${JSON.stringify(start)} after ${at} ms: ${off}px off`);
+    }
+    assert.equal(drawnAt(told, told.ms), 0, 'it ends at its place');
+  }
+});
+
+test('a row is cut when it reaches over another at any time of its way, and not when it only comes near', () => {
+  assert.equal(reaches({ over: 0, glide: { x: 26, v: 0 } }), true);
+  assert.equal(reaches({ over: -30, glide: { x: 26, v: 0 } }), false);
+  assert.equal(reaches({ over: 0, glide: { x: 0, v: 0 } }), false);
+  assert.equal(reaches({ over: 4, glide: { x: -26, v: 0 } }), true, 'once it has come up');
+  assert.equal(reaches({ over: -5, glide: { x: 0, v: 0.3 } }), true, 'on its way');
+  assert.equal(reaches({ over: -9, glide: { x: 0, v: 0.3 } }), false);
 });
 
 test('more than it may lag behind is taken at once, either way', () => {

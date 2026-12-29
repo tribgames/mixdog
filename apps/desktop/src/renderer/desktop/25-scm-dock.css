@@ -1261,7 +1261,7 @@ html:not([data-mixdog-mobile-tabs])
 /* Empty DRAFT pane: the same watermark as the empty workspace
    — faded brand mark + keycap rows, centered over the (empty) thread as a
    non-interactive overlay. */
-.thread:has(> .thread-welcome-task) {
+.thread[data-welcome] {
   position: relative;
   min-height: 100%;
 }

@@ -27,6 +27,7 @@ function mount(t) {
         observe() {
           observers.add(this);
         }
+        unobserve() {}
         disconnect() {
           observers.delete(this);
         }

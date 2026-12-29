@@ -9,15 +9,17 @@ import {
   useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import type { Snapshot } from './desktop-types';
 import { t } from './i18n';
+import { layoutReader } from './layout-reader';
 import { useSurfaceActive } from './surface-activity';
 import { asRecord } from './text-format';
 import { formatHitPercent } from './usage-format';
 import { writeUsageSurfaceMode } from './usage-surface-mode';
 
 /** Layout placement token provided by enclosing rows (e.g. ComposerModelLine) so
- *  FittedReadout re-fits synchronously in useLayoutEffect when card/row mode flips. */
+ *  FittedReadout re-fits before the paint when card/row mode flips. */
 export const ReadoutLayoutContext = createContext<string>('');
 
 /** In the PC's composer each figure of the readout is an element of its own (composer-layout.ts): the one this readout
@@ -410,6 +412,8 @@ export function FittedReadout({
   const ref = useRef<HTMLElement>(null);
   const textCacheRef = useRef<{ key: string; measure: ReturnType<typeof textWidths> } | null>(null);
   const [shown, setShown] = useState(0);
+  const shownNow = useRef(shown);
+  shownNow.current = shown;
   const surfaceActive = useSurfaceActive();
   const contextLayoutKey = useContext(ReadoutLayoutContext);
   const key = variants
@@ -429,6 +433,11 @@ export function FittedReadout({
     // variant texts, but replace the cache when the texts themselves change
     // so historical token/cost strings are not retained.
     if (textCacheRef.current?.key !== key) textCacheRef.current = { key, measure: textWidths() };
+    // Out of sight it stands hidden and measures nothing: shown again, it is fitted before it paints.
+    if (!surfaceActive) {
+      setShown(-1);
+      return undefined;
+    }
     const computeWidths = () => {
       const textWidth = textCacheRef.current?.measure ?? textWidths();
       if (!textCacheRef.current) textCacheRef.current = { key, measure: textWidth };
@@ -446,66 +455,45 @@ export function FittedReadout({
       );
       return widths;
     };
-    if (!surfaceActive) {
-      computeWidths();
-      setShown(-1);
-      return undefined;
-    }
-    const measure = () => {
-      const lineStyle = getComputedStyle(line);
+    const reader = layoutReader(() => {
       const lineWidth = line.clientWidth;
-      const siblings = Array.from(line.children).filter((child) => child !== button);
-      // Avoid toggling `button.hidden` (two synchronous full-document reflows)
-      // unless the readout is visible and the row or a non-sr-only sibling (or its
-      // clipped label child, e.g. inside `.composer-model-line-controls`) is
-      // actually overflowing/clipped and may have been squeezed by it.
-      const isClipped = (el: HTMLElement): boolean => {
-        if (el.classList.contains('sr-only')) return false;
-        if (el.clientWidth > 1 && el.scrollWidth > el.clientWidth + 1) return true;
-        for (const nested of el.children) {
-          if (isClipped(nested as HTMLElement)) return true;
-        }
-        return false;
-      };
-      const squeezedSibling =
-        !button.hidden &&
-        siblings.length > 0 &&
-        (line.scrollWidth > lineWidth || siblings.some((child) => isClipped(child as HTMLElement)));
-      if (squeezedSibling) button.hidden = true;
+      if (lineWidth === 0) return undefined;
+      const lineStyle = getComputedStyle(line);
+      // What stands beside the readout keeps its own width whatever the readout takes (`flex: none` in 15-composer.css and
+      // session-rail.css).
       let others = 0;
-      for (const child of siblings) others += child.getBoundingClientRect().width;
-      if (squeezedSibling) button.hidden = false;
+      for (const child of line.children) if (child !== button) others += child.getBoundingClientRect().width;
       const available =
         lineWidth - Number.parseFloat(lineStyle.paddingLeft) - Number.parseFloat(lineStyle.paddingRight) - others;
       const widths = computeWidths();
       // The room kept between the line and what stands beside it: 8px, or the row's own gap where it is wider (the
       // island panels' foot), so the fitted line and its neighbours share the row.
       const beside = others > 0 ? Math.max(8, Number.parseFloat(lineStyle.columnGap) || 0) : 8;
-      setShown(fittingVariant(widths, available - beside));
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(line);
+      const next = fittingVariant(widths, available - beside);
+      return next === shownNow.current ? undefined : () => flushSync(() => setShown(next));
+    });
+    reader.observe(line);
     const observeSiblings = () => {
-      for (const child of Array.from(line.children)) if (child !== button) observer.observe(child);
+      for (const child of line.children) if (child !== button) reader.observe(child);
     };
     observeSiblings();
     // A sibling that appears later (the route label, once its setting is on or
     // the delegation mode arrives) takes room too, though nothing resized yet.
-    const siblings = new MutationObserver(() => {
+    const siblings = new MutationObserver((records) => {
+      for (const { removedNodes } of records) for (const node of removedNodes) reader.unobserve(node as Element);
       observeSiblings();
-      measure();
+      reader.again();
     });
     siblings.observe(line, { childList: true });
     // A web font that finishes loading changes the texts' widths, though
     // neither the line nor its items may resize for it: measure afresh.
     const onFontsLoaded = () => {
       textCacheRef.current = { key, measure: textWidths() };
-      measure();
+      reader.again();
     };
     document.fonts?.addEventListener('loadingdone', onFontsLoaded);
     return () => {
-      observer.disconnect();
+      reader.disconnect();
       siblings.disconnect();
       document.fonts?.removeEventListener('loadingdone', onFontsLoaded);
     };

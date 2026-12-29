@@ -1444,6 +1444,14 @@ function drawnOf(leafId) {
     .map((host) => host.querySelector('.transcript')?.dataset.sessionKey ?? '');
 }
 
+/** Where `row` is drawn: what it shows may glide within it. */
+function drawnBox(row) {
+  const { x, y, width, height } = row.getBoundingClientRect();
+  const content = row.firstElementChild;
+  const within = content ? new DOMMatrix(getComputedStyle(content).transform).m42 : 0;
+  return new DOMRect(x, y + within, width, height);
+}
+
 /** A conversation surface as painted now: a pane's (`cell`: its cell), or the side dock's agent session panel's. */
 export function surfaceView(pane, surface, cell) {
   const view = surface?.querySelector('.transcript');
@@ -1458,7 +1466,7 @@ export function surfaceView(pane, surface, cell) {
       row,
       index: Number(row.dataset.index),
       key: row.dataset.timelineKey,
-      box: row.getBoundingClientRect(),
+      box: drawnBox(row),
     }))
     .sort((a, b) => a.index - b.index);
   const visible = rows.filter(

@@ -80,8 +80,19 @@ export const VIRTUAL_CLOCK = `
         else if (!started.has(animation)) started.set(animation, now - (Number(animation.currentTime) || 0));
         return runs;
       });
+    // A script that gives one its start gives it the time of the last frame, where all that run stand between two frames.
+    let steppedAt = now;
+    const start = Object.getOwnPropertyDescriptor(Animation.prototype, 'startTime');
+    Object.defineProperty(Animation.prototype, 'startTime', {
+      ...start,
+      set(value) {
+        start.set.call(this, value);
+        if (value !== null && !started.has(this)) started.set(this, steppedAt - (Number(this.currentTime) || 0));
+      },
+    });
     // One that reaches its end is finished, so its end events fire.
     const stepAnimations = () => {
+      steppedAt = now;
       for (const animation of runningAnimations()) {
         const end = animation.effect?.getComputedTiming().endTime;
         const elapsed = now - started.get(animation);

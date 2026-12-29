@@ -2,6 +2,8 @@
 // line stands, and nothing that reads a row's place meets the glide.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from './test-support/cached-build.mjs';
 import { launchSwitchBrowser, openSwitchPage } from './test-support/session-switch-rig.mjs';
 
 let browser;
@@ -18,19 +20,22 @@ function installWatch() {
     const view = shown('.transcript');
     const port = view.getBoundingClientRect();
     const rows = [...view.querySelectorAll('.transcript-virtual-row:not([data-pinned-outside])')].map((row) => {
-      const { top, bottom } = row.getBoundingClientRect();
-      const style = getComputedStyle(row);
-      const lower = new DOMMatrix(style.transform).m42;
-      const cut = Number(/inset\(\S+ \S+ ([\d.]+)px/.exec(style.clipPath)?.[1] ?? 0);
+      // What is cut where the row under it stands goes within its box.
+      const content = row.firstElementChild;
+      const lowered = (node) => new DOMMatrix(getComputedStyle(node).transform).m42;
+      const within = lowered(content);
+      const box = row.getBoundingClientRect();
+      const [top, bottom] = [box.top + within, box.bottom + within];
+      const cut = Number(/inset\(\S+ \S+ (-?[\d.]+)px/.exec(getComputedStyle(row).clipPath)?.[1] ?? -Infinity);
       const inner = row.querySelector('.turn-work-sign + *, .transcript-virtual-row-content > :first-child');
       return {
         key: row.dataset.timelineKey,
         top: top - port.top,
-        bottom: bottom - cut - port.top,
+        bottom: Math.min(bottom, box.bottom - cut) - port.top,
         foot: bottom - port.top,
         shows: (inner?.getBoundingClientRect().top ?? top) - port.top,
-        lower,
-        styled: Boolean(row.style.transform || row.style.willChange || row.style.clipPath),
+        lower: lowered(row) + within,
+        styled: Boolean(row.style.clipPath) || [row, content].some((node) => node.getAnimations().length > 0),
       };
     });
     return {
@@ -144,6 +149,26 @@ test('lines of a followed reply bring the rows up in one glide: the end is kept,
   );
 });
 
+test('the browser draws a glide without the page: rows are styled as a line comes, not as they go', async (t) => {
+  const p = await streamingPane(t);
+  await p.run(() => {
+    window.styled = 0;
+    window.cutByPage = 0;
+    const rows = '.transcript-virtual-row, .transcript-virtual-row-content';
+    new MutationObserver((changes) => {
+      window.styled += changes.filter(({ target }) => target.matches(rows)).length;
+      for (const { effect } of document.getAnimations())
+        if (effect.target?.matches(rows) && effect.getKeyframes().some(({ clipPath }) => clipPath))
+          window.cutByPage += 1;
+    }).observe(document.body, { subtree: true, attributeFilter: ['style'] });
+  });
+  const frames = await watch(p, 3400, lines(12));
+  const { styled, cutByPage } = await p.run(() => ({ styled: window.styled, cutByPage: window.cutByPage }));
+  assert.ok(frames.filter(glides).length > 40, 'the rows glide');
+  assert.ok(styled <= 48, `their styles are written ${styled} times for 12 lines`);
+  assert.equal(cutByPage, 0, 'none is cut in a way only the page can draw');
+});
+
 test('a reader who leaves the end while the rows glide stays at the place they stood, and nothing glides for them', async (t) => {
   const p = await streamingPane(t);
   const before = await watch(p, 500, lines(3, 60));
@@ -227,6 +252,124 @@ test('with reduced motion a line lands at once', async (t) => {
   await p.page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
   const frames = await watch(p, 1200, lines(4));
   assert.ok(!frames.some(glides));
+});
+
+/** The glide alone over a prompt, a reply and the working band: `lines(n)` makes the reply so long, `drawn` tells how far
+ *  under its place the prompt is and what is left on the rows. */
+const GLIDE_ALONE = `
+  import { createRef, useRef } from 'react';
+  import { flushSync } from 'react-dom';
+  import { createRoot } from 'react-dom/client';
+  import { useEndGlide } from './transcript-list-end-glide';
+  const view = createRef();
+  const Row = ({ tag, id }) => (
+    <div className="transcript-virtual-row" id={id} style={{ contain: 'layout' }}>
+      <div data-tag={tag}><p style={{ margin: 0, height: '100%' }}>{id}</p></div>
+    </div>
+  );
+  function List() {
+    const spacer = useRef(null);
+    window.glide = useEndGlide(view, spacer);
+    return (
+      <div ref={view} style={{ height: 300, overflowY: 'auto' }}>
+        <div ref={spacer} style={{ paddingTop: 400 }}>
+          <Row tag="UserMessage" id="prompt" /><Row tag="AssistantPart" id="reply" /><Row tag="Thinking" id="band" />
+        </div>
+      </div>
+    );
+  }
+  flushSync(() => createRoot(document.getElementById('root')).render(<List />));
+  const rows = [...document.querySelectorAll('.transcript-virtual-row')];
+  const nodes = rows.flatMap((row) => [row, row.firstElementChild]);
+  const moves = () => nodes.flatMap((node) => node.getAnimations());
+  window.lines = (count) => {
+    document.getElementById('reply').firstElementChild.style.height = count * 26 + 'px';
+    view.current.scrollTop = view.current.scrollHeight;
+    window.glide.follow(true);
+  };
+  window.drawn = () => ({
+    lower: new DOMMatrix(getComputedStyle(rows[0]).transform).m42,
+    left: moves().length + rows.filter((row) => row.style.clipPath).length,
+  });
+  /** The glide has long ended, and nothing has told the list: the page was held up, or away. */
+  window.stall = async () => {
+    const ends = moves().map((move) => ((move.onfinish = null), move.finished));
+    await Promise.all(ends);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+  };
+  window.frame = () => new Promise(requestAnimationFrame);
+`;
+async function glidingAlone(t) {
+  const { outputFiles } = await build({
+    stdin: { contents: GLIDE_ALONE, loader: 'jsx', resolveDir: fileURLToPath(new URL('.', import.meta.url)) },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    jsx: 'automatic',
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.setContent('<div id="root"></div>');
+  await page.addScriptTag({ content: outputFiles[0].text });
+  const lower = await page.evaluate(async () => {
+    window.lines(2);
+    window.lines(2);
+    await window.frame();
+    window.lines(3);
+    while (document.getAnimations().some(({ startTime }) => startTime === null)) await window.frame();
+    return window.drawn().lower;
+  });
+  assert.ok(lower > 0, `the rows glide (${lower}px)`);
+  return page;
+}
+
+test('a line that comes once the glide before it is over, before the page is told so, glides from its own beginning', async (t) => {
+  const page = await glidingAlone(t);
+  const { at, next } = await page.evaluate(async () => {
+    await window.stall();
+    window.lines(4);
+    const at = window.drawn();
+    await window.frame();
+    await window.frame();
+    return { at, next: window.drawn() };
+  });
+  assert.equal(at.lower, 26);
+  assert.ok(next.lower > 15, `two frames on it is ${next.lower}px behind`);
+});
+
+test('a glide that is over leaves nothing once the rows are let go of, or stand, before the page is told so', async (t) => {
+  for (const act of ['forget', 'follow']) {
+    const page = await glidingAlone(t);
+    const drawn = await page.evaluate(async (what) => {
+      await window.stall();
+      window.glide[what](true);
+      return window.drawn();
+    }, act);
+    assert.deepEqual(drawn, { lower: 0, left: 0 }, act);
+  }
+});
+
+test('a glide under way ends at its place as the window is hidden, and as reduced motion is turned on', async (t) => {
+  const hidden = await glidingAlone(t);
+  const away = await hidden.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    return window.drawn();
+  });
+  assert.deepEqual(away, { lower: 0, left: 0 }, 'hidden');
+  const page = await glidingAlone(t);
+  await page.evaluate(() => {
+    window.lines(4);
+    window.reduced = new Promise((resolve) => {
+      matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => resolve(window.drawn()));
+    });
+    // Only the change may end it: its own time stands.
+    for (const move of document.getAnimations()) move.playbackRate = 0;
+  });
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  assert.deepEqual(await page.evaluate(() => window.reduced), { lower: 0, left: 0 }, 'reduced motion');
 });
 
 test('an answer that begins as the work over it folds takes the room of its words: the working line does not rise', async (t) => {

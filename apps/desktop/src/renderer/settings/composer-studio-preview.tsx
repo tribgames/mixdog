@@ -105,9 +105,10 @@ export function StudioPreview(props: PreviewProps) {
   const island = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLDivElement>(null);
   const line = useRef<HTMLDivElement>(null);
-  useZoneFit(island, 'island', view, true, onHidden);
-  useZoneFit(field, 'composer', view, true, onHidden);
-  useZoneFit(line, 'below', view, true, onHidden);
+  // With the commit: what stands elsewhere now glides there from where it stood (`useGlide`).
+  useZoneFit(island, 'island', view, true, onHidden, true);
+  useZoneFit(field, 'composer', view, true, onHidden, true);
+  useZoneFit(line, 'below', view, true, onHidden, true);
   const twoRows = zoneHolds(view, 'composer');
   /** How many capsules each place of the island holds. */
   const islanded = ZONES.island.map((place) => view.layout.places[place].length);

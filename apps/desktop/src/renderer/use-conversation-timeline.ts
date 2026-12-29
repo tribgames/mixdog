@@ -355,6 +355,7 @@ export function useConversationTimeline({
   const revealWaits = useRef<TranscriptEntryWait[] | null>(null);
   // The dock's bands (Files, Git, turn review) are not waited for: each settles on its own read, and one opening, closing
   // or changing height later moves the list's inset under the reader's anchor or followed end (TranscriptList.tsx).
+  const toldByReveal = useRef(false);
   const transcriptRevealed = useTranscriptReveal({
     identity,
     visit: presentation.visit,
@@ -373,6 +374,11 @@ export function useConversationTimeline({
     // The rows that fill the view come in pages above the ones in hand: the entry is shown with them.
     growing: Boolean(source.transcriptOlderReading),
     asking: fillAsking,
+    onReveal: () => {
+      toldByReveal.current = true;
+      onEntryRevealed?.(sessionKey);
+      onTranscriptHiddenChange?.(false);
+    },
   });
   // Only a list's first reveal enters it (TranscriptEnteringContext): a later visit of the list kept mounted puts up rows
   // its reader saw, whose live text goes on revealing from what showed. The list is keyed by its identity, so another
@@ -456,7 +462,8 @@ export function useConversationTimeline({
   }, [entryStalling, entryVisit, onEntryStalled, sessionKey, surfaceActive]);
   // A disabled reveal reads as revealed: rows count as an entry once revealed, and only a lane's that may be shown.
   useLayoutEffect(() => {
-    if (showable && entered) onEntryRevealed?.(sessionKey);
+    if (showable && entered && !toldByReveal.current) onEntryRevealed?.(sessionKey);
+    toldByReveal.current = false;
   }, [showable, entered, onEntryRevealed, sessionKey]);
   useLayoutEffect(() => {
     onTranscriptHiddenChange?.(!transcriptRevealed);

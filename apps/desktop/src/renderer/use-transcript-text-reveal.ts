@@ -2,6 +2,7 @@ import { createContext, use, useCallback, useLayoutEffect, useRef, useSyncExtern
 import { textPaints } from '../../../../packages/protocol-client/src/rows.ts';
 import { useConversationCovered } from './conversation-cover';
 import { onSessionPreviewsDeleted } from './image-preview-store';
+import { promisePlacing } from './layout-reader';
 import { dropStreamFadeTimelines, reducedMotion } from './markdown-stream-fade';
 import { streamClock } from './stream-clock';
 import {
@@ -213,8 +214,10 @@ function animate(entry: RevealEntry, unseen = entry.offscreen): void {
     if (unseen ? revealUnseen(entry, now) : reveal(entry, now)) animate(entry);
   };
   const look = (at: number) => {
-    if (streamClock.due(at)) next();
-    else entry.frame = requestAnimationFrame(look);
+    if (streamClock.due(at)) {
+      promisePlacing();
+      next();
+    } else entry.frame = requestAnimationFrame(look);
   };
   if (entry.offscreen) entry.slow = setTimeout(next, REVEAL_OFFSCREEN_MS);
   else entry.frame = requestAnimationFrame(look);

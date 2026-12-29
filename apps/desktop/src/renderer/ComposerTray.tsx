@@ -43,10 +43,10 @@ export function useEasedHeight(
       drop();
       return;
     }
-    let { width, height } = content.getBoundingClientRect();
+    let width = 0;
+    let height = 0;
     let motion: Animation | undefined;
     let following = 0;
-    let live = true;
     const stop = () => {
       if (motion) {
         motion.onfinish = null;
@@ -66,17 +66,7 @@ export function useEasedHeight(
       box.style.removeProperty('height');
       box.style.height = OWN_HEIGHT;
     };
-    // Mounted hidden (under a docked card), it holds nothing: the observer holds it once it shows.
-    if (width || height) {
-      box.style.setProperty(SLOT_HEIGHT, `${height}px`);
-      // Let go, it already stands at the height the hold gives it. The hold waits for the commit to end: written here,
-      // the next box of the dock would lay the page out again to read its own.
-      if (box.style.height) {
-        queueMicrotask(() => {
-          if (live && !following) hold();
-        });
-      } else hold();
-    } else drop();
+    // Its first frame it stands at its own height, the one the hold gives it: the observer tells it and holds it there.
     // Released before the change is laid out, so the dock and the transcript's inset take it in that same layout; held
     // again once it has been (by the observer, or two frames on when the height did not change), so a keystroke that
     // keeps the line count moves nothing (#679).
@@ -109,7 +99,7 @@ export function useEasedHeight(
         return;
       }
       box.style.setProperty(SLOT_HEIGHT, `${height}px`);
-      if (followed || !box.style.height) hold();
+      if (followed || resize || !box.style.height) hold();
       if (
         followed ||
         resize ||
@@ -124,7 +114,6 @@ export function useEasedHeight(
     });
     observer.observe(content, { box: 'border-box' });
     return () => {
-      live = false;
       follow.current = () => {};
       if (following) window.cancelAnimationFrame(following);
       observer.disconnect();

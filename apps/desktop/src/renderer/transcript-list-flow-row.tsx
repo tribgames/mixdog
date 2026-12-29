@@ -314,6 +314,7 @@ const FlowRow = memo(function FlowRow({
       data-timeline-key={String(rowKey)}
       data-offscreen={offscreen ? 'true' : undefined}
       data-pinned-outside={pinnedOutside ? 'true' : undefined}
+      data-holds={tag === 'Thinking' ? tag : undefined}
       data-leaving={onLeft ? tag : undefined}
       ref={bindOwn}
     >

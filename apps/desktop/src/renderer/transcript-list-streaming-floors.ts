@@ -267,12 +267,15 @@ export function useStreamingFloors({
   // A reveal step's floors are settled without reading layout: only a floor whose row's own state has ended it (its
   // reply settled, or the parse it waited for landed) is let go, before the change is laid out, and a body gone to parse
   // stands on the height the list holds for it. Dips are held by the floor already, and the rows' sizes are taken from
-  // the resize that lays them out. (A followed end is still pinned in the same pass, which reads the scroll extent.)
-  const releaseEndedStreamingFloors = useCallback(() => {
+  // the resize that lays them out. (A followed end is still pinned in the same pass, which reads the scroll extent.) True
+  // when one was let go.
+  const releaseEndedStreamingFloors = useCallback((): boolean => {
+    let released = false;
     for (const key of [...streamingPeaksRef.current.keys()]) {
       const el = rowElementsRef.current.get(key);
       if (!el?.isConnected) {
         releaseStreamingFloor(key, el);
+        released = true;
         continue;
       }
       const pending = Boolean(el.querySelector('[data-transcript-pending]'));
@@ -280,10 +283,13 @@ export function useStreamingFloors({
       if (hold && pending) hold.sawPending = true;
       if ((!pending && !el.querySelector('.message.streaming')) || (hold?.sawPending && !pending)) {
         releaseEndedFloor(key, el);
+        released = true;
       } else if (pending && !hold && el.style.minHeight) {
         el.style.minHeight = '';
+        released = true;
       }
     }
+    return released;
   }, [releaseEndedFloor, releaseStreamingFloor, rowElementsRef]);
 
   const syncMountedStreamingShrinks = useCallback((): boolean => {

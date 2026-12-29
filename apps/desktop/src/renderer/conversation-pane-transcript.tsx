@@ -238,7 +238,7 @@ export function ConversationTranscript({
   cover?: ReactNode;
 }) {
   const { viewport, content, follow } = view;
-  useScrollProgress(viewport, ':scope > .transcript-scroll-fade');
+  useScrollProgress(viewport, ':scope > .transcript-scroll-fade', undefined, true);
   const { requestEarlierTranscript, requestLaterTranscript, transcriptHistoryActive } = source;
   const revealed = timeline.transcriptRevealed;
   const rowsWithCut = useUndoCutRows(timeline.transcriptRows, renderRow, transcriptHistoryActive);
@@ -302,7 +302,11 @@ export function ConversationTranscript({
         onClick={follow.handleInteraction}
         onKeyDown={follow.handleKeyDown}
       >
-        <div className="thread" data-rows-at-foot={timeline.rowsAtFoot ? 'true' : undefined}>
+        <div
+          className="thread"
+          data-welcome={showWelcome ? '' : undefined}
+          data-rows-at-foot={timeline.rowsAtFoot ? 'true' : undefined}
+        >
           {showWelcome && welcomeWatermark(visibleWarmPaintHandoff)}
           {agentMode && timeline.olderHistoryCapped && (
             <p className="conversation-deleted-notice transcript-history-cap-notice" role="status">

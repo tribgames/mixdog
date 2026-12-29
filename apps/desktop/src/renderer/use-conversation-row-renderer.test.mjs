@@ -4,7 +4,7 @@ import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 test('a streaming spinner sample reaches the working band without drawing the transcript rows again', async (t) => {
-  const { root, document } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
+  const { root, document } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement', 'MutationObserver'] });
   const { useConversationRowRenderer } = await import('./use-conversation-row-renderer.ts');
   const { defaultSessionLaneStore: store } = await import('./session-lane-store.ts');
   const sessionId = 'row-renderer-live-spinner';

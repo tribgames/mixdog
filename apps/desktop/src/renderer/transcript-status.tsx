@@ -22,11 +22,13 @@ import { resolveContextDisplayUsage } from './context-usage';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { useHoverPopover } from './hover-popover';
 import { centeredPanelOffset, rectFrom, viewportRect } from './anchored-panel';
+import { onTypeChange } from './appearance/type-changes';
 import { isPhoneSurfaceMarked } from './mobile-surface';
 import { cachedAutoEffortCapable, useAutoEffortShown } from './auto-effort-store';
 import { cachedModelCatalogRevision, cachedModelRow, subscribeCachedModelCatalog } from './model-catalog-cache';
 import { useAgentRoute } from './acp-agent-status';
 import { subscribeUiLanguage, t, uiFormatLocale } from './i18n';
+import { layoutReader } from './layout-reader';
 import { isPersistentEffort, PersistentGlyph } from './persistent-effort';
 import { modelDisplayName } from './provider-display';
 import { uiCurrency } from './ui-format';
@@ -932,12 +934,61 @@ function resolveActivityClock(
   return state.startedAt;
 }
 
-/** Whether `box` cuts its words short. Its scroll width counts the shimmer's light too, which reaches past them. */
-function cutsWords(box: Element): boolean {
-  if (box.scrollWidth <= box.clientWidth + 1 || !box.firstChild) return false;
+/** How wide `box`'s words run, cut short or not. Its scroll width counts the shimmer's light too, which reaches past them. */
+function wordsWidth(box: Element): number {
+  if (!box.firstChild) return 0;
   const words = box.ownerDocument.createRange();
   words.selectNodeContents(box.firstChild);
-  return words.getBoundingClientRect().width > box.clientWidth + 1;
+  return words.getBoundingClientRect().width;
+}
+
+const LIVE_WORDS = '.live-activity-words [data-slot="text-shimmer-char"]';
+
+/** Fits the working line `status`: too narrow for its words, it drops its tokens first (`data-tight`, 14-live-activity.css).
+ *  Only the line it stands in is watched: what it holds takes other sizes by the fit itself. */
+function fitLiveLine(status: HTMLElement): { again(): void; stop(): void } {
+  const line = status.parentElement as HTMLElement;
+  status.removeAttribute('data-tight');
+  // The least width of the line its tokens may come back at.
+  let roomFrom = 0;
+  /** Whether the words are cut beside the tokens, as laid out; `room` is the line's. */
+  const cuts = (room: number): boolean => {
+    const box = status.querySelector(LIVE_WORDS);
+    if (!box || room === 0) return false;
+    const cut = wordsWidth(box) - box.clientWidth;
+    if (cut > 1) roomFrom = room + cut - 1;
+    return cut > 1;
+  };
+  const drop = () => status.setAttribute('data-tight', '');
+  const reader = layoutReader(() => {
+    const room = line.clientWidth;
+    if (!status.hasAttribute('data-tight')) return cuts(room) ? drop : undefined;
+    if (room < roomFrom) return undefined;
+    return () => {
+      status.removeAttribute('data-tight');
+      back.observe(status);
+    };
+  });
+  // The tokens are back: laid out beside the words again, before this frame is painted.
+  const back = layoutReader(() => {
+    back.disconnect();
+    return cuts(line.clientWidth) ? drop : undefined;
+  });
+  reader.observe(line);
+  // Other words, figures or type: the line is measured whole.
+  const again = () => {
+    status.removeAttribute('data-tight');
+    reader.again();
+  };
+  const stopType = onTypeChange(again);
+  return {
+    again,
+    stop() {
+      stopType();
+      reader.disconnect();
+      back.disconnect();
+    },
+  };
 }
 
 /** The session's working line, in a row of its own under the turn's work. */
@@ -1047,21 +1098,29 @@ export function LiveActivity({
   // The first start named for the turn: its phrase goes by it, so that the phrase does not turn as the turn goes on.
   const phraseSince = useRef(0);
   const statusRef = useRef<HTMLDivElement | null>(null);
-  const fitted = useRef('');
-  // Too narrow for the words, the line drops its tokens first.
+  const fitted = useRef<(ReturnType<typeof fitLiveLine> & { status: HTMLElement; text: string }) | null>(null);
   useLayoutEffect(() => {
-    const status = statusRef.current;
-    const words = status?.querySelector('.live-activity-words [data-slot="text-shimmer-char"]');
-    if (!status || !words) {
-      fitted.current = '';
-      return;
+    // Only its tokens give way: a line without them has nothing to fit.
+    const status = statusRef.current?.querySelector('.live-activity-tokens') ? statusRef.current : null;
+    if (fitted.current && fitted.current.status !== status) {
+      fitted.current.stop();
+      fitted.current = null;
     }
-    const shown = `${status.clientWidth}\0${status.textContent}`;
-    if (fitted.current === shown) return;
-    fitted.current = shown;
-    status.removeAttribute('data-tight');
-    status.toggleAttribute('data-tight', cutsWords(words));
+    if (!status) return;
+    const text = status.textContent ?? '';
+    if (!fitted.current) fitted.current = { ...fitLiveLine(status), status, text };
+    else if (fitted.current.text !== text) {
+      fitted.current.text = text;
+      fitted.current.again();
+    }
   });
+  useLayoutEffect(
+    () => () => {
+      fitted.current?.stop();
+      fitted.current = null;
+    },
+    []
+  );
   if (!activeTurn) {
     phraseSince.current = 0;
     heldActivityRef.current = null;

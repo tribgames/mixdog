@@ -520,7 +520,9 @@ export function PaneSurfaceCover({
   revealOnReady?: boolean;
 }) {
   const revealed = useStableSurfaceReveal(ready, transitionKey);
-  const signalled = useSyncExternalStore(holdSignal.subscribe, holdSignal.get, holdSignal.get);
+  // A cover that has not gone yet has nothing to come back for.
+  const heldAgain = () => (ready || revealed) && holdSignal.get();
+  const signalled = useSyncExternalStore(holdSignal.subscribe, heldAgain, heldAgain);
   const holding = useSurfaceHold(hold || signalled);
   const covers = holding || !(revealed || (revealOnReady && ready));
   useCoverHeld(covers);

@@ -573,9 +573,20 @@ export const PaneConversation = memo(function PaneConversation({
     (sessionKey: string) => setStalledEntry(`${sessionKey}\n${visit}\n${entryAttempt}`),
     [visit, entryAttempt]
   );
+  // The presentation this conversation said was ready: once for each time it is put up.
+  const readied = useRef<typeof presentation | null>(null);
+  const takePane = useCallback((ready: typeof presentation) => {
+    if (!ready.preparing || readied.current === ready) return;
+    readied.current = ready;
+    setCoveredVisit(ready.visit);
+    ready.ready();
+  }, []);
+  /** The presentation that waits for nothing but its entry. */
+  const awaitsEntry = useRef<typeof presentation | null>(null);
   const onEntryRevealed = useCallback(
     (sessionKey: string) => {
       const entry = `${sessionKey}\n${visit}`;
+      if (awaitsEntry.current) takePane(awaitsEntry.current);
       setStalledEntry('');
       // Within one visit a session shown before stays entered: a conversation that changes session in place is not
       // covered again.
@@ -583,15 +594,18 @@ export const PaneConversation = memo(function PaneConversation({
         current.has(entry) ? current : new Set([...current].filter((kept) => kept.endsWith(`\n${visit}`))).add(entry)
       );
     },
-    [visit]
+    [visit, takePane]
   );
   const entryPending =
     !hidden && Boolean(sessionId) && !promotingFromDraft && !enteredSessions.has(`${sessionId}\n${visit}`);
   const [transcriptHidden] = useState(createSurfaceHoldSignal);
-  const revealHidden = useSyncExternalStore(transcriptHidden.subscribe, transcriptHidden.get, transcriptHidden.get);
+  // An entry that is pending says it already.
+  const hiddenAgain = () => !entryPending && transcriptHidden.get();
+  const revealHidden = useSyncExternalStore(transcriptHidden.subscribe, hiddenAgain, hiddenAgain);
   const entryStalled = (entryPending || revealHidden) && stalledEntry === `${sessionId}\n${visit}\n${entryAttempt}`;
   const surfaceReady = paintGate.reveal && !entryPending && !listHeld;
   const showingIncoming = presentedSessionId === sessionId;
+  awaitsEntry.current = paintGate.reveal && !listHeld && lane !== null && showingIncoming ? presentation : null;
   const timelinePending = showingIncoming && !promotingFromDraft && Boolean(sessionId && !hidden && lane === null);
   const bootKey = sessionId || 'new-task';
   const warmDraftHandoff = useWarmDraftHandoff(bootKey, surfaceReady);
@@ -680,17 +694,12 @@ export const PaneConversation = memo(function PaneConversation({
     return () => window.clearTimeout(timer);
   }, [presentation, presentable]);
   const handsOver = presentable || delayedPresentation === presentation;
-  // The presentation this conversation said was ready: once for each time it is put up.
-  const readied = useRef<typeof presentation | null>(null);
   // The conversation a pane switches to takes the pane in the commit it can be shown where it rests; until then (or the
   // spinner's delay) the pane keeps the conversation it shows, and the one it switches to is laid out unpainted behind
   // it. The side panel's Context breakdown is not waited for.
   useLayoutEffect(() => {
-    if (!presentation.preparing || readied.current === presentation || !handsOver) return;
-    readied.current = presentation;
-    setCoveredVisit(presentation.visit);
-    presentation.ready();
-  }, [presentation, handsOver]);
+    if (handsOver) takePane(presentation);
+  }, [presentation, handsOver, takePane]);
   return (
     <PaneContextPrefetch
       sessionId={sessionId}
