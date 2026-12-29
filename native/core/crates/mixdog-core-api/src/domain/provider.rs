@@ -2515,6 +2515,22 @@ pub trait WireDecoder: Send {
         self.payload_seen()
     }
 }
+/// The service that takes a request's images and documents: a bridge or a cloud of the same wire has limits of its own.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum MediaHost {
+    /// It states no limits: a custom or local endpoint, a gateway.
+    #[default]
+    Unstated,
+    Anthropic,
+    /// Claude on Vertex AI.
+    VertexClaude,
+    /// The API, and the backend of a ChatGPT sign-in, which states nothing of its own.
+    OpenAi,
+    Gemini,
+    VertexGemini,
+    /// The proxy of a Grok sign-in.
+    GrokProxy,
+}
 /// Pure wire translation for one provider family: no I/O, no clock.
 // See `WireDecoder`: the `ProviderError` size is fixed by the contract.
 #[allow(clippy::result_large_err)]
@@ -2525,6 +2541,10 @@ pub trait WireCodec: Send + Sync {
     fn image_branch(&self, request: &ModelRequest) -> mixdog_image_egress::route::WireBranch {
         let _ = request;
         mixdog_image_egress::route::WireBranch::Unknown
+    }
+    /// Whose limits on the images and documents of one request `request` meets.
+    fn media_host(&self, _request: &ModelRequest) -> MediaHost {
+        MediaHost::Unstated
     }
     /// The form this codec's endpoint takes an audio or video file in, for `request`. A codec that has not declared one takes
     /// neither.

@@ -1191,11 +1191,19 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     tool_env.review = Some(review.api());
     // The turn's workspace is final: take the baseline in the background; no tool runs before it.
     review.start(&worktree);
+    let pictures = RunPictures {
+        parts: parts.clone(),
+        thread: thread.clone(),
+        provider: provider.id().as_str().to_owned(),
+        model: config.model.clone(),
+        cancel: cancel.clone(),
+    };
     let (input_body, retried) = if already_carried {
         let mut input_body = input_body;
         stamp_outgoing_effort(&mut input_body, &config);
         (input_body, false)
     } else {
+        let input_body = pictures.size_input(port, input_item, input_body).await;
         let carried = carry_turn(Carry {
             parts,
             thread,
@@ -1347,7 +1355,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         jitter: Arc::new(RandomJitter),
         waiter: Arc::new(TimerWait),
         decider,
-        steer: Arc::new(SteerQueue::new(port.clone(), sink.clone())),
+        steer: Arc::new(SteerQueue::new(port.clone(), sink.clone(), pictures)),
         observer,
         sink: sink.clone(),
         gate,

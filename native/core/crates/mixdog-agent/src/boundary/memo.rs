@@ -57,7 +57,7 @@ fn hash_content(content: &Content, h: &mut impl Hasher) {
     match content {
         Content::Text(text) => {
             0u8.hash(h);
-            text.as_str().hash(h);
+            text.fingerprint().hash(h);
         }
         Content::Parts(parts) => {
             1u8.hash(h);

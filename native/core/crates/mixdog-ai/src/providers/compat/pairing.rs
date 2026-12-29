@@ -33,10 +33,10 @@ pub fn wire_tool_call_ids(messages: &[Message]) -> HashMap<String, String> {
 /// run right after it, and no tool message sits anywhere else. A late or
 /// repeated result is dropped; a missing one is stubbed.
 pub fn ensure_chat_tool_pairs(messages: Vec<JsonValue>) -> Vec<JsonValue> {
-    let role = |m: &JsonValue| m.get("role").and_then(JsonValue::as_str).map(str::to_owned);
+    let has_role = |m: &JsonValue, role: &str| m.get("role").and_then(JsonValue::as_str) == Some(role);
     let call_ids = |m: &JsonValue| -> Vec<String> {
         let mut ids: Vec<String> = Vec::new();
-        if role(m).as_deref() != Some("assistant") {
+        if !has_role(m, "assistant") {
             return ids;
         }
         for call in m.get("tool_calls").and_then(JsonValue::as_array).into_iter().flatten() {
@@ -50,42 +50,28 @@ pub fn ensure_chat_tool_pairs(messages: Vec<JsonValue>) -> Vec<JsonValue> {
         ids
     };
     let mut out = Vec::with_capacity(messages.len());
-    let mut i = 0;
-    while i < messages.len() {
-        let message = &messages[i];
-        i += 1;
-        if role(message).as_deref() == Some("tool") {
+    let mut messages = messages.into_iter().peekable();
+    while let Some(message) = messages.next() {
+        if has_role(&message, "tool") {
             continue;
         }
-        let ids = call_ids(message);
-        out.push(message.clone());
+        let ids = call_ids(&message);
+        out.push(message);
         if ids.is_empty() {
             continue;
         }
-        let mut end = i;
-        while end < messages.len() && role(&messages[end]).as_deref() == Some("tool") {
-            end += 1;
-        }
-        let mut answered: Vec<&str> = Vec::new();
-        let mut kept = Vec::new();
-        for result in &messages[i..end] {
-            let id = result.get("tool_call_id").and_then(JsonValue::as_str);
-            if let Some(id) = id
-                && !id.is_empty()
-                && ids.iter().any(|known| known == id)
-                && !answered.contains(&id)
-            {
-                answered.push(id);
-                kept.push(result.clone());
+        // The first result of each call, in the order of the calls, where the transcript repair stores a missing result's
+        // row: the stub is then the same bytes at the same place before and after that row exists.
+        let mut results: Vec<Option<JsonValue>> = vec![None; ids.len()];
+        while let Some(result) = messages.next_if(|next| has_role(next, "tool")) {
+            let answers = result.get("tool_call_id").and_then(JsonValue::as_str).and_then(|id| ids.iter().position(|known| known == id));
+            if let Some(slot) = answers.map(|at| &mut results[at]).filter(|slot| slot.is_none()) {
+                *slot = Some(result);
             }
         }
-        // In the order of the calls, where the transcript repair stores a missing result's row: the stub is then the
-        // same bytes at the same place before and after that row exists.
-        for id in &ids {
-            let result = kept.iter().find(|result| result.get("tool_call_id").and_then(JsonValue::as_str) == Some(id.as_str()));
-            out.push(result.cloned().unwrap_or_else(|| json!({"role": "tool", "tool_call_id": id, "content": PAIRING_STUB})));
+        for (id, result) in ids.iter().zip(results) {
+            out.push(result.unwrap_or_else(|| json!({"role": "tool", "tool_call_id": id, "content": PAIRING_STUB})));
         }
-        i = end;
     }
     out
 }

@@ -12,28 +12,38 @@ use mixdog_agent::env::SteerEntry;
 use mixdog_agent::env::SteerSource;
 use mixdog_agent::env::Ticket;
 use mixdog_agent::message::AgentMessage;
+use mixdog_agent::message_row::record_pictures;
 use mixdog_core_api::domain::provider::Content;
 
 use mixdog_core_session::session::RunPort;
 use mixdog_core_session::session::SteerInput;
 use mixdog_core_session::session::run::NativeSteerPermit;
 
+use super::factory::RunPictures;
+
 /// Ordered commit seam (backed by `PortSink`) that hands a reserved native steering batch and its
-/// built transcript rows to the session actor behind any earlier row commits.
+/// built transcript rows to the session actor behind any earlier row commits. `sent` are the parts the rows were made of, in
+/// their order.
 #[async_trait::async_trait]
 pub(crate) trait SteerCommitter: Send + Sync {
-    async fn commit_steers(&self, permit: NativeSteerPermit, messages: Vec<AgentMessage>) -> Result<Option<Ticket>, SteerCommitError>;
+    async fn commit_steers(
+        &self,
+        permit: NativeSteerPermit,
+        sent: Vec<serde_json::Value>,
+        messages: Vec<AgentMessage>,
+    ) -> Result<Option<Ticket>, SteerCommitError>;
 }
 
 struct PendingSteerBatch {
     committer: Arc<dyn SteerCommitter>,
     permit: NativeSteerPermit,
+    sent: Vec<serde_json::Value>,
 }
 
 #[async_trait::async_trait]
 impl SteerBatch for PendingSteerBatch {
     async fn commit(self: Box<Self>, messages: Vec<AgentMessage>) -> Result<Option<Ticket>, SteerCommitError> {
-        self.committer.commit_steers(self.permit, messages).await
+        self.committer.commit_steers(self.permit, self.sent, messages).await
     }
 }
 
@@ -42,11 +52,22 @@ impl SteerBatch for PendingSteerBatch {
 pub struct SteerQueue {
     port: RunPort,
     committer: Arc<dyn SteerCommitter>,
+    pictures: RunPictures,
 }
 
 impl SteerQueue {
-    pub(crate) fn new(port: RunPort, committer: Arc<dyn SteerCommitter>) -> Self {
-        Self { port, committer }
+    pub(crate) fn new(port: RunPort, committer: Arc<dyn SteerCommitter>, pictures: RunPictures) -> Self {
+        Self { port, committer, pictures }
+    }
+
+    /// `inputs` with their pictures as the run's model is sent them.
+    async fn sized(&self, inputs: Vec<SteerInput>) -> Vec<SteerInput> {
+        futures::future::join_all(inputs.into_iter().map(async |mut input| {
+            input.content = self.pictures.sized(&input.content).await;
+            record_pictures(input.transcript_meta.as_mut().and_then(|meta| meta.get_mut("attachments")), &input.content);
+            input
+        }))
+        .await
     }
 }
 
@@ -87,7 +108,7 @@ impl SteerSource for SteerQueue {
 
     async fn drain(&self, request: DrainRequest) -> Vec<SteerEntry> {
         match self.port.take_steers(request).await {
-            Ok(inputs) => inputs.into_iter().map(entry_of).collect(),
+            Ok(inputs) => self.sized(inputs).await.into_iter().map(entry_of).collect(),
             // A closed run has nothing left to inject.
             Err(_) => Vec::new(),
         }
@@ -96,8 +117,10 @@ impl SteerSource for SteerQueue {
     async fn take(&self, request: DrainRequest) -> DrainedSteer {
         match self.port.reserve_native_steers(request).await {
             Ok(Some(permit)) => {
-                let entries = permit.inputs().iter().cloned().map(entry_of).collect();
-                DrainedSteer { entries, batch: Some(Box::new(PendingSteerBatch { committer: Arc::clone(&self.committer), permit })) }
+                let inputs = self.sized(permit.inputs().to_vec()).await;
+                let sent = inputs.iter().filter_map(|input| input.content.as_array()).flatten().cloned().collect();
+                let batch = PendingSteerBatch { committer: Arc::clone(&self.committer), permit, sent };
+                DrainedSteer { entries: inputs.into_iter().map(entry_of).collect(), batch: Some(Box::new(batch)) }
             }
             // Nothing ready, cancelled, or a closed run has nothing left to inject.
             Ok(None) | Err(_) => DrainedSteer { entries: Vec::new(), batch: None },

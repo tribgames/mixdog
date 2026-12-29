@@ -66,6 +66,7 @@ pub struct PageAsk {
     pub known: Option<String>,
     pub first: Option<u64>,
     pub ranges: Option<Vec<(u64, u64)>>,
+    pub large: bool,
 }
 
 /// The picture a phone asks for with an image pane's file: one its screen fits (`mixdog_workspace::fitted::FitAsk`).

@@ -240,6 +240,89 @@ pub trait ToolImageFitter: Send + Sync {
 pub enum ImageProfile {
     Anthropic,
     OpenAi,
+    /// A Claude model from 4.7 on: 2,576 px, 4,784 patches of 28 (`/build-with-claude/vision`).
+    ClaudeHigh,
+    /// GPT 5.2 at any detail: 2,048 px, 6,144 patches of 32 (`/api/docs/guides/images-vision`).
+    OpenAiWide,
+    /// A GPT model at the detail `original`: 6,000 px, 10,000 patches of 32 (same page).
+    OpenAiOriginal,
+}
+
+impl ImageProfile {
+    /// The name the extension host takes a profile by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::ClaudeHigh => "anthropic-high",
+            Self::OpenAiWide => "openai-wide",
+            Self::OpenAiOriginal => "openai-original",
+        }
+    }
+
+    /// The largest a Claude model reads a picture at.
+    pub fn of_claude(model: &str) -> Self {
+        let name = model.rsplit_once("claude-").map_or("", |(_, name)| name);
+        let version = ["fable-", "mythos-", "opus-", "sonnet-", "haiku-"].iter().find_map(|family| version(name.strip_prefix(family)?));
+        if version.is_some_and(|version| version >= (4, 7)) { Self::ClaudeHigh } else { Self::Anthropic }
+    }
+
+    /// The largest `model` reads a picture at, where the provider states more than the profile its pictures are held to
+    /// otherwise; `None` for every other model, whose pictures stay as they are.
+    pub fn largest(provider: &str, model: &str) -> Option<Self> {
+        if provider.starts_with("anthropic") || provider.contains("vertex") {
+            return Some(Self::of_claude(model)).filter(|profile| *profile == Self::ClaudeHigh);
+        }
+        if provider != "openai" && !provider.starts_with("openai-") || ["mini", "nano"].iter().any(|small| model.contains(small)) {
+            return None;
+        }
+        match version(model.strip_prefix("gpt-")?)? {
+            (5, 2) => Some(Self::OpenAiWide),
+            version if version >= (5, 4) => Some(Self::OpenAiOriginal),
+            _ => None,
+        }
+    }
+
+    /// Whether a GPT model reads a picture at its own size only where the request says so: the `auto` detail of 5.4 is `high`,
+    /// that of every later one `original`.
+    pub fn asks_for_original(model: &str) -> bool {
+        model.strip_prefix("gpt-").and_then(version) == Some((5, 4))
+    }
+}
+
+/// The major and minor number `name` begins with (`5-6`, `5.6-sol`); a date after the major one is no minor.
+fn version(name: &str) -> Option<(u32, u32)> {
+    let mut numbers = name.split(['-', '.']).map(|part| part[..part.bytes().take_while(u8::is_ascii_digit).count()].parse::<u32>().ok());
+    Some((numbers.next()??, numbers.next().flatten().filter(|minor| *minor < 100).unwrap_or(0)))
+}
+
+#[cfg(test)]
+mod image_profile_tests {
+    use super::ImageProfile::{self, ClaudeHigh, OpenAiOriginal, OpenAiWide};
+
+    #[test]
+    fn the_largest_size_is_the_models_and_none_where_nobody_states_one() {
+        for (provider, model, largest) in [
+            ("anthropic-oauth", "claude-opus-5-6[1m]", Some(ClaudeHigh)),
+            ("anthropic", "claude-opus-4-8", Some(ClaudeHigh)),
+            ("vertex-ai", "claude-sonnet-5@20260101", Some(ClaudeHigh)),
+            ("anthropic", "claude-fable-5", Some(ClaudeHigh)),
+            ("anthropic", "claude-opus-4-20250514", None),
+            ("anthropic", "claude-haiku-4-5-20251001", None),
+            ("anthropic", "claude-3-7-sonnet-latest", None),
+            ("vertex-ai", "gemini-4-pro", None),
+            ("openai-oauth", "gpt-5.6-sol", Some(OpenAiOriginal)),
+            ("openai", "gpt-6-astra", Some(OpenAiOriginal)),
+            ("openai", "gpt-5.4", Some(OpenAiOriginal)),
+            ("openai", "gpt-5.4-mini", None),
+            ("openai", "gpt-5.2-codex", Some(OpenAiWide)),
+            ("openai", "gpt-5.1", None),
+            ("openrouter", "claude-opus-5-6", None),
+            ("gemini", "gemini-4-pro", None),
+        ] {
+            assert_eq!(ImageProfile::largest(provider, model), largest, "{provider} {model}");
+        }
+    }
 }
 
 /// Why the composer's resize gave no image other than there being no `sharp`.

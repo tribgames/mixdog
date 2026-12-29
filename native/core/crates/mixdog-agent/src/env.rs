@@ -23,6 +23,7 @@ use mixdog_protocol::ThreadId;
 use mixdog_protocol::ToolCallId;
 use tokio_util::sync::CancellationToken;
 
+use crate::compact::triggers::MediaExcess;
 use crate::message::AgentMessage;
 use crate::message::ToolKind;
 
@@ -718,8 +719,12 @@ pub trait TranscriptSink: Send + Sync {
         self.durable(ticket).await;
     }
 
+    /// A send's request is about to be built: its mark is written now, so that it is saved beside the rows while the request is
+    /// built. Nothing else learns of the send before `RunEvent::ProviderSendStarted`: a turn cancelled until then sent nothing.
+    fn send_prepared(&self) {}
+
     /// Resolves once everything the run handed over so far has been stored or has failed: its rows and what the owner drafted
-    /// from its events, the mark of a send about to leave (`RunEvent::ProviderSendStarted`) among it. The request leaves after
+    /// from its events, the mark of a send about to leave ([`Self::send_prepared`]) among it. The request leaves after
     /// it, so a process killed with that request on the wire recovers knowing the request was sent; a request that left
     /// first would be recovered as a turn still in its tool run. Cancel-safe. A sink with nothing stored has nothing to wait for.
     async fn drafted(&self) {}
@@ -949,8 +954,8 @@ pub trait Compactor: Send + Sync {
     async fn adopted(&self, _messages: &[AgentMessage]) {}
 
     /// `preflightAttachments`: the transcript with the attachments that cannot go inline carried by
-    /// reference from this send on: one too large for the model window, the oldest once the
-    /// request would pass a hard limit, and old ones whose repeated reading costs more than
+    /// reference from this send on: one too large for the model window, the oldest once the request would pass a hard limit
+    /// that no compaction keeps it under ([`Self::request_media`]), and old ones whose repeated reading costs more than
     /// writing anew what follows them. `None` leaves what was sent, and the provider's cache of
     /// it, as it is. Asked before every send, whether or not automatic compaction is on.
     async fn preflight_attachments(&self, messages: &[AgentMessage]) -> Option<crate::compact::fresh::Preflight> {
@@ -958,14 +963,14 @@ pub trait Compactor: Send + Sync {
         None
     }
 
-    /// The provider refused a request of `messages` for its size. The size is remembered for the session's route, and
-    /// the answer is whether the next preflight takes media out for it: sent as it was, the request would be refused again.
-    fn refused_for_size(&self, messages: &[AgentMessage]) -> bool {
-        let _ = messages;
+    /// Old media of `messages` has to go for `excess`: the answer is whether the next preflight takes some out for it. Nothing
+    /// is remembered beyond that preflight; what it took out stays out of the conversation.
+    fn cut_media(&self, messages: &[AgentMessage], excess: MediaExcess) -> bool {
+        let _ = (messages, excess);
         false
     }
 
-    /// Whether tool-result media alone would make the next request too large.
+    /// Whether the next request holds more media than its route takes, and a compaction takes it out.
     fn request_media(&self, messages: &[AgentMessage]) -> bool {
         let _ = messages;
         false

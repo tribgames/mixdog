@@ -78,8 +78,14 @@ static CONTEXT_OVERFLOW_WORDING: LazyLock<RegexSet> = LazyLock::new(|| {
 /// Byte or media size refusals (`REQUEST_SIZE_PATTERNS`): the body itself is
 /// too large.
 static REQUEST_SIZE_WORDING: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSet::new([r"(?i)request payload size exceeds the limit", r"(?i)request entity too large", r"(?i)request exceeds the maximum size"])
-        .expect("static patterns")
+    RegexSet::new([
+        r"(?i)request payload size exceeds the limit",
+        r"(?i)request entity too large",
+        r"(?i)request exceeds the maximum size",
+        // Anthropic's refusal of more images and PDF pages than one request takes, a plain 400.
+        r"(?i)too (?:much media|many images)",
+    ])
+    .expect("static patterns")
 });
 
 /// Capacity wording on an untyped 429 (`CAPACITY_MESSAGE_RE`).

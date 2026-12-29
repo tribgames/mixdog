@@ -47,8 +47,6 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 const MAX_INPUT_BASE64: usize = (64 * 1024 * 1024_usize).div_ceil(3) * 4;
 /// `API_IMAGE_MAX_BASE64_SIZE`.
 const API_IMAGE_MAX_BASE64: usize = 5 * 1024 * 1024;
-/// `IMAGE_MAX_WIDTH` and `IMAGE_MAX_HEIGHT`.
-const MAX_EDGE: u32 = 1568;
 
 /// `AnthropicImagePreparationError.code`; the agent's image-strip recovery reads it (`isInvalidImageCode`).
 pub const PREPARATION_FAILED: &str = "ANTHROPIC_IMAGE_PREPARATION_FAILED";
@@ -91,10 +89,12 @@ fn preparation_failed(path: &str, detail: &str, failing: Option<FailingImage>) -
 /// queue on the lane. Not the 600 s a model has for its first byte, which says nothing of a resize.
 const PREPARATION: Liveness = Liveness::unary(Duration::from_secs(120));
 
-/// Bounded cache limits for successful image refits so repeated turns in screenshot/computer-use sessions reuse
-/// prior results without unbounded memory growth.
-const MAX_CACHE_ENTRIES: usize = 64;
-const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
+/// Every image of a conversation is asked for again at every step, oldest first: a cache with fewer entries than the running
+/// conversations hold images answers none of them. Room for several with the 600 one request takes; an image that needed
+/// nothing costs its key alone, and the resized ones are bounded by their bytes: those of the fullest request
+/// (`RequestMediaLimit`), or each of its steps would resize them all again.
+const MAX_CACHE_ENTRIES: usize = 4096;
+const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct CacheKey {
@@ -154,7 +154,9 @@ impl RefitCache {
             self.total_bytes = self.total_bytes.saturating_sub(prev.bytes);
         }
         while self.entries.len() >= self.max_entries || self.total_bytes + bytes > self.max_bytes {
-            let Some(victim) = self.entries.iter().min_by_key(|(_, entry)| entry.last_used).map(|(k, _)| k.clone()) else {
+            // An entry without bytes makes room for none.
+            let frees = |entry: &CacheEntry| entry.bytes > 0 || self.total_bytes + bytes <= self.max_bytes;
+            let Some(victim) = self.entries.iter().filter(|(_, entry)| frees(entry)).min_by_key(|(_, entry)| entry.last_used).map(|(k, _)| k.clone()) else {
                 break;
             };
             if let Some(removed) = self.entries.remove(&victim) {
@@ -188,8 +190,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn cache_key(data: &str, mime: &str) -> CacheKey {
-    CacheKey { input_sha256: Sha256::digest(data.as_bytes()).into(), mime: mime.to_owned(), max_edge: MAX_EDGE, max_base64: API_IMAGE_MAX_BASE64 }
+/// The longest edge an image is sent at under `profile`.
+fn max_edge(profile: ImageProfile) -> u32 {
+    mixdog_imaging::Profile::from_name(profile.name()).limits().max_width
+}
+
+/// `largest`: what the request's model reads at most, the size of an image marked for it.
+fn cache_key(data: &str, mime: &str, largest: ImageProfile) -> CacheKey {
+    CacheKey { input_sha256: Sha256::digest(data.as_bytes()).into(), mime: mime.to_owned(), max_edge: max_edge(largest), max_base64: API_IMAGE_MAX_BASE64 }
 }
 
 fn content_has_image_candidate(parts: &[Value]) -> bool {
@@ -236,13 +244,14 @@ impl ImageFitter {
             return Ok(false);
         }
         let thread = ThreadId::from(request.options.session_id.clone().unwrap_or_default());
+        let largest = ImageProfile::of_claude(&request.model);
         let mut changed = false;
         for (index, message) in messages.iter_mut().enumerate() {
             let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) else { continue };
             if !content_has_base64_image(content) {
                 continue;
             }
-            changed |= self.content(&thread, content, format!("messages.{index}.content")).await?;
+            changed |= self.content(&thread, largest, content, format!("messages.{index}.content")).await?;
         }
         Ok(changed)
     }
@@ -258,7 +267,7 @@ impl ImageFitter {
         }
         let thread = ThreadId::from(request.options.session_id.clone().unwrap_or_default());
         let body = std::mem::take(&mut wire.body);
-        wire.body = self.fit_body(&thread, body).await?;
+        wire.body = self.fit_body(&thread, ImageProfile::of_claude(&request.model), body).await?;
         Ok(wire)
     }
 
@@ -268,7 +277,7 @@ impl ImageFitter {
     }
 
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-    async fn fit_body(&self, thread: &ThreadId, body: Vec<u8>) -> Result<Vec<u8>, ProviderError> {
+    async fn fit_body(&self, thread: &ThreadId, largest: ImageProfile, body: Vec<u8>) -> Result<Vec<u8>, ProviderError> {
         let parsed = self
             .step(move || match serde_json::from_slice::<Value>(&body) {
                 Ok(json) => Ok((json, body)),
@@ -287,7 +296,7 @@ impl ImageFitter {
             if !content_has_image_candidate(content) {
                 continue;
             }
-            changed |= self.content(thread, content, format!("messages.{index}.content")).await?;
+            changed |= self.content(thread, largest, content, format!("messages.{index}.content")).await?;
         }
         if !changed {
             return Ok(body);
@@ -297,7 +306,7 @@ impl ImageFitter {
     }
 
     /// `prepareContent`: the parts of one content array, a tool result's own content under its own path.
-    fn content<'a>(&'a self, thread: &'a ThreadId, list: &'a mut Vec<Value>, path: String) -> Fitted<'a> {
+    fn content<'a>(&'a self, thread: &'a ThreadId, largest: ImageProfile, list: &'a mut Vec<Value>, path: String) -> Fitted<'a> {
         Box::pin(async move {
             let mut changed = false;
             let mut insertions: Vec<(usize, Value)> = Vec::new();
@@ -307,13 +316,13 @@ impl ImageFitter {
                         if let Some(inner) = part.get_mut("content").and_then(Value::as_array_mut)
                             && content_has_image_candidate(inner)
                         {
-                            changed |= self.content(thread, inner, format!("{path}.{index}.content")).await?;
+                            changed |= self.content(thread, largest, inner, format!("{path}.{index}.content")).await?;
                         }
                     }
                     // Remote URLs and file ids stay server-owned.
                     Some("image") if part.pointer("/source/type").and_then(Value::as_str) == Some("base64") => {
                         let here = format!("{path}.{index}");
-                        let fitted = match PREPARATION.bound_head(self.image(thread, &here, part)).await {
+                        let fitted = match PREPARATION.bound_head(self.image(thread, largest, &here, part)).await {
                             Ok(fitted) => fitted?,
                             Err(_) => return Err(runtime_unavailable(&here)),
                         };
@@ -350,7 +359,7 @@ impl ImageFitter {
 
     /// The resized form of one image block; `None` when it is already as it should be sent.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-    async fn image(&self, thread: &ThreadId, path: &str, part: &Value) -> Result<Option<Arc<ResizedImage>>, ProviderError> {
+    async fn image(&self, thread: &ThreadId, largest: ImageProfile, path: &str, part: &Value) -> Result<Option<Arc<ResizedImage>>, ProviderError> {
         let source = &part["source"];
         let Some(data) = source.get("data").and_then(Value::as_str).filter(|d| !d.is_empty() && d.len() <= MAX_INPUT_BASE64) else {
             return Err(preparation_failed(path, "image is empty or exceeds the 64 MiB input limit; use a smaller image", None));
@@ -361,7 +370,7 @@ impl ImageFitter {
         let cache = Arc::clone(&self.cache);
         let Some(lookup) = self
             .on_lane(move || {
-                let key = cache_key(&raw, &mime_owned);
+                let key = cache_key(&raw, &mime_owned, largest);
                 if let Some(cached) = cache.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
                     return ImageLookup::Hit(cached);
                 }
@@ -382,15 +391,15 @@ impl ImageFitter {
         };
         let declared = if mime.is_empty() { "image/png" } else { mime };
         let ext = declared.split('/').nth(1).unwrap_or_default();
-        let resized = match self.resizer.resize_profiled(thread, &bytes, ext, ImageProfile::Anthropic).await {
+        let profile = if mixdog_imaging::full::is_full(&bytes) { largest } else { ImageProfile::Anthropic };
+        let resized = match self.resizer.resize_profiled(thread, &bytes, ext, profile).await {
             Ok(Some(resized)) => resized,
             Ok(None) | Err(ProfiledResizeError::Host(_)) => return Err(runtime_unavailable(path)),
             Err(ProfiledResizeError::Invalid(_)) => return Err(self.undecodable(path, data, Some(&bytes)).await),
         };
         if resized.display_w == 0
             || resized.display_h == 0
-            || resized.display_w > MAX_EDGE
-            || resized.display_h > MAX_EDGE
+            || resized.display_w.max(resized.display_h) > max_edge(profile)
             || resized.data_base64.len() > API_IMAGE_MAX_BASE64
         {
             let failing = self.failing(data, Some(&bytes)).await;
@@ -589,6 +598,62 @@ mod tests {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.answer.lock().unwrap().clone()
         }
+    }
+
+    #[tokio::test]
+    async fn the_images_of_a_full_request_are_decoded_once() {
+        struct AsItIs(Arc<std::sync::atomic::AtomicUsize>);
+        #[async_trait::async_trait]
+        impl ProfiledImageResizer for AsItIs {
+            async fn resize_profiled(&self, _: &ThreadId, bytes: &[u8], _: &str, _: ImageProfile) -> Result<Option<ResizedImage>, ProfiledResizeError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(Some(resized(&STANDARD.encode(bytes), "image/png", (800, 600), (800, 600))))
+            }
+        }
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fitter = fitter(AsItIs(Arc::clone(&calls)));
+        let images: Vec<Value> = (0..600).map(|n| image(&STANDARD.encode(format!("image {n}")))).collect();
+        for _ in 0..3 {
+            let mut body = serde_json::from_value(json!({ "messages": [user(json!(images))] })).unwrap();
+            assert!(!fitter.fit_map(&request(), &mut body).await.unwrap());
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 600);
+    }
+
+    /// An image marked for its model's own size is sent as large as the request's model reads it; any other as ever.
+    #[tokio::test]
+    async fn only_a_marked_image_is_sent_at_the_models_own_size() {
+        struct Asked(Mutex<Vec<ImageProfile>>);
+        #[async_trait::async_trait]
+        impl ProfiledImageResizer for Asked {
+            async fn resize_profiled(&self, _: &ThreadId, bytes: &[u8], _: &str, profile: ImageProfile) -> Result<Option<ResizedImage>, ProfiledResizeError> {
+                self.0.lock().unwrap().push(profile);
+                let size = (max_edge(profile), 100);
+                Ok(Some(resized(&STANDARD.encode(bytes), "image/png", size, size)))
+            }
+        }
+        let asked = Arc::new(Asked(Mutex::default()));
+        let fitter = ImageFitter::new(asked.clone(), mixdog_rt::testing::tokens().cpu_bulk);
+        let plain = [b"\x89PNG\r\n\x1a\n".to_vec(), vec![0; 40]].concat();
+        let marked = mixdog_imaging::full::mark_full(plain.clone()).unwrap();
+        let mut body = serde_json::from_value(json!({ "messages": [user(json!([image(&STANDARD.encode(plain)), image(&STANDARD.encode(marked))]))] })).unwrap();
+        for model in ["claude-opus-5-6", "claude-haiku-4-5", "claude-opus-5-6"] {
+            assert!(!fitter.fit_map(&ModelRequest { model: model.into(), ..request() }, &mut body).await.unwrap());
+        }
+        use ImageProfile::{Anthropic, ClaudeHigh};
+        assert_eq!(*asked.0.lock().unwrap(), [Anthropic, ClaudeHigh, Anthropic, Anthropic]);
+    }
+
+    #[test]
+    fn room_for_a_resized_image_is_made_by_the_resized_ones() {
+        let key = |n: u32| cache_key(&n.to_string(), "image/png", ImageProfile::Anthropic);
+        let fit = || CachedFit::Resized(Arc::new(resized(&"A".repeat(60), "", (10, 10), (5, 5))));
+        let mut cache = RefitCache::new(3, 100);
+        cache.insert(key(0), CachedFit::Unchanged);
+        cache.insert(key(1), fit());
+        cache.insert(key(2), fit());
+        assert_eq!([0, 1, 2].map(|n| cache.get(&key(n)).is_some()), [true, false, true]);
+        assert_eq!(cache.total_bytes, 60);
     }
 
     #[tokio::test]

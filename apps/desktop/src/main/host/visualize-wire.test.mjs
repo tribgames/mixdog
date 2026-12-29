@@ -119,3 +119,29 @@ test('a change published while a snapshot uploads is applied after it, not overw
   assert.ok(Array.isArray(folded[0]), 'the snapshot first');
   assert.equal(folded[1].sessionId, 's5', 'then the live change');
 });
+
+test('a capture over the frame budget goes ahead of its result as a blob', async () => {
+  const png = Buffer.alloc(900_000, 7);
+  const calls = [];
+  let serve;
+  const connection = {
+    request: async (method, params) => calls.push([method, Buffer.byteLength(JSON.stringify(params))]),
+    handleRequest: (_method, handler) => {
+      serve = handler;
+    },
+  };
+  const capture = (bytes) => ({ text: 'Captured', image: { mimeType: 'image/png', data: bytes.toString('base64') } });
+  let result = capture(png);
+  createVisualizeHost(
+    connection,
+    () => ({ execute: async () => result, snapshot: () => [] }),
+    () => {}
+  );
+  const command = { sessionId: 's1', cwd: '/p', action: 'capture' };
+  const { text, image } = await serve(command);
+  assert.equal(text, 'Captured');
+  assert.deepEqual([image.mimeType, image.data, image.blob.size], ['image/png', undefined, png.length]);
+  assert.ok(calls.length > 1 && calls.every(([method, bytes]) => method === 'blob/put' && bytes < MAX_INBOUND_FRAME_BYTES));
+  result = capture(png.subarray(0, 3000));
+  assert.deepEqual(await serve(command), result);
+});

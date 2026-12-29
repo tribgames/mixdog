@@ -214,8 +214,6 @@ fn server_fallback(cfg: &BodyConfig<'_>, model: &str, parameters: Option<&Value>
 
 pub(crate) struct BuiltBodyMap {
     pub map: Map<String, Value>,
-    /// The body's diagnostic prefix fingerprint (`anthropicPrefixFingerprint(params)`).
-    pub prefix: super::prefix_trace::Fingerprint,
     pub betas: BetaFeatures,
     pub known_tools: HashSet<String>,
     pub speed: &'static str,
@@ -225,8 +223,6 @@ pub(crate) struct BuiltBodyMap {
 
 pub(crate) struct BuiltBody {
     pub bytes: Vec<u8>,
-    /// The body's diagnostic prefix fingerprint (`anthropicPrefixFingerprint(params)`).
-    pub prefix: super::prefix_trace::Fingerprint,
     pub betas: BetaFeatures,
     pub known_tools: HashSet<String>,
     pub speed: &'static str,
@@ -926,12 +922,12 @@ pub(crate) fn build_body_map(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Re
         body.insert(key.into(), value);
     }
     let context_management_allowed = claude_floors::enabled(claude_floors::Feature::ContextManagement, cfg.floors, &request.model);
-    let keep_thinking = cfg.first_party
-        && !cfg.custom_endpoint
-        && cfg.custom_reasoning.is_none()
-        && request.options.request_kind.as_deref() != Some("compaction")
-        && thinking_active
-        && context_management_allowed;
+    // A summary written on the conversation's own prefix keeps the thinking that prefix holds; one on a transcript of its own
+    // has none to keep.
+    let own_transcript =
+        request.options.request_kind.as_deref() == Some("compaction") && request.options.shared_cache_prefix_count.is_none_or(|count| count == 0);
+    let keep_thinking =
+        cfg.first_party && !cfg.custom_endpoint && cfg.custom_reasoning.is_none() && !own_transcript && thinking_active && context_management_allowed;
     if keep_thinking {
         body.insert("context_management".into(), json!({ "edits": [{ "type": "clear_thinking_20251015", "keep": "all" }] }));
     }
@@ -944,10 +940,8 @@ pub(crate) fn build_body_map(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Re
     if cfg.flavor == Flavor::ApiKey {
         body.insert("stream".into(), Value::Bool(true));
     }
-    let prefix = super::prefix_trace::fingerprint(&body);
     Ok(BuiltBodyMap {
         map: body,
-        prefix,
         known_tools,
         speed,
         summarizes_thinking: reasoning.summarized,
@@ -968,12 +962,5 @@ pub(crate) fn build_body_map(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Re
 pub(crate) fn build_body(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Result<BuiltBody, ProviderError> {
     let built = build_body_map(cfg, request)?;
     let bytes = serde_json::to_vec(&built.map).map_err(|e| local_error(format!("request body is not serialisable: {e}")))?;
-    Ok(BuiltBody {
-        bytes,
-        prefix: built.prefix,
-        betas: built.betas,
-        known_tools: built.known_tools,
-        speed: built.speed,
-        summarizes_thinking: built.summarizes_thinking,
-    })
+    Ok(BuiltBody { bytes, betas: built.betas, known_tools: built.known_tools, speed: built.speed, summarizes_thinking: built.summarizes_thinking })
 }

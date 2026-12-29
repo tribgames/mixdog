@@ -450,7 +450,7 @@ mod tests {
         let asked = desktop.asked.lock().unwrap().clone();
         let request = &asked.iter().find(|(method, _)| method == PIXELS).unwrap().1;
         assert_eq!(request["target"], json!({"kind": "display", "displayId": "12", "index": 1}));
-        assert_eq!((request["maxWidth"].clone(), request["quality"].clone(), request["format"].clone()), (json!(1280), json!(55), json!("jpeg")));
+        assert_eq!((request["maxWidth"].clone(), request["quality"].clone(), request["format"].clone()), (json!(1568), json!(55), json!("jpeg")));
         // A click names it: frame pixel (480, 270) is physical (-1920 + 960, -200 + 540).
         let mut click = command(json!({"action": "click", "x": 480, "y": 270, "frame_id": frame.id}));
         super::super::computer_frames::map_step(&frames, &mut click).unwrap();

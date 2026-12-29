@@ -143,6 +143,7 @@ fn core(rig: &Rig, off: &'static [&'static str]) -> Core {
             interactive: tokens.interactive_io,
             data_dir: data.to_owned(),
         },
+        resizer: Arc::new(mixdog_exthost::ExtImageCodec::new(Arc::new(mixdog_core_api::domain::mock::MockExtPool::new(1)))),
     });
     let mut deps = rig.deps_parts(rig.store.clone());
     deps.prompt_intake = intake.clone();

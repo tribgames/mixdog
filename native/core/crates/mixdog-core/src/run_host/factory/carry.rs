@@ -4,6 +4,7 @@
 use super::super::lifecycle_hooks;
 use super::super::turn_reminders;
 use super::*;
+use mixdog_agent::message_row::record_pictures;
 
 /// What [`carry_turn`] reads of the turn.
 pub(super) struct Carry<'a> {
@@ -45,6 +46,49 @@ pub(super) fn is_injected(input_body: &Value) -> bool {
 /// The prompt a session's titles are taken from: the typed turn's content, none for an injected turn.
 fn typed_prompt(input_body: &Value) -> Option<Value> {
     (!is_injected(input_body)).then(|| json!({ "role": "user", "content": input_body.get("content").cloned().unwrap_or(Value::Null) }))
+}
+
+/// The pictures of a running turn's messages as its model is sent them.
+#[derive(Clone)]
+pub(crate) struct RunPictures {
+    pub(super) parts: Arc<dyn RunParts>,
+    pub(super) thread: ThreadId,
+    /// The route the turn was assembled on.
+    pub(super) provider: String,
+    pub(super) model: String,
+    pub(super) cancel: tokio_util::sync::CancellationToken,
+}
+
+impl RunPictures {
+    /// `content` with its pictures sized for the model; as it was when the turn is stopped meanwhile.
+    pub(crate) async fn sized(&self, content: &Value) -> Value {
+        let mut sized = content.clone();
+        if !sized.as_array().is_some_and(|parts| parts.iter().any(|part| part["type"] == "image")) {
+            return sized;
+        }
+        // A fallback in the middle of the turn writes the route it moved to on the session's header.
+        let live = self.parts.live_header(&self.thread);
+        let named = |key: &str| live.as_ref()?.get(key)?.as_str().filter(|name| !name.is_empty());
+        let (provider, model) = named("provider").zip(named("model")).unwrap_or((self.provider.as_str(), self.model.as_str()));
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => content.clone(),
+            () = self.parts.size_pictures(&self.thread, provider, model, &mut sized) => sized,
+        }
+    }
+
+    /// The turn's input row with its pictures sized, stored so before anything of it is sent. A row that cannot be stored so is
+    /// sent as it is stored.
+    pub(super) async fn size_input(&self, port: &RunPort, item: &ItemId, body: Value) -> Value {
+        let content = self.sized(&body["content"]).await;
+        if content == body["content"] {
+            return body;
+        }
+        let mut sized = body.clone();
+        record_pictures(sized.pointer_mut("/meta/transcript/attachments"), &content);
+        sized["content"] = content;
+        if port.amend_input(item.clone(), sized.clone()).await.is_ok() { sized } else { body }
+    }
 }
 
 /// The turn's input row as it is sent, and whether it is a retried turn's own message. A refusal is the turn's outcome.

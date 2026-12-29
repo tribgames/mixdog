@@ -43,7 +43,7 @@ export interface VisualizeTabSummary {
 }
 
 export interface VisualizeInlineImage {
-  mimeType: 'image/png' | 'image/jpeg';
+  mimeType: 'image/png';
   data: string;
 }
 
@@ -51,7 +51,7 @@ export interface VisualizeResult {
   text: string;
   tabs?: VisualizeTabSummary[];
   path?: string;
-  /** Inline captured screenshot (base64, bounded to the inline result budget). */
+  /** The captured screenshot, base64; the host connection sends a large one as a blob. */
   image?: VisualizeInlineImage;
   /** The tab's page problems, when it has any (the text already lists them). */
   problems?: VisualizeProblem[];

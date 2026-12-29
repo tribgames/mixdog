@@ -52,11 +52,18 @@ pub(crate) fn delivery_ids_of(qid: QueuedId, entry: &Value) -> Vec<QueuedId> {
     super::control::dispatch_delivery_ids(entry).unwrap_or_else(|| vec![submission_of(qid, entry)])
 }
 
+/// An entry's `content` with the originals its pictures were made of.
+fn with_originals(mut content: Value, entry: &Value) -> Value {
+    let pasted = entry.pointer("/options/pastedImages").unwrap_or(&Value::Null);
+    super::staged_originals::name_originals(&mut content, pasted, &super::staged_originals::missing_of(entry));
+    content
+}
+
 /// A steered entry as the host drain hands it over, alone and unmerged.
 pub(crate) fn steered(qid: QueuedId, entry: &Value) -> SteerInput {
     SteerInput {
         queued_ids: delivery_ids_of(qid, entry),
-        content: entry.get("message").cloned().unwrap_or(Value::Null),
+        content: with_originals(entry.get("message").cloned().unwrap_or(Value::Null), entry),
         text: entry.get("text").and_then(Value::as_str).map(str::to_owned),
         mode: SteerMode::Prompt,
         execution: None,
@@ -79,7 +86,7 @@ pub(crate) fn groups(entries: &[(QueuedId, Value)]) -> Vec<SteerInput> {
         };
         let input = SteerInput {
             queued_ids: delivery_ids_of(id.clone(), entry),
-            content: merged.content,
+            content: with_originals(merged.content, entry),
             text: Some(merged.text),
             mode: SteerMode::Prompt,
             execution: None,

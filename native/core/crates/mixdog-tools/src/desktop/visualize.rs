@@ -14,6 +14,7 @@ use mixdog_core_api::domain::tool::ToolError;
 use mixdog_core_api::domain::tool::ToolOutcome;
 use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_core_api::domain::tool::ToolSpec;
+use mixdog_protocol::BlobDigest;
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ThreadId;
 use mixdog_protocol::TurnId;
@@ -257,6 +258,11 @@ fn uncarded_note(reason: &str) -> String {
 fn inline_image_part(value: &Value) -> Result<Option<ToolPart>, ToolError> {
     let Some(image) = value.get("image").and_then(Value::as_object) else { return Ok(None) };
     let mime = image.get("mimeType").and_then(Value::as_str).unwrap_or_default();
+    if let Some(digest) = image.get("blob").and_then(|blob| blob.get("digest")).and_then(Value::as_str) {
+        let digest = BlobDigest::try_from(digest.to_owned()).ok().filter(|_| matches!(mime, "image/png" | "image/jpeg"));
+        let digest = digest.ok_or_else(|| bridge_error("visualize bridge returned an invalid image"))?;
+        return Ok(Some(ToolPart::Image { mime: mime.to_owned(), data: ImageData::Blob(digest), width: None, height: None }));
+    }
     let data = image.get("data").and_then(Value::as_str).unwrap_or_default();
     if data.is_empty() || mime.is_empty() {
         return Ok(None);
@@ -576,6 +582,10 @@ mod tests {
         assert_eq!(seen["scratchDir"].as_str(), Some(expected_scratch.to_string_lossy().as_ref()));
         assert_eq!(out.parts.len(), 2);
         assert_eq!(out.parts[1], ToolPart::Image { mime: "image/png".to_owned(), data: ImageData::Bytes(png.to_vec()), width: None, height: None });
+
+        let digest = format!("sha256:{}", "ab".repeat(32));
+        let large = json!({"image": {"mimeType": "image/png", "blob": {"digest": digest, "size": 900_000}}});
+        assert!(matches!(inline_image_part(&large), Ok(Some(ToolPart::Image { data: ImageData::Blob(blob), .. })) if blob.as_str() == digest));
 
         let bad_host = Arc::new(Owned {
             answer: json!({"text": "Captured tab v1.", "image": {"mimeType": "image/svg+xml", "data": STANDARD.encode(b"<svg/>")}}),

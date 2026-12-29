@@ -1601,10 +1601,20 @@ impl Run {
             for i in indices {
                 if let Some(m) = staged[*i].as_mut() {
                     let body = std::mem::replace(&mut m.message.content, Content::Text(String::new().into()));
-                    m.message.content = crate::offload::compact_owned_images(images.as_ref(), body).await;
+                    let largest = self.largest_capture(&calls[*i]);
+                    m.message.content = crate::offload::compact_owned_images(images.as_ref(), body, largest).await;
                 }
             }
         }
+    }
+
+    /// The size the picture `call` captured of a page is kept at: the largest the run's model reads, the box every model takes where
+    /// nobody states one. Any other tool's picture is no capture: `read` holds its own to that box, and one of the computer tool
+    /// keeps its size, so that a point in it stays where it is.
+    fn largest_capture(&self, call: &ToolCall) -> Option<mixdog_imaging::Profile> {
+        let captures = matches!(crate::limits::unwrap_tool_call(&call.name, &call.arguments).0, "browser" | "browser_devtools" | "visualize");
+        let largest = mixdog_core_api::domain::ext::ImageProfile::largest(self.provider.id().as_str(), &self.model);
+        captures.then(|| largest.map_or(mixdog_imaging::Profile::Anthropic, |largest| mixdog_imaging::Profile::from_name(largest.name())))
     }
 
     /// Per call in call order: the call's trace rows (and, for an error call, its failure row) on the

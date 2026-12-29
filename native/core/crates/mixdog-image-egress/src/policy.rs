@@ -143,9 +143,8 @@ const ALL_ROLES: &[Role] = &[Role::User, Role::Assistant, Role::Tool];
 ///   changed between releases, so none is applied here.
 /// * Messages (Anthropic, direct and through Vertex AI): JPEG, PNG, GIF, WebP. 5 MB of base64 per image (Anthropic's stated
 ///   limit on Vertex AI and Bedrock, and the `API_IMAGE_MAX_BASE64_SIZE` 1.4.5 fitted every image under in
-///   `prepareAnthropicImages`); 2000 px per edge, the limit Anthropic states for a request of more than 20 images, applied to
-///   every request so that crossing 20 images never changes an earlier image's bytes (1.4.5 kept every image inside its 1568 px
-///   box for the same reason). The image count and request size Anthropic states depend on the model and have changed, so none
+///   `prepareAnthropicImages`); [`MESSAGES_EDGE`] px per edge, what Anthropic states for a request of more than 20 images, applied
+///   to every request so that crossing 20 images never changes an earlier image's bytes. The image count and request size Anthropic states depend on the model and have changed, so none
 ///   is applied.
 /// * Responses (OpenAI): PNG, JPEG, WebP and non-animated GIF; 1.4.5 sent every image as it was.
 /// * Chat (OpenAI-compatible chat routes, Vertex AI open models, local runtimes with vision): no formats or limits declared
@@ -161,7 +160,7 @@ const TABLE: [Row; 5] = [
         roles: ALL_ROLES,
         links: true,
         file_ids: true,
-        limits: Limits { max_images: None, max_edge: Some(2000), max_image_base64: Some(5 * 1024 * 1024) },
+        limits: Limits { max_images: None, max_edge: Some(MESSAGES_EDGE), max_image_base64: Some(5 * 1024 * 1024) },
     },
     Row {
         column: Column::Responses,
@@ -184,9 +183,15 @@ const TABLE: [Row; 5] = [
     },
 ];
 
-/// The tightest edge and base64 length any destination declares: a rendition made at import within both reaches every one.
+/// The longest edge a request of more than 20 images takes (<https://platform.claude.com/docs/en/build-with-claude/vision>).
+pub const MESSAGES_EDGE: u32 = 3000;
+/// The longest edge import keeps a picture at that is not made for a model's own size: a longer one is given a rendition, and is
+/// sent by it to a destination that states an edge, as it always was.
+pub const IMPORT_EDGE: u32 = 2000;
+
+/// The edge and base64 length a picture imported within reaches every destination.
 pub const fn tightest_limits() -> (u32, u64) {
-    let (mut edge, mut base64) = (u32::MAX, u64::MAX);
+    let (mut edge, mut base64) = (IMPORT_EDGE, u64::MAX);
     let mut index = 0;
     while index < TABLE.len() {
         if let Some(max) = TABLE[index].limits.max_edge

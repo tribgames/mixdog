@@ -11,8 +11,9 @@
 //! it. Old media goes, many at once, when a request would pass a hard limit, when reading it on
 //! every request has cost more than that ([`ReferencedMedia::overread`]), or when the cache ran out.
 
-use std::sync::Arc;
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use mixdog_agent::boundary::{CompactSettings, model_window_trigger_cap};
@@ -20,10 +21,10 @@ use mixdog_agent::compact::estimate::{MediaMeter, MessageMeter};
 use mixdog_agent::compact::fresh::{AttachmentSeam, Preflight};
 use mixdog_agent::compact::messages::request_start;
 use mixdog_agent::compact::text_utils::StoredText;
-use mixdog_agent::compact::triggers::{REQUEST_MEDIA_COMPACT_BYTES, REQUEST_MEDIA_COMPACT_COUNT, ToolMediaMeter};
+use mixdog_agent::compact::triggers::{MediaExcess, RequestMediaLimit, ToolMediaMeter, should_compact_for_request_media};
 use mixdog_agent::message::AgentMessage;
 use mixdog_ai::service::model_proxy_inline::{AttachmentReader, ReadError};
-use mixdog_core_api::domain::provider::{BinarySource, Content, ContentPart, DocumentSource, ImageSource, Role};
+use mixdog_core_api::domain::provider::{BinarySource, Content, ContentPart, DocumentSource, ImageSource, MediaHost, Role};
 use mixdog_protocol::ProviderId;
 use mixdog_protocol::message_class::user_text::attachment_text;
 
@@ -198,11 +199,12 @@ const LATEST_KEPT: usize = 8;
 /// About what the text standing for one attachment costs.
 const REFERENCE_TOKENS: u64 = 80;
 /// How often the taken-out tokens have been read from the cache for each token written anew behind them. Written at 1.25
-/// times the input price instead of read at 0.1, a token costs what 11.5 reads of one do (19 at the double price of a cache
-/// of an hour). Four times the first is asked for: nothing tells how much longer the conversation goes on, so a rebuild at
-/// its very end loses at most a quarter of what the reads had cost, while waiting for it gives up little of what is saved
-/// (`attachment_spend_tests`).
+/// times the input price instead of read at 0.1, a token costs what 11.5 reads of one do. Four times that is asked for:
+/// nothing tells how much longer the conversation goes on, so a rebuild at its very end loses at most a quarter of what the
+/// reads had cost, while waiting for it gives up little of what is saved (`attachment_spend_tests`).
 const READS_PER_REBUILT_TOKEN: u64 = 46;
+/// The same where a read costs 0.05 and an hour's cache is written at double the price: 39 reads.
+const READS_PER_REBUILT_TOKEN_CLAUDE: u64 = 156;
 /// `PDF_TEXT_MAX_BYTES / 4`: what a PDF costs at most when it lowers to text.
 const PDF_TEXT_MAX_TOKENS: u64 = 256 * 1024 / 4;
 
@@ -258,13 +260,15 @@ pub struct ReferencedMedia {
     route: Option<(Arc<MediaRoute>, bool)>,
     /// The next request writes the conversation anew whatever is in it.
     lapsed: AtomicBool,
+    /// Why the next request has to go with less of the old media.
+    cut: Mutex<Option<MediaExcess>>,
     /// The store's bytes, for the summarizer's stored text attachments.
     reader: Option<Arc<dyn AttachmentReader>>,
 }
 
 impl ReferencedMedia {
     pub fn new<M: MediaMeter + ToolMediaMeter + 'static>(files: Arc<dyn AttachmentFiles>, facts: Arc<dyn AttachmentFacts>, media: Arc<M>) -> Self {
-        Self { files, facts, meter: media.clone(), wire: media, window: None, route: None, lapsed: AtomicBool::new(false), reader: None }
+        Self { files, facts, meter: media.clone(), wire: media, window: None, route: None, lapsed: AtomicBool::new(false), cut: Mutex::new(None), reader: None }
     }
 
     pub fn with_route(self, route: Arc<MediaRoute>, native_pdf: bool) -> Self {
@@ -293,16 +297,26 @@ impl ReferencedMedia {
         }
     }
 
-    /// The route refused a request of `messages` for its size: media of that many bytes is over its limit from here on.
-    /// `false`, and nothing learned, when the messages carry none that can be taken out.
-    pub fn refused_for_size(&self, messages: &[AgentMessage]) -> bool {
-        let Some((route, native_pdf)) = &self.route else { return false };
+    /// `messages` hold too much media: the next preflight takes old media out of them. `false` when they carry none that can be,
+    /// or when the request was refused for its bytes and little of them is that media's. No limit is learned from a refusal:
+    /// what our own count makes of a request says little of what the provider counted in it.
+    pub fn cut_media(&self, messages: &[AgentMessage], excess: MediaExcess) -> bool {
+        let Some((_, native_pdf)) = &self.route else { return false };
         let attached_now = attached_now(messages);
-        if !messages.iter().enumerate().any(|(index, m)| !attached_now(index) && self.inline_tokens(m, *native_pdf) > 0) {
-            return false;
+        let old: Vec<&AgentMessage> =
+            messages.iter().enumerate().filter(|(index, m)| !attached_now(*index) && self.inline_tokens(m, *native_pdf) > 0).map(|(_, m)| m).collect();
+        let helps = match excess {
+            MediaExcess::Bytes => {
+                let media = |m: &AgentMessage| self.wire.bytes(&m.message.content, *native_pdf);
+                let sent: u64 = messages.iter().map(|m| media(m) + self.wire.other_bytes(&m.message.content)).sum();
+                sent > 0 && old.iter().map(|m| media(m)).sum::<u64>() >= sent / 4
+            }
+            MediaExcess::Count { .. } | MediaExcess::Stated => !old.is_empty(),
+        };
+        if helps {
+            *self.cut.lock().unwrap_or_else(PoisonError::into_inner) = Some(excess);
         }
-        route.refuse(messages.iter().map(|m| self.wire.bytes(&m.message.content, *native_pdf)).sum());
-        true
+        helps
     }
 
     pub fn with_reader(self, reader: Arc<dyn AttachmentReader>) -> Self {
@@ -329,10 +343,12 @@ impl ReferencedMedia {
     }
 
     /// Carries the media of `messages[index]` by reference; `false` when none of it can be.
-    async fn reference_at(&self, messages: &mut [AgentMessage], index: usize) -> bool {
+    async fn reference_at(&self, messages: &mut Cow<'_, [AgentMessage]>, index: usize) -> bool {
         let rewritten = self.reference_media(&messages[index]).await;
         let changed = rewritten != messages[index];
-        messages[index] = rewritten;
+        if changed {
+            messages.to_mut()[index] = rewritten;
+        }
         changed
     }
 
@@ -340,9 +356,12 @@ impl ReferencedMedia {
         self.route.as_ref().map_or_else(|| ProviderId::from(""), |(route, _)| route.provider())
     }
 
-    /// The media bytes a request of the session's route is refused at, as far as it is known.
-    fn bytes_limit(&self) -> u64 {
-        self.route.as_ref().and_then(|(route, _)| route.refused_bytes()).map_or(REQUEST_MEDIA_COMPACT_BYTES, |refused| refused.min(REQUEST_MEDIA_COMPACT_BYTES))
+    fn on_anthropic_api(&self) -> bool {
+        self.route.as_ref().is_some_and(|(route, _)| route.rules().host == MediaHost::Anthropic)
+    }
+
+    fn reads_per_rebuilt_token(&self) -> u64 {
+        if self.on_anthropic_api() { READS_PER_REBUILT_TOKEN_CLAUDE } else { READS_PER_REBUILT_TOKEN }
     }
 
     /// The messages of `carriers` (index and inline tokens, oldest first) whose attachments have been read from the cache so
@@ -371,6 +390,7 @@ impl ReferencedMedia {
             }
         }
         let owner = self.replay_owner();
+        let reads_per_rebuilt_token = self.reads_per_rebuilt_token();
         let meter = MessageMeter { media: &*self.meter, replay_owner: &owner };
         let (mut read, mut rebuilt, mut after) = (0, 0, 0);
         // The start that gains most, over what its rebuild costs.
@@ -382,12 +402,12 @@ impl ReferencedMedia {
             if let Some((_, saved)) = waiting.next_if(|(at, _)| *at == index) {
                 rebuilt = rebuilt.saturating_sub(*saved);
                 read += saved * after;
-                if let Some(gain) = read.checked_sub(rebuilt * READS_PER_REBUILT_TOKEN).filter(|gain| best.is_none_or(|(most, _)| *gain >= most)) {
+                if let Some(gain) = read.checked_sub(rebuilt * reads_per_rebuilt_token).filter(|gain| best.is_none_or(|(most, _)| *gain >= most)) {
                     best = Some((gain, index));
                 }
             }
             // Nothing older can pay for what is behind it already.
-            if rebuilt * READS_PER_REBUILT_TOKEN > most {
+            if rebuilt * reads_per_rebuilt_token > most {
                 break;
             }
         }
@@ -418,12 +438,14 @@ impl ReferencedMedia {
 
     /// The request would be refused, or leave the answer no room.
     fn is_over(&self, load: Load, context_window: u64) -> bool {
-        load.bytes >= self.bytes_limit() || load.count > REQUEST_MEDIA_COMPACT_COUNT || self.fills_window(load, context_window, 0)
+        let limit = self.media_limit(context_window);
+        limit.passed_by(load.bytes, load.count) || self.fills_window(load, context_window, 0)
     }
 
     /// Enough is free that the next turns' media passes no limit again: half of what a request takes, a quarter of the window.
     fn has_room(&self, load: Load, context_window: u64) -> bool {
-        load.bytes <= self.bytes_limit() / 2 && load.count <= REQUEST_MEDIA_COMPACT_COUNT / 2 && !self.fills_window(load, context_window, context_window / 4)
+        let limit = self.media_limit(context_window);
+        load.bytes <= limit.bytes / 2 && load.count <= limit.count / 2 && !self.fills_window(load, context_window, context_window / 4)
     }
 
     /// `carriesTextlessScan`: a stored PDF with no text layer lowers to empty text for a provider
@@ -544,14 +566,33 @@ impl AttachmentSeam for ReferencedMedia {
     /// `referenceMessageMedia`: a user message with every referencable media part of its own
     /// content replaced by its reference text (other roles and tool results stay as they are).
     async fn reference_media(&self, message: &AgentMessage) -> AgentMessage {
-        // The message's own attachment records name each file as picked.
+        // The message's own attachment records name each file as picked: a part's is the one of its bytes and name, that of a
+        // part without a name the next of its bytes.
         let records = attached_records(message);
+        let mut taken = vec![false; records.len()];
         let Content::Parts(parts) = &message.message.content else { return message.clone() };
         let mut changed = false;
         let mut next: Vec<ContentPart> = Vec::with_capacity(parts.len());
         for part in parts {
-            let record = records.iter().find(|r| matches!(part, ContentPart::File { source: BinarySource::AttachmentRef(a), .. } if *a == r.attachment_ref));
-            match self.reference_part_with(part, record).await {
+            let record = match part {
+                ContentPart::File { source: BinarySource::AttachmentRef(reference), filename, .. } => {
+                    let of_bytes = || records.iter().enumerate().filter(|(_, (sent, _))| sent == reference).map(|(at, (_, file))| (at, file));
+                    let at = of_bytes().find(|(_, file)| Some(&file.name) == filename.as_ref()).or_else(|| of_bytes().find(|(at, _)| !taken[*at]));
+                    at.or_else(|| of_bytes().next()).map(|(at, _)| at)
+                }
+                _ => None,
+            };
+            let record = record.map(|at| {
+                taken[at] = true;
+                &records[at]
+            });
+            let attached = record.filter(|(sent, file)| *sent != file.attachment_ref).map(|(_, file)| ContentPart::File {
+                source: BinarySource::AttachmentRef(file.attachment_ref.clone()),
+                mime_type: file.mime_type.clone(),
+                filename: Some(file.name.clone()),
+                text: None,
+            });
+            match self.reference_part_with(attached.as_ref().unwrap_or(part), record.map(|(_, file)| file)).await {
                 Some(reference) => {
                     changed = true;
                     next.push(reference);
@@ -573,14 +614,18 @@ impl AttachmentSeam for ReferencedMedia {
     }
 
     async fn preflight(&self, messages: &[AgentMessage], context_window: u64, native_pdf: bool) -> Option<Preflight> {
+        if let Some((route, _)) = &self.route {
+            route.learn().await;
+        }
         let lapsed = self.lapsed.swap(false, Ordering::Relaxed);
+        let cut = self.cut.lock().unwrap_or_else(PoisonError::into_inner).take();
         let budget = (context_window as f64 * ATTACHMENT_INLINE_SHARE).floor() as u64;
-        let mut next = messages.to_vec();
         // (index, inline tokens) of each message carrying attachments, oldest first.
-        let mut carriers: Vec<(usize, u64)> = next.iter().enumerate().map(|(i, m)| (i, self.inline_tokens(m, native_pdf))).filter(|c| c.1 > 0).collect();
+        let mut carriers: Vec<(usize, u64)> = messages.iter().enumerate().map(|(i, m)| (i, self.inline_tokens(m, native_pdf))).filter(|c| c.1 > 0).collect();
         if carriers.is_empty() {
             return None;
         }
+        let mut next = Cow::Borrowed(messages);
         let inline_tokens_before = carriers.iter().map(|c| c.1).sum();
         let mut referenced = 0;
         // Judged by the message alone: decided before it is first sent, and the same on every later request.
@@ -596,12 +641,25 @@ impl AttachmentSeam for ReferencedMedia {
         }
         carriers.retain(|c| self.has_referencable_media(&next[c.0]));
         let mut load = self.load(&next, native_pdf);
-        if self.is_over(load, context_window) {
+        // Half of what was refused, or of the most images the refusal named.
+        let sent = || self.load(messages, native_pdf);
+        let half = match cut {
+            Some(MediaExcess::Bytes) => Some((sent().bytes / 2, sent().count / 2)),
+            Some(MediaExcess::Count { most }) => Some((u64::MAX, sent().count.min(most.unwrap_or(u64::MAX)) / 2)),
+            Some(MediaExcess::Stated) | None => None,
+        };
+        let compacts =
+            cut.is_none() && self.window.is_none() && should_compact_for_request_media(&next, native_pdf, &*self.wire, self, self.media_limit(context_window));
+        if half.is_some() || (!compacts && self.is_over(load, context_window)) {
             let latest = carriers.last().map(|c| c.0);
             let attached_now = attached_now(messages);
             carriers.retain(|c| !attached_now(c.0));
             for (index, _) in carriers {
-                if self.has_room(load, context_window) || (Some(index) == latest && !self.is_over(load, context_window)) {
+                let enough = match half {
+                    Some((bytes, count)) => load.bytes <= bytes && load.count <= count,
+                    None => self.has_room(load, context_window) || (Some(index) == latest && !self.is_over(load, context_window)),
+                };
+                if enough {
                     break;
                 }
                 let before = self.load(&next[index..=index], native_pdf);
@@ -611,7 +669,12 @@ impl AttachmentSeam for ReferencedMedia {
                 }
             }
         }
-        (referenced > 0).then_some(Preflight { messages: next, referenced_messages: referenced, inline_tokens_before, budget_tokens: budget })
+        (referenced > 0).then_some(Preflight { messages: next.into_owned(), referenced_messages: referenced, inline_tokens_before, budget_tokens: budget })
+    }
+
+    fn media_limit(&self, context_window: u64) -> RequestMediaLimit {
+        let Some((route, _)) = &self.route else { return RequestMediaLimit::default() };
+        RequestMediaLimit::of(route.rules().host, context_window)
     }
 
     /// `messageAttachmentBreakdown(message).tokens`: the image and document allowances.
@@ -633,15 +696,19 @@ pub struct AttachedFile {
     pub original: Option<OriginalFile>,
 }
 
-/// `message.meta.transcript.attachments`.
-fn attached_records(message: &AgentMessage) -> Vec<AttachedFile> {
-    let list = message.stored.as_ref().and_then(|row| row.get("meta")).and_then(|m| m.pointer("/transcript/attachments")).and_then(|a| a.as_array());
+/// `message.meta.transcript.attachments`, each with what the message names it by: the model's own copy where it is sent one
+/// ([`mixdog_agent::message_row::record_pictures`]). A message steered into the running turn has no stored row yet.
+fn attached_records(message: &AgentMessage) -> Vec<(String, AttachedFile)> {
+    let stored = message.stored.as_ref().and_then(|row| row.get("meta")).and_then(|m| m.pointer("/transcript/attachments"));
+    let list = stored.or_else(|| message.transcript_meta.as_ref()?.get("attachments")).and_then(|a| a.as_array());
     list.into_iter()
         .flatten()
         .filter_map(|record| {
             let text = |key: &str| record.get(key).and_then(|v| v.as_str()).map(str::to_owned);
-            Some(AttachedFile {
-                attachment_ref: text("attachmentRef")?,
+            let attachment_ref = text("attachmentRef")?;
+            let sent = text(mixdog_agent::message_row::MODEL_REF).unwrap_or_else(|| attachment_ref.clone());
+            let file = AttachedFile {
+                attachment_ref,
                 name: text("name").unwrap_or_default(),
                 mime_type: text("mimeType").unwrap_or_default(),
                 size_bytes: record.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
@@ -651,7 +718,8 @@ fn attached_records(message: &AgentMessage) -> Vec<AttachedFile> {
                         mime_type: o.get("mimeType").and_then(|m| m.as_str()).map(str::to_owned),
                     })
                 }),
-            })
+            };
+            Some((sent, file))
         })
         .collect()
 }
@@ -713,8 +781,8 @@ mod refusal_tests {
         async fn refusal_of(&self, reference: &str) -> Option<String> {
             (reference == REFUSED).then(|| "damaged".to_owned())
         }
-        async fn named_file(&self, reference: &str, _: &str, _: &str, _: Option<&OriginalFile>) -> Result<String, ()> {
-            Ok(format!("/files/{reference}"))
+        async fn named_file(&self, reference: &str, name: &str, _: &str, original: Option<&OriginalFile>) -> Result<String, ()> {
+            Ok(format!("/files/{}/{name}", original.map_or(reference, |original| &original.attachment_ref)))
         }
         fn blob_path(&self, reference: &str) -> Result<String, InvalidReference> {
             Ok(format!("/blobs/{reference}"))
@@ -751,6 +819,12 @@ mod refusal_tests {
         async fn takes_images(&self, _: &str, _: &str) -> bool {
             true
         }
+        async fn media_rules(&self, provider: &str, _: &str) -> crate::media_route::MediaRules {
+            crate::media_route::MediaRules {
+                host: if provider == "anthropic-oauth" { MediaHost::Anthropic } else { MediaHost::Unstated },
+                ..Default::default()
+            }
+        }
     }
 
     fn seam() -> ReferencedMedia {
@@ -784,6 +858,55 @@ mod refusal_tests {
         }
     }
 
+    /// A picture sent as the model's own copy leads back to the file as picked, in a message read back and in one just steered in.
+    #[tokio::test]
+    async fn a_picture_taken_out_leads_back_to_its_original() {
+        let content = serde_json::json!([{ "type": "image", "attachmentRef": "a1", "mimeType": "image/jpeg", "filename": "shot.png", "originalRef": "0f", "modelRef": "c0" }]);
+        let mut records = serde_json::json!([{ "id": "a1", "attachmentRef": "a1", "name": "shot.png", "mimeType": "image/jpeg", "size": 9 }]);
+        mixdog_agent::message_row::record_pictures(Some(&mut records), &content);
+        let mut resent = records.clone();
+        let attached = serde_json::json!([{ "type": "image", "attachmentRef": "a1", "originalRef": "0f" }]);
+        mixdog_agent::message_row::record_pictures(Some(&mut resent), &attached);
+        assert_eq!((resent[0].get("modelRef"), &resent[0]["original"]), (None, &records[0]["original"]), "sent again as it was attached");
+        let transcript = serde_json::json!({ "attachments": records });
+        let stored = mixdog_agent::message_row::message_of(&serde_json::json!({ "role": "user", "content": content, "meta": { "transcript": transcript } }));
+        let stored = stored.expect("a message");
+        let mut steered = AgentMessage::user_content(stored.message.content.clone());
+        steered.transcript_meta = Some(transcript);
+        for message in [stored, steered] {
+            let out = seam().reference_media(&message).await;
+            let Content::Parts(parts) = &out.message.content else { panic!("parts") };
+            let ContentPart::Text(text, Some(meta)) = &parts[0] else { panic!("{parts:?}") };
+            assert!(text.contains("/files/0f/shot.png"), "{text}");
+            assert_eq!(meta["attachmentRef"], "a1");
+        }
+    }
+
+    /// One picture attached twice has one digest: each of the two is named by its own record, also where only the records
+    /// have the names, and two parts of one name share theirs.
+    #[tokio::test]
+    async fn the_same_picture_under_two_names_keeps_both() {
+        let part =
+            |name: Option<&str>| serde_json::json!({ "type": "image", "attachmentRef": "a1", "mimeType": "image/png", "filename": name, "modelRef": "c0" });
+        let record = |name: &str| serde_json::json!({ "id": "a1", "attachmentRef": "a1", "name": name, "mimeType": "image/png" });
+        for (names, paths) in [
+            (vec![Some("b.png"), Some("a.png")], ["b.png", "a.png"].as_slice()),
+            (vec![None, None], &["a.png", "b.png"]),
+            (vec![Some("a.png"), Some("a.png"), None], &["a.png", "a.png", "b.png"]),
+        ] {
+            let content = serde_json::Value::Array(names.into_iter().map(part).collect());
+            let mut records = serde_json::json!([record("a.png"), record("b.png")]);
+            mixdog_agent::message_row::record_pictures(Some(&mut records), &content);
+            let row = serde_json::json!({ "role": "user", "content": content, "meta": { "transcript": { "attachments": records } } });
+            let out = seam().reference_media(&mixdog_agent::message_row::message_of(&row).expect("a message")).await;
+            let Content::Parts(parts) = &out.message.content else { panic!("parts") };
+            for (part, path) in parts.iter().zip(paths) {
+                let ContentPart::Text(text, Some(_)) = part else { panic!("{part:?}") };
+                assert!(text.contains(&format!("/files/a1/{path}")), "{text}");
+            }
+        }
+    }
+
     fn screenshots(count: usize) -> Vec<AgentMessage> {
         (0..count)
             .map(|_| {
@@ -800,6 +923,11 @@ mod refusal_tests {
 
     /// A window of 400,000 tokens and images of 1,000 tokens and 100 KB each, unless the test says otherwise.
     const WINDOW: u64 = 400_000;
+
+    /// Whether the media of `messages` arms a compaction, which then answers in place of the preflight.
+    fn compacts(seam: &ReferencedMedia, messages: &[AgentMessage]) -> bool {
+        should_compact_for_request_media(messages, true, &Meter, seam, seam.media_limit(WINDOW))
+    }
 
     fn uncompacted() -> ReferencedMedia {
         seam().with_settings(&CompactSettings { request_reserve_tokens: 20_000, token_calibration: 1.0, ..CompactSettings::default() })
@@ -852,63 +980,93 @@ mod refusal_tests {
         assert_eq!(inline_count(&got.messages[..1]), 0, "the picture of an earlier request goes with the others");
     }
 
-    /// A route refused a request for its size: the next one of the session is made smaller, and none grows to that size again.
-    #[tokio::test]
-    async fn a_refused_size_is_the_sessions_limit_on_that_provider() {
-        let refused: Arc<crate::media_route::RefusedSizes> = Arc::default();
-        let on = |thread: &str, provider: &str| {
-            let route = MediaRoute::new(mixdog_core_api::ids::ThreadId::from(thread.to_owned()), provider, "m", Arc::new(Sees)).remembering(refused.clone());
-            seam().with_route(Arc::new(route), true)
-        };
-        let gateway = on("t", "gateway");
-        assert_eq!(gateway.preflight(&screenshots(41), WINDOW, true).await, None);
-        assert!(!gateway.refused_for_size(&[AgentMessage::user("text alone")]), "nothing to take out");
-        assert!(gateway.refused_for_size(&screenshots(41)));
-        let again = gateway.preflight(&screenshots(41), WINDOW, true).await.expect("smaller");
-        assert_eq!(inline_count(&again.messages), 20, "down to half of what was refused");
+    fn on(provider: &str) -> ReferencedMedia {
+        seam().with_route(Arc::new(MediaRoute::new(provider, "m", Arc::new(Sees))), true)
+    }
 
-        let next_turn = on("t", "gateway");
-        assert_eq!(next_turn.preflight(&screenshots(40), WINDOW, true).await, None);
-        assert!(next_turn.preflight(&screenshots(41), WINDOW, true).await.is_some(), "before it is refused again");
-        assert_eq!(on("t", "anthropic").preflight(&screenshots(41), WINDOW, true).await, None, "another provider");
-        assert_eq!(on("u", "gateway").preflight(&screenshots(41), WINDOW, true).await, None, "another session");
-        next_turn.route_changed("anthropic", "m");
-        assert_eq!(next_turn.preflight(&screenshots(41), WINDOW, true).await, None, "the turn moved to another provider");
+    /// The next request is half of what was refused, or of the count the refusal names; the one after it is left alone.
+    #[tokio::test]
+    async fn a_refusal_is_answered_by_one_cut_and_nothing_is_remembered_of_it() {
+        let count = |words| MediaExcess::of_count(words).expect("a count");
+        for (excess, left) in [
+            (MediaExcess::Bytes, 40),
+            (count("messages: too much media: 0 document pages + 81 images > 60"), 30),
+            (count("Too many images in the request"), 40),
+        ] {
+            let gateway = on("gateway");
+            assert!(gateway.cut_media(&screenshots(81), excess));
+            let again = gateway.preflight(&screenshots(81), WINDOW, true).await.expect("smaller");
+            assert_eq!(inline_count(&again.messages), left);
+            assert!(!compacts(&gateway, &screenshots(81)), "one of the two");
+            assert_eq!(gateway.preflight(&screenshots(81), WINDOW, true).await, None);
+        }
+        assert_eq!(MediaExcess::of_count("Request exceeds the maximum size"), None);
+        let one = on("gateway");
+        assert!(one.cut_media(&screenshots(1), MediaExcess::Bytes));
+        assert_eq!(inline_count(&one.preflight(&screenshots(1), WINDOW, true).await.expect("the only one").messages), 0);
+    }
+
+    /// Text is what was too large: the pictures beside it are not taken out, however often it is refused.
+    #[tokio::test]
+    async fn a_request_too_large_for_its_text_keeps_its_pictures() {
+        let mut messages = vec![AgentMessage::user("x".repeat(4_000_000))];
+        assert!(!on("gateway").cut_media(&messages, MediaExcess::Bytes), "nothing to take out");
+        messages.extend(screenshots(10));
+        assert!(!on("gateway").cut_media(&messages, MediaExcess::Bytes));
+        messages.extend(screenshots(10));
+        assert!(on("gateway").cut_media(&messages, MediaExcess::Bytes));
+    }
+
+    /// The compaction that would answer does not run: the old ones go here, down to what leaves room.
+    #[tokio::test]
+    async fn over_the_stated_limit_with_no_compaction_the_oldest_go() {
+        let seam = on("gateway");
+        assert_eq!(seam.preflight(&screenshots(101), WINDOW, true).await, None);
+        assert!(seam.cut_media(&screenshots(101), MediaExcess::Stated));
+        assert_eq!(inline_count(&seam.preflight(&screenshots(101), WINDOW, true).await.expect("over the count").messages), 50);
     }
 
     #[tokio::test]
     async fn past_the_image_count_the_oldest_half_is_referenced_and_the_next_captures_rewrite_nothing() {
-        let first = seam().preflight(&screenshots(101), WINDOW, true).await.expect("over the count");
+        let first = uncompacted().preflight(&screenshots(101), WINDOW, true).await.expect("over the count");
         assert_eq!(inline_count(&first.messages[..51]), 0, "the oldest are referenced");
         assert_eq!(inline_count(&first.messages[51..]), 50, "the latest stay inline");
 
         let mut later = first.messages;
         later.extend(screenshots(50));
-        assert_eq!(seam().preflight(&later, WINDOW, true).await, None, "fifty more captures leave the earlier messages as sent");
+        assert_eq!(uncompacted().preflight(&later, WINDOW, true).await, None, "fifty more captures leave the earlier messages as sent");
+    }
+
+    #[tokio::test]
+    async fn a_claude_model_with_a_large_window_keeps_the_captures_it_takes() {
+        let (claude, bridge) = (on("anthropic-oauth"), on("anthropic"));
+        for seam in [&claude, &bridge] {
+            assert_eq!(seam.preflight(&screenshots(601), WINDOW, true).await, None, "a compaction answers");
+        }
+        assert!(compacts(&claude, &screenshots(601)) && !compacts(&claude, &screenshots(600)));
+        assert!(compacts(&bridge, &screenshots(101)), "a bridge under the provider's name");
+        assert_eq!(claude.media_limit(200_000).count, 100, "a small window takes a hundred");
     }
 
     /// A route refuses a picture beside a text too large for it: taking the picture out is no answer, and its size no limit.
     #[tokio::test]
     async fn what_the_user_attached_to_the_request_in_progress_is_not_taken_out_for_its_size() {
-        let refused: Arc<crate::media_route::RefusedSizes> = Arc::default();
-        let seam = || {
-            let route = MediaRoute::new(mixdog_core_api::ids::ThreadId::from("t".to_owned()), "gateway", "m", Arc::new(Sees)).remembering(refused.clone());
-            seam().with_route(Arc::new(route), true)
-        };
+        let seam = || on("gateway");
         let request =
             |shots: usize| AgentMessage::user_content(Content::Parts([vec![ContentPart::Text("fix this".into(), None)], vec![inline("fine"); shots]].concat()));
         let mut steer = request(1);
         steer.source = Some(mixdog_agent::message::Source::Steering);
         for messages in [vec![request(1)], vec![request(1), AgentMessage::assistant("I look", Vec::new()), steer.clone()]] {
-            assert!(!seam().refused_for_size(&messages));
+            assert!(!seam().cut_media(&messages, MediaExcess::Bytes));
             assert_eq!(seam().preflight(&messages, WINDOW, true).await, None);
         }
 
         let mut messages = answered(3, 10);
         messages.extend([request(2), AgentMessage::assistant("I look", Vec::new()), steer]);
-        assert_eq!(seam().preflight(&messages, WINDOW, true).await, None, "no limit was learned");
-        assert!(seam().refused_for_size(&messages));
-        let got = seam().preflight(&messages, WINDOW, true).await.expect("the older ones go");
+        assert_eq!(seam().preflight(&messages, WINDOW, true).await, None, "no limit was passed");
+        let refused = seam();
+        assert!(refused.cut_media(&messages, MediaExcess::Bytes));
+        let got = refused.preflight(&messages, WINDOW, true).await.expect("the older ones go");
         assert_eq!((inline_count(&got.messages[..6]), &got.messages[6..]), (0, &messages[6..]));
         assert_eq!(seam().preflight(&[request(101)], 1_000_000, true).await, None, "over the count by itself");
     }
@@ -930,8 +1088,14 @@ mod refusal_tests {
     async fn the_images_a_person_sent_count_too() {
         let mut messages = screenshots(60);
         messages.splice(0..0, (0..41).map(|_| AgentMessage::user_content(Content::Parts(vec![inline("fine")]))));
-        let got = seam().preflight(&messages, WINDOW, true).await.expect("over the count");
+        assert!(compacts(&seam(), &messages));
+        let got = uncompacted().preflight(&messages, WINDOW, true).await.expect("over the count");
         assert_eq!(inline_count(&got.messages), 50);
+        // The latest request alone passes the limit: a compaction would keep it, and come again at every step.
+        messages.push(AgentMessage::user_content(Content::Parts(vec![inline("fine"); 101])));
+        assert!(!compacts(&seam(), &messages));
+        let got = seam().preflight(&messages, 1_000_000, true).await.expect("the older ones go");
+        assert_eq!(inline_count(&got.messages), 1);
     }
 
     #[tokio::test]
@@ -961,7 +1125,7 @@ mod refusal_tests {
     async fn the_latest_attachment_stays_inline_when_it_fits() {
         let mut messages = screenshots(2);
         messages[1].message.content = Content::Parts(vec![inline("fine"); 100]);
-        let got = seam().preflight(&messages, 1_000_000, true).await.expect("101 images");
+        let got = uncompacted().preflight(&messages, 1_000_000, true).await.expect("101 images");
         assert!(!seam().has_referencable_media(&got.messages[0]));
         assert!(seam().has_referencable_media(&got.messages[1]), "a hundred are taken");
     }

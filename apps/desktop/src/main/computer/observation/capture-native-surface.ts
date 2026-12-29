@@ -16,6 +16,7 @@ import type { ComputerCommand } from '../shared/types';
 import type { CaptureEngineHost } from './capture';
 import { attemptCapture, CaptureSourceError, type Bounds, type Surface } from './capture-source-attempt';
 import { frameQualityIssue } from './frame-quality';
+import { screenshotEncoding } from './screenshot-target';
 
 export type NativeSurfaceHost = Pick<
   CaptureEngineHost,
@@ -112,6 +113,7 @@ export async function nativeWindowSurface(
             action: 'window_capture',
             window_id: windowId,
             capture_backend: backend,
+            max_width: screenshotEncoding(command).maxWidth,
             session_id: host.sessionIdFor(command),
             read_only: true,
           },

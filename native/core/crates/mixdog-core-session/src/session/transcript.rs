@@ -363,23 +363,31 @@ fn stored_attachments(input: &TurnInput) -> Vec<Value> {
         };
         let id = bare(reference);
         let name = image.filename.as_deref().filter(|name| !name.is_empty());
-        // Bytes already recorded under this name, or a nameless entry for bytes already recorded, add nothing.
-        if stored.iter().any(|s| s["id"] == id.as_str() && name.is_none_or(|name| s["name"] == name)) {
+        let original = image.original_ref.as_deref().map(|original| json!({ "attachmentRef": bare(original), "mimeType": image.original_media_type }));
+        // Bytes already recorded under this name, or a nameless entry for bytes already recorded, add only their original.
+        if let Some(known) = stored.iter_mut().find(|s| s["id"] == id.as_str() && name.is_none_or(|name| s["name"] == name)) {
+            if let Some(original) = original {
+                known["original"] = original;
+            }
             continue;
         }
         // The prompt names a pasted image only in its caption: the first unnamed part of the same bytes takes that name.
         if let Some(name) = name
             && let Some(at) = unnamed.iter().position(|&index| stored[index]["id"] == id.as_str())
         {
-            stored[unnamed.remove(at)]["name"] = json!(name);
+            let known = &mut stored[unnamed.remove(at)];
+            known["name"] = json!(name);
+            if let Some(original) = original {
+                known["original"] = original;
+            }
             continue;
         }
         let mut entry = json!({
             "id": id, "kind": "image", "name": image.filename,
             "mimeType": image.media_type, "size": image.size_bytes.unwrap_or(0),
         });
-        if let Some(original) = image.original_ref.as_deref() {
-            entry["original"] = json!({ "attachmentRef": bare(original), "mimeType": image.original_media_type });
+        if let Some(original) = original {
+            entry["original"] = original;
         }
         stored.push(entry);
     }
@@ -494,7 +502,7 @@ impl Transcript for RecordTranscript {
     }
 
     fn user_message(&self, input: &TurnInput, originals_missing: u32) -> Value {
-        let content = match &input.prompt {
+        let mut content = match &input.prompt {
             PromptContent::Text(text) => json!(text),
             // The parts are the model content as they are: the same fields on the wire, a stored
             // attachment named by its `attachmentRef` included.
@@ -506,6 +514,9 @@ impl Transcript for RecordTranscript {
             PromptContent::Parts(parts) => Value::Array(parts.iter().map(|part| serde_json::to_value(part).expect("protocol types serialize")).collect()),
         };
         let options = input.options.as_ref();
+        if let Some(pasted) = options.and_then(|options| options.pasted_images.as_ref()) {
+            super::staged_originals::name_originals(&mut content, &json!(pasted), &[]);
+        }
         // Every prompt gets its own `msg_` id. The client's
         // submission id is not one: it is the queue entry's id and the turn's `submissionIds`.
         let message_id = format!("msg_{}", uuid::Uuid::new_v4().simple());

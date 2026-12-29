@@ -53,8 +53,9 @@ const OCR_CAPTURE_TIMEOUT: Duration = Duration::from_millis(4_500 + 20_000 + 500
 pub(super) const STATE_MAX_ELEMENTS: i64 = 80;
 pub(super) const OTHER_MAX_ELEMENTS: i64 = 200;
 pub(super) const MAX_ELEMENTS: i64 = 1_000;
-/// `DEFAULT_SCREENSHOT_MAX_WIDTH` with its bounds, and `DEFAULT_SCREENSHOT_QUALITY` (`shared/common.ts`).
-pub(super) const DEFAULT_MAX_WIDTH: i64 = 1_280;
+/// The width a capture is asked at with its bounds, and its quality. The default is the longest edge the capture hosts give out,
+/// inside the box every model takes as it is: a capture is never made smaller after its frame is bound.
+pub(super) const DEFAULT_MAX_WIDTH: i64 = 1_568;
 pub(super) const MIN_MAX_WIDTH: i64 = 256;
 pub(super) const MAX_MAX_WIDTH: i64 = 3_840;
 pub(super) const DEFAULT_QUALITY: i64 = 55;
@@ -1127,7 +1128,7 @@ mod tests {
         assert_eq!((snapshot["bounded"].clone(), snapshot["deadline_ms"].clone(), snapshot["max_elements"].clone()), (json!(true), json!(2000), json!(80)));
         let captures = lines(&manager, "window_capture");
         let capture = &captures[0];
-        assert_eq!((capture["max_width"].clone(), capture["quality"].clone(), capture["window_id"].clone()), (json!(1280), json!(55), json!("hwnd:0x2")));
+        assert_eq!((capture["max_width"].clone(), capture["quality"].clone(), capture["window_id"].clone()), (json!(1568), json!(55), json!("hwnd:0x2")));
 
         let text = texts(&parts);
         assert_eq!(text[0], "snap");

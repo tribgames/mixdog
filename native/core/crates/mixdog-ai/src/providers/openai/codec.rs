@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::media_input::MediaWire;
 use mixdog_core_api::domain::provider::ErrorResponse;
+use mixdog_core_api::domain::provider::MediaHost;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::WireCodec;
@@ -111,6 +112,9 @@ impl WireCodec for OpenAiCodec {
     }
     fn image_branch(&self, _: &ModelRequest) -> mixdog_image_egress::route::WireBranch {
         mixdog_image_egress::route::WireBranch::OpenAiResponses
+    }
+    fn media_host(&self, _: &ModelRequest) -> MediaHost {
+        MediaHost::OpenAi
     }
     fn media_wire(&self, _: &ModelRequest) -> MediaWire {
         MediaWire::OpenAiResponses

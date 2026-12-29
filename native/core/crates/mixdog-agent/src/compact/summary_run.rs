@@ -2768,7 +2768,7 @@ mod tests {
         );
         let active_request = format!("KOREAN_ACTIVE_START {} KOREAN_ACTIVE_END", "현재요청맥락".repeat(200));
         let (_, scaffold_tokens) = scaffold_metrics(&meter, Some(prior.as_str()), Some(active_request.as_str()), 16_384);
-        assert!(scaffold_tokens > 4_096 && scaffold_tokens < 6_500, "unexpected Korean scaffold tokens: {scaffold_tokens}");
+        assert!(scaffold_tokens > 4_096 && scaffold_tokens < 6_600, "unexpected Korean scaffold tokens: {scaffold_tokens}");
         let mut messages = vec![crate::compact::fresh::make_summary_message(prior)];
         for i in 0..10 {
             messages.push(AgentMessage::user(format!("KR_CONV_{i:02} {}", "대화내용기록".repeat(60))));

@@ -13,6 +13,7 @@ use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ErrorResponse;
+use mixdog_core_api::domain::provider::MediaHost;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::WireCodec;
@@ -242,6 +243,9 @@ impl WireCodec for AnthropicCodec {
     fn image_branch(&self, _: &ModelRequest) -> mixdog_image_egress::route::WireBranch {
         mixdog_image_egress::route::WireBranch::AnthropicMessages
     }
+    fn media_host(&self, _: &ModelRequest) -> MediaHost {
+        if super::body::native_provider(self.floors()) && self.config.official_origin() { MediaHost::Anthropic } else { MediaHost::Unstated }
+    }
 
     /// The request a conversation's first send puts on the wire: its thread create form when it threads.
     fn encode(&self, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
@@ -352,8 +356,8 @@ pub(super) fn beta_names(wire: &WireRequest) -> Vec<String> {
 /// A request built for one attempt.
 pub(super) struct Plain {
     pub wire: WireRequest,
-    /// The body's prefix fingerprint, recorded when the request is sent.
-    pub prefix: super::prefix_trace::Fingerprint,
+    /// The body's prefix fingerprint, recorded when the request is sent; `None` on a route that records none.
+    pub prefix: Option<super::prefix_trace::Fingerprint>,
     /// The body's cache layout, for a request whose transcript a cache owner judges.
     pub manifest: Option<std::sync::Arc<mixdog_core_api::domain::cache_tail::WireManifest>>,
     /// The full unthreaded body until [`Self::write`] puts it on the wire; `None` for a body that is there already.
@@ -385,7 +389,6 @@ pub(super) struct PlainMap {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub map: Map<String, Value>,
-    pub prefix: super::prefix_trace::Fingerprint,
     pub known_tools: HashSet<String>,
     pub speed: &'static str,
     pub summarizes_thinking: bool,
@@ -470,7 +473,6 @@ impl AnthropicCodec {
             url: self.config.messages_url(),
             headers: self.request_headers(self.beta_for(built.betas)),
             map: built.map,
-            prefix: built.prefix,
             known_tools: built.known_tools,
             speed: built.speed,
             summarizes_thinking: built.summarizes_thinking,
@@ -490,7 +492,7 @@ impl AnthropicCodec {
                 headers: self.request_headers(self.beta_for(built.betas)),
                 body: built.bytes,
             },
-            prefix: built.prefix,
+            prefix: None,
             manifest: None,
             body: None,
             known_tools: built.known_tools,

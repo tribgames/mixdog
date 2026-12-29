@@ -396,6 +396,7 @@ pub fn validate_held(bytes: &[u8], held: u64, admission: &Admission, cancel: &Ca
     let decoded = decode_to_fit(bytes, DECODE_PIXEL_LIMIT, budget, fit).map_err(from_decode)?;
     let direct = matches!(format, Format::Png | Format::Jpeg | Format::Webp);
     let (edge, base64) = mixdog_image_egress::policy::tightest_limits();
+    let edge = if crate::full::is_full(bytes) { mixdog_image_egress::policy::MESSAGES_EDGE } else { edge };
     let oversize = decoded.width.max(decoded.height) > edge || mixdog_image_egress::policy::base64_len(bytes.len() as u64) > base64;
     let (width, height) = (decoded.width, decoded.height);
     let rendition = if direct && !oversize { None } else { Some(fit_rendition(decoded, format)?) };

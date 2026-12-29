@@ -1711,6 +1711,7 @@ async fn admitted(env: &CallEnv, background: &ToolBackground, launch: Launch<'_>
         owns_worker_session: false,
         promoted: false,
         has_survivors: false,
+        awaited: false,
         host_pid: std::process::id(),
         runtime_id: provenance.runtime_id().to_owned(),
         state: mixdog_core_api::work_provenance::WorkState::Running,

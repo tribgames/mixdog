@@ -66,6 +66,7 @@ pub(crate) use decoder::AnthropicDecoder;
 pub use effort_updates::measured as takes_effort_updates;
 pub use models::AnthropicModel;
 pub use models::Tier;
+pub use models::versioned_context;
 pub use oauth::AnthropicLogin;
 pub use oauth::OAuthSession;
 pub use oauth::StoredOAuth;

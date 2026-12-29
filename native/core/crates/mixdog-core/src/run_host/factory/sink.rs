@@ -18,6 +18,9 @@ pub(super) struct Observed {
     pub(super) undrafted_thoughts: Vec<mixdog_core_session::session::turn_draft::DraftThought>,
     /// `markToolPhaseStarted`; a new send (`markProviderSendStarted`) puts it back.
     pub(super) tools: bool,
+    /// A send is being prepared (`TranscriptSink::send_prepared`): the draft is out of the tool phase already, for a crash with
+    /// the request on the wire; `tools` is until the send is told, for a stop before it.
+    pub(super) leaving: bool,
     /// The calls that started as the response streamed, then all the finished response lists.
     pub(super) calls: Vec<mixdog_core_api::domain::provider::ToolCall>,
     /// Results that settled but were not committed in call order (`__earlyNotify`).
@@ -57,6 +60,7 @@ impl Observed {
     pub(super) fn calls_listed(&mut self, listed: &[mixdog_core_api::domain::provider::ToolCall]) {
         self.started = true;
         self.tools = true;
+        self.leaving = false;
         let is_listed = |held: &mixdog_core_api::domain::provider::ToolCall| listed.iter().any(|call| call.id == held.id);
         self.drafted_calls = self.calls[..self.drafted_calls].iter().filter(|held| is_listed(held)).count();
         self.calls.retain(is_listed);
@@ -98,9 +102,10 @@ impl Observed {
         if !self.undrafted_results.is_empty() {
             body.insert("results".into(), Value::Array(std::mem::take(&mut self.undrafted_results)));
         }
-        if self.tools != self.drafted_tools {
-            body.insert("tools".into(), json!(self.tools));
-            self.drafted_tools = self.tools;
+        let tools = self.tools && !self.leaving;
+        if tools != self.drafted_tools {
+            body.insert("tools".into(), json!(tools));
+            self.drafted_tools = tools;
         }
         (!body.is_empty()).then_some(Value::Object(body))
     }
@@ -630,17 +635,17 @@ impl crate::run_host::steer::SteerCommitter for PortSink {
     async fn commit_steers(
         &self,
         permit: mixdog_core_session::session::run::NativeSteerPermit,
+        mut sent: Vec<Value>,
         messages: Vec<AgentMessage>,
     ) -> Result<Option<Ticket>, mixdog_agent::env::SteerCommitError> {
         use mixdog_agent::env::SteerCommitError;
         if self.port.is_cancelled() {
             return Err(SteerCommitError::Aborted);
         }
-        let sent = Value::Array(permit.inputs().iter().filter_map(|input| input.content.as_array()).flatten().cloned().collect());
         let mut prepared = Vec::with_capacity(messages.len());
         for message in messages {
             let mut row = row_of(&message);
-            mixdog_agent::message_row::keep_file_fields(&mut row, &sent);
+            mixdog_agent::message_row::keep_file_fields(&mut row, &mut sent);
             let (mut row, visible, prompt) = tokio::select! {
                 biased;
                 () = self.port.cancelled() => return Err(SteerCommitError::Aborted),
@@ -831,7 +836,12 @@ impl TranscriptSink for PortSink {
         let _ = accepted.wait_for(|a| *a >= ticket.0).await;
     }
 
-    /// The jobs queued so far, the draft the observer queued for the send's mark among them, have run: each ends once its
+    fn send_prepared(&self) {
+        lock(&self.jobs.observed).leaving = true;
+        self.write_draft();
+    }
+
+    /// The jobs queued so far, the draft queued for the send's mark among them, have run: each ends once its
     /// write is durable or has failed (`RunPort::draft`, `commit_item`).
     async fn drafted(&self) {
         let queued = self.jobs.seq.load(Ordering::SeqCst);

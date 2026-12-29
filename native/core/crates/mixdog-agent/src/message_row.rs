@@ -168,6 +168,17 @@ fn pixels(row: &Value, key: &str) -> Option<u32> {
 /// The text the model gets in the place of an attached file's content (`mixdog-core-host-media` `attachment_placement`).
 const REFERENCE: &str = "reference";
 
+/// The stored picture the model is sent in the place of an attached one: that one as large as its model reads it. The part keeps
+/// the attached picture beside it, which is what the transcript shows, a composer gets back and the picked file is known by.
+pub const MODEL_REF: &str = "modelRef";
+pub const MODEL_MIME: &str = "modelMimeType";
+/// The caption the composer gave a picture whose line in the message states the size of the model's own copy.
+pub const COMPOSER_CAPTION: &str = "metadataText";
+/// The media type of the picture `originalRef` names, which a smaller copy need not share.
+pub const ORIGINAL_MIME: &str = "originalMediaType";
+/// What of an attached file its typed part does not hold.
+const FILE_FIELDS: [&str; 7] = ["sourcePath", "sizeBytes", "originalRef", ORIGINAL_MIME, MODEL_REF, MODEL_MIME, COMPOSER_CAPTION];
+
 fn part_of(part: &Value) -> Result<ContentPart, String> {
     let text = |key: &str| str_of(part, key).map(str::to_owned);
     let kind = str_of(part, "type").unwrap_or_default();
@@ -199,6 +210,10 @@ fn part_of(part: &Value) -> Result<ContentPart, String> {
                 (None, None, Some(url), "image") => Ok(ContentPart::Image(ImageSource::Url(url))),
                 (Some(data), _, _, _) => Ok(ContentPart::File { source: BinarySource::Base64(data), mime_type, filename: text("filename"), text: None }),
                 (None, Some(reference), _, _) => {
+                    let (reference, mime_type) = match text(MODEL_REF) {
+                        Some(own) => (own, text(MODEL_MIME).unwrap_or(mime_type)),
+                        None => (reference, mime_type),
+                    };
                     Ok(ContentPart::File { source: BinarySource::AttachmentRef(reference), mime_type, filename: text("filename"), text: None })
                 }
                 _ => Err(format!("a {kind} part with no data, attachmentRef or url")),
@@ -300,19 +315,43 @@ pub fn part_row(part: &ContentPart) -> Value {
     }
 }
 
-/// `row` with what the typed parts of its content do not hold of a stored attachment, where it was picked and its size, as
-/// the parts it was made of (`sent`) carry them: a message put together from its content alone keeps them.
-pub fn keep_file_fields(row: &mut Value, sent: &Value) {
+/// `row` with what the typed parts of its content do not hold of a stored attachment ([`FILE_FIELDS`]), as the parts it was made
+/// of (`sent`) carry them: a message put together from its content alone keeps them. Each of `sent` is taken once, so the
+/// messages of one batch each get their own parts, in the order they were sent.
+pub fn keep_file_fields(row: &mut Value, sent: &mut Vec<Value>) {
     let Some(parts) = row.get_mut("content").and_then(Value::as_array_mut) else { return };
-    let mut sent: Vec<&Value> = sent.as_array().into_iter().flatten().filter(|part| str_of(part, "attachmentRef").is_some()).collect();
     for part in parts.iter_mut().filter(|part| str_of(part, "attachmentRef").is_some()) {
-        let same = |key: &str, other: &Value| str_of(part, key) == str_of(other, key);
-        let Some(at) = sent.iter().position(|other| same("attachmentRef", other) && same("filename", other)) else { continue };
+        let same = |key: &str, of: &str, other: &Value| str_of(part, key) == str_of(other, of);
+        let holds = |other: &Value| same("attachmentRef", "attachmentRef", other) || same("attachmentRef", MODEL_REF, other);
+        let Some(at) = sent.iter().position(|other| holds(other) && same("filename", "filename", other)) else { continue };
         let from = sent.remove(at);
-        for key in ["sourcePath", "sizeBytes"] {
+        if from.get(MODEL_REF).is_some() {
+            part["attachmentRef"] = from["attachmentRef"].clone();
+            part["mimeType"] = from["mimeType"].clone();
+        }
+        for key in FILE_FIELDS {
             if let (None, Some(value)) = (part.get(key), from.get(key)) {
                 part[key] = value.clone();
             }
+        }
+    }
+}
+
+/// Names on the records of a message's files (`meta.transcript.attachments`) the copy each picture of its `content` is sent as
+/// and the original it was made of: once the picture is taken out, or its part written anew, they alone lead back to the file.
+/// Of parts with the same bytes a record's own is the one of its name.
+pub fn record_pictures(records: Option<&mut Value>, content: &Value) {
+    for record in records.and_then(Value::as_array_mut).into_iter().flatten() {
+        let holds = |part: &&Value| str_of(part, "attachmentRef").is_some_and(|attached| str_of(record, "attachmentRef") == Some(attached));
+        let parts = || content.as_array().into_iter().flatten().filter(holds);
+        let Some(part) = parts().find(|part| str_of(part, "filename") == str_of(record, "name")).or_else(|| parts().next()) else { continue };
+        if let Some(copy) = part.get(MODEL_REF) {
+            record[MODEL_REF] = copy.clone();
+        } else if let Some(record) = record.as_object_mut() {
+            record.shift_remove(MODEL_REF);
+        }
+        if let (None, Some(original)) = (record.get("original"), part.get("originalRef")) {
+            record["original"] = json!({ "attachmentRef": original, "mimeType": part.get(ORIGINAL_MIME) });
         }
     }
 }
@@ -913,11 +952,34 @@ mod tests {
     fn a_row_made_from_its_content_keeps_where_each_file_was_picked() {
         let file = |name: &str, path: &str| json!({ "type": "file", "attachmentRef": "a".repeat(64), "mimeType": "application/pdf", "filename": name, "sourcePath": path, "sizeBytes": 9 });
         let sent = json!([{ "type": "text", "text": "see" }, file("a.pdf", "/p/a.pdf"), file("b.pdf", "/p/b.pdf")]);
-        let mut row = row_of(&AgentMessage::user_content(content_from_value(&sent).expect("parts")));
+        let row = row_of(&AgentMessage::user_content(content_from_value(&sent).expect("parts")));
         assert_eq!(row["content"][1].get("sourcePath"), None);
-        keep_file_fields(&mut row, &sent);
-        assert_eq!((&row["content"][1]["sourcePath"], &row["content"][2]["sourcePath"]), (&json!("/p/a.pdf"), &json!("/p/b.pdf")));
-        assert_eq!(row["content"][2]["sizeBytes"], json!(9));
+        // The next message of the batch holds the same files under the same names, picked elsewhere.
+        let next = json!([file("a.pdf", "/q/a.pdf")]);
+        let mut pool = [sent.as_array().unwrap().clone(), next.as_array().unwrap().clone()].concat();
+        let mut rows = [row, row_of(&AgentMessage::user_content(content_from_value(&next).expect("parts")))];
+        for row in &mut rows {
+            keep_file_fields(row, &mut pool);
+        }
+        assert_eq!((&rows[0]["content"][1]["sourcePath"], &rows[0]["content"][2]["sourcePath"]), (&json!("/p/a.pdf"), &json!("/p/b.pdf")));
+        assert_eq!((&rows[0]["content"][2]["sizeBytes"], &rows[1]["content"][0]["sourcePath"]), (&json!(9), &json!("/q/a.pdf")));
+    }
+
+    /// The model is sent its own copy of a picture; the row, also one made from the typed parts, keeps the attached one beside it.
+    #[test]
+    fn a_picture_with_a_copy_of_the_models_own_is_that_copy_to_the_model_and_the_attached_one_in_the_row() {
+        let sent = json!([{
+            "type": "image", "attachmentRef": "a".repeat(64), "mimeType": "image/png", "filename": "shot.png", "sizeBytes": 9,
+            "sourcePath": "/p/shot.png", "originalRef": "b".repeat(64), "originalMediaType": "image/png", "modelRef": "c".repeat(64), "modelMimeType": "image/jpeg",
+        }]);
+        let message = AgentMessage::user_content(content_from_value(&sent).expect("parts"));
+        let Content::Parts(parts) = &message.message.content else { panic!("parts") };
+        assert!(
+            matches!(&parts[0], ContentPart::File { source: BinarySource::AttachmentRef(r), mime_type, .. } if *r == "c".repeat(64) && mime_type == "image/jpeg")
+        );
+        let mut row = row_of(&message);
+        keep_file_fields(&mut row, &mut sent.as_array().unwrap().clone());
+        assert_eq!(row["content"], sent);
     }
 
     /// A reference part keeps its object as Node stores it, through the row and into the wire

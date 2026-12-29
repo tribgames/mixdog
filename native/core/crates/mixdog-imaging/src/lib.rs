@@ -20,6 +20,7 @@ pub mod decode;
 pub mod encode;
 pub mod error;
 pub mod format_table;
+pub mod full;
 mod heif;
 pub mod jpeg_enc;
 pub mod os_heic;
@@ -129,7 +130,11 @@ fn render_rendition<'a>(bytes: &[u8], decoded: &'a Decoded, profile: Profile) ->
     let needs_resize = target.width != decoded.width || target.height != decoded.height;
     // A provider takes PNG, JPEG, GIF or WebP: an image in any other format (markup, TIFF, AVIF) is never handed on
     // as it is but as the PNG of its pixels, and the media type names what is written.
-    let carried = decoded.format.carried_as();
+    // One prepared to be marked is a PNG or a JPEG: no other format takes the mark.
+    let carried = match decoded.format.carried_as() {
+        Format::Webp | Format::Gif if profile.is_full() => Format::Png,
+        carried => carried,
+    };
     if needs_resize || carried != decoded.format || bytes.len() as u64 > IMAGE_TARGET_RAW_SIZE {
         let resized = fit_inside_view(&decoded.raster, target.width, target.height, !target.allow_enlargement);
         let data = encode_in_format(&resized, carried)?;
@@ -180,8 +185,10 @@ fn fit_to_token_budget(decoded: &Decoded, fitted: Option<std::borrow::Cow<'_, Ra
 fn resize_uncached(bytes: &[u8], options: ResizeOptions) -> Result<Resized, ImagingError> {
     let decoded = decode(bytes, DECODE_PIXEL_LIMIT)?.upright();
     let (mut rendition, fitted) = render_rendition(bytes, &decoded, options.profile)?;
-    if est_tokens_of_bytes(rendition.data.len()) > options.max_tokens {
-        fit_to_token_budget(&decoded, fitted, &mut rendition, options.max_tokens);
+    let unmarked = options.profile.is_full() && !full::is_full(bytes);
+    let max_tokens = options.max_tokens.saturating_sub(if unmarked { full::MARK_TOKENS } else { 0 });
+    if est_tokens_of_bytes(rendition.data.len()) > max_tokens {
+        fit_to_token_budget(&decoded, fitted, &mut rendition, max_tokens);
     }
     Ok(Resized {
         mime: rendition.media_type,

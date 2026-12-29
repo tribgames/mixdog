@@ -18,7 +18,7 @@ async fn a_small_image_is_kept_whatever_the_decoder_says_of_it_and_never_replace
     let outcome = |data: &str, mime: &str| {
         let compactor = &compactor;
         let (data, mime) = (data.to_owned(), mime.to_owned());
-        async move { compactor.compact(&data, &mime).await }
+        async move { compactor.compact(&data, &mime, None).await }
     };
     assert!(matches!(outcome(&ok, "image/png").await, ImageOutcome::Keep));
     assert!(matches!(outcome(&ok, "image/png; charset=binary").await, ImageOutcome::Keep), "parameters are not part of the type");
@@ -28,5 +28,5 @@ async fn a_small_image_is_kept_whatever_the_decoder_says_of_it_and_never_replace
     assert!(matches!(outcome(&ok, "IMAGE/SVG+XML").await, ImageOutcome::Keep));
     assert!(matches!(outcome("", "image/png").await, ImageOutcome::Keep), "nothing to judge");
     let down = ToolImageCompactor::new(Arc::new(Decodes { good, machine_down: true }));
-    assert!(matches!(down.compact(&broken, "image/png").await, ImageOutcome::Keep), "a machine failure says nothing of the image: it stays for a retry");
+    assert!(matches!(down.compact(&broken, "image/png", None).await, ImageOutcome::Keep), "a machine failure says nothing of the image: it stays for a retry");
 }

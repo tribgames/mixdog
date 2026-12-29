@@ -791,6 +791,7 @@ impl SessionActor {
             };
             return Ok(Some(super::super::quota_lane::RetryTurn {
                 input: TurnInput { prompt, options: Some(options) },
+                stored: retained.content,
                 continuation: retained.continuation,
                 provenance,
                 prior: Some(prior),
@@ -805,6 +806,7 @@ impl SessionActor {
             let options = mixdog_protocol::thread::SubmitOptions { display_text, retry_failed_turn: Some(true), ..Default::default() };
             super::super::quota_lane::RetryTurn {
                 input: TurnInput { prompt: PromptContent::Text(prompt), options: Some(options) },
+                stored: Value::Null,
                 continuation,
                 provenance,
                 prior: None,
@@ -823,6 +825,8 @@ impl SessionActor {
             return;
         }
         let mut body = self.deps.transcript.user_message(&retry.input, 0);
+        mixdog_agent::message_row::keep_file_fields(&mut body, &mut retry.stored.as_array().cloned().unwrap_or_default());
+        mixdog_agent::message_row::record_pictures(body.pointer_mut("/meta/transcript/attachments"), &retry.stored);
         if retry.continuation {
             body["meta"]["synthetic"] = Value::Bool(true);
             body["meta"]["transcript"]["retryContinuation"] = Value::Bool(true);

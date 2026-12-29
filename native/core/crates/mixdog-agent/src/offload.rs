@@ -11,6 +11,7 @@ use mixdog_core_api::domain::provider::BinarySource;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::ImageSource;
+use mixdog_imaging::Profile;
 
 use crate::result_kind::ResultKind;
 use crate::result_kind::classify_result_kind;
@@ -72,13 +73,14 @@ pub enum ImageOutcome {
 
 #[async_trait]
 pub trait ImageCompactor: Send + Sync {
-    async fn compact(&self, data: &str, mime: &str) -> ImageOutcome;
+    /// `largest`: the size a capture's model reads a picture at; `None` for a picture that is no capture.
+    async fn compact(&self, data: &str, mime: &str, largest: Option<Profile>) -> ImageOutcome;
 
-    /// An image a tool left in the blob store (`reference`: its sha256 digest), imported for its verdict: the attachment
-    /// reference and the picture type; `None` leaves the part as it is.
-    async fn import_blob(&self, reference: &str) -> Option<(String, String)> {
-        let _ = reference;
-        None
+    /// An image a tool left in the blob store (`reference`: its sha256 digest), imported for its verdict, or
+    /// for a capture sized as [`Self::compact`] does: its maker leaves it as it was drawn.
+    async fn import_blob(&self, reference: &str, largest: Option<Profile>) -> ImageOutcome {
+        let _ = (reference, largest);
+        ImageOutcome::Keep
     }
 }
 
@@ -92,6 +94,12 @@ pub trait ImageIntake: Send + Sync {
     /// The same for a picture already in the blob store: its reference and the picture type (`image/*` for a refused one,
     /// whose type was never established).
     async fn store_blob(&self, reference: &str, name: &str) -> Option<(String, String)>;
+
+    /// The bytes of a picture in the blob store.
+    async fn read_blob(&self, reference: &str) -> Option<Vec<u8>> {
+        let _ = reference;
+        None
+    }
 }
 
 /// Read-like tools bound themselves; shell and task already cap and name their full log on disk.
@@ -224,31 +232,29 @@ pub struct BatchEntry {
 /// the transcript; stored history is never revisited.
 pub async fn compact_images(compactor: &dyn ImageCompactor, content: &Content) -> Content {
     let Content::Parts(parts) = content else { return content.clone() };
-    compact_parts(compactor, parts.iter().map(std::borrow::Cow::Borrowed)).await
+    compact_parts(compactor, parts.iter().map(std::borrow::Cow::Borrowed), None).await
 }
 
-pub(crate) async fn compact_owned_images(compactor: &dyn ImageCompactor, content: Content) -> Content {
+pub(crate) async fn compact_owned_images(compactor: &dyn ImageCompactor, content: Content, largest: Option<Profile>) -> Content {
     let Content::Parts(parts) = content else {
         return content;
     };
-    compact_parts(compactor, parts.into_iter().map(std::borrow::Cow::Owned)).await
+    compact_parts(compactor, parts.into_iter().map(std::borrow::Cow::Owned), largest).await
 }
 
-async fn compact_parts<'a>(compactor: &dyn ImageCompactor, parts: impl ExactSizeIterator<Item = std::borrow::Cow<'a, ContentPart>>) -> Content {
+async fn compact_parts<'a>(
+    compactor: &dyn ImageCompactor,
+    parts: impl ExactSizeIterator<Item = std::borrow::Cow<'a, ContentPart>>,
+    largest: Option<Profile>,
+) -> Content {
     let mut out = Vec::with_capacity(parts.len());
     for part in parts {
-        if let ContentPart::Image(ImageSource::FileId(id)) = part.as_ref()
-            && let Some(digest) = id.strip_prefix("sha256:")
-            && let Some((reference, mime_type)) = compactor.import_blob(digest).await
-        {
-            out.push(ContentPart::File { source: BinarySource::AttachmentRef(reference), mime_type, filename: None, text: None });
-            continue;
-        }
-        let ContentPart::Image(ImageSource::Base64 { data, mime_type, .. }) = part.as_ref() else {
-            out.push(part.into_owned());
-            continue;
+        let outcome = match part.as_ref() {
+            ContentPart::Image(ImageSource::FileId(id)) if id.starts_with("sha256:") => compactor.import_blob(&id["sha256:".len()..], largest).await,
+            ContentPart::Image(ImageSource::Base64 { data, mime_type, .. }) => compactor.compact(data, mime_type, largest).await,
+            _ => ImageOutcome::Keep,
         };
-        match compactor.compact(data, mime_type).await {
+        match outcome {
             ImageOutcome::Keep => out.push(part.into_owned()),
             ImageOutcome::Stored { reference, mime, note } => {
                 if let Some(note) = note {

@@ -32,6 +32,7 @@ use super::messages::pending_task_notification_indexes;
 use super::messages::split_protected_context_indexed;
 use super::sizes::{CompactSizes, in_window};
 use super::skills::{CurrentSkills, SkillState, is_restored_load};
+use super::triggers::RequestMediaLimit;
 use crate::message::AgentMessage;
 use crate::message::CompactStub;
 use crate::message::Source;
@@ -306,6 +307,11 @@ pub trait AttachmentSeam: Send + Sync {
     async fn preflight(&self, messages: &[AgentMessage], context_window: u64, native_pdf: bool) -> Option<Preflight> {
         let _ = (messages, context_window, native_pdf);
         None
+    }
+    /// What the session's route takes of media in one request, for a model with `context_window` tokens.
+    fn media_limit(&self, context_window: u64) -> RequestMediaLimit {
+        let _ = context_window;
+        RequestMediaLimit::default()
     }
     /// `attachmentTextForPart` for the summarizer: a stored text attachment's text, `Gone` for a
     /// blob that is permanently unreadable, `None` when the part is not one; `Err` is a transient

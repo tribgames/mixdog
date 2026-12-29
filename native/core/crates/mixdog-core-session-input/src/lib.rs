@@ -28,6 +28,13 @@ impl From<String> for IntakeRefusal {
 pub trait PromptIntake: Send + Sync {
     async fn admit(&self, thread: &mixdog_core_api::ids::ThreadId, provider: &str, model: &str, params: &serde_json::Value) -> Result<(), IntakeRefusal>;
 
+    /// The attached pictures of a message's `content` as large as the route's model reads them, where that is known: each a copy
+    /// made from the original the composer handed over, whichever device its own smaller one comes from, and named beside it.
+    /// Asked once a turn, before the message is first sent.
+    async fn size_pictures(&self, thread: &mixdog_core_api::ids::ThreadId, provider: &str, model: &str, content: &mut serde_json::Value) {
+        let _ = (thread, provider, model, content);
+    }
+
     /// The stored prompt with each attached file as the model gets it: its content, or the path to read it from.
     async fn place(&self, thread: &mixdog_core_api::ids::ThreadId, prompt: serde_json::Value) -> serde_json::Value {
         let _ = thread;

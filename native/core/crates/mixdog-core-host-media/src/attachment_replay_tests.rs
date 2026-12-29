@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_agent::compact::estimate::{MediaMeter, PartMeter};
 use mixdog_agent::compact::fresh::AttachmentSeam;
-use mixdog_agent::compact::triggers::{ToolMediaMeter, should_compact_for_request_media};
+use mixdog_agent::compact::triggers::{RequestMediaLimit, ToolMediaMeter, should_compact_for_request_media};
 use mixdog_agent::message::{AgentMessage, ToolKind};
 use mixdog_ai::providers::anthropic::{AnthropicCodec, AnthropicConfig, Flavor};
 use mixdog_ai::providers::google::request::{Dialect, build_request};
@@ -154,7 +154,7 @@ async fn replay(provider: &str, window: u64, turns: usize, captures: usize, capt
             if let Some(preflight) = seam.preflight(&transcript, window, true).await {
                 transcript = preflight.messages;
             }
-            out.over_limit += usize::from(should_compact_for_request_media(&transcript, true, &*meter));
+            out.over_limit += usize::from(should_compact_for_request_media(&transcript, true, &*meter, &seam, RequestMediaLimit::default()));
             let request = ModelRequest {
                 model: "claude-opus-5-6".into(),
                 messages: transcript.iter().map(|m| m.message.clone()).collect(),

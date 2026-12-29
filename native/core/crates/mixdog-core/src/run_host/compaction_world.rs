@@ -24,7 +24,7 @@ use super::attachment_reference::{AttachmentFiles, ReferencedMedia};
 use super::compaction_redactor::SensitiveRedactor;
 use super::compactors::{CompactionFacts, CompactionWorld};
 use super::media::{AttachmentFacts, MediaLowering};
-use super::media_route::{MediaRoute, RefusedSizes, RouteImages};
+use super::media_route::{MediaRoute, MediaRules, RouteImages};
 use super::recipient_media::RouteMedia;
 use super::run_seams::CacheLapse;
 use super::side_question_store::{NoSavedRequest, SideQuestionStore};
@@ -81,6 +81,14 @@ impl RouteImages for RegisteredRouteTraits {
     async fn takes_images(&self, provider: &str, model: &str) -> bool {
         let Some(adapter) = self.facts.registered(&provider.to_lowercase()) else { return true };
         mixdog_image_egress::route::resolve(&adapter.image_route(&naming(model)).await).policy().vision
+    }
+
+    async fn media_rules(&self, provider: &str, model: &str) -> MediaRules {
+        use mixdog_image_egress::route::WireBranch::{AnthropicMessages, VertexClaude};
+        let Some(adapter) = self.facts.registered(&provider.to_lowercase()) else { return MediaRules::default() };
+        let request = naming(model);
+        let branch = adapter.image_route(&request).await.branch;
+        MediaRules { counts_pdf_pages: matches!(branch, AnthropicMessages | VertexClaude), host: adapter.codec().media_host(&request) }
     }
 }
 
@@ -495,10 +503,10 @@ pub(crate) mod tests {
         ContentPart::File { source: BinarySource::AttachmentRef(format!("ca{n:062}")), mime_type: "image/png".into(), filename: None, text: None }
     }
 
-    /// The compactor of a turn hears of a request refused for its size, and the next turn's keeps under it; a move to a
+    /// The compactor of a turn hears of a request refused for its size, and the next turn's knows nothing of it; a move to a
     /// model that reads no image leaves none to count or take out.
     #[tokio::test]
-    async fn a_sessions_compactors_share_what_its_route_refused_and_follow_it_to_another() {
+    async fn a_refused_size_is_answered_once_and_a_compactor_follows_its_session_to_another_route() {
         use mixdog_core_api::domain::provider::Content;
 
         let dir = tempfile::tempdir().unwrap();
@@ -511,10 +519,11 @@ pub(crate) mod tests {
         let messages: Vec<AgentMessage> = (0..41).map(|n| AgentMessage::user_content(Content::Parts(vec![capture(n)]))).collect();
         let turn = of_a_turn().await;
         assert!(turn.preflight_attachments(&messages).await.is_none());
-        assert!(turn.refused_for_size(&messages));
+        assert!(turn.cut_media(&messages, mixdog_agent::compact::triggers::MediaExcess::Count { most: None }));
         assert!(turn.preflight_attachments(&messages).await.is_some());
+        assert!(turn.preflight_attachments(&messages).await.is_none());
         let next = of_a_turn().await;
-        assert!(next.preflight_attachments(&messages).await.is_some());
+        assert!(next.preflight_attachments(&messages).await.is_none() && !next.request_media(&messages));
 
         let sighted = next.estimate_tokens(&messages);
         let moved = next.resized(&SeatedRoute { header: header("groq"), settings: settings() }).expect("the compactor of the new route");
@@ -1075,14 +1084,12 @@ pub(crate) mod tests {
 
 pub struct ProcessCompactionWorld {
     services: CompactionServices,
-    /// What the sessions' routes refused for its size, for as long as the process lives.
-    refused: Arc<RefusedSizes>,
     cache_lapse: Option<CacheLapse>,
 }
 
 impl ProcessCompactionWorld {
     pub fn new(services: CompactionServices) -> Self {
-        Self { services, refused: Arc::default(), cache_lapse: None }
+        Self { services, cache_lapse: None }
     }
 
     /// Tells the turns whose first request writes the conversation anew.
@@ -1195,7 +1202,7 @@ impl CompactionWorld for ProcessCompactionWorld {
         let s = &self.services;
         let provider = route_provider(header);
         let model = header.get("model").and_then(Value::as_str).unwrap_or_default();
-        let route = Arc::new(MediaRoute::new(thread.clone(), provider, model, Arc::new(s.routes.clone())).remembering(self.refused.clone()));
+        let route = Arc::new(MediaRoute::new(provider, model, Arc::new(s.routes.clone())));
         // One store view serves the priced media, the tool-result media and the references.
         let media = Arc::new(
             MediaLowering::new(

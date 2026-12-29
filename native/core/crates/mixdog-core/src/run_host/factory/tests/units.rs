@@ -110,6 +110,17 @@ fn a_draft_taken_while_its_message_commits_is_queued_before_the_row() {
     assert_eq!(order, ["draft reading", "row row"]);
 }
 
+/// A send being prepared leaves the tool phase in the draft alone: a crash recovers it as sent, a stop before it is told does not.
+#[test]
+fn a_send_being_prepared_leaves_the_tool_phase_in_the_draft_only() {
+    let mut observed = Observed { tools: true, drafted_tools: true, leaving: true, ..Observed::default() };
+    assert_eq!(observed.undrafted(), Some(json!({ "tools": false })));
+    assert_eq!(observed.undrafted(), None, "a later draft does not take it back");
+    assert!(observed.tools);
+    observed.calls_listed(&[]);
+    assert_eq!(observed.undrafted(), Some(json!({ "tools": true })), "the next batch is a tool phase again");
+}
+
 /// The process died again after a recovery's rows landed and before its end record: the next recovery keeps the restart
 /// line where it stands and adds no second one.
 #[test]

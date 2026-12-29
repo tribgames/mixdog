@@ -89,7 +89,8 @@ impl Source {
 /// The stored row a message was read from, as stored, with its text held once: a `content` that is a string, of any
 /// length, is the shared text the message's own content is, and the row keeps its place (`null` under the key) so the
 /// row made again ([`Self::to_map`]) is the stored one, key order included.
-#[derive(Clone, PartialEq, Debug)]
+// `Eq`: only then are two `Arc`s of one row equal without reading it, and every request compares the transcript's.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StoredRow {
     row: serde_json::Map<String, mixdog_protocol::JsonValue>,
     text: Option<mixdog_protocol::SharedText>,

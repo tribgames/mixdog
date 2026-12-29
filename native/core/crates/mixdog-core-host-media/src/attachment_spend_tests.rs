@@ -8,18 +8,18 @@ use async_trait::async_trait;
 use mixdog_agent::boundary::model_window_trigger_cap;
 use mixdog_agent::compact::estimate::{IMAGE_TOKEN_ALLOWANCE, MediaMeter, MessageMeter, PartMeter};
 use mixdog_agent::compact::fresh::AttachmentSeam;
-use mixdog_agent::compact::triggers::{ToolMediaMeter, should_compact_for_request_media};
+use mixdog_agent::compact::triggers::{RequestMediaLimit, ToolMediaMeter, should_compact_for_request_media};
 use mixdog_agent::message::{AgentMessage, ToolKind};
-use mixdog_core_api::domain::provider::{Content, ContentPart, ImageSource};
+use mixdog_core_api::domain::provider::{Content, ContentPart, ImageSource, MediaHost};
 use mixdog_protocol::ProviderId;
 
 use super::attachment_reference::{AttachmentFiles, InvalidReference, OriginalFile, ReferencedMedia, StoredFile};
 use super::media::{AttachmentFacts, StoredFacts};
+use super::media_route::{MediaRoute, MediaRules, RouteImages};
 
-const READ: f64 = 0.1;
-/// A cache of five minutes, and one of an hour.
-const WRITE: f64 = 1.25;
-const WRITE_1H: f64 = 2.0;
+/// What a cached token costs to read and to write: a cache of five minutes, and Claude's of an hour.
+const PRICE: (f64, f64) = (0.1, 1.25);
+const PRICE_CLAUDE: (f64, f64) = (0.05, 2.0);
 /// The system prompt and tools ahead of every conversation, and what a compaction's summary is billed for its output.
 const SURFACE: u64 = 15_000;
 const SUMMARY: f64 = 4_000.0 * 5.0;
@@ -41,6 +41,16 @@ impl AttachmentFiles for Store {
 impl AttachmentFacts for Store {
     async fn facts(&self, _: &str) -> Option<StoredFacts> {
         None
+    }
+}
+
+#[async_trait]
+impl RouteImages for Store {
+    async fn takes_images(&self, _: &str, _: &str) -> bool {
+        true
+    }
+    async fn media_rules(&self, _: &str, _: &str) -> MediaRules {
+        MediaRules { host: MediaHost::Anthropic, ..MediaRules::default() }
     }
 }
 
@@ -92,15 +102,16 @@ struct Case {
     captures: u64,
     /// The person is away past the cache's lifetime once in this many turns.
     gap: Option<u64>,
-    write: f64,
+    /// On Claude's own prices, and the rule's threshold for them.
+    claude: bool,
 }
 
-const CASE: Case = Case { window: 200_000, tokens: 20_000, first: 0, turns: 30, captures: 3, gap: None, write: WRITE };
+const CASE: Case = Case { window: 200_000, tokens: 20_000, first: 0, turns: 30, captures: 3, gap: None, claude: false };
 
 struct Spend {
     rule: Rule,
     window: u64,
-    write: f64,
+    claude: bool,
     seam: ReferencedMedia,
     messages: Vec<AgentMessage>,
     /// The messages the provider holds of the last request; `None` when it holds nothing.
@@ -113,12 +124,13 @@ struct Spend {
 }
 
 impl Spend {
-    fn new(rule: Rule, window: u64, write: f64) -> Self {
-        Self { rule, window, write, seam: Self::seam(), messages: Vec::new(), cached: None, cost: 0.0, rebuilds: 0, compactions: 0, for_images: 0 }
+    fn new(rule: Rule, window: u64, claude: bool) -> Self {
+        Self { rule, window, claude, seam: Self::seam(claude), messages: Vec::new(), cached: None, cost: 0.0, rebuilds: 0, compactions: 0, for_images: 0 }
     }
 
-    fn seam() -> ReferencedMedia {
-        ReferencedMedia::new(Arc::new(Store), Arc::new(Store), Arc::new(Prices))
+    fn seam(claude: bool) -> ReferencedMedia {
+        let seam = ReferencedMedia::new(Arc::new(Store), Arc::new(Store), Arc::new(Prices));
+        if claude { seam.with_route(Arc::new(MediaRoute::new("anthropic", "claude", Arc::new(Store))), true) } else { seam }
     }
 
     fn tokens(messages: &[AgentMessage]) -> u64 {
@@ -154,7 +166,8 @@ impl Spend {
             Some(cached) => (SURFACE + Self::tokens(&self.messages[..cached]), Self::tokens(&self.messages[cached..])),
             None => (0, SURFACE + Self::tokens(&self.messages)),
         };
-        self.cost += read as f64 * READ + written as f64 * self.write;
+        let (read_price, write_price) = if self.claude { PRICE_CLAUDE } else { PRICE };
+        self.cost += read as f64 * read_price + written as f64 * write_price;
     }
 
     /// One model request over the conversation so far, compacted first when it is full, and its reply.
@@ -168,7 +181,7 @@ impl Spend {
         self.messages = next;
         let tokens = Self::tokens(&self.messages);
         let full = SURFACE + tokens >= model_window_trigger_cap(self.window);
-        let for_images = should_compact_for_request_media(&self.messages, true, &Prices);
+        let for_images = should_compact_for_request_media(&self.messages, true, &Prices, &self.seam, RequestMediaLimit::default());
         if full || for_images {
             self.charge();
             self.cost += SUMMARY;
@@ -189,7 +202,7 @@ impl Spend {
     /// The person was away until the provider let the cache run out, which the next turn knows.
     fn gap(&mut self) {
         self.cached = None;
-        self.seam = Self::seam().with_lapsed_cache(true);
+        self.seam = Self::seam(self.claude).with_lapsed_cache(true);
     }
 
     fn prompt(&mut self, tokens: u64) {
@@ -202,7 +215,7 @@ impl Spend {
 }
 
 async fn conversation(rule: Rule, case: Case) -> Spend {
-    let mut spend = Spend::new(rule, case.window, case.write);
+    let mut spend = Spend::new(rule, case.window, case.claude);
     let first = case.tokens * case.first / 10;
     spend.prompt(first);
     let each = (case.tokens - first) / (case.turns * (case.captures + 1));
@@ -223,7 +236,7 @@ async fn conversation(rule: Rule, case: Case) -> Spend {
 /// An audited conversation: `images` captures and the text between them come to `behind` tokens where the old rule rewrote
 /// them, and it goes on for `more` captures.
 async fn audited(rule: Rule, window: u64, images: u64, behind: u64, more: u64) -> Spend {
-    let mut spend = Spend::new(rule, window, WRITE);
+    let mut spend = Spend::new(rule, window, false);
     let each = behind / images - IMAGE_TOKEN_ALLOWANCE;
     spend.prompt(100);
     for _ in 0..images + more {
@@ -258,7 +271,7 @@ async fn a_conversation_of_captures_costs_no_more_than_under_the_old_rule() {
         (Case { window: 1_000_000, ..CASE }, -0.2),
         (Case { window: 1_000_000, tokens: 300_000, ..CASE }, 0.01),
         (Case { captures: 1, gap: Some(5), ..CASE }, -0.1),
-        (Case { gap: Some(5), write: WRITE_1H, ..CASE }, -0.2),
+        (Case { gap: Some(5), claude: true, ..CASE }, -0.2),
         (Case { tokens: 300_000, gap: Some(15), ..CASE }, 0.01),
     ];
     for (case, most) in cases {

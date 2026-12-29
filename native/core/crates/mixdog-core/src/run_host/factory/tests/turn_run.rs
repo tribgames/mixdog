@@ -1143,7 +1143,7 @@ async fn earlier_assistant_commit_failure_prevents_steer_commit_and_keeps_queue(
                 let steer_res = {
                     let _refuse = mixdog_rt::testing::refuse_nth_job_on_this_thread(0);
                     let _ = sink.commit(&AgentMessage::assistant("ended reply", vec![])).await.expect("queue assistant");
-                    sink.commit_steers(permit, vec![AgentMessage::user("must stay queued")]).await
+                    sink.commit_steers(permit, Vec::new(), vec![AgentMessage::user("must stay queued")]).await
                 };
                 assert!(matches!(steer_res, Err(SteerCommitError::Commit(CommitError::NotApplied))), "expected NotApplied, got {steer_res:?}");
                 assert!(!lock(&sink.turn).iter().any(|m| m.text() == "must stay queued"), "failed steer must not enter sink.turn");

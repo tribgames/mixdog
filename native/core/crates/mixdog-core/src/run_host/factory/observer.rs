@@ -446,7 +446,11 @@ impl RunObserver for PortObserver {
                 if lock(&self.streaming).updates {
                     self.settle_text();
                 }
-                lock(&self.observed).tools = false;
+                {
+                    let mut observed = lock(&self.observed);
+                    observed.tools = false;
+                    observed.leaving = false;
+                }
                 self.sink.draft(true);
                 let index = self.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 lock(&self.streamed_calls).clear();

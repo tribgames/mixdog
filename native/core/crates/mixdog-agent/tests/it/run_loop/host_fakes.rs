@@ -291,7 +291,7 @@ impl Compactor for Compactor100 {
     fn request_media(&self, _: &[AgentMessage]) -> bool {
         self.request_media
     }
-    fn refused_for_size(&self, _: &[AgentMessage]) -> bool {
+    fn cut_media(&self, _: &[AgentMessage], _: mixdog_agent::compact::triggers::MediaExcess) -> bool {
         self.refused.store(self.shrinks, Ordering::Relaxed);
         self.shrinks
     }

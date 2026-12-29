@@ -1043,6 +1043,13 @@ impl mixdog_ai::registry::accounting::UsagePricing for Pricing {
 
 #[async_trait]
 impl RunParts for Parts {
+    /// Every picture with an original has one copy of its own.
+    async fn size_pictures(&self, _: &ThreadId, _: &str, _: &str, content: &mut Value) {
+        for part in content.as_array_mut().into_iter().flatten().filter(|part| part.get("originalRef").is_some()) {
+            part["modelRef"] = json!("f".repeat(64));
+        }
+    }
+
     async fn reconcile_turn(
         &self,
         _: &ThreadId,

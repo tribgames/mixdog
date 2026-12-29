@@ -143,8 +143,13 @@ fn first_count(row: &Value, keys: &[&str]) -> Option<u64> {
 /// The window of a model no row and no catalog states one for: the long
 /// window from version 5 and for opus / sonnet 4.6 to 4.8, else the default.
 fn default_context(id: &str) -> u64 {
-    let major = VERSION.captures(id).and_then(|c| c.get(1).and_then(|m| m.parse::<f64>().ok())).unwrap_or(0.0);
-    if major >= LONG_CONTEXT_FROM_MAJOR || LONG_CONTEXT_FOUR.is_match(id) { LONG_CONTEXT } else { DEFAULT_CONTEXT }
+    versioned_context(id).unwrap_or(DEFAULT_CONTEXT)
+}
+
+/// [`default_context`] of an id that names its version; `None` for one that names none.
+pub fn versioned_context(id: &str) -> Option<u64> {
+    let major = VERSION.captures(id).and_then(|c| c.get(1).and_then(|m| m.parse::<f64>().ok()))?;
+    Some(if major >= LONG_CONTEXT_FROM_MAJOR || LONG_CONTEXT_FOUR.is_match(id) { LONG_CONTEXT } else { DEFAULT_CONTEXT })
 }
 
 fn capitalized(family: &str) -> String {

@@ -110,6 +110,19 @@ async fn a_file_that_already_carries_its_types_extension_keeps_its_name() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_copy_somebody_worked_in_is_named_again_as_it_is() {
+    let w = world();
+    let reference = w.plant(b"as it was attached").await;
+    let copy = w.copy_path(&reference, "notes.md");
+    for name in ["notes.md", ""] {
+        w.files.named_file(&reference, "notes.md", "text/markdown", None).await.expect("a copy");
+        std::fs::write(&copy, b"edited").unwrap();
+        assert_eq!(w.files.named_file(&reference, name, "text/markdown", None).await.as_deref(), Ok(&*copy.to_string_lossy()));
+        assert_eq!(std::fs::read(&copy).unwrap(), b"edited");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_pasted_text_is_not_listed_as_a_file_and_nothing_attached_is_no_note() {
     let w = world();
     let pasted = w.plant(b"pasted words").await;

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
@@ -6,8 +7,9 @@ use mixdog_core_api::domain::provider::SendIdentity;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
-use sha2::Digest;
-use sha2::Sha256;
+
+use crate::sha_feed::ShaFeed;
+use crate::sha_feed::hex;
 
 const HASH_CHARS: usize = 12;
 const MAX_SESSIONS: usize = 256;
@@ -22,19 +24,26 @@ pub struct Fingerprint {
     markers: Vec<String>,
     message_marks: Option<Vec<(u64, String)>>,
     chain: Option<Vec<String>>,
+    /// Read back from the session record, where they stand for the chain: its hashes at a few places.
+    links: Vec<(u64, String)>,
     /// A hash of each top-level body field outside the prompt itself (`model`, `thinking`, `output_config`, `speed`, …).
     settings: Option<Vec<(String, String)>>,
 }
 
 struct Entry {
-    previous: Option<Fingerprint>,
-    current: Fingerprint,
+    previous: Option<Arc<Fingerprint>>,
+    current: Arc<Fingerprint>,
     /// The fingerprint each send awaiting its answer went out with (its last attempt's), the oldest first. A fork of the
     /// session's request records under the same session with a send of its own, so a send settles with its own print.
-    sent: Vec<(SendIdentity, Fingerprint)>,
+    sent: Vec<(SendIdentity, Arc<Fingerprint>)>,
     /// The request the session last settled with reported cache counters, for the next one's miss check.
-    settled: Option<(Fingerprint, Settled)>,
+    settled: Option<(Arc<Fingerprint>, Settled)>,
+    /// What the session's last misses were, as [`settle`] told them: kept on its record, which outlives the log.
+    losses: Vec<Value>,
 }
+
+/// The misses a session record keeps.
+const LOSSES_KEPT: usize = 8;
 
 /// Sends of one session kept awaiting their answer: the loop's own plus the forks running beside it.
 const SENDS_IN_FLIGHT: usize = 8;
@@ -43,70 +52,65 @@ const SENDS_IN_FLIGHT: usize = 8;
 struct Settled {
     at_ms: i64,
     prefix: u64,
+    /// A hash: the record names no account.
     account: Option<String>,
     wire: String,
+    /// Read back from the session record: the core was started again since.
+    restored: bool,
+}
+
+impl Settled {
+    fn persistable(&self) -> Value {
+        json!({ "at": self.at_ms, "prefix": self.prefix, "account": self.account, "wire": self.wire })
+    }
+
+    fn from_persisted(value: &Value) -> Option<Self> {
+        Some(Self {
+            at_ms: value.get("at")?.as_i64()?,
+            prefix: value.get("prefix")?.as_u64()?,
+            account: value.get("account").and_then(Value::as_str).map(str::to_owned),
+            wire: value.get("wire")?.as_str()?.to_owned(),
+            restored: true,
+        })
+    }
 }
 
 /// Sessions in insertion order, the oldest first (`bySession`, a `Map` whose first key is evicted).
 static BY_SESSION: Mutex<Vec<(String, Entry)>> = Mutex::new(Vec::new());
 
-fn finish_hash(hasher: Sha256) -> String {
-    let digest = hasher.finalize();
-    let mut hex = format!("{digest:x}");
+fn finish_hash(hasher: &mut ShaFeed) -> String {
+    let mut hex = hex(&hasher.finish());
     hex.truncate(HASH_CHARS);
     hex
 }
 
-fn hash_json_str(hasher: &mut Sha256, text: &str) {
-    hasher.update(b"\"");
-    let bytes = text.as_bytes();
-    let mut start = 0;
-    for (i, &b) in bytes.iter().enumerate() {
-        let esc: &[u8] = match b {
-            b'"' => br#"\""#,
-            b'\\' => br#"\\"#,
-            0x08 => br#"\b"#,
-            0x0c => br#"\f"#,
-            b'\n' => br#"\n"#,
-            b'\r' => br#"\r"#,
-            b'\t' => br#"\t"#,
-            0x00..=0x1f => {
-                if start < i {
-                    hasher.update(&bytes[start..i]);
-                }
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                hasher.update([b'\\', b'u', b'0', b'0', HEX[(b >> 4) as usize], HEX[(b & 0x0f) as usize]]);
-                start = i + 1;
-                continue;
-            }
-            _ => continue,
-        };
-        if start < i {
-            hasher.update(&bytes[start..i]);
-        }
-        hasher.update(esc);
-        start = i + 1;
+/// `Object.entries(map)`: in the order a JavaScript object enumerates its keys.
+fn for_each_entry<'a>(map: &'a Map<String, Value>, mut each: impl FnMut(&'a String, &'a Value)) {
+    // Only a key that is an array index moves.
+    if map.keys().any(|key| key.as_bytes().first().is_some_and(u8::is_ascii_digit)) {
+        mixdog_js::js_object_keys(map).into_iter().for_each(|key| each(key, &map[key]));
+    } else {
+        map.iter().for_each(|(key, value)| each(key, value));
     }
-    if start < bytes.len() {
-        hasher.update(&bytes[start..]);
-    }
-    hasher.update(b"\"");
 }
 
 /// Stream `mixdog_js::json_stringify(value)` directly into `hasher` without cloning `value` or allocating a JSON string.
-fn hash_json_value(hasher: &mut Sha256, value: &Value) {
+/// `serde_json` escapes a string as `JSON.stringify` does.
+fn hash_json_value(hasher: &mut ShaFeed, value: &Value) {
     match value {
-        Value::Null => hasher.update(b"null"),
-        Value::Bool(flag) => hasher.update(if *flag { b"true".as_slice() } else { b"false".as_slice() }),
         Value::Number(number) => {
+            // An integer a double holds exactly prints as itself.
+            if let Some(whole) = number.as_i64().filter(|whole| whole.unsigned_abs() <= 1 << 53) {
+                hasher.json(&whole);
+                return;
+            }
             let double = number.as_f64().unwrap_or(f64::NAN);
             if double.is_finite() {
-                hasher.update(mixdog_js::number_to_string(double).as_bytes());
+                hasher.update(mixdog_js::number_to_string(double));
             } else {
                 hasher.update(b"null");
             }
         }
-        Value::String(text) => hash_json_str(hasher, text),
         Value::Array(items) => {
             hasher.update(b"[");
             for (at, item) in items.iter().enumerate() {
@@ -117,49 +121,42 @@ fn hash_json_value(hasher: &mut Sha256, value: &Value) {
             }
             hasher.update(b"]");
         }
-        Value::Object(map) => {
-            hasher.update(b"{");
-            for (at, key) in mixdog_js::js_object_keys(map).into_iter().enumerate() {
-                if at > 0 {
-                    hasher.update(b",");
-                }
-                hash_json_str(hasher, key);
-                hasher.update(b":");
-                hash_json_value(hasher, &map[key]);
-            }
-            hasher.update(b"}");
-        }
+        Value::Object(map) => hash_object(hasher, map, &[]),
+        plain => hasher.json(plain),
     }
 }
 
-fn hash_block_without_marker(hasher: &mut Sha256, block: &Value) {
-    match block {
-        Value::Object(map) => {
-            hasher.update(b"{");
-            let mut written = false;
-            for key in mixdog_js::js_object_keys(map) {
-                if key == "cache_control" {
-                    continue;
-                }
-                if written {
-                    hasher.update(b",");
-                }
-                written = true;
-                hash_json_str(hasher, key);
-                hasher.update(b":");
-                hash_json_value(hasher, &map[key]);
-            }
-            hasher.update(b"}");
+/// An object without the fields `left_out`.
+fn hash_object(hasher: &mut ShaFeed, map: &Map<String, Value>, left_out: &[&str]) {
+    hasher.update(b"{");
+    let mut written = false;
+    for_each_entry(map, |key, value| {
+        if left_out.contains(&key.as_str()) {
+            return;
         }
+        if written {
+            hasher.update(b",");
+        }
+        written = true;
+        hasher.json(key);
+        hasher.update(b":");
+        hash_json_value(hasher, value);
+    });
+    hasher.update(b"}");
+}
+
+fn hash_block_without_marker(hasher: &mut ShaFeed, block: &Value) {
+    match block {
+        Value::Object(map) => hash_object(hasher, map, &["cache_control"]),
         other => hash_json_value(hasher, other),
     }
 }
 
-fn hash_normalized_content(hasher: &mut Sha256, content: Option<&Value>) {
+fn hash_normalized_content(hasher: &mut ShaFeed, content: Option<&Value>) {
     match content {
         Some(Value::String(text)) => {
             hasher.update(br#"[{"type":"text","text":"#);
-            hash_json_str(hasher, text);
+            hasher.json(text);
             hasher.update(b"}]");
         }
         Some(Value::Array(blocks)) => {
@@ -178,26 +175,26 @@ fn hash_normalized_content(hasher: &mut Sha256, content: Option<&Value>) {
 }
 
 /// Stream a message as the cache reads it (markers stripped, string content normalized to one text block) directly into `hasher`.
-fn hash_message_without_markers(hasher: &mut Sha256, message: &Value) {
+fn hash_message_without_markers(hasher: &mut ShaFeed, message: &Value) {
     match message {
         Value::Object(map) => {
             hasher.update(b"{");
             let mut saw_content = false;
             let mut written = false;
-            for key in mixdog_js::js_object_keys(map) {
+            for_each_entry(map, |key, value| {
                 if written {
                     hasher.update(b",");
                 }
                 written = true;
-                hash_json_str(hasher, key);
+                hasher.json(key);
                 hasher.update(b":");
                 if key == "content" {
                     saw_content = true;
-                    hash_normalized_content(hasher, Some(&map[key]));
+                    hash_normalized_content(hasher, Some(value));
                 } else {
-                    hash_json_value(hasher, &map[key]);
+                    hash_json_value(hasher, value);
                 }
-            }
+            });
             if !saw_content {
                 if written {
                     hasher.update(b",");
@@ -211,33 +208,32 @@ fn hash_message_without_markers(hasher: &mut Sha256, message: &Value) {
 }
 
 fn hash(value: &Value) -> String {
-    let mut hasher = Sha256::new();
+    let mut hasher = ShaFeed::default();
     hash_json_value(&mut hasher, value);
-    finish_hash(hasher)
+    finish_hash(&mut hasher)
 }
 
 fn hash_without_marker(block: &Value) -> String {
-    let mut hasher = Sha256::new();
+    let mut hasher = ShaFeed::default();
     hash_block_without_marker(&mut hasher, block);
-    finish_hash(hasher)
+    finish_hash(&mut hasher)
 }
 
 fn hash_params(thinking: Option<&Value>, output_config: Option<&Value>) -> String {
-    let mut hasher = Sha256::new();
+    let mut hasher = ShaFeed::default();
     hasher.update(br#"{"thinking":"#);
     hash_json_value(&mut hasher, thinking.unwrap_or(&Value::Null));
     hasher.update(br#","output_config":"#);
     hash_json_value(&mut hasher, output_config.unwrap_or(&Value::Null));
     hasher.update(b"}");
-    finish_hash(hasher)
+    finish_hash(&mut hasher)
 }
 
-fn hash_message_link(prev_link: &str, message: &Value) -> String {
-    let mut hasher = Sha256::new();
+fn hash_message_link(hasher: &mut ShaFeed, prev_link: &str, message: &Value) -> String {
     hasher.update(b"[");
-    hash_json_str(&mut hasher, prev_link);
+    hasher.json(prev_link);
     hasher.update(b",");
-    hash_message_without_markers(&mut hasher, message);
+    hash_message_without_markers(hasher, message);
     hasher.update(b"]");
     finish_hash(hasher)
 }
@@ -274,8 +270,9 @@ pub fn fingerprint(body: &Map<String, Value>) -> Fingerprint {
     let mut chain = Vec::with_capacity(messages.len());
     let mut message_marks = Vec::new();
     let mut link = params.clone();
+    let mut hasher = ShaFeed::default();
     for (index, message) in messages.iter().enumerate() {
-        link = hash_message_link(&link, message);
+        link = hash_message_link(&mut hasher, &link, message);
         chain.push(link.clone());
         let marked =
             message.get("content").and_then(Value::as_array).and_then(|blocks| blocks.iter().find_map(|b| b.get("cache_control").filter(|m| truthy(m))));
@@ -293,6 +290,7 @@ pub fn fingerprint(body: &Map<String, Value>) -> Fingerprint {
         markers,
         message_marks: Some(message_marks),
         chain: Some(chain),
+        links: Vec::new(),
         settings: Some(settings(body)),
     }
 }
@@ -319,6 +317,10 @@ impl Fingerprint {
             "messageMarks".into(),
             self.message_marks.as_ref().map_or(Value::Null, |marks| Value::Array(marks.iter().map(|(i, h)| json!({ "i": i, "h": h })).collect())),
         );
+        if let Some(chain) = &self.chain {
+            let places = (0..).map(|power| (1usize << power) - 1).take_while(|at| *at < chain.len());
+            out.insert("links".into(), places.map(|at| json!({ "i": at, "h": chain[at] })).collect());
+        }
         Value::Object(out)
     }
 
@@ -326,16 +328,20 @@ impl Fingerprint {
     fn from_persisted(value: &Value) -> Option<Self> {
         let map = value.as_object()?;
         let strings = |key: &str| map.get(key).and_then(Value::as_array).map(|items| items.iter().map(js_string).collect::<Vec<_>>()).unwrap_or_default();
+        let hashes = |key: &str| {
+            map.get(key).and_then(Value::as_array).map(|marks| {
+                marks.iter().map(|mark| (mark.get("i").and_then(Value::as_u64).unwrap_or(u64::MAX), mark.get("h").map(js_string).unwrap_or_default())).collect()
+            })
+        };
         Some(Self {
             tools: map.get("tools").map(js_string).unwrap_or_default(),
             tool_choice: map.get("toolChoice").and_then(Value::as_str).map(str::to_owned),
             system: strings("system"),
             params: map.get("params").filter(|p| truthy(p)).map(js_string),
             markers: strings("markers"),
-            message_marks: map.get("messageMarks").and_then(Value::as_array).map(|marks| {
-                marks.iter().map(|mark| (mark.get("i").and_then(Value::as_u64).unwrap_or(u64::MAX), mark.get("h").map(js_string).unwrap_or_default())).collect()
-            }),
+            message_marks: hashes("messageMarks"),
             chain: None,
+            links: hashes("links").unwrap_or_default(),
             settings: None,
         })
     }
@@ -356,12 +362,17 @@ fn insert(map: &mut Vec<(String, Entry)>, key: String, entry: Entry) {
 /// `seedAnthropicPrefix(sessionId, fingerprint)`: a restarted process takes the record's fingerprint as the session's latest
 /// request. A no-op once the session has one.
 pub fn seed(session: &str, persisted: Option<&Value>) {
-    let Some(print) = persisted.filter(|_| !session.is_empty()).and_then(Fingerprint::from_persisted) else { return };
+    let Some((persisted, print)) = persisted.filter(|_| !session.is_empty()).and_then(|saved| Some((saved, Arc::new(Fingerprint::from_persisted(saved)?))))
+    else {
+        return;
+    };
     let mut map = sessions();
     if map.iter().any(|(k, _)| k == session) {
         return;
     }
-    insert(&mut map, session.to_owned(), Entry { previous: None, current: print, sent: Vec::new(), settled: None });
+    let settled = persisted.get("settled").and_then(Settled::from_persisted).map(|settled| (print.clone(), settled));
+    let losses = persisted.get("losses").and_then(Value::as_array).cloned().unwrap_or_default();
+    insert(&mut map, session.to_owned(), Entry { previous: None, current: print, sent: Vec::new(), settled, losses });
 }
 
 /// `recordAnthropicPrefix(sessionId, fingerprint)`: `print` becomes the session's latest request, the one before it the previous.
@@ -381,7 +392,7 @@ pub fn drop_setting(session: Option<&str>, send: &SendIdentity, key: &str) {
     let mut map = sessions();
     let Some((_, entry)) = map.iter_mut().find(|(k, _)| k == session) else { return };
     if let Some((_, print)) = entry.sent.iter_mut().find(|(earlier, _)| earlier.same_send(send)) {
-        print.drop_setting(key);
+        Arc::make_mut(print).drop_setting(key);
     }
 }
 
@@ -396,11 +407,12 @@ impl Fingerprint {
 
 fn record_attempt(session: Option<&str>, send: Option<&SendIdentity>, print: Fingerprint) {
     let Some(session) = session.filter(|s| !s.is_empty()) else { return };
+    let print = Arc::new(print);
     let mut map = sessions();
-    let (previous, mut sent, settled) = map
+    let (previous, mut sent, settled, losses) = map
         .iter_mut()
         .find(|(k, _)| k == session)
-        .map(|(_, entry)| (Some(entry.current.clone()), std::mem::take(&mut entry.sent), entry.settled.take()))
+        .map(|(_, entry)| (Some(entry.current.clone()), std::mem::take(&mut entry.sent), entry.settled.take(), std::mem::take(&mut entry.losses)))
         .unwrap_or_default();
     if let Some(send) = send {
         sent.retain(|(earlier, _)| !earlier.same_send(send));
@@ -409,12 +421,22 @@ fn record_attempt(session: Option<&str>, send: Option<&SendIdentity>, print: Fin
             sent.remove(0);
         }
     }
-    insert(&mut map, session.to_owned(), Entry { previous, current: print, sent, settled });
+    insert(&mut map, session.to_owned(), Entry { previous, current: print, sent, settled, losses });
 }
 
-/// `persistableAnthropicPrefix(latestAnthropicPrefix(sessionId))`.
+/// What the session record keeps: the request the session last settled with and what it was answered, which the miss check of a
+/// restarted process compares with (before one settled, the latest request), and the last misses it told.
 pub fn latest_persistable(session: &str) -> Option<Value> {
-    sessions().iter().find(|(k, _)| k == session).map(|(_, entry)| entry.current.persistable())
+    let map = sessions();
+    let entry = &map.iter().find(|(k, _)| k == session)?.1;
+    let mut out = entry.settled.as_ref().map_or(&entry.current, |(print, _)| print).persistable();
+    if let Some((_, settled)) = &entry.settled {
+        out["settled"] = settled.persistable();
+    }
+    if !entry.losses.is_empty() {
+        out["losses"] = json!(entry.losses);
+    }
+    Some(out)
 }
 
 /// `anthropicPrefixChanges(sessionId)`: `changedBlocks`, `markersChanged` and (when both sides carry the chain's ends)
@@ -504,8 +526,8 @@ pub fn settle(session: &str, send: &SendIdentity, served: Served<'_>) -> Option<
     let entry = &mut map.iter_mut().find(|(k, _)| k == session)?.1;
     let at = entry.sent.iter().position(|(earlier, _)| earlier.same_send(send))?;
     let (_, sent) = entry.sent.remove(at);
-    let account = served.account.filter(|account| !account.is_empty());
-    let summary = entry.settled.as_ref().and_then(|(old, settled)| {
+    let account = served.account.filter(|account| !account.is_empty()).map(|account| hash(&json!(account)));
+    let loss = entry.settled.as_ref().and_then(|(old, settled)| {
         let ttl = prefix_ttl_ms(old)?;
         let idle = served.at_ms.saturating_sub(settled.at_ms);
         let read = served.read?;
@@ -513,23 +535,33 @@ pub fn settle(session: &str, send: &SendIdentity, served: Served<'_>) -> Option<
             return None;
         }
         let mut changed = differences(old, &sent);
-        if settled.account.as_deref() != account {
+        if settled.account != account {
             changed.push("account".into());
         }
         if settled.wire != served.wire {
             changed.push("wire".into());
         }
-        Some(format!(
-            "read={read} expected={} idle_ms={idle} ttl_ms={ttl} changed={} markers={}>{} history={}",
-            settled.prefix,
-            if changed.is_empty() { "none".to_owned() } else { changed.join(",") },
+        let changed = if changed.is_empty() { "none".to_owned() } else { changed.join(",") };
+        let (expected, restarted, history) = (settled.prefix, settled.restored, history(old, &sent));
+        let summary = format!(
+            "read={read} expected={expected} idle_ms={idle} ttl_ms={ttl} changed={changed} markers={}>{} history={history} restarted={restarted}",
             old.markers.join(","),
             sent.markers.join(","),
-            history(old, &sent),
-        ))
+        );
+        let kept = json!({
+            "at": served.at_ms, "read": read, "expected": expected, "idleMs": idle, "changed": changed, "history": history, "restarted": restarted,
+        });
+        Some((summary, kept))
+    });
+    let summary = loss.map(|(summary, kept)| {
+        if entry.losses.len() >= LOSSES_KEPT {
+            entry.losses.remove(0);
+        }
+        entry.losses.push(kept);
+        summary
     });
     if let (Some(read), Some(written)) = (served.read, served.written) {
-        let settled = Settled { at_ms: served.at_ms, prefix: read.saturating_add(written), account: account.map(str::to_owned), wire: served.wire.to_owned() };
+        let settled = Settled { at_ms: served.at_ms, prefix: read.saturating_add(written), account, wire: served.wire.to_owned(), restored: false };
         entry.settled = Some((sent, settled));
     }
     summary
@@ -583,13 +615,78 @@ fn differences(old: &Fingerprint, new: &Fingerprint) -> Vec<String> {
 }
 
 /// Where the message history stopped matching: `same` (the earlier request's messages are this one's first), `m<i>/<n>`
-/// (message `i` of the earlier `n` differs), `shorter` (fewer messages than before), or `unknown` (a fingerprint read back
-/// from the session record carries no chain).
+/// (message `i` of the earlier `n` differs), `shorter` (fewer messages than before), or, of a fingerprint read back from the
+/// session record, `m<i>..m<j>` (the first that differs is among these) and `unknown` where it kept no link.
 fn history(old: &Fingerprint, new: &Fingerprint) -> String {
-    let (Some(before), Some(after)) = (&old.chain, &new.chain) else { return "unknown".into() };
+    let Some(after) = &new.chain else { return "unknown".into() };
+    let Some(before) = &old.chain else {
+        let mut links: Vec<&(u64, String)> = old.links.iter().chain(old.message_marks.iter().flatten()).collect();
+        links.sort_unstable();
+        let mut from = 0;
+        for (at, link) in &links {
+            if usize::try_from(*at).ok().and_then(|at| after.get(at)) != Some(link) {
+                return format!("m{from}..m{at}");
+            }
+            from = at + 1;
+        }
+        return if links.is_empty() { "unknown" } else { "same" }.into();
+    };
     match before.iter().zip(after).position(|(a, b)| a != b) {
         Some(index) => format!("m{index}/{}", before.len()),
         None if after.len() < before.len() => "shorter".into(),
         None => "same".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(texts: &[&str]) -> Map<String, Value> {
+        let messages: Vec<Value> = texts
+            .iter()
+            .enumerate()
+            .map(|(at, text)| {
+                let mut block = json!({ "type": "text", "text": text });
+                if at + 1 == texts.len() {
+                    block["cache_control"] = json!({ "type": "ephemeral", "ttl": "1h" });
+                }
+                json!({ "role": "user", "content": [block] })
+            })
+            .collect();
+        json!({ "model": "m", "messages": messages }).as_object().cloned().expect("a body")
+    }
+
+    fn send(session: &str, texts: &[&str], at_ms: i64, read: u64, account: &str) -> Option<String> {
+        let send = SendIdentity::default();
+        record_send(Some(session), &send, fingerprint(&body(texts)));
+        let served = Served { at_ms, read: Some(read), written: Some(50_000), account: Some(account), wire: "messages", expected_change: false };
+        settle(session, &send, served)
+    }
+
+    /// What the core of before the restart kept on the record is what the first request after it is compared with.
+    #[test]
+    fn a_miss_after_a_restart_is_told_and_kept_on_the_record() {
+        assert_eq!(send("before", &["a", "b", "c"], 0, 0, "one"), None);
+        assert_eq!(send("before", &["a", "b", "c", "d"], 1_000, 50_000, "one"), None);
+        let record = latest_persistable("before").expect("a record");
+        assert!(!record.to_string().contains("one"), "names no account");
+        // A side question running beside it, not answered yet, is not what those counters belong to.
+        record_send(Some("before"), &SendIdentity::default(), fingerprint(&body(&["aside"])));
+        assert_eq!(latest_persistable("before"), Some(record.clone()));
+
+        seed("warm", Some(&record));
+        assert_eq!(send("warm", &["a", "b", "c", "d", "e"], 2_000, 100_000, "one"), None);
+
+        seed("cold", Some(&record));
+        let told = send("cold", &["a", "x", "c", "d", "e"], 2_000, 0, "two").expect("a miss");
+        assert!(told.contains("changed=account") && told.contains("history=m1..m1 restarted=true"), "{told}");
+        let kept = latest_persistable("cold").expect("a record");
+        assert_eq!(kept["losses"].as_array().map(Vec::len), Some(1));
+        seed("cold again", Some(&kept));
+        for step in 0..20 {
+            send("cold again", &["a", &step.to_string()], 3_000 + step, 0, "one");
+        }
+        assert_eq!(latest_persistable("cold again").expect("a record")["losses"].as_array().map(Vec::len), Some(LOSSES_KEPT));
     }
 }

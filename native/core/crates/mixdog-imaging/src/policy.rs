@@ -36,6 +36,10 @@ pub enum Profile {
     #[default]
     Anthropic,
     OpenAi,
+    /// What the models read at most (`ImageProfile` of the core): only a picture [marked](crate::full) for it is prepared so.
+    ClaudeHigh,
+    OpenAiWide,
+    OpenAiOriginal,
 }
 
 impl Profile {
@@ -53,6 +57,14 @@ impl Profile {
                 patch_size: ANTHROPIC_IMAGE_PATCH_SIZE,
                 max_patches: ANTHROPIC_IMAGE_MAX_PATCHES,
             },
+            Self::ClaudeHigh => ProfileLimits { max_width: 2576, max_height: 2576, patch_size: ANTHROPIC_IMAGE_PATCH_SIZE, max_patches: 4784 },
+            Self::OpenAiWide => ProfileLimits {
+                max_width: OPENAI_IMAGE_MAX_DIMENSION,
+                max_height: OPENAI_IMAGE_MAX_DIMENSION,
+                patch_size: OPENAI_IMAGE_PATCH_SIZE,
+                max_patches: 6144,
+            },
+            Self::OpenAiOriginal => ProfileLimits { max_width: 6000, max_height: 6000, patch_size: OPENAI_IMAGE_PATCH_SIZE, max_patches: 10_000 },
         }
     }
 
@@ -61,12 +73,20 @@ impl Profile {
         match self {
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
+            Self::ClaudeHigh => "anthropic-high",
+            Self::OpenAiWide => "openai-wide",
+            Self::OpenAiOriginal => "openai-original",
         }
     }
 
-    /// `profile === 'openai' ? 'openai' : 'anthropic'`.
+    /// Whether a picture is only prepared for it to be [marked](crate::full).
+    pub fn is_full(self) -> bool {
+        !matches!(self, Self::Anthropic | Self::OpenAi)
+    }
+
+    /// The profile of that name; any other is Anthropic's.
     pub fn from_name(name: &str) -> Self {
-        if name == "openai" { Self::OpenAi } else { Self::Anthropic }
+        [Self::OpenAi, Self::ClaudeHigh, Self::OpenAiWide, Self::OpenAiOriginal].into_iter().find(|profile| profile.name() == name).unwrap_or(Self::Anthropic)
     }
 }
 
@@ -138,6 +158,12 @@ pub fn target_dimensions(original_width: u32, original_height: u32, profile: Pro
         }
     }
     TargetDimensions { width, height, allow_enlargement }
+}
+
+/// Whether some model takes a picture of this size only smaller: over the box every one takes.
+pub fn outgrows_every_model(width: u32, height: u32) -> bool {
+    let target = target_dimensions(width, height, Profile::Anthropic);
+    target.width < width || target.height < height
 }
 
 /// The length of the base64 text of `bytes` bytes (with padding).

@@ -10,34 +10,22 @@
 use mixdog_core_api::domain::cache_tail::{Digest, Marker, TTL_1H_MS, TTL_5M_MS, WireManifest, Zone};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use sha2::{Digest as _, Sha256};
 
-/// The hasher as a writer: values are serialized straight into it, with no intermediate buffer.
-struct Feed<'a>(&'a mut Sha256);
+use crate::sha_feed::ShaFeed;
 
-impl std::io::Write for Feed<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn feed_bytes(hasher: &mut Sha256, bytes: &[u8]) {
+fn feed_bytes(hasher: &mut ShaFeed, bytes: &[u8]) {
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);
 }
 
 /// A JSON value is self-delimiting; the separator keeps adjacent values apart.
-fn feed_value<T: Serialize + ?Sized>(hasher: &mut Sha256, value: &T) {
-    let _ = serde_json::to_writer(Feed(hasher), value);
+fn feed_value<T: Serialize + ?Sized>(hasher: &mut ShaFeed, value: &T) {
+    hasher.json(value);
     hasher.update([0x1e]);
 }
 
 /// A block as its entry is keyed: every field but `cache_control`. Returns the marker's lifetime, when it has one.
-fn feed_block(hasher: &mut Sha256, role: Option<&str>, block: &Value) -> Option<u64> {
+fn feed_block(hasher: &mut ShaFeed, role: Option<&str>, block: &Value) -> Option<u64> {
     if let Some(role) = role {
         feed_bytes(hasher, role.as_bytes());
     }
@@ -67,7 +55,7 @@ fn feed_block(hasher: &mut Sha256, role: Option<&str>, block: &Value) -> Option<
 }
 
 struct Chain {
-    hasher: Sha256,
+    hasher: ShaFeed,
     manifest: WireManifest,
     /// The tool run the previous block belongs to (`tool_use` or `tool_result`), when it is one.
     run: Option<Run>,
@@ -95,7 +83,7 @@ impl Chain {
         self.manifest.positions.push(position);
         self.run = run;
         let ttl = feed_block(&mut self.hasher, role, block);
-        let digest = Digest(self.hasher.clone().finalize().into());
+        let digest = Digest(self.hasher.digest());
         self.manifest.boundaries.push(digest);
         if let Some(ttl_ms) = ttl {
             self.manifest.markers.push(Marker { zone, ttl_ms, block: self.manifest.boundaries.len() - 1, digest });
@@ -110,7 +98,7 @@ pub fn anthropic(body: &Value) -> WireManifest {
 
 /// The manifest of the body the encoder holds before it serializes it: no parse of the bytes it sends.
 pub fn of_body(body: &Map<String, Value>) -> WireManifest {
-    let mut chain = Chain { hasher: Sha256::new(), manifest: WireManifest::default(), run: None };
+    let mut chain = Chain { hasher: ShaFeed::default(), manifest: WireManifest::default(), run: None };
     feed_bytes(&mut chain.hasher, b"anthropic-messages");
     feed_value(&mut chain.hasher, body.get("model").unwrap_or(&Value::Null));
     for tool in body.get("tools").and_then(Value::as_array).into_iter().flatten() {

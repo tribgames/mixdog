@@ -11,6 +11,7 @@ use mixdog_core_api::domain::provider::Usage;
 
 use crate::compact::fresh::antigravity_fresh_replay_limit;
 use crate::compact::fresh::projected_fresh_replay_bytes;
+use crate::compact::triggers::MediaExcess;
 
 use crate::env::Clock;
 use crate::env::CompactError;
@@ -489,7 +490,10 @@ impl Run {
             if let Some(compactor) = self.env.compactor.clone() {
                 let pre_key = PreparedTranscriptKey::of(compactor.as_ref(), &self.messages);
                 if let Some(preflight) = compactor.preflight_attachments(&self.messages).await {
-                    self.messages = preflight.messages;
+                    let mut messages = preflight.messages;
+                    // The thinking behind a rewritten message was signed over what it held.
+                    crate::recovery::rebind_thinking(&self.messages, &mut messages, crate::recovery::RoundEnd::Continue);
+                    self.messages = messages;
                     self.forget_transcript_readings();
                     // The continuation was built on the inline prefix: a kept anchor would skip the rewritten
                     // messages and leave the server holding the full attachment.
@@ -544,15 +548,18 @@ impl Run {
     /// The proactive/reactive compaction decision and execution before each
     /// provider request. A new route needs its own tools and pressure check.
     async fn pre_send_compact_pass(&mut self, skip_proactive: bool) -> Result<BeforeSend, AgentError> {
-        let (Some(compactor), Some(settings)) = (self.env.compactor.clone(), self.config.compact.clone()) else {
+        let Some(compactor) = self.env.compactor.clone() else {
             return Ok(BeforeSend::Ready);
         };
-        let Some(policy) = CompactPolicy::resolve(&settings) else {
-            return Ok(BeforeSend::Ready);
+        let Some(policy) = self.config.compact.as_ref().and_then(CompactPolicy::resolve) else {
+            return Ok(self.uncompacted(compactor.as_ref(), !skip_proactive && compactor.request_media(&self.messages)));
         };
         let overflow = self.reactive_overflow_error.take();
         let reactive = overflow.is_some();
-        self.prepare_compactor(compactor.as_ref()).await;
+        // The boundary took this transcript's key just now; only a preflight that rewrote it left none.
+        if self.prepared_transcript.is_none() {
+            self.prepare_compactor(compactor.as_ref()).await;
+        }
         let tools = self.request_tools();
         let session = self.session_pressure_for(compactor.as_ref(), &tools).await;
         let pressure = self.pressure_tokens(&policy, compactor.as_ref(), reactive, session.tokens);
@@ -593,7 +600,7 @@ impl Run {
                 self.finish_context_overflow(error).await?;
                 return Ok(BeforeSend::Rerouted);
             }
-            return Ok(BeforeSend::Ready);
+            return Ok(self.uncompacted(compactor.as_ref(), !skip_proactive && media_pressure));
         }
         if !should {
             return Ok(BeforeSend::Ready);
@@ -629,7 +636,12 @@ impl Run {
         if ran == Ran::Unchanged && require_reduction && compactor.can_memoize_irreducible() {
             self.irreducible_compact = Some(IrreducibleCompactKey::of(compactor.as_ref(), &self.messages, budget, trigger_kind, tail_reminder.as_deref()));
         }
-        Ok(if ran == Ran::Changed { BeforeSend::Rewritten } else { BeforeSend::Ready })
+        Ok(if ran == Ran::Changed { BeforeSend::Rewritten } else { self.uncompacted(compactor.as_ref(), media_pressure) })
+    }
+
+    /// No compaction changed the transcript: with more media than the route takes, the next preflight takes the old out.
+    fn uncompacted(&self, compactor: &dyn Compactor, media_pressure: bool) -> BeforeSend {
+        if media_pressure && compactor.cut_media(&self.messages, MediaExcess::Stated) { BeforeSend::Rewritten } else { BeforeSend::Ready }
     }
 
     /// The loop's answer to the cache owner's cold decision for the attempt it refused: a delegated agent session

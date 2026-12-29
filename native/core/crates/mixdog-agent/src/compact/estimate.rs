@@ -26,10 +26,14 @@ use mixdog_js::token_estimate::estimate_tokens_with_chars_per_token;
 /// results (R²=0.83), matching the harness's 3.0 chars/tok text counter.
 pub const ACP_ANTIGRAVITY_CHARS_PER_TOKEN_X100: u16 = 300;
 
+fn chars_per_token_x100(provider: &str) -> Option<u16> {
+    (provider == "acp-antigravity").then_some(ACP_ANTIGRAVITY_CHARS_PER_TOKEN_X100)
+}
+
 /// Plain-text chars/token density override for a provider whose tokenizer is denser than the
 /// default 4.0 floor; `None` leaves Mixdog's own loop providers on the default estimator.
 pub fn provider_chars_per_token(provider: &str) -> Option<f64> {
-    (provider == "acp-antigravity").then_some(f64::from(ACP_ANTIGRAVITY_CHARS_PER_TOKEN_X100) / 100.0)
+    chars_per_token_x100(provider).map(|x100| f64::from(x100) / 100.0)
 }
 
 /// Vision models downscale past this, so no image bills above it; also the
@@ -421,6 +425,15 @@ impl MessageMeter<'_> {
 
     /// Prices one wire message without wrapping it in an [`AgentMessage`].
     pub fn wire_message(&self, m: &mixdog_core_api::domain::provider::Message) -> u64 {
+        // Whoever's text it is, but the assistant's (its calls and replay are priced with it): the text, and a result's call id
+        // after it, are all the projection reads.
+        if m.role != Role::Assistant
+            && let Content::Text(text) = &m.content
+        {
+            let suffix = m.tool_call_id.as_deref().filter(|_| m.role == Role::Tool).unwrap_or_default();
+            let rate = chars_per_token_x100(self.replay_owner.as_str()).unwrap_or(0);
+            return text.priced(rate, suffix, || self.text_tokens(&self.projection(m))) + PER_MESSAGE_TOKENS;
+        }
         let projection = self.projection(m);
         self.text_tokens(&projection) + projection.media_tokens + PER_MESSAGE_TOKENS
     }

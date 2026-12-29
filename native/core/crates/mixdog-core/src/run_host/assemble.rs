@@ -1558,6 +1558,12 @@ impl RunParts for HostRunParts {
         self.services.turn_settings.current_agents(thread, header).await.map_err(refuse)
     }
 
+    async fn size_pictures(&self, thread: &ThreadId, provider: &str, model: &str, content: &mut Value) {
+        if let Some(directory) = self.services.directory.upgrade() {
+            directory.deps().prompt_intake.size_pictures(thread, provider, model, content).await;
+        }
+    }
+
     async fn orchestration_instructions(&self, mode: &str) -> Result<String, TurnError> {
         self.services.turn_settings.orchestration_instructions(mode).await.map_err(refuse)
     }

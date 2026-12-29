@@ -311,6 +311,7 @@ impl VisualizeService {
                             known: fields.get("known").and_then(Value::as_str).map(str::to_owned),
                             first: fields.get("first").and_then(Value::as_u64),
                             ranges: serde_json::from_value(fields.get("ranges").cloned().unwrap_or_default()).map_err(|_| invalid("ranges is invalid."))?,
+                            large: fields.get("large") == Some(&Value::Bool(true)),
                         };
                         files.page(req, scope, index, ask).await?
                     }
@@ -751,15 +752,15 @@ mod tests {
             service.call(phone(action, input))
         };
         call("paneFile", json!({})).await.unwrap();
-        call("paneFile", json!({ "page": true, "known": "live:abc", "first": 7 })).await.unwrap();
+        call("paneFile", json!({ "page": true, "known": "live:abc", "first": 7, "large": true })).await.unwrap();
         call("paneFile", json!({ "page": true, "ranges": [[7, 2], [20, 1]] })).await.unwrap();
         assert!(call("paneFile", json!({ "page": true, "ranges": [[7]] })).await.is_err());
         call("paneAssets", json!({ "assets": [{ "rel": "css\\a.css", "most": 50, "known": "v1" }, { "rel": "b.png" }], "room": 9 })).await.unwrap();
         assert!(call("paneAssets", json!({ "assets": [{ "most": 1 }], "room": 9 })).await.is_err());
         assert!(call("paneAssets", json!({ "assets": "a.css", "room": 9 })).await.is_err());
         let seen = recorder.seen.lock().unwrap();
-        let start = PageAsk { known: Some("live:abc".into()), first: Some(7), ranges: None };
-        let rest = PageAsk { known: None, first: None, ranges: Some(vec![(7, 2), (20, 1)]) };
+        let start = PageAsk { known: Some("live:abc".into()), first: Some(7), ranges: None, large: true };
+        let rest = PageAsk { known: None, first: None, ranges: Some(vec![(7, 2), (20, 1)]), large: false };
         assert_eq!(
             seen.iter().map(|(_, asked)| asked.clone()).take(3).collect::<Vec<_>>(),
             ["0".to_owned(), format!("page 0 {start:?}"), format!("page 0 {rest:?}")]

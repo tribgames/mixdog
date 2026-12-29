@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use mixdog_agent::message_row::COMPOSER_CAPTION;
 use mixdog_core_api::CoreError;
 use mixdog_core_base::support::failed;
 use mixdog_js::JsRegex;
@@ -320,13 +321,13 @@ fn restorable_images(image_refs: &[(&Value, Option<&str>)], text: &str) -> BTree
         if let Some(size) = part.get("sizeBytes") {
             entry.insert("sizeBytes".into(), size.clone());
         }
-        for key in ["filename", SOURCE_PATH] {
+        for key in ["filename", SOURCE_PATH, "originalRef", mixdog_agent::message_row::ORIGINAL_MIME] {
             if let Some(value) = truthy_text(part, key) {
                 entry.insert(key.into(), Value::from(value));
             }
         }
-        if let Some(caption) = caption {
-            entry.insert("metadataText".into(), Value::from(*caption));
+        if let Some(caption) = truthy_text(part, COMPOSER_CAPTION).or_else(|| caption.map(str::to_owned)) {
+            entry.insert("metadataText".into(), Value::from(caption));
         }
         // The place the image was sent at: the entries are keyed by id, which lists them numerically.
         entry.insert("order".into(), Value::from(index));
@@ -396,7 +397,7 @@ mod rewind_tests {
             json!({ "type": "text", "text": "[File #1: r.docx]\n[Pasted text #5, mine] " }),
             json!({ "type": "text", "textKind": "file", "attachmentRef": reference('b'), "sizeBytes": 5, "filename": "n.md", "mimeType": "text/markdown", "sourcePath": "/p/n.md" }),
             json!({ "type": "text", "text": " [Image #7] [Image #9]" }),
-            json!({ "type": "image", "attachmentRef": reference('c'), "sizeBytes": 9, "mimeType": "image/jpeg", "pasteId": 7 }),
+            json!({ "type": "image", "attachmentRef": reference('c'), "sizeBytes": 9, "mimeType": "image/jpeg", "pasteId": 7, "originalRef": reference('e'), "originalMediaType": "image/png" }),
             json!({ "type": "image", "attachmentRef": reference('d'), "sizeBytes": 3, "filename": "shot.png", "sourcePath": "/p/shot.png" }),
             json!({ "type": "image", "attachmentRef": "short" }),
             json!({ "type": "file", "attachmentRef": reference('f'), "mimeType": "application/x", "filename": "r.docx" }),
@@ -415,7 +416,7 @@ mod rewind_tests {
         assert_eq!(
             images,
             Some(json!({
-                "7": { "id": 7, "type": "image", "mediaType": "image/jpeg", "attachmentRef": reference('c'), "sizeBytes": 9, "order": 0 },
+                "7": { "id": 7, "type": "image", "mediaType": "image/jpeg", "attachmentRef": reference('c'), "sizeBytes": 9, "originalRef": reference('e'), "originalMediaType": "image/png", "order": 0 },
                 "9": { "id": 9, "type": "image", "mediaType": "image/png", "attachmentRef": reference('d'), "sizeBytes": 3, "filename": "shot.png", "sourcePath": "/p/shot.png", "order": 1 },
             }))
         );

@@ -95,8 +95,8 @@ impl Compactor for RetiringCompactor {
         self.inner.preflight_attachments(messages).await
     }
 
-    fn refused_for_size(&self, messages: &[AgentMessage]) -> bool {
-        self.attachments.as_ref().is_some_and(|attachments| attachments.refused_for_size(messages))
+    fn cut_media(&self, messages: &[AgentMessage], excess: mixdog_agent::compact::triggers::MediaExcess) -> bool {
+        self.attachments.as_ref().is_some_and(|attachments| attachments.cut_media(messages, excess))
     }
 
     fn request_media(&self, messages: &[AgentMessage]) -> bool {

@@ -350,6 +350,10 @@ pub trait RunParts: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// The attached pictures of a message's `content` as the model `model` of `provider` is sent them, before it first is
+    /// ([`mixdog_core_session::session::PromptIntake::size_pictures`]).
+    async fn size_pictures(&self, _thread: &ThreadId, _provider: &str, _model: &str, _content: &mut Value) {}
+
     /// `orchestrationInstructions(mode)`: the text a carried orchestration mode notice ends with.
     async fn orchestration_instructions(&self, _mode: &str) -> Result<String, TurnError> {
         Err(TurnError { message: "this host has no orchestration instructions".to_owned(), data: json!({}), provider_error: None })
@@ -444,6 +448,7 @@ impl RunFactory for RunHostFactory {
     }
 }
 
+pub(crate) use self::carry::RunPictures;
 use self::carry::*;
 use self::drive::*;
 use self::forwarding::*;

@@ -250,6 +250,8 @@ pub(crate) const RETRIED_BY_RUNTIME: &str = "runtime";
 #[derive(Clone)]
 pub(crate) struct RetryTurn {
     pub input: TurnInput,
+    /// The failed message's content as stored, whose files keep what the input does not hold of them.
+    pub stored: Value,
     pub continuation: bool,
     /// `failedTurnProvenance` of the turn it retries: stored on the retry row as `meta.provenance`.
     pub provenance: Option<Value>,

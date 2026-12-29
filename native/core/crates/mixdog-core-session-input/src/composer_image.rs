@@ -1,6 +1,7 @@
 use mixdog_core_api::domain::ext::ImageProfile;
 use mixdog_core_api::domain::ext::ProfiledImageResizer;
 use mixdog_core_api::domain::ext::ProfiledResizeError;
+use mixdog_core_api::domain::ext::ResizedImage;
 use mixdog_core_api::ids::ThreadId;
 use serde_json::Value;
 use serde_json::json;
@@ -17,29 +18,15 @@ pub fn image_profile_for_provider(provider: &str) -> ImageProfile {
     if openai { ImageProfile::OpenAi } else { ImageProfile::Anthropic }
 }
 
-/// `imageMetadataText(dims, sourcePath)` for dimensions that are all positive.
-pub fn image_metadata_text(original: (u32, u32), display: (u32, u32), source: &str) -> Option<String> {
-    let fallback = || (!source.is_empty()).then(|| format!("[Image source: {source}]"));
-    if original.0 == 0 || original.1 == 0 || display.0 == 0 || display.1 == 0 {
-        return fallback();
-    }
-    let mut parts = Vec::new();
-    if !source.is_empty() {
-        parts.push(format!("source: {source}"));
-    }
-    parts.push(format!("{}x{}", original.0, original.1));
-    if original != display {
-        let scale = f64::from(original.0) / f64::from(display.0);
-        parts.push(format!(
-            "displayed at {}x{}. Multiply coordinates by {} to map to the original image.",
-            display.0,
-            display.1,
-            mixdog_js::math::to_fixed(scale, 2)
-        ));
-    } else {
-        parts.push(format!("displayed at {}x{}", display.0, display.1));
-    }
-    Some(format!("[Image: {}]", parts.join(", ")))
+/// The line that tells the model a picture's sizes ([`mixdog_imaging::image_metadata_text`]), named by `source`.
+pub fn sizes_line(sized: &ResizedImage, source: &str) -> Option<String> {
+    let dimensions = mixdog_imaging::Dimensions {
+        original_width: sized.original_w,
+        original_height: sized.original_h,
+        display_width: sized.display_w,
+        display_height: sized.display_h,
+    };
+    mixdog_imaging::image_metadata_text(Some(&dimensions), Some(source))
 }
 
 /// The sextet of a base64 character in either alphabet; 64 and up is not one (Node's `unbase64`).
@@ -130,11 +117,7 @@ pub async fn image_attachment(
     let mime_text = if mime.is_empty() { "image/png" } else { mime };
     let ext = mime_text.split('/').nth(1).filter(|e| !e.is_empty()).unwrap_or("png");
     match resizer.resize_profiled(thread, buffer, ext, image_profile_for_provider(provider)).await {
-        Ok(Some(r)) => Ok(Resized {
-            metadata_text: image_metadata_text((r.original_w, r.original_h), (r.display_w, r.display_h), filename),
-            content: r.data_base64,
-            media_type: r.mime,
-        }),
+        Ok(Some(r)) => Ok(Resized { metadata_text: sizes_line(&r, filename), content: r.data_base64, media_type: r.mime }),
         // The resizer is the codec of this build and is always present (the composer is constructed with it);
         // it answers nothing only for an empty buffer, which was refused above. The picked bytes are never
         // passed on as they are: only what the resizer wrote (PNG, JPEG, GIF or WebP) may become an attachment.

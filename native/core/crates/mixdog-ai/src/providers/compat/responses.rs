@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex};
 
 use mixdog_core_api::domain::keepalive::TransportKind;
-use mixdog_core_api::domain::provider::{ErrorResponse, ModelRequest, ProviderError, RequestOptions, WireCodec, WireDecoder, WireRequest};
+use mixdog_core_api::domain::provider::{ErrorResponse, MediaHost, ModelRequest, ProviderError, RequestOptions, WireCodec, WireDecoder, WireRequest};
 use mixdog_js::json_number as js_number;
 use mixdog_protocol::{JsonObject, JsonValue, ProviderId};
 use serde_json::json;
@@ -359,6 +359,9 @@ impl WireCodec for CompatResponsesCodec {
     }
     fn image_branch(&self, _: &ModelRequest) -> mixdog_image_egress::route::WireBranch {
         mixdog_image_egress::route::WireBranch::OpenAiResponses
+    }
+    fn media_host(&self, _: &ModelRequest) -> MediaHost {
+        if self.base_url() == crate::providers::grok::PROXY_BASE_URL { MediaHost::GrokProxy } else { MediaHost::Unstated }
     }
     fn media_wire(&self, _: &ModelRequest) -> mixdog_core_api::domain::media_input::MediaWire {
         mixdog_core_api::domain::media_input::MediaWire::responses(self.base_url())

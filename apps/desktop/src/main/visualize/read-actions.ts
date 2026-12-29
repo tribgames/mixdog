@@ -47,59 +47,8 @@ const readingOffscreen = <T>(tab: TabState, what: string, work: (signal: AbortSi
     work
   );
 
-/** Max raw bytes for an inline capture image (~171 KiB base64, safely inside
- *  the 192 KiB host result budget / 256 KiB RPC frame cap and all API caps). */
-export const MAX_INLINE_CAPTURE_BYTES = 128 * 1024;
-const MAX_INLINE_CAPTURE_EDGE = 1568;
-
-/** Encodes a captured PNG into an inline image within MAX_INLINE_CAPTURE_BYTES
- *  (downscaling and JPEG-compressing via Electron's nativeImage when needed). */
-export async function encodeInlineCapture(png: Buffer): Promise<VisualizeInlineImage> {
-  const electron = await import('electron').catch(() => null);
-  const nativeImage = electron?.nativeImage;
-  if (nativeImage) {
-    let image = nativeImage.createFromBuffer(png);
-    if (!image.isEmpty()) {
-      const size = image.getSize();
-      const longest = Math.max(size.width, size.height);
-      if (longest <= MAX_INLINE_CAPTURE_EDGE && png.length <= MAX_INLINE_CAPTURE_BYTES) {
-        return { mimeType: 'image/png', data: png.toString('base64') };
-      }
-      if (longest > MAX_INLINE_CAPTURE_EDGE) {
-        image =
-          size.width >= size.height
-            ? image.resize({ width: MAX_INLINE_CAPTURE_EDGE, quality: 'good' })
-            : image.resize({ height: MAX_INLINE_CAPTURE_EDGE, quality: 'good' });
-        const resizedPng = image.toPNG();
-        if (resizedPng.length <= MAX_INLINE_CAPTURE_BYTES) {
-          return { mimeType: 'image/png', data: resizedPng.toString('base64') };
-        }
-      }
-      for (const quality of [82, 70, 55]) {
-        const jpeg = image.toJPEG(quality);
-        if (jpeg.length <= MAX_INLINE_CAPTURE_BYTES) {
-          return { mimeType: 'image/jpeg', data: jpeg.toString('base64') };
-        }
-      }
-      const { width } = image.getSize();
-      for (const targetWidth of [1280, 1024, 800, 640]) {
-        if (width <= targetWidth) continue;
-        const scaled = image.resize({ width: targetWidth, quality: 'good' });
-        for (const quality of [75, 60, 45]) {
-          const jpeg = scaled.toJPEG(quality);
-          if (jpeg.length <= MAX_INLINE_CAPTURE_BYTES) {
-            return { mimeType: 'image/jpeg', data: jpeg.toString('base64') };
-          }
-        }
-      }
-      throw new Error('captured image exceeds the inline size limit; pass input.output to save it to a file');
-    }
-  }
-  if (png.length <= MAX_INLINE_CAPTURE_BYTES) {
-    return { mimeType: 'image/png', data: png.toString('base64') };
-  }
-  throw new Error('captured image exceeds the inline size limit; pass input.output to save it to a file');
-}
+/** The capture as it was drawn: the core makes of it what the session's model reads. */
+const captureImage = (png: Buffer): VisualizeInlineImage => ({ mimeType: 'image/png', data: png.toString('base64') });
 
 /** The size an off-screen read lays pages out at: an explicit `viewport`, else
  *  the side panel's last measured size, else the default (`panel`: whether the
@@ -346,7 +295,7 @@ async function actTab(
   let image: VisualizeInlineImage | undefined;
   if (taken && run.png) {
     if (output) await writeFile(output, run.png);
-    else image = await encodeInlineCapture(run.png);
+    else image = captureImage(run.png);
   }
   const held = heldTurn(ctx, request.sessionId) !== null;
   const suffix = held && !tab.verify ? ' (the side panel shows the tab unchanged when this turn ends)' : '';
@@ -440,7 +389,7 @@ export function createReadActions(ctx: ReadContext) {
           ...problemsOf(tab),
         };
       }
-      const image = await encodeInlineCapture(png);
+      const image = captureImage(png);
       return {
         text: withProblems(tab, `Captured tab ${tab.id}${drawn}.`),
         tabs: [summary(tab)],

@@ -465,18 +465,36 @@ fn too_large(code: &str, message: &str) -> Attempt {
 #[tokio::test]
 async fn a_request_refused_for_its_size_is_sent_again_smaller_once() {
     let refusal = || too_large("request_too_large", "Request exceeds the maximum size");
+    let of_the_count = too_large("invalid_request_error", "messages: too much media: 0 document pages + 101 images > 100");
     let ok = || turn(vec![text("ok"), done(StopReason::EndTurn)]);
-    let mut h = Harness::new(vec![refusal(), ok()]);
-    h.compactor = Some(Arc::new(Compactor100 { shrinks: true, ..Default::default() }));
-    let output = finish(h.run(config(), vec![], vec![AgentMessage::user("attached")])).await;
-    assert_eq!(output.response.content, "ok");
-    assert_eq!(h.provider.requests().iter().map(|request| wire_dump(request)).collect::<Vec<_>>(), [["User:attached"], ["User:referenced"]]);
+    for refused in [refusal(), of_the_count] {
+        let mut h = Harness::new(vec![refused, ok()]);
+        h.compactor = Some(Arc::new(Compactor100 { shrinks: true, ..Default::default() }));
+        let output = finish(h.run(config(), vec![], vec![AgentMessage::user("attached")])).await;
+        assert_eq!(output.response.content, "ok");
+        assert_eq!(h.provider.requests().iter().map(|request| wire_dump(request)).collect::<Vec<_>>(), [["User:attached"], ["User:referenced"]]);
+    }
 
     let mut h = Harness::new(vec![refusal(), refusal(), ok()]);
     h.compactor = Some(Arc::new(Compactor100 { shrinks: true, ..Default::default() }));
     let failure = h.run(config(), vec![], vec![AgentMessage::user("attached")]).run().await.expect_err("refused twice");
     assert!(matches!(&failure.error, AgentError::Provider(error) if error.kind == ErrorKind::RequestTooLarge), "{}", failure.error);
     assert_eq!(h.provider.requests().len(), 2);
+}
+
+/// A sub-agent's compaction failed quietly, or none runs: a request over the media its route takes goes without the old media.
+#[tokio::test]
+async fn media_over_the_limit_is_taken_out_when_no_compaction_answers_it() {
+    let settings = CompactSettings { auto: true, context_window: Some(100_000), token_calibration: 1.0, ..CompactSettings::default() };
+    let quiet = RunConfig { agent_mode: true, compact: Some(settings), ..config() };
+    for (cfg, passes) in [(quiet, 1), (RunConfig { compact: None, ..config() }, 0)] {
+        let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+        let compactor = Arc::new(Compactor100 { request_media: true, fail: true, shrinks: true, ..Default::default() });
+        h.compactor = Some(compactor.clone());
+        finish(h.run(cfg, vec![], vec![AgentMessage::user("attached")])).await;
+        assert_eq!(compactor.requests.lock().unwrap().len(), passes);
+        assert_eq!(wire_dump(&h.provider.requests()[0]), ["User:referenced"]);
+    }
 }
 
 #[tokio::test]
@@ -497,7 +515,8 @@ async fn a_size_refusal_nothing_can_be_taken_out_for_is_told_at_once() {
 }
 
 /// An attachment a settled send carried inline that the preflight moves to a reference later (a newer attachment passed a
-/// request limit) is a rewrite the prefix guard is told of: the turn is sent with the reference.
+/// request limit) is a rewrite the prefix guard is told of: the turn is sent with the reference, and without the thinking that
+/// was signed over the attachment.
 #[tokio::test]
 async fn an_attachment_referenced_after_it_was_sent_inline_is_sent() {
     let first = Harness::new(vec![turn(vec![text("seen"), done(StopReason::EndTurn)])]);
@@ -505,7 +524,9 @@ async fn an_attachment_referenced_after_it_was_sent_inline_is_sent() {
     let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
     h.compactor = Some(Arc::new(Compactor100 { preflight: true, ..Default::default() }));
     let mut messages = settled.transcript;
-    messages.push(AgentMessage::assistant("seen", Vec::new()));
+    let mut seen = AgentMessage::assistant("seen", Vec::new());
+    seen.message.thinking_blocks = Some(json!([{ "type": "thinking", "thinking": "t", "signature": "sig" }]));
+    messages.push(seen);
     messages.push(AgentMessage::user("another"));
     let carry = RunCarry { prefix_guard: settled.carry.prefix_guard, ..RunCarry::default() };
     let run =
@@ -513,6 +534,7 @@ async fn an_attachment_referenced_after_it_was_sent_inline_is_sent() {
     let output = finish(run).await;
     assert_eq!(output.response.content, "ok");
     assert_eq!(wire_dump(&h.provider.requests()[0]), ["User:referenced", "Assistant:seen", "User:another"]);
+    assert!(h.provider.requests()[0].messages.iter().all(|message| message.thinking_blocks.is_none()));
 }
 
 /// Media pressure compacts without requiring the transcript to shrink.

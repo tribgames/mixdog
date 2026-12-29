@@ -540,6 +540,84 @@ async fn failed_turn_with_turn_context_retries_with_typed_prompt_once() {
     assert!(!texts[0].contains("turn-one context"), "failed turn's stale context must not remain: {texts:?}");
 }
 
+/// A turn that fails before an answer leaves its picture as attached, with its original: the retry has the copy made for the model
+/// it then runs on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_turns_picture_is_sized_again_for_its_retry() {
+    use mixdog_core_api::domain::provider::{BinarySource, ContentPart};
+    use mixdog_store::schema::record::{Record, RunPhase};
+
+    let rig = Rig::new();
+    let workspace = tempfile::tempdir().unwrap();
+    let provider = Arc::new(Scripted {
+        id: ProviderId::from("scripted"),
+        policy: RetryPolicy::codex_default(),
+        keepalive: KeepaliveSchedule::SPEC,
+        codec: MockCodec,
+        script: Mutex::new(VecDeque::from([vec![
+            StreamEvent::TextDelta("answer".into()),
+            StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None },
+        ]])),
+        requests: Mutex::new(Vec::new()),
+        fail_first: std::sync::atomic::AtomicBool::new(true),
+    });
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.transcript = Arc::new(mixdog_core_session::session::transcript::RecordTranscript::new());
+    let originals = deps.staged_originals.clone();
+    let lane = mixdog_rt::testing::tokens().durability_io;
+    let stage = move |lane: &_| originals.stage(lane, b"original");
+    let original = mixdog_core_base::support::on_lane_wait(lane, &mixdog_rt::CancellationToken::new(), stage).await.unwrap().expect("staged");
+    deps.runs = Arc::new(RunHostFactory::new(
+        mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
+        mixdog_tools::web::NativeSearchUsageSinks::new(),
+        Arc::new(Parts { provider: provider.clone(), workspace: workspace.path().to_path_buf(), more: Vec::new(), settle: None, effort: None }),
+    ));
+    let directory = SessionDirectory::new(Arc::new(deps));
+    let reply =
+        directory.request(request("thread/start", json!({ "opId": "op-start", "kind": "task", "projectPath": workspace.path() }), "op-start")).await.unwrap();
+    let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
+    let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().unwrap());
+    let handle = directory.handle(&id).unwrap();
+
+    let attached = "a".repeat(64);
+    let prompt = json!([{ "type": "text", "text": "look" }, { "type": "image", "attachmentRef": attached, "mimeType": "image/png", "pasteId": 1 }]);
+    let options = json!({ "pastedImages": { "1": { "id": 1, "type": "image", "mediaType": "image/png", "attachmentRef": attached, "originalRef": original, "originalMediaType": "image/webp" } } });
+    let ended = async |turns: usize| {
+        eventually_on_awaiting(
+            || format!("turn {turns} ends"),
+            &[&rig.store.committed, handle.stepped()],
+            || {
+                let ended = |record: &Record| matches!(record, Record::Run(run) if matches!(run.phase, RunPhase::Completed | RunPhase::Failed));
+                let ends = rig.store.records(&id).iter().filter(|(_, record)| ended(record)).count();
+                (ends >= turns && !handle.turn_busy()).then_some(())
+            },
+        )
+        .await;
+    };
+    let sent_row = async || handle.model_messages(None).await.expect("rows").into_iter().find(|row| row["role"] == "user").expect("the message");
+    let start = json!({ "threadId": id, "opId": "op-1", "input": { "prompt": prompt, "options": options } });
+    handle.request(request("turn/start", start, "op-1")).await.unwrap();
+    ended(1).await;
+    let failed = sent_row().await;
+    assert_eq!((failed["content"][1].get("modelRef"), &failed["content"][1]["originalRef"]), (None, &json!(original)));
+
+    let key = format!("attempt:{}", failed.pointer("/meta/transcript/completion/attemptId").and_then(Value::as_str).expect("a failed end"));
+    let retried = handle.request(request("turn/retryFailed", json!({ "threadId": id, "opId": "op-2", "turnKey": key }), "op-2")).await.unwrap();
+    assert!(matches!(retried, Reply::Value(Value::Bool(true))), "the retry starts");
+    ended(2).await;
+    let record = sent_row().await["meta"]["transcript"]["attachments"][0].clone();
+    assert_eq!((&record["modelRef"], &record["original"]), (&json!("f".repeat(64)), &json!({ "attachmentRef": original, "mimeType": "image/webp" })));
+    let requests = lock(&provider.requests);
+    let refs: Vec<&str> = requests[0]
+        .messages
+        .iter()
+        .filter_map(|message| if let Content::Parts(parts) = &message.content { Some(parts) } else { None })
+        .flatten()
+        .filter_map(|part| if let ContentPart::File { source: BinarySource::AttachmentRef(reference), .. } = part { Some(reference.as_str()) } else { None })
+        .collect();
+    assert_eq!(refs, ["f".repeat(64)]);
+}
+
 /// Defect caught: if `AmendInput` overwrote `run.last_model.body`, a failed turn kept its unacknowledged
 /// pending reminders on the failed row, so a subsequent different prompt carried those pending reminders
 /// a second time in the model context.

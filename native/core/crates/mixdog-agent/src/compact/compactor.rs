@@ -478,7 +478,8 @@ impl Compactor for FreshCompactor {
     }
 
     fn request_media(&self, messages: &[AgentMessage]) -> bool {
-        self.triggers.as_ref().is_some_and(|t| should_compact_for_request_media(messages, t.native_pdf, &*t.tool_media))
+        let limit = self.parts.attachments.media_limit(self.config.context_window);
+        self.triggers.as_ref().is_some_and(|t| should_compact_for_request_media(messages, t.native_pdf, &*t.tool_media, &*self.parts.attachments, limit))
     }
 
     async fn compact(&self, request: CompactRequest<'_>) -> Result<CompactOutput, CompactError> {

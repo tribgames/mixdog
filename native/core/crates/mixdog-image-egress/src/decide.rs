@@ -1,7 +1,7 @@
 //! The destination matrix as one pure function over stored facts: original, stored rendition, or refusal.
 
 use crate::origin::{Origin, SourceForm};
-use crate::policy::{ImageKind, InputImagePolicy};
+use crate::policy::{IMPORT_EDGE, ImageKind, InputImagePolicy};
 use crate::refusal::{Reason, Refusal};
 
 /// Facts the importer recorded for one validated original (never derived from supplied metadata).
@@ -100,7 +100,8 @@ pub fn decide_local(origin: &Origin, facts: &ImageFacts, policy: &InputImagePoli
         return Err(refuse(origin, Reason::UnsupportedKind(kind)));
     }
     if policy.takes_kind(kind) && policy.takes_frames(kind, facts.frames) {
-        if fits(policy, facts.width, facts.height, facts.encoded_len) {
+        let by_rendition = policy.limits.max_edge.is_some() && facts.rendition.is_some() && facts.width.max(facts.height) > IMPORT_EDGE;
+        if !by_rendition && fits(policy, facts.width, facts.height, facts.encoded_len) {
             return Ok(Choice::Original);
         }
         if multi {

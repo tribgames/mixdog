@@ -413,9 +413,9 @@ fn tie_pasted_images(entries: &[(String, &Value)], references: &[Option<&str>], 
     tied
 }
 
-/// The image parts of `prompt` that name a stored attachment, in the order they were sent.
-fn stored_image_parts(prompt: &Value) -> Vec<&Value> {
-    prompt.as_array().into_iter().flatten().filter(|part| part.get("type").and_then(Value::as_str) == Some("image") && reference_of(part).is_some()).collect()
+/// Whether `part` is an image part that names a stored attachment.
+pub(crate) fn is_stored_image(part: &Value) -> bool {
+    part.get("type").and_then(Value::as_str) == Some("image") && reference_of(part).is_some()
 }
 
 /// For a taken-in prompt (`message`) and its `pastedImages` table: each entry's key and the position its image was sent at
@@ -423,7 +423,8 @@ fn stored_image_parts(prompt: &Value) -> Vec<&Value> {
 pub fn sent_image_positions(message: &Value, pasted: &Value) -> Vec<(String, usize)> {
     let entries: Vec<(String, &Value)> = js_entries(pasted).into_iter().filter(|(_, raw)| raw.is_object()).collect();
     let references: Vec<Option<&str>> = entries.iter().map(|(_, raw)| reference_of(raw)).collect();
-    let tied = tie_pasted_images(&entries, &references, &stored_image_parts(message));
+    let images: Vec<&Value> = message.as_array().into_iter().flatten().filter(|part| is_stored_image(part)).collect();
+    let tied = tie_pasted_images(&entries, &references, &images);
     entries.into_iter().zip(tied).filter_map(|((key, _), at)| at.map(|at| (key, at))).collect()
 }
 
@@ -562,14 +563,7 @@ pub fn materialize_prompt_submission(store: &dyn PromptStore, prompt: &Value, op
     // `{ ...(options || {}), pastedImages?, pastedTexts? }`.
     let mut out = options.as_object().cloned().unwrap_or_default();
     if let Some(pasted) = options.get("pastedImages").filter(|pasted| truthy(Some(pasted))) {
-        let positions: Vec<usize> = prompt
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .filter(|(_, part)| part.get("type").and_then(Value::as_str) == Some("image") && reference_of(part).is_some())
-            .map(|(at, _)| at)
-            .collect();
+        let positions: Vec<usize> = prompt.as_array().into_iter().flatten().enumerate().filter(|(_, part)| is_stored_image(part)).map(|(at, _)| at).collect();
         let image_parts: Vec<&Value> = positions.iter().map(|&at| &prompt[at]).collect();
         let (images, names) = materialize_pasted_images(store, pasted, &image_parts)?;
         // Each image part carries the name of the entry tied to it: what stores, records and resolves the name from then on,

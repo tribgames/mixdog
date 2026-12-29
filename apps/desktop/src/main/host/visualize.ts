@@ -13,6 +13,8 @@ import { MAX_INLINE_RESULT_BYTES, uploadBlob } from './browser-engine/blob-uploa
 import { requiredVisualizeTabCommand } from '../ipc-validation';
 
 const HOST_VISUALIZE_COMMAND = 'host/visualize/command';
+/** The base64 of a capture that leaves room in the frame for the rest of its result. */
+const MAX_INLINE_IMAGE_CHARS = 128 * 1024;
 
 export interface VisualizeControl {
   /** The visualize service's `execute` (what the bridge ran). */
@@ -99,6 +101,14 @@ async function sendVisualizeValue(
   await connection.request(HOST_STATE_SET, { key: 'visualize', value: { $blobRef: digest, as: 'text' } });
 }
 
+/** The result of a command: a capture too large for the core's inbound frame goes ahead of it as a blob. */
+async function withLargeImage(connection: HostConnection, result: unknown): Promise<unknown> {
+  const image = (result as { image?: { mimeType: string; data: string } } | null)?.image;
+  if (!image || image.data.length <= MAX_INLINE_IMAGE_CHARS) return result ?? null;
+  const blob = await uploadBlob(connection, Buffer.from(image.data, 'base64'), image.mimeType);
+  return { ...(result as object), image: { mimeType: image.mimeType, blob } };
+}
+
 export function createVisualizeHost(
   connection: HostConnection,
   control: () => VisualizeControl | Promise<VisualizeControl>,
@@ -125,7 +135,7 @@ export function createVisualizeHost(
         const valid = requiredVisualizeTabCommand({ ...(command.input as object), action: command.action });
         return (await (await control()).command(valid)) ?? null;
       }
-      return (await (await control()).execute(command)) ?? null;
+      return await withLargeImage(connection, await (await control()).execute(command));
     } catch (error) {
       throw new HostRpcError(HOST_COMMAND_FAILED, (error as Error)?.message || String(error));
     }

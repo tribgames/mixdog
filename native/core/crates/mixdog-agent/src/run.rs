@@ -589,7 +589,7 @@ pub struct Run {
     /// The latest message pushed since the last send: the next request waits until it is durable, so a
     /// request never leaves before the rows it carries (a restart resends what the store holds).
     pub(crate) unsaved: Option<Ticket>,
-    /// The current send's mark (`RunEvent::ProviderSendStarted`) was handed over and no attempt has waited for it yet.
+    /// The current send's mark (`TranscriptSink::send_prepared`) was handed over; no attempt has waited for it and told the send yet.
     pub(crate) mark_unsaved: bool,
     pub(crate) baseline: Option<Baseline>,
     /// A send of this run was measured, or the run compacted: either drops the session's
@@ -1054,7 +1054,6 @@ impl Run {
     async fn drive(&mut self) -> Result<(), AgentError> {
         loop {
             self.begin_iteration().await?;
-            self.until_saved().await?;
             let sent = self.send_provider_request_boxed().await;
             if sent.is_err() {
                 self.cut_started();

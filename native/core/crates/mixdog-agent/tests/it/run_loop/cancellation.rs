@@ -124,6 +124,77 @@ async fn each_request_leaves_after_the_mark_of_its_send_is_stored() {
     assert_eq!(waited, [0, 1], "one wait before each request, with only the earlier requests sent: {log:?}");
 }
 
+/// Stops the turn at one of the waits between a tool batch and the next request.
+struct StopsAt {
+    wait: &'static str,
+    cancel: tokio_util::sync::CancellationToken,
+    results: std::sync::atomic::AtomicBool,
+}
+
+impl StopsAt {
+    async fn reach(&self, wait: &str) {
+        if self.wait == wait && self.results.load(Ordering::SeqCst) {
+            self.cancel.cancel();
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+#[async_trait]
+impl TranscriptSink for StopsAt {
+    async fn commit(&self, message: &AgentMessage) -> Result<Ticket, mixdog_agent::env::CommitError> {
+        self.results.fetch_or(message.tool_call_id().is_some(), Ordering::SeqCst);
+        Ok(Ticket(1))
+    }
+    fn replace(&self, _: &[AgentMessage], _: &Rewrite) {}
+    fn message_id(&self) -> String {
+        "m".into()
+    }
+    async fn accepted(&self, _: Ticket) {}
+    async fn durable(&self, _: Ticket) {
+        self.reach("rows").await;
+    }
+    async fn drafted(&self) {
+        self.reach("mark").await;
+    }
+}
+
+#[async_trait]
+impl SteerSource for StopsAt {
+    async fn drain(&self, _: DrainRequest) -> Vec<SteerEntry> {
+        if self.wait == "steering" && self.results.load(Ordering::SeqCst) {
+            self.cancel.cancel();
+        }
+        Vec::new()
+    }
+}
+
+#[tokio::test]
+async fn a_turn_stopped_before_its_request_leaves_tells_no_send() {
+    for wait in ["steering", "rows", "mark"] {
+        let h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)])]);
+        let stops = Arc::new(StopsAt { wait, cancel: h.cancel.clone(), results: Default::default() });
+        let mut env = h.run_env();
+        (env.sink, env.steer) = (stops.clone(), stops);
+        let run = Run::new(
+            env,
+            h.cancel.clone(),
+            h.provider.clone(),
+            ToolSet::with_builtins(vec![Echo::tool()], vec!["echo".into()]),
+            h.tool_env(),
+            config(),
+            vec![AgentMessage::user("go")],
+            RunCarry::default(),
+        );
+        let failure = run.run().await.expect_err("the turn stops");
+        assert!(matches!(failure.error, AgentError::Aborted), "{wait}: {:?}", failure.error);
+        let events = h.observer.events();
+        let ended = events.iter().rposition(|e| matches!(e, RunEvent::ToolPhase(_))).expect("the batch ended");
+        let told = events[ended..].iter().filter(|e| matches!(e, RunEvent::ProviderSendStarted | RunEvent::SubmissionStarted { .. })).count();
+        assert_eq!((told, h.provider.requests().len()), (0, 1), "{wait}");
+    }
+}
+
 /// Node appends each turn row synchronously (`appendFileSync`, `turn-checkpoint-journal.mjs:503`) before its next request.
 #[tokio::test]
 async fn the_request_after_a_tool_batch_waits_until_its_tool_result_is_durable() {

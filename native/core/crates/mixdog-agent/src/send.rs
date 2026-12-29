@@ -29,6 +29,7 @@ use mixdog_core_api::domain::retry::RetryState;
 use mixdog_core_api::domain::retry::Verdict;
 
 use crate::boundary::CompactPolicy;
+use crate::compact::triggers::MediaExcess;
 use crate::env::PartialToolRecovery;
 use crate::env::RetractReason;
 use crate::env::Retracted;
@@ -70,15 +71,21 @@ const TOOL_INPUT_CUT_NOTICE: &str = "[mixdog-runtime] The previous response was 
 /// What a size refusal names when one part of the request is what is too large.
 const ONE_PART: [&str; 9] = ["image", "file", "document", "pdf", "audio", "video", "tool", "tools", "string"];
 
-/// Whether `error` says that the request as a whole is too large. One that names an image, the tools or another single
-/// cause, by its code or in words, is not answered by taking other images out.
-fn refuses_whole_request(error: &ProviderError) -> bool {
+/// What the request as a whole holds too much of, as `error` says. One that names an image, the tools or another single
+/// cause, by its code or in words, is not answered by taking other images out; one that counts all its media is.
+fn media_excess(error: &ProviderError) -> Option<MediaExcess> {
+    if error.kind != ErrorKind::RequestTooLarge || error.image_refusal.is_some() {
+        return None;
+    }
+    if let Some(count) = MediaExcess::of_count(&error.message) {
+        return Some(count);
+    }
     let whole_code = error
         .code
         .as_deref()
         .is_none_or(|code| matches!(code.to_ascii_lowercase().as_str(), "" | "413" | "request_too_large" | "payload_too_large" | "request_entity_too_large"));
     let names_a_part = || error.message.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| ONE_PART.iter().any(|part| word.eq_ignore_ascii_case(part)));
-    error.kind == ErrorKind::RequestTooLarge && error.image_refusal.is_none() && whole_code && !names_a_part()
+    (whole_code && !names_a_part()).then_some(MediaExcess::Bytes)
 }
 
 /// The guidance a content-filter replay carries. The `[mixdog-runtime]` prefix keeps it out of the visible transcript.
@@ -562,9 +569,8 @@ impl Run {
         self.send_started_ms = self.request_started_ms;
         self.send_identity = Default::default();
         self.reissue = None;
-        self.emit(RunEvent::ProviderSendStarted);
-        // A new logical request: nothing the previous one owned is current.
-        self.emit(RunEvent::SubmissionStarted { id: mixdog_core_api::domain::provider::next_submission_id() });
+        self.throw_if_aborted()?;
+        self.env.sink.send_prepared();
         self.mark_unsaved = true;
         loop {
             self.throw_if_aborted()?;
@@ -623,7 +629,6 @@ impl Run {
                             if self.inject_compaction_limit_model_notice().await? {
                                 self.model_notice_injected_this_iteration = true;
                                 self.config.options.tail_unreduced = None;
-                                self.until_saved().await?;
                             }
                             None
                         }
@@ -799,31 +804,34 @@ impl Run {
             None => pinned_wire.unwrap_or("messages"),
         };
         let thread = self.config.thread_id.as_str();
-        let fingerprint = mixdog_ai::providers::anthropic::prefix_trace::latest_persistable(thread);
         let dispatch = self.cache_dispatches.latest();
+        let dispatched_at = dispatch.as_ref().map_or(self.cache_attempt_started_ms, |dispatch| dispatch.at);
+        let changed_intentionally = self.cache_break_intent.is_some();
+        // Always on, unlike the trace below: the daemon log names what changed when a warm prefix came back cold.
+        let served = mixdog_ai::providers::anthropic::prefix_trace::Served {
+            at_ms: dispatched_at,
+            read: counters.read,
+            written: counters.created,
+            account,
+            wire,
+            expected_change: changed_intentionally,
+        };
+        if let Some(summary) = mixdog_ai::providers::anthropic::prefix_trace::settle(thread, &self.send_identity, served) {
+            mixdog_rt::node_stderr!("[cache-miss] session={thread} provider={provider} model={} {summary}", self.model);
+        }
+        // Taken once the send settled: the baseline a restart compares with is this send's.
+        let fingerprint = mixdog_ai::providers::anthropic::prefix_trace::latest_persistable(thread);
         let request = Request {
-            dispatched_at: dispatch.as_ref().map_or(self.cache_attempt_started_ms, |dispatch| dispatch.at),
+            dispatched_at,
             ttl_ms: dispatch.as_ref().map(|dispatch| dispatch.ttl_ms).or(cache.messages_ttl_ms),
             wire,
             serving_model: if response.model.is_empty() { &self.model } else { &response.model },
             account,
             admitted_route: dispatch.as_ref().map(|dispatch| dispatch.route.as_str()),
-            changed_intentionally: self.cache_break_intent.is_some(),
+            changed_intentionally,
             prefix: self.carry.prefix_guard.as_ref(),
             wire_prefix: fingerprint.as_ref(),
         };
-        // Always on, unlike the trace below: the daemon log names what changed when a warm prefix came back cold.
-        let served = mixdog_ai::providers::anthropic::prefix_trace::Served {
-            at_ms: request.dispatched_at,
-            read: counters.read,
-            written: counters.created,
-            account,
-            wire,
-            expected_change: request.changed_intentionally,
-        };
-        if let Some(summary) = mixdog_ai::providers::anthropic::prefix_trace::settle(thread, &self.send_identity, served) {
-            mixdog_rt::node_stderr!("[cache-miss] session={thread} provider={provider} model={} {summary}", self.model);
-        }
         let had_observation = cache.observation.is_some();
         let miss = cache_observation::settle(&mut cache.observation, request, counters);
         cache.changed |= had_observation && cache.observation.is_none();
@@ -896,9 +904,16 @@ impl Run {
             Ok(request) => request,
             Err(error) => return Ok(fail(*error, builder, false, Shown::default())),
         };
-        // The mark of this send, written while the request was built, is stored before the request leaves.
-        if std::mem::take(&mut self.mark_unsaved) {
+        // The rows this request carries and the mark of its send, written while it was built, are stored before it leaves.
+        self.until_saved().await?;
+        if self.mark_unsaved {
             or_cancelled(&self.cancel, self.env.sink.drafted()).await.ok_or(AgentError::Aborted)?;
+            // Told only here: a turn cancelled in the waits above has sent nothing.
+            self.throw_if_aborted()?;
+            self.mark_unsaved = false;
+            self.emit(RunEvent::ProviderSendStarted);
+            // A new logical request: nothing the previous one owned is current.
+            self.emit(RunEvent::SubmissionStarted { id: mixdog_core_api::domain::provider::next_submission_id() });
         }
         let Some(slot) = self.config.slot.clone() else { return self.exchange_boxed(request, builder).await };
         let mut settled = None;
@@ -1820,10 +1835,8 @@ impl Run {
 
     /// A request refused for its size is made again once, when the preflight of the new round takes old media out of it.
     fn sends_smaller(&mut self, error: &ProviderError) -> bool {
-        if !refuses_whole_request(error) || self.size_refusal_retry_used {
-            return false;
-        }
-        self.size_refusal_retry_used = self.env.compactor.as_ref().is_some_and(|compactor| compactor.refused_for_size(&self.messages));
+        let Some(excess) = media_excess(error).filter(|_| !self.size_refusal_retry_used) else { return false };
+        self.size_refusal_retry_used = self.env.compactor.as_ref().is_some_and(|compactor| compactor.cut_media(&self.messages, excess));
         self.size_refusal_retry_used
     }
 

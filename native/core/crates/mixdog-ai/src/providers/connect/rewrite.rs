@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::ErrorResponse;
+use mixdog_core_api::domain::provider::MediaHost;
 use mixdog_core_api::domain::provider::ModelListing;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::ModelStream;
@@ -85,6 +86,9 @@ impl<R: Rewriter> WireCodec for RewriteCodec<R> {
     /// A rewriter changes headers and the body's envelope, never the wire: the images travel the inner codec's branch.
     fn image_branch(&self, request: &ModelRequest) -> mixdog_image_egress::route::WireBranch {
         self.inner.image_branch(request)
+    }
+    fn media_host(&self, request: &ModelRequest) -> MediaHost {
+        self.inner.media_host(request)
     }
     fn media_wire(&self, request: &ModelRequest) -> mixdog_core_api::domain::media_input::MediaWire {
         self.inner.media_wire(request)

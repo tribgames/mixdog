@@ -7,47 +7,57 @@ use mixdog_core_api::domain::provider::ToolCall;
 
 use crate::message::AgentMessage;
 
-/// The tool result answering `call_id`: first in the tool block right after
+/// The index of the tool result answering `call_id`: first in the tool block right after
 /// the assistant turn, then anywhere later, then anywhere earlier.
-fn pick_result<'a>(messages: &'a [AgentMessage], assistant_idx: usize, call_id: &str) -> Option<&'a AgentMessage> {
+fn pick_result(messages: &[AgentMessage], assistant_idx: usize, call_id: &str) -> Option<usize> {
     let mut after_block = assistant_idx + 1;
     while after_block < messages.len() && messages[after_block].role() == Role::Tool {
         if messages[after_block].tool_call_id() == Some(call_id) {
-            return Some(&messages[after_block]);
+            return Some(after_block);
         }
         after_block += 1;
     }
-    let is_answer = |m: &&AgentMessage| m.role() == Role::Tool && m.tool_call_id() == Some(call_id);
-    messages[after_block.min(messages.len())..].iter().find(is_answer).or_else(|| messages[..assistant_idx].iter().find(is_answer))
+    let is_answer = |m: &AgentMessage| m.role() == Role::Tool && m.tool_call_id() == Some(call_id);
+    messages[after_block..].iter().position(is_answer).map(|at| after_block + at).or_else(|| messages[..assistant_idx].iter().position(is_answer))
+}
+
+/// A row of the paired transcript: one of the messages, or the stand-in of a result that is not among them.
+enum Row<'a> {
+    Kept(usize),
+    Missing(&'a str),
 }
 
 /// Tool results are placed only by the assistant turn that called them: a
 /// loose one (orphaned, duplicated, misplaced) is dropped, a call without a
 /// result gets a stub. Non-tool order is kept.
 pub fn sanitize_tool_pairs(messages: &[AgentMessage]) -> Vec<AgentMessage> {
-    let mut placed: HashSet<String> = HashSet::new();
+    rows_of(messages, &paired_rows(messages))
+}
+
+fn paired_rows(messages: &[AgentMessage]) -> Vec<Row<'_>> {
+    let mut placed: HashSet<&str> = HashSet::new();
     let mut out = Vec::with_capacity(messages.len());
     for (idx, message) in messages.iter().enumerate() {
         if message.role() == Role::Tool {
             continue;
         }
-        out.push(message.clone());
-        if message.role() != Role::Assistant {
-            continue;
-        }
-        for id in message.assistant_call_ids() {
-            if placed.contains(&id) {
-                continue;
+        out.push(Row::Kept(idx));
+        for id in message.message.call_ids() {
+            if placed.insert(id) {
+                out.push(pick_result(messages, idx, id).map_or(Row::Missing(id), Row::Kept));
             }
-            match pick_result(messages, idx, &id) {
-                Some(result) => out.push(result.clone()),
-                // What every codec sends for a call without a result: the row stored here is lowered to those bytes.
-                None => out.push(AgentMessage::new(mixdog_core_api::domain::provider::Message::missing_tool_result(id.clone()))),
-            }
-            placed.insert(id);
         }
     }
     out
+}
+
+fn rows_of(messages: &[AgentMessage], rows: &[Row<'_>]) -> Vec<AgentMessage> {
+    let row = |row: &Row<'_>| match row {
+        Row::Kept(at) => messages[*at].clone(),
+        // What every codec sends for a call without a result: the row stored here is lowered to those bytes.
+        Row::Missing(id) => AgentMessage::new(mixdog_core_api::domain::provider::Message::missing_tool_result(*id)),
+    };
+    rows.iter().map(row).collect()
 }
 
 fn ensure_pairing(messages: &mut Vec<AgentMessage>) -> usize {
@@ -70,16 +80,13 @@ fn ensure_pairing(messages: &mut Vec<AgentMessage>) -> usize {
         if messages[i].role() != Role::Tool {
             continue;
         }
-        let Some(call_id) = messages[i].tool_call_id().map(str::to_owned) else {
-            messages.remove(i);
-            popped += 1;
-            continue;
-        };
-        let mut prev = i;
-        while prev > 0 && messages[prev - 1].role() == Role::Tool {
-            prev -= 1;
-        }
-        let anchored = prev > 0 && messages[prev - 1].role() == Role::Assistant && messages[prev - 1].tool_calls().iter().any(|call| call.id == call_id);
+        let anchored = messages[i].tool_call_id().is_some_and(|call_id| {
+            let mut prev = i;
+            while prev > 0 && messages[prev - 1].role() == Role::Tool {
+                prev -= 1;
+            }
+            prev > 0 && messages[prev - 1].role() == Role::Assistant && messages[prev - 1].tool_calls().iter().any(|call| call.id == call_id)
+        });
         if !anchored {
             messages.remove(i);
             popped += 1;
@@ -91,10 +98,16 @@ fn ensure_pairing(messages: &mut Vec<AgentMessage>) -> usize {
 /// Pre-provider transcript repair: reattach valid results, then drop what
 /// cannot be paired. Returns whether the transcript changed.
 pub fn repair_before_send(messages: &mut Vec<AgentMessage>) -> bool {
-    let sanitized = sanitize_tool_pairs(messages);
-    let mut changed = sanitized != *messages;
-    if changed {
-        *messages = sanitized;
+    let rows = paired_rows(messages);
+    let in_place = rows.len() == messages.len() && rows.iter().enumerate().all(|(at, row)| matches!(row, Row::Kept(kept) if *kept == at));
+    let mut changed = false;
+    // A paired transcript is copied nowhere: every request asks this of the whole history.
+    if !in_place {
+        let sanitized = rows_of(messages, &rows);
+        changed = sanitized != *messages;
+        if changed {
+            *messages = sanitized;
+        }
     }
     if ensure_pairing(messages) > 0 {
         changed = true;

@@ -56,6 +56,8 @@ pub struct StoredFacts {
     pub height: Option<f64>,
     /// The pixel size a stored image's own header states.
     pub drawn: Option<(f64, f64)>,
+    /// It is sent as large as its model reads a picture (`mixdog_imaging::full`), not held to the box of the others.
+    pub full: bool,
 }
 
 /// Facts of the stored attachments, by the reference's 64 hex digits. The synchronous meters read
@@ -110,18 +112,8 @@ pub async fn pdf_intake_facts(docs: &dyn DocumentText, thread: &ThreadId, data_b
     })
 }
 
-const OFFICE_CACHE_CAP: usize = 256;
-
 pub(crate) fn intake_bound() -> Scope<'static> {
     Scope::new().within(Duration::from_millis(PDF_INTAKE_TIMEOUT_MS))
-}
-
-/// Remembers `value` under `key`, forgetting everything first once the memo is over its cap.
-fn capped_insert<V>(map: &mut HashMap<String, V>, key: String, value: V) {
-    if map.len() > OFFICE_CACHE_CAP {
-        map.clear();
-    }
-    map.insert(key, value);
 }
 
 #[derive(Clone)]
@@ -135,10 +127,14 @@ struct FileInfo {
 #[derive(Clone)]
 enum Resolved {
     Bytes(String),
+    /// A picture whose bytes are there: its send reads them.
+    Image,
     /// Missing, corrupt or impossible: the part lowers to its placeholder.
     Gone,
 }
 
+/// Kept whole for as long as the messages it was read for are lowered and priced: an entry gone in between changes what they
+/// are sent as.
 #[derive(Default)]
 struct Memo {
     resolved: HashMap<String, Resolved>,
@@ -365,7 +361,7 @@ impl MediaLowering {
             Err(ExtError::Failed { message, .. }) => Legacy::Failed(message),
             Err(other) => return Err(failure(format!("legacy Office conversion failed: {other:?}"))),
         };
-        capped_insert(&mut self.memo().legacy, key, converted);
+        self.memo().legacy.insert(key, converted);
         Ok(())
     }
 
@@ -401,6 +397,7 @@ impl MediaLowering {
                 match self.memo().resolved.get(reference) {
                     None => Lookup::Cold,
                     Some(Resolved::Gone) => Lookup::Gone,
+                    Some(Resolved::Image) => Lookup::NotFile,
                     Some(Resolved::Bytes(data)) => Lookup::Info(FileInfo {
                         key: reference.clone(),
                         data: data.clone(),
@@ -417,20 +414,26 @@ impl MediaLowering {
     /// other failure propagates and nothing is remembered.
     async fn resolve(&self, part: &ContentPart) -> Result<(), Box<ProviderError>> {
         let ContentPart::File { source: BinarySource::AttachmentRef(reference), text: None, .. } = part else { return Ok(()) };
-        self.resolve_ref(reference).await.map_err(failure)
+        self.resolve_ref(reference, is_image_ref(part).is_some()).await.map_err(failure)
     }
 
     /// [`Self::resolve`] by reference; the error is the read's own message.
-    async fn resolve_ref(&self, reference: &str) -> Result<(), String> {
+    async fn resolve_ref(&self, reference: &str, image: bool) -> Result<(), String> {
         if self.memo().resolved.contains_key(reference) {
             return Ok(());
         }
+        // A picture with facts is there; only one without them is asked of the store, which tells why.
+        if image && self.stored_facts(reference).is_some() {
+            self.memo().resolved.insert(reference.to_owned(), Resolved::Image);
+            return Ok(());
+        }
         let resolved = match self.reader.read(reference).await {
+            Ok(_) if image => Resolved::Image,
             Ok(bytes) => Resolved::Bytes(STANDARD.encode(bytes)),
             Err(ReadError::Permanent) => Resolved::Gone,
             Err(ReadError::Other(message)) => return Err(message),
         };
-        capped_insert(&mut self.memo().resolved, reference.to_owned(), resolved);
+        self.memo().resolved.insert(reference.to_owned(), resolved);
         Ok(())
     }
 
@@ -447,7 +450,7 @@ impl MediaLowering {
             Scoped::Done(extracted) => extracted.map_err(|e| failure(format!("office text extraction failed: {e:?}")))?,
             _ => None,
         };
-        capped_insert(&mut self.memo().office, key, text.clone());
+        self.memo().office.insert(key, text.clone());
         Ok(text)
     }
 
@@ -472,7 +475,7 @@ impl MediaLowering {
             }
             _ => (PDF_UNREADABLE_TEXT.to_owned(), Some(UnreadFile::TIMEOUT)),
         };
-        capped_insert(&mut self.memo().pdf, file.key.clone(), read.clone());
+        self.memo().pdf.insert(file.key.clone(), read.clone());
         Ok(read)
     }
 
@@ -500,7 +503,7 @@ impl MediaLowering {
             Some(data) => self.facts.inline_pdf_facts(reference, data).await,
             None => self.facts.facts(reference).await,
         };
-        capped_insert(&mut self.memo().facts, reference.to_owned(), facts);
+        self.memo().facts.insert(reference.to_owned(), facts);
     }
 
     /// The memoized facts of a primed reference or inline PDF; `None` when nothing is recorded or it was not primed.
@@ -518,7 +521,7 @@ impl MediaLowering {
         if let MediaBytes::Stored(reference) = media.bytes
             && !learn_stored(self.reader.as_ref(), reference, media.mime, media.name).await?
         {
-            capped_insert(&mut self.memo().resolved, reference.to_owned(), Resolved::Gone);
+            self.memo().resolved.insert(reference.to_owned(), Resolved::Gone);
         }
         Ok(())
     }
@@ -604,8 +607,6 @@ impl MediaLowering {
                     }
                     let replacement = match self.lookup(part) {
                         Lookup::Text(text) => Some(text),
-                        // A stored image is no document: it goes on as the reference it is, for the route's image preparation.
-                        Lookup::Info(_) if is_image_ref(part).is_some() => None,
                         Lookup::Info(file) => match inline_file_kind(&file.mime, &file.data, &file.filename) {
                             FileKind::Pdf if how.pdf => {
                                 let (text, unread) = self.pdf(&file, &mut budget).await?;
@@ -804,6 +805,9 @@ impl MediaMeter for MediaLowering {
             self.prime(&reference, None).await;
         }
         for clip in clips {
+            if let MediaBytes::Stored(reference) = clip.bytes {
+                self.prime(reference, None).await;
+            }
             self.learn_clip(&clip).await?;
         }
         // One payload hashed at a time, under the key `lookup` gives the part.
@@ -811,7 +815,7 @@ impl MediaMeter for MediaLowering {
             self.prime(&sha256_hex(data), Some(data)).await;
         }
         for reference in texts.into_iter().filter_map(stored_text_ref) {
-            self.resolve_ref(reference).await?;
+            self.resolve_ref(reference, false).await?;
         }
         Ok(())
     }
@@ -840,7 +844,7 @@ impl MediaMeter for MediaLowering {
             let memo = self.memo();
             let text = match memo.resolved.get(reference) {
                 Some(Resolved::Bytes(data)) => stored_text(part, &STANDARD.decode(data).unwrap_or_default()),
-                Some(Resolved::Gone) => {
+                Some(Resolved::Gone | Resolved::Image) => {
                     mixdog_js::json_stringify(&memo.stored_parts.get(reference).cloned().unwrap_or_else(|| mixdog_agent::message_row::part_row(part)))
                 }
                 None => String::new(),
@@ -860,7 +864,11 @@ impl MediaMeter for MediaLowering {
                 if let Some(reference) = is_image_ref(part) {
                     let f = self.stored_facts(reference).unwrap_or_default();
                     let (width, height) = f.width.zip(f.height).or(f.drawn).unzip();
-                    return PartMeter { text: String::new(), tokens: image_allowance(width, height) };
+                    let tokens = match (f.full, width.zip(height)) {
+                        (true, Some((width, height))) => (width * height / 750.0).ceil() as u64,
+                        _ => image_allowance(width, height),
+                    };
+                    return PartMeter { text: String::new(), tokens };
                 }
                 if let Some(reference) = is_pdf_ref(part) {
                     let f = self.stored_facts(reference).unwrap_or_default();
@@ -923,22 +931,47 @@ impl ToolMediaMeter for MediaLowering {
 
     fn count(&self, content: &Content, native_pdf: bool) -> u64 {
         let Content::Parts(parts) = content else { return 0 };
+        let by_pages = self.route.as_ref().is_some_and(|route| route.rules().counts_pdf_pages);
+        let pages = |facts: Option<StoredFacts>| facts.and_then(|f| f.page_count).unwrap_or(1).max(1);
+        // An inline PDF's facts are kept under the key `lookup` gives it, which costs a hash of its payload.
+        let inline_pages = |part: &ContentPart| match by_pages.then(|| self.lookup(part)) {
+            Some(Lookup::Info(file)) => pages(self.stored_facts(&file.key)),
+            _ => 1,
+        };
         parts
             .iter()
-            .filter(|part| match part {
-                _ if self.is_omitted_image(part) => false,
-                ContentPart::Image(_) => true,
-                _ if is_image_ref(part).is_some() => true,
-                _ if is_pdf_ref(part).is_some() => native_pdf,
-                ContentPart::File { source: BinarySource::Base64(data), mime_type, filename, text: None } => {
-                    native_pdf && inline_file_kind(&mime_of(mime_type), data, filename.as_deref().unwrap_or("")) == FileKind::Pdf
+            .map(|part| match part {
+                _ if self.is_omitted_image(part) => 0,
+                ContentPart::Image(_) => 1,
+                _ if is_image_ref(part).is_some() => 1,
+                _ if !native_pdf => 0,
+                _ if is_pdf_ref(part).is_some() => pages(is_pdf_ref(part).filter(|_| by_pages).and_then(|reference| self.stored_facts(reference))),
+                ContentPart::File { source: BinarySource::Base64(data), mime_type, filename, text: None }
+                    if inline_file_kind(&mime_of(mime_type), data, filename.as_deref().unwrap_or("")) == FileKind::Pdf =>
+                {
+                    inline_pages(part)
                 }
-                ContentPart::Document { source: DocumentSource::Base64 { media_type, data }, .. } => {
-                    native_pdf && inline_file_kind(&mime_of(media_type), data, "") == FileKind::Pdf
+                ContentPart::Document { source: DocumentSource::Base64 { media_type, data }, .. }
+                    if inline_file_kind(&mime_of(media_type), data, "") == FileKind::Pdf =>
+                {
+                    inline_pages(part)
                 }
-                _ => false,
+                _ => 0,
             })
-            .count() as u64
+            .sum()
+    }
+
+    fn other_bytes(&self, content: &Content) -> u64 {
+        let Content::Parts(parts) = content else { return mixdog_agent::message::content_text(content).len() as u64 };
+        parts
+            .iter()
+            .map(|part| match (part, MediaPart::of(part).map(|media| media.bytes)) {
+                (ContentPart::Text(text, _), _) => text.len() as u64,
+                (_, Some(MediaBytes::Stored(reference))) => self.stored_wire_bytes(Some(reference)),
+                (_, Some(MediaBytes::Inline(data))) => data.len() as u64,
+                _ => 0,
+            })
+            .sum()
     }
 }
 
@@ -1033,6 +1066,7 @@ mod tests {
                 "scan" => Some(StoredFacts { size_bytes: 5_000_000, page_count: Some(37), text_chars: None, ..Default::default() }),
                 "typed" => Some(StoredFacts { size_bytes: 90_000, page_count: Some(3), text_chars: Some(4_001), ..Default::default() }),
                 "shot" => Some(StoredFacts { size_bytes: 300, width: Some(100.0), height: Some(50.0), ..Default::default() }),
+                "full" => Some(StoredFacts { size_bytes: 300, drawn: Some((2_576.0, 1_449.0)), full: true, ..Default::default() }),
                 "capture" => Some(StoredFacts { size_bytes: 300, drawn: Some((1_400.0, 500.0)), ..Default::default() }),
                 _ => None,
             }
@@ -1070,6 +1104,9 @@ mod tests {
         message.message.content = Content::Parts(vec![capture.clone()]);
         l.prepare(std::slice::from_ref(&message)).await.unwrap();
         assert_eq!(l.part(&capture).tokens, 934);
+        let full = reference("full", "image/png", None);
+        l.prepare(&[AgentMessage::user_content(Content::Parts(vec![full.clone()]))]).await.unwrap();
+        assert_eq!(l.part(&full).tokens, 4_977);
         let images = l.images(&message);
         assert_eq!(images.iter().map(|i| (i.width, i.height, i.stored_size)).collect::<Vec<_>>(), vec![(None, None, Some((1_400.0, 500.0)))]);
     }
@@ -1085,7 +1122,7 @@ mod tests {
                 model == "sighted"
             }
         }
-        let route = Arc::new(MediaRoute::new(ThreadId::from("t".to_owned()), "p", "blind", Arc::new(OnlySighted)));
+        let route = Arc::new(MediaRoute::new("p", "blind", Arc::new(OnlySighted)));
         let l = lowering(false).with_route(route.clone());
         let inline = ContentPart::Image(ImageSource::Base64 { data: "AAAA".into(), mime_type: "image/png".into(), width: None, height: None });
         let mut message = AgentMessage::user("");
@@ -1101,6 +1138,36 @@ mod tests {
         route.changed("p", "sighted");
         l.prepare(std::slice::from_ref(&message)).await.unwrap();
         assert_eq!(counted(&l), (1_568 + 7, 2, 404, 2));
+    }
+
+    #[tokio::test]
+    async fn a_pdf_counts_as_its_pages_where_the_provider_counts_those() {
+        struct ByPages(bool);
+        #[async_trait]
+        impl crate::media_route::RouteImages for ByPages {
+            async fn takes_images(&self, _: &str, _: &str) -> bool {
+                true
+            }
+            async fn media_rules(&self, _: &str, _: &str) -> crate::media_route::MediaRules {
+                crate::media_route::MediaRules { counts_pdf_pages: self.0, ..Default::default() }
+            }
+        }
+        let inline = ContentPart::File {
+            source: BinarySource::Base64(b64("%PDF-1.7 read")),
+            mime_type: "application/pdf".into(),
+            filename: Some("read.pdf".into()),
+            text: None,
+        };
+        let mut message = AgentMessage::user("");
+        let parts =
+            vec![reference("scan", "application/pdf", None), reference("unknown", "application/pdf", None), inline, reference("shot", "image/png", None)];
+        message.message.content = Content::Parts(parts);
+        for (by_pages, count) in [(true, 37 + 1 + 3 + 1), (false, 4)] {
+            let route = Arc::new(MediaRoute::new("p", "m", Arc::new(ByPages(by_pages))));
+            let l = lowering(false).with_route(route);
+            l.prepare(std::slice::from_ref(&message)).await.unwrap();
+            assert_eq!((l.count(&message.message.content, true), l.count(&message.message.content, false)), (count, 1));
+        }
     }
 
     /// The image's descriptor carries the same size, so a message never lists an image at more than the message is priced at.
@@ -1237,6 +1304,33 @@ mod tests {
         assert_eq!(l.text_pdf_discount(&reference("scan", "application/pdf", None)), 92_500 - 65_536);
         assert_eq!(l.text_pdf_discount(&reference("typed", "application/pdf", None)), 0);
         assert_eq!(l.text_pdf_discount(&reference("shot", "image/png", None)), 0);
+    }
+
+    /// The largest request a route takes is priced whole, and none of its pictures is kept in memory for it.
+    #[tokio::test]
+    async fn every_picture_of_a_full_request_keeps_its_size() {
+        struct All;
+        #[async_trait]
+        impl AttachmentFacts for All {
+            async fn facts(&self, _: &str) -> Option<StoredFacts> {
+                Some(StoredFacts { size_bytes: 300, width: Some(100.0), height: Some(50.0), ..Default::default() })
+            }
+        }
+        #[async_trait]
+        impl AttachmentReader for All {
+            async fn read(&self, _: &str) -> Result<Vec<u8>, ReadError> {
+                Ok(vec![0; 300])
+            }
+        }
+        let l = MediaLowering::new(ThreadId::from("t".to_owned()), Arc::new(Docs), Arc::new(All), Arc::new(All), false, ProviderId::from("openai"));
+        let content = Content::Parts((0..1_500).map(|n| reference(&format!("shot-{n}"), "image/png", None)).collect());
+        l.prepare(&[AgentMessage::user_content(content.clone())]).await.unwrap();
+        let sent = vec![Message::new(Role::User, content.clone())];
+        assert_eq!(l.prepare_for_route(sent.clone(), MediaSupport::documents(true, None)).await.unwrap(), sent);
+        assert_eq!(l.bytes(&content, true), 1_500 * 400);
+        let Content::Parts(parts) = &content else { unreachable!() };
+        assert!(parts.iter().all(|part| l.part(part).tokens == 7));
+        assert!(!l.memo().resolved.values().any(|kept| matches!(kept, Resolved::Bytes(_))));
     }
 
     /// An inline PDF (the read tool's document) is priced with its payload's page and text-layer counts once the meter

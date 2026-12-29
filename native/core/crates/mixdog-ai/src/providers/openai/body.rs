@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 
+use mixdog_core_api::domain::ext::ImageProfile;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_protocol::ProviderId;
 use serde_json::Map;
@@ -163,7 +164,7 @@ fn build_resolved(config: &OpenAiConfig, request: &ModelRequest, resolved: &Reso
         instructions_with_previous_response: true,
         continuation: ContinuationSpec { state_key: "openaiResponses".to_owned(), tag_history_owner: true, stateless_only: None, marker: None },
     };
-    let built = build_body(
+    let mut built = build_body(
         &profile,
         &BuildInputs {
             effort: resolved.effort,
@@ -173,12 +174,29 @@ fn build_resolved(config: &OpenAiConfig, request: &ModelRequest, resolved: &Reso
             ..BuildInputs::new(request)
         },
     );
+    if ImageProfile::asks_for_original(&request.model) {
+        ask_original_detail(&mut built.body);
+    }
     if resolved.report_exclusions {
         for excluded in built.excluded {
             report_exclusion(&request.options, excluded);
         }
     }
     (built.body, tier)
+}
+
+/// Each picture prepared as large as the model reads one ([marked](mixdog_imaging::full)) is asked to be read so.
+fn ask_original_detail(body: &mut Map<String, Value>) {
+    for item in body.get_mut("input").and_then(Value::as_array_mut).into_iter().flatten() {
+        for key in ["content", "output"] {
+            for part in item.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+                let data = part.get("image_url").and_then(Value::as_str).and_then(|url| url.split_once(";base64,"));
+                if data.is_some_and(|(_, data)| mixdog_imaging::full::is_full_base64(data)) {
+                    part["detail"] = Value::from("original");
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn build_with_tool_outputs(

@@ -440,6 +440,13 @@ fn an_adaptive_model_sends_adaptive_thinking_and_the_effort_it_takes() {
         &request("claude-sonnet-4-6", vec![text(Role::User, "hi")], Vec::new(), compact_opts),
     );
     assert!(compact.get("context_management").is_none());
+    // One that forks the conversation keeps the thinking its cached prefix holds.
+    let fork_opts = RequestOptions { request_kind: Some("compaction".into()), shared_cache_prefix_count: Some(1), ..RequestOptions::default() };
+    let fork = body(
+        &codec(Flavor::ApiKey, Some(adaptive(&["low", "medium", "high"]))),
+        &request("claude-sonnet-4-6", vec![text(Role::User, "hi"), text(Role::User, "summarize")], Vec::new(), fork_opts),
+    );
+    assert_eq!(fork["context_management"], sent["context_management"]);
     // Adaptive 4.7+ asks for summaries, on both routes.
     for flavor in [Flavor::ApiKey, Flavor::OAuth] {
         for model in ["claude-opus-4-7", "claude-opus-5-6"] {

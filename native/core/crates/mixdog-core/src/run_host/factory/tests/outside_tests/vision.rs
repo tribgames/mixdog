@@ -2,6 +2,44 @@
 
 use super::*;
 
+/// A picture steered in after the turn fell back to another model is sized for that one.
+#[tokio::test]
+async fn a_picture_steered_in_after_a_fallback_is_sized_for_the_model_it_goes_to() {
+    struct Moving(Mutex<Option<mixdog_store::schema::record::Header>>);
+    #[async_trait]
+    impl RunParts for Moving {
+        async fn assemble(&self, _: AssembleInput<'_>) -> Result<Assembled, TurnError> {
+            unreachable!("not called")
+        }
+        async fn reconcile_turn(
+            &self,
+            _: &ThreadId,
+            header: mixdog_store::schema::record::Header,
+            _: bool,
+        ) -> Result<mixdog_store::schema::record::Header, TurnError> {
+            Ok(header)
+        }
+        fn live_header(&self, _: &ThreadId) -> Option<mixdog_store::schema::record::Header> {
+            lock(&self.0).clone()
+        }
+        async fn size_pictures(&self, _: &ThreadId, provider: &str, model: &str, content: &mut Value) {
+            content[0]["for"] = json!([provider, model]);
+        }
+    }
+    let parts = Arc::new(Moving(Mutex::new(None)));
+    let pictures = super::super::RunPictures {
+        parts: parts.clone(),
+        thread: ThreadId::from("t"),
+        provider: "openai".into(),
+        model: "gpt-5.6-sol".into(),
+        cancel: Default::default(),
+    };
+    let picture = json!([{ "type": "image" }]);
+    assert_eq!(pictures.sized(&picture).await[0]["for"], json!(["openai", "gpt-5.6-sol"]));
+    *lock(&parts.0) = json!({ "provider": "anthropic", "model": "claude-opus-5-6" }).as_object().cloned();
+    assert_eq!(pictures.sized(&picture).await[0]["for"], json!(["anthropic", "claude-opus-5-6"]));
+}
+
 /// Defect caught: `outside.rs` previously drove `read` image-vs-OCR vision from the static catalog `BoundVision`
 /// while ACP image delivery checked `promptCapabilities.image`, causing `IMAGE_OMITTED_UNSUPPORTED` on mismatch.
 /// `OutsideSessionVision` prefers live `OutsideAgents::supports_images`, then live/persisted `acpSession.images`,

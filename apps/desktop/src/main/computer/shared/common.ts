@@ -9,7 +9,7 @@ export const RESPONSE_MARKER = '@@MIXCU@@';
 /** JPEG quality a capture encodes at unless the command asks for another. */
 export const DEFAULT_SCREENSHOT_QUALITY = 55;
 
-export const DEFAULT_SCREENSHOT_MAX_WIDTH = 1280;
+export const DEFAULT_SCREENSHOT_MAX_WIDTH = 1568;
 
 export const MIN_SCREENSHOT_MAX_WIDTH = 256;
 

@@ -233,6 +233,22 @@ fn a_pdf_and_an_image_are_sent_as_before_whatever_the_model_hears() {
     }
 }
 
+/// GPT-5.4 reads a picture at its own size only when asked; no other picture and no other model's request says so.
+#[test]
+fn a_picture_prepared_for_gpt_5_4_is_asked_to_be_read_at_its_own_size() {
+    let raster = mixdog_imaging::Raster { width: 40, height: 30, has_alpha: false, data: vec![90; 40 * 30 * 3] };
+    let plain = mixdog_imaging::encode::encode_in_format(&raster, mixdog_imaging::Format::Png).unwrap();
+    let marked = mixdog_imaging::full::mark_full(plain.clone()).unwrap();
+    let image =
+        |bytes: &[u8]| ContentPart::Image(ImageSource::Base64 { data: STANDARD.encode(bytes), mime_type: "image/png".into(), width: None, height: None });
+    for (model, detail) in [("gpt-5.4", Some("original")), ("gpt-5.6-sol", None)] {
+        for codec in [openai(TransportKind::Http1), chatgpt(TransportKind::Http1)] {
+            let sent = parts(&body(&codec, &ModelRequest { model: model.into(), ..request(vec![user(vec![image(&plain), image(&marked)])], BOTH) }));
+            assert_eq!((sent[0].get("detail"), sent[1].get("detail").and_then(Value::as_str)), (None, detail), "{model}");
+        }
+    }
+}
+
 /// The next turn repeats the items of this one to the byte.
 #[test]
 fn the_next_turn_repeats_the_same_prefix() {

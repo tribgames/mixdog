@@ -9,6 +9,7 @@
 
 use std::path::Path;
 
+use mixdog_agent::message_row::ORIGINAL_MIME;
 use mixdog_app_protocol::v2::thread::TurnInput;
 use mixdog_rt::InLane;
 use mixdog_statefile::IoLane;
@@ -16,6 +17,9 @@ use mixdog_store::blobs::BlobError;
 use mixdog_store::blobs::BlobStore;
 use mixdog_store::blobs::digest_of_reference;
 use serde_json::Value;
+
+use crate::prompt_submission::is_stored_image;
+use crate::prompt_submission::sent_image_positions;
 
 /// The sentence a failed stage answers.
 pub type StageError = String;
@@ -81,6 +85,22 @@ pub fn record_missing(value: &mut Value, missing: &[String]) {
         object.shift_remove(MISSING_KEY);
         if !missing.is_empty() {
             object.insert(MISSING_KEY.into(), Value::from(missing.to_vec()));
+        }
+    }
+}
+
+/// Names on each image part of `content` the picture its composer's copy was made of and that one's media type, by the pasted entry the part is tied to
+/// (`pasted`); one of `missing` is not named. What the model is sent is made of it when the turn starts.
+pub fn name_originals(content: &mut Value, pasted: &Value, missing: &[String]) {
+    for (key, at) in sent_image_positions(content, pasted) {
+        let Some(original) = pasted[&key].get("originalRef").and_then(Value::as_str).filter(|original| !missing.iter().any(|m| m == original)) else {
+            continue;
+        };
+        if let Some(part) = content.as_array_mut().and_then(|parts| parts.iter_mut().filter(|part| is_stored_image(part)).nth(at)) {
+            part["originalRef"] = Value::from(original);
+            if let Some(mime) = pasted[&key].get(ORIGINAL_MIME).filter(|mime| !mime.is_null()) {
+                part[ORIGINAL_MIME] = mime.clone();
+            }
         }
     }
 }

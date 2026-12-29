@@ -152,10 +152,7 @@ impl ExtImageCodec {
         let method = "image.resize";
         let mut params = json!({ "ext": ext });
         if let Some(profile) = profile {
-            params["profile"] = json!(match profile {
-                ImageProfile::Anthropic => "anthropic",
-                ImageProfile::OpenAi => "openai",
-            });
+            params["profile"] = json!(profile.name());
         }
         let params = with_image_data(thread, method, params, bytes)?;
         match self.ask(thread, method, params).await? {
