@@ -255,7 +255,7 @@ pub trait AcpConnection: Send + Sync {
     }
     async fn new_session_with_meta(&self, cwd: &Path, mcp_servers: Vec<Value>, meta: Option<Value>, timeout: Duration)
     -> Result<AgySessionConfig, AcpRpcError>;
-    async fn fork_session(&self, _session_id: &str, _cwd: &Path, _mcp_servers: Vec<Value>, _timeout: Duration) -> Result<String, AcpRpcError> {
+    async fn fork_session(&self, _session_id: &str, _cwd: &Path, _timeout: Duration) -> Result<String, AcpRpcError> {
         Err(AcpRpcError::Rpc { code: METHOD_NOT_FOUND_CODE, message: "session/fork is not supported".to_owned(), data: Value::Null })
     }
     async fn fork_session_at(&self, _session_id: &str, _message: &str, _cwd: &Path, _timeout: Duration) -> Result<String, AcpRpcError> {
@@ -299,8 +299,8 @@ impl AcpConnection for AcpClient {
         AcpClient::new_session_with_meta(self, cwd, mcp_servers, meta, timeout).await
     }
 
-    async fn fork_session(&self, session_id: &str, cwd: &Path, mcp_servers: Vec<Value>, timeout: Duration) -> Result<String, AcpRpcError> {
-        AcpClient::fork_session(self, session_id, cwd, mcp_servers, timeout).await
+    async fn fork_session(&self, session_id: &str, cwd: &Path, timeout: Duration) -> Result<String, AcpRpcError> {
+        AcpClient::fork_session(self, session_id, cwd, timeout).await
     }
 
     async fn fork_session_at(&self, session_id: &str, message: &str, cwd: &Path, timeout: Duration) -> Result<String, AcpRpcError> {
@@ -2722,7 +2722,7 @@ impl AgyHost {
         let fork_cwd = cwd.clone();
         // Nothing loads this fork: it ends with the process, whichever path below lets go of it.
         let mut fork_fut: Pin<Box<dyn Future<Output = Result<String, AcpRpcError>> + Send>> = Box::pin(async move {
-            let fork = fork_conn.fork_session(&fork_main_sid, &fork_cwd, Vec::new(), fork_timeout).await?;
+            let fork = fork_conn.fork_session(&fork_main_sid, &fork_cwd, fork_timeout).await?;
             if fork != fork_main_sid {
                 files.throw_away(&fork);
             }
@@ -4641,7 +4641,7 @@ mod tests {
         prompts_tx: mpsc::UnboundedSender<FakePromptCall>,
         session_metas: Mutex<Vec<Option<Value>>>,
         load_error: Mutex<Option<AcpRpcError>>,
-        fork_calls: Mutex<Vec<(String, PathBuf, Vec<Value>)>>,
+        fork_calls: Mutex<Vec<(String, PathBuf)>>,
         fork_points: Mutex<Vec<(String, String)>>,
         fork_results: Mutex<VecDeque<Result<String, AcpRpcError>>>,
         fork_waiters: Mutex<VecDeque<oneshot::Receiver<Result<String, AcpRpcError>>>>,
@@ -4753,7 +4753,7 @@ mod tests {
             lock(&self.fork_waiters).push_back(rx);
         }
 
-        fn fork_calls(&self) -> Vec<(String, PathBuf, Vec<Value>)> {
+        fn fork_calls(&self) -> Vec<(String, PathBuf)> {
             lock(&self.fork_calls).clone()
         }
 
@@ -4849,8 +4849,8 @@ mod tests {
             Ok(self.session_config.clone())
         }
 
-        async fn fork_session(&self, session_id: &str, cwd: &Path, mcp_servers: Vec<Value>, timeout: Duration) -> Result<String, AcpRpcError> {
-            lock(&self.fork_calls).push((session_id.to_owned(), cwd.to_path_buf(), mcp_servers));
+        async fn fork_session(&self, session_id: &str, cwd: &Path, timeout: Duration) -> Result<String, AcpRpcError> {
+            lock(&self.fork_calls).push((session_id.to_owned(), cwd.to_path_buf()));
             self.fork_notify.notify_waiters();
             let waiter = lock(&self.fork_waiters).pop_front();
             if let Some(rx) = waiter {
@@ -4872,7 +4872,7 @@ mod tests {
 
         async fn fork_session_at(&self, session_id: &str, message: &str, cwd: &Path, timeout: Duration) -> Result<String, AcpRpcError> {
             lock(&self.fork_points).push((session_id.to_owned(), message.to_owned()));
-            self.fork_session(session_id, cwd, Vec::new(), timeout).await
+            self.fork_session(session_id, cwd, timeout).await
         }
 
         async fn close_session(&self, session_id: &str, timeout: Duration) -> Result<(), AcpRpcError> {
@@ -9013,7 +9013,6 @@ mod tests {
         let forks = conn.fork_calls();
         assert_eq!(forks.len(), 1);
         assert_eq!(forks[0].0, "sess-keepalive");
-        assert!(forks[0].2.is_empty(), "fork_session must pass empty mcpServers");
         assert!(conn.permission_decisions().contains(&(json!(77), PermissionDecision::RejectOnce)));
 
         // Lock for Turn 2 and verify keepalive preserved ledger and context_tokens.

@@ -1894,6 +1894,7 @@ async fn a_small_record_waits_no_longer_beside_a_page_than_beside_a_media_stream
         assert!(waits[waits.len() - 1] <= most, "{beside:?}: {waits:?}");
     }
 }
+
 /// What a phone's link does to the sender: losses that are not congestion must not hold a file back, and a rate that falls or
 /// is shared must neither stop the file nor leave small records behind a queue of seconds.
 #[test]

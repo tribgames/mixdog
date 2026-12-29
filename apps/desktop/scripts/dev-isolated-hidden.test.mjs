@@ -14,8 +14,6 @@ test('a hidden instance is never reused as a shown one, nor the reverse', () => 
   assert.equal(configMatches(lease(want), want), true);
   assert.equal(configMatches(lease(want), { ...want, show: true }), false);
   assert.equal(configMatches(lease({ ...want, show: true }), want), false);
-  // Started before hidden runs existed: its windows are on the screen.
-  assert.equal(configMatches(lease({ ...want, show: undefined }), want), false);
 });
 
 test('a program on the hidden desktop gets its arguments and environment, and its message box is answered as cancelled', {

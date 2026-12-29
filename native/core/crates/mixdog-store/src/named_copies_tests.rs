@@ -68,7 +68,6 @@ fn picture(tag: &str) -> Vec<u8> {
 
 /// Writes `bytes` over the file at `path` as a program does that takes a read-only flag for no hindrance.
 fn write_into(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write as _;
     let mut may = std::fs::metadata(path)?.permissions();
     #[allow(clippy::permissions_set_readonly_false, reason = "what such a program does")]
     may.set_readonly(false);

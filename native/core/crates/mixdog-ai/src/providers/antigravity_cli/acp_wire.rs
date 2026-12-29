@@ -1534,14 +1534,14 @@ impl AcpClient {
     }
 
     /// Forks an existing ACP session via `session/fork` and returns the new `sessionId`.
-    pub async fn fork_session(&self, session_id: &str, cwd: &Path, mcp_servers: Vec<Value>, timeout: Duration) -> Result<String, AcpRpcError> {
-        self.fork(build_fork_session_params(session_id, cwd, mcp_servers), timeout).await
+    pub async fn fork_session(&self, session_id: &str, cwd: &Path, timeout: Duration) -> Result<String, AcpRpcError> {
+        self.fork(build_fork_session_params(session_id, cwd), timeout).await
     }
 
     /// Forks an existing ACP session after the turn of message `message`. A version before 1.5.28 ignores the message and forks at
     /// the end: the caller asks the fork what it ends with.
     pub async fn fork_session_at(&self, session_id: &str, message: &str, cwd: &Path, timeout: Duration) -> Result<String, AcpRpcError> {
-        let mut params = build_fork_session_params(session_id, cwd, Vec::new());
+        let mut params = build_fork_session_params(session_id, cwd);
         params["_meta"] = json!({ "jetbrains": { "air": { "fork": { "messageId": message } } } });
         self.fork(params, timeout).await
     }
@@ -1678,11 +1678,11 @@ fn build_new_session_params(cwd: &Path, mcp_servers: Vec<Value>, meta: Option<Va
     params
 }
 
-fn build_fork_session_params(session_id: &str, cwd: &Path, mcp_servers: Vec<Value>) -> Value {
+fn build_fork_session_params(session_id: &str, cwd: &Path) -> Value {
     json!({
         "sessionId": session_id,
         "cwd": cwd.to_string_lossy(),
-        "mcpServers": mcp_servers,
+        "mcpServers": [],
     })
 }
 
@@ -3323,7 +3323,7 @@ mod tests {
 
         // 1. Successful session/fork.
         let c1 = Arc::clone(&client);
-        let fork_task = tokio::spawn(async move { c1.fork_session("sess-main", Path::new("/tmp/work"), Vec::new(), Duration::from_secs(2)).await });
+        let fork_task = tokio::spawn(async move { c1.fork_session("sess-main", Path::new("/tmp/work"), Duration::from_secs(2)).await });
         let raw = stdin_rx.recv().await.expect("fork request frame");
         let parsed: Value = serde_json::from_str(raw.trim()).expect("valid json");
         assert_eq!(parsed["method"], "session/fork");
@@ -3347,7 +3347,7 @@ mod tests {
 
         // 2. Empty sessionId returns Protocol error.
         let c2 = Arc::clone(&client);
-        let empty_task = tokio::spawn(async move { c2.fork_session("sess-main", Path::new("/tmp/work"), Vec::new(), Duration::from_secs(2)).await });
+        let empty_task = tokio::spawn(async move { c2.fork_session("sess-main", Path::new("/tmp/work"), Duration::from_secs(2)).await });
         let raw2 = stdin_rx.recv().await.expect("fork request frame 2");
         let parsed2: Value = serde_json::from_str(raw2.trim()).expect("valid json");
         let id2 = parsed2["id"].as_u64().expect("rpc id");
@@ -3363,7 +3363,7 @@ mod tests {
 
         // 3. -32601 method-not-found surfaces as AcpRpcError::Rpc.
         let c3 = Arc::clone(&client);
-        let err_task = tokio::spawn(async move { c3.fork_session("sess-main", Path::new("/tmp/work"), Vec::new(), Duration::from_secs(2)).await });
+        let err_task = tokio::spawn(async move { c3.fork_session("sess-main", Path::new("/tmp/work"), Duration::from_secs(2)).await });
         let raw3 = stdin_rx.recv().await.expect("fork request frame 3");
         let parsed3: Value = serde_json::from_str(raw3.trim()).expect("valid json");
         let id3 = parsed3["id"].as_u64().expect("rpc id");
@@ -3453,8 +3453,7 @@ mod tests {
 
         // 4. Timing out fork_session atomically moves the rpc id to abandoned_forks, auto-closes late
         //    responses, and propagates -32601 on the auto-close reply to `is_close_unsupported`.
-        let fork_err =
-            client.fork_session("sess-main", Path::new("/tmp/work"), Vec::new(), Duration::from_millis(20)).await.expect_err("expected fork timeout");
+        let fork_err = client.fork_session("sess-main", Path::new("/tmp/work"), Duration::from_millis(20)).await.expect_err("expected fork timeout");
         assert!(matches!(fork_err, AcpRpcError::Timeout { ref method, .. } if method == "session/fork"));
         let raw_fork = stdin_rx.recv().await.expect("timed-out fork frame");
         let parsed_fork: Value = serde_json::from_str(raw_fork.trim()).expect("valid json");
@@ -3492,7 +3491,7 @@ mod tests {
         // 5. Dispatcher-first race (Case 1): response delivered to rx before fork_session future drops unpolled.
         close_unsupported.store(false, Ordering::Release);
         {
-            let mut fork_fut = Box::pin(client.fork_session("sess-main", Path::new("/tmp/work"), Vec::new(), Duration::from_secs(30)));
+            let mut fork_fut = Box::pin(client.fork_session("sess-main", Path::new("/tmp/work"), Duration::from_secs(30)));
             let waker = std::task::Waker::noop();
             let mut cx = Context::from_waker(waker);
             assert!(matches!(fork_fut.as_mut().poll(&mut cx), Poll::Pending));

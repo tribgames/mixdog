@@ -186,13 +186,16 @@ pub(super) async fn printed(rig: &Rig, job: &Job, bytes: &[u8]) {
     }
 }
 
+/// Ends the process of `t`'s job `id` with exit code 0.
+pub(super) fn exit(rig: &Rig, id: &str) {
+    let mut senders = rig.processes.senders.lock().unwrap();
+    let (tx, seq) = senders.get_mut(&rig.runtime.get(&ThreadId::from("t"), id).unwrap().handle).unwrap();
+    send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+}
+
 /// Ends the process of `job` with exit code 0; the notice its owner was told by.
 async fn notice_of(rig: &Rig, told: &Told, job: &Job) -> String {
-    {
-        let mut senders = rig.processes.senders.lock().unwrap();
-        let (tx, seq) = senders.get_mut(&job.handle).unwrap();
-        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
-    }
+    exit(rig, &job.id);
     job.settled().await;
     let what = format!("shell/{}/completed", job.id);
     told.0.lock().unwrap().iter().find(|(_, of, _)| *of == what).map(|(_, _, text)| text.clone()).expect("the owner is told")

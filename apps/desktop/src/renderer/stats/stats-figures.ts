@@ -149,7 +149,7 @@ const amounts = {
   worth: upTo(435_000),
   factor: upTo(435_000),
 };
-const MOST_ROWS = 100;
+export const MOST_ROWS = 100;
 /** Five subscriptions and more are told as one, without their names. */
 const MOST_MEMBERS = 4;
 const placeOf = (value: unknown) => (Number.isInteger(value) ? within(1, MOST_ROWS)(value) : undefined);
@@ -330,7 +330,7 @@ export function readStatsFigures(value: unknown, span: StatsSpan): StatsFigures 
   return kind === 'mixdog-stats' && v === 1 && isDay(to) && isAsked ? read(figures, to, days) : null;
 }
 
-const sum = (values: readonly number[]) => values.reduce((all, value) => all + value, 0);
+export const sum = (values: readonly number[]) => values.reduce((all, value) => all + value, 0);
 
 /** `values` in proportion as whole units that add up to `total`: the rest goes to the largest remainders. */
 function wholeUnits(values: readonly number[], total: number): number[] {
@@ -596,7 +596,7 @@ export interface EffortLine {
   days: CurveDay[];
 }
 /** A model with its rows, the best first, one at the least. */
-export interface ModelLines {
+interface ModelLines {
   model: string;
   maker: string;
   lines: EffortLine[];

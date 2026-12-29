@@ -268,8 +268,8 @@ impl Stream {
         }
     }
 
-    /// A result carried the lines of `shown` but `gaps`; the lines after `seen` were in none before.
-    pub(super) fn note_carried(&mut self, seen: usize, shown: &Shown, gaps: &Gaps) {
+    /// A result carried the lines of `shown` but `gaps`.
+    pub(super) fn note_carried(&mut self, shown: &Shown, gaps: &Gaps) {
         let mut owed = Gaps::new();
         let whole_from = shown.first + usize::from(shown.starts_inside);
         for &(first, last) in &self.owed {
@@ -281,11 +281,11 @@ impl Stream {
             }
         }
         let skipped_to = if shown.skips { whole_from - 1 } else { shown.first - 1 };
-        if seen < skipped_to {
-            owed.push((seen + 1, skipped_to));
+        if shown.seen < skipped_to {
+            owed.push((shown.seen + 1, skipped_to));
         }
         for &(from, to) in gaps {
-            for &(first, last) in self.owed.iter().chain([&(seen + 1, shown.last)]) {
+            for &(first, last) in self.owed.iter().chain([&(shown.seen + 1, shown.last)]) {
                 owed.push((from.max(first), to.min(last)));
             }
         }
@@ -523,6 +523,8 @@ pub(super) struct Shown {
     starts_inside: bool,
     /// It starts after the end of what was given before.
     skips: bool,
+    /// The lines after this one were in no result before.
+    seen: usize,
 }
 
 /// One stream's read: its section when there is one, the range it covered, and what [`Stream::note_carried`] needs once the
@@ -530,7 +532,6 @@ pub(super) struct Shown {
 pub(super) struct StreamRead {
     pub(super) section: Option<(String, Piece<'static>)>,
     pub(super) range: Range,
-    pub(super) seen: usize,
     pub(super) shown: Shown,
 }
 
@@ -607,7 +608,7 @@ pub(super) fn aligned(stream: &Stream, at: u64, label: Option<Label>) -> u64 {
 /// and put back moved.
 pub(super) fn read_stream(name: &str, stream: &mut Stream, log: &Path, options: &ReadOptions) -> StreamRead {
     let replay = options.tail;
-    let seen = [Some(&stream.cursor), stream.told.as_ref()].into_iter().flatten().map(|cursor| cursor.lines).max().unwrap_or(0);
+    let (given, seen) = [&stream.cursor].into_iter().chain(&stream.told).map(|cursor| (cursor.offset, cursor.lines)).max().unwrap_or_default();
     let path = shown_path(log);
     let mut cursor = if replay { Cursor::new(stream.oem) } else { std::mem::replace(&mut stream.cursor, Cursor::new(stream.oem)) };
     let size = stream.end();
@@ -629,12 +630,12 @@ pub(super) fn read_stream(name: &str, stream: &mut Stream, log: &Path, options: 
     let flush = options.terminal && read_end == size;
     let ends_inside = read_end > stream.base && stream.slice(read_end - 1, read_end) != b"\n";
     let lines = stream.lines_before(read_end);
-    let given = [Some(&stream.cursor), stream.told.as_ref()].into_iter().flatten().map(|cursor| cursor.offset).max().unwrap_or(0).max(cursor.offset);
     let shown = Shown {
         first: stream.line_base(start, cursor.dropped.as_ref()) + 1,
         last: lines + usize::from(ends_inside),
         starts_inside: start > 0 && (start <= stream.base || stream.slice(start - 1, start) != b"\n"),
         skips: start > given,
+        seen,
     };
     let mut range = read_range(stream, &mut cursor, start, read_end, flush, label, &path, name == "stderr");
     cursor.offset = read_end;
@@ -648,7 +649,7 @@ pub(super) fn read_stream(name: &str, stream: &mut Stream, log: &Path, options: 
     }
     let piece = std::mem::replace(&mut range.piece, Piece::empty());
     let section = (!piece.is_empty()).then(|| (format!("[{name}]\n{earlier}"), piece));
-    StreamRead { section, range, seen, shown }
+    StreamRead { section, range, shown }
 }
 
 /// `readRange`: `[start, end)` of `stream`, read with `cursor`. Of a range that starts before memory's `base`, the head

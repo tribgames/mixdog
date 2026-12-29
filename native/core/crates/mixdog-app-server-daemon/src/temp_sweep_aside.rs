@@ -321,13 +321,12 @@ impl Tree {
     }
 }
 
-/// The names in the scratch folder `folder` that are not its TEMP's; `None` when they cannot be read.
+/// The names in the scratch folder `folder` that are not its TEMP's, and those that are; `None` when they cannot be read.
 pub(super) fn names_beside(lane: &InLane<MaintenanceIo>, folder: &Path) -> Option<(Vec<OsString>, Vec<OsString>)> {
     let all = chosen::names_in(lane, folder)?;
     let temp = CommandTemp::of(lane, folder);
     let own: Vec<OsString> = temp.iter().flat_map(|temp| [temp.dir(), temp.taken_out()]).filter_map(|dir| dir.file_name().map(OsString::from)).collect();
-    Some(all.into_iter().partition(|name| own.contains(name) || name.to_string_lossy().starts_with(mixdog_tools::exec::TEMP_RECORD)))
-        .map(|(own, beside)| (beside, own))
+    Some(all.into_iter().partition(|name| !own.contains(name) && !name.to_string_lossy().starts_with(mixdog_tools::exec::TEMP_RECORD)))
 }
 
 /// What of `folder` goes at `now`, `answers` being all its agent said and those above it since. `None` when the folder cannot be

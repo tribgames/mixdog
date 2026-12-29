@@ -20,11 +20,11 @@ import {
   type WebPageGo,
 } from './remote-web-page-frames';
 
-export const WEB_PAGE_SLOW_MS = 5_000;
+const WEB_PAGE_SLOW_MS = 5_000;
 /** A page host that lost its worker is started again once; a second loss within this is not another accident. */
 const UNSERVED_AGAIN_MS = 30_000;
 
-export type WebPageViewState = 'picture' | 'starting' | 'shown' | 'lost' | 'off';
+type WebPageViewState = 'picture' | 'starting' | 'shown' | 'lost' | 'off';
 
 export interface WebPageView {
   view: WebPageViewState;

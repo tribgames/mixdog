@@ -19,7 +19,7 @@ interface PerFigure {
 export interface PointedRow {
   id: string;
   name: string;
-  note?: string;
+  note: string;
   says: ReadonlyArray<string | PerFigure>;
 }
 
@@ -53,7 +53,7 @@ export function PointCard({
         {rows.map(({ id, name, note, says }) => (
           <li key={id} data-front={id === front ? '' : undefined}>
             <span>
-              {name} {note && <small>{note}</small>}
+              {name} <small>{note}</small>
             </span>
             {says.map((said) =>
               typeof said === 'string' ? (
@@ -100,7 +100,7 @@ interface Curve {
   id: string;
   name: string;
   /** Small beside the name, where there is room. */
-  note?: string;
+  note: string;
   /** Its own; else the one the chart stands in. */
   ink?: string;
   days: readonly CurveDay[];
@@ -109,7 +109,7 @@ interface Curve {
   /** and one that takes the most room: with another figure the names after it stay where they are. */
   widest: string;
   /** Where it went to another level, the first change first. */
-  changes?: ReadonlyArray<{ ago: number; from: number; to: number }>;
+  changes: ReadonlyArray<{ ago: number; from: number; to: number }>;
 }
 
 /** What there is from one of a chart's lines across to the next, from nothing up, and how they are told. */
@@ -277,7 +277,7 @@ export function CurveChart({
   const foot = high - 24;
   const x = (ago: number) => cut(left + (1 - ago / span) * (right - left));
   const told = (ago: number) => dated(figures, ago);
-  const notesOf = ({ changes = [] }: Curve) =>
+  const notesOf = ({ changes }: Curve) =>
     notesPlaced(
       changes.map(({ ago, from, to }) => {
         const [date, text] = [told(ago), `${tick(from)} → ${tick(to)}`];
@@ -320,11 +320,9 @@ export function CurveChart({
             <span data-word={curve.name}>
               <Word>{curve.name}</Word>
             </span>
-            {curve.note && (
-              <small>
-                <Word>{curve.note}</Word>
-              </small>
-            )}
+            <small>
+              <Word>{curve.note}</Word>
+            </small>
             <b data-word={curve.said} style={{ minWidth: Math.ceil((penned(curve.widest, 600) * 14) / 12) }}>
               <Word>{curve.said}</Word>
             </b>

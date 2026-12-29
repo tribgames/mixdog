@@ -61,7 +61,7 @@ impl Limits {
 
 /// A note in brackets that names the file holding the whole output; [`names_output_file`] finds the one without.
 static WHOLE_OUTPUT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(r"(?i)^\s*\[.*?\bfull (?:log|output)(?:: | saved at )\S|^\s*\[full \w+: \S|^\s*\[tool output offloaded: ", r"|^\s*<output-file>\S",))
+    Regex::new(r"(?i)^\s*\[.*?\bfull (?:log|output)(?:: | saved at )\S|^\s*\[full \w+: \S|^\s*\[tool output offloaded: |^\s*<output-file>\S")
         .expect("static pattern")
 });
 
@@ -130,10 +130,7 @@ fn names_whole_output(line: &str) -> Option<usize> {
 /// `^\s*(?:[\w ]{0,30}\s)?(?:log|output)(?: file)?: \S*[/\\]\S` in any case, by hand: the counted repeat of `\w` made a matcher
 /// of megabytes for each thread that ran it.
 fn names_output_file(line: &str) -> Option<usize> {
-    let without = |text: &'_ str, end: &str| {
-        let at = text.len().checked_sub(end.len()).filter(|&at| text.is_char_boundary(at) && text[at..].eq_ignore_ascii_case(end))?;
-        Some(at)
-    };
+    let without = |text: &str, end: &str| text.len().checked_sub(end.len()).filter(|&at| text.is_char_boundary(at) && text[at..].eq_ignore_ascii_case(end));
     let (name, path) = line.trim_start().split_once(": ")?;
     let name = &name[..without(name, " file").unwrap_or(name.len())];
     let lead = &name[..without(name, "log").or_else(|| without(name, "output"))?];
@@ -143,9 +140,10 @@ fn names_output_file(line: &str) -> Option<usize> {
             return None;
         }
     }
+    let start = line.len() - path.len();
     let path = path.split(char::is_whitespace).next().unwrap_or_default();
     let named = path.char_indices().skip(1).filter(|&(at, _)| path[..at].ends_with(['/', '\\'])).last();
-    named.map(|(at, first)| line.len() - line.trim_start().split_once(": ").map_or(0, |(_, rest)| rest.len()) + at + first.len_utf8())
+    named.map(|(at, first)| start + at + first.len_utf8())
 }
 
 /// What two ranges share, empty where they do not meet.

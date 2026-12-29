@@ -1,4 +1,4 @@
-//! Safe mark-and-sweep reclamation for unreferenced Phase 1 JSON slot blobs (FORMAT.md §4.3).
+//! Safe mark-and-sweep reclamation for unreferenced blobs a session's log wrote (FORMAT.md §4.3).
 //!
 //! ## Soundness mechanisms
 //! - **In-process concurrency (`blob_epoch`)**:
@@ -21,8 +21,8 @@
 //!   deletes, which names them as its own slots.
 //! - **Uploads**: a file somebody gave may have a slot's bytes. Its digest stands bare in a log (`attachmentRef`), so every run
 //!   of 64 hex digits counts as a reference; and whoever stores one, or asks by its digest whether it is stored already, marks it
-//!   as given ([`BlobStore::put`], [`BlobStore::len`], [`BlobStore::verify`]), since a draft, a request under way, a room or a report may name it
-//!   where no pass looks.
+//!   as given ([`BlobStore::put`], [`BlobStore::len`], [`BlobStore::verify`]), since a draft, a request under way, a room or a
+//!   report may name it where no pass looks.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "blob GC file I/O runs only in maintenance lane jobs (lane proof arguments)")]
 
 use std::collections::HashMap;
@@ -68,8 +68,8 @@ pub(crate) type Key = [u8; 32];
 
 const STRIPES: usize = 256;
 const SCAN_CHUNK: usize = 64 * 1024;
-const DIGEST_TOKEN_LEN: usize = 7 + 64; // "sha256:" + 64 lowercase hex
-const SCAN_CARRY: usize = DIGEST_TOKEN_LEN - 1;
+const DIGEST_HEX_LEN: usize = 64;
+const SCAN_CARRY: usize = DIGEST_HEX_LEN - 1;
 const MAX_WALK_DEPTH: usize = 32;
 
 #[derive(Default)]
@@ -274,7 +274,7 @@ pub enum BlobReapSkip {
 pub struct BlobReapReport {
     /// Present when the pass skipped or stopped early; `None` means the pass ran to completion.
     pub skipped: Option<BlobReapSkip>,
-    /// Unreferenced Phase 1 JSON slot blobs unlinked in this pass.
+    /// Unreferenced blobs unlinked in this pass.
     pub deleted_files: u64,
     /// Total bytes unlinked in this pass.
     pub deleted_bytes: u64,
@@ -371,10 +371,17 @@ fn collect_blobs_of(
     }
 
     let collection = ActiveCollection::begin();
-    let written = if chosen.is_none() { crate::written::read(data) } else { HashSet::new() };
-    if chosen.is_none() && written.is_empty() {
-        return Ok(BlobReapReport::default());
-    }
+    let written;
+    let may_go = match chosen {
+        Some(chosen) => chosen,
+        None => {
+            written = crate::written::read(data);
+            if written.is_empty() {
+                return Ok(BlobReapReport::default());
+            }
+            &written
+        }
+    };
 
     let Some(layout_before) = layout_snapshot_if_idle() else {
         return Ok(BlobReapReport::skipped(BlobReapSkip::ConcurrentMutation));
@@ -398,8 +405,8 @@ fn collect_blobs_of(
     hooks.after_scan();
 
     let mut report = BlobReapReport { live_digests: marks.live.len(), ..BlobReapReport::default() };
-    let (mut spent, may_go) = (HashSet::new(), chosen.unwrap_or(&written));
-    let swept = sweep_blobs(data, collection.epoch, &Wanted { live: &marks.live, may_go }, ownership, cancel, hooks, &mut report, &mut spent);
+    let mut spent = HashSet::new();
+    let swept = sweep_blobs(data, collection.epoch, &marks.live, may_go, ownership, cancel, hooks, &mut report, &mut spent);
     crate::written::forget(data, &spent);
     swept?;
     Ok(report)
@@ -645,11 +652,9 @@ fn scan_file(path: &Path, marks: &mut Marks) -> Result<(), IoError> {
 
         let tail_len = valid - start;
         if tail_len > SCAN_CARRY {
-            // Scan all windows that start at or before `tail_len - DIGEST_TOKEN_LEN`; keep the final
-            // `SCAN_CARRY` (70) bytes for the next read so no 71-byte token is split across reads.
+            // The final `SCAN_CARRY` bytes are kept for the next read, so no digest is split across reads; they are in the
+            // slice, so that one starting before `safe_end` is read whole.
             let safe_end = valid - SCAN_CARRY;
-            // Include the overlap bytes in the slice so tokens starting up to `safe_end - 1` can read
-            // their full 71 bytes, while advancing only to `safe_end`.
             scan_segment_prefix(&buf[start..valid], safe_end - start, marks, &mut line_has_checkpoint, &mut line_digests);
             buf.copy_within(safe_end..valid, 0);
             carry = SCAN_CARRY;
@@ -707,13 +712,13 @@ fn digest_tokens(seg: &[u8], scan_limit: usize) -> impl Iterator<Item = Key> + '
     let mut i = 0usize;
     std::iter::from_fn(move || {
         while i < scan_limit {
-            let run = seg.get(i..i + 64)?;
+            let run = seg.get(i..i + DIGEST_HEX_LEN)?;
             // None can start before the last other byte of these.
             if let Some(other) = run.iter().rposition(|&b| !is_lower_hex(b)) {
                 i += other + 1;
                 continue;
             }
-            i += 64;
+            i += DIGEST_HEX_LEN;
             return parse_hex_32_bytes(run);
         }
         None
@@ -800,19 +805,13 @@ fn tombstone_path(shard_path: &Path) -> PathBuf {
     shard_path.join(format!("{TOMBSTONE_PREFIX}{:016x}", rand::random::<u64>()))
 }
 
-/// What a pass goes by.
-struct Wanted<'a> {
-    live: &'a HashSet<Key>,
-    /// The only ones it may take.
-    may_go: &'a HashSet<Key>,
-}
-
-/// Puts into `spent` what needs no proof any more: what is not there, and what no later pass may take either.
+/// Takes of `may_go` what is not `live`. Puts into `spent` what needs no proof any more: what is not there, and what no later pass may take either.
 #[allow(clippy::too_many_arguments, reason = "one pass's marks, its bounds and its report are independent inputs")]
 fn sweep_blobs(
     data: &Path,
     epoch: u64,
-    wanted: &Wanted<'_>,
+    live: &HashSet<Key>,
+    may_go: &HashSet<Key>,
     ownership: &dyn Ownership,
     cancel: &CancellationToken,
     hooks: &mut dyn Hooks,
@@ -820,7 +819,7 @@ fn sweep_blobs(
     spent: &mut HashSet<Key>,
 ) -> Result<(), IoError> {
     let blob_root = blob_root(data);
-    let mut missing = wanted.may_go.clone();
+    let mut missing = may_go.clone();
     if mixdog_statefile::link_below(&mixdog_fsio::Unlaned, data, &blob_root).is_some() {
         spent.extend(missing);
         return Ok(());
@@ -879,10 +878,10 @@ fn sweep_blobs(
             }
             let Some(key) = parse_hex_32(&name_str) else { continue };
             missing.remove(&key);
-            if wanted.live.contains(&key) {
+            if live.contains(&key) {
                 continue;
             }
-            if !wanted.may_go.contains(&key) {
+            if !may_go.contains(&key) {
                 report.skipped_non_slot += 1;
                 continue;
             }

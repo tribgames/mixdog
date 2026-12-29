@@ -183,11 +183,7 @@ async fn await_marks_running_commands_and_unawait_takes_the_mark_back() {
     let start = serde_json::json!({"command": "sleep 100", "background": true});
     rig.shell.call(&ctx(&rig, "ended"), start.clone()).await.unwrap();
     let ended = rig.runtime.get(&c.thread_id, "task-ended").unwrap();
-    {
-        let mut senders = rig.processes.senders.lock().unwrap();
-        let (tx, seq) = senders.get_mut(&ended.handle).unwrap();
-        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
-    }
+    super::holds_and_notifications::exit(&rig, "task-ended");
     ended.settled().await;
     let short = told_id(rig.shell.call(&ctx(&rig, "same"), start.clone()).await.unwrap());
     rig.shell.call(&ctx(&rig, "b"), start).await.unwrap();

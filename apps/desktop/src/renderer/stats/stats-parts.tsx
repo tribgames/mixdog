@@ -279,7 +279,6 @@ export function StatsList({
   onRow,
   rowHigh = LIST_ROW,
   className = '',
-  style,
 }: {
   label: string;
   cols: string;
@@ -293,7 +292,6 @@ export function StatsList({
   /** Of a row (stats.css). */
   rowHigh?: number;
   className?: string;
-  style?: Record<`--${string}`, string>;
 }) {
   const scroller = useContext(ScrollerContext);
   const [drawn, setDrawn] = useState(AHEAD * 2);
@@ -318,7 +316,7 @@ export function StatsList({
       role="table"
       aria-label={label}
       aria-rowcount={count + 1}
-      style={{ '--cols': cols, ...style } as CSSProperties}
+      style={{ '--cols': cols } as CSSProperties}
     >
       <div className="pubstats-list-head" role="row">
         {heads}

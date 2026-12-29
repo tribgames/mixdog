@@ -1,5 +1,6 @@
 //! The folder of command logs: what a command leaves in it, whose it is, and what goes when.
 
+use super::holds_and_notifications::exit;
 use super::holds_and_notifications::printed;
 use super::recovered_jobs::kept_job;
 use super::*;
@@ -32,12 +33,6 @@ fn runtime_on(rig: &mut Rig, clock: Arc<std::sync::atomic::AtomicU64>) {
     rig.runtime = ExecRuntime::new(ExecConfig { survivors: Some(watch), now_ms, ..rig.runtime.config.clone_for_test() });
     rig.shell = ShellTool::new(rig.runtime.clone());
     rig.task = TaskTool::new(rig.runtime.clone());
-}
-
-fn exit(rig: &Rig, id: &str) {
-    let mut senders = rig.processes.senders.lock().unwrap();
-    let (tx, seq) = senders.get_mut(&rig.runtime.get(&ThreadId::from("t"), id).unwrap().handle).unwrap();
-    send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
 }
 
 /// Waits until a pass over the folder ended.

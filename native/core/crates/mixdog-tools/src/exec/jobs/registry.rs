@@ -33,6 +33,7 @@ const APP_CLOSED: &str = "appClosed";
 const LEFT_PIDS: &str = "leftPids";
 
 /// A job's ownership record, as a runtime that does not hold the job reads it (`readShellJobRecord`).
+#[derive(Clone)]
 pub(crate) struct KeptJob {
     pub(crate) id: String,
     pub(super) record: serde_json::Map<String, serde_json::Value>,
@@ -63,7 +64,7 @@ impl KeptJob {
     /// True only when the runtime that finished this job checked for surviving descendants
     /// and confirmed the whole process tree was gone.
     pub(crate) fn process_tree_gone(&self) -> bool {
-        self.record.get("processTreeGone").and_then(serde_json::Value::as_bool) == Some(true)
+        self.says("processTreeGone")
     }
 
     /// A background job's record not marked finished: nothing says that the job ended and its owner was told.
@@ -72,7 +73,7 @@ impl KeptJob {
     }
 
     pub(super) fn background(&self) -> bool {
-        self.record.get("background").and_then(serde_json::Value::as_bool) == Some(true)
+        self.says("background")
     }
 
     /// The process that wrote the record (`clientHostPid`).
@@ -707,8 +708,9 @@ impl ExecRuntime {
         owners
     }
 
-    /// Whether a process of `owner`'s commands, or of any whose working folder lies in its scratch folder, may still run: a job not settled (one waiting for its slot, or a survivor not
-    /// confirmed gone, included), a row whose end is not confirmed, or a job an earlier runtime left running.
+    /// Whether a process of `owner`'s commands, or of any whose working folder lies in its scratch folder, may still run: a job not
+    /// settled (one waiting for its slot, or a survivor not confirmed gone, included), a row whose end is not confirmed, or a job
+    /// an earlier runtime left running.
     pub fn may_use_temp(&self, owner: &ThreadId) -> bool {
         if lock(&self.adopted).values().any(|job| &job.owner == owner) {
             return true;
@@ -1168,7 +1170,7 @@ impl ExecRuntime {
         if let Some(logs) = owed {
             logs.owe_end();
         }
-        let handed_on = job.report_finished(self.config.notifier.as_deref(), self.provenance().as_deref(), status, notice).await;
+        let handed_on = job.report_finished(self, status, notice).await;
         if let Some(logs) = owed.filter(|_| !handed_on) {
             logs.end_told();
         }
@@ -1596,8 +1598,7 @@ impl ExecRuntime {
             prov.mark_settled(&job.id, work_state(status), self.now_ms()).await;
         }
         if natural {
-            let prov = self.provenance();
-            job.report_finished(self.config.notifier.as_deref(), prov.as_deref(), "completed", job.survivors_notification()).await;
+            job.report_finished(self, "completed", job.survivors_notification()).await;
         } else {
             job.mark_undeliverable();
         }
@@ -2023,9 +2024,9 @@ impl ExecRuntime {
     }
 
     /// Ends the job a gone runtime left running: its owner gets the completion the record holds, else a failed one that says why it
-    /// ended or that its outcome is unknown, then its record says it ended; whether that was written, or is once the owner has stored it ([`Self::end_told`]).
-    /// The owner comes first: a restart in between tells it again, which its receipt of the completion drops, where a record that
-    /// ended first would leave it untold.
+    /// ended or that its outcome is unknown, then its record says it ended; whether that was written, or is once the owner has
+    /// stored it ([`Self::end_told`]). The owner comes first: a restart in between tells it again, which its receipt of the
+    /// completion drops, where a record that ended first would leave it untold.
     async fn end_lost(&self, mut kept: KeptJob) -> bool {
         if self.log_index.is_purged(kept.owner().as_str()) {
             return true;
@@ -2057,10 +2058,9 @@ impl ExecRuntime {
                 if let Some(running) = running {
                     self.end_adopted_row(&running);
                 }
-                lock(&self.untold).insert(kept.id.clone(), KeptJob { id: kept.id.clone(), record: kept.record.clone() });
+                lock(&self.untold).insert(kept.id.clone(), kept.clone());
             }
-            let handed_on =
-                job.report_finished(self.config.notifier.as_deref(), self.provenance().as_deref(), status.as_str(), job.notification(&output)).await;
+            let handed_on = job.report_finished(self, status.as_str(), job.notification(&output)).await;
             if later {
                 if !handed_on {
                     self.end_told(&kept.id).await;
@@ -2083,7 +2083,7 @@ impl ExecRuntime {
     /// The jobs an earlier runtime left running whose process still lives: no child of this runtime, their exits send no event
     /// here, so they are probed at the survivors' re-check cadence. One found gone ends as a lost one does, and lets go of the
     /// loops it holds only then: before that, its owner would read as having nothing left to wait for.
-    fn watch_adopted(&self, mut live: Vec<(Option<mixdog_core_api::work_provenance::WorkLease>, KeptJob)>, alive: Arc<dyn Fn(u32) -> bool + Send + Sync>) {
+    fn watch_adopted(&self, mut live: Vec<(Option<mixdog_core_api::work_provenance::WorkLease>, KeptJob)>, alive: super::tidy::Alive) {
         if live.is_empty() {
             return;
         }

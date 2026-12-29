@@ -4,6 +4,7 @@ import {
   createContext,
   type ReactNode,
   memo,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -1447,6 +1448,10 @@ export function RunningCommands({ end }: { end: TranscriptItem }) {
   const names = Boolean(heard) && count > 0;
   const box = useRef<HTMLSpanElement>(null);
   const stopFit = useRef<(() => void) | undefined>(undefined);
+  const stop = useCallback(() => {
+    stopFit.current?.();
+    stopFit.current = undefined;
+  }, []);
   useLayoutEffect(() => {
     const foot = box.current?.closest<HTMLElement>('.response-footer');
     if (!foot || !box.current) return undefined;
@@ -1454,10 +1459,6 @@ export function RunningCommands({ end }: { end: TranscriptItem }) {
       stopFit.current ??= fitRunningCommands(foot, box.current);
       return undefined;
     }
-    const stop = () => {
-      stopFit.current?.();
-      stopFit.current = undefined;
-    };
     // The room a pointer holds stays until it leaves.
     if (!stopFit.current || !foot.hasAttribute('data-holds-room')) {
       stop();
@@ -1465,14 +1466,8 @@ export function RunningCommands({ end }: { end: TranscriptItem }) {
     }
     foot.addEventListener('pointerleave', stop, { once: true });
     return () => foot.removeEventListener('pointerleave', stop);
-  }, [names]);
-  useLayoutEffect(
-    () => () => {
-      stopFit.current?.();
-      stopFit.current = undefined;
-    },
-    []
-  );
+  }, [names, stop]);
+  useLayoutEffect(() => stop, [stop]);
   return (
     <span ref={box} className="running-commands">
       {names && <span>{t('{{count}} commands running', { count })}</span>}

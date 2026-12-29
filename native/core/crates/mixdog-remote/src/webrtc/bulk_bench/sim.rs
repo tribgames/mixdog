@@ -151,8 +151,7 @@ impl Way {
     /// When a packet of `bytes` handed over at `now` arrives, if it does.
     fn carry(&mut self, now: Instant, bytes: usize) -> Option<(Instant, u64)> {
         let bytes = bytes + OVERHEAD_BYTES;
-        while let Some((left, size)) = self.queue.front().copied().filter(|(left, _)| *left <= now) {
-            let _ = left;
+        while let Some((_, size)) = self.queue.front().copied().filter(|(left, _)| *left <= now) {
             self.queue.pop_front();
             self.queued -= size;
         }

@@ -23,7 +23,8 @@ export interface LeasedFile {
   mediaVersion?: string;
 }
 
-const laneOf = (file: LeasedFile, laneUrl?: LaneUrl): string =>
+/** The URL of `file` on the lane, or '' where it is not leased there. */
+export const laneOf = (file: Pick<LeasedFile, 'mediaAssetId' | 'mediaVersion'>, laneUrl?: LaneUrl): string =>
   (file.mediaAssetId && laneUrl?.(file.mediaAssetId, 'original', file.mediaVersion)) || '';
 
 /** The whole of `file` over the lane, or null when that does not serve it. */

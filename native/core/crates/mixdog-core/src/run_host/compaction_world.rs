@@ -718,8 +718,6 @@ pub(crate) mod tests {
         assert!(failures[2].contains("model=sol request=isolated") && failures[2].contains("status=403"), "{log}");
     }
 
-    /// `SessionCompactors` builds a real compactor over the real world: the session's threshold of
-    /// 1 token summarizes even a one-line chat, and a window-less route has no policy.
     /// For the shared statistics a summary is one task of the Maintainer over all its models, and one that is over only
     /// where one of them wrote the summary that was taken.
     #[tokio::test]
@@ -838,6 +836,8 @@ pub(crate) mod tests {
         assert_eq!(told, expected);
     }
 
+    /// `SessionCompactors` builds a real compactor over the real world: the session's threshold of
+    /// 1 token summarizes even a one-line chat, and a window-less route has no policy.
     #[tokio::test]
     async fn session_compactors_build_a_compactor_over_the_real_world() {
         let dir = tempfile::tempdir().unwrap();

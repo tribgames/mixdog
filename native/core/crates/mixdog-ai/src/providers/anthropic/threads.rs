@@ -74,7 +74,7 @@ static EXPLICIT_THREAD_REJECTION: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn sha(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    hex(&Sha256::digest(text.as_bytes()))
 }
 
 /// `threadsSupportModel`: the models the feature documents, as family floors (`claude_floors::MESSAGE_THREADS`).
@@ -91,44 +91,8 @@ pub fn account_key(provider: &str, parts: &[&str]) -> String {
 
 // What the server holds, as digests
 
-fn without_block_marker(block: &Value) -> Value {
-    match block {
-        Value::Object(map) if map.contains_key("cache_control") => {
-            let mut bare = map.clone();
-            bare.shift_remove("cache_control");
-            Value::Object(bare)
-        }
-        other => other.clone(),
-    }
-}
-
-/// A message's content blocks without their breakpoints. A breakpoint is the `cache_control` property of a
-/// content block itself, or of a block inside a `tool_result`'s content list; everything else is kept byte for
-/// byte. A string content is one text block on the wire, so both compare equal.
-fn blocks_without_breakpoints(content: &Value) -> Value {
-    let blocks = match content {
-        Value::String(text) if !text.is_empty() => json!([{ "type": "text", "text": text }]),
-        other => other.clone(),
-    };
-    let Value::Array(items) = blocks else { return blocks };
-    Value::Array(
-        items
-            .iter()
-            .map(|block| {
-                let mut bare = without_block_marker(block);
-                if bare["type"] == "tool_result"
-                    && let Some(Value::Array(inner)) = bare.get("content").cloned()
-                {
-                    bare["content"] = Value::Array(inner.iter().map(without_block_marker).collect());
-                }
-                bare
-            })
-            .collect(),
-    )
-}
-
-/// One wire message as the server stores it, minus breakpoints: its content is written as
-/// [`blocks_without_breakpoints`] leaves it, from the message as it stands (the whole conversation is hashed for every send).
+/// One wire message as the server stores it, minus breakpoints: written from the message as it stands (the whole conversation is
+/// hashed for every send).
 struct StoredForm<'a>(&'a Value);
 
 impl Serialize for StoredForm<'_> {
@@ -145,6 +109,9 @@ impl Serialize for StoredForm<'_> {
     }
 }
 
+/// A message's content blocks without their breakpoints. A breakpoint is the `cache_control` property of a
+/// content block itself, or of a block inside a `tool_result`'s content list; everything else is kept byte for
+/// byte. A string content is one text block on the wire, so both compare equal.
 struct BareContent<'a>(&'a Value);
 
 impl Serialize for BareContent<'_> {
@@ -210,8 +177,8 @@ fn request_form(block: &Value) -> Value {
 /// streamed response and the transcript's lowered copy of it digest equal only when the next request would
 /// replay exactly what the API stored.
 pub fn response_digest(content: &Value) -> String {
-    match blocks_without_breakpoints(content) {
-        Value::Array(blocks) => sha(&mixdog_js::json_stringify_sorted(&Value::Array(blocks.iter().map(request_form).collect()))),
+    match serde_json::to_value(BareContent(content)) {
+        Ok(Value::Array(blocks)) => sha(&mixdog_js::json_stringify_sorted(&Value::Array(blocks.iter().map(request_form).collect()))),
         _ => String::new(),
     }
 }

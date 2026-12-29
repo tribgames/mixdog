@@ -8,9 +8,11 @@ import {
   type EffortFact,
   type EffortRow,
   EFFORTS,
+  MOST_ROWS,
   SPEED_FACTS,
   type SpeedFigures,
   type StatsFigures,
+  sum,
   TREND_FACTS,
   type TrendCourses,
 } from './stats-figures';
@@ -18,7 +20,6 @@ import type { SharedFigures } from './use-shared-figures';
 
 /** As many days as can be chosen at once. */
 export const MOST_DAYS = 90;
-const MOST_ROWS = 100;
 
 /** The day `count` days after `day`. */
 export const dayAfter = (day: string, count: number) =>
@@ -26,7 +27,6 @@ export const dayAfter = (day: string, count: number) =>
 export const daysIn = ({ startDay, endDay }: DayRange) =>
   Array.from({ length: (dayStart(endDay) - dayStart(startDay)) / DAY + 1 }, (_, at) => dayAfter(startDay, at));
 
-const sum = (values: readonly number[]) => values.reduce((all, value) => all + value, 0);
 /** Sums of the same parts in another order differ in their last digits, which must decide no rank. */
 const steady = (value: number) => Number(value.toPrecision(12));
 const twoDigits = (value: number) => (value ? Number(value.toPrecision(2)) : 0);

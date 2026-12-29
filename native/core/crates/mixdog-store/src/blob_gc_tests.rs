@@ -1,4 +1,4 @@
-//! Tests for Phase 1 JSON slot blob reclamation (`blob_gc`, FORMAT.md §4.3).
+//! Tests for blob reclamation (`blob_gc`, FORMAT.md §4.3).
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test fixture setup and verification")]
 
 use std::collections::BTreeMap;
@@ -830,7 +830,7 @@ async fn log_writer_concurrent_dedupe_append_survives_collection() {
 }
 
 /// Exercises the real writer pins (`LogWriter::create`, `LogWriter::append`, and `PinGuard::drop`
-/// across an active collection): a Phase 1 slot blob published BEFORE collection starts whose log frame
+/// across an active collection): a slot blob published BEFORE collection starts whose log frame
 /// is only written AFTER the scan finishes survives collection; removing the pin in `log.rs` breaks this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn writer_pins_protect_blob_put_before_collection_whose_frame_lands_after_scan() {

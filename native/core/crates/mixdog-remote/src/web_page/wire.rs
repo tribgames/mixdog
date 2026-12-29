@@ -15,8 +15,8 @@ const MAX_LANGUAGE_BYTES: usize = 128;
 const MAX_METHOD_BYTES: usize = 16;
 pub const MAX_HEADERS: usize = 200;
 pub const MAX_COOKIES: usize = 50;
-pub const MAX_STATUS_TEXT_BYTES: usize = 128;
-pub const MAX_REASON_BYTES: usize = 123;
+const MAX_STATUS_TEXT_BYTES: usize = 128;
+const MAX_REASON_BYTES: usize = 123;
 const MAX_PROTOCOLS: usize = 16;
 const MAX_PROTOCOL_BYTES: usize = 128;
 /// The largest integer a page's number holds.
@@ -85,7 +85,7 @@ pub struct Inbound {
     pub op: Result<Op, Fault>,
 }
 
-pub fn is_id(id: &str) -> bool {
+fn is_id(id: &str) -> bool {
     (1..=MAX_ID_BYTES).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 

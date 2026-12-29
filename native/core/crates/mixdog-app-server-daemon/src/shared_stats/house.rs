@@ -1364,8 +1364,8 @@ impl House {
         let _one = self.talking.acquire().await.expect("semaphore is never closed");
         let mut new_ticket = false;
         for _ in 0..MOST_REQUESTS {
-            let (id, now) = (self.id.clone(), (self.now)());
-            if !self.write(move |conn| share::claim(conn, &id, now)).await? {
+            let now = (self.now)();
+            if !self.claim().await? {
                 break;
             }
             // Read under the lease: another core may just have done what was due.

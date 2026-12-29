@@ -823,11 +823,12 @@ impl SendAccounting {
                 let request = matches!(row.outcome, Some(RowOutcome::Completed { .. } | RowOutcome::Failed { .. }));
                 let worked_ms = settled_wall.map(|_| completed.and_then(|c| c.worked_ms).unwrap_or_default());
                 // A deferred step used nothing yet: the request that settles its prompt has it all.
-                built.share = self.share.clone().filter(|_| !deferred).map(|share| match mixdog_rt::uses::task(&share.turn) {
-                    Some(mixdog_rt::uses::Running { turn, part, checkpoint, ms }) => {
-                        ShareTag { request, turn, part, checkpoint, task_ms: Some(ms), wrote_ms: worked_ms.or(share.wrote_ms), ..share }
+                built.share = self.share.clone().filter(|_| !deferred).map(|share| {
+                    let share = ShareTag { request, wrote_ms: worked_ms.or(share.wrote_ms), ..share };
+                    match mixdog_rt::uses::task(&share.turn) {
+                        Some(mixdog_rt::uses::Running { turn, part, checkpoint, ms }) => ShareTag { turn, part, checkpoint, task_ms: Some(ms), ..share },
+                        None => share,
                     }
-                    None => ShareTag { request, wrote_ms: worked_ms.or(share.wrote_ms), ..share },
                 });
                 sink.record_queued(built).await
             }

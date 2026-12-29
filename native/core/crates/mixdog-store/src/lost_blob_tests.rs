@@ -1,5 +1,5 @@
-//! Phase 1 blob reclamation (FORMAT.md §4.3): a log rewrite deletes no blob directly, and `blob_gc::collect_blobs`
-//! reclaims unreferenced strict JSON slot blobs once the rewrite folder is removed; a session whose blobs are missing
+//! Blob reclamation (FORMAT.md §4.3): a log rewrite deletes no blob directly, and `blob_gc::collect_blobs`
+//! reclaims the unreferenced ones a log wrote once the rewrite folder is removed; a session whose blobs are missing
 //! or corrupt still opens and lists as far as its data allows (§4.5).
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test-only file and index checks")]
 

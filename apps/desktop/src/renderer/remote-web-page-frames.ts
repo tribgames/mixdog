@@ -82,7 +82,7 @@ const mintTicket = (): string =>
 export type WebPageGo = 'back' | 'forward' | 'reload' | 'stop';
 
 /** What the page host's frames say to the phone page, as far as it is not settled here. */
-export interface WebPageFrameEvents {
+interface WebPageFrameEvents {
   location(at: { path: string; title: string; canGoBack: boolean; canGoForward: boolean }): void;
   loading(on: boolean): void;
   painted(): void;

@@ -707,11 +707,8 @@ impl LogWriter {
     /// process's output, so output that comes meanwhile is queued, not lost.
     pub async fn open(&self) {
         if self.holds() {
-            if self.shared.tells_running
-                && let Some(owner) = owner_path(&self.shared.logs[0])
-            {
-                let shared = self.shared.clone();
-                let _ = self.lane.submit(&CancellationToken::new(), move |_| rewrite_record(&shared, &owner));
+            if self.shared.tells_running {
+                self.rewrite();
             }
             return;
         }
@@ -788,10 +785,10 @@ impl LogWriter {
         self.rewrite();
     }
 
-    fn rewrite(&self) {
-        let Some(owner) = owner_path(&self.shared.logs[0]) else { return };
+    fn rewrite(&self) -> Option<mixdog_rt::JobHandle<std::io::Result<()>>> {
+        let owner = owner_path(&self.shared.logs[0])?;
         let shared = self.shared.clone();
-        let _ = self.lane.submit(&CancellationToken::new(), move |_| rewrite_record(&shared, &owner));
+        self.lane.submit(&CancellationToken::new(), move |_| rewrite_record(&shared, &owner)).ok()
     }
 
     /// Creates the logs now, after their ownership record with `fields` in it, and waits until they are there.
@@ -818,17 +815,14 @@ impl LogWriter {
     /// holds no lane a session's save waits on) and waited for at most `deadline`: a mark still queued or writing then is
     /// finished by its lane thread, and the job's end does not wait for it.
     pub async fn mark_finished(&self, deadline: std::time::Duration, end: serde_json::Map<String, serde_json::Value>) {
-        let Some(owner) = owner_path(&self.shared.logs[0]) else { return };
         lock(&self.shared.fields).extend(end);
         self.shared.ended.store(true, Ordering::Release);
         if self.holds() && !self.shared.tells_running {
             return;
         }
-        let shared = self.shared.clone();
-        let Ok(marked) = self.lane.submit(&CancellationToken::new(), move |_| rewrite_record(&shared, &owner)) else {
-            return;
-        };
-        let _ = mixdog_rt::time::timeout(deadline, marked).await;
+        if let Some(marked) = self.rewrite() {
+            let _ = mixdog_rt::time::timeout(deadline, marked).await;
+        }
     }
 
     fn holds(&self) -> bool {

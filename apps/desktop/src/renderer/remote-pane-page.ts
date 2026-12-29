@@ -90,8 +90,8 @@ export function createPanePage(
   cache: RemotePageCache | undefined,
   key: string,
   signal: AbortSignal,
-  servesOwn = true,
-  laneUrl?: LaneUrl
+  servesOwn: boolean,
+  laneUrl: LaneUrl | undefined
 ) {
   /** The page kept of the pane, until the load has taken what it needs of it. */
   let kept = cache?.kept(key);

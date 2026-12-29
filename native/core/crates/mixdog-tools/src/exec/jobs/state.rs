@@ -858,9 +858,9 @@ impl Job {
         let mut sections: Vec<(String, Piece<'static>)> = Vec::new();
         let mut covered = Vec::new();
         for (name, stream, log) in [("stdout", &mut state.stdout, &self.stdout_log), ("stderr", &mut state.stderr, &self.stderr_log)] {
-            let StreamRead { section, range, seen, shown } = read_stream(name, stream, log, options);
+            let StreamRead { section, range, shown } = read_stream(name, stream, log, options);
             if section.is_some() {
-                covered.push((name, seen, shown));
+                covered.push((name, shown));
             }
             sections.extend(section);
             growth.push(range);
@@ -870,9 +870,9 @@ impl Job {
         let (bodies, gaps): (Vec<String>, Vec<Gaps>) = fit_pieces_and_gaps(&pieces, fixed).into_iter().unzip();
         // The end's own reads are made for no call: what they cut is named where they cut it, not owed.
         if let Some(call) = &options.call {
-            for ((name, seen, shown), gaps) in covered.iter().zip(&gaps) {
+            for ((name, shown), gaps) in covered.iter().zip(&gaps) {
                 let stream = if *name == "stderr" { &mut state.stderr } else { &mut state.stdout };
-                stream.note_carried(*seen, shown, gaps);
+                stream.note_carried(shown, gaps);
             }
             state.carriers.push(call.clone());
         }
@@ -1094,14 +1094,9 @@ impl Job {
     /// declined delivery (`false`) falls back to the owner's notifier. The meta is the completion's
     /// identity the receiver files it under. The report goes with a hold of its own on the turn loops waiting on the job.
     /// Whether it was handed to anyone.
-    pub(super) async fn report_finished(
-        &self,
-        notifier: Option<&dyn TaskNotifier>,
-        provenance: Option<&dyn mixdog_core_api::work_provenance::WorkProvenance>,
-        status: &str,
-        notification: String,
-    ) -> bool {
-        if provenance.is_some_and(|p| p.is_completion_suppressed(self.owner.as_str(), Some(&self.id), None)) {
+    pub(super) async fn report_finished(&self, runtime: &ExecRuntime, status: &str, notification: String) -> bool {
+        let provenance = runtime.provenance();
+        if provenance.as_ref().is_some_and(|p| p.is_completion_suppressed(self.owner.as_str(), Some(&self.id), None)) {
             self.mark_undeliverable();
             return false;
         }
@@ -1122,7 +1117,7 @@ impl Job {
                 return true;
             }
         }
-        let Some(notifier) = notifier else {
+        let Some(notifier) = &runtime.config.notifier else {
             self.mark_undeliverable();
             return false;
         };

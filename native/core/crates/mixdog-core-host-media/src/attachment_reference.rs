@@ -356,12 +356,9 @@ impl ReferencedMedia {
         self.route.as_ref().map_or_else(|| ProviderId::from(""), |(route, _)| route.provider())
     }
 
-    fn on_anthropic_api(&self) -> bool {
-        self.route.as_ref().is_some_and(|(route, _)| route.rules().host == MediaHost::Anthropic)
-    }
-
     fn reads_per_rebuilt_token(&self) -> u64 {
-        if self.on_anthropic_api() { READS_PER_REBUILT_TOKEN_CLAUDE } else { READS_PER_REBUILT_TOKEN }
+        let on_anthropic_api = self.route.as_ref().is_some_and(|(route, _)| route.rules().host == MediaHost::Anthropic);
+        if on_anthropic_api { READS_PER_REBUILT_TOKEN_CLAUDE } else { READS_PER_REBUILT_TOKEN }
     }
 
     /// The messages of `carriers` (index and inline tokens, oldest first) whose attachments have been read from the cache so

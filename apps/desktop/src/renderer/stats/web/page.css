@@ -9,7 +9,6 @@ html[data-mixdog-mobile-tabs] .pubstats-period :is(.mx-daterange-weekdays, .mx-d
   grid-template-columns: repeat(7, min(44px, calc((100vw - 104px) / 7)));
 }
 [data-fill] .pubstats-tools[data-line] {
-  margin-top: 0;
   /* The title's bar lies over the line around a choice. */
   padding: 1px 12px 12px;
 }

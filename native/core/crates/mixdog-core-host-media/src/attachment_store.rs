@@ -23,7 +23,7 @@ use mixdog_core_base::support::on_lane_wait as on_lane;
 use mixdog_protocol::ThreadId;
 use mixdog_protocol::media::media_format;
 use mixdog_rt::{DurabilityIo, InLane, InteractiveIo, LaneTokens};
-use mixdog_store::blobs::{BlobStore, LaneBlobs, digest_of, digest_of_reference};
+use mixdog_store::blobs::{BlobStore, LaneBlobs, digest_of, digest_of_reference, is_leftover};
 use mixdog_store::schema::bounded::Digest;
 use tokio_util::sync::CancellationToken;
 
@@ -334,23 +334,24 @@ fn copy_plan(
     filename: &str,
     mime_type: &str,
 ) -> Option<CopyPlan> {
-    let size = blobs.len(lane, &digest_of_reference(key_ref)?).ok()??;
+    let digest = digest_of_reference(key_ref)?;
+    let size = blobs.len(lane, &digest).ok()??;
     if size == 0 || size > mixdog_protocol::MAX_BLOB_BYTES {
         return None;
     }
     let dir = files_dir.join(key_ref);
     let name = if filename.is_empty() {
-        let existing = mixdog_statefile::list_dir(lane, &dir)
-            .ok()
-            .and_then(|names| names.into_iter().find(|n| !n.contains(".mixdog-tmp-") && !mixdog_store::fsio::is_tmp_name(n)));
+        let existing = mixdog_statefile::list_dir(lane, &dir).ok().and_then(|names| names.into_iter().find(|name| !is_leftover(name)));
         existing.unwrap_or_else(|| attachment_file_name("", mime_type, if mime_type.starts_with("image/") { "image" } else { "attachment" }))
     } else {
         attachment_file_name(filename, type_for_name, "attachment")
     };
     let target = dir.join(&name);
     let missing = mixdog_statefile::metadata(lane, &target).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    let blob = if missing { Some(digest_of_reference(key_ref).filter(|digest| blobs.verify(lane, digest).is_ok())?) } else { None };
-    Some(CopyPlan { dir, target, blob })
+    if missing {
+        blobs.verify(lane, &digest).ok()?;
+    }
+    Some(CopyPlan { dir, target, blob: missing.then_some(digest) })
 }
 
 /// `publishNamedCopy`: writes the copy the plan asks for; a write that fails is the failure.

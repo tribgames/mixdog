@@ -455,7 +455,7 @@ a blob without a reference is garbage, never corruption.
 
 ### 4.5 A blob a record names is missing or corrupt
 
-Not produced by the store's own collector (which only unlinks unreferenced Phase 1 slot blobs,
+Not produced by the store's own collector (which only unlinks unreferenced blobs a log wrote,
 §4.3), but possible in data a 1.5.0 census collected or after external deletion/corruption. A
 body whose blob is missing or corrupt (`BlobError::Missing`/`Corrupt`; an I/O error is no loss
 and fails the read as before) never stops a read of the log:

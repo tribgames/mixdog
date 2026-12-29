@@ -341,7 +341,7 @@ impl BlobReapPacer {
     }
 }
 
-/// Reclaims unreferenced Phase 1 JSON slot blobs during the idle sweep under the migration
+/// Reclaims unreferenced blobs a session's log wrote during the idle sweep under the migration
 /// (`behind` + `complete.json`) and daemon ownership (`daemon-owner.lock`) gates, paced so idle
 /// ticks do not re-scan every five minutes.
 pub struct BlobReaper {
@@ -830,7 +830,7 @@ mod tests {
     }
 
     /// `sweep_once` skips blob reclamation while `migration_ready` is false, runs once it flips true,
-    /// reclaims unreferenced Phase 1 slot blobs, and paces subsequent ticks.
+    /// reclaims unreferenced slot blobs, and paces subsequent ticks.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sweep_once_reaps_unreferenced_slot_blobs_behind_migration_gate_and_pacer() {
         use mixdog_core_api::domain::mock::MockOwnership;

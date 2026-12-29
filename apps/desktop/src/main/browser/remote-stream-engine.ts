@@ -77,7 +77,7 @@ function createGeometryLock(host: StreamEngineHost) {
     if (stream.geometry?.key === next.key) return;
     generations.set(sessionId, generation);
     stream.geometry = next;
-    host.geometryChanged?.(sessionId, stream.geometry.geometry);
+    host.geometryChanged?.(sessionId, next.geometry);
   }
 
   /** Read again how many device pixels a CSS pixel of the page takes; an unreadable page keeps what it last said. */

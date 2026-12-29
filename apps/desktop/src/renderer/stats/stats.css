@@ -227,7 +227,6 @@ button.pubstats-title,
   gap: 4px;
 }
 [data-fill] .pubstats-tools[data-line] {
-  margin-top: 0;
   padding: 4px 16px 12px;
 }
 [data-fill] .pubstats-tools .mx-pick:not(#_) > button {
@@ -640,7 +639,6 @@ button.pubstats-title,
   padding-inline-start: 36px;
 }
 [data-tight] .pubstats-addons .pubstats-name {
-  flex: 1;
   padding-inline-end: 8px;
 }
 [data-tight] .pubstats-rod {
@@ -1447,7 +1445,6 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   touch-action: pan-y;
 }
 .pubstats-window .pubstats-cards svg:not(.pubstats-tile > *) {
-  display: block;
   overflow: visible;
   pointer-events: none;
 }

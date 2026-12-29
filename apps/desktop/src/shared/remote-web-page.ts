@@ -328,14 +328,7 @@ export function webPageSocketMessage(
 
 /** Text cut to at most `max` bytes, never inside a character. */
 function fitting(text: string, max: number): string {
-  let bytes = 0;
-  let out = '';
-  for (const char of text) {
-    bytes += byteLength(char);
-    if (bytes > max) break;
-    out += char;
-  }
-  return out;
+  return text.slice(0, utf8.encodeInto(text, new Uint8Array(max)).read);
 }
 
 export function webPageSocketClose(id: string, code: unknown, reason: unknown): Fields {

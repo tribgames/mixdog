@@ -258,17 +258,17 @@ export function useStatsContent({
   }, [newest, page, of]);
   /** The page has nothing but a word in its middle. */
   const isEmpty = typeof answer === 'string' || (answer !== undefined && !has(answer));
-  const standing = held.current && has(held.current.figures) ? held.current.figures : null;
+  const known = held.current?.figures;
+  const isStanding = known !== undefined && has(known);
   const ready = models !== 'ready' || routes.ready;
   /** Whether any are held is known in a moment: until then nothing on the page changes. */
   const isLooking = answer === undefined && !spans.some(figures.isAwaited);
-  const loading = !ready || (answer === undefined && !isLooking && !(standing && held.current?.of === of));
+  const loading = !ready || (answer === undefined && !isLooking && !(isStanding && held.current?.of === of));
   /** Nothing is known of the page yet, or not which of its models are wanted. */
-  const isBlank = loading && (!ready || !standing);
-  const shown = isBlank ? placeholderFigures(period) : held.current?.figures;
+  const isBlank = loading && (!ready || !isStanding);
+  const shown = isBlank ? placeholderFigures(period) : known;
 
   const agents = useMemo(() => statsAgents(routes.agents, shown, agent), [routes.agents, shown, agent]);
-  const known = typeof answer === 'object' ? answer : held.current?.figures;
   // Kept code leads, with figures or before the first of them: another fact is never shown in its place.
   const facts: TrendFact[] =
     shown && page === 'speedTrend' ? ['kept', ...trendFacts(shown).filter((one) => one !== 'kept')] : [];

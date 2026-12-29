@@ -240,12 +240,11 @@ impl SessionActor {
         let held = holds.work_ids();
         let provenance = self.provenance();
         let commands = super::super::turn_loop::waits_for_commands(&self.projected.header);
+        let open = self.turn_loop.as_mut()?;
         // Work it waited on when it was last written that holds it no more let go meanwhile, whether or not this thread was told
         // (a reload, a release while it loaded). A header of a version whose loops every command held may name one nobody waits
         // for: its end dates no loop.
-        let released: Vec<i64> = self
-            .turn_loop
-            .as_ref()?
+        let released: Vec<i64> = open
             .work
             .iter()
             .filter(|task| !held.contains(task))
@@ -256,7 +255,6 @@ impl SessionActor {
             })
             .map(|at| i64::try_from(at).unwrap_or(i64::MAX))
             .collect();
-        let open = self.turn_loop.as_mut()?;
         for at in released {
             open.ended(at);
         }

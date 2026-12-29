@@ -29,7 +29,7 @@ import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-ca
 import type { RemotePageCache } from './remote-page-cache';
 import { dropFittedPicture } from './fitted-picture';
 import { askPicture, takePicture } from './remote-fitted-picture';
-import { fileBlob, laneBytes, type LeasedFile } from './remote-lane-file';
+import { fileBlob, laneBytes, laneOf, type LeasedFile } from './remote-lane-file';
 import { type LaneUrl, mediaLaneAnswers } from './remote-media-lane';
 import { createPageBuilds } from './remote-page-builds';
 import { documentReferences } from './remote-page-references';
@@ -317,14 +317,13 @@ async function readPane(
       }),
     };
   }
-  const { mime, size, version, mediaAssetId } = meta;
+  const { mime, size, version } = meta;
   if (download?.asFile && version) {
     // Read piece by piece, so over the lane only where its URL names the version (a PC from before it answers ranges that do).
-    const { mediaVersion } = meta;
-    const laneOf = () => (mediaAssetId && mediaVersion && laneUrl?.(mediaAssetId, 'original', mediaVersion)) || '';
+    const lane = () => (meta.mediaVersion ? laneOf(meta, laneUrl) : '');
     const range = (offset: number, length: number, signal?: AbortSignal) =>
       downloadCall(paneCall, signal)<RangeResult>('previewProjectFileRange', ['', meta.rel, null, offset, length]);
-    return { kind: meta.kind, file: { mime, size, version, laneUrl: laneOf, range } };
+    return { kind: meta.kind, file: { mime, size, version, laneUrl: lane, range } };
   }
   if (meta.kind === 'image') {
     const picture = takePicture(pages, pane, fit, meta, (signal) =>
@@ -333,9 +332,7 @@ async function readPane(
     if (picture) return { kind: meta.kind, url: picture.open() };
   }
   const streamUrl =
-    mediaAssetId && (meta.kind === 'image' || meta.kind === 'audio' || meta.kind === 'video')
-      ? laneUrl?.(mediaAssetId, 'original', meta.mediaVersion)
-      : '';
+    meta.kind === 'image' || meta.kind === 'audio' || meta.kind === 'video' ? laneOf(meta, laneUrl) : '';
   if (streamUrl && (await mediaLaneAnswers(streamUrl, meta.kind !== 'image')))
     return { kind: meta.kind, url: streamUrl };
   const target: [string, string, string | null] = ['', meta.rel, null];
@@ -891,8 +888,7 @@ export function createRemotePreviewApi(
         return { url, kind, mime, mtimeMs, size };
       }
       // Streamed and seekable: no whole-file download, so no size ceiling.
-      const streamUrl =
-        meta.mediaAssetId && meta.kind !== 'pdf' ? laneUrl?.(meta.mediaAssetId, 'original', meta.mediaVersion) : '';
+      const streamUrl = meta.kind !== 'pdf' ? laneOf(meta, laneUrl) : '';
       if (streamUrl && (await mediaLaneAnswers(streamUrl))) {
         return { url: streamUrl, kind: meta.kind, mime: meta.mime, mtimeMs: meta.mtimeMs, size: meta.size };
       }

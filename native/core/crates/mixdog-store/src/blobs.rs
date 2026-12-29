@@ -98,7 +98,7 @@ pub enum CopiesRemoved {
 }
 
 /// A name a copy has only while it is written.
-pub(crate) fn is_leftover(name: &str) -> bool {
+pub fn is_leftover(name: &str) -> bool {
     crate::fsio::is_tmp_name(name) || name.contains(".mixdog-tmp-")
 }
 

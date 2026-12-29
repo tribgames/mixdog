@@ -2056,8 +2056,7 @@ export function configMatches(lease, want) {
   const cfg = lease.instanceConfig;
   if (!cfg) return false;
   if (cfg.mode !== want.mode) return false;
-  // An instance started before hidden runs existed is on the screen.
-  if ((cfg.show ?? true) !== want.show) return false;
+  if (cfg.show !== want.show) return false;
   if (want.phoneRelay && !LOOPBACK_RELAY.test(lease.relayUrl || '')) return false;
   if (want.relay !== 'off' && lease.relayUrl !== want.relay) return false;
   if (want.relay === 'off' && !want.phoneRelay && cfg.relay !== 'off' && !cfg.phoneRelay) return false;
@@ -2459,7 +2458,17 @@ export async function ensureInstance({
   assertName(targetName);
   const mode = hmr ? 'hmr' : 'capture';
   const passEnvSig = normalizePassEnvSignature(passEnv);
-  const wantConfig = { mode, show, phoneRelay, relay, copyAuth, skipOnboarding, configOverlay, passEnvSig, inspectMain };
+  const wantConfig = {
+    mode,
+    show,
+    phoneRelay,
+    relay,
+    copyAuth,
+    skipOnboarding,
+    configOverlay,
+    passEnvSig,
+    inspectMain,
+  };
 
   return withEnsureLock(root, targetName, async () => {
     await sweep(root, { devProfileDir });

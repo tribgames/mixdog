@@ -202,15 +202,14 @@ impl ImageCompactor for ToolImageCompactor {
     /// The image, re-encoded when it is large, enters the attachment store; the store's verdict (a refusal included) is
     /// what a send reads. An image is never replaced by text here; with no store, or one that cannot take it now, it stays.
     async fn compact(&self, data: &str, mime: &str, largest: Option<Profile>) -> ImageOutcome {
-        let full = match largest {
+        let mut made = match largest {
             Some(largest) => self.full(&node_base64(data), largest).await,
             None => None,
         };
-        let outcome = match full {
-            Some(full) => Some(full),
-            None => self.reencode(data, mime).await,
-        };
-        if let Some(ImageOutcome::Compacted { data, mime, note }) = outcome {
+        if made.is_none() {
+            made = self.reencode(data, mime).await;
+        }
+        if let Some(ImageOutcome::Compacted { data, mime, note }) = made {
             return self.stored(data, mime, note).await;
         }
         match self.stored(data.to_owned(), mime.to_owned(), None).await {

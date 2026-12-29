@@ -159,8 +159,8 @@ impl Copies {
                 self.at += 1;
                 continue;
             }
-            match self.holder(proof, self.at) {
-                Ok(Some((conversation, message))) if self.make_point(proof, self.at, &conversation, &message)? => drop(self.named.remove(self.at)),
+            match self.holder(proof) {
+                Ok(Some((conversation, message))) if self.make_point(proof, &conversation, &message)? => drop(self.named.remove(self.at)),
                 Ok(None) => {
                     keep(proof, &self.base, self.named[self.at].name())?;
                     self.at += 1;
@@ -172,9 +172,9 @@ impl Copies {
         Ok(true)
     }
 
-    /// The longest conversation that holds all of the copy at `at`, and the message the copy ends with in it.
-    fn holder(&mut self, proof: &InLane<MaintenanceIo>, at: usize) -> Result<Option<(String, String)>, Wait> {
-        let copy = &self.named[at];
+    /// The longest conversation that holds all of the copy at [`Self::at`], and the message the copy ends with in it.
+    fn holder(&mut self, proof: &InLane<MaintenanceIo>) -> Result<Option<(String, String)>, Wait> {
+        let copy = &self.named[self.at];
         let mut asked = HashSet::from([copy.conversation.clone()]);
         let longer = self.named.iter().rev().filter(|other| other.digests.starts_with(&copy.digests));
         let holders: Vec<String> = longer.map(|other| other.conversation.clone()).filter(|id| asked.insert(id.clone())).collect();
@@ -208,9 +208,9 @@ impl Copies {
         Ok(())
     }
 
-    /// Has the checkpoint of the copy at `at` name message `message` of `conversation`; false where a turn came first.
-    fn make_point(&self, proof: &impl WriteProof, at: usize, conversation: &str, message: &str) -> io::Result<bool> {
-        let copy = &self.named[at];
+    /// Has the checkpoint of the copy at [`Self::at`] name message `message` of `conversation`; false where a turn came first.
+    fn make_point(&self, proof: &impl WriteProof, conversation: &str, message: &str) -> io::Result<bool> {
+        let copy = &self.named[self.at];
         let claim = self.base.join(CLAIMS).join(&copy.conversation);
         let is_new = !mixdog_fsio::exists(proof, &claim)?;
         mixdog_fsio::create_dir_all(proof, self.base.join(CLAIMS))?;

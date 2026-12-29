@@ -36,7 +36,9 @@ function loadWin32() {
     GetClassNameW: u32.func('int __stdcall GetClassNameW(intptr, void*, int)'),
     InternalGetWindowText: u32.func('int __stdcall InternalGetWindowText(intptr, void*, int)'),
     PostMessageW: u32.func('int __stdcall PostMessageW(intptr, uint32_t, uintptr, intptr)'),
-    CreateFileW: k32.func('uintptr __stdcall CreateFileW(str16, uint32_t, uint32_t, void*, uint32_t, uint32_t, intptr)'),
+    CreateFileW: k32.func(
+      'uintptr __stdcall CreateFileW(str16, uint32_t, uint32_t, void*, uint32_t, uint32_t, intptr)'
+    ),
     CreateProcessW: k32.func(
       'int __stdcall CreateProcessW(str16, void*, void*, void*, int, uint32_t, void*, str16, void*, void*)'
     ),
@@ -123,9 +125,9 @@ export function createHiddenDesktop(name) {
       }
     },
     /** For the dialogs no code of the app opens: Chromium's picker of an `<input type="file">`, an error box of a program it
-     *  runs (the app answers its own, src/main/unseen-run.ts). Nobody can answer one there: each is closed, which answers it as cancelled, and told to `onCancelled`
-     *  once by its title. Windows reports a new window to another process only through a message loop, which Node has
-     *  not, so they are looked for. */
+     *  runs (the app answers its own, src/main/unseen-run.ts). Nobody can answer one there: each is closed, which answers
+     *  it as cancelled, and told to `onCancelled` once by its title. Windows reports a new window to another process only
+     *  through a message loop, which Node has not, so they are looked for. */
     cancelDialogs(onCancelled, everyMs = 250) {
       // A message reaches only windows of the sending thread's own desktop.
       if (!api.SetThreadDesktop(desktop)) throw new Error(`SetThreadDesktop failed (error ${api.GetLastError()}).`);
