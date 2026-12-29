@@ -300,9 +300,10 @@ jobs:
           DESKTOP_RE="^(${WORKFLOW}|apps/desktop/|apps/mobile/src/|apps/relay/lib/(feedback-attachments|media-http|relay-close-codes)\.mjs$|${DESKTOP_CORE}|packages/|src/|vendor/|LICENSES/|README\.md$|NOTICE\.md$|CHANGELOG\.md$|changelog/([^/]*\.md$|pictures/)|${MANIFESTS}|scripts/(prune-desktop-runtime|prune-embedding-runtime|native-binary-arch|native-tool-download|runtime-dependency-cache-key)(\.test)?\.mjs$)"
           # The Rust toolchain pin is not here: it selects the Rust core's jobs (core-select.mjs), the only ones that
           # compile. bin/ is the npm launcher; its test is in the root lane. Of the core, the root lanes read the protocol crates,
-          # the parity data and the programs the npm package check starts (mixdogd-linux builds them), and the build's own inputs;
+          # the parity data, the help text the user guide lists (scripts/docs-guide.mjs) and the programs the npm package check
+          # starts (mixdogd-linux builds them), and the build's own inputs;
           # every standalone tool under native/ is theirs.
-          RUNTIME_CORE='native/core/(Cargo\.(toml|lock)$|\.cargo/|\.config/|build-support/|fixtures/|vendor/|crates/(mixdog-app-protocol|mixdog-app-server-client|mixdog-askpass|mixdog-cli|mixdog-entry|mixdog-office-design|mixdog-testkit/parity)/|crates/mixdog-migrate/src/desktop_profile/supplement\.rs$)'
+          RUNTIME_CORE='native/core/(Cargo\.(toml|lock)$|\.cargo/|\.config/|build-support/|fixtures/|vendor/|crates/(mixdog-app-protocol|mixdog-app-server-client|mixdog-askpass|mixdog-cli|mixdog-entry|mixdog-office-design|mixdog-testkit/parity)/|crates/mixdog-migrate/src/desktop_profile/supplement\.rs$|crates/mixdog-launch/src/help\.txt$)'
           RUNTIME_RE="^(\.github/workflows/|native/[^c/][^/]*/|native/[^/]*$|${RUNTIME_CORE}|scripts/|src/|packages/|apps/mixdogd-npm/|bin/|benchmarks/terminal-bench-2\.1/analysis/|benchmarks/terminal-bench-2\.1/harness/score-grep-terminal\.|apps/mobile/fixtures/|${MANIFESTS})"
           # For the check that these two cover every core path the lanes' tests read (scripts/ci/lane-core-reads.mjs).
           printf 'desktop_re=%s\nruntime_re=%s\n' "$DESKTOP_RE" "$RUNTIME_RE" >> "$GITHUB_OUTPUT"
