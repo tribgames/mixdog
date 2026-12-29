@@ -29,8 +29,10 @@ export function answering(pane, answers) {
   };
 }
 export const never = () => new Promise(() => {});
+/** Waits by time: a digest or a file read of another thread takes more turns the busier the machine is. */
 export const until = async (done) => {
-  for (let round = 0; round < 50 && !done(); round += 1) {
+  const deadline = process.hrtime.bigint() + 5_000_000_000n;
+  while (!done() && process.hrtime.bigint() < deadline) {
     await act(async () => {
       await new Promise((resolve) => setImmediate(resolve));
     });

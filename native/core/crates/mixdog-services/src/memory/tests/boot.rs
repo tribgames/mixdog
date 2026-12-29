@@ -733,8 +733,13 @@ async fn a_core_after_a_killed_one_attaches_to_its_postmaster_and_stops_it() {
     let stopped = awaiting("the second core's stop", second.stop()).await;
     let alive = mixdog_statefile::process_exists(first);
     stopped.expect("the stop ends the postmaster");
-    assert_eq!(attached, Some(first), "the second core attached to the surviving postmaster");
-    assert!(!alive, "the attached postmaster is stopped by the second core's stop");
+    if cfg!(windows) {
+        // It runs in the core's kill-on-close job (cluster.rs), so it ends with the killed core.
+        assert!(attached.is_some() && attached != Some(first), "the second core started a postmaster of its own");
+    } else {
+        assert_eq!(attached, Some(first), "the second core attached to the surviving postmaster");
+    }
+    assert!(!alive, "the first core's postmaster is gone after the second core's stop");
     assert!(dir.path().join("pg.log").exists() && !dir.path().join("pgdata").join("pg.log").exists(), "the server log is Node's <profile>/pg.log");
 }
 /// The first core of [`a_core_after_a_killed_one_attaches_to_its_postmaster_and_stops_it`], run by it as a child process: it opens a stack over the
