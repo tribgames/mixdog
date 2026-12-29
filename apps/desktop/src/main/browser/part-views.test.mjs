@@ -27,6 +27,7 @@ function fixture(pages = ['one', 'two', 'three'], over = undefined) {
       setBackgroundThrottling() {},
       isLoading: () => false,
       isAudioMuted: () => false,
+      isCurrentlyAudible: () => false,
       setAudioMuted() {},
       startPainting: () => {
         painting = true;

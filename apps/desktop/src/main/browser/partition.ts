@@ -58,8 +58,8 @@ interface BrowserPartitionHost {
   hidDevices?(): boolean;
   /** The saved site-permission defaults and exceptions. */
   permissionPolicy?: BrowserPermissionPolicyStore;
-  /** A page began or ceased to record a camera, a microphone or a screen. */
-  onCapture?(guest: WebContents, on: boolean): void;
+  /** A frame of the page is in a call, or records, until the returned release. */
+  onLive?(guest: WebContents): () => void;
   /** The page a frame asking for a device belongs to. */
   guestForFrame?(frame: WebFrameMain): WebContents | null | undefined;
 }
@@ -120,7 +120,7 @@ export function createBrowserPartition(host: BrowserPartitionHost) {
   });
   partitionSession.on('will-download', downloadLedger.onWillDownload);
   const uninstallPageZoom = installBrowserPageZoom(ipcMain, partitionSession);
-  const uninstallPageRest = installBrowserPageRest(ipcMain, partitionSession, host.onCapture);
+  const uninstallPageRest = installBrowserPageRest(ipcMain, partitionSession, host.onLive);
 
   return {
     session: partitionSession,

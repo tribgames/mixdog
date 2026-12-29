@@ -101,11 +101,14 @@ test(
 );
 
 test(
-  'a page in a call goes on drawing, busy or not, until its last track ends or is dropped, or its frame goes',
+  'a page in a call goes on drawing, busy or not, until its last track or connection ends, or its frame goes',
   options,
   async () => {
-    const seen = await runFixture(true, 'call meeting dropped');
-    assert.deepEqual(seen, { call: { draws: true, busyKeeps: true, copyKeeps: true }, meeting: true, dropped: true });
+    const seen = await runFixture(true, 'call meeting listening dropped');
+    assert.deepEqual(seen, {
+      call: { draws: true, busyKeeps: true, copyKeeps: true },
+      ...{ meeting: true, listening: [true, true], dropped: true },
+    });
   }
 );
 

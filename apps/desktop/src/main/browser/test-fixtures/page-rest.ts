@@ -87,6 +87,20 @@ const server = createServer((request, response) => {
       navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => { globalThis.camera = stream; });</script>`,
     '/dropped': `<script>
       navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => { globalThis.camera = stream; });</script>`,
+    '/listening': `<script>(async () => {
+      const [far, near] = globalThis.calls = [new RTCPeerConnection(), new RTCPeerConnection()];
+      const told = async (one, description) => {
+        await one.setLocalDescription(description);
+        while (one.iceGatheringState !== 'complete') await new Promise((done) => setTimeout(done, 20));
+        return one.localDescription;
+      };
+      near.addTransceiver('audio', { direction: 'recvonly' });
+      const offer = await told(near, await near.createOffer());
+      globalThis.unanswered = new RTCPeerConnection();
+      await unanswered.setRemoteDescription(offer);
+      await far.setRemoteDescription(offer);
+      await near.setRemoteDescription(await told(far, await far.createAnswer()));
+    })();</script>`,
     '/meeting': `<iframe src="/call"></iframe>`,
     '/song': `<audio src="/tone.wav" autoplay loop></audio>`,
   };
@@ -365,6 +379,21 @@ async function run(): Promise<unknown> {
     return keeps;
   }
 
+  /** A call in which the page only listens and nobody speaks; one end hangs up, then the other. An offer it never answered holds nothing. */
+  async function listening(): Promise<unknown> {
+    const page = await personOpens('listening');
+    await until('the call', () => inPage(page, `calls.every((call) => call.connectionState === 'connected')`));
+    host.setGuestActive('listening', page.id, false);
+    await restful();
+    const keeps = inWindow(page);
+    await inPage(page, 'calls.shift().close()');
+    await restful();
+    const otherKeeps = inWindow(page);
+    await inPage(page, 'calls[0].close()');
+    await until('its rest', () => !inWindow(page));
+    return [keeps, otherKeeps];
+  }
+
   /** A camera the page lets go of without stopping it. */
   async function dropped(): Promise<unknown> {
     const page = await personOpens('dropped');
@@ -452,6 +481,7 @@ async function run(): Promise<unknown> {
     draft,
     call,
     meeting,
+    listening,
     dropped,
     crashed,
     popup,

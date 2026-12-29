@@ -168,7 +168,6 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       for (const [viewer, entry] of presented) {
         if (entry.guest !== guest) continue;
         const shown = settle(viewer, entry);
-        if (arriving.has(guest)) continue;
         letGo(viewer);
         if (shown) giveKeyboard(entry);
       }

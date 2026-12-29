@@ -137,7 +137,7 @@ test('a hidden page runs for the length of its commands and of the load they lef
   assert.deepEqual(activity, ['hidden']);
 });
 
-test('a page records from its first recording frame on until the last one ends or goes, however long it says nothing', (t) => {
+test('a page in a call runs from its first live frame on until the last one ends or goes, however long it says nothing', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const activity = [];
   const power = createBrowserPagePower({ isDisplayed: () => false, setActivity: (_g, next) => activity.push(next) });
@@ -146,14 +146,14 @@ test('a page records from its first recording frame on until the last one ends o
   t.mock.timers.tick(PAGE_REST_DELAY_MS);
   activity.length = 0;
   const ipc = new EventEmitter();
-  installBrowserPageRest(ipc, page.session, power.captures);
-  const records = (sender) => {
+  installBrowserPageRest(ipc, page.session, power.live);
+  const begins = (sender) => {
     const port = Object.assign(new EventEmitter(), { start() {} });
-    ipc.emit('mixdog-browser-page-captures', { sender, ports: [port] });
+    ipc.emit('mixdog-browser-page-live', { sender, ports: [port] });
     return port;
   };
-  records({ session: {} });
-  const frames = [records(page), records(page)];
+  begins({ session: {} });
+  const frames = [begins(page), begins(page)];
   t.mock.timers.tick(600_000);
   frames[0].emit('close');
   t.mock.timers.tick(600_000);
@@ -230,8 +230,20 @@ test('what a person started goes on sounding out of sight, through their own nav
 
 test('after a takeover nothing but what the person started sounds', () => {
   for (const [name, takes] of [
-    ['a silent page', ({ power, page }) => (page.play(false), power.drive(page)())],
-    ['a page tapped on a phone', ({ power, page }) => (page.play(false), power.othersAct(page))],
+    [
+      'a silent page',
+      ({ power, page }) => {
+        page.play(false);
+        power.drive(page)();
+      },
+    ],
+    [
+      'a page tapped on a phone',
+      ({ power, page }) => {
+        page.play(false);
+        power.othersAct(page);
+      },
+    ],
     [
       'another page loaded',
       ({ power, page }) => {
@@ -291,6 +303,7 @@ test("a tab a person's page opens is theirs once seen; one the agent asked the p
   }
   assert.deepEqual([popup.muted, asked.muted], [false, true]);
 });
+
 test('a closing page gets no native call and arms no rest', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const power = createBrowserPagePower({ isDisplayed: () => false });
@@ -352,10 +365,41 @@ test('displayed, driven, busy and held sessions stay loaded; an idle one unloads
   h.held.add(h.page('typed', 8));
   h.page('download', 9);
   h.downloading.add('download');
+  h.power.live(h.page('call', 10));
   h.run(h.origin + IDLE_RELEASE_MS - 1_000);
   assert.deepEqual(h.unloaded, [], 'not idle long enough');
   h.run(h.origin + IDLE_RELEASE_MS + 60_000);
   assert.deepEqual(h.unloaded, ['idle']);
+});
+
+test('what the person plays out of sight keeps its session through a silence, and for the idle time after it ends', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const h = harness();
+  const plays = ['quiet', 'ended', 'paused', 'agents'].map((sessionId, index) => {
+    const g = h.page(sessionId, index + 1);
+    if (sessionId !== 'agents') h.power.personActs(g);
+    h.displayed.add(g);
+    h.power.refresh(g);
+    g.play(true);
+    h.displayed.delete(g);
+    h.power.refresh(g);
+    return g;
+  });
+  const [quiet, ended, paused] = plays;
+  t.mock.timers.tick(IDLE_RELEASE_MS);
+  paused.play(false);
+  t.mock.timers.tick(IDLE_RELEASE_MS);
+  // It buffers: nothing is heard, and its media plays on.
+  quiet.audible = false;
+  quiet.emit('audio-state-changed');
+  // Between two songs.
+  ended.play(false);
+  h.run(Date.now() + 1_000);
+  assert.deepEqual(h.unloaded.splice(0), ['paused', 'agents']);
+  t.mock.timers.tick(IDLE_RELEASE_MS);
+  h.run(Date.now());
+  assert.equal(h.unloaded.includes('ended'), true);
+  assert.equal(h.unloaded.includes('quiet'), false);
 });
 
 test("the agent's edits keep its session loaded while the turn waits, and stop once the turn ends", () => {

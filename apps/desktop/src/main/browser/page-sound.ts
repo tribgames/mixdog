@@ -16,10 +16,13 @@ export function createPageSound<T extends { isCurrentlyAudible(): boolean }>(isO
   const sounding = (guest: T): boolean =>
     guest.isCurrentlyAudible() || (sounded.has(guest) && (playing.get(guest) ?? 0) > 0);
 
-  /** What was kept is over; false when nothing was. */
-  const endKept = (guest: T): boolean => owned.get(guest) === 'kept' && owned.delete(guest);
+  /** What was kept is over. */
+  const endKept = (guest: T): void => {
+    if (owned.get(guest) === 'kept') owned.delete(guest);
+  };
 
   return {
+    sounding,
     allowed(guest: T): boolean {
       if (isOnScreen(guest)) {
         seen.add(guest);
@@ -40,17 +43,17 @@ export function createPageSound<T extends { isCurrentlyAudible(): boolean }>(isO
       if (sounding(guest)) owned.set(guest, 'kept');
       else owned.delete(guest);
     },
-    /** Media of the page started or stopped; true when what was kept is over by it. */
-    played(guest: T, change: 1 | -1): boolean {
+    /** Media of the page started or stopped. */
+    played(guest: T, change: 1 | -1): void {
       const before = playing.get(guest) ?? 0;
       playing.set(guest, Math.max(0, before + change));
       // Media that stopped is still told as heard for a moment, in which the next may start.
-      return (change > 0 ? before === 0 : !sounding(guest)) && endKept(guest);
+      if (change > 0 ? before === 0 : !sounding(guest)) endKept(guest);
     },
-    /** The page is heard, or no more; true when what was kept is over by it. */
-    heard(guest: T): boolean {
+    /** The page is heard, or no more. */
+    heard(guest: T): void {
       if (guest.isCurrentlyAudible()) sounded.add(guest);
-      return !sounding(guest) && endKept(guest);
+      if (!sounding(guest)) endKept(guest);
     },
     newDocument(guest: T): void {
       playing.delete(guest);

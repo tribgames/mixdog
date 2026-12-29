@@ -76,20 +76,21 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
   const drives = new WeakMap<T, number>();
   /** Pages an agent's command left loading, or opened: they run until they have loaded. */
   const finishing = new WeakSet<T>();
-  /** Pages that record a camera, a microphone or a screen: what they send is drawn in them. */
-  const capturing = new WeakSet<T>();
+  /** Pages in a call, or that record: what they send may be drawn in them, and they may be silent for long. */
+  const live = new Map<T, number>();
   /** Pages an agent, or a person at a phone, worked in last. */
   const others = new WeakSet<T>();
   const sound = createPageSound<T>((guest) => host.isOnScreen?.(guest) ?? host.isDisplayed(guest));
 
   const isDriven = (guest: T) => (driving.get(guest) ?? 0) > 0;
-  const isActive = (guest: T) =>
-    host.isDisplayed(guest) || isDriven(guest) || holding.has(guest) || capturing.has(guest);
+  const isActive = (guest: T) => host.isDisplayed(guest) || isDriven(guest) || holding.has(guest) || live.has(guest);
+  /** What a page plays here counts as its use, and wakes nothing. */
+  const isUsed = (guest: T) => isActive(guest) || (sound.allowed(guest) && sound.sounding(guest));
   const needsPaint = (guest: T) =>
     (host.isPainted ? host.isPainted(guest) : host.isDisplayed(guest)) ||
     isDriven(guest) ||
     picturing.has(guest) ||
-    capturing.has(guest);
+    live.has(guest);
   function activityOf(guest: T): PageActivity {
     if (needsPaint(guest) || (finishing.has(guest) && guest.isLoading())) return 'drawn';
     return holding.has(guest) ? 'still' : 'hidden';
@@ -154,9 +155,10 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
     if (guest.isDestroyed()) return;
     const run = isActive(guest);
     const paint = needsPaint(guest);
-    if (used.get(guest) !== run) {
-      used.set(guest, run);
-      if (!run) stoppedAt.set(guest, Date.now());
+    const inUse = isUsed(guest);
+    if (used.get(guest) !== inUse) {
+      used.set(guest, inUse);
+      if (!inUse) stoppedAt.set(guest, Date.now());
     }
     if (run || paint) stopRest(guest);
     if (guestTearingDown(guest)) {
@@ -230,13 +232,16 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
         refresh(guest);
       };
       const played = () => {
-        if (sound.played(guest, 1)) refresh(guest);
+        sound.played(guest, 1);
+        refresh(guest);
       };
       const paused = () => {
-        if (sound.played(guest, -1)) refresh(guest);
+        sound.played(guest, -1);
+        refresh(guest);
       };
       const audible = () => {
-        if (sound.heard(guest)) refresh(guest);
+        sound.heard(guest);
+        refresh(guest);
       };
       const listeners: Array<[PowerEvent, () => void]> = [
         ['did-navigate', committed],
@@ -276,9 +281,9 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
     },
     /** All the page plays is the person's; a window it opens, and the page a restore makes of it, are too. */
     isPersons: (guest: T): boolean => sound.isPersons(guest),
-    /** When the page was last displayed, driven or held (now while it still is). */
-    lastActiveAt(guest: T): number {
-      return isActive(guest) ? Date.now() : (stoppedAt.get(guest) ?? 0);
+    /** When the page was last displayed, driven, held, in a call or heard (`now` while it still is). */
+    lastActiveAt(guest: T, now = Date.now()): number {
+      return isUsed(guest) ? now : (stoppedAt.get(guest) ?? 0);
     },
     /** Run the page unthrottled until the returned release is called. */
     drive(guest: T): () => void {
@@ -292,12 +297,8 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
     },
     /** The page is not to notice its rest: an agent, or a person at a phone, goes on in it. */
     restsUnnoticed: (guest: T): boolean => others.has(guest),
-    /** The page began or ceased to record a camera, a microphone or a screen. */
-    captures(guest: T, on: boolean): void {
-      if (on) capturing.add(guest);
-      else capturing.delete(guest);
-      refresh(guest);
-    },
+    /** A frame of the page is in a call, or records, until the returned release. */
+    live: (guest: T): (() => void) => use(live, guest),
     /** How many commands have driven the page. */
     drives: (guest: T): number => drives.get(guest) ?? 0,
     /** Keep the page running, unthrottled and never idle, with nothing painted
@@ -312,10 +313,9 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
  *  read, so a hung renderer cannot hold the pass up. */
 export function reclaimIdleUserSessions<T extends PowerGuest>(host: {
   sessions: BrowserSessionRegistry;
-  power: Pick<ReturnType<typeof createBrowserPagePower<T>>, 'isActive' | 'lastActiveAt'>;
+  power: Pick<ReturnType<typeof createBrowserPagePower<T>>, 'lastActiveAt'>;
   isBackgroundBusy(sessionId: string, name: string): boolean;
-  /** The page of `sessionId` holds what a reload loses: unfinished work
-   *  (host-state's `holdsUnfinishedWork`) or audible media. */
+  /** The page of `sessionId` holds what a reload loses (host-state's `holdsUnfinishedWork`). */
   holdsPage(guest: T, sessionId: string): boolean;
   /** The session has a download in progress. */
   downloading(sessionId: string): boolean;
@@ -336,10 +336,7 @@ export function reclaimIdleUserSessions<T extends PowerGuest>(host: {
     const idleMs = sessions.turnLive(sessionId) ? BACKGROUND_PAGE_IDLE_MS : FINISHED_TURN_PAGE_IDLE_MS;
     if (
       pages.some(
-        (guest) =>
-          power.isActive(guest) ||
-          host.holdsPage(guest, sessionId) ||
-          !backgroundPageIdle(power.lastActiveAt(guest), now, idleMs)
+        (guest) => host.holdsPage(guest, sessionId) || !backgroundPageIdle(power.lastActiveAt(guest, now), now, idleMs)
       )
     ) {
       continue;

@@ -1,16 +1,16 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-/** How often a frame that records looks whether it still does; late in a busy page, which then rests later. */
+/** How often a frame in a call, or that records, looks whether it still is; late in a busy page, which then rests later. */
 const LOOK_MS = 1_000;
 
 /** Runs in the page's own world. In a rest it is not to notice (`unnoticed`), its documents count as seen, and as having
- *  the focus they had. `captures` hears of each track of a camera, a microphone or a screen that goes live.
- *  Returns whether one still is. */
+ *  the focus they had. `begins` hears of each track of a camera, a microphone or a screen, and of each connection to a
+ *  peer. Returns whether one still lives. */
 function patchPage(
   isTop: boolean,
   unnoticed: () => boolean,
   focusKept: () => boolean,
-  captures: () => void
+  begins: () => void
 ): () => boolean {
   const { apply } = Reflect;
   const patch = <T extends object>(
@@ -50,30 +50,39 @@ function patchPage(
   const { deref } = Weak.prototype;
   const { then } = Promise.prototype;
   const { getTracks } = MediaStream.prototype;
-  const readyState = Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype, 'readyState')?.get as () => string;
+  const { addEventListener: listen, removeEventListener: unlisten } = EventTarget.prototype;
+  const getter = <T>(prototype: T, name: keyof T) =>
+    Object.getOwnPropertyDescriptor(prototype, name)?.get as () => string;
+  const readyState = getter(MediaStreamTrack.prototype, 'readyState');
+  const connectionState = getter(RTCPeerConnection.prototype, 'connectionState');
+  const trackLives = (track: object): boolean => apply(readyState, track, []) === 'live';
+  const callLives = (call: object): boolean => {
+    const state = apply(connectionState, call, []);
+    return state === 'connecting' || state === 'connected' || state === 'disconnected';
+  };
   const tracksOf = (stream: MediaStream): MediaStreamTrack[] => apply(getTracks, stream, []);
-  let recording: WeakRef<MediaStreamTrack>[] = [];
-  const records = (): boolean => {
-    const live: typeof recording = [];
-    for (let at = 0; at < recording.length; at += 1) {
-      const track = apply(deref, recording[at], []);
-      if (track && apply(readyState, track, []) === 'live') live[live.length] = recording[at];
+  let followed: { ref: WeakRef<object>; lives: (one: object) => boolean }[] = [];
+  const anyLives = (): boolean => {
+    const live: typeof followed = [];
+    for (let at = 0; at < followed.length; at += 1) {
+      const one = apply(deref, followed[at].ref, []);
+      if (one && followed[at].lives(one)) live[live.length] = followed[at];
     }
-    recording = live;
+    followed = live;
     return live.length > 0;
   };
-  const recorded = (track: MediaStreamTrack): boolean => {
-    for (let at = 0; at < recording.length; at += 1) if (apply(deref, recording[at], []) === track) return true;
+  const isFollowed = (one: object): boolean => {
+    for (let at = 0; at < followed.length; at += 1) if (apply(deref, followed[at].ref, []) === one) return true;
     return false;
   };
-  const follow = (track: MediaStreamTrack) => {
-    recording[recording.length] = new Weak(track);
-    if (records()) captures();
+  const follow = (one: object, lives: (one: object) => boolean) => {
+    if (!isFollowed(one)) followed[followed.length] = { ref: new Weak(one), lives };
+    if (anyLives()) begins();
   };
   const opens = (stream: unknown) => {
     const opened = (own: MediaStream) => {
       const tracks = tracksOf(own);
-      for (let at = 0; at < tracks.length; at += 1) follow(tracks[at]);
+      for (let at = 0; at < tracks.length; at += 1) follow(tracks[at], trackLives);
     };
     apply(then, stream, [opened, () => undefined]);
     return stream;
@@ -82,17 +91,29 @@ function patchPage(
   patch(devices, 'getUserMedia', 'value', opens);
   patch(devices, 'getDisplayMedia', 'value', opens);
   patch(MediaStreamTrack.prototype, 'clone', 'value', (copy, self) => {
-    if (recorded(self)) follow(copy as MediaStreamTrack);
+    if (isFollowed(self)) follow(copy as MediaStreamTrack, trackLives);
     return copy;
   });
   patch(MediaStream.prototype, 'clone', 'value', (copy, self) => {
     // Its tracks are copies of the stream's own, in their order; one drawn on a canvas records nothing.
     const tracks = tracksOf(self);
     const copies = tracksOf(copy as MediaStream);
-    for (let at = 0; at < tracks.length; at += 1) if (recorded(tracks[at])) follow(copies[at]);
+    for (let at = 0; at < tracks.length; at += 1) if (isFollowed(tracks[at])) follow(copies[at], trackLives);
     return copy;
   });
-  return records;
+  // Listened to only until it connects, for a listener would hold the connection.
+  function changed(this: object) {
+    if (!callLives(this)) return;
+    apply(unlisten, this, ['connectionstatechange', changed]);
+    follow(this, callLives);
+  }
+  // Both ends of every call are told of the other so, and again to take up one that failed.
+  patch(RTCPeerConnection.prototype, 'setRemoteDescription', 'value', (told, self) => {
+    apply(listen, self, ['connectionstatechange', changed]);
+    apply(changed, self, []);
+    return told;
+  });
+  return anyLives;
 }
 
 /** A page nobody looks at becomes a hidden tab (main/browser/page-power.ts). One that only the person uses is told, as in
@@ -150,22 +171,22 @@ export function keepRestUnseen(target: Window, isTop: boolean): void {
       true
     );
   }
-  /** Open while the frame records: it closes with the frame, its document or its process as well. */
-  let recording: MessagePort | undefined;
-  const captures = (): void => {
-    if (recording) return;
+  /** Open while the frame is in a call, or records: it closes with the frame, its document or its process as well. */
+  let open = false;
+  const begins = (): void => {
+    if (open) return;
+    open = true;
     const { port1, port2 } = new MessageChannel();
-    recording = port1;
-    ipcRenderer.postMessage('mixdog-browser-page-captures', null, [port2]);
+    ipcRenderer.postMessage('mixdog-browser-page-live', null, [port2]);
     const timer = setInterval(() => {
-      if (records()) return;
+      if (anyLives()) return;
       clearInterval(timer);
-      recording = undefined;
+      open = false;
       port1.close();
     }, LOOK_MS);
   };
-  const records: () => boolean = contextBridge.executeInMainWorld({
+  const anyLives: () => boolean = contextBridge.executeInMainWorld({
     func: patchPage,
-    args: [isTop, unnoticed, () => windowLeft, captures],
+    args: [isTop, unnoticed, () => windowLeft, begins],
   });
 }

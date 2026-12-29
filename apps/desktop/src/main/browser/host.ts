@@ -631,9 +631,7 @@ export function createBrowserHost(
       sessions,
       power: display.power,
       isBackgroundBusy: base.isBackgroundBusy,
-      holdsPage: (guest, sessionId) =>
-        state.holdsUnfinishedWork(guest, sessions.turnLive(sessionId)) ||
-        (guest.isCurrentlyAudible() && !guest.isAudioMuted()),
+      holdsPage: (guest, sessionId) => state.holdsUnfinishedWork(guest, sessions.turnLive(sessionId)),
       downloading: (sessionId) => base.partition.downloadLedger.hasActiveDownload(sessionId),
       unload: (sessionId) => browserHost.releaseSession(sessionId, { restore: true }),
     });

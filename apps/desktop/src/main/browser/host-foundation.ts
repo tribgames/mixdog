@@ -127,7 +127,7 @@ function createBrowserHostStorage(
   permissionPolicy?: BrowserPermissionPolicyStore,
   onPartitionReady?: () => void,
   onSignInsImported?: (imported: ImportedSignIns) => void,
-  onCapture?: (guest: WebContents, on: boolean) => void
+  onLive?: (guest: WebContents) => () => void
 ) {
   const vault = new CredentialVault({ userDataDirectory: app.getPath('userData') });
   const linkedSignInStore = new LinkedSignInStore({ userDataDirectory: app.getPath('userData') });
@@ -166,7 +166,7 @@ function createBrowserHostStorage(
       windowSession,
       hidDevices,
       permissionPolicy,
-      onCapture,
+      onLive,
       guestForFrame: (frame) => webContents.fromFrame(frame),
       assertResolvedResourceUrlAllowed: urls.assertResolvedResourceUrlAllowed,
       downloadsDirectory: () => app.getPath('downloads'),
@@ -487,7 +487,7 @@ export function createBrowserHostFoundation(
     options.permissionPolicy,
     options.onPartitionReady,
     options.onSignInsImported,
-    (guest, on) => display.power.captures(guest, on)
+    (guest) => display.power.live(guest)
   );
   const devtools = createBrowserHostDevtools(state, urlPolicy, storage.partition.permissions.refused);
   const displayTextures = createBrowserHostTextures(views, state);
