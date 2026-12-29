@@ -30,8 +30,10 @@ export const sharePercent = (value: number) =>
 export const onOneLine = (name: string) =>
   name.replace(/([\p{sc=Han}\p{sc=Hira}\p{sc=Kana}]) (?=[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}])/gu, '$1');
 
-/** Code that is kept, and people: published as whole per cents. */
+/** Code that is kept: published as whole per cents. */
 export const whole = (value: number) => `${uiNumber(rounded(value, 1))}%`;
+/** People, as whole per cents, too: of an add-on somebody has, 0 is a rounded figure. */
+export const people = (value: number) => (value < 0.5 ? `<${whole(1)}` : whole(value));
 
 /** Of a weekly limit, what a task or a hundred kept lines take. */
 export const limitPercent = (value: number) =>

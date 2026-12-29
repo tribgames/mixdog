@@ -1,5 +1,5 @@
 import { ChevronRight } from 'lucide-react';
-import { type CSSProperties, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
+import { type CSSProperties, Fragment, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
@@ -50,25 +50,28 @@ export interface OpenedValue {
 /** Of the lists beneath the columns, each with room above and below it (stats.css). */
 const LIST_LINE = 44;
 const LIST_ROOM = 16;
-/** A tile is no wider than on a line of so many. */
-const LEAST_ACROSS = 3;
+/** A tile is no wider than on a line of so many, and its list has room for so many plans: another provider or plan more moves
+ *  nothing. */
+const LEAST_ACROSS = 4;
+const LEAST_PLANS = 4;
 
 /** 효율: a tile for each provider, what its best plan gives as a column, its plans beneath. */
 export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(opened: OpenedValue): void }) {
-  const { phone, small, tight, width, height } = useStatsLayout();
+  const { phone, tight, width, height } = useStatsLayout();
   const scroller = useContext(ScrollerContext);
   const page = useRef<HTMLDivElement>(null);
   const [door, setDoor] = useState<HTMLElement | null>(null);
   const all = valuesOf(figures);
   if (!all.length) return <NoFigures />;
-  const mostAcross = small ? 2 : tight ? 3 : 5;
+  const mostAcross = phone ? 2 : tight ? 3 : 5;
   const stacked = tight || all.length > mostAcross;
   const across = stacked ? mostAcross : Math.max(all.length, LEAST_ACROSS);
   const most = all[0]?.plans[0]?.factor || 1;
+  const lines = Math.max(LEAST_PLANS, ...all.map(({ plans }) => plans.length));
   const gap = phone ? 8 : 12;
   const wide = cut((width - gap * (across - 1)) / across - 0.05);
-  // On lines below one another the highest column is as high as a single line has it.
-  const tall = tight ? 240 : Math.max(120, height - 32 - 286);
+  // On lines below one another each has the height of the highest column.
+  const tall = phone ? 160 : tight ? 200 : Math.max(120, height - 32 - 286);
   const doorOf = (target: EventTarget) => (target as Element).closest<HTMLElement>('[data-open]');
   const opener = (provider: string, tier: string | undefined, children: ReactNode, className?: string) => (
     <button
@@ -105,7 +108,7 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
         ref={page}
         className="pubstats-worth"
         data-stacked={stacked ? '' : undefined}
-        style={{ '--n': Math.min(all.length, across), '--w': `${wide}px` } as CSSProperties}
+        style={{ '--n': across, '--w': `${wide}px` } as CSSProperties}
         onPointerOver={({ target, pointerType }) => {
           if (pointerType !== 'touch') setDoor(doorOf(target));
         }}
@@ -117,66 +120,63 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
       >
         {all.map(({ provider, plans }, index) => {
           const { name, icon, ink } = subscriptionOf(provider);
-          // Best first: the first of a line is its highest.
-          const from = Math.floor(index / across) * across;
-          const line = all.slice(from, from + across);
-          const max = line[0]?.plans[0]?.factor || 1;
-          const lines = Math.max(...line.map((one) => one.plans.length));
           const [best] = plans;
           return (
             best && (
               <section
-                key={provider}
-                style={inked(ink, {
-                  '--tall': `${Math.round((tall * max) / most)}px`,
-                  '--list': `${lines * LIST_LINE + LIST_ROOM}px`,
-                })}
+                // biome-ignore lint/suspicious/noArrayIndexKey: a tile is its place in the ranking
+                key={index}
+                style={inked(ink, { '--tall': `${tall}px`, '--list': `${lines * LIST_LINE + LIST_ROOM}px` })}
               >
-                {opener(
-                  provider,
-                  undefined,
-                  <>
-                    <span className="pubstats-worth-name">
-                      {icon && <ProviderIcon provider={icon} width={16} height={16} />}
-                      <span>
-                        <Word>{name}</Word>
+                {/* Over a column of another height its figure is another one. */}
+                <Fragment key={`${provider} ${best.factor} ${most}`}>
+                  {opener(
+                    provider,
+                    undefined,
+                    <>
+                      <span className="pubstats-worth-name">
+                        {icon && <ProviderIcon provider={icon} width={16} height={16} />}
+                        <span>
+                          <Word>{name}</Word>
+                        </span>
+                        <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
                       </span>
-                      <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
-                    </span>
-                    <span className="pubstats-worth-top">
-                      <Big>{times(best.factor)}</Big>
-                      <i
-                        className="pubstats-column pubstats-whole"
-                        style={{ '--h': (best.factor / max).toFixed(4) } as CSSProperties}
-                      />
-                    </span>
-                  </>,
-                  'pubstats-worth-open'
-                )}
-                <ul>
-                  {plans.map((plan) => (
-                    <li key={plan.tier} data-best={plan === best ? '' : undefined}>
-                      {opener(
-                        provider,
-                        plan.tier,
-                        <>
-                          <span>
-                            <Word>{planName(plan.tier)}</Word>
-                          </span>
-                          <small>
-                            <Word>{dollars(plan.usd)}</Word>
-                          </small>
-                          {/* That of the best stands over the column. */}
-                          {plan !== best && (
-                            <b>
-                              <Word>{times(plan.factor)}</Word>
-                            </b>
-                          )}
-                        </>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+                      <span className="pubstats-worth-top">
+                        <Big>{times(best.factor)}</Big>
+                        <i
+                          className="pubstats-column pubstats-whole"
+                          style={{ '--h': (best.factor / most).toFixed(4) } as CSSProperties}
+                        />
+                      </span>
+                    </>,
+                    'pubstats-worth-open'
+                  )}
+                  <ul>
+                    {plans.map((plan, place) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: a plan is its place in the ranking
+                      <li key={place} data-best={plan === best ? '' : undefined}>
+                        {opener(
+                          provider,
+                          plan.tier,
+                          <>
+                            <span>
+                              <Word>{planName(plan.tier)}</Word>
+                            </span>
+                            <small>
+                              <Word>{dollars(plan.usd)}</Word>
+                            </small>
+                            {/* That of the best stands over the column. */}
+                            {plan !== best && (
+                              <b>
+                                <Word>{times(plan.factor)}</Word>
+                              </b>
+                            )}
+                          </>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </Fragment>
               </section>
             )
           );
@@ -198,6 +198,14 @@ interface Probe {
   provider: string;
   day: number;
 }
+
+/** Of the plans of a provider the one in front has its colour, `ink`, and the others these, one after the other. */
+const otherInks = (ink: string) => [
+  'var(--mx-text-muted)',
+  `color-mix(in oklab, ${ink} 58%, var(--mx-popup-bg))`,
+  'color-mix(in oklab, var(--mx-text-muted) 52%, var(--mx-popup-bg))',
+  `color-mix(in oklab, ${ink} 34%, var(--mx-popup-bg))`,
+];
 
 /** 효율 추이: a chart per provider. */
 export function ValueTrendPage({
@@ -227,58 +235,71 @@ export function ValueTrendPage({
   }, []);
   const all = valuesOf(figures).map(({ provider, plans }) => ({
     provider,
-    plans: plans.map((plan) => ({ ...plan, ...planCurve(plan) })),
+    best: plans[0]?.tier,
+    // By their prices: over the chart each keeps its place, whichever is the best.
+    plans: plans
+      .map((plan) => ({ ...plan, ...planCurve(plan) }))
+      .sort((a, b) => a.usd - b.usd || (a.tier < b.tier ? -1 : 1)),
   }));
   if (!all.length) return <NoFigures />;
   const span = spanOf(all.flatMap(({ plans }) => plans.map(({ days }) => days)));
   return (
     <div ref={page} className="pubstats-page pubstats-trend">
-      {all.map(({ provider, plans }) => {
+      {all.map(({ provider, best, plans }, index) => {
         const { name, icon, ink } = subscriptionOf(provider);
         const drawn = plans.flatMap(({ factor, days }) => [factor, ...days.map(({ value }) => value)]);
-        const top = Math.max(...drawn) * 1.12 || 1;
+        const front = plans.find(({ tier }) => tier === (fronts.get(provider) ?? best)) ?? plans[0];
+        const inks = otherInks(ink);
+        const inkOf = new Map(
+          plans.filter((plan) => plan !== front).map(({ tier }, at) => [tier, inks[at] ?? inks.at(-1)])
+        );
         return (
-          <section key={provider} className="pubstats-frame" data-provider={provider} style={inked(ink)}>
-            <h3>
-              {icon && <ProviderIcon provider={icon} width={16} height={16} />}
-              <Word>{name}</Word>
-            </h3>
-            <CurveChart
-              id={provider}
-              label={name}
-              figures={figures}
-              span={span}
-              curves={plans.map((plan) => ({
-                id: plan.tier,
-                name: planName(plan.tier),
-                note: dollars(plan.usd),
-                days: plan.days,
-                said: times(plan.factor),
-                changes: plan.changes.map(({ ago, factor }, index) => ({
-                  ago,
-                  from: plan.changes[index - 1]?.factor ?? plan.was ?? factor,
-                  to: factor,
-                })),
-              }))}
-              scale={{ top, step: stepOf([1, 2, 5, 10, 20, 50, 100, 200], top, 5.6), tick: times }}
-              high={phone ? 240 : 270}
-              front={fronts.get(provider)}
-              onFront={(tier) => setFronts((now) => new Map(now).set(provider, tier))}
-              day={probe?.provider === provider ? probe.day : null}
-              onDay={(day) => {
-                if (day === null) setProbe((now) => (now?.provider === provider ? null : now));
-                else setProbe((now) => (now?.provider === provider && now.day === day ? now : { provider, day }));
-              }}
-              pointed={(day) =>
-                plans
-                  .flatMap((plan) => {
-                    const factor = figureOn(plan.days, day);
-                    return factor === undefined ? [] : [{ plan, factor }];
-                  })
-                  .sort((a, b) => b.factor - a.factor || a.plan.usd - b.plan.usd)
-                  .map(({ plan, factor }) => worthRow(plan, factor))
-              }
-            />
+          // biome-ignore lint/suspicious/noArrayIndexKey: a frame is its place in the ranking
+          <section key={index} className="pubstats-frame" data-provider={provider} style={inked(ink)}>
+            <Fragment key={provider}>
+              <h3>
+                {icon && <ProviderIcon provider={icon} width={16} height={16} />}
+                <Word>{name}</Word>
+              </h3>
+              <CurveChart
+                id={provider}
+                label={name}
+                figures={figures}
+                span={span}
+                curves={plans.map((plan) => ({
+                  id: plan.tier,
+                  name: planName(plan.tier),
+                  note: dollars(plan.usd),
+                  ink: inkOf.get(plan.tier),
+                  days: plan.days,
+                  said: times(plan.factor),
+                  widest: times(188),
+                  changes: plan.changes.map(({ ago, factor }, index) => ({
+                    ago,
+                    from: plan.changes[index - 1]?.factor ?? plan.was ?? factor,
+                    to: factor,
+                  })),
+                }))}
+                scale={{ step: stepOf(Math.max(...drawn)), tick: times }}
+                high={phone ? 240 : 270}
+                front={front?.tier}
+                onFront={(tier) => setFronts((now) => new Map(now).set(provider, tier))}
+                day={probe?.provider === provider ? probe.day : null}
+                onDay={(day) => {
+                  if (day === null) setProbe((now) => (now?.provider === provider ? null : now));
+                  else setProbe((now) => (now?.provider === provider && now.day === day ? now : { provider, day }));
+                }}
+                pointed={(day) =>
+                  plans
+                    .flatMap((plan) => {
+                      const factor = figureOn(plan.days, day);
+                      return factor === undefined ? [] : [{ plan, factor }];
+                    })
+                    .sort((a, b) => b.factor - a.factor || a.plan.usd - b.plan.usd)
+                    .map(({ plan, factor }) => worthRow(plan, factor))
+                }
+              />
+            </Fragment>
           </section>
         );
       })}

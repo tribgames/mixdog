@@ -2,8 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { figuresOfDay, sharedFigures } from '../test-support/shared-stats-fixture.mjs';
-import { modelLines, planCurve, plansOf, readStatsFigures, sharesOf, speedsOf, valuesOf } from './stats-figures.ts';
-import { byPercent, points, sharePercent } from './stats-format.ts';
+import {
+  modelLines,
+  planCurve,
+  plansOf,
+  readStatsFigures,
+  risingOf,
+  sharesOf,
+  speedsOf,
+  valuesOf,
+} from './stats-figures.ts';
+import { byPercent, people, points, sharePercent } from './stats-format.ts';
 
 const read = (over) => readStatsFigures(sharedFigures(7, over), 7);
 
@@ -65,7 +74,7 @@ test('what does not fit is left out, and what is not known has no figure', () =>
   assert.deepEqual(plain(figures.speed.get('all')), [{ model: 'a', maker: '', taskLimit: 0, efforts: [] }]);
   assert.deepEqual(sweet, [
     { model: 'a', maker: '', efforts: [] },
-    { model: 'b', maker: '', sweet: null, efforts: [{ effort: 'low', kept: 80 }] },
+    { model: 'b', maker: '', efforts: [{ effort: 'low', kept: 80 }] },
   ]);
   assert.deepEqual(plans, [{ provider: 'openai', share: 60, tiers: [] }]);
   assert.deepEqual(mix, [{ members: [], share: 40, rank: 2, move: null }]);
@@ -184,20 +193,38 @@ test('a curve begins with the first two days in a row, and has the figure and th
 });
 
 test('a filter leaves models out and changes nothing that is told of the others but their place', () => {
-  const row = (model, maker, share, rank, course) => ({ model, maker, share, rank, move: 1, gain: 2, course });
+  const row = (model, maker, share, rank, course) => ({ model, maker, share, rank, move: 1, course });
   const course = [6, 1, 0, null, 3, 4, 5];
   const all = [row('a', 'xai', 75, 1, course), row('b', 'openai', 20, 2, course), row('c', 'openai', 5, 3, course)];
   const figures = read({ share: { all } });
-  const of = (rows) =>
-    rows.map(({ model, share, rank, move, gain, course }) => [model, share, rank, move, gain, course]);
+  const of = (rows) => rows.map(({ model, share, rank, move, course }) => [model, share, rank, move, course]);
   assert.deepEqual(of(sharesOf(figures, ({ maker }) => maker === 'openai')), [
-    ['b', 20, 1, 1, 2, course],
-    ['c', 5, 2, 1, 2, course],
+    ['b', 20, 1, 1, course],
+    ['c', 5, 2, 1, course],
   ]);
+});
+
+test('the model that rose the most is told from the first to the last day that has shares', () => {
+  const risen = (...courses) => {
+    const all = courses.map((course, at) => ({ model: `m-${at}`, share: 30, rank: at + 1, course }));
+    return risingOf(read({ share: { all } }));
+  };
+  const none = [null, null];
+  assert.deepEqual(
+    risen(
+      [...none, 60, 90, 52.1, null, null],
+      [...none, null, 5, 13.4, null, null],
+      [...none, 40, 5, 34.5, null, null]
+    ),
+    { model: 'm-1', rise: 13.4 }
+  );
+  assert.equal(risen([...none, 60, 90, 60, null, null]), null);
+  assert.equal(risen(undefined), undefined);
 });
 
 test('what was used is no 0%, and no difference is told where there is none', () => {
   assert.deepEqual([0, 0.4, 3, 99.96, 100].map(sharePercent), ['<0.1%', '0.4%', '3.0%', '100%', '100%']);
+  assert.deepEqual([0, 1, 41].map(people), ['<1%', '1%', '41%']);
   assert.deepEqual(
     [byPercent(5, 0), byPercent(1001, 1000), byPercent(999, 1000), byPercent(3, 2)],
     ['', '', '', '+50%']

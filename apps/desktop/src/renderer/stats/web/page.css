@@ -37,19 +37,6 @@ html[data-mixdog-mobile-tabs] .pubstats-empty > .mx-button.is-set {
 [data-phone] .pubstats-page {
   padding-inline: 12px;
 }
-[data-phone] .pubstats-speed :is(.pubstats-list-head, .pubstats-row) {
-  column-gap: 3px;
-}
-
-/* How far it moved stands under the rank: beside it a new model's word or a move of two digits has no room. */
-[data-phone] .pubstats-rank {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0;
-}
-[data-phone] .pubstats-rank > [data-none] {
-  display: none;
-}
 
 /* ── a phone with the menu beside the page: a name takes two lines, or has one of its own over its figures ── */
 .pubstats-window:has([data-small]) .pubstats-tools[data-line] {
@@ -83,65 +70,6 @@ html[data-mixdog-mobile-tabs] .pubstats-empty > .mx-button.is-set {
 }
 .pubstats-room[data-small] .pubstats-picks li {
   grid-template-columns: 20px 36px minmax(0, 1fr) 48px;
-}
-
-/* performance: a name, and under it its figures side by side */
-[data-small] .pubstats-speed > :not(.pubstats-addons) :is(.pubstats-list-head, .pubstats-row) {
-  grid-template: 24px 20px / 36px repeat(3, minmax(0, 1fr));
-  column-gap: 0;
-  align-content: center;
-}
-[data-small] .pubstats-speed > :not(.pubstats-addons) > .pubstats-list-head {
-  height: 40px;
-  grid-template-rows: 1fr;
-  align-items: center;
-  padding-bottom: 0;
-}
-[data-small] .pubstats-speed > :not(.pubstats-addons) .pubstats-in {
-  padding: 0;
-}
-[data-small] .pubstats-speed > :not(.pubstats-addons) .pubstats-end {
-  justify-self: start;
-  text-align: start;
-}
-[data-small] .pubstats-speed .pubstats-sort {
-  white-space: nowrap;
-}
-[data-small] .pubstats-speed > :not(.pubstats-addons) .pubstats-who {
-  grid-area: 1 / 1 / 3 / -1;
-  align-self: stretch;
-}
-[data-small] .pubstats-speed > :not(.pubstats-addons) .pubstats-who > .pubstats-name {
-  align-self: start;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  line-height: 24px;
-}
-.pubstats-window
-  [data-small]
-  .pubstats-speed
-  > :not(.pubstats-addons)
-  :is(.pubstats-name > b, .pubstats-name > b > button) {
-  display: block;
-  max-width: 100%;
-  overflow: hidden;
-  line-height: 24px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-small] .pubstats-speed > :not(.pubstats-addons) .pubstats-row > .pubstats-end {
-  grid-area: 2 / 2;
-}
-[data-small] .pubstats-speed > :not(.pubstats-addons) .pubstats-row > .pubstats-end:nth-child(3) {
-  grid-column: 3;
-}
-[data-small] .pubstats-speed > :not(.pubstats-addons) .pubstats-row > .pubstats-end:nth-child(4) {
-  grid-column: 4;
-}
-.pubstats-window [data-small] .pubstats-speed > :not(.pubstats-addons) .pubstats-row > .pubstats-big {
-  font-size: 14px;
-  line-height: 20px;
 }
 
 /* the curves' names */

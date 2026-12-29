@@ -106,14 +106,33 @@ test('of days one chooses the ones that are over are asked for once, one without
   assert.deepEqual(asked, [['/v1/public/1.json', tagOf(files[1])]]);
 });
 
+test('a page without figures says itself that the server is out of reach, and the one around it does not', async (t) => {
+  const files = { 7: sharedFigures(7), 1: sharedFigures(1), '2026-12-21': new Error('out of reach') };
+  const { ask, click, all, texts } = await open(t, 'speed', files);
+  await click(all('#tools [role="combobox"]').at(-1));
+  await click(all('[role="option"]').at(-1));
+  for (let end = 0; end < 2; end++) await click(all('[data-day="2026-12-21"]')[0]);
+  await click(all('#tools form button').at(-1));
+  files[1] = new Error('out of reach');
+  assert.deepEqual([await ask(), texts('.pubstats-empty p')], [null, ['연결 안 됨']]);
+  files['2026-12-21'] = figuresOfDay('2026-12-21');
+  assert.equal(typeof (await ask()), 'number', 'since when, of figures that stand there');
+});
+
 test('a page that comes back out of the memory of the browser, or online, looks at once whether there is anything newer', async (t) => {
-  const { asked, window, texts, files } = await open(t, 'share');
+  const { asked, window, texts, files, show } = await open(t, 'share');
   const [row] = sharedFigures(7).share.all.rows;
+  const shown = () => texts('.pubstats-row .pubstats-big')[0];
   for (const [at, event] of ['pageshow', 'online'].entries()) {
+    const before = shown();
     files[7] = sharedFigures(7, { share: { all: { rows: [{ ...row, share: 11 + at }] } } });
     await act(async () => window.dispatchEvent(new window.Event(event)));
-    await waitFor(() => texts('.pubstats-row .pubstats-big')[0] === `${11 + at}.0%`);
-    assert.equal(asked.splice(0).length, 1, event);
+    await waitFor(() => asked.length);
+    assert.deepEqual([asked.length, shown()], [1, before], `${event}: it changes nothing that is being read`);
+    await show('speed');
+    await show('share');
+    assert.equal(shown(), `${11 + at}.0%`);
+    asked.length = 0;
   }
 });
 

@@ -1,5 +1,5 @@
 import { ArrowDown } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { type CSSProperties, Fragment, type ReactNode } from 'react';
 
 import { CapabilityIcon } from '../CapabilityIcon';
 import { ConnectorIcon } from '../connector-icon';
@@ -11,6 +11,7 @@ import { PlanFlow, Rod, Spark } from './stats-charts';
 import {
   type AddonKind,
   type EffortSpeed,
+  inOrder,
   KEPT,
   type ModelFilter,
   modelLines,
@@ -24,7 +25,6 @@ import {
   speedsOf,
   type StatsAgent,
   type StatsFigures,
-  statsInk,
   statsModelName,
   subscriptionOf,
   TREND_FACTS,
@@ -36,6 +36,7 @@ import {
   duration,
   limitPercent,
   onOneLine,
+  people,
   perSecond,
   points,
   sharePercent,
@@ -44,6 +45,7 @@ import {
 } from './stats-format';
 import {
   Act,
+  actRoom,
   Cell,
   Empty,
   Head,
@@ -52,13 +54,14 @@ import {
   ModelMark,
   ModelName,
   NoFigures,
+  penned,
   Rank,
   StatsList,
   useStatsLayout,
   Word,
 } from './stats-parts';
 import type { StatsApi, StatsRoutes } from './stats-routes';
-import { MOST_MODELS, TrendCards } from './stats-trend';
+import { isDrawn, MOST_MODELS, TrendCards, type TrendScale } from './stats-trend';
 import { uiNumber } from '../ui-format';
 
 /** What every page is drawn from. */
@@ -111,22 +114,30 @@ export function PicksPage({ view }: { view: StatsView }) {
   if (!all.length) return nothing(agents.some(({ id }) => sharesOf(figures, undefined, id).length));
   return (
     <div className="pubstats-page">
-      <div className="pubstats-picks" data-own={isOwn ? '' : undefined}>
-        {all.map(({ agent, rows }) => (
-          <section key={agent.id}>
+      <div
+        className="pubstats-picks"
+        data-own={isOwn ? '' : undefined}
+        style={{ '--act': `${actRoom(t('Apply'), t('Connect'))}px` } as CSSProperties}
+      >
+        {all.map(({ agent, rows }, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: each has its place
+          <section key={index}>
             <h3>{agent.name}</h3>
-            <ol>
-              {rows.map((row) => (
-                <li key={row.model}>
-                  <span className="pubstats-place">
-                    <Word>{uiNumber(row.rank)}</Word>
-                  </span>
-                  <ModelMark maker={row.maker} model={row.model} />
-                  <ModelName model={row.model} effort={row.effort} />
-                  <b className="pubstats-big">
-                    <Word>{sharePercent(row.share)}</Word>
-                  </b>
-                  {isOwn && <PickAct view={view} agent={agent} row={row} />}
+            <ol style={{ '--least': view.filter ? rows.length : MOST_PICKS } as CSSProperties}>
+              {rows.map((row, place) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: a row is its place in the ranking
+                <li key={place}>
+                  <Fragment key={`${agent.id} ${row.model}`}>
+                    <span className="pubstats-place">
+                      <Word>{uiNumber(row.rank)}</Word>
+                    </span>
+                    <ModelMark maker={row.maker} model={row.model} />
+                    <ModelName model={row.model} effort={row.effort} />
+                    <b className="pubstats-big">
+                      <Word>{sharePercent(row.share)}</Word>
+                    </b>
+                    {isOwn && <PickAct view={view} agent={agent} row={row} />}
+                  </Fragment>
                 </li>
               ))}
             </ol>
@@ -162,7 +173,8 @@ export function SharePage({ view }: { view: StatsView }) {
     <div className="pubstats-page">
       <StatsList
         label={t('Model share')}
-        cols={`${small ? 32 : phone ? 54 : 64}px minmax(0,1fr) ${wide}px ${small ? 50 : tight ? 60 : 120}px`}
+        cols={`${small ? 32 : phone ? 34 : 64}px minmax(0,1fr) ${wide}px ${small ? 50 : phone ? 64 : tight ? 60 : 120}px`}
+        className="pubstats-shares"
         heads={
           <>
             <Head>{t('Rank')}</Head>
@@ -174,6 +186,7 @@ export function SharePage({ view }: { view: StatsView }) {
           </>
         }
         count={all.length}
+        keyOf={(index) => `${all[index]?.model}`}
         row={(index) => {
           const row = all[index];
           if (!row) return null;
@@ -186,15 +199,8 @@ export function SharePage({ view }: { view: StatsView }) {
               <Cell>
                 <Spark course={row.course} wide={wide} high={32} />
               </Cell>
-              <Cell className="pubstats-end pubstats-share">
-                {row.gain !== undefined && (
-                  <small>
-                    <Word>{points(row.gain)}</Word>
-                  </small>
-                )}
-                <span className="pubstats-big">
-                  <Word>{sharePercent(row.share)}</Word>
-                </span>
+              <Cell className="pubstats-end pubstats-big">
+                <Word>{sharePercent(row.share)}</Word>
               </Cell>
             </>
           );
@@ -260,39 +266,31 @@ function speedFigure(
   );
 }
 
-const SPEED_WIDE: Record<'full' | 'tight' | 'phone', Record<SpeedFact, number>> = {
+const SPEED_WIDE: Record<'full' | 'tight', Record<SpeedFact, number>> = {
   full: { kept: 88, taskLimit: 78, taskMs: 82, taskTokens: 80, tokS: 54 },
   tight: { kept: 48, taskLimit: 52, taskMs: 66, taskTokens: 48, tokS: 33 },
-  phone: { kept: 48, taskLimit: 56, taskMs: 66, taskTokens: 50, tokS: 44 },
 };
+/** On a phone the figures have a line of their own under the name; these two are narrow at its ends, the others part the rest. */
+const LINED = { kept: 72, tokS: 40 };
+const LINED_SLIM = { kept: 58, tokS: 38 };
+/** What is around that line (stats.css), and a name of a column on one line. */
+const LINED_EDGES = 24;
+const LINED_NAME = 58;
 
 /** Opens a model's figures over time at an effort, with the one that is wanted first. */
 type OpenSpeed = (row: EffortSpeed, fact: TrendFact) => void;
 
-export function SpeedPage({
-  view,
-  lang,
-  onOpen,
-}: {
-  view: StatsView;
-  /** `all`, or one of the languages kept code is told by. */
-  lang: string;
-  onOpen: OpenSpeed;
-}) {
-  if (lang !== 'all') return <LanguagePage view={view} lang={lang} />;
-  return <AllSpeeds view={view} onOpen={onOpen} />;
-}
-
 /** The models, each at each effort: one list, ranked over all of them. */
-function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen: OpenSpeed }) {
+export function SpeedPage({ view, onOpen }: { view: StatsView; onOpen: OpenSpeed }) {
   const { figures, filter, agent, sort: wanted, onSort } = view;
-  const { phone, tight } = useStatsLayout();
+  const { phone, tight, width } = useStatsLayout();
+  const isSlim = phone ? (width - LINED_EDGES - LINED.kept - LINED.tokS) / 3 < LINED_NAME : tight;
   // Words of two take two lines where the columns are slim, and in the languages whose words are long.
-  const folded = tight || uiFormatLocale() !== 'ko';
+  const folded = isSlim || uiFormatLocale() !== 'ko';
   const known = speedsOf(figures, agent, KEPT);
-  // What the agent has no figure for with any model is no column, whichever are chosen: many write no code that is kept.
-  const facts = SPEED_FACTS.filter(({ key }) => known.some((row) => row[key] !== undefined));
-  const shown = phone ? facts.slice(0, 3) : facts;
+  // What an agent has no figure for with any model is no column, whichever are chosen: many write no code that is kept. Of
+  // all together each has its place.
+  const shown = SPEED_FACTS.filter(({ key }) => agent === 'all' || known.some((row) => row[key] !== undefined));
   const sort = speedSort(
     wanted,
     shown.map(({ key }) => key)
@@ -308,17 +306,31 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen: OpenSpeed }) {
     return told.find((fact) => fact === sort.key) ?? told[0];
   };
   const words = speedFacts();
-  const wide = SPEED_WIDE[phone ? 'phone' : tight ? 'tight' : 'full'];
-  const cols = shown.map(({ key }) => `${wide[key]}px`).join(' ');
+  const wide = SPEED_WIDE[tight ? 'tight' : 'full'];
+  /** A long time has its room on one line where the figures beside it keep theirs: "20 Min. 20 Sek.". */
+  const least = (key: SpeedFact) =>
+    key === 'taskMs' && !isSlim ? Math.ceil((penned(duration(1_220_000), 400) * 13) / 12) : 0;
+  const ends = isSlim ? LINED_SLIM : LINED;
+  // The name above has the width of the columns: without one that takes the rest, the ends share it.
+  const isFilled = shown.some(({ key }) => key !== 'kept' && key !== 'tokS');
+  const lined = ({ key }: { key: SpeedFact }) => {
+    if (key !== 'kept' && key !== 'tokS') return `minmax(${least(key)}px,1fr)`;
+    return isFilled ? `${ends[key]}px` : `minmax(${ends[key]}px,1fr)`;
+  };
+  const cols = phone ? shown.map(lined) : shown.map(({ key }) => `${wide[key]}px`);
   return (
-    <div className="pubstats-page pubstats-speed" data-folded={folded ? '' : undefined}>
+    <div
+      className={phone ? 'pubstats-page pubstats-speed is-lined' : 'pubstats-page pubstats-speed'}
+      data-folded={folded ? '' : undefined}
+    >
       <StatsList
         label={t('Model performance')}
-        cols={`${phone ? '' : tight ? '28px ' : '48px '}minmax(0,1fr) ${cols}`}
+        cols={[...(phone ? [] : [tight ? '28px' : '48px', 'minmax(0,1fr)']), ...cols].join(' ')}
+        rowHigh={phone ? 70 : undefined}
         heads={
           <>
             {!phone && <Head>{t('Rank')}</Head>}
-            <Head className="pubstats-in">{t('Model')}</Head>
+            <Head className={phone ? 'sr-only' : 'pubstats-in'}>{t('Model')}</Head>
             {shown.map(({ key, low = false }) => {
               const { name, folded: twoLines, tip } = words[key];
               const on = sort.key === key;
@@ -344,6 +356,7 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen: OpenSpeed }) {
           </>
         }
         count={all.length}
+        keyOf={(index) => `${all[index]?.model} ${all[index]?.effort}`}
         onRow={(index) => {
           const row = all[index];
           const fact = row && opens(row);
@@ -354,9 +367,7 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen: OpenSpeed }) {
           return (
             row && (
               <>
-                {!phone && (
-                  <Cell>{row.rank ? <Rank rank={row.rank} /> : <span className="pubstats-none">—</span>}</Cell>
-                )}
+                {!phone && <Cell>{row.rank && <Rank rank={row.rank} />}</Cell>}
                 <ModelCell row={row} effort={row.effort} opens={opens(row) !== undefined} />
                 {shown.map(({ key }) => (
                   <Cell key={key} className={key === sort.key ? 'pubstats-end pubstats-big' : 'pubstats-end'}>
@@ -372,67 +383,14 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen: OpenSpeed }) {
   );
 }
 
-/** Kept code by language: one figure, ranked. The others do not depend on the language. */
-function LanguagePage({ view, lang }: { view: StatsView; lang: string }) {
-  const { phone, tight } = useStatsLayout();
-  const known = view.figures.languages.find((one) => one.lang === lang)?.rows ?? [];
-  const all = known.filter(view.filter ?? (() => true));
-  if (!all.length) return nothing(known.length > 0);
-  return (
-    <div className="pubstats-page pubstats-speed" data-folded={tight ? '' : undefined}>
-      <StatsList
-        label={t('Model performance')}
-        cols={phone ? 'minmax(0,1fr) 84px' : tight ? '64px minmax(0,1fr) 96px' : '64px 188px minmax(0,1fr) 96px'}
-        className="pubstats-addons"
-        heads={
-          <>
-            {!phone && <Head>{t('Rank')}</Head>}
-            <Head className="pubstats-in">{t('Model')}</Head>
-            {!tight && <Head />}
-            <Head className="pubstats-end" tip={t('Lines still there 24 hours after they were written')}>
-              {t('Code kept')}
-            </Head>
-          </>
-        }
-        count={all.length}
-        row={(index) => {
-          const row = all[index];
-          if (!row) return null;
-          const rod = (
-            <span style={inked(statsInk(row.maker))}>
-              <Rod on={0} used={row.kept} />
-            </span>
-          );
-          return (
-            <>
-              {!phone && (
-                <Cell>
-                  <Rank rank={index + 1} />
-                </Cell>
-              )}
-              <Cell className="pubstats-who">
-                <ModelMark maker={row.maker} model={row.model} />
-                <span className="pubstats-name">
-                  <b>
-                    <Word>{statsModelName(row.model)}</Word>
-                  </b>
-                  {tight && rod}
-                </span>
-              </Cell>
-              {!tight && <Cell>{rod}</Cell>}
-              <Cell className="pubstats-end pubstats-big">
-                <Word>{whole(row.kept)}</Word>
-              </Cell>
-            </>
-          );
-        }}
-      />
-    </div>
-  );
-}
+const TREND_SCALES: Record<TrendFact, TrendScale> = {
+  kept: { least: 10, most: 100, broad: 100 },
+  taskMs: { least: 60_000, broad: 1_220_000, isMany: true },
+  tokS: { least: 20, broad: 188, isMany: true },
+};
 
-/** 성능 추이: one figure of the best models over the days, by the best row model performance has of each; the one that was
- *  pressed comes first with its effort in front, and is there whatever its place. */
+/** 성능 추이: one figure of the best models over the days, by the best row model performance has of each, those without a
+ *  curve last; the one that was pressed comes first with its effort in front, and is there whatever its place. */
 export function SpeedTrendPage({
   view,
   fact,
@@ -445,12 +403,13 @@ export function SpeedTrendPage({
   const { figures, filter } = view;
   const all = modelLines(figures, fact, filter);
   if (!all.length) return nothing(trendFacts(figures).includes(fact));
+  const isOpened = ({ model }: { model: string }) => model === opened?.model;
   const models = all
-    .sort((a, b) => Number(b.model === opened?.model) - Number(a.model === opened?.model))
+    .sort((a, b) => Number(isOpened(b)) - Number(isOpened(a)))
     .slice(0, MOST_MODELS)
-    .map(({ model, maker, lines }, index) => ({
+    .sort((a, b) => Number(isOpened(b)) - Number(isOpened(a)) || Number(isDrawn(b)) - Number(isDrawn(a)))
+    .map(({ model, maker, lines }) => ({
       ...{ id: model, name: statsModelName(model), maker, lines },
-      ink: `var(--stats-line-${index + 1})`,
       front: model === opened?.model ? opened.effort : undefined,
     }));
   const { name, say } = speedFacts()[fact];
@@ -460,7 +419,7 @@ export function SpeedTrendPage({
         label={name}
         figures={figures}
         models={models}
-        scale={{ kept: { least: 10, most: 100 }, taskMs: { least: 60_000 }, tokS: { least: 20 } }[fact]}
+        scale={TREND_SCALES[fact]}
         say={say}
         change={(now, was) => (fact === 'kept' ? points(now - was) : byPercent(now, was))}
       />
@@ -482,9 +441,11 @@ export function MixPage({ view: { figures } }: { view: StatsView }) {
   const { phone, small, tight } = useStatsLayout();
   const all = figures.mix;
   if (!all.length) return <NoFigures />;
-  const providers = [
-    ...new Set([...plansOf(figures).map(({ provider }) => provider), ...all.flatMap(({ members }) => members)]),
-  ];
+  // In one order, whichever is the largest: a column stays where it is.
+  const providers = inOrder([
+    ...plansOf(figures).map(({ provider }) => provider),
+    ...all.flatMap((row) => row.members),
+  ]);
   const named = !tight && providers.length <= 6;
   return (
     <div className="pubstats-page pubstats-mix">
@@ -510,6 +471,7 @@ export function MixPage({ view: { figures } }: { view: StatsView }) {
           </>
         }
         count={all.length}
+        keyOf={(index) => `${all[index]?.members}`}
         row={(index) => {
           const row = all[index];
           if (!row) return null;
@@ -576,13 +538,21 @@ export function AddonMark({ kind, id, size = 28 }: { kind: AddonKind; id: string
   );
 }
 
-/** The columns of a page of add-ons, with a button at the end of each row and without. */
+/** The columns of a page of add-ons, before the button at the end of each row and without one. */
 const ADDON_COLS = {
   small: { own: '', none: 'minmax(0,1fr) 50px 54px' },
-  phone: { own: 'minmax(0,1fr) 56px 54px 74px', none: 'minmax(0,1fr) 64px 72px' },
-  tight: { own: '56px minmax(0,1fr) 56px 72px 92px', none: '56px minmax(0,1fr) 72px 80px' },
-  full: { own: '64px 172px minmax(0,1fr) 72px 76px 104px', none: '64px 172px minmax(0,1fr) 72px 88px' },
+  phone: { own: 'minmax(0,1fr) 50px 56px', none: 'minmax(0,1fr) 64px 72px' },
+  tight: { own: '56px minmax(0,1fr) 56px 72px', none: '56px minmax(0,1fr) 72px 80px' },
+  full: { own: '64px 172px minmax(0,1fr) 72px 76px', none: '64px 172px minmax(0,1fr) 72px 88px' },
 };
+/** Where they would leave a name less than `LEAST_NAME`, one figure stands under the other (stats.css). */
+const SHORT_COLS = { phone: 'minmax(0,1fr) 62px', tight: '56px minmax(0,1fr) 62px' };
+const LEAST_NAME = { phone: 96, tight: 64 };
+/** What of the page is no name: its frame, the rank, the mark and the two figures. */
+const REST = { phone: 24 + 40 + 106, tight: 32 + 56 + 48 + 128 };
+/** How wide the column of the button is at the least, and at the most: with room between it and the figure before it. On a
+ *  phone it is no more than a third. */
+const ACT_WIDE = { phone: [84, 124], tight: [92, 124], full: [104, 180] } as const;
 
 function AddonsPage({
   kind,
@@ -594,18 +564,25 @@ function AddonsPage({
   /** What stands at the end of a row, where anything does. */
   act?(id: string, name: string): ReactNode;
 }) {
-  const { phone, small, tight } = useStatsLayout();
+  const { phone, small, tight, width } = useStatsLayout();
   const nameOf = kind === 'extensions' ? extensionName : connectorName;
   const all = figures[kind];
   if (!all.length) return <NoFigures />;
   const title = kind === 'extensions' ? t('Extensions') : t('Connectors');
-  const cols = ADDON_COLS[small ? 'small' : phone ? 'phone' : tight ? 'tight' : 'full'][act ? 'own' : 'none'];
+  // Few have a connector: its bars are drawn against the longest.
+  const most = kind === 'extensions' ? 100 : Math.max(1, ...all.map(({ on }) => on));
+  const size = phone ? 'phone' : tight ? 'tight' : 'full';
+  const [least, widest] = ACT_WIDE[size];
+  const part = phone ? Math.round(width * 0.34) : width;
+  const forAct = act ? Math.min(widest, part, Math.max(least, actRoom(t('Add')) + 12)) : 0;
+  const isShort = act && size !== 'full' && width - REST[size] - forAct < LEAST_NAME[size];
+  const cols = isShort ? SHORT_COLS[size] : ADDON_COLS[small ? 'small' : size][act ? 'own' : 'none'];
   return (
     <div className="pubstats-page">
       <StatsList
         label={title}
-        cols={cols}
-        className="pubstats-addons"
+        cols={act ? `${cols} ${forAct}px` : cols}
+        className={isShort ? 'pubstats-addons is-short' : 'pubstats-addons'}
         heads={
           <>
             {!phone && <Head>{t('Rank')}</Head>}
@@ -623,10 +600,12 @@ function AddonsPage({
           </>
         }
         count={all.length}
+        keyOf={(index) => `${all[index]?.id}`}
         row={(index) => {
           const row = all[index];
           if (!row) return null;
           const name = nameOf(row.id);
+          const rod = <Rod on={Math.max(0.5, row.on)} used={Math.max(0.5, row.used)} most={most} />;
           return (
             <>
               {!phone && (
@@ -640,19 +619,15 @@ function AddonsPage({
                   <b>
                     <Word>{name}</Word>
                   </b>
-                  {tight && <Rod on={row.on} used={row.used} />}
+                  {tight && rod}
                 </span>
               </Cell>
-              {!tight && (
-                <Cell>
-                  <Rod on={row.on} used={row.used} />
-                </Cell>
-              )}
+              {!tight && <Cell>{rod}</Cell>}
               <Cell className="pubstats-end pubstats-big">
-                <Word>{whole(row.used)}</Word>
+                <Word>{people(row.used)}</Word>
               </Cell>
               <Cell className="pubstats-end">
-                <Word>{whole(row.on)}</Word>
+                <Word>{people(row.on)}</Word>
               </Cell>
               {act && <Cell className="pubstats-end">{act(row.id, name)}</Cell>}
             </>

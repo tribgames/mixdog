@@ -41,20 +41,19 @@ export function Spark({ course, wide, high }: { course?: ReadonlyArray<number | 
   );
 }
 
-/** How many carry something, and within it how many used it. */
-export function Rod({ on, used }: { on: number; used: number }) {
+/** How many carry something, and within it how many used it; `most` fills its room. */
+export function Rod({ on, used, most = 100 }: { on: number; used: number; most?: number }) {
+  const wide = (value: number) => `${cut((value / most) * 100)}%`;
   return (
     <span className="pubstats-rod" aria-hidden="true">
-      <i style={{ width: `${on}%` }} />
-      <i className="is-used" style={{ width: `${used}%` }} />
+      <i style={{ width: wide(on) }} />
+      <i className="is-used" style={{ width: wide(used) }} />
     </span>
   );
 }
 
-/** How much of the ink a provider's plans have, the largest first; the block has as much as the first, and at the page's
- *  edge all have the same. */
+/** How much of the ink a provider's plans have, the largest first; the block has as much as the first. */
 const TONES = [0.5, 0.36, 0.26, 0.18];
-const EDGE_TONE = 0.07;
 
 /** `parts` as heights that fill `total`: in proportion, but none below `wanted`, or below what each has if all are
  *  alike; so they are where all are nothing. */
@@ -103,7 +102,7 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
   const narrow = wide < 360;
   const left = narrow ? 122 : tight ? 134 : 186;
   // The rest has the longest name beside its share: on one line, or where it is tight on two.
-  const end = Math.min(phone ? 206 : 420, wide - (narrow ? 140 : tight ? 162 : 210));
+  const end = Math.min(phone ? 206 : wide, wide - (narrow ? 140 : tight ? 162 : 214));
   const least = tight ? LEAST_ROW.tight : LEAST_ROW.full;
   const start = left + 1;
   const mid = left + (tight ? 10 : 14);
@@ -144,7 +143,7 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
       const r1 = Math.round(line);
       line += ROW_GAP;
       const way = `M${start} ${cut(y0)}H${mid}C${half} ${cut(y0)} ${half} ${r0} ${end} ${r0}H${wide - 5}a5 5 0 0 1 5 5V${r1 - 5}a5 5 0 0 1 -5 5H${end}C${half} ${r1} ${half} ${cut(y1)} ${mid} ${cut(y1)}H${start}Z`;
-      return { ...plan, way, r0, r1, tone: TONES[index] ?? TONES.at(-1), fade: `pubstats-plan-${at}-${index}` };
+      return { ...plan, way, r0, r1, tone: TONES[index] ?? TONES.at(-1) };
     });
     top += tall + BLOCK_GAP;
     if (rows.length) line += GROUP_GAP - ROW_GAP;
@@ -160,14 +159,8 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
               fillOpacity={TONES[0]}
               d={`M6 ${from}H${left}V${to}H6a6 6 0 0 1 -6 -6V${from + 6}a6 6 0 0 1 6 -6Z`}
             />
-            {rows.map(({ tier, way, tone, fade }) => (
-              <g key={tier}>
-                <linearGradient id={fade} gradientUnits="userSpaceOnUse" x1={end} x2={wide} y1="0" y2="0">
-                  <stop offset="0" stopColor="var(--ink)" stopOpacity={tone} />
-                  <stop offset="1" stopColor="var(--ink)" stopOpacity={EDGE_TONE} />
-                </linearGradient>
-                <path fill={`url(#${fade})`} d={way} />
-              </g>
+            {rows.map(({ tier, way, tone }) => (
+              <path key={tier} fill="var(--ink)" fillOpacity={tone} d={way} />
             ))}
           </g>
         ))}
@@ -176,7 +169,12 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
         {parts.map(({ provider, name, icon, share, from, to }) => {
           const low = to - from < (tight ? 60 : 76);
           return (
-            <li key={provider} data-low={low ? '' : undefined} style={{ top: from, height: to - from }}>
+            <li
+              // One of another height is another one.
+              key={`${provider} ${from} ${to}`}
+              data-low={low ? '' : undefined}
+              style={{ top: from, height: to - from }}
+            >
               <span>
                 {icon && !narrow && !(tight && low) && <ProviderIcon provider={icon} width={18} height={18} />}
                 <span>
@@ -193,7 +191,7 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
       <ol>
         {parts.flatMap(({ provider, rows }) =>
           rows.map(({ tier, share, r0, r1 }) => (
-            <li key={`${provider} ${tier}`} style={{ top: r0, height: r1 - r0, left: end }}>
+            <li key={`${provider} ${tier} ${r0} ${r1}`} style={{ top: r0, height: r1 - r0, left: end }}>
               <span>
                 <Word>{planName(tier)}</Word>
               </span>

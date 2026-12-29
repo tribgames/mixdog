@@ -162,18 +162,17 @@ export function rangeFigures(days: ReadonlyArray<StatsFigures | null>, range: Da
   const agents = new Set(
     known.flatMap(({ share, speed, few }) => [share, speed, few.speed].flatMap((one) => [...one.keys()]))
   );
-  const byAgent = <T>(read: (agent: string) => T[]) => new Map([...agents].map((agent) => [agent, read(agent)]));
+  const byAgent = <T>(read: (agent: string) => T[]) =>
+    new Map([...agents].map((agent) => [agent, read(agent)] as const).filter(([, rows]) => rows.length));
   const speedsOn = (agent: string) =>
     byKey(
       daysOf(({ speed, few }) => [...(speed.get(agent) ?? []), ...(few.speed.get(agent) ?? [])]),
       modelOf
     );
-  const languages = daysOf(({ languages, few }) => [...languages, ...few.languages]);
   return {
     period: days.length,
     from: range.startDay,
     to: range.endDay,
-    firstDay: range.startDay,
     share: byAgent((agent) => {
       const tables = daysOf(({ share }) => share.get(agent));
       return meansOf(tables, modelOf).map(({ last: { model, maker }, rows, share, rank }) => ({
@@ -188,17 +187,6 @@ export function rangeFigures(days: ReadonlyArray<StatsFigures | null>, range: Da
         return own || efforts.length ? [{ model, maker, ...own, efforts }] : [];
       })
     ),
-    languages: [...new Set(languages.flat().map(({ lang }) => lang))]
-      .sort((a, b) => Number(a === 'other') - Number(b === 'other'))
-      .map((lang) => {
-        const own = languages.map((some) => some.flatMap((one) => (one.lang === lang ? one.rows : [])));
-        const rows = byKey(own, modelOf).flatMap(({ last: { model, maker }, rows }) => {
-          const { kept } = mediansOf(rows, ['kept']) ?? {};
-          return kept === undefined ? [] : [{ model, maker, kept }];
-        });
-        return { lang, rows: rows.sort((a, b) => b.kept - a.kept || (a.model < b.model ? -1 : 1)) };
-      })
-      .filter(({ rows }) => rows.length),
     trend: speedsOn('all').flatMap(({ last: { model, maker }, rows }) => {
       const [own, efforts] = [coursesOf(rows), byEffort(rows, coursesOf)];
       return own || efforts.length ? [{ model, maker, ...own, efforts }] : [];
@@ -239,7 +227,7 @@ export function rangeFigures(days: ReadonlyArray<StatsFigures | null>, range: Da
         course: rows.map(([row]) => row?.factor ?? null),
       };
     }),
-    few: { speed: new Map(), languages: [], sweet: [] },
+    few: { speed: new Map(), sweet: [] },
   };
 }
 

@@ -40,10 +40,8 @@ export function sharedFigures(period = 7, over = {}) {
     to: '2026-12-24',
     ...(period === 1 && { days: ['2026-12-24', '2026-12-23', '2026-12-21'] }),
     share: {
-      all: { rows: ranked(MODELS.map((row, index) => ({ ...row, share: 50 - index * 10, gain: 0, ...curves }))) },
-      lead: {
-        rows: ranked(MODELS.map((row, index) => ({ ...row, share: 50 - index * 10, gain: index * 1.2, ...curves }))),
-      },
+      all: { rows: ranked(MODELS.map((row, index) => ({ ...row, share: 50 - index * 10, ...curves }))) },
+      lead: { rows: ranked(MODELS.map((row, index) => ({ ...row, share: 50 - index * 10, ...curves }))) },
       worker: { rows: ranked([{ ...MODELS[1], share: 100, ...curves }]) },
     },
     speed: {
@@ -57,9 +55,6 @@ export function sharedFigures(period = 7, over = {}) {
       })),
       lead: MODELS.map((row, index) => ({ ...row, kept: 84 - index, taskLimit: 2 + index, taskMs: 400_000 })),
     },
-    languages: [
-      { lang: 'csharp', rows: MODELS.map(({ model, maker }, index) => ({ model, maker, kept: 90 - index })) },
-    ],
     plans: {
       rows: PROVIDERS.slice(0, 6).map(([provider, , tiers], index) => ({
         provider,
@@ -93,7 +88,7 @@ export function sharedFigures(period = 7, over = {}) {
             tokS: days(period, 78),
           })),
           sweet: [
-            { ...MODELS[2], sweet: null, efforts: efforts([80, 0.5], [80.4, 0.51]) },
+            { ...MODELS[2], sweet: 'low', efforts: efforts([80, 0.5], [80.4, 0.51]) },
             { ...MODELS[0], sweet: 'medium', efforts: efforts([77, 0.45], [84, 0.5], [85, 1]) },
           ],
         }),

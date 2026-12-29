@@ -69,9 +69,12 @@ export function publishedFigures(onWanted: () => void) {
       onWanted();
     },
     again: onWanted,
-    /** Of figures that could not be asked for, when they were read; null when all in sight are as the server has them. */
+    /** Of figures that could not be asked for, when they were read; null when all in sight are as the server has them, and
+     *  where the page has none and says so itself: the file of 1 day may be there for the days to choose from alone. */
     ask: async () => {
-      const old = (await Promise.all(wanted.map(look))).filter((since) => since !== null);
+      const spans = wanted;
+      const old = (await Promise.all(spans.map(look))).filter((since) => since !== null);
+      if (spans.some((span) => span !== 1 && known[span] === 'offline')) return null;
       return old.length ? Math.min(...old) : null;
     },
   };
@@ -89,5 +92,5 @@ export const usePublishedFigures: UseFigures = (_api, spans) => {
     );
   }, [published, names]);
   // The page around says itself since when the server is out of reach (`ask`).
-  return { of: (span) => known[span], since: null, again: published.again };
+  return { of: (span) => known[span], isAwaited: () => true, since: null, again: published.again };
 };

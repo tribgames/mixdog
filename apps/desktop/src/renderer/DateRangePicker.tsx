@@ -143,7 +143,12 @@ export function DateRangePicker({
   const to = preview ? preview[1] : value.endDay;
 
   const reach = anchor && mostDays ? [addDays(anchor, 1 - mostDays), addDays(anchor, mostDays - 1)] : null;
-  const isOut = (day: string) => day < minDay || day > maxDay || Boolean(reach && (day < reach[0] || day > reach[1]));
+  const first = reach && reach[0] > minDay ? reach[0] : minDay;
+  const last = reach && reach[1] < maxDay ? reach[1] : maxDay;
+  const isOut = (day: string) => day < first || day > last;
+  // The one day of the shown month that Tab reaches; the arrows go on from there.
+  const open = cells.filter((day) => monthOf(day) === month && !isOut(day));
+  const tabbed = [from, to].find((day) => open.includes(day)) ?? open[0];
 
   const pick = (day: string) => {
     if (isOut(day)) return;
@@ -152,10 +157,10 @@ export function DateRangePicker({
       setHover(day);
       return;
     }
-    const [first, last] = anchor <= day ? [anchor, day] : [day, anchor];
+    const [startDay, endDay] = anchor <= day ? [anchor, day] : [day, anchor];
     setAnchor(null);
     setHover(null);
-    onChange({ ...value, startDay: first, endDay: last });
+    onChange({ ...value, startDay, endDay });
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -177,7 +182,7 @@ export function DateRangePicker({
           className="mx-daterange-step"
           aria-label={t('Previous month')}
           title={t('Previous month')}
-          disabled={disabled || month <= minDay}
+          disabled={disabled || month <= first}
           onClick={() => setMonth(shiftMonth(month, -1))}
         >
           <ChevronLeft aria-hidden="true" />
@@ -188,7 +193,7 @@ export function DateRangePicker({
           className="mx-daterange-step"
           aria-label={t('Next month')}
           title={t('Next month')}
-          disabled={disabled || monthOf(maxDay) <= month}
+          disabled={disabled || monthOf(last) <= month}
           onClick={() => setMonth(shiftMonth(month, 1))}
         >
           <ChevronRight aria-hidden="true" />
@@ -220,7 +225,7 @@ export function DateRangePicker({
               aria-label={dayFormat.format(parseDay(day))}
               aria-pressed={selected}
               disabled={disabled || isOut(day)}
-              tabIndex={day === from ? 0 : -1}
+              tabIndex={day === tabbed ? 0 : -1}
               onMouseEnter={() => anchor && setHover(day)}
               onFocus={() => anchor && setHover(day)}
               onClick={() => pick(day)}

@@ -31,7 +31,7 @@ test('seven days somebody chooses have the medians and the curves that the serve
   const courses = ({ kept = [], taskMs = [], tokS = [] }) =>
     [kept, taskMs, tokS].map((course) => Array.from({ length: 7 }, (_, at) => course[at] ?? null));
   const modelOf = ({ model }) => model;
-  const tables = ({ speed, languages, trend, sweet, value }) => ({
+  const tables = ({ speed, trend, sweet, value }) => ({
     speed: [...speed].map(([agent, rows]) => [
       agent,
       rowsOf(
@@ -39,7 +39,6 @@ test('seven days somebody chooses have the medians and the curves that the serve
         modelOf
       ),
     ]),
-    languages: rowsOf(languages, ({ lang }) => lang),
     trend: rowsOf(
       trend.map(({ model, efforts, ...own }) => ({
         ...{ model, own: courses(own) },
@@ -111,7 +110,7 @@ test('the closed days of a week have the shares that the server has of them, to 
       (figures) => figures[kind],
       ({ id }) => id
     );
-  assert.ok(chosen.share.get('all').every((row) => row.move === undefined && row.gain === undefined));
+  assert.ok(chosen.share.get('all').every((row) => row.move === undefined));
 });
 
 test('a figure is told of the days in which three people had it, and is then the median of all that have it', () => {
@@ -126,7 +125,7 @@ test('a figure is told of the days in which three people had it, and is then the
   const days = [day(1, [], row(60, 0)), day(2, [], row(70, 9)), day(3, row(90, 2), []), day(4, [], row(50, 5))];
   const keptOf = (from, to) => {
     const range = { startDay: `2026-12-0${from}`, endDay: `2026-12-0${to}` };
-    return rangeFigures(days.slice(from - 1, to), range).speed.get('all')[0]?.kept;
+    return rangeFigures(days.slice(from - 1, to), range).speed.get('all')?.[0].kept;
   };
   assert.deepEqual([keptOf(1, 2), keptOf(3, 3), keptOf(2, 3), keptOf(1, 4)], [undefined, undefined, 80, 65]);
 });

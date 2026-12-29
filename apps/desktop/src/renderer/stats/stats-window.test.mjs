@@ -191,7 +191,6 @@ const odd = (period) => {
       ],
       lead: [{ ...model, taskMs: 0, efforts: 7 }],
     },
-    languages: [...none, { lang: 'constructor', rows: [...none, { ...model, kept: 0 }] }, { lang: 'go' }],
     trend: [
       ...none,
       {
@@ -208,7 +207,7 @@ const odd = (period) => {
         { provider: 'a"b]', share: 40, tiers: null },
       ],
     },
-    few: { speed: 7, languages: none, sweet: none },
+    few: { speed: 7, sweet: none },
     mix: { rows: [...none, { ...zero, share: 40 }, { members: [], ...zero }, { members: ['constructor'], ...zero }] },
     extensions: [...none, { id: 'constructor', on: 0, used: 0, rank: 1 }],
     connectors: { rows: [...none, { id: 'constructor', on: 0, used: 0, rank: 1 }] },
@@ -224,13 +223,13 @@ const pickNamed = (all, label) => all('.pubstats-tools button').find((one) => on
 test('every page offers the same periods after its other choices, opens on 7 days and keeps the one that is chosen', async (t) => {
   const { host, all, texts, click } = await open(t);
   const pick = () => pickNamed(all, 'Period');
-  const order = ['View', 'Model', 'Language', 'Agent', 'Period'];
+  const order = ['View', 'Model', 'Agent', 'Period'];
   const periods = ['Last 7 days', 'Last 30 days', 'Custom'];
   for (const period of periods.slice(0, 2)) {
     for (const [at, page] of texts('.pubstats-menu button').entries()) {
       await click(all('.pubstats-menu button')[at]);
       const places = all('.pubstats-tools button').map((one) => order.indexOf(one.getAttribute('aria-label')));
-      assert.deepEqual([pick().textContent, places.at(-1), places], [period, 4, [...places].sort()], page);
+      assert.deepEqual([pick().textContent, places.at(-1), places], [period, 3, [...places].sort()], page);
       await click(pick());
       assert.deepEqual(texts('[role="option"]'), periods, page);
       await click(all('[role="option"]')[periods.indexOf(period)]);
@@ -272,7 +271,7 @@ test('days one chooses are read once each, and drawn when all of them are there'
   await send('2026-12-21', 80);
   assert.equal(loading(), 1, 'a day is still to come');
   await send('2026-12-22');
-  assert.deepEqual([loading(), texts('.pubstats-row')], [0, ['1MLow75%']], 'the median of the days with a report');
+  assert.deepEqual([loading(), texts('.pubstats-row')], [0, ['1MLow75%————']], 'the median of the days with a report');
   const period = () => texts('.pubstats-period')[0].replaceAll(/\s/g, ' ');
   assert.deepEqual([period(), all('form').length], ['CustomDec 21 – 23', 0]);
 
@@ -280,12 +279,32 @@ test('days one chooses are read once each, and drawn when all of them are there'
   assert.deepEqual(asked(), [], 'days that are over are held, and the open one was just asked for');
   assert.deepEqual([loading(), period()], [0, 'CustomDec 22 – 24']);
   await goTo('Share');
-  assert.equal(all('.pubstats-moved, .pubstats-share small').length, 0);
+  assert.equal(all('.pubstats-moved').length, 0);
 
   await chooseDays({ all, click: press }, '2026-12-23', '2026-12-23');
   await goTo('Performance over time');
   assert.equal(all('.pubstats-line').length, 0);
   assert.match(texts('.pubstats-frame')[0], /70%LowDec 23$/, 'one day has its figure, and no curve');
+});
+
+test('the days to choose from are known from any of the files, and where none names them the picker says why', async (t) => {
+  const answers = { 1: { unreachable: true } };
+  const { all, texts, click } = await open(t, { answers });
+  await chooseDays({ all, click });
+  const said = () => [texts('form [role="status"]'), freeDays(all).length, all('form [type="submit"]')[0].disabled];
+  assert.deepEqual(said(), [['Not connected'], 0, true]);
+  answers[1] = {};
+  const choose = async (name) => {
+    await click(pickNamed(all, 'Period'));
+    await click(all('[role="option"]').find(({ textContent }) => textContent === name));
+  };
+  await choose('Last 7 days');
+  await choose('Custom');
+  assert.deepEqual(said(), [['Collecting data'], 0, true], 'it is asked for again when the picker opens');
+  answers[30] = { figures: sharedFigures(30, { firstDay: '2026-12-22' }) };
+  await choose('Last 30 days');
+  await choose('Custom');
+  assert.deepEqual([freeDays(all), texts('form [role="status"]')], [['2026-12-22', '2026-12-23', '2026-12-24'], []]);
 });
 
 const freeDays = (all) => all('[data-day]:not(:disabled)').map(({ dataset }) => dataset.day);
@@ -310,12 +329,17 @@ test('ninety days at the most can be chosen at once, from the first that has fig
   await chooseDays({ all, click });
   assert.deepEqual(edgesOf(all), ['2026-12-18', '2026-12-24']);
   const back = () => click(all('form button').find((one) => one.getAttribute('aria-label') === 'Previous month'));
+  const tabbed = () => all('[data-day][tabindex="0"]').map(({ disabled, dataset }) => [disabled, dataset.day]);
   await click(all('[data-day="2026-12-24"]')[0]);
-  for (let month = 0; month < 3; month++) await back();
+  for (const day of ['2026-11-01', '2026-10-01', '2026-09-26']) {
+    await back();
+    assert.deepEqual(tabbed(), [[false, day]], 'Tab reaches one day of every month');
+  }
   assert.equal(freeDays(all)[0], '2026-09-26', 'ninety days with the one that was pressed');
   await click(all('[data-day="2026-09-26"]')[0]);
   assert.equal(freeDays(all)[0], '2026-09-20');
 });
+
 test('performance has the columns its agent has a figure in with any model, whichever models are chosen', async (t) => {
   const [first, second] = sharedFigures().share.all.rows;
   const speed = {
@@ -333,7 +357,8 @@ test('performance has the columns its agent has a figure in with any model, whic
     await click(pickNamed(all, label));
     await click(all('[role="option"]').find(({ textContent }) => textContent === name));
   };
-  assert.deepEqual(texts('.pubstats-sort'), ['Code kept', 'Time per task']);
+  const facts = ['Code kept', 'Limit per task', 'Time per task', 'Tokens per task', 'tok/s'];
+  assert.deepEqual(texts('.pubstats-sort'), facts, 'of all agents each has its place');
   await choose('Agent', 'Reviewer');
   assert.deepEqual(texts('.pubstats-sort'), ['Limit per task', 'Time per task']);
   await choose('Model', 'OpenAI');
@@ -343,9 +368,9 @@ test('performance has the columns its agent has a figure in with any model, whic
 test('a model and a plan have one figure, place and rounding on every page and card', async (t) => {
   const [first, second, third] = sharedFigures().share.all.rows;
   const rows = [
-    { ...first, share: 44.86, gain: -4.26, move: 0 },
-    { ...second, share: 38.96, gain: 4.26, move: 1 },
-    { ...third, share: 16.18, gain: 0, move: -1 },
+    { ...first, share: 44.86, move: 0, course: [49.1, 44, 45, 44, 44, 45, 44.8] },
+    { ...second, share: 38.96, move: 1, course: [34.7, 40, 39, 38, 41, 40, 39] },
+    { ...third, share: 16.18, move: -1, course: [16.2, 16, 16, 18, 15, 15, 16.2] },
   ];
   // Neither the figure of a model altogether nor any day of the curves is that of the row.
   const kept = [84, 91, 62];
@@ -387,11 +412,11 @@ test('a model and a plan have one figure, place and rounding on every page and c
   assert.deepEqual(texts('.is-value b'), ['50×', '28×']);
   assert.equal(wordsOf('.is-plans li', 'OpenAI'), 'OpenAI 28.5%');
   await goTo('Share');
-  assert.equal(wordsOf('.pubstats-row', MODEL), `2 + 1 ${MODEL} +4.3 pts 39.0%`);
+  assert.equal(wordsOf('.pubstats-row', MODEL), `2 + 1 ${MODEL} 39.0%`);
   await goTo('Recommended models');
   assert.equal(wordsOf('.pubstats-picks li', MODEL), `2 ${MODEL} High 39.0% Apply`);
   await goTo('Performance');
-  assert.equal(wordsOf('.pubstats-row', MODEL), `1 ${MODEL} High 91% 6m 40s`);
+  assert.equal(wordsOf('.pubstats-row', MODEL), `1 ${MODEL} High 91% — 6m 40s — —`);
   await goTo('Performance over time');
   assert.match(wordsOf('.pubstats-frame', MODEL), /^GPT-6.3 Astra No. 1 91% High /);
   assert.equal(placeOf('.pubstats-frame', MODEL), 0);
@@ -424,10 +449,8 @@ test('what is told of one day alone has its figure in a card like the others, wi
   });
   const { all, texts, goTo } = await open(t, { page: 'Performance over time', answers: { 7: { figures } } });
   const drawn = (selector) => all('.pubstats-frame').map((one) => Boolean(one.querySelector(selector)));
-  assert.deepEqual(drawn('.pubstats-line'), [false, true]);
-  assert.match(texts('.pubstats-frame')[0], /90%Last 7 days$/);
-  const [one, two] = all('.pubstats-trend-chart').map(({ style }) => style.height);
-  assert.equal(one, two);
+  assert.deepEqual(drawn('.pubstats-line'), [true, false], 'the ones without a curve come last');
+  assert.match(texts('.pubstats-frame')[1], /90%Last 7 days$/);
   await goTo('Value over time');
   assert.deepEqual(
     [drawn('.pubstats-chart').sort(), texts('.pubstats-curve-names b')],
@@ -450,30 +473,27 @@ test('under a period none but its own figures stand, and until they are there th
     await press(all('[role="option"]').find(({ textContent }) => textContent === name));
   };
   const state = () => [
-    ...['Period', 'Language'].map((label) => pickNamed(all, label).textContent),
+    ...['Period', 'Agent'].map((label) => pickNamed(all, label).textContent),
     all('.pubstats-body[data-loading]').length,
     all('.pubstats-row').length,
     all('.pubstats-row .pubstats-bone').length > 0,
   ];
   await choose('Agent', 'Lead');
-  await choose('Language', 'C#');
-  const agent = pickNamed(all, 'Agent');
-  assert.deepEqual([agent.disabled, agent.textContent], [true, 'All agents'], 'a language is told of all of them');
+  const [, , , rows] = state();
+  assert.ok(rows > 1);
   await choose('Period', 'Last 30 days');
-  assert.deepEqual(state(), ['Last 30 days', 'C#', 1, 3, true]);
-  const languages = [{ lang: 'csharp', rows: [{ model: 'claude-opus-5-6', maker: 'anthropic', kept: 55 }] }];
-  await act(async () => arrive({ figures: sharedFigures(30, { languages }) }));
+  assert.deepEqual(state(), ['Last 30 days', 'Lead', 1, rows, true]);
+  const speed = { lead: [{ model: 'claude-opus-5-6', maker: 'anthropic', effort: 'high', kept: 55 }] };
+  await act(async () => arrive({ figures: sharedFigures(30, { speed }) }));
   await waitFor(() => !all('[aria-busy="true"]').length);
-  assert.deepEqual([...state(), ...texts('.pubstats-row .pubstats-big')], ['Last 30 days', 'C#', 0, 1, false, '55%']);
-  await choose('Language', 'All languages');
-  assert.equal(pickNamed(all, 'Agent').textContent, 'Lead');
+  assert.deepEqual([...state(), ...texts('.pubstats-row .pubstats-big')], ['Last 30 days', 'Lead', 0, 1, false, '55%']);
 });
 
 test('no choice changes its width or its place, whatever is chosen', async (t) => {
   // Beside the title, and on a line of their own in windows of about 800 and 990 px.
   for (const [width, page, label, names] of [
     [790, 'Extensions', 'Period', ['Last 30 days']],
-    [790, 'Performance', 'Language', ['C#']],
+    [790, 'Performance', 'Agent', ['Lead', 'Worker']],
     [540, 'Performance', 'Agent', ['Lead', 'Worker']],
     [540, 'Performance over time', 'Model', ['Usable models', 'Anthropic']],
     [700, 'Performance', 'Model', ['Usable models', 'Anthropic']],
@@ -505,7 +525,7 @@ test('a field of the dashboard opens its page on the same period, of all agents 
     await click(pickNamed(all, label));
     await click(all('[role="option"]').find(({ textContent }) => textContent === name));
   };
-  await choose('Language', 'C#');
+  await choose('Agent', 'Lead');
   await goTo('Share');
   await choose('Model', 'Anthropic');
   await goTo('Dashboard');
@@ -551,25 +571,80 @@ test('the line under a model of the sweet spots names the effort whose figures s
   assert.deepEqual(texts('.pubstats-empty'), ['No models'], 'a filter that leaves none');
 });
 
-test('newer figures are taken up in place while the window can be seen, and none is asked for while it is hidden', async (t) => {
-  const answers = { 7: { figures: sharedFigures(7) } };
-  const { host, all, texts, document, window } = await open(t, { page: 'Performance', answers });
-  const scroller = all('.pubstats-scroll')[0];
-  const minutes = (count) => count * 60_000;
+/** From here on minutes go by when `pass` lets them. */
+function clockOf(t, { document, window }) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  let state = 'visible';
-  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+  // What waits by the real clock waits by this one now.
+  document.dispatchEvent(new window.Event('visibilitychange'));
   const settle = () =>
     act(async () => {
       for (let turn = 0; turn < 20; turn++) await null;
     });
+  const pass = async (count) => {
+    await act(async () => t.mock.timers.tick(count * 60_000));
+    await settle();
+  };
+  return { settle, pass };
+}
+
+test('a page keeps the figures it was opened with, and the next one or who stays long has the newer ones', async (t) => {
+  const keeping = (kept) => ({
+    figures: sharedFigures(7, { speed: { all: [{ model: 'm', maker: 'openai', kept }] } }),
+  });
+  let arrive;
+  const answers = { 7: new Promise((resolve) => (arrive = resolve)) };
+  const window = await open(t, { page: 'Performance', kept: { 7: keeping(11).figures }, answers });
+  const { texts, goTo } = window;
+  const { settle, pass } = clockOf(t, window);
+  const shown = () => texts('.pubstats-row .pubstats-big').join();
+  arrive(keeping(12));
+  await settle();
+  assert.equal(shown(), '11%', 'nothing changes under the eyes of who has just opened it');
+  await goTo('Share');
+  await goTo('Performance');
+  assert.equal(shown(), '12%');
+  await pass(3);
+  await goTo('Share');
+  await goTo('Performance');
+  answers[7] = keeping(13);
+  await pass(2);
+  assert.equal(shown(), '12%');
+  await pass(2);
+  assert.equal(shown(), '13%', 'after a while');
+});
+
+test('a day the server was out of reach for is told as soon as it answers, and is not asked for again', async (t) => {
+  const day = '2026-12-21';
+  const old = { figures: sharedFigures(1), unreachable: true, checkedAt: Date.now() };
+  const answers = { 1: old, [day]: { unreachable: true } };
+  const window = await open(t, { answers });
+  await chooseDays(window, day, day);
+  const { host, all, texts } = window;
+  assert.deepEqual(
+    [texts('.pubstats-empty p'), all('.pubstats-lost').length],
+    [['Not connected'], 0],
+    'it says so once'
+  );
+  const { pass } = clockOf(t, window);
+  const asked = () => host.asked.splice(0).map(([, span]) => span);
+  answers[day] = {};
+  asked();
+  await pass(5);
+  assert.deepEqual([asked(), texts('.pubstats-empty')], [[1, day], ['Collecting data']]);
+  await pass(5);
+  assert.deepEqual(asked(), [1]);
+});
+
+test('newer figures are taken up in place while the window can be seen, and none is asked for while it is hidden', async (t) => {
+  const answers = { 7: { figures: sharedFigures(7) } };
+  const { host, all, texts, document, window } = await open(t, { page: 'Performance', answers });
+  const scroller = all('.pubstats-scroll')[0];
+  const { settle, pass } = clockOf(t, { document, window });
+  let state = 'visible';
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
   const turn = async (next) => {
     state = next;
     document.dispatchEvent(new window.Event('visibilitychange'));
-    await settle();
-  };
-  const pass = async (count) => {
-    t.mock.timers.tick(minutes(count));
     await settle();
   };
   const asked = () => host.asked.splice(0).map(([, span]) => span);
@@ -583,7 +658,7 @@ test('newer figures are taken up in place while the window can be seen, and none
   await turn('hidden');
   // Till three minutes before the day ends (UTC), which is another one from then on.
   const day = 24 * 60;
-  const now = (Date.now() / minutes(1)) % day;
+  const now = (Date.now() / 60_000) % day;
   await pass((2 * day - 3 - now) % day);
   assert.deepEqual(asked(), []);
   const checkedAt = Date.now();
@@ -642,7 +717,7 @@ for (const [what, known, rows] of [
     const answers = { 7: { figures: sharedFigures(7, { plans }) } };
     const { all, texts, document } = await open(t, { page: 'Share', later: 1, answers });
     assert.deepEqual([texts('.pubstats-flow ul > li').length, texts('.pubstats-flow ol > li')], [2, rows]);
-    assert.equal(all('.pubstats-flow linearGradient').length, rows.length);
+    assert.equal(all('.pubstats-flow > svg path').length, 2 + rows.length);
     assert.doesNotMatch(document.querySelector('.pubstats-flow').outerHTML, /NaN|undefined|Infinity/);
     if (rows.length) assert.equal(all('.pubstats-flow ol > li')[0].style.top, '0px');
   });

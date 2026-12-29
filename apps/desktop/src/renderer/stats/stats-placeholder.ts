@@ -12,10 +12,9 @@ const MODELS = [
 ] as const;
 const PLANS = [
   ['anthropic', 40, ['max', 'pro', 'ultra']],
-  ['openai', 32, ['plus', 'pro-100', 'pro-200', 'pro-500']],
+  ['openai', 32, ['plus', 'pro-100', 'pro-200', 'business-standard']],
   ['antigravity', 12, ['ai-pro', 'ai-ultra-5x', 'ai-ultra-20x']],
-  ['xai', 7, ['premium', 'plus', 'super', 'ultra']],
-  ['meta', 4, ['everyday', 'high', 'power', 'maximum']],
+  ['xai', 7, ['supergrok', 'supergrok-heavy']],
 ] as const;
 const AGENTS = ['lead', 'web-search', 'explore', 'maintainer', 'worker', 'heavy-worker', 'reviewer', 'advisor'];
 const ADDONS = {
@@ -29,7 +28,9 @@ function placeholder(days: StatsPeriod): StatsFigures | null {
     const [maker, name, effort] = MODELS[index % MODELS.length] ?? MODELS[0];
     const model = index < MODELS.length ? name : `${name}-${index}`;
     const share = 24 / (index + 1);
-    return { maker, model, effort, share, rank: index + 1, move: 0, gain: index ? 0 : 3.3, course: level(share) };
+    // One model rose, so that the tile of the dashboard has a figure too.
+    const course = index === 0 ? level(share).fill(share - 8.8, 0, 1) : level(share);
+    return { maker, model, effort, share, rank: index + 1, move: 0, course };
   });
   const speed = { kept: 88.8, taskTokens: 188_000, taskLimit: 2.2, taskMs: 380_000, tokS: 88 };
   const speeds = rows.map(({ maker, model, effort }) => ({
@@ -64,7 +65,9 @@ function placeholder(days: StatsPeriod): StatsFigures | null {
       maker,
       model,
       sweet: 'high',
-      efforts: ['medium', 'high'].map((effort) => ({ effort, kept: 88.8, limit: 0.88, ms: 88_000, tokens: 88_000 })),
+      efforts: ['medium', 'high', 'xhigh'].map((effort) => ({
+        ...{ effort, kept: 88.8, limit: 0.88, ms: 88_000, tokens: 88_000 },
+      })),
     })),
     plans: {
       rows: PLANS.map(([provider, share, tiers]) => ({

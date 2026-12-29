@@ -32,7 +32,7 @@ export type PageId =
   | 'extensions'
   | 'connectors';
 /** What can be chosen on a page beside the period, which every one has. */
-export type Choice = 'agent' | 'models' | 'lang';
+export type Choice = 'agent' | 'models';
 
 export interface MenuPage {
   id: PageId;
@@ -93,7 +93,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         label: t('Performance'),
         title: t('Model performance'),
         icon: Gauge,
-        choices: ['models', 'lang', 'agent'],
+        choices: ['models', 'agent'],
         has: ({ speed }) => some(speed),
       },
       {

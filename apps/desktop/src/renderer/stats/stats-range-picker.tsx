@@ -4,25 +4,31 @@ import { DateRangePicker, type DayRange } from '../DateRangePicker';
 import { t } from '../i18n';
 import { useMobileBack } from '../mobile-back';
 import { useCustomEditorDismiss } from '../UsagePeriodControls';
-import type { StatsFigures } from './stats-figures';
 import { dayAfter, MOST_DAYS } from './stats-range';
 
-/** The days to choose from: from the first that has figures to the open one, once these are known. */
-type Bounds = Pick<StatsFigures, 'firstDay' | 'to'> | null;
+/** The days to choose from: from the first that has figures to the open one. */
+export interface DayBounds {
+  firstDay: string;
+  to: string;
+}
+
+interface Choosing {
+  range: DayRange | null;
+  /** null until they are known; `missing`: why they are not. */
+  bounds: DayBounds | null;
+  missing?: string;
+  onApply(range: DayRange): void;
+  onClose(): void;
+}
 
 function RangeEditor({
   host,
   range,
   bounds,
+  missing,
   onApply,
   onClose,
-}: {
-  host: RefObject<HTMLElement | null>;
-  range: DayRange | null;
-  bounds: Bounds;
-  onApply(range: DayRange): void;
-  onClose(): void;
-}) {
+}: Choosing & { host: RefObject<HTMLElement | null> }) {
   const form = useRef<HTMLFormElement>(null);
   const [picked, setPicked] = useState(range);
   const last = bounds?.to ?? new Date().toISOString().slice(0, 'YYYY-MM-DD'.length);
@@ -58,6 +64,7 @@ function RangeEditor({
         disabled={!isReady}
         onChange={setPicked}
       />
+      {!isReady && missing && <p role="status">{missing}</p>}
       <button className="mx-button is-sm" type="submit" disabled={!isReady}>
         {t('Apply')}
       </button>
@@ -67,28 +74,17 @@ function RangeEditor({
 
 /** The choice of the period, and under it what one chooses days with; `note`: the days that are chosen. */
 export function PeriodPick({
-  range,
   note,
-  bounds,
   picking,
-  onApply,
-  onClose,
   children,
-}: {
-  range: DayRange | null;
-  note?: ReactNode;
-  bounds: Bounds;
-  picking: boolean;
-  onApply(range: DayRange): void;
-  onClose(): void;
-  children: ReactNode;
-}) {
+  ...choosing
+}: Choosing & { note?: ReactNode; picking: boolean; children: ReactNode }) {
   const host = useRef<HTMLSpanElement>(null);
   return (
     <span ref={host} className="pubstats-period">
       {children}
       {note}
-      {picking && <RangeEditor host={host} range={range} bounds={bounds} onApply={onApply} onClose={onClose} />}
+      {picking && <RangeEditor host={host} {...choosing} />}
     </span>
   );
 }

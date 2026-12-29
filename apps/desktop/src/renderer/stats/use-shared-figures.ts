@@ -47,6 +47,8 @@ async function readFigures(api: StatsApi | undefined, span: StatsSpan, held?: tr
  *  answered yet. */
 export function useSharedFigures(api: StatsApi | undefined, wanted: readonly StatsSpan[]) {
   const [read, setRead] = useState<Partial<Record<StatsSpan, Answer>>>({});
+  /** Those the core holds nothing of: they are there when the server has answered. */
+  const [awaited, setAwaited] = useState<ReadonlySet<StatsSpan>>(() => new Set());
   /** When each was asked for last. */
   const asked = useRef(new Map<StatsSpan, number>());
   const following = useRef(new Set<StatsSpan>());
@@ -63,12 +65,13 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
     shown.current.set(span, answer);
     if (live.current) setRead((now) => ({ ...now, [span]: answer }));
   }, []);
-  /** What there is stays where the answer has no figures, and is not drawn again where it has the same. */
+  /** What there is stays where the answer has no figures, and is not drawn again where it has the same. That the server was
+   *  out of reach is no answer: any other takes its place. Whether there are newer figures. */
   const put = useCallback(
     (span: StatsSpan, answer: Answer) => {
       const now = shown.current.get(span);
       const isNew = Boolean(answer.text) && answer.text !== now?.text;
-      if (isNew) show(span, answer);
+      if (isNew || (now?.figures === 'offline' && answer.figures !== 'offline')) show(span, answer);
       else if (now?.text && answer.text && answer.since !== now.since) show(span, { ...now, since: answer.since });
       return isNew;
     },
@@ -102,14 +105,18 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
   const ask = useCallback(
     async (span: StatsSpan) => {
       asked.current.set(span, Date.now());
-      show(span);
+      const wait = (is: boolean) => {
+        if (live.current) setAwaited((now) => new Set([...now].filter((one) => one !== span).concat(is ? span : [])));
+      };
       const newest = readFigures(api, span).catch(() => OFFLINE);
       const held = readFigures(api, span, true).catch(() => OFFLINE);
       const first = await Promise.race([newest, held]);
-      if (first.text) show(span, first);
+      show(span, first.text ? first : undefined);
+      wait(!first.text);
       const last = await newest;
       if (first.text) put(span, last);
       else show(span, last);
+      wait(false);
       void follow(span, last.awaits);
     },
     [api, show, put, follow]
@@ -123,9 +130,15 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
     },
     [api, put, follow]
   );
+  /** It had no figures when it was in sight before, and may have some now. */
+  const isBare = (span: StatsSpan) => {
+    const answer = shown.current.get(span);
+    return answer !== undefined && !answer.text && !isSettled(span, answer);
+  };
   useEffect(() => {
+    const before = inSight.current;
     inSight.current = wanted;
-    for (const span of wanted) if (!asked.current.has(span)) void ask(span);
+    for (const span of wanted) if (!asked.current.has(span) || (!before.includes(span) && isBare(span))) void ask(span);
   });
   const names = wanted.join();
   // biome-ignore lint/correctness/useExhaustiveDependencies: what comes into sight may have been asked for long ago
@@ -150,6 +163,7 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
   const old = wanted.flatMap((span) => read[span]?.since ?? []);
   return {
     of: (span: StatsSpan) => read[span]?.figures,
+    isAwaited: (span: StatsSpan) => awaited.has(span),
     /** Since when the server is out of reach: the time of the oldest figures in sight. */
     since: old.length ? Math.min(...old) : null,
     again: () => {

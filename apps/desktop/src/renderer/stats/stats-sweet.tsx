@@ -1,4 +1,4 @@
-import { type CSSProperties, type KeyboardEvent, useState } from 'react';
+import { type CSSProperties, Fragment, type KeyboardEvent, useState } from 'react';
 
 import { t } from '../i18n';
 import { cut } from './stats-charts';
@@ -15,17 +15,19 @@ import { byPercent, duration, limitPercent, onOneLine, points, tokens, whole } f
 import { nothing, type StatsView } from './stats-pages';
 import { inked, ModelMark, modelEffort, told, useStatsLayout, Word } from './stats-parts';
 
-const facts = (): ReadonlyArray<{ key: EffortFact; name: string; tip: string; say(value: number): string }> => [
+/** What an effort is told by; the last three are per 100 kept lines, which stands over them. */
+const facts = (): ReadonlyArray<{ key: EffortFact; name: string; tip?: string; say(value: number): string }> => [
   {
     key: 'kept',
     name: onOneLine(t('Code kept')),
     tip: t('Lines still there 24 hours after they were written'),
     say: whole,
   },
-  { key: 'limit', name: t('Statistics: Limit'), tip: t('Per 100 kept lines'), say: limitPercent },
-  { key: 'ms', name: t('Statistics: Time'), tip: t('Per 100 kept lines'), say: duration },
-  { key: 'tokens', name: t('Tokens'), tip: t('Per 100 kept lines'), say: tokens },
+  { key: 'limit', name: t('Statistics: Limit'), say: limitPercent },
+  { key: 'ms', name: t('Statistics: Time'), say: duration },
+  { key: 'tokens', name: t('Tokens'), say: tokens },
 ];
+const Per = () => <small className="pubstats-per">{t('Per 100 kept lines')}</small>;
 
 /** What another effort brings, in points, and what it costs, in per cent. */
 function apart(key: EffortFact, from: EffortRow, to: EffortRow): string {
@@ -39,16 +41,27 @@ const range = ({ efforts }: SweetRow) => {
   return { low: Math.min(...kept), top: Math.max(...kept) };
 };
 
-/** A model's efforts as the points of a line, each at the place it has in every row; the one that is worth it is full. The
+/** Over and under the points of a line: a figure, and what is between it and its point. */
+const LABELS = 84;
+/** Its figure stands under a point the line comes down to, where it runs above it. */
+const isLow = (efforts: readonly EffortRow[], at: number) => {
+  const kept = efforts[at]?.kept ?? 0;
+  const beside = [efforts[at - 1], efforts[at + 1]].flatMap((one) => one?.kept ?? []);
+  return beside.every((one) => one >= kept) && beside.some((one) => one > kept);
+};
+
+/** A model's efforts as the points of a line, each at the place it has in every row; the one that is worth it has a ring. The
  *  figures are those of the one its name says: that one, or the one that keeps the most, until another is pressed. */
 function SweetLine({
   row,
   marks,
+  stacked,
   high,
   point,
 }: {
   row: SweetRow;
   marks: readonly string[];
+  stacked: boolean;
   high: number;
   point: number;
 }) {
@@ -57,7 +70,8 @@ function SweetLine({
   const best = row.efforts.reduce((top, one) => (one.kept > top.kept ? one : top));
   const now = row.efforts.find(({ effort }) => effort === picked) ?? spot ?? best;
   const { low, top } = range(row);
-  const y = (kept: number) => cut(high / 2 + ((low + top) / 2 - kept) * point);
+  const x = ({ effort }: EffortRow) => `${cut(((marks.indexOf(effort) + 0.5) / marks.length) * 100)}%`;
+  const y = ({ kept }: EffortRow) => cut(high / 2 + ((low + top) / 2 - kept) * point);
   const step = (event: KeyboardEvent<HTMLElement>) => {
     const way = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[event.key];
     if (!way) return;
@@ -87,19 +101,13 @@ function SweetLine({
         style={{ height: high }}
         onKeyDown={step}
       >
-        <svg
-          width="100%"
-          height={high}
-          viewBox={`0 0 ${marks.length * 100} ${high}`}
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          <path
-            vectorEffect="non-scaling-stroke"
-            d={`M${row.efforts.map(({ effort, kept }) => `${marks.indexOf(effort) * 100 + 50} ${y(kept)}`).join('L')}`}
-          />
+        <svg width="100%" height={high} aria-hidden="true">
+          {row.efforts.slice(1).map((one, at) => {
+            const before = row.efforts[at] ?? one;
+            return <line key={one.effort} x1={x(before)} y1={y(before)} x2={x(one)} y2={y(one)} />;
+          })}
         </svg>
-        {row.efforts.map((one) => (
+        {row.efforts.map((one, at) => (
           // biome-ignore lint/a11y/useSemanticElements: a point one can press
           <button
             key={one.effort}
@@ -110,18 +118,21 @@ function SweetLine({
             tabIndex={one === now ? 0 : -1}
             data-effort={one.effort}
             data-spot={one === spot ? '' : undefined}
-            style={{ gridColumn: marks.indexOf(one.effort) + 1, '--y': `${y(one.kept)}px` } as CSSProperties}
+            style={{ gridColumn: marks.indexOf(one.effort) + 1, '--y': `${y(one)}px` } as CSSProperties}
             onClick={() => setPicked(one.effort)}
           >
             <i />
+            <span data-under={isLow(row.efforts, at) ? '' : undefined}>{whole(one.kept)}</span>
           </button>
         ))}
       </div>
       <div className="pubstats-four">
-        {facts().map(({ key, say }) => {
+        {stacked && <Per />}
+        {facts().map(({ key, name, tip, say }) => {
           const value = now[key];
           return (
             <p key={key}>
+              {stacked && <small {...(tip && told(tip))}>{name}</small>}
               <b>{value === undefined ? '—' : <Word>{say(value)}</Word>}</b>
               {spot && now !== spot && <small>{apart(key, spot, now)}</small>}
             </p>
@@ -132,37 +143,51 @@ function SweetLine({
   );
 }
 
+/** What of the page is no efforts where all stand beside each other (stats.css), and the least that the name of one needs. */
+const BESIDE = 470;
+const LEAST_MARK = 40;
+
 /** 스윗스팟: which effort of a model is worth it. */
 export function SweetPage({ view }: { view: StatsView }) {
   const { figures, filter } = view;
-  const { tight } = useStatsLayout();
+  const { tight, width } = useStatsLayout();
   const rows = sweetsOf(figures, filter);
   if (!rows.length) return nothing(sweetsOf(figures).length > 0);
   const marks = effortsOf(figures);
-  const high = tight ? 68 : 84;
+  const stacked = tight || width - BESIDE < marks.length * LEAST_MARK;
+  const high = stacked ? 128 : 140;
   // A point of kept code is as high in every row, whichever models are chosen.
   const most = Math.max(...sweetsOf(figures).map((row) => range(row).top - range(row).low));
-  const point = most ? (high - 28) / most : 0;
+  const point = most ? (high - LABELS) / most : 0;
   return (
     <div className="pubstats-page">
-      <div className="pubstats-sweet" style={{ '--n': marks.length } as CSSProperties}>
+      <div
+        className="pubstats-sweet"
+        data-stacked={stacked ? '' : undefined}
+        style={{ '--n': marks.length } as CSSProperties}
+      >
         <div className="pubstats-list-head">
           <p className="pubstats-marks" aria-hidden="true">
             {marks.map((effort) => (
               <span key={effort}>{modelEffort(effort)}</span>
             ))}
           </p>
-          <p className="pubstats-four-names">
-            {facts().map(({ key, name, tip }) => (
-              // biome-ignore lint/a11y/noNoninteractiveTabindex: it says more once it is reached
-              <span key={key} tabIndex={0} {...told(tip)}>
-                {name}
-              </span>
-            ))}
-          </p>
+          {!stacked && (
+            <p className="pubstats-four-names">
+              <Per />
+              {facts().map(({ key, name, tip }) => (
+                <span key={key} tabIndex={tip ? 0 : undefined} {...(tip && told(tip))}>
+                  {name}
+                </span>
+              ))}
+            </p>
+          )}
         </div>
-        {rows.map((row) => (
-          <SweetLine key={row.model} row={row} marks={marks} high={high} point={point} />
+        {rows.map((row, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: a row is its place in the ranking
+          <Fragment key={index}>
+            <SweetLine key={row.model} row={row} marks={marks} stacked={stacked} high={high} point={point} />
+          </Fragment>
         ))}
       </div>
     </div>
