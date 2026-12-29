@@ -12,6 +12,7 @@ use super::hits::{
     FindOptions, Hit, compare_native_declarations, definition_across_graph, find_declaration_hits, find_hits, find_hits_in_file, leaf_of, native_hit,
 };
 use super::outline::outline_rows;
+use super::output::Listing;
 use super::refs::{Scope, TransitiveOptions, format_callees, format_callers, format_references, format_transitive_callers, importer_reference_counts};
 use super::symbols::Sym;
 use super::util::{cap_list, name_cmp};
@@ -268,7 +269,7 @@ fn neighbors(node: &Node, graph: &Graph) -> Neighbors {
     Neighbors { imports, importers, structural }
 }
 
-pub(super) fn impact(ctx: &Ctx<'_>) -> String {
+pub(super) fn impact(ctx: &Ctx<'_>, listing: &mut Option<Listing>) -> String {
     let Some(node) = ctx.node else {
         return file_not_found("impact", ctx.norm_file, ctx.graph);
     };
@@ -325,28 +326,54 @@ pub(super) fn impact(ctx: &Ctx<'_>) -> String {
     if !target.is_empty() {
         lines.push(format!("symbol\t{target}"));
     }
-    if !n.structural.is_empty() {
+    let (page, limit) = (page_number(ctx.args), ctx.args.user_limit().unwrap_or(LIST_CAP));
+    // A later page is the rows alone: the lists around them stand on the first.
+    if page == 1 && !n.structural.is_empty() {
         lines.push(String::new());
         lines.push("# structural".to_string());
         lines.extend(cap_list(n.structural, LIST_CAP));
     }
-    if !rows.is_empty() {
+    let total = rows.len();
+    let mut after = Vec::new();
+    if let Some(shown) = Listing::page(page, limit, total, lines.len() + 2) {
         lines.push(String::new());
-        lines.push("# symbol name matches".to_string());
-        let shown: Vec<String> = rows
-            .iter()
+        lines.push(if page > 1 { shown.heading("symbol name matches", page) } else { "# symbol name matches".to_string() });
+        if shown.more() > 0 {
+            after.push(format!("... +{} more of {total} symbols (pass page:{} to continue)", shown.more(), page + 1));
+        }
+        rows = rows.split_off(shown.start);
+        rows.truncate(shown.rows);
+        *listing = Some(shown);
+    } else if total > 0 {
+        return format!("(impact page {page} is past the end; total {total} symbols, last page is {})", total.div_ceil(limit));
+    }
+    if page == 1 && !external_callers.is_empty() {
+        after.push(String::new());
+        after.push("# matching files".to_string());
+        after.extend(cap_list(external_callers, LIST_CAP));
+    }
+    // A row names its files on one line, thousands of them for a file imported everywhere: as many as the answer has room
+    // for, or that line alone would push the rows out of it.
+    let bytes = |lines: &[String]| lines.iter().map(|line| line.len() + 1).sum::<usize>();
+    let around = bytes(&lines) + bytes(&after);
+    let row_lines = |names: usize| -> Vec<String> {
+        rows.iter()
             .map(|row| {
-                let suffix = if row.callers.is_empty() { String::new() } else { format!(" -> {}", row.callers.join(", ")) };
-                format!("{}\tname_matches={}\tfiles={}{suffix}", row.symbol, row.references, row.callers.len())
+                let more = row.callers.len().saturating_sub(names);
+                let suffix = if row.callers.is_empty() { String::new() } else { format!(" -> {}", row.callers[..row.callers.len() - more].join(", ")) };
+                let more = if more > 0 { format!(", +{more} more") } else { String::new() };
+                format!("{}\tname_matches={}\tfiles={}{suffix}{more}", row.symbol, row.references, row.callers.len())
             })
-            .collect();
-        lines.extend(cap_list(shown, LIST_CAP));
+            .collect()
+    };
+    let mut shown = row_lines(usize::MAX);
+    let mut names = LIST_CAP;
+    while around + bytes(&shown) > super::output::max_bytes() && names > 0 {
+        shown = row_lines(names);
+        names /= 2;
     }
-    if !external_callers.is_empty() {
-        lines.push(String::new());
-        lines.push("# matching files".to_string());
-        lines.extend(cap_list(external_callers, LIST_CAP));
-    }
+    lines.extend(shown);
+    lines.extend(after);
     lines.join("\n")
 }
 
@@ -427,7 +454,7 @@ fn import_line_ref(graph: &Graph, dep: &str, needles: &ImportNeedles) -> String 
     dep.to_string()
 }
 
-pub(super) fn importers(ctx: &Ctx<'_>) -> Result<String, String> {
+pub(super) fn importers(ctx: &Ctx<'_>, listing: &mut Option<Listing>) -> Result<String, String> {
     let anchor = if ctx.rel.is_some() || ctx.norm_file.is_some() {
         Anchor { rel: ctx.rel.clone(), norm: ctx.norm_file.map(str::to_string), note: None }
     } else {
@@ -443,12 +470,21 @@ pub(super) fn importers(ctx: &Ctx<'_>) -> Result<String, String> {
     let basename = anchor_rel.rsplit('/').next().unwrap_or(anchor_rel);
     let stem = basename.rsplit_once('.').map_or(basename, |(s, _)| s);
     let needles = ImportNeedles::new(basename, stem);
-    let body = all.iter().take(LIST_CAP).map(|dep| import_line_ref(ctx.graph, dep, &needles)).collect::<Vec<_>>().join("\n");
-    let out = match &anchor.note {
-        Some(note) => format!("{note}\n{body}"),
-        None => body,
+    let (total, page, limit) = (all.len(), page_number(ctx.args), ctx.args.user_limit().unwrap_or(LIST_CAP));
+    let mut lines: Vec<String> = anchor.note.into_iter().collect();
+    let head = lines.iter().map(|note| note.matches('\n').count() + 1).sum::<usize>() + usize::from(page > 1);
+    let Some(shown) = Listing::page(page, limit, total, head) else {
+        return Ok(format!("(importers page {page} is past the end; total {total} importers, last page is {})", total.div_ceil(limit)));
     };
-    Ok(if all.len() > LIST_CAP { format!("{out}\n[truncated — showing first {LIST_CAP} of {} importers]", all.len()) } else { out })
+    if page > 1 {
+        lines.push(shown.heading("importers", page));
+    }
+    lines.extend(all[shown.start..shown.start + shown.rows].iter().map(|dep| import_line_ref(ctx.graph, dep, &needles)));
+    if shown.more() > 0 {
+        lines.push(format!("... +{} more of {total} importers (pass page:{} to continue)", shown.more(), page + 1));
+    }
+    *listing = Some(shown);
+    Ok(lines.join("\n"))
 }
 
 pub(super) fn outline(ctx: &Ctx<'_>) -> String {
@@ -851,7 +887,7 @@ fn scoped_call_context(mode: &str, ctx: &Ctx<'_>, symbol: &str) -> Result<Result
     Ok(Ok(None))
 }
 
-pub(super) fn callers(ctx: &Ctx<'_>) -> Result<String, String> {
+pub(super) fn callers(ctx: &Ctx<'_>, listing: &mut Option<Listing>) -> Result<String, String> {
     let symbol = required_symbol("callers", ctx.args)?;
     if ctx.rel.is_some() && ctx.node.is_none() {
         return Ok(file_not_found("callers", ctx.norm_file, ctx.graph));
@@ -890,7 +926,7 @@ pub(super) fn callers(ctx: &Ctx<'_>) -> Result<String, String> {
             },
         )
     } else {
-        format_callers(ctx.graph, &symbol, lang.as_deref(), ctx.scope(), user_limit.unwrap_or(200))
+        format_callers(ctx.graph, &symbol, lang.as_deref(), ctx.scope(), user_limit.unwrap_or(LIST_CAP), page_number(ctx.args), listing)
     };
     if result.trim() != "(no callers)" {
         return Ok(result);

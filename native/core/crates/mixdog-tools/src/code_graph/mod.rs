@@ -17,6 +17,8 @@ mod outline;
 mod output;
 mod refs;
 mod roots;
+#[cfg(test)]
+mod sharing_tests;
 mod store;
 mod symbols;
 #[cfg(any(test, feature = "test-support"))]

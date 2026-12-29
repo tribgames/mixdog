@@ -118,7 +118,7 @@ impl GraphEngine {
         self.schedule_flush();
         let mut answer = answer?;
         let wrapping = Instant::now();
-        let (text, uncapped) = output::wrap_with_status(answer.text, &answer.warnings, &parsed, self.output_budget(), &mut answer.sources);
+        let (text, uncapped) = output::wrap_with_status(answer.text, &answer.warnings, &parsed, self.output_budget(), &mut answer.sources, answer.listing);
         let timings = QueryTimings { run_ms, prune_ms, wrap_ms: cache::elapsed_ms(wrapping), graph };
         Ok(Rendered { text, sources: answer.sources, dependency_roots: answer.dependency_roots, complete: answer.complete && uncapped, timings })
     }
@@ -177,7 +177,7 @@ impl GraphEngine {
     }
 
     fn schedule_flush(&self) {
-        if self.cache.has_pending() {
+        if self.cache.flush_due() {
             self.flush.schedule();
         }
     }

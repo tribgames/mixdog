@@ -88,6 +88,11 @@ impl Warnings {
         }
     }
 
+    /// A part the answer leaves out, told above it.
+    pub fn note_left_out(&mut self, note: String) {
+        self.unverified.push(note);
+    }
+
     fn note(&mut self, root: &Path, node: &Node) {
         if node.parse_error.is_empty() {
             return;
@@ -115,13 +120,68 @@ impl Warnings {
     }
 }
 
+/// The page of a longer list an answer holds, one line a row: what an answer cut at the budget goes on from.
+pub(super) struct Listing {
+    /// The lines before the first row.
+    pub head: usize,
+    /// The rows of the list before the page.
+    pub start: usize,
+    pub rows: usize,
+    pub total: usize,
+}
+
+impl Listing {
+    /// The page `page` of a list of `total`, `limit` rows a page, after `head` lines; `None` past its end.
+    pub fn page(page: usize, limit: usize, total: usize, head: usize) -> Option<Self> {
+        let start = (page - 1).saturating_mul(limit);
+        (start < total).then(|| Self { head, start, rows: limit.min(total - start), total })
+    }
+
+    /// `# <mode> page N, items A-B of T`.
+    pub fn heading(&self, what: &str, page: usize) -> String {
+        format!("# {what} page {page}, items {}-{} of {}", self.start + 1, self.start + self.rows, self.total)
+    }
+
+    /// How many rows follow the page.
+    pub fn more(&self) -> usize {
+        self.total - self.start - self.rows
+    }
+
+    /// Of an answer cut after `kept` lines: how many of them to keep, and what tells what is left out and the call that goes
+    /// on with the next row. A page starts at a multiple of its limit, so the answer ends at a row where one does.
+    fn cut(&self, kept: usize, cap: usize) -> Option<(usize, String)> {
+        let fit = kept.saturating_sub(self.head).min(self.rows);
+        if fit == 0 || self.start + fit == self.total {
+            return None;
+        }
+        let (shown, limit) =
+            (1..=fit).rev().find_map(|shown| Some((shown, (fit.div_ceil(2)..=fit).rev().find(|limit| (self.start + shown).is_multiple_of(*limit))?)))?;
+        let next = self.start + shown;
+        let footer = format!(
+            "[output capped at {}; rows {}-{next} of {}; pass limit:{limit} page:{} to continue]",
+            format_cap_size(cap),
+            self.start + 1,
+            self.total,
+            next / limit + 1
+        );
+        Some((kept - (fit - shown), footer))
+    }
+}
+
 /// `executeCodeGraphTool`'s result for the dispatcher's `raw` text.
 #[cfg(test)]
 pub(super) fn wrap(raw: String, warnings: &Warnings, args: &Args) -> String {
-    wrap_with_status(raw, warnings, args, max_bytes(), &mut Vec::new()).0
+    wrap_with_status(raw, warnings, args, max_bytes(), &mut Vec::new(), None).0
 }
 
-pub(super) fn wrap_with_status(raw: String, warnings: &Warnings, args: &Args, cap: usize, sources: &mut Vec<SourceSpan>) -> (String, bool) {
+pub(super) fn wrap_with_status(
+    raw: String,
+    warnings: &Warnings,
+    args: &Args,
+    cap: usize,
+    sources: &mut Vec<SourceSpan>,
+    listing: Option<Listing>,
+) -> (String, bool) {
     if let Some(offset) = args.node_offset
         && let Some(row) = raw.lines().skip_while(|line| caller_range(line).is_none()).nth(2).filter(|row| row.starts_with("  "))
     {
@@ -130,8 +190,10 @@ pub(super) fn wrap_with_status(raw: String, warnings: &Warnings, args: &Args, ca
     }
     let raw_len = raw.len();
     let answer = warnings.prefix(raw);
-    shift_sources(sources, answer[..answer.len() - raw_len].matches('\n').count());
-    let (text, kept) = cap_to(answer, cap, args);
+    let warned = answer[..answer.len() - raw_len].matches('\n').count();
+    shift_sources(sources, warned);
+    let listing = listing.map(|listing| Listing { head: listing.head + warned, ..listing });
+    let (text, kept) = cap_to(answer, cap, args, listing.as_ref());
     if let Some(kept) = kept {
         sources.retain_mut(|span| {
             span.rows.end = span.rows.end.min(kept);
@@ -166,7 +228,7 @@ pub(super) fn max_bytes() -> usize {
 }
 
 /// On a cut, return the number of whole lines kept, excluding the footer.
-fn cap_to(answer: String, cap: usize, args: &Args) -> (String, Option<usize>) {
+fn cap_to(answer: String, cap: usize, args: &Args, listing: Option<&Listing>) -> (String, Option<usize>) {
     if answer.len() <= cap {
         return (answer, None);
     }
@@ -181,12 +243,14 @@ fn cap_to(answer: String, cap: usize, args: &Args) -> (String, Option<usize>) {
     let mut kept_lines = 0;
     while lo <= hi {
         let mid = (lo + hi) / 2;
-        let kept = &lines[..mid];
-        let footer = page_footer(args, kept, &lines[mid..], cap).unwrap_or_else(|| footer(args, kept, cap));
-        let candidate = if kept.is_empty() { footer } else { format!("{}\n{footer}", kept.join("\n")) };
+        let (kept, footer) = match page_footer(args, &lines[..mid], &lines[mid..], cap) {
+            Some(footer) => (mid, footer),
+            None => listing.and_then(|listing| listing.cut(mid, cap)).unwrap_or_else(|| (mid, footer(args, &lines[..mid], cap))),
+        };
+        let candidate = if kept == 0 { footer } else { format!("{}\n{footer}", lines[..kept].join("\n")) };
         if candidate.len() <= cap {
             best = candidate;
-            kept_lines = mid;
+            kept_lines = kept;
             lo = mid + 1;
         } else if mid == 0 {
             break;
@@ -334,7 +398,7 @@ mod tests {
         let first = "  one\tsrc/a.mjs:12";
         let second = format!("  {}\tsrc/a.mjs:13", "long".repeat(30));
         let answer = format!("{header}\n{first}\n{second}\n  three\tsrc/a.mjs:14\n# NEXT — keep the same callers arguments and set page:3");
-        let shown = cap_to(answer, 200, &args).0;
+        let shown = cap_to(answer, 200, &args, None).0;
         assert!(shown.contains(first), "{shown}");
         assert!(shown.ends_with("[Continue callers: limit:1 page:5; keep other args]"), "{shown}");
     }
@@ -343,7 +407,7 @@ mod tests {
     fn an_answer_over_the_budget_keeps_whole_lines_and_names_what_was_left_out() {
         let answer = numbered_lines(20);
         let args = Args::parse(&json!({ "mode": "outline", "files": "src/a.mjs" }));
-        let capped = cap_to(answer.clone(), 400, &args).0;
+        let capped = cap_to(answer.clone(), 400, &args, None).0;
         let footer = "[output capped at 400 bytes; remainder for file=\"src/a.mjs\" omitted; narrow: scope with files, or use page with a smaller limit]";
         let kept = capped.strip_suffix(footer).and_then(|body| body.strip_suffix('\n')).expect("the footer closes the answer");
         assert!(capped.len() <= 400);

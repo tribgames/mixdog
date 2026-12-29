@@ -21,6 +21,11 @@ type PerDirScan = (Vec<Box<OsStr>>, Vec<IgnoreFileStamp>, Option<[u8; 32]>);
 
 const IGNORE_FILE_NAMES: [&str; 3] = [".gitignore", ".ignore", ".rgignore"];
 
+/// Whether the file of this identity holds ignore rules.
+pub(in crate::code_graph) fn is_ignore_file(identity: &str) -> bool {
+    identity.ends_with("/.git/info/exclude") || identity.rsplit('/').next().is_some_and(|name| IGNORE_FILE_NAMES.contains(&name))
+}
+
 fn ignored_names_digest(names: &mut [Vec<u8>]) -> Option<[u8; 32]> {
     if names.is_empty() {
         return None;

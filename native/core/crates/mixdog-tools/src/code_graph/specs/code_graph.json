@@ -66,7 +66,7 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 500,
-        "description": "Rows per page. Defaults: definition 20, name_search 30, outline/references/callers 200, caller chains 100."
+        "description": "Rows per page. Defaults: definition 20, name_search 30, outline/references/callers/importers/impact 200, caller chains 100."
       },
       "depth": {
         "type": "integer",
@@ -77,7 +77,7 @@
       "page": {
         "type": "integer",
         "minimum": 1,
-        "description": "Next page of outline/references/caller chain; keep other args."
+        "description": "Next page of outline/references/callers/importers/impact; keep other args."
       },
       "node_offset": {
         "type": "integer",

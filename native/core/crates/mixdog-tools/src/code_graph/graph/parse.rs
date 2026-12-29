@@ -11,7 +11,6 @@ pub(super) fn relative_to<'a>(root: &Path, path: &'a Path) -> Result<&'a Path, S
 
 /// Parsed file ready for bulk word-table interning without holding `Words` during tree-sitter parsing.
 pub(super) struct ParsedFile {
-    rel: String,
     lang: &'static str,
     scan_lang: Option<ScanLang>,
     parse_error: String,
@@ -38,20 +37,10 @@ fn parse_file_unlocked(root: &Path, canonical_root: &Path, path: &Path, lang: &'
     let read_at_ms = wall_ms();
     let Some((bytes, fingerprint)) = read_observed(canonical_root, relative) else { return Ok(None) };
     let digest = digest_of(&bytes);
-    Ok(Some(parsed_file_of(relative, path, bytes, digest, fingerprint, read_at_ms, lang)))
+    Ok(Some(parsed_file_of(path, bytes, digest, fingerprint, read_at_ms, lang)))
 }
 
-#[allow(clippy::too_many_arguments, reason = "one file's parsed fields before word-table interning")]
-pub(super) fn parsed_file_of(
-    relative: &Path,
-    path: &Path,
-    bytes: Vec<u8>,
-    digest: [u8; 32],
-    fingerprint: (u64, u64),
-    read_at_ms: u64,
-    lang: &'static str,
-) -> ParsedFile {
-    let rel = relative.to_string_lossy().replace('\\', "/");
+pub(super) fn parsed_file_of(path: &Path, bytes: Vec<u8>, digest: [u8; 32], fingerprint: (u64, u64), read_at_ms: u64, lang: &'static str) -> ParsedFile {
     let (text, parse_error) = match String::from_utf8(bytes) {
         Ok(text) => (text, String::new()),
         Err(_) => (String::new(), "unsupported source encoding; file not indexed".to_string()),
@@ -68,7 +57,6 @@ pub(super) fn parsed_file_of(
     let top_level_types = extract_top_level_types(&text, lang);
     let symbols = Symbols::from_extraction(&extraction.symbols, &extraction.symbol_decl_cols);
     ParsedFile {
-        rel,
         lang,
         scan_lang,
         parse_error,
@@ -94,7 +82,6 @@ pub(super) fn finish_parsed_file(pf: ParsedFile, words: &mut Words, words_arc: &
         Origin::intern_tokens_with_counts_locked(words, pf.tokens.iter().map(String::as_str), |i| pf.token_ident_counts.get(i).copied().unwrap_or(0));
     let calls = pf.calls.as_deref().map(|cs| Origin::intern_packed_calls_locked(words, cs));
     Record {
-        rel: pf.rel,
         lang: pf.lang,
         scan_lang: pf.scan_lang,
         parse_error: pf.parse_error,
@@ -125,6 +112,9 @@ pub(super) fn parse_record(root: &Path, path: &Path, lang: &'static str, origin:
     Ok(Some(finish_parsed_file(pf, &mut words, &origin.words)))
 }
 
+/// The entries at `indices`, parsed largest first across the whole tree so heavy files start immediately (zero tail
+/// stragglers), in source-byte-bounded batches (8 * MAX_FILE_BYTES = 16 MiB of source text) so transient un-interned
+/// `ParsedFile` heap stays bounded on very large repos, interning each batch under one `Words` lock acquisition.
 pub(super) fn parse_entries(
     root: &Path,
     entries: &[Entry],
@@ -132,38 +122,23 @@ pub(super) fn parse_entries(
     origin: &Arc<Origin>,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<(usize, Slot)>, String> {
-    let parse_one = |&idx: &usize| -> Result<(usize, Slot), String> {
-        check_cancelled(cancel)?;
-        let entry = &entries[idx];
-        match parse_record(root, &entry.path, entry.lang, origin)? {
-            Some(record) => Ok((idx, Slot::Node(Node::of(Arc::new(record), origin)))),
-            None => Ok((idx, Slot::Unverified(entry.rel.clone()))),
-        }
+    let slot = |idx: usize, record: Option<Record>| match record {
+        Some(record) => (idx, Slot::Node(Node::of(entries[idx].rel.clone(), Arc::new(record), origin))),
+        None => (idx, Slot::Unverified(entries[idx].rel.clone())),
     };
-    if indices.len() > 32 { indices.par_iter().map(parse_one).collect() } else { indices.iter().map(parse_one).collect() }
-}
-
-/// Every entry of a cold build with no disk cache, parsed largest first across the whole tree so heavy files start
-/// immediately (zero tail stragglers), in source-byte-bounded batches (8 * MAX_FILE_BYTES = 16 MiB of source text) so
-/// transient un-interned `ParsedFile` heap stays bounded on very large repos, interning each batch under one `Words`
-/// lock acquisition.
-pub(super) fn parse_all(root: &Path, entries: &[Entry], origin: &Arc<Origin>, cancel: Option<&AtomicBool>) -> Result<(Vec<Node>, Vec<String>), String> {
-    let mut nodes = Vec::with_capacity(entries.len());
-    let mut unverified = Vec::new();
-    if entries.len() <= 32 {
-        for entry in entries {
-            check_cancelled(cancel)?;
-            match parse_record(root, &entry.path, entry.lang, origin)? {
-                Some(record) => nodes.push(Node::of(Arc::new(record), origin)),
-                None => unverified.push(entry.rel.clone()),
-            }
-        }
-        return Ok((nodes, unverified));
+    if indices.len() <= 32 {
+        return indices
+            .iter()
+            .map(|&idx| {
+                check_cancelled(cancel)?;
+                Ok(slot(idx, parse_record(root, &entries[idx].path, entries[idx].lang, origin)?))
+            })
+            .collect();
     }
     const BATCH_SOURCE_BYTES: u64 = 8 * MAX_FILE_BYTES;
-    let mut order: Vec<usize> = (0..entries.len()).collect();
+    let mut order: Vec<usize> = indices.to_vec();
     order.sort_unstable_by_key(|&i| std::cmp::Reverse(entries[i].stamp.map_or(0, |(size, _)| size)));
-    let mut slots: Vec<Option<Slot>> = (0..entries.len()).map(|_| None).collect();
+    let mut slots = Vec::with_capacity(order.len());
     let mut start = 0usize;
     while start < order.len() {
         check_cancelled(cancel)?;
@@ -190,23 +165,11 @@ pub(super) fn parse_all(root: &Path, entries: &[Entry], origin: &Arc<Origin>, ca
         check_cancelled(cancel)?;
         let mut words = origin.words_write();
         for (i, res) in parsed {
-            match res? {
-                Some(pf) => {
-                    let record = finish_parsed_file(pf, &mut words, &origin.words);
-                    slots[i] = Some(Slot::Node(Node::of(Arc::new(record), origin)));
-                }
-                None => slots[i] = Some(Slot::Unverified(entries[i].rel.clone())),
-            }
+            slots.push(slot(i, res?.map(|pf| finish_parsed_file(pf, &mut words, &origin.words))));
         }
         start = end;
     }
-    for slot in slots.into_iter().flatten() {
-        match slot {
-            Slot::Node(node) => nodes.push(node),
-            Slot::Unverified(rel) => unverified.push(rel),
-        }
-    }
-    Ok((nodes, unverified))
+    Ok(slots)
 }
 
 pub(super) use mixdog_rt::time::now_ms_u64 as wall_ms;

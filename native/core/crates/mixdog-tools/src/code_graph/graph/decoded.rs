@@ -9,7 +9,6 @@ use super::*;
 /// calls, and remapped word IDs directly without re-packing or per-token lock acquisitions.
 #[allow(clippy::too_many_arguments, reason = "rebuilds one decoded record with pre-interned words")]
 fn record_from_decoded(
-    rel: String,
     rec: DecodedRecord,
     tokens: Box<[u32]>,
     token_counts: TokenCounts,
@@ -21,7 +20,6 @@ fn record_from_decoded(
 ) -> (Record, DecodedEdges) {
     let resolved_imports = rec.resolved_imports;
     let record = Record {
-        rel,
         lang,
         scan_lang: scan_lang_for_path(path),
         parse_error: rec.parse_error,
@@ -47,9 +45,9 @@ fn record_from_decoded(
 }
 
 /// How many of the vouched snapshot records hold each of the snapshot's base words, as tokens or as callees.
-pub(super) fn base_word_refs(records: &[(usize, String, DecodedRecord)], word_count: usize) -> Vec<u32> {
+pub(super) fn base_word_refs(records: &[(usize, DecodedRecord)], word_count: usize) -> Vec<u32> {
     let mut ref_counts = vec![0u32; word_count];
-    for (_, _, rec) in records {
+    for (_, rec) in records {
         let tokens: &[u32] = match &rec.tokens {
             DecodedTokens::Base(ids) => ids,
             DecodedTokens::Delta(_) => &[],
@@ -68,14 +66,7 @@ pub(super) fn base_word_refs(records: &[(usize, String, DecodedRecord)], word_co
 }
 
 /// A vouched snapshot record as a node of this generation, its base word ids moved onto the word table by `remap`.
-pub(super) fn node_from_snapshot(
-    rel: String,
-    mut rec: DecodedRecord,
-    entry: &Entry,
-    remap: &[u32],
-    is_identity: bool,
-    origin: &Arc<Origin>,
-) -> (Node, DecodedEdges) {
+pub(super) fn node_from_snapshot(mut rec: DecodedRecord, entry: &Entry, remap: &[u32], is_identity: bool, origin: &Arc<Origin>) -> (Node, DecodedEdges) {
     let old_counts = std::mem::take(&mut rec.token_counts);
     let (tokens, token_counts) = match std::mem::replace(&mut rec.tokens, DecodedTokens::Base(Box::new([]))) {
         DecodedTokens::Base(ids) => {
@@ -108,8 +99,8 @@ pub(super) fn node_from_snapshot(
         }
     };
     let read_at_ms = rec.read_at_ms;
-    let (record, resolved_imports) = record_from_decoded(rel, rec, tokens, token_counts, calls, read_at_ms, &entry.path, entry.lang, origin);
-    (Node::of(Arc::new(record), origin), resolved_imports)
+    let (record, resolved_imports) = record_from_decoded(rec, tokens, token_counts, calls, read_at_ms, &entry.path, entry.lang, origin);
+    (Node::of(entry.rel.clone(), Arc::new(record), origin), resolved_imports)
 }
 
 /// The coarsest step a file system's modification time takes (FAT's two seconds).
@@ -122,14 +113,14 @@ pub(super) fn settled_stamp(read_at_ms: u64, mtime_ns: u64) -> bool {
     read_at_ms > 0 && (mtime_ns / 1_000_000).saturating_add(STAMP_STEP_MS) < read_at_ms
 }
 
-/// The record of a cached file another lifetime of the ledger wrote, whose stamp may be the stamp of other bytes (a rewrite
-/// inside the clock's granularity that no notice of this lifetime covers): the source is read once, and the record stands
-/// when those bytes are the ones it was parsed from; otherwise the bytes read are parsed (`false`). `None`: the source could
-/// not be verified.
+/// The record of a cached file whose stamp does not vouch for it: another lifetime of the ledger wrote it and the stamp may
+/// be the stamp of other bytes (a rewrite inside the clock's granularity that no notice of this lifetime covers), the stamp
+/// moved on, or it is another checkout's copy. The source is read once, and the record stands when those bytes are the ones
+/// it was parsed from; otherwise the bytes read are parsed (`false`). The edges come with it while its links are the cached
+/// ones. `None`: the source could not be verified.
 pub(super) fn verified_from_decoded(
     root: &Path,
     entry: &Entry,
-    rel: String,
     mut rec: DecodedRecord,
     base_words: &PackedWords,
     origin: &Origin,
@@ -166,12 +157,23 @@ pub(super) fn verified_from_decoded(
             };
             (tokens, token_counts, calls)
         };
-        let (record, resolved_imports) = record_from_decoded(rel, rec, tokens, token_counts, calls, read_at_ms, &entry.path, entry.lang, origin);
+        (rec.size, rec.mtime_ns) = fingerprint;
+        let (record, resolved_imports) = record_from_decoded(rec, tokens, token_counts, calls, read_at_ms, &entry.path, entry.lang, origin);
         return Ok(Some((record, Some(resolved_imports), true)));
     }
     #[cfg(test)]
     PARSED.with(|n| n.set(n.get() + 1));
-    let pf = parsed_file_of(relative, &entry.path, bytes, read, fingerprint, read_at_ms, entry.lang);
-    let mut words = origin.words_write();
-    Ok(Some((finish_parsed_file(pf, &mut words, &origin.words), None, false)))
+    let pf = parsed_file_of(&entry.path, bytes, read, fingerprint, read_at_ms, entry.lang);
+    let record = finish_parsed_file(pf, &mut origin.words_write(), &origin.words);
+    let edges = links_alike(&rec, &record).then_some(rec.resolved_imports);
+    Ok(Some((record, edges, false)))
+}
+
+/// Whether everything the resolver reads of a file is the same in the cached record and the new one: its edges, and
+/// everyone's to it, still stand.
+pub(super) fn links_alike(rec: &DecodedRecord, record: &Record) -> bool {
+    rec.raw_imports == record.raw_imports
+        && rec.package_name == record.package_name
+        && rec.namespace_name == record.namespace_name
+        && rec.top_level_types == record.top_level_types
 }

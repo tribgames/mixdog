@@ -1,15 +1,16 @@
-//! The code graph's on-disk cache: `<dir>/manifest.json` maps a root's key to
-//! `{hash, builtAt, bytes, root}`, `<dir>/<hash>.cgidx` holds a sectioned binary snapshot
-//! (`store::FORMAT_VERSION`), and `<dir>/<hash>.cglog` holds bounded append-only delta frames for
+//! The code graph's on-disk cache, in a folder of its format version ([`DiskCatalog`]): `manifest.json` maps a root's key to
+//! `{hash, builtAt, usedAt, bytes, root}`, `<hash>.cgidx` holds a sectioned binary snapshot
+//! (`store::FORMAT_VERSION`), and `<hash>.cglog` holds bounded append-only delta frames for
 //! incremental edits until compaction. A build reuses a cached file only while its `(size, mtime_ns)`
-//! and digest still match, so a stale entry never answers a query. Legacy v6 `.json` payloads are
-//! automatically rebuilt on first load and swept on the next flush.
+//! and digest still match, so a stale entry never answers a query. The files of the version before are
+//! read until a root is written anew, and removed once no core of it uses them.
 //!
 //! The hash is the first 16 hex characters of SHA-256 over the root's key. The key is the
 //! workspace's shared path key (case-insensitive on Windows), the same everywhere. Writes are
 //! debounced (250 ms), atomic for snapshots and checksummed-frame appends for deltas, merged into
 //! the manifest as it stands, pruned to 24 roots and `MIXDOG_CODE_GRAPH_CACHE_MAX_MB` (default 80,
-//! at least 1) oldest first, and followed by a sweep of orphaned payloads and aged temp files.
+//! at least 1) least recently used first ([`GraphCache::prune`]), and followed by a sweep of orphaned payloads and aged
+//! temp files. A graph of 11,548 files takes 21 MB, so the budget holds a large project beside its worktree and the rest.
 //!
 //! Every file operation here runs on a thread of the graph helper (`engine`): its build, maintenance or flush thread.
 #![allow(
@@ -28,9 +29,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::graph::{DirSnapshot, FastVerify, Graph, inventory_signature};
-use super::roots::{identity_key, path_key};
-use super::store::{self, PersistDelta, StreamedSnapshot};
+use super::graph::{DirSnapshot, FastVerify, Graph, inventory_signature, is_ignore_file};
+use super::roots::{Checkout, checkout_of, covered_folder, identity_key, path_key};
+use super::store::{self, PersistDelta, StoredAt, StoredCell, StreamedSnapshot};
 #[cfg(test)]
 use super::symbols::Sym;
 
@@ -147,20 +148,43 @@ struct Row {
     hash: String,
     #[serde(rename = "builtAt")]
     built_at: i64,
+    /// When a call was last answered from the root's graph; 0 in a row of a version that did not note it.
+    #[serde(rename = "usedAt", default)]
+    used_at: i64,
     bytes: u64,
     /// The root as the graph was built from it, for display: the key itself may be lowercase.
     root: String,
 }
 
+impl Row {
+    fn used(&self) -> i64 {
+        self.used_at.max(self.built_at)
+    }
+}
+
 enum StagedKind {
     /// A held graph generation, held weakly so staging never pins an evicted graph past the heap
-    /// budget. When `delta` is `Some` and a base `.cgidx` snapshot is already on disk, flush
-    /// appends one bounded delta frame to `.cglog` instead of rewriting the whole snapshot.
-    Graph { weak: Weak<Graph>, epoch: String, receipts: Receipts, delta: Option<PersistDelta> },
+    /// budget. When the disk holds the graph `delta` starts from, flush appends one bounded delta
+    /// frame to `.cglog` instead of rewriting the whole snapshot. `stored`: the graph's own cell.
+    Graph { weak: Weak<Graph>, stored: StoredCell, epoch: String, receipts: Receipts, delta: Option<PersistDelta> },
     #[cfg(test)]
     StrongGraph { graph: Arc<Graph>, epoch: String, receipts: Receipts },
     #[cfg(test)]
     Files { files: Vec<CachedFile>, epoch: String, receipts: Receipts },
+}
+
+impl StagedKind {
+    /// `next` is staged behind this, which is not on the disk: when it starts from the graph of this it owes both changes.
+    /// One of another graph stands as it is, appended if the disk holds that graph and else written whole.
+    fn owe(&self, next: &mut Option<PersistDelta>) {
+        if let (Self::Graph { stored, delta: Some(older), .. }, Some(next)) = (self, next)
+            && Arc::ptr_eq(stored, &next.from)
+        {
+            let mut both = older.clone();
+            both.merge(next);
+            *next = both;
+        }
+    }
 }
 
 struct Staged {
@@ -181,12 +205,58 @@ const DEFAULT_GRAPH_HEAP_MB: f64 = 160.0;
 #[derive(Clone)]
 pub(super) struct Lease {
     pub(super) graph: Arc<Graph>,
+    /// The project whose graph this one is a folder of.
+    home: Option<Arc<Home>>,
+}
+
+struct Home {
+    root: PathBuf,
+    /// The folder's path in the project.
+    prefix: String,
+    graph: Arc<Graph>,
+}
+
+/// [`GraphCache::covering`]'s find.
+struct Covering {
+    root: PathBuf,
+    prefix: String,
+    /// The folder has an index of its own on the disk, which the project's replaces.
+    own_row: bool,
+}
+
+enum Use {
+    /// When, in ms since the epoch.
+    At(i64),
+    /// Its files are answered from the graph of the project above it: the disk copy goes.
+    Superseded,
+}
+
+/// The cached graph of another folder or worktree of a root's repository.
+pub(super) struct Donor {
+    key: String,
+    hash: String,
+    /// Where the root and the donor lie in their checkouts.
+    ours: String,
+    theirs: String,
+}
+
+impl Donor {
+    /// The donor's rel of the file at the root's `rel`; `None`: it lies outside the donor.
+    pub(super) fn rel_of(&self, rel: &str) -> Option<String> {
+        let at = if self.ours.is_empty() { rel.to_owned() } else { format!("{}/{rel}", self.ours) };
+        if self.theirs.is_empty() { Some(at) } else { at.strip_prefix(&self.theirs)?.strip_prefix('/').map(str::to_owned) }
+    }
 }
 
 impl Lease {
-    /// A graph nobody else shares (one parsed from a single file).
+    /// A graph that is no folder of another's.
     pub(super) fn alone(graph: Arc<Graph>) -> Self {
-        Self { graph }
+        Self { graph, home: None }
+    }
+
+    /// `graph`, made from this lease's, in its place.
+    pub(super) fn with(&self, graph: Arc<Graph>) -> Self {
+        Self { graph, home: self.home.clone() }
     }
 }
 
@@ -407,12 +477,19 @@ impl Ledger {
 /// The cache directory as it is stored: `manifest.json`, the payloads its rows name and `heap.note`. A root is removed from
 /// it with no graph in memory, so a worktree removed while no graph worker runs is forgotten through it alone.
 pub struct DiskCatalog {
+    /// `<given>/v<FORMAT_VERSION>`. The version before keeps its files, of the same names, in the given folder itself, where an
+    /// installed core of that version replaces and sweeps whatever it cannot read; it leaves folders alone.
     dir: PathBuf,
+    older: PathBuf,
 }
+
+const LOCK_NAME: &str = "commit.lock";
+/// The files of the version before go when it has written no manifest for this long: a core in use writes it with every edit.
+const OLDER_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 impl DiskCatalog {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self { dir: dir.join(format!("v{}", store::FORMAT_VERSION)), older: dir }
     }
 
     fn manifest_path(&self) -> PathBuf {
@@ -421,6 +498,14 @@ impl DiskCatalog {
 
     fn note_path(&self) -> PathBuf {
         self.dir.join("heap.note")
+    }
+
+    /// Held while the manifest or a payload changes, by one process at a time: after a crash or a shutdown that ran out of time
+    /// the last helper may still be writing when the next one starts. The system releases it when its holder ends.
+    fn lock(&self) -> io::Result<std::fs::File> {
+        let file = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(self.dir.join(LOCK_NAME))?;
+        file.lock()?;
+        Ok(file)
     }
 
     /// The manifest as stored; absent or unparsable reads as empty.
@@ -439,14 +524,11 @@ impl DiskCatalog {
 
     /// Drops `root` from the directory (`forgetDiskCodeGraphRoot`): its manifest row, its payload and its heap note. Only
     /// this exact root; nested roots are other roots. Returns what was removed and the files that matched but could not be
-    /// deleted; never creates the directory. Nothing else may write the directory meanwhile: no graph worker runs.
+    /// deleted; never creates the directory.
     pub fn forget(&self, root: &Path) -> (Vec<String>, Vec<PathBuf>) {
         let mut removed = Vec::new();
         // A root with no resolvable identity names no cache entry: it is reported as kept, not matched by its spelling.
         let Ok(key) = identity_key(root) else { return (removed, vec![root.to_path_buf()]) };
-        if !self.dir.exists() {
-            return (removed, Vec::new());
-        }
         let kept = self.forget_row(&key, &mut removed);
         let mut notes = self.read_notes();
         if notes.remove(&key).is_some() {
@@ -455,9 +537,18 @@ impl DiskCatalog {
         (removed, kept)
     }
 
-    /// The manifest row of `key` and its payload; the files that could not be deleted.
+    /// The manifest row of `key` and its payload, the version before's too (its manifest is its own to write: it drops a row
+    /// without a payload); the files that could not be deleted.
     fn forget_row(&self, key: &str, removed: &mut Vec<String>) -> Vec<PathBuf> {
         let mut kept = Vec::new();
+        remove_payloads(&self.older, &hash_of(key), removed, &mut kept);
+        if !self.dir.exists() {
+            return kept;
+        }
+        let Ok(_lock) = self.lock() else {
+            kept.push(self.dir.join(LOCK_NAME));
+            return kept;
+        };
         let mut manifest = self.read_manifest();
         let mut hashes: HashSet<String> = HashSet::from([hash_of(key)]);
         if let Some(row) = manifest.remove(key) {
@@ -470,18 +561,39 @@ impl DiskCatalog {
             }
         }
         for hash in hashes {
-            for ext in ["cgidx", "cglog", "json"] {
-                let file = self.dir.join(format!("{hash}.{ext}"));
-                if !file.exists() {
-                    continue;
-                }
-                match std::fs::remove_file(&file) {
-                    Ok(()) => removed.push(file.to_string_lossy().into_owned()),
-                    Err(_) => kept.push(file),
-                }
-            }
+            remove_payloads(&self.dir, &hash, removed, &mut kept);
         }
         kept
+    }
+
+    /// Removes what the version before left, once no core of it uses it ([`OLDER_KEPT`]).
+    fn retire_older(&self) {
+        match std::fs::metadata(self.older.join("manifest.json")).and_then(|meta| meta.modified()) {
+            Ok(written) if written.elapsed().is_ok_and(|age| age >= OLDER_KEPT) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            _ => return,
+        }
+        let Ok(entries) = std::fs::read_dir(&self.older) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == "heap.note" || [".json", ".cgidx", ".cglog"].iter().any(|ext| name.ends_with(ext)) || is_tmp_name(&name) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+/// Removes the payload `hash` of `dir`.
+fn remove_payloads(dir: &Path, hash: &str, removed: &mut Vec<String>, kept: &mut Vec<PathBuf>) {
+    for ext in ["cgidx", "cglog", "json"] {
+        let file = dir.join(format!("{hash}.{ext}"));
+        if !file.exists() {
+            continue;
+        }
+        match std::fs::remove_file(&file) {
+            Ok(()) => removed.push(file.to_string_lossy().into_owned()),
+            Err(_) => kept.push(file),
+        }
     }
 }
 
@@ -575,8 +687,12 @@ pub struct GraphCache {
     reconciles: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     clock_ms: Option<Arc<AtomicU64>>,
-    /// Serialises the commit (merge, write, prune, sweep) within this helper.
+    /// Serialises the commit (merge, write, prune, sweep) within this helper; [`DiskCatalog::lock`] does between processes.
     commit: Mutex<()>,
+    /// The whole roots answered from since the last flush, for the manifest: which graphs the disk keeps goes by use.
+    uses: Mutex<HashMap<String, Use>>,
+    /// One of them is worth a flush of its own ([`flush_due`](Self::flush_due)).
+    uses_due: AtomicBool,
     /// Node's resident graphs (`memory-cache.mjs`), least recently used first: per project root, the indexed
     /// file set's signature, the names looked up in that graph and the graph's own bytes.
     resident: Mutex<Vec<Resident>>,
@@ -786,8 +902,8 @@ mod tests {
     #[test]
     fn a_damaged_manifest_or_payload_reads_as_no_cache_and_orphans_are_swept() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("cache");
-        let cache = GraphCache::new(dir.clone());
+        let cache = GraphCache::new(tmp.path().join("cache"));
+        let dir = cache.catalog.dir.clone();
         let proj = root(tmp.path(), "p");
         cache.stage(&proj, vec![file("a.mjs", "x")]);
         cache.flush().unwrap();
@@ -878,8 +994,8 @@ mod tests {
     #[test]
     fn a_failed_write_keeps_its_root_staged_and_the_others_are_written() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("cache");
-        let cache = GraphCache::new(dir.clone());
+        let cache = GraphCache::new(tmp.path().join("cache"));
+        let dir = cache.catalog.dir.clone();
         let (blocked, free) = (root(tmp.path(), "Blocked"), root(tmp.path(), "Free"));
         // A folder where the blocked root's payload goes: the rename over it fails.
         let blocker = dir.join(format!("{}.cgidx", hash_of(&identity_key(&blocked).unwrap())));
@@ -927,9 +1043,16 @@ fn default_freshness_window() -> Duration {
 
 use mixdog_rt::time::now_ms;
 
-/// Whether `base` acknowledges every hint in `hints` at its revision.
+/// Whether `base` has processed every hint in `hints` at its revision.
 fn acknowledges(base: &Graph, hints: &Receipts) -> bool {
-    hints.iter().all(|(identity, revision)| base.receipts.get(identity) == Some(revision))
+    hints.iter().all(|(identity, revision)| base.has_processed(identity, *revision))
+}
+
+/// [`acknowledges`], or the hint names a file that is none of the `entries` just listed and so changed nothing.
+fn acknowledges_over(base: &Graph, hints: &Receipts, entries: &[super::graph::Entry]) -> bool {
+    let open: HashSet<&str> =
+        hints.iter().filter(|(identity, revision)| !base.has_processed(identity, **revision)).map(|(identity, _)| identity.as_str()).collect();
+    open.is_empty() || (!open.contains(Ledger::UNKNOWN) && !entries.iter().any(|entry| open.contains(entry.identity.as_str())))
 }
 
 /// What [`GraphCache::warm`] found the held generation needs.
@@ -964,6 +1087,8 @@ impl GraphCache {
             #[cfg(test)]
             clock_ms: None,
             commit: Mutex::new(()),
+            uses: Mutex::default(),
+            uses_due: AtomicBool::new(false),
             resident: Mutex::default(),
             // `CODE_GRAPH_MEMORY_MAX_ENTRIES` and `CODE_GRAPH_MEMORY_MAX_BYTES`.
             resident_max_entries: env_count("MIXDOG_CODE_GRAPH_MEMORY_MAX_ENTRIES", 6.0, 1.0).floor().max(1.0) as usize,
@@ -1211,10 +1336,61 @@ impl GraphCache {
         if !excluded.is_empty() {
             let held = scoped_key(&key, excluded);
             let flight = self.root_flight(&held);
-            return self.single_flight(&flight, cancel, || self.reconcile_scoped(root, &key, &held, excluded, cancel)).map(|graph| Lease { graph });
+            return self.single_flight(&flight, cancel, || self.reconcile_scoped(root, &key, &held, excluded, cancel)).map(Lease::alone);
         }
-        let flight = self.root_flight(&key);
-        self.single_flight(&flight, cancel, || self.reconcile(root, &key, cancel)).map(|graph| Lease { graph })
+        if let Some(Covering { root: home, prefix, own_row }) = self.covering(root, &key) {
+            if own_row {
+                self.uses.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.clone(), Use::Superseded);
+                self.uses_due.store(true, Ordering::SeqCst);
+            }
+            let graph = self.whole(&home, &identity_key(&home)?, cancel)?;
+            return self.view(root, &key, Home { root: home, prefix, graph }, false, cancel);
+        }
+        self.whole(root, &key, cancel).map(Lease::alone)
+    }
+
+    /// The graph of the whole of `root`, an index of its own.
+    fn whole(&self, root: &Path, key: &str, cancel: Option<&AtomicBool>) -> Result<Arc<Graph>, String> {
+        self.uses.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.to_owned(), Use::At(self.current_ms()));
+        let flight = self.root_flight(key);
+        self.single_flight(&flight, cancel, || self.reconcile(root, key, cancel))
+    }
+
+    /// The graph of `root`, a folder of `home`'s project; one call makes it, the others wait. What was held or staged for
+    /// the folder as a root of its own goes.
+    fn view(&self, root: &Path, key: &str, home: Home, relink: bool, cancel: Option<&AtomicBool>) -> Result<Lease, String> {
+        let flight = self.root_flight(&format!("{}\u{0}within\u{0}{}", identity_key(&home.root)?, home.prefix));
+        let _turn = flight.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let graph = home.graph.within(root, key, &home.prefix, relink, self, cancel)?;
+        self.graphs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|held| held.key != key);
+        self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(key);
+        Ok(Lease { graph, home: Some(Arc::new(home)) })
+    }
+
+    /// The project whose index holds the files of `root`, a folder below it, and may answer for it: one that is indexed
+    /// already (a folder's call must not index a repository of any size first) and can be held, in a checkout, or marked
+    /// when the folder is not, and whose walk enters the folder; the outermost of them.
+    fn covering(&self, root: &Path, key: &str) -> Option<Covering> {
+        let manifest = self.catalog.read_manifest();
+        let mut above: Vec<(String, PathBuf)> = manifest.iter().map(|(at, row)| (at.clone(), PathBuf::from(&row.root))).collect();
+        above.extend(
+            self.graphs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|held| !held.key.contains('\u{0}'))
+                .map(|held| (held.key.clone(), held.graph.root().to_path_buf())),
+        );
+        above.retain(|(at, home)| !home.as_os_str().is_empty() && key.strip_prefix(at.trim_end_matches('/')).is_some_and(|rest| rest.starts_with('/')));
+        above.sort_by_key(|(at, _)| at.len());
+        above.dedup_by(|a, b| a.0 == b.0);
+        above.into_iter().find_map(|(at, home)| {
+            if self.heap_note(&at).is_some_and(|(_, bytes)| bytes > self.graph_heap_max_bytes) {
+                return None;
+            }
+            let prefix = covered_folder(&home, root)?;
+            Some(Covering { root: home, prefix, own_row: manifest.contains_key(key) })
+        })
     }
 
     /// Re-parses only `rels` (and/or re-links manifests when `force_relink` is set) against the
@@ -1223,11 +1399,31 @@ impl GraphCache {
         &self,
         root: &Path,
         excluded: &[PathBuf],
-        from: &Arc<Graph>,
+        from: &Lease,
         rels: &[String],
         force_relink: bool,
         cancel: Option<&AtomicBool>,
     ) -> Result<Lease, String> {
+        let Some(home) = &from.home else {
+            return self.reparse_whole(root, excluded, &from.graph, rels, force_relink, cancel).map(Lease::alone);
+        };
+        let mut graph = home.graph.clone();
+        if !rels.is_empty() {
+            let rels: Vec<String> = rels.iter().map(|rel| format!("{}/{rel}", home.prefix)).collect();
+            graph = self.reparse_whole(&home.root, &[], &graph, &rels, !graph.resolver_inputs_current(), cancel)?;
+        }
+        self.view(root, &identity_key(root)?, Home { root: home.root.clone(), prefix: home.prefix.clone(), graph }, force_relink, cancel)
+    }
+
+    fn reparse_whole(
+        &self,
+        root: &Path,
+        excluded: &[PathBuf],
+        from: &Arc<Graph>,
+        rels: &[String],
+        force_relink: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Arc<Graph>, String> {
         check_cancelled(cancel)?;
         let key = identity_key(root)?;
         let held = if excluded.is_empty() { key.clone() } else { scoped_key(&key, excluded) };
@@ -1249,7 +1445,7 @@ impl GraphCache {
             })
         {
             note(|t| t.retained = Some(true));
-            return Ok(Lease { graph: base });
+            return Ok(base);
         }
         let (graph, delta) = base.reparse_subset(&key, rels, &hints, force_relink, excluded.is_empty().then_some(self), cancel)?;
         check_cancelled(cancel)?;
@@ -1268,7 +1464,7 @@ impl GraphCache {
         if excluded.is_empty() && kept && !graph.unchanged {
             self.stage_held(root, &key, &graph, generation, Some(delta));
         }
-        Ok(Lease { graph })
+        Ok(graph)
     }
 
     /// Publishes a newly built or incrementally refreshed whole-root generation.
@@ -1346,9 +1542,14 @@ impl GraphCache {
         verified.get(held_key).is_some_and(|&stamp| self.stamp_elapsed(stamp) < self.freshness_window)
     }
 
-    /// Records that `held_key` was verified against disk at `started` for `ledger_rev`, unless a
-    /// newer write notice arrived in the ledger meanwhile.
-    fn record_verified(&self, held_key: &str, started: VerifiedStamp, ledger_rev: u64) {
+    /// Records that `graph`, held under `held_key`, was verified against disk at `started` with every hint up to
+    /// `ledger_rev` looked at, unless it is incomplete. The freshness window starts only when no newer write notice
+    /// arrived in the ledger meanwhile.
+    fn record_verified(&self, held_key: &str, graph: &Graph, started: VerifiedStamp, ledger_rev: u64) {
+        if graph.incomplete() {
+            return;
+        }
+        graph.note_considered(ledger_rev);
         if self.freshness_window.is_zero() {
             return;
         }
@@ -1400,15 +1601,16 @@ impl GraphCache {
         };
         let base_key = key.trim_end_matches('/');
         for (identity, rev) in hints {
-            if base.receipts.get(identity) == Some(rev) {
+            if base.has_processed(identity, *rev) {
                 continue;
             }
-            if identity == Ledger::UNKNOWN {
+            // An ignore file's stamp may not show the write.
+            if identity == Ledger::UNKNOWN || is_ignore_file(identity) {
                 return Ok(None);
             }
-            let Some(rel) = base.rel_for_identity(base_key, identity) else {
-                return Ok(None);
-            };
+            // Any other file the graph does not hold: the folders as they were just read hold no new source, and the
+            // resolver inputs, manifests among them, are checked by their content below.
+            let Some(rel) = base.rel_for_identity(base_key, identity) else { continue };
             if !to_reparse.iter().any(|r| r == rel) {
                 to_reparse.push(rel.to_owned());
             }
@@ -1429,7 +1631,7 @@ impl GraphCache {
         match self.try_fast_verify(&base, key, hints, cancel)? {
             None => Ok(Warm::Walk),
             Some((to_reparse, true)) if to_reparse.is_empty() => {
-                self.record_verified(held, started, ledger_rev);
+                self.record_verified(held, &base, started, ledger_rev);
                 note(|t| t.retained = Some(true));
                 Ok(Warm::Current(base))
             }
@@ -1459,8 +1661,8 @@ impl GraphCache {
             Ok(Warm::Reparse { base, to_reparse, resolver_ok }) => {
                 let built = base.reparse_subset(key, &to_reparse, &hints, !resolver_ok, Some(self), cancel).map(|(g, d)| (g, Some(d)));
                 let (res, retained, generation) = self.publish_whole(root, key, Some(base), built);
-                if retained && res.as_ref().is_ok_and(|g| !g.incomplete()) {
-                    self.record_verified(key, started, ledger_rev);
+                if retained && let Ok(graph) = &res {
+                    self.record_verified(key, graph, started, ledger_rev);
                 }
                 return (ledger_rev, res, retained, generation);
             }
@@ -1471,8 +1673,8 @@ impl GraphCache {
             Err(err) => return (ledger_rev, Err(err), false, 0),
         };
         let (res, retained, generation) = self.reconcile_over_meta(root, key, hints, entries, dir_snapshot, cancel);
-        if retained && res.as_ref().is_ok_and(|g| !g.incomplete()) {
-            self.record_verified(key, started, ledger_rev);
+        if retained && let Ok(graph) = &res {
+            self.record_verified(key, graph, started, ledger_rev);
         }
         (ledger_rev, res, retained, generation)
     }
@@ -1494,7 +1696,7 @@ impl GraphCache {
         let base = self.current(key);
         if let Some(base) = &base
             && base.signature == signature
-            && acknowledges(base, &hints)
+            && acknowledges_over(base, &hints, &entries)
             && base.is_fresh()
         {
             base.adopt_dir_snapshot(dir_snapshot);
@@ -1505,7 +1707,11 @@ impl GraphCache {
         self.builds.fetch_add(1, Ordering::SeqCst);
         let built = match &base {
             Some(base) => base.refreshed(key, &entries, &hints, self, dir_snapshot, cancel),
-            None => Graph::first(root, key, &entries, &hints, self, dir_snapshot, cancel),
+            None => {
+                // Read from the disk or put there: which graphs it keeps goes by this use.
+                self.uses_due.store(true, Ordering::SeqCst);
+                Graph::first(root, key, &entries, &hints, self, dir_snapshot, cancel)
+            }
         };
         self.publish_whole(root, key, base, built)
     }
@@ -1553,11 +1759,11 @@ impl GraphCache {
         let base = self.current(held);
         if let Some(base) = &base
             && base.signature == signature
-            && acknowledges(base, &hints)
+            && acknowledges_over(base, &hints, &entries)
             && base.is_fresh()
         {
             base.adopt_dir_snapshot(dir_snapshot);
-            self.record_verified(held, started, ledger_rev);
+            self.record_verified(held, base, started, ledger_rev);
             note(|t| t.retained = Some(true));
             return (ledger_rev, Ok(base.clone()), true, 0);
         }
@@ -1580,8 +1786,8 @@ impl GraphCache {
     /// Holds a scoped build's new generation under `held` (never staged for the disk), verified as of `started` when kept whole.
     fn keep_scoped(&self, held: &str, graph: Arc<Graph>, started: VerifiedStamp, ledger_rev: u64) -> (u64, Result<Arc<Graph>, String>, bool, u64) {
         let kept = self.hold_with(held.to_owned(), graph.clone(), false);
-        if kept && !graph.incomplete() {
-            self.record_verified(held, started, ledger_rev);
+        if kept {
+            self.record_verified(held, &graph, started, ledger_rev);
         }
         note(|t| t.retained = Some(kept));
         (ledger_rev, Ok(graph), kept, 0)
@@ -1600,6 +1806,15 @@ impl GraphCache {
             return;
         }
         let Ok(key) = identity_key(root) else { return };
+        // A folder of an indexed project is answered from the project's graph: that one is warmed.
+        let covering = self.covering(root, &key);
+        let (root, key) = match &covering {
+            Some(home) => match identity_key(&home.root) {
+                Ok(key) => (home.root.as_path(), key),
+                Err(_) => return,
+            },
+            None => (root, key),
+        };
         // The hints before the inventory, as a refresh takes them: the warm's refresh is made over this inventory, not a second walk.
         let (ledger_rev, hints) = self.ledger.snapshot_with_rev(&key);
         let started = self.now_stamp();
@@ -1617,8 +1832,8 @@ impl GraphCache {
                 return;
             }
             let (res, retained, _) = self.reconcile_over_meta(root, &key, hints, entries, dir_snapshot, cancel);
-            if retained && res.as_ref().is_ok_and(|g| !g.incomplete()) {
-                self.record_verified(&key, started, ledger_rev);
+            if retained && let Ok(graph) = &res {
+                self.record_verified(&key, graph, started, ledger_rev);
             }
         }
     }
@@ -1751,6 +1966,12 @@ impl GraphCache {
         self
     }
 
+    #[cfg(test)]
+    pub(super) fn with_disk_budget(mut self, bytes: u64) -> Self {
+        self.max_bytes = bytes;
+        self
+    }
+
     /// Takes a root's refresh turn, as a refresh in progress would.
     #[cfg(test)]
     pub(super) fn hold_root(&self, root: &Path) -> Arc<Mutex<()>> {
@@ -1814,16 +2035,23 @@ impl GraphCache {
     }
 
     /// Streams `root`'s `.cgidx` snapshot and optional `.cglog` overlay, decoding only records
-    /// accepted by `want_file` (or all live records when `None`).
+    /// accepted by `want_file` (or all live records when `None`). A root not written since the update is read from the
+    /// folder of the version before.
     pub(super) fn stream_snapshot(&self, root: &Path, want_file: Option<store::FileFilter<'_>>) -> Option<StreamedSnapshot> {
         let key = identity_key(root).ok()?;
-        let row = self.catalog.read_manifest().remove(&key)?;
-        if !is_cache_hash(&row.hash) {
+        match self.catalog.read_manifest().remove(&key) {
+            Some(row) => self.stream(&self.catalog.dir, &key, &row.hash, want_file),
+            None => self.stream(&self.catalog.older, &key, &hash_of(&key), want_file),
+        }
+    }
+
+    fn stream(&self, dir: &Path, key: &str, hash: &str, want_file: Option<store::FileFilter<'_>>) -> Option<StreamedSnapshot> {
+        if !is_cache_hash(hash) {
             return None;
         }
-        let idx_path = self.catalog.dir.join(format!("{}.cgidx", row.hash));
-        let log_path = self.catalog.dir.join(format!("{}.cglog", row.hash));
-        store::stream_snapshot(&idx_path, &log_path, &key, self.ledger.epoch(), want_file)
+        let idx_path = dir.join(format!("{hash}.cgidx"));
+        let log_path = dir.join(format!("{hash}.cglog"));
+        store::stream_snapshot(&idx_path, &log_path, key, self.ledger.epoch(), want_file)
     }
 
     /// The cached files of `root`, by rel, or none when there is no valid entry (unit tests).
@@ -1891,28 +2119,24 @@ impl GraphCache {
 
     /// Queues a generation the cache keeps without keeping it alive, coalescing consecutive
     /// incremental deltas that arrive before the debounced flush runs.
-    fn stage_held(&self, root: &Path, key: &str, graph: &Arc<Graph>, generation: u64, delta: Option<PersistDelta>) {
-        let key = key.to_owned();
-        let weak = Arc::downgrade(graph);
-        let epoch = self.ledger.epoch().to_owned();
-        let receipts = graph.receipts.clone();
+    fn stage_held(&self, root: &Path, key: &str, graph: &Arc<Graph>, generation: u64, mut delta: Option<PersistDelta>) {
         let mut pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let merged_delta = match (pending.get(&key), delta) {
-            (Some(Staged { kind: StagedKind::Graph { delta: Some(prev), .. }, .. }), Some(next)) => {
-                let mut combined = prev.clone();
-                combined.merge(&next);
-                Some(combined)
-            }
-            (Some(Staged { kind: StagedKind::Graph { delta: None, .. }, .. }), _) => None,
-            (_, d) => d,
-        };
+        if let Some(older) = pending.get(key) {
+            older.kind.owe(&mut delta);
+        }
         pending.insert(
-            key,
+            key.to_owned(),
             Staged {
                 root: root.to_string_lossy().into_owned(),
                 built_at: self.current_ms(),
                 generation,
-                kind: StagedKind::Graph { weak, epoch, receipts, delta: merged_delta },
+                kind: StagedKind::Graph {
+                    weak: Arc::downgrade(graph),
+                    stored: graph.stored.clone(),
+                    epoch: self.ledger.epoch().to_owned(),
+                    receipts: graph.receipts.clone(),
+                    delta,
+                },
             },
         );
     }
@@ -1921,22 +2145,48 @@ impl GraphCache {
         !self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
     }
 
-    /// Writes what is staged: appends a bounded `.cglog` delta frame when a base `.cgidx` snapshot
-    /// already exists and the delta fits compaction thresholds, else streams a fresh `.cgidx`
+    /// Whether a flush would write something: what is staged, or a use that changes which graphs the disk keeps.
+    pub(super) fn flush_due(&self) -> bool {
+        self.has_pending() || self.uses_due.load(Ordering::SeqCst)
+    }
+
+    /// Writes what is staged: appends a bounded `.cglog` delta frame when the disk holds the graph it
+    /// starts from and the delta fits compaction thresholds, else streams a fresh `.cgidx`
     /// snapshot atomically and removes any compacted `.cglog`. Merges into the manifest as it
-    /// stands, prunes, and sweeps orphans.
+    /// stands, with when each root was used, prunes, and sweeps orphans.
     pub fn flush(&self) -> io::Result<()> {
         // Queue for the commit before taking what is staged: a flush waiting its turn must not hold staged graphs.
         let _commit = self.commit.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let staged = std::mem::take(&mut *self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        if staged.is_empty() {
+        self.uses_due.store(false, Ordering::SeqCst);
+        let uses = std::mem::take(&mut *self.uses.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let used = || {
+            let manifest = self.catalog.read_manifest();
+            uses.keys().any(|key| manifest.contains_key(key))
+        };
+        if staged.is_empty() && !used() {
             return Ok(());
         }
-        if let Err(error) = std::fs::create_dir_all(&self.catalog.dir) {
-            self.restage(staged);
-            return Err(error);
-        }
+        let _lock = match std::fs::create_dir_all(&self.catalog.dir).and_then(|()| self.catalog.lock()) {
+            Ok(lock) => lock,
+            Err(error) => {
+                self.restage(staged);
+                return Err(error);
+            }
+        };
         let mut manifest = self.catalog.read_manifest();
+        for (key, used) in &uses {
+            match used {
+                Use::At(at) => {
+                    if let Some(row) = manifest.get_mut(key) {
+                        row.used_at = *at;
+                    }
+                }
+                Use::Superseded => {
+                    manifest.remove(key);
+                }
+            }
+        }
         let (mut failure, mut unwritten, mut written) = (None, Vec::new(), Vec::new());
         for (key, entry) in staged {
             let hash = hash_of(&key);
@@ -1944,41 +2194,44 @@ impl GraphCache {
             let log_path = self.catalog.dir.join(format!("{hash}.cglog"));
             let writing = Instant::now();
             let outcome: io::Result<Option<(u64, u64)>> = match &entry.kind {
-                StagedKind::Graph { weak, epoch, receipts, delta } => {
+                StagedKind::Graph { weak, stored, epoch, receipts, delta } => {
                     let Some(graph) = weak.upgrade() else {
                         continue;
                     };
-                    // Append an incremental delta frame when a committed base `.cgidx` exists and
+                    // Append an incremental delta frame when the disk holds the graph it starts from and
                     // `existing_log_len + frame_len <= base_len` (and total fits `self.max_bytes`).
                     // This single doubling rule bounds amortized write, space, and cold-read
                     // amplification to <= 2x without separate frame-count or file-ratio cutoffs.
-                    let base_bytes = manifest
-                        .get(&key)
-                        .filter(|row| row.hash == hash)
-                        .and_then(|_| std::fs::metadata(&idx_path).ok())
-                        .map(|m| m.len())
-                        .filter(|&len| len > 0);
+                    let at = StoredAt::on_disk(&idx_path, &log_path);
+                    let delta = delta.as_ref().filter(|delta| delta.from.get() == at.as_ref());
                     let mut appended: Option<io::Result<Option<(u64, u64)>>> = None;
-                    if let (Some(base_len), Some(delta)) = (base_bytes, delta.as_ref())
-                        && delta.changed_count() > 0
-                    {
-                        let existing_log_len = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
-                        let max_frame_len =
-                            base_len.saturating_sub(existing_log_len).min(self.max_bytes.saturating_sub(base_len.saturating_add(existing_log_len)));
-                        if let Ok(Some(frame)) = store::encode_delta_frame(&graph, delta, &key, epoch, receipts, max_frame_len) {
+                    if let (Some(at), Some(delta), Ok(base_len)) = (at, delta, std::fs::metadata(&idx_path).map(|meta| meta.len())) {
+                        let held = base_len.saturating_add(at.log_len);
+                        let max_frame_len = base_len.saturating_sub(at.log_len).min(self.max_bytes.saturating_sub(held));
+                        if delta.is_empty() {
+                            let _ = stored.set(at);
+                            appended = Some(Ok(Some((held, 0))));
+                        } else if let Ok(Some(frame)) = store::encode_delta_frame(&graph, delta, &at.id, &key, epoch, receipts, max_frame_len) {
                             let frame_len = frame.len() as u64;
-                            let total_len = base_len.saturating_add(existing_log_len).saturating_add(frame_len);
                             appended = Some((|| {
                                 let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
                                 file.write_all(&frame)?;
                                 file.sync_all()?;
-                                Ok(Some((total_len, frame_len)))
+                                let _ = stored.set(at.and(&frame));
+                                Ok(Some((held.saturating_add(frame_len), frame_len)))
                             })());
                         }
                     }
                     match appended {
                         Some(res) => res,
-                        None => write_snapshot(&idx_path, &log_path, self.max_bytes, |out| store::write_graph_snapshot(&graph, &key, epoch, receipts, out)),
+                        None => {
+                            let res =
+                                write_snapshot(&idx_path, &log_path, self.max_bytes, |out| store::write_graph_snapshot(&graph, &key, epoch, receipts, out));
+                            if let (Ok(Some(_)), Some(at)) = (&res, StoredAt::snapshot(&idx_path)) {
+                                let _ = stored.set(at);
+                            }
+                            res
+                        }
                     }
                 }
                 #[cfg(test)]
@@ -1991,8 +2244,11 @@ impl GraphCache {
                 }
             };
             match outcome {
-                // A payload over the disk budget would be evicted by the prune below at once: it is not written.
-                Ok(None) => {}
+                // A payload over the disk budget would be evicted by the prune below at once: it is not written, and the
+                // copy it would have replaced is no base for the next delta.
+                Ok(None) => {
+                    manifest.remove(&key);
+                }
                 Ok(Some((total_bytes, written_bytes))) => {
                     tracing::info!(
                         target: "code_graph",
@@ -2004,7 +2260,11 @@ impl GraphCache {
                         persist_ms = elapsed_ms(writing),
                         "code_graph generation persisted"
                     );
-                    manifest.insert(key.clone(), Row { hash, built_at: entry.built_at, bytes: total_bytes, root: entry.root.clone() });
+                    let used_at = match uses.get(&key) {
+                        Some(Use::At(at)) => *at,
+                        _ => entry.built_at,
+                    };
+                    manifest.insert(key.clone(), Row { hash, built_at: entry.built_at, used_at, bytes: total_bytes, root: entry.root.clone() });
                     written.push((key, entry));
                 }
                 Err(error) => {
@@ -2015,7 +2275,10 @@ impl GraphCache {
         }
         self.prune(&mut manifest);
         match serde_json::to_vec(&manifest).map_err(io::Error::other).and_then(|bytes| write_atomic(&self.catalog.manifest_path(), &bytes)) {
-            Ok(()) => self.sweep(&manifest),
+            Ok(()) => {
+                self.sweep(&manifest);
+                self.catalog.retire_older();
+            }
             // No row names the payloads just written: they stay staged with the ones that failed.
             Err(error) => {
                 failure = failure.or(Some(error));
@@ -2030,12 +2293,22 @@ impl GraphCache {
     fn restage(&self, entries: impl IntoIterator<Item = (String, Staged)>) {
         let mut pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for (key, entry) in entries {
-            pending.entry(key).or_insert(entry);
+            match pending.entry(key) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(entry);
+                }
+                std::collections::hash_map::Entry::Occupied(mut newer) => {
+                    if let StagedKind::Graph { delta, .. } = &mut newer.get_mut().kind {
+                        entry.kind.owe(delta);
+                    }
+                }
+            }
         }
     }
 
-    /// `_pruneCodeGraphManifestForBudget`: rows whose payload is gone drop out, then the oldest
-    /// builds go until both the entry count and the byte budget hold.
+    /// `_pruneCodeGraphManifestForBudget`: rows whose payload is gone drop out, then rows go until both the entry count and
+    /// the byte budget hold: first those whose folder is gone, then the ones a later used row of the same repository can
+    /// be read again from (`Graph::first` takes its records), then the least recently used.
     fn prune(&self, manifest: &mut BTreeMap<String, Row>) {
         let mut rows: Vec<(String, Row, u64)> = manifest
             .iter()
@@ -2046,27 +2319,44 @@ impl GraphCache {
                 Some((key.clone(), row.clone(), idx_size.saturating_add(log_size)))
             })
             .collect();
-        rows.sort_by(|a, b| a.1.built_at.cmp(&b.1.built_at).then_with(|| a.0.cmp(&b.0)));
         let mut total: u64 = rows.iter().map(|r| r.2).sum();
         let mut kept = rows.len();
-        let mut evicted: HashSet<String> = HashSet::new();
-        for (key, _, size) in &rows {
-            if kept <= MAX_ENTRIES {
-                break;
-            }
-            evicted.insert(key.clone());
-            total -= size;
-            kept -= 1;
+        if kept > MAX_ENTRIES || total > self.max_bytes {
+            let places: HashMap<String, Checkout> = rows.iter().filter_map(|(key, row, _)| Some((key.clone(), checkout_of(Path::new(&row.root))?))).collect();
+            let used: HashMap<String, i64> = rows.iter().map(|(key, row, _)| (key.clone(), row.used())).collect();
+            let spare =
+                |key: &str| places.get(key).is_some_and(|own| places.iter().any(|(other, place)| other != key && used[other] > used[key] && place.holds(own)));
+            rows.sort_by_cached_key(|(key, row, _)| (Path::new(&row.root).exists(), !spare(key), used[key], key.clone()));
         }
-        for (key, _, size) in &rows {
-            if total <= self.max_bytes {
-                break;
-            }
-            if evicted.insert(key.clone()) {
-                total -= size;
-            }
-        }
-        *manifest = rows.into_iter().filter(|(key, _, _)| !evicted.contains(key)).map(|(key, row, _)| (key, row)).collect();
+        *manifest = rows
+            .into_iter()
+            .filter_map(|(key, row, size)| {
+                if kept > MAX_ENTRIES || total > self.max_bytes {
+                    kept -= 1;
+                    total -= size;
+                    return None;
+                }
+                Some((key, row))
+            })
+            .collect();
+    }
+
+    /// The cached graphs of the same repository's other folders and worktrees, the latest used first.
+    pub(super) fn donors(&self, root: &Path) -> Vec<Donor> {
+        let (Ok(key), Some(own)) = (identity_key(root), checkout_of(root)) else { return Vec::new() };
+        let mut rows: Vec<(String, Row)> = self.catalog.read_manifest().into_iter().filter(|(other, row)| *other != key && is_cache_hash(&row.hash)).collect();
+        rows.sort_by_key(|(_, row)| std::cmp::Reverse(row.used()));
+        rows.into_iter()
+            .filter_map(|(key, row)| {
+                let theirs = checkout_of(Path::new(&row.root)).filter(|theirs| theirs.repository == own.repository)?;
+                Some(Donor { key, hash: row.hash, ours: own.position.clone(), theirs: theirs.position })
+            })
+            .collect()
+    }
+
+    /// The records of `donor` that `want_file` accepts.
+    pub(super) fn stream_donor(&self, donor: &Donor, want_file: store::FileFilter<'_>) -> Option<StreamedSnapshot> {
+        self.stream(&self.catalog.dir, &donor.key, &donor.hash, Some(want_file))
     }
 
     /// Removes payloads no manifest row references (including legacy v6 `.json` payloads) and temp
@@ -2078,7 +2368,7 @@ impl GraphCache {
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let orphan = if name == "manifest.json" || name == "heap.note" {
+            let orphan = if name == "manifest.json" || name == "heap.note" || name == LOCK_NAME {
                 false
             } else if let Some(hash) = name.strip_suffix(".cgidx").or_else(|| name.strip_suffix(".cglog")) {
                 !valid.contains(hash)
@@ -2108,12 +2398,8 @@ impl GraphCache {
             let _turn = flight.turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             flight.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).last = None;
             self.forget_in_memory(&key, &mut removed);
-            if self.catalog.dir.exists() {
-                let _commit = self.commit.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                self.catalog.forget_row(&key, &mut removed)
-            } else {
-                Vec::new()
-            }
+            let _commit = self.commit.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.catalog.forget_row(&key, &mut removed)
         };
         self.release_turns(&key);
         (removed, kept)
@@ -2155,6 +2441,7 @@ impl GraphCache {
                 }
             }
         }
+        self.uses.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(key);
         if self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(key).is_some() {
             removed.push(format!("pending:{key}"));
         }

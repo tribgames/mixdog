@@ -48,7 +48,7 @@ async fn the_registered_helper_answers_a_query_and_exits_on_close() {
 
     assert_eq!(within(host.close(BOUND)).await, CloseOutcome::Drained, "the helper drained and exited by itself");
     assert_eq!(host.status().state, HostState::Closed);
-    assert!(cache.join("manifest.json").is_file(), "the drain wrote the graph before the helper exited");
+    assert!(cache.join("v12").join("manifest.json").is_file(), "the drain wrote the graph before the helper exited");
     drop(host);
     within(driver).await.expect("the driver ends with its last handle");
 }

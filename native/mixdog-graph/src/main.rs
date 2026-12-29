@@ -26,7 +26,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process;
 
-use ignore::WalkBuilder;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -38,7 +37,7 @@ use mixdog_graph::resolve::{ImportRecord, extract_top_level_types, resolve_and_l
 use mixdog_graph::scan;
 use mixdog_graph::scan_lang::scan_lang_for_path;
 use mixdog_graph::serve_search;
-use mixdog_graph::{walk_classified_files, write_jsonl};
+use mixdog_graph::{source_walk, walk_classified_files, write_jsonl};
 
 // Mirrors CODE_GRAPH_MAX_FILES on the Node side. --walk caps parse work
 // here so large repos don't pay full parse cost before truncation.
@@ -230,13 +229,7 @@ fn search_file(path: &Path, root: &Path, symbol: &str) -> Result<Vec<SearchHit>,
 }
 
 fn search_hits(root: &Path, symbol: &str) -> Result<Vec<SearchHit>, String> {
-    let mut entries: Vec<_> = WalkBuilder::new(root)
-        .standard_filters(true)
-        .hidden(false)
-        .build()
-        .filter_map(Result::ok)
-        .filter(|d| d.file_type().map(|t| t.is_file()).unwrap_or(false))
-        .collect();
+    let mut entries: Vec<_> = source_walk(root).build().filter_map(Result::ok).filter(|d| d.file_type().map(|t| t.is_file()).unwrap_or(false)).collect();
     entries.sort_by(|a, b| a.path().cmp(b.path()));
     let per_file: Vec<Vec<SearchHit>> = entries.par_iter().map(|entry| search_file(entry.path(), root, symbol)).collect::<Result<_, _>>()?;
     Ok(per_file.into_iter().flatten().collect())

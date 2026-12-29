@@ -1,10 +1,10 @@
 //! Building a graph generation: the first one, a refresh carrying unchanged records, explicit file sets and
 //! reparsed subsets, and assembling the result.
 
-use super::decoded::{base_word_refs, node_from_snapshot, settled_stamp, verified_from_decoded};
+use super::decoded::{base_word_refs, links_alike, node_from_snapshot, settled_stamp, verified_from_decoded};
 use super::index::distinct_callees;
 use super::link::link_stable;
-use super::parse::{parse_all, parse_entries, parse_record};
+use super::parse::{parse_entries, parse_record};
 use super::*;
 
 /// What one file became in a generation.
@@ -65,6 +65,123 @@ fn build_node_index(nodes: &[Node]) -> (hashbrown::HashTable<u32>, hashbrown::De
 
 fn position_in(nodes: &[Node], index: &hashbrown::HashTable<u32>, hasher: &hashbrown::DefaultHashBuilder, rel: &str) -> Option<u32> {
     index.find(hasher.hash_one(rel), |&at| nodes[at as usize].rel == rel).copied()
+}
+
+/// Whether anything but its own imports changed that the resolver reads of a file: every file's edges may differ then.
+fn resolves_differently(was: &Record, now: &Record) -> bool {
+    was.lang != now.lang || was.package_name != now.package_name || was.namespace_name != now.namespace_name || was.top_level_types != now.top_level_types
+}
+
+/// The links the disk's copy of a graph holds, its edges by node.
+struct StoredLinks {
+    toc_rels: Vec<String>,
+    live_rels: Vec<String>,
+    /// `None`: what the resolver reads of the file is not what those edges were made from.
+    edges: Vec<Option<DecodedEdges>>,
+    inputs: Option<Vec<ObservedInput>>,
+    at: Option<StoredAt>,
+}
+
+/// The files of a first generation, by entry, as they are found on the disk or parsed.
+struct FirstFiles {
+    slots: Vec<Option<(Slot, Option<DecodedEdges>)>>,
+    /// The root's disk copy does not hold the entry's file as it is.
+    touched: Vec<bool>,
+    reused: usize,
+    parsed: usize,
+    verified: usize,
+}
+
+impl FirstFiles {
+    /// Fewer files than this without a record are parsed in less than another root's snapshot is read (some 150 ms).
+    const WORTH_ADOPTING: usize = 100;
+
+    fn new(entries: usize) -> Self {
+        Self { slots: (0..entries).map(|_| None).collect(), touched: vec![false; entries], reused: 0, parsed: 0, verified: 0 }
+    }
+
+    /// Takes in cached records whose digest is to be checked; one that is not of the file's bytes is parsed from them.
+    fn verify(
+        &mut self,
+        root: &Path,
+        entries: &[Entry],
+        records: Vec<(usize, DecodedRecord)>,
+        base_words: &PackedWords,
+        origin: &Arc<Origin>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(), String> {
+        type Checked = (usize, Option<(Record, Option<DecodedEdges>, bool)>);
+        let one = |(idx, rec): (usize, DecodedRecord)| -> Result<Checked, String> {
+            check_cancelled(cancel)?;
+            Ok((idx, verified_from_decoded(root, &entries[idx], rec, base_words, origin)?))
+        };
+        self.verified += records.len();
+        let checked: Vec<Checked> = if records.len() > 32 {
+            records.into_par_iter().map(one).collect::<Result<_, _>>()?
+        } else {
+            records.into_iter().map(one).collect::<Result<_, _>>()?
+        };
+        for (idx, found) in checked {
+            let rel = entries[idx].rel.clone();
+            self.slots[idx] = Some(match found {
+                Some((record, edges, reused)) => {
+                    if reused {
+                        self.reused += 1;
+                    } else {
+                        self.parsed += 1;
+                        self.touched[idx] = true;
+                    }
+                    (Slot::Node(Node::of(rel, Arc::new(record), origin)), edges)
+                }
+                None => (Slot::Unverified(rel), None),
+            });
+        }
+        Ok(())
+    }
+
+    /// Takes the records of the entries `missing` from the graphs of the same repository's other folders and worktrees,
+    /// for the files that hold the same bytes there. What is still missing.
+    fn adopt(
+        &mut self,
+        root: &Path,
+        entries: &[Entry],
+        mut missing: Vec<usize>,
+        cache: &GraphCache,
+        origin: &Arc<Origin>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<usize>, String> {
+        if missing.len() < Self::WORTH_ADOPTING {
+            return Ok(missing);
+        }
+        for donor in cache.donors(root) {
+            check_cancelled(cancel)?;
+            let wanted: HashMap<String, usize> = missing.iter().filter_map(|&idx| Some((donor.rel_of(&entries[idx].rel)?, idx))).collect();
+            if wanted.is_empty() {
+                continue;
+            }
+            let size_is = |idx: usize, size: u64| entries[idx].stamp.is_some_and(|(now, _)| now == size);
+            let loading = std::time::Instant::now();
+            let snap = cache
+                .stream_donor(&donor, &|rel: &str, size: u64, _: u64, has_digest: bool| has_digest && wanted.get(rel).is_some_and(|&idx| size_is(idx, size)));
+            super::super::cache::note(|t| t.cache_load_ms += super::super::cache::elapsed_ms(loading));
+            let Some(snap) = snap else { continue };
+            let records: Vec<(usize, DecodedRecord)> = snap.records.into_iter().map(|(rel, rec)| (wanted[&rel], rec)).collect();
+            let adopted: Vec<usize> = records.iter().map(|(idx, _)| *idx).collect();
+            self.verify(root, entries, records, &snap.base_words, origin, cancel)?;
+            for idx in adopted {
+                self.touched[idx] = true;
+                // Its links were made over the other root's files.
+                if let Some((_, edges)) = &mut self.slots[idx] {
+                    *edges = None;
+                }
+            }
+            missing.retain(|&idx| self.slots[idx].is_none());
+            if missing.len() < Self::WORTH_ADOPTING {
+                break;
+            }
+        }
+        Ok(missing)
+    }
 }
 
 impl Graph {
@@ -138,7 +255,6 @@ impl Graph {
         dir_snapshot: Option<Arc<DirSnapshot>>,
         cancel: Option<&AtomicBool>,
     ) -> Result<(Arc<Graph>, Option<PersistDelta>), String> {
-        use std::sync::atomic::AtomicUsize;
         check_cancelled(cancel)?;
         let origin = match (base, cache) {
             (Some(base), _) => base.origin.successor(),
@@ -151,14 +267,7 @@ impl Graph {
 
         let mut nodes: Vec<Node> = Vec::with_capacity(entries.len());
         let mut unverified: Vec<String> = Vec::new();
-        let mut persisted_inputs: Option<Vec<ObservedInput>> = None;
-        let mut disk_edges: Option<(Vec<String>, Vec<Option<DecodedEdges>>)> = None;
-        let mut carried_files_count = 0usize;
-        let mut from_disk_count = 0usize;
-        let mut parsed_count = 0usize;
-        let mut verified_count = 0usize;
-        let mut whole_set_cached = false;
-        let mut previous_total = 0usize;
+        let mut stored: Option<StoredLinks> = None;
 
         let mut upserted_rels: Vec<String> = Vec::new();
         let mut removed_rels: Vec<String> = Vec::new();
@@ -169,6 +278,7 @@ impl Graph {
 
         if let Some(base) = base {
             let mut seen_old = vec![false; base.nodes.len()];
+            let mut carried_files_count = 0usize;
             let started = std::time::Instant::now();
             let mut to_parse: Vec<usize> = Vec::new();
             let mut slots: Vec<Option<Slot>> = (0..entries.len()).map(|_| None).collect();
@@ -178,7 +288,7 @@ impl Graph {
                     let node = &base.nodes[old_idx];
                     if entry.stamp.is_some() && node.lang == entry.lang && node.fingerprint == entry.stamp && vouched(entry, &base.receipts) {
                         carried_files_count += 1;
-                        slots[idx] = Some(Slot::Node(Node::of(node.record.clone(), &origin)));
+                        slots[idx] = Some(Slot::Node(node.carried(&origin)));
                         continue;
                     }
                 } else {
@@ -194,7 +304,7 @@ impl Graph {
             }
             let parsed_slots = parse_entries(root, entries, &to_parse, &origin, cancel)?;
             check_cancelled(cancel)?;
-            parsed_count = to_parse.len();
+            let parsed_count = to_parse.len();
             for (idx, slot) in parsed_slots {
                 slots[idx] = Some(slot);
             }
@@ -204,11 +314,7 @@ impl Graph {
                         if let Some(prev) = base.node(node.rel.as_str()) {
                             if !Arc::ptr_eq(&node.record, &prev.record) {
                                 upserted_rels.push(node.rel.clone());
-                                if node.lang != prev.lang
-                                    || node.package_name != prev.package_name
-                                    || node.namespace_name != prev.namespace_name
-                                    || node.top_level_types != prev.top_level_types
-                                {
+                                if resolves_differently(&prev.record, &node.record) {
                                     meta_changed = true;
                                 }
                                 if node.raw_imports != prev.raw_imports {
@@ -238,140 +344,133 @@ impl Graph {
                 t.omitted += unverified.len();
             });
         } else {
-            let streamed = match cache {
-                Some(cache) => {
-                    let started = std::time::Instant::now();
-                    let stamps: HashMap<&str, (u64, u64)> = entries.iter().filter_map(|e| e.stamp.map(|st| (e.rel.as_str(), st))).collect();
-                    let snap = cache.stream_snapshot(
-                        root,
-                        Some(&|rel: &str, size: u64, mtime_ns: u64, has_digest: bool| {
-                            has_digest && stamps.get(rel).is_some_and(|&(es, em)| es == size && em == mtime_ns)
-                        }),
-                    );
-                    super::super::cache::note(|t| t.cache_load_ms += super::super::cache::elapsed_ms(started));
-                    snap
-                }
-                None => None,
-            };
-
             let started = std::time::Instant::now();
+            let mut first = FirstFiles::new(entries.len());
+            let mut streamed = None;
+            if let Some(cache) = cache {
+                let wanted: HashSet<&str> = entries.iter().map(|e| e.rel.as_str()).collect();
+                let loading = std::time::Instant::now();
+                streamed = cache.stream_snapshot(root, Some(&|rel: &str, _: u64, _: u64, has_digest: bool| has_digest && wanted.contains(rel)));
+                super::super::cache::note(|t| t.cache_load_ms += super::super::cache::elapsed_ms(loading));
+            }
+            let mut missing: Vec<usize> = (0..entries.len()).collect();
             if let Some(mut snap) = streamed {
-                whole_set_cached = snap.total_files > 0;
-                previous_total = snap.total_files;
-                persisted_inputs = snap.persisted_inputs.take();
-
-                let mut fast_disk: Vec<(usize, String, DecodedRecord)> = Vec::with_capacity(snap.records.len());
-                let mut verify_disk: Vec<(usize, String, DecodedRecord)> = Vec::new();
-                let mut to_parse: Vec<usize> = Vec::new();
-
+                missing.clear();
+                // As the cache has them: by their stamp, by their digest, and the ones to parse all the same.
+                let mut fast: Vec<(usize, DecodedRecord)> = Vec::with_capacity(snap.records.len());
+                let mut verify: Vec<(usize, DecodedRecord)> = Vec::new();
+                let mut rewritten: Vec<(usize, DecodedRecord)> = Vec::new();
                 for (idx, entry) in entries.iter().enumerate() {
-                    let hit = if vouched(entry, &snap.receipts) {
-                        snap.records.remove_entry(&entry.rel).filter(|(_, rec)| Some((rec.size, rec.mtime_ns)) == entry.stamp && rec.has_digest)
-                    } else {
-                        None
+                    let Some(rec) = snap.records.remove(&entry.rel) else {
+                        missing.push(idx);
+                        continue;
                     };
-                    match hit {
-                        Some((rel, rec)) if snap.foreign && !settled_stamp(rec.read_at_ms, rec.mtime_ns) => verify_disk.push((idx, rel, rec)),
-                        Some((rel, rec)) => fast_disk.push((idx, rel, rec)),
-                        None => to_parse.push(idx),
+                    let same_stamp = Some((rec.size, rec.mtime_ns)) == entry.stamp;
+                    if !vouched(entry, &snap.receipts) || entry.stamp.is_none_or(|(size, _)| size != rec.size) {
+                        rewritten.push((idx, rec));
+                    } else if same_stamp && (!snap.foreign || settled_stamp(rec.read_at_ms, rec.mtime_ns)) {
+                        fast.push((idx, rec));
+                    } else {
+                        first.touched[idx] = !same_stamp;
+                        verify.push((idx, rec));
                     }
                 }
-                snap.records.clear();
-                snap.records.shrink_to_fit();
+                snap.records = HashMap::new();
 
-                let keep_disk_edges = whole_set_cached && to_parse.is_empty() && previous_total == entries.len() && persisted_inputs.is_some();
-
-                let ref_counts = base_word_refs(&fast_disk, snap.base_words.len());
+                let ref_counts = base_word_refs(&fast, snap.base_words.len());
                 let (remap, is_identity) = origin.words_write().bulk_acquire(&snap.base_words, &ref_counts);
                 drop(ref_counts);
-
-                let mut slots: Vec<Option<(Slot, Option<DecodedEdges>)>> = (0..entries.len()).map(|_| None).collect();
-                for (idx, rel, rec) in fast_disk {
-                    let (node, edges) = node_from_snapshot(rel, rec, &entries[idx], &remap, is_identity, &origin);
-                    slots[idx] = Some((Slot::Node(node), keep_disk_edges.then_some(edges)));
-                    from_disk_count += 1;
+                first.reused += fast.len();
+                for (idx, rec) in fast {
+                    let (node, edges) = node_from_snapshot(rec, &entries[idx], &remap, is_identity, &origin);
+                    first.slots[idx] = Some((Slot::Node(node), Some(edges)));
                 }
                 drop(remap);
+                first.verify(root, entries, verify, &snap.base_words, &origin, cancel)?;
 
-                let base_words = &snap.base_words;
-                let (v_reused, v_parsed, v_checked) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
-                let verify_one = |(idx, rel, rec): (usize, String, DecodedRecord)| -> Result<(usize, Slot, Option<DecodedEdges>), String> {
-                    check_cancelled(cancel)?;
-                    let entry = &entries[idx];
-                    v_checked.fetch_add(1, Ordering::Relaxed);
-                    match verified_from_decoded(root, entry, rel, rec, base_words, &origin)? {
-                        Some((record, resolved_imports, true)) => {
-                            v_reused.fetch_add(1, Ordering::Relaxed);
-                            Ok((idx, Slot::Node(Node::of(Arc::new(record), &origin)), if keep_disk_edges { resolved_imports } else { None }))
-                        }
-                        Some((record, _, false)) => {
-                            v_parsed.fetch_add(1, Ordering::Relaxed);
-                            Ok((idx, Slot::Node(Node::of(Arc::new(record), &origin)), None))
-                        }
-                        None => Ok((idx, Slot::Unverified(entry.rel.clone()), None)),
-                    }
-                };
-                let verified_slots: Vec<(usize, Slot, Option<DecodedEdges>)> = if verify_disk.len() > 32 {
-                    verify_disk.into_par_iter().map(verify_one).collect::<Result<Vec<_>, _>>()?
-                } else {
-                    verify_disk.into_iter().map(verify_one).collect::<Result<Vec<_>, _>>()?
-                };
-                check_cancelled(cancel)?;
-                for (idx, slot, edges) in verified_slots {
-                    slots[idx] = Some((slot, edges));
+                let indices: Vec<usize> = rewritten.iter().map(|(idx, _)| *idx).collect();
+                let mut parsed: HashMap<usize, Slot> = parse_entries(root, entries, &indices, &origin, cancel)?.into_iter().collect();
+                first.parsed += indices.len();
+                for (idx, rec) in rewritten {
+                    let Some(slot) = parsed.remove(&idx) else { continue };
+                    let edges = matches!(&slot, Slot::Node(node) if links_alike(&rec, &node.record)).then_some(rec.resolved_imports);
+                    first.touched[idx] = true;
+                    first.slots[idx] = Some((slot, edges));
                 }
-                from_disk_count += v_reused.load(Ordering::Relaxed);
-                parsed_count += v_parsed.load(Ordering::Relaxed);
-                verified_count += v_checked.load(Ordering::Relaxed);
-
-                let toc_rels = if keep_disk_edges { std::mem::take(&mut snap.toc_rels) } else { Vec::new() };
-                drop(snap);
-
-                let parsed_slots = parse_entries(root, entries, &to_parse, &origin, cancel)?;
-                check_cancelled(cancel)?;
-                parsed_count += to_parse.len();
-                for (idx, slot) in parsed_slots {
-                    slots[idx] = Some((slot, None));
-                }
-
-                let mut decoded_edges = if keep_disk_edges { Vec::with_capacity(entries.len()) } else { Vec::new() };
-                for (slot, edges) in slots.into_iter().flatten() {
-                    match slot {
-                        Slot::Node(node) => {
-                            if keep_disk_edges {
-                                decoded_edges.push(edges);
-                            }
-                            nodes.push(node);
-                        }
-                        Slot::Unverified(rel) => unverified.push(rel),
-                    }
-                }
-                if keep_disk_edges && unverified.is_empty() {
-                    disk_edges = Some((toc_rels, decoded_edges));
-                }
-            } else {
-                (nodes, unverified) = parse_all(root, entries, &origin, cancel)?;
-                parsed_count = entries.len();
+                stored = Some(StoredLinks {
+                    toc_rels: snap.toc_rels,
+                    live_rels: snap.live_rels,
+                    edges: Vec::with_capacity(entries.len()),
+                    inputs: snap.persisted_inputs,
+                    at: snap.at,
+                });
+            }
+            if let Some(cache) = cache {
+                missing = first.adopt(root, entries, missing, cache, &origin, cancel)?;
+            }
+            check_cancelled(cancel)?;
+            first.parsed += missing.len();
+            for (idx, slot) in parse_entries(root, entries, &missing, &origin, cancel)? {
+                first.touched[idx] = true;
+                first.slots[idx] = Some((slot, None));
             }
 
+            for ((slot, edges), touched) in first.slots.into_iter().zip(first.touched).filter_map(|(slot, touched)| Some((slot?, touched))) {
+                match slot {
+                    Slot::Node(node) => {
+                        if touched {
+                            upserted_rels.push(node.rel.clone());
+                        }
+                        if let Some(stored) = &mut stored {
+                            stored.edges.push(edges);
+                        }
+                        nodes.push(node);
+                    }
+                    Slot::Unverified(rel) => unverified.push(rel),
+                }
+            }
             super::super::cache::note(|t| {
                 t.parse_ms += super::super::cache::elapsed_ms(started);
-                t.reused += from_disk_count;
-                t.parsed += parsed_count;
+                t.reused += first.reused;
+                t.parsed += first.parsed;
                 t.omitted += unverified.len();
-                t.verified += verified_count;
+                t.verified += first.verified;
             });
         }
 
         check_cancelled(cancel)?;
         origin.words_write().settle();
-        let kept = nodes.len();
         let receipts = processed_hints(hints, &nodes, entries);
-        let unchanged = whole_set_cached && from_disk_count == kept && previous_total == kept && unverified.is_empty();
 
         let (index, hasher) = build_node_index(&nodes);
+        let position = |rel: &str| position_in(&nodes, &index, &hasher, rel);
         let mut carried_resolver = ResolverCache::default();
-        let mut links_valid = false;
+        // The files whose edges alone changed, when the links were made again over what `base` or the disk holds.
+        let mut relinked_rels: Option<Vec<String>> = None;
+        let mut from: Option<StoredCell> = base.map(|base| base.stored.clone());
+        let mut stored_edges: Option<EdgePostings> = None;
+        let mut stored_inputs: Option<Vec<ObservedInput>> = None;
+        // By node, whether the disk holds an edge of it to a file that is gone.
+        let mut lost: Vec<bool> = Vec::new();
+        if let Some(StoredLinks { toc_rels, live_rels, edges, inputs, at }) = stored {
+            from = at.map(|at| Arc::new(at.into()));
+            removed_rels = live_rels.into_iter().filter(|rel| position(rel).is_none()).collect();
+            added_or_removed |= !removed_rels.is_empty() || !unverified.is_empty();
+            let stands = !added_or_removed && edges.iter().all(Option::is_some);
+            let toc_to_node: Vec<u32> = toc_rels.iter().map(|rel| position(rel).unwrap_or(u32::MAX)).collect();
+            if inputs.is_some() {
+                lost = edges
+                    .iter()
+                    .map(|edges| match edges {
+                        Some(DecodedEdges::Base(ids)) => ids.iter().any(|&id| toc_to_node[id as usize] == u32::MAX),
+                        Some(DecodedEdges::Delta(rels)) => rels.iter().any(|rel| position(rel).is_none()),
+                        None => true,
+                    })
+                    .collect();
+                stored_edges = Some(EdgePostings::build_forward_from_decoded(nodes.len(), &edges, &toc_to_node, position));
+                stored_inputs = inputs.filter(|inputs| stands && inputs.iter().all(ObservedInput::is_current));
+            }
+        }
         let (forward, reverse, inputs): (Arc<EdgePostings>, Arc<EdgePostings>, Arc<Vec<ObservedInput>>) = if let Some(base) = base
             && !added_or_removed
             && !meta_changed
@@ -382,52 +481,55 @@ impl Graph {
         {
             let (fwd, rev, resolver) = base.relink_reparsed_edges(&nodes, &reparsed_indices, raw_imports_changed, cancel)?;
             carried_resolver = resolver;
-            links_valid = true;
             (fwd, rev, base.inputs.clone())
-        } else if unchanged
-            && let Some(disk_inputs) = persisted_inputs.take().filter(|inputs| inputs.iter().all(ObservedInput::is_current))
-            && let Some((toc_rels, decoded_edges)) = disk_edges.take()
+        } else if let Some(inputs) = stored_inputs
+            && let Some(edges) = stored_edges.take()
         {
-            // Cold disk hit with coherent persisted edges and verified manifest observations:
-            // build CSR edge tables directly from persisted TOC indices and skip full linking.
-            let toc_to_node: Vec<u32> = toc_rels.iter().map(|rel| position_in(&nodes, &index, &hasher, rel).unwrap_or(u32::MAX)).collect();
-            drop(toc_rels);
-            let forward =
-                Arc::new(EdgePostings::build_forward_from_decoded(nodes.len(), &decoded_edges, &toc_to_node, |rel| position_in(&nodes, &index, &hasher, rel)));
-            drop(decoded_edges);
-            drop(toc_to_node);
+            let forward = Arc::new(edges);
             let reverse = Arc::new(EdgePostings::build_reverse(&nodes, &forward));
-            links_valid = true;
-            (forward, reverse, Arc::new(disk_inputs))
+            (forward, reverse, Arc::new(inputs))
         } else {
-            drop(disk_edges);
-            drop(persisted_inputs);
             let started = std::time::Instant::now();
             let (rel_edges, linked_inputs) = link_stable(root, &nodes, cancel)?;
             super::super::cache::note(|t| t.link_ms += super::super::cache::elapsed_ms(started));
-            let forward = Arc::new(EdgePostings::build_forward_from_rels(nodes.len(), &rel_edges, |rel| position_in(&nodes, &index, &hasher, rel)));
+            let forward = Arc::new(EdgePostings::build_forward_from_rels(nodes.len(), &rel_edges, position));
             drop(rel_edges);
+            relinked_rels = Some(match (base, &stored_edges) {
+                (Some(base), _) => base.relinked_in(&nodes, position, &forward, &upserted_rels),
+                (None, stored) => {
+                    let upserted: HashSet<&str> = upserted_rels.iter().map(String::as_str).collect();
+                    let differs = |at: usize| lost.get(at) != Some(&false) || stored.as_ref().is_none_or(|was| was.slice(at) != forward.slice(at));
+                    (0..nodes.len()).filter(|&at| !upserted.contains(nodes[at].rel.as_str()) && differs(at)).map(|at| nodes[at].rel.clone()).collect()
+                }
+            });
             let reverse = Arc::new(EdgePostings::build_reverse(&nodes, &forward));
             (forward, reverse, Arc::new(linked_inputs))
         };
 
         check_cancelled(cancel)?;
+        let delta = from.map(|from| PersistDelta { from, upserted_rels, removed_rels, relinked_rels });
+        let unchanged = base.is_none() && delta.as_ref().is_some_and(PersistDelta::is_empty);
 
         let started = std::time::Instant::now();
         let mut graph = Self::assemble_with(nodes, index, hasher, forward, reverse, origin);
         graph.unverified = unverified;
         graph.unchanged = unchanged;
+        if unchanged && let Some(delta) = &delta {
+            graph.stored = delta.from.clone();
+        }
         graph.inputs_bytes = observed_inputs_heap_bytes(&inputs);
         graph.inputs = inputs;
         graph.dir_snapshot = Mutex::new(if graph.unverified.is_empty() { dir_snapshot } else { None });
         graph.resolver = Mutex::new(carried_resolver);
         graph.signature = inventory_signature(entries);
         graph.receipts = receipts;
+        if let Some(base) = base {
+            graph.views = Mutex::new(base.views().clone());
+        }
         if let Some(cache) = cache {
             graph.attach_lookups(key, base, cache);
         }
         super::super::cache::note(|t| t.assemble_ms += super::super::cache::elapsed_ms(started));
-        let delta = base.map(|_| PersistDelta { upserted_rels, removed_rels, links_valid });
         Ok((Arc::new(graph), delta))
     }
 
@@ -488,7 +590,7 @@ impl Graph {
         let parse_one = |(path, rel, lang): &(PathBuf, String, &'static str)| -> Result<Slot, String> {
             check_cancelled(cancel)?;
             match parse_record(root, path, lang, &origin)? {
-                Some(record) => Ok(Slot::Node(Node::of(Arc::new(record), &origin))),
+                Some(record) => Ok(Slot::Node(Node::of(rel.clone(), Arc::new(record), &origin))),
                 None => Ok(Slot::Unverified(rel.clone())),
             }
         };
@@ -532,7 +634,7 @@ impl Graph {
 
         for node in &self.nodes {
             if !target_set.contains(node.rel.as_str()) {
-                nodes.push(Node::of(node.record.clone(), &origin));
+                nodes.push(node.carried(&origin));
                 reused += 1;
                 continue;
             }
@@ -548,10 +650,7 @@ impl Graph {
             match parse_record(&self.origin.root, &path, node.lang, &origin)? {
                 Some(record) => {
                     if carry_imports {
-                        if record.package_name != node.package_name
-                            || record.namespace_name != node.namespace_name
-                            || record.top_level_types != node.top_level_types
-                        {
+                        if resolves_differently(&node.record, &record) {
                             meta_changed = true;
                         }
                         if record.raw_imports != node.raw_imports {
@@ -560,7 +659,7 @@ impl Graph {
                         }
                     }
                     upserted_rels.push(node.rel.clone());
-                    nodes.push(Node::of(Arc::new(record), &origin));
+                    nodes.push(Node::of(node.rel.clone(), Arc::new(record), &origin));
                 }
                 None => {
                     unverified.push(node.rel.clone());
@@ -600,19 +699,19 @@ impl Graph {
 
         let (index, hasher) = build_node_index(&nodes);
         let mut carried_resolver = ResolverCache::default();
-        let mut links_valid = false;
+        let mut relinked_rels = None;
         let (forward, reverse, inputs) = if meta_changed || force_relink || !self.resolver_inputs_current() {
             let linking = std::time::Instant::now();
             let (rel_edges, linked) = link_stable(&self.origin.root, &nodes, cancel)?;
             super::super::cache::note(|t| t.link_ms += super::super::cache::elapsed_ms(linking));
             let forward = Arc::new(EdgePostings::build_forward_from_rels(nodes.len(), &rel_edges, |rel| position_in(&nodes, &index, &hasher, rel)));
             drop(rel_edges);
+            relinked_rels = Some(self.relinked_in(&nodes, |rel| position_in(&nodes, &index, &hasher, rel), &forward, &upserted_rels));
             let reverse = Arc::new(EdgePostings::build_reverse(&nodes, &forward));
             (forward, reverse, Arc::new(linked))
         } else {
             let (fwd, rev, resolver) = self.relink_reparsed_edges(&nodes, &reparsed_indices, raw_imports_changed, cancel)?;
             carried_resolver = resolver;
-            links_valid = true;
             (fwd, rev, self.inputs.clone())
         };
 
@@ -632,7 +731,7 @@ impl Graph {
         let assembling = std::time::Instant::now();
         let keep_snapshot = removed_rels.is_empty() && unverified.is_empty();
         let mut graph = Self::assemble_with(nodes, index, hasher, forward, reverse, origin);
-        if links_valid && !self.omitted_import_sources.is_empty() {
+        if relinked_rels.is_none() && !self.omitted_import_sources.is_empty() {
             graph.omitted_import_sources =
                 self.omitted_import_sources.iter().copied().filter(|idx| reparsed_indices.binary_search(&(*idx as usize)).is_err()).collect();
         }
@@ -644,11 +743,102 @@ impl Graph {
         graph.resolver = Mutex::new(carried_resolver);
         graph.signature = signature;
         graph.receipts = receipts;
+        graph.views = Mutex::new(self.views().clone());
         if let Some(cache) = cache {
             graph.attach_lookups(key, Some(self), cache);
         }
         super::super::cache::note(|t| t.assemble_ms += super::super::cache::elapsed_ms(assembling));
-        Ok((Arc::new(graph), PersistDelta { upserted_rels, removed_rels, links_valid }))
+        Ok((Arc::new(graph), PersistDelta { from: self.stored.clone(), upserted_rels, removed_rels, relinked_rels }))
+    }
+
+    /// The files, not in `upserted`, whose imports resolve in `forward` (over `nodes`) to others than they did in this
+    /// generation; one that is gone counts, as the disk holds that edge still and a file of its name may come again.
+    fn relinked_in(&self, nodes: &[Node], position: impl Fn(&str) -> Option<u32>, forward: &EdgePostings, upserted: &[String]) -> Vec<String> {
+        let upserted: HashSet<&str> = upserted.iter().map(String::as_str).collect();
+        let to_new: Vec<u32> = self.nodes.iter().map(|node| position(&node.rel).unwrap_or(u32::MAX)).collect();
+        let was = |from: usize| self.forward.slice(from).iter().map(|&to| to_new[to as usize]);
+        (0..self.nodes.len())
+            .filter(|&from| to_new[from] != u32::MAX && !upserted.contains(self.nodes[from].rel.as_str()))
+            .filter(|&from| !was(from).eq(forward.slice(to_new[from] as usize).iter().copied()))
+            .map(|from| nodes[to_new[from] as usize].rel.clone())
+            .collect()
+    }
+
+    /// This graph's files under its folder `prefix`, as the graph of a call whose cwd is that folder, `root`: the same
+    /// records under the folder's own rels, linked over its files alone as an index of the folder is. Kept with this graph
+    /// and answered from while the folder's files stand; `relink`: a file its resolver looked at changed.
+    pub(in crate::code_graph) fn within(
+        &self,
+        root: &Path,
+        key: &str,
+        prefix: &str,
+        relink: bool,
+        cache: &GraphCache,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Arc<Graph>, String> {
+        check_cancelled(cancel)?;
+        let under = format!("{prefix}/");
+        let members: Vec<(&str, &Node)> = self.nodes.iter().filter_map(|node| Some((node.rel.strip_prefix(&under)?, node))).collect();
+        let unverified: Vec<String> = self.unverified.iter().filter_map(|rel| Some(rel.strip_prefix(&under)?.to_owned())).collect();
+        let previous = self.views().iter().find(|(at, _)| at == prefix).map(|(_, view)| view.clone());
+        // The view before, when it holds the same files and only what is in some of them may have changed.
+        let previous = previous.filter(|view| {
+            !view.source_stale()
+                && view.unverified.is_empty()
+                && unverified.is_empty()
+                && view.nodes.len() == members.len()
+                && view.nodes.iter().zip(&members).all(|(node, (rel, _))| node.rel == *rel)
+        });
+        let mut reparsed = Vec::new();
+        let (mut links_alike, mut raw_imports_changed) = (!relink, false);
+        if let Some(view) = &previous {
+            for (at, (was, (_, now))) in view.nodes.iter().zip(&members).enumerate() {
+                if Arc::ptr_eq(&was.record, &now.record) {
+                    continue;
+                }
+                links_alike &= !resolves_differently(&was.record, &now.record);
+                raw_imports_changed |= was.raw_imports != now.raw_imports;
+                reparsed.push(at);
+            }
+            if reparsed.is_empty() && !relink {
+                return Ok(view.clone());
+            }
+        }
+        let origin = self.origin.folder(root);
+        let nodes: Vec<Node> = members.iter().map(|(rel, node)| Node::of((*rel).to_owned(), node.record.clone(), &origin)).collect();
+        let (index, hasher) = build_node_index(&nodes);
+        let mut carried_resolver = ResolverCache::default();
+        let (forward, reverse, inputs) = match &previous {
+            Some(view) if links_alike && view.resolver_inputs_current() => {
+                let (forward, reverse, resolver) = view.relink_reparsed_edges(&nodes, &reparsed, raw_imports_changed, cancel)?;
+                carried_resolver = resolver;
+                (forward, reverse, view.inputs.clone())
+            }
+            _ => {
+                let linking = std::time::Instant::now();
+                let (rel_edges, linked) = link_stable(root, &nodes, cancel)?;
+                super::super::cache::note(|t| t.link_ms += super::super::cache::elapsed_ms(linking));
+                let forward = Arc::new(EdgePostings::build_forward_from_rels(nodes.len(), &rel_edges, |rel| position_in(&nodes, &index, &hasher, rel)));
+                let reverse = Arc::new(EdgePostings::build_reverse(&nodes, &forward));
+                (forward, reverse, Arc::new(linked))
+            }
+        };
+        check_cancelled(cancel)?;
+        let assembling = std::time::Instant::now();
+        let signature = signature_of(nodes.iter().map(|n| (n.rel.as_str(), n.fingerprint)));
+        let mut graph = Self::assemble_with(nodes, index, hasher, forward, reverse, origin);
+        graph.unverified = unverified;
+        graph.inputs_bytes = observed_inputs_heap_bytes(&inputs);
+        graph.inputs = inputs;
+        graph.resolver = Mutex::new(carried_resolver);
+        graph.signature = signature;
+        graph.attach_lookups(key, previous.as_deref(), cache);
+        super::super::cache::note(|t| t.assemble_ms += super::super::cache::elapsed_ms(assembling));
+        let view = Arc::new(graph);
+        let mut views = self.views();
+        views.retain(|(at, _)| at != prefix);
+        views.push((prefix.to_owned(), view.clone()));
+        Ok(view)
     }
 
     /// Re-parses only `rels` on a standalone (`build_files`) graph without linking or caching.
@@ -671,7 +861,7 @@ impl Graph {
                 continue;
             }
             old_to_new[old_idx] = nodes.len() as u32;
-            let carried = Node::of(node.record.clone(), &origin);
+            let carried = node.carried(&origin);
             let _ = carried.runtime.set(self.lookups.clone());
             nodes.push(carried);
         }
@@ -731,6 +921,7 @@ impl Graph {
             unverified: Vec::new(),
             receipts: Receipts::new(),
             unchanged: false,
+            stored: StoredCell::default(),
             lookups: Lookups::default(),
             signature: 0,
             inputs: Arc::default(),
@@ -738,6 +929,8 @@ impl Graph {
             dir_snapshot: Mutex::new(None),
             resolver: Mutex::default(),
             exposing: super::super::exports::ExposingCache::default(),
+            views: Mutex::default(),
+            considered: std::sync::atomic::AtomicU64::new(0),
             origin,
         }
     }

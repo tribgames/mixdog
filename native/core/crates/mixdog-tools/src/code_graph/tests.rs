@@ -64,7 +64,7 @@ fn a_build_reuses_cached_files_only_while_their_signature_matches() {
     cache.flush().unwrap();
     // Alter the cached copy in place: a build that answers with it has reused the entry.
     let payload =
-        fs::read_dir(cache_dir.path().join("cache")).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "cgidx")).unwrap();
+        fs::read_dir(cache_dir.path().join("cache/v12")).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "cgidx")).unwrap();
     let stored = fs::read(&payload).unwrap();
     assert!(!stored.windows(b"export const alpha_sym".len()).any(|w| w == b"export const alpha_sym"), "the payload holds no source text");
     super::store::patch_symbol_text_in_idx(&payload, "alpha_sym", "omega_sym");
@@ -967,7 +967,7 @@ fn measure_the_heap_of_this_repositorys_graph() {
     );
     cache.flush().unwrap();
     let payload: u64 =
-        fs::read_dir(_dir.path().join("cache")).unwrap().flatten().filter(|e| e.file_name() != "manifest.json").map(|e| e.metadata().unwrap().len()).sum();
+        fs::read_dir(_dir.path().join("cache/v12")).unwrap().flatten().filter(|e| e.file_name() != "manifest.json").map(|e| e.metadata().unwrap().len()).sum();
     println!(
         "files={} omitted={} source={:.1}MiB heap_now={:.1}MiB (tokens as per-node strings would be {:.1}MiB) payload={:.1}MiB built_in={built:?}",
         graph.nodes.len(),
@@ -1803,15 +1803,22 @@ fn legacy_v7_json_cache_triggers_automatic_rebuild_and_cleanup() {
     assert_eq!(parsed() - before_parse, 2, "legacy v6 JSON cache forces one automatic rebuild");
     assert_eq!(graph.nodes.len(), 2);
     cache.flush().unwrap();
+    assert!(legacy.exists(), "a core of an older version may still use its files");
+    let unused = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    fs::OpenOptions::new().write(true).open(cache_dir.join("manifest.json")).unwrap().set_modified(unused).unwrap();
+    fs::write(root.join("later.mjs"), "export const later = 1;\n").unwrap();
+    cache.graph(&root, &[]).unwrap();
+    cache.flush().unwrap();
 
-    assert!(!legacy.exists(), "legacy .json payload is swept after flush");
-    let has_cgidx = fs::read_dir(&cache_dir).unwrap().flatten().any(|e| e.path().extension().is_some_and(|ext| ext == "cgidx"));
+    let left: Vec<_> = fs::read_dir(&cache_dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["v12"], "the files no core uses any more are gone");
+    let has_cgidx = fs::read_dir(cache_dir.join("v12")).unwrap().flatten().any(|e| e.path().extension().is_some_and(|ext| ext == "cgidx"));
     assert!(has_cgidx, "automatic rebuild writes v8 .cgidx snapshot");
     // Reloading now reuses the new snapshot with 0 parses.
     let before_reload = parsed();
     let reloaded = super::GraphCache::new(cache_dir).graph(&root, &[]).unwrap();
     assert_eq!(parsed() - before_reload, 0);
-    assert_eq!(reloaded.nodes.len(), 2);
+    assert_eq!(reloaded.nodes.len(), 3);
 }
 
 #[test]

@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 
 use super::cache::{CANCELLED_ERR, GraphCache, Ledger, Receipts, check_cancelled, is_cancelled};
 use super::roots::{identity_key, path_key};
-use super::store::{DecodedCalls, DecodedEdges, DecodedRecord, DecodedTokens, PackedWords, PersistDelta};
+use super::store::{DecodedCalls, DecodedEdges, DecodedRecord, DecodedTokens, PackedWords, PersistDelta, StoredAt, StoredCell};
 use super::symbols::{CompactCall, CompactCalls, Sym, Symbols, TokenCounts, pack_raw_calls};
 
 mod decoded;
@@ -36,7 +36,7 @@ mod parse;
 mod source;
 mod words;
 
-pub(super) use dir_snapshot::{DirSnapshot, FastVerify};
+pub(super) use dir_snapshot::{DirSnapshot, FastVerify, is_ignore_file};
 pub(super) use index::SymbolGroup;
 use index::{EdgePostings, SymbolIndex, WordPostings};
 pub(super) use measure::{Lookups, Runtime};
@@ -77,7 +77,6 @@ pub(super) fn digest_from_hex(hex: &str) -> Option<[u8; 32]> {
 /// What the parse of one file yields. A record is immutable and shared (`Arc`) by every generation of the graph that
 /// holds the file unchanged: a refresh carries it over without copying it.
 pub(super) struct Record {
-    pub rel: String,
     pub lang: &'static str,
     pub scan_lang: Option<ScanLang>,
     /// Why the file is in the graph unindexed (`parseError`): empty for an indexed file. The
@@ -137,7 +136,6 @@ impl Drop for Record {
 impl Record {
     fn weigh(mut self) -> Self {
         let strings = |items: &Vec<String>| items.capacity() as u64 * 24 + items.iter().map(|s| s.capacity() as u64).sum::<u64>();
-        self.rel.shrink_to_fit();
         self.parse_error.shrink_to_fit();
         self.package_name.shrink_to_fit();
         self.namespace_name.shrink_to_fit();
@@ -146,7 +144,6 @@ impl Record {
         self.top_level_types.shrink_to_fit();
         let symbols = self.symbols.heap_bytes();
         self.weight = (std::mem::size_of::<Record>()
-            + self.rel.capacity()
             + self.parse_error.capacity()
             + self.package_name.capacity()
             + self.namespace_name.capacity()
@@ -165,6 +162,8 @@ impl Record {
 /// read that finds the file changed marks this generation and no other). Forward and reverse import
 /// edges live in compact CSR tables on [`Graph`].
 pub(super) struct Node {
+    /// Relative to the graph's root: of its own, as a folder's graph shares the records of its project's.
+    pub rel: String,
     record: Arc<Record>,
     /// Where this file's source is read from when a query needs it: nodes keep no text.
     origin: Arc<Origin>,
@@ -217,9 +216,18 @@ impl Origin {
     /// The origin of the next generation: the same root and words, a stale mark of its own (a read that found a file
     /// changed under an older generation must not condemn this one).
     fn successor(&self) -> Arc<Self> {
+        self.rooted(self.root.clone(), self.canonical_root.clone())
+    }
+
+    /// The origin of the graph of `root`, a folder of this one, over the same words.
+    fn folder(&self, root: &Path) -> Arc<Self> {
+        self.rooted(root.to_path_buf(), mixdog_workspace::pathguard::canonical(root).unwrap_or_else(|_| root.to_path_buf()))
+    }
+
+    fn rooted(&self, root: PathBuf, canonical_root: PathBuf) -> Arc<Self> {
         Arc::new(Self {
-            root: self.root.clone(),
-            canonical_root: self.canonical_root.clone(),
+            root,
+            canonical_root,
             stale: AtomicBool::new(false),
             stale_files: Mutex::default(),
             words: self.words.clone(),
@@ -410,6 +418,7 @@ pub(super) struct Graph {
     pub receipts: Receipts,
     /// Every file came from the disk cache's copy and none went away: the cache already holds this graph.
     pub unchanged: bool,
+    pub(super) stored: StoredCell,
     lookups: Lookups,
     /// [`signature_of`] the indexed files when it was built (whole-tree builds only).
     pub signature: u64,
@@ -423,6 +432,11 @@ pub(super) struct Graph {
     /// and incremental relinking; accounted in heap bytes and clearable under budget pressure.
     resolver: Mutex<ResolverCache>,
     pub(super) exposing: super::exports::ExposingCache,
+    /// Its folders answered for as a cwd of their own ([`Graph::within`]), by their path in it. A generation starts with
+    /// its predecessor's, which stand while the files of the folder do.
+    views: Mutex<Vec<(String, Arc<Graph>)>>,
+    /// [`note_considered`](Self::note_considered).
+    considered: std::sync::atomic::AtomicU64,
     origin: Arc<Origin>,
 }
 
@@ -491,8 +505,13 @@ impl Node {
     }
 
     /// A node of this generation over a record.
-    fn of(record: Arc<Record>, origin: &Arc<Origin>) -> Node {
-        Node { record, origin: origin.clone(), runtime: OnceLock::new() }
+    fn of(rel: String, record: Arc<Record>, origin: &Arc<Origin>) -> Node {
+        Node { rel, record, origin: origin.clone(), runtime: OnceLock::new() }
+    }
+
+    /// This file in another generation, unchanged.
+    fn carried(&self, origin: &Arc<Origin>) -> Node {
+        Node::of(self.rel.clone(), self.record.clone(), origin)
     }
 
     pub fn has_token(&self, name: &str) -> bool {
@@ -680,12 +699,17 @@ impl Graph {
         cache.file_set_bytes + cache.graph_index_bytes
     }
 
-    /// Heap bytes of rebuildable auxiliary caches (`file_set`, `graph_index`, `exposing`).
-    pub(super) fn aux_heap_bytes(&self) -> u64 {
-        self.resolver_heap_bytes() + self.exposing.heap_bytes()
+    fn views(&self) -> std::sync::MutexGuard<'_, Vec<(String, Arc<Graph>)>> {
+        self.views.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Clears rebuildable auxiliary caches (`file_set`, `graph_index`, `exposing`) to reclaim
+    /// Heap bytes of rebuildable auxiliary caches (`file_set`, `graph_index`, `exposing`, the views).
+    pub(super) fn aux_heap_bytes(&self) -> u64 {
+        let views: u64 = self.views().iter().map(|(_, view)| view.own_heap_bytes() + view.aux_heap_bytes()).sum();
+        self.resolver_heap_bytes() + self.exposing.heap_bytes() + views
+    }
+
+    /// Clears rebuildable auxiliary caches (`file_set`, `graph_index`, `exposing`, the views) to reclaim
     /// retained memory under budget pressure without evicting the core graph.
     pub(super) fn clear_aux_caches(&self) {
         {
@@ -696,6 +720,18 @@ impl Graph {
             cache.graph_index_bytes = 0;
         }
         self.exposing.clear();
+        self.views().clear();
+    }
+
+    /// Every hint up to ledger revision `rev` was looked at: the ones naming a file of this graph are in its records, the
+    /// others changed nothing it holds.
+    pub(super) fn note_considered(&self, rev: u64) {
+        self.considered.fetch_max(rev, Ordering::SeqCst);
+    }
+
+    /// Whether the hint of `revision` for `identity` needs nothing more of this graph.
+    pub(super) fn has_processed(&self, identity: &str, revision: u64) -> bool {
+        revision <= self.considered.load(Ordering::SeqCst) || self.receipts.get(identity) == Some(&revision)
     }
 
     /// Candidate files of a name: the ones whose tokens contain it (O(matches) via CSR `TokenIndex`).
@@ -835,9 +871,13 @@ impl Graph {
     /// Heap bytes of the graph's core parsed data, indexes, directory snapshot, and resolver
     /// observations (excluding rebuildable lazy resolver and re-export caches).
     pub(super) fn core_heap_bytes(&self) -> u64 {
+        self.own_heap_bytes() + self.nodes.iter().map(|n| n.record.weight).sum::<u64>() + self.origin.words_read().heap_bytes()
+    }
+
+    /// [`core_heap_bytes`](Self::core_heap_bytes) without the records and the words, which a view shares with its project's graph.
+    fn own_heap_bytes(&self) -> u64 {
         (self.nodes.capacity() * std::mem::size_of::<Node>()) as u64
-            + self.nodes.iter().map(|n| n.record.weight).sum::<u64>()
-            + self.origin.words_read().heap_bytes()
+            + self.nodes.iter().map(|n| n.rel.capacity() as u64).sum::<u64>()
             + self.index.allocation_size() as u64
             + self.forward.heap_bytes()
             + std::mem::size_of_val(&*self.omitted_import_sources) as u64

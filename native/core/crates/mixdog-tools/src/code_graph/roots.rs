@@ -315,6 +315,62 @@ fn nearest_repository(path: &Path) -> Option<&Path> {
     path.ancestors().take_while(|dir| walkable(dir)).find(|dir| dir.join(".git").exists())
 }
 
+/// Where a folder lies in a Git checkout.
+pub(super) struct Checkout {
+    /// The repository's own folder, the same for all its worktrees.
+    pub repository: String,
+    /// The folder's path in the checkout, empty for its top.
+    pub position: String,
+}
+
+impl Checkout {
+    /// Whether the files of `other` are among those of this folder, in this checkout or another of the repository.
+    pub(super) fn holds(&self, other: &Checkout) -> bool {
+        self.repository == other.repository
+            && (self.position.is_empty() || other.position.strip_prefix(&self.position).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+    }
+}
+
+/// `folder`'s path in `root` with forward slashes, both resolved; empty when they are the same.
+fn position_in(root: &Path, folder: &Path) -> Option<String> {
+    let (root, folder) = (std::fs::canonicalize(root).ok()?, std::fs::canonicalize(folder).ok()?);
+    Some(folder.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/"))
+}
+
+pub(super) fn checkout_of(folder: &Path) -> Option<Checkout> {
+    let top = nearest_repository(folder)?;
+    let dot_git = top.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        // A linked worktree's or a submodule's: `.git` names its folder, and that one the folder worktrees share.
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let own = top.join(text.lines().find_map(|line| line.strip_prefix("gitdir:"))?.trim());
+        match std::fs::read_to_string(own.join("commondir")) {
+            Ok(common) => own.join(common.trim()),
+            Err(_) => own,
+        }
+    };
+    Some(Checkout { repository: canonical_key(&git_dir), position: position_in(top, folder)? })
+}
+
+/// `folder`'s path in `project`, a root above it, when an index of the project holds the folder's files as one of the folder
+/// would: both lie in one checkout, or in none and the project alone is marked as one, and its walk enters the folder. A
+/// checkout nested in the project (a submodule, a worktree) is a project of its own: Git's own excludes there are not the
+/// project's.
+pub(super) fn covered_folder(project: &Path, folder: &Path) -> Option<String> {
+    let together = match (nearest_repository(project), nearest_repository(folder)) {
+        (Some(ours), Some(theirs)) => canonical_key(ours) == canonical_key(theirs),
+        (None, None) => has_sentinel(project) && !has_sentinel(folder),
+        _ => false,
+    };
+    if forbidden_root(project) || !together {
+        return None;
+    }
+    let position = position_in(project, folder).filter(|position| !position.is_empty())?;
+    mixdog_graph::walk_enters(project, &project.join(&position)).then_some(position)
+}
+
 /// Whether every exact anchor belongs to the same Git checkout, or all to none: the files of separate repositories are
 /// never indexed as one tree, whatever folder above them holds them all.
 fn one_repository(files: &[String], base: &Path) -> bool {

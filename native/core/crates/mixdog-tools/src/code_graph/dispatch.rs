@@ -12,7 +12,7 @@ use super::cache::{GraphCache, Lease, check_cancelled, is_cancelled};
 use super::federation::{TrustSnapshot, drop_cwd_anchors, plan_federation, run_federation};
 use super::graph::Graph;
 use super::modes::{self, Ctx};
-use super::output::{Sections, Warnings};
+use super::output::{Listing, Sections, Warnings};
 use super::roots::{
     FileAnchor, abs_from, find_dir_project_root, path_within_root, resolve_aggregate_anchor_root, resolve_directory_root, resolve_file_anchor_root,
 };
@@ -55,12 +55,14 @@ pub(super) struct Answer {
     pub error: bool,
     /// The files the graphs behind the answer held unindexed (`options._parseWarnings`).
     pub warnings: Warnings,
+    /// The list the answer is a page of, when it is one.
+    pub listing: Option<Listing>,
 }
 
 impl Answer {
     /// An anchor's refusal: an error body that recorded no dependency.
     fn refused(text: String) -> Self {
-        Answer { text, sources: Vec::new(), dependency_roots: None, complete: true, error: true, warnings: Warnings::default() }
+        Answer { text, sources: Vec::new(), dependency_roots: None, complete: true, error: true, warnings: Warnings::default(), listing: None }
     }
 }
 
@@ -158,7 +160,7 @@ fn load_project_graph(
         if !graph.verify_nodes(&anchor_rels) {
             let stale = graph.stale_files();
             reparsed.extend(stale.iter().cloned());
-            graph = cache.reparse_files(root, excluded, &graph.graph, &stale, false, cancel)?;
+            graph = cache.reparse_files(root, excluded, &graph, &stale, false, cancel)?;
         }
     }
     Ok(graph)
@@ -312,11 +314,11 @@ pub(super) fn run_scoped(args: &Args, default_cwd: &Path, env: &Env<'_>, exclude
                 graph = if file_only {
                     Lease::alone(graph.reparse_subset_standalone(&to_reparse, env.cancel)?)
                 } else {
-                    env.cache.reparse_files(&root, excluded, &graph.graph, &to_reparse, do_relink, env.cancel)?
+                    env.cache.reparse_files(&root, excluded, &graph, &to_reparse, do_relink, env.cancel)?
                 };
             }
             if !dropped.is_empty() {
-                graph = Lease::alone(graph.without_unverified(&dropped));
+                graph = graph.with(graph.without_unverified(&dropped));
             }
             continue;
         }
@@ -340,7 +342,7 @@ pub(super) fn run_scoped(args: &Args, default_cwd: &Path, env: &Env<'_>, exclude
     // Node marks the call incomplete once a graph holds an unindexed file (`collectGraphParseWarnings`).
     let complete = section.complete && warnings.is_empty();
     let error = is_error_body(&section.text);
-    Ok(Answer { text: section.text, sources: section.sources, dependency_roots: Some(dependency_roots), complete, error, warnings })
+    Ok(Answer { text: section.text, sources: section.sources, dependency_roots: Some(dependency_roots), complete, error, warnings, listing: section.listing })
 }
 
 /// One answer text and whether it is whole: a fanned-out call is whole only when every section is.
@@ -348,11 +350,12 @@ pub(super) struct Section {
     text: String,
     sources: Vec<SourceSpan>,
     complete: bool,
+    listing: Option<Listing>,
 }
 
 impl Section {
     fn whole(text: String) -> Self {
-        Self { text, sources: Vec::new(), complete: true }
+        Self { text, sources: Vec::new(), complete: true, listing: None }
     }
 }
 
@@ -448,7 +451,7 @@ fn fanout(items: &[String], cancel: Option<&AtomicBool>, kind: &str, run: impl F
         };
         joined.push(&format!("# {title}\n"), body, part.sources);
     }
-    Ok(Section { text: joined.text, sources: joined.sources, complete })
+    Ok(Section { text: joined.text, sources: joined.sources, complete, listing: None })
 }
 
 fn answer(
@@ -484,18 +487,18 @@ fn answer(
         scope_prefix,
         needs_full_graph,
     };
-    let mut sources = Vec::new();
+    let (mut sources, mut listing) = (Vec::new(), None);
     let text = match mode {
         "overview" => Ok(modes::overview(&ctx)),
         "imports" => Ok(modes::imports(&ctx)),
-        "importers" => modes::importers(&ctx),
-        "impact" => Ok(modes::impact(&ctx)),
+        "importers" => modes::importers(&ctx, &mut listing),
+        "impact" => Ok(modes::impact(&ctx, &mut listing)),
         "outline" => Ok(modes::outline(&ctx)),
         "definition" => modes::definition(&ctx, &mut sources),
         "name_search" => modes::name_search(&ctx),
         "references" => modes::references(&ctx, &mut sources),
-        "callers" => modes::callers(&ctx),
+        "callers" => modes::callers(&ctx, &mut listing),
         _ => modes::callees(&ctx),
     }?;
-    Ok(Section { text, sources, complete: true })
+    Ok(Section { text, sources, complete: true, listing })
 }

@@ -174,6 +174,7 @@ pub(super) struct Plan {
     raw_mode: String,
     pub(super) roots: Vec<PathBuf>,
     pub(super) files: Vec<String>,
+    left_out: Vec<PathBuf>,
 }
 
 /// Whether, and over which roots, this call federates (`planFederation`).
@@ -203,6 +204,16 @@ pub(super) fn plan_federation(args: &Args, base: &Path, base_project_root: Optio
     }
     let sentinel_free =
         base_project_root.is_none() && !filesystem_root_cwd && !parent_dot && !has_file_arg && !has_aggregate && federated_mode && !federation_roots.is_empty();
+    // The folder's projects none of those roots holds. A filesystem root's are not looked for: it answers for the
+    // registered set alone.
+    let left_out = if parent_dot || sentinel_free {
+        child_project_roots(base, usize::MAX)
+            .into_iter()
+            .filter(|child| not_self(child) && !federation_roots.iter().any(|root| path_within(root, child)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     Plan {
         active: filesystem_root_cwd || parent_dot || sentinel_free,
         exact_dot,
@@ -211,6 +222,7 @@ pub(super) fn plan_federation(args: &Args, base: &Path, base_project_root: Optio
         // directory on a whole drive is a different cost class than one folder's children.
         roots: if filesystem_root_cwd { trusted } else { federation_roots },
         files: if exact_dot { Vec::new() } else { files },
+        left_out,
     }
 }
 
@@ -237,7 +249,7 @@ fn run_child(args: &Args, root: &Path, excluded: &[PathBuf], env: &Env<'_>) -> C
                 };
             }
             // A section is its own `executeCodeGraphTool` call: its own warning and budget.
-            let (text, uncapped) = wrap_with_status(answer.text, &answer.warnings, args, max_bytes(), &mut answer.sources);
+            let (text, uncapped) = wrap_with_status(answer.text, &answer.warnings, args, max_bytes(), &mut answer.sources, answer.listing);
             Child { complete: answer.complete && !answer.error && uncapped, roots: answer.dependency_roots.unwrap_or_default(), text, sources: answer.sources }
         }
         Err(message) => Child { text: format!("Error: {message}"), sources: Vec::new(), roots: Vec::new(), complete: false },
@@ -253,7 +265,7 @@ fn merge(sections: Vec<(String, Child)>, base_roots: Vec<PathBuf>) -> Answer {
         roots.extend(child.roots);
         joined.push(&header, &child.text, child.sources);
     }
-    Answer { text: joined.text, sources: joined.sources, dependency_roots: Some(roots), complete, error: false, warnings: Warnings::default() }
+    Answer { text: joined.text, sources: joined.sources, dependency_roots: Some(roots), complete, error: false, warnings: Warnings::default(), listing: None }
 }
 
 /// The federated answer, or `None` when the plan cannot route the call and the single-project
@@ -269,7 +281,7 @@ pub(super) fn run_federation(plan: &Plan, args: &Args, base: &Path, env: &Env<'_
 }
 
 fn refusal(text: String, base_roots: Vec<PathBuf>) -> Answer {
-    Answer { text, sources: Vec::new(), dependency_roots: Some(base_roots), complete: true, error: true, warnings: Warnings::default() }
+    Answer { text, sources: Vec::new(), dependency_roots: Some(base_roots), complete: true, error: true, warnings: Warnings::default(), listing: None }
 }
 
 fn federate_file_anchors(plan: &Plan, args: &Args, base: &Path, env: &Env<'_>, base_roots: Vec<PathBuf>) -> Answer {
@@ -328,7 +340,28 @@ fn federate_roots(plan: &Plan, args: &Args, env: &Env<'_>, base_roots: Vec<PathB
             (format!("# project {}\n", project_label(root)), child)
         })
         .collect();
-    merge(sections, base_roots)
+    let mut answer = merge(sections, base_roots);
+    if let Some(note) = left_out_note(plan) {
+        answer.warnings.note_left_out(note);
+        answer.complete = false;
+    }
+    answer
+}
+
+/// What the answer says of the folder's projects it does not cover.
+fn left_out_note(plan: &Plan) -> Option<String> {
+    const NAMED: usize = 20;
+    let first = plan.left_out.first()?;
+    let names: Vec<String> = plan.left_out.iter().take(NAMED).map(|root| root.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+    let more = plan.left_out.len() - names.len();
+    Some(format!(
+        "answered from {} project(s); {} more in this folder left out: {}{}. Ask for one with cwd, e.g. cwd:{}",
+        plan.roots.len(),
+        plan.left_out.len(),
+        names.join(", "),
+        if more > 0 { format!(", +{more} more") } else { String::new() },
+        serde_json::Value::from(first.to_string_lossy())
+    ))
 }
 
 #[cfg(test)]

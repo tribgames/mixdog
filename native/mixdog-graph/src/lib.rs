@@ -18,13 +18,30 @@ pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 use std::path::{Path, PathBuf};
 
+/// The one walker configuration every mode shares: standard ignore filters on, hidden files kept. A `.gitignore`
+/// counts without a repository too. Inside one the walk keeps requiring it, because only then does `ignore` stop at
+/// the checkout's top: rules above it (a home folder's `*`) are not the checkout's.
+pub fn source_walk(root: &Path) -> ignore::WalkBuilder {
+    let absolute = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    let in_repository = absolute.ancestors().any(|dir| dir.join(".git").exists() || dir.join(".jj").exists());
+    let mut walk = ignore::WalkBuilder::new(root);
+    walk.standard_filters(true).hidden(false).require_git(in_repository);
+    walk
+}
+
+/// Whether [`source_walk`] of `root` enters `dir`, a folder below it: only the folders on the way are listed.
+pub fn walk_enters(root: &Path, dir: &Path) -> bool {
+    let target = dir.to_path_buf();
+    let mut walk = source_walk(root);
+    walk.filter_entry(move |entry| target.starts_with(entry.path()));
+    walk.build().flatten().any(|entry| entry.path() == dir && entry.file_type().is_some_and(|kind| kind.is_dir()))
+}
+
 /// Every file under `root` that `classify` assigns a language, in walk order,
-/// with no stat yet. The extraction walk and the structural scan share this
-/// one walker configuration (standard ignore filters on, hidden files kept),
-/// so both modes see the same file set; a walk error is fatal to either.
+/// with no stat yet, by [`source_walk`]; a walk error is fatal.
 pub fn walk_classified_files<T>(root: &Path, classify: impl Fn(&Path) -> Option<T>) -> Result<Vec<(PathBuf, T)>, String> {
     let mut candidates = Vec::new();
-    for entry in ignore::WalkBuilder::new(root).standard_filters(true).hidden(false).build() {
+    for entry in source_walk(root).build() {
         let dir_entry = entry.map_err(|err| format!("walk failed under {}: {err}", root.display()))?;
         if !dir_entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
             continue;
@@ -81,7 +98,7 @@ pub fn walk_classified_files_and_dirs<T: Send>(
     let out_files: Mutex<Vec<(PathBuf, T, std::fs::Metadata)>> = Mutex::new(Vec::new());
     let out_dirs: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     let first_err: Mutex<Option<String>> = Mutex::new(None);
-    ignore::WalkBuilder::new(root).standard_filters(true).hidden(false).build_parallel().run(|| {
+    source_walk(root).build_parallel().run(|| {
         let mut flush = Flush { local_files: Vec::new(), local_dirs: Vec::new(), out_files: &out_files, out_dirs: &out_dirs };
         let first_err = &first_err;
         let classify = &classify;

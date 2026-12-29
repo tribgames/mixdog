@@ -13,6 +13,7 @@ use super::exports::exposing_files;
 use super::graph::{Graph, Node, Source};
 use super::hits::{Hit, callee_declaration, find_declaration_hits, find_hits, find_hits_in_file, leaf_of, occurrences_in};
 use super::outline::{ancestors, display_path, impl_members, matching_path, owner_type, parent_index};
+use super::output::Listing;
 use super::symbols::{CompactCall, ENCLOSING_NONE, ENCLOSING_OVERFLOW};
 use super::util::{head_chars, identifier_occurrences, name_cmp};
 
@@ -919,7 +920,15 @@ fn source_line<'m, 'k>(graph: &Graph, sources: &'m mut HashMap<&'k str, std::syn
     src.lines().get(line.saturating_sub(1) as usize).map_or("", |s| s.trim())
 }
 
-pub(super) fn format_callers(graph: &Graph, symbol: &str, language: Option<&str>, scope: Scope<'_>, limit: usize) -> String {
+pub(super) fn format_callers(
+    graph: &Graph,
+    symbol: &str,
+    language: Option<&str>,
+    scope: Scope<'_>,
+    limit: usize,
+    page: usize,
+    listing: &mut Option<Listing>,
+) -> String {
     let targets = caller_target_rels(graph, symbol, language, scope);
     let entries = caller_entries(graph, symbol, &targets, language, scope.for_callers());
     if entries.is_empty() {
@@ -930,14 +939,22 @@ pub(super) fn format_callers(graph: &Graph, symbol: &str, language: Option<&str>
         "# caller-name matches (importer-restricted name matching; not binding-resolved)".to_string(),
         "# May include unrelated same-named identifiers; aliases, namespace members, and unrecognized re-export paths may be missed.".to_string(),
     ];
-    rows.extend(entries.iter().take(limit).map(|e| {
+    let total = entries.len();
+    let Some(shown) = Listing::page(page, limit, total, rows.len() + usize::from(page > 1)) else {
+        return format!("(callers page {page} is past the end; total {total} call sites, last page is {})", total.div_ceil(limit));
+    };
+    if page > 1 {
+        rows.push(shown.heading("callers", page));
+    }
+    rows.extend(entries[shown.start..shown.start + shown.rows].iter().map(|e| {
         let caller = if e.caller.is_empty() { String::new() } else { format!("\tcaller={}", e.caller) };
         let line_text = source_line(graph, &mut sources, &e.file, e.line);
         format!("{}:{}:{}\t{}{caller}\t{}", e.file, e.line, e.col, e.kind, head_chars(line_text, 80))
     }));
-    if entries.len() > limit {
-        rows.push(format!("... +{} more call sites", entries.len() - limit));
+    if shown.more() > 0 {
+        rows.push(format!("... +{} more of {total} call sites (pass page:{} to continue)", shown.more(), page + 1));
     }
+    *listing = Some(shown);
     rows.join("\n")
 }
 
