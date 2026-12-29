@@ -350,6 +350,87 @@ test('a glide that is over leaves nothing once the rows are let go of, or stand,
   }
 });
 
+test('what changes over the view in a reply taller than it moves no line in the view; a line under them does', async (t) => {
+  const page = await glidingAlone(t);
+  const drawn = await page.evaluate(async () => {
+    await window.stall();
+    const block = (px, tag = 'div') => `<${tag} style="display: block; margin: 0; height: ${px}px"></${tag}>`;
+    // What shows of it: many blocks with some that take no room, one list, one code block.
+    const shapes = {
+      blocks: [`<div class="markdown">${block(500) + block(1).repeat(3000) + (block(100) + block(0)).repeat(6)}</div>`],
+      list: [`${block(500)}<ul style="margin: 0; padding: 0">${block(100, 'li').repeat(8)}</ul>`, 'ul'],
+      code: [block(500) + block(800, 'pre')],
+    };
+    const reply = document.getElementById('reply').firstElementChild;
+    document.getElementById('band').firstElementChild.style.height = '26px';
+    reply.style.height = 'auto';
+    const view = reply.closest('[style*="overflow"]');
+    const pin = async () => {
+      view.scrollTop = view.scrollHeight;
+      window.glide.follow(true);
+      const moves = document.getAnimations().length;
+      await window.frame();
+      return moves;
+    };
+    let reads = 0;
+    const read = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function count() {
+      reads += 1;
+      return read.call(this);
+    };
+    const drawn = {};
+    for (const [shape, [html, grows]] of Object.entries(shapes)) {
+      reply.innerHTML = `<div class="message-body">${html}</div>`;
+      const body = reply.firstElementChild;
+      const first = body.querySelector('div:not(.markdown)');
+      await pin();
+      await window.stall();
+      await pin();
+      reads = 0;
+      first.style.height = '200px';
+      const over = await pin();
+      drawn[shape] = { over, few: reads < 60 };
+      (body.querySelector(grows ?? '.markdown') ?? body).insertAdjacentHTML('beforeend', block(26, grows ? 'li' : 'div'));
+      drawn[shape].under = (await pin()) > 0;
+    }
+    return drawn;
+  });
+  const still = { over: 0, few: true, under: true };
+  assert.deepEqual(drawn, { blocks: still, list: still, code: still });
+});
+
+test('an older row stands at its place at once as the reply loses its head to it, with a row between that draws nothing', async (t) => {
+  const page = await glidingAlone(t);
+  const moves = await page.evaluate(async () => {
+    await window.stall();
+    const prompt = document.getElementById('prompt');
+    const comesUnderPrompt = (tag, px) =>
+      prompt.insertAdjacentHTML(
+        'afterend',
+        `<div class="transcript-virtual-row"><div data-tag="${tag}" style="height: ${px}px"></div></div>`
+      );
+    const reply = document.getElementById('reply').firstElementChild;
+    document.getElementById('band').firstElementChild.style.height = '26px';
+    reply.style.height = 'auto';
+    reply.innerHTML = '<div style="height: 56px"></div><div class="message-body" style="height: 180px"></div>';
+    const view = reply.closest('[style*="overflow"]');
+    const pin = () => {
+      view.scrollTop = view.scrollHeight;
+      window.glide.follow(true);
+      return document.getAnimations().length;
+    };
+    prompt.firstElementChild.hidden = true;
+    comesUnderPrompt('ToolActivity', 0);
+    pin();
+    await window.stall();
+    pin();
+    reply.firstElementChild.remove();
+    comesUnderPrompt('AssistantPart', 84);
+    return pin();
+  });
+  assert.equal(moves, 0);
+});
+
 test('a glide under way ends at its place as the window is hidden, and as reduced motion is turned on', async (t) => {
   const hidden = await glidingAlone(t);
   const away = await hidden.evaluate(() => {

@@ -136,6 +136,7 @@ function rowSteps(
     sign: heads ? workSign(row, next) : undefined,
     rail: [over, under].filter(Boolean).join(' '),
     blank,
+    first: above < 0,
     bandSeat: seated && !blank,
     bandLead,
     stepBefore,
@@ -188,6 +189,7 @@ const SAME_INPUT: Readonly<Record<keyof FlowRowProps, (a: unknown, b: unknown) =
   index: Object.is,
   tag: Object.is,
   blank: Object.is,
+  first: Object.is,
   bandSeat: Object.is,
   bandLead: Object.is,
   bandIdle: Object.is,
@@ -243,6 +245,7 @@ const FlowRow = memo(function FlowRow({
   if (!onLeft) stood.current = steps;
   const {
     blank,
+    first,
     bandSeat,
     bandLead,
     stepBefore,
@@ -323,6 +326,7 @@ const FlowRow = memo(function FlowRow({
         step={stepBefore}
         initialHeight={initialHeight}
         leads={leads}
+        first={first}
         collapsed={Boolean(onLeft)}
         yields={yields}
         roomKept={wordsHeld}

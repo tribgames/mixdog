@@ -52,13 +52,14 @@ export function MarkdownLocalImage({
   const broken = (preview.url !== '' && !live) || (url !== '' && !ready);
   const target = live ? preview.target : null;
   // Until the lookup answers, the live picture may still come, so a kept copy shown meanwhile does not end the hold.
+  // Its box is not taken: the frame has one size (22-markdown.css), and the picture may be taller than it.
   const hold = usePictureHold(session, line, preview.url !== '' || preview.unavailable, ready ? url : '');
   // The host's OS cannot open anything for a paired device (the lightbox offers Download / Share).
   const openDefault = target && !isRemoteHostRenderer() ? () => void openProjectFileInDefaultApp(target) : undefined;
   useLightboxRegistration(button, ready ? { id, src: url, name, target, openDefault } : null);
   if (!ready && (preview.unavailable || broken || hold.missing)) return <>{children}</>;
   if (!ready) {
-    return <span className="markdown-local-image" data-state="loading" aria-hidden="true" style={hold.style} />;
+    return <span className="markdown-local-image" data-state="loading" aria-hidden="true" />;
   }
   return (
     <>
@@ -68,7 +69,6 @@ export function MarkdownLocalImage({
         className="markdown-local-image"
         aria-label={t('Open image')}
         title={name}
-        style={hold.style}
         onClick={(event) => setOpened({ items: lightboxItemsFor(event.currentTarget), startId: id })}
       >
         {/* Eager: the transcript only mounts rows near the viewport anyway, and a

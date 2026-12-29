@@ -25,6 +25,8 @@ const CLOSE_PX = 0.03;
 const STRAIGHT_MS = 12;
 /** Such a row is cut by its own box, or masked, where it stands: its content does not move within it. */
 const CUTS_ITSELF = '[data-disclosure-animating], [data-leaving]';
+/** Text runs on in it: no part of it changes over another. */
+const RUNS_ON = 'p, pre, h1, h2, h3, h4, h5, h6';
 
 /** How far below its place something is drawn (above 0: lower), and how fast that changes. */
 export interface Glide {
@@ -146,15 +148,45 @@ interface RowPlace {
   shows: number;
   /** Nothing is drawn over its box: the working band. */
   band: boolean;
+  /** Room alone, between two turns: it is drawn over nothing. */
+  gap: boolean;
   /** The last call it shows. */
   item: { element: Element; top: number } | null;
+  /** Where what it says is first seen (`textInView`). */
+  text: { element: Element; top: number } | null;
+}
+
+/** The body of a reply, or what any other row of a chat has under its head (`AgentChatRow`), or the first of its blocks
+ *  that begins in the view where the body begins over it, and the same within a block that reaches into the view alone.
+ *  What changes over that (the chat's day and name, a picture that is gone) moves the row's top and nothing that is seen.
+ *  Read from the end, where the view is: a long reply costs what shows of it. */
+function textInView(row: HTMLElement, reply: boolean, from: number): RowPlace['text'] {
+  const body = (reply && row.querySelector('.message-body')) || row.querySelector('.mx-chat-line');
+  if (!body) return null;
+  let text = { element: body, top: body.getBoundingClientRect().top - from };
+  while (text.top < 0 && !text.element.matches(RUNS_ON)) {
+    let seen: typeof text | null = null;
+    for (let block = text.element.lastElementChild; block; block = block.previousElementSibling) {
+      const box = block.getBoundingClientRect();
+      if (box.height === 0) continue;
+      const top = box.top - from;
+      if (top >= 0 || !seen) seen = { element: block, top };
+      if (top < 0) break;
+    }
+    if (!seen) break;
+    text = seen;
+  }
+  return text;
 }
 
 function placeOf(row: HTMLElement, viewTop: number): RowPlace | null {
   const content = row.firstElementChild as HTMLElement | null;
   if (!content) return null;
+  const own = content.getBoundingClientRect();
+  // A row that draws nothing moves unseen, and what comes over it does not go with it.
+  if (own.height === 0) return null;
   const from = viewTop + glideOffset(row);
-  const top = content.getBoundingClientRect().top - from;
+  const top = own.top - from;
   let first = content.firstElementChild;
   if (first?.classList.contains('turn-work-sign')) first = first.nextElementSibling;
   // What shows nothing has no place of its own.
@@ -169,7 +201,9 @@ function placeOf(row: HTMLElement, viewTop: number): RowPlace | null {
     top,
     shows,
     band: tag === 'Thinking' || tag === 'BandRest',
+    gap: tag === 'TurnGap',
     item: element && call && call.height > 0 ? { element, top: call.top - from } : null,
+    text: textInView(row, tag === 'AssistantPart', from),
   };
 }
 
@@ -267,7 +301,7 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
       }
       const under: { edge: number; glide: Glide }[] = [];
       let foot = Number.POSITIVE_INFINITY;
-      for (const { row, top, shows, band } of gliding.size > 0 ? places : []) {
+      for (const { row, top, shows, band, gap } of gliding.size > 0 ? places : []) {
         const glide = gliding.get(row) ?? STILL;
         const cuts = under
           .map((other) => ({ over: foot - other.edge, glide: apart(glide, other.glide) }))
@@ -279,7 +313,7 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
           want(row.firstElementChild, within);
           if (cuts.length > 0) clips.set(row, cutBy(Math.max(...cuts.map(({ over }) => over))));
         } else want(row, glide, cuts);
-        under.push({ edge: band ? top : shows, glide });
+        if (!gap) under.push({ edge: band ? top : shows, glide });
         foot = top;
       }
 
@@ -404,11 +438,15 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
       // A call that comes in over one shown already takes its room at once, from what stands over it: gliding, it would
       // first push that one down.
       let atOnce = 0;
-      for (const { row, shows, item } of now) {
+      let up = 0;
+      for (const { row, shows, item, gap } of now) {
         const before = was.get(row);
         if (!before && was.size > 0) unseen.set(row, view.performance.now());
         if (!before || unseen.has(row)) continue;
-        const up = before.shows - shows;
+        const { text } = before;
+        const seen = text && row.contains(text.element) ? text.element.getBoundingClientRect() : undefined;
+        // A gap goes with the row under it: what that gives up of its head is nothing the gap shows.
+        if (!gap) up = text && seen?.height ? text.top - (seen.top - box.top - glideOffset(row)) : before.shows - shows;
         if (item && before.item?.element === item.element) {
           const inside = up - (before.item.top - item.top) - atOnce;
           if (Math.abs(inside) >= MOVED_PX) atOnce += inside;

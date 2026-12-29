@@ -90,6 +90,19 @@ test('an image outside the Project is resolved for the conversation that links i
   );
 });
 
+test('an image shown again stands in the frame it had, however tall its picture is', async (t) => {
+  const f = await mount(t, '![tall](output/a.png)', () => {}, 'session-frame');
+  const sizes = { offsetWidth: 360, offsetHeight: 840 };
+  for (const [name, value] of Object.entries(sizes))
+    Object.defineProperty(f.dom.window.HTMLImageElement.prototype, name, { configurable: true, value });
+  const frame = () => f.doc.querySelector('.markdown-local-image');
+  await act(async () => frame().querySelector('img').dispatchEvent(new f.dom.window.Event('load')));
+  await act(async () => f.root.render(null));
+  await act(async () => f.root.render(f.tree));
+  assert.ok(frame());
+  assert.equal(frame().style.height, '');
+});
+
 test('non-image local targets and remote images keep their behavior', async (t) => {
   const f = await mount(t, '![deck](output/c.pptx)\n\n![remote](https://example.com/r.png)');
   assert.equal(f.doc.querySelector('.markdown-local-image'), null);

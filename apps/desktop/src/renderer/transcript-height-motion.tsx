@@ -677,6 +677,9 @@ export interface HeightSeatProps {
   /** Mounted live, lands at its full height in the commit that mounts it: a prompt sent shows where it rests. A row that
    *  comes to lead lands in the commit that changes it. */
   leads?: boolean;
+  /** Nothing is painted over the row in its list. Rows come over it only from history: what of its head they take (a chat's
+   *  day and name) goes at once, and its text stays where it is. */
+  first?: boolean;
   /** The content is laid out only to be measured, before any paint: the box takes its height at once and no motion
    *  starts. The state kept after it eases from the height painted before the trial. */
   trial?: boolean;
@@ -905,7 +908,8 @@ export class HeightSeat extends Component<HeightSeatProps> {
     // A height no longer held was let go of in this commit already (`FootHandover`).
     if (from === null || !box?.style.height) return;
     // A row a sent prompt comes to lead (the working line kept under it) lands with the prompt, as a mounted one does.
-    this.ease(from, !previous.leads && this.props.leads === true && !this.props.collapsed);
+    const leads = !previous.leads && this.props.leads === true;
+    this.ease(from, (leads || (previous.first === true && !this.props.first)) && !this.props.collapsed);
   }
 
   override componentWillUnmount(): void {
