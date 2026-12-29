@@ -383,7 +383,7 @@ export function toolActivityNoteTime(text: string): string {
 /** What is left to say of a `task` cancel, await or unawait once its row says what it did: nothing when it is done, else
  *  what still runs. Null for any other text. */
 export function toolActivityTaskReceipt(text: string): string | null {
-  if (/^(?:no longer )?awaited: .+$/.test(text)) return '';
+  if (/^(?:no longer awaited|(?:still running, )?awaited(?: until its notice comes)?): .+$/.test(text)) return '';
   const status = /^status: (completed|cancel-pending|cancel-unconfirmed)\ntask_id: \S+\n(cancelled: )?/.exec(text);
   if (!status || (status[1] === 'completed') !== Boolean(status[2])) return null;
   if (status[1] === 'cancel-pending')

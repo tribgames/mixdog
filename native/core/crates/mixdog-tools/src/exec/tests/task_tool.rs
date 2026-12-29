@@ -196,7 +196,7 @@ async fn await_marks_running_commands_and_unawait_takes_the_mark_back() {
     assert_eq!(
         told,
         format!(
-            "awaited: {short}, task-b\nalready ended, its notice comes as always: task-ended\nan agent or tool call, awaited without a mark: task_agent_1\nError: task not found: task-nope"
+            "still running, awaited until its notice comes: {short}, task-b\nalready ended, its notice comes as always: task-ended\nan agent or tool call, awaited without a mark: task_agent_1\nError: task not found: task-nope"
         )
     );
     assert_eq!(awaited(), [true, true, false]);

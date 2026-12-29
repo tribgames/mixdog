@@ -708,7 +708,8 @@ impl TaskTool {
             };
             if runs { marked.push(*id) } else { ended.push(*id) }
         }
-        let told = if awaited { "awaited" } else { "no longer awaited" };
+        // A bare "awaited" is read as "the wait is over", and its result told before there is one.
+        let told = if awaited { "still running, awaited until its notice comes" } else { "no longer awaited" };
         let lines = [(told, marked), ("already ended, its notice comes as always", ended), ("an agent or tool call, awaited without a mark", always)];
         let told = lines.into_iter().filter(|(_, ids)| !ids.is_empty()).map(|(told, ids)| format!("{told}: {}", ids.join(", ")));
         Ok(ToolOutput { parts: vec![ToolPart::Text(told.chain(refusals).collect::<Vec<_>>().join("\n"))], ..ToolOutput::default() })
