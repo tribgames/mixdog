@@ -469,6 +469,14 @@ export async function openPhone(t, { relay, context, search = '', chat } = {}) {
     shows: (view) => page.waitForFunction((name) => window.phone.shows() === name, {}, view),
     until: (check, ...args) => page.waitForFunction(check, {}, ...args),
     text: (selector) => page.$eval(selector, (element) => element.textContent),
+    /** A press by finger, once one would meet it there: a card just set still opens. */
+    async tap(selector) {
+      await phone.until((name) => {
+        const box = document.querySelector(name)?.getBoundingClientRect();
+        return box && document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest(name);
+      }, selector);
+      await page.tap(selector);
+    },
     async go(address) {
       await page.$eval('.browser-pane-address', (input) => input.focus());
       await page.$eval('.browser-pane-address', (input) => input.select());

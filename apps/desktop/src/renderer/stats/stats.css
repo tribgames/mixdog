@@ -937,7 +937,7 @@ button.pubstats-title,
   box-shadow: 0 1px var(--stats-line);
   text-align: center;
 }
-.pubstats-per + * {
+.pubstats-per + :is(span, p) {
   grid-column: 1;
 }
 .pubstats-sweet .pubstats-name > span {

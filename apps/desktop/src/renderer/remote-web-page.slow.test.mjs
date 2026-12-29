@@ -818,7 +818,7 @@ for (const [name, target] of Object.entries(TAPS))
     const { promise, resolve } = Promise.withResolvers();
     phone.relay.hold.scripts = promise;
     const before = phone.relay.scripts.length;
-    await phone.page.tap(target);
+    await phone.tap(target);
     await phone.until(() => document.querySelector('.phone-sheet').style.display === 'flex');
     while (phone.relay.scripts.length === before) await new Promise((next) => setTimeout(next, 20));
     assert.equal(await phone.page.$('.browser-pane'), null);
@@ -833,7 +833,7 @@ for (const [name, target] of Object.entries(TAPS))
     await phone.run(() => {
       window.drawn = window.phone.watch();
     });
-    await phone.page.tap(target);
+    await phone.tap(target);
     await assertOnlyPage(phone, '/b');
     assert.ok(!(await phone.run(() => window.drawn)).includes('picture'), 'no frame shows the picture');
   });
@@ -894,14 +894,14 @@ test('a tapped address of the PC while the panel shows something else, another p
 test('a panel closed over a page and opened for something else shows that at once', async (t) => {
   for (const what of ['an address', 'a page of the agent']) {
     const phone = await openPhone(t, { chat: `${ADDRESS}/a` });
-    await phone.page.tap(TAPS.link);
+    await phone.tap(TAPS.link);
     await phone.shows('shown');
     await phone.run(() => window.phone.show(''));
     await phone.until(async () => (await navigator.locks.query()).held.length === 0);
     const { boots } = phone.relay;
     if (what === 'an address') {
       await link(phone, 'https://github.com/');
-      await phone.page.tap(TAPS.card);
+      await phone.tap(TAPS.card);
     } else {
       await phone.run(() => {
         const tab = { loading: false, kind: 'page' };
@@ -941,7 +941,7 @@ test('a tap before the offers are known waits for them in the loading line; a mi
     await phone.run(() => {
       window.hurry = { 10000: 3000 };
     });
-    await phone.page.tap(TAPS.link);
+    await phone.tap(TAPS.link);
     await phone.shows('starting');
     resolve();
     if (relayOffers) {
@@ -959,7 +959,7 @@ test('a tap before the offers are known waits for them in the loading line; a mi
       if (!relayOffers) await phone.run(() => window.phone.connect());
       const asked = await phone.pictures();
       await link(phone, `${ADDRESS}/b`);
-      await phone.page.tap(TAPS.link);
+      await phone.tap(TAPS.link);
       await phone.until((url) => window.phone.browser.url === url, `${ADDRESS}/b`);
       await phone.until((before) => window.phone.streams.filter(({ asks }) => asks).length > before, asked);
       assert.equal(await phone.view(), 'picture', 'known to be missing now');
