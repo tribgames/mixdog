@@ -363,9 +363,9 @@ export function DashboardPage({
 }) {
   const { figures } = view;
   const facts = speedFacts();
-  /** The first row of the performance page, sorted by `key`. */
+  /** The best by `key` of those with a figure for code kept: one that ran a few tiny tasks alone would lead in time and limit. */
   const first = (key: SpeedFact, label: string) => {
-    const [row] = speedsOf(figures, 'all', { key, turned: false });
+    const row = speedsOf(figures, 'all', { key, turned: false }).find(({ kept }) => kept !== undefined);
     const value = row?.[key];
     return (
       <FactTile
