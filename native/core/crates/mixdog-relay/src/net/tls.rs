@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use mixdog_fsio::Unlaned;
 use rustls::ServerConfig;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer};
+use rustls::client::verify_server_name;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer, ServerName};
+use rustls::server::ParsedCertificate;
 
 /// The server configuration for the files `TLS_CERT` and `TLS_KEY` name. The error is the text `startRelay` reports after
 /// `[relay] failed to start:`.
@@ -14,6 +16,13 @@ pub fn load(cert_path: &str, key_path: &str) -> Result<Arc<ServerConfig>, String
     let cert = read(cert_path)?;
     let key = read(key_path)?;
     from_pem(&cert, &key)
+}
+
+/// Whether the certificate `TLS_CERT` names is one for `host`.
+pub fn covers(cert_path: &str, host: &str) -> bool {
+    let Ok(chain) = read(cert_path).and_then(|pem| certificates(&pem)) else { return false };
+    let (Some(leaf), Ok(name)) = (chain.first(), ServerName::try_from(host)) else { return false };
+    ParsedCertificate::try_from(leaf).is_ok_and(|leaf| verify_server_name(&leaf, &name).is_ok())
 }
 
 /// `readFileSync`'s failure text: `ENOENT: no such file or directory, open 'path'`.
@@ -30,15 +39,16 @@ fn read(path: &str) -> Result<Vec<u8>, String> {
     })
 }
 
+fn certificates(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
+    let blocks = pem::parse_many(pem).map_err(|error| format!("invalid certificate PEM: {error}"))?;
+    let named = blocks.into_iter().filter(|block| matches!(block.tag(), "CERTIFICATE" | "X509 CERTIFICATE"));
+    Ok(named.map(|block| CertificateDer::from(block.into_contents())).collect())
+}
+
 /// The server configuration for a PEM certificate chain and a PEM private key: PKCS#8, SEC1 (`EC PRIVATE KEY`) or PKCS#1
 /// (`RSA PRIVATE KEY`), ECDSA or RSA.
 pub fn from_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<Arc<ServerConfig>, String> {
-    let chain: Vec<CertificateDer<'static>> = pem::parse_many(cert_pem)
-        .map_err(|error| format!("invalid certificate PEM: {error}"))?
-        .into_iter()
-        .filter(|block| matches!(block.tag(), "CERTIFICATE" | "X509 CERTIFICATE"))
-        .map(|block| CertificateDer::from(block.into_contents()))
-        .collect();
+    let chain = certificates(cert_pem)?;
     if chain.is_empty() {
         return Err("no certificate found in the PEM".to_owned());
     }

@@ -9,7 +9,8 @@
 #   - install dir:       /opt/mixdog-relay-dev (seeded read-only from upload or /opt/mixdog-relay)
 #   - data dir:          /var/lib/mixdog-relay-dev
 #   - certbot tree:      /etc/letsencrypt-mixdog-dev (its own; production's /etc/letsencrypt is not touched)
-#   - TLS store:         /etc/mixdog-relay-dev/tls/{fullchain.pem,privkey.pem} (copies of that tree's certificate)
+#   - TLS store:         /etc/mixdog-relay-dev/tls/{fullchain.pem,privkey.pem} (copies of that tree's certificate, which also
+#                        names page.<domain> where the issuer gives it: run this script again to ask anew)
 #   - renewal:           mixdog-relay-dev-cert.timer and the tree's own deploy hook
 #   - systemd unit:      /etc/systemd/system/mixdog-relay-dev.service (listens on :8443)
 #   - firewall rule:     ufw allow <PORT>/tcp comment mixdog-relay-dev (when ufw is active)
@@ -114,6 +115,11 @@ if [[ ! -d "$LE_LIVE" ]]; then
 	command -v certbot >/dev/null 2>&1 || apt-get install -y certbot
 	certbot_dev certonly --standalone --non-interactive --agree-tos --register-unsafely-without-email -d "$DOMAIN"
 fi
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=page-host.sh
+source "$SCRIPT_DIR/page-host.sh"
+PAGE_HOST=""
+if add_page_host "$LE_LIVE" "$DOMAIN" certbot_dev; then PAGE_HOST="page.$DOMAIN"; fi
 
 # The service reads copies under /etc/mixdog-relay-dev/tls and needs no access to any certbot tree.
 mkdir -p "$LE_CONFIG/renewal-hooks/deploy"
@@ -150,7 +156,7 @@ Persistent=true
 WantedBy=timers.target
 UNIT
 
-sed "s/DEV_RELAY_PORT/${PORT}/g" "$UNIT_TEMPLATE" >"/etc/systemd/system/${SERVICE_NAME}.service"
+sed -e "s/DEV_RELAY_PORT/${PORT}/g" -e "s/PAGE_DOMAIN/${PAGE_HOST}/g" "$UNIT_TEMPLATE" >"/etc/systemd/system/${SERVICE_NAME}.service"
 systemctl daemon-reload
 systemctl enable --now "${SERVICE_NAME}-cert.timer"
 systemctl enable "$SERVICE_NAME"

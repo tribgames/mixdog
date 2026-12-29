@@ -34,6 +34,7 @@ fn config(dir: &Path) -> Config {
         renderer_releases_dir: String::new(),
         tls_cert: String::new(),
         tls_key: String::new(),
+        page_host: String::new(),
         env: BTreeMap::new(),
         install_dir: dir.to_path_buf(),
     }

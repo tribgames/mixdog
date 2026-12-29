@@ -14,6 +14,8 @@ Environment=DATA_DIR=/var/lib/mixdog-relay
 Environment=RENDERER_DIR=/opt/mixdog-relay/renderer
 Environment=TLS_CERT=/etc/letsencrypt/live/RELAY_DOMAIN/fullchain.pem
 Environment=TLS_KEY=/etc/letsencrypt/live/RELAY_DOMAIN/privkey.pem
+# The second name for localhost pages of the PC (docs/remote-web-page.md); empty for none.
+Environment=PAGE_HOST=PAGE_DOMAIN
 ExecStart=/opt/mixdog-relay/mixdog-relay
 Restart=always
 RestartSec=3

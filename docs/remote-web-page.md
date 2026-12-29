@@ -571,11 +571,11 @@ what the proof did not show and the part's design rests on.
   is not read and no log line holds a path; the `Origin` refusal on every main
   route; cookies in every order of releases, and planted; without `PAGE_HOST` every answer is as
   before.
-- In Chrome and WebKit, with a stand-in parent: worker stopped in
-  mid-body, and the next request after it; a neighbouring host that posts while a page starts; a new version found during a page's life; the page's own
-  clean-up leaves the worker, and a page without it gets it back;
-  strict CSP in both forms; `clear` empties storage and keeps it for the same
-  address.
+- In Chrome and WebKit, with a stand-in parent: worker stopped in mid-body, and
+  the next request after it; a neighbouring host that posts while a page starts;
+  a new version found during a page's life; the page's own clean-up leaves the
+  worker, and a page without it gets it back; strict CSP in both forms; `clear`
+  empties storage and keeps it for the same address.
 - Attackers. **A page:** finds the bootstrap, frames it, renames a frame to it,
   steers a frame to it (by `unserved`, by a redirect too), posts an own port,
   registers another worker. **A sibling host**, while a page is linked: frames the
@@ -639,9 +639,9 @@ made here first, then in the parts.
 - `apps/relay/deploy/`: the three scripts, `+page-host.sh`, both unit files,
   `README.md`
 - `apps/relay/scripts/+web-page.slow.test.mjs`,
-  `scripts/test-support/{+web-page-rig.mjs,+web-page-parent.js,+web-page-certificate.mjs}`: the browser runs
-  (`MIXDOG_WEB_PAGE_DRIVER` for another browser than Chrome). The Node relay
-  (`server.mjs`, `lib/`) is not touched and offers nothing.
+  `scripts/test-support/{+web-page-rig.mjs,+web-page-parent.js,+web-page-certificate.mjs}`:
+  the browser runs (`MIXDOG_WEB_PAGE_DRIVER` for another browser than Chrome).
+  The Node relay (`server.mjs`, `lib/`) is not touched and offers nothing.
 
 **Phone page** — `apps/desktop/src/`, `apps/mobile/src/`
 

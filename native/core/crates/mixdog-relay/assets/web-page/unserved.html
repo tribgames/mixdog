@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title></title>
+<script>
+{
+  const { pathname, search, hash } = location;
+  const entered = pathname.startsWith('/__mx/enter/');
+  top.postMessage({ mx: 1, t: 'unserved', ...(entered ? {} : { path: pathname + search + hash }) }, '__MAIN__');
+}
+</script>

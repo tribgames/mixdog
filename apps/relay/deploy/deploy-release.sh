@@ -24,6 +24,8 @@ INSTALL_DIR=/opt/mixdog-relay
 # running the previous (Node) release at it (release-transaction.sh).
 RELAY_BINARY="$INSTALL_DIR/mixdog-relay"
 EXEC_DROPIN=/etc/systemd/system/mixdog-relay.service.d/exec.conf
+# Names the page host to a unit installed before there was one. The relay itself drops a name its certificate does not cover.
+PAGE_DROPIN=/etc/systemd/system/mixdog-relay.service.d/page-host.conf
 # The previous release when it was a Node tree: kept for a manual return, never
 # touched by the cleanup globs below.
 HANDOVER_DIR=/opt/mixdog-relay.handover
@@ -60,6 +62,8 @@ fi
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=release-transaction.sh
 source "$SRC_DIR/deploy/release-transaction.sh"
+# shellcheck source=page-host.sh
+source "$SRC_DIR/deploy/page-host.sh"
 
 # One release at a time: the staging globs below sweep every
 # /opt/mixdog-relay.* directory, so a concurrent run would delete the other's
@@ -84,6 +88,14 @@ bash "$SRC_DIR/deploy/conntrack.sh" apply || echo "[conntrack] warning: conntrac
 
 test -d "$INSTALL_DIR"
 test -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem"
+if add_page_host "/etc/letsencrypt/live/$DOMAIN" "$DOMAIN" certbot; then
+	# A new certificate is new files: the service account reads those of this domain and no other's (deploy.sh).
+	chgrp -R mixdog-relay "/etc/letsencrypt/live/$DOMAIN" "/etc/letsencrypt/archive/$DOMAIN"
+	chmod g+r "/etc/letsencrypt/archive/$DOMAIN"/*.pem
+	mkdir -p "$(dirname "$PAGE_DROPIN")"
+	printf '[Service]\nEnvironment=PAGE_HOST=page.%s\n' "$DOMAIN" >"$PAGE_DROPIN"
+	systemctl daemon-reload
+fi
 rm -rf "$NEXT_DIR" "$BACKUP_DIR"
 arm_release_transaction
 mkdir -p "$NEXT_DIR"

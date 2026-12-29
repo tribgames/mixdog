@@ -9,7 +9,8 @@
   "scripts": {
     "stage:web": "node scripts/stage-web.mjs",
     "start": "node server.mjs",
-    "test": "node ../../scripts/test.mjs"
+    "test": "node ../../scripts/test.mjs",
+    "test:slow": "node ../../scripts/test.mjs --lane slow"
   },
   "engines": {
     "node": ">=22.0.0"
@@ -19,6 +20,7 @@
     "ws": "^8.23.4"
   },
   "devDependencies": {
+    "puppeteer-core": "^25.19.0",
     "typescript": "^5.9.3"
   }
 }

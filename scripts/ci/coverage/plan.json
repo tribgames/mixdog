@@ -260,6 +260,10 @@
         {
           "id": "e2e",
           "producer": "node"
+        },
+        {
+          "id": "relay-slow",
+          "producer": "node"
         }
       ]
     },
@@ -1009,6 +1013,17 @@
       "requires": [
         {
           "anyOf": ["linux/relay/1of1#root"]
+        }
+      ]
+    },
+    {
+      "name": "relay-slow",
+      "family": "node",
+      "owner": "release-engineering",
+      "include": ["apps/relay/**/*.slow.test.mjs"],
+      "requires": [
+        {
+          "anyOf": ["linux/mobile/1of1#relay-slow"]
         }
       ]
     },

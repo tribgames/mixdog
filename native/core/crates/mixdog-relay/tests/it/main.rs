@@ -64,6 +64,8 @@ mod tool_verify_release;
 mod turn;
 #[path = "../web_gate.rs"]
 mod web_gate;
+#[path = "../web_page_host.rs"]
+mod web_page_host;
 #[path = "../web_push.rs"]
 mod web_push;
 #[path = "../web_push_http.rs"]

@@ -17,6 +17,10 @@ pub const PAIRING_COOKIE_NAME: &str = "mixdog_token";
 /// root URLs, so the cookie carries the route across those requests.
 pub const DEVICE_COOKIE_NAME: &str = "mixdog_device";
 
+/// [`DEVICE_COOKIE_NAME`] under a name a browser takes only from this host itself, never from a neighbour under the same parent domain.
+/// A relay with a page host sets it too and reads its cookies by it (`web::page_host`).
+pub const HOST_DEVICE_COOKIE_NAME: &str = "__Host-mixdog_device";
+
 /// A set of response headers in the order they were set: a name appears once (compared case-insensitively, the spelling and
 /// place of its first setting kept, as `{ ...a, ...b }` handed to `writeHead` leaves it) and holds one value or, for
 /// `Set-Cookie`, several.
@@ -117,15 +121,17 @@ pub fn security_headers_for_target<P: ReadProof>(proof: &P, target: &Path) -> Re
     headers
 }
 
+/// The decoded values of every cookie `name`, empty for one that does not decode: a neighbouring host can add one of the same name.
+pub fn cookie_values<'a>(header: &'a str, name: &'a str) -> impl Iterator<Item = String> + 'a {
+    header.split(';').filter_map(move |part| {
+        let eq = part.find('=').filter(|eq| *eq > 0)?;
+        (js::js_trim(&part[..eq]) == name).then(|| decode_uri_component(js::js_trim(&part[eq + 1..])).unwrap_or_default())
+    })
+}
+
 /// `parseCookieValue`: the decoded value of cookie `name`, empty when it is absent or does not decode.
 fn parse_cookie_value(header: Option<&str>, name: &str) -> String {
-    for part in header.unwrap_or_default().split(';') {
-        let Some(eq) = part.find('=') else { continue };
-        if eq > 0 && js::js_trim(&part[..eq]) == name {
-            return decode_uri_component(js::js_trim(&part[eq + 1..])).unwrap_or_default();
-        }
-    }
-    String::new()
+    cookie_values(header.unwrap_or_default(), name).next().unwrap_or_default()
 }
 
 /// `parseCookieToken`: per-browser credentials ride Authorization or localStorage; the cookie is the fallback for asset

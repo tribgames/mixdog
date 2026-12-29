@@ -153,6 +153,18 @@ fn push_latin1(out: &mut Vec<u8>, text: &str) {
     out.extend(text.chars().map(|c| c as u8));
 }
 
+/// Changes the values of a header (its name in lower case) before it is stored.
+pub type HeaderMap = Arc<dyn Fn(&str, &mut Vec<String>) + Send + Sync>;
+
+#[derive(Clone)]
+struct Mapped(HeaderMap);
+
+impl fmt::Debug for Mapped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Mapped")
+    }
+}
+
 /// The response of one request. Everything written goes to the connection in order; the connection decides, from the head
 /// it composed, whether it serves another request afterwards. Dropping a response that was never ended closes the
 /// connection (nothing is left that could end it).
@@ -164,6 +176,7 @@ pub struct ResponseWriter {
     status: u16,
     status_message: Option<String>,
     headers: Vec<OutHeader>,
+    map: Option<Mapped>,
     should_keep_alive: bool,
     last: bool,
     chunked: bool,
@@ -186,6 +199,7 @@ impl ResponseWriter {
             status: 200,
             status_message: None,
             headers: Vec::new(),
+            map: None,
             should_keep_alive: meta.keep_alive,
             last: false,
             chunked: false,
@@ -224,6 +238,11 @@ impl ResponseWriter {
         self.status_message = Some(text.to_owned());
     }
 
+    /// Has every header the handler sets from now on pass through `map`.
+    pub fn map_headers(&mut self, map: HeaderMap) {
+        self.map = Some(Mapped(map));
+    }
+
     /// `response.setHeader(name, value)`: replaces the header in place, taking the new spelling of its name.
     pub fn set_header(&mut self, name: &str, value: &str) -> Result<(), HeaderError> {
         self.set_header_values(name, &[value])
@@ -241,7 +260,11 @@ impl ResponseWriter {
             return Err(HeaderError::InvalidValue(name.to_owned()));
         }
         let lower = name.to_ascii_lowercase();
-        let entry = OutHeader { name: name.to_owned(), lower: lower.clone(), values: values.iter().map(|v| (*v).to_owned()).collect() };
+        let mut values: Vec<String> = values.iter().map(|value| (*value).to_owned()).collect();
+        if let Some(Mapped(map)) = &self.map {
+            map(&lower, &mut values);
+        }
+        let entry = OutHeader { name: name.to_owned(), lower: lower.clone(), values };
         match self.headers.iter_mut().find(|h| h.lower == lower) {
             Some(existing) => *existing = entry,
             None => self.headers.push(entry),

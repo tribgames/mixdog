@@ -33,6 +33,28 @@ and the renderer (`renderer/`, or the delta cache from `renderer-delta`).
 unit; `deploy-release.sh` stages and swaps a release. The unit's `MemoryMax=800M`
 bounds the process.
 
+## Page host
+
+`page.<relay-domain>` is the relay's second name, on which a phone shows a
+localhost page of its PC (`docs/remote-web-page.md`). `page-host.sh`, sourced by
+the three installers, puts it on the relay's one certificate
+(`certbot certonly --cert-name <relay-domain> --expand`, port 80 as before) when
+the certificate does not name it yet:
+
+- granted: `PAGE_HOST` is set, in the unit by `deploy.sh` and
+  `provision-dev-relay.sh`, by `deploy-release.sh` in the drop-in
+  `/etc/systemd/system/mixdog-relay.service.d/page-host.conf`. Renewals keep both
+  names.
+- refused (the issuer's limits are shared by all `sslip.io` names): the old
+  certificate stays, `PAGE_HOST` stays unset and the deploy goes on. The next one
+  asks again.
+
+The relay offers the name only when its certificate covers it, so a leftover
+drop-in or an older binary changes nothing. To switch it off, remove the drop-in
+(or empty `PAGE_HOST` in the unit), `systemctl daemon-reload` and restart. The
+dev relay gets its name from a new run of `provision-dev-relay.sh`; its deploys do
+not touch the certificate.
+
 ## Connection tracking
 
 Every flow through the host holds one netfilter connection-tracking entry; past
@@ -138,6 +160,8 @@ The installed binary's `mixdog-relay verify-release` verifies:
 3. `/ws` upgrades with a same-origin request and rejects missing pairing with
    close code 4005.
 4. `/ws` rejects a foreign Origin with HTTP 403.
+5. When `/web-page` names a page host: it serves its bootstrap to a frame of the
+   main host only, and `/readyz` not at all. Without one nothing more is checked.
 
 The installer connects to loopback while keeping the public hostname for TLS
 certificate validation. HTTP and WebSocket checks have bounded deadlines.

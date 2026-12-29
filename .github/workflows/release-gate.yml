@@ -1893,7 +1893,7 @@ jobs:
   # relay's test-support feature built in); what is left here is what only this job
   # can show: the relay as it ships (its release-relay profile compiles), and the phone's
   # own suite and its relay e2e test, which start the relay binary built just before
-  # and the Node relay. The release-profile build is for a push to main and a manual
+  # and the Node relay, and the relay's page host in the image's Chrome. The release-profile build is for a push to main and a manual
   # run (on a release's call, mixdogd-build.yml builds the shipping relay and this job takes
   # that artifact instead of building it again); a pull request builds the relay in the test
   # profile from the dependency cache core-build keeps, which is what the phone's tests need
@@ -2037,10 +2037,15 @@ jobs:
         run: |
           MIXDOG_SLOT=unit MIXDOG_RECEIPT="$RECEIPTS/mobile-unit.json" npm run check:source --prefix apps/mobile
           MIXDOG_SLOT=e2e MIXDOG_RECEIPT="$RECEIPTS/mobile-e2e.json" npm run test:e2e --prefix apps/mobile
-      - name: Check that no phone test skipped outside the reviewed list
+      - name: The relay's page host in Chrome
+        env:
+          MIXDOG_SLOT: relay-slow
+          MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/relay-slow.json
+        run: npm run test:slow --prefix apps/relay
+      - name: Check that no phone or page host test skipped outside the reviewed list
         env:
           RECEIPTS: ${{ runner.temp }}/receipts
-        run: node scripts/ci/check-skips.mjs receipts "$RECEIPTS/mobile-unit.json" "$RECEIPTS/mobile-e2e.json"
+        run: node scripts/ci/check-skips.mjs receipts "$RECEIPTS/mobile-unit.json" "$RECEIPTS/mobile-e2e.json" "$RECEIPTS/relay-slow.json"
       - name: Upload the evidence of this leg
         uses: ./.github/actions/upload-evidence
         with:

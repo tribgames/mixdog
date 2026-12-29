@@ -10,7 +10,8 @@
 #
 # Does: mixdog-relay user, /opt/mixdog-relay binary, Let's
 # Encrypt cert (standalone, port 80 must be free), systemd unit on :443 with
-# in-process TLS, renew hook that restarts the service.
+# in-process TLS, renew hook that restarts the service, and page.<relay-domain> on
+# the same certificate where the issuer gives it.
 set -euo pipefail
 
 DOMAIN="${1:?usage: deploy.sh <relay-domain>}"
@@ -41,6 +42,11 @@ if [[ ! -d "/etc/letsencrypt/live/$DOMAIN" ]]; then
 	apt-get install -y certbot
 	certbot certonly --standalone --non-interactive --agree-tos --register-unsafely-without-email -d "$DOMAIN"
 fi
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=page-host.sh
+source "$SRC_DIR/deploy/page-host.sh"
+PAGE_HOST=""
+if add_page_host "/etc/letsencrypt/live/$DOMAIN" "$DOMAIN" certbot; then PAGE_HOST="page.$DOMAIN"; fi
 # The service user must read THIS relay's certificate — and nothing else on the
 # host. Recursive group access over live/ and archive/ hands the relay account
 # every private key certbot manages here, so the parents only get traverse (x)
@@ -112,7 +118,7 @@ systemctl restart mixdog-relay
 HOOK
 chmod +x /etc/letsencrypt/renewal-hooks/deploy/mixdog-relay
 
-sed "s/RELAY_DOMAIN/$DOMAIN/g" "$SRC_DIR/deploy/mixdog-relay.service" >/etc/systemd/system/mixdog-relay.service
+sed -e "s/RELAY_DOMAIN/$DOMAIN/g" -e "s/PAGE_DOMAIN/$PAGE_HOST/g" "$SRC_DIR/deploy/mixdog-relay.service" >/etc/systemd/system/mixdog-relay.service
 systemctl daemon-reload
 systemctl enable mixdog-relay
 systemctl restart mixdog-relay

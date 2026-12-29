@@ -59,6 +59,10 @@ pub fn turn_issuance_disabled(message: &str) -> Line {
     err(format!("[relay] TURN credential issuance disabled: {message}"))
 }
 
+pub fn page_host_not_offered(host: &str, reason: &str) -> Line {
+    err(format!("[relay] page host {host} is not offered: {reason}"))
+}
+
 pub fn websocket_upgrade_failed(message: &str) -> Line {
     err(format!("[relay] websocket upgrade failed: {message}"))
 }

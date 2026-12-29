@@ -19,6 +19,8 @@ pub struct Config {
     pub renderer_releases_dir: String,
     pub tls_cert: String,
     pub tls_key: String,
+    /// `PAGE_HOST`: the second name of this relay, for the PC's localhost pages (`web::page_host`). Empty: none.
+    pub page_host: String,
     /// The whole environment, handed to the feedback, native push and TURN groups, which parse their own names.
     pub env: BTreeMap<String, String>,
     /// The directory of the running executable: where `mobile-release.json` is read.
@@ -56,6 +58,7 @@ impl Config {
             renderer_releases_dir,
             tls_cert: text("TLS_CERT", ""),
             tls_key: text("TLS_KEY", ""),
+            page_host: text("PAGE_HOST", ""),
             env,
             install_dir,
         }

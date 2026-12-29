@@ -11,12 +11,13 @@ use tokio::io::AsyncWriteExt;
 
 use crate::hook::HookHub;
 use crate::http1::util::{client_ip, request_url};
-use crate::http1::{HeaderValue, Headers, PrefixedIo, UpgradeRequest, refusal_bytes};
+use crate::http1::{HeaderValue, Headers, PrefixedIo, UpgradeRequest, refusal_bytes, status_message};
 use crate::legs::desktop::run_desktop_leg;
 use crate::legs::hub::Hub;
 use crate::legs::phone::{PhoneLegs, PhoneRequest};
 use crate::rate_limit::RateLimiter;
 use crate::store::{leg_credentials_usable, read_device_credentials};
+use crate::web::page_host::PageHost;
 use crate::ws::{HandshakeRequest, Transport, WebSocketServer};
 
 /// `REGISTER_RATE_LIMIT` and `REGISTER_RATE_WINDOW_MS`: new device ids one address may mint per window.
@@ -40,6 +41,8 @@ pub(super) struct Upgrades {
     pub register_limiter: Mutex<RateLimiter>,
     /// `unauthorizedLimiter`: the relay's one, shared with the routes.
     pub unauthorized: Arc<Mutex<RateLimiter>>,
+    /// The second host name, when it is offered: nothing upgrades there, nor from its pages here.
+    pub page: Option<Arc<PageHost>>,
 }
 
 /// What the head of an upgrade says, kept while its stream is handed on.
@@ -72,17 +75,25 @@ fn split(upgrade: UpgradeRequest) -> (Head, PrefixedIo) {
     (head, upgrade.into_stream())
 }
 
-/// `rejectLeg`: the refusal of a leg that could not authenticate.
+/// `rejectLeg`: the refusal of an upgrade before its handshake.
 async fn reject(stream: &mut PrefixedIo, status: u16) {
-    let reason = if status == 429 { "Too Many Requests" } else { "Unauthorized" };
     // The peer may be gone already: it is being refused.
-    let _ = stream.write_all(&refusal_bytes(status, reason)).await;
+    let _ = stream.write_all(&refusal_bytes(status, status_message(status))).await;
     let _ = stream.shutdown().await;
 }
 
 impl Upgrades {
     /// Serves one upgrade to the end of its connection.
     pub(super) async fn serve(&self, upgrade: UpgradeRequest) {
+        if let Some(page) = &self.page {
+            if page.is_asked(&upgrade.headers) {
+                return;
+            }
+            if page.is_origin_of(&upgrade.headers) {
+                reject(&mut upgrade.into_stream(), 403).await;
+                return;
+            }
+        }
         let Some(url) = request_url(&upgrade.url) else { return };
         match url.path() {
             "/desktop" => {

@@ -75,6 +75,8 @@ pub struct Verified {
     /// `assets` exactly as `/readyz` reported it.
     pub assets: Value,
     pub releases: usize,
+    /// The page host, when the relay offers one.
+    pub page_host: Option<String>,
 }
 
 impl Verified {
@@ -86,6 +88,9 @@ impl Verified {
         line.insert("assets".to_owned(), self.assets.clone());
         line.insert("releases".to_owned(), Value::from(self.releases));
         line.insert("websocket".to_owned(), Value::from("gated"));
+        if let Some(host) = &self.page_host {
+            line.insert("pageHost".to_owned(), Value::from(host.as_str()));
+        }
         crate::js::wire(&Value::Object(line))
     }
 }
@@ -201,9 +206,15 @@ fn chain_message(error: &(dyn std::error::Error + 'static)) -> String {
 fn transport_error(error: &(dyn std::error::Error + 'static)) -> ProbeError {
     ProbeError { refused: refused_in(error), message: chain_message(error) }
 }
-/// One GET of `path` on the origin, parsed as JSON. Redirects are failures, the body is capped and the whole exchange is
-/// timed.
-async fn read_json(base: &Url, path: &str, options: &Options, address: Option<Ipv4Addr>) -> Result<Value, ProbeError> {
+/// The status and body of one GET of `path` on the origin. Redirects are not followed, the body is capped and the whole exchange
+/// is timed.
+async fn get(
+    base: &Url,
+    path: &str,
+    headers: &[(&'static str, &'static str)],
+    options: &Options,
+    address: Option<Ipv4Addr>,
+) -> Result<(u16, Vec<u8>), ProbeError> {
     let url = base.join(path).map_err(|_| ProbeError::new("Invalid URL"))?;
     let mut builder = reqwest::Client::builder().redirect(Policy::none()).no_proxy();
     for der in &options.extra_roots {
@@ -217,7 +228,11 @@ async fn read_json(base: &Url, path: &str, options: &Options, address: Option<Ip
     }
     let client = builder.build().map_err(|error| transport_error(&error))?;
     let exchange = async {
-        let mut response = client.get(url.clone()).header(reqwest::header::ACCEPT, "application/json").send().await.map_err(|error| transport_error(&error))?;
+        let mut request = client.get(url).header(reqwest::header::ACCEPT, "application/json");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut response = request.send().await.map_err(|error| transport_error(&error))?;
         // The whole body is read (and capped) before the status is judged, as the script did.
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|error| transport_error(&error))? {
@@ -226,15 +241,44 @@ async fn read_json(base: &Url, path: &str, options: &Options, address: Option<Ip
             }
             body.extend_from_slice(&chunk);
         }
-        if response.status().as_u16() != 200 {
-            return Err(ProbeError::new(format!("{} returned HTTP {}.", url.path(), response.status().as_u16())));
-        }
-        crate::js::parse_bytes(&body).map_err(|_| ProbeError::new(format!("{} returned invalid JSON.", url.path())))
+        Ok((response.status().as_u16(), body))
     };
     match mixdog_rt::time::timeout(options.timeout, exchange).await {
         Ok(result) => result,
         Err(_) => Err(ProbeError::new("Deployment HTTP probe timed out.")),
     }
+}
+
+/// One GET of `path` that must answer 200 with JSON.
+async fn read_json(base: &Url, path: &str, options: &Options, address: Option<Ipv4Addr>) -> Result<Value, ProbeError> {
+    let (status, body) = get(base, path, &[], options, address).await?;
+    if status != 200 {
+        return Err(ProbeError::new(format!("{path} returned HTTP {status}.")));
+    }
+    crate::js::parse_bytes(&body).map_err(|_| ProbeError::new(format!("{path} returned invalid JSON.")))
+}
+
+/// The page host the relay offers, serving its bootstrap to a frame of the main host only and none of the relay's own routes; `None`
+/// when it offers none.
+async fn check_page_host(base: &Url, options: &Options, address: Option<Ipv4Addr>) -> Result<Option<String>, ProbeError> {
+    let (status, body) = get(base, "/web-page", &[], options, address).await?;
+    if status != 200 {
+        return Ok(None);
+    }
+    let host = format!("page.{}", base.host_str().unwrap_or_default());
+    if crate::js::parse_bytes(&body).ok() != Some(serde_json::json!({ "v": 1, "host": host })) {
+        return Err(ProbeError::new("The relay offers another page host than its own."));
+    }
+    let mut page = base.clone();
+    page.set_host(Some(&host)).map_err(|_| ProbeError::new("Invalid URL"))?;
+    let framed = [("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Dest", "iframe")];
+    for (path, headers, expected) in [("/__mx/boot.html", &framed[..], 200), ("/__mx/boot.html", &framed[1..], 403), ("/readyz", &[], 404)] {
+        let (status, _) = get(&page, path, headers, options, address).await?;
+        if status != expected {
+            return Err(ProbeError::new(format!("The page host answers {path} with HTTP {status}, not {expected}.")));
+        }
+    }
+    Ok(Some(host))
 }
 /// A TCP connection to the origin (to `address` when it overrides DNS), with TLS validated against the public host name for
 /// https.
@@ -297,7 +341,7 @@ async fn check_websocket(base: &Url, options: &Options, address: Option<Ipv4Addr
     }
 }
 /// Runs every check of a deployment: liveness (waiting out a refused connection for the startup window), readiness and
-/// release identity, then the two WebSocket gates.
+/// release identity, the two WebSocket gates, then the page host if there is one.
 pub async fn verify_release(options: &Options) -> Result<Verified, ProbeError> {
     let base = parse_origin(&options.origin)?;
     if !is_hex64(&options.expected_index) {
@@ -315,7 +359,9 @@ pub async fn verify_release(options: &Options) -> Result<Verified, ProbeError> {
     let releases = check_readiness(&ready, options)?;
     check_websocket(&base, options, address, false).await?;
     check_websocket(&base, options, address, true).await?;
-    Ok(Verified { index_sha256: options.expected_index.clone(), assets: ready.get("assets").cloned().unwrap_or(Value::Null), releases })
+    let page_host = check_page_host(&base, options, address).await?;
+    let assets = ready.get("assets").cloned().unwrap_or(Value::Null);
+    Ok(Verified { index_sha256: options.expected_index.clone(), assets, releases, page_host })
 }
 
 async fn wait_for_liveness(base: &Url, options: &Options, address: Option<Ipv4Addr>) -> Result<(), ProbeError> {

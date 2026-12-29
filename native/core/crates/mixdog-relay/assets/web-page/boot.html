@@ -1,0 +1,90 @@
+<!doctype html><meta charset="utf-8"><title></title>
+<script>
+// The hidden frame that owns the worker's registration (docs/remote-web-page.md §5, §6).
+{
+  const MAIN = '__MAIN__';
+  const BLOCKED_MS = 3000;
+  const container = navigator.serviceWorker;
+  let registration = null;
+
+  const say = (t, more) => parent.postMessage({ mx: 1, t, ...more }, MAIN);
+
+  const deleteDatabase = (name) =>
+    new Promise((resolve, reject) => {
+      const request = indexedDB.deleteDatabase(name);
+      request.onsuccess = resolve;
+      request.onerror = () => reject(request.error);
+      setTimeout(() => reject(new Error('blocked')), BLOCKED_MS);
+    });
+  const deleteFiles = async () => {
+    // A browser that keeps no private files (Safari's private windows) refuses the folder itself.
+    const root = await navigator.storage?.getDirectory?.().catch(() => null);
+    if (root) for await (const name of root.keys()) await root.removeEntry(name, { recursive: true });
+  };
+  const deleteCookie = ({ name, domain, path }) =>
+    cookieStore.delete({ name, path: path ?? '/', ...(domain ? { domain } : {}) }).catch(() => undefined);
+
+  const clear = async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+    const databases = await indexedDB.databases();
+    const cacheNames = await caches.keys();
+    await Promise.all([
+      ...databases.map(({ name }) => deleteDatabase(name)),
+      ...cacheNames.map((name) => caches.delete(name)),
+      deleteFiles(),
+    ]);
+    await Promise.all((await cookieStore.getAll()).map(deleteCookie));
+  };
+
+  /** Waits for a new version. It takes over at this word only: no page of an earlier one exists now. */
+  const activated = (worker) =>
+    new Promise((resolve, reject) => {
+      const check = () => {
+        if (worker.state === 'installed') worker.postMessage({ t: 'take' });
+        else if (worker.state === 'activated') resolve();
+        else if (worker.state === 'redundant') reject(new Error('redundant'));
+      };
+      worker.addEventListener('statechange', check);
+      check();
+    });
+  const register = async () => {
+    for (const other of await container.getRegistrations())
+      if (other.scope !== `${location.origin}/`) await other.unregister();
+    registration = await container.register('/', { scope: '/', updateViaCache: 'none' });
+    if (registration.active) await registration.update();
+    const next = registration.installing ?? registration.waiting;
+    if (next) await activated(next);
+    if (!registration.active) throw new Error('no worker');
+  };
+
+  const prepare = async (asked) => {
+    // Without the last, the page script would not see where a script sends the page, nor what lies behind it.
+    if (!container || !window.cookieStore || !window.navigation) return say('prepared', { ok: false, why: 'no-worker' });
+    try {
+      if (asked.clear !== false) await clear();
+    } catch {
+      return say('prepared', { ok: false, why: 'not-cleared' });
+    }
+    try {
+      await register();
+    } catch {
+      return say('prepared', { ok: false, why: 'no-worker' });
+    }
+    say('prepared', { ok: true });
+  };
+
+  addEventListener('message', (event) => {
+    if (event.source !== parent || event.origin !== MAIN || event.data?.mx !== 1) return;
+    if (event.data.t === 'prepare') void prepare(event.data);
+    else if (event.data.t === 'link' && event.ports[0])
+      registration?.active?.postMessage({ t: 'link', address: event.data.address }, [event.ports[0]]);
+  });
+  container?.addEventListener('message', (event) => {
+    if (event.source !== registration?.active) return;
+    if (event.data?.t === 'linked' || event.data?.t === 'need') say(event.data.t);
+  });
+  container?.startMessages();
+  say('hello');
+}
+</script>

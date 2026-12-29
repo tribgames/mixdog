@@ -37,6 +37,7 @@ use crate::pairing::Pairing;
 use crate::rate_limit::RateLimiter;
 use crate::store::DeviceStore;
 use crate::web::gate::StaticGate;
+use crate::web::page_host::PageHost;
 use crate::web::readiness::RendererReadiness;
 use crate::web::releases::RendererCatalog;
 use crate::web_push::http::WebPushEndpoint;
@@ -242,6 +243,21 @@ fn register_ice(hub: &Hub, env: &BTreeMap<String, String>) -> Result<(), String>
     }
 }
 
+/// The page host of the configuration, when this relay can serve it: a bad one is a line in the log, never a failed start.
+fn offered_page_host(config: &Config, store: &DeviceStore) -> Option<Arc<PageHost>> {
+    if config.page_host.is_empty() {
+        return None;
+    }
+    let covered = |host: &str| config.scheme() == "https" && tls::covers(&config.tls_cert, host);
+    match PageHost::new(&config.page_host, covered, Arc::new(store.clone())) {
+        Ok(page) => Some(Arc::new(page)),
+        Err(reason) => {
+            logline::emit(&logline::page_host_not_offered(&config.page_host, reason));
+            None
+        }
+    }
+}
+
 /// `createRelayWebPush`: the relay-owned identity and registry, or `None` when no identity could be loaded or minted (desktops then keep
 /// their own direct send).
 fn open_web_push(data_dir: &Path, client: Option<Arc<dyn PushClient>>) -> Result<Option<Arc<WebPush>>, String> {
@@ -312,6 +328,7 @@ async fn assemble(
     // HTTP/1.1: an h2 listener negotiated fine in isolation but killed phone legs in live traffic, so the listener stays on the transport
     // where the legs are known to survive (see `net::tls`).
     let tls = if config.scheme() == "https" { Some(tls::load(&config.tls_cert, &config.tls_key)?) } else { None };
+    let page = offered_page_host(config, &store);
     let sockets = Arc::new(WebSocketServer::new(ServerOptions::new(options.max_payload_bytes as u64)));
     let phone = PhoneLegs::new(Arc::clone(&hub), Arc::clone(&sockets), Arc::clone(&unauthorized), PhoneLimits::default());
 
@@ -330,6 +347,7 @@ async fn assemble(
             Arc::new(store.clone()),
             Arc::clone(&unauthorized),
         ),
+        page: page.clone(),
     };
     let upgrades = Upgrades {
         hub: Arc::clone(&hub),
@@ -338,6 +356,7 @@ async fn assemble(
         phone,
         register_limiter: Mutex::new(RateLimiter::new(REGISTER_RATE_LIMIT, REGISTER_RATE_WINDOW_MS)),
         unauthorized,
+        page,
     };
     let front = Front { routes: Arc::new(routes), upgrades: Arc::new(upgrades) };
 

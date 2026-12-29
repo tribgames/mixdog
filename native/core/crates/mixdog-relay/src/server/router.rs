@@ -13,6 +13,7 @@ use crate::pages::connect::connect_page;
 use crate::pages::{PageReply, PageRequest};
 use crate::pairing::Pairing;
 use crate::web::gate::{StaticGate, write_page_reply};
+use crate::web::page_host::PageHost;
 use crate::web::readiness::RendererReadiness;
 use crate::web_push::http::{WebPushEndpoint, is_web_push_request};
 
@@ -26,6 +27,8 @@ pub(super) struct Routes {
     pub web_push: WebPushEndpoint,
     pub media: Arc<MediaProxy>,
     pub gate: StaticGate,
+    /// The second host name, when it is offered.
+    pub page: Option<Arc<PageHost>>,
 }
 
 /// `writeHead(status, headers).end(body)`; a head that cannot be written is answered as the guarded handler answers a throw.
@@ -59,10 +62,30 @@ fn is_claim(url: &str) -> bool {
 
 impl Routes {
     /// Answers one request.
-    pub(super) async fn route(&self, request: Request, mut response: ResponseWriter) {
+    pub(super) async fn route(&self, mut request: Request, mut response: ResponseWriter) {
         let url = request.url.clone();
         // `url.split('?')[0]`
         let target = url.split('?').next().unwrap_or("");
+        if let Some(page) = &self.page {
+            if page.is_asked(&request.headers) {
+                page.answer(&request, &mut response);
+                return;
+            }
+            if page.is_origin_of(&request.headers) {
+                finish(&mut response, 403, &[], None);
+                return;
+            }
+            let ready = page.ready_answer(&request, &mut response);
+            let offered = target == "/web-page";
+            if let Err(error) = if offered { ready.and_then(|()| page.offer(&request, &mut response)) } else { ready } {
+                fail_request("request", &error.to_string(), &mut response);
+                return;
+            }
+            if offered {
+                return;
+            }
+            page.read_cookies(&mut request.headers);
+        }
         if target == "/readyz" {
             self.readyz(&request, &mut response);
             return;

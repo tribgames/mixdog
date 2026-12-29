@@ -166,13 +166,13 @@ async fn a_deployment_with_both_gates_shut_verifies_and_reports_its_identity() {
     let mut options = opts(port);
     options.expected_release = "r1".to_owned();
     let result = verified(verify_release(&options).await);
-    assert_eq!(result, Verified { index_sha256: index_digest(), assets: json!(8), releases: 2 });
+    assert_eq!(result, Verified { index_sha256: index_digest(), assets: json!(8), releases: 2, page_host: None });
     assert_eq!(
         result.to_line(),
         format!("{{\"status\":\"verified\",\"indexSha256\":\"{}\",\"assets\":8,\"releases\":2,\"websocket\":\"gated\"}}", index_digest())
     );
     let seen = fake.seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 4, "liveness, readiness and the two upgrades: {seen:?}");
+    assert_eq!(seen.len(), 5, "liveness, readiness, the two upgrades and the page host: {seen:?}");
     assert!(seen[0].starts_with("GET /healthz HTTP/1.1") && seen[0].ends_with("accept=application/json"), "{seen:?}");
     assert!(seen[1].starts_with("GET /readyz HTTP/1.1"), "{seen:?}");
     assert!(seen[2].starts_with("GET /ws HTTP/1.1") && seen[2].contains(&format!("origin=http://127.0.0.1:{port} ")), "{seen:?}");
