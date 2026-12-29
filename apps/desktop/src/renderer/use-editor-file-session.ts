@@ -532,6 +532,7 @@ export function useEditorFileSession({
     diffTick,
     savedText,
     markDirty,
+    richHeldRef,
     setRichHeld,
     reload,
     save,

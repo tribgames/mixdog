@@ -9,7 +9,7 @@ import { EntryOnScreenContext } from './use-session-entry-trace';
 /** How long a viewer nobody sees is kept before it is let go: it runs no code of a page, which has only UNSEEN_PAGE_MS. */
 export const UNSEEN_VIEWER_MS = IDLE_RELEASE_MS;
 
-export const windowSeen = (): boolean => typeof document === 'undefined' || document.visibilityState !== 'hidden';
+export const windowSeen = (): boolean => document.visibilityState !== 'hidden';
 
 function subscribeWindowSeen(listener: () => void): () => void {
   document.addEventListener('visibilitychange', listener);
@@ -23,7 +23,7 @@ export function useWindowSeen(): boolean {
 
 /** Whether what lies open here is what its window shows at this place: it is the one `shown` in its panel, the panel is open
  *  and under nothing, and its conversation is the one on screen. */
-export function useInFront(shown = true): boolean {
+export function useInFront(shown: boolean): boolean {
   const here = useSurfaceActive();
   const cellShown = useContext(EntryOnScreenContext);
   const open = useContext(DockOpenContext) ?? true;
@@ -33,7 +33,6 @@ export function useInFront(shown = true): boolean {
 }
 
 type Area = RefObject<Element | null>;
-const NO_AREA: Area = { current: null };
 
 /** Page frames that said they have a player in picture-in-picture (visualize-sound.ts). */
 const watchedFrames = new Set<Element>();
@@ -75,27 +74,27 @@ export function useWatched(area: Area): boolean {
 
 /** Whether the person can see it: it is in front, and the window can be seen; or he watches something of its `area` away
  *  from there. */
-export function useSeen(shown = true, area = NO_AREA): boolean {
+export function useSeen(shown: boolean, area: Area): boolean {
   const inFront = useInFront(shown);
   const watched = useWatched(area);
   return (useWindowSeen() && inFront) || watched;
 }
 
-/** Whether a viewer that gives everything back is there: while it is `seen`, and for `after` once it is not. */
-export function useUnseenKept(seen: boolean, after: number): boolean {
+/** Whether a viewer that gives everything back is there: while it is `seen`, and for its time once it is not. */
+export function useUnseenKept(seen: boolean): boolean {
   const [letGo, setLetGo] = useState(false);
   if (seen && letGo) setLetGo(false);
-  useUnseenRelease({ seen, after, held: () => false, release: () => setLetGo(true) });
+  useUnseenRelease({ seen, after: UNSEEN_VIEWER_MS, held: () => false, release: () => setLetGo(true) });
   return seen || !letGo;
 }
 
 /** Whether what costs only memory, a player's source or an editor's view, is there: while it is in front. A window out of
  *  sight for a moment (a phone's share sheet, file picker or call) finds it as it was, and one that stays away lets it go.
  *  What is watched of its `area` stays all the same. */
-export function useViewKept(shown = true, area = NO_AREA): boolean {
+export function useViewKept(shown: boolean, area: Area): boolean {
   const inFront = useInFront(shown);
   const watched = useWatched(area);
-  return (useUnseenKept(useWindowSeen() || watched, UNSEEN_VIEWER_MS) && inFront) || watched;
+  return (useUnseenKept(useWindowSeen() || watched) && inFront) || watched;
 }
 
 /** Lets go of something once it was not `seen` for `after`. What `held()` says cannot be given back stays, and is asked for
@@ -130,7 +129,7 @@ export function useUnseenRelease({
       timer = setTimeout(() => {
         const holds = latest.current.held();
         if (typeof holds === 'boolean') decide(holds);
-        else void holds.then(decide, () => decide(true));
+        else void holds.then(decide);
       }, after);
     };
     wait();

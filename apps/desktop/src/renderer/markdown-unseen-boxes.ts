@@ -1,5 +1,5 @@
 import { textHash } from './list-carry';
-import type { ParkedBlock, UnseenBoxes } from './markdown-block-parking';
+import { HELD_TAGS, type ParkedBlock, type UnseenBoxes } from './markdown-block-parking';
 import type { MarkdownAstChild, MarkdownUnit } from './markdown-document';
 import { LOCAL_IMAGE_TAG } from './markdown-plugins';
 import { RendererLruCache } from './renderer-lru-cache';
@@ -18,8 +18,7 @@ const GAPS: Record<string, readonly [before: number, after: number]> = {
   table: [18, 18],
   span: [18, 18],
 };
-/** What a block cannot be rebuilt around unseen (markdown-block-parking.ts HELD_CONTENT). */
-const HELD = new Set(['img', 'video', 'audio', 'iframe', 'canvas', 'object', 'embed', 'details', LOCAL_IMAGE_TAG]);
+const HELD = new Set<string>([...HELD_TAGS, LOCAL_IMAGE_TAG]);
 
 type Size = readonly [height: number, before: number, after: number];
 /** What the blocks of long replies took when last drawn, by the reply's text: a reply drawn again stands as it stood. */

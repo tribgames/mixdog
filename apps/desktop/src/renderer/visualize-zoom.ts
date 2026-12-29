@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
 
 import type { VisualizeZoomInput } from '../shared/visualize';
@@ -122,8 +122,12 @@ function placePaneDocument(place: DocumentPlace, dy: number): void {
   if (place.frame.contentWindow) pageScrolls.set(place.frame.contentWindow, { x: place.x, y });
 }
 
-/** The zoom each tab was left at, by its scope key; one at 1 has none. */
+/** The zoom each tab is at, shown or kept, by its scope key; one at 1 has none. */
 const leftScales = new Map<string, number>();
+function leaveScale(key: string, scale: number): void {
+  if (scale === 1) leftScales.delete(key);
+  else leftScales.set(key, scale);
+}
 
 export const visualizeZoomKey = (sessionId: string, tabId: string): string => `${sessionId}\0${tabId}`;
 
@@ -150,11 +154,9 @@ export function useVisualizeZoom({
   /** What the panel starts with, its tab perhaps not there yet. */
   initial?: { key: string; scale: number };
 }) {
-  const [choice, setChoice] = useState(() => {
-    if (initial && initial.scale !== 1) leftScales.set(initial.key, initial.scale);
-    return initial ?? { key: scopeKey, scale: leftScales.get(scopeKey) ?? 1 };
-  });
-  const scale = choice.key === scopeKey ? choice.scale : (leftScales.get(scopeKey) ?? 1);
+  useState(() => initial && leaveScale(initial.key, initial.scale));
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
+  const scale = leftScales.get(scopeKey) ?? 1;
   const live = useRef({ scale, scopeKey });
   live.current = { scale, scopeKey };
   const anchors = useRef<ScrollAnchor[]>([]);
@@ -188,9 +190,8 @@ export function useVisualizeZoom({
             })
           : [];
       live.current = { ...live.current, scale: next };
-      if (next === 1) leftScales.delete(live.current.scopeKey);
-      else leftScales.set(live.current.scopeKey, next);
-      flushSync(() => setChoice({ key: live.current.scopeKey, scale: next }));
+      leaveScale(live.current.scopeKey, next);
+      flushSync(redraw);
     },
     [panel]
   );

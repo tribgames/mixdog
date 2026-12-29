@@ -26,6 +26,7 @@ const { addVisualizePin, requestVisualizePinOpen, resetVisualizeFeedback } = awa
   './visualize-feedback-store.ts'
 );
 const { IDLE_RELEASE_MS } = await import('../main/browser/tab-policy.ts');
+const { PDF_VIEWER_ORIGIN } = await import('../shared/viewer-place.ts');
 
 const putTab = (tab, extra = {}) =>
   applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs: [tab], active: tab.id, ...extra } });
@@ -190,6 +191,26 @@ async function keptPage(t) {
   };
 }
 
+/** The file of `frame` is read: its viewer hands over its port, and says it stands `at()`. Returns the places it is told. */
+function documentViewer(t, frame, at) {
+  const { port1, port2 } = new MessageChannel();
+  t.after(() => port1.close());
+  const told = [];
+  port1.onmessage = ({ data }) => {
+    if (data.put) told.push(data.put.y);
+    port1.postMessage({ id: data.id, place: data.put ? undefined : at() });
+  };
+  const message = new window.MessageEvent('message', { data: { mixdogViewer: true }, origin: PDF_VIEWER_ORIGIN });
+  Object.defineProperty(message, 'ports', { value: [port2] });
+  Object.defineProperty(message, 'source', { value: { parent: frame.contentWindow } });
+  window.dispatchEvent(message);
+  return told;
+}
+const until = async (done) => {
+  for (let turn = 0; turn < 200 && !done(); turn += 1) await act(() => new Promise((resolve) => setImmediate(resolve)));
+};
+const loaded = (frame) => act(async () => frame.dispatchEvent(new window.Event('load')));
+
 test('a document let go of is ready again, and uncovered, once its viewer stands at its place', async (t) => {
   const ready = [];
   t.mock.method(window.mixdogDesktop, 'visualizeCommand', async (command) => {
@@ -210,36 +231,9 @@ test('a document let go of is ready again, and uncovered, once its viewer stands
   const render = (active) =>
     act(async () => root.render(React.createElement(VisualizePane, { sessionId: 's1', active, onClose() {} })));
   const frame = () => document.querySelector('iframe.visualize-document-frame');
-  const ports = [];
-  t.after(() => {
-    for (const port of ports) port.close();
-  });
-  /** Its file is read: the viewer hands over its port, and stands at `at` until it is told another place. */
-  const viewer = (at) => {
-    const { port1, port2 } = new MessageChannel();
-    ports.push(port1);
-    const heard = [];
-    port1.onmessage = ({ data }) => {
-      heard.push(data.put?.y);
-      port1.postMessage({ id: data.id, place: data.put ? undefined : at });
-    };
-    const message = new window.MessageEvent('message', {
-      data: { mixdogViewer: true },
-      origin: 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai',
-    });
-    Object.defineProperty(message, 'ports', { value: [port2] });
-    Object.defineProperty(message, 'source', { value: { parent: frame().contentWindow } });
-    window.dispatchEvent(message);
-    return heard;
-  };
-  const until = async (done) => {
-    for (let turn = 0; turn < 200 && !done(); turn += 1)
-      await act(() => new Promise((resolve) => setImmediate(resolve)));
-  };
-  const load = () => act(async () => frame().dispatchEvent(new window.Event('load')));
 
-  await load();
-  viewer({ x: 0, y: 900, zoom: 1.5, fit: 'none' });
+  await loaded(frame());
+  documentViewer(t, frame(), () => ({ x: 0, y: 900, zoom: 1.5, fit: 'none' }));
   assert.deepEqual(ready, [3]);
   await render(false);
   await act(async () => t.mock.timers.tick(IDLE_RELEASE_MS));
@@ -248,14 +242,57 @@ test('a document let go of is ready again, and uncovered, once its viewer stands
   assert.deepEqual(ready.splice(0), [3, null], 'a capture is not to take the frame that went for the one to come');
 
   await render(true);
-  await load();
+  await loaded(frame());
   assert.ok(document.querySelector('.visualize-last-picture'), 'its first page is not shown on the way');
   assert.deepEqual(ready, []);
-  const heard = viewer({ x: 0, y: 0, zoom: 1, fit: 'none' });
+  const told = documentViewer(t, frame(), () => null);
   await until(() => ready.length);
-  assert.deepEqual(heard, [900]);
+  assert.deepEqual(told, [900]);
   assert.equal(document.querySelector('.visualize-last-picture'), null);
   assert.deepEqual(ready, [3]);
+});
+
+test('the cap takes a document beside a page with its place noted, and not one that cannot be put back', async (t) => {
+  const html = (name) => ({ kind: 'html', label: name, target: name, url: `http://127.0.0.1:1/tok/${name}` });
+  const pdf = { kind: 'pdf', label: 'm.pdf', target: 'm.pdf', url: 'mixdog-media://preview/one/m.pdf' };
+  const tabs = [
+    { id: 'm', label: 'm', revision: 0, panes: [html('m.html'), pdf] },
+    ...['r1', 'r2', 'r3'].map((id) => ({ id, label: id, revision: 0, panes: [html(`${id}.html`)] })),
+  ];
+  const told = new WeakSet();
+  const show = async (active) => {
+    await act(async () => applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs, active } }));
+    for (const { contentWindow: source } of frames()) {
+      if (told.has(source)) continue;
+      told.add(source);
+      const data = { __mixdogVisualize: 1, type: 'ready' };
+      await act(async () => window.dispatchEvent(new window.MessageEvent('message', { data, source })));
+    }
+  };
+  const names = () => frames().map(({ src }) => src.split('/').at(-1));
+  const viewer = () => document.querySelector('iframe.visualize-document-frame');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await show('m');
+  const root = await mount();
+  t.after(() => act(async () => root.unmount()));
+  await show('m');
+  let place = null;
+  documentViewer(t, viewer(), () => place);
+  await show('r1');
+  await show('r2');
+  await show('r3');
+  await until(() => names().length === 4);
+  assert.deepEqual(names(), ['m.html', 'm.pdf', 'r2.html', 'r3.html'], 'the next one goes for it');
+
+  await show('m');
+  place = { x: 0, y: 900, zoom: 1.5, fit: 'none' };
+  for (const id of ['r1', 'r2', 'r3']) await show(id);
+  await until(() => !viewer());
+  assert.deepEqual(names(), ['r1.html', 'r2.html', 'r3.html']);
+  await show('m');
+  const put = documentViewer(t, viewer(), () => place);
+  await until(() => put.length);
+  assert.deepEqual(put, [900]);
 });
 
 const regionPin = (pane, note) =>

@@ -136,9 +136,8 @@ export function useUnseenMediaRest(node: RefObject<HTMLMediaElement | null>, see
     return () => player.removeEventListener('play', rest);
   }, [node, seen]);
   useLayoutEffect(() => {
-    const player = node.current;
     // Without its attribute the source stays loaded until the element is told to load again.
-    if (!kept && player && !player.hasAttribute('src')) player.load();
+    if (!kept) node.current?.load();
   }, [node, kept]);
 }
 

@@ -297,29 +297,23 @@ function PageFrame({
 }) {
   const latest = useRef({ onLoad, place });
   latest.current = { onLoad, place };
-  const [standing] = useState(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const loaded = () => {
-      clearTimeout(timer);
-      latest.current.onLoad();
-    };
-    return {
-      loaded,
-      await: () => {
-        timer = setTimeout(loaded, VIEWER_RETURN_WAIT_MS);
-      },
-      end: () => clearTimeout(timer),
-    };
-  });
+  const wait = useRef<ReturnType<typeof setTimeout>>(undefined);
   useLayoutEffect(() => {
     const element = frameRef.current;
     if (!element || !latest.current.place) return undefined;
-    const end = returnViewer(element, () => latest.current.place?.(), standing.loaded);
+    const end = returnViewer(
+      element,
+      () => latest.current.place?.(),
+      () => {
+        clearTimeout(wait.current);
+        latest.current.onLoad();
+      }
+    );
     return () => {
       end();
-      standing.end();
+      clearTimeout(wait.current);
     };
-  }, [frameRef, standing]);
+  }, [frameRef]);
   useLayoutEffect(() => {
     const element = frameRef.current;
     // A parked session's pane has no address yet: its frame stays blank for the one that comes.
@@ -338,7 +332,7 @@ function PageFrame({
       tabIndex={pending ? -1 : undefined}
       onLoad={(event) => {
         if (isBlankFrame(event.currentTarget)) return;
-        if (place?.()) standing.await();
+        if (place?.()) wait.current = setTimeout(() => latest.current.onLoad(), VIEWER_RETURN_WAIT_MS);
         else onLoad();
       }}
     />
@@ -357,7 +351,6 @@ function BufferedFrame({
   networkAllowed = false,
   onReady,
   memory,
-  viewerPane,
 }: {
   src: string;
   revision: number;
@@ -370,9 +363,8 @@ function BufferedFrame({
   sandbox?: string;
   referrerPolicy?: 'no-referrer';
   onReady?(revision: number): void;
+  /** See `useFrameBuffer`; a document viewer is put back where it stood too. */
   memory?: { pane: string; onPlaced?(): void };
-  /** The pane whose document viewers are put back where they stood (`visualizePageKey` without the document). */
-  viewerPane?: string;
 }) {
   const spec = useMemo(() => ({ src, revision, doc, networkAllowed }), [src, revision, doc, networkAllowed]);
   const { front, back, loadedId, frontFrame, backFrame, frontLoaded, backLoaded } = useFrameBuffer(
@@ -383,6 +375,7 @@ function BufferedFrame({
     true,
     memory
   );
+  const viewerPane = page ? undefined : memory?.pane;
   const placeOf = (shown: { doc: string }) =>
     viewerPane === undefined ? undefined : () => visualizePageRecord(`${viewerPane}\0${shown.doc}`)?.viewer;
   // The viewer that takes another's place stands where that one did.
@@ -552,7 +545,7 @@ export function PaneContent({
         title={pane.label}
         className="visualize-document-frame"
         onReady={onReady}
-        viewerPane={memory?.pane}
+        memory={memory}
       />
     );
   }

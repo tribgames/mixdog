@@ -116,7 +116,7 @@ export default function EditorPane({
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const active = useViewKept(shown, mediaRef);
   const seen = useSeen(shown, mediaRef);
-  const viewerKept = useUnseenKept(seen, UNSEEN_VIEWER_MS);
+  const viewerKept = useUnseenKept(seen);
   // The password that opened a document is not kept to ask for its pages again.
   const unlocked = useRef(false);
   // SVG opens as an image, Markdown and CSV/TSV as text; the toggle shows the
@@ -213,6 +213,7 @@ export default function EditorPane({
     renewPreview,
     previewDownload,
     cancelPreview,
+    richHeldRef,
     setRichHeld,
   } = useEditorFileSession({
     editorRef,
@@ -239,7 +240,6 @@ export default function EditorPane({
       readOnly: Boolean(load?.readOnly),
     });
   const [tocOpen, setTocOpen] = useState(false);
-  const richHeld = useRef(false);
   const toggleToc = useCallback(() => setTocOpen((open) => !open), []);
   const openPreviewToSide = onOpenPreviewToSide
     ? () => onOpenPreviewToSide(projectPath, relPath, accessToken)
@@ -315,7 +315,7 @@ export default function EditorPane({
   useUnseenRelease({
     seen: seen || !letGo || !plain || !settled,
     after: UNSEEN_VIEWER_MS,
-    held: () => richHeld.current || Boolean(modelRef.current?.canUndo() || modelRef.current?.canRedo()),
+    held: () => richHeldRef.current || Boolean(modelRef.current?.canUndo() || modelRef.current?.canRedo()),
     // Nobody edits it unseen.
     once: true,
     release: () => letGo?.(),
@@ -633,10 +633,7 @@ export default function EditorPane({
           onFail={failPreview}
           onOpenFile={onOpenFile}
           onSave={saveFile}
-          onRichHeldChange={(held, heldText) => {
-            richHeld.current = held;
-            setRichHeld(held, heldText);
-          }}
+          onRichHeldChange={setRichHeld}
           onMount={onMonacoMount}
           onRelease={releaseEditorSurface}
         />

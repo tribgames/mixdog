@@ -1,4 +1,4 @@
-import { type RefObject, useEffect } from 'react';
+import { type RefObject, useEffect, useRef } from 'react';
 
 import type { VisualizeFeedbackPageMessage } from '../shared/visualize-feedback';
 import { visualizeCaptureRunning } from './visualize-feedback-gate';
@@ -64,7 +64,10 @@ interface LiveBody {
   seen: boolean;
   /** When it was last seen, in the order bodies went out of sight. */
   order: number;
-  unload(): void;
+  held(): boolean | Promise<boolean>;
+  release(): void;
+  /** What came of asking its viewers. One that stays is not asked for the cap again: nobody changes it unseen. */
+  asked?: 'waiting' | 'stays';
 }
 const bodies = new Set<LiveBody>();
 let unseenOrder = 0;
@@ -73,38 +76,60 @@ const framesIn = ({ body }: LiveBody): number =>
   [...(body.current?.querySelectorAll('iframe') ?? [])].filter((frame) => !isBlankFrame(frame)).length;
 
 /** Lets unseen pages go, the longest unseen first, until the window keeps no more than its cap. Called as a frame is given
- *  its page, and as a page mounts or goes out of sight. */
+ *  its page, and as a page mounts or goes out of sight. A body whose viewers are still to answer counts as gone; should it
+ *  stay, the next one goes for it. */
 export function enforceVisualizeFrameCap(): void {
-  let over = [...bodies].reduce((frames, entry) => frames + framesIn(entry), 0) - VISUALIZE_LIVE_FRAMES;
-  if (over <= 0) return;
-  const giving = [...bodies]
-    .filter((entry) => !entry.seen && framesIn(entry) > 0 && !holdsVisualizePages(entry.body.current))
+  const counted = [...bodies].filter((entry) => entry.asked !== 'waiting');
+  let over = counted.reduce((frames, entry) => frames + framesIn(entry), 0) - VISUALIZE_LIVE_FRAMES;
+  const giving = counted
+    .filter((entry) => !entry.seen && entry.asked !== 'stays' && framesIn(entry) > 0)
     .sort((a, b) => a.order - b.order);
   for (const entry of giving) {
     if (over <= 0) return;
+    const held = entry.held();
+    if (held === true) continue;
     over -= framesIn(entry);
-    entry.unload();
+    if (held === false) {
+      entry.release();
+      continue;
+    }
+    entry.asked = 'waiting';
+    void held.then((stays) => {
+      // Seen again meanwhile, or closed.
+      if (!bodies.has(entry)) return;
+      if (!stays) {
+        entry.release();
+        return;
+      }
+      entry.asked = 'stays';
+      enforceVisualizeFrameCap();
+    });
   }
 }
 
-/** Counts the frames of a tab body that `runs` pages toward the window's cap, which may let them go before their time. */
+/** Counts the frames of a tab body that `runs` pages toward the window's cap, which may let them go before their time
+ *  (useUnseenRelease), unless they are `held`. */
 export function useVisualizeFrameCap({
   body,
   seen,
   runs,
-  unload,
-}: {
-  body: RefObject<HTMLElement | null>;
-  seen: boolean;
-  runs: boolean;
-  unload(): void;
-}): void {
+  held,
+  release,
+}: Pick<LiveBody, 'body' | 'seen' | 'held' | 'release'> & { runs: boolean }): void {
+  const latest = useRef({ held, release });
+  latest.current = { held, release };
   useEffect(() => {
     if (!runs) return undefined;
     unseenOrder += 1;
-    const entry: LiveBody = { body, seen, order: unseenOrder, unload };
+    const entry: LiveBody = {
+      body,
+      seen,
+      order: unseenOrder,
+      held: () => latest.current.held(),
+      release: () => latest.current.release(),
+    };
     bodies.add(entry);
     enforceVisualizeFrameCap();
     return () => void bodies.delete(entry);
-  }, [body, seen, runs, unload]);
+  }, [body, seen, runs]);
 }

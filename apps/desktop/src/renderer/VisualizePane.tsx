@@ -370,7 +370,6 @@ function VisualizePaneCell({
   index,
   live,
   inFront,
-  seen,
   panelActive,
   solo,
   content,
@@ -391,8 +390,6 @@ function VisualizePaneCell({
   live: boolean;
   /** Its tab is what the panel shows, and the panel is in front. */
   inFront: boolean;
-  /** The person can see its tab. */
-  seen: boolean;
   panelActive: boolean;
   solo: number | null;
   content: ReactNode;
@@ -419,12 +416,12 @@ function VisualizePaneCell({
   const [paneContent, setPaneContent] = useState<HTMLDivElement | null>(null);
   const cell = useRef<HTMLDivElement>(null);
   const watched = useWatched(cell);
+  const inWindow = useWindowSeen();
   const paneInFront = inFront && (solo === null || solo === index);
   const inSight = paneInFront || watched;
-  useSeenSound(paneContent, (seen && paneInFront) || watched);
+  useSeenSound(paneContent, (paneInFront && inWindow) || watched);
   const pageKey = visualizePageKey(sessionId, shown.id, index, pane);
-  const tabScale = live ? zoom.scale : visualizeZoomLeft(sessionId, shown.id);
-  const paneScale = viewerFrame ? 1 : tabScale;
+  const paneScale = viewerFrame ? 1 : visualizeZoomLeft(sessionId, shown.id);
   // The pane's own scroll around a zoomed page or picture. A picture has no size to scroll over before it has loaded, and
   // until then what the pane says of its scroll is not the user's.
   const putBack = useRef(visualizePageRecord(pageKey));
@@ -1107,6 +1104,7 @@ function VisualizeTabBody({
 
   const bufferedIndices: number[] = [];
   const items = shown.panes.map((pane, index) => {
+    const key = visualizePageKey(sessionId, shown.id, index, pane);
     const paneKey = remoteDocumentPaneKey(sessionId, shown, index);
     const asPageImages = drawsDocumentAsPageImages(pane, remoteSource, pagesFailed, paneKey);
     const item = visualizePaneContent({
@@ -1124,24 +1122,23 @@ function VisualizeTabBody({
         : (revision) => {
             readyRevisions.current.set(index, revision);
             // A viewer is ready once it stands at its place.
-            if (pane.kind !== 'html') placed(visualizePageKey(sessionId, shown.id, index, pane));
+            if (pane.kind !== 'html') placed(key);
             maybeReportReady();
           },
       onPlaced: () => {
-        placed(visualizePageKey(sessionId, shown.id, index, pane));
+        placed(key);
         pagePlaced(index);
       },
     });
     if (!remoteSource && item.buffered) bufferedIndices.push(index);
     // A document goes back to a place of its own; its card shows its first page.
-    const key = visualizePageKey(sessionId, shown.id, index, pane);
     const covered =
       item.buffered &&
       returning.has(key) &&
       (pane.kind === 'html' ||
         visualizePagePicture(key) !== undefined ||
         visualizePageRecord(key)?.viewer !== undefined);
-    return { pane, index, covered, ...item };
+    return { pane, index, key, covered, ...item };
   });
   const covered = items.some((item) => item.covered);
 
@@ -1165,21 +1162,17 @@ function VisualizeTabBody({
   const seen = (inFront && inWindow) || watched;
   // A picture, a player or a document viewer runs none of the agent's code.
   const runs = shown.panes.some((pane) => pane.kind === 'html' || pane.inline);
-  const release = useCallback(() => {
+  const release = () => {
     unload(shown.id);
     // A capture waits for the pages that come back, not for those that were here.
     if (!remoteSource)
       void window.mixdogDesktop
         ?.visualizeCommand?.({ sessionId, tabId: shown.id, action: 'ready', revision: null })
         ?.catch(() => {});
-  }, [unload, sessionId, shown.id, remoteSource]);
-  useVisualizeFrameCap({ body, seen, runs, unload: release });
-  useUnseenRelease({
-    seen,
-    after: runs ? UNSEEN_PAGE_MS : UNSEEN_VIEWER_MS,
-    held: () => holdsVisualizePages(body.current) || leaveViewers(sessionId, shown, body.current),
-    release,
-  });
+  };
+  const held = () => holdsVisualizePages(body.current) || leaveViewers(sessionId, shown, body.current);
+  useVisualizeFrameCap({ body, seen, runs, held, release });
+  useUnseenRelease({ seen, after: runs ? UNSEEN_PAGE_MS : UNSEEN_VIEWER_MS, held, release });
   useRestOnLeave(body);
   // A choice still asked about goes with the page that made it: it holds that page's frame.
   useEffect(() => () => releaseVisualizeProposals(sessionId, shown.id), [sessionId, shown.id]);
@@ -1209,7 +1202,7 @@ function VisualizeTabBody({
       data-visualize-session={live ? sessionId : undefined}
       data-visualize-tab={live ? shown.id : undefined}
     >
-      {items.map(({ pane, index, covered: returns, content, buffered, showSource, viewerFrame }) => (
+      {items.map(({ pane, index, key, covered: returns, content, buffered, showSource, viewerFrame }) => (
         <VisualizePaneCell
           // The revision remounts a pane when its file changed on disk
           // (a buffered frame swaps in place instead).
@@ -1221,7 +1214,6 @@ function VisualizeTabBody({
           index={index}
           live={live}
           inFront={inFront}
-          seen={inFront && inWindow}
           panelActive={panelActive}
           solo={solo}
           content={content}
@@ -1233,7 +1225,7 @@ function VisualizeTabBody({
           returning={returns}
           arriving={arriving}
           rested={rested && !soloShown.waking}
-          onPlaced={() => placed(visualizePageKey(sessionId, shown.id, index, pane))}
+          onPlaced={() => placed(key)}
         />
       ))}
     </div>

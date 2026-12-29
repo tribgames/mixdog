@@ -1,3 +1,8 @@
+const hasBox = (entries: ResizeObserverEntry[]): boolean => {
+  const box = entries.at(-1)?.contentRect;
+  return Boolean(box?.width && box.height);
+};
+
 /** Runs `run` once `element` has the box it is shown in: laid out with everything drawn along with it, before that is
  *  painted; not while it, or the window, is out of sight. Returns the end of the wait.
  *
@@ -5,8 +10,7 @@
  *  read, whatever the window is doing, and one that starts before the window laid its frame out finds a size of 0. */
 export function onceSized(element: Element, run: () => void): () => void {
   const observer = new ResizeObserver((entries) => {
-    const box = entries.at(-1)?.contentRect;
-    if (!box?.width || !box.height) return;
+    if (!hasBox(entries)) return;
     observer.disconnect();
     run();
   });
@@ -16,10 +20,7 @@ export function onceSized(element: Element, run: () => void): () => void {
 
 /** Tells whether `element` has a box, now and whenever it is given or loses one. Returns the end of it. */
 export function watchBox(element: Element, tell: (boxed: boolean) => void): () => void {
-  const observer = new ResizeObserver((entries) => {
-    const box = entries.at(-1)?.contentRect;
-    tell(Boolean(box?.width && box.height));
-  });
+  const observer = new ResizeObserver((entries) => tell(hasBox(entries)));
   observer.observe(element);
   return () => observer.disconnect();
 }

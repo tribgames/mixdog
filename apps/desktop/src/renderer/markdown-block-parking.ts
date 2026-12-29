@@ -12,8 +12,9 @@ export const PARKED_ATTRIBUTE = 'data-md-parked';
 const OFF_SCREEN = '[data-retained], [data-conversation-parked="true"]';
 
 /** Content a block cannot be rebuilt around unseen: it loads after mount, or
- *  the reader changed its state. */
-const HELD_CONTENT = 'img, video, audio, iframe, canvas, object, embed, details, .markdown-local-image';
+ *  the reader changed its state. A local image is one too, by its own name. */
+export const HELD_TAGS = ['img', 'video', 'audio', 'iframe', 'canvas', 'object', 'embed', 'details'] as const;
+const HELD_CONTENT = [...HELD_TAGS, '.markdown-local-image'].join();
 
 /** How far past a view that rests its blocks stay mounted, either way, in views: as far as the rows holding them. */
 const REST_VIEWS = transcriptReach(1, 0).leastPx;

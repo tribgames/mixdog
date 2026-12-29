@@ -65,8 +65,8 @@ export function EditorPaneDocumentSurface({
   pageErrors = NO_PAGE_ERRORS,
   onRequestPages,
   onFirstPageLoad,
-  seen = true,
-  kept = true,
+  seen,
+  kept,
   onLetGo,
 }: {
   breadcrumbs: ReactNode;
@@ -80,16 +80,14 @@ export function EditorPaneDocumentSurface({
   onRequestPages: RequestPages;
   onFirstPageLoad(): void;
   /** Unseen, it asks for no page; no longer `kept`, it lets go of the ones it has. */
-  seen?: boolean;
-  kept?: boolean;
-  onLetGo?(): void;
+  seen: boolean;
+  kept: boolean;
+  onLetGo(): void;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const letGo = useRef(onLetGo);
-  letGo.current = onLetGo;
   useEffect(() => {
-    if (!kept) letGo.current?.();
-  }, [kept]);
+    if (!kept) onLetGo();
+  }, [kept, onLetGo]);
   return (
     <div className="editor-pane">
       {breadcrumbs}
