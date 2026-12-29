@@ -34,7 +34,16 @@ export function createBrowserPageOwner(host: {
       host.sessions.bindVisibleGuest(sessionId, guest.id, true);
       // Commit the initial document before eager debugger attachment. Both
       // owners otherwise try to load about:blank and cancel each other's load.
-      entry = { window, guest, ready: guest.loadURL('about:blank').then(() => host.initialize(guest)) };
+      const ready = guest.loadURL('about:blank').then(async () => {
+        host.initialize(guest);
+        // Its load is over a moment before the page is idle, and only an idle blank is taken for a new tab.
+        if (!guest.isDestroyed() && guest.isLoadingMainFrame())
+          await new Promise<void>((resolve) => {
+            guest.once('did-stop-loading', () => resolve());
+            guest.once('destroyed', () => resolve());
+          });
+      });
+      entry = { window, guest, ready };
       pages.set(sessionId, entry);
       implicitBlanks.set(sessionId, guest);
       const owned = entry;

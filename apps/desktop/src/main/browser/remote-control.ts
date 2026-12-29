@@ -191,6 +191,8 @@ export function createBrowserRemoteControl(
     // resize-request changes it.
     if (control.type === 'viewport') return;
     if (isSessionTabControl(control)) {
+      // A panel that opens for an address may still be making its first page: the tab takes that one.
+      if (control.type === 'new-tab') await ensureGuest(sessionId, { reveal: false, user: true });
       const result = await controlSessionTab(host.tabs, sessionId, control);
       const stream = streams.get(sessionId);
       if (stream) void check(sessionId, stream);

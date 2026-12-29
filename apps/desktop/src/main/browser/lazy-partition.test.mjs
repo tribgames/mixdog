@@ -162,6 +162,7 @@ test('first browser page awaits sessionStore.restore() before creating a window'
         on() {},
         once() {},
         getURL: () => 'about:blank',
+        isLoadingMainFrame: () => false,
       };
       return { window: { isDestroyed: () => false, destroy() {} }, guest };
     },
