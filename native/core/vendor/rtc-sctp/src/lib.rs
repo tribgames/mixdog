@@ -58,6 +58,7 @@ use std::{fmt, ops};
 mod association;
 pub use crate::association::{
     Association, AssociationError, Event,
+    congestion::CongestionControl,
     stats::{AssociationStats, Congestion},
     stream::{ReliabilityType, Stream, StreamEvent, StreamId, StreamState},
     timer::TimerConfig,

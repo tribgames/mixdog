@@ -187,6 +187,14 @@ pub struct SctpStats {
     pub srtt_ms: u64,
     /// Bytes written to the association and not yet sent once.
     pub bytes_pending: usize,
+    /// The congestion control the association's sender uses.
+    pub control: rtc::sctp::CongestionControl,
+    /// Bytes the phone acknowledged, and what the path was last measured to deliver, bytes per second.
+    pub bytes_delivered: u64,
+    pub delivery_rate: u64,
+    /// How long anything was in flight, and how long of that nothing waited although more could have been sent.
+    pub busy_ms: u64,
+    pub dry_ms: u64,
 }
 
 impl SctpStats {
@@ -203,16 +211,40 @@ impl SctpStats {
             rto_ms: congestion.rto_ms,
             srtt_ms: congestion.srtt_ms,
             bytes_pending: congestion.bytes_pending,
+            control: congestion.control,
+            bytes_delivered: congestion.bytes_delivered,
+            delivery_rate: congestion.delivery_rate,
+            busy_ms: congestion.busy.as_millis() as u64,
+            dry_ms: congestion.dry.as_millis() as u64,
         }
     }
 
-    /// `sctp=rtx:…,fast-rtx:…,t3:…,cwnd:…,ssthresh:…,rwnd:…,rto-ms:…,srtt-ms:…,data-in:…` as a close line names it.
+    /// What the sender finds the path to hold in a round trip: the threshold of the one control that measures it.
+    pub(crate) fn capacity(&self) -> Option<u32> {
+        (self.control == rtc::sctp::CongestionControl::DeliveryRate).then_some(self.ssthresh)
+    }
+
+    /// `sctp=rtx:…,fast-rtx:…,t3:…,cwnd:…,ssthresh:…,rwnd:…,rto-ms:…,srtt-ms:…,data-in:…,cc:…,delivered:…,rate:…,busy-ms:…,dry-ms:…`
+    /// as a close line names it.
     pub fn field(stats: Option<&Self>) -> String {
         match stats {
             None => "sctp=-".to_owned(),
             Some(s) => format!(
-                "sctp=rtx:{},fast-rtx:{},t3:{},cwnd:{},ssthresh:{},rwnd:{},rto-ms:{},srtt-ms:{},data-in:{}",
-                s.retransmits, s.fast_retransmits, s.timeouts, s.cwnd, s.ssthresh, s.rwnd, s.rto_ms, s.srtt_ms, s.data_received
+                "sctp=rtx:{},fast-rtx:{},t3:{},cwnd:{},ssthresh:{},rwnd:{},rto-ms:{},srtt-ms:{},data-in:{},cc:{},delivered:{},rate:{},busy-ms:{},dry-ms:{}",
+                s.retransmits,
+                s.fast_retransmits,
+                s.timeouts,
+                s.cwnd,
+                s.ssthresh,
+                s.rwnd,
+                s.rto_ms,
+                s.srtt_ms,
+                s.data_received,
+                s.control.name(),
+                s.bytes_delivered,
+                s.delivery_rate,
+                s.busy_ms,
+                s.dry_ms
             ),
         }
     }

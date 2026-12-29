@@ -3,9 +3,9 @@
 rtc-sctp 0.21.1 as published on crates.io (MIT OR Apache-2.0; the crate ships no licence file, `LICENSE-MIT` and
 `LICENSE-APACHE` here are those of `rtc` 0.21.1, the same repository), vendored for the sender's loss recovery, for
 its counters and for its send queue across streams. The changes are marked `mixdog` in the source. `native/core/Cargo.toml` pins the base (`rtc = "=0.21.1"`,
-which requires this version) and patches it in. All of it is sender-side: nothing on the wire changes, so the peer
-(Chromium's or WebKit's SCTP in a phone's browser or WebView, or an older Mixdog) sees only when and how often DATA
-is sent.
+which requires this version) and patches it in. All of it is sender-side: no chunk or parameter is new on the wire, so
+the peer (Chromium's or WebKit's SCTP in a phone's browser or WebView, or an older Mixdog) sees only when and how often
+DATA is sent, and the I bit (RFC 7053) on the last chunk of a flight.
 
 The numbers below come from `mixdog-remote`'s bulk bench (`src/webrtc/bulk_bench.rs`, ignored by default): two
 data-channel ends over a UDP shim with delay, loss and reordering, 12 s measured after 2 s warm-up, 64 KiB records,
@@ -16,8 +16,80 @@ MB/s for Wi-Fi 5 ms 0.5 % / Wi-Fi 5 ms 2 % / cellular 60 ms 1 % / poor cellular 
 
 `AssociationStats` also counts every retransmitted DATA chunk (`get_num_retransmits`, fast and T3 paths) and
 `Association::congestion()` returns `Congestion` (cwnd, ssthresh, rwnd, MTU, bytes in flight and pending, RTO,
-smoothed RTT), re-exported from the crate root. `../rtc` and `../webrtc` pass them up (`association_stats`), and the
+smoothed RTT, and which congestion control sent, the bytes delivered, the measured rate, and how long anything was in
+flight and how much of that nothing waited although more could have left), re-exported from the crate root. `../rtc` and `../webrtc` pass them up (`association_stats`), and the
 direct carrier logs them on daemon.log's `direct-closed` and session-end lines (`sctp=`).
+
+## Sending by the measured delivery rate (`src/association/congestion.rs`)
+
+Upstream repairs one packet a round trip and halves its window for every loss, then adds one MTU a round trip. A phone's
+link loses packets without being full, so losses, not the link, set the rate: two phones measured 0.6-0.9 MB/s with
+windows of 44-53 KB, 62-107 retransmissions and a receiver window of 4.6 MB.
+
+`CongestionControl::DeliveryRate` replaces both parts. `CongestionControl::DEFAULT = NewReno` in that file takes all of it
+back; upstream's code is still there and `TransportConfig::with_congestion_control` picks one for one association.
+
+- **Loss recovery**: a packet is lost when one sent later arrived and a quarter of the shortest round trip passed (RFC 8985
+  RACK; three packets later until reordering was seen), all losses of a round trip are repaired in it, and a lost tail is
+  found by one more packet (RFC 8985 §7), not by T3. A browser reports at most 20 gaps: above a report cut short nothing is
+  taken for lost, no round trip is measured, and rates count from the last full report.
+- **Rate**: the highest rate of ten round trips at which data was acknowledged, paced (up to 16 ms at once, a Windows timer
+  tick), with 1.25 round trips of it plus 20 ms in flight at most. It doubles each round trip until the rate stands still or
+  a queue does, then holds, and tries a quarter more every six round trips.
+- **Queue**: a round trip a quarter (and 10 ms) above the shortest of 10 s sends less until the queue is gone and forgets
+  the older rate. A queue that stays although less is in flight is another sender's: for 20 s it takes its share of it.
+- **A peer that does not read**: a repair counts against `a_rwnd` with what still flies (RFC 9260 §6.2.1 C); with no room one
+  chunk is out at a time and only T3, backing off, sends it again (§6.1 A). What a full peer or an empty queue held back
+  says nothing against the rate.
+- The first flight is 32 packets, as Chromium's QUIC. A rate that nothing came near for 1 s, or four round trips
+  where that is longer (pings and small messages do not), is dropped, since the phone may have left the Wi-Fi: the next file
+  starts with a quarter of what the path held, at least 32 and at most 128 packets (0.25 s of a path of 5 Mbit/s), and
+  doubles. After a T3 the window starts from 4 packets, also when the rate is dropped then. A packet that left alone and took longer than the shortest round trip says the path is longer now.
+  `bulk_bench_after_quiet`, 15 MB after a minute of pings: 300 Mbit/s at 10 ms, then LTE 30 Mbit/s at 60 ms 4.44 s, 151/100
+  ms (a new connection 4.51 s, 149/94); the same path 0.46 s (new 0.47), 100 Mbit/s at 60 ms 1.44 s (new 1.55). An eighth
+  gave 1.48 s; without the packet that left alone the LTE file took 6.36 s, 1348/583 ms.
+
+15 MB on a new connection, `bulk_bench_links` (both associations on a virtual clock, 200 ms bottleneck buffer unless named,
+the mean of five; seconds, MB/s; app record p95 / control p95 in ms, one each 40 ms; Wi-Fi rows 100 ms of buffer), upstream → now:
+
+| link | upstream | now |
+| --- | --- | --- |
+| 60 ms 30 Mbit/s, no loss | 4.69 s 3.20; 169/165 | 4.50 s 3.34; 150/88 |
+| 60 ms 30 Mbit/s 0.1 % | 17.4 s 0.91; 1043/156 | 4.51 s 3.32; 177/89 |
+| 60 ms 30 Mbit/s 1 % | 67.3 s 0.22; 1996/459 | 4.59 s 3.27; 225/95 |
+| 60 ms 100 Mbit/s, no loss | 1.74 s 8.61; 283/159 | 1.57 s 9.52; 100/91 |
+| 60 ms 100 Mbit/s 0.5 % | 38.5 s 0.39; 1704/290 | 1.63 s 9.20; 206/94 |
+| 60 ms 100 Mbit/s 2 % | 97.0 s 0.15; 2709/743 | 1.75 s 8.60; 226/90 |
+| 10 ms 300 Mbit/s 0.1 % | 2.78 s 5.78; 194/26 | 0.48 s 31.4; 27/19 |
+| 30 ms 100 Mbit/s 1 % | 32.8 s 0.46; 964/219 | 1.45 s 10.3; 104/44 |
+| 150 ms 50 Mbit/s, no loss | 3.78 s 3.97; 785/479 | 3.28 s 4.57; 335/213 |
+| 50 Mbit/s falling to a quarter | 25.5 s 0.61; 1507/224 | 8.25 s 1.82; 533/330 |
+| 50 Mbit/s falling to a tenth for 2 s | 25.6 s 0.60; 1537/294 | 5.05 s 2.98; 1414/852 |
+| 60 ms 50 Mbit/s, 20 ms buffer | 22.8 s 0.66; 2337/533 | 3.17 s 4.73; 263/69 |
+
+When the rate falls, what is already in flight leaves at the new rate: the control delay rises for that moment above
+upstream's, which had little in flight, and falls again (the queue is not kept up).
+
+Beside an upstream-like transfer that never ends (60 MB, lossless, 200 ms buffer) it takes 2.95 MB/s and leaves 0.47 at
+30 Mbit/s, 8.9 and 2.2 at 100; two of its own kind share evenly (1.71/1.74, 5.6/5.8).
+
+Tried and not kept (15 MB, 0.5 %, 30 and 100 Mbit/s):
+
+- CUBIC (RFC 9438), with and without pacing: 0.33 and 0.34 MB/s, as upstream; loss still sets the rate.
+- Eight associations for bulk: 74 % and 28 % of the link with upstream's control, 86 % and 44 % with CUBIC, app record p95
+  1276-2342 and 668-1054 ms. Two at the measured rate: 1-4 % more.
+- The bound on what waits taken from the window (1.2-1.4 times) instead of what the path holds: the same rate, app record
+  p95 up to 100 ms more.
+- A window of two round trips instead of 1.25 and 20 ms: no faster, more delay. First flights of 10 and 4 packets: 1.74 and
+  1.83 s against 1.64 at 100 Mbit/s.
+- Sending again unasked what a cut report leaves open where most of it was lost: no faster, 400 packets more.
+
+The whole simulation, both ends, takes under 6 ms of one core a megabyte.
+
+The crate's own unit tests need its dev-dependencies (`lazy_static`, `assert_matches`) and one thread (they share a UDP
+port). All pass but `public_rtt_reports_measurements_independently_of_backoff`, which expects upstream's 1 s RTO floor.
+Tests that count on upstream's window or on T3 as the only way a lost tail is found name `NewReno`;
+`association/send_path_test.rs` holds those of `DeliveryRate`.
 
 ## RTO floor 400 ms (`src/association/timer.rs`)
 
@@ -80,7 +152,8 @@ messages rather than after them; nothing on the wire changes.
 
 ## Loss recovery: what the references do beyond the above
 
-The rest of the loss response is upstream's, and both references do the same: slow start and congestion avoidance by
+This is about upstream's control (`NewReno`), which `DeliveryRate` replaces. The rest of its loss response is upstream's, and
+both references do the same: slow start and congestion avoidance by
 bytes acknowledged (RFC 9260 §7.2.1-7.2.2; dcSCTP `net/dcsctp/tx/retransmission_queue.cc` lines 117-159, selkies
 `vendor/rtc-sctp/src/association/mod.rs` lines 2103-2117 and 2147-2149), on fast retransmit ssthresh = max(cwnd/2,
 4·MTU) and cwnd = ssthresh (dcSCTP lines 169-176 with `cwnd_mtus_min` 4, selkies lines 2188-2194), on T3 expiry the same
@@ -105,6 +178,7 @@ Left as they are because the references disagree: the initial RTO (dcSCTP 500 ms
 ## When to remove
 
 When the pinned `rtc` moves to an rtc-sctp that exposes its association counters and congestion state, whose RTO
-floor is configurable and whose send queue schedules streams fairly (or by priority), set the values
+floor is configurable, whose send queue schedules streams fairly (or by priority) and whose congestion control does not
+take every loss for a full link, set the values
 above through that API (check: the bench's rows and the send-queue test match), then delete this directory, its
 `[patch.crates-io]` and `exclude` entries and its entry in `../audit-bases.lock`.

@@ -710,7 +710,10 @@ fn many_small_chunks_bundle_within_mtu() {
 }
 
 fn timed_test_association() -> Association {
-    let mut a = create_association(TransportConfig::default());
+    // mixdog: these tests set upstream's window and retransmission marks by hand.
+    let mut a = create_association(
+        TransportConfig::default().with_congestion_control(CongestionControl::NewReno),
+    );
     a.control_queue.clear();
     a.timers.stop(Timer::T1Init);
     a.set_state(AssociationState::Established);
@@ -1633,3 +1636,6 @@ fn test_reconfig_backoff_must_double_once() -> Result<()> {
 
 #[path = "message_selection_test.rs"]
 mod message_selection_test;
+
+#[path = "send_path_test.rs"]
+mod send_path_test;

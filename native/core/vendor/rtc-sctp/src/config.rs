@@ -1,6 +1,6 @@
 use crate::util::{AssociationIdGenerator, RandomAssociationIdGenerator};
 
-use crate::TimerConfig;
+use crate::{CongestionControl, TimerConfig};
 use std::fmt;
 use std::sync::Arc;
 
@@ -61,6 +61,7 @@ pub struct TransportConfig {
     max_num_outbound_streams: u16,
     max_num_inbound_streams: u16,
     timer_config: TimerConfig,
+    congestion_control: CongestionControl,
 }
 
 impl Default for TransportConfig {
@@ -72,6 +73,7 @@ impl Default for TransportConfig {
             max_num_outbound_streams: u16::MAX,
             max_num_inbound_streams: u16::MAX,
             timer_config: TimerConfig::default(),
+            congestion_control: CongestionControl::DEFAULT,
         }
     }
 }
@@ -112,6 +114,17 @@ impl TransportConfig {
     pub fn with_timer_config(mut self, value: TimerConfig) -> Self {
         self.timer_config = value;
         self
+    }
+
+    /// mixdog: overrides [`CongestionControl::DEFAULT`].
+    pub fn with_congestion_control(mut self, value: CongestionControl) -> Self {
+        self.congestion_control = value;
+        self
+    }
+
+    /// mixdog: the congestion control the association's sender uses.
+    pub fn congestion_control(&self) -> CongestionControl {
+        self.congestion_control
     }
 
     /// The configured SCTP port.

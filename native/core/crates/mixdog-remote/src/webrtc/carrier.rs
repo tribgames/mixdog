@@ -511,7 +511,7 @@ async fn on_command(command: Command, channels: &Channels, pc: &Arc<dyn PeerConn
 }
 
 /// Takes one reading of the app channel's drain ([`PathDrain`]): the bytes the phone acknowledged and the association's
-/// smoothed round trip. When the bound it gives bulk changed, moves the app channel's drain signal to it and reports it;
+/// smoothed round trip and capacity. When the bound it gives bulk changed, moves the app channel's drain signal to it and reports it;
 /// reports the app channel's buffered amount now either way.
 async fn read_window(pc: &Arc<dyn PeerConnection>, channels: &Channels, gate: &mut Gate, emit: &impl Fn(CarrierEvent)) {
     let Some(epoch) = gate.opened_at.filter(|_| !gate.failed) else { return };
@@ -520,13 +520,15 @@ async fn read_window(pc: &Arc<dyn PeerConnection>, channels: &Channels, gate: &m
     if !gate.drain.due(now_ms) {
         return;
     }
-    let srtt_ms = peer::sctp_stats(pc.as_ref()).await.map(|sctp| sctp.srtt_ms as f64).filter(|srtt| *srtt > 0.0);
-    note_window(channels, gate, emit, now_ms, srtt_ms).await;
+    let sctp = peer::sctp_stats(pc.as_ref()).await;
+    note_window(channels, gate, emit, now_ms, sctp).await;
 }
 
-async fn note_window(channels: &Channels, gate: &mut Gate, emit: &impl Fn(CarrierEvent), now_ms: f64, srtt_ms: Option<f64>) {
+async fn note_window(channels: &Channels, gate: &mut Gate, emit: &impl Fn(CarrierEvent), now_ms: f64, sctp: Option<SctpStats>) {
     let mut buffered_amount = channels.app.buffered().await;
-    gate.drain.note(now_ms, gate.app_written.saturating_sub(buffered_amount as u64), srtt_ms);
+    let srtt_ms = sctp.map(|sctp| sctp.srtt_ms as f64).filter(|srtt| *srtt > 0.0);
+    let capacity = sctp.and_then(|sctp| sctp.capacity());
+    gate.drain.note(now_ms, gate.app_written.saturating_sub(buffered_amount as u64), srtt_ms, capacity);
     let bulk_bound = gate.drain.bound(now_ms);
     if gate.bulk_bound != Some(bulk_bound) {
         gate.bulk_bound = Some(bulk_bound);

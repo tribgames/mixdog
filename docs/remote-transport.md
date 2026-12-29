@@ -529,9 +529,11 @@ message, or the data of one binary relay frame (never marked `droppable`).
     small record (a streaming delta, a call, a cancel) sealed during a large
     reply or a media stream waits for the bulk sealed ahead of it. On a direct
     carrier bulk is admitted only while the app channel holds at most what the
-    path drains in two round trips (`path::PathDrain`: the highest rate the
-    phone acknowledged over the last 5 s times the shortest smoothed round trip
-    of the last 10 s, at least 64 KiB), which the carrier measures, reports as
+    path holds 1.75 times over (`path::PathDrain`: the delivery rate the
+    association measured times its shortest round trip,
+    `native/core/vendor/rtc-sctp/MIXDOG.md`, at least 64 KiB; two round trips
+    of what the phone acknowledged under upstream's congestion control, which
+    measures no rate), which the carrier reads, reports as
     `Window` from its open on, and sets as the app channel's
     `bufferedAmountLowThreshold`; on the relay it is `BUFFER_LOW_BYTES`. What
     the app channel holds counts its `bufferedAmount` and what its writer still
@@ -1458,7 +1460,12 @@ Log lines (prefix `[mixdog-remote-transport]`):
   `path=relay reason=…` on every promotion and demotion; `carrying path=direct`
   once, at the first application record written to a direct carrier;
   `ended … tx= rx= direct-tx= direct-rx=` when the session ends (the direct
-  share is what really moved on the direct path). The daemon has no
+  share is what really moved on the direct path); `direct-closed …` when a
+  direct carrier ends, whose `sctp=` field tells how fast its association
+  sent: `cc:` the congestion control, `delivered:` payload bytes the phone
+  acknowledged, `rate:` the measured delivery rate in bytes/s, `busy-ms:` how
+  long anything was in flight and `dry-ms:` how much of that nothing waited to
+  be sent although more could have left. The daemon has no
   diagnostics file, so these lines also reach the app as the
   `remote-transport-log` desktop event and are written to
   `%APPDATA%\mixdog-desktop\logs\desktop-diagnostics.jsonl` as

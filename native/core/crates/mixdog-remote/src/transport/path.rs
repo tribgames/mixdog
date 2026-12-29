@@ -148,6 +148,9 @@ const DRAIN_MIN_SAMPLE_MS: f64 = 20.0;
 /// What multiplies a round trip's drain into the bound: a transfer held to the drain it measured would measure that drain
 /// again, so twice it lets what may be queued double each round trip until the path, not the bound, sets the rate.
 const DRAIN_GAIN: f64 = 2.0;
+/// The same over what the sender itself finds the path to hold: that figure rises by the sender's own probes, whose window
+/// is a quarter above it, so half a round trip's data waits beside a full window.
+const CAPACITY_GAIN: f64 = 1.75;
 /// The bound's floor, and the bound before a rate was measured.
 pub const DRAIN_FLOOR_BYTES: usize = 64 * 1024;
 
@@ -168,6 +171,8 @@ pub struct PathDrain {
     min_rtts: std::collections::VecDeque<(f64, f64)>,
     /// When the last reading was taken.
     last_ms: Option<f64>,
+    /// What the path holds in a round trip as the association's congestion control measured it, where it does.
+    capacity: Option<u32>,
 }
 
 impl PathDrain {
@@ -177,9 +182,11 @@ impl PathDrain {
         self.last_ms.is_none_or(|last| now_ms - last >= DRAIN_MIN_SAMPLE_MS)
     }
 
-    /// One reading: the bytes acknowledged so far and the path's smoothed round trip (`None` before its first sample).
-    pub fn note(&mut self, now_ms: f64, acknowledged: u64, rtt_ms: Option<f64>) {
+    /// One reading: the bytes acknowledged so far, the path's smoothed round trip (`None` before its first sample) and what
+    /// the association's congestion control finds the path to hold (`None` from one that does not measure it).
+    pub fn note(&mut self, now_ms: f64, acknowledged: u64, rtt_ms: Option<f64>, capacity: Option<u32>) {
         self.last_ms = Some(now_ms);
+        self.capacity = capacity;
         if let Some(rtt) = rtt_ms {
             // A reading no shorter than one taken later can never be the shortest again.
             while self.min_rtts.back().is_some_and(|(_, earlier)| *earlier >= rtt) {
@@ -207,9 +214,13 @@ impl PathDrain {
         }
     }
 
-    /// What bulk may leave in the carrier's queue at `now_ms`: [`DRAIN_GAIN`] round trips of the drain, so the next round
-    /// trip's data is ready when this one's acks open the window, and at least [`DRAIN_FLOOR_BYTES`].
+    /// What bulk may leave in the carrier's queue at `now_ms`: [`CAPACITY_GAIN`] times what the path holds, or [`DRAIN_GAIN`]
+    /// round trips of the drain, so the next round trip's data is ready when this one's acks open the window, and at least
+    /// [`DRAIN_FLOOR_BYTES`].
     pub fn bound(&self, now_ms: f64) -> usize {
+        if let Some(capacity) = self.capacity {
+            return ((CAPACITY_GAIN * f64::from(capacity)) as usize).max(DRAIN_FLOOR_BYTES);
+        }
         let rate = self.rates.iter().filter(|(then, _)| now_ms - then <= DRAIN_RATE_WINDOW_MS).map(|(_, rate)| *rate).fold(0.0, f64::max);
         let per_round_trip = self.min_rtt().map_or(0.0, |rtt| rate * rtt);
         ((DRAIN_GAIN * per_round_trip) as usize).max(DRAIN_FLOOR_BYTES)

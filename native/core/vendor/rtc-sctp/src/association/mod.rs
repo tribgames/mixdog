@@ -1,4 +1,5 @@
 use crate::association::{
+    congestion::{CongestionControl, SendPath},
     state::{AckMode, AckState, AssociationState},
     stats::AssociationStats,
 };
@@ -58,6 +59,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
+pub(crate) mod congestion;
 pub(crate) mod state;
 pub(crate) mod stats;
 pub(crate) mod stream;
@@ -232,6 +234,10 @@ pub struct Association {
     partial_bytes_acked: u32,
     pub(crate) in_fast_recovery: bool,
     fast_recover_exit_point: u32,
+    /// mixdog: the congestion control in use, and its state unless it is upstream's own.
+    congestion_control: CongestionControl,
+    path: Option<Box<SendPath>>,
+    usage: stats::Usage,
 
     // Chunks stored for retransmission
     stored_init: Option<ChunkInit>,
@@ -327,6 +333,9 @@ impl Default for Association {
             partial_bytes_acked: 0,
             in_fast_recovery: false,
             fast_recover_exit_point: 0,
+            congestion_control: CongestionControl::NewReno,
+            path: None,
+            usage: stats::Usage::default(),
 
             // Chunks stored for retransmission
             stored_init: None,
@@ -411,6 +420,8 @@ impl Association {
             my_next_tsn: tsn,
             my_next_rsn: tsn,
             min_tsn2measure_rtt: tsn,
+            congestion_control: config.congestion_control(),
+            path: SendPath::new(config.congestion_control(), mtu).map(Box::new),
             cumulative_tsn_ack_point: tsn - 1,
             advanced_peer_tsn_ack_point: tsn - 1,
             error: None,
@@ -476,7 +487,11 @@ impl Association {
     /// - a call was made to `handle_timeout`
     #[must_use]
     pub fn poll_timeout(&self) -> Option<Instant> {
-        self.timers.next_timeout()
+        let path = self.path.as_ref().and_then(|path| path.next_timeout());
+        [self.timers.next_timeout(), path]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Returns packets to transmit
@@ -488,6 +503,15 @@ impl Association {
     #[must_use]
     pub fn poll_transmit(&mut self, now: Instant) -> Option<TransportMessage<Payload>> {
         let (contents, _) = self.gather_outbound(now);
+        let (window, in_flight) = match &self.path {
+            Some(path) => (path.window() as usize, path.pipe()),
+            None => (self.cwnd as usize, self.inflight_queue.get_num_bytes()),
+        };
+        self.usage.note(
+            now,
+            in_flight > 0,
+            self.pending_queue.is_empty() && in_flight + self.mtu as usize <= window,
+        );
         if contents.is_empty() {
             None
         } else {
@@ -539,6 +563,9 @@ impl Association {
                 }
                 self.timers.start(timer, now, self.rto_mgr.get_rto());
             }
+        }
+        if let Some(path) = &mut self.path {
+            path.on_timeout(now, self.pending_queue.is_empty());
         }
     }
 
@@ -658,8 +685,16 @@ impl Association {
     /// mixdog: the sender's congestion state now.
     pub fn congestion(&self) -> stats::Congestion {
         stats::Congestion {
-            cwnd: self.cwnd,
-            ssthresh: self.ssthresh,
+            control: self.congestion_control,
+            bytes_delivered: self.usage.delivered,
+            delivery_rate: self.path.as_ref().map_or(0, |path| path.delivery_rate()),
+            busy: self.usage.busy,
+            dry: self.usage.dry,
+            cwnd: self.path.as_ref().map_or(self.cwnd, |path| path.window()),
+            ssthresh: self
+                .path
+                .as_ref()
+                .map_or(self.ssthresh, |path| path.capacity()),
             rwnd: self.rwnd,
             mtu: self.mtu,
             bytes_in_flight: self.inflight_queue.get_num_bytes(),
@@ -1454,9 +1489,21 @@ impl Association {
             return Ok(vec![]);
         }
 
+        if let Some(path) = &mut self.path {
+            path.note_peer_window(d.advertised_receiver_window_credit);
+            path.sack_started(d.gap_ack_blocks.len());
+            if !d.duplicate_tsn.is_empty() {
+                path.on_duplicate();
+            }
+        }
+
         // Process selective ack
         let (bytes_acked_per_stream, total_bytes_acked, htna) =
             self.process_selective_ack(d, now)?;
+        self.usage.delivered += total_bytes_acked as u64;
+        if let Some(path) = &mut self.path {
+            path.sack_ended(d.cumulative_tsn_ack, now);
+        }
 
         let mut cum_tsn_ack_point_advanced = false;
         if sna32lt(self.cumulative_tsn_ack_point, d.cumulative_tsn_ack) {
@@ -1487,7 +1534,13 @@ impl Association {
             self.rwnd = d.advertised_receiver_window_credit - bytes_outstanding;
         }
 
-        self.process_fast_retransmission(d.cumulative_tsn_ack, htna, cum_tsn_ack_point_advanced)?;
+        if self.path.is_none() {
+            self.process_fast_retransmission(
+                d.cumulative_tsn_ack,
+                htna,
+                cum_tsn_ack_point_advanced,
+            )?;
+        }
 
         if self.use_forward_tsn {
             // RFC 3758 Sec 3.5 C1
@@ -1761,6 +1814,9 @@ impl Association {
             if let Some(mut c) = self.inflight_queue.pop(i) {
                 if c.acknowledge() {
                     newly_acked_data |= c.nsent > 0;
+                    if let Some(path) = &mut self.path {
+                        path.on_arrived(i, now);
+                    }
 
                     let n_bytes_acked = c.user_data.len() as i64;
                     total_bytes_acked += n_bytes_acked;
@@ -1816,6 +1872,9 @@ impl Association {
         for g in &d.gap_ack_blocks {
             for i in g.start..=g.end {
                 let tsn = d.cumulative_tsn_ack.wrapping_add(i as u32);
+                if self.path.as_ref().is_some_and(|path| path.has_arrived(tsn)) {
+                    continue;
+                }
 
                 let newly_acknowledged = self.inflight_queue.acknowledge(tsn);
                 let n_bytes_acked = if newly_acknowledged {
@@ -1827,6 +1886,9 @@ impl Association {
                 if let Some(c) = self.inflight_queue.get(tsn) {
                     if newly_acknowledged {
                         newly_acked_data |= c.nsent > 0;
+                        if let Some(path) = &mut self.path {
+                            path.on_arrived(tsn, now);
+                        }
                         total_bytes_acked += n_bytes_acked;
                         if self.is_current_stream_data(c) {
                             *bytes_acked_per_stream
@@ -1869,6 +1931,10 @@ impl Association {
         // assigned only for FORWARD TSN do not count as newly acknowledged DATA.
         if newly_acked_data {
             self.timers.reset_retrans(Timer::T3RTX);
+            if self.path.is_some() {
+                // Losses are found as long as SACKs come: T3 is for when they do not.
+                self.timers.set(Timer::T3RTX, None);
+            }
         }
         if earliest_outstanding.is_some_and(|tsn| {
             sna32lte(tsn, d.cumulative_tsn_ack)
@@ -1896,6 +1962,10 @@ impl Association {
             trace!("[{}] T3-rtx timer start (pt2)", self.side);
             self.timers
                 .start_if_idle(Timer::T3RTX, now, self.rto_mgr.get_rto());
+        }
+
+        if self.path.is_some() {
+            return;
         }
 
         // Update congestion control parameters
@@ -2314,6 +2384,14 @@ impl Association {
         mut raw_packets: Vec<Bytes>,
         now: Instant,
     ) -> Vec<Bytes> {
+        if self.path.is_some() {
+            if let Err(err) = self.gather_lost_chunks(now, &mut raw_packets) {
+                self.fail_message_queue(err);
+                raw_packets.clear();
+            }
+            return raw_packets;
+        }
+
         // Nothing is ever flagged for T3-rtx in the steady state, so skip the
         // full in-flight scan unless the T3-rtx timer has actually marked chunks.
         if self.t3_retransmit_pending
@@ -2600,6 +2678,43 @@ impl Association {
         (raw_packets, ok)
     }
 
+    /// mixdog: sends again what [`SendPath`] found lost, lowest TSN first, as window and pacer allow.
+    fn gather_lost_chunks(&mut self, now: Instant, raw_packets: &mut Vec<Bytes>) -> Result<()> {
+        let mut chunks: Vec<ChunkPayloadData> = vec![];
+        while let Some(tsn) = self.path.as_ref().and_then(|path| path.first_lost()) {
+            if self.abandon_retransmit_candidate(tsn, now)? {
+                chunks.retain(|chunk| {
+                    self.inflight_queue
+                        .get(chunk.tsn)
+                        .is_some_and(|c| !c.abandoned())
+                });
+                continue;
+            }
+            let (Some(path), Some(c)) = (&mut self.path, self.inflight_queue.get_mut(tsn)) else {
+                return Err(Error::ErrTsnRequestNotExist);
+            };
+            if !path.peer_has_room(c.user_data.len()) {
+                path.ran_dry();
+                break;
+            }
+            if !path.may_send(c.user_data.len(), now) {
+                break;
+            }
+            path.on_sent(tsn, c.user_data.len(), now);
+            c.nsent += 1;
+            self.stats.inc_retransmits();
+            self.stats.inc_fast_retrans();
+            chunks.push(c.clone());
+        }
+        if let Some(last) = chunks.last_mut() {
+            last.immediate_sack = true;
+            self.timers
+                .start_if_idle(Timer::T3RTX, now, self.rto_mgr.get_rto());
+        }
+        self.bundle_data_chunks_into_packets(chunks, raw_packets);
+        Ok(())
+    }
+
     /// get_data_packets_to_retransmit is called when T3-rtx is timed out and retransmit outstanding data chunks
     /// that are not acked or abandoned yet.
     fn get_data_packets_to_retransmit(
@@ -2851,6 +2966,9 @@ impl Association {
                 changed |= !c.abandoned();
                 c.mark_abandoned();
                 let (si, generation) = (c.stream_identifier, c.stream_generation);
+                if let Some(path) = &mut self.path {
+                    path.forget(tsn);
+                }
                 let released = self.inflight_queue.release_payload(tsn) as i64;
                 if released > 0
                     && self
@@ -2941,6 +3059,7 @@ impl Association {
             //      is 0), the data sender can always have one DATA chunk in flight to
             //      the receiver if allowed by cwnd (see rule B, below).
 
+            let mut paced = false;
             loop {
                 let Some(c) = self.pending_queue.peek() else {
                     if let Some(reset) = self.pending_queue.pop_ready_reset() {
@@ -2979,12 +3098,24 @@ impl Association {
                     continue;
                 }
 
-                if self.inflight_queue.get_num_bytes() + data_len > self.cwnd as usize {
+                if self.path.is_none()
+                    && self.inflight_queue.get_num_bytes() + data_len > self.cwnd as usize
+                {
                     break; // would exceeds cwnd
                 }
 
                 if data_len > self.rwnd as usize {
+                    if let Some(path) = &mut self.path {
+                        path.ran_dry();
+                    }
                     break; // no more rwnd
+                }
+
+                if let Some(path) = &mut self.path
+                    && !path.may_send(data_len, now)
+                {
+                    paced = true;
+                    break;
                 }
 
                 if let Some(chunk) = self.move_pending_data_chunk_to_inflight_queue(
@@ -3003,7 +3134,7 @@ impl Association {
             }
 
             // the data sender can always have one DATA chunk in flight to the receiver
-            if chunks.is_empty() && self.inflight_queue.is_empty() {
+            if chunks.is_empty() && self.inflight_queue.is_empty() && !paced {
                 // Send zero window probe
                 if let Some(c) = self.pending_queue.peek() {
                     let (beginning_fragment, unordered) = (c.beginning_fragment, c.unordered);
@@ -3021,6 +3152,18 @@ impl Association {
                         return (vec![], vec![]);
                     }
                 }
+            }
+        }
+
+        if let Some(path) = &mut self.path
+            && self.pending_queue.is_empty()
+        {
+            // RFC 7053: nothing follows that would have the peer acknowledge this one at once.
+            if let Some(last) = chunks.last_mut() {
+                last.immediate_sack = true;
+            }
+            if path.pipe() + self.mtu as usize <= path.window() as usize {
+                path.ran_dry();
             }
         }
 
@@ -3225,6 +3368,9 @@ impl Association {
             );
 
             self.inflight_queue.push_no_check(c.clone());
+            if let Some(path) = &mut self.path {
+                path.on_sent(c.tsn, c.user_data.len(), now);
+            }
 
             Some(c)
         } else {
@@ -3293,6 +3439,9 @@ impl Association {
         // Close all retransmission & ack timers
         for timer in Timer::VALUES {
             self.timers.stop(timer);
+        }
+        if let Some(path) = &mut self.path {
+            path.stop_timers();
         }
     }
 
@@ -3366,6 +3515,9 @@ impl Association {
                 //      ssthresh = max(cwnd/2, 4*MTU)
                 //      cwnd = 1*MTU
 
+                if let Some(path) = &mut self.path {
+                    path.on_retransmission_timeout();
+                }
                 self.ssthresh = std::cmp::max(self.cwnd / 2, 4 * self.mtu);
                 self.cwnd = self.mtu;
                 trace!(
@@ -3389,8 +3541,10 @@ impl Association {
                     self.side, n_rtos, self.cwnd, self.ssthresh
                 );
 
-                self.inflight_queue.mark_all_to_retrasmit();
-                self.t3_retransmit_pending = true;
+                if self.path.is_none() {
+                    self.inflight_queue.mark_all_to_retrasmit();
+                    self.t3_retransmit_pending = true;
+                }
                 self.awake_write_loop();
             }
 
@@ -3445,5 +3599,9 @@ impl Association {
             .min_by_key(|&(_, time)| time)
             //.map_or(true, |(timer, _)| timer == Timer::Idle)
             .is_none()
+            && self
+                .path
+                .as_ref()
+                .is_none_or(|path| path.next_timeout().is_none())
     }
 }

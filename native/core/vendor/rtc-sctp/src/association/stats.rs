@@ -1,3 +1,6 @@
+use super::congestion::CongestionControl;
+use std::time::{Duration, Instant};
+
 /// Association statistics
 #[derive(Default, Debug, Copy, Clone)]
 pub struct AssociationStats {
@@ -12,6 +15,16 @@ pub struct AssociationStats {
 /// mixdog: what the sender's congestion control holds at one moment.
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Congestion {
+    /// The congestion control in use.
+    pub control: CongestionControl,
+    /// Payload bytes the peer acknowledged.
+    pub bytes_delivered: u64,
+    /// What the path was last measured to deliver, bytes per second (0 under `NewReno`).
+    pub delivery_rate: u64,
+    /// How long anything was in flight.
+    pub busy: Duration,
+    /// How long, of that, the window had room and nothing waited to be sent.
+    pub dry: Duration,
     /// Congestion window, bytes.
     pub cwnd: u32,
     /// Slow-start threshold, bytes.
@@ -28,6 +41,34 @@ pub struct Congestion {
     pub rto_ms: u64,
     /// Smoothed round-trip time, milliseconds (0 before the first measurement).
     pub srtt_ms: u64,
+}
+
+/// mixdog: what the association delivered and how it spent its time.
+#[derive(Default, Debug, Copy, Clone)]
+pub(crate) struct Usage {
+    pub(crate) delivered: u64,
+    pub(crate) busy: Duration,
+    pub(crate) dry: Duration,
+    since: Option<Instant>,
+    is_busy: bool,
+    is_dry: bool,
+}
+
+impl Usage {
+    pub(crate) fn note(&mut self, now: Instant, is_busy: bool, is_dry: bool) {
+        let spent = self
+            .since
+            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+        if self.is_busy {
+            self.busy += spent;
+            if self.is_dry {
+                self.dry += spent;
+            }
+        }
+        self.since = Some(self.since.map_or(now, |since| since.max(now)));
+        self.is_busy = is_busy;
+        self.is_dry = is_dry;
+    }
 }
 
 impl AssociationStats {

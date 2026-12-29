@@ -3,6 +3,7 @@ use crate::association::Event;
 use shared::error::{Error, Result};
 
 use crate::AssociationError;
+use crate::CongestionControl;
 use crate::association::state::{AckMode, AssociationState};
 use crate::association::stream::{ReliabilityType, Stream};
 use crate::chunk::chunk_abort::ChunkAbort;
@@ -378,6 +379,14 @@ fn create_association_pair(
     ack_mode: AckMode,
     recv_buf_size: u32,
 ) -> Result<(Pair, AssociationHandle, AssociationHandle)> {
+    create_association_pair_with(ack_mode, recv_buf_size, CongestionControl::DEFAULT)
+}
+
+fn create_association_pair_with(
+    ack_mode: AckMode,
+    recv_buf_size: u32,
+    control: CongestionControl,
+) -> Result<(Pair, AssociationHandle, AssociationHandle)> {
     let mut pair = Pair::new(
         EndpointConfig::default(),
         ServerConfig {
@@ -390,11 +399,14 @@ fn create_association_pair(
         },
     );
     let (client_ch, server_ch) = pair.connect_with(ClientConfig {
-        transport: Arc::new(if recv_buf_size > 0 {
-            TransportConfig::default().with_max_receive_buffer_size(recv_buf_size)
-        } else {
-            TransportConfig::default()
-        }),
+        transport: Arc::new(
+            if recv_buf_size > 0 {
+                TransportConfig::default().with_max_receive_buffer_size(recv_buf_size)
+            } else {
+                TransportConfig::default()
+            }
+            .with_congestion_control(control),
+        ),
     });
     pair.client_conn_mut(client_ch).ack_mode = ack_mode;
     pair.server_conn_mut(server_ch).ack_mode = ack_mode;
@@ -1427,7 +1439,7 @@ fn test_assoc_timed_reliability_bounds_time_spent_in_pending_queue() -> Result<(
         sbuf[i] = (i & 0xff) as u8;
     }
 
-    let (mut pair, client_ch, server_ch) = create_association_pair(AckMode::NoDelay, 0)?;
+    let (mut pair, client_ch, server_ch) = create_association_pair_with(AckMode::NoDelay, 0, CongestionControl::NewReno)?;
     establish_session_pair(&mut pair, client_ch, server_ch, si)?;
 
     pair.client_stream(client_ch, si)?.set_reliability_params(
@@ -1520,7 +1532,7 @@ fn test_assoc_timed_reliability_abandons_a_whole_fragmented_message() -> Result<
     let large = Bytes::from(vec![0xBBu8; 4000]);
     let tail = Bytes::from(vec![0xCCu8; 700]);
 
-    let (mut pair, client_ch, server_ch) = create_association_pair(AckMode::NoDelay, 0)?;
+    let (mut pair, client_ch, server_ch) = create_association_pair_with(AckMode::NoDelay, 0, CongestionControl::NewReno)?;
     establish_session_pair(&mut pair, client_ch, server_ch, si)?;
 
     pair.client_stream(client_ch, si)?.set_reliability_params(
@@ -1744,7 +1756,7 @@ fn test_assoc_timed_reliability_forwards_past_expired_without_extra_backoff() ->
     let stale = Bytes::from_static(b"AAAA");
     let fresh = Bytes::from_static(b"BBBBBBBB");
 
-    let (mut pair, client_ch, server_ch) = create_association_pair(AckMode::NoDelay, 0)?;
+    let (mut pair, client_ch, server_ch) = create_association_pair_with(AckMode::NoDelay, 0, CongestionControl::NewReno)?;
     establish_session_pair(&mut pair, client_ch, server_ch, si)?;
 
     // Ordered, so the peer is head-of-line blocked behind the expired message.
@@ -2202,7 +2214,7 @@ fn test_assoc_congestion_control_congestion_avoidance() -> Result<()> {
     }
 
     let (mut pair, client_ch, server_ch) =
-        create_association_pair(AckMode::Normal, max_receive_buffer_size)?;
+        create_association_pair_with(AckMode::Normal, max_receive_buffer_size, CongestionControl::NewReno)?;
 
     establish_session_pair(&mut pair, client_ch, server_ch, si)?;
 
