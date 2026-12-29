@@ -4649,6 +4649,7 @@ dependencies = [
  "regex",
  "reqwest",
  "ring",
+ "rusqlite",
  "rustls",
  "rustls-native-certs",
  "serde",

@@ -167,6 +167,14 @@ fn parse_manifest(raw: &str) -> Result<(ReleaseManifest, url::Url), String> {
     Ok((manifest, parsed_url))
 }
 
+/// The version turns run on now; none while `MIXDOG_AGY_BIN` names a program of its own, or nothing is installed yet.
+pub(super) fn managed_version(proof: &impl ReadProof, data_dir: &Path) -> Option<String> {
+    if std::env::var(BIN_ENV_OVERRIDE).is_ok_and(|path| !path.trim().is_empty()) {
+        return None;
+    }
+    read_installed_record_with_proof(proof, &agy_bin_dir(data_dir)).map(|(record, _)| record.version)
+}
+
 /// Non-blocking disk check returning `(version, binary_path)` when a valid managed
 /// installation is already present under `data_dir`.
 pub fn installed_agy_binary(data_dir: &Path) -> Option<(String, PathBuf)> {

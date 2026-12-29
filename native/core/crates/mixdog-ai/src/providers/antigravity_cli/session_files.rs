@@ -1,10 +1,14 @@
 //! The files `agy` keeps of its conversations under our own folders: a database, a brain folder and an annotation each. It
-//! removes none at `session/close` or exit and has no call that deletes one, so they go here: with the Mixdog session whose
-//! checkpoint names them, or once nothing names them.
+//! removes none at `session/close` or exit, and `agy conversations clean` knows neither our checkpoints nor the processes that
+//! have one open, so they go here: with the Mixdog session whose checkpoint names them, or once nothing names them. The logs of
+//! its processes go here too.
+
+mod copies;
 
 use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::io;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,6 +41,10 @@ use super::reconcile::sha256_hex;
 const SERVER_FOLDER: &str = "antigravity-acp";
 /// Our checkpoints (`host::Checkpoint`), in an account's runtime folder.
 pub(super) const RECORDS: &str = "mixdog-sessions";
+/// The kinds of checkpoint of an earlier turn: a point of a conversation that went on, and the whole copy an earlier version
+/// made of it.
+pub(super) const POINT: &str = "point";
+pub(super) const COPY: &str = "completed";
 /// One locked file for each conversation an `agy` process has open.
 const CLAIMS: &str = "mixdog-live";
 /// Files changed more recently than this may be of a conversation whose process has not named or claimed it yet: `agy` makes
@@ -48,6 +56,13 @@ const MIN_AGE: Duration = Duration::from_secs(60 * 60);
 const UNSTATED_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The most conversations one lane job removes, so other maintenance gets its turn between two.
 const STEP: usize = 100;
+/// How long a log stays after its last line. A process at rest ends long before (`host::IDLE_STOP`).
+const LOG_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+/// The most logs one lane job removes.
+const LOG_STEP: usize = 1000;
+/// The most old copies one pass reads, and the rest after each: a conversation has some megabytes.
+const COPIES_A_PASS: usize = 100;
+const COPY_REST: Duration = Duration::from_secs(2);
 
 /// The conversations of one `agy` process. Each is claimed until the process ended, so no core on this data folder takes its
 /// files; those that nothing resumes lose them when the last holder drops this, which is after the process ended.
@@ -208,6 +223,17 @@ impl Record {
     }
 }
 
+/// Puts a checkpoint at `path` whole or not at all.
+pub(super) fn write_record(proof: &impl WriteProof, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    mixdog_fsio::create_dir_all(proof, path.parent().unwrap_or(path))?;
+    let tmp = path.with_extension(format!("{}.tmp", rand::random::<u64>()));
+    let result = mixdog_fsio::write(proof, &tmp, bytes).and_then(|()| mixdog_fsio::rename(proof, &tmp, path));
+    if result.is_err() {
+        let _ = mixdog_fsio::remove_file(proof, &tmp);
+    }
+    result
+}
+
 /// Whether `path` is what a save or a claim of a checkpoint left when it was cut off: no turn looks for a file of that name.
 fn is_cut_off(path: &Path) -> bool {
     path.extension().is_some_and(|kind| kind == "tmp" || kind == "claimed")
@@ -305,10 +331,7 @@ impl Unowned {
     fn remove(&self, proof: &impl WriteProof, now: SystemTime, min_age: Duration) -> Freed {
         let is_old = |changed: SystemTime| min_age.is_zero() || now.duration_since(changed).is_ok_and(|age| age >= min_age);
         let refused = Freed { refused: 1, ..Freed::default() };
-        // Whether it is in use or changed is asked again below, once it is claimed.
-        let last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
-        let folder = self.base.join(self.folder);
-        if mixdog_statefile::last_check(proof, &mixdog_statefile::kind_root(&self.data, &folder), &folder, last).is_err() {
+        if !is_ours(proof, &self.data, &self.base.join(self.folder)) {
             return refused;
         }
         let claims = self.base.join(CLAIMS);
@@ -474,6 +497,30 @@ fn drop_ended_claims(proof: &impl WriteProof, base: &Path, now: SystemTime) {
     }
 }
 
+/// The logs of the account's processes that ended a while ago, in the app's folder and in the one `agy` takes without ours.
+fn ended_logs(proof: &impl ReadProof, base: &Path, now: SystemTime) -> io::Result<Vec<PathBuf>> {
+    let mut ended = Vec::new();
+    for dir in [base.join(APP_DATA_DIR).join("log"), base.join(".gemini").join(APP_DATA_DIR).join("log")] {
+        if is_linked(proof, base, &dir) {
+            continue;
+        }
+        for path in names(proof, &dir)?.into_iter().filter(|name| name.ends_with(".log")).map(|name| dir.join(name)) {
+            let written = mixdog_fsio::symlink_metadata(proof, &path).and_then(|meta| Ok(meta.is_file().then_some(meta.modified()?)));
+            if written.is_ok_and(|at| at.is_some_and(|at| now.duration_since(at).is_ok_and(|age| age >= LOG_AGE))) {
+                ended.push(path);
+            }
+        }
+    }
+    Ok(ended)
+}
+
+/// Whether this core may take away what is in `dir`, asked right before. Whether it is in use or changed is the caller's to
+/// ask.
+fn is_ours(proof: &impl ReadProof, data: &Path, dir: &Path) -> bool {
+    let last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
+    mixdog_statefile::last_check(proof, &mixdog_statefile::kind_root(data, dir), dir, last).is_ok()
+}
+
 /// The runtime folder of each account, those reached through a link left out.
 fn accounts(proof: &impl ReadProof, data_dir: &Path) -> io::Result<Vec<PathBuf>> {
     let runtime = data_dir.join("acp-agents").join("runtime");
@@ -490,13 +537,22 @@ pub struct SessionFiles {
     data_dir: PathBuf,
     lane: MaintenanceIo,
     retired_server: bool,
+    rest: Duration,
+    copy_file: copies::CopyFile,
     /// When the next pass is due; none before the first one of this process ended.
     next: Mutex<Option<Instant>>,
 }
 
 impl SessionFiles {
     pub fn new(data_dir: &Path, lane: MaintenanceIo) -> Self {
-        Self { data_dir: data_dir.to_path_buf(), lane, retired_server: false, next: Mutex::default() }
+        Self {
+            data_dir: data_dir.to_path_buf(),
+            lane,
+            retired_server: false,
+            rest: COPY_REST,
+            copy_file: |lane, from, to| mixdog_fsio::copy(lane, from, to),
+            next: Mutex::default(),
+        }
     }
 
     /// No agent of this app runs in `homes/antigravity` any more, so a pass removes the conversations left there too. Its
@@ -518,6 +574,8 @@ impl SessionFiles {
 
     /// [`Self::sweep`] judging a file's age at `now`.
     async fn sweep_at(&self, now: SystemTime, sessions: Vec<StoredSession>, cancel: &CancellationToken) -> Freed {
+        self.drop_ended_logs(now, cancel).await;
+        self.decide_copies(now, cancel).await;
         let (data_dir, retired_server) = (self.data_dir.clone(), self.retired_server);
         let listed = self.on_lane(cancel, move |lane| {
             let mut owners = Owners::new(sessions);
@@ -556,6 +614,72 @@ impl SessionFiles {
             *self.next.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + MIN_AGE);
         }
         freed
+    }
+
+    async fn drop_ended_logs(&self, now: SystemTime, cancel: &CancellationToken) {
+        let data_dir = self.data_dir.clone();
+        let listed = self.on_lane(cancel, move |lane| {
+            let ended = accounts(lane, &data_dir)?.iter().map(|account| ended_logs(lane, account, now)).collect::<io::Result<Vec<_>>>()?;
+            Ok(ended.concat())
+        });
+        let mut ended = listed.await.unwrap_or_default();
+        let mut removed = 0;
+        while !ended.is_empty() && !cancel.is_cancelled() {
+            let (step, data_dir) = (ended.split_off(ended.len().saturating_sub(LOG_STEP)), self.data_dir.clone());
+            let gone = self.on_lane(cancel, move |lane| {
+                let is_gone = |path: &&PathBuf| {
+                    mixdog_rt::job_progress();
+                    is_ours(lane, &data_dir, path) && mixdog_fsio::remove_file(lane, path).is_ok()
+                };
+                Ok(step.iter().filter(is_gone).count())
+            });
+            removed += gone.await.unwrap_or_default();
+        }
+        if removed > 0 {
+            mixdog_rt::node_stderr!("[antigravity.files] logs of ended processes: removed {removed} file(s)");
+        }
+    }
+
+    /// Decides what becomes of the copies an earlier version left ([`copies`]), a few in each pass and with a rest between two.
+    async fn decide_copies(&self, now: SystemTime, cancel: &CancellationToken) {
+        let data_dir = self.data_dir.clone();
+        let listed = self.on_lane(cancel, move |lane| {
+            let mut found = Vec::new();
+            for account in accounts(lane, &data_dir)? {
+                judged(copies::clear(lane, &data_dir, &account));
+                if !is_elsewhere(lane, &account, APP_DATA_DIR) {
+                    found.extend(judged(copies::undecided(lane, &data_dir, &account)).into_iter().map(|key| (account.clone(), key)));
+                }
+            }
+            Ok(found)
+        });
+        let mut left = COPIES_A_PASS;
+        for (account, key) in listed.await.unwrap_or_default() {
+            if left == 0 || cancel.is_cancelled() {
+                break;
+            }
+            let copy_file = self.copy_file;
+            let mut copies = self.on_lane(cancel, move |lane| copies::Copies::of(lane, &account, &key, copy_file)).await;
+            while let Some(mut at) = copies.take().filter(|_| left > 0 && !cancel.is_cancelled()) {
+                let data_dir = self.data_dir.clone();
+                let decided = self.on_lane(cancel, move |lane| match at.decide(lane, &data_dir, now) {
+                    Err(error) if copies::is_full(&error) => Ok(ControlFlow::Break(error)),
+                    is_more => Ok(ControlFlow::Continue(is_more?.then_some(at))),
+                });
+                copies = match decided.await {
+                    Some(ControlFlow::Break(error)) => return judged(Err(error)),
+                    Some(ControlFlow::Continue(next)) => next,
+                    None => None,
+                };
+                if copies.is_some() {
+                    left -= 1;
+                    tokio::select! {
+                        () = cancel.cancelled() => {}
+                        () = mixdog_rt::time::sleep(self.rest) => {}
+                    }
+                }
+            }
+        }
     }
 
     /// Session `session`, which worked in `cwds`, was deleted: its conversations' files go with it. One that cannot go now

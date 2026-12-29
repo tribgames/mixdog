@@ -103,6 +103,9 @@ impl SessionSignature {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ledger {
     pub conversation_id: String,
+    /// The message its last finished turn ended with, where `agy` told its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
     pub signature: SessionSignature,
     pub message_digests: Vec<String>,
 }
@@ -114,7 +117,12 @@ impl Ledger {
             Some((last, rest)) if last.source == Some(MessageSource::TailReminder) => rest,
             _ => &request.messages,
         };
-        Self { conversation_id: conversation_id.into(), signature: SessionSignature::from_request(request), message_digests: non_system_digests(history) }
+        Self {
+            conversation_id: conversation_id.into(),
+            message_id: None,
+            signature: SessionSignature::from_request(request),
+            message_digests: non_system_digests(history),
+        }
     }
 
     pub(super) fn restore_prompt(&self, request: &ModelRequest, system_hash: &str, tools_hash: &str) -> Option<Vec<AcpContentBlock>> {
@@ -783,6 +791,7 @@ mod tests {
         // The digests the builds before audio and video stored for these two messages.
         let ledger = |digest: &str| Ledger {
             conversation_id: "stored".into(),
+            message_id: None,
             signature: SessionSignature::from_request(&next(msg(Role::User, ""))),
             message_digests: vec![digest.into(), message_digest(&msg(Role::Assistant, "ok"))],
         };

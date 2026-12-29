@@ -500,6 +500,11 @@ pub fn initialize_supports_close(init_result: &Value) -> bool {
 /// The first `agy` that takes a video, as an embedded resource (its release notes). The protocol has no flag for video.
 const VIDEO_SINCE: &str = "1.5.27";
 
+/// Whether `agy` of this version forks a conversation after a message (its release notes). `initialize` does not tell.
+pub(super) fn forks_at_message(version: &str) -> bool {
+    is_semver(version) && compare_semver(version, "1.5.28").is_ge()
+}
+
 /// The audio and video the program takes in a prompt, by its ACP `initialize` result.
 pub fn initialize_media_wire(init_result: &Value) -> MediaWire {
     let takes = |kind: &str| init_result.pointer("/agentCapabilities/promptCapabilities").and_then(|caps| caps.get(kind)) == Some(&Value::Bool(true));
@@ -767,16 +772,59 @@ pub fn add_usage(a: &AcpUsage, b: &AcpUsage) -> AcpUsage {
 /// Parsed payload of an ACP `session/update` notification.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AcpNotification {
+    /// The id of the message the next chunk is of, which `session/fork` takes as a point.
+    Message(String),
     ThoughtChunk(String),
     TextChunk(String),
     ResourceChunk(Value),
     RestrictedTool(String),
-    ToolCall { tool_call_id: String, name: String, mcp_server: Option<String>, mcp_tool: Option<String>, raw_input: Value, status: Option<String> },
-    ToolCallUpdate { tool_call_id: String, status: Option<String>, content: Vec<Value>, raw_output: Option<Value> },
-    UsageUpdate { used: u64, size: u64, cost: Option<mixdog_core_api::domain::provider::UsdTicks> },
+    ToolCall {
+        tool_call_id: String,
+        name: String,
+        mcp_server: Option<String>,
+        mcp_tool: Option<String>,
+        raw_input: Value,
+        status: Option<String>,
+    },
+    ToolCallUpdate {
+        tool_call_id: String,
+        status: Option<String>,
+        content: Vec<Value>,
+        raw_output: Option<Value>,
+    },
+    UsageUpdate {
+        used: u64,
+        size: u64,
+        cost: Option<mixdog_core_api::domain::provider::UsdTicks>,
+    },
     TurnUsage,
     PromptSettled,
+    /// Something of a turn nothing here reads: what the user said, or a kind of a later version.
+    Turn,
+    /// Something of the session, or nothing at all.
     Other,
+}
+
+/// The message a replayed conversation ends with: none once anything else of a turn came after it, or a message without an id.
+#[derive(Default)]
+pub(super) struct ReplayedEnd {
+    message: Option<String>,
+    is_named: bool,
+}
+
+impl ReplayedEnd {
+    pub(super) fn see(&mut self, update: AcpNotification) {
+        match update {
+            AcpNotification::Message(id) => (self.message, self.is_named) = (Some(id), true),
+            AcpNotification::ThoughtChunk(_) | AcpNotification::TextChunk(_) | AcpNotification::ResourceChunk(_) if self.is_named => self.is_named = false,
+            AcpNotification::UsageUpdate { .. } | AcpNotification::TurnUsage | AcpNotification::PromptSettled | AcpNotification::Other => {}
+            _ => self.message = None,
+        }
+    }
+
+    pub(super) fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
 }
 
 /// Extracts `(mcp_server, mcp_tool)` from an ACP tool call or permission payload.
@@ -865,7 +913,8 @@ pub fn parse_session_update(params: &Value) -> Option<(String, AcpNotification)>
                 .and_then(mixdog_core_api::domain::provider::UsdTicks::from_usd);
             AcpNotification::UsageUpdate { used, size, cost }
         }
-        _ => AcpNotification::Other,
+        "available_commands_update" | "current_mode_update" | "config_option_update" | "session_info_update" => AcpNotification::Other,
+        _ => AcpNotification::Turn,
     };
 
     Some((session_id, parsed))
@@ -927,6 +976,11 @@ pub(super) fn dispatch_update(params: &Value, mut send: impl FnMut(AcpIncoming))
         && ["name", "tool", "title", "rawInput", "kind", "locations", "_meta"].iter().any(|k| update.get(*k).is_some())
     {
         emit(tool_header(update));
+    }
+    if matches!(update["sessionUpdate"].as_str(), Some("agent_message_chunk" | "agent_thought_chunk"))
+        && let Some(id) = update["messageId"].as_str().filter(|id| !id.is_empty())
+    {
+        emit(AcpNotification::Message(id.to_owned()));
     }
     let has_output = matches!(notification, AcpNotification::ToolCall { .. })
         && (update.get("rawOutput").is_some() || update.get("content").is_some() || update.get("status").is_some());
@@ -1481,7 +1535,18 @@ impl AcpClient {
 
     /// Forks an existing ACP session via `session/fork` and returns the new `sessionId`.
     pub async fn fork_session(&self, session_id: &str, cwd: &Path, mcp_servers: Vec<Value>, timeout: Duration) -> Result<String, AcpRpcError> {
-        let params = build_fork_session_params(session_id, cwd, mcp_servers);
+        self.fork(build_fork_session_params(session_id, cwd, mcp_servers), timeout).await
+    }
+
+    /// Forks an existing ACP session after the turn of message `message`. A version before 1.5.28 ignores the message and forks at
+    /// the end: the caller asks the fork what it ends with.
+    pub async fn fork_session_at(&self, session_id: &str, message: &str, cwd: &Path, timeout: Duration) -> Result<String, AcpRpcError> {
+        let mut params = build_fork_session_params(session_id, cwd, Vec::new());
+        params["_meta"] = json!({ "jetbrains": { "air": { "fork": { "messageId": message } } } });
+        self.fork(params, timeout).await
+    }
+
+    async fn fork(&self, params: Value, timeout: Duration) -> Result<String, AcpRpcError> {
         let response = self.request_with_abandon("session/fork", params, timeout, true).await?;
         parse_fork_session_id(&response)
     }
@@ -2889,6 +2954,23 @@ mod tests {
     }
 
     #[test]
+    fn a_chunk_comes_after_the_id_of_its_message() {
+        for (kind, id, told) in [
+            ("agent_message_chunk", json!("step-3"), true),
+            ("agent_thought_chunk", json!("step-3"), true),
+            ("agent_message_chunk", json!(null), false),
+            ("user_message_chunk", json!("step-2"), false),
+        ] {
+            let mut events = Vec::new();
+            dispatch_update(&json!({"sessionId":"s","update":{ "sessionUpdate":kind, "messageId":id, "content":{"type":"text","text":"x"} }}), |event| {
+                events.push(event)
+            });
+            let first = matches!(&events[0], AcpIncoming::Update { update: AcpNotification::Message(id), .. } if id == "step-3");
+            assert_eq!((events.len(), first), (1 + usize::from(told), told), "{kind} {id}");
+        }
+    }
+
+    #[test]
     fn extract_mcp_tool_handles_prefixed_name_meta_and_raw_input() {
         let by_name = json!({ "name": "mcp_mixdog_read_file", "toolCallId": "tc1" });
         assert_eq!(extract_mcp_tool(&by_name), (Some("mixdog".to_owned()), Some("read_file".to_owned())));
@@ -3256,6 +3338,12 @@ mod tests {
             &reply_tx,
         );
         assert_eq!(fork_task.await.expect("join").expect("fork ok"), "sess-fork-1");
+
+        // 1b. A fork after a message names it where `agy` looks for it.
+        let at = client.fork_session_at("sess-main", "step-3", Path::new("/tmp/work"), Duration::from_millis(1));
+        assert!(matches!(at.await, Err(AcpRpcError::Timeout { .. })));
+        let parsed: Value = serde_json::from_str(stdin_rx.recv().await.expect("fork request frame 1b").trim()).expect("valid json");
+        assert_eq!(parsed["params"]["_meta"], json!({ "jetbrains": { "air": { "fork": { "messageId": "step-3" } } } }));
 
         // 2. Empty sessionId returns Protocol error.
         let c2 = Arc::clone(&client);

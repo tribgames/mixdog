@@ -1035,7 +1035,12 @@ async fn handle_image_event(
                 AcpNotification::UsageUpdate { .. } => {
                     state.saw_usage_update = true;
                 }
-                AcpNotification::ResourceChunk(_) | AcpNotification::TurnUsage | AcpNotification::PromptSettled | AcpNotification::Other => {}
+                AcpNotification::Message(_)
+                | AcpNotification::ResourceChunk(_)
+                | AcpNotification::TurnUsage
+                | AcpNotification::PromptSettled
+                | AcpNotification::Turn
+                | AcpNotification::Other => {}
             }
             PromptAction::Continue
         }
@@ -1443,7 +1448,7 @@ fn handle_search_update(state: &mut SearchStreamState, update: AcpNotification) 
                 state.cost_ticks = Some(cost.0);
             }
         }
-        AcpNotification::TurnUsage | AcpNotification::PromptSettled | AcpNotification::Other => {}
+        AcpNotification::Message(_) | AcpNotification::TurnUsage | AcpNotification::PromptSettled | AcpNotification::Turn | AcpNotification::Other => {}
     }
     false
 }

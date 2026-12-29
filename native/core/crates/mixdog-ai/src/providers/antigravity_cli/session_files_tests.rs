@@ -359,3 +359,207 @@ async fn a_deleted_sessions_checkpoint_stays_while_its_conversation_does() {
     assert_eq!(sweep(data.path(), SystemTime::now() + 200 * HOURS).await.conversations, 1);
     assert_eq!((account.left(&id(1)), checkpoint.exists()), (0, false));
 }
+
+/// Has turns run on `version` of `agy`.
+fn install(data: &Path, version: &str) {
+    let dir = data.join("acp-agents/bin/antigravity-cli");
+    std::fs::create_dir_all(dir.join(version)).unwrap();
+    for name in ["agy", "agy.exe"] {
+        std::fs::write(dir.join(version).join(name), b"").unwrap();
+    }
+    std::fs::write(dir.join("install.json"), format!(r#"{{"version":"{version}","checkedAt":0}}"#)).unwrap();
+}
+
+/// A conversation of `steps`. What its connection wrote is in the log beside the database until it is dropped.
+fn stored(account: &Account, n: usize, steps: &[(i64, &str)]) -> rusqlite::Connection {
+    let store = rusqlite::Connection::open(&account.paths(&id(n))[0]).unwrap();
+    store.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)").unwrap();
+    for (idx, (kind, payload)) in steps.iter().enumerate() {
+        store.execute("INSERT INTO steps VALUES (?1, ?2, ?3)", rusqlite::params![idx as i64, kind, payload.as_bytes()]).unwrap();
+    }
+    store
+}
+
+/// Copying that fails decides nothing: on a full disk the pass ends with it, otherwise each try counts and is followed by a
+/// rest, and once it works again every copy is decided. What a killed pass left is gone at the next one.
+#[tokio::test]
+async fn a_copy_that_could_not_be_read_whole_is_decided_later() {
+    static TRIED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tried = || TRIED.swap(0, std::sync::atomic::Ordering::SeqCst);
+    let data = tempfile::tempdir().unwrap();
+    let account = Account::new(data.path());
+    install(data.path(), "1.6.5");
+    let turns = [(14, "one"), (15, "a"), (14, "two"), (15, "b")];
+    let sessions = || ["sess_a", "sess_b", "sess_c"].map(|id| StoredSession { id: id.into(), cwds: vec!["/here".into()] }).into();
+    let mut writers = Vec::new();
+    let mut copies = Vec::new();
+    for (at, session) in ["sess_a", "sess_b", "sess_c"].iter().enumerate() {
+        let (whole, copy, key) = (2 * at, 2 * at + 1, checkpoint_key(session, "/here"));
+        writers.push(stored(&account, whole, &turns));
+        writers.push(stored(&account, copy, &turns[..2]));
+        for (name, n, digests) in [("json", whole, vec!["u1", "a1", "u2", "a2"]), ("2.completed", copy, vec!["u1", "a1"])] {
+            let stated = serde_json::json!({ "conversation_id": id(n), "message_digests": digests, "session": session });
+            copies.push(account.record(&format!("{key}.{name}"), &stated.to_string()));
+        }
+    }
+    copies.retain(|path| path.extension().is_some_and(|kind| kind == COPY));
+    let left = [account.dir.join("mixdog-reading"), account.dir.join("mixdog-kept-copies.7.tmp")];
+    std::fs::create_dir(&left[0]).unwrap();
+    std::fs::write(left[0].join("read.db"), b"x").unwrap();
+    std::fs::write(&left[1], b"x").unwrap();
+
+    let failing: [(copies::CopyFile, usize); 4] = [
+        (
+            |_, _, _| {
+                TRIED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(io::ErrorKind::StorageFull.into())
+            },
+            1,
+        ),
+        (
+            |_, _, _| {
+                TRIED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(io::ErrorKind::PermissionDenied.into())
+            },
+            3,
+        ),
+        (
+            |lane, from, to| {
+                TRIED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                mixdog_fsio::copy(lane, from, to).map(|len| len - 1)
+            },
+            3,
+        ),
+        // SQLite cannot make the file it recovers the log with.
+        (
+            |lane, from, to| {
+                if to.extension().is_some_and(|kind| kind == "db") {
+                    TRIED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    mixdog_fsio::create_dir_all(lane, to.with_extension("db-shm"))?;
+                }
+                mixdog_fsio::copy(lane, from, to)
+            },
+            3,
+        ),
+    ];
+    let live = CancellationToken::new();
+    let later = SystemTime::now() + HOURS;
+    let rest = Duration::from_millis(40);
+    let with = |copy_file| SessionFiles { rest, copy_file, ..SessionFiles::new(data.path(), mixdog_rt::testing::tokens().maintenance_io) };
+    for (case, (copy_file, tries)) in failing.into_iter().enumerate() {
+        let began = std::time::Instant::now();
+        with(copy_file).sweep_at(later, sessions(), &live).await;
+        assert_eq!(tried(), tries, "case {case}");
+        assert!(tries == 1 || began.elapsed() >= rest * 3, "case {case}: a rest after each");
+        assert!(copies.iter().all(|path| path.exists()) && !account.dir.join("mixdog-kept-copies").exists(), "case {case}");
+        assert!(left.iter().all(|path| !path.exists()), "case {case}");
+    }
+    drop(writers);
+    let works: copies::CopyFile = |lane, from, to| mixdog_fsio::copy(lane, from, to);
+    assert_eq!(with(works).sweep_at(later, sessions(), &live).await.conversations, 3);
+    assert!(copies.iter().all(|path| !path.exists() && path.with_extension(POINT).exists()));
+}
+
+/// A copy goes once another conversation of its session holds it, which then has the point it was made at. A copy that holds
+/// more or something else stays and is not asked again; one a process has open waits. The databases are not touched, not even
+/// one somebody has open without a claim.
+#[tokio::test]
+async fn a_copy_another_conversation_holds_becomes_a_point_of_it() {
+    let data = tempfile::tempdir().unwrap();
+    let account = Account::new(data.path());
+    let (tokens, live, later) = (mixdog_rt::testing::tokens(), CancellationToken::new(), SystemTime::now() + HOURS);
+    let key = checkpoint_key("sess_a", "/here");
+    let steps = |n, steps: &[(i64, &str)]| stored(&account, n, steps);
+    let turns = [(14, "one"), (15, "a"), (132, "tool"), (15, "b"), (14, "two"), (15, "c"), (14, "three"), (15, "d")];
+    let writer = steps(1, &turns);
+    drop(steps(2, &turns[..4]));
+    drop(steps(3, &turns[..6]));
+    drop(steps(4, &[(14, "all as text"), (15, "c")]));
+    drop(steps(5, &[(14, "one"), (15, "a"), (14, "before a compaction"), (15, "e")]));
+    drop(steps(6, &turns[..2]));
+    let record = |name: String, n: usize, digests: &[&str]| {
+        let stated = serde_json::json!({ "conversation_id": id(n), "signature": { "model": "m" }, "message_digests": digests, "session": "sess_a" });
+        account.record(&name, &stated.to_string())
+    };
+    record(format!("{key}.json"), 1, &["u1", "a1", "u2", "a2", "u3", "a3"]);
+    record(format!("{key}.2.completed"), 2, &["u1", "a1"]);
+    record(format!("{key}.4.completed"), 3, &["u1", "a1", "u2", "a2"]);
+    record(format!("{key}.5.completed"), 4, &["u1", "a1", "u2", "a2", "u3"]);
+    record(format!("{key}.6.completed"), 5, &["u1", "a1", "u2", "x2"]);
+    let sessions = || vec![StoredSession { id: "sess_a".into(), cwds: vec!["/here".into()] }];
+    let files = SessionFiles { rest: Duration::ZERO, ..SessionFiles::new(data.path(), tokens.maintenance_io) };
+    let process = ProcessFiles::new(&account.dir, Some(CredentialIo { read: tokens.interactive_io, write: tokens.durability_io }));
+    process.claim(&id(3)).await.unwrap();
+
+    let there = |n: usize| account.paths(&id(n))[0].exists();
+    let stated = |name: &str| {
+        let read = std::fs::read(account.dir.join(RECORDS).join(format!("{key}.{name}"))).ok()?;
+        serde_json::from_slice::<serde_json::Value>(&read).ok()
+    };
+    for version in [None, Some("1.5.24")] {
+        version.inspect(|version| install(data.path(), version));
+        assert_eq!(files.sweep_at(later, sessions(), &live).await.conversations, usize::from(version.is_none()), "only what nothing names");
+        assert!(stated("2.completed").is_some() && there(2), "this version cannot branch at it: {version:?}");
+    }
+    install(data.path(), "1.6.5");
+    let databases = |of: &[usize]| {
+        let left = |path: &PathBuf| std::fs::metadata(path).ok().map(|meta| (path.clone(), meta.len(), meta.modified().unwrap()));
+        of.iter().flat_map(|n| account.paths(&id(*n))).filter_map(|path| left(&path)).collect::<Vec<_>>()
+    };
+    let before = databases(&[1, 2, 3, 4, 5]);
+    assert_eq!(files.sweep_at(later, sessions(), &live).await.conversations, 0, "a process has one of them open");
+    assert!(stated("2.completed").is_some() && stated("4.completed").is_some());
+    assert_eq!(databases(&[1, 2, 3, 4, 5]), before);
+
+    drop(process);
+    std::fs::remove_file(account.dir.join(CLAIMS).join(id(3))).unwrap();
+    let before = databases(&[1, 4, 5]);
+    assert_eq!(files.sweep_at(later, sessions(), &live).await.conversations, 2);
+    assert_eq!((1..=6).map(there).collect::<Vec<_>>(), [true, false, false, true, true, false]);
+    let point = serde_json::json!({
+        "conversation_id": id(1), "signature": { "model": "m" }, "message_digests": ["u1", "a1"], "session": "sess_a", "message_id": "step-3"
+    });
+    assert_eq!((stated("2.point"), stated("2.completed")), (Some(point), None));
+    assert_eq!(stated("4.point").unwrap()["message_id"], "step-5");
+    assert!(stated("5.completed").is_some() && stated("6.completed").is_some());
+    assert!(tree(&account.dir.join(CLAIMS)).is_empty() && !account.dir.join("mixdog-reading").exists());
+    assert_eq!(databases(&[1, 4, 5]), before);
+    let blocked: i64 = writer.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0)).unwrap();
+    assert_eq!(blocked, 0);
+    drop(writer);
+
+    std::fs::remove_file(&account.paths(&id(4))[0]).unwrap();
+    drop(steps(4, &turns[..6]));
+    files.sweep_at(later, sessions(), &live).await;
+    assert!(stated("5.completed").is_some() && there(4), "it would be held now, had it not been decided");
+
+    assert_eq!(files.sweep_at(later, Vec::new(), &live).await.conversations, 3, "all of it goes with the session");
+    assert!(tree(&account.dir.join(RECORDS)).is_empty());
+}
+
+#[tokio::test]
+async fn the_logs_of_ended_processes_go_after_a_few_days_and_nothing_else_beside_them() {
+    let data = tempfile::tempdir().unwrap();
+    let account = Account::new(data.path());
+    let dirs = [account.dir.join("antigravity-cli/log"), account.dir.join(".gemini/antigravity-cli/log")];
+    for dir in &dirs {
+        std::fs::create_dir_all(dir).unwrap();
+        for (name, age) in [("old.log", 40 * HOURS), ("new.log", 20 * HOURS), ("notes.txt", 40 * HOURS)] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+            set_age(&dir.join(name), age);
+        }
+    }
+    let outside = data.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("old.log"), b"x").unwrap();
+    set_age(&outside.join("old.log"), 40 * HOURS);
+    let linked = Account { dir: account.dir.with_file_name("linked") };
+    std::fs::create_dir_all(linked.dir.join(APP_DATA_DIR)).unwrap();
+    link_dir(&outside, &linked.dir.join(APP_DATA_DIR).join("log"));
+
+    sweep(data.path(), SystemTime::now()).await;
+    for dir in &dirs {
+        assert_eq!(tree(dir), [dir.join("new.log"), dir.join("notes.txt")]);
+    }
+    assert!(outside.join("old.log").exists());
+}
