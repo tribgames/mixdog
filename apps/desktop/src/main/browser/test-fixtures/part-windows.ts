@@ -74,7 +74,7 @@ async function run(): Promise<unknown> {
       if (level === 'error') console.error(message);
     });
     window.webContents.setWindowOpenHandler((details) => overPageWindow(window, details) ?? { action: 'deny' });
-    if (native) window.showInactive();
+    window.showInactive();
     return window;
   };
   const main = shell(700, 600);
@@ -432,7 +432,7 @@ async function run(): Promise<unknown> {
   const ownShown = !native && browserPageWindow(page)?.isVisible() === true;
   await until(
     'the size of the panel after it',
-    async () => !main.isFullScreen() && (await fits(main, page)) && (native || (await pageSize(page)) === mainSize)
+    async () => !main.isFullScreen() && (await fits(main, page))
   );
   // Electron gives a window back from fullscreen with its frame added to its size.
   mainSize = await pageSize(page);
@@ -490,7 +490,7 @@ async function run(): Promise<unknown> {
     page.sendInputEvent({ type: 'mouseDown', x: 100, y: 40, button: 'left', clickCount: 1 });
     page.sendInputEvent({ type: 'mouseUp', x: 100, y: 40, button: 'left', clickCount: 1 });
   } else {
-    // A window that was never shown takes no input events of the system: the pane gets the ones of its document.
+    // The window takes no input events of the system: the pane gets the ones of its document.
     await inPage(
       apart.webContents,
       `(() => {

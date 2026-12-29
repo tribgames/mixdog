@@ -84,6 +84,8 @@ export async function startCoreHarness({ engine }: { engine: CoreHarnessEngine }
       show: false,
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: true },
     });
+    // Pages rest for a window nobody sees, as this one is; its page is to go on.
+    window.isVisible = () => true;
     const created = createBrowserHost(window, {
       hostId: HARNESS_HOST_ID,
       remoteSession: false,

@@ -2,19 +2,13 @@ import { BaseWindow, WebContentsView, type WebContents } from 'electron';
 
 import { BrowserWindow } from '../browser-window';
 import { watchGuestTeardown } from './guest-teardown';
+import { pageHosts } from './page-hosts';
 
-interface PageHost {
-  window: BaseWindow;
-  view: WebContentsView | null;
-  /** The app's window that has the view meanwhile. */
-  holder?: BaseWindow | null;
-}
-
-const hosts = new WeakMap<WebContents, PageHost>();
+export { browserPageHolder, browserPageView, browserPageWindow, holdBrowserPage } from './page-hosts';
 
 /** Register a page window Electron created itself (an offscreen page's popup). */
 export function adoptBrowserPageWindow(window: BrowserWindow): BaseWindow {
-  hosts.set(window.webContents, { window, view: null });
+  pageHosts.set(window.webContents, { window, view: null });
   watchGuestTeardown(window.webContents);
   return window;
 }
@@ -42,13 +36,13 @@ export function createBrowserPageWindow(
   view.setBackgroundColor('#ffffff');
   window.contentView.addChildView(view);
   const fit = () => {
-    if (window.isDestroyed() || !window.contentView.children.includes(view)) return;
+    if (window.isDestroyed() || pageHosts.get(guest)?.holder) return;
     const [width, height] = window.getContentSize();
     view.setBounds({ x: 0, y: 0, width, height });
   };
   fit();
   window.on('resize', fit);
-  hosts.set(guest, { window, view });
+  pageHosts.set(guest, { window, view });
   watchGuestTeardown(guest);
   // Neither outlives the other: a page that closes itself takes its window,
   // and a destroyed window its page.
@@ -59,26 +53,4 @@ export function createBrowserPageWindow(
     if (!guest.isDestroyed()) guest.close();
   });
   return { window, guest };
-}
-
-export function browserPageWindow(guest: WebContents): BaseWindow | null {
-  const window = hosts.get(guest)?.window;
-  return window && !window.isDestroyed() ? window : null;
-}
-
-/** The view a hosted page draws in; null for a page that is its window. */
-export function browserPageView(guest: WebContents): WebContentsView | null {
-  return hosts.get(guest)?.view ?? null;
-}
-
-/** The app's window that has the page's view now; null: its own has it again. */
-export function holdBrowserPage(guest: WebContents, holder: BaseWindow | null): void {
-  const host = hosts.get(guest);
-  if (host) host.holder = holder;
-}
-
-/** The window the page is drawn in, on whose display its pixels are counted. */
-export function browserPageHolder(guest: WebContents): BaseWindow | null {
-  const holder = hosts.get(guest)?.holder;
-  return holder && !holder.isDestroyed() ? holder : browserPageWindow(guest);
 }

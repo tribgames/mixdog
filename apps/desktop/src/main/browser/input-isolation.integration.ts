@@ -69,6 +69,8 @@ async function run(): Promise<void> {
         preload: join(directory, 'fixture-preload.cjs'),
       },
     });
+    // Pages rest for a window nobody sees, as this one is; its panes are to go on.
+    parent.isVisible = () => true;
     host = createBrowserHost(parent, {
       hostId: 'test-host',
       remoteSession: false,

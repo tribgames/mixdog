@@ -1,9 +1,13 @@
 import type { BrowserWindow, WebContents } from 'electron';
 import { browserEditingKey } from '../../shared/browser-input-policy';
 import { agentInputInFlight } from './agent-input';
+import { browserPageDrawnWithin } from './page-hosts';
 import { browserPageView, browserPageWindow, holdBrowserPage } from './page-window';
 import { placeOverPage } from './over-page-view';
 import type { OverPagePlace } from '../../shared/browser-over-page';
+
+/** A page that hangs is shown as it is after this long; the person can still close it, or leave it. */
+const ARRIVAL_WAIT_MS = 1_000;
 
 /** Parked page windows sit here, outside every display. */
 const PARK_POSITION = -32_000;
@@ -44,6 +48,8 @@ interface BrowserNativeViewHost {
   currentGuest(viewer: string): WebContents | null;
   /** Whether the page stands with `viewer`; another window's pane only mirrors it, in pixels. */
   has?(viewer: string, guest: WebContents): boolean;
+  /** Settles once a page just woken has drawn, or cannot; null: nothing is to be waited for. */
+  drawn?(guest: WebContents): Promise<void> | null;
   /** A person pressed, dragged, scrolled or typed on a presented page. `pointer` true: a press, which holds the page
    *  until the call with false (its release). `acts`: more than looking; scrolling the page is not, and a touch says
    *  so as it ends. */
@@ -63,9 +69,17 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
     guest: WebContents;
     bounds: BrowserNativeRect;
     shell: BrowserWindow;
+    /** The page is to take the keyboard as it arrives. */
+    focus?: boolean;
   }
   /** Each viewer's shown page and where, in its window's content DIPs. */
   const presented = new Map<string, Presented>();
+  /** Pages that rested, on their way to a pane: each draws in its own window first, or the pane would show white. */
+  const arriving = new Set<WebContents>();
+  /** The page being placed after its wait, drawn or not. */
+  let waitedFor: WebContents | null = null;
+  /** What a viewer showed, and goes on showing until the page that takes its place arrives. */
+  const leaving = new Map<string, Presented>();
   /** The windows pages are adopted into. */
   const shells = new Set<BrowserWindow>();
   /** The page each window's keyboard was last in: a window is left before it is minimised, so its page no longer has the
@@ -120,6 +134,7 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       park(guest);
       return true;
     }
+    if (arrives(guest)) return true;
     const holder = adopter(guest);
     if (holder !== shell) {
       (holder ?? owner).contentView.removeChildView(view);
@@ -141,6 +156,39 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
     return true;
   }
 
+  /** Whether the page is still to come, placed once it does. */
+  function arrives(guest: WebContents): boolean {
+    if (arriving.has(guest)) return true;
+    const drawn = adopter(guest) || waitedFor === guest ? null : host.drawn?.(guest);
+    if (!drawn) return false;
+    arriving.add(guest);
+    void browserPageDrawnWithin(drawn, ARRIVAL_WAIT_MS).then(() => {
+      arriving.delete(guest);
+      waitedFor = guest;
+      for (const [viewer, entry] of presented) {
+        if (entry.guest !== guest) continue;
+        const shown = settle(viewer, entry);
+        if (arriving.has(guest)) continue;
+        letGo(viewer);
+        if (shown) giveKeyboard(entry);
+      }
+      waitedFor = null;
+    });
+    return true;
+  }
+
+  function giveKeyboard(entry: Presented): void {
+    if (entry.focus && entry.shell.isFocused()) entry.guest.focus();
+    entry.focus = false;
+  }
+
+  /** What the viewer showed before goes; true when it had the keyboard. */
+  function letGo(viewer: string): boolean {
+    const entry = leaving.get(viewer);
+    leaving.delete(viewer);
+    return !!entry && leave(entry.guest, entry.shell);
+  }
+
   /** `shell` shows the page no more; one that another window took from it stays there. */
   function leave(guest: WebContents, shell: BrowserWindow): boolean {
     if (guest.isDestroyed()) return false;
@@ -160,6 +208,7 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       if (of && shell !== of) continue;
       presented.delete(viewer);
       leave(guest, shell);
+      letGo(viewer);
     }
   }
 
@@ -205,9 +254,15 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       const shell = host.shellOf ? host.shellOf(viewer) : host.shell;
       const previous = presented.get(viewer);
       presented.delete(viewer);
-      const focused = !!previous && (previous.guest !== guest || !rect) && leave(previous.guest, previous.shell);
-      const parked = { shown: false, focused };
-      if (!rect || !guest || guest.isDestroyed() || guest.isOffscreen() || !shell || shell.isDestroyed()) return parked;
+      if (previous && previous.guest !== guest) {
+        // One that never arrived has shown nothing.
+        if (leaving.has(viewer)) leave(previous.guest, previous.shell);
+        else leaving.set(viewer, previous);
+      }
+      if (leaving.get(viewer)?.guest === guest) leaving.delete(viewer);
+      const parked = () => ({ shown: false, focused: letGo(viewer) });
+      if (!rect || !guest || guest.isDestroyed() || guest.isOffscreen() || !shell || shell.isDestroyed())
+        return parked();
       adoptInto(shell);
       const zoom = shell.webContents.getZoomFactor();
       const entry: Presented = {
@@ -219,12 +274,15 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
           width: Math.max(1, Math.round(rect.width * zoom)),
           height: Math.max(1, Math.round(rect.height * zoom)),
         },
+        focus: focus || (previous?.guest === guest && previous.focus),
       };
-      if (!browserPageWindow(guest) || !browserPageView(guest)) return parked;
+      if (!browserPageWindow(guest) || !browserPageView(guest)) return parked();
       presented.set(viewer, entry);
+      const comes = host.has?.(viewer, guest) !== false && arrives(guest);
+      const focused = !comes && letGo(viewer);
       const shown = settle(viewer, entry);
       placeOverPage(shell, over);
-      if (shown && focus && shell.isFocused()) guest.focus();
+      if (shown && !comes) giveKeyboard(entry);
       return { shown, focused };
     },
     /** Pages went to another window, or came back from it. */
@@ -285,8 +343,10 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
     /** Every page out of its window, one whose placing failed halfway included; who showed one. */
     giveUp(): string[] {
       const viewers = [...presented];
+      const pages = [...viewers, ...leaving];
       presented.clear();
-      for (const [, { guest }] of viewers) {
+      leaving.clear();
+      for (const [, { guest }] of pages) {
         const view = browserPageView(guest);
         const owner = browserPageWindow(guest);
         if (view && owner && !adopter(guest) && !owner.contentView.children.includes(view)) {

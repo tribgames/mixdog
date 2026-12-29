@@ -215,6 +215,48 @@ test('the keyboard follows the page: told of when it leaves the window, given ba
   assert.equal(views.present('main', null).focused, false);
 });
 
+test('a tab that rested is shown once it is drawn, and has the keyboard then; until then the one before stays', async () => {
+  const main = new Window();
+  main.visible = true;
+  const pages = [0, 1].map(() => createBrowserPageWindow({}, true).guest);
+  let current = pages[0];
+  let drawing = null;
+  const views = createBrowserNativeViews({
+    ...{ shell: main, currentGuest: () => current, humanInput() {} },
+    drawn: (guest) => (guest === pages[1] ? (drawing?.promise ?? null) : null),
+  });
+  const shown = () => pages.map((guest) => main.contentView.children.includes(browserPageView(guest)));
+  views.present('main', RECT);
+  drawing = Promise.withResolvers();
+  current = pages[1];
+  assert.equal(views.present('main', RECT, { focus: true }).shown, true);
+  views.present('main', WIDE);
+  assert.deepEqual(shown(), [true, false]);
+  const { resolve } = drawing;
+  drawing = null;
+  resolve();
+  await new Promise(setImmediate);
+  assert.deepEqual(shown(), [false, true]);
+  assert.deepEqual(browserPageView(pages[1]).bounds, WIDE);
+  assert.equal(pages[1].isFocused(), true);
+});
+
+test('a tab that rested and hangs is shown all the same', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const main = new Window();
+  main.visible = true;
+  const { guest } = createBrowserPageWindow({}, true);
+  const views = createBrowserNativeViews({
+    ...{ shell: main, currentGuest: () => guest, humanInput() {} },
+    drawn: () => new Promise(() => undefined),
+  });
+  views.present('main', RECT);
+  assert.equal(main.contentView.children.length, 0);
+  t.mock.timers.tick(1_000);
+  await new Promise(setImmediate);
+  assert.deepEqual(main.contentView.children, [browserPageView(guest)]);
+});
+
 test('a page in fullscreen gives way as any other: parked when asked, tabs switched, or its window starts over', () => {
   for (const take of [
     ({ views }) => assert.equal(views.present('main', null).shown, false),

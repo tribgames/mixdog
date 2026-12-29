@@ -7,6 +7,19 @@ import type { BrowserScreenshotCapture } from './screenshot';
 import { createBrowserDisplayStream } from './display-stream';
 import { encodeBrowserDisplayPng } from './display-png';
 import { guestTearingDown } from './guest-teardown';
+import { browserPageDrawn, browserPageDrawnWithin } from './page-hosts';
+
+/** Within the display's limit for one capture (host-presentation), so the capture itself keeps most of that. */
+const DRAWN_ASK_MS = 500;
+
+/** A page just woken is pictured once it has drawn; until then the display is told to ask anew. */
+async function capturePage(guest: WebContents): Promise<Electron.NativeImage> {
+  if (!(await browserPageDrawnWithin(browserPageDrawn(guest), DRAWN_ASK_MS))) {
+    throw new Error('Browser page changed during capture.');
+  }
+  if (guestTearingDown(guest) || guest.isCrashed()) throw new Error('browser page is unavailable');
+  return guest.capturePage(undefined, { stayHidden: true });
+}
 
 export function createBrowserDisplayCapture(sharedTextures = false) {
   const pending = new WeakMap<WebContents, { documentId: string; work: Promise<BrowserScreenshotCapture> }>();
@@ -47,7 +60,7 @@ export function createBrowserDisplayCapture(sharedTextures = false) {
         ? stream(guest, key, pixels)
         : guestTearingDown(guest)
           ? Promise.reject(new Error('browser page is unavailable'))
-          : guest.capturePage(undefined, { stayHidden: true }).then((image) => {
+          : capturePage(guest).then((image) => {
               const size = image.getSize();
               if (pixels && (size.width !== pixels.width || size.height !== pixels.height)) {
                 throw new Error('Browser page changed during capture.');

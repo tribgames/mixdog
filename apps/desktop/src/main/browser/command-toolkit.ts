@@ -53,7 +53,12 @@ export function guestProcessMemoryMb(guest: WebContents): number | undefined {
 }
 
 /** Input into the page and the reads that locate what to act on. */
-function createBrowserReadingTools(state: BrowserGuestStateStore, cdp: Cdp, documents: Documents) {
+function createBrowserReadingTools(
+  state: BrowserGuestStateStore,
+  cdp: Cdp,
+  documents: Documents,
+  whilePictured: (guest: WebContents) => () => void
+) {
   const diagnosticsFor = (guest: WebContents) => state.for(guest);
   const dispatchInput = createBrowserInputDispatch({
     cdp,
@@ -74,7 +79,8 @@ function createBrowserReadingTools(state: BrowserGuestStateStore, cdp: Cdp, docu
     cdp,
     SCREENSHOT_TIMEOUT_MS,
     SCREENSHOT_FALLBACK_TIMEOUT_MS,
-    createBrowserVisualPrivacy({ state, documents, cdp })
+    createBrowserVisualPrivacy({ state, documents, cdp }),
+    whilePictured
   );
   const snapshots = createBrowserSnapshotCapture({
     evaluate: cdp.evaluate,
@@ -224,9 +230,10 @@ export function createBrowserCommandToolkit(options: {
   urlPolicy: BrowserUrlPolicy;
   sendToRenderer: (channel: string, ...args: unknown[]) => void;
   beginViewportChange: (guest: WebContents) => () => void;
+  whilePictured: (guest: WebContents) => () => void;
 }) {
   const { state, cdp, documents, sessions } = options;
-  const reading = createBrowserReadingTools(state, cdp, documents);
+  const reading = createBrowserReadingTools(state, cdp, documents, options.whilePictured);
   const actions = createBrowserActionTools(
     state,
     cdp,

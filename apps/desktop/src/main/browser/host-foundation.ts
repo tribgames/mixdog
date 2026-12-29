@@ -25,6 +25,8 @@ import { createBrowserLinkedSignIns } from './linked-sign-in';
 import { LinkedSignInStore } from './linked-sign-in-store';
 import { createBrowserPartition } from './partition';
 import { browserOpenRequest } from './page-reveal';
+import { giveBrowserPageWindow, setBrowserPageActivity } from './page-hosts';
+import { pageRests } from './page-rest';
 import { type ConversationsOver, createBrowserPartViews } from './part-views';
 import type { BrowserPermissionPolicyStore } from './permissions';
 import type { FillEngine } from './credential-autofill';
@@ -124,7 +126,8 @@ function createBrowserHostStorage(
   hidDevices?: () => boolean,
   permissionPolicy?: BrowserPermissionPolicyStore,
   onPartitionReady?: () => void,
-  onSignInsImported?: (imported: ImportedSignIns) => void
+  onSignInsImported?: (imported: ImportedSignIns) => void,
+  onCapture?: (guest: WebContents, on: boolean) => void
 ) {
   const vault = new CredentialVault({ userDataDirectory: app.getPath('userData') });
   const linkedSignInStore = new LinkedSignInStore({ userDataDirectory: app.getPath('userData') });
@@ -163,6 +166,7 @@ function createBrowserHostStorage(
       windowSession,
       hidDevices,
       permissionPolicy,
+      onCapture,
       guestForFrame: (frame) => webContents.fromFrame(frame),
       assertResolvedResourceUrlAllowed: urls.assertResolvedResourceUrlAllowed,
       downloadsDirectory: () => app.getPath('downloads'),
@@ -342,6 +346,7 @@ function createBrowserHostDevtools(
     state,
     permissionRefused,
     engine: engineLane.sink,
+    needsWindow: giveBrowserPageWindow,
     interceptFetchPatterns: (guest) => [
       ...engineIntercept.interceptFetchPatterns(guest),
       ...intercept.interceptFetchPatterns(guest),
@@ -481,11 +486,20 @@ export function createBrowserHostFoundation(
     options.hidDevices,
     options.permissionPolicy,
     options.onPartitionReady,
-    options.onSignInsImported
+    options.onSignInsImported,
+    (guest, on) => display.power.captures(guest, on)
   );
   const devtools = createBrowserHostDevtools(state, urlPolicy, storage.partition.permissions.refused);
   const displayTextures = createBrowserHostTextures(views, state);
-  const trackedDisplay = createBrowserDisplayTracking(sessions);
+  const trackedDisplay = createBrowserDisplayTracking(sessions, (guest, activity) => {
+    // An offscreen page rests by its painting (page-power): it is never hidden.
+    const hides = !guest.isOffscreen();
+    // Whether the page is told that it is hidden (preload/browser-rest.ts).
+    if (hides && activity === 'hidden') pageRests.set(guest, trackedDisplay.power.restsUnnoticed(guest));
+    setBrowserPageActivity(guest, activity);
+    // An emulated focus keeps Chromium drawing a hidden page.
+    if (hides) devtools.cdp.emulateFocus(guest, activity !== 'hidden');
+  });
   // A page shown or hidden changes its facts (`visible`): the engine lane re-reads them. One shown or driven paints.
   const display: typeof trackedDisplay = {
     ...trackedDisplay,

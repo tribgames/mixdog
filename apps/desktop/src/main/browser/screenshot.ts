@@ -1,6 +1,7 @@
 import type { WebContents } from 'electron';
 
 import type { BrowserCdpPort } from './cdp';
+import { browserPageDrawn, browserPageDrawnWithin } from './page-hosts';
 import { timedBrowserOperation } from './timing';
 import { createElementCapture } from './screenshot-element';
 import { BrowserScreenshotRestoreError, captureViaCdp, captureViaNative } from './screenshot-engines';
@@ -48,11 +49,22 @@ export function createBrowserScreenshotService(
   cdp: BrowserCdpPort,
   screenshotTimeoutMs: number,
   nativeTimeoutMs: number,
-  visualPrivacy?: BrowserVisualPrivacy
+  visualPrivacy?: BrowserVisualPrivacy,
+  /** The page draws until the returned release (page-power's `picture`). */
+  whilePictured?: (guest: WebContents) => () => void
 ) {
-  const slow = { timeoutMs: screenshotTimeoutMs };
+  /** What is left of `ms` within the capture's one limit: a CDP attempt and a native one, whatever goes before them. */
+  function withinDeadline(): (ms: number) => number {
+    const deadline = performance.now() + screenshotTimeoutMs + nativeTimeoutMs;
+    return (ms) => {
+      const left = deadline - performance.now();
+      if (left <= 0) throw new Error('screenshot capture timed out');
+      return Math.min(ms, left);
+    };
+  }
 
-  async function capture(
+  async function captureDrawn(
+    limit: ReturnType<typeof withinDeadline>,
     guest: WebContents,
     background: boolean,
     rawOptions: {
@@ -69,14 +81,15 @@ export function createBrowserScreenshotService(
     const failures: unknown[] = [];
     try {
       if (options.fullPage) await anchorPinnedLayout(cdp, guest, true, signal);
-      const fullPageClip = options.fullPage ? await fullPageRect(cdp, slow, guest, signal) : undefined;
+      const slow = () => ({ timeoutMs: limit(screenshotTimeoutMs) });
+      const fullPageClip = options.fullPage ? await fullPageRect(cdp, slow(), guest, signal) : undefined;
       if (fullPageClip) {
         const data = await captureTiledDocument(
           cdp,
           guest,
           fullPageClip,
           options,
-          screenshotTimeoutMs,
+          limit(screenshotTimeoutMs),
           nativeTimeoutMs,
           signal,
           // The element crop is the caller that keeps its source.
@@ -90,8 +103,8 @@ export function createBrowserScreenshotService(
         /* teardown can reject repaint */
       }
       const engines: Engines = {
-        CDP: () => captureViaCdp(cdp, slow, guest, options, signal, retainCropSource),
-        native: () => captureViaNative(guest, options, nativeTimeoutMs, signal),
+        CDP: () => captureViaCdp(cdp, slow(), guest, options, signal, retainCropSource),
+        native: () => captureViaNative(guest, options, limit(nativeTimeoutMs), signal),
       };
       const order: EngineName[] = background ? ['native', 'CDP'] : ['CDP', 'native'];
       return await firstUsableCapture(engines, order, signal);
@@ -109,6 +122,26 @@ export function createBrowserScreenshotService(
         }
       }
       if (!failures.length) await finishPrivacyCheck?.();
+    }
+  }
+
+  async function capture(
+    guest: WebContents,
+    background: boolean,
+    options?: Parameters<typeof captureDrawn>[3],
+    signal?: AbortSignal,
+    retainCropSource?: boolean
+  ): Promise<ScreenshotCropInput> {
+    const limit = withinDeadline();
+    const release = whilePictured?.(guest);
+    try {
+      if (!(await browserPageDrawnWithin(browserPageDrawn(guest), limit(screenshotTimeoutMs), signal))) {
+        throw new Error('the page woke and has not drawn yet; it may be busy or hang');
+      }
+      if (guest.isCrashed()) throw new Error('browser page crashed');
+      return await captureDrawn(limit, guest, background, options, signal, retainCropSource);
+    } finally {
+      release?.();
     }
   }
 

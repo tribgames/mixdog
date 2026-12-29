@@ -23,7 +23,7 @@ import type { createBrowserSessionStore } from './browser-session-store';
 import { type BrowserSessionRegistry, browserSessionId } from './session-registry';
 import { isSessionTabControl } from './tabs-close-result';
 import type { createBrowserTaskLifecycle } from './task-lifecycle';
-import type { WebContents } from 'electron';
+import type { BrowserWindow, WebContents } from 'electron';
 
 type Presentation = ReturnType<typeof createBrowserHostPresentation>;
 type Display = ReturnType<typeof createBrowserDisplayTracking>;
@@ -34,7 +34,7 @@ type CommandQueue = ReturnType<typeof createBrowserCommandQueue>;
 export function createBrowserHostDisplayMethods(options: {
   sessions: BrowserSessionRegistry;
   /** Who shows a session's pages; a session shows its own when absent. */
-  views?: Pick<BrowserHostFoundation['views'], 'isGone' | 'sessionOf' | 'currentGuest'>;
+  views?: Pick<BrowserHostFoundation['views'], 'isGone' | 'sessionOf' | 'currentGuest' | 'windowOf'>;
   displayTextures: ReturnType<typeof createBrowserDisplayTextures>;
   presentationReads: Presentation['presentationReads'];
   pageSurface: Presentation['pageSurface'];
@@ -63,12 +63,50 @@ export function createBrowserHostDisplayMethods(options: {
     isGone: () => false,
     sessionOf: (viewer: string) => viewer,
     currentGuest: (viewer: string) => sessions.currentGuest(viewer),
+    windowOf: () => null,
   };
   /** The pages each viewer has mounted, with whether it draws their pixels. */
   const mounted = new Map<string, Map<WebContents, boolean>>();
+  /** The page each viewer shows natively. */
+  const native = new Map<string, WebContents>();
+  /** Windows minimised or hidden: their pages go on counting themselves seen (the app's are never throttled). */
+  const away = new WeakSet<BrowserWindow>();
+  const watched = new WeakSet<BrowserWindow>();
+  const isAway = (viewer: string): boolean => {
+    const window = views.windowOf(viewer);
+    if (!window || window.isDestroyed()) return false;
+    if (!watched.has(window)) {
+      watched.add(window);
+      if (window.isMinimized() || !window.isVisible()) away.add(window);
+      window.on('minimize', () => turn(window, true));
+      window.on('hide', () => turn(window, true));
+      window.on('restore', () => turn(window, !window.isVisible()));
+      window.on('show', () => turn(window, window.isMinimized()));
+    }
+    return away.has(window);
+  };
+  const turn = (window: BrowserWindow, gone: boolean): void => {
+    if (gone === away.has(window)) return;
+    if (gone) away.add(window);
+    else away.delete(window);
+    for (const [viewer, pages] of mounted) {
+      if (views.windowOf(viewer) !== window) continue;
+      for (const guest of pages.keys()) if (!guest.isDestroyed()) refreshShown(guest);
+    }
+    if (nativeFallback?.off()) return;
+    for (const [viewer, guest] of native) if (views.windowOf(viewer) === window) showNative(viewer, guest);
+  };
+  const showNative = (viewer: string, guest: WebContents | null): void => {
+    if (guest && !guest.isDestroyed()) native.set(viewer, guest);
+    else native.delete(viewer);
+    display.setNativeShown(viewer, isAway(viewer) ? null : (native.get(viewer) ?? null));
+  };
   /** Several windows may show the page: it runs, and paints, for as long as one of them does. */
   const refreshShown = (guest: WebContents): boolean => {
-    const uses = [...mounted.values()].flatMap((pages) => pages.get(guest) ?? []);
+    const uses = [...mounted].flatMap(([viewer, pages]) => {
+      const pixels = pages.get(guest);
+      return pixels === undefined ? [] : pixels && !isAway(viewer);
+    });
     const painted = uses.includes(true);
     options.displayTextures.setPanelActive(guest, painted);
     display.setPanelActive(guest, uses.length > 0, painted);
@@ -102,7 +140,7 @@ export function createBrowserHostDisplayMethods(options: {
       const guest = rect ? views.currentGuest(owner) : null;
       try {
         const { shown, focused } = nativeViews.present(owner, rect, placement);
-        display.setNativeShown(owner, shown ? guest : null);
+        showNative(owner, shown ? guest : null);
         if (shown && guest) void nativeFallback?.shown(guest);
         return { enabled: true, shown, focused };
       } catch (error) {
@@ -141,7 +179,7 @@ export function createBrowserHostDisplayMethods(options: {
       const pages = mounted.get(viewer);
       mounted.delete(viewer);
       for (const guest of pages?.keys() ?? []) if (!guest.isDestroyed()) refreshShown(guest);
-      display.setNativeShown(viewer, null);
+      showNative(viewer, null);
     },
     async configureGuestViewport(sessionId, webContentsId, config) {
       const owner = browserSessionId(sessionId);

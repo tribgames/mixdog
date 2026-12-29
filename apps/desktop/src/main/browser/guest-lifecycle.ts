@@ -11,6 +11,7 @@ import { navigationRequested } from './imported-sign-in';
 import { createBrowserSurfaceRequests } from './guest-surface-requests';
 import { type BrowserSessionRegistry, DEFAULT_BROWSER_SESSION_ID } from './session-registry';
 import { createBrowserPageOwner } from './page-owner';
+import type { createBrowserPagePower } from './page-power';
 import { adoptBrowserPageWindow, createBrowserPageWindow } from './page-window';
 import { builtPreloadPath } from './preload-path';
 import type { PopupOpeningHost } from './popup-opening';
@@ -39,6 +40,8 @@ interface BrowserGuestLifecycleHost {
   /** `selected`: a person's gesture opened it, and it is now their selected tab. */
   onPopup?(opener: WebContents, popup: WebContents, selected: boolean): void;
   onGuest?(guest: WebContents): void;
+  /** Whose sound a page makes, and what an agent's page left loading (page-power). */
+  power?: Pick<ReturnType<typeof createBrowserPagePower<WebContents>>, 'personActs' | 'isPersons' | 'openedByAgent'>;
   waitForLoadSettle(guest: WebContents, timeoutMs: number, signal?: AbortSignal): Promise<unknown>;
   /** True once a panel (or native view) on this PC shows the page; false
    *  when none does within `timeoutMs` (display-tracking). */
@@ -132,9 +135,12 @@ export function createBrowserGuestLifecycle(host: BrowserGuestLifecycleHost) {
     {
       ...host,
       beforePopupInit: (opener, popup, selected) => {
+        if (host.power?.isPersons(opener)) host.power.personActs(popup);
         if (selected) return;
         host.cdp.inheritDrive?.(opener, popup);
-        if (state.peek(opener)?.actor === 'agent') state.for(popup).actor = 'agent';
+        if (state.peek(opener)?.actor !== 'agent') return;
+        state.for(popup).actor = 'agent';
+        host.power?.openedByAgent(popup);
       },
     },
     {
@@ -192,6 +198,7 @@ export function createBrowserGuestLifecycle(host: BrowserGuestLifecycleHost) {
     ensurePrimaryPage: (sessionId, pageId) => primaryPages.ensure(sessionId, pageId),
     claimPage: (sessionId, guest) => primaryPages.claim(sessionId, guest),
     pageId: (guest) => state.pageId(guest),
+    power: host.power,
     discardPage: (sessionId, guest) => {
       for (const [name, entry] of sessions.backgroundPages(sessionId)) {
         if (entry.guest === guest) backgroundPages.close(sessionId, name, entry);

@@ -19,6 +19,8 @@ export function createBrowserLocalPageControl(options: {
   sessionOf?: (viewer: string) => string;
   state: BrowserGuestStateStore;
   retainGuest: (guest: WebContents) => void;
+  /** The page's sound is the person's from now on (page-power). */
+  personActs?: (guest: WebContents, opens: boolean) => void;
   queue: Pick<CommandQueue, 'executeLocal' | 'interruptForLocal' | 'holdLocal'>;
   control: ReturnType<typeof createBrowserPageSurface>['control'];
   bounded: ReturnType<typeof createBrowserGuestCdp>['bounded'];
@@ -51,7 +53,11 @@ export function createBrowserLocalPageControl(options: {
     const hover = input.type === 'pointer' && input.phase === 'mouseMoved' && input.buttons === 0;
     if (input.type !== 'resize' && !hover) options.retainGuest(guest);
     const looks = hover || input.type === 'wheel' || browserInputPresentation(input);
-    if (!looks && !isSessionTabControl(input)) state.personActed(guest);
+    if (!looks && !isSessionTabControl(input)) {
+      state.personActed(guest);
+      // A phone's answer to a dialog comes this way too, and an answer plays nothing by itself.
+      if (input.type !== 'answer-dialog') options.personActs?.(guest, input.type === 'navigate');
+    }
     if (browserInputImmediate(input)) {
       if (input.type === 'answer-dialog' || input.type === 'choose-files') {
         const release = engine ? engine.hold(pageId, userInputReason(input)) : queue.holdLocal(command);

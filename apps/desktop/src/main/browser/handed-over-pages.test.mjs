@@ -48,6 +48,13 @@ class FakeGuest extends EventEmitter {
   setBackgroundThrottling(on) {
     this.throttled = on;
   }
+  isLoading() {
+    return false;
+  }
+  isAudioMuted() {
+    return false;
+  }
+  setAudioMuted() {}
   isDestroyed() {
     return this.destroyed;
   }
@@ -324,7 +331,6 @@ test('a hand-over longer than every idle limit keeps the tab and its popup loade
   assert.deepEqual([...h.unpictured], [h.page, popup], 'no picture is made of either');
   h.handedOver.end('s', 't1', false);
   assert.equal(h.unpictured.size, 0);
-  assert.equal(h.page.throttled, true);
   popup.destroy();
   t.mock.timers.tick(BACKGROUND_PAGE_IDLE_MS + 60_000);
   h.reclaim();

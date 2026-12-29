@@ -13,6 +13,7 @@ import type { DesktopBrowserPageIdentity } from '../../shared/contract';
 import { fetchDeclaredFavicon, looksLikeSvg, siteIconOfIco } from './favicon-fetch';
 import { guestTearingDown } from './guest-teardown';
 import type { BrowserPageIdentityPatch } from './page-identity';
+import { browserPageDrawn, browserPageDrawnWithin, browserPageInWindow } from './page-hosts';
 import { fetchPagePreviewMarkup, PREVIEW_IMAGE_MAX_BYTES } from './page-preview';
 
 /** 2x of the 104×66 card thumbnail. */
@@ -132,14 +133,17 @@ async function mayHoldPassword(guest: WebContents): Promise<boolean> {
  *  page has not painted, false when it is not to be pictured: a password is
  *  typed into it, or that cannot be ruled out. */
 export async function captureBrowserPageThumbnail(guest: WebContents): Promise<string | null | false> {
+  if (guestTearingDown(guest) || !browserPageInWindow(guest)) return null;
+  const deadline = performance.now() + CAPTURE_TIMEOUT_MS;
+  if (!(await browserPageDrawnWithin(browserPageDrawn(guest), CAPTURE_TIMEOUT_MS))) return null;
   if (guestTearingDown(guest)) return null;
   if (await mayHoldPassword(guest)) return false;
-  if (guestTearingDown(guest)) return null;
+  if (guestTearingDown(guest) || !browserPageInWindow(guest)) return null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const image = await Promise.race([
     guest.capturePage(undefined, { stayHidden: true }),
     new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), CAPTURE_TIMEOUT_MS);
+      timer = setTimeout(() => resolve(null), deadline - performance.now());
     }),
   ]).finally(() => clearTimeout(timer));
   if (!image || image.isEmpty()) return null;

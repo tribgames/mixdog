@@ -25,6 +25,8 @@ interface BrowserGuestCdpHost {
   pageGuardScripts?(): string[];
   /** Where the engine lane takes the page's events while the core drives the browser through it. */
   engine?: EngineEventSink;
+  /** Gives a page woken for a command its window at once (page-window). */
+  needsWindow?(guest: WebContents): void;
   /** How long driving domains outlive the last agent command (tests). */
   lingerMs?: number;
 }
@@ -96,6 +98,8 @@ export interface BrowserGuestCdp {
   /** An agent command works on the page until the returned release: the
    *  domains only that work needs are up meanwhile (see cdp-session-init). */
   drive(guest: WebContents): () => void;
+  /** Whether the page counts as the focused one, which also keeps it drawing. */
+  emulateFocus(guest: WebContents, on: boolean): void;
   /** A person took control of the page: drop agent WebAuthn suppression
    *  immediately (even while an agent hold/lease is active) and resolve only
    *  once Chromium acknowledges WebAuthn.disable (or reject on failure). */
@@ -124,6 +128,7 @@ export function createBrowserGuestCdp(host: BrowserGuestCdpHost): BrowserGuestCd
     // The event router and debugger detach drop a session from this map
     // before anything else reacts to its end.
     sessionEnded: (guest, sessionId) => !state.peek(guest)?.cdpSessions.has(sessionId),
+    needsWindow: host.needsWindow,
   });
   const sendBrowserCdp = <T>(
     guest: WebContents,
@@ -199,6 +204,7 @@ export function createBrowserGuestCdp(host: BrowserGuestCdpHost): BrowserGuestCd
     waitForInitialDocument: attachment.waitForInitialDocument,
     applyFetchPatterns,
     drive: sessions.drive,
+    emulateFocus: sessions.emulateFocus,
     stopDriving: sessions.stopDriving,
     suppressWebAuthn: sessions.suppressWebAuthn,
     inheritDrive: sessions.inheritDrive,

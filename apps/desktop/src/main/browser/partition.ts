@@ -3,6 +3,7 @@ import { app, ipcMain, type Session, session, type WebContents, type WebFrameMai
 import { rememberBrowserIdentity } from './browser-identity';
 import { BROWSER_PARTITION } from './host-types';
 import { createBrowserDownloadLedger } from './downloads';
+import { installBrowserPageRest } from './page-rest';
 import { installBrowserPageZoom } from './page-zoom';
 import { type BrowserPermissionPolicyStore, createBrowserPermissions } from './permissions';
 import { builtPreloadPath } from './preload-path';
@@ -57,6 +58,8 @@ interface BrowserPartitionHost {
   hidDevices?(): boolean;
   /** The saved site-permission defaults and exceptions. */
   permissionPolicy?: BrowserPermissionPolicyStore;
+  /** A page began or ceased to record a camera, a microphone or a screen. */
+  onCapture?(guest: WebContents, on: boolean): void;
   /** The page a frame asking for a device belongs to. */
   guestForFrame?(frame: WebFrameMain): WebContents | null | undefined;
 }
@@ -117,6 +120,7 @@ export function createBrowserPartition(host: BrowserPartitionHost) {
   });
   partitionSession.on('will-download', downloadLedger.onWillDownload);
   const uninstallPageZoom = installBrowserPageZoom(ipcMain, partitionSession);
+  const uninstallPageRest = installBrowserPageRest(ipcMain, partitionSession, host.onCapture);
 
   return {
     session: partitionSession,
@@ -124,6 +128,7 @@ export function createBrowserPartition(host: BrowserPartitionHost) {
     permissions,
     dispose(): void {
       uninstallPageZoom();
+      uninstallPageRest();
       partitionSession.removeListener('will-download', downloadLedger.onWillDownload);
       permissions.uninstall(partitionSession);
       partitionSession.webRequest.onBeforeRequest(null);

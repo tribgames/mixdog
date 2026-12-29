@@ -1,6 +1,7 @@
 import type { WebContents } from 'electron';
 
 import { OFFSCREEN_VIEWPORT } from './host-types';
+import type { createBrowserPagePower } from './page-power';
 import { browserPageWindow } from './page-window';
 import { setBrowserPageZoom } from './page-zoom';
 import { restorablePages } from './restore-pages';
@@ -19,6 +20,8 @@ type SavedPageBase = {
   /** A disposable page (the host's untouched initial blank, an agent's unkept
    *  scratch tab): when blank, nothing is brought back. */
   standIn: boolean;
+  /** What it played was the person's (page-power). */
+  persons: boolean;
   zoom: number;
   size: [number, number];
 };
@@ -34,11 +37,13 @@ function savedPageBase(
   selected: WebContents | null,
   id: string,
   standIn: boolean,
+  persons: boolean,
   keepAlive?: boolean
 ): SavedPageBase {
   return {
     id,
     standIn,
+    persons,
     keepAlive,
     url: guest.getURL() || 'about:blank',
     active: guest === selected,
@@ -60,6 +65,7 @@ export function createBrowserSessionRestore(host: {
   /** The page is the user's from now on, no stand-in. */
   claimPage(sessionId: string, guest: WebContents): void;
   pageId(guest: WebContents): string;
+  power?: Pick<ReturnType<typeof createBrowserPagePower<WebContents>>, 'personActs' | 'isPersons'>;
   /** Close one page a restore made, if it is still the session's. */
   discardPage(sessionId: string, guest: WebContents): void;
   /** Whether `guest` is the session's untouched initial blank page. */
@@ -71,6 +77,7 @@ export function createBrowserSessionRestore(host: {
   closeSessionPages(sessionId: string): void;
 }) {
   const { sessions, urlPolicy } = host;
+  const isPersons = (guest: WebContents) => host.power?.isPersons(guest) === true;
   const suspendedSessions = new Map<string, SavedPage[]>();
   const restoringSessions = new Map<string, Promise<void>>();
 
@@ -81,7 +88,7 @@ export function createBrowserSessionRestore(host: {
       const pages: SavedPage[] = [
         ...sessions.visibleGuests(sessionId).map((guest) => ({
           kind: 'primary' as const,
-          ...savedPageBase(guest, selected, host.pageId(guest), host.isStandIn(sessionId, guest)),
+          ...savedPageBase(guest, selected, host.pageId(guest), host.isStandIn(sessionId, guest), isPersons(guest)),
         })),
         ...[...sessions.backgroundPages(sessionId)]
           .filter(([, page]) => !page.guest.isDestroyed())
@@ -94,6 +101,7 @@ export function createBrowserSessionRestore(host: {
               host.pageId(page.guest),
               // An agent's scratch tab no one kept stands in for nothing once blank.
               page.kind === 'agent' && !page.keepAlive,
+              isPersons(page.guest),
               page.keepAlive
             ),
           })),
@@ -148,6 +156,7 @@ export function createBrowserSessionRestore(host: {
           browserPageWindow(guest)?.setContentSize(page.size[0], page.size[1]);
           setBrowserPageZoom(guest, page.zoom);
           if (page.active) selected = guest;
+          if (page.persons) host.power?.personActs(guest);
           // Restoration is a normal reload, not form/JS/opener resurrection.
           // Admission still runs through the partition and navigation handlers.
           void guest.loadURL(url).catch(() => {});

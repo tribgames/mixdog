@@ -2,6 +2,7 @@ import type { WebContents } from 'electron';
 
 import { guestClosing, guestTearingDown } from './guest-teardown';
 import type { BrowserSessionRegistry } from './session-registry';
+import { createPageSound } from './page-sound';
 import { BACKGROUND_PAGE_IDLE_MS, backgroundPageIdle, FINISHED_TURN_PAGE_IDLE_MS } from './tab-policy';
 
 type PowerGuest = Pick<
@@ -16,11 +17,25 @@ type PowerGuest = Pick<
   | 'invalidate'
   | 'setFrameRate'
   | 'getFrameRate'
+  | 'isLoading'
+  | 'getURL'
+  | 'setAudioMuted'
+  | 'isAudioMuted'
+  | 'isCurrentlyAudible'
 > & {
-  on(event: 'did-navigate' | 'did-fail-load', listener: () => void): unknown;
+  on(event: PowerEvent, listener: () => void): unknown;
   once(event: 'destroyed', listener: () => void): unknown;
-  removeListener(event: 'did-navigate' | 'did-fail-load', listener: () => void): unknown;
+  removeListener(event: PowerEvent, listener: () => void): unknown;
 };
+
+type PowerEvent =
+  | 'did-navigate'
+  | 'did-fail-load'
+  | 'did-start-loading'
+  | 'did-stop-loading'
+  | 'media-started-playing'
+  | 'media-paused'
+  | 'audio-state-changed';
 
 /** Electron's default for an offscreen page. */
 const FULL_FRAME_RATE = 60;
@@ -30,24 +45,90 @@ const RESTING_FRAME_RATE = 15;
  *  first use after a rest waits for that tick. */
 export const FRAME_REST_DELAY_MS = 20_000;
 
+/** Hiding or showing a page holds this process up for some milliseconds: a page
+ *  rests once nothing has used it for this long, so commands close together, and
+ *  the answer to the last one, wait for neither. */
+export const PAGE_REST_DELAY_MS = 1_000;
+
+/** `drawn`: runs and draws. `still`: runs, and draws nothing. `hidden`: a hidden
+ *  tab, whose timers Chromium throttles. */
+export type PageActivity = 'drawn' | 'still' | 'hidden';
+const ACTIVITY: readonly PageActivity[] = ['hidden', 'still', 'drawn'];
+
 export function createBrowserPagePower<T extends PowerGuest>(host: {
   isDisplayed(guest: T): boolean;
   isPainted?(guest: T): boolean;
+  /** A person at this PC sees the page (a phone's view of it is not that). */
+  isOnScreen?(guest: T): boolean;
+  /** What throttling alone does not do of an activity. */
+  setActivity?(guest: T, activity: PageActivity): void;
 }) {
   const driving = new Map<T, number>();
   const holding = new Map<T, number>();
+  const picturing = new Map<T, number>();
   const used = new WeakMap<T, boolean>();
-  const running = new WeakMap<T, boolean>();
+  const activities = new WeakMap<T, PageActivity>();
+  const settling = new WeakMap<T, ReturnType<typeof setTimeout>>();
   const painting = new WeakMap<T, boolean>();
   const resting = new WeakSet<T>();
   const restTimers = new WeakMap<T, ReturnType<typeof setTimeout>>();
   const stoppedAt = new WeakMap<T, number>();
   const drives = new WeakMap<T, number>();
+  /** Pages an agent's command left loading, or opened: they run until they have loaded. */
+  const finishing = new WeakSet<T>();
+  /** Pages that record a camera, a microphone or a screen: what they send is drawn in them. */
+  const capturing = new WeakSet<T>();
+  /** Pages an agent, or a person at a phone, worked in last. */
+  const others = new WeakSet<T>();
+  const sound = createPageSound<T>((guest) => host.isOnScreen?.(guest) ?? host.isDisplayed(guest));
 
   const isDriven = (guest: T) => (driving.get(guest) ?? 0) > 0;
-  const isActive = (guest: T) => host.isDisplayed(guest) || isDriven(guest) || holding.has(guest);
+  const isActive = (guest: T) =>
+    host.isDisplayed(guest) || isDriven(guest) || holding.has(guest) || capturing.has(guest);
   const needsPaint = (guest: T) =>
-    (host.isPainted ? host.isPainted(guest) : host.isDisplayed(guest)) || isDriven(guest);
+    (host.isPainted ? host.isPainted(guest) : host.isDisplayed(guest)) ||
+    isDriven(guest) ||
+    picturing.has(guest) ||
+    capturing.has(guest);
+  function activityOf(guest: T): PageActivity {
+    if (needsPaint(guest) || (finishing.has(guest) && guest.isLoading())) return 'drawn';
+    return holding.has(guest) ? 'still' : 'hidden';
+  }
+
+  function stopSettling(guest: T): void {
+    clearTimeout(settling.get(guest));
+    settling.delete(guest);
+  }
+
+  function setActivity(guest: T, activity: PageActivity): void {
+    stopSettling(guest);
+    activities.set(guest, activity);
+    guest.setBackgroundThrottling(activity === 'hidden');
+    host.setActivity?.(guest, activity);
+  }
+
+  /** More is given at once, less after the delay. A new page runs as it is made. */
+  function settleActivity(guest: T): void {
+    const set = activities.get(guest);
+    const wanted = activityOf(guest);
+    if (set === wanted) {
+      stopSettling(guest);
+      return;
+    }
+    if (ACTIVITY.indexOf(wanted) > ACTIVITY.indexOf(set ?? 'hidden')) {
+      setActivity(guest, wanted);
+      return;
+    }
+    if (settling.has(guest)) return;
+    const timer = setTimeout(() => {
+      settling.delete(guest);
+      if (guest.isDestroyed()) return;
+      if (guest.isCrashed() || guestTearingDown(guest)) refresh(guest);
+      else setActivity(guest, activityOf(guest));
+    }, PAGE_REST_DELAY_MS);
+    timer.unref();
+    settling.set(guest, timer);
+  }
 
   function stopRest(guest: T): void {
     clearTimeout(restTimers.get(guest));
@@ -66,9 +147,9 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
     restTimers.set(guest, timer);
   }
 
-  /** Bring the page's throttling, frame rate and offscreen painting in line
-   *  with whether anything displays, consumes pixels from, or drives it.
-   *  Idempotent. */
+  /** Bring the page's sound, throttling, drawing, frame rate and offscreen
+   *  painting in line with whether anything displays, consumes pixels from, or
+   *  drives it. Idempotent. */
   function refresh(guest: T): void {
     if (guest.isDestroyed()) return;
     const run = isActive(guest);
@@ -83,12 +164,11 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
       if (!guestClosing(guest)) setImmediate(() => refresh(guest));
       return;
     }
+    const muted = !sound.allowed(guest);
+    if (guest.isAudioMuted() !== muted) guest.setAudioMuted(muted);
     // A crashed page takes the change once its reload commits (see `track`).
     if (guest.isCrashed()) return;
-    if (running.get(guest) !== run) {
-      running.set(guest, run);
-      guest.setBackgroundThrottling(!run);
-    }
+    settleActivity(guest);
     if (!guest.isOffscreen()) return;
     if (!run && !paint) startRest(guest);
     const rate = resting.has(guest) ? RESTING_FRAME_RATE : FULL_FRAME_RATE;
@@ -104,7 +184,7 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
   }
 
   /** Count one use of the page in `uses` until the returned release is called. */
-  function use(uses: Map<T, number>, guest: T): () => void {
+  function use(uses: Map<T, number>, guest: T, ended?: () => void): () => void {
     uses.set(guest, (uses.get(guest) ?? 0) + 1);
     refresh(guest);
     let released = false;
@@ -113,7 +193,10 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
       released = true;
       const remaining = (uses.get(guest) ?? 1) - 1;
       if (remaining > 0) uses.set(guest, remaining);
-      else uses.delete(guest);
+      else {
+        uses.delete(guest);
+        ended?.();
+      }
       refresh(guest);
     };
   }
@@ -131,15 +214,68 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
       // Electron sets the rate and painting on the current document's view only:
       // a navigation already under way commits a view with the old ones. An
       // error page's commit is reported by `did-fail-load` alone.
-      const committed = () => refresh(guest);
-      guest.on('did-navigate', committed);
-      guest.on('did-fail-load', committed);
+      const failed = () => refresh(guest);
+      const committed = () => {
+        sound.newDocument(guest);
+        refresh(guest);
+      };
+      const loading = () => {
+        if (finishing.has(guest)) refresh(guest);
+      };
+      const loaded = () => {
+        if (!finishing.has(guest)) return;
+        // A popup is blank before what is sent into it, as a form is, begins to load.
+        const url = guest.getURL();
+        if (url && url !== 'about:blank') finishing.delete(guest);
+        refresh(guest);
+      };
+      const played = () => {
+        if (sound.played(guest, 1)) refresh(guest);
+      };
+      const paused = () => {
+        if (sound.played(guest, -1)) refresh(guest);
+      };
+      const audible = () => {
+        if (sound.heard(guest)) refresh(guest);
+      };
+      const listeners: Array<[PowerEvent, () => void]> = [
+        ['did-navigate', committed],
+        ['did-fail-load', failed],
+        ['did-start-loading', loading],
+        ['did-stop-loading', loaded],
+        ['media-started-playing', played],
+        ['media-paused', paused],
+        ['audio-state-changed', audible],
+      ];
+      for (const [event, listener] of listeners) guest.on(event, listener);
       guest.once('destroyed', () => {
         stopRest(guest);
-        guest.removeListener('did-navigate', committed);
-        guest.removeListener('did-fail-load', committed);
+        stopSettling(guest);
+        for (const [event, listener] of listeners) guest.removeListener(event, listener);
       });
     },
+    /** An agent's page opens this one: it runs until it has loaded. */
+    openedByAgent(guest: T): void {
+      finishing.add(guest);
+      others.add(guest);
+    },
+    /** A person at this PC acts in the page: what it plays is theirs, on screen
+     *  or not. `opens`: they, or the agent's own request of the pane, load an address. */
+    personActs(guest: T, opens = false): void {
+      if (sound.take(guest, opens)) others.delete(guest);
+      refresh(guest);
+    },
+    /** The tab was made for an address the agent asked the pane to open. */
+    opensForAgent: (guest: T): void => sound.opensForAgent(guest),
+    /** Someone who does not hear this PC (a person at a phone) acts in the page:
+     *  only what the person here started goes on sounding. */
+    othersAct(guest: T): void {
+      others.add(guest);
+      sound.leave(guest);
+      refresh(guest);
+    },
+    /** All the page plays is the person's; a window it opens, and the page a restore makes of it, are too. */
+    isPersons: (guest: T): boolean => sound.isPersons(guest),
     /** When the page was last displayed, driven or held (now while it still is). */
     lastActiveAt(guest: T): number {
       return isActive(guest) ? Date.now() : (stoppedAt.get(guest) ?? 0);
@@ -147,13 +283,28 @@ export function createBrowserPagePower<T extends PowerGuest>(host: {
     /** Run the page unthrottled until the returned release is called. */
     drive(guest: T): () => void {
       drives.set(guest, (drives.get(guest) ?? 0) + 1);
-      return use(driving, guest);
+      others.add(guest);
+      sound.leave(guest);
+      finishing.delete(guest);
+      return use(driving, guest, () => {
+        if (!guest.isDestroyed() && guest.isLoading()) finishing.add(guest);
+      });
+    },
+    /** The page is not to notice its rest: an agent, or a person at a phone, goes on in it. */
+    restsUnnoticed: (guest: T): boolean => others.has(guest),
+    /** The page began or ceased to record a camera, a microphone or a screen. */
+    captures(guest: T, on: boolean): void {
+      if (on) capturing.add(guest);
+      else capturing.delete(guest);
+      refresh(guest);
     },
     /** How many commands have driven the page. */
     drives: (guest: T): number => drives.get(guest) ?? 0,
     /** Keep the page running, unthrottled and never idle, with nothing painted
      *  for it: one handed to the user, wherever its panel is. */
     hold: (guest: T): (() => void) => use(holding, guest),
+    /** The page draws, whoever uses it, while a picture is taken of it. */
+    picture: (guest: T): (() => void) => use(picturing, guest),
   };
 }
 

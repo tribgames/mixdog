@@ -13,6 +13,7 @@ import type { createBrowserLeaveConfirmation } from './leave-confirmation';
 import { createBrowserNativeViews } from './native-view';
 import { watchBrowserPageDrags } from './page-drags';
 import { createPageFullscreen } from './page-fullscreen';
+import { browserPageDrawn } from './page-hosts';
 import { watchPageKeys } from './page-keys';
 import { browserPageWindow } from './page-window';
 import { type BrowserSessionRegistry, DEFAULT_BROWSER_SESSION_ID } from './session-registry';
@@ -103,6 +104,7 @@ export function createBrowserHostPages(options: {
     urlPolicy: base.urlPolicy,
     isBackgroundBusy: base.isBackgroundBusy,
     isShown: (guest) => base.display.isShown(guest),
+    power: base.display.power,
     apart: views.apart,
     home: views.home,
     wholeWindow: views.wholeWindow,
@@ -145,6 +147,14 @@ export function createBrowserHostPages(options: {
         shellOf: views.windowOf,
         currentGuest: views.currentGuest,
         has: views.has,
+        // It is counted as shown only after this: it draws from now on, or there would be nothing to wait for.
+        drawn: (guest) => {
+          const release = base.display.power.picture(guest);
+          const drawn = browserPageDrawn(guest);
+          if (drawn) void drawn.finally(release);
+          else release();
+          return drawn;
+        },
         // Native input bypasses browserPageControl, so it takes over from the
         // agent here, exactly as a relayed local gesture would. The page
         // already has the input, so nothing waits on the passkey prompt's return.
@@ -152,7 +162,10 @@ export function createBrowserHostPages(options: {
           if (guest.isDestroyed()) return;
           const owner = sessions.sessionIdForGuest(guest) ?? DEFAULT_BROWSER_SESSION_ID;
           const pageId = state.pageId(guest);
-          if (acts) state.personActed(guest);
+          if (acts) {
+            state.personActed(guest);
+            base.display.power.personActs(guest);
+          }
           if (pointer === false) {
             options.interruptForLocal({ action: 'remote_control', session_id: owner, tab: pageId }, 'pointer', false);
             return;

@@ -1,6 +1,7 @@
 import type { WebContents } from 'electron';
 
 import { CHROME_LIKENESS_SCRIPT, PERMISSION_STATE_PATTERN } from './chrome-likeness';
+import { pageRests } from './page-rest';
 import { CDP_REQUEST_TIMEOUT_MS } from './host-types';
 import { DIALOG_BRIDGE_PATTERN, DIALOG_BRIDGE_SCRIPT } from './dialog-bridge';
 import type { BrowserGuestStateStore } from './host-state';
@@ -132,6 +133,8 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
     (<T>(_guest: WebContents, cdp: Electron.Debugger, method: string, params: Record<string, unknown>, sessionId?: string) =>
       cdp.sendCommand(method, params, sessionId) as Promise<T>);
   const driving = new WeakMap<WebContents, DriveRecord>();
+  /** Pages at rest, which must not count as focused (see emulateFocus). */
+  const unfocused = new WeakSet<WebContents>();
 
   const recordFor = (guest: WebContents): DriveRecord => {
     let record = driving.get(guest);
@@ -480,6 +483,22 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
     }
   }
 
+  /** Whether the page counts as the focused one. Past the fence: a page whose
+   *  command is stuck rests too. One with no debugger gets it as that attaches. */
+  function emulateFocus(guest: WebContents, on: boolean): void {
+    if (on) unfocused.delete(guest);
+    else unfocused.add(guest);
+    const returned = () => {
+      if (!unfocused.has(guest)) pageRests.delete(guest);
+    };
+    const live = liveDebuggerFor(guest);
+    if (!live?.isAttached()) {
+      returned();
+      return;
+    }
+    void dispatchCdp(guest, live, 'Emulation.setFocusEmulationEnabled', { enabled: on }).then(returned, returned);
+  }
+
   /** A popup opened by an agent-owned page inherits agent WebAuthn suppression
    *  before its debugger attaches, without forcing an about:blank load or
    *  attaching a linger timer. */
@@ -588,11 +607,12 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
     // first navigation wait for anything else. A frame removed meanwhile ends
     // its commands (cdp-execution endSession); that is not a failure.
     const ended = () => (sessionId ? !state.for(guest).cdpSessions.has(sessionId) : false);
+    const focused = !unfocused.has(guest);
     const boundary = Promise.all([
       send('Page.enable'),
       // Pages live in hidden windows that never hold the OS focus; the pane
       // shows them as the focused page a person is using.
-      ...(!sessionId ? [send('Emulation.setFocusEmulationEnabled', { enabled: true })] : []),
+      ...(!sessionId ? [send('Emulation.setFocusEmulationEnabled', { enabled: focused })] : []),
       newDocumentScript(DIALOG_BRIDGE_SCRIPT),
       newDocumentScript(CHROME_LIKENESS_SCRIPT),
       // Child frames run their own realm, so a guard installed only on the root
@@ -608,6 +628,7 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
     }
     signal.throwIfAborted();
     if (ended()) return;
+    if (!sessionId && focused === unfocused.has(guest)) emulateFocus(guest, !focused);
     if (!sessionId && earlyWebAuthn) {
       await earlyWebAuthn;
       if (!guest.isDestroyed() && cdp.isAttached() && !signal.aborted) {
@@ -654,6 +675,7 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
     applyFetchPatterns,
     initializeTargetSession,
     muteConsole,
+    emulateFocus,
     drive,
     stopDriving,
     suppressWebAuthn,

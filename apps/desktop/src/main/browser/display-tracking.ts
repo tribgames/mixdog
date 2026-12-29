@@ -1,5 +1,5 @@
 import type { WebContents } from 'electron';
-import { createBrowserPagePower } from './page-power';
+import { createBrowserPagePower, type PageActivity } from './page-power';
 import type { BrowserSessionRegistry } from './session-registry';
 
 type DisplaySessions = Pick<
@@ -7,7 +7,10 @@ type DisplaySessions = Pick<
   'sessionIdForGuest' | 'currentGuest' | 'visibleGuests' | 'backgroundPages'
 >;
 
-export function createBrowserDisplayTracking(sessions: DisplaySessions) {
+export function createBrowserDisplayTracking(
+  sessions: DisplaySessions,
+  setActivity?: (guest: WebContents, activity: PageActivity) => void
+) {
   const panelActiveGuests = new Set<WebContents>();
   const panelPixelGuests = new Set<WebContents>();
   const nativeShownGuests = new Map<string, WebContents>();
@@ -23,9 +26,13 @@ export function createBrowserDisplayTracking(sessions: DisplaySessions) {
     return isRemoteShown(guest) ? 'remote' : null;
   };
   const isPainted = (guest: WebContents) => panelPixelGuests.has(guest) || isNativeShown(guest) || isRemoteShown(guest);
+  /** A pane the user can see draws the page: mounted, in front and its window visible. */
+  const isOnScreen = (guest: WebContents) => panelPixelGuests.has(guest);
   const power = createBrowserPagePower<WebContents>({
     isDisplayed: (guest) => shownBy(guest) !== null,
     isPainted,
+    isOnScreen,
+    setActivity,
   });
   const refreshSession = (sessionId: string) => {
     for (const guest of sessions.visibleGuests(sessionId)) power.refresh(guest);
@@ -72,8 +79,7 @@ export function createBrowserDisplayTracking(sessions: DisplaySessions) {
       shownChanged();
     },
     isShown,
-    /** A pane the user can see draws the page: mounted, in front and its window visible. */
-    isOnScreen: (guest: WebContents) => panelPixelGuests.has(guest),
+    isOnScreen,
     /** Calls `listener` after each change of what panels and native views show. */
     onShownChanged: (listener: () => void): void => void shownWaiters.add(listener),
     /** What currently counts the page as displayed, for diagnostics; null when nothing does. */

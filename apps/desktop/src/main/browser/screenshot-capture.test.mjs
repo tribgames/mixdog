@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 
@@ -25,6 +26,7 @@ registerHooks({
 });
 const { createBrowserScreenshotService } = await import('./screenshot.ts');
 const { FULL_PAGE_LAYOUT_PREPARE, FULL_PAGE_LAYOUT_RESTORE } = await import('./screenshot-policy.ts');
+const { pageHosts, setBrowserPageActivity } = await import('./page-hosts.ts');
 const { parseEncodedImageDimensions } = await import('../capture-image-worker.ts');
 
 const isJpegBytes = (buf) =>
@@ -52,6 +54,7 @@ test('agent visual checks run before capture and before a successful frame can l
   let captured = 0;
   const guest = {
     invalidate() {},
+    isCrashed: () => false,
     capturePage: async () => {
       captured++;
       return image;
@@ -69,6 +72,51 @@ test('agent visual checks run before capture and before a successful frame can l
   assert.equal(captured, 1);
 });
 
+test('a page that woke is pictured once it has drawn; one that crashed, then or before, or does not draw fails for that', async () => {
+  const captured = [];
+  const woken = (asks) => {
+    const guest = Object.assign(new EventEmitter(), {
+      crashed: false,
+      isCrashed: () => guest.crashed,
+      isDestroyed: () => false,
+      invalidate() {},
+      executeJavaScriptInIsolatedWorld: () => asks(guest),
+      capturePage: async () => {
+        captured.push(guest);
+        return image;
+      },
+    });
+    pageHosts.set(guest, { window: { isDestroyed: () => false }, view: null });
+    setBrowserPageActivity(guest, 'hidden');
+    setBrowserPageActivity(guest, 'drawn');
+    return guest;
+  };
+  const listeners = (guest) => guest.eventNames().length;
+  const service = createBrowserScreenshotService({}, 60_000, 60_000);
+  const frames = Promise.withResolvers();
+  const drawing = woken(() => frames.promise);
+  const shot = service.capture(drawing, true);
+  await new Promise(setImmediate);
+  assert.equal(captured.length, 0);
+  frames.resolve();
+  await shot;
+  assert.deepEqual([captured.splice(0), listeners(drawing)], [[drawing], 0]);
+
+  const hangs = () => new Promise(() => undefined);
+  const crashing = woken(hangs);
+  const failed = assert.rejects(service.capture(crashing, true), /crashed/);
+  crashing.crashed = true;
+  crashing.emit('render-process-gone');
+  await failed;
+  await assert.rejects(service.capture(crashing, false), /crashed/);
+  assert.equal(listeners(crashing), 0);
+
+  const hanging = woken(hangs);
+  await assert.rejects(createBrowserScreenshotService({}, 20, 20).capture(hanging, true), /has not drawn/);
+  setBrowserPageActivity(hanging, 'hidden');
+  assert.deepEqual([listeners(hanging), captured], [0, []]);
+});
+
 function fixture({
   cdpCapture,
   nativeCapture,
@@ -83,6 +131,8 @@ function fixture({
   let size = [320, 240];
   let scroll = { x: 0, y: 0 };
   const guest = {
+    // It has been drawing: nothing asks it for a frame.
+    isCrashed: () => false,
     invalidate() {},
     getZoomFactor: () => 1,
     owner: {

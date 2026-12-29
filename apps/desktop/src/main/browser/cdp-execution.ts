@@ -16,6 +16,8 @@ interface BrowserCdpExecutionHost {
   awaitingDialog?(guest: WebContents): boolean;
   /** The child session is not (or no longer) attached under the guest. */
   sessionEnded(guest: WebContents, sessionId: string): boolean;
+  /** A command that Chromium answers only for a page in a window comes next. */
+  needsWindow?(guest: WebContents): void;
 }
 
 const TARGET_DETACHED = 'Inspected target navigated or closed (frame target detached)';
@@ -67,6 +69,7 @@ export function createBrowserCdpExecution(host: BrowserCdpExecutionHost) {
     sessionId?: string
   ): Promise<T> {
     if (sessionId && host.sessionEnded(guest, sessionId)) return Promise.reject(new Error(TARGET_DETACHED));
+    if (method === 'Page.captureScreenshot' || method.startsWith('Input.')) host.needsWindow?.(guest);
     const sent = cdp.sendCommand(method, params, sessionId) as Promise<T>;
     if (method === 'Page.captureScreenshot') {
       const ended = Promise.allSettled([shots.get(guest), sent]).then(() => {

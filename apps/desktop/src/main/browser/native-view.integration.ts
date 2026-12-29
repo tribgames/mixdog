@@ -154,12 +154,12 @@ async function run(): Promise<void> {
     };
 
     // A presented page's view is adopted into the shell over the pane; a
-    // parked page draws in its own window, shown far off every display.
+    // parked page is in its own window far off every display, or in none at rest.
     const onPane = (page: WebContents) => parent!.contentView.children.includes(browserPageView(page)!);
     const shownPages = () =>
       webContents.getAllWebContents().filter((page) => page !== shell && browserPageView(page) && onPane(page));
     const presented = () => onPane(guest);
-    const parked = () => !onPane(guest) && owner.contentView.children.includes(view);
+    const parked = () => !onPane(guest);
     const otherPresented = () => parked() && shownPages().length === 1;
     // Where the pane's surface is on screen, in DIPs.
     const paneOnScreen = (rect: { x: number; y: number; width: number; height: number }) => {
@@ -412,17 +412,24 @@ async function run(): Promise<void> {
     await eventually(async () => presented(), Boolean);
     log('the page parks while the shell is hidden and returns with it');
 
-    // A hidden pane parks the page; the agent keeps seeing and driving it.
+    // A hidden pane parks the page. It rests there, and draws while the agent drives it.
     await shell.executeJavaScript('window.setSurfaceActive(false)');
     await eventually(async () => parked(), Boolean);
-    assert.equal(await guest.executeJavaScript('document.visibilityState'), 'visible');
-    log(`hidden-pane (parked) page frames: ${await frameRate()}/s`);
+    await eventually(
+      // The page's own world is not told of its rest (preload/browser-rest.ts).
+      () => guest.executeJavaScriptInIsolatedWorld(990, [{ code: 'document.visibilityState' }]),
+      (state) => state === 'hidden'
+    );
+    assert.equal(await frameRate(), 0, 'a hidden page nobody drives draws nothing');
     // A new renderer after a cross-site navigation must draw too: a page window
     // that was shown and then hidden commits it without frames.
     await guest.loadURL(`http://localhost:${address.port}/visible`);
+    const release = host.hostRole().engine.drivePage(guest);
+    await pause(100);
     const crossSiteFrames = await frameRate();
-    log(`hidden-pane page frames after a cross-site navigation: ${crossSiteFrames}/s`);
-    assert.ok(crossSiteFrames >= 30, `a parked page keeps drawing after a cross-site navigation: ${crossSiteFrames}/s`);
+    release();
+    log(`driven hidden page frames after a cross-site navigation: ${crossSiteFrames}/s`);
+    assert.ok(crossSiteFrames >= 30, `a driven page draws after a cross-site navigation: ${crossSiteFrames}/s`);
     await guest.loadURL(`${origin}/visible`);
     // A page the pane never showed — an agent background tab — too.
     await command({ action: 'navigate', url: `${origin}/visible`, background: true, tab: 'never-shown' });
