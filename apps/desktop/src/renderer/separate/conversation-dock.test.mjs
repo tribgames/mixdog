@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
 const h = React.createElement;
-const PROJECT = 'C:\\Project\\mixdog';
+const PROJECT = 'C:\\work\\app';
 const noop = () => {};
 const DESCRIPTORS = new Map(['terminal', 'files'].map((id) => [id, { id, label: id, icon: () => h('span') }]));
 
