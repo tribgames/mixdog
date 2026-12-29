@@ -1319,10 +1319,17 @@
           "type": "object"
         },
         {
-          "description": "The account pool moves on to the next account (`StreamEvent::AccountStage`, Node `onStageChange('reconnecting')`); credential-shaped text in the message is redacted.",
+          "description": "The account pool moves on to the next account (`StreamEvent::AccountStage`, Node `onStageChange('reconnecting')`); credential-shaped text in the message is redacted. `retry_at`: when it sends again (epoch ms; 0: at once), absent from a PC older than the field.",
           "properties": {
             "message": {
               "type": "string"
+            },
+            "retryAt": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "type": {
               "enum": [

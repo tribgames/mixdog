@@ -445,7 +445,7 @@ async fn an_account_at_its_limit_hands_the_same_request_to_the_next_account() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, StreamEvent::AccountStage(AccountStage::Switching { message }) if message.ends_with("switching to the next account"))),
+            .any(|e| matches!(e, StreamEvent::AccountStage(AccountStage::Switching { message, retry_at: Some(0) }) if message.ends_with("switching to the next account"))),
         "the caller is told the pool moves on"
     );
     assert!(

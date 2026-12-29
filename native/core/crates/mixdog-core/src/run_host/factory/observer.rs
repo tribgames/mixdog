@@ -669,8 +669,13 @@ impl RunObserver for PortObserver {
                 }
                 let _ = self.out.send(Shown::Stage("reconnecting".to_owned(), Some(payload)));
             }
-            RunEvent::Stage(Stage::AccountSwitching { message }) => {
-                let _ = self.out.send(Shown::Stage("reconnecting".to_owned(), Some(serde_json::json!({ "message": message }))));
+            RunEvent::Stage(Stage::AccountSwitching { message, retry_at }) => {
+                let mut payload = serde_json::json!({ "message": message });
+                if let Some(retry_at) = retry_at {
+                    self.progress.retry_scheduled(retry_at);
+                    payload["retryAt"] = retry_at.into();
+                }
+                let _ = self.out.send(Shown::Stage("reconnecting".to_owned(), Some(payload)));
             }
             // `applyStageChange('account-changed')`: the selection change is thread state, never a transcript item.
             RunEvent::Stage(Stage::AccountChanged { provider, account_id, at }) => {

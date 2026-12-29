@@ -34,6 +34,8 @@ struct Script {
     calls: Mutex<Vec<String>>,
     stages: Mutex<Vec<Stage>>,
     cooldown: Option<CooldownPolicy>,
+    /// The clock and how far one attempt moves it.
+    attempt: Option<(Arc<FakePace>, u64)>,
 }
 
 impl Script {
@@ -43,6 +45,7 @@ impl Script {
             calls: Mutex::default(),
             stages: Mutex::default(),
             cooldown: None,
+            attempt: None,
         }
     }
 
@@ -59,6 +62,9 @@ impl AccountSender<String> for Script {
 
     async fn send(&self, account_id: &str, _scoped: bool) -> Result<String, Failed> {
         self.calls.lock().unwrap().push(account_id.to_owned());
+        if let Some((pace, ms)) = &self.attempt {
+            pace.now.fetch_add(*ms, std::sync::atomic::Ordering::SeqCst);
+        }
         let reply = self.by_account.lock().unwrap().get_mut(account_id).and_then(VecDeque::pop_front);
         reply.expect("a scripted reply").map(str::to_owned)
     }
@@ -715,8 +721,66 @@ async fn a_cooldown_only_roster_waits_within_the_policy_bound_then_retries() {
     let waits: Vec<i64> =
         script.stages.lock().unwrap().iter().filter_map(|s| if let Stage::Reconnecting { wait_ms: Some(w), .. } = s { Some(*w) } else { None }).collect();
     assert_eq!(waits, [40], "waited once, for the cooldown");
+    let told: Vec<Option<i64>> =
+        script.stages.lock().unwrap().iter().filter_map(|s| if let Stage::Reconnecting { retry_at, .. } = s { Some(*retry_at) } else { None }).collect();
+    assert_eq!(told[1..], [Some(started as i64 + 40), Some(0)], "the wait's end is told, and that it is over");
     assert_eq!(pace.now_ms() - started, 40);
     assert_eq!(*pace.waits.lock().unwrap(), [std::time::Duration::from_millis(40)]);
+}
+
+/// The Antigravity CLI repeats a 429 for over two minutes before it reports it, longer than the account's cooldown: the
+/// send tries each account once and tells the rate limit, instead of going round until a watchdog ends the run.
+#[tokio::test]
+async fn a_rate_limit_the_attempt_itself_waited_out_ends_the_send_after_each_account_once() {
+    mixdog_rt::testing::tokens();
+    for policy in [Policy::Limit, Policy::Headroom, Policy::Manual] {
+        let dir = tempfile::tempdir().unwrap();
+        let pace = clock();
+        let (rotation, s) = rotation(&dir, pace.clone()).await;
+        s.change(PROVIDER, AccountChange { policy: Some(policy), ..AccountChange::default() }).await.unwrap();
+        let mut script = Script::new(vec![
+            (ID_A, vec![Err(refusal(ErrorKind::RateLimited, 429)), Ok("never asked")]),
+            (ID_B, vec![Err(refusal(ErrorKind::RateLimited, 429)), Ok("never asked")]),
+        ]);
+        script.cooldown = Some(CooldownPolicy {
+            rotate_on_rate_limit: true,
+            rate_limited_ms: Some(30_000),
+            wait_for_cooldown_ms: Some(300_000),
+            ..CooldownPolicy::default()
+        });
+        script.attempt = Some((pace.clone(), 141_000));
+        let error = rotation.pool_send(PROVIDER, &ctx(), &script).await.unwrap_err();
+        let tried: &[&str] = if policy == Policy::Manual { &[ID_A] } else { &[ID_A, ID_B] };
+        assert_eq!(script.calls(), tried, "{policy:?}");
+        assert!(matches!(&error.cause, Cause::Provider(e) if e.kind == ErrorKind::RateLimited && e.should_retry == Some(false)), "{policy:?}: {error:?}");
+        assert!(pace.waits.lock().unwrap().is_empty(), "{policy:?}: nothing is left to wait for");
+    }
+}
+
+/// A probe that takes its time.
+struct SlowProbe(Arc<FakePace>, u64);
+
+#[async_trait]
+impl UsageProbe for SlowProbe {
+    async fn measure(&self, _: &str, _: &str, _: bool) {
+        self.0.now.fetch_add(self.1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The reading taken to judge a refusal is no part of the attempt: a quick 429 is still waited out and sent again.
+#[tokio::test]
+async fn a_quick_rate_limit_is_waited_out_however_long_its_reading_took() {
+    mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    s.register(PROVIDER, ID_A, "A", false).await.unwrap();
+    let pace = clock();
+    let rotation = AccountRotation::new(s, Arc::new(SlowProbe(pace.clone(), 20_000)), pace.clone());
+    let mut script = Script::new(vec![(ID_A, vec![Err(refusal(ErrorKind::RateLimited, 429)), Ok("late")])]);
+    script.cooldown =
+        Some(CooldownPolicy { rotate_on_rate_limit: true, rate_limited_ms: Some(30_000), wait_for_cooldown_ms: Some(300_000), ..CooldownPolicy::default() });
+    script.attempt = Some((pace, 400));
+    assert_eq!(rotation.pool_send(PROVIDER, &ctx(), &script).await.unwrap(), "late@11/11");
 }
 
 #[tokio::test]

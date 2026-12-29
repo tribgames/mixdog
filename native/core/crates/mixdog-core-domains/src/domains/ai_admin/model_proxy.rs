@@ -482,7 +482,9 @@ pub fn event_out(e: &p::StreamEvent) -> w::ProxyEvent {
         E::AccountRouting(r) => {
             w::ProxyEvent::AccountRouting { provider: r.provider.clone(), account_id: r.account_id.clone(), session_account_id: r.session_account_id.clone() }
         }
-        E::AccountStage(p::AccountStage::Switching { message }) => w::ProxyEvent::AccountSwitching { message: redacted_text(message, MAX_DETAIL_TEXT) },
+        E::AccountStage(p::AccountStage::Switching { message, retry_at }) => {
+            w::ProxyEvent::AccountSwitching { message: redacted_text(message, MAX_DETAIL_TEXT), retry_at: *retry_at }
+        }
         E::AccountStage(p::AccountStage::Changed { provider, at, .. }) => w::ProxyEvent::AccountChanged { provider: provider.clone(), at: *at },
         E::WireRerouted(route) => w::ProxyEvent::WireRerouted { route: route.clone() },
         E::OutputStarted => w::ProxyEvent::OutputStarted,
@@ -552,7 +554,7 @@ pub fn event_in(e: w::ProxyEvent) -> Result<Incoming, String> {
         w::ProxyEvent::AccountRouting { provider, account_id, session_account_id } => {
             E::AccountRouting(p::AccountRouting { provider, account_id, session_account_id })
         }
-        w::ProxyEvent::AccountSwitching { message } => E::AccountStage(p::AccountStage::Switching { message }),
+        w::ProxyEvent::AccountSwitching { message, retry_at } => E::AccountStage(p::AccountStage::Switching { message, retry_at }),
         // The PC keeps its account id: the server learns the provider and the time.
         w::ProxyEvent::AccountChanged { provider, at } => E::AccountStage(p::AccountStage::Changed { provider, account_id: String::new(), at }),
         w::ProxyEvent::ToolExcluded { name, index, pointer, reason, message } => {

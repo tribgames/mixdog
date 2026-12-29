@@ -850,10 +850,14 @@ pub enum ProxyEvent {
         session_account_id: Option<String>,
     },
     /// The account pool moves on to the next account (`StreamEvent::AccountStage`, Node `onStageChange('reconnecting')`);
-    /// credential-shaped text in the message is redacted.
+    /// credential-shaped text in the message is redacted. `retry_at`: when it sends again (epoch ms; 0: at once), absent
+    /// from a PC older than the field.
     #[serde(rename_all = "camelCase")]
     AccountSwitching {
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "codegen", ts(optional, type = "number"))]
+        retry_at: Option<i64>,
     },
     /// A fallback account became the selected one (`StreamEvent::AccountStage`, Node `onStageChange('account-changed')`).
     /// The PC's account id never leaves it (Node's `scalarDetail` drops it): provider and time only.

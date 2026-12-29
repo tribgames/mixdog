@@ -24,6 +24,8 @@ use crate::oauth::CredentialFile;
 use crate::oauth::CredentialIo;
 use crate::transport::HttpSend;
 
+use crate::providers::google::error as google;
+
 use super::acp_wire::AcpClient;
 use super::acp_wire::AcpIncoming;
 use super::acp_wire::AcpLaunchConfig;
@@ -39,6 +41,7 @@ use super::acp_wire::PromptResult;
 use super::acp_wire::TrailingNoticeEnd;
 use super::acp_wire::TrailingNoticeHold;
 use super::acp_wire::classify_acp_error;
+use super::acp_wire::classify_rpc_error;
 use super::acp_wire::keeps_program_default;
 use super::acp_wire::resolve_model_and_effort;
 use super::acp_wire::strip_effort_suffix;
@@ -109,6 +112,9 @@ pub enum AgyEphemeralError {
     Auth(String),
     #[error("{0}")]
     RateLimited(String),
+    /// Google turned down the request itself with a 429 that names no limit: no other account helps.
+    #[error("{0}")]
+    Rejected(String),
     #[error("{0}")]
     Cancelled(String),
     #[error("{0}")]
@@ -1097,7 +1103,10 @@ fn finalize_image_outcome(mut outcome: ImageSessionOutcome, images: Vec<(Vec<u8>
 
     if !detail.is_empty() {
         let classified = map_classified_error(detail, None);
-        if matches!(classified, AgyEphemeralError::RateLimited(_) | AgyEphemeralError::Auth(_) | AgyEphemeralError::Unavailable(_)) {
+        if matches!(
+            classified,
+            AgyEphemeralError::Rejected(_) | AgyEphemeralError::RateLimited(_) | AgyEphemeralError::Auth(_) | AgyEphemeralError::Unavailable(_)
+        ) {
             return Err(classified.with_usage(prompt_res.usage));
         }
         return Err(AgyEphemeralError::Refused(credentials::sanitize_diagnostic(detail)).with_usage(prompt_res.usage));
@@ -1450,7 +1459,9 @@ fn classify_search_tool_failures(details: &[String], fallback_answer: &str) -> A
         }
         let classified = map_classified_error(trimmed, None);
         match classified {
-            AgyEphemeralError::RateLimited(_) | AgyEphemeralError::Auth(_) | AgyEphemeralError::Refused(_) => return classified,
+            AgyEphemeralError::Rejected(_) | AgyEphemeralError::RateLimited(_) | AgyEphemeralError::Auth(_) | AgyEphemeralError::Refused(_) => {
+                return classified;
+            }
             AgyEphemeralError::Unavailable(_) => {
                 if unavailable.is_none() {
                     unavailable = Some(classified);
@@ -2424,11 +2435,16 @@ fn has_nonzero_usage(usage: Option<&AcpUsage>) -> bool {
 }
 
 fn map_classified_error(message: &str, rpc_code: Option<i64>) -> AgyEphemeralError {
-    match classify_acp_error(message, rpc_code) {
+    map_session_error(classify_acp_error(message, rpc_code))
+}
+
+fn map_session_error(error: AcpSessionError) -> AgyEphemeralError {
+    match error {
         AcpSessionError::LostSession(msg) => AgyEphemeralError::Failed(credentials::sanitize_diagnostic(&msg)),
         AcpSessionError::Provider(err) => {
             let sanitized = credentials::sanitize_diagnostic(&err.message);
             match err.kind {
+                _ if google::is_rejected_request(&err) => AgyEphemeralError::Rejected(sanitized),
                 ErrorKind::RateLimited | ErrorKind::QuotaExhausted => AgyEphemeralError::RateLimited(sanitized),
                 ErrorKind::Auth => AgyEphemeralError::Auth(sanitized),
                 ErrorKind::Permission | ErrorKind::Policy => AgyEphemeralError::Refused(sanitized),
@@ -2460,6 +2476,9 @@ fn map_rpc_error(err: AcpRpcError) -> AgyEphemeralError {
                 Some(detail) if !message.contains(&detail) => format!("{message}: {detail}"),
                 _ => message,
             };
+            if google::is_bare_refusal(&combined) {
+                return map_session_error(classify_rpc_error(&combined, Some(code), &data));
+            }
             if code == 429 {
                 return AgyEphemeralError::RateLimited(credentials::sanitize_diagnostic(&combined));
             }
@@ -3300,6 +3319,14 @@ Also bare http://example.org/news?a=1 and [Example News](http://example.org/news
         assert!(outcome.calls.is_empty(), "errored search_web call must not succeed: {:?}", outcome.calls);
         let err = finalize_search_outcome(outcome).expect_err("rawOutput.error must fail search_web");
         assert!(matches!(err, AgyEphemeralError::Unavailable(ref msg) if msg.contains("upstream search backend unavailable")), "unexpected error: {err:?}");
+    }
+
+    #[test]
+    fn a_bare_429_is_a_rejected_request_unless_its_data_names_a_limit() {
+        let bare = |data: Value| map_rpc_error(AcpRpcError::Rpc { code: -32603, message: "Resource has been exhausted (e.g. check quota).".to_owned(), data });
+        assert!(matches!(bare(Value::Null), AgyEphemeralError::Rejected(_)));
+        let limited = bare(json!({ "details": [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "12s" }] }));
+        assert_eq!(limited, AgyEphemeralError::RateLimited("Resource has been exhausted (e.g. check quota).".to_owned()));
     }
 
     #[test]

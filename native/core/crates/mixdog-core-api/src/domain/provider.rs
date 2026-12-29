@@ -734,8 +734,9 @@ pub struct ToolCall {
 /// The account pool's stages (Node `onStageChange`).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum AccountStage {
-    /// `'reconnecting', { message }`: the pool moves on to the next account.
-    Switching { message: String },
+    /// `'reconnecting', { message }`: the pool moves on to the next account, or waits for a cooldown until `retry_at`
+    /// (epoch ms). 0: it sends anew at once. `None`: not told, by a model proxy older than the field.
+    Switching { message: String, retry_at: Option<i64> },
     /// `'account-changed', { provider, accountId, at }`: a fallback became the selected account.
     Changed { provider: String, account_id: String, at: i64 },
 }

@@ -1118,6 +1118,14 @@ fn agy_error_to_provider_error(
             pe.message = m.clone();
             pe
         }
+        AgyEphemeralError::Rejected(m) => {
+            let mut pe = ProviderError::new(ErrorKind::RateLimited, DeliveryState::Accepted);
+            pe.status = Some(429);
+            pe.code = Some(mixdog_ai::providers::google::error::REQUEST_REJECTED.to_owned());
+            pe.should_retry = Some(false);
+            pe.message = m.clone();
+            pe
+        }
         AgyEphemeralError::RateLimited(m) => {
             let mut pe = ProviderError::new(ErrorKind::RateLimited, DeliveryState::NotSent);
             pe.status = Some(429);
@@ -1160,6 +1168,7 @@ fn pool_error_to_agy_error(error: mixdog_ai::accounts::rotation::PoolError) -> m
         Cause::Provider(pe) => {
             let pe_msg = pe.message.clone();
             let error = match pe.code.as_deref() {
+                _ if mixdog_ai::providers::google::error::is_rejected_request(&pe) => AgyEphemeralError::Rejected(pe_msg),
                 Some("not_signed_in") => AgyEphemeralError::NotSignedIn(pe_msg),
                 Some("auth") => AgyEphemeralError::Auth(pe_msg),
                 Some("rate_limited") => AgyEphemeralError::RateLimited(pe_msg),
@@ -1323,7 +1332,8 @@ fn map_agy_image_error(error: mixdog_ai::providers::antigravity_cli::ephemeral::
         mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Refused(m) => ("MEDIA_REFUSED", m),
         mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::NotSignedIn(m)
         | mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Auth(m) => ("MEDIA_AUTH_REJECTED", m),
-        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::RateLimited(m) => ("MEDIA_RATE_LIMITED", m),
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Rejected(m)
+        | mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::RateLimited(m) => ("MEDIA_RATE_LIMITED", m),
         mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Cancelled(m) => ("MEDIA_CANCELED", m),
         mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Unavailable(m)
         | mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Failed(m) => ("MEDIA_PROVIDER_ERROR", m),
@@ -1349,7 +1359,8 @@ fn map_agy_search_error(error: mixdog_ai::providers::antigravity_cli::ephemeral:
         mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Refused(m) => mixdog_tools::web::AcpSearchError::refusal(m),
         mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::NotSignedIn(m)
         | mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Auth(m) => mixdog_tools::web::AcpSearchError::sign_in(m),
-        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::RateLimited(m) => mixdog_tools::web::AcpSearchError::capacity(m),
+        mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Rejected(m)
+        | mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::RateLimited(m) => mixdog_tools::web::AcpSearchError::capacity(m),
         mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Cancelled(m) => mixdog_tools::web::AcpSearchError::cancelled(m),
         mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Unavailable(m) => mixdog_tools::web::AcpSearchError::unavailable(m),
         mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError::Failed(m) => mixdog_tools::web::AcpSearchError::failed(m),
@@ -2348,6 +2359,31 @@ mod tests {
             }))
             .await
             .expect("save credentials");
+    }
+
+    #[tokio::test]
+    async fn a_request_google_refuses_is_not_sent_on_another_antigravity_account() {
+        use mixdog_ai::providers::antigravity_cli::credentials::PROVIDER_ID;
+        use mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError;
+
+        const BACKUP: &str = "11111111-1111-4111-8111-111111111111";
+        let dir = tempfile::tempdir().expect("temp dir");
+        let deps = test_agy_deps(dir.path(), 1_700_000_000_000);
+        seed_agy_credentials(&deps.accounts, "default").await;
+        seed_agy_credentials(&deps.accounts, BACKUP).await;
+        deps.accounts.register(PROVIDER_ID, BACKUP, "Backup", true).await.expect("register backup");
+
+        let attempts = Arc::new(std::sync::Mutex::new(0));
+        let counted = attempts.clone();
+        let refused = deps
+            .run_with_rotation("gemini-3-pro", &CancellationToken::new(), move |_| {
+                *counted.lock().expect("lock") += 1;
+                async { Err::<String, _>(AgyEphemeralError::Rejected("Resource has been exhausted (e.g. check quota).".into())) }
+            })
+            .await;
+        assert!(matches!(refused, Err(AgyEphemeralError::Rejected(_))), "{refused:?}");
+        assert_eq!(*attempts.lock().expect("lock"), 1);
+        assert!(deps.accounts.pool(PROVIDER_ID).await.expect("pool").accounts.iter().all(|row| row.blocks().is_empty()));
     }
 
     #[tokio::test]

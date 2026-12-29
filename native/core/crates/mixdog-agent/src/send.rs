@@ -1234,12 +1234,16 @@ impl Run {
             // `onStageChange('notice', { tone, message })`: shown in the transcript, nothing else.
             StreamEvent::Notice { message, warn, notice } => self.show_notice(message, *warn, notice.clone()),
             // The account pool's `onStageChange`, in the order the pool raised it.
-            StreamEvent::AccountStage(stage) => self.emit(RunEvent::Stage(match stage {
-                mixdog_core_api::domain::provider::AccountStage::Switching { message } => Stage::AccountSwitching { message: message.clone() },
-                mixdog_core_api::domain::provider::AccountStage::Changed { provider, account_id, at } => {
-                    Stage::AccountChanged { provider: provider.clone(), account_id: account_id.clone(), at: *at }
+            StreamEvent::AccountStage(mixdog_core_api::domain::provider::AccountStage::Switching { message, retry_at }) => {
+                self.emit(RunEvent::Stage(Stage::AccountSwitching { message: message.clone(), retry_at: *retry_at }));
+                // The pool sends anew: an exchange of its own, which ends a wait and is timed from here.
+                if *retry_at == Some(0) {
+                    self.emit(RunEvent::SubmissionStarted { id: self.send_identity.begin_submission() });
                 }
-            })),
+            }
+            StreamEvent::AccountStage(mixdog_core_api::domain::provider::AccountStage::Changed { provider, account_id, at }) => {
+                self.emit(RunEvent::Stage(Stage::AccountChanged { provider: provider.clone(), account_id: account_id.clone(), at: *at }));
+            }
             // `sendOnRoute`'s reroute: a session whose pin named this provider and model takes the new route; the
             // turn's later sends read it, and the host saves it with the carry.
             StreamEvent::WireRerouted(route) => {

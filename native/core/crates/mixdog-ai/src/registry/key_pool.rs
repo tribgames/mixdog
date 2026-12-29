@@ -583,7 +583,7 @@ impl AccountSender<()> for KeySend {
 
     fn notify(&self, stage: Stage) {
         let stage = match stage {
-            Stage::Reconnecting { message, .. } => AccountStage::Switching { message },
+            Stage::Reconnecting { message, retry_at, .. } => AccountStage::Switching { message, retry_at },
             Stage::AccountChanged { provider, account_id, at } => AccountStage::Changed { provider, account_id, at },
         };
         lock(&self.queue).queue.push_back(StreamEvent::AccountStage(stage));

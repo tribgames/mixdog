@@ -68,6 +68,7 @@ use super::acp_wire::TrailingNoticeEnd;
 use super::acp_wire::TrailingNoticeHold;
 use super::acp_wire::add_usage;
 use super::acp_wire::classify_acp_error;
+use super::acp_wire::classify_rpc_error;
 use super::acp_wire::find_config_option;
 use super::acp_wire::initialize_media_wire;
 use super::acp_wire::initialize_supports_close;
@@ -4505,20 +4506,9 @@ fn classify_closed_error(exit_code: Option<i32>, stderr_tail: &str) -> ProviderE
 fn map_rpc_error(err: AcpRpcError, accepted: bool) -> (ProviderError, bool, bool) {
     let delivery = if accepted { DeliveryState::Accepted } else { DeliveryState::NotSent };
     match err {
-        AcpRpcError::Rpc { code, message, data } => match classify_acp_error(&message, Some(code)) {
+        AcpRpcError::Rpc { code, message, data } => match classify_rpc_error(&message, Some(code), &data) {
             AcpSessionError::LostSession(msg) => (lost_session_error(sanitize_diagnostic(&msg)), true, true),
             AcpSessionError::Provider(mut provider_err) => {
-                if !data.is_null() {
-                    match classify_acp_error(&data.to_string(), None) {
-                        AcpSessionError::LostSession(_) => {
-                            return (lost_session_error(sanitize_diagnostic(&message)), true, true);
-                        }
-                        AcpSessionError::Provider(data_err) if provider_err.kind == ErrorKind::Unknown && data_err.kind != ErrorKind::Unknown => {
-                            provider_err = data_err;
-                        }
-                        AcpSessionError::Provider(_) => {}
-                    }
-                }
                 provider_err.delivery = delivery;
                 provider_err.message = sanitize_diagnostic(&provider_err.message);
                 (provider_err, false, false)
@@ -10200,6 +10190,67 @@ mod tests {
             .await;
         driver.await.expect("driver finished");
         collect_events(ev_rx).await
+    }
+
+    /// A request Google turned down ends the step as final, whether the CLI tells it as a reply or as the prompt's error;
+    /// details beside the message still make it a limit.
+    #[tokio::test]
+    async fn a_refused_request_ends_the_step_as_final() {
+        use crate::providers::google::error::is_rejected_request;
+        let _ = mixdog_rt::testing::tokens();
+        const BARE: &str = "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).";
+        let ended = PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null };
+        let rpc = |data: Value| Err(AcpRpcError::Rpc { code: -32603, message: BARE.to_owned(), data });
+        let bare_data = json!({"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}});
+        let limit = json!({"status":"RESOURCE_EXHAUSTED","details":[{"reason":"RATE_LIMIT_EXCEEDED"}]});
+        for (updates, result, refused) in [
+            (vec![AcpNotification::TextChunk(format!("⚠ {BARE}"))], Ok(ended), true),
+            (Vec::new(), rpc(Value::Null), true),
+            (Vec::new(), rpc(bare_data), true),
+            (Vec::new(), rpc(limit), false),
+        ] {
+            let events = run_single_turn_script("sess-refused", "Go on", updates, result).await;
+            let error = events.into_iter().find_map(Result::err).expect("the refusal");
+            assert_eq!((error.kind, error.status), (ErrorKind::RateLimited, Some(429)));
+            assert_eq!((is_rejected_request(&error), error.should_retry), (refused, Some(!refused)), "{error:?}");
+        }
+    }
+
+    /// Whatever field of the RPC error's data names a limit makes it one, for the time it names, and the person reads the
+    /// provider's sentence; data that names nothing leaves the refusal.
+    #[test]
+    fn a_limit_named_beside_the_bare_sentence_decides_by_its_fields() {
+        use crate::providers::google::error::is_rejected_request;
+        const SENTENCE: &str = "Resource has been exhausted (e.g. check quota).";
+        let mapped = |message: &str, data: Value| map_rpc_error(AcpRpcError::Rpc { code: -32603, message: message.to_owned(), data }, true).0;
+        let retry_info = json!({"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"12s"});
+        let quota = json!({"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED","metadata":{"quotaResetDelay":"2h"}});
+        let twelve = Some(Duration::from_secs(12));
+        for (data, kind, wait) in [
+            (json!({"details":[retry_info]}), ErrorKind::RateLimited, twelve),
+            (json!({"code":429,"details":[{"reason":"RATE_LIMIT_EXCEEDED"}]}), ErrorKind::RateLimited, None),
+            (json!({"error":{"code":429,"message":SENTENCE,"status":"RESOURCE_EXHAUSTED","details":[retry_info]}}), ErrorKind::RateLimited, twelve),
+            (json!([retry_info]), ErrorKind::RateLimited, twelve),
+            (json!(json!({"details":[retry_info]}).to_string()), ErrorKind::RateLimited, twelve),
+            (json!({"metadata":{"quotaResetDelay":"12s"}}), ErrorKind::RateLimited, twelve),
+            (json!({"retryDelay":"0s"}), ErrorKind::RateLimited, None),
+            (json!("Resets in 12s."), ErrorKind::RateLimited, twelve),
+            (json!({"details":[quota]}), ErrorKind::QuotaExhausted, Some(Duration::from_secs(7200))),
+        ] {
+            let error = mapped(SENTENCE, data.clone());
+            assert_eq!((error.kind, error.status, error.retry_after), (kind, Some(429), wait), "{data}");
+            assert!(!is_rejected_request(&error), "{data}");
+            assert_eq!(error.message, SENTENCE, "{data}");
+        }
+        let stamp = json!({"metadata":{"quotaResetTimeStamp":"2099-01-01T00:00:00Z"}});
+        assert!(mapped(SENTENCE, stamp).retry_after.is_some_and(|wait| wait > Duration::from_secs(3600)), "a reset time is a wait too");
+        for data in [Value::Null, json!({}), json!({"traceId":"abc"}), json!({"error":{"code":429,"message":SENTENCE,"status":"RESOURCE_EXHAUSTED"}})] {
+            let error = mapped(SENTENCE, data.clone());
+            assert!(is_rejected_request(&error), "{data}");
+            assert_eq!(error.message, format!("Antigravity API 429 request rejected: {SENTENCE}"), "{data}");
+        }
+        let inner = mapped("Internal error", json!({"error":{"code":429,"message":SENTENCE,"details":[retry_info]}}));
+        assert_eq!((inner.kind, inner.retry_after, inner.message.as_str()), (ErrorKind::RateLimited, twelve, SENTENCE));
     }
 
     #[tokio::test]

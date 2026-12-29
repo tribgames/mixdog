@@ -378,7 +378,8 @@ fn stream_event_samples() -> Vec<p::StreamEvent> {
         p::StreamEvent::ProviderMetadata(json!({ "anthropicFallbacks": [{ "trigger": "refusal" }] })),
         p::StreamEvent::ResponseId("resp_1".into()),
         p::StreamEvent::AccountRouting(p::AccountRouting { provider: "custom-x".into(), account_id: "k2".into(), session_account_id: Some("k2".into()) }),
-        p::StreamEvent::AccountStage(p::AccountStage::Switching { message: "Quota exhausted — switching to the next account".into() }),
+        p::StreamEvent::AccountStage(p::AccountStage::Switching { message: "Quota exhausted — switching to the next account".into(), retry_at: Some(0) }),
+        p::StreamEvent::AccountStage(p::AccountStage::Switching { message: "cooling down".into(), retry_at: Some(1_800_000_000_000) }),
         p::StreamEvent::AccountStage(p::AccountStage::Changed { provider: "custom-x".into(), account_id: "k2".into(), at: 1 }),
         p::StreamEvent::WireRerouted(json!({ "provider": "openrouter", "model": "m", "wire": "chat", "source": "reroute", "loweredAssistantCount": 0 })),
         p::StreamEvent::OutputStarted,
@@ -410,6 +411,23 @@ fn every_stream_event_survives_the_wire() {
         };
         assert_eq!(event_in(serde_json::from_str(&text).unwrap()).unwrap(), Incoming::Event(arrives), "{text}");
     }
+}
+
+/// A PC older than the retry time sends an account switch without it, and reads one that carries it.
+#[test]
+fn an_account_switch_is_read_with_and_without_its_retry_time() {
+    let old = event_in(serde_json::from_value(json!({ "type": "accountSwitching", "message": "m" })).unwrap()).unwrap();
+    assert_eq!(old, Incoming::Event(p::StreamEvent::AccountStage(p::AccountStage::Switching { message: "m".into(), retry_at: None })));
+
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "camelCase")]
+    enum OldEvent {
+        AccountSwitching { message: String },
+    }
+    let sent = serde_json::to_value(event_out(&p::StreamEvent::AccountStage(p::AccountStage::Switching { message: "m".into(), retry_at: Some(7) }))).unwrap();
+    assert_eq!(sent["retryAt"], 7);
+    let OldEvent::AccountSwitching { message } = serde_json::from_value(sent).unwrap();
+    assert_eq!(message, "m");
 }
 
 #[tokio::test(start_paused = true)]

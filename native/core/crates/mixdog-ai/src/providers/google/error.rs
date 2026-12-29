@@ -39,6 +39,8 @@ impl ErrorDialect {
 const CAPACITY_REASONS: [&str; 2] = ["model_capacity_exhausted", "model_capacity_exceeded"];
 /// `ErrorInfo` reasons that name a spent allowance with no window of its own.
 const TERMINAL_REASONS: [&str; 2] = ["quota_exhausted", "insufficient_g1_credits_balance"];
+/// The code of a request Google itself turned down with a 429 that names no quota, no limit and no time.
+pub const REQUEST_REJECTED: &str = "request_rejected";
 /// A per-minute quota with no RetryInfo is retried after one quota window (`GEMINI_PER_MINUTE_RETRY_MS`).
 const PER_MINUTE_RETRY_MS: f64 = 60_000.0;
 
@@ -61,6 +63,89 @@ static ANTIGRAVITY_CAPACITY_MESSAGE: LazyLock<JsRegex> =
 static ANTIGRAVITY_RATE_LIMIT_MESSAGE: LazyLock<JsRegex> = LazyLock::new(|| re(r"per minute|rate limit|too many requests", "i"));
 static VALIDATION_REQUIRED: LazyLock<JsRegex> = LazyLock::new(|| re(r"VALIDATION_REQUIRED", "i"));
 static GOOGLE_ACCOUNT_URL: LazyLock<JsRegex> = LazyLock::new(|| re(r"https:\/\/\S*(?:accounts|console)\.google\.com\/\S+", ""));
+
+static BARE_EXHAUSTED: LazyLock<JsRegex> = LazyLock::new(|| re(r"resource has been exhausted \(e\.g\. check quota\)", "i"));
+/// What a real limit names: its reason, its window or when to come back.
+static LIMIT_EVIDENCE: LazyLock<JsRegex> = LazyLock::new(|| {
+    re(
+        r"retry ?(?:in|after|delay|info)|try again|resets?\b|quotareset|rate[ _-]?limit|per[ _-]?(?:second|minute|hour|day)|too many requests|quota[ _]?(?:exhausted|reached|limit)|capacity|credits|_exceeded",
+        "i",
+    )
+});
+
+/// Whether a 429's text says only that a resource is exhausted. Antigravity answers so to the request itself: the same
+/// request is turned down again, later and on every account.
+pub(crate) fn is_bare_refusal(text: &str) -> bool {
+    BARE_EXHAUSTED.is_match(text) && !LIMIT_EVIDENCE.is_match(text)
+}
+
+/// Makes `error` that refusal: final, and worded as every other 429 that names no quota (`API 429 request rejected`).
+pub(crate) fn reject_request(error: &mut ProviderError, detail: &str) {
+    error.kind = ErrorKind::RateLimited;
+    error.status = Some(429);
+    error.code = Some(REQUEST_REJECTED.to_owned());
+    error.should_retry = Some(false);
+    error.message = format!("Antigravity API 429 request rejected: {detail}");
+}
+
+/// Every object in `value`, wherever it stands, also in a text that is JSON; quota metadata as the `ErrorInfo` it belongs to.
+fn error_objects(value: &Value, out: &mut Vec<Value>) {
+    match value {
+        Value::Object(map) => {
+            out.push(value.clone());
+            if map.contains_key("quotaResetDelay") || map.contains_key("quotaResetTimeStamp") {
+                out.push(serde_json::json!({ "@type": "google.rpc.ErrorInfo", "metadata": value }));
+            }
+            map.values().for_each(|inner| error_objects(inner, out));
+        }
+        Value::Array(items) => items.iter().for_each(|inner| error_objects(inner, out)),
+        Value::String(text) if text.trim_start().starts_with(['{', '[']) => {
+            if let Ok(inner) = serde_json::from_str::<Value>(text) {
+                error_objects(&inner, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether `data` carries a 429 as its code or Google's status for one.
+pub(crate) fn states_429(data: &Value) -> bool {
+    let mut objects = Vec::new();
+    error_objects(data, &mut objects);
+    objects.iter().any(|o| o.get("code").and_then(Value::as_u64) == Some(429) || o.get("status").and_then(Value::as_str) == Some("RESOURCE_EXHAUSTED"))
+}
+
+/// The limit that the fields of a 429's `data` name (a reason, a window, a delay or a reset time), with no message of its
+/// own; `None` when they name none.
+pub(crate) fn named_limit(data: &Value, now: SystemTime) -> Option<ProviderError> {
+    let mut objects = Vec::new();
+    error_objects(data, &mut objects);
+    let contract = contract(Some(&Value::Array(objects)), None, None, now_ms(now));
+    if contract.names_no_limit() {
+        return None;
+    }
+    let mut err = typed_error(String::new(), Some(429), contract.code.clone(), None, &contract);
+    err.retry_after = err.retry_after.or_else(|| err.reset_at?.duration_since(now).ok());
+    err.should_retry = Some(!err.kind.is_deterministic());
+    Some(err)
+}
+
+/// The words of `data`: its error's own message or detail, never a body.
+pub(crate) fn data_words(data: &Value) -> Option<String> {
+    match data {
+        Value::String(text) => match serde_json::from_str::<Value>(text) {
+            Ok(inner @ (Value::Object(_) | Value::Array(_))) => data_words(&inner),
+            _ => Some(text.trim().to_owned()).filter(|text| !text.is_empty()),
+        },
+        Value::Array(items) => items.iter().find_map(data_words),
+        Value::Object(map) => ["error", "message", "details", "detail"].iter().filter_map(|key| map.get(*key)).find_map(data_words),
+        _ => None,
+    }
+}
+
+pub fn is_rejected_request(error: &ProviderError) -> bool {
+    error.code.as_deref() == Some(REQUEST_REJECTED)
+}
 
 /// `error.status` → the HTTP status Google documents for it.
 pub fn http_status_of(google_status: &str) -> Option<u16> {
@@ -151,6 +236,14 @@ impl Contract {
 
     pub fn reset_at(&self) -> Option<SystemTime> {
         self.reset_at_ms.map(|ms| SystemTime::UNIX_EPOCH + Duration::from_millis(ms.max(0.0) as u64))
+    }
+
+    /// Only `error.status`, which every 429 carries: no reason, window or time.
+    fn names_no_limit(&self) -> bool {
+        self.code.as_deref().is_none_or(|code| code == "resource_exhausted")
+            && self.retry_after_ms.is_none()
+            && self.reset_at_ms.is_none()
+            && self.quota_scope.is_none()
     }
 }
 
@@ -388,6 +481,9 @@ fn antigravity_error(response: &ErrorResponse, text: &str, endpoint: &str, now: 
         require_verification(&mut err, detail, &message);
         err.kind = kind_of(&typed_codes(err.code.as_deref(), detail), response.status, contract.quota_scope);
     }
+    if response.status == Some(429) && contract.names_no_limit() && header_advice(&response.headers).is_none() && is_bare_refusal(&message) {
+        reject_request(&mut err, &scrubbed);
+    }
     err
 }
 
@@ -560,7 +656,11 @@ pub fn in_band(chunk: &Value, dialect: &ErrorDialect, now: SystemTime) -> Option
     let message = format!("{} in-band error{}: {}", dialect.label, status.map(|s| format!(" {s}")).unwrap_or_default(), mixdog_js::slice_utf16(&shown, 300));
     let contract = contract_of(Some(&body), now);
     // `applyGeminiErrorContract` keeps no prior code: the error has none.
-    Some(typed_error(message, status, contract.code.clone(), Some(&body), &contract))
+    let mut err = typed_error(message, status, contract.code.clone(), Some(&body), &contract);
+    if dialect.antigravity_endpoint.is_some() && status == Some(429) && contract.names_no_limit() && is_bare_refusal(&shown) {
+        reject_request(&mut err, &mixdog_js::slice_utf16(&shown, 300));
+    }
+    Some(err)
 }
 
 #[cfg(test)]
@@ -623,6 +723,33 @@ mod tests {
         assert_eq!(classify(&response(529, json!({})), ANTIGRAVITY).kind, ErrorKind::Overloaded);
         let denied = classify(&response(503, json!({"error":{"status":"PERMISSION_DENIED","message":"no"}})), ANTIGRAVITY);
         assert_eq!(denied.kind, ErrorKind::Permission, "a typed refusal is not an overload");
+    }
+
+    /// Antigravity's bare 429 turns down the request itself; a reason, a time or a header in it makes it a limit.
+    #[test]
+    fn a_bare_antigravity_429_is_a_final_refusal_of_the_request() {
+        let bare = json!({"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"});
+        let body = json!({ "error": bare });
+        let refused = classify(&response(429, body.clone()), ANTIGRAVITY);
+        assert!(is_rejected_request(&refused));
+        assert_eq!((refused.kind, refused.status, refused.should_retry), (ErrorKind::RateLimited, Some(429), Some(false)));
+        assert_eq!(refused.message, "Antigravity API 429 request rejected: Resource has been exhausted (e.g. check quota).");
+        let in_stream = in_band(&body, &dialect(ANTIGRAVITY), SystemTime::UNIX_EPOCH).unwrap();
+        assert!(is_rejected_request(&in_stream));
+
+        let mut advised = response(429, body.clone());
+        advised.headers.push(("Retry-After".into(), "7".into()));
+        assert!(!is_rejected_request(&classify(&advised, ANTIGRAVITY)));
+        for detail in [
+            json!({"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}),
+            json!({"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED"}),
+            json!({"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"12s"}),
+        ] {
+            let mut detailed = body.clone();
+            detailed["error"]["details"] = json!([detail]);
+            assert!(!is_rejected_request(&classify(&response(429, detailed), ANTIGRAVITY)), "{detail}");
+        }
+        assert!(!is_rejected_request(&classify(&response(429, body), GEMINI)), "the Gemini API's own 429s stay as they were");
     }
 
     #[test]

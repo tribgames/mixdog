@@ -230,7 +230,10 @@ async fn what_the_provider_reports_reaches_the_server_projected_with_the_account
         message: format!("cannot take the key {secret_text} here"),
     };
     let mut events = vec![
-        p::StreamEvent::AccountStage(p::AccountStage::Switching { message: format!("switching away from Bearer abcdefghijkl1234") }),
+        p::StreamEvent::AccountStage(p::AccountStage::Switching {
+            message: format!("switching away from Bearer abcdefghijkl1234"),
+            retry_at: Some(1_700_000_030_000),
+        }),
         p::StreamEvent::AccountStage(p::AccountStage::Changed { provider: "openai".into(), account_id: "acct-private-42".into(), at: 1_700_000_000_000 }),
     ];
     events.extend(answer("ok"));
@@ -247,7 +250,7 @@ async fn what_the_provider_reports_reaches_the_server_projected_with_the_account
             message: "cannot take the key [redacted] here".into()
         }
     );
-    assert_eq!(got[1], w::ProxyEvent::AccountSwitching { message: "switching away from [redacted]".into() });
+    assert_eq!(got[1], w::ProxyEvent::AccountSwitching { message: "switching away from [redacted]".into(), retry_at: Some(1_700_000_030_000) });
     assert_eq!(got[2], w::ProxyEvent::AccountChanged { provider: "openai".into(), at: 1_700_000_000_000 });
     assert_eq!(text_of(&got), "ok");
     assert!(matches!(got.last(), Some(w::ProxyEvent::Completed { .. })));

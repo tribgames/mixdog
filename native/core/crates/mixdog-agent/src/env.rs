@@ -210,9 +210,11 @@ pub enum Stage {
         tone: Tone,
         notice: NoticePayload,
     },
-    /// The provider's account pool moves on to the next account (`onStageChange('reconnecting', { message })`).
+    /// The provider's account pool moves on to the next account (`onStageChange('reconnecting', { message })`), or waits
+    /// until `retry_at` (epoch ms; 0: it sends at once) for one to cool down.
     AccountSwitching {
         message: String,
+        retry_at: Option<i64>,
     },
     /// A fallback account became the provider's selected one (`onStageChange('account-changed', { provider,
     /// accountId, at })`).

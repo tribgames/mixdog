@@ -537,6 +537,15 @@ mod tests {
     fn describe(value: Value) -> Presentation {
         mixdog_js::time::with_local_zone(mixdog_js::time::Tz::UTC, || describe_error(Some(&value), Some(NOW)))
     }
+    /// A 429 that turned down the request itself is not shown as a limit to wait for.
+    #[test]
+    fn a_429_that_names_no_limit_reads_as_a_rejected_request() {
+        let message = "Antigravity API 429 request rejected: Resource has been exhausted (e.g. check quota).";
+        let found = describe(json!({ "status": 429, "code": "request_rejected", "message": message }));
+        assert_eq!((found.kind.as_str(), found.summary.as_str()), ("request", "The provider rejected this request."));
+        assert_eq!((found.recovery.as_str(), found.details.as_str()), ("Review the details, then try again.", message));
+    }
+
     #[test]
     fn a_typed_kind_owns_the_verdict() {
         let found = describe(json!({ "status": 429, "retryAfterMs": 90_000, "message": "slow" }));

@@ -96,6 +96,26 @@ async fn a_transient_failure_is_retried_through_the_decider_and_the_host_wait() 
     assert_eq!(h.provider.requests().len(), 2);
 }
 
+/// The account pool's cooldown wait reaches the host with its end, and the send after it is an exchange of its own: without
+/// that, the wait's end would stand in the run's status and no silence of the new send would count.
+#[tokio::test]
+async fn an_account_pools_wait_tells_its_end_and_the_send_after_it_is_a_new_exchange() {
+    use mixdog_core_api::domain::provider::AccountStage;
+    let stage = |message: &str, retry_at| Step::Event(StreamEvent::AccountStage(AccountStage::Switching { message: message.into(), retry_at }));
+    let h = Harness::new(vec![Attempt::Stream(vec![stage("cooling down", Some(30_000)), stage("", Some(0)), text("ok"), done(StopReason::EndTurn)])]);
+    assert_eq!(finish(h.run(config(), vec![], vec![AgentMessage::user("go")])).await.response.content, "ok");
+    let events = h.observer.events();
+    let wait = events.iter().position(|e| matches!(e, RunEvent::Stage(Stage::AccountSwitching { retry_at: Some(30_000), .. }))).expect("the wait");
+    assert!(matches!(events[wait + 1..], [RunEvent::Stage(Stage::AccountSwitching { retry_at: Some(0), .. }), RunEvent::SubmissionStarted { .. }, ..]));
+
+    // A proxying PC older than the field tells neither: the exchange's clocks go on as they ran.
+    let h = Harness::new(vec![Attempt::Stream(vec![stage("cooling down", None), text("ok"), done(StopReason::EndTurn)])]);
+    finish(h.run(config(), vec![], vec![AgentMessage::user("go")])).await;
+    let events = h.observer.events();
+    let told = events.iter().position(|e| matches!(e, RunEvent::Stage(Stage::AccountSwitching { retry_at: None, .. }))).expect("the message");
+    assert!(!events[told..].iter().any(|e| matches!(e, RunEvent::SubmissionStarted { .. })));
+}
+
 #[tokio::test]
 async fn a_deterministic_refusal_surfaces_without_a_wait() {
     let h = Harness::new(vec![Attempt::Reject(ProviderError::new(ErrorKind::Auth, DeliveryState::Accepted))]);
