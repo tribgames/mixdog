@@ -136,6 +136,7 @@ test("storage and cookies are the page's, kept for its address and emptied when 
   const seen = await rig.run(async ({ open, title, inPage }) => {
     const left = async () => [
       localStorage.kept ?? null,
+      sessionStorage.kept ?? null,
       document.cookie.split('; ').sort().join(),
       (await caches.keys()).length,
       (await indexedDB.databases()).length,
@@ -145,23 +146,28 @@ test("storage and cookies are the page's, kept for its address and emptied when 
       await fetch('/cookies');
       document.cookie = `script=2; domain=${location.hostname}`;
       document.cookie = 'deep=3; path=/echo';
-      localStorage.kept = 1;
+      localStorage.kept = sessionStorage.kept = 1;
       await caches.open('kept');
       await new Promise((resolve) => {
         indexedDB.open('kept').onsuccess = resolve;
       });
-      return (await (await fetch('/echo')).json()).cookie.split('; ').sort().join();
+      return (await (await fetch('/echo/in')).json()).cookie.split('; ').sort().join();
     });
     await open('/page?2');
     const kept = await inPage(left);
-    await open('/page?3', true);
+    await open('/page?tab', false, { session: true });
+    const tab = await inPage(left);
+    await open('/page?3', true, { cookies: [{ name: 'placed', path: '/echo' }] });
     await title('page ?3');
-    return { cookie, kept, cleared: await inPage(left) };
+    const deep = await inPage(async () => (await (await fetch('/echo/in')).json()).cookie);
+    return { cookie, kept, tab, cleared: await inPage(left), deep };
   });
   assert.deepEqual(seen, {
-    cookie: 'deep=3,plain=1,script=2',
-    kept: ['1', 'plain=1,script=2', 1, 1],
-    cleared: [null, '', 0, 0],
+    cookie: 'deep=3,placed=1,plain=1,script=2',
+    kept: ['1', '1', 'plain=1,script=2', 1, 1],
+    tab: ['1', null, 'plain=1,script=2', 1, 1],
+    cleared: [null, null, '', 0, 0],
+    deep: 'deep=3',
   });
 });
 
@@ -321,10 +327,137 @@ test('what lies elsewhere goes to the parent and never to the network', async ()
   });
 });
 
+test('a request goes to the address it was made for or nowhere', async () => {
+  const seen = await rig.run(async ({ ADDRESS, open, relink, inPage, app, until, sleep }) => {
+    const OTHER = 'http://localhost:5174';
+    const asked = (path) => app.seen.filter((one) => one.path === path).map(({ address }) => address);
+    await open();
+    await inPage(() => {
+      window.ends = {};
+      window.ask = (path, init) =>
+        void fetch(path, init).then(
+          ({ status }) => (ends[path] = status),
+          ({ name }) => (ends[path] = name)
+        );
+      ask('/never?lost');
+    });
+    await until('the first', () => asked('/never?lost').length === 1);
+    await relink(ADDRESS);
+    await until('the repeat', () => asked('/never?lost').length === 2);
+    // With every place taken the last one waits, its body unread.
+    await inPage(() => {
+      for (let i = 1; i < 100; i += 1) ask(`/never?${i}`);
+    });
+    await until(
+      'all places',
+      () => new Set(app.seen.map(({ path }) => path).filter((path) => path.startsWith('/never'))).size === 100
+    );
+    await inPage(() => ask('/echo?waits', { method: 'POST', body: 'secret' }));
+    await sleep(200);
+    await relink(OTHER);
+    const ends = await until('the ends', () => inPage(() => ends['/never?lost'] && ends['/echo?waits'] && ends));
+    return {
+      lost: ends['/never?lost'],
+      waits: ends['/echo?waits'],
+      other: app.seen.filter(({ address }) => address === OTHER).length,
+      repeats: asked('/never?lost').length,
+      waited: asked('/echo?waits').length,
+    };
+  });
+  assert.deepEqual(seen, { lost: 'TypeError', waits: 'TypeError', other: 0, repeats: 2, waited: 0 });
+});
+
+test('what a page sends as it goes, or later, never reaches the address opened after it', async () => {
+  const seen = await rig.run(async ({ open, boot, enter, title, inPage, app, until, sleep }) => {
+    const OTHER = 'http://localhost:5174';
+    const asked = (path) => app.seen.filter((one) => one.path === path).map(({ address }) => address);
+    /** Leaves a beacon for the moment the page goes. */
+    const leaving = (path) =>
+      inPage((to) => {
+        addEventListener('pagehide', () => navigator.sendBeacon(to, 'secret'));
+      }, path);
+    const ask = (path) =>
+      inPage(
+        (to) =>
+          fetch(to, { method: 'POST', body: 'secret' }).then(
+            ({ status }) => status,
+            ({ name }) => name
+          ),
+        path
+      );
+
+    // One that goes on while the next address is linked.
+    await open();
+    await boot(false, undefined, OTHER);
+    const late = await ask('/echo?late');
+    await leaving('/echo?late-beacon');
+    await enter('/page?other');
+    await title('page ?other');
+    const present = await ask('/echo?present');
+
+    // Within an address its beacon arrives, though its client is gone by then.
+    await open('/page?2');
+    await leaving('/echo?kept');
+    await enter('/page?3');
+    await title('page ?3');
+    await until('the beacon', () => asked('/echo?kept').length);
+
+    await sleep(300);
+    const other = app.seen.filter(({ address, path }) => address === OTHER && path.startsWith('/echo'));
+    return { late, present, other: other.map(({ path }) => path) };
+  });
+  assert.deepEqual(seen, { late: 'TypeError', present: 200, other: ['/echo?present'] });
+});
+
+test('a stopped worker still tells the page there is from the one before it', {
+  skip: driver.canStop === false && 'this browser stops no worker on demand',
+}, async () => {
+  const seen = await rig.run(async ({ open, boot, inPage, app, front }) => {
+    await open();
+    await inPage(async () => {
+      const frame = Object.assign(document.createElement('iframe'), { srcdoc: '<p>inner' });
+      await new Promise((resolve) => {
+        frame.onload = resolve;
+        document.body.append(frame);
+      });
+      const code =
+        'onmessage = ({ data }) => fetch(data).then(({ status }) => postMessage(status), ({ name }) => postMessage(name));';
+      window.inner = frame.contentWindow;
+      window.worker = new Worker(URL.createObjectURL(new Blob([code])));
+      await new Promise((resolve) => {
+        worker.onmessage = resolve;
+        worker.postMessage(`${location.origin}/echo?started`);
+      });
+    });
+    const made = () =>
+      inPage(async () => [
+        (await inner.fetch(`${location.origin}/echo?frame`)).status,
+        await new Promise((resolve) => {
+          worker.onmessage = ({ data }) => resolve(data);
+          worker.postMessage(`${location.origin}/echo?worker`);
+        }),
+      ]);
+    const before = await made();
+    await front('stop');
+    const after = await made();
+    // The worker is started by the page before, and gets the link of the address opened since.
+    await boot(false, undefined, 'http://localhost:5174');
+    await front('stop');
+    const late = await inPage(() =>
+      fetch('/echo?late', { method: 'POST', body: 'secret' }).then(
+        ({ status }) => status,
+        ({ name }) => name
+      )
+    );
+    return { made: [...before, ...after], late, came: app.seen.some(({ path }) => path === '/echo?late') };
+  });
+  assert.deepEqual(seen, { made: [200, 200, 200, 200], late: 'TypeError', came: false });
+});
+
 test('an answer whose worker the browser stopped breaks, and the next request finds one', {
   skip: driver.canStop === false && 'this browser stops no worker on demand',
 }, async () => {
-  const seen = await rig.run(async ({ open, inPage, front, sleep }) => {
+  const seen = await rig.run(async ({ open, boot, told, app, inPage, front, sleep }) => {
     await open();
     await inPage(() => {
       window.short = fetch('/broken')
@@ -336,9 +469,21 @@ test('an answer whose worker the browser stopped breaks, and the next request fi
     });
     await sleep(300);
     await front('stop');
-    return [await inPage(() => window.short), await inPage(async () => (await fetch('/echo')).status)];
+    const next = [await inPage(() => window.short), await inPage(async () => (await fetch('/echo')).status)];
+    // Without a link the request waits; the one that comes is by the boot frame of another opening.
+    told.deaf = true;
+    await front('stop');
+    await inPage(() => {
+      window.late = fetch('/echo?late', { method: 'POST', body: 'x' }).then(
+        ({ status }) => status,
+        ({ name }) => name
+      );
+    });
+    await sleep(300);
+    await boot(false, undefined, 'http://localhost:5174');
+    return [...next, await inPage(() => window.late), app.seen.some(({ path }) => path === '/echo?late')];
   });
-  assert.deepEqual(seen, ['TypeError', 200]);
+  assert.deepEqual(seen, ['TypeError', 200, 'TypeError', false]);
 });
 
 test('a page keeps its worker through its own clean-up and a newer version; without it, it is brought back', async () => {

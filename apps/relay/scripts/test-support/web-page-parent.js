@@ -43,6 +43,7 @@ function serve({ method, path, headers, cookie }, body) {
     case '/hook.js':
       return { headers: [['content-type', 'text/javascript']], body: HOOK };
     case '/echo':
+    case '/echo/in':
       return {
         body: JSON.stringify({
           method,
@@ -61,6 +62,8 @@ function serve({ method, path, headers, cookie }, body) {
       return { status: 204 };
     case '/file':
       return { headers: [['content-disposition', 'attachment; filename="x.txt"']], body: 'file' };
+    case '/never':
+      return null;
     case '/broken':
       return { body: 'part', open: true };
     case '/quiet':
@@ -93,7 +96,7 @@ function settle(message) {
 const parts = (bytes) =>
   Array.from({ length: Math.ceil(bytes.length / PART) }, (_, i) => bytes.slice(i * PART, (i + 1) * PART).buffer);
 
-function serveWorker(own) {
+function serveWorker(own, address) {
   const bodies = new Map();
   own.onmessage = async ({ data }) => {
     const { t, id } = data;
@@ -108,11 +111,16 @@ function serveWorker(own) {
       own.postMessage({ t: 'credit', id, bytes: bytes.byteLength });
     }
     if (t !== 'end' && !(t === 'request' && data.end)) return;
-    app.seen.push(asked.request);
+    app.seen.push({ ...asked.request, address });
     const answer = serve(asked.request, new Uint8Array(await new Blob(asked.parts).arrayBuffer()));
+    if (!answer) return;
+    const cookie = { value: '1', expires: null, sameSite: 'lax' };
     const cookies =
       asked.request.path === '/cookies'
-        ? [{ name: 'plain', value: '1', path: '/', expires: null, sameSite: 'lax' }]
+        ? [
+            { ...cookie, name: 'plain', path: '/' },
+            { ...cookie, name: 'placed', path: '/echo' },
+          ]
         : [];
     own.postMessage({
       t: 'head',
@@ -158,19 +166,28 @@ function serveEvents(own, { lastEventId }) {
 
 const frames = { boot: null, page: null };
 let port = null;
+let linkedTo = ADDRESS;
 function link() {
   port?.close();
   const { port1, port2 } = new MessageChannel();
   port = port1;
-  serveWorker(port1);
-  frames.boot.contentWindow.postMessage({ mx: 1, t: 'link', address: ADDRESS }, PAGE, [port2]);
+  serveWorker(port1, linkedTo);
+  frames.boot.contentWindow.postMessage({ mx: 1, t: 'link', address: linkedTo }, PAGE, [port2]);
+}
+/** A fresh link by the boot frame there is. */
+async function relink(address) {
+  const linked = heard(({ t }) => t === 'linked');
+  linkedTo = address;
+  link();
+  await linked;
 }
 const allow = async (ticket, path) => {
   const allowed = heard(({ t, ticket: of }) => t === 'allowed' && of === ticket);
   port.postMessage({ t: 'allow', ticket, ...(path === undefined ? {} : { path }) });
   await allowed;
 };
-async function boot(clear) {
+async function boot(clear, more = { session: false }, address = ADDRESS) {
+  linkedTo = address;
   frames.boot?.host.remove();
   frames.boot = Object.assign(document.createElement('iframe'), { src: `${PAGE}/__mx/boot.html` });
   frames.boot.host = document.createElement('div');
@@ -180,7 +197,7 @@ async function boot(clear) {
   document.body.append(frames.boot.host);
   await hello;
   const prepared = heard(({ t }) => t === 'prepared');
-  frames.boot.contentWindow.postMessage({ mx: 1, t: 'prepare', clear }, PAGE);
+  frames.boot.contentWindow.postMessage({ mx: 1, t: 'prepare', clear, ...more }, PAGE);
   const { ok, why } = await prepared;
   if (!ok) throw new Error(why);
   const linked = heard(({ t }) => t === 'linked');
@@ -203,9 +220,9 @@ async function enter(path) {
   await entered;
 }
 const title = (text) => until(`the title ${text}`, () => told.locations.at(-1)?.title === text);
-async function open(path = '/page?1', clear = false) {
+async function open(path = '/page?1', clear = false, more = undefined) {
   frames.page?.remove();
-  await boot(clear);
+  await boot(clear, more);
   await enter(path);
   await title(path.startsWith('/page') ? `page ${new URL(path, ADDRESS).search}` : path.slice(1));
 }
@@ -232,7 +249,7 @@ const click = (attributes) =>
 
 addEventListener('message', async ({ source, origin, data, ports }) => {
   if (origin !== PAGE || data?.mx !== 1) return;
-  if (source === frames.boot?.contentWindow) return data.t === 'need' ? link() : settle(data);
+  if (source === frames.boot?.contentWindow) return data.t === 'need' ? told.deaf || link() : settle(data);
   const own = frames.page?.contentWindow;
   let above = source;
   while (above !== own && above.parent !== above) above = above.parent;
@@ -257,7 +274,24 @@ addEventListener('message', async ({ source, origin, data, ports }) => {
 
 const go = (to) => frames.page.contentWindow.postMessage({ mx: 1, t: 'go', to }, PAGE);
 const front = (what) => fetch(`/do/${what}`);
-const kit = { ADDRESS, PAGE, app, told, frames, until, sleep, open, enter, title, inPage, click, go, front };
+const kit = {
+  ADDRESS,
+  PAGE,
+  app,
+  told,
+  frames,
+  until,
+  sleep,
+  open,
+  boot,
+  relink,
+  enter,
+  title,
+  inPage,
+  click,
+  go,
+  front,
+};
 const name = location.search.slice(1);
 const { default: work } = await import(`/case/${name}`);
 // One tab at a time has the page host (§5): Safari keeps those of the cases before.
