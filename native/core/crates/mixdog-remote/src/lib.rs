@@ -18,4 +18,5 @@ pub mod push;
 pub mod registry;
 pub mod section;
 pub mod transport;
+pub mod web_page;
 pub mod webrtc;

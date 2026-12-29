@@ -23,6 +23,7 @@ pub fn challenge_flags(binary_frames: bool, deflate: bool, transport: bool) -> V
     if binary_frames && transport {
         flags.push("transportWebrtc");
         flags.push("binaryRecords");
+        flags.push("webPage");
         flags.push("resume");
     }
     flags

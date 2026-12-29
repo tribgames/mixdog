@@ -349,6 +349,8 @@ struct Inner {
     ice: crate::ice::RemoteIceServers,
     /// Where gallery files and download leases come from; nothing until the composition sets it.
     sources: Arc<SourcesSlot>,
+    /// The localhost pages the phones draw themselves: every address is refused until the composition says whose a listener is.
+    web_pages: Arc<crate::web_page::WebPages>,
     /// The relay's HTTP media lane (`media-request` envelopes).
     media_lane: crate::media::RelayMediaLane,
     /// Held by each move of a session between relay legs (a leg's end that keeps it, a resume that takes it up) across the table's
@@ -476,6 +478,10 @@ impl crate::transport::session::SessionEnv for SessionEnvironment {
 
     fn pack_lane(&self) -> mixdog_rt::CpuBulk {
         self.cpu_bulk
+    }
+
+    fn web_pages(&self) -> Option<Arc<crate::web_page::WebPages>> {
+        self.inner.upgrade().map(|inner| inner.web_pages.clone())
     }
 }
 
@@ -980,6 +986,7 @@ impl RemoteRuntime {
                     crate::media::RelayMediaLane::new(sources.clone(), Arc::new(move |envelope| send_link.send(&envelope)), Arc::new(link.clone()))
                 },
                 sources,
+                web_pages: Arc::default(),
                 relay_moves: Mutex::new(()),
                 #[cfg(test)]
                 moving: Mutex::new(None),
@@ -1032,6 +1039,11 @@ impl RemoteRuntime {
     /// Installs where gallery files and download leases come from (both media lanes read it).
     pub fn set_media_sources(&self, sources: Arc<dyn crate::media::MediaSources>) {
         *lock(&self.inner.sources.0) = sources;
+    }
+
+    /// Installs what tells Mixdog's own listeners from a dev server's.
+    pub fn set_page_guard(&self, guard: Arc<dyn crate::web_page::PageGuard>) {
+        self.inner.web_pages.set_guard(guard);
     }
 
     /// The ICE/TURN set for a new phone connection: the relay issues it over this leg
@@ -1168,6 +1180,7 @@ impl RemoteRuntime {
     /// New pairing token, device and E2EE identities, and the roster cleared (its controller keys
     /// are owed first, in the same write).
     async fn rotate_identities(&self) -> Result<(), RemoteError> {
+        self.inner.web_pages.forget_all();
         let dir = self.inner.cfg.dir.clone();
         let roster = self.inner.roster().await?;
         self.inner
@@ -1527,6 +1540,7 @@ impl RemoteRuntime {
     /// wait on a relay that is unreachable, refuses it or does not act on it (Node left the connection to the relay's 4003).
     fn drop_credential(&self, credential_id: &str) {
         let peers = self.inner.state().table.revoke(credential_id);
+        self.inner.web_pages.forget(credential_id);
         // The table's revoke has set the capability every media delivery of these clients is committed under (relay lane and direct
         // transport alike) and published its end: nothing new is committed from here on, and every wait made under it (a pump parked
         // for room, a delivery queued in a direct session) is released by that event.

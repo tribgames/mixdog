@@ -1653,6 +1653,247 @@ fn bulk_bench_after_quiet() {
     }
 }
 
+/// 20 MB that a phone reads over a relay of 40 MB/s.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Beside {
+    /// A file over the media lane.
+    Media,
+    /// The answer of a localhost page (docs/remote-web-page.md).
+    Page,
+}
+
+const BESIDE_BYTES: usize = 20_000_000;
+const BESIDE_BYTES_PER_S: f64 = 40e6;
+
+struct BesideEnv {
+    to_phone: mpsc::Sender<Vec<u8>>,
+    /// When the relay's socket has taken what it was given.
+    free: Mutex<tokio::time::Instant>,
+    pages: Arc<crate::web_page::WebPages>,
+}
+
+impl crate::transport::session::SessionEnv for BesideEnv {
+    fn relay_write(&self, _: &str, message: Vec<u8>) -> futures::future::BoxFuture<'static, bool> {
+        let free = {
+            let mut free = self.free.lock().unwrap();
+            let now = tokio::time::Instant::now();
+            *free = (*free).max(now) + Duration::from_secs_f64(message.len() as f64 / BESIDE_BYTES_PER_S);
+            // Windows' timer ticks every 15 ms: the socket takes that much ahead, not a wait for each small message.
+            (*free > now + Duration::from_millis(20)).then_some(*free)
+        };
+        let to_phone = self.to_phone.clone();
+        Box::pin(async move {
+            if let Some(free) = free {
+                mixdog_rt::time::sleep_until(free).await;
+            }
+            to_phone.send(message).await.is_ok()
+        })
+    }
+
+    fn deliver(&self, _: &str, _: String) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    fn ended(&self, _: &str, reason: &str) {
+        panic!("the session ended: {reason}");
+    }
+
+    fn resolve_ice(&self) -> futures::future::BoxFuture<'static, Vec<super::config::IceServer>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn ice_in_hand(&self) -> Option<Vec<super::config::IceServer>> {
+        None
+    }
+
+    fn live(&self, _: &str) {}
+
+    fn background(&self, _: &str) {}
+
+    fn media_sources(&self) -> Arc<dyn crate::media::MediaSources> {
+        Arc::new(BesideSources)
+    }
+
+    fn pack_lane(&self) -> mixdog_rt::CpuBulk {
+        mixdog_rt::testing::tokens().cpu_bulk
+    }
+
+    fn web_pages(&self) -> Option<Arc<crate::web_page::WebPages>> {
+        Some(Arc::clone(&self.pages))
+    }
+}
+
+struct BesideSources;
+
+#[async_trait::async_trait]
+impl crate::media::MediaSources for BesideSources {
+    async fn gallery(&self, _: &str, _: &str) -> Result<Option<Box<dyn crate::media::ByteSource>>, crate::media::SourceFailure> {
+        Ok(None)
+    }
+
+    async fn download(&self, _: &str, _: &str) -> Option<Box<dyn crate::media::ByteSource>> {
+        Some(Box::new(BesideSources))
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::media::ByteSource for BesideSources {
+    fn size(&self) -> u64 {
+        BESIDE_BYTES as u64
+    }
+
+    fn mime(&self) -> String {
+        "application/octet-stream".to_owned()
+    }
+
+    async fn read(&mut self, _: u64, length: usize) -> std::io::Result<Vec<u8>> {
+        Ok(vec![7; length])
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::web_page::PageGuard for BesideSources {
+    async fn admits(&self, _: SocketAddr, _: SocketAddr) -> bool {
+        true
+    }
+}
+
+/// How many bytes of the file reached the phone between each small message's `send` and its arrival, sorted.
+async fn small_records_beside(beside: Beside) -> Vec<usize> {
+    use crate::e2ee::Challenge;
+    use crate::e2ee::ClientHandshakeOptions;
+    use crate::e2ee::ControlLane;
+    use crate::e2ee::Sealed;
+    use crate::e2ee::ServerIdentity;
+    use crate::e2ee::Wire;
+    use crate::transport::frame::Message;
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    let identity = ServerIdentity::generate();
+    // No deflate: the file's bytes weigh what they are.
+    let challenge = Challenge::create(&["binaryFrames", "transportWebrtc", "mediaE2ee", "binaryRecords"]);
+    let options = ClientHandshakeOptions { transport: true, binary_records: true, ..Default::default() };
+    let (hello, mut phone) = crate::e2ee::create_client_handshake(&identity.pairing(), &challenge, options).unwrap();
+    let pc = crate::e2ee::accept_client_hello(&identity, &challenge, &hello).unwrap();
+    let ready = serde_json::json!({ "type": "e2ee-ready", "version": 1, "transcript": pc.handshake_confirmation().unwrap() });
+    phone.confirm_handshake(&ready).unwrap();
+    let pages = Arc::new(crate::web_page::WebPages::default());
+    pages.set_guard(Arc::new(BesideSources));
+    let (to_phone, mut at_phone) = mpsc::channel(1);
+    let env = BesideEnv { to_phone, free: Mutex::new(tokio::time::Instant::now()), pages };
+    let session = crate::transport::session::TransportSession::open(Arc::new(env), "client-1", "cred-1".to_owned(), challenge.challenge(), pc);
+    // It settles only once the phone reads.
+    let readying = Arc::clone(&session);
+    tokio::spawn(async move { readying.send(&ready.to_string(), false).await });
+
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let serving = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = server.accept().await {
+            // The opening's connection asks nothing.
+            if stream.read(&mut [0; 4096]).await.is_ok_and(|read| read > 0) {
+                stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {BESIDE_BYTES}\r\n\r\n").as_bytes()).await.unwrap();
+                stream.write_all(&vec![7; BESIDE_BYTES]).await.unwrap();
+            }
+        }
+    });
+
+    let says = |phone: &mut crate::e2ee::Channel, message: serde_json::Value| {
+        let Sealed::Binary(sealed) = phone.seal_packed(message.to_string().as_bytes(), true).unwrap() else { unreachable!() };
+        for raw in crate::transport::frame::encode_record(&sealed).unwrap() {
+            session.receive_relay(&raw);
+        }
+    };
+    let window = |from: usize| {
+        serde_json::json!({ "type": "transport-media", "op": "request", "id": format!("m{from}"), "assetId": "cccccccc-0001", "variant": "download",
+            "range": format!("bytes={from}-"), "enc": crate::media::crypto::MEDIA_SCHEME })
+    };
+    let open = serde_json::json!({ "type": "web-page", "op": "open", "v": 1, "page": "p", "address": format!("http://127.0.0.1:{port}"), "userAgent": "",
+        "language": "" });
+
+    let mut receiver = crate::transport::receiver::Receiver::new();
+    let mut probe = mixdog_rt::time::interval(Duration::from_millis(20));
+    let (mut bytes, mut windows, mut sent, mut waits) = (0usize, 0usize, Vec::new(), Vec::new());
+    let mut idle = tokio::time::Instant::now() + PROBE_GRACE;
+    let mut over = false;
+    while !over {
+        let raw = tokio::select! {
+            raw = at_phone.recv() => raw.expect("the session writes"),
+            _ = probe.tick(), if bytes > 0 => {
+                let (session, n) = (Arc::clone(&session), sent.len());
+                sent.push(bytes);
+                tokio::spawn(async move { session.send(&format!(r#"{{"probe":{n}}}"#), false).await });
+                continue;
+            }
+            () = mixdog_rt::time::sleep_until(idle) => panic!("{beside:?}: no record comes after {bytes} bytes, {windows} windows and {} of {} probes", waits.len(), sent.len()),
+        };
+        let Ok(Message::Record(record)) = crate::transport::frame::decode_message(&raw) else { continue };
+        receiver.accept(&record, 0);
+        while let Some((sequence, sealed)) = receiver.next().map(|(sequence, sealed)| (sequence, sealed.to_vec())) {
+            receiver.commit(sequence, 0).unwrap();
+            let plain = phone.open(Wire::Binary(&sealed)).unwrap();
+            let ack = phone.seal_control(crate::transport::control::ack_json(sequence, &[]).as_bytes(), &ControlLane::Relay).unwrap();
+            session.receive_relay(&crate::transport::frame::encode_control(&ack).unwrap());
+            // Of the page's records, the bytes of its body: what the phone gives back as credit.
+            let body = match plain[0] {
+                _ if beside == Beside::Media => 0,
+                crate::transport::split::PAGE_TAG => plain.len() - 3 - plain[2] as usize,
+                crate::transport::attach::ATTACHED_TAG => plain.len() - 16 - u32::from_be_bytes(plain[12..16].try_into().unwrap()) as usize,
+                _ => 0,
+            };
+            if plain.len() >= SMALL_RECORD_BYTES {
+                bytes += plain.len();
+                idle = tokio::time::Instant::now() + PROBE_GRACE;
+            }
+            if body > 0 {
+                says(&mut phone, serde_json::json!({ "type": "web-page", "op": "credit", "id": "w1", "bytes": body }));
+            }
+            let Ok(message) = serde_json::from_slice::<serde_json::Value>(&plain) else { continue };
+            if let Some(n) = message["probe"].as_u64() {
+                waits.push(bytes - sent[n as usize]);
+            }
+            if message["type"] == "e2ee-ready" {
+                says(&mut phone, if beside == Beside::Page { open.clone() } else { window(0) });
+            }
+            match message["op"].as_str() {
+                Some("opened") => says(
+                    &mut phone,
+                    serde_json::json!({ "type": "web-page", "op": "request", "page": "p", "id": "w1", "method": "GET", "path": "/", "headers": [], "dest": "",
+                        "mode": "", "referer": "", "cookie": "", "length": 0, "end": true }),
+                ),
+                Some("end") => {
+                    windows += 1;
+                    let from = windows * crate::media::range::DOWNLOAD_WINDOW_MAX_BYTES as usize;
+                    over = beside == Beside::Page || from >= BESIDE_BYTES;
+                    if !over {
+                        says(&mut phone, window(from));
+                    }
+                }
+                Some("error" | "refused" | "closed") => panic!("{message}"),
+                _ => {}
+            }
+        }
+    }
+    serving.abort();
+    assert!(bytes >= BESIDE_BYTES, "{beside:?}: the whole file came: {bytes}");
+    waits.sort_unstable();
+    waits
+}
+
+/// The answer of a localhost page is bulk as a media stream is: what a small message finds before it is no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_small_record_waits_no_longer_beside_a_page_than_beside_a_media_stream() {
+    mixdog_rt::testing::tokens();
+    // What a phone has not acknowledged of one media stream, and the record that went in first.
+    let most = crate::transport::consts::MEDIA_STREAM_CREDIT_BYTES + crate::transport::consts::MEDIA_RECORD_MAX_BYTES;
+    for beside in [Beside::Media, Beside::Page] {
+        let waits = small_records_beside(beside).await;
+        assert!(waits.len() >= 10, "small messages crossed during it: {beside:?} {waits:?}");
+        println!("{beside:?}: bytes before a small message, at the middle {} and at most {}", waits[waits.len() / 2], waits[waits.len() - 1]);
+        assert!(waits[waits.len() - 1] <= most, "{beside:?}: {waits:?}");
+    }
+}
 /// What a phone's link does to the sender: losses that are not congestion must not hold a file back, and a rate that falls or
 /// is shared must neither stop the file nor leave small records behind a queue of seconds.
 #[test]

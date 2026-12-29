@@ -7026,6 +7026,10 @@ dependencies = [
  "futures",
  "hkdf 0.12.4",
  "hmac 0.12.1",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jpeg-decoder",
  "mixdog-app-protocol",
  "mixdog-app-server",
@@ -7064,6 +7068,7 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "webrtc",
+ "windows-sys 0.61.2",
  "zeroize",
  "zlib-rs",
 ]

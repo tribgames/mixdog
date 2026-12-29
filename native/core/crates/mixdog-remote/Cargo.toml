@@ -49,12 +49,21 @@ mixdog-protocol = { workspace = true }
 tokio-tungstenite = { workspace = true, features = ["connect", "handshake", "rustls-tls-native-roots"] }
 tokio-util = { workspace = true }
 url = { workspace = true }
+# The PC's end of a localhost page on the phone (src/web_page).
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 mixdog-workspace-hack = { version = "0.1", path = "../mixdog-workspace-hack" }
 
 # No prebuilt libvpx is published for an Intel Mac: there it is built from its source (the build needs nasm).
 [target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
 shiguredo_libvpx = { workspace = true, features = ["source-build"] }
+
+[target.'cfg(windows)'.dependencies]
+# A refused loopback connect answers at once (src/web_page/http.rs).
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_IO"] }
 
 [dev-dependencies]
 mixdog-testkit = { workspace = true }

@@ -60,6 +60,7 @@ mod compose_media_lease;
 pub mod compose_screen;
 #[cfg(test)]
 mod compose_test_support;
+mod compose_web_page;
 pub mod computer_control;
 pub mod computer_gate;
 pub mod computer_pointer_service;

@@ -4955,6 +4955,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     workspace.set_phone_grants(phone_grants.clone(), crate::domain_seams::remote::phone_credential(built_remote.registry.clone()));
     // The relay media lane's sources: the gallery, a phone's download leases and its project-file preview leases.
     built_remote.runtime.set_media_sources(Arc::new(crate::compose_media_lease::WorkspaceMediaSources::new(workspace.clone(), media_service.clone())));
+    // Whose the listener behind a localhost page is, before a phone is shown it.
+    built_remote.runtime.set_page_guard(Arc::new(crate::compose_web_page::Guard::new(&b.js_runtime, &b.data_dir, b.tokens.interactive_io)));
     // s1-ws-wire: the desktop file grants and the core page server (`projectFs/grant/*`, `projectFs/localPage/*`).
     crate::compose_desktop_files::compose_desktop_files(&workspace, &b.data_dir);
     // An unpair ends the device's grants, transfers and browser streams at once and, once the relay confirmed it, its notification

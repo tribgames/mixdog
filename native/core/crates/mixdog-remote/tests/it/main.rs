@@ -23,5 +23,6 @@ mod transport_media;
 mod transport_recovery;
 mod transport_resume;
 mod transport_session;
+mod web_page;
 mod web_push_kat;
 mod wire_contracts;

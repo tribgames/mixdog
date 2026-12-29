@@ -117,6 +117,19 @@ pub fn record_charge(bytes: usize) -> usize {
 pub const MEDIA_RECORD_MAX_BYTES: usize =
     r#"{"type":"transport-media","op":"chunk","id":"","frame":""}"#.len() + 64 + MEDIA_CHUNK_MAX_CHARS + BOX_HEADER_BYTES + GCM_TAG_BYTES;
 
+/// `RECORD` of docs/remote-web-page.md §3: the largest plaintext of a web page's record, one carrier message once sealed and framed.
+pub const PAGE_RECORD_BYTES: usize = MAX_MESSAGE_BYTES - PREFIX_BYTES - BOX_HEADER_BYTES - GCM_TAG_BYTES;
+const _: () = assert!(PAGE_RECORD_BYTES == 65_421 && PAGE_RECORD_BYTES + BOX_HEADER_BYTES + GCM_TAG_BYTES <= MEDIA_RECORD_MAX_BYTES);
+/// `DOWN`: the credit of an answer of a web page, or of what a socket's server sends.
+pub const PAGE_DOWN_BYTES: usize = 1024 * 1024;
+/// `UP`: the credit of a request's body, or of what a socket's page sends.
+pub const PAGE_UP_BYTES: usize = 256 * 1024;
+/// `STREAMS`: a page's requests and event streams together (the phone tells them apart, 100 and 20), and its sockets.
+pub const PAGE_REQUESTS: usize = 100 + 20;
+pub const PAGE_SOCKETS: usize = 8;
+/// `SOCKET_MESSAGE`: the largest WebSocket message of a page, either way.
+pub const PAGE_SOCKET_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+
 /// A carrier is promotable only if its negotiated SCTP max message size takes our largest
 /// message (`None` when unknown).
 pub fn carrier_fits(max_message_size: Option<f64>) -> bool {

@@ -5,15 +5,21 @@ use std::ffi::c_int;
 use std::ffi::c_void;
 use std::io;
 use std::mem::size_of;
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use super::Holders;
 use super::ProcessIdentity;
 use super::ProcessInfo;
+use super::TcpRow;
 
 const PROC_PIDFDSOCKETINFO: c_int = 3;
 const SOCKINFO_TCP: i32 = 2;
 const TSI_S_LISTEN: i32 = 1;
 const INI_IPV4: u8 = 0x1;
+const INI_IPV6: u8 = 0x2;
 
 // `<sys/proc_info.h>` socket structures; libc does not provide them.
 #[repr(C)]
@@ -219,12 +225,53 @@ pub(super) fn query(pid: u32) -> io::Result<Option<ProcessInfo>> {
 }
 
 pub(super) fn listens(pid: u32, port: u16) -> io::Result<bool> {
+    let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    Ok(tcp_rows(pid)?.iter().any(|row| row.remote.is_none() && row.local == loopback))
+}
+
+/// A connection that no process has accepted yet is nowhere to be read, and neither are the sockets of other users.
+pub(super) fn holders(theirs: SocketAddr, ours: SocketAddr, likely: Option<u32>) -> io::Result<Holders> {
+    let named = |pids: &[u32]| Ok(pids.iter().map(|pid| (*pid, *pid)).collect());
+    if let Some(pid) = likely {
+        let found = super::holding(&tcp_rows(pid)?, theirs, ours, named)?;
+        // It may only listen, and another process have accepted.
+        if matches!(&found, Holders::Known(pids) if !pids.is_empty()) {
+            return Ok(found);
+        }
+    }
+    // What a process does not let read is as if it were not there: it is never named for another.
+    let rows: Vec<_> = pids()?.into_iter().flat_map(|pid| tcp_rows(pid).unwrap_or_default()).collect();
+    super::holding(&rows, theirs, ours, named)
+}
+
+fn pids() -> io::Result<Vec<u32>> {
+    // SAFETY: size query with a null buffer; it answers a number of processes.
+    let needed = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if needed <= 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Room for the ones that start in between.
+    let mut pids = vec![0 as libc::pid_t; needed as usize + 64];
+    // SAFETY: the buffer is the size given in bytes.
+    let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * size_of::<libc::pid_t>()) as c_int) };
+    if got <= 0 {
+        return Err(io::Error::last_os_error());
+    }
+    pids.truncate(got as usize);
+    Ok(pids.into_iter().filter_map(|pid| u32::try_from(pid).ok().filter(|pid| *pid > 0)).collect())
+}
+
+/// The TCP sockets `pid` has open; none of a process that is gone or another user's.
+fn tcp_rows(pid: u32) -> io::Result<Vec<TcpRow<u32>>> {
+    // It answers 0 both for a process with nothing open and for a failure, and only a failure sets the error.
+    // SAFETY: this thread's own `errno`.
+    unsafe { *libc::__error() = 0 };
     // SAFETY: size query with a null buffer.
     let needed = unsafe { libc::proc_pidinfo(pid as c_int, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     if needed <= 0 {
         let error = io::Error::last_os_error();
         return match error.raw_os_error() {
-            Some(libc::ESRCH | libc::EPERM) => Ok(false),
+            Some(0 | libc::ESRCH | libc::EPERM) => Ok(Vec::new()),
             _ => Err(error),
         };
     }
@@ -234,9 +281,10 @@ pub(super) fn listens(pid: u32, port: u16) -> io::Result<bool> {
     // SAFETY: the buffer holds `count` entries.
     let got = unsafe { libc::proc_pidinfo(pid as c_int, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), (count * size_of::<libc::proc_fdinfo>()) as c_int) };
     if got <= 0 {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     fds.truncate(got as usize / size_of::<libc::proc_fdinfo>());
+    let mut rows = Vec::new();
     for fd in fds.iter().filter(|fd| fd.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32) {
         // SAFETY: zeroed SocketFdInfo is a valid out-buffer.
         let mut info: SocketFdInfo = unsafe { std::mem::zeroed() };
@@ -248,15 +296,21 @@ pub(super) fn listens(pid: u32, port: u16) -> io::Result<bool> {
         }
         // SAFETY: `soi_kind == SOCKINFO_TCP` selects the tcp member.
         let tcp = unsafe { info.psi.soi_proto.pri_tcp };
-        // SAFETY: `INI_IPV4` selects the IPv4 member.
-        let addr = unsafe { tcp.tcpsi_ini.insi_laddr.ina_46.i46a_addr4 };
-        if tcp.tcpsi_state == TSI_S_LISTEN
-            && tcp.tcpsi_ini.insi_vflag & INI_IPV4 != 0
-            && u16::from_be(tcp.tcpsi_ini.insi_lport as u16) == port
-            && addr == [127, 0, 0, 1]
-        {
-            return Ok(true);
-        }
+        let ends = tcp.tcpsi_ini;
+        rows.push(TcpRow {
+            local: end(ends.insi_vflag, ends.insi_laddr, ends.insi_lport),
+            remote: (tcp.tcpsi_state != TSI_S_LISTEN).then(|| end(ends.insi_vflag, ends.insi_faddr, ends.insi_fport)),
+            owner: Some(pid),
+        });
     }
-    Ok(false)
+    Ok(rows)
+}
+
+fn end(flags: u8, addr: InAddr46, port: i32) -> SocketAddr {
+    // SAFETY: both members are plain bytes.
+    let (v4, v6) = unsafe { (addr.ina_46.i46a_addr4, addr.ina_6) };
+    // A socket of both families may keep both flags: an IPv4 address then has zeros before it, which `::` and `::1` have too.
+    let is_v4 = flags & INI_IPV6 == 0 || (flags & INI_IPV4 != 0 && v6[..12] == [0; 12] && v4[0] != 0);
+    let ip = if is_v4 { IpAddr::from(v4) } else { IpAddr::from(v6) };
+    SocketAddr::new(ip, u16::from_be(port as u16))
 }

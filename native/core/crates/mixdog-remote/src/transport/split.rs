@@ -5,8 +5,9 @@
 //! A session whose handshake settled `binaryRecords` carries a large message as binary parts
 //! instead (`PART_TAG | u32 index | u32 count | bytes of the message's JSON text`), and a media
 //! frame as a binary media record (`MEDIA_TAG | u8 id length | id | frame`), and a message whose
-//! bytes field goes raw as an attached message (`attach`, `ATTACHED_TAG`), whole or in parts. None
-//! starts with a byte JSON text can start with, nor with the deflate tag, so a record's packed
+//! bytes field goes raw as an attached message (`attach`, `ATTACHED_TAG`), whole or in parts, and a
+//! web page's bytes as a page record (`crate::web_page`, `PAGE_TAG`), which the coordinator takes
+//! before the assembler. None starts with a byte JSON text can start with, nor with the deflate tag, so a record's packed
 //! plaintext tells them apart by its first byte. On such a session a one-record message may arrive between the
 //! parts of a large one; parts of two large messages never interleave.
 
@@ -33,6 +34,8 @@ pub const FRAGMENT_TYPE: &str = "transport-fragment";
 pub const PART_TAG: u8 = 0x02;
 /// First byte of a binary media record.
 pub const MEDIA_TAG: u8 = 0x03;
+/// First byte of a web page's data record.
+pub const PAGE_TAG: u8 = 0x05;
 const PART_HEADER_BYTES: usize = 1 + 4 + 4;
 /// How much of an attached message is deflated to see whether the rest is worth it.
 const SAMPLE_BYTES: usize = 16 * 1024;
@@ -148,6 +151,13 @@ pub fn prepare_attached(message: Vec<u8>, deflate: bool) -> Result<Prepared, Tra
     }
     let records = records.iter().map(|record| pack_plaintext_fast(record, true)).collect::<Result<_, _>>().map_err(|_| TransportError::invalid("payload"))?;
     Ok(Prepared { records, call_id, overtakable })
+}
+
+/// A bulk record of a web page: a data record or an attached `head`, deflated as an attached message is. It keeps its place.
+pub fn prepare_page(record: Vec<u8>, deflate: bool) -> Result<Prepared, TransportError> {
+    let record =
+        if deflate && attachment_shrinks(&record) { pack_plaintext_fast(&record, true).map_err(|_| TransportError::invalid("payload"))? } else { record };
+    Ok(Prepared { records: vec![record], call_id: None, overtakable: false })
 }
 
 /// A message's call id, and whether it is a reply.

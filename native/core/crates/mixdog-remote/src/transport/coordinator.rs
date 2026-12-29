@@ -57,6 +57,7 @@ use super::signal::parse_signal;
 use super::split::Assembly;
 use super::split::AssemblyPool;
 use super::split::MessageAssembler;
+use super::split::PAGE_TAG;
 use super::split::Prepared;
 use super::split::RecordFormat;
 use super::split::prepare;
@@ -199,6 +200,20 @@ pub trait MediaAdapter {
     fn receive(&mut self, payload: &Value) -> bool;
     /// Admission may have opened: an ack advance, a carrier drain or change.
     fn writable(&mut self);
+    fn close(&mut self);
+}
+
+/// The PC's localhost page a phone draws itself, riding the session (`crate::web_page`). Called inside the coordinator: it may not
+/// call the session back.
+pub trait PageAdapter {
+    /// One authenticated application payload: true when it was a `web-page` message (consumed).
+    fn receive(&mut self, payload: &Value) -> bool;
+    /// One data record (`PAGE_TAG`). An error ends the session.
+    fn record(&mut self, plaintext: &[u8]) -> Result<(), super::TransportError>;
+    /// Admission may have opened, as [`MediaAdapter::writable`].
+    fn writable(&mut self);
+    /// Bytes held for the page: read of its server and not yet in the stream, or sent by the phone and not yet written on.
+    fn held_bytes(&self) -> usize;
     fn close(&mut self);
 }
 
@@ -708,6 +723,7 @@ pub struct Coordinator<C: StreamChannel, H: Host> {
     channel: C,
     host: H,
     media: Option<Box<dyn MediaAdapter + Send>>,
+    page: Option<Box<dyn PageAdapter + Send>>,
     label: String,
     sender: Sender,
     receiver: Receiver,
@@ -819,6 +835,7 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
             channel,
             host,
             media: None,
+            page: None,
             label: format!("[mixdog-remote-transport] session={session}"),
             sender: Sender::new(),
             receiver: Receiver::new(),
@@ -879,6 +896,10 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         self.media = Some(media);
     }
 
+    pub fn set_page(&mut self, page: Box<dyn PageAdapter + Send>) {
+        self.page = Some(page);
+    }
+
     pub fn host(&self) -> &H {
         &self.host
     }
@@ -917,6 +938,9 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
                 self.pump_outbound();
                 if let Some(media) = self.media.as_mut() {
                     media.writable();
+                }
+                if let Some(page) = self.page.as_mut() {
+                    page.writable();
                 }
             }
             Job::RelayDone { bytes, ok, meter } => {
@@ -1896,6 +1920,15 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
     /// Offers one opened payload to the assembler and, when whole, to the application. The
     /// result reaches `drain_run` as `Job::Assembled` (Node awaits this).
     fn assemble(&mut self, plaintext: Vec<u8>, record_bytes: usize) {
+        if plaintext.first() == Some(&PAGE_TAG)
+            && let Some(page) = self.page.as_mut()
+        {
+            if page.record(&plaintext).is_err() {
+                self.fail(EndReason::ProtocolError);
+            }
+            self.jobs.push_back(Job::Assembled(!self.closed));
+            return;
+        }
         let now = self.host.now();
         let result = match self.assembler.accept(&plaintext, now) {
             Ok(result) => result,
@@ -1925,7 +1958,7 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         let bytes = if pieced { payload.len() } else { record_bytes };
         if !pieced {
             let whole: Value = serde_json::from_slice(&payload).unwrap_or(Value::Null);
-            if self.media.as_mut().is_some_and(|media| media.receive(&whole)) {
+            if self.media.as_mut().is_some_and(|media| media.receive(&whole)) || self.page.as_mut().is_some_and(|page| page.receive(&whole)) {
                 self.jobs.push_back(Job::Assembled(!self.closed));
                 return;
             }
@@ -2437,11 +2470,12 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
     }
 
     /// The bytes this session holds for its peer: the records retained until acknowledged (as the window counts them), the
-    /// messages queued and not yet in the stream, those handed over and not yet queued, and the peer's records held out of order.
-    /// Each message counts in exactly one of these at a time.
+    /// messages queued and not yet in the stream, those handed over and not yet queued, the peer's records held out of order, and
+    /// what its web page holds. Each message counts in exactly one of these at a time.
     pub fn held_bytes(&self) -> usize {
         let queued: usize = self.queue.iter().map(|item| item.pieces.iter().chain(&item.sealed).map(Vec::len).sum::<usize>()).sum();
-        self.sender.stats().outstanding_bytes + queued + self.transit + self.receiver.stats().buffered_bytes
+        let page = self.page.as_ref().map_or(0, |page| page.held_bytes());
+        self.sender.stats().outstanding_bytes + queued + self.transit + self.receiver.stats().buffered_bytes + page
     }
 
     /// The head of this session's log lines.
@@ -2576,6 +2610,9 @@ impl<C: StreamChannel, H: Host> Coordinator<C, H> {
         // Every media pump stops; nothing more is sent.
         if let Some(media) = self.media.as_mut() {
             media.close();
+        }
+        if let Some(page) = self.page.as_mut() {
+            page.close();
         }
         let line = format!(
             "{} ended reason={} ambiguous-calls={} tx={} rx={} direct-tx={} direct-rx={} {} relay-srtt-ms={} direct-srtt-ms={} pair-rtt-ms={}",

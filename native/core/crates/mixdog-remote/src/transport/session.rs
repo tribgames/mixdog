@@ -69,6 +69,7 @@ use super::split::RecordFormat;
 use super::split::media_record;
 use super::split::packs_off_runtime;
 use super::split::prepare_attached;
+use super::split::prepare_page;
 use crate::clients::table::Revocation;
 use crate::e2ee::Channel;
 use crate::e2ee::ControlLane;
@@ -79,6 +80,8 @@ use crate::e2ee::Wire;
 use crate::e2ee::deflates;
 use crate::media::MediaSources;
 use crate::media::Permit;
+use crate::web_page::PageLink;
+use crate::web_page::WebPages;
 use crate::webrtc::carrier::CarrierChannel;
 use crate::webrtc::carrier::CarrierConnection;
 use crate::webrtc::carrier::CarrierEvent;
@@ -114,6 +117,10 @@ pub trait SessionEnv: Send + Sync + 'static {
     fn media_sources(&self) -> Arc<dyn MediaSources>;
     /// The bulk CPU lane that packs (compresses, splits) large outbound messages off the async runtime.
     fn pack_lane(&self) -> CpuBulk;
+    /// What the session's web page is served from; none: the session takes no page.
+    fn web_pages(&self) -> Option<Arc<WebPages>> {
+        None
+    }
     /// What a new direct peer is built with: a test puts its own sockets and runtime in place of the machine's.
     #[cfg(test)]
     fn peer_config(&self, ice_servers: Vec<IceServer>) -> PeerConfig {
@@ -533,6 +540,15 @@ impl TransportSession {
             }
         });
         let link = Arc::new(SessionLink { session: Arc::downgrade(&session) });
+        if let Some(pages) = env.web_pages().filter(|_| session.format.binary) {
+            let mut coordinator = lock(&session.coordinator);
+            let link = PageSession {
+                link: SessionLink { session: Arc::downgrade(&session) },
+                permit: Permit::new(revocation.clone(), None),
+                label: coordinator.label().to_owned(),
+            };
+            coordinator.set_page(Box::new(pages.session(Arc::new(link), &device, revocation.clone())));
+        }
         let media = TransportMedia::under(link, env.media_sources(), media_key, Some(device), revocation);
         lock(&session.coordinator).set_media(Box::new(media));
         tokio::spawn(relay_writer(Arc::downgrade(&session), control_rx, app_rx));
@@ -942,6 +958,46 @@ impl MediaLink for SessionLink {
                 session.run(Coord::media_protocol_error);
             }
         });
+    }
+}
+
+/// A web page's view of its session: its records go as the media adapter's do, under the credential.
+struct PageSession {
+    link: SessionLink,
+    permit: Permit,
+    /// The head of the session's log lines.
+    label: String,
+}
+
+#[async_trait]
+impl PageLink for PageSession {
+    fn can_admit(&self, stream: &str) -> bool {
+        self.link.can_admit(stream)
+    }
+
+    async fn say(&self, message: &Value) -> Result<(), ()> {
+        self.link.send(message.clone(), None, Some(self.permit.clone()), false).await.map(|_| ())
+    }
+
+    async fn record(&self, stream: &str, record: &[u8]) -> Result<bool, ()> {
+        let session = self.link.session.upgrade().ok_or(())?;
+        let handed = lock(&session.coordinator).hand_over(record.len(), false);
+        let (record, deflate) = (record.to_vec(), deflates(record.len(), session.format.deflate));
+        let make = move || prepare_page(record, deflate).map_err(|error| SendError::Other(error.to_string()));
+        let prepared = if deflate { pack_on(session.env.pack_lane(), make).await } else { make() };
+        let Ok(prepared) = prepared else {
+            session.run(|c| c.unhand(handed));
+            return Err(());
+        };
+        self.link.send_prepared(&session, prepared, Some(stream), Some(self.permit.clone()), true, handed).await
+    }
+
+    fn protocol_error(&self) {
+        self.link.protocol_error();
+    }
+
+    fn log(&self, line: &str) {
+        mixdog_rt::node_stderr!("{} web-page {line}", self.label);
     }
 }
 
