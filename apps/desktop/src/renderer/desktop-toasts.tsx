@@ -18,7 +18,6 @@ import { reportRendererNotice } from './RendererRecovery';
 import { presentedModalDialog } from './surface-input-focus';
 import { isPhoneSurfaceMarked } from './mobile-surface';
 import { phoneSafeInsets } from './anchored-panel';
-import { relayPayloadTooLargeMessage } from '../shared/remote-payload-limit';
 import { type DesktopNotice, diskNoticeVolume, readDesktopNotice } from '../shared/desktop-notice';
 import { useSectionEntries } from './section-store';
 import { customProviderDisplayNames } from './model-catalog';
@@ -381,18 +380,6 @@ export function DesktopToastRegion({
       dispatch({ type: 'dismiss', ids: [`renderer:${String((event as CustomEvent).detail)}`] });
     window.addEventListener(DESKTOP_TOAST_EVENT, receive);
     window.addEventListener(DESKTOP_TOAST_DISMISS_EVENT, dismiss);
-    const unsubscribe = window.mixdogDesktop?.subscribeRelayPayloadRefused?.((detail) => {
-      showErrorToast(
-        t('This message or file is too large to send over the relay.'),
-        relayPayloadTooLargeMessage({
-          bytes: detail?.bytes ?? null,
-          limit: detail?.limit ?? null,
-          callId: null,
-          scope: 'unknown',
-        }),
-        { scope: 'relay' }
-      );
-    });
     const unsubscribeNotices = window.mixdogDesktop?.subscribeDesktopNotices?.((notice) => {
       const { text, tone } = desktopNoticeToast(notice);
       showDesktopToast(text, tone, { groupKey: notice.key, headline: true });
@@ -400,7 +387,6 @@ export function DesktopToastRegion({
     return () => {
       window.removeEventListener(DESKTOP_TOAST_EVENT, receive);
       window.removeEventListener(DESKTOP_TOAST_DISMISS_EVENT, dismiss);
-      unsubscribe?.();
       unsubscribeNotices?.();
     };
   }, []);

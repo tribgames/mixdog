@@ -50,7 +50,7 @@ function installBrowserImageHarness({
             return answer.promise;
           }
           // A link that cannot carry the original refuses the call.
-          if (stage === 'refuse') return Promise.reject(new Error('payload too large for the relay'));
+          if (stage === 'refuse') return Promise.reject(new Error('the PC refused it'));
           if (stageDeferred) return stageDeferred.promise;
           return Promise.resolve({ value: { originalRef: ORIGINAL_REF } });
         }

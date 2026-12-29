@@ -70,7 +70,7 @@ impl mixdog_exthost::PaneFiles for WorkspacePaneFiles {
         index: usize,
         ask: mixdog_exthost::PageAsk,
     ) -> Result<serde_json::Value, CoreError> {
-        let ask = mixdog_workspace::visualize_pane::PageAsk { known: ask.known, first: ask.first, ranges: ask.ranges };
+        let ask = mixdog_workspace::visualize_pane::PageAsk { known: ask.known, first: ask.first, ranges: ask.ranges, large: ask.large };
         self.0.visualize_pane_page(req, scope_of(scope), index, ask).await
     }
 

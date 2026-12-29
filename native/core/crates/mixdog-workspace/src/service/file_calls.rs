@@ -101,6 +101,7 @@ impl WorkspaceService {
                 known: page.get("known").and_then(Value::as_str).map(str::to_owned),
                 first: page.get("first").and_then(Value::as_u64),
                 ranges: serde_json::from_value(page["ranges"].clone()).map_err(|_| WsError::invalid("ranges is invalid."))?,
+                large: page.get("large") == Some(&Value::Bool(true)),
             };
             return self.page_turns.run(&req.ctx.cancel, ask, move |ask| crate::visualize_pane::project_page(&root, &rel, &shown, ask)).await;
         };

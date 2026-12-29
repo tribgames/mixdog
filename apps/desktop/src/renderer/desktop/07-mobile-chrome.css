@@ -2085,6 +2085,13 @@ html[data-mixdog-mobile-tabs] :is(.studio-detail-stage-close, .studio-detail-nav
   height: var(--mx-touch-glyph-main);
 }
 
+/* The play mark of Android's WebView is 72px wide, its middle 12px over the player's: a lower player cuts it off. */
+html[data-mixdog-android-webview]
+  :is(.transcript-artifact-preview, .studio-detail-stage, .visualize-pane-content, .editor-pane-preview)
+  video {
+  min-height: 96px;
+}
+
 /* Android phone app: "app update available" banner (AppUpdateBanner.tsx).
    Toast skin, floated just under the phone tab strip over the transcript; the
    renderer sets `top` from the strip, this fallback clears the status bar. */

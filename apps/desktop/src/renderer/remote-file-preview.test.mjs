@@ -118,11 +118,35 @@ test('an older host, a missing lane, or a lane that does not answer keeps the RP
       assert.equal((await failing.previewProjectFile('p', 'b.mp4')).url, 'blob:test/fallback');
     }
   );
-  // Documents are never streamed: pdf keeps its own path even with a lease.
-  const pdf = createRemotePreviewApi(async () => {
-    return { kind: 'pdf', mime: 'application/pdf', mtimeMs: 1, size: 1e12, mediaAssetId: 'aaaaaaaa-1111' };
-  }, laneUrl);
-  await assert.rejects(pdf.previewProjectFile('p', 'x.pdf'), /too large/);
+});
+
+test('a file of any size no lane serves is read whole in pieces, never of two versions', async () => {
+  let made = null;
+  globalThis.URL.createObjectURL = (blob) => {
+    made = blob;
+    return 'blob:test/large';
+  };
+  const size = 70 * 1024 * 1024 + 5;
+  const marks = [0, 9 * 1024 * 1024, size - 1];
+  let changesAt = Number.POSITIVE_INFINITY;
+  const host = async (method, [, , , offset, length]) => {
+    const meta = { mime: 'application/pdf', mtimeMs: offset >= changesAt ? 2 : 1, size };
+    if (method === 'previewProjectFile') return { kind: 'pdf', ...meta, mtimeMs: 1 };
+    const data = new Uint8Array(Math.min(length, size - offset));
+    for (const mark of marks) if (mark >= offset && mark < offset + data.length) data[mark - offset] = 7;
+    return { ...meta, offset, data };
+  };
+  const progress = [];
+  const { url } = await createRemotePreviewApi(host).previewProjectFile('p', 'x.pdf', null, {
+    onProgress: (received, total) => progress.push([received, total]),
+  });
+  assert.deepEqual(
+    [url, made.size, made.type, progress.at(-1)],
+    ['blob:test/large', size, 'application/pdf', [size, size]]
+  );
+  for (const mark of marks) assert.deepEqual([...new Uint8Array(await made.slice(mark, mark + 1).arrayBuffer())], [7]);
+  changesAt = 30 * 1024 * 1024;
+  await assert.rejects(createRemotePreviewApi(host).previewProjectFile('p', 'x.pdf'), /changed while/);
 });
 
 test('a picture comes as the screen fits it, once per version, and its original only when it is asked for', async () => {

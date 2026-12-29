@@ -30,7 +30,7 @@ export function StudioDetailViewer({
   filmThumb,
   localTransport,
   mediaForeground,
-  mediaKept = mediaForeground,
+  mediaKept,
   modelLabel,
   previewUrl,
   promptOpen,
@@ -74,7 +74,7 @@ export function StudioDetailViewer({
   localTransport: boolean;
   mediaForeground: boolean;
   /** Whether a player has its source (useViewKept). */
-  mediaKept?: boolean;
+  mediaKept: boolean;
   modelLabel: string;
   previewUrl: string;
   promptOpen: boolean;

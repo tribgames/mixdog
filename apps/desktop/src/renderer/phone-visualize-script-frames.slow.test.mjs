@@ -22,7 +22,7 @@ const HARNESS = `
   };
   const entry = (rel) => {
     const file = window.files[rel];
-    return file && { mime: file.mime, version: rel + ':' + file.bytes.length, mtimeMs: 1, size: file.bytes.length, bytes: file.bytes };
+    return file && { mime: file.mime, ...(file.mime === 'image/png' ? { width: 3, height: 2 } : {}), version: rel + ':' + file.bytes.length, mtimeMs: 1, size: file.bytes.length, bytes: file.bytes };
   };
   const released = (rel) => new Promise((resolve) => { window.held[rel] ? window.held[rel].push(resolve) : resolve(); });
   const call = async (method, params) => {
@@ -65,16 +65,22 @@ const HARNESS = `
   window.commands = [];
   window.mixdogDesktop = {
     visualizeCommand: async (command) => { window.commands.push(command.action); return {}; },
-    visualizePaneSource: (sessionId, tabId, index) => readRemoteVisualizePane(call, sessionId, tabId, index, undefined, cache),
+    visualizePaneSource: async (sessionId, tabId, index) => {
+      const source = await readRemoteVisualizePane(call, sessionId, tabId, index, undefined, cache);
+      window.loaded = (window.loaded ?? 0) + 1;
+      return source;
+    },
   };
   window.serve = (files) => {
     for (const [rel, [mime, text]] of Object.entries(files))
       window.files[rel] = { mime, bytes: mime.startsWith('image/png') ? Uint8Array.from(atob(text), (c) => c.charCodeAt(0)) : new TextEncoder().encode(text) };
     setRemoteConnectionState('connected');
   };
-  window.showPanel = (networkAllowed) => {
+  window.tell = (networkAllowed, revision) =>
     applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', active: 't1', tabs: [{ id: 't1', label: 'page', networkAllowed,
-      revision: 0, panes: [{ kind: 'html', label: 'page', target: PAGE, url: '' }] }] } });
+      revision, panes: [{ kind: 'html', label: 'page', target: PAGE, url: '' }] }] } });
+  window.showPanel = (networkAllowed) => {
+    window.tell(networkAllowed, 0);
     createRoot(document.querySelector('.workbench-side-section-body')).render(<VisualizePane sessionId="s1" active onClose={() => {}} />);
   };
   window.showViewer = async () => {
@@ -221,4 +227,37 @@ window.ready = true;</script>`),
   assert.deepEqual(await page.evaluate(() => window.sent), ['cmp/a.html']);
   assert.equal(await page.$('[role="dialog"] [role="status"]'), null);
   assert.deepEqual(requested, []);
+});
+
+test('phone Visualize: a frame and a style sheet a script adds after an edit that kept the page show their pictures', async (t) => {
+  const large = Buffer.concat([Buffer.from(DOT, 'base64'), Buffer.alloc(40_000)]).toString('base64');
+  const { page, top } = await show(t, {
+    'cmp/index.html': html('<body><p id="p">page</p><script>window.ready = true;</script>'),
+    'cmp/late.html': html('<body>old'),
+    'cmp/dot.png': ['image/png', large],
+  });
+  await page.evaluate(
+    async (files) => {
+      window.serve(files);
+      const before = window.loaded;
+      window.tell(true, 1);
+      while (window.loaded === before) await new Promise((resolve) => setTimeout(resolve, 20));
+    },
+    { 'cmp/late.html': html('<body><img src="dot.png">'), 'cmp/late.css': ['text/css', 'p{background:url(dot.png)}'] }
+  );
+  await wait(200);
+  assert.equal(await top.evaluate(() => window.ready), true, 'the page was kept');
+  await top.evaluate(() => {
+    document.body.append(Object.assign(document.createElement('iframe'), { src: 'late.html' }));
+    document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: 'late.css' }));
+  });
+  await until(async () => {
+    const inner = await (await top.$('iframe')).contentFrame();
+    return inner.evaluate(() => /^blob:/.test(document.images[0].src) && document.images[0].naturalWidth === 3);
+  }, 'the picture of the frame');
+  await until(
+    () => top.evaluate(() => getComputedStyle(document.getElementById('p')).backgroundImage.includes('blob:')),
+    'the picture of the style sheet'
+  );
+  assert.equal(await page.$('.visualize-resource-failures'), null);
 });

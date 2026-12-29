@@ -145,6 +145,22 @@ function hevcCodec(type: string, config: Uint8Array): string {
   ].join('.');
 }
 
+/** The `stsd` of a track: a QuickTime file's description of AAC as an MP4 file has it, any other as it is. */
+function sampleDescription(description: Uint8Array, video: boolean): Uint8Array {
+  const [entry] = boxes(description.subarray(8));
+  const esds =
+    !video && entry?.type === 'mp4a' && view(entry.body).getUint16(8) === 1
+      ? (child(entry.body.subarray(44), 'esds') ?? child(entry.body.subarray(44), 'wave', 'esds'))
+      : null;
+  if (!esds) return box('stsd', description);
+  const { body } = entry;
+  return box(
+    'stsd',
+    words(0, 1),
+    box('mp4a', body.subarray(0, 8), new Uint8Array(8), body.subarray(16, 28), box('esds', esds))
+  );
+}
+
 /** The codec of a track's sample description as MediaSource names it; '' for one no browser plays. */
 function sampleCodec(description: Uint8Array, video: boolean): string {
   const [entry, another] = boxes(description.subarray(8));
@@ -175,7 +191,7 @@ function sampleCodec(description: Uint8Array, video: boolean): string {
       return vp9 ? `vp09.${two(vp9[4])}.${two(vp9[5])}.${two(vp9[6] >> 4)}` : '';
     }
     case 'mp4a': {
-      const esds = config('esds');
+      const esds = config('esds') ?? (version ? child(entry.body.subarray(44), 'wave', 'esds') : null);
       return esds ? esdsCodec(esds) : '';
     }
     case 'Opus':
@@ -190,12 +206,17 @@ function sampleCodec(description: Uint8Array, video: boolean): string {
   }
 }
 
-/** Where the track of `length` starts on the movie's clock, against its own first sample, in its own timescale; null when its edits
- *  do more than set that. */
-function editShift(trak: Uint8Array, movieScale: number, timescale: number, length: number): number | null {
+/** Where the track of `length` starts on the movie's clock, against its own first sample, and where what it shows ends there, in its
+ *  own timescale; null when its edits do more than cut it. */
+function readEdit(
+  trak: Uint8Array,
+  movieScale: number,
+  timescale: number,
+  length: number
+): { shift: number; end: number } | null {
   const list = child(trak, 'edts', 'elst');
   const count = list ? view(list).getUint32(4) : 0;
-  if (!list || !count) return 0;
+  if (!list || !count) return { shift: 0, end: Number.POSITIVE_INFINITY };
   const data = view(list);
   const wide = list[0] === 1;
   const toOwn = timescale / movieScale;
@@ -209,9 +230,9 @@ function editShift(trak: Uint8Array, movieScale: number, timescale: number, leng
       delay += shown;
       continue;
     }
-    const cut = length - start - shown;
-    if (start < 0 || data.getUint32(at + (wide ? 16 : 8)) !== 0x10000 || cut > EDGE_SECONDS * timescale) return null;
-    return Math.round(delay) - start;
+    if (start < 0 || data.getUint32(at + (wide ? 16 : 8)) !== 0x10000) return null;
+    const isCut = length - start - shown > EDGE_SECONDS * timescale;
+    return { shift: Math.round(delay) - start, end: isCut ? delay + shown : Number.POSITIVE_INFINITY };
   }
 }
 
@@ -238,7 +259,25 @@ const trackKind = (trak: Uint8Array): string => {
   return handler ? latin(handler, 8, 4) : '';
 };
 
-/** A track of a file of `fileSize` bytes; null for one that is not plainly a run of samples shown one after another from the start:
+/** What of a cut video, read from `from` on, comes before its first picture shown is still decoded for it: each picture is shown for a
+ *  tick at the start. False when they are too many for that, `frame` being the length of one. */
+function hurryUnseen(from: number, times: Float64Array, shifts: Int32Array, frame: number): boolean {
+  const unseen: number[] = [];
+  const first: number[] = [];
+  for (let index = from; index < times.length; index += 1) {
+    const shown = times[index] + shifts[index];
+    if (shown >= frame * REORDERED_MAX) break;
+    if (shown < 0) unseen.push(index);
+    else first.push(index);
+  }
+  if (unseen.length > frame / 2) return false;
+  unseen.sort((one, other) => times[one] + shifts[one] - times[other] - shifts[other]);
+  for (const [tick, index] of unseen.entries()) shifts[index] = tick - times[index];
+  for (const index of first) shifts[index] = Math.max(shifts[index], unseen.length - times[index]);
+  return true;
+}
+
+/** A track of a file of `fileSize` bytes; null for one that is not plainly a run of samples shown one after another:
  *  its file is played the way of any other. */
 function readTrack(trak: Uint8Array, movieScale: number, fileSize: number): Track | null {
   const mdia = child(trak, 'mdia');
@@ -273,25 +312,44 @@ function readTrack(trak: Uint8Array, movieScale: number, fileSize: number): Trac
     }
   });
   if (at < count || still) return null;
-  const shift = editShift(trak, movieScale, timescale, time);
-  if (shift === null) return null;
-  const shifts = new Int32Array(count).fill(shift);
+  const edit = readEdit(trak, movieScale, timescale, time);
+  if (!edit) return null;
+  const shifts = new Int32Array(count).fill(edit.shift);
   const composition = child(table, 'ctts');
   at = composition ? 0 : count;
   entries(composition, 2, (run, offset) => {
     for (const end = Math.min(count, at + run); at < end; at += 1) shifts[at] += offset | 0;
   });
   if (at < count) return null;
-  let start = Number.POSITIVE_INFINITY;
-  for (let index = 0; index < Math.min(count, REORDERED_MAX); index += 1)
-    start = Math.min(start, times[index] + shifts[index]);
-  if (Math.abs(start) > EDGE_SECONDS * timescale) return null;
   const syncTable = child(table, 'stss');
   const sync = new Uint8Array(count).fill(syncTable ? 0 : 1);
   entries(syncTable, 1, (number) => {
     if (number <= count) sync[number - 1] = 1;
   });
   if (!sync[0]) return null;
+  const shown = (index: number): number => times[index] + shifts[index];
+  const firstShown = (index: number): number => {
+    let first = Number.POSITIVE_INFINITY;
+    for (const end = Math.min(count, index + REORDERED_MAX); index < end; index += 1)
+      first = Math.min(first, shown(index));
+    return first;
+  };
+  const edge = EDGE_SECONDS * timescale;
+  if (firstShown(0) > edge) return null;
+  // What a cut leaves to be decoded: from the last sample before it that needs no other.
+  let from = 0;
+  if (firstShown(0) < -edge)
+    for (let index = 0; index < count && times[index] + edit.shift <= 0; index += 1)
+      if (sync[index] && shown(index) <= 0) from = index;
+  const passed = times[from];
+  for (let index = from; passed && index < count; index += 1) {
+    times[index] -= passed;
+    shifts[index] += passed;
+  }
+  const start = firstShown(from);
+  if (start < -edge && !(video && hurryUnseen(from, times, shifts, durations[from]))) return null;
+  let to = count;
+  while (to > from + 1 && shown(to - 1) >= edit.end) to -= 1;
   const offsets = new Float64Array(count);
   const chunks = chunkOffsets(table);
   const runs: Array<{ first: number; samples: number }> = [];
@@ -329,7 +387,7 @@ function readTrack(trak: Uint8Array, movieScale: number, fileSize: number): Trac
         ...stored(minf, 'dinf'),
         box(
           'stbl',
-          ...stored(table, 'stsd'),
+          sampleDescription(description, video),
           box('stts', words(0, 0)),
           box('stsc', words(0, 0)),
           box('stsz', words(0, 0, 0)),
@@ -345,13 +403,13 @@ function readTrack(trak: Uint8Array, movieScale: number, fileSize: number): Trac
     codec: sampleCodec(description, video),
     timescale,
     header,
-    offsets,
-    sizes,
-    times,
-    durations,
-    shifts,
+    offsets: offsets.subarray(from, to),
+    sizes: sizes.subarray(from, to),
+    times: times.subarray(from, to),
+    durations: durations.subarray(from, to),
+    shifts: shifts.subarray(from, to),
     start,
-    sync,
+    sync: sync.subarray(from, to),
   };
 }
 
@@ -561,7 +619,7 @@ export async function openMp4(file: MediaBytes, signal: AbortSignal): Promise<Pa
       const wanted = fragment(place);
       const bytes = fragmentBytes(place + 1, wanted, await readSamples(file, wanted, stop));
       const last = (starts[place + 1] ?? lead.times.length) - 1;
-      const to = shownAt(lead, lead.times[last] + lead.durations[last]);
+      const to = Math.max(0, shownAt(lead, lead.times[last] + lead.durations[last]));
       return { bytes, next: place + 1 < starts.length ? place + 1 : null, to };
     },
   };

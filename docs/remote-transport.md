@@ -792,7 +792,8 @@ of them, charged 8 MiB, however small they really are.
 - Droppable traffic is coalesced or dropped before sealing, when `canAdmit()`
   is false.
 - The PC's notice of a reply the relay refused as too large
-  (`relayPayloadRejected`, from a `frame-too-large` naming the phone) is not
+  (`relayPayloadRejected`, from a `frame-too-large` naming the phone; phones
+  after 1.5.10 pass over it, and it goes when no older one connects) is not
   droppable, and is outstanding one at a time per session: the next is told
   only once the one before it has entered the stream, and a refusal named
   meanwhile is not told again (`Wait::Notice`, `access/runtime.rs`). On the
@@ -1031,6 +1032,8 @@ What the worker (`public/sw-media.js`) does with the windows, on both lanes:
   longest ago go as each block past 512 MiB is stored. They are sealed with a key derived from the
   phone app's key store and the pairing (`heldMediaKey`), so a browser without
   that store keeps nothing, and they go with the PC (`clearHeldMedia`).
+- At most 4 MiB of blocks wait to be stored, over all streams: one that comes
+  while the phone's storage is that far behind is shown and not kept.
 
 ### Files in the panel and in previews
 
@@ -1043,10 +1046,22 @@ What the worker (`public/sw-media.js`) does with the windows, on both lanes:
   is, or is saved. An older host ignores `fit`: its pictures come as before.
 - **Sound and video of a page.** The frame of a page can use neither the lane
   nor the worker, so its player gets a `MediaSource` the app feeds piece by
-  piece (`remote-media-stream.ts`), an MP4 by its own index
-  (`mp4-fragments.ts`). It is read two seconds ahead before it plays and
-  30 seconds ahead while it does. What no player takes in pieces is read whole,
-  and so is an MP4 with more to it than plain tracks that start together.
+  piece (`remote-media-stream.ts`), an MP4 or QuickTime file by its own index
+  (`mp4-fragments.ts`), one cut without encoding it again included. iPhones
+  have `ManagedMediaSource` for it. It is read two seconds ahead before it
+  plays and 30 seconds ahead while it does. What no player takes in pieces (a
+  WAV, a track that starts late, a browser with neither source) is read whole.
+- **What a page holds.** The built page holds its text, its fonts and pictures
+  up to 16 KiB: only these count against the 64 MiB it may be. Any other
+  picture, one of a stylesheet or a poster too, and every sound and video is
+  asked for once the page is shown. Pictures past the first 16 MiB of a page
+  are read once they are within a screen of what is shown or a script of the
+  page asks for them, and stay. A page's file may be 256 MiB for a phone that
+  says it takes that (`large`), 64 MiB for one of 1.5.10 or before.
+- **Large files.** A file over 8 MiB that a page asks for, or a picture or
+  sound that large inside it, comes in pieces of 4 MiB, each once the page
+  takes it, all of one version. A file over 64 MiB
+  the lane does not serve is read in pieces the browser may put on its disk.
 - **One version.** What an answer tells of a file, its bytes and its lease are
   of one version: a file that changes meanwhile has the answer made anew,
   three times at most, then refused as changed.
@@ -1649,7 +1664,7 @@ drop the `REMOTE_TRANSPORT_` prefix (`apps/desktop/src/shared/remote-transport.t
 | `MAX_MEDIA_STREAMS`                                        | 32                                                                                                                                 | (b) `MAX_MEDIA_STREAMS` `relay-media-proxy.mjs:24`                                                                                                                                                                                                        | Concurrent media streams                                                                                                 |
 | `BUFFER_LOW_BYTES`                                         | 1 MiB                                                                                                                              | (b) `SKIP_PUSH_BUFFER_BYTES` `relay-transport.mjs:194` (where the relay sheds low-priority frames)                                                                                                                                                        | `bufferedAmountLowThreshold`; bulk gate                                                                                  |
 | `BUFFER_HIGH_BYTES`                                        | 8 MiB                                                                                                                              | (b) per-leg queue `relay-transport.mjs:198-199`                                                                                                                                                                                                           | Stop writing; pause readers                                                                                              |
-| `MAX_APPLICATION_MESSAGE_BYTES`                            | 64 MiB                                                                                                                             | (b) `MAX_FRAME_BYTES` `relay-transport.mjs:13` (`RELAY_DEFAULT_MAX_FRAME_BYTES`, `shared/remote-payload-limit.ts:140`)                                                                                                                                    | Message cap, both directions                                                                                             |
+| `MAX_APPLICATION_MESSAGE_BYTES`                            | 64 MiB                                                                                                                             | (b) `MAX_FRAME_BYTES` `relay-transport.mjs:13`                                                                                                                                                                                                            | Message cap, both directions                                                                                             |
 | `FRAGMENT_BYTES` / `MAX_FRAGMENTS`                         | 786 348 / 86                                                                                                                       | derived: largest multiple of 3 whose base64url plus the largest envelope fits one record                                                                                                                                                                  | Fragmentation                                                                                                            |
 | `PART_BYTES` / `MAX_PARTS` / `LARGE_OUTSTANDING_BYTES`     | 262 144 / 256 / 4 MiB                                                                                                              | Mixdog choice: a part small enough that an overtaking message waits for at most one part's seal; half the window kept free for the messages that overtake                                                                                                 | Binary records (§3)                                                                                                      |
 | `ASSEMBLY_POOL_BYTES`                                      | 72 MiB                                                                                                                             | (b) 64 MiB frame `relay-transport.mjs:13` + 8 MiB queue `:198-199`                                                                                                                                                                                        | Large-message assembly of the PC's replies; the PC takes none of a phone's (`AssemblyPool::for_phones`)                  |

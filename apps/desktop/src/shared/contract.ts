@@ -539,9 +539,6 @@ export interface DesktopApi {
   lspApplyWorkspaceEdit?(projectPath: string, writes: DesktopWorkspaceTextWrite[]): Promise<void>;
   subscribeLspDiagnostics?(listener: (event: DesktopLspDiagnosticEvent) => void): () => void;
   subscribeLspStatus?(listener: (event: DesktopLspStatusEvent) => void): () => void;
-  /** The relay refused an oversize frame this desktop sent and named no
-   *  client. Surfaced to the user; it blames no call and reaches no phone. */
-  subscribeRelayPayloadRefused?(listener: (detail: { bytes: number | null; limit: number | null }) => void): () => void;
   /** A problem the service or main process detected (sign-in expired, secure
    *  storage failing, a conversation not saved), raised once per condition. */
   subscribeDesktopNotices?(listener: (notice: DesktopNotice) => void): () => void;

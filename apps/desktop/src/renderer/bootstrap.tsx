@@ -42,6 +42,7 @@ import { scheduleFontWarmup } from './font-warmup';
 import { defaultSessionLaneStore } from './session-lane-store';
 import { holdStartupReads } from './startup-reads';
 import { announceShellPainted } from './remote-first-screen-hold';
+import { installVideoPosters } from './webview-video-poster';
 
 markBootStage('renderer-entry');
 if (import.meta.env?.DEV) performance.mark('mixdog:startup:renderer-entry');
@@ -58,6 +59,7 @@ const removeFocusModality = installFocusModality();
 window.addEventListener('beforeunload', removeFocusModality, { once: true });
 installTouchGestures();
 installKeyboardFlick(window);
+installVideoPosters();
 // Measured scrollbar reserve BEFORE the first paint: every gutter-paying
 // layout (session rail, transcript column, settings/studio padding, SCM dock)
 // reads --mx-scrollbar-gutter, which is 0 where scrollbars are overlays.

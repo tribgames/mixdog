@@ -14,7 +14,6 @@ import {
   rangeBytes,
   readRemoteFile,
   REMOTE_PREVIEW_MAX_BYTES,
-  RemoteFileTooLargeError,
   releaseRemoteFileResume,
   shareRemoteFileResume,
   type Call,
@@ -30,7 +29,7 @@ import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-ca
 import type { RemotePageCache } from './remote-page-cache';
 import { dropFittedPicture } from './fitted-picture';
 import { askPicture, takePicture } from './remote-fitted-picture';
-import { laneFile, type LeasedFile } from './remote-lane-file';
+import { fileBlob, laneBytes, type LeasedFile } from './remote-lane-file';
 import { type LaneUrl, mediaLaneAnswers } from './remote-media-lane';
 import { createPageBuilds } from './remote-page-builds';
 import { documentReferences } from './remote-page-references';
@@ -339,32 +338,34 @@ async function readPane(
       : '';
   if (streamUrl && (await mediaLaneAnswers(streamUrl, meta.kind !== 'image')))
     return { kind: meta.kind, url: streamUrl };
-  if (size > REMOTE_PREVIEW_MAX_BYTES)
-    throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
+  const target: [string, string, string | null] = ['', meta.rel, null];
+  if (size > REMOTE_PREVIEW_MAX_BYTES) {
+    const whole = await readOriginal(paneCall, target, meta, undefined, download?.signal, download?.onProgress);
+    return { kind: meta.kind, url: URL.createObjectURL(whole) };
+  }
   const file = await readRemoteFile(
     downloadCall(paneCall, download?.signal),
-    ['', meta.rel, null],
+    target,
     REMOTE_PREVIEW_MAX_BYTES,
     downloadRead(download)
   ).catch(translateRangeError);
   return { kind: meta.kind, url: URL.createObjectURL(new Blob(file.parts as BlobPart[], { type: mime })) };
 }
 
-/** The original of a picture shown as the screen fits it. */
-async function readOriginal(
+/** All of a file of any size, held as the browser holds a Blob: the original of a picture shown as the screen fits it, or a file too
+ *  large to be read into memory. */
+function readOriginal(
   call: Call,
   target: [string, string, string | null],
   file: LeasedFile & { mime: string },
   laneUrl: LaneUrl | undefined,
-  signal?: AbortSignal
+  signal = new AbortController().signal,
+  onProgress?: (received: number, total: number) => void
 ): Promise<Blob> {
-  const parts = [await laneFile(file, laneUrl, signal)].filter((bytes) => bytes !== null);
-  if (!parts.length)
-    parts.push(
-      ...(await readRemoteFile(downloadCall(call, signal), target, REMOTE_PREVIEW_MAX_BYTES).catch(translateRangeError))
-        .parts
-    );
-  return new Blob(parts as BlobPart[], { type: file.mime });
+  const bytes = laneBytes(file, laneUrl, (offset, length, stop) =>
+    downloadCall(call, stop)<RangeResult>('previewProjectFileRange', [...target, offset, length])
+  );
+  return fileBlob(bytes, file.mime, { signal, onProgress }).catch(translateRangeError);
 }
 
 /** How long a page's load goes on over `call`: `signal` ends it until the page is there, and the page's `close` from then on. */
@@ -787,7 +788,7 @@ export function createRemotePreviewApi(
   const startSharedRead = (
     key: string,
     target: [string, string, string | null],
-    mime: string,
+    file: LeasedFile & { mime: string },
     download: PreviewDownloadOptions | undefined
   ): Promise<{ url: string; bytes: number }> => {
     const read: SharedRead = {
@@ -809,11 +810,16 @@ export function createRemotePreviewApi(
       read.restarted = true;
       for (const listener of [...read.listeners]) listener.onRestart?.();
     };
-    return readRemoteFile(downloadCall(call, read.controller.signal), target, REMOTE_PREVIEW_MAX_BYTES, {
-      onProgress,
-      onRestart,
-      resume: read.resume,
-    })
+    const { signal } = read.controller;
+    const work =
+      file.size > REMOTE_PREVIEW_MAX_BYTES
+        ? readOriginal(call, target, file, undefined, signal, onProgress)
+        : readRemoteFile(downloadCall(call, signal), target, REMOTE_PREVIEW_MAX_BYTES, {
+            onProgress,
+            onRestart,
+            resume: read.resume,
+          }).then(({ parts }) => new Blob(parts as BlobPart[], { type: file.mime }));
+    return work
       .catch((error: unknown) => {
         if (isRemoteConnectionInterruptedError(error)) {
           for (const listener of read.listeners) {
@@ -822,14 +828,10 @@ export function createRemotePreviewApi(
         }
         return translateRangeError(error);
       })
-      .then(({ parts }) => {
+      .then((whole) => {
         // Stopped as the last range came in: no URL nobody holds.
-        if (read.controller.signal.aborted) throw previewCancelled();
-        const totalBytes = parts.reduce((sum, part) => sum + part.byteLength, 0);
-        return {
-          url: URL.createObjectURL(new Blob(parts as BlobPart[], { type: mime })),
-          bytes: totalBytes,
-        };
+        if (signal.aborted) throw previewCancelled();
+        return { url: URL.createObjectURL(whole), bytes: whole.size };
       })
       .finally(() => {
         read.done = true;
@@ -894,11 +896,8 @@ export function createRemotePreviewApi(
       if (streamUrl && (await mediaLaneAnswers(streamUrl))) {
         return { url: streamUrl, kind: meta.kind, mime: meta.mime, mtimeMs: meta.mtimeMs, size: meta.size };
       }
-      if (meta.size > REMOTE_PREVIEW_MAX_BYTES) {
-        throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
-      }
       const key = `${file}\0${meta.mtimeMs}:${meta.size}`;
-      const url = blobCache.getOrCreate(key, meta.size, () => startSharedRead(key, target, meta.mime, download));
+      const url = blobCache.getOrCreate(key, meta.size, () => startSharedRead(key, target, meta, download));
       const read = reads.get(key);
       return {
         url: await (read ? join(key, read, url, download) : url),

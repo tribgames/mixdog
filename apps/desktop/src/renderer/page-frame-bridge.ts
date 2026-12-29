@@ -181,8 +181,9 @@ export const PAGE_FRAME_SOURCE = `
     mediaRequest(data.reference, handle, data.as, data.at).then(function (reply) {
       if (asked[data.id] === handle) delete asked[data.id];
       if (handle.dropped) return;
-      var message = { type: RESPONSE, id: data.id, ok: reply.ok, status: reply.status, mime: reply.mime, body: reply.body };
-      if (data.as === 'media') { message.duration = reply.duration; message.next = reply.next; message.to = reply.to; }
+      var message = {};
+      for (var key in reply) message[key] = reply[key];
+      message.id = data.id;
       source.postMessage(message, '*', reply.body ? [reply.body] : []);
     });
   }
@@ -229,8 +230,10 @@ export const PAGE_FRAME_SOURCE = `
   byAddress(window.HTMLScriptElement, 'src', function (script, url, give) {
     var isModule = String(script.type).trim().toLowerCase() === 'module';
     var read = request(url.pathname, null, null, isModule ? 'module' : undefined).then(function (reply) {
-      if (!reply.ok) return null;
-      var address = URL.createObjectURL(new Blob([reply.body], { type: 'text/javascript' }));
+      return reply.ok ? wholeOf(url.pathname, reply) : null;
+    }).then(function (blob) {
+      if (!blob) return null;
+      var address = URL.createObjectURL(new Blob([blob], { type: 'text/javascript' }));
       function release() { URL.revokeObjectURL(address); }
       script.addEventListener('load', release);
       script.addEventListener('error', release);
@@ -243,6 +246,7 @@ export const PAGE_FRAME_SOURCE = `
     if (!/(?:^|\\s)stylesheet(?:\\s|$)/i.test(link.rel)) { give(raw); return; }
     request(url.pathname, null, null, 'style').then(function (reply) {
       if (!reply.ok) { give(null); return; }
+      wantStyle(new TextDecoder().decode(reply.body));
       var reader = new FileReader();
       reader.onload = function () { give(reader.result); };
       reader.readAsDataURL(new Blob([reply.body], { type: 'text/css' }));

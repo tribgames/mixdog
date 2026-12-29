@@ -106,7 +106,6 @@ const DESKTOP_ONLY_SESSION_CALLS = [
   'previewSession',
   'readSessionAttachment',
   'readSessionRecord',
-  'subscribeRelayPayloadRefused',
 ];
 const SESSION_CALLS_ELSEWHERE = [...SESSION_CALLS_ON_PAGE, ...DESKTOP_ONLY_SESSION_CALLS];
 // What the chat adapter answers beside the session calls: the secret reply, the capability read, the three start calls, and two calls of

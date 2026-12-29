@@ -855,7 +855,7 @@ export class RelaySession {
         if (this.ready) this.park([], true);
         else this.holdOffline();
       } else {
-        this.deps.resyncHint?.(word);
+        this.deps.resyncHint?.();
       }
       return true;
     }

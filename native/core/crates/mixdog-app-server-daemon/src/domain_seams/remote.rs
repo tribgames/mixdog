@@ -209,6 +209,7 @@ impl RemoteEvents for SectionEvents {
 
     fn relay_payload_refused(&self, bytes: Option<u64>, limit: Option<u64>) {
         tracing::warn!(?bytes, ?limit, "the relay refused an oversize frame");
+        // Shown by windows and phones of 1.5.10 or before alone: it goes when none of them connects any more.
         if let Some(app_feed) = self.app_feed.get() {
             app_feed("ui/relayPayloadRefused", serde_json::json!({ "bytes": bytes, "limit": limit }));
         }

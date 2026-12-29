@@ -12,15 +12,13 @@ import {
   MAX_OFFICE_FILE_BYTES,
   MAX_PDF_FILE_BYTES,
   attachmentDataLength,
-  attachmentUnread,
   isFileKind,
   type ComposerAttachment,
 } from './composer-support';
 import { t } from './i18n';
 import { uiNumber } from './ui-format';
 import { createRemoteByteBudget } from './remote-file-range';
-import { isRemoteBrowserRenderer, isRemoteHostRenderer } from './remote-ui-projection';
-import { learnedRelayUplinkBinaryBytes } from './remote-shim-payload-limit';
+import { isRemoteBrowserRenderer } from './remote-ui-projection';
 import { claimedMediaFormat, mediaMimeType, type MediaFormat } from '../shared/media-formats';
 import {
   MAX_PROMPT_FILE_BYTES,
@@ -127,33 +125,6 @@ export class OversizedComposerFileError extends Error {}
 /** A file whose bytes this device could not read. */
 export class UnreadableComposerFileError extends Error {}
 
-// Prompt JSON, the encrypted envelope and the rest of the turn share the frame.
-const REMOTE_FRAME_RESERVE_BYTES = 8 * 1024;
-
-/** Largest raw attachment (bytes) one relay frame can carry as base64, or null
- *  when there is no learned ceiling to enforce. */
-function remoteAttachmentLimitBytes(binaryCeiling: number | null): number | null {
-  if (binaryCeiling === null) return null;
-  return Math.max(0, Math.floor(((binaryCeiling - REMOTE_FRAME_RESERVE_BYTES) * 3) / 4));
-}
-
-/** Empty when `rawBytes` fits the relay's learned uplink ceiling (or this is
- *  not a remote session), else the message shown at attach time. */
-function remoteAttachmentSizeError(
-  name: string,
-  rawBytes: number,
-  binaryCeiling: number | null = isRemoteHostRenderer() ? learnedRelayUplinkBinaryBytes() : null
-): string {
-  const limit = remoteAttachmentLimitBytes(binaryCeiling);
-  if (limit === null || rawBytes <= limit) return '';
-  const mb = (value: number) => `${(value / (1024 * 1024)).toFixed(value >= 1024 * 1024 ? 1 : 2)} MB`;
-  return t("{{name}}: {{size}} is over this remote connection's {{limit}} limit per attachment.", {
-    name,
-    size: mb(rawBytes),
-    limit: mb(limit),
-  });
-}
-
 /** Why `attachment` cannot join `currentAttachments` ('' when it can), and whether the reason is its size: a file that is
  *  only too large can still go by its path. */
 export function attachmentPolicy(
@@ -162,15 +133,6 @@ export function attachmentPolicy(
 ): { error: string; oversized: boolean } {
   const refused = (error: string, oversized: boolean) => ({ error, oversized });
   const dataLength = attachmentDataLength(attachment);
-  const remoteError = remoteAttachmentSizeError(
-    attachment.name,
-    attachment.kind !== 'text'
-      ? Math.ceil((dataLength * 3) / 4)
-      : attachmentUnread(attachment)
-        ? dataLength
-        : new TextEncoder().encode(attachment.data).length
-  );
-  if (remoteError) return refused(remoteError, true);
   if (currentAttachments.length >= MAX_COMPOSER_ATTACHMENTS) {
     return refused(t('Attach up to {{count}} items at a time.', { count: MAX_COMPOSER_ATTACHMENTS }), false);
   }
@@ -382,11 +344,9 @@ export function awaitWhileAttached<T>(
 const originalsHeld = createRemoteByteBudget(MAX_IMAGE_FILE_BYTES);
 
 /** Hands the picked file's own bytes to the engine once, so the PC copy of a
- *  resized attachment is the original. An original past the relay's learned
- *  ceiling is skipped silently (the resized chip stays); an upload failure
- *  returns its message instead of being dropped silently. */
+ *  resized attachment is the original. An upload failure returns its message
+ *  instead of being dropped silently. */
 async function stageOriginalImage(file: File, displayName: string): Promise<PendingOriginalResult> {
-  if (remoteAttachmentSizeError(displayName, file.size)) return {};
   const invoke = window.mixdogDesktop?.invokeCapability;
   if (typeof invoke !== 'function') return {};
   const unreadable = t('{{name}}: could not read image.', { name: displayName });
@@ -564,8 +524,6 @@ async function filePartAttachment(
   type: FilePartType
 ): Promise<ComposerAttachment | null> {
   assertFilePartSize(type, file.size, displayName);
-  const remoteSize = remoteAttachmentSizeError(displayName, file.size);
-  if (remoteSize) throw new RejectedComposerFileError(remoteSize);
   const bytes = await readBytes(file, displayName);
   if (cancelled()) return null;
   assertFilePartContent(type, bytes, displayName);
@@ -772,8 +730,6 @@ async function textAttachment(
 ): Promise<ComposerAttachment | null> {
   const encoding = await textEncoding(file, displayName, mimeKind);
   assertFileSize(file.size, displayName);
-  const remoteSize = remoteAttachmentSizeError(displayName, file.size);
-  if (remoteSize) throw new RejectedComposerFileError(remoteSize);
   const bytes = await readBytes(file, displayName);
   if (cancelled()) return null;
   const token = `[File #${id}: ${displayName}]`;

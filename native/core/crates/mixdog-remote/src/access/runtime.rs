@@ -239,7 +239,7 @@ pub trait RemoteEvents: Send + Sync {
         Box::pin(async {})
     }
     /// The relay refused an oversize frame of this core's leg and named no client (`relay-payload-refused`,
-    /// `remote-relay-inbound.ts`): the windows show a toast with the size and the ceiling, when the relay reported them.
+    /// `remote-relay-inbound.ts`), with the size and the ceiling when the relay reported them.
     fn relay_payload_refused(&self, _bytes: Option<u64>, _limit: Option<u64>) {}
     /// The relay says a phone's socket closed (`client-close`), with the close code and reason it read (`None`/"" from a relay
     /// that names none): the one place the core learns why a phone's link ended.
@@ -513,7 +513,7 @@ fn phone_text(bytes: Vec<u8>) -> Option<String> {
     Some(text)
 }
 
-/// A size the relay reported (`positiveSize`, `remote-payload-limit.ts`): a positive number, a numeric string read as one.
+/// A size the relay reported: a positive number, a numeric string read as one.
 fn positive_size(value: Option<&Value>) -> Option<u64> {
     let number = match value? {
         Value::Number(number) => number.as_f64()?,
@@ -523,8 +523,8 @@ fn positive_size(value: Option<&Value>) -> Option<u64> {
     (number.is_finite() && number > 0.0).then(|| number.floor() as u64)
 }
 
-/// The authenticated event a phone is told of a refusal of its reply with (`relayPayloadRejectedFrame`): no call is named, since
-/// the relay's notice says whose frame it was only by the client.
+/// The authenticated event a phone is told of a refusal of its reply with: no call is named, since the relay's notice says whose
+/// frame it was only by the client. Phones after 1.5.10 pass over it: it goes when none of 1.5.10 or before connects any more.
 fn relay_payload_rejected_frame(bytes: Option<u64>, limit: Option<u64>) -> Value {
     json!({ "event": "relayPayloadRejected", "payload": { "bytes": bytes, "limit": limit } })
 }

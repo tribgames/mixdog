@@ -1124,6 +1124,7 @@ test('Gallery tile, context menu, and detail view render consistent reference/vi
           filmThumb: () => '',
           localTransport: true,
           mediaForeground: true,
+          mediaKept: true,
           modelLabel: 'Speech',
           previewUrl: '',
           promptOpen: false,

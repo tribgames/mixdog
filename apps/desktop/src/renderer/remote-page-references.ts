@@ -119,6 +119,9 @@ export function loadsLate(element: Element): boolean {
 /** `late`: a picture or sound that is only described before the page is shown. */
 export type PageReference = { path: string; late: boolean };
 
+/** Pictures by name alone: what a stylesheet or a poster names that may load after the page is shown. */
+const PICTURE_FILE = /\.(?:png|jpe?g|webp|gif|avif|bmp|svg)(?:[?#]|$)/i;
+
 const cssReferences = (text: string): string[] =>
   [...text.matchAll(CSS_IMPORT), ...withoutRanges(text, olderFontSources(text)).matchAll(CSS_URL)].map(
     (match) => cssAddress(match, 1, 4) ?? ''
@@ -131,13 +134,16 @@ const scriptReferences = (text: string): string[] =>
         .filter((specifier) => RELATIVE_SPECIFIER.test(specifier))
     : [];
 
-const named = (from: string, references: string[], late = false): PageReference[] =>
+const named = (from: string, references: string[], late: boolean | 'pictures' = false): PageReference[] =>
   references
-    .map((reference) => ({ path: resolvePageReference(from, reference), late }))
+    .map((reference) => ({
+      path: resolvePageReference(from, reference),
+      late: late === 'pictures' ? PICTURE_FILE.test(reference) : late,
+    }))
     .filter((reference) => reference.path);
 
-/** The project files `doc`, the page at `page`, names, in the order the page builder asks for them. `lateMedia`: its
- *  pictures and sounds load after it is shown. */
+/** The project files `doc`, the page at `page` or a frame in it, names, in the order the page builder asks for them.
+ *  `lateMedia`: its pictures and sounds load after it is shown. */
 export function documentReferences(doc: Document, page: string, lateMedia: boolean): PageReference[] {
   const values = (selector: string, name: string): string[] =>
     Array.from(doc.querySelectorAll(selector), (element) => element.getAttribute(name) || '');
@@ -146,19 +152,24 @@ export function documentReferences(doc: Document, page: string, lateMedia: boole
   const media = Array.from(doc.querySelectorAll(MEDIA_SOURCES));
   const late = lateMedia ? media.filter(loadsLate) : [];
   const sources = (elements: Element[]): string[] => elements.map((element) => element.getAttribute('src') || '');
+  const latePictures = lateMedia && 'pictures';
   return [
     ...named(page, values('link[rel~="stylesheet" i][href]', 'href')),
-    ...named(page, texts('style').flatMap(cssReferences)),
+    ...named(page, texts('style').flatMap(cssReferences), latePictures),
     ...named(page, values('script[src]', 'src')),
     ...named(page, texts('script[type="module" i]:not([src])').flatMap(scriptReferences)),
     ...named(
       page,
       values('iframe[src]', 'src').filter((src) => /\.html?(?:[?#]|$)/i.test(src))
     ),
-    ...named(page, values('[style]', 'style').flatMap(cssReferences)),
+    ...named(page, values('[style]', 'style').flatMap(cssReferences), latePictures),
     ...named(page, sources(media.filter((element) => !late.includes(element)))),
-    ...named(page, [...values('svg image[href]', 'href'), ...values('svg image:not([href])', 'xlink:href')]),
-    ...named(page, values('video[poster]', 'poster')),
+    ...named(
+      page,
+      [...values('svg image[href]', 'href'), ...values('svg image:not([href])', 'xlink:href')],
+      latePictures
+    ),
+    ...named(page, values('video[poster]', 'poster'), latePictures),
     ...named(
       page,
       values('img[srcset], source[srcset]', 'srcset').flatMap((srcset) => parseSrcset(srcset).map(({ url }) => url))
@@ -167,10 +178,11 @@ export function documentReferences(doc: Document, page: string, lateMedia: boole
   ];
 }
 
-/** The project files the text of `path`, a file of the page of type `mime`, names. */
-export function fileReferences(text: string, path: string, mime: string): PageReference[] {
-  if (/css/i.test(mime)) return named(path, cssReferences(text));
+/** The project files the text of `path`, a file of the page of type `mime`, names. `lateMedia` as of `documentReferences`. */
+export function fileReferences(text: string, path: string, mime: string, lateMedia: boolean): PageReference[] {
+  if (/css/i.test(mime)) return named(path, cssReferences(text), lateMedia && 'pictures');
   if (/javascript/i.test(mime)) return named(path, scriptReferences(text));
-  if (/html/i.test(mime)) return documentReferences(new DOMParser().parseFromString(text, 'text/html'), path, false);
+  if (/html/i.test(mime))
+    return documentReferences(new DOMParser().parseFromString(text, 'text/html'), path, lateMedia);
   return [];
 }

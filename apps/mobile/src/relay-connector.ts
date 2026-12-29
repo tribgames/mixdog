@@ -86,7 +86,7 @@ export interface RelayConnectorDeps {
   /** The relay parked this socket because the PC currently has no live leg. */
   desktopOffline?(): void;
   /** The relay's cleartext resync hint (any resync but desktop-gone). */
-  resyncHint?(word: Readonly<Record<string, unknown>>): void;
+  resyncHint?(): void;
   /** Monotonic millisecond clock; defaults to `performance.now()`. */
   now?(): number;
   /** Present only where `RTCPeerConnection` exists: its absence is the transport opt-out. */

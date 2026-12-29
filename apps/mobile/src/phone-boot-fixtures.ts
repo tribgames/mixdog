@@ -110,7 +110,6 @@ function makeCtx(identity: Identity): RemoteShimContext {
     peerBrowserFit: null,
     restoredVisibleSessionIds: [],
     lastScreenSessionIds: [],
-    limits: { resetLearnedCaps() {}, learnRoutingCaps() {} },
     waitForCredential: async () => undefined,
     ensureClientRegistration: async () => undefined,
     wsUrl: () => 'wss://relay.invalid/d/dev',

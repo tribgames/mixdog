@@ -1,6 +1,6 @@
 import { effectiveCore } from './phone-world.mjs';
 
-/** The text ceiling the world's relay publishes at the handshake (uplinkTextCeilingBytes): a payload of one byte per char past it is refused by the page before it leaves. */
+/** A call past so many characters is refused. */
 export const PAYLOAD_CEILING_CHARS = 4_000_000;
 const OUTAGE = new Set(['connecting', 'reconnecting']);
 const deepMatch = (actual, want) =>

@@ -31,7 +31,6 @@ import {
   NATIVE_NETWORK_CHANGE_EVENT,
   nativeAppInfo,
 } from '../../desktop/src/shared/native-app.ts';
-import { readRelayPayloadRejection } from '../../desktop/src/shared/remote-payload-limit.ts';
 import {
   REMOTE_SECURE_CHANNEL_READY_EVENT,
   type RemoteShimContext,
@@ -192,7 +191,6 @@ function applyReadyHello(
       );
     }
   }
-  ctx.limits.learnRoutingCaps(hello);
   setRemoteHostOpenAccess(hello.remoteOpenAccess === 1);
   if (typeof hello.hostName === 'string') {
     setRemoteHostName(hello.hostName);
@@ -532,7 +530,6 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         clearMedia();
         resyncOnWake = true;
         resyncAfterProbe = false;
-        ctx.limits.resetLearnedCaps();
         if (info.remote && !phone?.link.suspended) reportRemoteConnectionIssue('websocket-closed', undefined, code);
         note((t) =>
           t.closed(closeLabel(code, reason, info), redialInFront() && !terminalOfClose(code, reason, ctx.deviceKeys))
@@ -566,12 +563,8 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         listIfOffline = false;
         ctx.pcList?.open();
       },
-      resyncHint: (word) => {
-        if (generation !== pairingGeneration) return;
-        // A `frame-too-large` notice carries the ceiling the relay enforces: learned, and told to the user.
-        const rejected = readRelayPayloadRejection(word, false);
-        if (rejected) ctx.limits.applyRelayPayloadRejection(rejected);
-        wakeView(true);
+      resyncHint: () => {
+        if (generation === pairingGeneration) wakeView(true);
       },
       // A leg can be replaced in front, even midway through releasing the previous leg's threads.
       kept: () => {

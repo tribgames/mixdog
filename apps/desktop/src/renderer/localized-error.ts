@@ -54,7 +54,6 @@ import {
 } from '../shared/memory-error-codes';
 import { REMOTE_DESKTOP_ONLY } from '../shared/remote-error-codes';
 import { CORE_TAKES_NO_REFERENCE_CODE } from '../shared/core-lanes/blob-ref-fields';
-import { RELAY_PAYLOAD_TOO_LARGE_CODE } from '../shared/remote-payload-limit';
 import { ROOM_MEMBER_SWITCHED_OFF } from '../shared/room-error-codes';
 import {
   SCHEDULE_CRON_INVALID,
@@ -224,9 +223,6 @@ export function mediaRefusalText(code: unknown, words: string): string {
 
 /** Localized sentence for any structured coded error (MCP, schedule, room, file, remote, memory, voice, media catalog). */
 export function localizeCodedError(error: unknown): string {
-  if (error && typeof error === 'object' && (error as { code?: unknown }).code === RELAY_PAYLOAD_TOO_LARGE_CODE) {
-    return t('This message or file is too large to send over the relay.');
-  }
   if ((error as { code?: unknown } | null | undefined)?.code === CORE_TAKES_NO_REFERENCE_CODE) {
     return t(
       "The connected Mixdog is an older version that can't take a file this large. Update it, or use a smaller file."

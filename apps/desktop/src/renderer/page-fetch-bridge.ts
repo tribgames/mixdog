@@ -1,8 +1,9 @@
 import { withHeadScript, withSandboxStorageShim } from '../shared/sandbox-storage-shim';
-import type { PageMediaPlace, VisualizePaneSource, VisualizeResourceFailure } from '../shared/visualize';
+import type { PageFileBytes, PageMediaPlace, VisualizePaneSource, VisualizeResourceFailure } from '../shared/visualize';
 import { t } from './i18n';
 import { PAGE_FETCH_CANCEL, PAGE_FRAME_SOURCE } from './page-frame-bridge';
 import { PAGE_MEDIA_SOURCE } from './page-media-player';
+import { PAGE_VIDEO_POSTER_SOURCE } from './webview-video-poster';
 import { onceConnected } from './remote-connection-state';
 import { RemoteFileChangedError, RemoteFileTooLargeError } from './remote-file-range';
 
@@ -62,11 +63,21 @@ export const LATE_MEDIA_ATTRIBUTE = 'data-mixdog-late';
 export const BROKEN_MEDIA = 'data:,';
 /** The page has painted with every such picture in it (or refused). */
 export const PAGE_MEDIA_SHOWN = 'mixdog-page-media-shown';
+/** Such a picture that is not asked for before it is near the screen. */
+export const LATE_WAIT_ATTRIBUTE = 'data-mixdog-wait';
+/** Attributes of an element other than its src, as JSON: their value once the late references in it are addresses. */
+export const LATE_ATTRIBUTES_ATTRIBUTE = 'data-mixdog-late-for';
+/** What a stylesheet names such a picture by, before its number. */
+const LATE_VARIABLE = '--mixdog-late-';
 
 export const latePicture = (reference: string, width: number, height: number): string =>
   `${LATE_PICTURE}${reference.slice(LATE_SCHEME.length)},${encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`
   )}`;
+
+/** Such a picture in a stylesheet: nothing is drawn meanwhile. */
+export const lateStyle = (reference: string): string =>
+  `var(${LATE_VARIABLE}${reference.slice(LATE_SCHEME.length)}, url("${BROKEN_MEDIA}"))`;
 
 /** The in-page half (plain ES5, no `</script`). `page` is the page's path
  *  relative to its root: relative URLs resolve against it. `address`: what a frame of another page names it by, whose
@@ -200,6 +211,44 @@ export function pageFetchBridgeScript(page: string, address = ''): string {
     releaseSlot();
     done(data);
   });
+  // Reads a file on whose first piece \`reply\` brought: each call the next piece, or null after the last.
+  function piecesOf(ref, reply, signal, handle) {
+    var next = reply.file === undefined ? null : reply.next;
+    return function () {
+      if (next === null) return Promise.resolve(null);
+      return request(ref, signal, handle, 'piece', { file: reply.file, cursor: next }).then(function (piece) {
+        if (!piece.ok) throw new TypeError('Failed to fetch');
+        next = piece.next;
+        return piece.body;
+      });
+    };
+  }
+  function streamOf(ref, reply, signal) {
+    var nextPiece = piecesOf(ref, reply, signal);
+    return new ReadableStream({
+      start: function (stream) { stream.enqueue(new Uint8Array(reply.body)); },
+      pull: function (stream) {
+        return nextPiece().then(function (body) {
+          if (body) stream.enqueue(new Uint8Array(body));
+          else stream.close();
+        });
+      }
+    });
+  }
+  // All of it, which the browser may put down as it comes; null when the rest cannot be read.
+  function wholeOf(ref, reply, signal, handle) {
+    var type = { type: reply.mime || '' };
+    var pieces = [new Blob([reply.body], type)];
+    var nextPiece = piecesOf(ref, reply, signal, handle);
+    function more() {
+      return nextPiece().then(function (body) {
+        if (!body) return pieces.length > 1 ? new Blob(pieces, type) : pieces[0];
+        pieces.push(new Blob([body]));
+        return more();
+      });
+    }
+    return more().catch(function () { return null; });
+  }
   function readable(method) { method = String(method || 'GET').toUpperCase(); return method === 'GET' || method === 'HEAD'; }
   var realFetch = window.fetch;
   if (realFetch) {
@@ -212,7 +261,10 @@ export function pageFetchBridgeScript(page: string, address = ''): string {
       var signal = (init && init.signal) || (input && typeof input === 'object' && input.signal) || null;
       return request(ref, signal).then(function (reply) {
         if (!reply.ok) return new Response(null, { status: reply.status || 404, statusText: 'Not Found' });
-        return new Response(String(method).toUpperCase() === 'HEAD' ? null : reply.body, { status: 200, headers: { 'Content-Type': reply.mime || 'application/octet-stream' } });
+        var headers = { 'Content-Type': reply.mime || 'application/octet-stream' };
+        if (reply.file !== undefined) headers['Content-Length'] = String(reply.size);
+        var body = reply.file === undefined ? reply.body : streamOf(ref, reply, signal);
+        return new Response(String(method).toUpperCase() === 'HEAD' ? null : body, { status: 200, headers: headers });
       });
     };
   }
@@ -273,16 +325,23 @@ export function pageFetchBridgeScript(page: string, address = ''): string {
       fire(xhr, 'loadstart');
       var answer = readable(job.method) ? request(job.ref, null, job.handle) : Promise.resolve({ ok: false, status: 405 });
       answer.then(function (reply) {
+        if (!reply.ok || reply.file === undefined) return reply;
+        return wholeOf(job.ref, reply, null, job.handle).then(function (blob) {
+          if (!blob) return { ok: false, status: 404 };
+          if (xhr.responseType === 'blob') return { ok: true, mime: reply.mime, blob: blob };
+          return blob.arrayBuffer().then(function (body) { return { ok: true, mime: reply.mime, body: body }; });
+        });
+      }).then(function (reply) {
         if (generation(xhr) !== current) return;
         job.done = true;
         var ok = !!reply.ok;
         var body = ok && reply.body ? reply.body : new ArrayBuffer(0);
         var mime = ok ? reply.mime || '' : '';
         var type = xhr.responseType;
-        var text = new TextDecoder().decode(body);
+        var text = type === 'arraybuffer' || type === 'blob' ? '' : new TextDecoder().decode(body);
         var response = text;
         if (type === 'arraybuffer') response = body;
-        else if (type === 'blob') response = new Blob([body], { type: mime });
+        else if (type === 'blob') response = reply.blob || new Blob([body], { type: mime });
         else if (type === 'json') { try { response = JSON.parse(text); } catch (error) { response = null; } }
         else if (type === 'document') response = null;
         define(xhr, {
@@ -328,6 +387,8 @@ export function pageFetchBridgeScript(page: string, address = ''): string {
   // Past the limit an address goes unless an element is about to be given it
   // (claims) or a connected element shows it.
   var OBJECT_URL_LIMIT = ${PAGE_OBJECT_URL_LIMIT};
+  var OBJECT_BYTES_LIMIT = ${64 * 1024 * 1024};
+  var objectBytes = 0;
   var SHOWN_BLOBS = 'img[src^="blob:"],audio[src^="blob:"],video[src^="blob:"],source[src^="blob:"]';
   var objectUrls = Object.create(null);
   var settledUrls = [];
@@ -336,19 +397,24 @@ export function pageFetchBridgeScript(page: string, address = ''): string {
     if (index !== -1) settledUrls.splice(index, 1);
     settledUrls.push(ref);
   }
+  // A sound may play without standing in the page.
+  function isPlayed(held) { return !!held.player && !held.player.paused && held.player.currentSrc === held.url; }
   function trimObjectUrls() {
-    if (settledUrls.length <= OBJECT_URL_LIMIT) return;
+    var isFull = function () { return settledUrls.length > OBJECT_URL_LIMIT || objectBytes > OBJECT_BYTES_LIMIT; };
+    if (!isFull()) return;
     var shown = Object.create(null);
     Array.prototype.forEach.call(document.querySelectorAll(SHOWN_BLOBS), function (element) {
       shown[element.getAttribute('src')] = true;
     });
     var index = 0;
-    while (settledUrls.length > OBJECT_URL_LIMIT && index < settledUrls.length) {
+    // The last one is just being given to who asked for it.
+    while (isFull() && index < settledUrls.length - 1) {
       var key = settledUrls[index];
       var held = objectUrls[key];
-      if (held.claims > 0 || (held.url && shown[held.url])) { index += 1; continue; }
+      if (held.claims > 0 || (held.url && (shown[held.url] || isPlayed(held)))) { index += 1; continue; }
       settledUrls.splice(index, 1);
       delete objectUrls[key];
+      objectBytes -= held.size;
       if (held.url) URL.revokeObjectURL(held.url);
     }
   }
@@ -358,12 +424,17 @@ export function pageFetchBridgeScript(page: string, address = ''): string {
       if (entry.settled) touchObjectUrl(ref);
       return entry;
     }
-    entry = { settled: false, url: null, claims: 0, result: null };
+    entry = { settled: false, url: null, claims: 0, size: 0, player: null, result: null };
     objectUrls[ref] = entry;
     entry.result = mediaRequest(ref).then(function (reply) {
+      return reply.ok ? wholeOf(ref, reply) : null;
+    }).then(function (blob) {
       entry.settled = true;
       if (objectUrls[ref] !== entry) return { url: null };
-      if (reply.ok) entry.url = URL.createObjectURL(new Blob([reply.body], { type: reply.mime || '' }));
+      if (blob) {
+        entry.url = URL.createObjectURL(blob);
+        objectBytes += entry.size = blob.size;
+      }
       touchObjectUrl(ref);
       trimObjectUrls();
       return { url: entry.url };
@@ -415,7 +486,12 @@ ${PAGE_MEDIA_SOURCE}
     Object.defineProperty(ImagePrototype, 'complete', {
       configurable: true,
       enumerable: complete.enumerable,
-      get: function () { return !isLate(this) && complete.get.call(this); }
+      get: function () {
+        if (!isLate(this)) return complete.get.call(this);
+        // Asked by a script that waits for it.
+        begin(this);
+        return false;
+      }
     });
   }
   var decode = ImagePrototype && ImagePrototype.decode;
@@ -423,9 +499,61 @@ ${PAGE_MEDIA_SOURCE}
     ImagePrototype.decode = function () {
       var element = this;
       if (!isLate(element)) return decode.call(element);
+      begin(element);
       // One turn later: the same answer gives the element its address.
       return objectUrl(lateReference(element.getAttribute('src'))).result.then(function () {}).then(function () { return decode.call(element); });
     };
+  }
+  // The pictures past those read at once: each is read once it comes near the screen, or a script asks for it, and stays.
+  var WAIT = '${LATE_WAIT_ATTRIBUTE}';
+  var near = null;
+  function waitFor(element) {
+    // One with no place on the page never comes near: a script shows it elsewhere.
+    if (element.onload || !element.getClientRects().length) { begin(element); return; }
+    near = near || new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) { if (entry.isIntersecting) begin(entry.target); });
+    }, { root: document, rootMargin: '100%' });
+    near.observe(element);
+  }
+  function begin(element) {
+    if (!element.hasAttribute || !element.hasAttribute(WAIT)) return;
+    if (near) near.unobserve(element);
+    element.src = element.getAttribute('src');
+  }
+  var onload = window.HTMLElement && Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'onload');
+  if (ImagePrototype && onload && onload.set) {
+    Object.defineProperty(ImagePrototype, 'onload', {
+      configurable: true,
+      enumerable: onload.enumerable,
+      get: onload.get,
+      set: function (value) { onload.set.call(this, value); begin(this); }
+    });
+    var listen = ImagePrototype.addEventListener;
+    ImagePrototype.addEventListener = function (type) {
+      listen.apply(this, arguments);
+      if (type === 'load') begin(this);
+    };
+  }
+  var ContextPrototype = window.CanvasRenderingContext2D && window.CanvasRenderingContext2D.prototype;
+  var drawImage = ContextPrototype && ContextPrototype.drawImage;
+  if (drawImage) {
+    ContextPrototype.drawImage = function (picture) {
+      begin(picture);
+      return drawImage.apply(this, arguments);
+    };
+  }
+  // Once \`element\` has loaded the address it was just given, has failed to, or is given another.
+  function whenLoaded(element, done) {
+    var watch = new MutationObserver(ended);
+    function ended() {
+      watch.disconnect();
+      element.removeEventListener('load', ended);
+      element.removeEventListener('error', ended);
+      done();
+    }
+    element.addEventListener('load', ended);
+    element.addEventListener('error', ended);
+    watch.observe(element, { attributes: true, attributeFilter: ['src'] });
   }
   [window.HTMLImageElement, window.HTMLMediaElement, window.HTMLSourceElement].forEach(function (Element) {
     var property = Element && Object.getOwnPropertyDescriptor(Element.prototype, 'src');
@@ -440,53 +568,125 @@ ${PAGE_MEDIA_SOURCE}
         var element = this;
         var late = lateReference(String(value));
         element.__mixdogSrc = value;
+        element.removeAttribute(WAIT);
         if (late !== null) {
           latePending += 1;
           // The blank of a picture still loading, given to another element: it shows the blank too meanwhile.
           if (element.getAttribute('src') !== value) property.set.call(element, value);
         }
-        var entry = window.MediaSource && playerOf(element) ? playerUrl(ref, element) : objectUrl(ref);
+        var entry = MediaStreamSource && playerOf(element) ? playerUrl(ref, element) : objectUrl(ref);
         entry.claims += 1;
         entry.result.then(function (result) {
           entry.claims -= 1;
           var current = element.__mixdogSrc === value;
+          if (current) {
+            element.__mixdogSrc = undefined;
+            property.set.call(element, result.url || BROKEN);
+            var held = objectUrls[ref];
+            if (held && held.url === result.url) held.player = playerOf(element);
+          }
           if (late !== null) {
-            var settled = false;
             var settle = function () {
-              if (settled) return;
-              settled = true;
               latePending -= 1;
               lateSettled();
             };
             // A lazy picture loads when it is scrolled to, and holds no page's load.
-            if (current && element.loading !== 'lazy') {
-              element.addEventListener('load', settle);
-              element.addEventListener('error', settle);
-            } else settle();
+            if (current && element.localName === 'img' && element.loading !== 'lazy') whenLoaded(element, settle);
+            else settle();
           }
-          if (!current) return;
-          element.__mixdogSrc = undefined;
-          property.set.call(element, result.url || BROKEN);
           // A source already in a player is not read again on its own.
           var player = element.parentNode;
-          if (result.url && window.HTMLSourceElement && element instanceof window.HTMLSourceElement && player && player.load) player.load();
+          if (current && result.url && window.HTMLSourceElement && element instanceof window.HTMLSourceElement && player && player.load) player.load();
         });
       }
     });
   });
   // Markup a script writes (innerHTML, setAttribute) sets the address without
   // the setter above: such an element is given its address again through it.
-  var MEDIA = 'img[src],audio[src],video[src],source[src],[${LATE_MEDIA_ATTRIBUTE}]';
+  var MEDIA = 'img[src],audio[src],video[src],source[src],[${LATE_MEDIA_ATTRIBUTE}],[${LATE_ATTRIBUTES_ATTRIBUTE}]';
   function adopt(element) {
+    if (element.hasAttribute('${LATE_ATTRIBUTES_ATTRIBUTE}')) adoptAttributes(element);
+    if (element.hasAttribute(WAIT)) { waitFor(element); return; }
     var late = element.getAttribute('${LATE_MEDIA_ATTRIBUTE}');
     if (late) {
       element.removeAttribute('${LATE_MEDIA_ATTRIBUTE}');
       element.src = late;
       return;
     }
-    var raw = element.getAttribute('src');
+    var raw = element.localName === 'image' ? null : element.getAttribute('src');
     if (!raw || element.__mixdogSrc === raw || reference(raw) === null) return;
     element.src = raw;
+  }
+  // Other attributes that name pictures: each is given once they are all here.
+  function adoptAttributes(element) {
+    var left = JSON.parse(element.getAttribute('${LATE_ATTRIBUTES_ATTRIBUTE}'));
+    element.removeAttribute('${LATE_ATTRIBUTES_ATTRIBUTE}');
+    Object.keys(left).forEach(function (name) {
+      var urls = Object.create(null);
+      latePending += 1;
+      Promise.all((left[name].match(/mixdog-late:\\d+/g) || []).map(function (ref) {
+        return keptUrl(ref).then(function (url) { urls[ref] = url; });
+      })).then(function () {
+        var value = left[name].replace(/mixdog-late:\\d+/g, function (ref) { return urls[ref] || BROKEN; });
+        if (name === 'xlink:href') element.setAttributeNS('http://www.w3.org/1999/xlink', name, value);
+        else element.setAttribute(name, value);
+        // The element takes what the browser has loaded in the turn after this one.
+        setTimeout(function () {
+          latePending -= 1;
+          lateSettled();
+        });
+      });
+    });
+  }
+  // The address of a picture something other than a src shows, once the browser has loaded it: kept as long as the page.
+  function keptUrl(ref) {
+    var entry = objectUrl(ref);
+    entry.claims += 1;
+    return entry.result.then(function (result) {
+      if (!result.url) return null;
+      return new Promise(function (resolve) {
+        var picture = new Image();
+        picture.onload = picture.onerror = function () { resolve(result.url); };
+        picture.src = result.url;
+      });
+    });
+  }
+  // Pictures of stylesheets: each is a variable there, given to the whole page once its picture is here.
+  var LATE_VARIABLE = ${JSON.stringify(LATE_VARIABLE)};
+  var styled = Object.create(null);
+  var styleSheet = null;
+  var styleRules = '';
+  var newRules = 0;
+  function wantStyle(css) {
+    if (css.indexOf(LATE_VARIABLE) < 0) return;
+    css.split(LATE_VARIABLE).slice(1).forEach(function (piece) {
+      var id = parseInt(piece, 10);
+      if (styled[id]) return;
+      styled[id] = true;
+      latePending += 1;
+      keptUrl(LATE_SCHEME + id).then(function (url) {
+        styleRules += LATE_VARIABLE + id + ':url("' + (url || BROKEN) + '");';
+        newRules += 1;
+        // Each change of it is a new style of every element.
+        if (newRules === 1) setTimeout(giveStyles, 30);
+      });
+    });
+  }
+  function giveStyles() {
+    if (!styleSheet) styleSheet = document.createElement('style');
+    if (!styleSheet.isConnected) (document.head || document.documentElement).appendChild(styleSheet);
+    styleSheet.textContent = ':root{' + styleRules + '}';
+    latePending -= newRules;
+    newRules = 0;
+    lateSettled();
+  }
+  function wantStyles(root) {
+    if (root.localName === 'style') wantStyle(root.textContent);
+    if (root.style && root.hasAttribute('style')) wantStyle(root.getAttribute('style'));
+    Array.prototype.forEach.call(root.querySelectorAll('style'), function (style) { wantStyle(style.textContent); });
+    Array.prototype.forEach.call(root.querySelectorAll('[style*="' + LATE_VARIABLE + '"]'), function (element) {
+      wantStyle(element.getAttribute('style'));
+    });
   }
   if (window.MutationObserver) {
     new MutationObserver(function (records) {
@@ -495,17 +695,25 @@ ${PAGE_MEDIA_SOURCE}
           if (record.target.matches(MEDIA)) adopt(record.target);
           return;
         }
+        if (record.target.localName === 'style' && record.target !== styleSheet) wantStyle(record.target.textContent);
         Array.prototype.forEach.call(record.addedNodes, function (node) {
-          if (node.nodeType !== 1) return;
+          if (node.nodeType !== 1 || node === styleSheet) return;
           if (node.matches(MEDIA)) adopt(node);
           Array.prototype.forEach.call(node.querySelectorAll(MEDIA), adopt);
+          wantStyles(node);
         });
       });
     }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] });
   }
   document.addEventListener('DOMContentLoaded', function () {
-    // A page written whole is parsed before the observer hears of any of it.
-    Array.prototype.forEach.call(document.querySelectorAll(MEDIA), adopt);
+    // A page written whole is parsed before the observer hears of any of it. What is on the screen is asked for first.
+    var media = Array.prototype.slice.call(document.querySelectorAll(MEDIA));
+    media.filter(function (element) {
+      var box = element.getBoundingClientRect();
+      return box.width > 0 && box.bottom > 0 && box.top < window.innerHeight;
+    }).forEach(adopt);
+    wantStyles(document);
+    media.forEach(adopt);
     parsed = true;
     lateSettled();
   });
@@ -520,7 +728,7 @@ ${PAGE_MEDIA_SOURCE}
     BridgedAudio.prototype = NativeAudio.prototype;
     window.Audio = BridgedAudio;
   }
-${PAGE_FRAME_SOURCE}})();`;
+${PAGE_FRAME_SOURCE}${PAGE_VIDEO_POSTER_SOURCE}})();`;
 }
 
 /** `html` with the bridge first in its head. */
@@ -534,7 +742,7 @@ export function withFramedPageBridge(html: string, page: string, address: string
   return withSandboxStorageShim(withHeadScript(html, pageFetchBridgeScript(page, address)));
 }
 
-type PageFetcher = (reference: string) => Promise<{ bytes: Uint8Array; mime: string }>;
+type PageFetcher = (reference: string) => Promise<PageFileBytes>;
 
 /** What the page's scripts add to it by address: how it is built, and who hears of a frame that is not whole. */
 interface PageBuilds {
@@ -556,6 +764,14 @@ function mediaPlace(value: unknown): PageMediaPlace | null {
   const { cursor, time } = (value ?? {}) as { cursor?: unknown; time?: unknown };
   if (typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor >= 0) return { cursor };
   return typeof time === 'number' && time >= 0 ? { time } : null;
+}
+
+/** Which piece of which opened file a page asks for. */
+function piecePlace(value: unknown): { file: number; cursor: number } | null {
+  const { file, cursor } = (value ?? {}) as { file?: unknown; cursor?: unknown };
+  return typeof file === 'number' && typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor >= 0
+    ? { file, cursor }
+    : null;
 }
 
 /** The buffer that is `bytes` and no more, to be transferred. */
@@ -618,6 +834,14 @@ export function servePageFetches(
   const waiting: Array<() => void> = [];
   /** What is asked for, by the page's number for it: a document that replaced another counts from the start again. */
   const asked = new Map<AbortController, number>();
+  /** The files the page was handed the first piece of, by the number it asks for the others with. */
+  const files = new Map<number, NonNullable<PageFileBytes['rest']>>();
+  let opens = 0;
+  const opened = (rest: NonNullable<PageFileBytes['rest']>, next: number) => {
+    opens += 1;
+    files.set(opens, rest);
+    return { file: opens, size: rest.size, next };
+  };
   const onMessage = (event: MessageEvent): void => {
     const target = frame.contentWindow;
     if (!target || event.source !== target) return;
@@ -648,13 +872,23 @@ export function servePageFetches(
       asked.delete(stop);
       if (!stopped) waiting.shift()?.();
     };
-    if (data.as === 'media') {
-      const at = mediaPlace(data.at);
+    if (data.as === 'media' || data.as === 'piece') {
+      const media = data.as === 'media' ? mediaPlace(data.at) : null;
+      const piece = data.as === 'piece' ? piecePlace(data.at) : null;
       const answer = async (): Promise<[Record<string, unknown>, Uint8Array]> => {
+        if (data.as === 'piece') {
+          const rest = piece && files.get(piece.file);
+          if (!rest || piece.cursor >= rest.size) throw new Error('No such piece.');
+          const bytes = await rest.read(piece.cursor, stop.signal);
+          const next = piece.cursor + bytes.length;
+          if (next >= rest.size) files.delete(piece.file);
+          return [{ next: next < rest.size ? next : null }, bytes];
+        }
         const stream = await builds?.stream?.(reference);
         if (!stream) throw new Error('This file is read whole.');
-        if (!at) return [{ mime: stream.mime, duration: stream.duration }, stream.init ?? new Uint8Array()];
-        const { bytes, ...place } = await stream.segment(at, stop.signal);
+        if (!media)
+          return [{ mime: stream.mime, duration: stream.duration }, (stream.init ?? new Uint8Array()).slice()];
+        const { bytes, ...place } = await stream.segment(media, stop.signal);
         return [place, bytes];
       };
       inTurn(() => {
@@ -662,11 +896,12 @@ export function servePageFetches(
         void onceConnected(answer, stop.signal)
           .then(
             ([message, bytes]) => {
-              const body = wholeBuffer(at ? bytes : bytes.slice());
+              const body = wholeBuffer(bytes);
               reply({ ok: true, status: 200, ...message, body }, [body]);
             },
             (error) => {
-              if (at && !stop.signal.aborted)
+              if (piece) files.delete(piece.file);
+              if ((media || piece) && !stop.signal.aborted)
                 report(normalizeResourceReference(reference), resourceFailureReason(error));
               reply({ ok: false, status: 404 });
             }
@@ -677,7 +912,7 @@ export function servePageFetches(
     }
     const as = data.as === 'frame' || data.as === 'style' || data.as === 'module' ? data.as : null;
     const reportAs = as === 'frame' ? reportFrame : report;
-    const read = async (): Promise<{ bytes: Uint8Array; mime: string }> => {
+    const read = async (): Promise<PageFileBytes> => {
       if (!as) return fetcher(reference);
       if (!builds?.build) throw new Error(t('The page may only read its own project files.'));
       const { failures, ...built } = await builds.build(reference, as, stop.signal);
@@ -691,9 +926,9 @@ export function servePageFetches(
         done();
       };
       (isLateReference(reference) ? onceConnected(read, stop.signal) : read()).then(
-        ({ bytes, mime }) => {
+        ({ bytes, mime, rest }) => {
           const body = wholeBuffer(bytes);
-          finish({ ok: true, status: 200, mime, body }, [body]);
+          finish({ ok: true, status: 200, mime, body, ...(rest ? opened(rest, body.byteLength) : {}) }, [body]);
         },
         (error) => {
           if (stop.signal.aborted) {

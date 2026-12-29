@@ -17,8 +17,8 @@ const sid = (letter) => letter.repeat(43);
 const newKey = () => crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 
 /** A PC with one file. `sent`: the segments that crossed; `cutAfter`: the first window breaks off after so many. `room`: what the
- *  phone keeps at most. The worker's long waits pass fifty times as fast. */
-async function openLane({ size, cutAfter = Number.POSITIVE_INFINITY, room }) {
+ *  phone keeps at most; `storage`: what each block waits for before it is stored. The worker's long waits pass fifty times as fast. */
+async function openLane({ size, cutAfter = Number.POSITIVE_INFINITY, room, storage }) {
   const bytes = new Uint8Array(randomBytes(size));
   const key = await newKey();
   const asset = { assetId: ASSET, variant: 'original' };
@@ -65,7 +65,17 @@ async function openLane({ size, cutAfter = Number.POSITIVE_INFINITY, room }) {
     return new Response(body, { status: 200 });
   };
   const indexedDB = fakeIndexedDB();
-  const self = { crypto, indexedDB, IDBKeyRange: fakeKeyRange, clients: { matchAll: async () => [] } };
+  const sealing = {
+    getRandomValues: (array) => crypto.getRandomValues(array),
+    subtle: {
+      decrypt: (...asked) => crypto.subtle.decrypt(...asked),
+      encrypt: async (...asked) => {
+        await storage;
+        return crypto.subtle.encrypt(...asked);
+      },
+    },
+  };
+  const self = { crypto: sealing, indexedDB, IDBKeyRange: fakeKeyRange, clients: { matchAll: async () => [] } };
   const context = vm.createContext({
     self,
     fetch,
@@ -211,6 +221,22 @@ test('what the phone keeps stays within its bound while files come, the one used
   await small.read(sid('A'));
   await small.read(sid('A'));
   assert.equal(small.stored().size, 0, 'one larger than all of it is not kept');
+});
+
+test('a file that comes faster than the phone stores it is not held up, and what waits to be stored stays bounded', async () => {
+  const block = 4 * MEDIA_SEGMENT_BYTES;
+  let store;
+  const storage = new Promise((resolve) => {
+    store = resolve;
+  });
+  const { pc, read, open, stored } = await openLane({ size: 24 * block, storage });
+  open(sid('A'), { key: await newKey(), scope: heldMediaScope('pc1', 'pairing') });
+  assert.equal(Buffer.compare((await read(sid('A'))).got, pc.bytes), 0);
+  store();
+  const kept = () => [...stored().values()].filter(({ sealed }) => sealed).length;
+  await waitFor(() => kept() === 16);
+  assert.equal((await read(sid('A'))).crossed, 8 * 4, 'the blocks left out come again');
+  await waitFor(() => kept() === 24);
 });
 
 test('a direct window whose page is gone goes on over the relay, and one that is only slow is waited for', async (t) => {

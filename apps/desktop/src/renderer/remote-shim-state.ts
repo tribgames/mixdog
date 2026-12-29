@@ -49,7 +49,6 @@ import { createRemoteSessionInbox } from './remote-session-inbox';
 import type { RemoteStoredView } from './remote-stored-view';
 import type { RemoteTransportPeer } from './remote-transport-peer';
 import type { SendAttempt, SendLink } from './remote-shim-call-watch';
-import { createRelayPayloadLimits, showRemoteToast, type PendingCall } from './remote-shim-payload-limit';
 import type { TerminalSizeOwnerEvent } from '../shared/terminal-size-owner';
 import type { TerminalActivityEvent } from '../shared/terminal-activity';
 
@@ -206,8 +205,6 @@ export interface RemoteShimState {
 
 /** The long-lived collaborators every module reads. */
 export interface RemoteShimCollaborators {
-  pending: Map<number, PendingCall>;
-  limits: ReturnType<typeof createRelayPayloadLimits>;
   stateListeners: Set<(snapshot: SessionSnapshot) => void>;
   sessionsCatalog: ReturnType<typeof createRemoteCatalog<DesktopSessionSummary>>;
   agentsCatalog: ReturnType<typeof createRemoteCatalog<DesktopAgentPoolRow>>;
@@ -411,7 +408,6 @@ export const createRemoteShimContext = (): RemoteShimContext => {
   const hidden = document.visibilityState === 'hidden';
 
   const ctx = {} as RemoteShimContext;
-  const pending = new Map<number, PendingCall>();
   const sessionsDecoder = createKeyedListDeltaDecoder<DesktopSessionSummary>();
   const state: RemoteShimState = {
     serverBase,
@@ -494,8 +490,6 @@ export const createRemoteShimContext = (): RemoteShimContext => {
       ? [ctx.serverBase, ctx.deviceId, ctx.e2eePairing.serverPublicKey, ctx.e2eePairing.pairingSecret].join('\n')
       : null;
   const collaborators: RemoteShimCollaborators = {
-    pending,
-    limits: createRelayPayloadLimits({ pending, showToast: showRemoteToast }),
     stateListeners: new Set(),
     sessionsCatalog: createRemoteCatalog<DesktopSessionSummary>(),
     agentsCatalog: createRemoteCatalog<DesktopAgentPoolRow>(),

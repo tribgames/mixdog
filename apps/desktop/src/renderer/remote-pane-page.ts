@@ -1,4 +1,5 @@
 import type {
+  PageFileBytes,
   PageMediaStream,
   VisualizePaneSource,
   VisualizeRemotePaneFile,
@@ -7,20 +8,21 @@ import type {
 import { t } from './i18n';
 import {
   LATE_MEDIA_ATTRIBUTE,
+  LATE_WAIT_ATTRIBUTE,
   latePicture,
   lateReference,
   resolvePageReference,
   translateRangeError,
 } from './page-fetch-bridge';
 import type { PictureAsk } from './remote-fitted-picture';
-import { laneBytes, laneFile } from './remote-lane-file';
+import { laneBytes, laneFile, pagePieces } from './remote-lane-file';
 import type { LaneUrl } from './remote-media-lane';
-import { openMediaStream } from './remote-media-stream';
+import { type MediaBytes, openMediaStream } from './remote-media-stream';
 import { onceConnected } from './remote-connection-state';
 import { createPageBuilds } from './remote-page-builds';
 import { KEPT_FILE_MAX_BYTES, type LateFile, type RemotePageCache, type RemotePageParts } from './remote-page-cache';
-import { type AssetsCall, createPaneFiles, SMALL_PICTURE_BYTES } from './remote-pane-files';
-import { type BuildPage, createPageBuilder } from './remote-page-inliner';
+import { type AssetsCall, createPaneFiles, type FoundFile, SMALL_PICTURE_BYTES } from './remote-pane-files';
+import { type BuildPage, createPageBuilder, type LateLoading } from './remote-page-inliner';
 import { createPageParts, readTextFrom } from './remote-page-parts';
 import { documentReferences, loadsLate, MEDIA_SOURCES } from './remote-page-references';
 import {
@@ -38,6 +40,13 @@ import { PAGE_START_CHARS, pageStart } from './sandboxed-page-preview';
 
 /** Pictures and sounds read while the frame opens, before it asks for them: the call queue's slots for ranges. */
 const EARLY_MEDIA = 4;
+/** The pictures of a page read as soon as it is shown, as those standing in it were; past them each waits until it is near the
+ *  screen or a script asks for it. */
+const EAGER_PICTURES_BYTES = 16 * 1024 * 1024;
+/** A picture whose size nobody can tell keeps no place while it is late: one up to this size is drawn with the page. */
+const UNSIZED_PICTURE_BYTES = 1024 * 1024;
+/** Past this a file is handed to the page in pieces. */
+const WHOLE_FILE_MAX_BYTES = 8 * 1024 * 1024;
 
 /** The number each late file is asked for by: always the same one, so a page whose files did not change is the same page. */
 const lateIds = new Map<string, number>();
@@ -54,6 +63,8 @@ type LateMedia = LateFile & { width?: number; height?: number };
  *  from its body on), or pieces of its file. `fit`: a pane that is a picture instead, as this screen fits it. */
 export type PageAsk = {
   known?: string;
+  /** A page of more than 64 MiB may be answered: its large inline data is read in pieces. */
+  large?: true;
   first?: number;
   ranges?: Array<[offset: number, length: number]>;
   fit?: PictureAsk;
@@ -102,7 +113,7 @@ export function createPanePage(
   };
 
   async function load(meta: VisualizeRemotePaneFile): Promise<VisualizePaneSource> {
-    const { rel, contentId, size } = meta;
+    const { rel, contentId } = meta;
     const held = kept;
     kept = undefined;
     const files = held && held.rel !== rel ? newFiles() : keptFiles;
@@ -113,6 +124,8 @@ export function createPanePage(
     const layout = sent?.layout;
     const parts = layout && createPageParts(paneCall, rel, meta.version, layout, cache);
     const late = new Map<string, LateFile>();
+    /** Those files as they were described for what names them, which may be a later version than the page was built from. */
+    const lateFound = new Map<string, FoundFile>();
     const failures: VisualizeResourceFailure[] = [];
     const buildPart = createPageBuilds({
       page: rel,
@@ -124,34 +137,77 @@ export function createPanePage(
           cache,
           versions
         ),
+      late: (described) => lateLoading(described),
       cache,
     });
 
-    const lateMedia = async (
-      element: Element,
-      pagePath: string,
-      spend: (bytes: number) => boolean
-    ): Promise<LateMedia | null> => {
-      const raw = element.getAttribute('src') || '';
-      const inline = parts?.named(raw);
-      const part = inline && layout?.parts[inline.index];
-      if (part)
-        return {
-          path: rel,
-          part: inline.index,
-          mime: inline.mime,
-          reference: lateReference(lateId(part.id)),
-          width: part.width,
-          height: part.height,
-        };
-      const path = resolvePageReference(pagePath, raw);
-      const file = path ? await files.describe(path) : null;
-      const version = file?.version;
-      if (!file || !version) return null;
-      if (element.localName === 'img' && (!file.width || file.size <= SMALL_PICTURE_BYTES)) return null;
-      if (!spend(file.size)) return null;
-      const reference = lateReference(lateId(`\0${version}`));
-      return { path, version, reference, width: file.width, height: file.height };
+    /** What loads late of the files `described`, told apart by the page's bridge by number alone. */
+    const lateLoading = (described: { describe(path: string): Promise<FoundFile | null> }): LateLoading => {
+      /** The pictures so far, and what they hold. */
+      const pictures = new Set<string>();
+      let bytes = 0;
+      const media = async (raw: string, pagePath: string): Promise<(LateMedia & { size: number }) | null> => {
+        const inline = parts?.named(raw);
+        const part = inline && layout?.parts[inline.index];
+        if (part)
+          return {
+            path: rel,
+            part: inline.index,
+            mime: inline.mime,
+            reference: lateReference(lateId(part.id)),
+            width: part.width,
+            height: part.height,
+            size: (part.length * 3) / 4,
+          };
+        const path = resolvePageReference(pagePath, raw);
+        const file = path ? await described.describe(path) : null;
+        const version = file?.version;
+        if (!file || !version) return null;
+        const reference = lateReference(lateId(`\0${version}`));
+        lateFound.set(reference, file);
+        return { path, version, mime: file.mime, reference, width: file.width, height: file.height, size: file.size };
+      };
+      const leave = ({
+        size: _size,
+        width: _width,
+        height: _height,
+        ...file
+      }: LateMedia & { size: number }): string => {
+        late.set(file.reference, file);
+        return file.reference;
+      };
+      return {
+        async media(element, pagePath) {
+          const file = await media(element.getAttribute('src') || '', pagePath);
+          if (!file) return false;
+          const { reference, width, height, size } = file;
+          const isPicture = element.localName === 'img';
+          const isSized = width !== undefined && height !== undefined;
+          if (isPicture && file.part === undefined && size <= (isSized ? SMALL_PICTURE_BYTES : UNSIZED_PICTURE_BYTES))
+            return false;
+          if (isPicture && file.part !== undefined && !isSized) return false;
+          if (isPicture && isSized) {
+            element.setAttribute('src', latePicture(reference, width, height));
+            if (!pictures.has(reference)) bytes += size;
+            pictures.add(reference);
+          } else {
+            element.removeAttribute('src');
+            element.setAttribute(LATE_MEDIA_ATTRIBUTE, reference);
+          }
+          const waits = isPicture && isSized && bytes > EAGER_PICTURES_BYTES;
+          if (waits) element.setAttribute(LATE_WAIT_ATTRIBUTE, '');
+          leave({ ...file, soon: !waits });
+          return true;
+        },
+        async file(address, pagePath) {
+          // A fragment names a part of the file, which a blob: address of it would lose.
+          if (address.includes('#')) return null;
+          const file = await media(address, pagePath);
+          const isLate =
+            file?.part === undefined && file?.mime?.startsWith('image/') && file.size > SMALL_PICTURE_BYTES;
+          return file && isLate ? leave({ ...late.get(file.reference), ...file }) : null;
+        },
+      };
     };
     /** `text`: the page's, or its start alone (`isStart`); undefined when the host handed out none. */
     const build = async (
@@ -161,34 +217,20 @@ export function createPanePage(
       isStart = false
     ): Promise<string> => {
       const { html } = await make({
-        main:
-          parts && text !== undefined
-            ? { text, omittedBytes: isStart ? size - new TextEncoder().encode(text).length : parts.bytes }
-            : undefined,
+        main: parts ? text : undefined,
         start: isStart,
         onDocument: (doc) => {
           files.want(documentReferences(doc, rel, withLate));
-          if (!parts || text === undefined) return;
+          if (!parts || text === undefined) return 0;
           const media = withLate ? Array.from(doc.querySelectorAll(MEDIA_SOURCES)).filter(loadsLate) : [];
-          parts.wantAllBut(
+          return parts.wantAllBut(
             media.map((element) => element.getAttribute('src') || ''),
             text
           );
         },
         bridged: withLate && servesOwn,
         framed: withLate,
-        late: async (element, pagePath, spend) => {
-          const media = withLate ? await lateMedia(element, pagePath, spend) : null;
-          if (!media) return false;
-          if (element.localName !== 'img') {
-            element.removeAttribute('src');
-            element.setAttribute(LATE_MEDIA_ATTRIBUTE, media.reference);
-          } else if (media.width && media.height) {
-            element.setAttribute('src', latePicture(media.reference, media.width, media.height));
-          } else return false;
-          late.set(media.reference, media);
-          return true;
-        },
+        late: withLate ? lateLoading(files) : undefined,
       });
       return parts ? parts.restore(html) : html;
     };
@@ -200,7 +242,7 @@ export function createPanePage(
     /** The page's whole text, read to its end; asked for again after `letGo`. */
     const wholeText = (): Promise<string | undefined> => {
       text ??= (async () => {
-        const again = await ask({ first: PAGE_START_CHARS });
+        const again = await ask({ first: PAGE_START_CHARS, large: true });
         const now = again.contentId === contentId ? sentText(again) : null;
         if (!now) throw new RemoteFileChangedError(t('This file changed while it was being read.'));
         return joined(now);
@@ -266,10 +308,19 @@ export function createPanePage(
     const keepFile = (version: string, bytes: Uint8Array, mime: string): void => {
       if (bytes.length <= KEPT_FILE_MAX_BYTES) cache?.keepFile(version, { bytes: bytes.slice(), mime });
     };
-    const readPart = async (index: number, part: RemotePageParts['parts'][number], mime: string) => {
+    const readPart = async (
+      own: NonNullable<typeof parts>,
+      index: number,
+      part: RemotePageParts['parts'][number],
+      mime: string
+    ): Promise<PageFileBytes> => {
+      if ((part.length * 3) / 4 > WHOLE_FILE_MAX_BYTES) {
+        const file = await own.bytes(index);
+        return pagePieces(file.size, () => file, mime, signal);
+      }
       const release = await fetchBudget.acquire(part.length);
       try {
-        const bytes = await (parts as NonNullable<typeof parts>).file(index);
+        const bytes = await own.file(index);
         keepFile(`part:${part.id}`, bytes, mime);
         return { bytes, mime };
       } finally {
@@ -290,30 +341,42 @@ export function createPanePage(
       ).catch(translateRangeError);
       return { bytes: concat(file.parts), mime: file.mime, version };
     };
+    const bytesOf = (path: string, found: FoundFile): MediaBytes =>
+      laneBytes(found, laneUrl, (offset, length, stop) =>
+        downloadCall(paneCall, stop)<RangeResult>('previewProjectFileRange', ['', path, null, offset, length])
+      );
+    /** `found` in pieces, when it is too large to be handed over at once. */
+    const readLarge = async (path: string, found: FoundFile | null): Promise<PageFileBytes | null> =>
+      found?.mime && found.version && found.size > WHOLE_FILE_MAX_BYTES
+        ? pagePieces(found.size, () => bytesOf(path, found), found.mime, signal)
+        : null;
     // The page's own requests, over this load: resolved against the page here, contained and typed by the host, all in-flight
     // reads bounded together. A kept file is handed out only at a version the host named to this load.
-    const read = async (reference: string): Promise<{ bytes: Uint8Array; mime: string }> => {
+    const read = async (reference: string): Promise<PageFileBytes> => {
       const file = late.get(reference);
       const path = file?.path ?? (servesOwn ? resolvePageReference(rel, reference) : '');
       if (!path) throw new Error(t('The page may only read its own project files.'));
       if (!file) {
         const own = await files.whole(path);
         if (own && contentId) cache?.amend(key, contentId, (stored) => ({ ...stored, fetched: files.fetched() }));
-        return own ?? readRanges(path);
+        return own ?? (await readLarge(path, await files.about(path))) ?? readRanges(path);
       }
       const index = file.part ?? -1;
       const part = layout?.parts[index];
       const held = part ? `part:${part.id}` : file.version;
       const stored = held ? cache?.file(held) : undefined;
       if (stored) return { bytes: stored.bytes.slice(), mime: stored.mime };
-      if (part) return readPart(index, part, file.mime ?? '');
-      const found = await files.describe(path);
-      if (found?.mediaAssetId && found.mime && found.size <= REMOTE_PREVIEW_MAX_BYTES) {
+      if (part && parts) return readPart(parts, index, part, file.mime ?? '');
+      const found = lateFound.get(reference) ?? (await files.about(path));
+      const large = await readLarge(path, found);
+      if (large) return large;
+      // One without a version is of any size.
+      if (found?.mediaAssetId && found.mime && found.version) {
         const release = await fetchBudget.acquire(found.size);
         try {
           const bytes = await laneFile(found, laneUrl, signal);
           if (bytes) {
-            if (found.version) keepFile(found.version, bytes, found.mime);
+            keepFile(found.version, bytes, found.mime);
             return { bytes, mime: found.mime };
           }
         } finally {
@@ -328,12 +391,9 @@ export function createPanePage(
     const openStream = async (reference: string): Promise<PageMediaStream | null> => {
       const file = late.get(reference);
       const path = file ? file.part === undefined && file.path : servesOwn && resolvePageReference(rel, reference);
-      const found = path ? await files.about(path) : null;
+      const found = path ? (lateFound.get(reference) ?? (await files.about(path))) : null;
       if (!path || !found?.mime || !found.version) return null;
-      const bytes = laneBytes(found, laneUrl, (offset, length, stop) =>
-        downloadCall(paneCall, stop)<RangeResult>('previewProjectFileRange', ['', path, null, offset, length])
-      );
-      return openMediaStream(bytes, found.mime, signal);
+      return openMediaStream(bytesOf(path, found), found.mime, signal);
     };
     const stream = (reference: string): Promise<PageMediaStream | null> => {
       let opened = streams.get(reference);
@@ -353,7 +413,8 @@ export function createPanePage(
       reading.catch(() => undefined);
       early.set(reference, reading);
     };
-    for (const file of [...late.values()].slice(0, EARLY_MEDIA)) readEarly(file).catch(() => undefined);
+    const soon = [...late.values()].filter((file) => file.soon);
+    for (const file of soon.slice(0, EARLY_MEDIA)) readEarly(file).catch(() => undefined);
     signal.addEventListener('abort', () => {
       drawn = null;
       text = null;
@@ -404,6 +465,7 @@ export function createPanePage(
     open(fit?: PictureAsk): Promise<VisualizeRemotePaneFile> {
       const answer = ask({
         first: PAGE_START_CHARS,
+        large: true,
         ...(kept ? { known: kept.contentId } : {}),
         ...(fit ? { fit } : {}),
       });

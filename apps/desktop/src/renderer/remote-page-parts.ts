@@ -1,5 +1,6 @@
 import { t } from './i18n';
 import { translateRangeError } from './page-fetch-bridge';
+import type { MediaBytes } from './remote-media-stream';
 import type { RemotePageCache, RemotePageParts } from './remote-page-cache';
 import {
   bytesFromBase64,
@@ -8,7 +9,9 @@ import {
   type RangeResult,
   readRangesAhead,
   REMOTE_PREVIEW_CHUNK_BYTES,
+  REMOTE_PREVIEW_MAX_BYTES,
   RemoteFileChangedError,
+  RemoteFileTooLargeError,
 } from './remote-file-range';
 
 /** Page text between two parts read along with them rather than asked for around. */
@@ -97,21 +100,18 @@ export function createPageParts(
   const texts = new Map<number, Promise<string>>();
   const end = (index: number): number => parts[index].offset + parts[index].length;
 
+  const piece = async (offset: number, length: number, signal?: AbortSignal): Promise<Uint8Array> => {
+    const answer = await paneCall<RangeResult>('previewProjectFileRange', ['', rel, null, offset, length], signal);
+    const data = rangeBytes(answer.data);
+    if (answer.version !== version || data.length !== length) throw changed();
+    return data;
+  };
   const range = async (from: number, to: number): Promise<Uint8Array> => {
     const out = new Uint8Array(to - from);
-    const whole = await readRangesAhead(
-      from,
-      to,
-      REMOTE_PREVIEW_CHUNK_BYTES,
-      (offset, length) => paneCall<RangeResult>('previewProjectFileRange', ['', rel, null, offset, length]),
-      (answer, offset, length) => {
-        const data = rangeBytes(answer.data);
-        if (answer.version !== version || data.length !== length) return false;
-        out.set(data, offset - from);
-        return true;
-      }
-    ).catch(translateRangeError);
-    if (!whole) throw changed();
+    await readRangesAhead(from, to, REMOTE_PREVIEW_CHUNK_BYTES, piece, (data, offset) => {
+      out.set(data, offset - from);
+      return true;
+    }).catch(translateRangeError);
     return out;
   };
   /** Reads `group`, parts that lie close together, in one piece. */
@@ -151,6 +151,15 @@ export function createPageParts(
     if (group.length) readTogether(group);
   };
 
+  /** Reads the parts `indexes`, which are held whole; not more than a page may hold. Answers how many bytes they are. */
+  const wantAll = (indexes: readonly number[]): number => {
+    const bytes = indexes.reduce((sum, index) => sum + parts[index].length, 0);
+    if (bytes > REMOTE_PREVIEW_MAX_BYTES)
+      throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
+    want(indexes);
+    return bytes;
+  };
+
   const namedIn = (text: string): number[] =>
     [...new Set(Array.from(text.matchAll(new RegExp(`${token}(\\d+)z`, 'g')), (match) => Number(match[1])))].sort(
       (one, other) => one - other
@@ -161,17 +170,34 @@ export function createPageParts(
     return index !== undefined && Number(index) < parts.length ? { index: Number(index), mime } : null;
   };
   return {
-    bytes: parts.reduce((sum, part) => sum + part.length, 0),
     named,
     /** Starts reading every part `text` of the page cannot be built without: all but those of `late`, its pictures'
-     *  addresses. */
-    wantAllBut(late: readonly string[], text: string): void {
+     *  addresses. Answers how many bytes they are. */
+    wantAllBut(late: readonly string[], text: string): number {
       const left = new Set(late.map((address) => named(address)?.index));
-      want(namedIn(text).filter((index) => !left.has(index)));
+      return wantAll(namedIn(text).filter((index) => !left.has(index)));
     },
     /** The bytes of the file part `index` encodes. */
     async file(index: number): Promise<Uint8Array> {
       return bytesFromBase64(decoder.decode(await range(parts[index].offset, end(index))));
+    },
+    /** The file part `index` encodes, to be read piece by piece. */
+    async bytes(index: number): Promise<MediaBytes> {
+      const { offset, length } = parts[index];
+      const end = decoder.decode(await piece(offset + length - 2, 2));
+      const coded = length - (end.length - end.replace(/=+$/, '').length);
+      return {
+        size: Math.floor((coded * 3) / 4),
+        async read(from, count, signal) {
+          const start = Math.floor(from / 3);
+          const text = await piece(
+            offset + start * 4,
+            Math.min(length, Math.ceil((from + count) / 3) * 4) - start * 4,
+            signal
+          );
+          return bytesFromBase64(decoder.decode(text)).subarray(from - start * 3, from - start * 3 + count);
+        },
+      };
     },
     /** Lets go of the texts read so far. */
     letGo: (): void => texts.clear(),
@@ -179,7 +205,7 @@ export function createPageParts(
     async restore(html: string): Promise<string> {
       const left = namedIn(html);
       if (!left.length) return html;
-      want(left);
+      wantAll(left);
       const read = new Map(await Promise.all(left.map(async (index) => [index, await texts.get(index)] as const)));
       return html.replace(new RegExp(`${token}(\\d+)z`, 'g'), (_, index) => read.get(Number(index)) ?? '');
     },

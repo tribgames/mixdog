@@ -126,14 +126,21 @@ export function mediaLaneUrlStale(url: string): boolean {
 export async function mediaLaneAnswers(url: string, streamed = false): Promise<boolean> {
   const sid = laneSid(url);
   if (streamed && sid !== null && answering.has(sid)) return true;
-  try {
-    const response = await fetch(url, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' });
-    void response.body?.cancel().catch(() => undefined);
-    if (response.ok && sid !== null && sessionKeys.has(sid)) answering.add(sid);
-    return response.ok;
-  } catch {
-    return false;
-  }
+  const ask = async (): Promise<number> => {
+    try {
+      const response = await fetch(url, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' });
+      void response.body?.cancel().catch(() => undefined);
+      return response.status;
+    } catch {
+      return 0;
+    }
+  };
+  let status = await ask();
+  // The path under it was just changing (a reconnect, a worker started anew): the file read whole instead would take far longer.
+  if (status === 0 || status >= 500) status = await ask();
+  const isServed = status >= 200 && status < 300;
+  if (isServed && sid !== null && sessionKeys.has(sid)) answering.add(sid);
+  return isServed;
 }
 
 /** A stream of `url` failed: the next one of its session is asked for first. */

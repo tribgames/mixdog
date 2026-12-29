@@ -42,8 +42,10 @@ use crate::preview::window;
 /// Largest HTML page file hashed into a `contentId` for client caching; larger pages still open without a content identity
 /// (skipping the client page cache).
 pub const PAGE_MAX_BYTES: u64 = 4 * 1024 * 1024;
-/// Largest HTML page a phone holds (`REMOTE_PREVIEW_MAX_BYTES`): the most [`page`] reads.
-const PAGE_READ_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Largest HTML page [`page`] reads for a phone that takes its large inline data in pieces (`PageAsk::large`), and for one of 1.5.10
+/// or before, which holds each whole.
+const PAGE_READ_MAX_BYTES: u64 = 256 * 1024 * 1024;
+const PAGE_READ_WHOLE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// The most pieces of a page one [`page`] call names: as many as the parts of the largest page leave between them.
 const PAGE_PIECES_MAX: usize = PAGE_READ_MAX_BYTES as usize / PART_MIN_BYTES + 1;
 /// The most page text one [`page`] answer carries, its large inline data left out.
@@ -295,6 +297,8 @@ pub struct PageAsk {
     pub known: Option<String>,
     pub first: Option<u64>,
     pub ranges: Option<Vec<(u64, u64)>>,
+    /// The phone takes a page of more than [`PAGE_READ_WHOLE_MAX_BYTES`].
+    pub large: bool,
 }
 
 /// The turns of the reads that hold a page (or, in the service's other one, a picture) whole: one at a time, so however many a
@@ -361,8 +365,9 @@ fn project_file(root: &Path, rel: &str) -> WsResult<Served> {
 }
 
 fn page_of(mut file: std::fs::File, served: &Served, (kind, rel): (&str, &str), id: impl Fn(&str) -> String, ask: &PageAsk) -> WsResult<Value> {
-    let too_long = file.metadata().at("fstat", &served.absolute)?.len() > PAGE_READ_MAX_BYTES;
-    let whole = if ask.ranges.is_some() || too_long { 0 } else { PAGE_READ_MAX_BYTES };
+    let most = if ask.large { PAGE_READ_MAX_BYTES } else { PAGE_READ_WHOLE_MAX_BYTES };
+    let too_long = file.metadata().at("fstat", &served.absolute)?.len() > most;
+    let whole = if ask.ranges.is_some() || too_long { 0 } else { most };
     let read = window(&mut file, &served.absolute, 0, whole)?;
     let mut answer = json!({
         "kind": kind, "mime": served.mime, "size": read.size, "mtimeMs": read.mtime_ms, "rel": rel, "version": read.version(), "assets": true,
@@ -670,6 +675,20 @@ mod tests {
         let again = assets(&scope, &[ask("a.css", 100, known), ask("b.css", 100, None)], 5);
         assert_eq!(data_of(&again), b"", "one is known, the other over the room given");
         assert_eq!(again["assets"][0]["version"], found[0]["version"]);
+    }
+
+    /// A page of more than 64 MiB is described to any phone, and its text sent only to one that says it takes that.
+    #[test]
+    fn a_page_a_phone_cannot_hold_is_sent_only_where_it_is_taken_in_pieces() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonical(dir.path()).unwrap();
+        let page_file = std::fs::File::create(root.join("index.html")).unwrap();
+        page_file.set_len(PAGE_READ_WHOLE_MAX_BYTES + 1).unwrap();
+        let scope = PaneScope { root: root.clone(), panes: vec![pane("html", &root.join("index.html"), &root)] };
+        let ask = |large| PageAsk { first: Some(7), large, ..PageAsk::default() };
+        let older = page(&scope, 0, &ask(false)).unwrap();
+        assert_eq!((older.get("page"), older["size"].clone()), (None, json!(PAGE_READ_WHOLE_MAX_BYTES + 1)));
+        assert_eq!(page(&scope, 0, &ask(true)).unwrap()["page"]["next"], json!(7));
     }
 
     /// What another process renders is the bytes that were authorized: a private copy made through the opened handle holds them

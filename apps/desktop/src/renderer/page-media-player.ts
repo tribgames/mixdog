@@ -30,6 +30,7 @@ export const PAGE_MEDIA_SOURCE = `
         if (playing) player.play();
       }, { once: true });
       player.src = result.url;
+      entry.player = player;
     });
   }
   function feed(player, source, ref, opened, url) {
@@ -161,13 +162,17 @@ export const PAGE_MEDIA_SOURCE = `
     append();
     ask();
   }
+  // iPhones have the managed one alone.
+  var MediaStreamSource = window.MediaSource || window.ManagedMediaSource;
   // The address of the file \`ref\` for \`element\`: a stream of it, or all of it where it cannot be one.
   function playerUrl(ref, element) {
     var entry = { claims: 0, result: null };
     entry.result = mediaRequest(ref, null, 'media').then(function (opened) {
       if (!opened.ok) return objectUrl(ref).result;
-      var source = new MediaSource();
+      var source = new MediaStreamSource();
       var url = URL.createObjectURL(source);
+      // A managed source opens only in a player that plays nowhere else.
+      if (!window.MediaSource && playerOf(element)) playerOf(element).disableRemotePlayback = true;
       source.addEventListener('sourceopen', function () {
         URL.revokeObjectURL(url);
         var player = playerOf(element);

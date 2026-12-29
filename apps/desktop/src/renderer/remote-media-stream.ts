@@ -2,6 +2,11 @@
 // lane nor a file of the PC, so it is handed the pieces its player asks for (page-media-player.ts) and never waits for the whole.
 import type { PageMediaStream } from '../shared/visualize';
 
+declare global {
+  /** What iPhones have in place of `MediaSource`. */
+  var ManagedMediaSource: typeof MediaSource | undefined;
+}
+
 /** A file of the PC, read by range. */
 export interface MediaBytes {
   size: number;
@@ -98,12 +103,13 @@ export async function openMediaStream(
   mime: string,
   signal: AbortSignal
 ): Promise<PageMediaStream | null> {
-  if (typeof MediaSource === 'undefined' || file.size < STREAMED_MIN_BYTES) return null;
+  const Source = typeof MediaSource === 'undefined' ? globalThis.ManagedMediaSource : MediaSource;
+  if (!Source || file.size < STREAMED_MIN_BYTES) return null;
   const type = mime.split(';')[0].trim().toLowerCase();
   let stream: PageMediaStream | null = null;
   if (type === 'audio/mpeg' || type === 'audio/aac') stream = rawMediaStream(file, type);
   else if (type.endsWith('/webm')) stream = await openWebm(file, signal);
   else if (/^(?:video\/(?:mp4|x-m4v|quicktime)|audio\/mp4)$/.test(type))
     stream = await (await import('./mp4-fragments')).openMp4(file, signal);
-  return stream && MediaSource.isTypeSupported(stream.mime) ? stream : null;
+  return stream && Source.isTypeSupported(stream.mime) ? stream : null;
 }

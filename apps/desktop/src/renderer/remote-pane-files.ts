@@ -17,7 +17,7 @@ const TEXT_FILE = /\.(?:css|m?js|html?|svg|json|map|txt|md|xml|csv)$/i;
 export type AssetsCall = (asks: VisualizePaneAssetAsk[], room: number) => Promise<VisualizePaneAssets>;
 
 /** A file as the host described it: `first` is what the builder's first range of it answers. */
-interface FoundFile {
+export interface FoundFile {
   size: number;
   mime?: string;
   version?: string;
@@ -54,7 +54,8 @@ export function createPaneFiles(
     found.set(path, { file, settle });
   };
   const follow = (path: string, bytes: Uint8Array, mime: string): void => {
-    if (/css|javascript|html/i.test(mime)) want(fileReferences(new TextDecoder().decode(bytes), path, mime));
+    if (/css|javascript|html/i.test(mime))
+      want(fileReferences(new TextDecoder().decode(bytes), path, mime, assets !== null));
   };
 
   /** One answer for `asks`; whole files it had no room for are asked again, as many as fit together. `isAhead`: the

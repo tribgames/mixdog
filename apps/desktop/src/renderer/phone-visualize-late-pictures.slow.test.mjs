@@ -181,6 +181,101 @@ test('phone Visualize: a page is shown before its pictures arrive, holds their p
   assert.equal((await reportOf(page, 'load', 'second')).width, 300);
 });
 
+const heavyPage = `<!doctype html><head><style>.a { background: url(back.png) } .b { background: center url("back.png") }</style></head>
+  <body style="margin:0"><p class="a">a</p><p class="b">b</p><video poster="poster.png"></video>
+  ${[1, 2, 3, 4, 5, 6].map((n) => `<img id="p${n}" src="p${n}.png" style="display:block;height:4000px">`).join('')}
+  ${['complete', 'decode', 'onload', 'canvas'].map((n) => `<img id="${n}" src="${n}.png" style="display:block;height:4000px">`).join('')}
+  <script>
+    var asked = {};
+    var by = function (id) { return document.getElementById(id); };
+    addEventListener('load', function () { asked.load = true; });
+    function askAll() {
+      (function poll() { if (by('complete').complete) asked.complete = by('complete').naturalWidth; else setTimeout(poll, 20); })();
+      by('decode').decode().then(function () { asked.decode = by('decode').naturalWidth; });
+      by('onload').onload = function () { asked.onload = (asked.onload || 0) + this.naturalWidth; };
+      (function draw() {
+        var context = document.createElement('canvas').getContext('2d');
+        context.drawImage(by('canvas'), 0, 0);
+        if (context.getImageData(5, 5, 1, 1).data[3]) asked.canvas = by('canvas').naturalWidth; else setTimeout(draw, 20);
+      })();
+    }
+    addEventListener('message', function (event) {
+      if (event.data.go) document.getElementById(event.data.go).scrollIntoView();
+      if (event.data.askAll) askAll();
+      if (!event.data.ask) return;
+      var back = ['.a', '.b'].map(function (one) { return /^url\\("blob:/.test(getComputedStyle(document.querySelector(one)).backgroundImage); });
+      parent.postMessage({ report: 'state', label: event.data.ask, back: back, poster: /^blob:/.test(document.querySelector('video').poster),
+        asked: asked, here: Array.from(document.images, function (one) { return /^blob:/.test(one.src) && one.naturalWidth > 0; }) }, '*');
+    });
+    (async function () {
+      var reply = await fetch('model.glb');
+      var body = new Uint8Array(await reply.arrayBuffer());
+      parent.postMessage({ report: 'model', label: reply.headers.get('content-length'), marks: [body.length, body[0], body[9000000], body[body.length - 1]] }, '*');
+    })();
+  </script>`;
+
+test('phone Visualize: a page larger than the phone may hold shows all of it, a picture once it is near the screen or a script asks for it, and keeps it', async (t) => {
+  const { page } = await openPhone(t, HARNESS, 'phone-visualize-late-pictures', { relay: true });
+  await page.evaluate(async (html) => {
+    window.connection('connected');
+    setInterval(() => {
+      for (const { resolve } of window.held.splice(0)) resolve();
+    }, 10);
+    const model = new Uint8Array(12_000_000);
+    model[0] = model[9_000_000] = model[11_999_999] = 7;
+    window.files['model.glb'] = { mime: 'model/gltf-binary', bytes: model, version: 'model' };
+    const large = [1, 2, 3, 4, 5, 6].map((n) => [`p${n}.png`, 1300, 1000]);
+    await window.save(0, html, [
+      ['back.png', 120, 80],
+      ['poster.png', 120, 80],
+      ...large,
+      ...['complete', 'decode', 'onload', 'canvas'].map((name) => [`${name}.png`, 200, 100]),
+    ]);
+    window.showPanel();
+  }, heavyPage);
+  const model = await reportOf(page, 'model', '12000000');
+  assert.deepEqual(model.marks, [12_000_000, 7, 7, 7]);
+  const state = async (label, isReady) => {
+    for (let tries = 0; ; tries += 1) {
+      await page.evaluate(
+        (name, selector) => document.querySelector(selector).contentWindow.postMessage({ ask: name }, '*'),
+        `${label}${tries}`,
+        shownFrame
+      );
+      const found = await reportOf(page, 'state', `${label}${tries}`);
+      if (isReady(found) || tries === 50) return found;
+      await wait(100);
+    }
+  };
+  const first = await state('first', ({ here, poster, back }) => here[2] && poster && back[1]);
+  assert.deepEqual([first.back, first.poster], [[true, true], true]);
+  assert.deepEqual(first.here, [...Array(3).fill(true), ...Array(7).fill(false)], 'those read at once, and no other');
+  assert.equal(first.asked.load, true, 'the page has loaded without the others');
+  assert.equal((await page.evaluate(() => window.reads)).filter((rel) => rel === 'back.png').length, 1);
+
+  const tell = (message) =>
+    page.evaluate(
+      (told, selector) => document.querySelector(selector).contentWindow.postMessage(told, '*'),
+      message,
+      shownFrame
+    );
+  const go = (id) => tell({ go: id });
+  await go('p6');
+  assert.equal((await state('last', ({ here }) => here[5])).here[5], true);
+  await go('p1');
+  await tell({ askAll: true });
+  const all = await state('asked', ({ asked }) =>
+    ['complete', 'decode', 'onload', 'canvas'].every((way) => asked[way])
+  );
+  assert.deepEqual(all.asked, { load: true, complete: 200, decode: 200, onload: 200, canvas: 200 });
+  await wait(300);
+  assert.deepEqual(
+    (await state('kept', () => true)).here.slice(5),
+    Array(5).fill(true),
+    'they stay far from the screen'
+  );
+});
+
 // Its script hands every address it can read to every place a picture is shown from, while the read is out and once it failed.
 const spreadingPage = `<!doctype html><body><img id="one" src="shots/one.png"><img id="part" src="data:image/png;base64,PART">
   <audio id="tone" src="tone.wav"></audio>

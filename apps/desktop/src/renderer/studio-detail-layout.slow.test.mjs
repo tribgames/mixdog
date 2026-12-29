@@ -90,6 +90,7 @@ const HARNESS = `
               filmThumb={() => still}
               localTransport={!remote}
               mediaForeground
+              mediaKept
               modelLabel="Gemini 3.1 Flash Image"
               onEdit={noop}
               onEditImage={noop}

@@ -260,7 +260,8 @@ function mountRemotePage({
     page = withFrameZoomBridge(page);
     return networkAllowed ? withBlockedNetworkReporter(page) : withBlockedNetwork(page);
   };
-  // What the page loads late belongs to the load it was built by, whatever is loaded behind it since.
+  // What the page loads late belongs to the load it was built by, whatever is loaded behind it since; so does what its scripts
+  // add to it by address, which is read anew each time and leaves files of its own to be loaded late.
   const own = sourceRef.current;
   const servedBy = (reference: string) => (isLateReference(reference) ? own : sourceRef.current);
   const release = own && holdSource(own);
@@ -289,7 +290,7 @@ function mountRemotePage({
           onResourceFailure?.({ ...failure, reference: own?.lateName?.(failure.reference) ?? failure.reference }),
         {
           build: (reference, as, signal) =>
-            sourceRef.current?.build?.(reference, as, signal) ?? Promise.reject(new Error('The page is not loaded.')),
+            own?.build?.(reference, as, signal) ?? Promise.reject(new Error('The page is not loaded.')),
           stream: async (reference) => (await servedBy(reference)?.stream?.(reference)) ?? null,
           onFrameFailure: onResourceFailure,
         }

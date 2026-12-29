@@ -41,6 +41,9 @@ const mixdogMediaLane = (() => {
   const HELD_STORE = 'blocks';
   const HELD_BLOCK_BYTES = 256 * 1024;
   const HELD_MAX_BYTES = 512 * 1024 * 1024;
+  // Blocks waiting to be stored, of all streams together.
+  const HELD_UNSTORED_MAX_BYTES = 4 * 1024 * 1024;
+  let unstoredBytes = 0;
   // Documents the relay origin would execute; as image/video/audio bytes they
   // are data, but nothing else may be handed out under these types.
   const ACTIVE_TYPE =
@@ -273,7 +276,8 @@ const mixdogMediaLane = (() => {
     });
   }
 
-  /** Takes the segments of a stream as they come and keeps each block that came whole; none of a file the phone cannot keep. */
+  /** Takes the segments of a stream as they come and keeps each block that came whole; none of a file the phone cannot keep, nor
+   *  one that comes while the phone's storage is that far behind. */
   function blockKeeper(held) {
     let block = null;
     let stored = Promise.resolve();
@@ -283,14 +287,17 @@ const mixdogMediaLane = (() => {
         const index = heldBlockOf(offset);
         const start = index * HELD_BLOCK_BYTES;
         const length = Math.min(HELD_BLOCK_BYTES, held.size - start);
-        if (offset === start)
-          block = held.blocks.has(index) ? null : { index, bytes: new Uint8Array(length), length: 0 };
+        if (offset === start) {
+          const isSkipped = held.blocks.has(index) || unstoredBytes + length > HELD_UNSTORED_MAX_BYTES;
+          block = isSkipped ? null : { index, bytes: new Uint8Array(length), length: 0 };
+        }
         if (!block || block.index !== index || offset !== start + block.length) return;
         block.bytes.set(bytes, block.length);
         block.length += bytes.byteLength;
         if (block.length < length) return;
         const whole = block;
         block = null;
+        unstoredBytes += length;
         stored = stored
           .then(() => keepBlock(held, whole.index, whole.bytes))
           .then(
@@ -298,7 +305,10 @@ const mixdogMediaLane = (() => {
             () => {
               held.keeps = false;
             }
-          );
+          )
+          .then(() => {
+            unstoredBytes -= length;
+          });
       },
     };
   }

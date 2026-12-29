@@ -64,7 +64,6 @@ export const DESKTOP_IPC = {
   lspApplyWorkspaceEdit: 'mixdog:lsp-apply-workspace-edit',
   lspDiagnostics: 'mixdog:lsp-diagnostics',
   lspStatus: 'mixdog:lsp-status',
-  relayPayloadRefused: 'mixdog:relay-payload-refused',
   desktopNotice: 'mixdog:desktop-notice',
   listSessions: 'mixdog:list-sessions',
   markSessionRead: 'mixdog:mark-session-read',

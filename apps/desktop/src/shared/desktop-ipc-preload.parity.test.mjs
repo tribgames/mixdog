@@ -50,7 +50,6 @@ const DIRECT_EVENT_CHANNELS = new Set([
   'folderChanged',
   'lspDiagnostics',
   'lspStatus',
-  'relayPayloadRefused',
   'remoteAccessInfo',
   'remotePairCode',
   'settingsChanged',

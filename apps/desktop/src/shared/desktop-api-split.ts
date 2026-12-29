@@ -30,7 +30,6 @@ export const DIRECT_KEYS = {
     'listProviderModels',
     'setModelRoute',
     'setFast',
-    'subscribeRelayPayloadRefused',
     'listSessions',
     'markSessionRead',
     'subscribeSessions',

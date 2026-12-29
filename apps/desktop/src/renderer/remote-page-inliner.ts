@@ -3,7 +3,9 @@ import { t } from './i18n';
 import {
   BROKEN_MEDIA,
   createResourceFailureReporter,
+  LATE_ATTRIBUTES_ATTRIBUTE,
   LATE_MEDIA_ATTRIBUTE,
+  lateStyle,
   resolvePageReference,
   resourceFailureReason,
   translateRangeError,
@@ -42,17 +44,25 @@ const containmentReason = (): string => t('The page may only read its own projec
 
 const encoder = new TextEncoder();
 
+/** The files of a page that load once it is shown instead of standing in it. */
+export interface LateLoading {
+  /** Leaves a picture or sound of the page, or of a frame built with it, to the page's bridge; false: it is inlined like any other. */
+  media(element: Element, pagePath: string): Promise<boolean>;
+  /** What a picture named elsewhere (a stylesheet, a poster) is asked for by; null for one that is inlined. */
+  file(reference: string, pagePath: string): Promise<string | null>;
+}
+
 interface BuildPageSrcdocOptions {
   /** Called once per undeliverable sibling resource so the viewer can tell the
    *  user which resource failed and why instead of dropping it silently. */
   onFailure?: (failure: VisualizeResourceFailure) => void;
-  /** The page's text, already read, and the bytes of inline data left out of it that still count against the limit. */
-  main?: { text: string; omittedBytes: number };
-  /** The page parsed, before any file it names is asked for. */
-  onDocument?: (doc: Document) => void;
-  /** Makes a picture or sound of the page itself load once the page is shown (`spend` takes its bytes from the limit);
-   *  false: it is inlined like any other. */
-  late?: (element: Element, pagePath: string, spend: (bytes: number) => boolean) => Promise<boolean>;
+  /** The page's text, already read. */
+  main?: string;
+  /** The page parsed, before any file it names is asked for. May answer the bytes of inline data left out of `main` that will
+   *  be put back into it: they count against the limit. */
+  // biome-ignore lint/suspicious/noConfusingVoidType: most have nothing left out to tell of.
+  onDocument?: (doc: Document) => number | void;
+  late?: LateLoading;
   /** The page's frame has the page fetch bridge: a picture or sound of the page itself that is not inlined is left to it. */
   bridged?: boolean;
   /** That bridge answers for frames too: one that is not inlined is left to it, and one that is gets the bridge itself. */
@@ -119,7 +129,7 @@ interface PageContext {
   budget: DocumentBudget;
   report: (reference: string, reason: string, isFinal?: boolean) => void;
   markInlined: () => void;
-  late?: BuildPageSrcdocOptions['late'];
+  late?: LateLoading;
   framed: boolean;
   /** What `element` of the page itself is built with: one of a start shown before is given again what it was given there,
    *  whatever stands before it in the whole page's order. */
@@ -428,13 +438,13 @@ async function expandCssImports(
   return segments;
 }
 
-/** Replaces CSS `url()` references with data URLs within the document budget. A font whose WOFF2 file is there carries none
- *  of its older formats. */
+/** Replaces CSS `url()` references with data URLs within the document budget, and a picture that loads late with the variable the
+ *  page's bridge gives it by (drawn as nothing meanwhile). A font whose WOFF2 file is there carries none of its older formats. */
 async function inlineCssUrls(
   source: string,
   from: string,
   escapeDepth: number,
-  { load, budget, report, markInlined }: PageContext
+  { load, late, budget, report, markInlined }: PageContext
 ): Promise<string> {
   const unused: TextRange[] = [];
   for (const older of olderFontSources(source)) {
@@ -445,6 +455,8 @@ async function inlineCssUrls(
   return replaceAsync(text, text.matchAll(CSS_URL), async (match) => {
     const ref = cssAddress(match, 1);
     if (ref === null) return match[0];
+    const reference = await late?.file(ref, from);
+    if (reference) return lateStyle(reference);
     const oldBytes = escapedBytes(match[0], escapeDepth);
     const outcome = await load(from, ref, maxRawForDataUrl(budget.remaining + oldBytes));
     const file = loadedAsset(outcome, report);
@@ -794,16 +806,28 @@ async function inlineStructureAndBehaviour(
   await inlineFrames(node, chain, context);
 }
 
+/** Leaves the attribute `name` of `element` to the page's bridge: `value` with its late references in place of addresses. */
+function leaveAttribute(element: Element, name: string, value: string): void {
+  const left = JSON.parse(element.getAttribute(LATE_ATTRIBUTES_ATTRIBUTE) || '{}') as Record<string, string>;
+  element.setAttribute(LATE_ATTRIBUTES_ATTRIBUTE, JSON.stringify({ ...left, [name]: value }));
+  element.removeAttribute(name);
+}
+
 async function inlineAttrMedia(
   element: Element,
   attrName: string,
   pagePath: string,
   frameDepth: number,
-  { load, budget, report, markInlined }: PageContext
+  { load, late, budget, report, markInlined }: PageContext
 ): Promise<void> {
   const raw = element.getAttribute(attrName) || '';
   const oldBytes = escapedBytes(raw, frameDepth + 1);
   const outcome = await load(pagePath, raw, maxRawForDataUrl(budget.remaining + oldBytes));
+  const left = outcome?.kind === 'over-budget' && (await late?.file(raw, pagePath));
+  if (left) {
+    leaveAttribute(element, attrName, left);
+    return;
+  }
   const file = loadedAsset(outcome, report);
   if (!file) return;
   const url = getAssetUrl(file);
@@ -840,20 +864,24 @@ async function inlineMediaTree(node: FrameNode, context: PageContext): Promise<v
 
   for (const element of Array.from(node.doc.querySelectorAll(MEDIA_SOURCES))) {
     const own = context.of(element);
+    // A frame asks for its files through the page's bridge as the page does.
     const late =
-      node.frameDepth === 0 &&
-      loadsLate(element) &&
-      (await context.late?.(element, node.pagePath, (bytes) => own.budget.trySpend(bytes)));
+      (node.frameDepth === 0 || own.framed) && loadsLate(element) && (await own.late?.media(element, node.pagePath));
     if (!late) await inlineAttrMedia(element, 'src', node.pagePath, node.frameDepth, own);
   }
 
-  for (const image of Array.from(node.doc.querySelectorAll('svg image'))) {
-    const name = image.hasAttribute('href') ? 'href' : 'xlink:href';
-    await inlineAttrMedia(image, name, node.pagePath, node.frameDepth, context.of(image));
-  }
-
-  for (const video of Array.from(node.doc.querySelectorAll('video[poster]'))) {
-    await inlineAttrMedia(video, 'poster', node.pagePath, node.frameDepth, context.of(video));
+  const pictures: Array<[element: Element, name: string]> = [
+    ...Array.from(node.doc.querySelectorAll('svg image'), (image): [Element, string] => [
+      image,
+      image.hasAttribute('href') ? 'href' : 'xlink:href',
+    ]),
+    ...Array.from(node.doc.querySelectorAll('video[poster]'), (video): [Element, string] => [video, 'poster']),
+  ];
+  for (const [element, name] of pictures) {
+    const own = context.of(element);
+    const reference = await own.late?.file(element.getAttribute(name) || '', node.pagePath);
+    if (reference) leaveAttribute(element, name, reference);
+    else await inlineAttrMedia(element, name, node.pagePath, node.frameDepth, own);
   }
 
   const attrDepth = node.frameDepth + 1;
@@ -868,6 +896,7 @@ async function inlineMediaTree(node: FrameNode, context: PageContext): Promise<v
         .join(', ');
     let currentBytes = escapedBytes(raw, attrDepth);
     let changed = false;
+    let isLeft = false;
     for (let index = 0; index < candidates.length; index += 1) {
       const candidate = candidates[index];
       const oldUrlBytes = escapedBytes(candidate.url, attrDepth);
@@ -877,6 +906,12 @@ async function inlineMediaTree(node: FrameNode, context: PageContext): Promise<v
         candidate.url,
         maxRawForDataUrl(budget.remaining + oldUrlBytes - normExtra)
       );
+      const left = outcome?.kind === 'over-budget' && (await context.late?.file(candidate.url, node.pagePath));
+      if (left) {
+        urls[index] = left;
+        isLeft = true;
+        continue;
+      }
       const file = loadedAsset(outcome, report);
       if (!file) continue;
       const nextUrl = getAssetUrl(file);
@@ -890,7 +925,8 @@ async function inlineMediaTree(node: FrameNode, context: PageContext): Promise<v
       currentBytes += delta;
       changed = true;
     }
-    if (changed) element.setAttribute('srcset', format());
+    if (isLeft) leaveAttribute(element, 'srcset', refuseSrcsetFiles(format()));
+    else if (changed) element.setAttribute('srcset', format());
   }
 
   for (const { frame, node: child } of node.children) {
@@ -1024,7 +1060,7 @@ export function createPageBuilder(
   };
   let start: StartGrants | null = null;
   return async (options = {}) => {
-    const text = options.main?.text ?? (await readPage());
+    const text = options.main ?? (await readPage());
     const { granted, ...built } = await buildPage(source, relPath, text, options, start);
     start = granted;
     return built;
@@ -1047,7 +1083,8 @@ type PartBuild = NonNullable<VisualizePaneSource['build']>;
  *  more together than a page may. */
 export function createPartBuilder(
   call: Call,
-  onRead: (file: { path: string; parts: Uint8Array[]; mime: string }) => void
+  onRead: (file: { path: string; parts: Uint8Array[]; mime: string }) => void,
+  late?: LateLoading
 ) {
   const loadFile = createAssetLoader(call, '', null, onRead);
   const budget = createDocumentBudget(0, REMOTE_PREVIEW_MAX_BYTES);
@@ -1074,7 +1111,7 @@ export function createPartBuilder(
     const built = (text: string, mime: string) => ({ bytes: encoder.encode(text), mime, failures });
     if (as === 'frame' && /html/i.test(file.mime)) {
       const text = withFramedPageBridge(getAssetText(file), path, address);
-      const { html } = await buildPage(source, path, text, { bridged: true, framed: true }, null, budget);
+      const { html } = await buildPage(source, path, text, { bridged: true, framed: true, late }, null, budget);
       return built(html, 'text/html');
     }
     if (as === 'frame') {
@@ -1083,7 +1120,7 @@ export function createPartBuilder(
       spend(escapedBytes(text));
       return built(text, 'text/html');
     }
-    const context: PageContext = { ...source, budget, markInlined: () => {}, framed: false, of: () => context };
+    const context: PageContext = { ...source, budget, markInlined: () => {}, late, framed: false, of: () => context };
     const text = getAssetText(file);
     spend(escapedBytes(text));
     if (as === 'module') {
@@ -1127,13 +1164,9 @@ async function buildPage(
   const all = rootDoc.getElementsByTagName('*');
   const elements = all.length;
   const shown = new Set(Array.from({ length: Math.min(start?.elements ?? 0, elements) }, (_, index) => all[index]));
-  options.onDocument?.(rootDoc);
+  const omittedBytes = options.onDocument?.(rootDoc) || 0;
   const budget =
-    shared ??
-    createDocumentBudget(
-      initialBytes + (options.main?.omittedBytes ?? 0) + (start?.bytes ?? 0),
-      REMOTE_PREVIEW_MAX_BYTES
-    );
+    shared ?? createDocumentBudget(initialBytes + omittedBytes + (start?.bytes ?? 0), REMOTE_PREVIEW_MAX_BYTES);
   const room = budget.remaining;
   let inlinedSibling = false;
   let isFull = false;

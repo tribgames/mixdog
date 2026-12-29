@@ -9,7 +9,6 @@ import {
   type RemoteWebrtcFingerprint,
   type RemoteWebrtcIceServer,
 } from './remote-webrtc';
-import { RELAY_DEFAULT_MAX_FRAME_BYTES } from './remote-payload-limit';
 import {
   base64Encode,
   base64UrlEncode,
@@ -232,14 +231,15 @@ export const REMOTE_TRANSPORT_FRAGMENT_BYTES =
  *  Like a relay frame today, a message is parsed whole once complete; its
  *  parsed size and processing lifetime are NOT bounded here (a known limit
  *  shared with the legacy path, docs/remote-transport.md §4). */
-export const REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES = RELAY_DEFAULT_MAX_FRAME_BYTES;
+export const REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES = 64 * 1024 * 1024;
 /** Process-wide serialized bytes of large messages (any message above one
  *  record) assembling at once: what the single relay uplink holds today —
  *  one frame of any size into an empty queue (MAX_FRAME_BYTES, 64 MiB) plus
  *  the per-leg queue bound behind it (relay-transport.mjs
  *  UPLINK_QUEUE_LIMIT_BYTES / PHONE_QUEUE_LIMIT_BYTES, 8 MiB). An empty pool
  *  always admits one maximal message. */
-export const REMOTE_TRANSPORT_ASSEMBLY_POOL_BYTES = RELAY_DEFAULT_MAX_FRAME_BYTES + RELAY_LEG_QUEUE_BYTES;
+export const REMOTE_TRANSPORT_ASSEMBLY_POOL_BYTES =
+  REMOTE_TRANSPORT_MAX_APPLICATION_MESSAGE_BYTES + RELAY_LEG_QUEUE_BYTES;
 /** A large message that receives no fragment for this long ends its
  *  session and frees its pool reservation, so a stalled peer cannot hold
  *  the pool: the relay's bound on a leg waiting for room

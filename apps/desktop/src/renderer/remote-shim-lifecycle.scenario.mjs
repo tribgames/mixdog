@@ -31,7 +31,7 @@ async function main() {
     calls: {
       deleteSession: (params, host) =>
         String(params[0]).length > PAYLOAD_CEILING_CHARS
-          ? Promise.reject(Object.assign(new Error('payload too large'), { code: 'RELAY_PAYLOAD_TOO_LARGE' }))
+          ? Promise.reject(new Error('payload too large'))
           : host.client().call('feed/subscribe', { feedId: 'pending-call' }),
       ...Object.fromEntries(
         Object.entries(SYNTHETIC_READ_REQUESTS).map(([name, method]) => [

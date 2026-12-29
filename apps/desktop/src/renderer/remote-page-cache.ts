@@ -39,6 +39,8 @@ export interface LateFile {
   version?: string;
   part?: number;
   mime?: string;
+  /** The page asks for it as soon as it is there. */
+  soon?: boolean;
 }
 
 /** A page with what it was built from: shown again while the host names the same content for all of it. */

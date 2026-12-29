@@ -170,6 +170,35 @@ test('pieces of a sound or video take their turn among what a page asks for', as
   stop();
 });
 
+test('a file whose piece cannot be read is held no longer', async () => {
+  const { dom, frame, inner } = page();
+  globalThis.window = dom.window;
+  const posted = [];
+  inner.postMessage = (message) => posted.push(message);
+  const read = [];
+  const rest = {
+    size: 3,
+    read: async (at) => {
+      read.push(at);
+      throw new Error('changed');
+    },
+  };
+  const stop = servePageFetches(frame, async () => ({ bytes: new Uint8Array(1), mime: 'model/gltf-binary', rest }));
+  const send = (data) =>
+    dom.window.dispatchEvent(
+      new dom.window.MessageEvent('message', { data: { type: PAGE_FETCH_REQUEST, ...data }, source: inner })
+    );
+  send({ id: 1, reference: '/model.glb' });
+  await tick();
+  const [{ file, next }] = posted;
+  for (const id of [2, 3]) {
+    send({ id, reference: '/model.glb', as: 'piece', at: { file, cursor: next } });
+    await tick();
+  }
+  assert.deepEqual([posted.slice(1).map(({ ok }) => ok), read], [[false, false], [1]]);
+  stop();
+});
+
 /** Runs the in-page script in a frame whose parent records what it posts. */
 function bridgedFrame(pagePath) {
   const { dom, inner } = page();

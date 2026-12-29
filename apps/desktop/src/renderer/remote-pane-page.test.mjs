@@ -50,15 +50,22 @@ function paneHost(files, { shown = { rel: 'site/index.html' }, old = false, answ
       const token = `mxp${sha(bytes).slice(0, 24)}n`;
       const parts = [];
       // Offsets are bytes.
-      const outline = bytes.toString('latin1').replace(/;base64,([A-Za-z0-9+/]{16384,}=*)/g, (_, body, offset) => {
-        parts.push({
-          offset: offset + 8,
-          length: body.length,
-          id: sha(body),
-          ...(body.startsWith('Af') ? {} : { width: 20, height: 10 }),
-        });
-        return `;base64,${token}${parts.length - 1}z`;
-      });
+      const [head, ...bodies] = bytes.toString('latin1').split(';base64,');
+      let outline = head;
+      let from = head.length;
+      for (const tail of bodies) {
+        const end = tail.search(/[^A-Za-z0-9+/=]/);
+        const body = end < 0 ? tail : tail.slice(0, end);
+        const offset = from + 8;
+        from = offset + tail.length;
+        if (body.length < 16_384) {
+          outline += `;base64,${tail}`;
+          continue;
+        }
+        const size = body.startsWith('Af') ? {} : { width: 20, height: 10 };
+        parts.push({ offset, length: body.length, id: sha(body), ...size });
+        outline += `;base64,${token}${parts.length - 1}z${tail.slice(body.length)}`;
+      }
       const whole = Buffer.from(outline, 'latin1');
 
       let end = first === undefined ? whole.length : startOf(whole, first, answerBytes);
@@ -133,6 +140,16 @@ const open = (host, cache, pane = 0) => readRemoteVisualizePane(host.call, 's1',
 
 const lateReferenceIn = (srcdoc) => `mixdog-late:${/mixdog-late=(\d+),/.exec(srcdoc)[1]}`;
 
+const pieced = async ({ bytes, rest }) => {
+  const pieces = [bytes];
+  let at = bytes.length;
+  while (rest && at < rest.size) {
+    pieces.push(await rest.read(at, new AbortController().signal));
+    at += pieces.at(-1).length;
+  }
+  return Buffer.concat(pieces);
+};
+
 const nestedPage = () => ({
   'site/index.html': text(
     '<!doctype html><head><link rel="stylesheet" href="a.css"><script src="app.js"></script></head><body><img src="big.png"><img src="big2.png"></body>',
@@ -193,6 +210,7 @@ test('nothing kept is used for another pairing, or for a file its host no longer
   const other = await host.during(() => open(host, cache));
   const [asked] = other.calls;
   assert.equal(asked.params[3].first, PAGE_START_CHARS);
+  assert.equal(asked.params[3].large, true, 'a page of more than 64 MiB can be taken');
   assert.equal(asked.params[3].known, undefined, 'no page of the other pairing is named');
   assert.ok(other.sent > host.files['site/index.html'].bytes.length, 'everything is read again');
 });
@@ -264,4 +282,42 @@ test('a long page saved while the rest of it is read says so instead of joining 
   assert.equal(source.drawn(), null);
   const next = await open(host, cache);
   assert.match(await next.rest(), /389 긴 글/);
+});
+
+test('a large sound inside a page comes in pieces, and a page that cannot be built without more than it may hold says so', async () => {
+  const sound = Buffer.from(Uint8Array.from({ length: 9_000_001 }, (_, index) => index % 251));
+  const host = paneHost({
+    'site/index.html': text(
+      `<!doctype html><body><audio src="data:audio/wav;base64,${sound.toString('base64')}"></audio><p>${'x'.repeat(100)}</p></body>`,
+      'text/html'
+    ),
+  });
+  const { value: source } = await host.during(() => open(host));
+  const [, id] = /mixdog-late:(\d+)/.exec(source.srcdoc);
+  const first = await source.fetch(`mixdog-late:${id}`);
+  assert.deepEqual([first.mime, first.rest.size, first.bytes.length < sound.length], ['audio/wav', sound.length, true]);
+  assert.equal(Buffer.compare(await pieced(first), sound), 0);
+
+  const script = Buffer.alloc(30_000, 120).toString('base64');
+  host.files['site/index.html'] = text(`<body><script>var a='data:x/y;base64,${script}'</script></body>`, 'text/html');
+  const call = async (method, params) => {
+    const answer = await host.call(method, params);
+    for (const part of answer.page?.parts ?? []) part.length = 65 * 1024 * 1024;
+    return answer;
+  };
+  await assert.rejects(open({ call }), /too large/);
+});
+
+test('one of several sizes of a picture that is over what a page holds loads late, and one that is gone beside it is refused', async () => {
+  const host = paneHost({
+    'site/index.html': text('<!doctype html><body><img srcset="gone.png 1x, huge.png 2x"></body>', 'text/html'),
+    'site/huge.png': { ...picture(3), bytes: Buffer.alloc(52 * 1024 * 1024, 3) },
+  });
+  const source = await open(host);
+  assert.match(source.srcdoc.replaceAll('&quot;', '"'), /"srcset":"data:, 1x, mixdog-late:\d+ 2x"/);
+  assert.doesNotMatch(source.srcdoc, /gone/);
+  assert.deepEqual(
+    source.resourceFailures.map(({ reference }) => reference),
+    ['site/gone.png']
+  );
 });

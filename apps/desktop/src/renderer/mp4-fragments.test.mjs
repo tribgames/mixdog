@@ -155,9 +155,7 @@ test('an MP4 the maker is not sure of is turned down before anything of it plays
         [4_000, 12_100, 0x10000],
       ],
     },
-    'cut short': { edits: [[4_000, 100, 0x10000]] },
     'played at half speed': { edits: [[10_000, 100, 0x8000]] },
-    'a start that is cut off': { edits: [[7_000, 9_100, 0x10000]] },
     'sound that starts a second later': {
       sound: {
         ...plain,
@@ -179,6 +177,31 @@ test('an MP4 the maker is not sure of is turned down before anything of it plays
     'a sound description of version 2': { sound: { ...plain, version: 2 } },
   };
   for (const [name, options] of Object.entries(odd)) assert.equal(await opened(camera(options)), null, name);
+});
+
+/** How long after the start each picture in `fragment` is shown, in ticks: its first track. */
+function shownIn(fragment) {
+  const bytes = Buffer.from(fragment);
+  const run = bytes.indexOf('trun');
+  let time = Number(bytes.readBigUInt64BE(bytes.indexOf('tfdt') + 8));
+  return Array.from({ length: bytes.readUInt32BE(run + 8) }, (_, index) => {
+    const row = run + 16 + index * 16;
+    const shown = time + bytes.readInt32BE(row + 12);
+    time += bytes.readUInt32BE(row);
+    return shown;
+  });
+}
+
+test('a video cut without encoding it again starts at its cut, what is decoded for it passing in an instant, and ends at its end', async () => {
+  const { signal } = new AbortController();
+  // From 3.6 s on for 4 s: the last picture before it that needs no other is the one at 3 1/3 s.
+  const file = camera({ edits: [[4_000, 10_900, 0x10000]], sound: { rate: 50, edits: [[4_000, 182, 0x10000]] } });
+  const stream = await opened(file);
+  assert.ok(Math.abs(stream.duration - 4) < 0.05, `${stream.duration}`);
+  const { bytes } = await stream.segment({ cursor: 0 }, signal);
+  assert.equal(mdatOf(bytes).indexOf(file.samples[100]), 0);
+  assert.deepEqual(shownIn(bytes).slice(0, 11), [0, 1, 2, 3, 4, 5, 6, 7, 8, 100, 200]);
+  assert.equal(soundOf(bytes, 50)[0], 0);
 });
 
 /** When the sound in `fragment` starts and ends, in seconds: its second track, of samples one tick of `rate` long. */

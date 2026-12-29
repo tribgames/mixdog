@@ -591,6 +591,17 @@ export interface PageMediaStream {
   segment(at: PageMediaPlace, signal: AbortSignal): Promise<{ bytes: Uint8Array; next: number | null; to?: number }>;
 }
 
+/** A file a remote page asks for: all of it, or its first piece and the way to the rest. */
+export interface PageFileBytes {
+  bytes: Uint8Array;
+  mime: string;
+  rest?: {
+    size: number;
+    /** The piece from `offset` on, of the same version of the file. */
+    read(offset: number, signal: AbortSignal): Promise<Uint8Array>;
+  };
+}
+
 /** A pane's file as a paired device reads it to save it. */
 export interface VisualizePaneFileRead {
   mime: string;
@@ -621,7 +632,7 @@ export interface VisualizePaneSource {
   resourceFailures?: VisualizeResourceFailure[];
   /** Serves the page's own `fetch`/XHR of a project file (`reference` as the
    *  page wrote it, resolved against `page`); rejects anything else. */
-  fetch?(reference: string): Promise<{ bytes: Uint8Array; mime: string }>;
+  fetch?(reference: string): Promise<PageFileBytes>;
   /** A sound or video of the page as its player takes it while it comes; null for one that is read whole (`fetch`). */
   stream?(reference: string): Promise<PageMediaStream | null>;
   /** Builds what a script of the page adds to it by address, with the files that names inside it: the page of a frame (`reference`

@@ -75,7 +75,7 @@ async function openPlayer({ room, time = 0 }) {
     return { ok: true, next: place < 19 ? place + 1 : null, to: from + 10, body: { from, to: from + 10 } };
   };
   const objectUrl = () => ({ claims: 0, result: Promise.resolve({ url: 'blob:whole' }) });
-  const context = vm.createContext({ request, objectUrl });
+  const context = vm.createContext({ request, objectUrl, window: {} });
   vm.runInContext(PAGE_MEDIA_SOURCE, context);
   context.feed(player, source, 'clip.mp4', { mime: 'video/mp4', duration: 200 }, 'blob:stream');
   const settle = async () => {

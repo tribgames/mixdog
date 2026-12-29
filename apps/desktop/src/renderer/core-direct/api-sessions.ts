@@ -163,19 +163,6 @@ export function createSessionsApi(ctx: DirectContext): SessionsApi {
     },
     setFast: async (enabled, sessionId) =>
       (await withDirectErrors(capability.invoke('setFast', [enabled], optionalId(sessionId)))).snapshot,
-    // The core announces a frame the relay refused as `ui/relayPayloadRefused` on the app feed (the size and the ceiling, each null
-    // when the relay reported none); the window shows the toast.
-    subscribeRelayPayloadRefused: (listener) =>
-      connection.onEvent((event) => {
-        if (event.type !== 'notification') return;
-        const { method, params } = (
-          event as { notification: { method: string; params?: { bytes?: unknown; limit?: unknown } } }
-        ).notification;
-        if (method !== 'ui/relayPayloadRefused') return;
-        const size = (value: unknown): number | null =>
-          typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
-        listener({ bytes: size(params?.bytes), limit: size(params?.limit) });
-      }),
 
     // ── chat ──
     submitNewTask: async (prompt, options = {}, draft = {}) =>
