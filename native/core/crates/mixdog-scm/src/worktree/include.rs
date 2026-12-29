@@ -710,7 +710,7 @@ pub fn modified_include_copies(items: &[IncludeItem]) -> Vec<String> {
         .map(|item| item.rel.clone())
         .collect()
 }
-fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
+pub(crate) fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
     use std::io::Read;
     let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
     let (mut left, mut right) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);

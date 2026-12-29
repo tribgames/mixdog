@@ -48,6 +48,7 @@ use crate::worktree::measure::covered_by;
 use crate::worktree::measure::stamp_of_work;
 use crate::worktree::merge::parse_status_entries;
 use crate::worktree::no_index_refresh;
+use crate::worktree::only_here::Stamps;
 use crate::worktree::ownership::Lease;
 use crate::worktree::ownership::lease_path;
 use crate::worktree::ownership::pid_alive_or_unknown;
@@ -136,6 +137,7 @@ pub struct Idle {
 }
 
 /// The local files only a checkout has, by path.
+#[derive(Default)]
 pub(crate) struct Local {
     /// Changed and untracked ones.
     pub dirty: Vec<String>,
@@ -143,8 +145,10 @@ pub(crate) struct Local {
     pub unstaged: bool,
     /// Ignored ones no install or build restores.
     pub ignored: Vec<String>,
-    /// Those `.worktreeinclude` brought that this checkout has the last one of: all the ignored ones that keep it from the cleanup.
-    pub last_includes: Vec<String>,
+    /// Those the project has no copy of: all the ignored ones that keep it from the cleanup.
+    pub only_here: Vec<String>,
+    /// What tells that one of them is only here, as it was.
+    pub told_by: Stamps,
     /// Ignored ones that are made again.
     pub made_again: Vec<String>,
     /// The dependency artefacts that decided it.
@@ -158,7 +162,7 @@ impl Local {
 
     /// How many of them keep the checkout from the cleanup, unless [`Worktrees::held_from_cleanup`] finds the changes to be none.
     pub(crate) fn held(&self) -> u64 {
-        (self.dirty.len() + self.last_includes.len()) as u64
+        (self.dirty.len() + self.only_here.len()) as u64
     }
 }
 
@@ -166,7 +170,7 @@ impl Local {
 /// they were.
 pub(crate) struct Judged {
     pub keep: Option<Kept>,
-    /// It holds ignored files nothing brings back.
+    /// It holds ignored files no install brings back.
     pub ignored: bool,
     artefacts: Vec<String>,
     agreed: Files,
@@ -192,8 +196,8 @@ pub struct AutoOptions {
     pub owner_elsewhere: bool,
     /// The user asked for it: the terminals that stand idle in the folder are closed with it and do not keep it.
     pub by_user: bool,
-    /// The cleanup takes it by its own rules: changes the base branch has already are none, and of the ignored files only [`Local::last_includes`] keep it, the others until it was
-    /// idle for that long.
+    /// The cleanup takes it by its own rules: changes the base branch has already are none, and of the ignored files only
+    /// [`Local::only_here`] keep it, the others until it was idle for that long.
     pub cleanup: Option<Idle>,
 }
 
@@ -1060,14 +1064,7 @@ impl Worktrees {
     pub(crate) async fn automatic_keep_paths(&self, record: &WorktreeRecord, listed: bool, cancel: &CancellationToken) -> Result<Local, ScmFailure> {
         let path = PathBuf::from(&record.path);
         if self.is_gone(&path) {
-            return Ok(Local {
-                dirty: Vec::new(),
-                unstaged: true,
-                ignored: Vec::new(),
-                last_includes: Vec::new(),
-                made_again: Vec::new(),
-                artefacts: Vec::new(),
-            });
+            return Ok(Local { unstaged: true, ..Local::default() });
         }
         // Node runs the two reads together (`Promise.all` in `automaticKeepPaths`).
         let options = no_index_refresh();
@@ -1088,20 +1085,23 @@ impl Worktrees {
         let (mut ignored, made_again) = self.unreproducible_ignored(record, ignored, artefacts.clone(), cancel).await?;
         let lost: Vec<String> = self.copies_the_project_lost(record, listed, cancel).await?.into_iter().filter(|rel| !dirty.contains(rel)).collect();
         ignored.extend(lost.iter().cloned());
-        let mut last_includes = lost;
-        last_includes.extend(self.replaced_include_links(record, cancel).await?.into_iter().filter(|rel| !dirty.contains(rel)));
-        Ok(Local { dirty, unstaged, ignored, last_includes, made_again, artefacts })
+        let mut only_here = lost;
+        only_here.extend(self.replaced_include_links(record, cancel).await?.into_iter().filter(|rel| !dirty.contains(rel)));
+        let others = ignored.iter().filter(|rel| !only_here.contains(rel)).cloned().collect();
+        let (others, told_by) = self.only_here(record, others, listed, cancel).await?;
+        only_here.extend(others);
+        Ok(Local { dirty, unstaged, ignored, only_here, told_by, made_again, artefacts })
     }
 
     /// How many of the `local` files keep the checkout from the cleanup.
     pub(crate) async fn held_from_cleanup(&self, record: &WorktreeRecord, local: &Local, cancel: &CancellationToken) -> Result<u64, ScmFailure> {
         let none = local.dirty.is_empty() || local.unstaged && self.base_has(record, &local.dirty, cancel).await?;
-        Ok(if none { local.last_includes.len() as u64 } else { local.held() })
+        Ok(if none { local.only_here.len() as u64 } else { local.held() })
     }
 
     /// The cleanup's last word before a removal, under the folder hold: the full status and
     /// the include-copy check again, bounded in time. `Ok`: clean, or nothing but the files
-    /// of `agreed` as they were, and whether the cleanup finds ignored files nothing brings back. A check that cannot finish in time
+    /// of `agreed` as they were, and whether the cleanup finds ignored files no install brings back. A check that cannot finish in time
     /// is `busy`, never read as clean.
     pub(crate) async fn final_dirty_check(
         &self,
@@ -1130,9 +1130,14 @@ impl Worktrees {
         let checks = async {
             let told = dirty.len();
             dirty.extend(self.modified_include_copies(record, cancel).await?);
-            let own = self.unreproducible_ignored(record, ignored, artefacts, cancel).await?.0;
-            let (mut ignored, holds) =
-                if options.cleanup.is_some() { (self.replaced_include_links(record, cancel).await?, !own.is_empty()) } else { (own, false) };
+            let mut ignored = self.unreproducible_ignored(record, ignored, artefacts, cancel).await?.0;
+            let holds = options.cleanup.is_some() && !ignored.is_empty();
+            if options.cleanup.is_some() {
+                let replaced = self.replaced_include_links(record, cancel).await?;
+                ignored.retain(|rel| !replaced.contains(rel));
+                ignored = self.only_here(record, ignored, false, cancel).await?.0;
+                ignored.extend(replaced);
+            }
             dirty.extend(self.hidden_edits(&path, cancel).await?);
             ignored.extend(self.copies_the_project_lost(record, false, cancel).await?.into_iter().filter(|rel| !dirty.contains(rel)));
             unstaged &= dirty.len() == told;
@@ -1198,7 +1203,7 @@ impl Worktrees {
                 return judged(Some(kept(KeepReason::Dirty)), Files::new());
             }
         }
-        let ignored = if options.cleanup.is_some() { &local.last_includes } else { &local.ignored };
+        let ignored = if options.cleanup.is_some() { &local.only_here } else { &local.ignored };
         if agreed.is_none() && !ignored.is_empty() {
             return judged(Some(ignored_keep(ignored)), Files::new());
         }

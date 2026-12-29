@@ -70,7 +70,7 @@ pub struct ReconcileOptions {
     pub remove_orphans: bool,
     pub repo_common_dir: Option<String>,
     /// How a worktree whose conversation is kept goes: idle for that long, and to be made again when the conversation goes on. One
-    /// with ignored files of its own is idle for as long whosever it is; without this such files keep it.
+    /// with ignored files no install restores is idle for as long whosever it is; without this such files keep it.
     pub idle: Option<Idle>,
     pub rules: CleanupRules,
     pub preserve_branch: bool,

@@ -266,6 +266,12 @@ fn restored(checkout: Checkout) -> WorktreeRecord {
     }
 }
 
+/// The mark a tool leaves in a cache folder it can fill again.
+fn tag_as_cache(folder: &Path) {
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(folder.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+}
+
 /// A file of `bytes` that takes no time to write.
 fn sized(path: &Path, bytes: u64) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -471,7 +477,7 @@ async fn work_doubt_and_use_keep_an_idle_worktree() {
         assert!(path.join("a.txt").exists() && path.join(".git").exists(), "{why}");
         assert_eq!(world.record(&first.id).await.unwrap().state, "ready", "{why}");
     };
-    world.ignore("cache/\nprivate/\n");
+    world.ignore("private/\n");
     let tracked = std::fs::read(path.join("a.txt")).unwrap();
 
     std::fs::write(path.join("note.txt"), "mine").unwrap();
@@ -489,23 +495,17 @@ async fn work_doubt_and_use_keep_an_idle_worktree() {
     std::fs::write(path.join("a.txt"), &tracked).unwrap();
     git(&path, &["update-index", "-q", "--refresh"]);
 
-    // Ignored files keep nothing: these stay to the end. A repository among them does, however deep, and the list says so too.
+    // A repository inside an ignored folder does, however deep, and the list says so too.
     std::fs::create_dir_all(path.join("private/deep/repo")).unwrap();
-    std::fs::write(path.join("private/notes.txt"), "mine").unwrap();
+    tag_as_cache(&path.join("private"));
     git(&path.join("private/deep/repo"), &["init", "-q"]);
     kept("a repository inside an ignored folder").await;
     let month = world.at(30 * DAY);
     let rows = world.worktrees.list_with_retention(&world.sessions(), &month.live, true, month.now + DAY, &world.cancel).await.unwrap();
-    assert_eq!((&rows[0]["dirty"], &rows[0]["cleanupReason"]), (&json!(1), &Value::Null), "{rows:?}");
+    assert_eq!((&rows[0]["dirty"], &rows[0]["cleanupReason"]), (&json!(0), &Value::Null), "{rows:?}");
     std::fs::remove_dir_all(path.join("private/deep")).unwrap();
     let rows = world.worktrees.list_with_retention(&world.sessions(), &month.live, true, month.now + DAY, &world.cancel).await.unwrap();
-    assert_eq!((&rows[0]["dirty"], &rows[0]["cleanupReason"]), (&json!(1), &json!("age")), "{rows:?}");
-
-    std::fs::create_dir_all(path.join("cache/nested")).unwrap();
-    std::fs::write(path.join("cache/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
-    git(&path.join("cache/nested"), &["init", "-q"]);
-    kept("a repository inside a build cache").await;
-    std::fs::remove_dir_all(path.join("cache/nested")).unwrap();
+    assert_eq!((&rows[0]["dirty"], &rows[0]["cleanupReason"]), (&json!(0), &json!("age")), "{rows:?}");
 
     git(&path, &["checkout", "-q", "--detach"]);
     kept("a detached checkout").await;
@@ -585,7 +585,7 @@ async fn work_that_arrives_as_the_folder_is_taken_keeps_it() {
     std::fs::remove_file(path.join("src/new.mjs")).unwrap();
     world.ignore("private/\n");
     std::fs::create_dir_all(path.join("private/repo")).unwrap();
-    std::fs::write(path.join("private/build.log"), "made").unwrap();
+    tag_as_cache(&path.join("private"));
     *world.users.entered.lock().unwrap() = Some(Box::new(|folder| std::fs::create_dir(folder.join("private/repo/.git")).unwrap()));
     let report = world.pass(25 * HOUR).await;
     assert!(world.users.entered.lock().unwrap().is_none() && path.join("private/repo/.git").exists(), "{report}");
@@ -1019,6 +1019,7 @@ async fn a_lane_that_takes_no_job_is_never_told_as_nothing_to_free() {
     world.ignore("out/\n");
     for record in [&first, &second] {
         sized(&Path::new(&record.path).join("out/app"), LARGE);
+        tag_as_cache(&Path::new(&record.path).join("out"));
     }
     std::fs::write(Path::new(&second.path).join("draft.txt"), "mine").unwrap();
     let reclaim = async |options: CleanupOptions| world.worktrees.reclaim_idle_worktrees(&world.sessions(), &options, &world.cancel).await;
@@ -1088,11 +1089,15 @@ async fn a_removal_on_a_full_volume_waits_for_the_deletions_under_way() {
     assert_eq!((&removed["removed"], left.exists(), Path::new(&second.path).exists()), (&json!(true), false, false), "{removed}");
 }
 
-/// Ignored files of a deleted conversation's worktree wait for the same idle day as any other's; one without such files goes at once.
+/// Ignored files of a deleted conversation's worktree that the project has too wait for the same idle day as any other's; one without any
+/// goes at once.
 #[tokio::test]
 async fn ignored_files_of_a_deleted_conversation_have_their_idle_day() {
     let (world, [first, second]) = world([FIRST, SECOND]).await;
     world.ignore("out/\n");
+    for name in ["out/app", "out/late"] {
+        sized(&world.repo.join(name), 10);
+    }
     sized(&Path::new(&first.path).join("out/app"), 10);
     orphan(&world, &first).await;
     orphan(&world, &second).await;
@@ -1279,11 +1284,13 @@ async fn what_is_left_of_a_folder_deleted_by_hand_goes_alone() {
     assert!(!reviews.0.load(Ordering::SeqCst));
 }
 
-/// Copies the project no longer holds as they are here, and one changed here, keep the checkout; ignored files of its own do not.
+/// An ignored file that is nowhere else keeps the checkout, by itself or in an ignored folder: one made here, a copy changed here and
+/// one the project no longer holds as it is here. What the project has too and a marked cache do not.
+/// As long as nothing changes, the project's file included, a pass does not look again.
 #[tokio::test]
 async fn the_last_copy_of_a_local_file_keeps_the_checkout() {
     let (world, []) = world([]).await;
-    world.ignore(".env*\n*.sqlite\n");
+    world.ignore(".env*\n*.sqlite\nnotes/\nout/\n");
     std::fs::write(world.repo.join(".env"), "KEY=one").unwrap();
     let entry = world.worktrees.create(env_request(&world), &world.cancel).await.unwrap();
     let path = PathBuf::from(&entry.path);
@@ -1291,9 +1298,24 @@ async fn the_last_copy_of_a_local_file_keeps_the_checkout() {
         let report = world.pass(25 * HOUR).await;
         assert_eq!(report["removed"], json!([]), "{why}: {report}");
     };
-    for name in [".env.local", "app.sqlite"] {
+    tag_as_cache(&path.join("out"));
+    for name in [".env.local", "app.sqlite", "notes/plan.txt"] {
+        for at in [&path, &world.repo] {
+            sized(&at.join(name), 4);
+        }
         std::fs::write(path.join(name), "mine").unwrap();
+        for looks in [true, false] {
+            world.worktrees.looks.store(0, Ordering::SeqCst);
+            kept(name).await;
+            assert_eq!(world.worktrees.looks.load(Ordering::SeqCst) > 0, looks, "{name}");
+        }
+        std::fs::write(world.repo.join(name), "mine").unwrap();
     }
+    let (made, late) = (world.repo.join("app.sqlite"), path.join("app.sqlite"));
+    *world.users.entered.lock().unwrap() = Some(Box::new(move |_| std::fs::write(&late, "more").unwrap()));
+    kept("one changed as the folder is taken").await;
+    assert!(world.users.entered.lock().unwrap().is_none());
+    std::fs::write(made, "more").unwrap();
     let copied = std::fs::metadata(path.join(".env")).unwrap().modified().unwrap();
     std::fs::write(path.join(".env"), "KEY=here").unwrap();
     kept("a copy changed here").await;

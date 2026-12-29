@@ -66,7 +66,8 @@ struct Work {
     mark: Mark,
     dirty: u64,
     unmerged: u64,
-    /// Its files and folders as they were: the worktree holds work as long as none of them changed.
+    /// Its files and folders as they were, and those of the project they were compared with: the worktree holds work as long as none
+    /// of them changed.
     files: Vec<(PathBuf, String)>,
 }
 
@@ -186,9 +187,13 @@ impl Worktrees {
             let entries = local.dirty.iter().map(|rel| (rel, rel.ends_with('/')));
             let mut files = Vec::new();
             let whole = unmerged > 0 || entries.filter(|(rel, _)| own(rel)).all(|(rel, folder)| add_entry(&base, rel, folder, &mut files));
+            if !whole {
+                files.clear();
+            }
+            files.extend(local.told_by);
             let nested = nested.map(|rel| below(&base, &rel).join(".git"));
             files.extend(nested.and_then(|at| stamp_of(&at, true).filter(|stamp| stamp != GONE).map(|stamp| (at, stamp))));
-            Work { mark, dirty, unmerged, files: if whole { files } else { Vec::new() } }
+            Work { mark, dirty, unmerged, files }
         })
         .await?;
         let record = work.mark.record.clone();
