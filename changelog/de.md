@@ -28,6 +28,7 @@ Dieses Update öffnet große Dateien und Videos sofort auf dem Smartphone, zeigt
 
 - Projekte auf einem verbundenen Netzlaufwerk wie `P:` wurden mit ihrem `\\server`-Pfad gespeichert, ließen sich dadurch nicht mehr finden und brachten Builds zum Scheitern (#713).
 - Antworten liefen nicht weiter, wenn die App neu startete, während sie auf einen Befehl warteten.
+- Direkt nach dem Öffnen einer Unterhaltung oder eines Bot-Chats verschoben sich Nachrichten nach oben und unten.
 - Antigravity wiederholte eine abgelehnte Anfrage minutenlang, und das Limit eines Modells blockierte die anderen Modelle desselben Kontos.
 - Antworten von Antigravity schlugen fehl, wenn während seiner Arbeit eine Nachricht gesendet wurde.
 - Das Terminal einer Unterhaltung öffnete sich in einem anderen Ordner als ihrem Arbeitsordner.

@@ -28,6 +28,7 @@ Esta atualização abre arquivos grandes e vídeos na hora no celular, permite v
 
 - Corrigido o problema em que projetos em uma unidade de rede mapeada como `P:` eram salvos pelo caminho `\\server`, impedindo que fossem encontrados novamente e quebrando builds (#713).
 - Corrigido o problema em que respostas não continuavam quando o aplicativo reiniciava enquanto aguardavam um comando.
+- Corrigido o problema em que as mensagens se deslocavam para cima e para baixo logo após abrir uma conversa ou um chat de bot.
 - Corrigido o Antigravity tentando novamente por minutos uma solicitação recusada e o limite de um modelo bloqueando os outros modelos da conta.
 - Corrigidas as falhas nas respostas do Antigravity quando uma mensagem era enviada enquanto ele trabalhava.
 - Corrigido o terminal de uma conversa abrindo em uma pasta diferente da sua pasta de trabalho.

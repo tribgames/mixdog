@@ -28,6 +28,7 @@ Bản cập nhật này giúp mở ngay các tệp và video lớn trên điện
 
 - Sửa lỗi các dự án trên ổ đĩa mạng ánh xạ như `P:` bị lưu bằng đường dẫn `\\server`, khiến không thể tìm lại được và làm hỏng quá trình dựng (#713).
 - Sửa lỗi câu trả lời không chạy tiếp khi ứng dụng khởi động lại trong lúc đang chờ một lệnh.
+- Sửa lỗi tin nhắn bị dịch chuyển lên xuống ngay sau khi bạn mở một cuộc trò chuyện hoặc cuộc trò chuyện với bot.
 - Sửa lỗi Antigravity thử lại một yêu cầu bị từ chối trong nhiều phút, và giới hạn của một mô hình làm chặn các mô hình khác trong cùng tài khoản.
 - Sửa lỗi câu trả lời của Antigravity bị thất bại khi bạn gửi tin nhắn trong lúc mô hình đang làm việc.
 - Sửa lỗi terminal của một cuộc trò chuyện mở ở thư mục khác thay vì thư mục làm việc của nó.

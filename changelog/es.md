@@ -29,6 +29,7 @@ Esta actualización abre al instante archivos grandes y vídeos en el teléfono,
 
 - Se corrigió que los proyectos en una unidad de red asignada como `P:` se guardaran con su ruta `\\server`, lo que impedía volver a encontrarlos y hacía fallar las compilaciones (#713).
 - Se corrigió que las respuestas no continuaran cuando la aplicación se reiniciaba mientras esperaban un comando.
+- Se corrigió que los mensajes se desplazaran hacia arriba y hacia abajo justo después de abrir una conversación o un chat de bot.
 - Se corrigió que Antigravity reintentara durante minutos una solicitud rechazada y que el límite de un modelo bloqueara los demás modelos de la cuenta.
 - Se corrigió que las respuestas de Antigravity fallaran al enviar un mensaje mientras estaba trabajando.
 - Se corrigió que la terminal de una conversación se abriera en una carpeta distinta de su carpeta de trabajo.

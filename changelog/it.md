@@ -28,6 +28,7 @@ Questo aggiornamento apre subito file di grandi dimensioni e video sul telefono,
 
 - Risolto il problema dei progetti su un’unità di rete mappata come `P:` salvati con il percorso `\\server`, che li rendeva introvabili e faceva fallire le build (#713).
 - Risolto il problema delle risposte che non riprendevano quando l’app si riavviava mentre erano in attesa di un comando.
+- Risolto il problema dei messaggi che si spostavano su e giù subito dopo aver aperto una conversazione o una chat di bot.
 - Risolto il problema di Antigravity che riprovava per minuti una richiesta rifiutata e del limite di un modello che bloccava gli altri modelli dell’account.
 - Risolto l’errore delle risposte di Antigravity quando veniva inviato un messaggio mentre stava lavorando.
 - Risolto il problema del terminale di una conversazione che si apriva in una cartella diversa dalla cartella di lavoro.

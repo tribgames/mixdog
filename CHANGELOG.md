@@ -30,6 +30,7 @@ This update opens large files and videos right away on your phone, lets you view
 
 - Fixed projects on a mapped network drive like `P:` being saved by their `\\server` path, which made them impossible to find again and broke builds (#713).
 - Fixed replies not going on when the app restarted while they were waiting for a command.
+- Fixed messages shifting up and down right after you open a conversation or a bot chat.
 - Fixed Antigravity retrying a refused request for minutes, and one model's limit blocking the account's other models.
 - Fixed Antigravity replies failing when you sent a message while it was working.
 - Fixed a conversation's terminal opening in a folder other than its working folder.

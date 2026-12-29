@@ -29,6 +29,7 @@ Cette mise à jour ouvre aussitôt les fichiers volumineux et les vidéos sur vo
 
 - Correction des projets situés sur un lecteur réseau mappé comme `P:` qui étaient enregistrés avec leur chemin `\\server`, les rendant introuvables par la suite et faisant échouer les builds (#713).
 - Correction des réponses qui ne reprenaient pas lorsque l’application redémarrait pendant l’attente d’une commande.
+- Correction des messages qui se déplaçaient vers le haut et vers le bas juste après l’ouverture d’une conversation ou d’une discussion de bot.
 - Correction d’Antigravity qui réessayait une requête refusée pendant des minutes et de la limite d’un modèle qui bloquait les autres modèles du compte.
 - Correction des réponses d’Antigravity qui échouaient lorsqu’un message était envoyé pendant son travail.
 - Correction du terminal d’une conversation qui s’ouvrait dans un autre dossier que son dossier de travail.
