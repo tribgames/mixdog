@@ -4,6 +4,36 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+Esta atualização abre arquivos grandes e vídeos na hora no celular, permite ver as páginas `localhost` do PC pelo celular e adiciona conversas mais largas e fórmulas matemáticas nas frases.
+
+### Novos recursos
+
+- **Largura da conversa** — Adicionada a opção de escolher Padrão, Ampla ou Largura total para as conversas em Configurações → Tema (#711).
+- **`localhost` no celular** — Adicionada a abertura de links `localhost` do PC no painel de navegador do celular. Páginas que o celular não consegue exibir abrem como uma visualização do navegador do PC.
+- **Fórmulas em frases e tabelas** — Adicionada a exibição de `$...$` como fórmulas matemáticas dentro de frases e tabelas. Preços como `$10` e variáveis como `$PATH` continuam como texto (#712).
+
+### Alterações
+
+- Arquivos no celular agora abrem independentemente do tamanho. Vídeos reproduzem enquanto baixam e permitem pular para qualquer ponto.
+- A visualização do navegador do PC no celular foi ajustada para ficar mais nítida e se mover com mais suavidade.
+- Todas as páginas de Estatísticas agora exibem os últimos 7 dias, os últimos 30 dias ou os dias que você escolher, e Desempenho lista os modelos por nível de raciocínio.
+- O Valor dos planos Claude em Estatísticas agora exclui o Fable e mostra o número próprio do Fable ao lado.
+- Comandos que continuam rodando, como servidores, não deixam mais uma conversa marcada como em andamento. Apenas um comando que o agente está aguardando faz isso.
+- Respostas e conversas muito longas agora abrem mais rápido, começando pelo final (#709).
+- Páginas, vídeos e Visualizar que não estão visíveis agora descansam e usam menos memória. Chamadas, áudio em reprodução e picture-in-picture continuam normalmente.
+- Imagens anexadas agora são enviadas no maior tamanho que o modelo consegue ler.
+- A limpeza de Worktrees agora remove as que já têm suas alterações na branch principal e mantém qualquer uma com arquivos que não existem em outro lugar.
+
+### Correções de bugs
+
+- Corrigido o problema em que projetos em uma unidade de rede mapeada como `P:` eram salvos pelo caminho `\\server`, impedindo que fossem encontrados novamente e quebrando builds (#713).
+- Corrigido o problema em que respostas não continuavam quando o aplicativo reiniciava enquanto aguardavam um comando.
+- Corrigido o Antigravity tentando novamente por minutos uma solicitação recusada e o limite de um modelo bloqueando os outros modelos da conta.
+- Corrigidas as falhas nas respostas do Antigravity quando uma mensagem era enviada enquanto ele trabalhava.
+- Corrigido o terminal de uma conversa abrindo em uma pasta diferente da sua pasta de trabalho.
+- Corrigida a visualização do navegador do PC no celular trocando de vídeo para imagens estáticas ou mostrando a página anterior.
+- Corrigidos alguns planos ausentes em Estatísticas e alguns trabalhos contados duas vezes.
+
 ## v1.5.10 - 2026-12-28
 
 <!-- release banner

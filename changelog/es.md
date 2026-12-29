@@ -5,6 +5,36 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+Esta actualización abre al instante archivos grandes y vídeos en el teléfono, te permite ver las páginas `localhost` de tu PC desde el teléfono y añade conversaciones más anchas y fórmulas dentro de las frases.
+
+### Nuevas funciones
+
+- **Ancho de la conversación** — Se añadió la opción de elegir Predeterminado, Amplio o Ancho completo para las conversaciones en Configuración → Tema (#711).
+- **`localhost` en el teléfono** — Se añadió la apertura de enlaces `localhost` de tu PC en el panel del navegador del teléfono. Las páginas que el teléfono no puede mostrar se abren como una vista del navegador del PC.
+- **Fórmulas en frases y tablas** — Se añadió la visualización de `$...$` como fórmulas matemáticas dentro de frases y tablas. Los precios como `$10` y las variables como `$PATH` siguen siendo texto (#712).
+
+### Cambios
+
+- Los archivos en el teléfono ahora se abren sin importar su tamaño. Los vídeos se reproducen mientras se descargan y permiten saltar a cualquier punto.
+- Se ajustó la vista del navegador del PC en el teléfono para verse más nítida y moverse con mayor fluidez.
+- Todas las páginas de Estadísticas ahora muestran los últimos 7 días, los últimos 30 días o los días que elijas, y Rendimiento lista los modelos por nivel de razonamiento.
+- El Valor de los planes de Claude en Estadísticas ahora excluye a Fable y muestra la cifra propia de Fable al lado.
+- Los comandos que siguen ejecutándose, como los servidores, ya no dejan una conversación marcada como en curso. Solo lo hace un comando al que el agente está esperando.
+- Las respuestas y conversaciones muy largas ahora se abren más rápido, empezando por el final (#709).
+- Las páginas, vídeos y Visualizar que no están visibles ahora reposan y consumen menos memoria. Las llamadas, el audio que estás escuchando y la imagen en imagen siguen funcionando.
+- Las imágenes adjuntas ahora se envían al mayor tamaño que el modelo puede leer.
+- La limpieza de Worktrees ahora elimina los que ya tienen sus cambios en la rama principal y conserva cualquiera con archivos que no existen en otro lugar.
+
+### Correcciones de errores
+
+- Se corrigió que los proyectos en una unidad de red asignada como `P:` se guardaran con su ruta `\\server`, lo que impedía volver a encontrarlos y hacía fallar las compilaciones (#713).
+- Se corrigió que las respuestas no continuaran cuando la aplicación se reiniciaba mientras esperaban un comando.
+- Se corrigió que Antigravity reintentara durante minutos una solicitud rechazada y que el límite de un modelo bloqueara los demás modelos de la cuenta.
+- Se corrigió que las respuestas de Antigravity fallaran al enviar un mensaje mientras estaba trabajando.
+- Se corrigió que la terminal de una conversación se abriera en una carpeta distinta de su carpeta de trabajo.
+- Se corrigió que la vista del navegador del PC en el teléfono cambiara de vídeo a imágenes fijas o mostrara la página anterior.
+- Se corrigió que faltaran algunos planes en Estadísticas y que algunos trabajos se contaran dos veces.
+
 ## v1.5.10 - 2026-12-28
 
 <!-- release banner

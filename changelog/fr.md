@@ -5,6 +5,36 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+Cette mise à jour ouvre aussitôt les fichiers volumineux et les vidéos sur votre téléphone, vous permet d’afficher les pages `localhost` de votre PC depuis votre téléphone et ajoute des conversations plus larges ainsi que les formules dans les phrases.
+
+### Nouvelles fonctionnalités
+
+- **Largeur de la conversation** — Ajout du choix entre Par défaut, Large ou Pleine largeur pour les conversations dans Réglages → Thème (#711).
+- **`localhost` sur votre téléphone** — Ajout de l’ouverture des liens `localhost` de votre PC dans le panneau navigateur du téléphone. Les pages que le téléphone ne peut pas afficher s’ouvrent sous forme de vue du navigateur du PC.
+- **Formules dans les phrases et tableaux** — Ajout de l’affichage de `$...$` sous forme de formules mathématiques dans les phrases et les tableaux. Les prix comme `$10` et les variables comme `$PATH` restent du texte (#712).
+
+### Modifications
+
+- Les fichiers sur votre téléphone s’ouvrent désormais quelle que soit leur taille. Les vidéos se lancent pendant le téléchargement et permettent de sauter à n’importe quel moment.
+- La vue du navigateur du PC sur votre téléphone est désormais plus nette et plus fluide.
+- Chaque page de Statistiques affiche désormais les 7 derniers jours, les 30 derniers jours ou les jours de votre choix, et Performances liste les modèles par niveau de raisonnement.
+- La Valeur des forfaits Claude dans Statistiques exclut désormais Fable et affiche le chiffre propre à Fable juste à côté.
+- Les commandes qui continuent de tourner, comme les serveurs, ne laissent plus une conversation affichée comme en cours. Seule une commande attendue par l’agent le fait.
+- Les réponses et conversations très longues s’ouvrent désormais plus vite, en commençant par la fin (#709).
+- Les pages, vidéos et Visualiser qui ne sont pas visibles se mettent désormais en veille et consomment moins de mémoire. Les appels, l’audio en cours d’écoute et l’image dans l’image continuent.
+- Les images jointes sont désormais envoyées dans la plus grande taille que le modèle peut lire.
+- Le nettoyage des Worktrees supprime désormais ceux dont les modifications sont déjà dans la branche principale, et conserve tous ceux qui contiennent des fichiers introuvables ailleurs.
+
+### Corrections de bugs
+
+- Correction des projets situés sur un lecteur réseau mappé comme `P:` qui étaient enregistrés avec leur chemin `\\server`, les rendant introuvables par la suite et faisant échouer les builds (#713).
+- Correction des réponses qui ne reprenaient pas lorsque l’application redémarrait pendant l’attente d’une commande.
+- Correction d’Antigravity qui réessayait une requête refusée pendant des minutes et de la limite d’un modèle qui bloquait les autres modèles du compte.
+- Correction des réponses d’Antigravity qui échouaient lorsqu’un message était envoyé pendant son travail.
+- Correction du terminal d’une conversation qui s’ouvrait dans un autre dossier que son dossier de travail.
+- Correction de la vue du navigateur du PC sur votre téléphone qui passait de la vidéo à des images fixes ou affichait la page précédente.
+- Correction de certains forfaits manquants dans Statistiques et de certains travaux comptés deux fois.
+
 ## v1.5.10 - 2026-12-28
 
 <!-- release banner

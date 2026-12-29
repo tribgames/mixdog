@@ -6,6 +6,36 @@ How to write it, the update banner included: `docs/release-notes.md`.
 
 ## Unreleased
 
+This update opens large files and videos right away on your phone, lets you view your PC's `localhost` pages from your phone, and adds wider conversations and math inside sentences.
+
+### New features
+
+- **Conversation width** — Added a choice of Default, Wide or Full width for conversations in Settings → Theme (#711).
+- **`localhost` on your phone** — Added opening your PC's `localhost` links in the phone's browser panel. Pages the phone cannot show open as a view of the PC's browser.
+- **Math in sentences and tables** — Added showing `$...$` as math inside sentences and tables. Prices like `$10` and variables like `$PATH` stay as text (#712).
+
+### Changes
+
+- Changed files on your phone to open whatever their size. Videos play while they download and let you skip to any point.
+- Adjusted the PC browser view on your phone to look sharper and move more smoothly.
+- Changed every page of Statistics to show the last 7 days, the last 30 days or the days you pick, and Performance to list models by reasoning effort.
+- Changed the value of Claude plans in Statistics to leave out Fable and show Fable's own figure beside it.
+- Changed commands that keep running, such as servers, so they no longer leave a conversation shown as working. Only a command the agent waits for does.
+- Changed very long replies and conversations to open faster, starting from the end (#709).
+- Changed pages, videos and Visualize you cannot see to rest and use less memory. Calls, audio you are listening to and picture-in-picture go on.
+- Changed attached images to be sent at the largest size the model can read.
+- Changed worktree cleanup to remove worktrees whose changes are already in the main branch, and to keep any with files found nowhere else.
+
+### Bug fixes
+
+- Fixed projects on a mapped network drive like `P:` being saved by their `\\server` path, which made them impossible to find again and broke builds (#713).
+- Fixed replies not going on when the app restarted while they were waiting for a command.
+- Fixed Antigravity retrying a refused request for minutes, and one model's limit blocking the account's other models.
+- Fixed Antigravity replies failing when you sent a message while it was working.
+- Fixed a conversation's terminal opening in a folder other than its working folder.
+- Fixed the PC browser view on your phone switching from video to still images or showing the previous page.
+- Fixed some plans missing from Statistics and some work being counted twice.
+
 ## v1.5.10 - 2026-12-28
 
 <!-- release banner
