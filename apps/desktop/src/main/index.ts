@@ -26,7 +26,8 @@ import {
   webContents,
 } from 'electron';
 
-import { BrowserWindow, windowsHeldHidden } from './browser-window';
+import { BrowserWindow, runsUnseen, windowsHeldHidden } from './browser-window';
+import { holdSystemSurfaces } from './unseen-run';
 import { type CoreTakeoverState, takeoverGate } from './takeover-gate';
 import {
   allowsTaskbarFlash,
@@ -232,6 +233,7 @@ import { installSyncSpawnDiagnostics } from './sync-spawn-diagnostics';
 import { errorDiagnosticFields } from './diagnostic-error';
 
 const desktopProcessStartedAt = Date.now();
+if (runsUnseen) holdSystemSurfaces({ app, dialog, shell, Notification });
 // A closed launcher stdio pipe makes every later console write raise EPIPE, and an unhandled stream error becomes
 // Electron's fatal main-process dialog.
 for (const stream of [process.stdout, process.stderr]) {
@@ -1023,6 +1025,7 @@ let unsubscribeCoreObservers: (() => void) | null = null;
 const pcNotificationView = createPcNotificationView({ snapshot: () => localProtocol.snapshot() });
 let notificationVolume = NOTIFICATION_VOLUME_DEFAULT;
 const playNotificationSound = async (): Promise<string> => {
+  if (runsUnseen) return 'suppressed:hidden-run';
   if (notificationVolume === 0) return 'suppressed:volume-muted';
   const { notificationSoundPath, playWindowsNotificationSound, scaledNotificationSound } = await import(
     './notification-sound'
@@ -1613,6 +1616,7 @@ function trayIconPath(): string | null {
 /** Windows and Linux carry a tray icon from launch, whatever the close
  *  setting; macOS has its Dock icon. */
 function syncDesktopTray(): void {
+  if (runsUnseen) return;
   if (quitApproved || process.platform === 'darwin' || !app.isReady()) {
     desktopTray?.dispose();
     desktopTray = null;

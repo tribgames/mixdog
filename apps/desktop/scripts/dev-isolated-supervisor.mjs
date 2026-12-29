@@ -5,15 +5,16 @@
 // loopback phone relay in-process, and tears down the whole unit automatically on idle timeout,
 // TTL expiry, owner-process exit, session scratch-dir removal, app exit, or /stop request.
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, watch, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, watch, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import { registerHooks } from 'node:module';
 import { connect as netConnect, createServer as createNetServer } from 'node:net';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { createHiddenDesktop } from './dev-isolated-desktop.mjs';
 import { createProcessGroup, getProcessCreationTimeMs, watchProcessExit } from './dev-isolated-job.mjs';
 import { cleanupStoppedInstance, insideDir, updateLeaseLastUsed } from './dev-isolated.mjs';
 
@@ -344,6 +345,7 @@ async function main() {
     cdpPort,
     rendererPort,
     mode = 'capture',
+    show = false,
     relayMode = 'off',
     relayUrl: explicitRelayUrl = 'off',
     idleMs,
@@ -613,42 +615,62 @@ async function main() {
       ...(mode === 'capture' ? { ELECTRON_RENDERER_URL: `http://127.0.0.1:${rendererPort}/` } : {}),
     };
 
-    const logFd = openSync(logPath, 'a');
-    if (mode === 'capture') {
-      appChild = spawn(
-        electronExecPath,
-        [
-          appDir,
-          `--remote-debugging-port=${internalCdpPort}`,
-          ...(inspectMain ? [`--inspect=${inspectMain}`] : []),
-        ],
-        { cwd: desktopDir, env: childEnv, windowsHide: true, stdio: ['ignore', logFd, logFd] }
-      );
+    const [program, args] =
+      mode === 'capture'
+        ? [
+            electronExecPath,
+            [
+              appDir,
+              `--remote-debugging-port=${internalCdpPort}`,
+              ...(inspectMain ? [`--inspect=${inspectMain}`] : []),
+            ],
+          ]
+        : [
+            process.execPath,
+            [
+              electronViteBin,
+              'dev',
+              '--remoteDebuggingPort',
+              String(internalCdpPort),
+              '--outDir',
+              join(appDir, 'out'),
+              '--clearScreen',
+              'false',
+              ...(inspectMain ? ['--inspect', String(inspectMain)] : []),
+            ],
+          ];
+    if (show) {
+      const logFd = openSync(logPath, 'a');
+      appChild = spawn(program, args, {
+        cwd: desktopDir,
+        env: childEnv,
+        // For the console of `node`: Electron has none, and its first window would stay hidden with it.
+        windowsHide: mode !== 'capture',
+        stdio: ['ignore', logFd, logFd],
+      });
+      closeSync(logFd);
+      if (appChild.pid) job.assign(appChild.pid);
+      appChild.once('exit', () => {
+        if (!shuttingDown) void shutdown('app-exited');
+      });
+      appChild.once('error', () => {
+        if (!shuttingDown) void shutdown('app-error');
+      });
     } else {
-      appChild = spawn(
-        process.execPath,
-        [
-          electronViteBin,
-          'dev',
-          '--remoteDebuggingPort',
-          String(internalCdpPort),
-          '--outDir',
-          join(appDir, 'out'),
-          '--clearScreen',
-          'false',
-          ...(inspectMain ? ['--inspect', String(inspectMain)] : []),
-        ],
-        { cwd: desktopDir, env: childEnv, windowsHide: true, stdio: ['ignore', logFd, logFd] }
+      const desktop = createHiddenDesktop(`mixdog-${basename(instanceDir)}`);
+      desktop.cancelDialogs((title) =>
+        appendFileSync(logPath, `[hidden run] The system dialog "${title}" was cancelled (start with --show to answer it)\n`)
       );
+      appChild = desktop.spawn(program, args, {
+        cwd: desktopDir,
+        env: { ...childEnv, MIXDOG_DESKTOP_HIDDEN_WINDOW: 'desktop' },
+        logPath,
+        own: (pid) => job.assign(pid),
+      });
+      watchProcessExit(appChild.pid, () => {
+        if (!shuttingDown) void shutdown('app-exited');
+      });
     }
-    closeSync(logFd);
-    if (appChild.pid) job.assign(appChild.pid);
-    appChild.once('exit', () => {
-      if (!shuttingDown) void shutdown('app-exited');
-    });
-    appChild.once('error', () => {
-      if (!shuttingDown) void shutdown('app-error');
-    });
 
     controlServer = createServer(async (req, res) => {
       const auth = req.headers.authorization || '';
