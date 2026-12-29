@@ -105,6 +105,8 @@ async function mountApp(initialLeaves, initialFocus, { singleTab = false } = {})
       handleFileDirty: () => {},
       registerEditorSaveHandle: () => {},
       paneProjectPathFor: () => 'C:/p',
+      sessions: [],
+      sessionsReady: true,
       renderRightView: () => null,
     };
     Object.assign(api, { sessionSurfaces, sideDocks, selectView, guard, setState });

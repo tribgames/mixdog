@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useEffect, useMemo } from 'react';
 import { agentIdOfHomeSession } from '../../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
+import { sessionProjectPath } from '../../shared/project-identity';
 import type { DesktopProjectSummary, DesktopWorkspaceFolder } from '../../shared/contract';
 import { SessionSidebar, type NavigationSelection } from '../navigation';
 import { paneActiveSelection, type PaneLeaf } from '../pane-layout';
@@ -418,8 +419,8 @@ export function useAppWorkbenchViews({
     const active = paneActiveSelection(leaf);
     if (active?.kind === 'session') {
       const row = sessions.find((session) => session?.id === active.id);
-      const registered = registeredProjectPath(String(row?.projectPath || ''));
-      if (registered) return registered;
+      const own = sessionProjectPath(row, projects);
+      if (own) return own;
     }
     if (active?.kind === 'file' && active.project) return active.project;
     if (active?.kind === 'new') {
@@ -469,8 +470,8 @@ export function useAppWorkbenchViews({
         handleFileDirty,
         registerEditorSaveHandle,
         paneProjectPathFor,
-        sessionWorkspaceCwdFor: (sessionId) =>
-          sessions.find((session) => session?.id === sessionId)?.workspace?.cwd || null,
+        sessions,
+        sessionsReady: sessionCatalogReady,
         renderRightView: (id, active, pane) => renderWorkbenchSideView('right', id, active, pane),
       },
       presentedLeaf

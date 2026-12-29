@@ -91,6 +91,7 @@ export function useConversationDock({
   owner,
   handover,
   sessions,
+  sessionsReady,
   registeredProjectPath,
   projectPath,
 }: {
@@ -99,9 +100,10 @@ export function useConversationDock({
   owner: string;
   handover: SeparateHandover;
   sessions: ReturnType<typeof useSessionCatalog>['sessions'];
+  sessionsReady: boolean;
   registeredProjectPath: (path: string) => string;
-  /** A draft's project. */
-  projectPath?: string;
+  /** The conversation's project; '' without one. */
+  projectPath: string;
 }) {
   const sessionId = draftOf(owner) ? '' : owner;
   const { right, attached, inPanel } = useOwnLayout();
@@ -241,6 +243,7 @@ export function useConversationDock({
         offered={OFFERED}
         descriptors={descriptors}
         sessions={sessions}
+        sessionsReady={sessionsReady}
         registeredProjectPath={registeredProjectPath}
         projectPath={projectPath}
         onControls={onControls}

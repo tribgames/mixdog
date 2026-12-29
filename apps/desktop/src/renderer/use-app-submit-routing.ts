@@ -127,6 +127,7 @@ export function useAppSubmitRouting({
         selectionRef.current.kind === 'new' &&
         navigationKey(selectionRef.current) === draftKey;
       let startedSessionId = '';
+      let startedCwd = '';
       let accepted: unknown;
       // The name the task starts with; renaming the draft waits until the send settles.
       let sentTitle = '';
@@ -160,7 +161,9 @@ export function useAppSubmitRouting({
             throw new Error('New task submission was accepted without a session id.');
           }
           if (startedSessionId) {
-            const resultSessionId = String(asRecord(result.snapshot)?.sessionId || '');
+            const started = asRecord(result.snapshot);
+            startedCwd = String(started?.cwd || '');
+            const resultSessionId = String(started?.sessionId || '');
             if (resultSessionId !== startedSessionId) {
               throw new Error('New task session returned a mismatched session snapshot.');
             }
@@ -198,7 +201,7 @@ export function useAppSubmitRouting({
               updatedAt: activityAt,
               activityAt,
               messageCount: 1,
-              cwd: submittedProjectPath,
+              cwd: submittedProjectPath || startedCwd,
               classification: submittedProjectPath ? 'project' : 'task',
               projectPath: submittedProjectPath || null,
               working: true,

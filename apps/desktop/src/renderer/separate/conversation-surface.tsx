@@ -4,6 +4,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopModelSelection, SessionSnapshot } from '../../shared/contract';
 import { isAgentHomeSessionId } from '../../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
+import { sessionProjectPath } from '../../shared/project-identity';
 import type { SeparateHandover, SeparateMessage, SeparatePart } from '../../shared/separate-window';
 import { isDeletedBotSession } from '../agent-chat-mode';
 import { agentHomeTitle } from '../agent-contacts-model';
@@ -109,8 +110,11 @@ function useOwnSession(sessionId: string, selection: NavigationSelection, onClos
     screenSessionIdsRef: screen,
     consumeUnread: unread.consumeUnread,
   });
+  const [ready, setReady] = useState(false);
   useEffect(() => {
-    void refreshSessions().catch(noop);
+    void refreshSessions()
+      .catch(noop)
+      .then(() => setReady(true));
   }, [refreshSessions]);
   const close = useStableEvent(onClose);
   useEffect(
@@ -131,7 +135,7 @@ function useOwnSession(sessionId: string, selection: NavigationSelection, onClos
     archived.current = { id: row.id, is: row.archived === true };
     if (before?.id === row.id && !before.is && archived.current.is) close();
   }, [close, row]);
-  return { sessions, row, refreshSessions, stageCreatedSession };
+  return { sessions, ready, row, refreshSessions, stageCreatedSession };
 }
 
 /** The session panel beside the conversation, as wide as the window leaves it (session-rail-layout.ts); a dock that is
@@ -336,7 +340,7 @@ function ConversationSurface({ part, handover: given, onClose, onGoOn }: Separat
   useEngagedSession(owner);
   usePaneTypingFocus(PANE, selection.kind);
   const cell = useRef<HTMLDivElement>(null);
-  const { sessions, row, refreshSessions, stageCreatedSession } = useOwnSession(sessionId, selection, onClose);
+  const { sessions, ready, row, refreshSessions, stageCreatedSession } = useOwnSession(sessionId, selection, onClose);
   const catalog = useAppProjectCatalog(EMPTY_SNAPSHOT);
   const { projects, registeredProjectPath } = catalog;
   const [error, setError] = useState('');
@@ -356,8 +360,9 @@ function ConversationSurface({ part, handover: given, onClose, onGoOn }: Separat
     owner,
     handover: given,
     sessions,
+    sessionsReady: ready,
     registeredProjectPath,
-    projectPath: draft.prefs?.projectPath,
+    projectPath: draft.prefs?.projectPath ?? sessionProjectPath(row, projects),
   });
   const panel = useSessionPanel(cell, dock !== null);
 

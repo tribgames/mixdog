@@ -78,9 +78,10 @@ export interface ConversationDockProps {
   offered: ReadonlySet<WorkbenchSideViewId>;
   descriptors: ReadonlyMap<WorkbenchSideViewId, WorkbenchSideViewDescriptor>;
   sessions: ReturnType<typeof useSessionCatalog>['sessions'];
+  sessionsReady: boolean;
   registeredProjectPath: (path: string) => string;
-  /** A draft's project. */
-  projectPath?: string;
+  /** The conversation's project; '' without one. */
+  projectPath: string;
   onControls(controls: DockControls): void;
   onShown(shown: DockShown): void;
 }
@@ -112,8 +113,9 @@ export default function ConversationDock({
   offered,
   descriptors,
   sessions,
+  sessionsReady,
   registeredProjectPath,
-  projectPath: draftProjectPath,
+  projectPath,
   onControls,
   onShown,
 }: ConversationDockProps) {
@@ -249,8 +251,6 @@ export default function ConversationDock({
     separateSelf()?.needs(beside ? { width, height: 1 } : null);
   }, [beside, leaf.id]);
 
-  const row = sessions.find((session) => session?.id === sessionId);
-  const projectPath = draftProjectPath ?? registeredProjectPath(String(row?.projectPath || ''));
   const [collapseNonce] = useState(0);
   const { pendingUnsavedClose } = unsaved;
   return (
@@ -282,7 +282,8 @@ export default function ConversationDock({
         handleFileDirty,
         registerEditorSaveHandle,
         paneProjectPathFor: () => projectPath,
-        sessionWorkspaceCwdFor: (id) => sessions.find((session) => session?.id === id)?.workspace?.cwd || null,
+        sessions,
+        sessionsReady,
         renderRightView: (id, active, pane) =>
           isSessionSideView(id)
             ? renderSessionSideView(id, active, pane, {

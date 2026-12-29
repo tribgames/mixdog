@@ -1,3 +1,6 @@
+import type { DesktopSessionSummary } from '../shared/contract';
+import { projectIdentity } from '../shared/project-identity';
+
 export interface SessionTerminalTab {
   id: string;
   n: number;
@@ -532,13 +535,13 @@ export function closeSessionTerminalTab(sessionId: string, id: string): string |
   return id;
 }
 
-/** A session-bound terminal runs in the session workspace's execution root,
- *  falling back to the pane's project path. */
-export const resolveTerminalCwd = (workspaceCwd: string | null | undefined, projectPath: string | null | undefined) =>
-  workspaceCwd || projectPath || null;
+/** The folder a session's terminals start in, all of it from the session's own row: its workspace's execution root, else its
+ *  project, else the folder it works in (a session an agent made can name no project). '' while no row tells it. */
+export const sessionTerminalCwd = (
+  row: Pick<DesktopSessionSummary, 'workspace' | 'projectPath' | 'cwd'> | undefined
+): string => row?.workspace?.cwd || row?.projectPath || row?.cwd || '';
 
-const sameRoot = (a: string, b: string) =>
-  a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase();
+const sameRoot = (a: string, b: string) => projectIdentity(a) === projectIdentity(b);
 
 /** Follow the session's execution root. Unbound tabs adopt `cwd`; when the root
  *  moved, the tab already open in that root is selected, else a NEW tab opens

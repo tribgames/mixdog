@@ -35,3 +35,13 @@ export function sessionProjectKey(
   }
   return best;
 }
+
+/** The registered path of the project a session belongs to (`sessionProjectKey`), or ''. */
+export function sessionProjectPath(
+  session: Parameters<typeof sessionProjectKey>[0] | undefined,
+  projects: readonly { path: string }[]
+): string {
+  if (!session) return '';
+  const keys = projects.map((project) => projectIdentity(project.path));
+  return projects[keys.indexOf(sessionProjectKey(session, keys))]?.path ?? '';
+}

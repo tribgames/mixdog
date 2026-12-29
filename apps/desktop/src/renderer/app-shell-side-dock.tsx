@@ -1,6 +1,7 @@
 import type React from 'react';
 import { Suspense, useMemo, useRef } from 'react';
 import { isAgentChatSession } from './agent-chat-mode';
+import type { useSessionCatalog } from './app-session-catalog';
 import { SideMarkdownPreview } from './lazy-widgets';
 import type { PaneLeaf } from './pane-layout';
 import { paneActiveSelection } from './pane-layout';
@@ -37,7 +38,7 @@ import {
 import { SessionBrowserSlot } from './session-browser-surfaces';
 import { SessionTerminalSlot } from './session-terminal-surfaces';
 import { prewarmSessionTerminal } from './SessionTerminalTabs';
-import { resolveTerminalCwd } from './session-terminal-tabs';
+import { sessionTerminalCwd } from './session-terminal-tabs';
 import type { SidePanelPart } from './SessionRailCard';
 import { SidePanelViewPlace } from './side-panel-views';
 import { isConversationView } from './side-view-groups';
@@ -94,8 +95,9 @@ interface PaneDockContext {
   handleFileDirty: (key: string, dirty: boolean) => void;
   registerEditorSaveHandle: (key: string, save: EditorSaveHandle | null, released?: EditorSaveHandle) => void;
   paneProjectPathFor: (leaf: PaneLeaf) => string;
-  /** The session workspace's execution root (a managed worktree or the project folder). */
-  sessionWorkspaceCwdFor?: (sessionId: string) => string | null;
+  sessions: ReturnType<typeof useSessionCatalog>['sessions'];
+  /** The session list was read: a session it does not hold has no row to wait for. */
+  sessionsReady: boolean;
   renderRightView: (
     id: WorkbenchSideViewId,
     active: boolean,
@@ -176,13 +178,17 @@ export function renderPaneSideDockView(
   const renderTerminal = (surfaceActive: boolean, exiting: boolean, attached = false) => {
     if (!sessionId) return null;
     const terminalSession = surfaceSession('terminal');
+    const folderOf = (id: string) => sessionTerminalCwd(context.sessions.find((session) => session?.id === id));
+    const cwd = folderOf(terminalSession) || folderOf(sessionId);
+    // A shell keeps the folder it starts in: none starts before the session's is known.
+    const shown = surfaceActive && (cwd !== '' || context.sessionsReady);
     return (
       <SessionTerminalSlot
         controller={context.sessionSurfaces.terminalSurfaces}
         sessionId={terminalSession}
-        cwd={resolveTerminalCwd(context.sessionWorkspaceCwdFor?.(terminalSession), projectPath)}
-        active={surfaceActive}
-        foreground={surfaceActive && focused && !exiting}
+        cwd={cwd || null}
+        active={shown}
+        foreground={shown && focused && !exiting}
         exiting={exiting}
         attachedLeafId={attached ? leaf.id : undefined}
         onOpenPath={(request) => openTerminalFile(context.sideFileGuard, leaf.id, terminalSession, request)}

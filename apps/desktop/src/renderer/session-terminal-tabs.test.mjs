@@ -67,10 +67,11 @@ test('terminal command requests are delivered to the active tab', () => {
 });
 
 test('terminal cwd follows the workspace root; a root change opens a new tab, never re-roots', async () => {
-  const { resolveTerminalCwd, followSessionTerminalRoot } = await import('./session-terminal-tabs.ts');
-  assert.equal(resolveTerminalCwd('P:.wta', '/p'), 'P:.wta');
-  assert.equal(resolveTerminalCwd(null, '/p'), '/p');
-  assert.equal(resolveTerminalCwd('', ''), null);
+  const { sessionTerminalCwd, followSessionTerminalRoot } = await import('./session-terminal-tabs.ts');
+  assert.equal(sessionTerminalCwd({ workspace: { cwd: 'P:.wta' }, projectPath: '/p', cwd: '/p' }), 'P:.wta');
+  assert.equal(sessionTerminalCwd({ projectPath: '/p', cwd: '/p/sub' }), '/p');
+  assert.equal(sessionTerminalCwd({ projectPath: null, cwd: '/own' }), '/own');
+  assert.equal(sessionTerminalCwd(undefined), '');
   const sid = 'tabs-root';
   followSessionTerminalRoot(sid, '/p', false);
   const first = sessionTerminalId(sid);
