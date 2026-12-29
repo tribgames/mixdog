@@ -42,6 +42,8 @@ const REVEAL_GAP_WEIGHT = 0.3;
 const REVEAL_MIN_CHARS_PER_MS = 22 / 150;
 /** Paced: the shortest time a deadline is taken to be away: one frame at 60 Hz. */
 const REVEAL_FRAME_MS = 1000 / 60;
+/** Paced: the shortest a frame is taken to last: two may come next to no time apart. */
+const REVEAL_FRAME_MIN_MS = 1;
 /** Paced: an ended part shows what still waits within this long, at an even rate (a 200 characters/s stream leaves
  *  about 110 waiting, some 15 frames at 60 Hz). */
 export const REVEAL_END_MS = 250;
@@ -89,6 +91,8 @@ interface RevealEntry {
   timer: ReturnType<typeof setTimeout> | null;
   /** Paced: the animation frame that reveals next. */
   frame: ReturnType<typeof requestAnimationFrame> | null;
+  /** Paced: the wait until a frame has something to show again (quietFor). */
+  rest: ReturnType<typeof setTimeout> | null;
   /** Paced: its rows in view. */
   viewers: Set<object>;
   /** Paced, none of its rows in view, or covered: the tick that reveals next, whether it is, and whether by a cover. */
@@ -144,6 +148,8 @@ const marks = new Map<string, RevealMark>();
 /** Mounted rows by key; they outlive the key's entry. */
 const subscribers = new Map<string, Set<() => void>>();
 let versions = 0;
+/** Paced: how long the screen's last frame took. */
+let frameMs = REVEAL_FRAME_MS;
 let revisions = 0;
 
 function subscribed(key: string): boolean {
@@ -194,33 +200,88 @@ function pause(entry: RevealEntry): void {
   entry.timer = null;
   if (entry.frame !== null) cancelAnimationFrame(entry.frame);
   entry.frame = null;
+  stopRest(entry);
   if (entry.slow !== null) clearTimeout(entry.slow);
   entry.slow = null;
 }
 
-/** Paced: `entry` reveals on the coming animation frames (stream-clock), or, none of its rows in view, every
- *  REVEAL_OFFSCREEN_MS. A hidden document has none: what may show shows at once. */
-function animate(entry: RevealEntry, unseen = entry.offscreen): void {
+function stopRest(entry: RevealEntry): void {
+  if (entry.rest !== null) clearTimeout(entry.rest);
+  entry.rest = null;
+}
+
+/** Paced: whether a frame of `entry` still pays back what the ones before showed past their share, nothing due. */
+function paysBack(entry: RevealEntry): boolean {
+  return entry.carry < 0 && entry.floor <= entry.shown;
+}
+
+/** Paced: such a frame of `entry` at `at`. */
+function payBack(entry: RevealEntry, at: number): void {
+  const elapsed = at - entry.frameAt;
+  entry.frameAt = at;
+  entry.carry += pacedSpeed(entry, at, elapsed) * elapsed;
+}
+
+/** Paced: how long from `now` the frames coming show no more of `entry` unless text arrives, short of that by a frame and
+ *  by what a timer may be late (15.6 ms, a tick of Windows' on battery): they are worked out ahead as they would run. A
+ *  frame asked for meanwhile has the whole window styled, laid out and drawn for nothing. */
+function quietFor(entry: RevealEntry, now: number): number {
+  if (entry.draining || !paysBack(entry)) return 0;
+  const ahead = { ...entry, arrivals: [...entry.arrivals] };
+  let until = ahead.frameAt;
+  for (;;) {
+    payBack(ahead, ahead.frameAt + frameMs);
+    if (ahead.carry >= 1 || ahead.floor > ahead.shown) break;
+    until = ahead.frameAt;
+    if (ahead.carry >= 0) break;
+  }
+  return until - frameMs - REVEAL_FRAME_MS - now;
+}
+
+/** Paced: `entry` rests no more: the frames up to `now` that asked for none are made up. */
+function endRest(entry: RevealEntry, now: number): void {
+  if (entry.rest === null) return;
+  stopRest(entry);
+  while (paysBack(entry) && now - entry.frameAt >= frameMs) payBack(entry, entry.frameAt + frameMs);
+}
+
+/** Paced: `entry` reveals on the coming animation frames (stream-clock), past those with nothing to show (quietFor), or,
+ *  none of its rows in view, every REVEAL_OFFSCREEN_MS. A hidden document has none: what may show shows at once.
+ *  `asked`: called in the animation frame of this time. */
+function animate(entry: RevealEntry, unseen = entry.offscreen, asked?: number): void {
   if (documentHidden()) {
     showUnpaced(entry);
     notify(entry);
     return;
   }
-  if (entry.frame !== null || entry.slow !== null) return;
-  const next = () => {
+  if (entry.frame !== null || entry.rest !== null || entry.slow !== null) return;
+  const next = (at?: number) => {
     entry.frame = null;
     entry.slow = null;
     const now = performance.now();
-    if (unseen ? revealUnseen(entry, now) : reveal(entry, now)) animate(entry);
+    const inFrame = at !== undefined;
+    const goesOn = unseen ? revealUnseen(entry, now, inFrame) : reveal(entry, now, inFrame);
+    if (goesOn) animate(entry, entry.offscreen, at);
   };
-  const look = (at: number) => {
-    if (streamClock.due(at)) {
-      promisePlacing();
-      next();
-    } else entry.frame = requestAnimationFrame(look);
+  const frame = (from?: number) => {
+    entry.frame = requestAnimationFrame((at) => {
+      if (from !== undefined) frameMs = Math.max(REVEAL_FRAME_MIN_MS, Math.min(at - from, REVEAL_FRAME_MS));
+      if (streamClock.due(at)) next(at);
+      else frame(at);
+    });
   };
-  if (entry.offscreen) entry.slow = setTimeout(next, REVEAL_OFFSCREEN_MS);
-  else entry.frame = requestAnimationFrame(look);
+  if (entry.offscreen) {
+    entry.slow = setTimeout(next, REVEAL_OFFSCREEN_MS);
+    return;
+  }
+  const quietMs = quietFor(entry, performance.now());
+  if (quietMs < frameMs) frame(asked);
+  else {
+    entry.rest = setTimeout(() => {
+      endRest(entry, performance.now());
+      frame();
+    }, Math.floor(quietMs));
+  }
 }
 
 /** Paced: whether `row` of `entry` is `inView` (not in a pane out of view, nor on a surface kept behind another), or
@@ -234,6 +295,10 @@ function placeReveal(entry: RevealEntry, row: object, inView: boolean, covered: 
   const offscreen = entry.viewers.size === 0 || covered;
   if (entry.offscreen === offscreen) return;
   entry.offscreen = offscreen;
+  if (entry.rest !== null) {
+    endRest(entry, performance.now());
+    animate(entry);
+  }
   if (offscreen || entry.slow === null) return;
   clearTimeout(entry.slow);
   entry.slow = null;
@@ -282,10 +347,7 @@ function showUnpaced(entry: RevealEntry): void {
   entry.shown = entry.ceiling;
   entry.draining = false;
   entry.idle = true;
-  if (entry.frame !== null) cancelAnimationFrame(entry.frame);
-  entry.frame = null;
-  if (entry.slow !== null) clearTimeout(entry.slow);
-  entry.slow = null;
+  pause(entry);
   revisions += 1;
   entry.revision = revisions;
 }
@@ -336,8 +398,9 @@ function pacedSpeed(entry: RevealEntry, now: number, elapsed: number): number {
 }
 
 /** Paced: one animation frame of `entry`'s reveal at `now`: at least a character while any waits, more as deliveries
- *  come faster (pacedSpeed); ended, what waits shows evenly by its deadline. Whether it reveals on in the next frame. */
-function reveal(entry: RevealEntry, now: number): boolean {
+ *  come faster (pacedSpeed); ended, what waits shows evenly by its deadline. Whether it reveals on in the next frame.
+ *  `inFrame`: called in that frame, which draws what it shows. */
+function reveal(entry: RevealEntry, now: number, inFrame = false): boolean {
   // No row mounted: the next mount resumes it.
   if (!entry.paced || !subscribed(entry.key)) return false;
   const text = entry.text;
@@ -349,6 +412,7 @@ function reveal(entry: RevealEntry, now: number): boolean {
     if (entry.draining) {
       entry.shown = entry.ceiling;
       entry.draining = false;
+      if (inFrame) promisePlacing();
       notify(entry);
     }
     return false;
@@ -387,17 +451,18 @@ function reveal(entry: RevealEntry, now: number): boolean {
     entry.draining = false;
     entry.carry = 0;
   }
+  if (inFrame) promisePlacing();
   notify(entry);
   return !entry.idle;
 }
 
 /** Paced: `entry`, which nobody saw since its last reveal, shows what the frames up to `now` would have shown: seen
  *  again it goes on from there, no tick's worth of text at once. */
-function revealUnseen(entry: RevealEntry, now: number): boolean {
+function revealUnseen(entry: RevealEntry, now: number, inFrame = false): boolean {
   while (now - entry.frameAt >= 2 * REVEAL_FRAME_MS) {
-    if (!reveal(entry, entry.frameAt + REVEAL_FRAME_MS)) return false;
+    if (!reveal(entry, entry.frameAt + REVEAL_FRAME_MS, inFrame)) return false;
   }
-  return reveal(entry, now);
+  return reveal(entry, now, inFrame);
 }
 
 if (typeof document !== 'undefined') {
@@ -566,6 +631,7 @@ function recordReveal(key: string, text: string, view: RevealView, paced: boolea
       nextAt: now,
       timer: null,
       frame: null,
+      rest: null,
       viewers: new Set(),
       slow: null,
       offscreen: false,
@@ -590,6 +656,7 @@ function recordReveal(key: string, text: string, view: RevealView, paced: boolea
     marks.delete(key);
     remember(key, entry);
   }
+  endRest(entry, now);
   // What may show no longer goes on from what the deliveries timed: they time it over from here.
   if (entry.paced !== paced || entry.rewrites !== view.rewrites || view.ceiling < entry.arrived) {
     entry.arrivals = [];

@@ -445,8 +445,13 @@ export function owedLetters(text) {
 /** A parse budget whose frames a test draws: `frame` starts the next one. */
 export function drawnBudget() {
   let next = [];
-  const budget = new LiveParseBudget((run) => next.push(run));
+  let at = 0;
+  const budget = new LiveParseBudget(
+    (run) => next.push(run),
+    () => at
+  );
   const frame = () => {
+    at += 1;
     const due = next;
     next = [];
     for (const run of due) run();

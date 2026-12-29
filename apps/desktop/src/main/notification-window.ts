@@ -5,8 +5,10 @@ import { DESKTOP_IPC } from '../shared/contract-ipc';
  * visible window closed or leaves a minimized/tray window behind the app. */
 export function activateDesktopWindow(window: BrowserWindow | null): boolean {
   if (!window || window.isDestroyed()) return false;
-  if (window.isMinimized()) window.restore();
+  // Shown before it is restored: `restore` puts a hidden window on the screen without telling its page, which stays
+  // `document.hidden` and draws no frame.
   if (!window.isVisible()) window.show();
+  if (window.isMinimized()) window.restore();
   window.focus();
   return true;
 }

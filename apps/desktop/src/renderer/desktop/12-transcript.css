@@ -220,10 +220,14 @@
    the timeline's bottom inset (transcript-list-dock-inset.ts), which the
    scroller carries for its bottom spacer, scrollbar track and scroll padding. */
 .conversation > .transcript-shell {
+  /* A flex item is never the root of a layout: the scroller must not be one (its `contain`, below). */
+  display: block;
   overflow: clip;
 }
 .conversation > .transcript-shell > .transcript {
-  flex: none;
+  /* A change in a row is laid out from here down. Laid out from the page, it passes the size container the conversation
+     is, which costs about 1 ms however little changed (0.03 ms from here), at every step of a streamed reply. */
+  contain: strict;
   height: calc(100cqh + var(--mx-keyboard-inset, 0px));
   scroll-padding-bottom: var(--transcript-dock-inset, 0px);
 }

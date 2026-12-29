@@ -9,6 +9,7 @@ import {
   separateKey,
 } from '../../shared/separate-window';
 import { BrowserWindow } from '../browser-window';
+import { activateDesktopWindow } from '../notification-window';
 import { DESKTOP_WINDOW_OPTIONS, initialTitleBarWindowOverrides } from '../window-options';
 import { clampBoundsToWorkArea } from '../window-state';
 import { SEPARATE_SIZES } from './bounds';
@@ -143,10 +144,7 @@ export function createSeparateFrame(options: SeparateFrameOptions): SeparateWind
     },
     hide: () => alive() && window.hide(),
     focus: () => {
-      if (!alive()) return;
-      if (window.isMinimized()) window.restore();
-      window.show();
-      window.focus();
+      if (alive()) activateDesktopWindow(window);
     },
     hold: (held) => alive() && window.setAlwaysOnTop(held),
     veil: (on) => alive() && window.setOpacity(on ? VEIL : 1),
@@ -204,10 +202,7 @@ export function separateMainWindow(window: BrowserWindow): SeparateMainWindow {
     zoom: () => window.webContents.getZoomFactor(),
     raise: () => alive() && window.moveTop(),
     focus: () => {
-      if (!alive()) return;
-      if (window.isMinimized()) window.restore();
-      window.show();
-      window.focus();
+      if (alive()) activateDesktopWindow(window);
     },
     send: (event: SeparateEvent) => {
       if (alive()) window.webContents.send(SEPARATE_IPC.event, event);

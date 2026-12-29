@@ -104,3 +104,18 @@ test('a click with no window rebuilds it and delivers the session once it exists
   h.activation.flush();
   assert.equal(sent(state).length, 1, 'delivered exactly once');
 });
+
+test('a window closed to the tray while minimized is told it shows, or its page draws nothing', () => {
+  // As Electron on Windows: `restore` alone brings the window up, its page not told.
+  const state = { visible: false, minimized: true, pageShown: false };
+  const window = {
+    isDestroyed: () => false,
+    isMinimized: () => state.minimized,
+    isVisible: () => state.visible,
+    restore: () => Object.assign(state, { visible: true, minimized: false }),
+    show: () => Object.assign(state, { pageShown: true }, state.visible ? {} : { visible: true }),
+    focus: () => {},
+  };
+  createPrimaryWindowActivation(() => window).activate();
+  assert.deepEqual(state, { visible: true, minimized: false, pageShown: true });
+});

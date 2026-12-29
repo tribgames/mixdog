@@ -24,19 +24,24 @@ export class LiveParseBudget {
   private first = new Map<object, number>();
   /** The time each reply's parses took in the last frame it rendered in: about what its next ones take. */
   private readonly took = new WeakMap<object, number>();
-  private renews = false;
+  /** The time of the frame `spent` counts for (frameTime). */
+  private at: unknown;
+  /** The next frame is asked for. */
+  private waited = false;
   private ms = SPEED_MS;
   private units = SPEED_UNITS;
 
-  /** `frameMs`: how long the replies' parses may take together in a frame. */
+  /** `frameTime`: the same all through a frame, another in the next; a frame asked for only to start the budget anew would
+   *  draw the window for nothing. `frameMs`: how long the replies' parses may take together in a frame. */
   constructor(
     private readonly nextFrame: (run: () => void) => void,
+    private readonly frameTime: () => unknown,
     public frameMs = SYNC_MARKDOWN_PARSE_BUDGET_MS
   ) {}
 
   /** Whether `reply` may render new text in this frame; if not, `again` runs in the next one. */
   turn(reply: object, again: () => void): boolean {
-    this.renewNextFrame();
+    this.renew();
     const fits = this.spent === 0 || this.spent + (this.took.get(reply) ?? 0) < this.frameMs;
     const from = this.first.get(reply) ?? this.frame;
     if (fits && [...this.first.values()].every((earlier) => earlier >= from)) {
@@ -50,7 +55,15 @@ export class LiveParseBudget {
   /** `reply` could not show all it has in this frame: `again` runs in the next one. */
   turnNext(reply: object, again: () => void): void {
     this.refused.set(reply, again);
-    this.renewNextFrame();
+    if (this.waited) return;
+    this.waited = true;
+    this.nextFrame(() => {
+      this.waited = false;
+      this.renew();
+      const refused = this.refused;
+      this.refused = new Map();
+      for (const run of refused.values()) run();
+    });
   }
 
   /** `reply`'s turn is over. */
@@ -95,21 +108,17 @@ export class LiveParseBudget {
     return own;
   }
 
-  private renewNextFrame(): void {
-    if (this.renews) return;
-    this.renews = true;
-    this.nextFrame(() => {
-      this.renews = false;
-      this.spent = 0;
-      this.sharing = Math.max(1, new Set([...this.replies.keys(), ...this.refused.keys()]).size);
-      for (const [reply, { ms }] of this.replies) this.took.set(reply, ms);
-      this.replies.clear();
-      const refused = this.refused;
-      this.refused = new Map();
-      this.first = new Map([...refused.keys()].map((reply) => [reply, this.first.get(reply) ?? this.frame]));
-      this.frame += 1;
-      for (const again of refused.values()) again();
-    });
+  /** The first call of a frame starts its budget. */
+  private renew(): void {
+    const at = this.frameTime();
+    if (at === this.at) return;
+    this.at = at;
+    this.spent = 0;
+    this.sharing = Math.max(1, new Set([...this.replies.keys(), ...this.refused.keys()]).size);
+    for (const [reply, { ms }] of this.replies) this.took.set(reply, ms);
+    this.replies.clear();
+    this.first = new Map([...this.refused.keys()].map((reply) => [reply, this.first.get(reply) ?? this.frame]));
+    this.frame += 1;
   }
 }
 
@@ -120,4 +129,8 @@ const nextFrame = (run: () => void): void => {
   else setTimeout(run, 0);
 };
 
-export const pageParseBudget = new LiveParseBudget(nextFrame);
+/** The document's timeline moves once a frame; a hidden page's stands. */
+const frameTime = (): unknown =>
+  (document.visibilityState !== 'hidden' && document.timeline?.currentTime) || performance.now();
+
+export const pageParseBudget = new LiveParseBudget(nextFrame, frameTime);
