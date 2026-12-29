@@ -6,6 +6,8 @@
   const BLOCKED_MS = 3000;
   const container = navigator.serviceWorker;
   let registration = null;
+  /** What the worker said of whose its clients are, handed back with a new link: it forgets it whenever it is stopped. */
+  let pages = null;
 
   const say = (t, more) => parent.postMessage({ mx: 1, t, ...more }, MAIN);
 
@@ -24,9 +26,8 @@
   const deleteCookie = ({ name, domain, path }) =>
     cookieStore.delete({ name, path: path ?? '/', ...(domain ? { domain } : {}) }).catch(() => undefined);
 
-  const clear = async () => {
+  const clear = async (placed) => {
     localStorage.clear();
-    sessionStorage.clear();
     const databases = await indexedDB.databases();
     const cacheNames = await caches.keys();
     await Promise.all([
@@ -34,7 +35,8 @@
       ...cacheNames.map((name) => caches.delete(name)),
       deleteFiles(),
     ]);
-    await Promise.all((await cookieStore.getAll()).map(deleteCookie));
+    // Those of a path are not seen from here: the parent names the ones it handed to the worker.
+    await Promise.all([...(await cookieStore.getAll()), ...placed].map(deleteCookie));
   };
 
   /** Waits for a new version. It takes over at this word only: no page of an earlier one exists now. */
@@ -62,7 +64,8 @@
     // Without the last, the page script would not see where a script sends the page, nor what lies behind it.
     if (!container || !window.cookieStore || !window.navigation) return say('prepared', { ok: false, why: 'no-worker' });
     try {
-      if (asked.clear !== false) await clear();
+      if (asked.session !== false) sessionStorage.clear();
+      if (asked.clear !== false) await clear(asked.cookies ?? []);
     } catch {
       return say('prepared', { ok: false, why: 'not-cleared' });
     }
@@ -78,10 +81,11 @@
     if (event.source !== parent || event.origin !== MAIN || event.data?.mx !== 1) return;
     if (event.data.t === 'prepare') void prepare(event.data);
     else if (event.data.t === 'link' && event.ports[0])
-      registration?.active?.postMessage({ t: 'link', address: event.data.address }, [event.ports[0]]);
+      registration?.active?.postMessage({ t: 'link', address: event.data.address, pages }, [event.ports[0]]);
   });
   container?.addEventListener('message', (event) => {
     if (event.source !== registration?.active) return;
+    if (event.data?.t === 'pages') pages = new Map([...(pages ?? []), ...event.data.pages]);
     if (event.data?.t === 'linked' || event.data?.t === 'need') say(event.data.t);
   });
   container?.startMessages();

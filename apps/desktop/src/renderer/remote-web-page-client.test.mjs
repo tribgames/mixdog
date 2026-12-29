@@ -65,6 +65,7 @@ async function openPage(t) {
         client.serveWorker(port, {
           outside: (url) => asked.outside.push(url),
           otherPort: (number) => asked.otherPort.push(number),
+          cookies: () => undefined,
         })
       ),
     socket: (more) =>

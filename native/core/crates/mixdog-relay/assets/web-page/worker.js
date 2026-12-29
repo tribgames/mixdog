@@ -33,6 +33,9 @@ const streams = new Map();
 const tickets = new Map();
 const entered = new Map();
 const held = new Map();
+/** The address each document and worker of a page belongs to, '' for one of an earlier opening; the boot frame keeps a copy for the
+ * time this worker is stopped. */
+const pages = new Map();
 let active = 0;
 const waiting = [];
 let bodiesBytes = 0;
@@ -47,18 +50,21 @@ addEventListener('message', (event) => {
   // others out of the bootstrap).
   if (source?.url !== BOOT || source.frameType !== 'nested') return;
   if (data?.t === 'take') event.waitUntil(skipWaiting());
-  else if (data?.t === 'link' && ports[0]) event.waitUntil(take(source, data.address, ports[0]));
+  else if (data?.t === 'link' && ports[0]) event.waitUntil(take(source, data, ports[0]));
 });
 
-async function take(boot, address, port) {
+async function take(boot, { address, pages: known }, port) {
   links += 1;
   const turn = links;
   const url = new URL(address);
   const script = PAGE_SCRIPT.replace('__ADDRESS__', url.origin);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(script)));
+  // The parent makes a boot frame for each opening of an address, and its page frame after the first link: who is here before is not
+  // of this opening.
+  const others = known ? [] : await clients.matchAll({ includeUncontrolled: true, type: 'all' });
   const mine = {
     port,
-    boot: boot.id,
+    boot,
     address: url.origin,
     number: url.port || '80',
     script,
@@ -69,6 +75,9 @@ async function take(boot, address, port) {
   tickets.clear();
   entered.clear();
   link = mine;
+  for (const [id, of] of known ?? []) pages.set(id, of);
+  for (const { id } of others) if (!pages.has(id)) pages.set(id, '');
+  if (!known) boot.postMessage({ t: 'pages', pages: [...pages] });
   port.onmessage = ({ data }) => {
     if (link !== mine) return;
     if (data.t === 'allow') allow(data);
@@ -82,8 +91,10 @@ async function take(boot, address, port) {
 }
 
 function allow({ ticket, path }) {
-  if (path === undefined) tickets.set(ticket, held.get(ticket) ?? null);
-  else {
+  if (path === undefined) {
+    const request = held.get(ticket);
+    tickets.set(ticket, request?.address === link.address ? request : null);
+  } else {
     const to = path.startsWith('/') ? new URL(path, HOST) : null;
     if (to?.origin !== HOST || isOwnPath(to.pathname)) return;
     tickets.set(ticket, { path: to.pathname + to.search, hash: to.hash });
@@ -98,11 +109,16 @@ function dropLink() {
   for (const tell of [...streams.values()]) tell({ t: 'error', word: 'lost' });
 }
 
+const bootFrames = async () =>
+  (await clients.matchAll({ includeUncontrolled: true, type: 'window' })).filter(
+    ({ url, frameType }) => url === BOOT && frameType === 'nested'
+  );
+
 /** The link, asked for anew when this worker was started without one or the boot frame that gave it is gone; null after 10 s. */
 async function getLink() {
   const now = link;
   if (now) {
-    if (await clients.get(now.boot)) return now;
+    if ((await clients.get(now.boot.id)) && link === now) return now;
     if (link === now) dropLink();
   }
   if (link) return link;
@@ -114,9 +130,7 @@ async function getLink() {
     asking = { answered, done };
     void (async () => {
       for (let time = 0; time < ASK_TIMES && !link; time += 1) {
-        const all = await clients.matchAll({ includeUncontrolled: true, type: 'window' });
-        for (const client of all)
-          if (client.url === BOOT && client.frameType === 'nested') client.postMessage({ t: 'need' });
+        for (const boot of await bootFrames()) boot.postMessage({ t: 'need' });
         await Promise.race([answered, sleep(ASK_EVERY_MS)]);
       }
       done(link);
@@ -125,6 +139,40 @@ async function getLink() {
   }
   return asking.answered;
 }
+
+function belongs(id, address) {
+  if (!id || pages.get(id) === address) return;
+  pages.set(id, address);
+  link?.boot.postMessage({ t: 'pages', pages: [[id, address]] });
+}
+
+/** The way of a request that came now: the link of the address of the page that sent it, as often as it is asked for. Null when there
+ * is no link in time, false once the page host is another address's, or when nothing tells the page. */
+function wayOf({ request, clientId }) {
+  let address = pages.get(clientId);
+  // A navigation ends with its frame, so it is of the link there was, or of the opening whose boot frame was there.
+  const navigates = request.mode === 'navigate';
+  if (navigates) address ??= link?.address;
+  const boots = navigates && address === undefined ? bootFrames() : [];
+  return async () => {
+    const there = await boots;
+    for (;;) {
+      const on = await getLink();
+      if (!on) return null;
+      if (address === undefined) {
+        // A frame or worker made without a request. Those of an earlier opening were noted at the link; one that is gone tells nothing.
+        const present = navigates
+          ? there.some(({ id }) => id === on.boot.id)
+          : pages.has(clientId) || (await clients.get(clientId));
+        if (link !== on) continue;
+        if (present && !navigates) belongs(clientId, pages.get(clientId) ?? on.address);
+        address = navigates ? (present ? on.address : '') : (pages.get(clientId) ?? '');
+      }
+      return on.address === address && on;
+    }
+  };
+}
+const unlinked = (on) => (on === null ? notConnected() : Response.error());
 
 const isOwnPath = (path) => /^\/__mx(\/|$)/u.test(path);
 const isLoopback = (url) =>
@@ -142,36 +190,39 @@ addEventListener('fetch', (event) => {
     if (isOwnPath(url.pathname) && !url.pathname.startsWith(ENTER)) return;
     if (request.mode === 'navigate') return event.respondWith(serveDocument(event, request, url));
   } else if (!isLoopback(url)) return;
-  event.respondWith(serveFile(request, url));
+  event.respondWith(serveFile(event, request, url));
 });
 
-async function serveFile(request, url) {
-  const on = await getLink();
-  if (!on) return notConnected();
+async function serveFile(event, request, url) {
+  const way = wayOf(event);
+  const on = await way();
+  if (!on) return unlinked(on);
   if (!isAddress(url, on)) {
     askOther(on, url);
     return Response.error();
   }
-  return answer(request, url, null);
+  return answer(way, request, url, null);
 }
 
 async function serveDocument(event, request, url) {
   if (request.destination === 'document') return closed();
-  const on = await getLink();
-  if (!on) return notConnected();
+  const way = wayOf(event);
+  const on = await way();
+  if (!on) return unlinked(on);
+  belongs(event.resultingClientId, on.address);
   // One client from the ticket to the page it was redirected to: a navigation of another frame to the same path has its own.
   const own = event.resultingClientId;
   if (url.pathname.startsWith(ENTER)) return enter(on, url.pathname.slice(ENTER.length), own);
   const known = entered.get(own);
   entered.delete(own);
-  if (!known && !request.referrer.startsWith(`${HOST}/`)) return gate(event, request, url);
+  if (!known && !request.referrer.startsWith(`${HOST}/`)) return gate(on, event, request, url);
   // An answer that is no document leaves the page where it is; behind a gate that is the page before it.
   const stays = async () => {
     const client = known?.gate && (await clients.get(known.gate));
     if (client) client.postMessage({ mx: 1, t: 'back' });
     for (const page of await clients.matchAll({ type: 'window' })) page.postMessage({ mx: 1, t: 'stays' });
   };
-  return answer(known?.request ?? request, url, () => event.waitUntil(stays()));
+  return answer(way, known?.request ?? request, url, () => event.waitUntil(stays()));
 }
 
 function enter(on, ticket, own) {
@@ -185,9 +236,10 @@ function enter(on, ticket, own) {
 }
 
 /** Holds a request that nothing shows to come from the page, and lets its frame ask the parent. */
-function gate(event, request, url) {
+function gate(on, event, request, url) {
   const ticket = crypto.randomUUID();
-  held.set(ticket, { path: url.pathname + url.search, hash: url.hash, request, gate: event.resultingClientId });
+  const { address } = on;
+  held.set(ticket, { address, path: url.pathname + url.search, hash: url.hash, request, gate: event.resultingClientId });
   event.waitUntil(sleep(HELD_MS).then(() => held.delete(ticket)));
   const script = `
 navigator.serviceWorker.addEventListener('message', (event) => {
@@ -279,8 +331,8 @@ async function readBody(request) {
   return whole;
 }
 
-/** Asks the PC. `stays` for a document: called when its answer is none. */
-async function answer(request, url, stays) {
+/** Asks the PC by `way`. `stays` for a document: called when its answer is none. */
+async function answer(way, request, url, stays) {
   if (!(await place(request.signal))) return Response.error();
   let body = null;
   let over = false;
@@ -303,14 +355,14 @@ async function answer(request, url, stays) {
   const fields = await requestFields(request, url, body.byteLength);
   const again = request.method === 'GET' || request.method === 'HEAD';
   for (let time = 0; ; time += 1) {
-    const on = await getLink();
+    const on = await way();
     if (!on) {
       leave();
-      return notConnected();
+      return unlinked(on);
     }
     const asked = ask(on, fields, body, request.signal, leave);
     const head = await asked.head;
-    if (head) return respond(on, request.method, url, head, asked.body, stays);
+    if (head) return respond(way, request.method, url, head, asked.body, stays);
     // Nothing of a lost answer reached the page: what changes nothing on the PC is asked once more.
     if (!asked.lost() || !again || time > 0 || request.signal.aborted) {
       leave();
@@ -451,7 +503,13 @@ const DROPPED = [
 ];
 
 /** The browser's answer from the PC's: its cookies set, its places in the page host's words. */
-async function respond(on, method, url, head, body, stays) {
+async function respond(way, method, url, head, body, stays) {
+  const refuse = (response) => {
+    void body.cancel();
+    return response;
+  };
+  const on = await way();
+  if (!on) return refuse(unlinked(on));
   const headers = new Headers();
   for (const [name, value] of head.headers) {
     try {
@@ -463,10 +521,6 @@ async function respond(on, method, url, head, body, stays) {
   for (const name of DROPPED) headers.delete(name);
   await Promise.all((head.cookies ?? []).map((cookie) => cookieStore.set(cookie).catch(() => undefined)));
 
-  const refuse = (response) => {
-    void body.cancel();
-    return response;
-  };
   const location = head.status >= 300 && head.status < 400 ? headers.get('location') : null;
   if (location !== null) {
     let to;

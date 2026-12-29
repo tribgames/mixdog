@@ -7,10 +7,11 @@ import { openPhone, phoneContext, serveRelay } from './test-support/web-page-pho
 const ADDRESS = 'http://localhost:5173';
 const SWITCH = 'View in PC browser';
 const NOTICE = /This page can't open on this phone/;
+const REFUSED = /Could not open localhost:5173/;
 const NOTHING = { frames: 0, locks: 0, listeners: 0, channels: 0 };
 
 /** Back in the picture stream, with nothing of the page left. */
-async function assertPicture(phone, { notice = false, address, asked = 0 } = {}) {
+async function assertPicture(phone, { notice = false, refused = false, address, asked = 0 } = {}) {
   await phone.shows('picture');
   await phone.until((before) => window.phone.streams.filter(({ asks }) => asks).length > before, asked);
   await phone.until(async () => (await navigator.locks.query()).held.length === 0);
@@ -19,6 +20,14 @@ async function assertPicture(phone, { notice = false, address, asked = 0 } = {})
   const text = await phone.text('.browser-remote-stage');
   if (notice) assert.match(text, NOTICE);
   else assert.doesNotMatch(text, NOTICE);
+  if (refused) {
+    assert.match(text, REFUSED);
+    assert.deepEqual(await phone.run(() => window.phone.controls), [], 'the PC’s browser is told nothing');
+    assert.deepEqual(await phone.page.$$eval('[role="tab"]', (tabs) => tabs.map((tab) => tab.textContent)), [
+      'Example',
+    ]);
+    assert.equal(await phone.page.$eval('.browser-pane-address', (input) => input.value), 'https://example.com/');
+  } else assert.doesNotMatch(text, REFUSED);
   if (address !== undefined) {
     const controls = await phone.run(() => window.phone.controls.filter(({ type }) => type === 'navigate'));
     assert.deepEqual(controls.at(-1)?.url, address);
@@ -202,7 +211,7 @@ test('a slow server is no failed start: the page host is ready, the page comes w
   assert.deepEqual(phone.errors, []);
 });
 
-test('every step of a start that fails goes to the picture with the notice', async (t) => {
+test('a start that fails goes on in the PC’s browser, with the notice; one the PC refuses as its own opens nowhere', async (t) => {
   for (const [name, set] of [
     [
       'no worker',
@@ -237,13 +246,14 @@ test('every step of a start that fails goes to the picture with the notice', asy
   ]) {
     const phone = await openPhone(t);
     await set?.(phone);
-    await phone.go(`${ADDRESS}/${set ? '' : 'quiet'}`);
+    const address = `${ADDRESS}/${set ? '' : 'quiet'}`;
+    await phone.go(address);
     if (!set) {
       await phone.until(() => document.querySelector('.remote-web-page-frame'));
       while (!phone.pageFrame()) await new Promise((resolve) => setTimeout(resolve, 20));
       await phone.pageFrame().evaluate(() => say('outside', { url: 'https://example.com/' }));
     }
-    await assertPicture(phone, { notice: true });
+    await assertPicture(phone, name === 'own' ? { refused: true } : { notice: true, address });
     assert.ok(await phone.run(() => window.phone.outside.length === 0), name);
     if (name !== 'no worker') continue;
     phone.relay.prepared = { ok: true };
@@ -344,7 +354,7 @@ test('every other way out of a lost page', async (t) => {
         window.phone.end();
         window.phone.connect();
       },
-      { notice: true },
+      { refused: true },
     ],
     [
       'no offer',
@@ -352,7 +362,7 @@ test('every other way out of a lost page', async (t) => {
         window.phone.end();
         window.phone.connect(false);
       },
-      { notice: true },
+      { notice: true, address: `${ADDRESS}/a?b#c` },
     ],
     ['away', null, { address: `${ADDRESS}/a?b#c` }],
     ['menu', 'menu', { address: `${ADDRESS}/a?b#c` }],
@@ -692,6 +702,58 @@ test('closing while another tab is asked for the page host lets go at once', asy
   await phone.run(() => window.phone.setOpen(false));
   await phone.until(async () => (await navigator.locks.query()).pending.length === 0);
   assert.deepEqual(await phone.left(), { ...NOTHING, locks: 1 }, 'the lock is the other’s');
+});
+
+test('a page finds no session storage nor cookies of another address, whichever tab opened it last', async (t) => {
+  const relay = await serveRelay(t);
+  const context = await phoneContext(t);
+  const other = 'http://localhost:5174';
+  const first = await openPhone(t, { relay, context });
+  await first.go(`${ADDRESS}/a`);
+  await first.shows('shown');
+  await first.pageFrame().evaluate(() => {
+    sessionStorage.kept = 'a';
+  });
+  await first.run(() => {
+    window.phone.pc.silent = true;
+  });
+  await first.boot().evaluate(() => {
+    const fields = { method: 'GET', path: '/', headers: [], mode: '', referer: '', cookie: '', length: 0, end: true };
+    link.postMessage({ t: 'request', id: 1, dest: 'script', ...fields });
+  });
+  await first.until(() => window.phone.pc.sent.some(({ op }) => op === 'request'));
+  await first.run(() => {
+    const { id } = window.phone.pc.sent.find(({ op }) => op === 'request');
+    const cookie = { value: '1', expires: null, sameSite: 'lax' };
+    const cookies = [
+      { ...cookie, name: 'plain', path: '/' },
+      { ...cookie, name: 'placed', path: '/admin' },
+      { ...cookie, name: 'gone', path: '/admin' },
+      { ...cookie, name: 'gone', path: '/admin', expires: 0 },
+    ];
+    window.phone.say({ op: 'head', id, status: 200, statusText: 'OK', headers: [], cookies, end: true });
+    window.phone.pc.silent = false;
+  });
+
+  const second = await openPhone(t, { relay, context });
+  await second.go(`${other}/b`);
+  await second.shows('shown');
+  await first.page.bringToFront();
+  await first.shows('picture');
+  await first.go(`${other}/b`);
+  await first.shows('shown');
+  const kept = () => first.pageFrame().evaluate(() => sessionStorage.kept ?? null);
+  assert.equal(await kept(), null);
+  assert.deepEqual(relay.prepares, [true, true, false], 'the rest is of that address already');
+  assert.deepEqual(relay.cookies, [[], [{ name: 'placed', path: '/admin' }], null]);
+
+  await first.pageFrame().evaluate(() => {
+    sessionStorage.kept = 'b';
+  });
+  await first.go(`${other}/again`);
+  await first.until(() => document.querySelector('.browser-pane-address').value.endsWith('/again'));
+  await first.shows('shown');
+  assert.equal(await kept(), 'b', 'the same address keeps it');
 });
 
 test('one tab at a time has the page host: another takes it over, from a frozen one too, never without its word', async (t) => {

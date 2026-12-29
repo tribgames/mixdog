@@ -1,11 +1,15 @@
 // The page host's two frames in the phone page and all that is said to them (docs/remote-web-page.md §5): the relay's offer, the lock
 // that lets one tab at a time have the page host, the boot frame, the page frame and its tickets.
+import type { WebPageCookie } from '../shared/remote-web-page';
 import { currentDeviceId } from './remote-saved-pcs';
 import type { WebPageClient, WebPageWorkerLink } from './remote-web-page-client';
 
 const LOCK = 'mixdog-web-page';
 const LOCK_WAIT_MS = 2_000;
 const ADDRESS_KEY = 'mixdog.web-page-address';
+const COOKIES_KEY = 'mixdog.web-page-cookies';
+/** Chrome keeps no more of one site. */
+const MAX_PLACED_COOKIES = 180;
 const PAGE_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals allow-downloads';
 const PAGE_ALLOW = 'autoplay; fullscreen; clipboard-write';
 const MAX_DEPTH = 64;
@@ -50,11 +54,6 @@ async function askOffer(device: string): Promise<string | null> {
   return told?.v === 1 && told.host === host
     ? `${location.protocol}//${host}${location.port && `:${location.port}`}`
     : null;
-}
-
-/** For tests: the next page asks its relay again. */
-export function forgetWebPageHost(): void {
-  offer = null;
 }
 
 /** A path of the page as its host has it; null for one that leads elsewhere or to the page host's own files. */
@@ -152,7 +151,7 @@ export function createWebPageFrames(origin: string, on: WebPageFrameEvents) {
   const giveLink = (): void => {
     link?.close();
     const { port1, port2 } = new MessageChannel();
-    link = (client as WebPageClient).serveWorker(port1, { outside, otherPort });
+    link = (client as WebPageClient).serveWorker(port1, { outside, otherPort, cookies: placedCookies.keep });
     say(boot?.frame.contentWindow, { t: 'link', address }, [port2]);
   };
 
@@ -270,8 +269,9 @@ export function createWebPageFrames(origin: string, on: WebPageFrameEvents) {
       locking ??= takeLock();
       return locking;
     },
-    /** A fresh boot frame, and through it the worker; `clear` empties the origin first. False when the browser cannot. */
-    async prepare(clear: boolean): Promise<boolean> {
+    /** A fresh boot frame, and through it the worker; `clear` empties the origin first, `session` this tab's session storage. False
+     *  when the browser cannot. */
+    async prepare(clear: boolean, session: boolean): Promise<boolean> {
       removeView();
       removeBoot();
       const host = document.createElement('div');
@@ -285,8 +285,10 @@ export function createWebPageFrames(origin: string, on: WebPageFrameEvents) {
       document.body.append(host);
       await hello;
       const prepared = answer('prepared');
-      say(frame.contentWindow, { t: 'prepare', clear });
-      return (await prepared).ok === true;
+      say(frame.contentWindow, { t: 'prepare', clear, session, ...(clear ? { cookies: placedCookies.read() } : {}) });
+      const ok = (await prepared).ok === true;
+      if (ok && clear) placedCookies.forget();
+      return ok;
     },
     /** Gives the worker its port to `to`, the page open on the PC. */
     async link(at: string, to: WebPageClient): Promise<void> {
@@ -336,37 +338,77 @@ export function createWebPageFrames(origin: string, on: WebPageFrameEvents) {
   };
 }
 
-const addressRecord = {
+/** The PC and address whose page storage of this kind is of. */
+const addressRecord = (storage: () => Storage) => ({
   is(value: string): boolean {
     try {
-      return localStorage.getItem(ADDRESS_KEY) === value;
+      return storage().getItem(ADDRESS_KEY) === value;
     } catch {
       return false;
     }
   },
   forget(): void {
     try {
-      localStorage.removeItem(ADDRESS_KEY);
+      storage().removeItem(ADDRESS_KEY);
     } catch {
       // Nothing is kept: the next start clears.
     }
   },
   keep(value: string): void {
     try {
-      localStorage.setItem(ADDRESS_KEY, value);
+      storage().setItem(ADDRESS_KEY, value);
     } catch {
       // Nothing is kept: the next start clears.
     }
   },
+});
+const lastAddress = addressRecord(() => localStorage);
+/** Session storage is each tab's own, and so is the record of it. */
+const tabAddress = addressRecord(() => sessionStorage);
+
+/** The cookies the worker was handed that have a path of their own: the boot frame cannot see them, so it is told them. */
+const placedCookies = {
+  read(): Array<Pick<WebPageCookie, 'name' | 'path'>> {
+    try {
+      return JSON.parse(localStorage.getItem(COOKIES_KEY) ?? '[]');
+    } catch {
+      return [];
+    }
+  },
+  keep(set: WebPageCookie[]): void {
+    const placed = set.filter(({ path }) => path !== '/');
+    if (!placed.length) return;
+    const all = new Map(placedCookies.read().map(({ name, path }) => [`${path} ${name}`, { name, path }]));
+    for (const { name, path, expires } of placed) {
+      all.delete(`${path} ${name}`);
+      if (expires === null || expires > Date.now()) all.set(`${path} ${name}`, { name, path });
+    }
+    try {
+      localStorage.setItem(COOKIES_KEY, JSON.stringify([...all.values()].slice(-MAX_PLACED_COOKIES)));
+    } catch {
+      // No room: they stay behind, as those a script sets do.
+    }
+  },
+  forget(): void {
+    try {
+      localStorage.removeItem(COOKIES_KEY);
+    } catch {
+      // Named again at the next clear.
+    }
+  },
 };
 
-/** Readies the page host for `address` of the PC `deviceId`: it is emptied first unless it held that very address last. */
+/** Readies the page host for `address` of the PC `deviceId`: it is emptied first unless it held that very address last, and this
+ *  tab's session storage unless it is of that address. */
 export async function prepareWebPageHost(frames: WebPageFrames, deviceId: string, address: string): Promise<boolean> {
   const value = `${deviceId} ${address}`;
-  const clear = !addressRecord.is(value);
-  if (clear) addressRecord.forget();
-  const ok = await frames.prepare(clear);
-  if (ok && clear) addressRecord.keep(value);
+  const clear = !lastAddress.is(value);
+  const session = clear || !tabAddress.is(value);
+  if (clear) lastAddress.forget();
+  if (session) tabAddress.forget();
+  const ok = await frames.prepare(clear, session);
+  if (ok && clear) lastAddress.keep(value);
+  if (ok && session) tabAddress.keep(value);
   return ok;
 }
 
@@ -379,7 +421,8 @@ export function onWebPageReset(listener: () => void): () => void {
 
 /** A pairing was made: what the page host keeps is of another. */
 export function forgetWebPageAddress(): void {
-  addressRecord.forget();
+  lastAddress.forget();
+  tabAddress.forget();
   for (const listener of [...resetListeners]) listener();
 }
 
@@ -401,7 +444,7 @@ export async function clearWebPageHost(): Promise<void> {
     released: nothing,
   });
   const limit = setTimeout(() => frames.dispose(), CLEAR_LIMIT_MS);
-  if (await frames.lock()) await frames.prepare(true);
+  if (await frames.lock()) await frames.prepare(true, true);
   clearTimeout(limit);
   frames.dispose();
 }

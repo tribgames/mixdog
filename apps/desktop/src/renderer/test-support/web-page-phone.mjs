@@ -238,7 +238,8 @@ window.link = null;
 addEventListener('message', async ({ source, origin, data, ports }) => {
   if (source !== parent || origin !== MAIN || data?.mx !== 1) return;
   if (data.t === 'prepare') {
-    const answer = await fetch('/__mx/prepare?clear=' + data.clear);
+    if (data.session) sessionStorage.clear();
+    const answer = await fetch('/__mx/prepare?' + new URLSearchParams({ clear: data.clear, cookies: JSON.stringify(data.cookies ?? null) }));
     say('prepared', await answer.json());
   } else if (data.t === 'link') {
     link = ports[0];
@@ -346,7 +347,15 @@ export async function serveRelay(t, { pageHost } = {}) {
   built ??= buildApp();
   const app = await built;
   const relay = {
-    ...{ offered: true, prepared: { ok: true }, unserved: false, prepares: [], boots: 0, tickets: new Map() },
+    ...{
+      offered: true,
+      prepared: { ok: true },
+      unserved: false,
+      prepares: [],
+      cookies: [],
+      boots: 0,
+      tickets: new Map(),
+    },
     /** Whether the page frame's navigation meets the worker. */
     meets: true,
     /** What an answer waits for: that of the offer, and scripts from now on. */
@@ -389,6 +398,7 @@ export async function serveRelay(t, { pageHost } = {}) {
       send(200, html, BOOT);
     } else if (url.pathname === '/__mx/prepare') {
       relay.prepares.push(url.searchParams.get('clear') === 'true');
+      relay.cookies.push(JSON.parse(url.searchParams.get('cookies')));
       await relay.hold.prepare;
       send(200, 'application/json', JSON.stringify(relay.prepared));
     } else if (url.pathname === '/__mx/ticket') {

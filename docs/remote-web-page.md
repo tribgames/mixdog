@@ -5,6 +5,10 @@ A service worker on a second host name of the relay answers the page's
 requests; the bytes come over the session's encrypted stream. The relay serves a
 few static files and carries the page only as ciphertext (exceptions: §9).
 
+**Trusted** is whoever runs the relay: it serves the phone app and the page host's
+worker, and could change them. The encryption keeps the relay from reading along,
+not from serving altered code.
+
 This is the contract three parts are built from, each alone: the **PC**, the
 **relay** and the **phone page**. Transport words (record, admission, attached
 message, kept session) are those of `docs/remote-transport.md` §3 and §5. The
@@ -204,7 +208,7 @@ page. A `last-event-id` goes as its UTF-8 bytes, as a browser sends it.
 | ---------- | ------------------ | ------------------------------------------------- | ------------------------------------------------------ |
 | `version`  | `refused`          | `v` not served                                    | picture stream                                         |
 | `address`  | `refused`          | not an address of this contract                   | picture stream                                         |
-| `own`      | `refused`, `error` | the port is Mixdog's, or its owner cannot be told | picture stream                                         |
+| `own`      | `refused`, `error` | the port is Mixdog's, or its owner cannot be told | picture stream; the address is opened nowhere          |
 | `off`      | `refused`, `error` | nothing accepts on the port                       | state `off` for a document, a network error for a file |
 | `failed`   | `error`            | the server broke off or answered no HTTP          | network error                                          |
 | `limit`    | `error`            | the answer's head is over `RECORD` or a bound     | network error                                          |
@@ -272,6 +276,9 @@ means that the PC was reached and nothing listens there.
   `starting`: the picture stream opens as today, without a notice.
 - To `picture`: the PC browser opens the address the page shows now. Scroll and
   input do not carry over. The choice holds for that tab.
+- **`own` ends there**, at a start or later: the PC browser is told nothing and stays
+  where it is, the page leaves the strip, and the notice says that the address could
+  not be opened.
 - **A link** to a §1 address, tapped anywhere in a conversation, opens the panel with
   the page in it: one tap, no question, no picture stream before it, no PC tab made
   for it. An offer not known yet at the tap is waited for in `starting`.
@@ -298,8 +305,13 @@ means that the PC was reached and nothing listens there.
    another address's origin.
 3. Remove any old page frame. Create the boot frame; it says `hello`.
 4. Send `prepare`; `clear` is true unless `localStorage['mixdog.web-page-address']`
-   equals `<device id> <address>`. When true the item is removed **before** sending
-   and written only after `prepared` came with `ok`.
+   equals `<device id> <address>`; `session` is true with `clear`, and unless
+   `sessionStorage` has the same under that name: session storage is each tab's own,
+   and a tab may come back to an address another one opened since. An item found unequal
+   is removed **before** sending and written only after `prepared` came with `ok`.
+   With `clear` go `cookies`, name and path of those handed to the worker since the last
+   one with another path than `/` (`localStorage['mixdog.web-page-cookies']`, the newest
+   180).
 5. `open` to the PC, wait for `opened`.
 6. Send `link` with a fresh `MessagePort`; wait for `linked`.
 7. Mint a ticket (128 random bits), send `allow` with it and the path, wait for
@@ -308,7 +320,7 @@ means that the PC was reached and nothing listens there.
    browser that never hands a frame to the worker shows here and not as a slow
    page.
 
-- **Unpaired or paired anew:** the item is removed whenever a pairing ends or is
+- **Unpaired or paired anew:** both items are removed whenever a pairing ends or is
   made, so the next start clears. When a pairing ends, the parent also runs steps 1
   to 4 at once, if the relay answers, and removes the boot frame again. The pages and
   choices of every panel go too: they are of tabs of that PC.
@@ -347,25 +359,25 @@ and `event.source` is the window named here ("below": the page frame or a window
 under it). The frames take only the main host's origin from `parent` (boot frame)
 or `top` (the others).
 
-| From → to            | `t`          | Fields                                                                 |
-| -------------------- | ------------ | ---------------------------------------------------------------------- |
-| boot → parent        | `hello`      |                                                                        |
-| parent → boot        | `prepare`    | `clear`: empty the origin first; then register and activate the worker |
-| boot → parent        | `prepared`   | `ok`, `why` (`no-worker`, `not-cleared`)                               |
-| parent → boot        | `link`       | `address`; the port, handed on to the worker                           |
-| boot → parent        | `linked`     |                                                                        |
-| boot → parent        | `need`       | the worker lost its port                                               |
-| below → parent       | `gate`       | `ticket`                                                               |
-| parent → that window | `pass`       | `ticket`                                                               |
-| below → parent       | `socket`     | `path`, `protocols`, `cookie`; a port                                  |
-| below → parent       | `events`     | `path`, `lastEventId`, `cookie`; a port                                |
-| below → parent       | `other-port` | `port`                                                                 |
-| page frame → parent  | `location`   | `path`, `title`, `canGoBack`, `canGoForward`                           |
-| page frame → parent  | `loading`    | `on`                                                                   |
-| page frame → parent  | `painted`    | first content is on screen                                             |
-| page frame → parent  | `outside`    | `url`: not this page's                                                 |
-| page frame → parent  | `unserved`   | `path?`: absent for an `enter`, whose path the parent knows            |
-| parent → page frame  | `go`         | `to`: `back`, `forward`, `reload`, `stop`                              |
+| From → to            | `t`          | Fields                                                                |
+| -------------------- | ------------ | --------------------------------------------------------------------- |
+| boot → parent        | `hello`      |                                                                       |
+| parent → boot        | `prepare`    | `clear`, `session`, `cookies?`: emptied first; then starts the worker |
+| boot → parent        | `prepared`   | `ok`, `why` (`no-worker`, `not-cleared`)                              |
+| parent → boot        | `link`       | `address`; the port, handed on to the worker                          |
+| boot → parent        | `linked`     |                                                                       |
+| boot → parent        | `need`       | the worker lost its port                                              |
+| below → parent       | `gate`       | `ticket`                                                              |
+| parent → that window | `pass`       | `ticket`                                                              |
+| below → parent       | `socket`     | `path`, `protocols`, `cookie`; a port                                 |
+| below → parent       | `events`     | `path`, `lastEventId`, `cookie`; a port                               |
+| below → parent       | `other-port` | `port`                                                                |
+| page frame → parent  | `location`   | `path`, `title`, `canGoBack`, `canGoForward`                          |
+| page frame → parent  | `loading`    | `on`                                                                  |
+| page frame → parent  | `painted`    | first content is on screen                                            |
+| page frame → parent  | `outside`    | `url`: not this page's                                                |
+| page frame → parent  | `unserved`   | `path?`: absent for an `enter`, whose path the parent knows           |
+| parent → page frame  | `go`         | `to`: `back`, `forward`, `reload`, `stop`                             |
 
 - **Worker port**: `request`, `data`, `end`, `cancel`, `credit` up and `head`,
   `data`, `end`, `error`, `credit` down, with the fields of §3 without `type` and
@@ -478,9 +490,9 @@ from `PAGE_HOST` and the request's port.
 The relay's own (`assets/web-page/`), LF only: the HTML parser drops a CR and the
 script's hash would not match.
 
-**Bootstrap.** `clear` empties `localStorage`, `sessionStorage`, every IndexedDB,
-every cache, the origin's private files, and the cookies `cookieStore.getAll()`
-shows. Storage it cannot empty, or a database still blocked after 3 s, is
+**Bootstrap.** `session` empties `sessionStorage`; `clear` empties `localStorage`, every
+IndexedDB, every cache, the origin's private files, the cookies `cookieStore.getAll()`
+shows and those of `cookies`. Anything but `false` counts as true. Storage it cannot empty, or a database still blocked after 3 s, is
 `not-cleared`; a cookie left behind is not (§9). Never `Clear-Site-Data:
 "cookies"`: it would take the main host's too. Then it registers the worker with
 scope `/` and `updateViaCache: 'none'`; a newer one takes over **here and only
@@ -496,6 +508,17 @@ lies behind it.
   newest one holds, and the streams of the one before it end with `lost`.
   Before each request it checks that this client still exists; without it, it asks
   every bootstrap (`need`, every 500 ms, 10 s), then answers 504 with a short page.
+- A request belongs to the address of the page that sent it, known by `clientId`: the
+  worker notes the client of each document it serves, and at the first link of a boot
+  frame that every client already there is of an earlier opening. One it does not know
+  (a frame or worker made without a request) is of the present page while it exists;
+  one that is gone is refused. The boot frame keeps the notes (`pages`) and hands them
+  back with each link, for the worker forgets them when it is stopped. A navigation,
+  whose sender may not be named, is of the link there was when it came, or, when there
+  was none, of the next one by a boot frame that was there already.
+  Whenever it takes the link anew (after waiting for a place or the body, for a repeat,
+  behind a gate), one renewed for the same address carries it; with another address
+  linked it is a network error, and nothing of it is sent.
 - Answers requests to its own origin outside `/__mx`, `/__mx/enter/…`, and
   `localhost`, `127.0.0.1` and `[::1]` on the page's port; documents only as in §5.
   Another loopback port is a network error and `other-port`; another site goes to
@@ -504,7 +527,8 @@ lies behind it.
   a network error. After `head`: the body errors, never ends short.
 - Reads request bodies from `request.body`, counting against `BODIES`; where there
   is none, with `arrayBuffer()`. Never as a Blob: WebKit's worker cannot read it.
-- Sets `cookies` through `cookieStore` before it gives the answer; reads those of a
+- Sets `cookies` through `cookieStore` before it gives the answer, both only while the
+  request's address is still linked; reads those of a
   request by its URL, path and all.
 - `location` to the address becomes the page host's; to `/__mx` it is answered 502.
   A document's redirect elsewhere becomes `outside` and 204.
@@ -577,7 +601,8 @@ what the proof did not show and the part's design rests on.
   the next request after it; a neighbouring host that posts while a page starts;
   a new version found during a page's life; the page's own clean-up leaves the
   worker, and a page without it gets it back; strict CSP in both forms; `clear`
-  empties storage and keeps it for the same address.
+  empties storage and keeps it for the same address; a request under way while another
+  address is linked reaches it in no case.
 - Attackers. **A page:** finds the bootstrap, frames it, renames a frame to it,
   steers a frame to it (by `unserved`, by a redirect too), posts an own port,
   registers another worker. **A sibling host**, while a page is linked: frames the
@@ -661,8 +686,8 @@ made here first, then in the parts.
   dropped it, or the page removed it), a navigation goes to the relay over TLS: its
   path, its query, and a form's body on the wire. A start sends only a ticket, the
   relay reads no body and logs none of it; the rest cannot be closed from here.
-- **Cookies.** `clear` may miss some (a deep path, one set for the parent domain),
-  and the next address then sees them. On the PC all ports of `localhost` share
+- **Cookies.** `clear` misses those a script set with a path of its own or a neighbour
+  set for the parent domain, and the next address then sees them. On the PC all ports of `localhost` share
   their cookies too.
 - Page host, main host and, on `sslip.io`, every other host there are one site. Any
   of them can set junk cookies for the parent domain, enough to push others out or

@@ -21,6 +21,7 @@ import {
   webPageSocketClose,
   webPageSocketMessage,
   type WebPageClosedWord,
+  type WebPageCookie,
   type WebPageDesktopMessage,
   type WebPageErrorWord,
   type WebPageRefusedWord,
@@ -436,7 +437,7 @@ export function createWebPageClient(on: (event: WebPageClientEvent) => void, lan
   /** Serves the worker's port (docs §5 "Worker port"). */
   const serveWorker = (
     port: MessagePort,
-    asked: { outside(url: unknown): void; otherPort(port: unknown): void }
+    asked: { outside(url: unknown): void; otherPort(port: unknown): void; cookies(set: WebPageCookie[]): void }
   ): WebPageWorkerLink => {
     const own = new Map<unknown, Stream>();
     const waiting = new Map<string, () => void>();
@@ -467,6 +468,7 @@ export function createWebPageClient(on: (event: WebPageClientEvent) => void, lan
           port.postMessage({ t: 'data', id, bytes }, [bytes]);
         } else if (down.op === 'head') {
           const { status, statusText, headers, cookies, end } = down;
+          asked.cookies(cookies);
           const bytes = down.body && owned(down.body);
           const head = { t: 'head', id, status, statusText, headers, cookies, end };
           if (bytes) port.postMessage({ ...head, body: { bytes } }, [bytes]);

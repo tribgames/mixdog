@@ -39,11 +39,14 @@ export interface WebPageView {
   slow: boolean;
   /** `picture`, because the page could not open here. */
   notice: boolean;
+  /** `notice`: the address the PC lets no page have, which its browser does not open either; '' for any other. */
+  refused: string;
   /** An address of another port of the PC that the page asked for. */
   otherPort: string;
   /** An address outside the page that it went to without the person's tap. */
   outside: string;
-  /** The address the PC's browser is to open now that the picture is back; null once it was taken, or when there is none. */
+  /** The address the PC's browser is to open now that the picture is back; '' when the page is over and nothing opens; null once it
+   *  was taken, or when the page only stands aside. */
   handoff: string | null;
 }
 
@@ -57,6 +60,7 @@ const PICTURE: WebPageView = {
   canGoForward: false,
   slow: false,
   notice: false,
+  refused: '',
   otherPort: '',
   outside: '',
   handoff: null,
@@ -101,7 +105,11 @@ export function createWebPageController({
   };
 
   /** To the picture stream. `handoff`: what the PC's browser opens, the address of the page when not given. */
-  const leave = ({ notice = false, handoff = state.url }: { notice?: boolean; handoff?: string | null } = {}): void => {
+  const leave = ({
+    notice = false,
+    refused = '',
+    handoff = state.url,
+  }: Partial<Pick<WebPageView, 'notice' | 'refused' | 'handoff'>> = {}): void => {
     if (state.view === 'picture') return;
     run += 1;
     opened = null;
@@ -111,7 +119,7 @@ export function createWebPageController({
     client = null;
     frames?.dispose();
     frames = null;
-    set({ ...PICTURE, notice, handoff });
+    set({ ...PICTURE, notice, refused, handoff });
   };
   const fail = (): void => leave({ notice: true });
   const toOff = (): void => {
@@ -137,6 +145,8 @@ export function createWebPageController({
       if (!event.live && state.view === 'shown') toLost();
       else if (event.live && event.open && state.view === 'lost') toShown();
     } else if (event.type === 'off' || (event.type === 'refused' && event.word === 'off')) toOff();
+    else if (event.type !== 'gone' && event.word === 'own')
+      leave({ notice: true, refused: state.address, handoff: '' });
     else fail();
   };
 
@@ -271,7 +281,7 @@ export function createWebPageController({
       frames?.go(to);
     },
     leave,
-    /** The address of `handoff`, once. */
+    /** `handoff`, once. */
     takeHandoff(): string | null {
       const { handoff } = state;
       if (handoff !== null) set({ handoff: null });
@@ -302,36 +312,32 @@ export function createWebPageController({
   };
 }
 
+let hostOffered = false;
+const offerListeners = new Set<() => void>();
+let stopOffer: (() => void) | null = null;
+const tellOffer = (): void => {
+  for (const listener of [...offerListeners]) listener();
+};
+const lookForOffer = (): void => {
+  if (webPageLane.offered && !hostOffered)
+    void webPageHost().then((origin) => {
+      hostOffered = origin !== null;
+      if (hostOffered) tellOffer();
+    });
+  tellOffer();
+};
 /** Whether both ends offer pages of the PC, as the menu asks before there is one. */
-export function createWebPageOffer(lane: WebPageLane = webPageLane) {
-  let host = false;
-  const listeners = new Set<() => void>();
-  let unsubscribe: (() => void) | null = null;
-  const tell = (): void => {
-    for (const listener of [...listeners]) listener();
-  };
-  const look = (): void => {
-    if (lane.offered && !host)
-      void webPageHost().then((origin) => {
-        host = origin !== null;
-        if (host) tell();
-      });
-    tell();
-  };
-  return {
-    get: (): boolean => host && lane.offered === true,
-    subscribe(listener: () => void): () => void {
-      listeners.add(listener);
-      unsubscribe ??= lane.subscribe({ changed: look, message: () => undefined, data: () => undefined });
-      look();
-      return () => {
-        listeners.delete(listener);
-        if (listeners.size) return;
-        unsubscribe?.();
-        unsubscribe = null;
-      };
-    },
-  };
-}
-
-export const webPageOffer = createWebPageOffer();
+export const webPageOffer = {
+  get: (): boolean => hostOffered && webPageLane.offered === true,
+  subscribe(listener: () => void): () => void {
+    offerListeners.add(listener);
+    stopOffer ??= webPageLane.subscribe({ changed: lookForOffer, message: () => undefined, data: () => undefined });
+    lookForOffer();
+    return () => {
+      offerListeners.delete(listener);
+      if (offerListeners.size) return;
+      stopOffer?.();
+      stopOffer = null;
+    };
+  },
+};

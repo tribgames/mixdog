@@ -16,11 +16,12 @@ function PageLine({ text, action, onDismiss }: { text: string; action?: ReactNod
   );
 }
 
-/** The picture is shown because the page could not open on this phone. */
-export function WebPageNotice({ onDismiss }: { onDismiss(): void }) {
-  return (
-    <PageLine text={t("This page can't open on this phone. Opening it in the PC browser")} onDismiss={onDismiss} />
-  );
+/** The picture is shown because the page could not open on this phone, or, with `refused`, may not open at all. */
+export function WebPageNotice({ refused, onDismiss }: { refused: string; onDismiss(): void }) {
+  const text = refused
+    ? t('Could not open {{name}}', { name: refused.replace('http://', '') })
+    : t("This page can't open on this phone. Opening it in the PC browser");
+  return <PageLine text={text} onDismiss={onDismiss} />;
 }
 
 /** A page of the PC's localhost drawn by the phone, over the place of the picture. */

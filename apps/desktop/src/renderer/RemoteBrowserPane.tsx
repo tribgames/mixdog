@@ -1071,7 +1071,7 @@ export default function RemoteBrowserPane({
         />
         {!picture && <RemoteWebPage view={pageView} controller={pageController} onPicture={page.toPicture} />}
         {picture && pageView.notice && !actionFailure && (
-          <WebPageNotice onDismiss={() => pageController.dismiss('notice')} />
+          <WebPageNotice refused={pageView.refused} onDismiss={() => pageController.dismiss('notice')} />
         )}
         {/* Every touch on the page drives the PC page, so the phone's
             swipe that pushes this sheet away starts on its own edge strip. */}

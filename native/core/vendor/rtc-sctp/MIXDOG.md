@@ -87,7 +87,7 @@ Tried and not kept (15 MB, 0.5 %, 30 and 100 Mbit/s):
 The whole simulation, both ends, takes under 6 ms of one core a megabyte.
 
 The crate's own unit tests need its dev-dependencies (`lazy_static`, `assert_matches`) and one thread (they share a UDP
-port). All pass but `public_rtt_reports_measurements_independently_of_backoff`, which expects upstream's 1 s RTO floor.
+port). `public_rtt_reports_measurements_independently_of_backoff` counts on the 400 ms RTO floor below, not on upstream's 1 s.
 Tests that count on upstream's window or on T3 as the only way a lost tail is found name `NewReno`;
 `association/send_path_test.rs` holds those of `DeliveryRate`.
 
