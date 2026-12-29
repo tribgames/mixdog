@@ -1,6 +1,7 @@
 //! A text file's bytes decoded and rendered as a numbered line window: buffered, streamed, or summarized, with clipped
 //! long lines and the binary preview.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use mixdog_protocol::media::MediaFacts;
@@ -657,7 +658,7 @@ pub(super) fn buffered_utf16_window_with_prefix(
 }
 
 fn split_line_count(text: &str) -> usize {
-    if text.is_empty() { 0 } else { text.as_bytes().iter().filter(|&&b| b == b'\n').count() + usize::from(!text.ends_with('\n')) }
+    if text.is_empty() { 0 } else { newlines(text.as_bytes()) as usize + usize::from(!text.ends_with('\n')) }
 }
 
 /// `streamSmartReadSummary` over a text held whole: the first 1200 and last 400 rows around a
@@ -781,6 +782,11 @@ impl Collector {
         }
     }
 
+    /// Fed from line `line` (0-based) on, of a file of `total` lines when that is known.
+    pub(super) fn within(self, total: Option<u64>, line: u64) -> Self {
+        Self { total_lines: total, line_idx: line, ..self }
+    }
+
     pub(super) fn done(&self) -> bool {
         self.truncated || self.stopped_at_limit
     }
@@ -881,8 +887,7 @@ impl Collector {
 /// The streamed read of a window of text already in memory.
 pub(super) fn stream_window(text: &str, file_size: u64, offset: u64, limit: u64, max_output: usize, base: u64) -> (String, WindowFacts) {
     let total = split_line_count(text) as u64;
-    let mut c = Collector::new(file_size, offset, limit, max_output, base);
-    c.total_lines = Some(total);
+    let mut c = Collector::new(file_size, offset, limit, max_output, base).within(Some(total), 0);
     if !text.is_empty() {
         let body = text.strip_suffix('\n').unwrap_or(text);
         for line in body.split('\n') {
@@ -972,10 +977,10 @@ pub(super) enum ReadText {
     Text { text: String, invalid_bytes: usize },
 }
 
-/// Non-UTF-16 decode taking ownership so valid UTF-8 avoids copying the buffer.
-pub(super) enum OwnedNonUtf16 {
-    Binary(Vec<u8>),
-    Text { text: String, invalid_bytes: usize },
+/// A decode of bytes that are not UTF-16; valid UTF-8 is its own text.
+pub(super) enum NonUtf16<'a> {
+    Binary,
+    Text { text: Cow<'a, str>, invalid_bytes: usize },
 }
 
 /// `detectReadEncodingFromBuffer`: a UTF-16 byte-order mark and whether it is little-endian.
@@ -1018,21 +1023,18 @@ fn decode_utf8_counting(bytes: &[u8]) -> (String, usize) {
     (out, invalid_bytes)
 }
 
-pub(super) fn decode_non_utf16_owned(bytes: Vec<u8>) -> OwnedNonUtf16 {
-    let Some(suspicious_ctrl) = non_utf16_binary_precheck(&bytes) else {
-        return OwnedNonUtf16::Binary(bytes);
+pub(super) fn decode_non_utf16(bytes: &[u8]) -> NonUtf16<'_> {
+    let Some(suspicious_ctrl) = non_utf16_binary_precheck(bytes) else {
+        return NonUtf16::Binary;
     };
-    match String::from_utf8(bytes) {
-        Ok(text) => OwnedNonUtf16::Text { text, invalid_bytes: 0 },
-        Err(err) => {
-            let bytes = err.into_bytes();
-            let (text, invalid_bytes) = decode_utf8_counting(&bytes);
-            if is_invalid_utf8_binary(bytes.len(), invalid_bytes, suspicious_ctrl) {
-                return OwnedNonUtf16::Binary(bytes);
-            }
-            OwnedNonUtf16::Text { text, invalid_bytes }
-        }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return NonUtf16::Text { text: Cow::Borrowed(text), invalid_bytes: 0 };
     }
+    let (text, invalid_bytes) = decode_utf8_counting(bytes);
+    if is_invalid_utf8_binary(bytes.len(), invalid_bytes, suspicious_ctrl) {
+        return NonUtf16::Binary;
+    }
+    NonUtf16::Text { text: Cow::Owned(text), invalid_bytes }
 }
 
 /// The binary test and the decode of a read (`isBinaryBuffer`, `decodeReadBuffer`): a UTF-16 BOM
@@ -1055,14 +1057,10 @@ pub(super) fn decode_for_read(bytes: &[u8]) -> ReadText {
         }
         return ReadText::Text { text, invalid_bytes };
     }
-    let Some(suspicious_ctrl) = non_utf16_binary_precheck(bytes) else {
-        return ReadText::Binary;
-    };
-    let (text, invalid_bytes) = decode_utf8_counting(bytes);
-    if is_invalid_utf8_binary(bytes.len(), invalid_bytes, suspicious_ctrl) {
-        return ReadText::Binary;
+    match decode_non_utf16(bytes) {
+        NonUtf16::Binary => ReadText::Binary,
+        NonUtf16::Text { text, invalid_bytes } => ReadText::Text { text: text.into_owned(), invalid_bytes },
     }
-    ReadText::Text { text, invalid_bytes }
 }
 
 #[cfg(test)]

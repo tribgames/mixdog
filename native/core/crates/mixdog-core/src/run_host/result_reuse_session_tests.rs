@@ -29,9 +29,14 @@ fn read(path: &str) -> ToolCall {
     ToolCall { id: "c".into(), name: "read".into(), arguments: json!({ "path": path }), native_type: None }
 }
 
+#[allow(clippy::disallowed_methods, reason = "a stand-in for the read tool, which tells what it read")]
 async fn fill(cache: &dyn ResultReuse, cwd: &std::path::Path, path: &str, body: &str) {
+    use sha2::Digest;
     let call = ToolCall { id: "tool_1".into(), ..read(path) };
-    cache.prepare(&call, cwd).await.unwrap().store(body, &ToolOutput::default()).await;
+    let write = cache.prepare(&call, cwd).await.unwrap();
+    let file = cwd.join(path);
+    let digest = format!("{:x}", sha2::Sha256::digest(std::fs::read(&file).expect("the file read")));
+    write.store(body, &ToolOutput { read_files: vec![(file, digest)], ..ToolOutput::default() }).await;
 }
 
 #[allow(clippy::disallowed_methods, reason = "test setup lays out its files")]

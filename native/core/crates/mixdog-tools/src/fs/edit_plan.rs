@@ -1,6 +1,7 @@
 //! The edit engine behind `edit`: dialect normalization, the line-ending plan, and the two ways of
 //! applying a plan. Everything here is pure text in, text or model-facing error out.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::sync::OnceLock;
 
@@ -57,16 +58,12 @@ fn strip_trailing_blanks(text: &str) -> String {
         .join("\n")
 }
 
-/// One UTF-16 unit with dashes, curly quotes and unusual spaces folded to ASCII. Every folded
-/// character is a single unit on both sides, so a hit in the folded text maps onto the file's own
-/// units at the same offsets.
-fn fold_unit(u: u16) -> u16 {
-    match u {
-        0x2010..=0x2015 | 0x2212 => u16::from(b'-'),
-        0x2018..=0x201B => u16::from(b'\''),
-        0x201C..=0x201F => u16::from(b'"'),
-        0x00A0 | 0x2002..=0x200A | 0x202F | 0x205F | 0x3000 => u16::from(b' '),
-        other => other,
+/// Dashes, curly quotes and unusual spaces folded to ASCII.
+fn fold_typographic(c: char) -> char {
+    match c {
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+        '\u{00A0}' | '\u{2002}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => ' ',
+        other => fold_curly(other),
     }
 }
 
@@ -140,62 +137,44 @@ fn restore_typographic(span: &str, old: &str, new: &str) -> String {
 /// every span must be identical, so no occurrence is silently skipped.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 fn typographic_rematch(content: &str, old: &str, new: &str, replace_all: bool) -> Result<Option<(String, String)>, ToolError> {
-    let units: Vec<u16> = content.encode_utf16().collect();
-    let folded: Vec<u16> = units.iter().copied().map(fold_unit).collect();
-    let want: Vec<u16> = old.encode_utf16().map(fold_unit).collect();
-    let len = want.len();
-    if len == 0 {
-        return Ok(None);
-    }
-    let protect_crlf = old != "\r";
-    let mut first: Option<&[u16]> = None;
+    let want = read_as(old, Tier::Typographic);
+    let mut first: Option<&str> = None;
     let mut all_same = true;
     let mut count = 0usize;
     let mut lines: Vec<usize> = Vec::new();
-    let mut line = 1usize;
-    let mut at = 0usize;
-    while at + len <= folded.len() {
-        let hit = folded[at..at + len] == want[..]
-            && !(protect_crlf
-                && ((units[at] == u16::from(b'\n') && at > 0 && units[at - 1] == u16::from(b'\r'))
-                    || (units[at + len - 1] == u16::from(b'\r') && units.get(at + len) == Some(&u16::from(b'\n')))));
-        if hit {
-            let slice = &units[at..at + len];
-            match first {
-                None => first = Some(slice),
-                Some(f) if slice != f => all_same = false,
-                _ => {}
-            }
-            count += 1;
-            if lines.len() < 8 {
-                lines.push(line);
-            }
+    let (mut line, mut counted) = (1usize, 0usize);
+    for (start, end) in occurrences(content, &want, Tier::Typographic, old != "\r") {
+        let slice = &content[start..end];
+        match first {
+            None => first = Some(slice),
+            Some(f) if slice != f => all_same = false,
+            _ => {}
         }
-        if units[at] == u16::from(b'\n') {
-            line += 1;
+        count += 1;
+        if lines.len() < 8 {
+            line += content[counted..start].matches('\n').count();
+            counted = start;
+            lines.push(line);
         }
-        at += 1;
     }
-    let Some(first) = first else {
+    let Some(span) = first else {
         return Ok(None);
     };
-    let old_units: Vec<u16> = old.encode_utf16().collect();
-    if first == &old_units[..] && all_same {
+    if span == old && all_same {
         return Ok(None);
     }
-    let span = String::from_utf16_lossy(first);
     if count > 1 && !replace_all {
         let hint = format_line_hint(&lines, count);
         let message = format!(
             "old_string found {count} times{hint} (matched after typographic normalization); add surrounding lines to make it unique, or set replace_all to true to change every occurrence"
         );
-        return Err(edit_failed(count as u32, &message, content, &span));
+        return Err(edit_failed(count as u32, &message, content, span));
     }
-    if first == &old_units[..] || (replace_all && !all_same) {
+    if span == old || (replace_all && !all_same) {
         return Ok(None);
     }
-    let styled = restore_typographic(&span, old, new);
-    Ok(Some((span, styled)))
+    let styled = restore_typographic(span, old, new);
+    Ok(Some((span.to_owned(), styled)))
 }
 
 /// The replacement, `old_string`, and whether typographic normalization matched.
@@ -304,22 +283,26 @@ pub(super) fn replace_each(
     shown: Option<&str>,
     views: bool,
 ) -> Result<Replaced, ToolError> {
-    let mut done = Replaced { text: content.to_owned(), count: 0, typographic: false, splices: Vec::new() };
+    let mut done: Option<Replaced> = None;
     for (i, &TextEdit { old, new, replace_all }) in items.iter().enumerate() {
+        let text = done.as_ref().map_or(content, |done| done.text.as_str());
         let next = if old == new {
-            Err(same_strings_error(shown, &done.text, old))
+            Err(same_strings_error(shown, text, old))
         } else {
-            replace(&done.text, preserve_trailing_blanks, old, new, replace_all, utf8, occupation, shown, views)
+            replace(text, preserve_trailing_blanks, old, new, replace_all, utf8, occupation, shown, views)
         };
         let next = next.map_err(|e| if listed { item_error(i, e) } else { e })?;
-        done = Replaced {
-            text: next.text,
-            count: done.count + next.count,
-            typographic: done.typographic || next.typographic,
-            splices: joined_splices(&done.splices, &next.splices),
-        };
+        done = Some(match done {
+            None => next,
+            Some(done) => Replaced {
+                text: next.text,
+                count: done.count + next.count,
+                typographic: done.typographic || next.typographic,
+                splices: joined_splices(&done.splices, &next.splices),
+            },
+        });
     }
-    Ok(done)
+    Ok(done.unwrap_or_else(|| Replaced { text: content.to_owned(), count: 0, typographic: false, splices: Vec::new() }))
 }
 
 /// The failure of item `i` of `edits`, which kept the whole call from being written. Its lines are those of the text the
@@ -661,7 +644,6 @@ fn apply_tiered(content: &str, old: &str, new: &str, replace_all: bool, absorb: 
     let mut cursor = 0;
     let count = spans.len();
     let mut splices = Vec::with_capacity(count);
-    let loose = !matches!(tier, Tier::Exact);
     for (start, mut end) in spans {
         if absorb && new.is_empty() {
             end = absorb_eol(bytes, start, end);
@@ -669,7 +651,10 @@ fn apply_tiered(content: &str, old: &str, new: &str, replace_all: bool, absorb: 
         out.extend_from_slice(&bytes[cursor..start]);
         let written = out.len();
         if !new.is_empty() {
-            let replacement = if loose { restore_loose(&content[start..end], old, new, tier, bytes) } else { preserve_eol(new, &bytes[start..end], bytes) };
+            let replacement = match tier {
+                Some(tier) => restore_loose(&content[start..end], old, new, tier, bytes),
+                None => preserve_eol(new, &bytes[start..end], bytes),
+            };
             out.extend_from_slice(&replacement);
         }
         splices.push((start, end, out.len() - written));
@@ -677,7 +662,7 @@ fn apply_tiered(content: &str, old: &str, new: &str, replace_all: bool, absorb: 
     }
     out.extend_from_slice(&bytes[cursor..]);
     // Spans fall on character boundaries and the replacement is text.
-    Ok(Replaced { text: String::from_utf8(out).expect("spliced text stays valid UTF-8"), count, typographic: loose, splices })
+    Ok(Replaced { text: String::from_utf8(out).expect("spliced text stays valid UTF-8"), count, typographic: tier.is_some(), splices })
 }
 
 fn is_view_boundary(v: &View, k: usize) -> bool {
@@ -748,7 +733,8 @@ fn restore_loose(span: &str, old: &str, new: &str, tier: Tier, file: &[u8]) -> V
 
 #[derive(Clone, Copy)]
 enum Tier {
-    Exact,
+    /// [`fold_typographic`], which only [`typographic_rematch`] matches by.
+    Typographic,
     Curly,
     Nfc,
     Crlf,
@@ -769,100 +755,118 @@ struct View {
 }
 
 fn view(s: &str, tier: Tier) -> View {
-    let mut chars = Vec::new();
-    let mut spans = Vec::new();
-    let mut it = s.char_indices().peekable();
-    while let Some((i, c)) = it.next() {
-        let span = (i, i + c.len_utf8());
-        match tier {
-            Tier::Exact => {
-                chars.push(c);
-                spans.push(span);
-            }
-            Tier::Curly => {
-                chars.push(fold_curly(c));
-                spans.push(span);
-            }
-            Tier::Nfc => decompose_canonical(c, |d| {
-                chars.push(d);
-                spans.push(span);
-            }),
-            Tier::Crlf => {
-                if c == '\r'
-                    && let Some(&(j, '\n')) = it.peek()
-                {
-                    it.next();
-                    chars.push('\n');
-                    spans.push((i, j + 1));
-                    continue;
+    let mut view = View { chars: Vec::new(), spans: Vec::new() };
+    let mut at = 0;
+    while let Some(end) = read_char(s, at, tier, |c| view.chars.push(c)) {
+        view.spans.resize(view.chars.len(), (at, end));
+        at = end;
+    }
+    view
+}
+
+/// The chars `s` reads as under `tier`.
+fn read_as(s: &str, tier: Tier) -> Vec<char> {
+    let (mut chars, mut at) = (Vec::new(), 0);
+    while let Some(end) = read_char(s, at, tier, |c| chars.push(c)) {
+        at = end;
+    }
+    chars
+}
+
+/// Hands `each` what the source character at byte `at` reads as under `tier` (a `\r\n` is one character under
+/// [`Tier::Crlf`]), and gives the byte it ends at; `None` at the end of `s`.
+fn read_char(s: &str, at: usize, tier: Tier, mut each: impl FnMut(char)) -> Option<usize> {
+    let c = s[at..].chars().next()?;
+    let end = at + c.len_utf8();
+    match tier {
+        Tier::Typographic => each(fold_typographic(c)),
+        Tier::Curly => each(fold_curly(c)),
+        Tier::Nfc => decompose_canonical(c, each),
+        Tier::Crlf if c == '\r' && s.as_bytes().get(end) == Some(&b'\n') => {
+            each('\n');
+            return Some(end + 1);
+        }
+        Tier::Crlf => each(c),
+    }
+    Some(end)
+}
+
+/// The byte ranges of `source` that read as `needle` under `tier`, overlapping ones too: each covers whole source
+/// characters and cuts no `\r\n` in half (`protect_crlf`). An empty `needle` stands nowhere. Read in place: a large file is
+/// not copied to be searched.
+fn occurrences<'a>(source: &'a str, needle: &'a [char], tier: Tier, protect_crlf: bool) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let mut next = if needle.is_empty() { source.len() } else { 0 };
+    std::iter::from_fn(move || {
+        loop {
+            let start = next;
+            let mut left = needle.iter();
+            let mut same = true;
+            next = read_char(source, start, tier, |c| same &= left.next() == Some(&c))?;
+            let mut end = next;
+            while same && !left.as_slice().is_empty() {
+                match read_char(source, end, tier, |c| same &= left.next() == Some(&c)) {
+                    Some(past) => end = past,
+                    None => same = false,
                 }
-                chars.push(c);
-                spans.push(span);
+            }
+            if same && !(protect_crlf && splits_crlf(source, start, end - start)) {
+                return Some((start, end));
             }
         }
-    }
-    View { chars, spans }
+    })
 }
 
-fn find_aligned(source: &str, view: &View, needle: &[char], protect_crlf: bool) -> Vec<usize> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i + needle.len() <= view.chars.len() {
-        if view.chars[i..i + needle.len()] == *needle && aligned(source, view, i, needle.len(), protect_crlf) {
-            out.push(i);
-            i += needle.len();
-        } else {
-            i += 1;
+/// [`occurrences`] of `needle` as it is written.
+fn exact_occurrences<'a>(source: &'a str, needle: &'a str, protect_crlf: bool) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let step = needle.chars().next().map(char::len_utf8);
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let step = step?;
+        loop {
+            let at = from + source[from..].find(needle)?;
+            from = at + step;
+            if !(protect_crlf && splits_crlf(source, at, needle.len())) {
+                return Some((at, at + needle.len()));
+            }
         }
-    }
-    out
+    })
 }
 
-/// A match is usable only when it starts at the first unit of a source char, ends at the last, and
-/// does not cut a `\r\n` line break in half.
-fn aligned(source: &str, view: &View, m: usize, len: usize, protect_crlf: bool) -> bool {
-    let start_ok = m == 0 || view.spans[m].0 != view.spans[m - 1].0;
-    let last = m + len - 1;
-    let end_ok = last + 1 == view.chars.len() || view.spans[last].1 != view.spans[last + 1].1;
-    let crlf_ok = !protect_crlf || !splits_crlf(source, view.spans[m].0, view.spans[last].1 - view.spans[m].0);
-    start_ok && end_ok && crlf_ok
-}
+/// Byte ranges, in order.
+type Spans = Vec<(usize, usize)>;
 
-/// Occurrences counting overlaps: `aa` in `aaa` is two.
-fn count_overlapping(source: &str, view: &View, needle: &[char], protect_crlf: bool) -> usize {
-    let mut n = 0;
-    let mut i = 0;
-    while i + needle.len() <= view.chars.len() {
-        if view.chars[i..i + needle.len()] == *needle && aligned(source, view, i, needle.len(), protect_crlf) {
-            n += 1;
-        }
-        i += 1;
-    }
-    n
-}
-
-fn locate(source: &str, old: &str, replace_all: bool) -> Result<(Vec<(usize, usize)>, Tier), Miss> {
+/// The spans to replace, and the tier `old` was found under: `None` as it is written.
+fn locate(source: &str, old: &str, replace_all: bool) -> Result<(Spans, Option<Tier>), Miss> {
     let protect_crlf = old != "\r";
-    for tier in [Tier::Exact, Tier::Curly, Tier::Nfc, Tier::Crlf] {
-        let v = view(source, tier);
-        let needle = view(old, tier).chars;
-        if needle.is_empty() {
-            continue;
+    if let Some(spans) = chosen(exact_occurrences(source, old, protect_crlf), replace_all)? {
+        return Ok((spans, None));
+    }
+    for tier in [Tier::Curly, Tier::Nfc, Tier::Crlf] {
+        if let Some(spans) = chosen(occurrences(source, &read_as(old, tier), tier, protect_crlf), replace_all)? {
+            return Ok((spans, Some(tier)));
         }
-        let matches = find_aligned(source, &v, &needle, protect_crlf);
-        if matches.is_empty() {
-            continue;
-        }
-        if !replace_all {
-            let overlap = count_overlapping(source, &v, &needle, protect_crlf);
-            if overlap > 1 {
-                return Err(Miss::Many(overlap));
-            }
-        }
-        let chosen = if replace_all { &matches[..] } else { &matches[..1] };
-        return Ok((chosen.iter().map(|&m| (v.spans[m].0, v.spans[m + needle.len() - 1].1)).collect(), tier));
     }
     Err(Miss::NotFound(nearest_match_hint(source, old)))
+}
+
+/// The one occurrence found, or with `replace_all` each that begins past the one before; `None` when there is none.
+fn chosen(mut found: impl Iterator<Item = (usize, usize)>, replace_all: bool) -> Result<Option<Spans>, Miss> {
+    let Some(first) = found.next() else { return Ok(None) };
+    let mut spans = vec![first];
+    if replace_all {
+        for (start, end) in found {
+            if spans.last().is_none_or(|last| start >= last.1) {
+                spans.push((start, end));
+            }
+        }
+    } else {
+        // Occurrences counting overlaps: `aa` in `aaa` is two.
+        let more = found.count();
+        if more > 0 {
+            return Err(Miss::Many(more + 1));
+        }
+    }
+    Ok(Some(spans))
 }
 
 /// First file line holding the longest token of `old`'s first non-blank line.
@@ -949,7 +953,7 @@ fn nearest_match_line(text: &str) -> Option<usize> {
     Some(digits.parse::<usize>().unwrap_or(usize::MAX))
 }
 
-fn excerpt_center(source: &str, lines: &[String], old: &str, error_text: &str) -> Option<usize> {
+fn excerpt_center(source: &str, old: &str, error_text: &str) -> Option<usize> {
     if let Some(n) = nearest_match_line(error_text) {
         return Some(n.saturating_sub(1));
     }
@@ -961,26 +965,25 @@ fn excerpt_center(source: &str, lines: &[String], old: &str, error_text: &str) -
     let mut tokens: Vec<&str> = js_words(old).filter(|t| utf16_len(t) >= 4).collect();
     tokens.sort_by_key(|t| Reverse(utf16_len(t)));
     for token in tokens.into_iter().take(5) {
-        if let Some(hit) = lines.iter().position(|l| l.contains(token)) {
+        if let Some(hit) = source.split('\n').position(|l| l.contains(token)) {
             return Some(hit);
         }
     }
     let wanted = old.split('\n').find(|l| !js_trim(l).is_empty())?;
-    nearest_line(lines, wanted, 0)
+    nearest_line(source.split('\n'), wanted, 0)
 }
 
 fn failure_excerpt(content: &str, old: &str, error_text: &str) -> String {
-    let source = content.replace("\r\n", "\n");
-    let lines: Vec<String> = source.split('\n').map(str::to_owned).collect();
-    let Some(center) = excerpt_center(&source, &lines, old, error_text) else {
-        return format!("\ncurrent file has {} line(s) and contains nothing resembling old_string — verify the path and re-read before retrying.", lines.len());
+    let source = if content.contains("\r\n") { Cow::Owned(content.replace("\r\n", "\n")) } else { Cow::Borrowed(content) };
+    let Some(center) = excerpt_center(&source, old, error_text) else {
+        let lines = source.split('\n').count();
+        return format!("\ncurrent file has {lines} line(s) and contains nothing resembling old_string — verify the path and re-read before retrying.");
     };
     let start = center.saturating_sub(3);
-    let end = lines.len().min(start.saturating_add(10));
     let mut rows: Vec<String> = Vec::new();
     let mut chars = 0;
-    for raw in lines.get(start..end).unwrap_or_default() {
-        let shown = if utf16_len(raw) > 240 { format!("{}…", mixdog_js::slice_utf16(raw, 240)) } else { raw.clone() };
+    for raw in source.split('\n').skip(start).take(10) {
+        let shown = if utf16_len(raw) > 240 { format!("{}…", mixdog_js::slice_utf16(raw, 240)) } else { raw.to_owned() };
         chars += utf16_len(&shown) + 1;
         if chars > 3000 {
             rows.push("…".to_owned());

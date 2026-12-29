@@ -1,8 +1,10 @@
 //! `read`: line windows, binary preview, images, office/PDF through the
 //! extension pool, batches and glob surveys (T §3.1).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use base64::Engine;
@@ -16,6 +18,7 @@ use mixdog_core_api::domain::ext::ImageResizeError;
 use mixdog_core_api::domain::ext::ImageResizer;
 use mixdog_core_api::domain::ext::ResizedImage;
 use mixdog_core_api::domain::fs::EntryKind;
+use mixdog_core_api::domain::fs::FileStat;
 use mixdog_core_api::domain::fs::FsError;
 use mixdog_core_api::domain::fs::FsErrorKind;
 use mixdog_core_api::domain::fs::ReadRange;
@@ -34,6 +37,7 @@ use mixdog_protocol::media::probe_media;
 use sha2::{Digest, Sha256};
 
 use super::common::*;
+use super::line_index::{FILE_START, LineIndex, Mark, Marks, newlines, settled};
 use super::read_batch::*;
 use super::read_legacy;
 use super::read_paths;
@@ -44,11 +48,12 @@ use crate::orch::util::spec_from_def;
 mod document;
 mod window;
 
+pub(super) use document::reads_whole;
 use document::{Document, IMAGE_SIGNATURE_BYTES, document_kind, image_ext, image_inline_refusal, is_notebook, sniffed_image};
 use window::{
-    BufferedPrefix, CLIP_TAIL_BYTES, Collector, HUGE_MEDIA_TAIL, OwnedNonUtf16, ReadText, Utf16Scan, WindowFacts, binary_preview,
-    buffered_utf16_window_with_prefix, buffered_window, char_starts, cut_of, decode_for_read, decode_non_utf16_owned, hash_utf16_text, huge_media_notice,
-    invalid_utf8_note, media_notice, render_read_line, scan_utf16, smart_stream_summary, stream_window, utf16_bom,
+    BufferedPrefix, CLIP_TAIL_BYTES, Collector, HUGE_MEDIA_TAIL, NonUtf16, ReadText, Utf16Scan, WindowFacts, binary_preview, buffered_utf16_window_with_prefix,
+    buffered_window, char_starts, cut_of, decode_for_read, decode_non_utf16, hash_utf16_text, huge_media_notice, invalid_utf8_note, media_notice,
+    render_read_line, scan_utf16, smart_stream_summary, stream_window, utf16_bom,
 };
 pub(super) use window::{clip_line, content_hash_of};
 
@@ -91,6 +96,8 @@ const READ_STREAM_RANGE_MIN_BYTES: u64 = 128 * 1024;
 const SURVEY_BUDGET: usize = 10 * 1024;
 /// A past-the-cap file is read this many bytes at a time.
 const HUGE_CHUNK: u64 = 1024 * 1024;
+/// The first chunk of a window read from a known line on; each one after it is twice as long, up to `HUGE_CHUNK`.
+const WINDOW_CHUNK: u64 = 128 * 1024;
 const GLOB_SURVEY_LINES: u64 = 25;
 const GLOB_SURVEY_FILES: usize = 10;
 const MAX_RENDERED_LINE_CHARS: usize = 2_000;
@@ -107,6 +114,8 @@ pub struct ReadTool {
     images: Option<Arc<dyn ImageResizer>>,
     /// What the session remembers of its reads; `None` is a read with no memory.
     state: Option<Arc<ReadState>>,
+    /// The lines of the files too large to be read whole for every window.
+    lines: LineIndex,
 }
 
 impl ReadTool {
@@ -120,7 +129,7 @@ impl ReadTool {
     pub fn new(ext: Option<Arc<dyn ExtPool>>, images: Option<Arc<dyn ImageResizer>>) -> Self {
         let spec = spec_from_def(READ_SPEC, true, &[]);
         let line_spec = super::edit_lines::read_line_spec(&spec);
-        Self { spec, line_spec, ext, images, state: None }
+        Self { spec, line_spec, ext, images, state: None, lines: LineIndex::default() }
     }
 }
 
@@ -188,10 +197,166 @@ impl RetainBudget {
     }
 }
 
+/// A file that changed while it was read is read again from its first stat on, up to this many times in all.
+const STATE_TRIES: usize = 3;
+/// What the last try says when it still cannot tell that its rows stood in the file together.
+const CHANGING_NOTE: &str = "\n[the file kept changing while it was read, so these rows may not belong together; read it again]";
+
+/// How far an answer's rows are known to be of one state of their file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// The one the stat before the read names.
+    Stat,
+    /// One the file was in after that stat: it grew, or changed elsewhere, as it was read.
+    Later,
+    Unknown,
+}
+
+/// A file's bytes as one call read them, for every window and the view line that call makes of the file.
+struct FileText {
+    state: State,
+    /// The version the bytes were read under when an equal one later proves them current ([`settled`]).
+    version: Option<FileVersion>,
+    bytes: Vec<u8>,
+    hash: OnceLock<String>,
+    view: OnceLock<Option<FileView>>,
+}
+
+/// What a view line needs of a file.
+struct FileView {
+    lines: Arc<super::view::Lines>,
+    raw: super::view::Hash,
+    tag: String,
+}
+
+impl FileText {
+    fn hash(&self) -> &str {
+        self.hash.get_or_init(|| hash_bytes(&self.bytes))
+    }
+
+    /// `edit` refuses text that does not decode cleanly, so such a file gets no view.
+    fn view(&self) -> Option<&FileView> {
+        self.view
+            .get_or_init(|| {
+                let ReadText::Text { text, invalid_bytes: 0 } = decode_for_read(&self.bytes) else { return None };
+                let lines = Arc::new(super::view::Lines::within(text.into_boxed_str(), super::view::MAX_TOTAL_BYTES)?);
+                Some(FileView { raw: super::view::digest_bytes(&self.bytes), tag: super::view::tag_of_lines(&lines), lines })
+            })
+            .as_ref()
+    }
+}
+
+#[allow(clippy::disallowed_types, reason = "one call's reads of a file take turns, held across the read: the later ones answer from the first")]
+type FileSlot = Arc<tokio::sync::Mutex<Option<Arc<FileText>>>>;
+
+/// The files one call has read, let go with it.
+#[derive(Default)]
+struct CallFiles {
+    slots: std::cell::RefCell<HashMap<AbsPath, FileSlot>>,
+    /// The bytes the slots hold, at most `MAX_RETAINED_BATCH_BYTES`.
+    held: std::cell::Cell<usize>,
+    hashes: std::cell::RefCell<Vec<(PathBuf, String)>>,
+}
+
+impl CallFiles {
+    /// Reads of one file take turns, so what the first one learns serves the others.
+    fn slot(&self, abs: &AbsPath) -> FileSlot {
+        Arc::clone(self.slots.borrow_mut().entry(abs.clone()).or_default())
+    }
+
+    fn hold(&self, slot: &mut Option<Arc<FileText>>, file: &Arc<FileText>) {
+        let left = self.held.get() - slot.take().map_or(0, |old| old.bytes.len());
+        let fits = file.version.is_some() && left + file.bytes.len() <= MAX_RETAINED_BATCH_BYTES;
+        if fits {
+            *slot = Some(Arc::clone(file));
+        }
+        self.held.set(left + if fits { file.bytes.len() } else { 0 });
+    }
+}
+
+tokio::task_local! {
+    static CALL_FILES: CallFiles;
+}
+
+/// Tells the call's result which bytes of a small file its answer was made of ([`ToolOutput::read_files`]).
+fn note_read(abs: &AbsPath, bytes: &[u8], hash: impl FnOnce() -> String) {
+    if bytes.len() as u64 <= CACHEABLE_BYTES {
+        let _ = CALL_FILES.try_with(|files| files.hashes.borrow_mut().push((abs.as_path().to_path_buf(), hash())));
+    }
+}
+
+/// The whole of the file at `abs`, whose stat was `stat` just now: the bytes this call already read while that stat proves
+/// them current, else read again with the versions around the read. `None` when the file is no longer as that stat found
+/// it, and so perhaps past the size limit, until the `last` try: that one takes the bytes the stat names, which stood
+/// together when they are there again.
+#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+async fn whole_file(ctx: &ToolContext, abs: &AbsPath, stat: &FileStat, last: bool) -> Result<Result<Option<Arc<FileText>>, FsError>, ToolError> {
+    let version = settled(stat);
+    let slot = CALL_FILES.try_with(|files| files.slot(abs)).unwrap_or_default();
+    let mut slot = slot.lock().await;
+    if let Some(held) = slot.as_ref()
+        && let (Some(now), Some(then)) = (&version, &held.version)
+        && same_version(now, then)
+    {
+        return Ok(Ok(Some(Arc::clone(held))));
+    }
+    let read = guarded(ctx, "read", ctx.files.read_versioned(ctx.io.interactive, abs.clone(), 0, MAX_FILE_BYTES + 1)).await?;
+    let (bytes, state) = match read {
+        Ok((found, read)) if found == *stat => (read.bytes, State::Stat),
+        Err(err) if err.kind != FsErrorKind::OutcomeUnknown => return Ok(Err(err)),
+        _ if !last => return Ok(Ok(None)),
+        _ => {
+            // A file of no size may be a virtual one, which has bytes all the same.
+            let named = ReadRange { offset: 0, max_len: Some(if stat.len == 0 { MAX_FILE_BYTES + 1 } else { stat.len }) };
+            let mut twice = Vec::with_capacity(2);
+            for _ in 0..2 {
+                match guarded(ctx, "read", ctx.files.read(ctx.io.interactive, abs.clone(), named)).await? {
+                    Ok(read) => twice.push(read.bytes),
+                    Err(err) => return Ok(Err(err)),
+                }
+            }
+            let state = if twice[0] == twice[1] && twice[1].len() as u64 >= stat.len { State::Later } else { State::Unknown };
+            (twice.swap_remove(1), state)
+        }
+    };
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        let text = format!("Error: file size exceeds {MAX_FILE_BYTES}-byte cap.");
+        return Err(fail(ToolErrorCode::TooLarge { limit: MAX_FILE_BYTES, actual: bytes.len() as u64 }, text));
+    }
+    let version = version.filter(|_| state == State::Stat);
+    let file = Arc::new(FileText { state, version, bytes, hash: OnceLock::new(), view: OnceLock::new() });
+    if state != State::Unknown {
+        note_read(abs, &file.bytes, || file.hash().to_owned());
+    }
+    let _ = CALL_FILES.try_with(|files| files.hold(&mut slot, &file));
+    Ok(Ok(Some(file)))
+}
+
+/// The file at `abs` as it is now.
+async fn stat_now(ctx: &ToolContext, abs: &AbsPath) -> Option<FileStat> {
+    ctx.files.stat(ctx.io.interactive, abs.clone()).await.ok()
+}
+
+/// A file's decoded text: the bytes the call holds when they are the text.
+#[derive(Clone)]
+enum SharedText {
+    File(Arc<FileText>),
+    Decoded(Arc<String>),
+}
+
+impl SharedText {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::File(file) => std::str::from_utf8(&file.bytes).expect("decoded as UTF-8 before"),
+            Self::Decoded(text) => text,
+        }
+    }
+}
+
 /// Decoded UTF-8 text and metadata retained during one batch `pipeline` pass so over-budget
 /// trimming re-slices from memory without re-statting or re-reading the file from disk.
 struct DecodedRead {
-    text: Arc<String>,
+    text: SharedText,
     invalid_bytes: usize,
     file_len: u64,
     entry: Entry,
@@ -222,7 +387,7 @@ struct Utf16Read {
 /// Raw bytes retained from a `ReadState` cache hit during Pass 1 of a batch so Pass 2 can decode
 /// and re-slice from memory if trimmed to a smaller budget.
 struct CachedBytesRead {
-    bytes: Vec<u8>,
+    file: Arc<FileText>,
     entry: Entry,
     shown: String,
     file_len: u64,
@@ -241,8 +406,19 @@ enum RetainedRead {
 }
 
 enum DecodedOutcome {
-    Binary { out: String, meta: SnapshotMeta, bytes_hash: Option<String> },
-    Text { numbered: String, meta: SnapshotMeta, bytes_hash: Option<String>, retained: Option<RetainedRead> },
+    Binary {
+        out: String,
+        meta: SnapshotMeta,
+        bytes_hash: Option<String>,
+    },
+    /// `lines`: how many a file too large for a view has, and where some of them start.
+    Text {
+        numbered: String,
+        meta: SnapshotMeta,
+        bytes_hash: Option<String>,
+        retained: Option<RetainedRead>,
+        lines: Option<(Marks, u64)>,
+    },
 }
 
 /// One entry's result: text, or text plus media parts.
@@ -458,7 +634,11 @@ impl Tool for ReadTool {
     }
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
-        let run = super::search::with_broad_times(self.respond(ctx, args));
+        let run = CALL_FILES.scope(CallFiles::default(), async {
+            let mut out = super::search::with_broad_times(self.respond(ctx, args)).await?;
+            out.read_files = CALL_FILES.with(|files| files.hashes.take());
+            Ok(out)
+        });
         if self.views().is_none() {
             return run.await;
         }
@@ -669,7 +849,7 @@ fn resolve_tail_entry(e: Entry, total_lines: u64) -> (Entry, bool) {
 
 #[allow(clippy::too_many_arguments)]
 fn decode_and_render_bytes(
-    bytes: Vec<u8>,
+    file: Arc<FileText>,
     e: Entry,
     shown: String,
     file_len: u64,
@@ -681,13 +861,13 @@ fn decode_and_render_bytes(
     need_hash: bool,
     retain: Option<RetainBudget>,
 ) -> DecodedOutcome {
-    let bytes_hash = need_hash.then(|| hash_bytes(&bytes));
-    if let Some(little) = utf16_bom(&bytes) {
+    let bytes = file.bytes.as_slice();
+    let bytes_hash = need_hash.then(|| file.hash().to_owned());
+    if let Some(little) = utf16_bom(bytes) {
         let scan = scan_utf16(bytes[2..].as_chunks::<2>().0, little);
         // Count the same decoded rows we render, using the very same read. An I/O failure cannot become a head window.
         let (resolved_entry, was_tail) = resolve_tail_entry(e, scan.tail_lines);
-        let (numbered, meta, prefix) = render_utf16_window(&bytes, little, scan, &resolved_entry, file_len, mode, retain.is_some());
-        drop(bytes);
+        let (numbered, meta, prefix) = render_utf16_window(bytes, little, scan, &resolved_entry, file_len, mode, retain.is_some());
         let retained = match (retain, prefix) {
             (Some(budget), Some(prefix)) => budget.try_reserve(prefix.byte_len()).map(|alloc| {
                 RetainedRead::Utf16(Box::new(Utf16Read {
@@ -708,26 +888,30 @@ fn decode_and_render_bytes(
             (Some(_), None) => Some(RetainedRead::Fixed),
             (None, _) => None,
         };
-        return DecodedOutcome::Text { numbered, meta, bytes_hash, retained };
+        return DecodedOutcome::Text { numbered, meta, bytes_hash, retained, lines: None };
     }
-    match decode_non_utf16_owned(bytes) {
-        OwnedNonUtf16::Binary(bytes) => {
-            let out = media_notice(&shown, probe_media(std::io::Cursor::new(&bytes), "", &shown), bytes.len() as u64).unwrap_or_else(|| {
+    match decode_non_utf16(bytes) {
+        NonUtf16::Binary => {
+            let out = media_notice(&shown, probe_media(std::io::Cursor::new(bytes), "", &shown), bytes.len() as u64).unwrap_or_else(|| {
                 let start = (e.offset as usize).min(bytes.len());
                 binary_preview(&shown, &bytes[start..], e.offset, bytes.len() as u64)
             });
             let meta = SnapshotMeta { ranges: Some(Vec::new()), ..SnapshotMeta::new("read_hex") };
             DecodedOutcome::Binary { out, meta, bytes_hash }
         }
-        OwnedNonUtf16::Text { text, invalid_bytes } => {
+        NonUtf16::Text { text, invalid_bytes } => {
             // Count the same decoded rows we render, using the very same read. An I/O failure cannot become a head window.
             let tail_lines = if e.tail.is_some() { text.lines().count() as u64 } else { 0 };
             let (resolved_entry, was_tail) = resolve_tail_entry(e, tail_lines);
             let (numbered, meta) = render_text_window(&text, invalid_bytes, &resolved_entry, file_len, mode, output_max);
+            let lines = (file.version.is_some() && file_len > super::view::MAX_VIEW_FILE_BYTES && invalid_bytes == 0).then(|| Marks::of(&text));
             let text_len = text.len();
             let retained = retain.and_then(|budget| budget.try_reserve(text_len)).map(|alloc| {
                 RetainedRead::Decoded(Box::new(DecodedRead {
-                    text: Arc::new(text),
+                    text: match text {
+                        Cow::Borrowed(_) => SharedText::File(Arc::clone(&file)),
+                        Cow::Owned(text) => SharedText::Decoded(Arc::new(text)),
+                    },
                     invalid_bytes,
                     file_len,
                     entry: resolved_entry,
@@ -739,19 +923,24 @@ fn decode_and_render_bytes(
                     _alloc: alloc,
                 }))
             });
-            DecodedOutcome::Text { numbered, meta, bytes_hash, retained }
+            DecodedOutcome::Text { numbered, meta, bytes_hash, retained, lines }
         }
     }
 }
 
 fn streamed_window(text: &str, e: &Entry, size: u64, mode: Mode) -> (String, SnapshotMeta) {
     let (out, facts) = stream_window(text, size, e.offset, e.limit, mode.max_output(), e.base);
+    let meta = streamed_snapshot(&facts);
+    (out, meta)
+}
+
+fn streamed_snapshot(facts: &WindowFacts) -> SnapshotMeta {
     let ranges = if facts.first_emitted > 0 && facts.last_emitted > 0 {
         vec![LineRange { start: facts.first_emitted, end: Some(facts.last_emitted) }]
     } else {
         Vec::new()
     };
-    (out, SnapshotMeta { ranges: Some(ranges), file_line_count: (facts.line_count > 0).then_some(facts.line_count), ..SnapshotMeta::new("read_stream_range") })
+    SnapshotMeta { ranges: Some(ranges), file_line_count: (facts.line_count > 0).then_some(facts.line_count), ..SnapshotMeta::new("read_stream_range") }
 }
 
 fn buffered_snapshot(text: &str, e: &Entry, facts: &WindowFacts) -> SnapshotMeta {
@@ -1082,9 +1271,31 @@ impl ReadTool {
         offset: Option<f64>,
         seen: &mut Option<Observed>,
     ) -> Result<String, ToolError> {
+        let mut tries = 1;
+        loop {
+            if let Some(text) = self.glance_state(ctx, path, mode, n, offset, seen, tries == STATE_TRIES).await? {
+                return Ok(text);
+            }
+            tries += 1;
+        }
+    }
+
+    /// One try of [`Self::glance_text`]; `None` when the file changed under it, which the `last` one never answers.
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    async fn glance_state(
+        &self,
+        ctx: &ToolContext,
+        path: &str,
+        mode: &str,
+        n: Option<&JsonValue>,
+        offset: Option<f64>,
+        seen: &mut Option<Observed>,
+        last: bool,
+    ) -> Result<Option<String>, ToolError> {
         let (abs, stat) = match resolve_stat(ctx, path).await? {
             Ok(pair) => pair,
-            Err(refusal) => return Ok(refusal),
+            Err(refusal) => return Ok(Some(refusal)),
         };
         let shown = read_display_path(abs.as_path(), &ctx.cwd);
         let named = path.replace('\\', "/");
@@ -1092,14 +1303,14 @@ impl ReadTool {
             Ok(s) => s,
             Err(err) if err.kind == FsErrorKind::NotFound || err.kind == FsErrorKind::NotADirectory => {
                 // The summary reader words the missing path relative to the working directory.
-                return Ok(Self::glance_not_found(ctx, &abs, mode == "summary").await);
+                return Ok(Some(Self::glance_not_found(ctx, &abs, mode == "summary").await));
             }
             Err(err) => return Err(fs_failure(&err, &shown)),
         };
         match stat.kind {
-            EntryKind::Dir => return Ok("Error: EISDIR: illegal operation on a directory, read".to_owned()),
+            EntryKind::Dir => return Ok(Some("Error: EISDIR: illegal operation on a directory, read".to_owned())),
             EntryKind::Special => {
-                return Ok(format!("Error: cannot read special file (FIFO / character / block device / socket): {path}"));
+                return Ok(Some(format!("Error: cannot read special file (FIFO / character / block device / socket): {path}")));
             }
             _ => {}
         }
@@ -1113,18 +1324,19 @@ impl ReadTool {
             let from = offset.filter(|o| o.is_finite() && *o > 0.0).map_or(0, |o| o.trunc() as u64);
             let bytes = read_range(ctx, &abs, &shown, from, count).await?;
             observe(SnapshotMeta { ranges: Some(Vec::new()), ..SnapshotMeta::new("read_hex") });
-            return Ok(read_legacy::hex_text(&named, &bytes, from, stat.len));
+            return Ok(Some(read_legacy::hex_text(&named, &bytes, from, stat.len)));
         }
         if stat.len > MAX_FILE_BYTES {
-            return self.glance_large(ctx, (&abs, &shown, &named), mode, n, stat.len, &mut observe).await;
+            return self.glance_large(ctx, (&abs, &shown, &named), mode, n, stat.len, &mut observe).await.map(Some);
         }
-        let bytes = match guarded(ctx, "read", ctx.files.read(ctx.io.interactive, abs.clone(), ReadRange::default())).await? {
-            Ok(b) => b.bytes,
+        let file = match whole_file(ctx, &abs, &stat, last).await? {
+            Ok(Some(file)) => file,
+            Ok(None) => return Ok(None),
             Err(err) => return Err(read_failure(&err, &abs, &shown)),
         };
-        let content = match glance_content(bytes, stat.len, &named) {
+        let content = match glance_content(&file.bytes, stat.len, &named) {
             Ok(content) => content,
-            Err(refusal) => return Ok(refusal),
+            Err(refusal) => return Ok(Some(refusal)),
         };
         let streamed = stat.len > READ_STREAM_RANGE_MIN_BYTES;
         let window = |rows: (String, Option<read_legacy::Seen>), source: &str, observe: &mut (dyn FnMut(SnapshotMeta) + Send)| {
@@ -1139,7 +1351,7 @@ impl ReadTool {
             }
             rows.0
         };
-        Ok(match mode {
+        let mut text = match mode {
             "head" => window(
                 read_legacy::head_rows(&content, read_legacy::mode_count(n, 20, 1, 2000) as usize),
                 if streamed { "read_head_stream" } else { "read_head" },
@@ -1155,7 +1367,14 @@ impl ReadTool {
                 observe(SnapshotMeta { ranges: Some(Vec::new()), ..SnapshotMeta::new("read_summary") });
                 read_legacy::summary_text(&named, &content, stat.len, read_legacy::mode_count(n, 200, 1, 1000) as usize, &render_read_line)
             }
-        })
+        };
+        if file.state != State::Stat {
+            *seen = None;
+        }
+        if file.state == State::Unknown {
+            text.push_str(CHANGING_NOTE);
+        }
+        Ok(Some(text))
     }
 
     /// The glance modes over a file past the buffered cap (`read-mode-tool.mjs`, `read-streaming.mjs`):
@@ -1312,23 +1531,24 @@ impl ReadTool {
 
 /// The text a glance mode works over, or the refusal it answers with. A file of streaming size is decoded with U+FFFD
 /// for its invalid bytes, as Node's streaming decoder does, and is not refused.
-fn glance_content(bytes: Vec<u8>, len: u64, named: &str) -> Result<String, String> {
-    if utf16_bom(&bytes).is_some() {
-        return match decode_for_read(&bytes) {
-            ReadText::Text { text, .. } => Ok(text),
+fn glance_content<'a>(bytes: &'a [u8], len: u64, named: &str) -> Result<Cow<'a, str>, String> {
+    if utf16_bom(bytes).is_some() {
+        return match decode_for_read(bytes) {
+            ReadText::Text { text, .. } => Ok(Cow::Owned(text)),
             ReadText::Binary => unreachable!("UTF-16 BOM is always text"),
         };
     }
-    match decode_non_utf16_owned(bytes) {
-        OwnedNonUtf16::Binary(_) => Err(format!("Error: file appears to be binary (contains null bytes): {named}")),
-        OwnedNonUtf16::Text { mut text, invalid_bytes } => {
-            if invalid_bytes > 0 && len <= READ_STREAM_RANGE_MIN_BYTES {
-                return Err("Error: invalid UTF-8 in text file: The encoded data was not valid for encoding utf-8".to_owned());
-            }
+    match decode_non_utf16(bytes) {
+        NonUtf16::Binary => Err(format!("Error: file appears to be binary (contains null bytes): {named}")),
+        NonUtf16::Text { invalid_bytes, .. } if invalid_bytes > 0 && len <= READ_STREAM_RANGE_MIN_BYTES => {
+            Err("Error: invalid UTF-8 in text file: The encoded data was not valid for encoding utf-8".to_owned())
+        }
+        NonUtf16::Text { text: Cow::Borrowed(text), .. } => Ok(Cow::Borrowed(text.strip_prefix('\u{feff}').unwrap_or(text))),
+        NonUtf16::Text { text: Cow::Owned(mut text), .. } => {
             if text.starts_with('\u{feff}') {
                 text.drain(..'\u{feff}'.len_utf8());
             }
-            Ok(text)
+            Ok(Cow::Owned(text))
         }
     }
 }
@@ -1420,7 +1640,7 @@ fn js_tail(v: &JsonValue) -> Option<u64> {
 /// Admit and stat `raw`; if the exact spelling is absent and non-ASCII, try NFC and NFD
 /// alternatives through the same path guard before reporting `NotFound`.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn resolve_stat(ctx: &ToolContext, raw: &str) -> Result<Result<(AbsPath, Result<mixdog_core_api::domain::fs::FileStat, FsError>), String>, ToolError> {
+async fn resolve_stat(ctx: &ToolContext, raw: &str) -> Result<Result<(AbsPath, Result<FileStat, FsError>), String>, ToolError> {
     use unicode_normalization::UnicodeNormalization;
     let abs = match read_target(ctx, raw).await? {
         Ok(abs) => abs,
@@ -1651,36 +1871,47 @@ impl ReadTool {
     }
 
     /// `body` under the `[path#TAG]` line of the view it shows of the file at `path`, in place of a view line it already
-    /// carries; `None` when it shows no numbered line of a text file. The rows are checked against the file as it is read
-    /// again here, so a file changed after the rendering gets no tag. The session keeps the view only once the call's
+    /// carries; `None` when it shows no numbered line of a text file. The rows are checked against the file as it is
+    /// now ([`whole_file`]), so a file changed after the rendering gets no tag. The session keeps the view only once the call's
     /// answer delivers these rows ([`Self::settle_views`]).
     async fn tagged(&self, ctx: &ToolContext, path: &str, body: &str) -> Option<String> {
         self.views()?;
         PENDING_VIEWS.try_with(|_| ()).ok()?;
         let body = body.split_once('\n').filter(|(first, _)| super::view::is_view_header(first)).map_or(body, |(_, rest)| rest);
-        if is_error_text(body) {
+        if is_error_text(body) || body.contains(CHANGING_NOTE) {
             return None;
         }
-        let (abs, stat) = resolve_stat(ctx, &normalize_read_path(path)).await.ok()?.ok()?;
-        if stat.ok()?.len > super::view::MAX_VIEW_FILE_BYTES {
+        let mut tries = 1;
+        let (abs, file) = loop {
+            let (abs, stat) = resolve_stat(ctx, &normalize_read_path(path)).await.ok()?.ok()?;
+            let stat = stat.ok()?;
+            if stat.len > super::view::MAX_VIEW_FILE_BYTES {
+                return None;
+            }
+            if let Some(file) = whole_file(ctx, &abs, &stat, tries == STATE_TRIES).await.ok()?.ok()? {
+                break (abs, file);
+            }
+            tries += 1;
+        };
+        if file.state == State::Unknown {
             return None;
         }
-        let bytes = guarded(ctx, "read", ctx.files.read(ctx.io.interactive, abs.clone(), ReadRange::default())).await.ok()?.ok()?.bytes;
-        // `edit` refuses text that does not decode cleanly, so such a file gets no view.
-        let ReadText::Text { text, invalid_bytes: 0 } = decode_for_read(&bytes) else { return None };
+        let FileView { lines, raw, tag } = file.view()?;
         // What the views this answer waits on hold together stays within what the store may keep: past it a file gets no
-        // view, before its lines are split.
+        // view.
         let held: usize = PENDING_VIEWS.with(|views| views.borrow().iter().map(|view| view.lines.bytes()).sum());
-        let lines = Arc::new(super::view::Lines::within(text.into_boxed_str(), super::view::MAX_TOTAL_BYTES.saturating_sub(held))?);
-        let rows = super::view::shown_by_rows(body, &lines)?;
-        let header = super::view::header(&read_display_path(abs.as_path(), &ctx.cwd), &super::view::tag_of_lines(&lines));
+        if lines.bytes() > super::view::MAX_TOTAL_BYTES.saturating_sub(held) {
+            return None;
+        }
+        let rows = super::view::shown_by_rows(body, lines)?;
+        let header = super::view::header(&read_display_path(abs.as_path(), &ctx.cwd), tag);
         let tagged = format!("{header}\n{body}");
         let pending = PendingView {
             header,
             texts: [tagged.clone(), rows_for_model(&tagged)],
             key: super::read_state::canonical_key(&fwd(abs.as_path())),
-            lines,
-            raw: super::view::digest_bytes(&bytes),
+            lines: Arc::clone(lines),
+            raw: *raw,
             rows,
         };
         PENDING_VIEWS.with(|views| views.borrow_mut().push(pending));
@@ -2151,11 +2382,12 @@ impl ReadTool {
         match retained {
             RetainedRead::Fixed => unreachable!("Fixed handled before rerender_retained"),
             RetainedRead::Decoded(d) => {
-                let text = Arc::clone(&d.text);
+                let text = d.text.clone();
                 let entry = d.entry.clone();
                 let (invalid_bytes, file_len) = (d.invalid_bytes, d.file_len);
                 let (numbered, meta) =
-                    guarded(ctx, "read", on_interactive(ctx, move || render_text_window(&text, invalid_bytes, &entry, file_len, mode, output_max))).await??;
+                    guarded(ctx, "read", on_interactive(ctx, move || render_text_window(text.as_str(), invalid_bytes, &entry, file_len, mode, output_max)))
+                        .await??;
                 if let (Some(state), Some(v), Some(hash), true, false) = (&self.state, d.version, d.bytes_hash.as_ref(), d.cacheable, d.was_tail) {
                     let key = read_cache_key(&d.key_path, &v, &d.entry, mode);
                     state.cache_set(&key, numbered.clone(), &[d.key_path.as_str()], Some(meta.clone()), hash.clone());
@@ -2184,7 +2416,7 @@ impl ReadTool {
                 Ok((CBody::Str(numbered), seen, next))
             }
             RetainedRead::CachedBytes(cb) => {
-                let CachedBytesRead { bytes, entry, shown, file_len, version, key_path, cacheable, _alloc } = *cb;
+                let CachedBytesRead { file, entry, shown, file_len, version, key_path, cacheable, _alloc } = *cb;
                 // Release raw-byte reservation before reserving decoded text so peak accounting is not double-counted.
                 drop(_alloc);
                 let cache_key = version.filter(|_| entry.tail.is_none()).map(|v| read_cache_key(&key_path, &v, &entry, mode));
@@ -2194,7 +2426,7 @@ impl ReadTool {
                     ctx,
                     "read",
                     on_interactive(ctx, move || {
-                        decode_and_render_bytes(bytes, entry, shown, file_len, version, key_path_for_job, cacheable, mode, output_max, need_hash, retain)
+                        decode_and_render_bytes(file, entry, shown, file_len, version, key_path_for_job, cacheable, mode, output_max, need_hash, retain)
                     }),
                 )
                 .await??;
@@ -2209,7 +2441,7 @@ impl ReadTool {
                         cache(&out, &meta, bytes_hash);
                         Ok((CBody::Str(out), observe(meta), RetainedChild::Fixed))
                     }
-                    DecodedOutcome::Text { numbered, meta, bytes_hash, retained } => {
+                    DecodedOutcome::Text { numbered, meta, bytes_hash, retained, .. } => {
                         cache(&numbered, &meta, bytes_hash);
                         let next = match retained {
                             Some(RetainedRead::Fixed) => RetainedChild::Fixed,
@@ -2380,37 +2612,60 @@ impl ReadTool {
 
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     async fn read_one(&self, ctx: &ToolContext, e: &Entry, pages: Option<&JsonValue>, mode: Mode, retain: Option<RetainBudget>) -> Result<Body, ToolError> {
+        let mut tries = 1;
+        loop {
+            if let Some(body) = self.read_state(ctx, e, pages, mode, retain.clone(), tries == STATE_TRIES).await? {
+                return Ok(body);
+            }
+            tries += 1;
+        }
+    }
+
+    /// One try of [`Self::read_one`], from its own stat on; `None` when the file changed under it, which the `last` one
+    /// never answers.
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    async fn read_state(
+        &self,
+        ctx: &ToolContext,
+        e: &Entry,
+        pages: Option<&JsonValue>,
+        mode: Mode,
+        retain: Option<RetainBudget>,
+        last: bool,
+    ) -> Result<Option<Body>, ToolError> {
         let raw = e.path.trim();
         let (abs, stat) = match resolve_stat(ctx, raw).await? {
             Ok(pair) => pair,
-            Err(refusal) => return Ok(Body { retained: Some(RetainedRead::Fixed), ..Body::text(refusal) }),
+            Err(refusal) => return Ok(Some(Body { retained: Some(RetainedRead::Fixed), ..Body::text(refusal) })),
         };
         let shown = read_display_path(abs.as_path(), &ctx.cwd);
         let stat = match stat {
             Ok(s) => s,
             Err(err) if err.kind == FsErrorKind::NotFound || err.kind == FsErrorKind::NotADirectory => {
-                return Ok(Body { retained: Some(RetainedRead::Fixed), ..Body::text(Self::not_found(ctx, raw, &abs).await) });
+                return Ok(Some(Body { retained: Some(RetainedRead::Fixed), ..Body::text(Self::not_found(ctx, raw, &abs).await) }));
             }
             // Windows refuses a wildcard in a name as an invalid name, where Node's stat says ENOENT.
             Err(err) if has_glob_magic(raw) && matches!(err.kind, FsErrorKind::Io { .. }) => {
-                return Ok(Body { retained: Some(RetainedRead::Fixed), ..Body::text(Self::not_found(ctx, raw, &abs).await) });
+                return Ok(Some(Body { retained: Some(RetainedRead::Fixed), ..Body::text(Self::not_found(ctx, raw, &abs).await) }));
             }
             Err(err) => return Err(fs_failure(&err, &shown)),
         };
         match stat.kind {
             // Not a navigation miss to Node's caller: a failed call; in a batch its own `[error]`.
-            EntryKind::Dir => return Ok(Body { error: true, retained: Some(RetainedRead::Fixed), ..Body::text(self.directory_error(ctx, &abs, raw).await) }),
+            EntryKind::Dir => {
+                return Ok(Some(Body { error: true, retained: Some(RetainedRead::Fixed), ..Body::text(self.directory_error(ctx, &abs, raw).await) }));
+            }
             EntryKind::Special => {
-                return Ok(Body {
+                return Ok(Some(Body {
                     retained: Some(RetainedRead::Fixed),
                     ..Body::text(format!("Error: cannot read special file (FIFO / character / block device / socket): {shown}"))
-                });
+                }));
             }
             _ => {}
         }
         // A notebook goes to Node's extractor ahead of every cache (`readMediaFile`).
         if is_notebook(&stat, raw) {
-            return self.notebook(ctx, e, &abs, stat.len, matches!(mode, Mode::Child { .. })).await;
+            return self.notebook(ctx, e, &abs, stat.len, matches!(mode, Mode::Child { .. })).await.map(Some);
         }
         let key_path = super::read_state::canonical_key(&fwd(abs.as_path()));
         let version = FileVersion::of(&stat);
@@ -2418,7 +2673,7 @@ impl ReadTool {
         // An extensionless attachment may be a document or image. Reuse the same signature read.
         let (signature, image) = self.image_or_signature(ctx, &abs, &stat, raw, &shown).await?;
         if let Some(image) = image {
-            return Ok(image);
+            return Ok(Some(image));
         }
         if let Some(document) = document_kind(&signature, raw) {
             let prefix = if signature.is_empty() {
@@ -2427,37 +2682,50 @@ impl ReadTool {
             } else {
                 signature
             };
-            return self.document(ctx, &abs, &stat, document, &prefix, pages, mode).await;
+            return self.document(ctx, &abs, &stat, document, &prefix, pages, mode).await.map(Some);
         }
         if stat.len > MAX_FILE_BYTES {
             // A document goes to its extractor whatever its size (`readMediaFile` comes before the size cap); the head of a
             // file with no extension tells whether it is a PDF.
             let head = read_range(ctx, &abs, &shown, 0, stat.len.min(64 * 1024)).await?;
             return match document_kind(&head, raw) {
-                Some(document) => self.document(ctx, &abs, &stat, document, &head, pages, mode).await,
+                Some(document) => self.document(ctx, &abs, &stat, document, &head, pages, mode).await.map(Some),
                 None if e.tail.is_some() => {
                     let tail = e.tail.expect("tail branch");
-                    self.large_tail(ctx, (&abs, &shown, raw), stat.len, tail, &head, mode.max_output()).await.map(Body::text)
+                    self.large_tail(ctx, (&abs, &shown, raw), stat.len, tail, &head, mode.max_output()).await.map(|text| Some(Body::text(text)))
                 }
-                None => self.read_huge(ctx, e, &abs, &shown, &stat, version, mode, head).await,
+                None => self.read_huge(ctx, e, &abs, &shown, (&stat, version), (mode, last), head).await,
             };
         }
-        let cache_key = version.filter(|_| e.tail.is_none()).map(|v| read_cache_key(&key_path, &v, e, mode));
-        let bytes = match guarded(ctx, "read", ctx.files.read(ctx.io.interactive, abs.clone(), ReadRange::default())).await? {
-            Ok(b) => b.bytes,
+        // A file small enough for a view is read whole for its tag anyway.
+        if !last
+            && stat.len > super::view::MAX_VIEW_FILE_BYTES
+            && e.ranged
+            && !e.full
+            && let Some(version) = settled(&stat)
+            && let Some(total) = self.lines.lines(&key_path, &version)
+        {
+            return self.indexed_window(ctx, e, (&abs, &shown, &key_path), (&stat, version, total), mode).await;
+        }
+        let file = match whole_file(ctx, &abs, &stat, last).await? {
+            Ok(Some(file)) => file,
+            Ok(None) => return Ok(None),
             Err(err) => return Err(read_failure(&err, &abs, &shown)),
         };
+        // Bytes of another state than the stat's are not kept, or told as read, under its version.
+        let version = version.filter(|_| file.state == State::Stat);
+        let cache_key = version.filter(|_| e.tail.is_none()).map(|v| read_cache_key(&key_path, &v, e, mode));
         // A cached answer is reused only while the bytes still hash as they did.
         if let (Some(state), Some(key), Some(v), true) = (&self.state, &cache_key, version, cacheable)
             && let Some(hit) = state.cache_get(key)
         {
-            if hit.prefix_hash == hash_bytes(&bytes) {
+            if hit.prefix_hash == file.hash() {
                 let meta = hit.meta.clone().unwrap_or_else(|| SnapshotMeta::new("read_cached"));
                 let seen = Observed { path: key_path.clone(), version: v, meta };
                 let mut body = Body::numbered(hit.value, Some(seen), mode);
-                if let Some(alloc) = retain.and_then(|budget| budget.try_reserve(bytes.len())) {
+                if let Some(alloc) = retain.and_then(|budget| budget.try_reserve(file.bytes.len())) {
                     body.retained = Some(RetainedRead::CachedBytes(Box::new(CachedBytesRead {
-                        bytes,
+                        file,
                         entry: e.clone(),
                         shown,
                         file_len: stat.len,
@@ -2467,12 +2735,12 @@ impl ReadTool {
                         _alloc: alloc,
                     })));
                 }
-                return Ok(body);
+                return Ok(Some(body));
             }
             state.invalidate(&[key_path.as_str()]);
         }
-        if let Some(document) = document_kind(&bytes, raw) {
-            return self.document(ctx, &abs, &stat, document, &bytes, pages, mode).await;
+        if let Some(document) = document_kind(&file.bytes, raw) {
+            return self.document(ctx, &abs, &stat, document, &file.bytes, pages, mode).await.map(Some);
         }
         let entry_owned = e.clone();
         let shown_for_job = shown.clone();
@@ -2480,11 +2748,12 @@ impl ReadTool {
         let output_max = output_max_bytes();
         let need_hash = self.state.is_some() && cache_key.is_some() && cacheable;
         let file_len = stat.len;
+        let (read_as, state) = (file.version, file.state);
         let decoded = guarded(
             ctx,
             "read",
             on_interactive(ctx, move || {
-                decode_and_render_bytes(bytes, entry_owned, shown_for_job, file_len, version, key_path_for_job, cacheable, mode, output_max, need_hash, retain)
+                decode_and_render_bytes(file, entry_owned, shown_for_job, file_len, version, key_path_for_job, cacheable, mode, output_max, need_hash, retain)
             }),
         )
         .await??;
@@ -2497,13 +2766,19 @@ impl ReadTool {
         match decoded {
             DecodedOutcome::Binary { out, meta, bytes_hash } => {
                 cache(&out, &meta, bytes_hash.as_deref());
-                Ok(Body { observed: observe(meta), retained: Some(RetainedRead::Fixed), ..Body::text(out) })
+                Ok(Some(Body { observed: observe(meta), retained: Some(RetainedRead::Fixed), ..Body::text(out) }))
             }
-            DecodedOutcome::Text { numbered, meta, bytes_hash, retained } => {
+            DecodedOutcome::Text { mut numbered, meta, bytes_hash, retained, lines } => {
                 cache(&numbered, &meta, bytes_hash.as_deref());
+                if let (Some(version), Some((marks, total))) = (read_as, lines) {
+                    self.lines.note(&key_path, version, Some(marks), Some(total));
+                }
+                if state == State::Unknown {
+                    numbered.push_str(CHANGING_NOTE);
+                }
                 let mut body = Body::numbered(numbered, observe(meta), mode);
-                body.retained = retained;
-                Ok(body)
+                body.retained = retained.filter(|_| state != State::Unknown);
+                Ok(Some(body))
             }
         }
     }
@@ -2513,7 +2788,7 @@ impl ReadTool {
         &self,
         ctx: &ToolContext,
         abs: &AbsPath,
-        stat: &mixdog_core_api::domain::fs::FileStat,
+        stat: &FileStat,
         raw: &str,
         shown: &str,
     ) -> Result<(Vec<u8>, Option<Body>), ToolError> {
@@ -2558,6 +2833,7 @@ impl ReadTool {
         if bytes.len() as u64 > limit {
             return Ok((signature, Some(refused(bytes.len() as u64))));
         }
+        note_read(abs, &bytes, || hash_bytes(&bytes));
         if let Some(format) = by_extension.or_else(|| sniffed_image(&bytes)) {
             return Ok((signature, Some(self.image_body(ctx, display, bytes, format).await?)));
         }
@@ -2614,11 +2890,10 @@ impl ReadTool {
         e: &Entry,
         abs: &AbsPath,
         shown: &str,
-        stat: &mixdog_core_api::domain::fs::FileStat,
-        version: Option<FileVersion>,
-        mode: Mode,
+        (stat, version): (&FileStat, Option<FileVersion>),
+        (mode, last): (Mode, bool),
         head: Vec<u8>,
-    ) -> Result<Body, ToolError> {
+    ) -> Result<Option<Body>, ToolError> {
         let key_path = super::read_state::canonical_key(&fwd(abs.as_path()));
         if utf16_bom(&head).is_some() {
             let text = format!(
@@ -2632,11 +2907,11 @@ impl ReadTool {
             let tail = read_range(ctx, abs, shown, stat.len.saturating_sub(HUGE_MEDIA_TAIL), HUGE_MEDIA_TAIL).await?;
             if let Some(text) = huge_media_notice(shown, &head, &tail, stat.len) {
                 let meta = SnapshotMeta { ranges: Some(Vec::new()), ..SnapshotMeta::new("read_hex") };
-                return Ok(Body { observed: observe(meta), ..Body::text(text) });
+                return Ok(Some(Body { observed: observe(meta), ..Body::text(text) }));
             }
         }
         if !e.ranged {
-            return Ok(Body::text(format!("Error: file size {} bytes exceeds {MAX_FILE_BYTES}-byte cap.", stat.len)));
+            return Ok(Some(Body::text(format!("Error: file size {} bytes exceeds {MAX_FILE_BYTES}-byte cap.", stat.len))));
         }
         let tail = if stat.len > head.len() as u64 && stat.len > 4096 { read_range(ctx, abs, shown, stat.len - 4096, 4096).await? } else { Vec::new() };
         if head.contains(&0) || tail.contains(&0) {
@@ -2648,26 +2923,101 @@ impl ReadTool {
                 Vec::new()
             };
             let meta = SnapshotMeta { ranges: Some(Vec::new()), ..SnapshotMeta::new("read_hex") };
-            return Ok(Body { observed: observe(meta), ..Body::text(binary_preview(shown, &preview, e.offset, stat.len)) });
+            return Ok(Some(Body { observed: observe(meta), ..Body::text(binary_preview(shown, &preview, e.offset, stat.len)) }));
         }
-        let (numbered, facts) = Self::collect_huge_window(ctx, abs, shown, stat.len, e, mode).await?;
+        let Some((mut numbered, facts, state)) = self.huge_window(ctx, (abs, shown, &key_path), stat, e, (mode, last)).await? else { return Ok(None) };
+        if state == State::Unknown {
+            numbered.push_str(CHANGING_NOTE);
+        }
         let ranges = if facts.first_emitted > 0 { vec![LineRange { start: facts.first_emitted, end: Some(facts.last_emitted) }] } else { Vec::new() };
         let meta = SnapshotMeta { ranges: Some(ranges), ..SnapshotMeta::new("read") };
-        Ok(Body::numbered(numbered, observe(meta), mode))
+        Ok(Some(Body::numbered(numbered, observe(meta).filter(|_| state == State::Stat), mode)))
     }
 
+    /// A window of a file past the buffered cap, read from the last line start known before it ([`LineIndex`]) and leaving
+    /// those it passes. The windows of one call take turns, so together they go through the file once. `None` when the file
+    /// changed under it, which the `last` try never answers.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn collect_huge_window(ctx: &ToolContext, abs: &AbsPath, shown: &str, size: u64, e: &Entry, mode: Mode) -> Result<(String, WindowFacts), ToolError> {
-        let mut c = Collector::new(size, e.offset, e.limit, mode.max_output(), e.base);
-        let (mut pos, mut pending, mut pending_len) = (0_u64, Vec::<u8>::new(), 0_usize);
+    async fn huge_window(
+        &self,
+        ctx: &ToolContext,
+        (abs, shown, key): (&AbsPath, &str, &str),
+        stat: &FileStat,
+        e: &Entry,
+        (mode, last): (Mode, bool),
+    ) -> Result<Option<(String, WindowFacts, State)>, ToolError> {
+        let slot = CALL_FILES.try_with(|files| files.slot(abs)).unwrap_or_default();
+        let _turn = slot.lock().await;
+        let version = settled(stat);
+        let from = version.and_then(|version| self.lines.before(key, &version, e.offset)).unwrap_or(FILE_START);
+        let mut marks = version.map(|_| Marks::new(stat.len, from));
+        let (text, facts, first) = Self::collect_window(ctx, (abs, shown), (stat.len, None), e, mode, from, marks.as_mut()).await?;
+        let now = stat_now(ctx, abs).await;
+        if now.as_ref() == Some(stat) {
+            if let Some(version) = version {
+                self.lines.note(key, version, marks, None);
+            }
+            return Ok(Some((text, facts, State::Stat)));
+        }
+        // A log grows behind its rows. Rows found again where they were read stood there together in between.
+        if now.is_some_and(|now| now.len > stat.len && (now.inode, now.device) == (stat.inode, stat.device)) {
+            let again = match first {
+                Some(first) => Self::collect_window(ctx, (abs, shown), (stat.len, None), e, mode, first, None).await?.0 == text,
+                None => true,
+            };
+            if again {
+                return Ok(Some((text, facts, State::Later)));
+            }
+        }
+        Ok(last.then_some((text, facts, State::Unknown)))
+    }
+
+    /// The window a whole read of a text file would stream, from its own bytes alone, of a file whose `total` lines a read of
+    /// this `version` counted. `None` when the file changed under it.
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    async fn indexed_window(
+        &self,
+        ctx: &ToolContext,
+        e: &Entry,
+        (abs, shown, key): (&AbsPath, &str, &str),
+        (stat, version, total): (&FileStat, FileVersion, u64),
+        mode: Mode,
+    ) -> Result<Option<Body>, ToolError> {
+        let (e, _) = resolve_tail_entry(e.clone(), total);
+        let from = self.lines.before(key, &version, e.offset).unwrap_or(FILE_START);
+        let (out, facts, _) = Self::collect_window(ctx, (abs, shown), (stat.len, Some(total)), &e, mode, from, None).await?;
+        if stat_now(ctx, abs).await.as_ref() != Some(stat) {
+            return Ok(None);
+        }
+        let observed = Observed { path: key.to_owned(), version, meta: streamed_snapshot(&facts) };
+        Ok(Some(Body::numbered(out, Some(observed), mode)))
+    }
+
+    /// The window of `e` over the first `size` bytes of a file, of `total` lines (`None`: not known), read from `from` on, and
+    /// where its first line starts.
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    async fn collect_window(
+        ctx: &ToolContext,
+        (abs, shown): (&AbsPath, &str),
+        (size, total): (u64, Option<u64>),
+        e: &Entry,
+        mode: Mode,
+        from: Mark,
+        mut marks: Option<&mut Marks>,
+    ) -> Result<(String, WindowFacts, Option<Mark>), ToolError> {
+        let mut c = Collector::new(size, e.offset, e.limit, mode.max_output(), e.base).within(total, from.line);
+        let (mut pos, mut pending, mut pending_len) = (from.at, Vec::<u8>::new(), 0_usize);
+        let (mut line, mut at, mut chunk_len) = (from.line, from.at, WINDOW_CHUNK);
+        let mut first = (from.line == e.offset).then_some(from);
         // A line past the cap keeps only its first bytes; its char count and its last bytes are kept as it is read.
         let (mut pending_chars, mut tail) = (0_usize, Vec::<u8>::new());
         'file: while pos < size && !c.done() {
-            let chunk = read_range(ctx, abs, shown, pos, HUGE_CHUNK).await?;
+            let chunk = read_range(ctx, abs, shown, pos, chunk_len.min(size - pos)).await?;
             if chunk.is_empty() {
                 break;
             }
             pos += chunk.len() as u64;
+            chunk_len = (chunk_len * 2).min(HUGE_CHUNK);
             for piece in chunk.split_inclusive(|b| *b == b'\n') {
                 let ended = piece.last() == Some(&b'\n');
                 let body = if ended { &piece[..piece.len() - 1] } else { piece };
@@ -2679,7 +3029,15 @@ impl ReadTool {
                     tail.drain(..tail.len().saturating_sub(CLIP_TAIL_BYTES));
                 }
                 pending_len += body.len();
+                at += piece.len() as u64;
                 if ended {
+                    line += 1;
+                    if let Some(marks) = &mut marks {
+                        marks.pass(line, at);
+                    }
+                    if line == e.offset {
+                        first = Some(Mark { line, at });
+                    }
                     let keep = if pending_len > output_max_bytes() { &pending[..] } else { pending.strip_suffix(b"\r").unwrap_or(&pending) };
                     c.push(keep, cut_of(pending_len, pending_chars, &tail));
                     pending.clear();
@@ -2696,7 +3054,8 @@ impl ReadTool {
             let keep = if pending_len > output_max_bytes() { &pending[..] } else { pending.strip_suffix(b"\r").unwrap_or(&pending) };
             c.push(keep, cut_of(pending_len, pending_chars, &tail));
         }
-        Ok(c.finish())
+        let (text, facts) = c.finish();
+        Ok((text, facts, first))
     }
 
     async fn directory_error(&self, ctx: &ToolContext, abs: &AbsPath, raw: &str) -> String {

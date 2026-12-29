@@ -827,7 +827,14 @@ impl FileService for MockFileService {
             for (i, line) in text.lines().enumerate() {
                 let found = if request.case_sensitive { line.find(&request.pattern) } else { line.to_lowercase().find(&request.pattern.to_lowercase()) };
                 if let Some(col) = found {
-                    matches.push(Ok(SearchMatch { path: path.clone(), line: i as u64 + 1, column: col as u64 + 1, text: line.to_owned(), count: 1 }));
+                    matches.push(Ok(SearchMatch {
+                        path: path.clone(),
+                        line: i as u64 + 1,
+                        offset: 0,
+                        column: col as u64 + 1,
+                        text: line.to_owned(),
+                        count: 1,
+                    }));
                 }
             }
         }

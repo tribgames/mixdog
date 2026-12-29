@@ -43,6 +43,8 @@ pub(super) struct Match<'a> {
     pub label: &'a str,
     pub path: &'a AbsPath,
     pub line: u64,
+    /// The byte the line starts at ([`mixdog_core_api::domain::fs::SearchMatch::offset`]).
+    pub offset: u64,
     pub text: String,
 }
 
@@ -50,6 +52,7 @@ struct Anchor<'a> {
     path: &'a str,
     abs: &'a AbsPath,
     line: u64,
+    offset: u64,
     content: String,
     order: usize,
     priority: u64,
@@ -221,7 +224,16 @@ fn distinct_anchors(matches: Vec<Match<'_>>) -> Vec<Anchor<'_>> {
             continue;
         }
         let order = anchors.len();
-        anchors.push(Anchor { path: m.label, abs: m.path, line: m.line, content: m.text, order, priority: NO_PRIORITY, compact: std::sync::OnceLock::new() });
+        anchors.push(Anchor {
+            path: m.label,
+            abs: m.path,
+            line: m.line,
+            offset: m.offset,
+            content: m.text,
+            order,
+            priority: NO_PRIORITY,
+            compact: std::sync::OnceLock::new(),
+        });
     }
     anchors
 }

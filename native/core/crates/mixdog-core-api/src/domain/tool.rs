@@ -3,6 +3,7 @@
 //! then calls [`Tool::call`]. Success and failure are typed; nothing is
 //! classified from result text.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -608,6 +609,9 @@ pub struct ToolOutput {
     /// For a committed `edit` whose syntax check was deferred to the enclosing batch, the final
     /// post-edit state to check once after all edits in the batch finish; never stored or sent.
     pub edit_syntax: Option<EditSyntaxCheck>,
+    /// The small files a `read` took whole, each with the sha256 (hex) of the bytes its answer was made of; never
+    /// stored or sent.
+    pub read_files: Vec<(PathBuf, String)>,
 }
 
 /// Closed error-code set (T §1.9). Each renders to today's model text.

@@ -340,7 +340,7 @@ impl BareRetainer {
         let byte_overflowed = self.page_bytes > self.fit.cap.saturating_add(1);
         let mut hits = Vec::with_capacity(self.page.len());
         for (key, hit) in self.page {
-            hits.push((key.label, Hit { path: hit.path, line: key.line, text: hit.text, count: 1 }));
+            hits.push((key.label, Hit { path: hit.path, line: key.line, offset: 0, text: hit.text, count: 1 }));
         }
         BareRetained { hits, meta: RetainedMeta { skipped, skipped_in_first, has_more: self.has_more, byte_overflowed } }
     }

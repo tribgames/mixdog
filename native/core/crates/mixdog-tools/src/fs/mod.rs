@@ -9,6 +9,7 @@ mod grep_context;
 mod hints;
 #[cfg(test)]
 mod legacy_regression_tests;
+mod line_index;
 mod list;
 mod not_found;
 mod os_error;
@@ -27,6 +28,8 @@ mod read_batch;
 mod read_legacy;
 mod read_paths;
 pub mod read_state;
+#[cfg(test)]
+mod repeated_reads_tests;
 mod search;
 #[cfg(test)]
 mod search_bounds_tests;
@@ -125,6 +128,12 @@ const TEXT_MAX_BYTES_PER_TOKEN: u64 = 16;
 
 pub fn is_large_text(text: &str) -> bool {
     text.len() as u64 > INLINE_TEXT_MAX_TOKENS * TEXT_MAX_BYTES_PER_TOKEN || mixdog_js::token_estimate::estimate_tokens(text) > INLINE_TEXT_MAX_TOKENS
+}
+
+/// Whether a read of the small file at `path`, in no glance mode, tells the bytes its answer was made of
+/// ([`mixdog_core_api::domain::tool::ToolOutput::read_files`]).
+pub fn read_tells_bytes(path: &std::path::Path) -> bool {
+    read::reads_whole(path)
 }
 
 /// A read locator that names a file without the executor's coordinate or glob expansion.

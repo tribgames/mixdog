@@ -346,7 +346,7 @@ fn digest_of(lane: &InLane<InteractiveIo>, abs: &str) -> Option<String> {
 
 /// Node's `statSync`: one metadata call per path argument, taken inside an io-interactive lane job.
 #[allow(clippy::disallowed_methods, reason = "takes the lane's proof: it runs inside a lane job body")]
-fn stat_tuple(lane: &InLane<InteractiveIo>, abs: &str) -> Option<Stat> {
+fn stat_tuple(lane: &InLane<InteractiveIo>, abs: &str, hashed: bool) -> Option<Stat> {
     if Path::new(abs).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) {
         return None;
     }
@@ -372,7 +372,7 @@ fn stat_tuple(lane: &InLane<InteractiveIo>, abs: &str) -> Option<Stat> {
             times: [ns(meta.mtime(), meta.mtime_nsec()), ns(meta.ctime(), meta.ctime_nsec())],
             ino: meta.ino(),
             dev: meta.dev(),
-            digest: digest_of(lane, abs),
+            digest: hashed.then(|| digest_of(lane, abs)).flatten(),
         })
     }
     #[cfg(windows)]
@@ -383,19 +383,51 @@ fn stat_tuple(lane: &InLane<InteractiveIo>, abs: &str) -> Option<Stat> {
             times: [meta.last_write_time() as u128, meta.creation_time() as u128],
             ino: 0,
             dev: 0,
-            digest: digest_of(lane, abs),
+            digest: hashed.then(|| digest_of(lane, abs)).flatten(),
         })
     }
 }
 
-/// The stat tuples of `paths`, in one lane job. A stat that cannot be taken (the lane refused or
+/// The stat tuples of `paths`, each with its bytes' hash where that is asked for, in one lane job. A stat that cannot be taken (the lane refused or
 /// went away) reads as a missing file, which is a cache miss and never a stale hit.
-async fn stats_of(io: &ToolIo, paths: Vec<String>) -> Vec<Option<Stat>> {
+async fn stats_of(io: &ToolIo, paths: Vec<(String, bool)>) -> Vec<Option<Stat>> {
     let missing = vec![None; paths.len()];
-    let Ok(job) = io.interactive.submit(&CancellationToken::new(), move |lane| paths.iter().map(|path| stat_tuple(lane, path)).collect::<Vec<_>>()) else {
+    let Ok(job) =
+        io.interactive.submit(&CancellationToken::new(), move |lane| paths.iter().map(|(path, hashed)| stat_tuple(lane, path, *hashed)).collect::<Vec<_>>())
+    else {
         return missing;
     };
     job.await.unwrap_or(missing)
+}
+
+/// `stats` with the hash of the bytes the answer in `output` was made of: the one the read itself tells, or the one
+/// taken before the call while the file is still the same. `None` when some file has neither.
+async fn proven(io: &ToolIo, mut stats: Vec<(String, Option<Stat>)>, output: &ToolOutput) -> Option<Vec<(String, Option<Stat>)>> {
+    let mut untold = Vec::new();
+    for (path, stat) in &mut stats {
+        let stat = stat.as_mut()?;
+        let name = pathguard::comparable(Path::new(path));
+        let mut told = output.read_files.iter().filter(|(read, _)| pathguard::comparable(read) == name).map(|(_, digest)| digest);
+        match told.next() {
+            Some(first) => {
+                if told.any(|other| other != first) || stat.digest.as_ref().is_some_and(|before| before != first) {
+                    return None;
+                }
+                stat.digest = Some(first.clone());
+            }
+            None => {
+                stat.digest.as_ref()?;
+                untold.push((path.clone(), Some(stat.clone())));
+            }
+        }
+    }
+    if !untold.is_empty() {
+        let after = stats_of(io, untold.iter().map(|(path, _)| (path.clone(), true)).collect()).await;
+        if !untold.iter().zip(&after).all(|((_, before), after)| before == after) {
+            return None;
+        }
+    }
+    Some(stats)
 }
 
 fn dependency_roots(tool: &str, args: &JsonValue, cwd: &Path) -> Option<Vec<PathBuf>> {
@@ -528,7 +560,7 @@ impl ToolResultReuse {
     async fn lookup_read(&self, call: &ToolCall, cwd: &str, touch: bool) -> Option<Reused> {
         let (key, paths) = Self::read_target(&call.arguments, cwd)?;
         let epoch = self.with(|inner| inner.read.position(&key).map(|_| inner.read_epoch.clone())).flatten()?;
-        let current = stats_of(&self.io, paths).await;
+        let current = stats_of(&self.io, paths.into_iter().map(|path| (path, true)).collect()).await;
         self.with(|inner| {
             if !Arc::ptr_eq(&epoch, &inner.read_epoch) {
                 return None;
@@ -700,8 +732,11 @@ impl ResultReuse for ToolResultReuse {
                 return None;
             }
             let epoch = self.with_create(|inner| inner.read_epoch.clone())?;
-            let before = stats_of(&self.io, paths.clone()).await;
-            if !before.iter().all(cacheable) {
+            // A glance may take part of a file, which tells no hash of the whole.
+            let glance = arg(&call.arguments, "mode").is_some();
+            let wanted: Vec<_> = paths.iter().map(|path| (path.clone(), glance || !mixdog_tools::fs::read_tells_bytes(Path::new(path)))).collect();
+            let before = stats_of(&self.io, wanted.clone()).await;
+            if !before.iter().zip(&wanted).all(|(stat, (_, hashed))| if *hashed { cacheable(stat) } else { stat.is_some() }) {
                 return None;
             }
             (key, WriteTarget::Read(paths.into_iter().zip(before).collect()), epoch)
@@ -777,10 +812,7 @@ impl ReuseWrite for Write {
                 if is_stub_or_error(content) {
                     return;
                 }
-                let after = stats_of(&cache.io, stats.iter().map(|(path, _)| path.clone()).collect()).await;
-                if !stats.iter().zip(after).all(|((_, before), after)| before == &after) {
-                    return;
-                }
+                let Some(stats) = proven(&cache.io, stats, output).await else { return };
                 cache.with(|inner| {
                     if Arc::ptr_eq(&inner.read_epoch, &epoch) {
                         inner.read.set(Entry {
@@ -919,12 +951,23 @@ mod tests {
         }
 
         async fn fill(&self, call: &ToolCall, content: &str, id: &str) {
-            self.prepare(call, id).await.unwrap().store(content, &complete_output()).await;
+            let write = self.prepare(call, id).await.unwrap();
+            let read_files = match (strip_mcp(&call.name), path_arg(&call.arguments).and_then(JsonValue::as_str)) {
+                ("read", Some(path)) => told(&self.1.join(path)),
+                _ => Vec::new(),
+            };
+            write.store(content, &ToolOutput { read_files, ..complete_output() }).await;
         }
 
         async fn after_call(&self, call: &ToolCall, failed: bool) {
             self.0.after_call(&call.name, &call.arguments, self.1, failed).await;
         }
+    }
+
+    /// What a read of `file` as it is now tells of it.
+    fn told(file: &Path) -> Vec<(PathBuf, String)> {
+        use sha2::Digest;
+        vec![(file.to_owned(), format!("{:x}", sha2::Sha256::digest(std::fs::read(file).unwrap())))]
     }
 
     fn complete_output() -> ToolOutput {
@@ -994,6 +1037,27 @@ mod tests {
         std::fs::write(&file, "written by a shell").unwrap();
         write.store("[empty]", &ToolOutput::default()).await;
         assert!(r.lookup(&c, true).await.is_none(), "the empty body must never answer for the written file");
+    }
+    /// The read's own hashes say what its answer was made of, so nothing is read around the call to prove it.
+    #[tokio::test]
+    async fn a_body_is_reused_for_the_bytes_its_read_told() {
+        let dir = tempdir();
+        let file = dir.path().join("a.txt");
+        let r = reuse(dir.path(), 0);
+        let c = call("read", json!({"path": "a.txt"}));
+        for (now, reused_first, reused_both) in [("one", true, true), ("two", false, false)] {
+            std::fs::write(&file, "one").unwrap();
+            let first = told(&file);
+            for (again, reused) in [(false, reused_first), (true, reused_both)] {
+                let write = r.prepare(&c, "t1").await.unwrap();
+                std::fs::write(&file, now).unwrap();
+                let read_files = first.iter().cloned().chain(again.then(|| told(&file)).into_iter().flatten()).collect();
+                write.store("one", &ToolOutput { read_files, ..ToolOutput::default() }).await;
+                assert_eq!(r.lookup(&c, true).await.is_some(), reused, "{now}, read again: {again}");
+            }
+        }
+        r.prepare(&c, "t1").await.unwrap().store("one", &ToolOutput::default()).await;
+        assert!(r.lookup(&c, true).await.is_none(), "a read that tells nothing proves nothing");
     }
     #[tokio::test]
     async fn a_read_without_a_valid_pre_execution_snapshot_cannot_fill_the_cache() {

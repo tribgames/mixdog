@@ -356,6 +356,9 @@ pub enum Item {
     Match {
         path: WirePath,
         line: u64,
+        /// 0, not known, from a helper that does not tell it: an update can pair one with this core.
+        #[serde(default)]
+        offset: u64,
         column: u64,
         text: String,
         count: u64,
@@ -382,7 +385,7 @@ impl Item {
 
     pub fn found(item: Result<SearchMatch, FsError>) -> Self {
         match item {
-            Ok(SearchMatch { path, line, column, text, count }) => Item::Match { path: WirePath::of(&path), line, column, text, count },
+            Ok(SearchMatch { path, line, offset, column, text, count }) => Item::Match { path: WirePath::of(&path), line, offset, column, text, count },
             Err(error) => Item::Failure { failure: Failure::of(&error) },
         }
     }
@@ -393,7 +396,7 @@ impl Item {
             Item::Entry { path, kind, modified } => {
                 Ok(Found::Entry(WalkEntry { path: path.abs()?, kind: kind.into(), modified: modified.and_then(wire_to_time) }))
             }
-            Item::Match { path, line, column, text, count } => Ok(Found::Match(SearchMatch { path: path.abs()?, line, column, text, count })),
+            Item::Match { path, line, offset, column, text, count } => Ok(Found::Match(SearchMatch { path: path.abs()?, line, offset, column, text, count })),
             Item::Failure { failure } => Err(failure.error()?),
         })
     }
@@ -570,6 +573,19 @@ mod tests {
         assert_eq!(SearchRequest { deadline: request.deadline, ..back }, request);
         let passed = Search::of(&SearchRequest { deadline: Some(written), ..request.clone() }, written + Duration::from_secs(1));
         assert_eq!(passed.deadline_in_ns, Some(0), "a deadline already passed crosses as passed");
+    }
+
+    /// An update can pair a core and a helper of which only one knows a match's offset.
+    #[test]
+    fn a_match_crosses_to_and_from_a_build_without_offsets() {
+        let found = SearchMatch { path: abs("a.txt"), line: 3, offset: 70, column: 2, text: "x".into(), count: 1 };
+        let mut sent = serde_json::to_value(FromWorker::Item { id: 1, item: Item::found(Ok(found.clone())) }).unwrap();
+        let fields = sent["item"].as_object_mut().unwrap();
+        assert_eq!(fields.shift_remove("offset"), Some(70.into()));
+        fields.insert("unknown".into(), 1.into());
+        let FromWorker::Item { item, .. } = serde_json::from_value(sent).unwrap() else { panic!("not an item") };
+        assert_eq!(item.read().unwrap(), Ok(Found::Match(SearchMatch { offset: 0, ..found })));
+        assert_eq!(PROTOCOL_VERSION, 2, "the version both of them announce");
     }
 
     #[cfg(windows)]

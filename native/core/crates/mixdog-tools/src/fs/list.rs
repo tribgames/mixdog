@@ -25,6 +25,8 @@ use mixdog_protocol::JsonValue;
 use mixdog_rt::LaneToken;
 
 use super::common::*;
+use super::line_index::LineIndex;
+use super::line_index::settled;
 use super::not_found::list_absent;
 use super::not_found::missing_code;
 use crate::orch::util::spec_from_def;
@@ -42,14 +44,18 @@ const LIST_SPEC: &str = include_str!("specs/list.json");
 const DEFAULT_PAGE: u64 = 250;
 const ABSOLUTE_CAP: usize = 50_000;
 const LINE_COUNT_MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// The line count of a file past this size is kept for the next listing; reading a smaller one again costs little more
+/// than proving it unchanged.
+const KEPT_COUNT_MIN_BYTES: u64 = 64 * 1024;
 
 pub struct ListTool {
     spec: ToolSpec,
+    counts: LineIndex,
 }
 
 impl ListTool {
     pub fn new() -> Self {
-        Self { spec: spec_from_def(LIST_SPEC, true, &[]) }
+        Self { spec: spec_from_def(LIST_SPEC, true, &[]), counts: LineIndex::default() }
     }
 }
 
@@ -384,15 +390,47 @@ async fn row_stat(ctx: &ToolContext, path: &AbsPath) -> Option<LocatorStat> {
     ctx.files.lstat_for_locator(ctx.io.interactive, path.clone()).await.ok()
 }
 
-async fn line_count(ctx: &ToolContext, path: &AbsPath, len: u64) -> Option<u64> {
+async fn line_count(ctx: &ToolContext, counts: &LineIndex, path: &AbsPath, len: u64) -> Option<u64> {
     if len > LINE_COUNT_MAX_BYTES || !super::common::followable(ctx, path).await {
         return None;
     }
-    let bytes = ctx.files.read(ctx.io.interactive, path.clone(), ReadRange::default()).await.ok()?.bytes;
+    if len <= KEPT_COUNT_MIN_BYTES {
+        return counted_lines(ctx, path).await;
+    }
+    let key = path.as_path().to_string_lossy();
+    let version = ctx.files.stat(ctx.io.interactive, path.clone()).await.ok().and_then(|stat| settled(&stat));
+    if let Some(lines) = version.and_then(|version| counts.lines(&key, &version)) {
+        return Some(lines);
+    }
+    match ctx.files.read_versioned(ctx.io.interactive, path.clone(), 0, LINE_COUNT_MAX_BYTES + 1).await {
+        Ok((stat, read)) if read.bytes.len() as u64 <= LINE_COUNT_MAX_BYTES => {
+            let lines = lines_of(&read.bytes)?;
+            if let Some(version) = settled(&stat) {
+                counts.note(&key, version, None, Some(lines));
+            }
+            Some(lines)
+        }
+        // It outgrew the limit as it was read.
+        Ok(_) => None,
+        // It changed as it was read: counted as it comes, and not kept.
+        Err(_) => counted_lines(ctx, path).await,
+    }
+}
+
+async fn counted_lines(ctx: &ToolContext, path: &AbsPath) -> Option<u64> {
+    let range = ReadRange { offset: 0, max_len: Some(LINE_COUNT_MAX_BYTES + 1) };
+    let read = ctx.files.read(ctx.io.interactive, path.clone(), range).await.ok()?;
+    if read.bytes.len() as u64 > LINE_COUNT_MAX_BYTES {
+        return None;
+    }
+    lines_of(&read.bytes)
+}
+
+fn lines_of(bytes: &[u8]) -> Option<u64> {
     if bytes.is_empty() {
         return Some(0);
     }
-    let (text, _) = decode_text(&bytes).ok()?;
+    let (text, _) = decode_text(bytes).ok()?;
     let nl = text.bytes().filter(|b| *b == b'\n').count() as u64;
     Some(if text.ends_with('\n') { nl } else { nl + 1 })
 }
@@ -416,24 +454,29 @@ impl Metadata {
     }
 }
 
-async fn meta_suffix(ctx: &ToolContext, path: &AbsPath, known: Option<LocatorStat>, meta: Metadata) -> String {
+/// A row's metadata columns but the line count, which is last, and the size of a file whose lines are to be counted.
+async fn stat_columns(ctx: &ToolContext, path: &AbsPath, known: Option<LocatorStat>, meta: Metadata) -> (String, Option<u64>) {
     if meta == Metadata::None {
-        return String::new();
+        return (String::new(), None);
     }
     let stat = match known {
         Some(s) => s,
         None => match row_stat(ctx, path).await {
             Some(s) => s,
-            None => return if cfg!(windows) { "\t?\t?".to_owned() } else { "\t?\t?\t?".to_owned() },
+            None => return (if cfg!(windows) { "\t?\t?".to_owned() } else { "\t?\t?\t?".to_owned() }, None),
         },
     };
     let mtime = stat.modified.map(iso_utc).unwrap_or_else(|| "?".to_owned());
-    let lines = if meta == Metadata::Full && stat.kind == EntryKind::File {
-        line_count(ctx, path, stat.len).await.map(|n| format!("\t{n}")).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    if cfg!(windows) { format!("\t{}\t{mtime}{lines}", stat.len) } else { format!("\t{}\t{mtime}\t{}{lines}", stat.len, mode_octal(ctx, path).await) }
+    let columns = if cfg!(windows) { format!("\t{}\t{mtime}", stat.len) } else { format!("\t{}\t{mtime}\t{}", stat.len, mode_octal(ctx, path).await) };
+    (columns, (meta == Metadata::Full && stat.kind == EntryKind::File).then_some(stat.len))
+}
+
+/// `row` with the line count of its file when `len` asks for one.
+async fn with_line_count(ctx: &ToolContext, counts: &LineIndex, path: &AbsPath, (row, len): (String, Option<u64>)) -> String {
+    match len {
+        Some(len) => line_count(ctx, counts, path, len).await.map_or_else(|| row.clone(), |n| format!("{row}\t{n}")),
+        None => row,
+    }
 }
 
 /// The integer argument `key` of list as Node's guard leaves it (arg-guard.mjs `guardList`, `checkHeadLimit`,
@@ -579,7 +622,7 @@ impl ListTool {
             if stat.kind != EntryKind::File {
                 return Err(not_a_directory(&abs));
             }
-            let suffix = meta_suffix(ctx, &abs, Some(stat), meta).await;
+            let suffix = with_line_count(ctx, &self.counts, &abs, stat_columns(ctx, &abs, Some(stat), meta).await).await;
             let root_cwd = ctx.cwd.as_path().parent().is_none();
             let shown = if root_cwd { fwd(abs.as_path()) } else { display_path(abs.as_path(), &ctx.cwd) };
             return Ok(text_output(format!("{shown}\tfile{suffix}")));
@@ -614,7 +657,7 @@ impl ListTool {
         };
         let total = rows.len();
         let page = ranked_page(&mut rows, offset, limit, |a, b| row_order(sort, raw_path_ties, a, b));
-        let mut lines = page_lines(ctx, page, meta).await?;
+        let mut lines = page_lines(ctx, &self.counts, page, meta).await?;
         if total.saturating_sub(offset) > page.len() {
             lines.push(window_marker("entries", offset as u64 + 1, (offset + page.len()) as u64, Some(total as u64), Some((offset + page.len()) as u64), None));
         }
@@ -645,24 +688,42 @@ impl ListTool {
     }
 }
 
-/// The page's rows as `name\ttype`, with the metadata columns when `meta` asks for them.
-#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn page_lines(ctx: &ToolContext, page: &[Row], meta: Metadata) -> Result<Vec<String>, ToolError> {
+/// The rows of `ready` in order, until together they pass what an answer holds: a row after that is cut whatever it says.
+async fn rows_within<T>(ready: impl futures::Stream<Item = T>, len: impl Fn(&T) -> usize) -> Vec<T> {
     use futures::StreamExt as _;
-    if meta == Metadata::None {
-        return Ok(page.iter().map(|row| format!("{}\t{}", row.name, type_name(row.kind))).collect());
+    let mut ready = std::pin::pin!(ready);
+    let (mut rows, mut bytes) = (Vec::new(), 0);
+    while bytes <= locator_max_bytes()
+        && let Some(row) = ready.next().await
+    {
+        bytes += len(&row) + usize::from(!rows.is_empty());
+        rows.push(row);
     }
-    let items: Vec<_> = page.iter().map(|row| (row.name.clone(), row.kind, row.path.clone(), row.stat)).collect();
-    guarded(ctx, "list", async move {
-        futures::stream::iter(items.into_iter().map(|(name, kind, path, stat)| async move {
-            let suffix = meta_suffix(ctx, &path, stat, meta).await;
-            format!("{name}\t{}{suffix}", type_name(kind))
-        }))
-        .buffered(STATS_AHEAD)
-        .collect::<Vec<_>>()
-        .await
+    rows
+}
+
+/// The page's rows as `name\ttype`, with the metadata columns when `meta` asks for them. Rows past what the answer holds
+/// stay without theirs; they are only counted.
+#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+async fn page_lines(ctx: &ToolContext, counts: &LineIndex, page: &[Row], meta: Metadata) -> Result<Vec<String>, ToolError> {
+    use futures::StreamExt as _;
+    let bare = |row: &Row| format!("{}\t{}", row.name, type_name(row.kind));
+    if meta == Metadata::None {
+        return Ok(page.iter().map(bare).collect());
+    }
+    let items: Vec<_> = page.iter().map(|row| (bare(row), row.path.clone(), row.stat)).collect();
+    let mut lines = guarded(ctx, "list", async move {
+        let stats = futures::stream::iter(items.into_iter().map(|(bare, path, stat)| async move {
+            let (columns, len) = stat_columns(ctx, &path, stat, meta).await;
+            (path, (format!("{bare}{columns}"), len))
+        }));
+        let rows = rows_within(stats.buffered(STATS_AHEAD), |(_, (row, _))| row.len()).await;
+        let counted = futures::stream::iter(rows.into_iter().map(|(path, row)| async move { with_line_count(ctx, counts, &path, row).await }));
+        rows_within(counted.buffered(STATS_AHEAD), String::len).await
     })
-    .await
+    .await?;
+    lines.extend(page[lines.len()..].iter().map(bare));
+    Ok(lines)
 }
 
 #[allow(clippy::too_many_arguments, reason = "the listing's independent filters and counts")]

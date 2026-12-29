@@ -7,6 +7,18 @@ type Window = (u64, u64);
 type SourceRead<'a> = Pin<Box<dyn Future<Output = Result<Option<(FileStat, FileBytes)>, ToolError>> + Send + 'a>>;
 const SOURCE_CHUNK: u64 = 64 * 1024;
 const CONTEXT_LOAD_CONCURRENCY: usize = 8;
+/// A match's row is found by its offset from this far past the last known row on; nearer, reading on to it costs less.
+const SEEK_MIN: u64 = 2 * SOURCE_CHUNK;
+/// The chars of a match's row that must stand at its offset, and the most bytes they take.
+const SEEK_CHARS: usize = 64;
+const SEEK_BYTES: u64 = 4 * SEEK_CHARS as u64;
+
+/// Where the search saw a match's row start, and how the row begins.
+struct Seen {
+    line: u64,
+    at: u64,
+    head: String,
+}
 
 /// One invocation's source rows, shared by budget retries and fan-out sections. An unreadable file falls back to
 /// the printed matches, not to a partly read context. Keep the first-seen file order when issuing reads.
@@ -43,23 +55,24 @@ impl SourceCache {
         use futures::stream::StreamExt;
 
         let mut positions = HashMap::<&AbsPath, usize>::new();
-        let mut files = Vec::<(&AbsPath, Vec<Window>)>::new();
+        let mut files = Vec::<(&AbsPath, Vec<Window>, Vec<Seen>)>::new();
         for anchor in selected {
             let at = *positions.entry(anchor.abs).or_insert_with(|| {
-                files.push((anchor.abs, Vec::new()));
+                files.push((anchor.abs, Vec::new(), Vec::new()));
                 files.len() - 1
             });
             files[at].1.push((anchor.line.saturating_sub(span.before).max(1), anchor.line.saturating_add(span.after)));
+            files[at].2.push(Seen { line: anchor.line, at: anchor.offset, head: anchor.content.chars().take(SEEK_CHARS).collect() });
         }
-        let mut pending = Vec::<(AbsPath, Vec<Window>, Source)>::new();
-        for (path, mut windows) in files {
+        let mut pending = Vec::<(AbsPath, Vec<Window>, Vec<Seen>, Source)>::new();
+        for (path, mut windows, seen) in files {
             merge_windows(&mut windows);
             match self.0.get(path) {
                 Some(None) => continue,
                 Some(Some(source)) if source.missing(&windows).is_empty() => continue,
                 _ => {
                     let source = self.0.remove(path).flatten().unwrap_or_default();
-                    pending.push((path.clone(), windows, source));
+                    pending.push((path.clone(), windows, seen, source));
                 }
             }
         }
@@ -71,7 +84,7 @@ impl SourceCache {
         let line_cap = super::super::common::grep_max_bytes().max(512).saturating_add(1).saturating_mul(3);
         let roots = super::super::path_admit::roots_of(ctx.cwd.as_path());
         let mut stream = futures::stream::iter(pending)
-            .map(|(path, windows, mut source)| {
+            .map(|(path, windows, seen, mut source)| {
                 let roots = &roots;
                 async move {
                     if ctx.cancel.is_cancelled() {
@@ -98,7 +111,7 @@ impl SourceCache {
                             if opened_admitted(ctx, roots, reader.opened_path()).await? {
                                 let reader = reader.as_ref();
                                 source
-                                    .fill(&windows, line_cap, |offset, max_len| {
+                                    .fill(&windows, &seen, line_cap, |offset, max_len| {
                                         Box::pin(async move { Ok(guarded(ctx, "grep", reader.read_chunk(ctx.io.interactive, offset, max_len)).await?.ok()) })
                                     })
                                     .await?
@@ -109,7 +122,7 @@ impl SourceCache {
                         Ok(None) => {
                             let path_ref = &path;
                             source
-                                .fill(&windows, line_cap, |offset, max_len| {
+                                .fill(&windows, &seen, line_cap, |offset, max_len| {
                                     Box::pin(async move {
                                         if !super::super::common::followable(ctx, path_ref).await {
                                             return Ok(None);
@@ -181,11 +194,76 @@ impl Source {
         missing
     }
 
-    async fn fill<'a>(&mut self, windows: &[Window], line_cap: usize, mut read: impl FnMut(u64, u64) -> SourceRead<'a> + Send) -> Result<bool, ToolError> {
+    /// Notes where the rows of `missing` far past the last known one start, by the match `seen` in them, so that
+    /// [`Self::fill`] need not read all before them. A match no longer where it was seen is left for `fill` to come to.
+    /// `false`: a read failed, or the file changed since the first one.
+    async fn seek<'a>(&mut self, missing: &[Window], seen: &[Seen], read: &mut (impl FnMut(u64, u64) -> SourceRead<'a> + Send)) -> Result<bool, ToolError> {
+        let mut bom = None;
+        for &(first, last) in missing {
+            let Some(seen) = seen.iter().filter(|seen| (first..=last).contains(&seen.line)).min_by_key(|seen| seen.line) else { continue };
+            let known = self.offsets.range(..=first).next_back().map_or(0, |(_, &at)| at);
+            if seen.at <= known + SEEK_MIN {
+                continue;
+            }
+            let bom = match bom {
+                Some(bom) => bom,
+                None => {
+                    let Some((version, bytes)) = read(0, 3).await? else { return Ok(false) };
+                    if !self.is_version(&version) {
+                        return Ok(false);
+                    }
+                    if bytes.bytes.starts_with(&[0xFF, 0xFE]) || bytes.bytes.starts_with(&[0xFE, 0xFF]) {
+                        return Ok(true);
+                    }
+                    *bom.insert(if bytes.bytes == [0xEF, 0xBB, 0xBF] { 3 } else { 0 })
+                }
+            };
+            let at = seen.at + bom;
+            // The newlines before the match's row back to the one that ends the row before the window.
+            let mut left = seen.line - first + 1;
+            let mut end = at;
+            while left > 0 && end > known {
+                let start = end.saturating_sub(SOURCE_CHUNK).max(known);
+                let (wanted, past) = ((end - start) as usize, if end == at { SEEK_BYTES } else { 0 });
+                let Some((version, bytes)) = read(start, wanted as u64 + past).await? else { return Ok(false) };
+                if !self.is_version(&version) {
+                    return Ok(false);
+                }
+                let Some((before, row)) = bytes.bytes.split_at_checked(wanted).filter(|_| bytes.offset == start) else { break };
+                if end == at && (before.last() != Some(&b'\n') || !String::from_utf8_lossy(row).starts_with(&seen.head)) {
+                    break;
+                }
+                for (i, _) in before.iter().enumerate().rev().filter(|(_, byte)| **byte == b'\n') {
+                    left -= 1;
+                    if left == 0 {
+                        self.offsets.insert(first, start + i as u64 + 1);
+                        break;
+                    }
+                }
+                end = start;
+            }
+        }
+        Ok(true)
+    }
+
+    fn is_version(&mut self, version: &FileStat) -> bool {
+        self.version.get_or_insert_with(|| version.clone()) == version
+    }
+
+    async fn fill<'a>(
+        &mut self,
+        windows: &[Window],
+        seen: &[Seen],
+        line_cap: usize,
+        mut read: impl FnMut(u64, u64) -> SourceRead<'a> + Send,
+    ) -> Result<bool, ToolError> {
         let missing = self.missing(windows);
         let Some(&(first, _)) = missing.first() else { return Ok(true) };
         if let Some(le) = self.utf16_le {
             return self.fill_utf16(missing, line_cap, le, None, read).await;
+        }
+        if !self.seek(&missing, seen, &mut read).await? {
+            return Ok(false);
         }
         let (mut line, mut offset) = self.offsets.range(..=first).next_back().map_or((1, 0), |(&n, &at)| (n, at));
         let mut pending = Vec::new();
@@ -202,7 +280,7 @@ impl Source {
             let Some((version, bytes)) = read(offset, SOURCE_CHUNK).await? else {
                 return Ok(false);
             };
-            if self.version.get_or_insert(version.clone()) != &version {
+            if !self.is_version(&version) {
                 return Ok(false);
             }
             // Virtual files can report size zero even when reads return data. Only an empty read proves EOF.
@@ -316,7 +394,7 @@ impl Source {
                 let Some((version, bytes)) = read(offset, SOURCE_CHUNK).await? else {
                     return Ok(false);
                 };
-                if self.version.get_or_insert(version.clone()) != &version {
+                if !self.is_version(&version) {
                     return Ok(false);
                 }
                 if bytes.bytes.is_empty() {
@@ -422,8 +500,35 @@ mod tests {
         for (inode, body, windows, accepted) in [(1, b"a\nb\n".as_slice(), [(1, 1)], true), (2, b"x\ny\n".as_slice(), [(1, 2)], false)] {
             let read =
                 |offset, max_len| -> SourceRead<'_> { Box::pin(std::future::ready(Ok(Some(chunk(body, offset, max_len, version(body.len() as u64, inode)))))) };
-            assert_eq!(source.fill(&windows, 24, read).await.unwrap(), accepted);
+            assert_eq!(source.fill(&windows, &[], 24, read).await.unwrap(), accepted);
         }
         assert_eq!(source.lines.get(&2), None, "the replacement never supplies a row to the original window");
+    }
+
+    /// The rows around a match far into a file are the ones a read from its start gives, whatever stands where the match
+    /// was seen; read near the match when it still stands there.
+    #[tokio::test]
+    async fn rows_far_into_a_file_are_read_near_the_match_seen_in_them() {
+        let row = |n: u64| format!("row {n} {}\r\n", "x".repeat(90));
+        let text: String = (1..=20_000).map(row).collect();
+        let at = |line: u64| (1..line).map(|n| row(n).len() as u64).sum::<u64>();
+        let marked = format!("\u{feff}{text}");
+        let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        for (body, near, moved) in [(text.as_bytes(), true, 0), (marked.as_bytes(), true, 0), (text.as_bytes(), false, 7), (utf16.as_slice(), false, 0)] {
+            let windows = [(4_990, 5_010), (15_000, 15_004)];
+            let seen: Vec<Seen> = [5_000, 15_002].map(|line| Seen { line, at: at(line) + moved, head: row(line).chars().take(SEEK_CHARS).collect() }).into();
+            let mut bytes = 0;
+            let mut source = Source::default();
+            let read = |offset, max_len| -> SourceRead<'_> {
+                let chunk = chunk(body, offset, max_len, version(body.len() as u64, 1));
+                bytes += chunk.1.bytes.len();
+                Box::pin(std::future::ready(Ok(Some(chunk))))
+            };
+            assert!(source.fill(&windows, &seen, 9999, read).await.unwrap());
+            for (first, last) in windows {
+                assert!((first..=last).all(|line| source.lines[&line] == row(line).trim_end()));
+            }
+            assert_eq!(bytes < 400_000, near, "{bytes} bytes");
+        }
     }
 }

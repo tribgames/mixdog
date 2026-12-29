@@ -327,7 +327,7 @@ pub(super) async fn failure_context(ctx: &ToolContext, entries: &[NativeEntry], 
     let mut nearest = String::new();
     let mut normalize_hint = String::new();
     if let Some(s) = &source {
-        if let Some(i) = nearest_line(&s.text, &line, preferred) {
+        if let Some(i) = nearest_line(s.text.iter().map(String::as_str), &line, preferred) {
             nearest = format!("nearest line {}: {}", i + 1, js_string(&compact_preview(&s.text[i], 140)));
         }
         let want = normalize_typographic(&line);

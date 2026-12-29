@@ -56,12 +56,12 @@ fn score_similar(candidate: &str, target: &str) -> f64 {
 }
 
 /// Index of the line most like `expected`, nearest `preferred` on ties.
-pub(crate) fn nearest_line(lines: &[String], expected: &str, preferred: usize) -> Option<usize> {
+pub(crate) fn nearest_line<'a>(lines: impl IntoIterator<Item = &'a str>, expected: &str, preferred: usize) -> Option<usize> {
     if js_trim(expected).is_empty() {
         return None;
     }
     let mut best: Option<(f64, usize)> = None;
-    for (i, line) in lines.iter().enumerate() {
+    for (i, line) in lines.into_iter().enumerate() {
         let s = score_similar(line, expected) - i.abs_diff(preferred) as f64 * 0.01;
         if best.is_none_or(|(b, _)| s > b) {
             best = Some((s, i));

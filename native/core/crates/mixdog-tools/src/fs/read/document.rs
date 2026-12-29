@@ -329,15 +329,28 @@ pub(super) enum Document {
     Ooxml,
 }
 
+fn document_ext(ext: &std::ffi::OsStr) -> Option<Document> {
+    match ext.to_string_lossy().to_lowercase().as_str() {
+        "pdf" => Some(Document::Pdf),
+        "docx" | "pptx" | "xlsx" | "xlsm" | "hwp" | "hwpx" => Some(Document::Ooxml),
+        _ => None,
+    }
+}
+
+/// Whether the name alone says that a read of a small file at `path` takes its bytes whole, and so tells them
+/// ([`ToolOutput::read_files`]): the extension host opens a document itself.
+pub(in crate::fs) fn reads_whole(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| document_ext(ext).is_none())
+}
+
 /// The document a file is, as `readMediaFile` tells it by the name: a PDF by its `.pdf` extension, or by its signature
 /// on a path with no extension (`sniffedMediaType`); an Office file by its extension. A Hangul document is one by its
 /// container under any name, for sites serve it under names of their own. Any other file is read as text or binary,
 /// whatever its bytes.
 pub(super) fn document_kind(bytes: &[u8], raw: &str) -> Option<Document> {
-    match Path::new(raw).extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
-        Some("pdf") => Some(Document::Pdf),
+    match Path::new(raw).extension() {
         None if bytes.starts_with(b"%PDF-") => Some(Document::Pdf),
-        Some("docx" | "pptx" | "xlsx" | "xlsm" | "hwp" | "hwpx") => Some(Document::Ooxml),
+        Some(ext) if document_ext(ext).is_some() => document_ext(ext),
         // The bare signature of a 3.x file is also how a text about it may begin.
         _ if !bytes.starts_with(b"HWP") && hangul_format(bytes).is_some() => Some(Document::Ooxml),
         _ => None,
@@ -664,7 +677,10 @@ impl ReadTool {
             return failed(format!("Error: notebook too large (size: {size}B, cap: {MAX_FILE_BYTES}B) — use a cell range to narrow"));
         }
         let text = match ctx.files.read(ctx.io.interactive, abs.clone(), ReadRange::default()).await {
-            Ok(read) => String::from_utf8_lossy(&read.bytes).into_owned(),
+            Ok(read) => {
+                note_read(abs, &read.bytes, || hash_bytes(&read.bytes));
+                String::from_utf8_lossy(&read.bytes).into_owned()
+            }
             Err(err) => return Err(fs_failure(&err, &display_path(abs.as_path(), &ctx.cwd))),
         };
         if let Some(message) = mixdog_js::v8_json_parse_error(&text) {

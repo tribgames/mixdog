@@ -75,6 +75,8 @@ enum Mode {
 struct Hit {
     path: Arc<AbsPath>,
     line: u64,
+    /// [`SearchMatch::offset`].
+    offset: u64,
     text: String,
     /// What the line adds to its file's count ([`SearchMatch::count`]).
     count: u64,
@@ -683,7 +685,7 @@ impl Window {
 struct SectionHits {
     place: Place,
     label: String,
-    found: Result<Collected, ToolError>,
+    found: Result<Arc<Collected>, ToolError>,
     pattern: String,
     window: Window,
     totals: Totals,
@@ -1121,7 +1123,13 @@ async fn adaptive_body_from<'a>(
     };
     let known = shape.complete && all_len <= cap;
     let matches = anchors
-        .map(|(label, h)| super::super::grep_context::Match { label: label.as_str(), path: h.path.as_ref(), line: h.line, text: h.text.clone() })
+        .map(|(label, h)| super::super::grep_context::Match {
+            label: label.as_str(),
+            path: h.path.as_ref(),
+            line: h.line,
+            offset: h.offset,
+            text: h.text.clone(),
+        })
         .collect();
     let mut suffix = String::new();
     if let Some(requested) = window.clamped_from
@@ -1867,7 +1875,7 @@ impl GrepTool {
                 Ok(SearchMatch { path, line: 0, column: 0, count: 0, .. }) => {
                     binary_skipped.insert(path);
                 }
-                Ok(SearchMatch { path, line, text, count, .. }) => {
+                Ok(SearchMatch { path, line, offset, text, count, .. }) => {
                     if mode == Mode::Content {
                         if let Some(retainer) = &mut retainer {
                             let seen = retainer.total_seen();
@@ -1890,7 +1898,7 @@ impl GrepTool {
                                     return false;
                                 }
                                 let (path, label) = intern_file(path);
-                                hits.push((label, Hit { path, line, text, count }));
+                                hits.push((label, Hit { path, line, offset, text, count }));
                             }
                         }
                     } else if mode == Mode::Count {
@@ -1985,7 +1993,7 @@ impl GrepTool {
                     .into_iter()
                     .map(|(path, count)| {
                         let (path, label) = intern_file(path);
-                        (label, Hit { path, line: 0, text: String::new(), count })
+                        (label, Hit { path, line: 0, offset: 0, text: String::new(), count })
                     })
                     .collect();
             }
@@ -2037,7 +2045,7 @@ impl Tool for GrepTool {
     }
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
-        let output = with_broad_times(self.respond(ctx, args.clone())).await?;
+        let output = CALL_SCANS.scope(CallScans::default(), with_broad_times(self.respond(ctx, args.clone()))).await?;
         // An answer past the inline limit reaches the model as a preview, which shows none of its rows for sure; a list
         // of files or of counts shows no row of any file.
         if let (Some(response), Some(ToolPart::Text(text))) = (ctx.options.response, output.parts.first())
@@ -2051,15 +2059,24 @@ impl Tool for GrepTool {
         Ok(output)
     }
 }
-enum PreCollected {
-    CombinedPaths(String, Vec<(Vec<(Label, Hit)>, bool)>),
-    Sections(Vec<Result<Collected, ToolError>>),
-    Rescan,
+
+/// The pattern of a combined scan and each path's hits, in scan order.
+type CombinedPaths = (String, Vec<Arc<Collected>>);
+
+/// The scans one call has made, let go with it: an answer past its cap is rendered again from the same hits.
+#[derive(Default)]
+struct CallScans {
+    sections: std::cell::RefCell<std::collections::HashMap<String, Result<Arc<Collected>, ToolError>>>,
+    paths: std::cell::RefCell<std::collections::HashMap<String, Option<CombinedPaths>>>,
+}
+
+tokio::task_local! {
+    static CALL_SCANS: CallScans;
 }
 
 enum AnswerOutcome {
     Fit(String),
-    Overflow(PreCollected),
+    Overflow,
 }
 
 impl GrepTool {
@@ -2105,7 +2122,7 @@ impl GrepTool {
         let cap = if is_context { super::super::grep_context::context_max_bytes() } else { grep_max_bytes() };
         // A resumed fan-out (`section`) goes straight to the sections it names. A call with one section is its own section 0.
         if let Some(section) = args.get("section").cloned() {
-            if let Some(text) = self.fanout_paged((ctx, &mut sources), &args, cap, None, Cut::Section, &mut complete).await? {
+            if let Some(text) = self.fanout_paged((ctx, &mut sources), &args, cap, Cut::Section, &mut complete).await? {
                 return Ok(output(text, complete));
             }
             if section.as_u64() != Some(0) {
@@ -2127,12 +2144,10 @@ impl GrepTool {
             // fit (each section stops where its own budget ends, so no one offset continues them all), each section is
             // re-delivered as whole results with its own (section, offset) cursor ([`Self::fanout_paged`]).
             AnswerOutcome::Fit(text) if section_over(&text, cap) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)) => {
-                self.fanout_paged((ctx, &mut sources), &args, cap, None, Cut::Section, &mut complete).await?.unwrap_or(text)
+                self.fanout_paged((ctx, &mut sources), &args, cap, Cut::Section, &mut complete).await?.unwrap_or(text)
             }
             AnswerOutcome::Fit(text) => text,
-            AnswerOutcome::Overflow(pre) => {
-                self.fanout_paged((ctx, &mut sources), &args, cap, Some(pre), Cut::Section, &mut complete).await?.unwrap_or_default()
-            }
+            AnswerOutcome::Overflow => self.fanout_paged((ctx, &mut sources), &args, cap, Cut::Section, &mut complete).await?.unwrap_or_default(),
         };
         let text = self.grouped_if_long((ctx, &mut sources), &args, text, &mut complete).await?;
         Ok(output(text, complete))
@@ -2146,7 +2161,7 @@ impl GrepTool {
         if !past_inline(&text) {
             return Ok(text);
         }
-        match self.fanout_paged(io, args, GROUPED_MAX_BYTES, None, Cut::Grouped(None), complete).await {
+        match self.fanout_paged(io, args, GROUPED_MAX_BYTES, Cut::Grouped(None), complete).await {
             Ok(grouped) => Ok(grouped.unwrap_or(text)),
             Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => Err(e),
             Err(_) => Ok(text),
@@ -2289,7 +2304,7 @@ impl GrepTool {
                         one["path"] = JsonValue::String(p.clone());
                         let eff_pattern = &eff_pattern;
                         async move {
-                            match self.collect_with(ctx, &one, eff_pattern, mode, bound, bare_fit, SearchClass::Interactive).await {
+                            match self.collected(ctx, &one, eff_pattern, mode, bound, bare_fit).await {
                                 Ok(found) => Ok(Ok(found)),
                                 Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => Err(e),
                                 Err(e) => Ok(Err(e)),
@@ -2303,7 +2318,7 @@ impl GrepTool {
                                 || (mode == Mode::Files && files_min_body_exceeds_cap(&found.all, &window, per_path))
                         })
                     }) {
-                        return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                        return Ok(AnswerOutcome::Overflow);
                     }
                     let mut bodies = Vec::with_capacity(list.len());
                     let mut local_complete = true;
@@ -2326,16 +2341,16 @@ impl GrepTool {
                                     Ok(Some(body)) => {
                                         let body = if note.is_empty() { body } else { format!("{note}{body}") };
                                         if section_over(&body, per_path) || body.contains(OVERSIZE_MARK) || (is_context && body.contains(PAGED_MARK)) {
-                                            return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                                            return Ok(AnswerOutcome::Overflow);
                                         }
                                         bodies.push(body);
                                     }
-                                    Ok(None) => return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected))),
+                                    Ok(None) => return Ok(AnswerOutcome::Overflow),
                                     Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => return Err(e),
                                     Err(e) => {
                                         local_complete = false;
                                         if section_over(&e.message_for_model, per_path) {
-                                            return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                                            return Ok(AnswerOutcome::Overflow);
                                         }
                                         bodies.push(e.message_for_model);
                                     }
@@ -2344,7 +2359,7 @@ impl GrepTool {
                             Err(e) => {
                                 local_complete = false;
                                 if section_over(&e.message_for_model, per_path) {
-                                    return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                                    return Ok(AnswerOutcome::Overflow);
                                 }
                                 bodies.push(e.message_for_model.clone());
                             }
@@ -2352,7 +2367,7 @@ impl GrepTool {
                     }
                     let text = fanout_sections(Fanout::Path, &list, &bodies);
                     if section_over(&text, per_path) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)) {
-                        return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                        return Ok(AnswerOutcome::Overflow);
                     }
                     *complete &= local_complete;
                     return Ok(AnswerOutcome::Fit(text));
@@ -2367,7 +2382,7 @@ impl GrepTool {
                         let mut local_complete = true;
                         match self.answer_one((ctx, &mut local_sources), &one, patterns, per_path, None, &mut local_complete).await {
                             Ok(AnswerOutcome::Fit(text)) => Ok(Some((text, local_complete))),
-                            Ok(AnswerOutcome::Overflow(_)) => Ok(None),
+                            Ok(AnswerOutcome::Overflow) => Ok(None),
                             Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => Err(e),
                             Err(e) => Ok(Some((e.message_for_model, false))),
                         }
@@ -2378,7 +2393,7 @@ impl GrepTool {
                 let mut local_complete = true;
                 for item in results {
                     let Some((text, ok)) = item else {
-                        return Ok(AnswerOutcome::Overflow(PreCollected::Rescan));
+                        return Ok(AnswerOutcome::Overflow);
                     };
                     local_complete &= ok;
                     bodies.push(text);
@@ -2431,14 +2446,14 @@ impl GrepTool {
             let window = Window::of(&args, mode);
             let is_context = window.context != BARE;
             match self.combined_patterns((ctx, sources), &args, &patterns, per_pattern).await? {
-                CombinedPatterns::Overflow => return Ok(AnswerOutcome::Overflow(PreCollected::Rescan)),
+                CombinedPatterns::Overflow => return Ok(AnswerOutcome::Overflow),
                 CombinedPatterns::Answered((raw_bodies, residual, partial)) => {
                     let mut seen = std::collections::HashSet::new();
                     let mut bodies = Vec::with_capacity(raw_bodies.len());
                     for body in &raw_bodies {
                         let deduped = dedupe_fanout_match_lines(body, &mut seen);
                         if section_over(&deduped, per_pattern) || deduped.contains(OVERSIZE_MARK) || (is_context && deduped.contains(PAGED_MARK)) {
-                            return Ok(AnswerOutcome::Overflow(PreCollected::Rescan));
+                            return Ok(AnswerOutcome::Overflow);
                         }
                         bodies.push(deduped);
                     }
@@ -2452,7 +2467,7 @@ impl GrepTool {
                         text.push_str(warning);
                     }
                     if section_over(&text, per_pattern) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)) {
-                        return Ok(AnswerOutcome::Overflow(PreCollected::Rescan));
+                        return Ok(AnswerOutcome::Overflow);
                     }
                     if partial.is_some() {
                         *complete = false;
@@ -2471,7 +2486,7 @@ impl GrepTool {
                         // can remove at most `j * per_pattern` bytes from pattern `j`.
                         let bare_fit = window.bare_fit(mode, (j + 1).saturating_mul(per_pattern), true);
                         async move {
-                            match self.collect_with(ctx, args, pattern, mode, bound, bare_fit, SearchClass::Interactive).await {
+                            match self.collected(ctx, args, pattern, mode, bound, bare_fit).await {
                                 Ok(found) => Ok(Ok(found)),
                                 Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => Err(e),
                                 Err(e) => Ok(Err(e)),
@@ -2480,7 +2495,7 @@ impl GrepTool {
                     }))
                     .await?;
                     if collected.iter().any(|item| item.as_ref().is_ok_and(|found| found.retained.is_some_and(|r| r.byte_overflowed))) {
-                        return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                        return Ok(AnswerOutcome::Overflow);
                     }
                     let mut seen = std::collections::HashSet::new();
                     let mut bodies = Vec::with_capacity(patterns.len());
@@ -2504,7 +2519,7 @@ impl GrepTool {
                                 .await
                                 {
                                     Ok(Some(body)) => body,
-                                    Ok(None) => return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected))),
+                                    Ok(None) => return Ok(AnswerOutcome::Overflow),
                                     Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => return Err(e),
                                     Err(e) => {
                                         local_complete = false;
@@ -2519,13 +2534,13 @@ impl GrepTool {
                         };
                         let deduped = if arg_bool(&args, "-o") { raw_body } else { dedupe_fanout_match_lines(&raw_body, &mut seen) };
                         if section_over(&deduped, per_pattern) || deduped.contains(OVERSIZE_MARK) || (is_context && deduped.contains(PAGED_MARK)) {
-                            return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                            return Ok(AnswerOutcome::Overflow);
                         }
                         bodies.push(deduped);
                     }
                     let text = format!("{note}{}", fanout_sections(Fanout::Pattern, &patterns, &bodies));
                     if section_over(&text, per_pattern) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)) {
-                        return Ok(AnswerOutcome::Overflow(PreCollected::Sections(collected)));
+                        return Ok(AnswerOutcome::Overflow);
                     }
                     *complete &= local_complete;
                     return Ok(AnswerOutcome::Fit(text));
@@ -2810,15 +2825,7 @@ impl GrepTool {
     /// that order) with `offset` (its first undelivered result), the exact call that continues it; a call given `section`
     /// delivers that section alone. `None` when the call has a single section.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn fanout_paged(
-        &self,
-        (ctx, sources): GrepIo<'_>,
-        args: &JsonValue,
-        cap: usize,
-        pre: Option<PreCollected>,
-        cut: Cut,
-        complete: &mut bool,
-    ) -> Result<Option<String>, ToolError> {
+    async fn fanout_paged(&self, (ctx, sources): GrepIo<'_>, args: &JsonValue, cap: usize, cut: Cut, complete: &mut bool) -> Result<Option<String>, ToolError> {
         let (patterns, note) = pattern_list(&arg_strings(args, "pattern"));
         let mode = mode_of(args);
         let by_pattern = patterns.len() > 1 && mode == Mode::Content;
@@ -2830,14 +2837,7 @@ impl GrepTool {
         let pats: Vec<String> = if by_pattern || patterns.len() == 1 { patterns } else { vec![combined_regex(&patterns)] };
         // The paths the combined scan takes keep its order and totals, as in the answer they continue (a file list is in scan
         // order there, not newest first); the others are searched one by one.
-        let (mut combined, mut pre_sections) = match pre {
-            Some(PreCollected::CombinedPaths(pattern, sections)) => (Some((pattern, sections)), None),
-            Some(PreCollected::Sections(sections)) => (None, Some(sections.into_iter())),
-            Some(PreCollected::Rescan) | None => {
-                let combined = if by_path && !by_pattern { self.combined_collect(ctx, args, &list, &arg_strings(args, "pattern")).await? } else { None };
-                (combined, None)
-            }
-        };
+        let combined = if by_path && !by_pattern { self.combined_collect(ctx, args, &list, &arg_strings(args, "pattern")).await? } else { None };
         let paths: Vec<Option<String>> = if by_path { list.into_iter().map(Some).collect() } else { vec![None] };
         let total = paths.len() * pats.len();
         let resumed = args.get("section").is_some();
@@ -2872,27 +2872,12 @@ impl GrepTool {
             }
             let label = label_of(i, j);
             let window = Window::of(&one, mode);
-            let (found, pattern, totals) = if let Some((pattern, sections)) = &mut combined {
-                let (all, single) = std::mem::take(&mut sections[i]);
-                let collected = Collected {
-                    all,
-                    retained: None,
-                    complete: true,
-                    timed_out: false,
-                    scan_errors: 0,
-                    binary_skipped: 0,
-                    binary_matched: Vec::new(),
-                    errors: Vec::new(),
-                    single,
-                    all_bad: false,
-                };
-                (Ok(collected), pattern.as_str(), Totals::Combined)
-            } else if let Some(found) = pre_sections.as_mut().and_then(Iterator::next) {
-                (found, pats[j].as_str(), Totals::Streamed)
+            let (found, pattern, totals) = if let Some((pattern, sections)) = &combined {
+                (Ok(Arc::clone(&sections[i])), pattern.as_str(), Totals::Combined)
             } else {
                 let room = cap.saturating_sub(reserve(&label)).max(1);
                 let bare_fit = window.bare_fit(mode, room, by_pattern);
-                match self.collect_with(ctx, &one, &pats[j], mode, window.stream_bound(mode), bare_fit, SearchClass::Interactive).await {
+                match self.collected(ctx, &one, &pats[j], mode, window.stream_bound(mode), bare_fit).await {
                     Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => return Err(e),
                     found => (found, pats[j].as_str(), Totals::Streamed),
                 }
@@ -2940,7 +2925,7 @@ impl GrepTool {
         for (at, hits) in sections.iter().enumerate() {
             let SectionHits { place, label, found, pattern, window, totals } = hits;
             if !unshown.is_empty() {
-                if found.as_ref().is_ok_and(Collected::found_nothing) {
+                if found.as_ref().is_ok_and(|found| found.found_nothing()) {
                     missed.push((place.section, label));
                 } else {
                     unshown.push(hits, mode);
@@ -3142,6 +3127,35 @@ impl GrepTool {
         matches!(guarded(ctx, "grep", ctx.files.stat(ctx.io.interactive, abs)).await, Ok(Ok(stat)) if stat.kind == EntryKind::File)
     }
 
+    /// [`Self::collect_with`] of one section of several, made once a call. `bare_fit.cap` is no part of what is
+    /// kept: it only says whether the first rendering can hold it.
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    async fn collected(
+        &self,
+        ctx: &ToolContext,
+        args: &JsonValue,
+        pattern: &str,
+        mode: Mode,
+        bound: Option<usize>,
+        bare_fit: Option<BareFit>,
+    ) -> Result<Arc<Collected>, ToolError> {
+        let mut scope = args.clone();
+        if let Some(object) = scope.as_object_mut() {
+            object.retain(|key, _| !matches!(key.as_str(), "path" | "pattern" | "offset" | "section"));
+        }
+        let paths: Vec<String> = arg_strings(args, "path").iter().map(|path| mixdog_js::js_trim(path).to_owned()).collect();
+        let fit = bare_fit.map(|fit| (fit.offset, fit.limit, fit.keep, fit.fanout));
+        let key = serde_json::to_string(&(scope, paths, pattern, mode as u8, bound, fit)).unwrap_or_default();
+        if let Ok(Some(made)) = CALL_SCANS.try_with(|scans| scans.sections.borrow().get(&key).cloned()) {
+            return made;
+        }
+        let found = self.collect_with(ctx, args, pattern, mode, bound, bare_fit, SearchClass::Interactive).await.map(Arc::new);
+        if !found.as_ref().is_err_and(|e| matches!(e.code, ToolErrorCode::Cancelled)) {
+            let _ = CALL_SCANS.try_with(|scans| scans.sections.borrow_mut().insert(key, found.clone()));
+        }
+        found
+    }
+
     /// Every root's hits (at most `bound` in all, in scan order), labelled and sorted.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     #[allow(clippy::too_many_arguments)]
@@ -3234,12 +3248,13 @@ impl GrepTool {
         let window = Window::of(args, mode);
         let is_context = mode == Mode::Content && window.context != BARE;
         let mut bodies = Vec::with_capacity(sections.len());
-        for (hits, is_file) in &sections {
+        for found in &sections {
+            let hits = &found.all;
             if hits.is_empty() {
                 bodies.push(no_matches(true));
                 continue;
             }
-            let shape = Shape { mode, single: *is_file, fanout: false, complete: true, totals: Totals::Combined };
+            let shape = Shape { mode, single: found.single, fanout: false, complete: true, totals: Totals::Combined };
             if mode == Mode::Content && window.context == BARE {
                 let after_hits = hits.get(window.offset..).unwrap_or(&[]);
                 let render = PageRender {
@@ -3258,7 +3273,7 @@ impl GrepTool {
                     counts: None,
                 };
                 let Some(body) = render.render_if_fits(window, budget) else {
-                    return Ok(Some(AnswerOutcome::Overflow(PreCollected::CombinedPaths(pattern, sections))));
+                    return Ok(Some(AnswerOutcome::Overflow));
                 };
                 bodies.push(body);
             } else if mode == Mode::Files {
@@ -3280,34 +3295,39 @@ impl GrepTool {
                     counts: None,
                 };
                 let Some(body) = render.render_if_fits(window, budget) else {
-                    return Ok(Some(AnswerOutcome::Overflow(PreCollected::CombinedPaths(pattern, sections))));
+                    return Ok(Some(AnswerOutcome::Overflow));
                 };
                 bodies.push(body);
             } else {
                 let (body, trimmed_to) = adaptive_body((ctx, sources), hits, &window, shape, &pattern, budget, false).await?;
                 if trimmed_to.is_some() || section_over(&body, budget) || body.contains(OVERSIZE_MARK) || body.contains(PAGED_MARK) {
-                    return Ok(Some(AnswerOutcome::Overflow(PreCollected::CombinedPaths(pattern, sections))));
+                    return Ok(Some(AnswerOutcome::Overflow));
                 }
                 bodies.push(body);
             }
         }
         let text = fanout_sections(Fanout::Path, list, &bodies);
         if section_over(&text, budget) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)) {
-            return Ok(Some(AnswerOutcome::Overflow(PreCollected::CombinedPaths(pattern, sections))));
+            return Ok(Some(AnswerOutcome::Overflow));
         }
         Ok(Some(AnswerOutcome::Fit(text)))
     }
 
-    /// The scan of [`Self::combined_paths_outcome`]: the single pattern and each path's hits (in scan order, with whether the path is
-    /// a file), or `None` when the call is not one the combined scan takes.
+    /// The scan of [`Self::combined_paths_outcome`], made once a call: the single pattern and each path's hits (in scan
+    /// order, `single` when the path is a file), or `None` when the call is not one the combined scan takes.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn combined_collect(
-        &self,
-        ctx: &ToolContext,
-        args: &JsonValue,
-        list: &[String],
-        patterns: &[String],
-    ) -> Result<Option<(String, Vec<(Vec<(Label, Hit)>, bool)>)>, ToolError> {
+    async fn combined_collect(&self, ctx: &ToolContext, args: &JsonValue, list: &[String], patterns: &[String]) -> Result<Option<CombinedPaths>, ToolError> {
+        let key = serde_json::to_string(&(args, list, patterns)).unwrap_or_default();
+        if let Ok(Some(made)) = CALL_SCANS.try_with(|scans| scans.paths.borrow().get(&key).cloned()) {
+            return Ok(made);
+        }
+        let found = self.combined_scan(ctx, args, list, patterns).await?;
+        let _ = CALL_SCANS.try_with(|scans| scans.paths.borrow_mut().insert(key, found.clone()));
+        Ok(found)
+    }
+
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    async fn combined_scan(&self, ctx: &ToolContext, args: &JsonValue, list: &[String], patterns: &[String]) -> Result<Option<CombinedPaths>, ToolError> {
         let mode = mode_of(args);
         let single: Vec<&String> = patterns.iter().filter(|p| !p.is_empty()).collect();
         // `combinedPathRequest`: no `multiline: true`, one pattern, nothing ripgrep's default engine
@@ -3406,7 +3426,18 @@ impl GrepTool {
                 return Ok(None);
             }
             sort_hits(&mut hits, mode);
-            sections.push((hits, is_file));
+            sections.push(Arc::new(Collected {
+                all: hits,
+                retained: None,
+                complete: true,
+                timed_out: false,
+                scan_errors: 0,
+                binary_skipped: 0,
+                binary_matched: Vec::new(),
+                errors: Vec::new(),
+                single: is_file,
+                all_bad: false,
+            }));
         }
         Ok(Some((pattern.to_string(), sections)))
     }

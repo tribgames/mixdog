@@ -505,7 +505,8 @@ fn locator(hunk: &Hunk) -> String {
 }
 
 fn nearest_hint(lines: &[String], expected: &str, preferred: usize) -> Option<String> {
-    nearest_line(lines, expected, preferred).map(|i| format!("nearest line {}: {}", i + 1, js_string(&compact_preview(&lines[i], 140))))
+    nearest_line(lines.iter().map(String::as_str), expected, preferred)
+        .map(|i| format!("nearest line {}: {}", i + 1, js_string(&compact_preview(&lines[i], 140))))
 }
 
 fn anchor_miss_hint(lines: &[String], hunk: &Hunk) -> String {
@@ -579,7 +580,7 @@ fn context_miss_hint(source: &[String], s: &Stats, anchor_line: usize) -> String
             parts.push(text);
             center = Some(idx);
         } else {
-            center = nearest_line(source, &expected, anchor_line);
+            center = nearest_line(source.iter().map(String::as_str), &expected, anchor_line);
         }
     }
     let center = center.or(Some(anchor_line));
@@ -1168,7 +1169,7 @@ fn unified_miss_message(display: &str, hunk: &UHunk, lines: &[String]) -> String
     let mut out = format!("apply_patch: hunk context not found in {display}");
     if !expected.is_empty() {
         out.push_str(&format!("; expected first old/context line: {}", js_string(&compact_preview(&expected, 140))));
-        if let Some(i) = nearest_line(lines, &expected, preferred) {
+        if let Some(i) = nearest_line(lines.iter().map(String::as_str), &expected, preferred) {
             out.push_str(&format!("; nearest line {}: {}", i + 1, js_string(&compact_preview(&lines[i], 140))));
         }
     }

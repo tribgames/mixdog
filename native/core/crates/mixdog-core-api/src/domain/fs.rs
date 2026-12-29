@@ -217,6 +217,8 @@ pub struct SearchMatch {
     pub path: AbsPath,
     /// 1-based.
     pub line: u64,
+    /// The byte the line starts at, a byte-order mark not counted; 0 on a line past the first when it is not known.
+    pub offset: u64,
     /// 1-based byte column.
     pub column: u64,
     /// A source line or its matched parts (`only_matching`), without its terminator, a long row clipped and marked.
