@@ -16,8 +16,14 @@ use crate::ids::is_routing_id;
 use crate::js;
 
 /// Hop-by-hop and transport headers stay on this hop; signature headers and the rest forward verbatim so the agent's HMAC check
-/// sees the sender's bytes (`HOOK_DROP_HEADERS`).
-const DROPPED_HEADERS: [&str; 7] = ["host", "connection", "content-length", "transfer-encoding", "keep-alive", "upgrade", "te"];
+/// sees the sender's bytes (`HOOK_DROP_HEADERS`). A cookie is this relay's own, sent by a browser that is paired here: whoever
+/// answers for the hook must not see it.
+const DROPPED_HEADERS: [&str; 8] = ["host", "connection", "content-length", "transfer-encoding", "keep-alive", "upgrade", "te", "cookie"];
+
+/// Anybody can answer for a hook of their own, on the origin the phone page and its keys live on: a browser that opens one gets a
+/// document without scripts and without that origin.
+const UNTRUSTED_DOCUMENT: [(&str, &str); 2] =
+    [("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'none'"), ("X-Content-Type-Options", "nosniff")];
 
 /// Where a request line leads.
 #[derive(Debug, PartialEq, Eq)]
@@ -187,7 +193,9 @@ impl HookHub {
         match answer {
             Some(Answer::Reply { status, content_type, body }) => {
                 let length = body.len().to_string();
-                if response.write_head(status, &[("Content-Type", content_type.as_str()), ("Content-Length", length.as_str())]).is_ok() {
+                let mut headers = vec![("Content-Type", content_type.as_str()), ("Content-Length", length.as_str())];
+                headers.extend(UNTRUSTED_DOCUMENT);
+                if response.write_head(status, &headers).is_ok() {
                     response.end(Some(&body));
                 }
             }

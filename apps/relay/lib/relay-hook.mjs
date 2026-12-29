@@ -14,7 +14,8 @@ export const MAX_HOOK_PENDING_PER_DEVICE = 64;
 const HOOK_SOCKET_BUFFER_LIMIT_BYTES = 4 * 1024 * 1024;
 
 // Hop-by-hop / transport headers stay on this hop; signature headers and the
-// rest forward verbatim so local HMAC verification sees the sender's bytes.
+// rest forward verbatim so local HMAC verification sees the sender's bytes. A
+// cookie is this relay's own: whoever answers for the hook must not see it.
 const HOOK_DROP_HEADERS = new Set([
   'host',
   'connection',
@@ -23,6 +24,7 @@ const HOOK_DROP_HEADERS = new Set([
   'keep-alive',
   'upgrade',
   'te',
+  'cookie',
 ]);
 
 function destroyRequest(request) {
@@ -245,6 +247,9 @@ function answerHookFrame(entry, raw) {
     pending.response.writeHead(upstreamStatus(frame.status), {
       'Content-Type': hookContentType(frame.headers),
       'Content-Length': body.length,
+      // Anybody can answer for a hook of their own, on the origin of the phone page.
+      'Content-Security-Policy': "sandbox; default-src 'none'; frame-ancestors 'none'",
+      'X-Content-Type-Options': 'nosniff',
     });
     pending.response.end(body);
   } catch {
