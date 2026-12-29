@@ -1,0 +1,319 @@
+{
+  "connect": {
+    "sign-in": {
+      "en": "Sign in",
+      "ko": "로그인"
+    },
+    "api-key": {
+      "en": "API key",
+      "ko": "API 키"
+    },
+    "connection-string": {
+      "en": "Connection string",
+      "ko": "연결 문자열"
+    },
+    "app-password": {
+      "en": "Google app password",
+      "ko": "Google 앱 비밀번호"
+    }
+  },
+  "connectors": {
+    "airtable": {
+      "en": "Look up and edit bases, tables, and records.",
+      "ko": "베이스와 표, 레코드를 조회하고 수정합니다."
+    },
+    "confluence": {
+      "en": "Search, read, and edit wiki pages.",
+      "ko": "위키 문서를 검색하고, 읽고, 수정합니다."
+    },
+    "dropbox": {
+      "en": "Search, read, upload, and share files.",
+      "ko": "파일을 검색하고, 읽고, 올리고, 공유합니다."
+    },
+    "gmail": {
+      "en": "Send, read, search, and organize email.",
+      "ko": "메일을 보내고, 읽고, 검색하고, 정리합니다."
+    },
+    "google-calendar": {
+      "en": "Check, add, and edit events.",
+      "ko": "일정을 확인하고, 추가하고, 수정합니다."
+    },
+    "google-drive": {
+      "en": "Search and read the files that Mixdog created or was given, and create new ones.",
+      "ko": "믹스독이 만들었거나 건네받은 파일을 검색하고 읽습니다. 새 파일도 만듭니다."
+    },
+    "hugging-face": {
+      "en": "Search models, datasets, Spaces, and papers.",
+      "ko": "모델, 데이터셋, Space, 논문을 검색합니다."
+    },
+    "jira": {
+      "en": "Look up issues and sprints, create issues, and change their status.",
+      "ko": "이슈와 스프린트를 조회하고, 이슈를 만들거나 상태를 바꿉니다."
+    },
+    "linear": {
+      "en": "Look up, create, and sort issues, projects, and cycles.",
+      "ko": "이슈, 프로젝트, 사이클을 조회하고, 만들고, 분류합니다."
+    },
+    "notion": {
+      "en": "Search, read, and edit pages and databases.",
+      "ko": "페이지와 데이터베이스를 검색하고, 읽고, 수정합니다."
+    },
+    "postgres": {
+      "en": "Run SQL and check the structure of a PostgreSQL database.",
+      "ko": "PostgreSQL 데이터베이스에서 SQL을 실행하고 구조를 확인합니다."
+    },
+    "sentry": {
+      "en": "Investigate production errors, stack traces, and releases.",
+      "ko": "운영 중에 생긴 오류와 스택 트레이스, 릴리스를 조사합니다."
+    },
+    "stripe": {
+      "en": "Check and manage payments, invoices, subscriptions, and refunds.",
+      "ko": "결제, 청구서, 구독, 환불을 확인하고 처리합니다."
+    },
+    "supabase": {
+      "en": "Work with Postgres tables, SQL, auth, storage, and edge functions.",
+      "ko": "Postgres 표, SQL, 인증, 스토리지, 엣지 함수를 다룹니다."
+    },
+    "trello": {
+      "en": "View, create, and move boards, lists, and cards.",
+      "ko": "보드, 목록, 카드를 확인하고, 만들고, 옮깁니다."
+    },
+    "vercel": {
+      "en": "Check deployments, domains, logs, and build errors.",
+      "ko": "배포, 도메인, 로그, 빌드 오류를 확인합니다."
+    }
+  },
+  "cli": {
+    "--provider <name>": {
+      "source": "provider route for this session",
+      "en": "Provider to use in this session",
+      "ko": "이번 세션에 쓸 프로바이더"
+    },
+    "--model <name>": {
+      "source": "model route for this session",
+      "en": "Model to use in this session",
+      "ko": "이번 세션에 쓸 모델"
+    },
+    "--effort <level>": {
+      "source": "reasoning effort for the selected model",
+      "en": "Reasoning effort for the selected model",
+      "ko": "선택한 모델의 추론 강도"
+    },
+    "--fast": {
+      "source": "enable Fast mode for the selected model",
+      "en": "Turn on Fast mode for the selected model",
+      "ko": "선택한 모델의 Fast 모드 켜기"
+    },
+    "--web-search": {
+      "source": "enable web search and page retrieval for headless exec",
+      "en": "Turn on web search and page reading for `exec`",
+      "ko": "`exec`에서 웹 검색과 페이지 읽기 켜기"
+    },
+    "--json": {
+      "source": "emit headless exec events as JSONL",
+      "en": "Print the progress of `exec` as JSONL",
+      "ko": "`exec`의 진행 과정을 JSONL로 출력"
+    },
+    "--workflow <name>": {
+      "source": "start with the given workflow active",
+      "en": "Start with this workflow",
+      "ko": "지정한 워크플로우로 시작"
+    },
+    "--worktree [name]": {
+      "source": "run this session in a new git worktree (optionally named)",
+      "en": "Run this session in a new Git worktree. The name is optional",
+      "ko": "새 Git 워크트리에서 실행. 이름은 생략 가능"
+    },
+    "--no-worktree": {
+      "source": "run this session on the current branch in the project folder",
+      "en": "Run this session on the current branch in the project folder",
+      "ko": "프로젝트 폴더의 현재 브랜치에서 실행"
+    },
+    "--readonly": {
+      "source": "read-only tool surface",
+      "en": "Use read-only tools only",
+      "ko": "읽기 전용 도구만 사용"
+    },
+    "--remote": {
+      "source": "enable remote/channel mode for this session",
+      "en": "Turn on remote/channel mode for this session",
+      "ko": "이번 세션의 원격·채널 모드 켜기"
+    },
+    "--onboarding": {
+      "source": "re-run the first-run setup wizard",
+      "en": "Run the first-run setup again",
+      "ko": "첫 실행 설정 다시 열기"
+    },
+    "/clear": {
+      "source": "start a fresh chat (alias: /new)",
+      "en": "Start a new conversation. Same as `/new`",
+      "ko": "새 대화 시작. `/new`도 같음"
+    },
+    "/project [path]": {
+      "source": "switch working directory (project)",
+      "en": "Switch the working folder (project)",
+      "ko": "작업 폴더(프로젝트) 바꾸기"
+    },
+    "/compact": {
+      "source": "compact older conversation context",
+      "en": "Compact the older part of the conversation",
+      "ko": "오래된 대화 내용 압축"
+    },
+    "/autoclear [on|off|duration|unlimited]": {
+      "source": "reduce cache-miss cost after long idle gaps",
+      "en": "Set automatic compaction for conversations left idle, to save tokens",
+      "ko": "오래 쉰 대화의 자동 압축 설정. 토큰을 아끼는 기능"
+    },
+    "/resume [id]": {
+      "source": "resume a saved chat",
+      "en": "Resume a saved conversation",
+      "ko": "저장된 대화 이어 가기"
+    },
+    "/context": {
+      "source": "show current context surface",
+      "en": "Show what the current context is made of",
+      "ko": "현재 컨텍스트 구성 보기"
+    },
+    "/usage [refresh]": {
+      "source": "show total provider quota / balance",
+      "en": "Show usage limits and balances for your providers",
+      "ko": "프로바이더별 사용 한도와 잔액 보기"
+    },
+    "/model [name|refresh]": {
+      "source": "switch model for subsequent turns",
+      "en": "Switch the model from the next turn on",
+      "ko": "다음 턴부터 쓸 모델 바꾸기"
+    },
+    "/websearch": {
+      "source": "set the web search provider/model",
+      "en": "Choose the provider and model for web search",
+      "ko": "웹 검색에 쓸 프로바이더와 모델 고르기"
+    },
+    "/workflow [name]": {
+      "source": "switch the active workflow",
+      "en": "Switch the workflow",
+      "ko": "워크플로우 바꾸기"
+    },
+    "/OutputStyle [name]": {
+      "source": "switch Lead output style (alias: /style)",
+      "en": "Switch the lead's output style. Same as `/style`",
+      "ko": "리드의 출력 스타일 바꾸기. `/style`도 같음"
+    },
+    "/theme [id]": {
+      "source": "change the TUI color theme",
+      "en": "Change the color theme of the terminal screen",
+      "ko": "터미널 화면의 색상 테마 바꾸기"
+    },
+    "/agents [refresh]": {
+      "source": "show available workflow agents",
+      "en": "Show the agents you can use",
+      "ko": "쓸 수 있는 에이전트 보기"
+    },
+    "/effort [level]": {
+      "source": "set reasoning effort for the current model",
+      "en": "Set the reasoning effort for the current model",
+      "ko": "현재 모델의 추론 강도 바꾸기"
+    },
+    "/fast [on|off|ultra]": {
+      "source": "set Fast or Ultrafast mode for the current model",
+      "en": "Set Fast or Ultrafast mode for the current model",
+      "ko": "현재 모델의 Fast·Ultrafast 모드 바꾸기"
+    },
+    "/mcp": {
+      "source": "manage MCP servers and tools",
+      "en": "Manage MCP servers and tools",
+      "ko": "MCP 서버와 도구 관리"
+    },
+    "/skills": {
+      "source": "choose a skill for the next request",
+      "en": "Choose a skill for the next request",
+      "ko": "다음 요청에 쓸 스킬 고르기"
+    },
+    "/memory [status|core ...]": {
+      "source": "list and edit core memories",
+      "en": "View and edit core memories",
+      "ko": "코어 메모리 조회와 편집"
+    },
+    "/plugins": {
+      "source": "manage local plugin integrations",
+      "en": "Manage installed plugins",
+      "ko": "설치한 플러그인 관리"
+    },
+    "/hooks": {
+      "source": "manage before-tool hook rules and events",
+      "en": "Manage the hooks that run before a tool does",
+      "ko": "도구 실행 전에 작동하는 훅 관리"
+    },
+    "/providers": {
+      "source": "manage auth, API keys, OAuth, and local endpoints",
+      "en": "Manage sign-ins, API keys, and local server addresses",
+      "ko": "로그인, API 키, 로컬 서버 주소 관리"
+    },
+    "/setting": {
+      "source": "open runtime settings (aliases: /settings, /config)",
+      "en": "Open settings. Same as `/settings` and `/config`",
+      "ko": "설정 열기. `/settings`, `/config`도 같음"
+    },
+    "/profile": {
+      "source": "set your title and response language",
+      "en": "Set what Mixdog calls you and the reply language",
+      "ko": "호칭과 답변 언어 정하기"
+    },
+    "/update": {
+      "source": "check version and update mixdog",
+      "en": "Check the version and update Mixdog",
+      "ko": "버전 확인과 업데이트"
+    },
+    "/doctor": {
+      "source": "diagnose installation health",
+      "en": "Check the installation for problems",
+      "ko": "설치 상태 진단"
+    },
+    "/quit": {
+      "source": "quit the TUI (aliases: /exit, /q)",
+      "en": "Quit Mixdog. Same as `/exit` and `/q`",
+      "ko": "끝내기. `/exit`, `/q`도 같음"
+    }
+  },
+  "names": {
+    "mixdog": {
+      "en": "Mixdog",
+      "ko": "믹스독"
+    },
+    "codex": {
+      "en": "Codex CLI",
+      "ko": "Codex CLI"
+    },
+    "claude-code": {
+      "en": "Claude Code",
+      "ko": "Claude Code"
+    },
+    "dsh": {
+      "en": "DSH",
+      "ko": "DSH"
+    },
+    "claude-opus-5": {
+      "en": "Claude Opus 5",
+      "ko": "Claude Opus 5"
+    },
+    "gpt-5.6-sol": {
+      "en": "GPT-5.6 Sol",
+      "ko": "GPT-5.6 Sol"
+    },
+    "gpt-6.1-sol": {
+      "en": "GPT-6.1 Sol",
+      "ko": "GPT-6.1 Sol"
+    },
+    "deepseek-v4.1-flash": {
+      "en": "DeepSeek V4.1 Flash",
+      "ko": "DeepSeek V4.1 Flash"
+    }
+  },
+  "shortcuts": {
+    "Go to tab / last tab": "번호로 탭 선택 / 마지막 탭",
+    "Move tab": "탭 순서 옮기기"
+  },
+  "skills": {
+    "Show mockups, documents, and other results beside the chat.": "목업, 문서 같은 결과물을 대화 옆 캔버스에 보여 줍니다."
+  }
+}

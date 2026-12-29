@@ -1,0 +1,42 @@
+[
+  {
+    "en": "Get started",
+    "ko": "시작하기",
+    "pages": [
+      "overview",
+      "install",
+      "accounts",
+      "first-task",
+      "phone"
+    ]
+  },
+  {
+    "en": "Features",
+    "ko": "기능",
+    "pages": [
+      "agents",
+      "harness",
+      "bots",
+      "ssh",
+      "extensions"
+    ]
+  },
+  {
+    "en": "Reference",
+    "ko": "참고 자료",
+    "pages": [
+      "shortcuts",
+      "skills",
+      "connectors",
+      "cli",
+      "benchmarks"
+    ]
+  },
+  {
+    "en": "Help",
+    "ko": "도움말",
+    "pages": [
+      "troubleshooting"
+    ]
+  }
+]
