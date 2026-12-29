@@ -10,6 +10,7 @@ use mixdog_app_protocol::rpc::decode_inbound_text;
 use tokio::sync::mpsc;
 
 use crate::connection::Arrived;
+use crate::connection::MediaFrame;
 use crate::socket::Incoming;
 use crate::socket::SocketRead;
 use crate::writer::Closing;
@@ -80,8 +81,8 @@ async fn handle(shared: &Shared, inbound: &mpsc::Sender<Arrived>, incoming: Inco
             };
             match MediaFrameHeader::decode(&frame, shared.limits.max_media) {
                 Ok(_) => {
-                    let sink = Arc::clone(sink);
-                    queue(shared, inbound, Arrived::Media(sink, frame)).await
+                    let media = MediaFrame { from: shared.id(), sink: Arc::clone(sink), frame };
+                    queue(shared, inbound, Arrived::Media(media)).await
                 }
                 Err(MediaFrameError::PayloadTooLarge) => Step::Fault(CloseCode::FrameTooBig),
                 Err(_) => Step::Fault(CloseCode::InvalidFrame),

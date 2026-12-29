@@ -182,7 +182,54 @@ struct Stream {
     shared: Arc<SharedSource>,
 }
 
+impl Stream {
+    /// Another document is shown: the encoders neither repeat the former one's picture nor start a new viewer on it.
+    fn start_over(&self, session: &str) {
+        let (sink, feed) = frame_feed(FrameSourceKind::BrowserView { tab_id: session.to_owned() });
+        let mut current = lock(&self.sink);
+        self.shared.set_source(Box::new(feed));
+        *current = sink;
+    }
+}
+
 type Page = (Option<String>, Option<Geometry>);
+
+/// The newest picture of a streamed session and the page it was captured of. A page that does not repaint sends no other, so it is
+/// held for the viewer that comes up later and for a geometry announced after it. It is pushed only while the session shows its
+/// document (`LiveEnv::push_picture`).
+struct Shown {
+    document_id: String,
+    /// The layout it pictures, as the geometry rounds it.
+    css: Option<(u64, u64)>,
+    width: u32,
+    height: u32,
+    jpeg: Bytes,
+}
+
+impl Shown {
+    /// `None` when the facts name no document.
+    fn new(facts: &Value, width: u16, height: u16, jpeg: Bytes) -> Option<Self> {
+        let css = |name: &str| facts.get(name)?.as_f64().filter(|n| *n > 0.0).map(|n| (n + 0.5).floor() as u64);
+        Some(Self {
+            document_id: facts.get("documentId")?.as_str()?.to_owned(),
+            css: css("viewportWidth").zip(css("viewportHeight")),
+            width: u32::from(width),
+            height: u32::from(height),
+            jpeg,
+        })
+    }
+
+    /// The picture as `geometry` shows it: at the locked size when it is of that layout, whatever size it was captured at (Chromium's
+    /// screenshot is not held to the lock's even size). One of a layout not announced yet keeps its own size and counts for no geometry.
+    fn as_picture(&self, geometry: Option<&Geometry>) -> Picture {
+        let (document_id, data) = (Some(self.document_id.clone()), self.jpeg.clone());
+        let locked = geometry.filter(|geometry| self.css == Some((geometry.css_width, geometry.css_height)));
+        match locked.and_then(|g| Some((g, u32::try_from(g.pixel_width).ok()?, u32::try_from(g.pixel_height).ok()?))) {
+            Some((geometry, width, height)) => Picture { document_id, generation: geometry.generation, width, height, data },
+            None => Picture { document_id, generation: 0, width: self.width, height: self.height, data },
+        }
+    }
+}
 
 #[derive(Default)]
 struct State {
@@ -191,6 +238,7 @@ struct State {
     streams: HashMap<String, Arc<Stream>>,
     /// Per session, the host's frame facts whose picture is the next X17 frame of its stream (`host/browser/frame`).
     awaiting_picture: HashMap<String, Value>,
+    shown: HashMap<String, Shown>,
     /// Connections that closed while subscribed: Node's `isLive` is false for them, so the next frame or the lapse drops
     /// their subscriptions (`remote-browser-streams.ts` `publish`).
     closed: HashSet<u64>,
@@ -338,6 +386,7 @@ impl Inner {
                 let mut state = lock(&self.state);
                 state.pages.remove(session);
                 state.awaiting_picture.remove(session);
+                state.shown.remove(session);
                 state.streams.remove(session)
             };
             if let Some(stream) = ended {
@@ -388,26 +437,35 @@ impl Inner {
         }
     }
 
-    /// A picture of the session's stream: counted against the page it shows, then the newest one.
+    /// A picture of the session's stream, of the page the facts right before it describe. One without facts could be of any page:
+    /// it is dropped, and the one held stays.
     fn picture(&self, session: &str, width: u16, height: u16, jpeg: Bytes) {
-        let (document_id, generation, facts) = {
+        let mut frame = {
             let mut state = lock(&self.state);
-            let facts = state.awaiting_picture.remove(session);
-            match state.pages.get(session) {
-                Some((document_id, Some(geometry))) if geometry.pixel_width == u64::from(width) && geometry.pixel_height == u64::from(height) => {
-                    (document_id.clone(), geometry.generation, facts)
-                }
-                _ => (None, 0, facts),
+            let Some(facts) = state.awaiting_picture.remove(session) else { return };
+            if state.streams.contains_key(session)
+                && let Some(shown) = Shown::new(&facts, width, height, jpeg.clone())
+            {
+                state.shown.insert(session.to_owned(), shown);
             }
+            facts
         };
         // The JPEG view's frame: the facts the host sent before this picture, with the picture as Node's base64 `image.data`.
-        if let Some(mut frame) = facts {
-            if let Some(image) = frame.get_mut("image").and_then(Value::as_object_mut) {
-                image.insert("data".to_owned(), Value::String(base64::engine::general_purpose::STANDARD.encode(&jpeg)));
-            }
-            self.streams().publish(frame);
+        if let Some(image) = frame.get_mut("image").and_then(Value::as_object_mut) {
+            image.insert("data".to_owned(), Value::String(base64::engine::general_purpose::STANDARD.encode(&jpeg)));
         }
-        self.host().frame(&source_key(session), Picture { document_id, generation, data: jpeg });
+        self.streams().publish(frame);
+        self.show(session);
+    }
+
+    /// Hands the session's newest picture to its viewers, as the page's geometry shows it now.
+    fn show(&self, session: &str) {
+        let picture = {
+            let state = lock(&self.state);
+            let Some(shown) = state.shown.get(session) else { return };
+            shown.as_picture(state.pages.get(session).and_then(|(_, geometry)| geometry.as_ref()))
+        };
+        self.host().frame(&source_key(session), picture);
     }
 
     fn page_changed(&self, params: HostBrowserPageParams) {
@@ -416,12 +474,29 @@ impl Inner {
             Some(Ok(geometry)) => Some(geometry),
         };
         let session = params.tab_id;
-        let previous = lock(&self.state).pages.insert(session.clone(), (params.document_id, geometry.clone()));
+        let page = (params.document_id, geometry.clone());
+        let (previous, stream) = {
+            let mut state = lock(&self.state);
+            if geometry.is_none() {
+                state.shown.remove(&session);
+            }
+            (state.pages.insert(session.clone(), page.clone()), state.streams.get(&session).cloned())
+        };
+        if let Some(stream) = stream
+            && previous.as_ref().is_some_and(|(document_id, _)| *document_id != page.0)
+        {
+            stream.start_over(&session);
+        }
+        let changed = previous.as_ref() != Some(&page);
         let previous_generation = previous.and_then(|(_, geometry)| geometry).map(|g| g.generation);
         match geometry {
             None => self.host().geometry_changed(&source_key(&session), None),
             Some(geometry) if previous_generation != Some(geometry.generation) => self.host().geometry_changed(&source_key(&session), Some(&geometry)),
             Some(_) => {}
+        }
+        // The desktop sends the picture of a changed page before it has locked the new geometry, and a page at rest sends none after.
+        if changed {
+            self.show(&session);
         }
     }
 
@@ -555,8 +630,9 @@ impl StreamsDeps for StreamsAdapter {
         }
     }
 
-    fn on_drop(&self, client: &str, session: &str) {
+    fn on_drop(&self, client: &str, session: &str, cause: &'static str) {
         let Some(inner) = self.0.upgrade() else { return };
+        mixdog_rt::node_stderr!("[mixdog-remote-webrtc] stream-ended {}", json!({ "source": "browser", "cause": cause }));
         inner.relay().viewer_left(client, session);
         let Some(connection) = client_connection(client) else { return };
         if let Some(input) = inner.input.get() {
@@ -576,8 +652,12 @@ struct BrowserPage {
 
 #[async_trait]
 impl VideoSource for BrowserPage {
-    // The page is captured by its stream already.
-    fn start(&self) {}
+    /// The page is captured by its stream already; one at rest sent its only picture before this viewer.
+    fn start(&self) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.show(&self.session);
+        }
+    }
 
     fn stop(&self) {}
 
@@ -682,8 +762,11 @@ impl Peers for RtcPeers {
                     LiveViewEvent::Channel { text, received_at_ms } => {
                         SenderEvent::Channel { connection_id: id.clone(), text, received_at: received_at_ms as f64 }
                     }
-                    // The fault's detail can quote the phone's SDP: its reason names it.
-                    LiveViewEvent::Failed(fault) => SenderEvent::Failed { connection_id: id.clone(), reason: close_reason(fault.reason), detail: None },
+                    LiveViewEvent::PhoneClosed => SenderEvent::PhoneClosed { connection_id: id.clone() },
+                    // Only the fault's own words: its detail can quote the phone's SDP.
+                    LiveViewEvent::Failed(fault) => {
+                        SenderEvent::Failed { connection_id: id.clone(), reason: close_reason(fault.reason), detail: fault.words.map(str::to_owned) }
+                    }
                 };
                 events(routed);
             }
@@ -766,9 +849,9 @@ impl HostEnv for LiveEnv {
         let (weak, id) = (self.0.clone(), connection_id.to_owned());
         let events: Box<dyn Fn(SenderEvent) + Send + Sync> = Box::new(move |event| {
             if let Some(inner) = weak.upgrade() {
-                let failed = matches!(event, SenderEvent::Failed { .. });
+                let ended = matches!(event, SenderEvent::Failed { .. } | SenderEvent::PhoneClosed { .. });
                 inner.host().sender_event(event);
-                if failed {
+                if ended {
                     inner.host().end_vanished_screens();
                 }
             }
@@ -808,10 +891,16 @@ impl HostEnv for LiveEnv {
     }
     fn push_picture(&self, source_key: &str, frame_id: u64, picture: &Picture) {
         let Some(inner) = self.inner() else { return };
-        let Some(stream) = source_key.strip_prefix(SESSION_PREFIX).and_then(|session| lock(&inner.state).streams.get(session).cloned()) else { return };
+        let Some(session) = source_key.strip_prefix(SESSION_PREFIX) else { return };
+        let Some(stream) = lock(&inner.state).streams.get(session).cloned() else { return };
         // A picture that cannot describe itself is dropped like any junk frame. The sink takes the
         // picture at once (it keeps only the newest), so the frame is done when the push returns.
-        let ok = lock(&stream.sink).push_jpeg(picture.data.clone()).is_ok();
+        let ok = {
+            let mut sink = lock(&stream.sink);
+            // Asked with the sink held: a page change is noted before it starts the sink over, so no former page's picture gets past it.
+            let current = lock(&inner.state).pages.get(session).is_some_and(|(document_id, _)| *document_id == picture.document_id);
+            current && sink.push_jpeg(picture.width, picture.height, picture.data.clone()).is_ok()
+        };
         inner.host().sender_event(SenderEvent::FrameDone { source_key: source_key.to_owned(), frame_id, ok });
     }
 

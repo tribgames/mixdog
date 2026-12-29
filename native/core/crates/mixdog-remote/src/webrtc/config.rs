@@ -255,16 +255,22 @@ impl PeerFailure {
 pub struct PeerFault {
     pub reason: PeerFailure,
     pub detail: Option<String>,
+    /// The detail when it is this PC's own words: a log may show it, where any other detail can quote the phone's SDP.
+    pub words: Option<&'static str>,
 }
 
 impl PeerFault {
     pub fn new(reason: PeerFailure, detail: impl AsRef<str>) -> Self {
         let detail: String = detail.as_ref().chars().take(MAX_DETAIL_CHARS).collect();
-        Self { reason, detail: (!detail.is_empty()).then_some(detail) }
+        Self { reason, detail: (!detail.is_empty()).then_some(detail), words: None }
+    }
+
+    pub fn own(reason: PeerFailure, words: &'static str) -> Self {
+        Self { words: Some(words), ..Self::new(reason, words) }
     }
 
     pub fn bare(reason: PeerFailure) -> Self {
-        Self { reason, detail: None }
+        Self { reason, detail: None, words: None }
     }
 }
 

@@ -271,29 +271,39 @@ pub fn lock_frame(frame: &VideoFrame, size: LockedSize) -> Result<VideoFrame, Me
     if frame.width == size.width && frame.height == size.height {
         return Ok(frame.clone());
     }
-    let mut pixels = vec![0u8; width * height * 4];
-    let whole = |raster: &Raster<'_>| Area { x: 0.0, y: 0.0, width: raster.width as f64, height: raster.height as f64 };
-    let target = Area { x: 0.0, y: 0.0, width: width as f64, height: height as f64 };
-    match frame.format {
+    let pixels = match frame.format {
         PixelFormat::Bgra | PixelFormat::Bgrx => {
-            let raster = Raster::bgrx(&frame.data, frame.stride as usize, frame.width as usize, frame.height as usize)?;
-            draw(&mut pixels, width, height, &raster, whole(&raster), target);
+            whole_onto(&Raster::bgrx(&frame.data, frame.stride as usize, frame.width as usize, frame.height as usize)?, width, height)
         }
         PixelFormat::Jpeg => {
             let mut decoder = jpeg_decoder::Decoder::new(&frame.data[..]);
             let decoded = decoder.decode().map_err(|error| invalid(format!("jpeg: {error}")))?;
             let info = decoder.info().ok_or_else(|| invalid("jpeg: no header"))?;
-            let (picture_width, picture_height) = (usize::from(info.width), usize::from(info.height));
-            let raster = match info.pixel_format {
-                jpeg_decoder::PixelFormat::RGB24 => Raster::rgb(&decoded, picture_width, picture_height)?,
-                jpeg_decoder::PixelFormat::L8 => Raster::gray(&decoded, picture_width, picture_height)?,
-                other => return Err(invalid(format!("jpeg pixel format {other:?}"))),
-            };
-            draw(&mut pixels, width, height, &raster, whole(&raster), target);
+            scaled_bgrx(&decoded, info, size)?
         }
         PixelFormat::I420 => return Err(invalid("an I420 picture of another size cannot be scaled")),
-    }
+    };
     Ok(bgrx_frame(pixels, size, frame.seq, frame.captured_at))
+}
+
+/// The whole of `source` as BGRX rows of `width x height`.
+fn whole_onto(source: &Raster<'_>, width: usize, height: usize) -> Vec<u8> {
+    let mut pixels = vec![0u8; width * height * 4];
+    let from = Area { x: 0.0, y: 0.0, width: source.width as f64, height: source.height as f64 };
+    draw(&mut pixels, width, height, source, from, Area { x: 0.0, y: 0.0, width: width as f64, height: height as f64 });
+    pixels
+}
+
+/// A decoded JPEG scaled whole onto `size`, as BGRX rows.
+pub(super) fn scaled_bgrx(decoded: &[u8], info: jpeg_decoder::ImageInfo, size: LockedSize) -> Result<Vec<u8>, MediaError> {
+    let (width, height) = checked_size(size)?;
+    let (picture_width, picture_height) = (usize::from(info.width), usize::from(info.height));
+    let raster = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => Raster::rgb(decoded, picture_width, picture_height)?,
+        jpeg_decoder::PixelFormat::L8 => Raster::gray(decoded, picture_width, picture_height)?,
+        other => return Err(invalid(format!("jpeg pixel format {other:?}"))),
+    };
+    Ok(whole_onto(&raster, width, height))
 }
 #[async_trait]
 impl MediaFrameSource for LockedCapture {

@@ -183,6 +183,7 @@ async fn liveview(commands: &mut mpsc::UnboundedReceiver<Value>, media: mixdog_r
                         emit(json!({"t": "encoding", "v": v, "ok": result.is_ok()}));
                     }
                 }
+                LiveViewEvent::PhoneClosed => emit(json!({"t": "phone-closed", "v": v})),
                 LiveViewEvent::Failed(fault) => emit(json!({"t": "failed", "v": v, "fault": fault.to_string()})),
             },
             Some(command) = commands.recv() => {

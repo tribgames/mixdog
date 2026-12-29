@@ -38,6 +38,7 @@ use super::signal::Resize;
 use super::signal::Source;
 use super::signal::TransportState;
 use super::signal::VideoLimit;
+use super::signal::close_detail_word;
 use super::viewer::Page;
 use super::viewer::Viewer;
 use super::viewer::ViewerEffects;
@@ -88,6 +89,9 @@ pub trait VideoSource: Send + Sync {
 pub struct Picture {
     pub document_id: Option<String>,
     pub generation: u64,
+    /// The size it is shown at: the geometry's of its generation, whatever size it was captured at.
+    pub width: u32,
+    pub height: u32,
     pub data: Bytes,
 }
 
@@ -151,6 +155,10 @@ pub enum SenderEvent {
         connection_id: String,
         reason: CloseReason,
         detail: Option<String>,
+    },
+    /// The phone closed the connection's channel: it left the view, or its page did.
+    PhoneClosed {
+        connection_id: String,
     },
     Channel {
         connection_id: String,
@@ -606,8 +614,19 @@ impl LiveHost {
                 }));
                 Ok(())
             }
-            ClientSignal::Close { connection, reason: CloseReason::ViewerLeft, .. } => {
-                if lock(&entry.viewer_attempt).is_none() && entry.viewer.view().connection_id.as_deref() == Some(connection.connection_id.as_str()) {
+            ClientSignal::Close { connection, reason: CloseReason::ViewerLeft, detail } => {
+                let view = entry.viewer.view();
+                if lock(&entry.viewer_attempt).is_none() && view.connection_id.as_deref() == Some(connection.connection_id.as_str()) {
+                    self.shared.env.report(
+                        "viewer-closed",
+                        json!({
+                            "source": source_key,
+                            "reason": CloseReason::ViewerLeft.wire_name(),
+                            "detail": detail.as_deref().map(close_detail_word),
+                            "state": view.state.name(),
+                            "generation": view.generation,
+                        }),
+                    );
                     self.stop_viewer(key);
                 }
                 Ok(())
@@ -905,6 +924,10 @@ impl LiveHost {
             SenderEvent::Failed { connection_id, reason, detail } => routed(&connection_id).map(|e| {
                 self.shared.env.report("peer-failed", json!({ "source": e.source_key, "reason": reason.wire_name(), "detail": detail }));
                 let result = e.viewer.sender_failed(&connection_id, reason);
+                (e, result)
+            }),
+            SenderEvent::PhoneClosed { connection_id } => routed(&connection_id).map(|e| {
+                let result = e.viewer.phone_closed(&connection_id);
                 (e, result)
             }),
             SenderEvent::Channel { connection_id, text, received_at } => {

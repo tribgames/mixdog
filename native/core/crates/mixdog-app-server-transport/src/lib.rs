@@ -25,8 +25,10 @@ pub mod websocket;
 mod writer;
 
 pub use connection::AcceptedConnection;
+pub use connection::Arrived;
 pub use connection::ConnectionOrigin;
 pub use connection::InboundFrames;
+pub use connection::MediaFrame;
 pub use connection::Transport;
 pub use connection::WindowRole;
 pub use hub::ConnectionHub;

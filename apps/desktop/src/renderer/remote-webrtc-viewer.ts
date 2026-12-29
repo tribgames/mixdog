@@ -481,6 +481,8 @@ export function createRemoteWebrtcViewer(options: RemoteWebrtcViewerOptions) {
     if (state === 'negotiating') setState('connected');
     stopStats();
     statsTimer = timers.setInterval(() => {
+      // A page at rest presents no further frame to repeat a dropped media-ready with.
+      maybeMediaReady();
       void sampleStats(attempt).catch(() => {});
     }, options.statsIntervalMs);
     maybeMediaReady();
@@ -730,11 +732,12 @@ export function createRemoteWebrtcViewer(options: RemoteWebrtcViewerOptions) {
     state = 'relay';
     options.changed();
   };
-  const stop = (notifyHost = false): void => {
+  const stop = (notifyHost = false, detail = 'page-hidden'): void => {
     started = false;
-    // Browser viewers end with their JPEG subscription. A screen viewer on
-    // the same relay has to tell the host it left before closing the channel.
-    if (notifyHost && viewerAttempt !== null) {
+    // Said before the channel closes, which the host would otherwise take for a lost connection.
+    if (!screen) {
+      if (current) void send({ ...ref(current), type: 'close', reason: 'viewer-left', detail });
+    } else if (notifyHost && viewerAttempt !== null) {
       void send({
         v: REMOTE_WEBRTC_VERSION,
         source: options.source,
@@ -775,7 +778,7 @@ export function createRemoteWebrtcViewer(options: RemoteWebrtcViewerOptions) {
       sendReady();
     },
     /** The viewer left (pane hidden or closed). */
-    stop,
+    stop: (notifyHost = false): void => stop(notifyHost),
     /** A fresh relay connection: the desktop may have lost this viewer. Off
      *  WebRTC the relay view offers again with the next relay frame (which
      *  proves the stream subscription `ready` is checked against is back); a
@@ -918,7 +921,7 @@ export function createRemoteWebrtcViewer(options: RemoteWebrtcViewerOptions) {
       // `changed`, and a listener that offers again on it must find nothing
       // to start (a disposed viewer never sends another `ready`).
       disposed = true;
-      stop(notifyHost);
+      stop(notifyHost, 'panel-closed');
       state = 'closed';
     },
   };

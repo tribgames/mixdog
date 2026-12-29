@@ -67,8 +67,9 @@ pub trait StreamsDeps: Send + Sync {
     fn send(&self, client: &str, frame: Value);
     /// Start or renew (`Some`) or stop (`None`) the desktop's view of the session.
     fn request(&self, session: &str, options: Option<Value>);
-    /// The phone's subscription to the session ended (stop, lapse or departure).
-    fn on_drop(&self, client: &str, session: &str);
+    /// The phone's subscription to the session ended, and why (`stopped` by the phone, `lapsed`, `unpaired`, `disconnected` or
+    /// `relay-closed`).
+    fn on_drop(&self, client: &str, session: &str, cause: &'static str);
     /// Whether the phone may still be shown the view.
     fn allowed(&self, client: &str) -> bool;
 }
@@ -377,7 +378,7 @@ impl State {
 enum Effect {
     Send(String, SendFrame),
     Request(String, Option<Value>),
-    Dropped(String, String),
+    Dropped(String, String, &'static str),
 }
 
 pub struct BrowserStreams {
@@ -457,7 +458,7 @@ impl BrowserStreams {
             match effect {
                 Effect::Send(client, frame) => self.deps.send(&client, frame.into_value()),
                 Effect::Request(session, options) => self.deps.request(&session, options),
-                Effect::Dropped(client, session) => self.deps.on_drop(&client, &session),
+                Effect::Dropped(client, session, cause) => self.deps.on_drop(&client, &session, cause),
             }
         }
     }
@@ -543,7 +544,7 @@ impl BrowserStreams {
         if state.subscription(session, client).map(|subscription| subscription.expiry.0) != Some(token) {
             return;
         }
-        self.drop_subscription(&mut state, session, client, &mut effects);
+        self.drop_subscription(&mut state, session, client, "lapsed", &mut effects);
         self.commit(state, effects);
     }
 
@@ -559,7 +560,7 @@ impl BrowserStreams {
     }
 
     /// `drop`: the subscription ends; the desktop is told the remaining subscribers' largest options, or to stop.
-    fn drop_subscription(&self, state: &mut State, session: &str, client: &str, effects: &mut Vec<Effect>) {
+    fn drop_subscription(&self, state: &mut State, session: &str, client: &str, cause: &'static str, effects: &mut Vec<Effect>) {
         let Some(position) = state.sessions.iter().position(|(held, _)| held == session) else { return };
         let subscriptions = &mut state.sessions[position].1;
         let Some(index) = subscriptions.iter().position(|(held, _)| held == client) else { return };
@@ -575,7 +576,7 @@ impl BrowserStreams {
         } else {
             effects.push(Effect::Request(session.to_owned(), Some(largest(subscriptions))));
         }
-        effects.push(Effect::Dropped(client.to_owned(), session.to_owned()));
+        effects.push(Effect::Dropped(client.to_owned(), session.to_owned(), cause));
     }
 
     /// Start or renew a phone's subscription; a phone that may no longer view is refused. Asked with the state locked: an unpair
@@ -615,7 +616,7 @@ impl BrowserStreams {
     pub fn unsubscribe(&self, client: &str, session: &str) {
         let mut effects = Vec::new();
         let mut state = self.lock();
-        self.drop_subscription(&mut state, session, client, &mut effects);
+        self.drop_subscription(&mut state, session, client, "stopped", &mut effects);
         self.commit(state, effects);
     }
 
@@ -626,7 +627,7 @@ impl BrowserStreams {
         let mut state = self.lock();
         let sessions: Vec<String> = state.sessions.iter().map(|(session, _)| session.clone()).collect();
         for session in sessions {
-            self.drop_subscription(&mut state, &session, client, &mut effects);
+            self.drop_subscription(&mut state, &session, client, "unpaired", &mut effects);
         }
         self.commit(state, effects);
     }
@@ -639,7 +640,7 @@ impl BrowserStreams {
             state.sessions.iter().map(|(session, subscriptions)| (session.clone(), subscriptions.iter().map(|(client, _)| client.clone()).collect())).collect();
         for (session, clients) in held {
             for client in clients {
-                self.drop_subscription(&mut state, &session, &client, &mut effects);
+                self.drop_subscription(&mut state, &session, &client, "relay-closed", &mut effects);
             }
         }
         self.commit(state, effects);
@@ -710,7 +711,7 @@ impl BrowserStreams {
         state.latest.insert(session.clone(), latest);
         for client in clients {
             if !self.deps.is_live(&client) {
-                self.drop_subscription(&mut state, &session, &client, &mut effects);
+                self.drop_subscription(&mut state, &session, &client, "disconnected", &mut effects);
                 continue;
             }
             let Some(subscription) = state.subscription(&session, &client) else { continue };

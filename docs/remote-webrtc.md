@@ -219,7 +219,9 @@ An attempt that ends while the phone is away (its relay leg ended, its session
 kept for its return) says nothing of the path, so its `close` welcomes another
 as well: a phone that takes the session up again hears of no new connection,
 and this `close` is what makes it start again.
-`viewer-left` closes without a demotion. The phone's only automatic retry is
+`viewer-left` closes without a demotion. A phone that leaves a page's view
+sends it before it closes its connection, with the detail `page-hidden` or
+`panel-closed`; an older one only closes the connection. The phone's only automatic retry is
 `ready` after a `close` with `retryAfterMs`; otherwise a new stream or relay
 connection is a new viewer.
 
@@ -247,7 +249,12 @@ honours that ratio within the frame bound the stream started with:
   repaint signal; one screenshot in flight, newest only);
 - otherwise: screencast frames, scaled down to the bound.
 
-Both the JPEG frames and the WebRTC track use that size. Pixel sizes are even.
+The WebRTC track has exactly that size, and its pixel sizes are even. A
+screenshot is not held to it: Chromium's can be odd or a pixel off, so the
+sender scales each picture onto the locked size. Which geometry a picture
+belongs to is told by the layout its frame facts name
+(`viewportWidth`/`viewportHeight` against `cssWidth`/`cssHeight`), never by its
+own size.
 
 ### Default layout: watching vs take-over
 
@@ -429,7 +436,13 @@ Codecs are restricted to those the phone can decode, in Chromium's own order;
 H.264 is not forced ahead until measurement shows it helps. Bitrate and frame
 rate change with `setParameters` (`encoding` command), never by restarting.
 When a connection comes up, the newest picture is sent again so a static page
-still has a frame to decode. This first slice feeds the captured JPEGs; the
+still has a frame to decode. The core holds each streamed page's newest picture
+for this: it is handed over again when a viewer comes up and when a geometry is
+announced after the picture that shows it (a tab change, a re-layout). It is
+never handed over for another document: from a page change to the new page's
+first picture nothing is sent, a viewer that comes up meanwhile waits, and
+pointer and wheel input on the channel is answered `rejected`. So is the
+release of a button whose press was; a button the page holds down is let go. This first slice feeds the captured JPEGs; the
 next one feeds guest shared textures as `VideoFrame`s.
 
 The core's sender (`native/core/crates/mixdog-remote/src/webrtc/track.rs`), one
@@ -449,8 +462,8 @@ encoder per viewer on one shared capture:
   another session with a stream of its own, and so starts on one; a new source
   of the same size (the secure desktop) goes on in the same stream, which costs
   the viewer neither the bytes nor the coarser first picture of a keyframe.
-- **A still picture.** A source that hands over only changes is silent on a
-  still screen. The encoder then takes the last picture again until it is sharp:
+- **A still picture.** A source that hands over only changes (a screen, a
+  browser page) is silent while nothing moves. The encoder then takes the last picture again until it is sharp:
   10 times after a small change, 120 after one that took more than its share of
   the bitrate (a scroll, a keyframe), then once a second. The repeat keeps the
   receiver from taking the silence for a loss and lets it notice a lost last
@@ -517,6 +530,12 @@ Logged as `remote-webrtc-*` diagnostics:
   limitation, the selected candidate pair and the `path` it means (`direct` or
   `relay`), with the phone's receiver stats when it sent them.
 - `state`: every transition with generation and epoch.
+- How a view ended, in `daemon.log`: `viewer-closed` (the phone's `close`, its
+  reason and detail), `phone-closed` (the phone closed the channel without a
+  word), `peer-failed` and `failed` (the connection failed on this PC, with this
+  PC's own words for it), `stream-ended` (the phone's subscription to the page,
+  with its cause: `stopped`, `lapsed`, `unpaired`, `disconnected` or
+  `relay-closed`). A closed panel leaves no `failed` line.
 - Input → visible latency on a real phone: input `sentAt` → `input-ack`
   (round trip, desktop queue and dispatch time) → first presented frame whose
   `requestVideoFrameCallback` `captureTime` follows the dispatch.

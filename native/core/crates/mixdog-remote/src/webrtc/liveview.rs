@@ -119,6 +119,8 @@ pub enum LiveViewEvent {
         text: String,
         received_at_ms: u64,
     },
+    /// The phone's end closed the input channel: it left the view, or its page did. The connection is over.
+    PhoneClosed,
     Failed(PeerFault),
 }
 
@@ -366,7 +368,7 @@ async fn run(
         let _ = events.send(event);
     };
     if negotiate_codec(&receive_codecs).is_none() {
-        return emit(LiveViewEvent::Failed(PeerFault::new(PeerFailure::Unsupported, "no common video codec")));
+        return emit(LiveViewEvent::Failed(PeerFault::own(PeerFailure::Unsupported, "no common video codec")));
     }
     let (target, estimate) = watch::channel(INITIAL_BITRATE_BPS);
     let setup = match media_setup(target) {
@@ -450,7 +452,7 @@ async fn run(
                 }
             },
             () = &mut setup_deadline, if !live.connected && !live.failed => {
-                fail(&mut live, &emit, PeerFault::new(PeerFailure::IceFailed, "setup timed out"));
+                fail(&mut live, &emit, PeerFault::own(PeerFailure::IceFailed, "setup timed out"));
             }
         }
     }
@@ -631,7 +633,15 @@ fn on_input_event(event: DataChannelEvent, live: &mut Live, emit: &impl Fn(LiveV
                 emit(LiveViewEvent::Channel { text, received_at_ms: wall_clock_ms() });
             }
         }
-        DataChannelEvent::OnClose | DataChannelEvent::OnError => fail(live, emit, PeerFault::bare(PeerFailure::ChannelFailed)),
+        // This end closes only by dropping the connection, which ends its events: an open channel that closes was closed by the phone.
+        DataChannelEvent::OnClose if live.input_open => {
+            if !live.failed {
+                live.failed = true;
+                emit(LiveViewEvent::PhoneClosed);
+            }
+        }
+        DataChannelEvent::OnClose => fail(live, emit, PeerFault::own(PeerFailure::ChannelFailed, "input channel never opened")),
+        DataChannelEvent::OnError => fail(live, emit, PeerFault::own(PeerFailure::ChannelFailed, "input channel error")),
         _ => {}
     }
 }
@@ -647,7 +657,7 @@ async fn on_command(command: Command, live: &mut Live, emit: &impl Fn(LiveViewEv
         Command::ChannelSend(text) => {
             // Queued for the channel's writer task; a full queue means the phone is not reading.
             if live.input_open && !live.failed && live.input.push(Frame::Text(text)).is_err() {
-                fail(live, emit, PeerFault::new(PeerFailure::ChannelFailed, "input send queue overflow"));
+                fail(live, emit, PeerFault::own(PeerFailure::ChannelFailed, "input send queue overflow"));
             }
         }
         Command::Stats(reply) => {

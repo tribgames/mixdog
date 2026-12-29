@@ -27,6 +27,7 @@ use mixdog_app_server_client::inprocess::InProcessConnector;
 use mixdog_app_server_client::inprocess::ServerEnd;
 use mixdog_app_server_client::inprocess::ServerSender;
 use mixdog_app_server_transport::AcceptedConnection;
+use mixdog_app_server_transport::Arrived;
 use mixdog_app_server_transport::ConnectionHub;
 use mixdog_app_server_transport::ConnectionOrigin;
 use mixdog_app_server_transport::InboundFrames;
@@ -90,12 +91,12 @@ fn connection_kind(origin: &ConnectionOrigin) -> String {
 
 /// Where a connection's decoded frames come from.
 trait Frames {
-    fn recv(&mut self) -> impl Future<Output = Option<JsonRpcMessage>> + Send;
+    fn next(&mut self) -> impl Future<Output = Option<Arrived>> + Send;
 }
 
 impl Frames for InboundFrames {
-    fn recv(&mut self) -> impl Future<Output = Option<JsonRpcMessage>> + Send {
-        InboundFrames::recv(self)
+    fn next(&mut self) -> impl Future<Output = Option<Arrived>> + Send {
+        InboundFrames::next(self)
     }
 }
 
@@ -103,13 +104,38 @@ impl Frames for InboundFrames {
 /// pause resolves (the transport's own queue then backpressures the peer).
 const PAUSED_FRAMES: usize = 64;
 
+/// The tab whose picture `arrived` announces: the picture is the media frame right behind it.
+fn announced_tab(arrived: &Arrived) -> Option<&str> {
+    let Arrived::Message(JsonRpcMessage::Notification(notification)) = arrived else { return None };
+    let params = notification.params.as_ref().filter(|_| notification.method == "host/browser/frame")?;
+    params["tabId"].as_str().filter(|_| !params["frame"]["image"].is_null())
+}
+
+/// Holds a frame back during a pause. Of a tab's pictures only the newest is worth showing: the one held gives way, its facts with it.
+fn hold(held: &mut VecDeque<Arrived>, arrived: Arrived) {
+    if let Some(tab) = announced_tab(&arrived)
+        && let Some(at) = held.iter().position(|older| announced_tab(older) == Some(tab))
+    {
+        held.remove(at);
+        if matches!(held.get(at), Some(Arrived::Media(_))) {
+            held.remove(at);
+        }
+    }
+    held.push_back(arrived);
+}
+
+/// Whether the reader may read on: pictures and their facts, one per tab, take no room from the frames that count.
+fn has_room(held: &VecDeque<Arrived>) -> bool {
+    held.iter().filter(|arrived| matches!(arrived, Arrived::Message(_)) && announced_tab(arrived).is_none()).count() < PAUSED_FRAMES
+}
+
 /// Feeds frames to `on_message` in arrival order until the connection closes (`None`) or a
 /// handler asks to close it (`Some(code)`).
 ///
 /// A pause (`Inbound::Pause`, a domain's full input buffer) holds back data-plane frames only:
 /// the reader keeps reading and hands control frames (`is_control`: C0 requests and answers to
 /// server requests) to `on_message` at once, so a `turn/interrupt` or an approval never waits
-/// behind a paused `process/input`. The held frames run, in order, when the pause resolves.
+/// behind a paused `process/input`. The held frames run in order when the pause resolves, a tab's newest picture among them.
 async fn pump(
     frames: &mut impl Frames,
     mut on_message: impl FnMut(JsonRpcMessage) -> Inbound,
@@ -117,9 +143,16 @@ async fn pump(
 ) -> Option<CloseCode> {
     let mut held = VecDeque::new();
     loop {
-        let message = match held.pop_front() {
-            Some(message) => message,
-            None => frames.recv().await?,
+        let arrived = match held.pop_front() {
+            Some(arrived) => arrived,
+            None => frames.next().await?,
+        };
+        let message = match arrived {
+            Arrived::Message(message) => message,
+            Arrived::Media(media) => {
+                media.deliver();
+                continue;
+            }
         };
         let mut resume = match on_message(message) {
             Inbound::Continue => continue,
@@ -127,8 +160,8 @@ async fn pump(
             Inbound::Pause(resume) => resume,
         };
         loop {
-            let next = if held.len() < PAUSED_FRAMES {
-                match futures::future::select(resume.as_mut(), std::pin::pin!(frames.recv())).await {
+            let next = if has_room(&held) {
+                match futures::future::select(resume.as_mut(), std::pin::pin!(frames.next())).await {
                     futures::future::Either::Left(((), _)) => break,
                     futures::future::Either::Right((next, _)) => next,
                 }
@@ -136,11 +169,13 @@ async fn pump(
                 resume.as_mut().await;
                 break;
             };
-            let message = next?;
-            if !is_control(&message) {
-                held.push_back(message);
-            } else if let Inbound::Close(code) = on_message(message) {
-                return Some(code);
+            match next? {
+                Arrived::Message(message) if is_control(&message) => {
+                    if let Inbound::Close(code) = on_message(message) {
+                        return Some(code);
+                    }
+                }
+                arrived => hold(&mut held, arrived),
             }
         }
     }
@@ -377,16 +412,24 @@ mod tests {
         }
     }
 
-    struct Source(mpsc::Receiver<JsonRpcMessage>);
+    struct Source(mpsc::Receiver<Arrived>);
 
     impl Frames for Source {
-        async fn recv(&mut self) -> Option<JsonRpcMessage> {
+        async fn next(&mut self) -> Option<Arrived> {
             self.0.recv().await
         }
     }
 
-    fn frame(method: &str) -> JsonRpcMessage {
-        serde_json::from_value(serde_json::json!({ "method": method })).unwrap()
+    fn frame(method: &str) -> Arrived {
+        Arrived::Message(serde_json::from_value(serde_json::json!({ "method": method })).unwrap())
+    }
+
+    struct Pictures(Arc<Mutex<Vec<String>>>);
+
+    impl mixdog_core_api::HostMediaSink for Pictures {
+        fn frame(&self, _from: mixdog_core_api::ids::ConnectionId, frame: Bytes) {
+            self.0.lock().unwrap().push(String::from_utf8(frame.to_vec()).unwrap());
+        }
     }
 
     fn method_of(message: &JsonRpcMessage) -> String {
@@ -403,7 +446,7 @@ mod tests {
     /// `data1` pauses the reader until `resume`. The paused clock only makes the failure a test
     /// failure instead of a hang: the timeout fires when nothing else can run.
     fn paused_pump(
-        frames: mpsc::Receiver<JsonRpcMessage>,
+        frames: mpsc::Receiver<Arrived>,
         resume: tokio::sync::oneshot::Receiver<()>,
         seen: Arc<Mutex<Vec<String>>>,
         handled_control: tokio::sync::oneshot::Sender<()>,
@@ -413,7 +456,12 @@ mod tests {
             pump(
                 &mut Source(frames),
                 move |message| {
-                    let name = method_of(&message);
+                    let name = match &message {
+                        JsonRpcMessage::Notification(facts) if facts.method == "host/browser/frame" => {
+                            facts.params.as_ref().unwrap()["frame"]["documentId"].as_str().unwrap().to_owned()
+                        }
+                        message => method_of(message),
+                    };
                     seen.lock().unwrap().push(name.clone());
                     match name.as_str() {
                         "data1" => {
@@ -577,6 +625,57 @@ mod tests {
         drop(frames);
         assert_eq!(pumped.await.unwrap(), None);
         assert_eq!(*seen.lock().unwrap(), ["data1", "ctl", "data2"], "held frames run in order after the pause");
+    }
+    /// The desktop's facts of a page's picture come right before the picture: held apart, a burst of them left the last picture of a
+    /// page at rest without its facts, and the view stood still.
+    #[tokio::test(start_paused = true)]
+    async fn a_picture_waits_with_the_facts_sent_before_it_while_the_reader_is_paused() {
+        let (frames, inbound) = mpsc::channel(8);
+        let (resume, resumed) = tokio::sync::oneshot::channel();
+        let (handled, handled_rx) = tokio::sync::oneshot::channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let pumped = paused_pump(inbound, resumed, seen.clone(), handled);
+        let facts = |tab: &str, name: &str, image: serde_json::Value| {
+            let params = serde_json::json!({ "tabId": tab, "frame": { "documentId": name, "image": image } });
+            Arrived::Message(serde_json::from_value(serde_json::json!({ "method": "host/browser/frame", "params": params })).unwrap())
+        };
+        let picture = |name: String| {
+            Arrived::Media(mixdog_app_server_transport::MediaFrame {
+                from: mixdog_core_api::ids::ConnectionId(1),
+                sink: Arc::new(Pictures(seen.clone())),
+                frame: Bytes::from(name),
+            })
+        };
+        let jpeg = serde_json::json!({ "mimeType": "image/jpeg" });
+        let mut sent = vec![frame("data1"), facts("other", "other facts", jpeg.clone()), picture("other picture".to_owned())];
+        for n in 0..=PAUSED_FRAMES {
+            sent.extend([facts("live", &format!("facts{n}"), jpeg.clone()), picture(format!("picture{n}"))]);
+            if n == 0 {
+                sent.extend([frame("data2"), facts("live", "title only", serde_json::Value::Null)]);
+            }
+        }
+        sent.push(frame("ctl"));
+        for arrived in sent {
+            mixdog_rt::time::timeout(std::time::Duration::from_secs(60), frames.send(arrived)).await.expect("the reader reads on").unwrap();
+        }
+        mixdog_rt::time::timeout(std::time::Duration::from_secs(60), handled_rx).await.expect("the control frame is handled").unwrap();
+        resume.send(()).unwrap();
+        drop(frames);
+        assert_eq!(pumped.await.unwrap(), None);
+        assert_eq!(*seen.lock().unwrap(), ["data1", "ctl", "other facts", "other picture", "data2", "title only", "facts64", "picture64"]);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_ends_during_a_pause_ends_the_reader() {
+        let (frames, inbound) = mpsc::channel(8);
+        let (_resume, resumed) = tokio::sync::oneshot::channel();
+        let (handled, _handled_rx) = tokio::sync::oneshot::channel();
+        let pumped = paused_pump(inbound, resumed, Arc::new(Mutex::new(Vec::new())), handled);
+        for name in ["data1", "data2"] {
+            frames.send(frame(name)).await.unwrap();
+        }
+        drop(frames);
+        let code = mixdog_rt::time::timeout(std::time::Duration::from_secs(60), pumped).await.expect("the end waited for the resume").unwrap();
+        assert_eq!(code, None);
     }
     #[tokio::test(start_paused = true)]
     async fn a_close_from_a_control_frame_ends_a_paused_reader() {

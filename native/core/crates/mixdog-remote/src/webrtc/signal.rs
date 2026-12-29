@@ -834,6 +834,8 @@ pub fn close_detail_word(detail: &str) -> String {
     let fixed = match detail {
         "answer without a fingerprint" => Some("answer-without-fingerprint"),
         "offer while promoted" => Some("offer-while-promoted"),
+        "page-hidden" => Some("page-hidden"),
+        "panel-closed" => Some("panel-closed"),
         _ if detail.starts_with("unexpected channel ") => Some("unexpected-channel"),
         _ if detail.starts_with("promote in ") => Some("promote-out-of-state"),
         _ if detail.starts_with("promote-ack not delivered") => Some("promote-ack-not-delivered"),

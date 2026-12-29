@@ -127,6 +127,7 @@ function harness({ documentId = 'p1:0', holdClose = false, refuse = null, extra 
     settled() {},
     streamId: 'stream-0000000000000000',
   });
+  let interval = null;
   let dropped = 0;
   const streams = [];
   const clock = { now: 1_000 };
@@ -157,7 +158,10 @@ function harness({ documentId = 'p1:0', holdClose = false, refuse = null, extra 
         return timers.length;
       },
       clearTimeout() {},
-      setInterval: () => 0,
+      setInterval: (callback) => {
+        interval = callback;
+        return 0;
+      },
       clearInterval() {},
     },
   });
@@ -172,6 +176,7 @@ function harness({ documentId = 'p1:0', holdClose = false, refuse = null, extra 
     streams,
     clock,
     route,
+    interval: () => interval?.(),
     signals: (type) => wire.filter((entry) => entry.signal === type),
     answerRelay: () => {
       for (const gate of relayGates.splice(0)) gate.resolve();
@@ -672,4 +677,35 @@ test('regression: only a started viewer takes an offer; unstarted, stopped or di
   h.viewer.handle(offer(4));
   await settle();
   assert.equal(h.peers.length, 1, 'disposed: no peer');
+});
+
+test('leaving a browser view says so before the channel closes, once, and why', async () => {
+  for (const [leave, detail] of [
+    [(viewer) => viewer.stop(), 'page-hidden'],
+    [(viewer) => viewer.dispose(), 'panel-closed'],
+  ]) {
+    const h = harness();
+    await connect(h);
+    leave(h.viewer);
+    assert.deepEqual(
+      h.signals('close').map(({ signal: _, ...body }) => parseRemoteWebrtcClientSignal(body)),
+      [{ v: 1, source, type: 'close', connectionId: id(1), generation: 1, reason: 'viewer-left', detail }]
+    );
+    assert.equal(h.peers[0].closed, true);
+    h.viewer.dispose();
+    assert.equal(h.signals('close').length, 1);
+  }
+  const idle = harness();
+  idle.viewer.start();
+  idle.viewer.dispose();
+  assert.equal(idle.signals('close').length, 0, 'no connection to leave');
+});
+
+test('a page at rest repeats a media-ready the desktop dropped', async () => {
+  const h = harness();
+  await connect(h);
+  assert.equal(h.signals('media-ready').length, 1);
+  h.clock.now += 2_000;
+  h.interval();
+  assert.equal(h.signals('media-ready').length, 2, 'no further frame is presented to repeat it with');
 });

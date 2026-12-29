@@ -4,6 +4,7 @@
 use mixdog_core_api::ConnectionNotifier;
 use mixdog_core_api::call::CallContext;
 use mixdog_protocol::Origin;
+use mixdog_remote::webrtc::track::Vp8Track;
 
 use super::tests::Scripted;
 use super::tests::runtime;
@@ -228,4 +229,195 @@ async fn the_relay_closing_ends_every_stream() {
     service.call(stream_call(2, true)).await.unwrap();
     service.relay_closed();
     assert_eq!(view_requests(&desktop).last().map(|(on, _)| *on), Some(false));
+}
+
+/// Peers whose tracks really encode the pictures the live view hands over; the network's part is told by the test.
+struct EncodingPeers {
+    ids: AtomicU64,
+    acks: tokio::sync::mpsc::UnboundedSender<Value>,
+    track: Mutex<Option<Arc<Vp8Track>>>,
+    events: Mutex<Option<Box<dyn Fn(SenderEvent) + Send + Sync>>>,
+}
+
+const PEER: &str = "connection-id-0001";
+
+impl EncodingPeers {
+    fn tell(&self, event: SenderEvent) {
+        lock(&self.events).as_ref().expect("an opened peer")(event);
+    }
+}
+
+impl Peers for EncodingPeers {
+    fn new_connection_id(&self) -> String {
+        format!("connection-id-{:04}", self.ids.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    fn open(
+        &self,
+        _connection_id: &str,
+        _ice: &[IceServer],
+        _receive_codecs: &[String],
+        source: Arc<SharedSource>,
+        events: Box<dyn Fn(SenderEvent) + Send + Sync>,
+    ) -> Result<(), String> {
+        let track = Vp8Track::start(mixdog_rt::testing::tokens().media_thread, source).map_err(|error| error.to_string())?;
+        *lock(&self.track) = Some(track);
+        *lock(&self.events) = Some(events);
+        Ok(())
+    }
+
+    fn answer(&self, _: &str, _: &str) {}
+    fn candidate(&self, _: &str, _: &Option<mixdog_remote::webrtc::config::Candidate>) {}
+    fn channel_send(&self, _: &str, text: &str) {
+        let _ = self.acks.send(serde_json::from_str(text).unwrap());
+    }
+    fn close(&self, _: &str) {
+        lock(&self.track).take();
+    }
+}
+
+struct PushedPhones(Mutex<Vec<Value>>);
+
+impl ConnectionNotifier for PushedPhones {
+    fn notify(&self, _to: ConnectionId, method: Method, params: Value) -> Result<(), CoreError> {
+        if method.as_str() == "browser/webrtcSignal" {
+            lock(&self.0).push(params["signal"].clone());
+        }
+        Ok(())
+    }
+}
+
+/// A gray 65x49 JPEG, an odd size as Chromium's screenshots have.
+const ODD_JPEG: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABsSFBcUERsXFhceHBsgKEIrKCUlKFE6PTBCYFVlZF9VXVtqeJmBanGQc1tdhbWGkJ6jq62rZ4C8ybqmx5moq6T/wAALCAAxAEEBAREA/8QAFwABAQEBAAAAAAAAAAAAAAAAAAUEBv/EACUQAQAAAgoCAwAAAAAAAAAAAAABBAIDBRESExVTotEhUUOCwf/aAAgBAQAAPwDeAAAMFqzNdL5WVTw4r7/EI+k/Upvd4w6NSm93jDpfABLtz4Pt+JQ6kAGC1ZaumMrKoYsN9/mEPSfps3tcodmmze1yh2vgAAAAAAAAAP/Z";
+
+/// The page at rest `document` of `css` size, pictured once: its facts, then the picture.
+fn pictured(service: &LiveViewService, document: &str, css: (u32, u32)) {
+    let frame = json!({
+        "sessionId": "sess_1", "seq": 1, "documentId": document, "width": 65, "height": 49,
+        "viewportWidth": css.0, "viewportHeight": css.1, "image": { "mimeType": "image/jpeg" },
+    });
+    let _ = service.notify(Method("host/browser/frame"), json!({ "tabId": "sess_1", "frame": frame }), ConnectionId(0));
+    let jpeg = base64::engine::general_purpose::STANDARD.decode(ODD_JPEG).unwrap();
+    service.inner.picture("sess_1", 65, 49, Bytes::from(jpeg));
+}
+
+fn locked(service: &LiveViewService, document: &str, generation: u64, css: (u32, u32), pixels: (u32, u32)) {
+    let geometry = json!({
+        "generation": generation, "cssWidth": css.0, "cssHeight": css.1, "deviceScaleFactor": 1,
+        "pixelWidth": pixels.0, "pixelHeight": pixels.1,
+    });
+    let _ = service.notify(Method("host/browser/page"), json!({ "tabId": "sess_1", "documentId": document, "geometry": geometry }), ConnectionId(0));
+}
+
+/// The view of a page at rest, whose only picture came before the viewer and at an odd size, is encoded at the locked size and
+/// promoted; a tab change goes on in the same connection, its picture coming before its geometry; a page that has painted nothing yet
+/// shows no phone the former one's picture and takes no tap; and the phone's leaving is logged as the phone's, not as a failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_at_rest_becomes_the_video_and_stays_it_through_a_tab_change() {
+    let dir = tempfile::tempdir().unwrap();
+    mixdog_rt::testing::tokens();
+    let (acks, mut acked) = tokio::sync::mpsc::unbounded_channel();
+    let peers = Arc::new(EncodingPeers { ids: AtomicU64::new(0), acks, track: Mutex::default(), events: Mutex::default() });
+    let phones = Arc::new(PushedPhones(Mutex::default()));
+    let service = LiveViewService::with_peers(
+        Arc::new(Desktop(Mutex::default())),
+        phones.clone(),
+        HostMedia::new(1 << 20),
+        runtime(dir.path()),
+        peers.clone(),
+        Arc::new(PairedScreenAccess::new(Arc::new(|_| None), Arc::new(|_| false), Arc::new(|_| true))),
+    );
+    let source = json!({ "kind": "browser", "sessionId": "sess_1" });
+    let say = async |mut signal: Value| {
+        signal["v"] = json!(1);
+        signal["source"] = source.clone();
+        service.call(signal_call(1, signal)).await.unwrap();
+    };
+    let of_peer = |mut signal: Value| {
+        signal["connectionId"] = json!(PEER);
+        signal["generation"] = json!(1);
+        signal
+    };
+    service.call(stream_call(1, true)).await.unwrap();
+    locked(&service, "p1:1", 1, (65, 49), (64, 48));
+    pictured(&service, "p1:1", (65, 49));
+    let unnamed = base64::engine::general_purpose::STANDARD.decode(ODD_JPEG).unwrap();
+    service.inner.picture("sess_1", 65, 49, Bytes::from(unnamed));
+
+    say(json!({ "type": "ready", "receiveCodecs": ["video/VP8"] })).await;
+    let mut video = lock(&peers.track).as_ref().expect("the viewer opened its peer").subscribe();
+    let mut size = async || {
+        let sample = mixdog_rt::time::timeout(Duration::from_secs(10), video.next()).await.expect("the picture is encoded").expect("the track runs");
+        (sample.width, sample.height)
+    };
+    assert_eq!(size().await, (64, 48), "the locked size");
+    assert_eq!(size().await, (64, 48), "sent again for a phone that lost it, though the page paints nothing");
+
+    let fingerprint = vec!["AB"; 32].join(":");
+    let sdp = format!("v=0\r\na=fingerprint:sha-256 {fingerprint}\r\n");
+    peers.tell(SenderEvent::Offer { connection_id: PEER.into(), sdp: sdp.clone() });
+    say(json!({ "type": "geometry-ack", "geometryGeneration": 1 })).await;
+    say(of_peer(json!({ "type": "answer", "sdp": sdp, "fingerprints": [{ "algorithm": "sha-256", "value": fingerprint }] }))).await;
+    let certificate = Some(json!({ "fingerprintAlgorithm": "sha-256", "fingerprint": fingerprint }));
+    peers.tell(SenderEvent::Connected { connection_id: PEER.into(), certificate });
+    say(of_peer(json!({ "type": "media-ready", "documentId": "p1:1", "geometryGeneration": 1, "pixelWidth": 64, "pixelHeight": 48 }))).await;
+    let promoted = lock(&phones.0).iter().find(|signal| signal["type"] == "promote").cloned().expect("the video becomes the view");
+    say(of_peer(json!({ "type": "promote-ack", "inputEpoch": promoted["inputEpoch"] }))).await;
+
+    pictured(&service, "p2:1", (101, 75));
+    locked(&service, "p2:1", 2, (101, 75), (100, 74));
+    let shown = mixdog_rt::time::timeout(Duration::from_secs(10), async { while size().await != (100, 74) {} }).await;
+    assert!(shown.is_ok(), "the other tab is shown at its locked size without another capture");
+    assert!(!lock(&phones.0).iter().any(|signal| matches!(signal["type"].as_str(), Some("close" | "demote"))), "the view stays");
+
+    let mut seq = 0;
+    let mut mouse = async |phase: &str, document: &str| {
+        seq += 1;
+        let control = json!({
+            "type": "pointer", "phase": phase, "x": 5, "y": 5, "button": "left", "buttons": u8::from(phase == "mousePressed"), "modifiers": 0, "clickCount": 1,
+            "documentId": document,
+        });
+        let text = json!({
+            "v": 1, "kind": "input", "epoch": promoted["inputEpoch"], "seq": seq, "geometryGeneration": 3, "sentAt": 1, "control": control,
+        });
+        peers.tell(SenderEvent::Channel { connection_id: PEER.into(), text: text.to_string(), received_at: 1.0 });
+        let ack = mixdog_rt::time::timeout(Duration::from_secs(10), acked.recv()).await.expect("the tap is answered").unwrap();
+        ack["outcome"].as_str().unwrap().to_owned()
+    };
+    const UNPAINTED: Duration = Duration::from_millis(500);
+    // Another tab of the same layout at another zoom, then a navigation under the same geometry.
+    locked(&service, "p3:1", 3, (101, 75), (202, 150));
+    say(json!({ "type": "geometry-ack", "geometryGeneration": 3 })).await;
+    let stale = mixdog_rt::time::timeout(UNPAINTED, async { while size().await != (202, 150) {} }).await;
+    assert!(stale.is_err(), "the former tab's picture was shown as this one's");
+    assert_eq!(mouse("mousePressed", "p3:1").await, "rejected");
+    assert_eq!(mouse("mouseReleased", "p3:1").await, "rejected", "its press was refused");
+    pictured(&service, "p3:1", (101, 75));
+    let shown = mixdog_rt::time::timeout(Duration::from_secs(10), async { while size().await != (202, 150) {} }).await;
+    assert!(shown.is_ok(), "shown once it is painted");
+    assert_eq!(mouse("mousePressed", "p3:1").await, "applied");
+    locked(&service, "p3:2", 3, (101, 75), (202, 150));
+    assert_eq!(mouse("mouseReleased", "p3:1").await, "applied", "the button that is down is let go");
+    assert_eq!(mouse("mousePressed", "p3:2").await, "rejected", "what the phone sees is the page before");
+
+    service.call(stream_call(2, true)).await.unwrap();
+    let ready = json!({ "v": 1, "source": source, "type": "ready", "receiveCodecs": ["video/VP8"] });
+    service.call(signal_call(2, ready)).await.unwrap();
+    let mut late = lock(&peers.track).as_ref().expect("the late viewer opened its peer").subscribe();
+    assert!(mixdog_rt::time::timeout(UNPAINTED, late.next()).await.is_err(), "a late viewer starts on no former page");
+    pictured(&service, "p3:2", (101, 75));
+    let first = mixdog_rt::time::timeout(Duration::from_secs(10), late.next()).await.expect("the new page reaches it").expect("the track runs");
+    assert_eq!((first.width, first.height), (202, 150));
+    assert_eq!(mouse("mouseReleased", "p3:2").await, "rejected", "its press was refused, the page painted since or not");
+    assert_eq!(mouse("mousePressed", "p3:2").await, "applied");
+    assert_eq!(mouse("mouseReleased", "p3:2").await, "applied");
+
+    let (lines, guard) = mixdog_rt::node_log::capture();
+    peers.tell(SenderEvent::PhoneClosed { connection_id: PEER.into() });
+    service.call(stream_call(1, false)).await.unwrap();
+    drop(guard);
+    let lines: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+    assert!(lines.iter().any(|line| line.starts_with("[mixdog-remote-webrtc] phone-closed ") && line.contains("\"state\":\"webrtc\"")), "{lines:?}");
+    assert!(lines.iter().any(|line| line == "[mixdog-remote-webrtc] stream-ended {\"source\":\"browser\",\"cause\":\"stopped\"}"), "{lines:?}");
+    assert!(!lines.iter().any(|line| line.contains("] failed ") || line.contains("peer-failed")), "{lines:?}");
 }

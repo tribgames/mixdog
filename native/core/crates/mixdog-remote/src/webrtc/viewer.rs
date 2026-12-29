@@ -145,6 +145,8 @@ struct Inner {
     pumping: bool,
     /// Mouse buttons channel input pressed and has not released, as the release each needs.
     pressed: Vec<(String, Value)>,
+    /// Mouse buttons whose press was refused: the page never saw them go down.
+    refused: Vec<String>,
     demote_reason: CloseReason,
 }
 
@@ -215,14 +217,18 @@ impl<E: ViewerEffects> Machine<'_, E> {
         Ok(())
     }
 
-    /// Back to JPEG. Before promotion nothing moved; after, input crosses a new epoch and unsent
-    /// or late channel input is never applied.
     fn fail(&mut self, reason: CloseReason) -> Step {
-        let Some(failed) = self.i.connection.as_ref().map(|c| c.id.clone()) else { return Ok(()) };
-        self.e.close(&failed);
-        if self.i.state.holds_peer() {
+        if self.i.connection.is_some() && self.i.state.holds_peer() {
             self.e.report("failed", json!({ "reason": reason.wire_name(), "state": self.i.state.name(), "generation": self.i.generation }));
         }
+        self.give_up(reason)
+    }
+
+    /// Back to JPEG. Before promotion nothing moved; after, input crosses a new epoch and unsent
+    /// or late channel input is never applied.
+    fn give_up(&mut self, reason: CloseReason) -> Step {
+        let Some(ended) = self.i.connection.as_ref().map(|c| c.id.clone()) else { return Ok(()) };
+        self.e.close(&ended);
         match self.i.state {
             TransportState::Negotiating | TransportState::Connected => {
                 self.clear_timer();
@@ -270,6 +276,7 @@ impl<E: ViewerEffects> Machine<'_, E> {
         self.i.epoch += 1;
         self.i.last_seq = 0;
         self.i.held.clear();
+        self.i.refused.clear();
         // Collected in the dispatch lane, once every dispatch already running has settled: a
         // press that lands meanwhile is released too.
         self.i.lane.push_back(Job::Release);
@@ -368,6 +375,7 @@ impl<E: ViewerEffects> Viewer<E> {
                 lane: VecDeque::new(),
                 pumping: false,
                 pressed: Vec::new(),
+                refused: Vec::new(),
                 demote_reason: CloseReason::ProtocolError,
             }),
         })
@@ -615,6 +623,18 @@ impl<E: ViewerEffects> Viewer<E> {
         self.with(|m| if m.i.connection.as_ref().map(|c| c.id.as_str()) == Some(connection_id) { m.fail(reason) } else { Ok(()) })
     }
 
+    /// The phone closed the connection's channel. Its view goes back to JPEG as after a failure, in case the phone is still there; it
+    /// is logged as the phone's doing, since a phone that leaves the view closes it this way.
+    pub fn phone_closed(&self, connection_id: &str) -> Step {
+        self.with(|m| {
+            if m.i.connection.as_ref().map(|c| c.id.as_str()) != Some(connection_id) {
+                return Ok(());
+            }
+            m.e.report("phone-closed", json!({ "reason": "channel-closed", "state": m.i.state.name(), "generation": m.i.generation }));
+            m.give_up(CloseReason::ChannelFailed)
+        })
+    }
+
     /// A data-channel message of this connection.
     pub fn channel(&self, connection_id: &str, text: &str, received_at: f64) -> Step {
         self.with(|m| {
@@ -749,9 +769,26 @@ impl<E: ViewerEffects> Viewer<E> {
                 m.ack(&entry, false, 0.0, 0.0);
                 return;
             }
-            let geometry = m.e.page().geometry;
-            let coordinate = matches!(entry.control["type"].as_str(), Some("pointer" | "wheel" | "screen-pointer" | "screen-wheel"));
-            if coordinate && !geometry.is_some_and(|g| entry.geometry_generation == g.generation && m.i.acked_geometry == g.generation) {
+            let page = m.e.page();
+            let kind = entry.control["type"].as_str();
+            let button = entry.control["button"].as_str().filter(|_| kind == Some("pointer")).unwrap_or_default();
+            let released = kind == Some("pointer") && entry.control["phase"] == "mouseReleased";
+            let pressing = kind == Some("pointer") && entry.control["phase"] == "mousePressed";
+            // A release follows its press: refused with a refused one, and let through where the page holds the button down. One pressed
+            // on the relay before the promotion is in neither list and passes.
+            let down = released && m.i.pressed.iter().any(|(held, _)| held == button);
+            let refused = m.i.refused.iter().any(|held| held == button);
+            if released || pressing {
+                m.i.refused.retain(|held| held != button);
+            }
+            // Until the page has a picture of its own the phone still sees the former one: nothing aimed at that reaches this page.
+            let unseen = matches!(kind, Some("pointer" | "wheel")) && !released && page.frames_since_current < 1;
+            let coordinate = matches!(kind, Some("pointer" | "wheel" | "screen-pointer" | "screen-wheel"));
+            let stale = coordinate && !page.geometry.is_some_and(|g| entry.geometry_generation == g.generation && m.i.acked_geometry == g.generation);
+            if !down && ((released && refused) || unseen || stale) {
+                if pressing {
+                    m.i.refused.push(button.to_owned());
+                }
                 m.ack(&entry, false, 0.0, 0.0);
                 return;
             }

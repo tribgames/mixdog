@@ -642,7 +642,7 @@ fn host() -> (LiveHost, Arc<FakeEnv>) {
 }
 
 fn picture(text: &str) -> Picture {
-    Picture { document_id: Some("p1:2".to_owned()), generation: 1, data: Bytes::from(text.to_owned()) }
+    Picture { document_id: Some("p1:2".to_owned()), generation: 1, width: 800, height: 600, data: Bytes::from(text.to_owned()) }
 }
 
 const KEY: &str = "browser:session-1";

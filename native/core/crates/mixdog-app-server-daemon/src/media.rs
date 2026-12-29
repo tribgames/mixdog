@@ -21,8 +21,8 @@ impl BrowserViewFeed {
 }
 
 impl StreamTarget for BrowserViewFeed {
-    fn jpeg(&self, _header: MediaFrameHeader, jpeg: Bytes) {
+    fn jpeg(&self, header: MediaFrameHeader, jpeg: Bytes) {
         // A picture that cannot describe itself is dropped like any junk frame.
-        let _ = self.0.lock().unwrap_or_else(PoisonError::into_inner).push_jpeg(jpeg);
+        let _ = self.0.lock().unwrap_or_else(PoisonError::into_inner).push_jpeg(u32::from(header.width), u32::from(header.height), jpeg);
     }
 }

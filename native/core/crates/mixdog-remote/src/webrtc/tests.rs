@@ -351,6 +351,7 @@ async fn live_view_streams_vp8_that_decodes_answers_picture_loss_and_carries_inp
                         assert!(received_at_ms > 0);
                         desktop_input.push(text);
                     }
+                    LiveViewEvent::PhoneClosed => panic!("the phone closed nothing"),
                     LiveViewEvent::Failed(fault) => panic!("live view failed: {fault}"),
                 },
                 Some(event) = phone.events.recv() => match event {
@@ -472,6 +473,48 @@ async fn collect_frames(remote: Arc<dyn TrackRemote>, tx: mpsc::UnboundedSender<
         while let Ok(Some(_)) = decoder.next_frame() {}
         frame.clear();
     }
+}
+
+/// A phone that leaves the view closes its channel: that is told as the phone's doing, once, and not as a failure of the connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_that_closes_the_channel_is_told_apart_from_a_failure() {
+    let tokens = mixdog_rt::testing::tokens();
+    let (_sink, source) = frame_feed(FrameSourceKind::Screen { display: 0 });
+    let shared = SharedSource::start(Box::new(source));
+    let (live, mut events) = LiveViewConnection::spawn(loopback(), vec!["video/vp8".to_owned()], Arc::clone(&shared), tokens.media_thread).unwrap();
+    let mut phone = Phone::new(true).await;
+    let mut channel: Option<Arc<dyn DataChannel>> = None;
+    let mut open = false;
+    mixdog_rt::time::timeout(BOUND, async {
+        loop {
+            tokio::select! {
+                Some(event) = events.recv() => match event {
+                    LiveViewEvent::Offer { sdp } => live.answer(phone.answer(sdp).await),
+                    LiveViewEvent::Candidate { candidate: Some(candidate) } => {
+                        let _ = phone.pc.add_ice_candidate(candidate.into_init()).await;
+                    }
+                    LiveViewEvent::ChannelOpen => open = true,
+                    LiveViewEvent::PhoneClosed => {
+                        assert!(open && channel.is_none(), "only after the phone closed it");
+                        break;
+                    }
+                    LiveViewEvent::Failed(fault) => panic!("live view failed: {fault}"),
+                    _ => {}
+                },
+                Some(event) = phone.events.recv() => match event {
+                    PhoneEvent::Candidate(init) => live.candidate(Some(to_candidate(init))),
+                    PhoneEvent::Channel(arrived) => channel = Some(arrived),
+                    PhoneEvent::Track(_) => {}
+                },
+            }
+            if open && let Some(channel) = channel.take() {
+                channel.close().await.unwrap();
+            }
+        }
+    })
+    .await
+    .expect("the phone's close reaches the desktop");
+    shared.stop();
 }
 
 /// Paused clock: the runtime advances it only when idle, so the setup deadline passes without a

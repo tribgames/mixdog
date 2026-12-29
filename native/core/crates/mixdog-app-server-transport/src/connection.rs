@@ -7,7 +7,6 @@ use bytes::Bytes;
 use mixdog_app_protocol::JsonRpcMessage;
 use mixdog_core_api::HostMediaSink;
 use mixdog_core_api::ids::ConnectionId;
-use mixdog_core_api::sink::ConnectionSink;
 use mixdog_protocol::Origin;
 use tokio::sync::mpsc;
 
@@ -69,14 +68,26 @@ impl ConnectionOrigin {
 }
 
 /// One inbound frame in its place of arrival.
-pub(crate) enum Arrived {
+pub enum Arrived {
     Message(JsonRpcMessage),
-    /// A validated media frame (X17) and where it goes.
-    Media(Arc<dyn HostMediaSink>, Bytes),
+    Media(MediaFrame),
 }
 
-/// Decoded inbound requests and notifications of one connection, in arrival order. A media frame is handed to its sink in that order
-/// too: what the host said of a picture is handled before the picture.
+/// A validated media frame (X17) and where it goes. A reader that holds back the messages before it holds it back with them: what the
+/// host said of a picture is handled before the picture.
+pub struct MediaFrame {
+    pub from: ConnectionId,
+    pub sink: Arc<dyn HostMediaSink>,
+    pub frame: Bytes,
+}
+
+impl MediaFrame {
+    pub fn deliver(self) {
+        self.sink.frame(self.from, self.frame);
+    }
+}
+
+/// Decoded inbound requests, notifications and media frames of one connection, in arrival order.
 ///
 /// The reader stops reading the socket while this queue is full, so a connection whose
 /// processing falls behind slows only its own peer. [`Self::recv`] answers `None` once the
@@ -91,11 +102,16 @@ impl InboundFrames {
         Self { rx, writer }
     }
 
+    pub async fn next(&mut self) -> Option<Arrived> {
+        self.rx.recv().await
+    }
+
+    /// The next message, for a reader that handles each before it asks for another: the media frames before it are delivered.
     pub async fn recv(&mut self) -> Option<JsonRpcMessage> {
         loop {
-            match self.rx.recv().await? {
+            match self.next().await? {
                 Arrived::Message(message) => return Some(message),
-                Arrived::Media(sink, frame) => sink.frame(self.writer.id(), frame),
+                Arrived::Media(media) => media.deliver(),
             }
         }
     }

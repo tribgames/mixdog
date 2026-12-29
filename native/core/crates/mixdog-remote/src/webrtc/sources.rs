@@ -40,9 +40,9 @@ impl FrameSink {
         Ok(())
     }
 
-    /// A browser paint frame (JPEG; the decoder reads the size from the picture).
-    pub fn push_jpeg(&mut self, data: Bytes) -> Result<(), MediaError> {
-        self.push(PixelFormat::Jpeg, 0, 0, 0, data)
+    /// A browser paint frame, to be shown at `width` x `height`: a JPEG captured at another size is scaled onto it.
+    pub fn push_jpeg(&mut self, width: u32, height: u32, data: Bytes) -> Result<(), MediaError> {
+        self.push(PixelFormat::Jpeg, width, height, 0, data)
     }
 }
 
@@ -62,6 +62,11 @@ pub fn frame_feed(kind: FrameSourceKind) -> (FrameSink, FeedSource) {
 impl MediaFrameSource for FeedSource {
     fn kind(&self) -> FrameSourceKind {
         self.kind.clone()
+    }
+
+    /// Chromium pictures a page when it paints: one at rest sends nothing, and a phone that lost its last picture would wait for ever.
+    fn only_changes(&self) -> bool {
+        matches!(self.kind, FrameSourceKind::BrowserView { .. })
     }
 
     /// Cancel-safe: a frame is taken only when the future completes.

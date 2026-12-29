@@ -5,6 +5,9 @@ use mixdog_core_api::domain::media::MediaError;
 use mixdog_core_api::domain::media::PixelFormat;
 use mixdog_core_api::domain::media::VideoFrame;
 
+use super::screen::LockedSize;
+use super::screen::scaled_bgrx;
+
 /// The live view's pixel bound.
 pub const MAX_DIMENSION: u32 = 8_192;
 
@@ -61,7 +64,7 @@ impl I420Buf {
                 self.u.copy_from_slice(&frame.data[y_len..y_len + c_len]);
                 self.v.copy_from_slice(&frame.data[y_len + c_len..y_len + 2 * c_len]);
             }
-            PixelFormat::Jpeg => self.decode_jpeg_into(&frame.data)?,
+            PixelFormat::Jpeg => self.decode_jpeg_into(&frame.data, width, height)?,
         }
         Ok(())
     }
@@ -83,13 +86,15 @@ impl I420Buf {
         self.v.resize(chroma, 0);
     }
 
-    fn decode_jpeg_into(&mut self, data: &[u8]) -> Result<(), MediaError> {
+    /// The decoded picture at `width` x `height`, scaled onto it when it was captured at another size.
+    fn decode_jpeg_into(&mut self, data: &[u8], width: usize, height: usize) -> Result<(), MediaError> {
         let mut decoder = jpeg_decoder::Decoder::new(data);
         let pixels = decoder.decode().map_err(|e| invalid(format!("jpeg: {e}")))?;
         let info = decoder.info().ok_or_else(|| invalid("jpeg: no header"))?;
-        let (width, height) = (usize::from(info.width), usize::from(info.height));
-        if width == 0 || height == 0 {
-            return Err(invalid("jpeg: empty picture"));
+        if (usize::from(info.width), usize::from(info.height)) != (width, height) {
+            let scaled = scaled_bgrx(&pixels, info, LockedSize { width: width as u32, height: height as u32 })?;
+            self.convert_packed_into(&scaled, width * BGR_X.bytes_per_pixel, width, height, &BGR_X);
+            return Ok(());
         }
         let layout = match info.pixel_format {
             jpeg_decoder::PixelFormat::RGB24 => &RGB,
@@ -155,6 +160,6 @@ mod tests {
         assert!(buf.fill(&frame(PixelFormat::Bgra, 4, 4, 16, vec![0; 10])).is_err());
         assert!(buf.fill(&frame(PixelFormat::Bgra, 4, 4, 8, vec![0; 64])).is_err());
         assert!(buf.fill(&frame(PixelFormat::Bgra, 0, 4, 0, vec![])).is_err());
-        assert!(buf.fill(&frame(PixelFormat::Jpeg, 0, 0, 0, vec![1, 2, 3])).is_err());
+        assert!(buf.fill(&frame(PixelFormat::Jpeg, 4, 4, 0, vec![1, 2, 3])).is_err());
     }
 }
