@@ -2026,7 +2026,8 @@ async fn code_of_a_task_over_midnight_has_all_the_task_took_unless_it_wrote_on_b
     // What the other wrote before midnight was looked at.
     let standing = Standing { turn: both.clone(), path: "a.rs".to_owned(), written: 1, kept: 1, of: 1, measure: MEASURE };
     put(&rig, &format!("share:looked:{day:07}"), &share::Looked { standing: vec![standing], tasks: Tasks::from([(both.clone(), Spent::default())]) });
-    rig.pass(37 * HOUR).await;
+    // The day is closed. Its code is looked at 24 hours after it was written, at 37 hours, and what its tasks took goes with that.
+    rig.pass(36 * HOUR + 10 * MINUTE).await;
     let spent = rig.stored(&format!("share:spent:{day:07}"));
     let spent: Tasks = serde_json::from_str(spent[0].split_once('=').unwrap().1).unwrap();
     let took = |turn: &str| (spent[turn].tokens, spent[turn].ms, spent[turn].usd);
