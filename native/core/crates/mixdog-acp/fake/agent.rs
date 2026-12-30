@@ -45,6 +45,7 @@ enum Asked {
     MidCompactCall { tool: String },
     RecompactRound1 { used: u64, size: u64 },
     RecompactCall,
+    CancelErrorRound1 { used: u64, size: u64 },
     CancelErrorCall,
     SelfCompactRound2 { low_used: u64, size: u64, fast: bool },
     SelfCompactFastRound3,
@@ -1035,11 +1036,8 @@ impl Agent {
                 let used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(260_687);
                 let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
                 self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
-                let _ = self.call_tool("e0", "read", json!({}));
-                self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
-                self.update(mcp_call("tool_call", "e1", "read", "in_progress", &json!({})));
-                // As in `midcompact`: the client's answer tells that it has read the usage before the MCP call is made.
-                self.request("fs/read_text_file", json!({ "path": "" }), Asked::CancelErrorCall, true);
+                // As in `midcompact`: the client's answer tells that it has read the usage before each MCP call is made.
+                self.request("fs/read_text_file", json!({ "path": "" }), Asked::CancelErrorRound1 { used, size }, true);
                 self.session().asked = Some(id);
             }
             // With the call an earlier turn left running (`keep`) still open, reports high usage_update and calls a
@@ -2064,6 +2062,14 @@ impl Agent {
                 }
                 log("openown-after-ok");
                 self.say("openown-no-compact");
+            }
+            Asked::CancelErrorRound1 { used, size } => {
+                let _ = self.call_tool("e0", "read", json!({}));
+                self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
+                self.update(mcp_call("tool_call", "e1", "read", "in_progress", &json!({})));
+                self.request("fs/read_text_file", json!({ "path": "" }), Asked::CancelErrorCall, true);
+                self.session().asked = Some(prompt);
+                return;
             }
             Asked::CancelErrorCall => {
                 let resp = mcp_try(
