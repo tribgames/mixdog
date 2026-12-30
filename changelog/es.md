@@ -18,6 +18,7 @@ Esta actualización abre al instante archivos grandes y vídeos en el teléfono,
 - Los archivos en el teléfono ahora se abren sin importar su tamaño. Los vídeos se reproducen mientras se descargan y permiten saltar a cualquier punto.
 - Se ajustó la vista del navegador del PC en el teléfono para verse más nítida y moverse con mayor fluidez.
 - Todas las páginas de Estadísticas ahora muestran los últimos 7 días, los últimos 30 días o los días que elijas, y Rendimiento lista los modelos por nivel de razonamiento.
+- En Estadísticas, el nivel recomendado en Punto óptimo ahora se basa siempre en los últimos 30 días sin importar el periodo y solo aparece si ahorra cuota claramente.
 - El Valor de los planes de Claude en Estadísticas ahora excluye a Fable y muestra la cifra propia de Fable al lado.
 - Los comandos que siguen ejecutándose, como los servidores, ya no dejan una conversación marcada como en curso. Solo lo hace un comando al que el agente está esperando.
 - En Windows, la aplicación ahora se ralentiza menos cuando las compilaciones o pruebas ocupan todo el procesador.
@@ -26,6 +27,8 @@ Esta actualización abre al instante archivos grandes y vídeos en el teléfono,
 - Las imágenes adjuntas ahora se envían al mayor tamaño que el modelo puede leer.
 - La limpieza de Worktrees ahora elimina los que ya tienen sus cambios en la rama principal y conserva cualquiera con archivos que no existen en otro lugar.
 - Se ajustó el icono de la aplicación para quitar el borde plateado y que se vea más nítido en tamaños pequeños.
+- Se unificaron los botones: al pie de ventana en el teléfono se reparten el ancho por igual, los de añadir bajo un título usan un icono de más y Eliminar/Quitar usan texto rojo y confirmación en rojo sólido.
+- Los mensajes enviados desde otra sesión o un bot ahora muestran remitente y hora sobre una burbuja con contorno; pulsa el nombre para abrir esa sesión.
 
 ### Correcciones de errores
 
@@ -38,6 +41,8 @@ Esta actualización abre al instante archivos grandes y vídeos en el teléfono,
 - Se corrigió que la vista del navegador del PC en el teléfono cambiara de vídeo a imágenes fijas o mostrara la página anterior.
 - Se corrigió que faltaran algunos planes en Estadísticas y que algunos trabajos se contaran dos veces.
 - Se corrigió que, al elegir el modelo de un agente, el campo del modelo y los menús que abre se estiraran por toda la ventana.
+- Se corrigió que no se pudiera ver ni elegir el modelo en Bifurcar sesión.
+- Se corrigió que una imagen rechazada por Dreamina quedara en curso y frenara las siguientes; ahora falla con el motivo de Dreamina y las nuevas solicitudes esperan unos minutos.
 
 ## v1.5.10 - 2026-12-28
 

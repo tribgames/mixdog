@@ -17,6 +17,7 @@ Dieses Update öffnet große Dateien und Videos sofort auf dem Smartphone, zeigt
 - Dateien auf dem Smartphone öffnen sich jetzt unabhängig von ihrer Größe. Videos laufen bereits beim Herunterladen, und Sie können an jede Stelle springen.
 - Die Ansicht des PC-Browsers auf dem Smartphone wirkt jetzt schärfer und bewegt sich flüssiger.
 - Alle Seiten unter Statistiken zeigen jetzt die letzten 7 Tage, die letzten 30 Tage oder einen frei gewählten Zeitraum an, und Leistung listet Modelle nach Reasoning-Aufwand auf.
+- Unter Statistiken richtet sich der empfohlene Aufwand im Sweet Spot unabhängig vom Zeitraum immer nach den letzten 30 Tagen und erscheint nur bei klarer Einsparung.
 - Unter Statistiken schließt der Wert von Claude-Plänen jetzt Fable aus und zeigt den eigenen Wert von Fable daneben an.
 - Durchlaufende Befehle wie Server lassen eine Unterhaltung nicht mehr als aktiv arbeitend erscheinen. Nur ein Befehl, auf den der Agent wartet, tut das.
 - Unter Windows wird die App jetzt weniger langsam, wenn Builds oder Tests den gesamten Prozessor auslasten.
@@ -25,6 +26,8 @@ Dieses Update öffnet große Dateien und Videos sofort auf dem Smartphone, zeigt
 - Angehängte Bilder werden jetzt in der größten Auflösung gesendet, die das Modell lesen kann.
 - Die Bereinigung von Worktrees entfernt jetzt Worktrees, deren Änderungen bereits im Hauptbranch sind, und behält alle mit Dateien, die sonst nirgends vorkommen.
 - Das App-Symbol kommt jetzt ohne silbernen Rand aus und wirkt in kleinen Größen klarer.
+- Schaltflächen wurden vereinheitlicht: Unten im Smartphone-Fenster teilen sie die Breite gleichmäßig, Hinzufügen-Schaltflächen unter Titeln zeigen ein Plus, und Löschen/Entfernen nutzt roten Text gefolgt von einer vollflächig roten Bestätigung.
+- Nachrichten aus einer anderen Sitzung oder von einem Bot zeigen jetzt Absender und Uhrzeit über einer umrandeten Blase; ein Klick auf den Namen öffnet diese Sitzung.
 
 ### Fehlerbehebungen
 
@@ -37,6 +40,8 @@ Dieses Update öffnet große Dateien und Videos sofort auf dem Smartphone, zeigt
 - Die Ansicht des PC-Browsers auf dem Smartphone wechselte von Video zu Standbildern oder zeigte die vorherige Seite an.
 - Einige Pläne fehlten in den Statistiken und manche Arbeiten wurden doppelt gezählt.
 - Beim Auswählen eines Agenten-Modells dehnten sich das Modellfeld und die geöffneten Menüs über das gesamte Fenster aus.
+- In „Sitzung abzweigen“ ließ sich das Modell weder sehen noch auswählen.
+- Von Dreamina abgelehnte Bilder blieben ohne Hinweis laufend und blockierten weitere; sie enden jetzt mit dem Grund von Dreamina als fehlgeschlagen, und neue Anfragen warten einige Minuten.
 
 ## v1.5.10 - 2026-12-28
 

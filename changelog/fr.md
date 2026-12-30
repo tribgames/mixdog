@@ -18,6 +18,7 @@ Cette mise à jour ouvre aussitôt les fichiers volumineux et les vidéos sur vo
 - Les fichiers sur votre téléphone s’ouvrent désormais quelle que soit leur taille. Les vidéos se lancent pendant le téléchargement et permettent de sauter à n’importe quel moment.
 - La vue du navigateur du PC sur votre téléphone est désormais plus nette et plus fluide.
 - Chaque page de Statistiques affiche désormais les 7 derniers jours, les 30 derniers jours ou les jours de votre choix, et Performances liste les modèles par niveau de raisonnement.
+- Dans Statistiques, le niveau recommandé de Meilleur compromis se base désormais toujours sur les 30 derniers jours quelle que soit la période, et ne s’affiche qu’en cas d’économie nette.
 - La Valeur des forfaits Claude dans Statistiques exclut désormais Fable et affiche le chiffre propre à Fable juste à côté.
 - Les commandes qui continuent de tourner, comme les serveurs, ne laissent plus une conversation affichée comme en cours. Seule une commande attendue par l’agent le fait.
 - Sous Windows, l’application ralentit désormais moins lorsque les builds ou les tests occupent tout le processeur.
@@ -26,6 +27,8 @@ Cette mise à jour ouvre aussitôt les fichiers volumineux et les vidéos sur vo
 - Les images jointes sont désormais envoyées dans la plus grande taille que le modèle peut lire.
 - Le nettoyage des Worktrees supprime désormais ceux dont les modifications sont déjà dans la branche principale, et conserve tous ceux qui contiennent des fichiers introuvables ailleurs.
 - L’icône de l’application n’a plus de bordure argentée et reste désormais plus nette en petite taille.
+- Les boutons ont été harmonisés : au bas des fenêtres sur téléphone ils partagent la largeur, les boutons d’ajout sous un titre utilisent un plus, et Supprimer/Retirer utilisent un texte rouge puis une confirmation rouge plein.
+- Les messages envoyés par une autre session ou un bot affichent désormais l’expéditeur et l’heure au-dessus d’une bulle encadrée ; cliquez sur le nom pour ouvrir cette session.
 
 ### Corrections de bugs
 
@@ -38,6 +41,8 @@ Cette mise à jour ouvre aussitôt les fichiers volumineux et les vidéos sur vo
 - Correction de la vue du navigateur du PC sur votre téléphone qui passait de la vidéo à des images fixes ou affichait la page précédente.
 - Correction de certains forfaits manquants dans Statistiques et de certains travaux comptés deux fois.
 - Correction du champ de modèle et des menus qu’il ouvre qui s’étiraient sur toute la fenêtre lors du choix du modèle d’un agent.
+- Correction du modèle qui ne s’affichait pas et ne pouvait pas être choisi dans Bifurquer la session.
+- Correction des images refusées par Dreamina qui restaient en cours et bloquaient les suivantes ; elles échouent désormais avec le motif de Dreamina et les nouvelles requêtes patientent quelques minutes.
 
 ## v1.5.10 - 2026-12-28
 

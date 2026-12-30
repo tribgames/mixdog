@@ -19,6 +19,7 @@ This update opens large files and videos right away on your phone, lets you view
 - Changed files on your phone to open whatever their size. Videos play while they download and let you skip to any point.
 - Adjusted the PC browser view on your phone to look sharper and move more smoothly.
 - Changed every page of Statistics to show the last 7 days, the last 30 days or the days you pick, and Performance to list models by reasoning effort.
+- Changed Sweet spot in Statistics to base its recommended effort on the last 30 days regardless of period, shown only when an effort clearly saves limit.
 - Changed the value of Claude plans in Statistics to leave out Fable and show Fable's own figure beside it.
 - Changed commands that keep running, such as servers, so they no longer leave a conversation shown as working. Only a command the agent waits for does.
 - Changed the app on Windows to slow down less while builds or tests take up the whole processor.
@@ -27,6 +28,8 @@ This update opens large files and videos right away on your phone, lets you view
 - Changed attached images to be sent at the largest size the model can read.
 - Changed worktree cleanup to remove worktrees whose changes are already in the main branch, and to keep any with files found nowhere else.
 - Adjusted the app icon to drop the silver rim and look clearer at small sizes.
+- Adjusted buttons so phone bottom buttons share width evenly, list add buttons use a plus icon, and Delete/Remove use red text then a solid red confirmation.
+- Changed messages sent from another session or a bot to show the sender and time in an outlined bubble; tap the name to open that session.
 
 ### Bug fixes
 
@@ -39,6 +42,8 @@ This update opens large files and videos right away on your phone, lets you view
 - Fixed the PC browser view on your phone switching from video to still images or showing the previous page.
 - Fixed some plans missing from Statistics and some work being counted twice.
 - Fixed the model field and its menus stretching across the whole window when choosing an agent's model.
+- Fixed the model not being shown or selectable in Fork session.
+- Fixed refused Dreamina pictures staying running and blocking later ones; they now fail with Dreamina's reason and pause new requests for a few minutes.
 
 ## v1.5.10 - 2026-12-28
 

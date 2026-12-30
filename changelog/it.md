@@ -17,6 +17,7 @@ Questo aggiornamento apre subito file di grandi dimensioni e video sul telefono,
 - I file sul telefono si aprono ora di qualsiasi dimensione siano. I video partono mentre si scaricano e permettono di saltare a qualsiasi punto.
 - La vista del browser del PC sul telefono è ora più nitida e si muove in modo più fluido.
 - Ogni pagina di Statistiche mostra ora gli ultimi 7 giorni, gli ultimi 30 giorni o i giorni scelti da te, e Prestazioni elenca i modelli per livello di ragionamento.
+- In Statistiche, il livello consigliato di Punto ideale si basa ora sempre sugli ultimi 30 giorni a prescindere dal periodo e compare solo quando risparmia chiaramente il limite.
 - Il Valore dei piani Claude in Statistiche esclude ora Fable e mostra accanto il dato proprio di Fable.
 - I comandi che restano in esecuzione, come i server, non lasciano più una conversazione indicata come in corso. Lo fa solo un comando atteso dall’agente.
 - Su Windows l’app rallenta ora di meno quando build o test impegnano l’intero processore.
@@ -25,6 +26,8 @@ Questo aggiornamento apre subito file di grandi dimensioni e video sul telefono,
 - Le immagini allegate vengono ora inviate alla dimensione massima che il modello può leggere.
 - La pulizia dei Worktree rimuove ora quelli le cui modifiche sono già nel branch principale e mantiene quelli con file che non esistono altrove.
 - L’icona dell’app non ha più il bordo argentato ed è ora più nitida alle dimensioni ridotte.
+- I pulsanti sono stati uniformati: in fondo alle finestre sul telefono si dividono la larghezza, quelli di aggiunta sotto un titolo usano un’icona più ed Elimina/Rimuovi usano testo rosso e conferma rosso pieno.
+- I messaggi inviati da un’altra sessione o da un bot mostrano ora mittente e orario sopra un fumetto contornato; tocca il nome per aprire quella sessione.
 
 ### Correzioni di bug
 
@@ -37,6 +40,8 @@ Questo aggiornamento apre subito file di grandi dimensioni e video sul telefono,
 - Risolto il problema della vista del browser del PC sul telefono che passava da video a immagini fisse o mostrava la pagina precedente.
 - Risolto il problema di alcuni piani mancanti in Statistiche e di alcune attività conteggiate due volte.
 - Risolto il problema del campo del modello e dei menu che apre che si allargavano per tutta la finestra quando si sceglieva il modello di un agente.
+- Risolto il problema del modello non visibile né selezionabile in Dirama sessione.
+- Risolto il problema delle immagini rifiutate da Dreamina che restavano in corso bloccando le successive; ora falliscono con il motivo di Dreamina e le nuove richieste attendono qualche minuto.
 
 ## v1.5.10 - 2026-12-28
 
