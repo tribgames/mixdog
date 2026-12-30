@@ -138,6 +138,10 @@ async fn a_chosen_conversation_goes_only_as_it_was_listed_and_closed() {
     assert_eq!((account.left(&id(1)), checkpoint.exists(), account.left(&id(3))), (8, true, 8));
 
     std::fs::write(&account.paths(&id(2))[0], b"more").unwrap();
+    // Linux gives writes some milliseconds apart the same time. What is listed as removable is an hour old by then.
+    let written = std::fs::File::options().write(true).open(&account.paths(&id(2))[0]).unwrap();
+    written.set_modified(SystemTime::now() + Duration::from_secs(1)).unwrap();
+    drop(written);
     assert_eq!(files.remove_kept_at(later, orphan, sessions(), ours(), &live).await, KeptRemoval::Changed);
     assert_eq!(files.remove_kept_at(later, other.clone(), sessions(), ours(), &live).await, KeptRemoval::Gone);
     assert_eq!((account.left(&id(3)), account.left(&id(2))), (0, 8));
@@ -430,14 +434,16 @@ async fn a_copy_that_could_not_be_read_whole_is_decided_later() {
             },
             3,
         ),
-        // SQLite cannot make the file it recovers the log with.
+        // SQLite cannot open the log. A folder in place of its `-shm` would stop it on Windows only: elsewhere SQLite then
+        // recovers the log in memory and reads the conversation whole.
         (
             |lane, from, to| {
                 if to.extension().is_some_and(|kind| kind == "db") {
                     TRIED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    mixdog_fsio::create_dir_all(lane, to.with_extension("db-shm"))?;
+                    return mixdog_fsio::copy(lane, from, to);
                 }
-                mixdog_fsio::copy(lane, from, to)
+                mixdog_fsio::create_dir_all(lane, to)?;
+                Ok(mixdog_fsio::symlink_metadata(lane, from)?.len())
             },
             3,
         ),

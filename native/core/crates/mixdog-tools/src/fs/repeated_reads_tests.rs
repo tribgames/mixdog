@@ -1,8 +1,8 @@
 //! What a call reads more than once, and that nothing kept of a file answers for it once it has changed.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "tests build real work trees and change files behind the tools")]
 
-use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use mixdog_core_api::domain::fs::{
 use mixdog_core_api::domain::tool::{Tool, ToolContext};
 use mixdog_protocol::{JsonValue, ThreadId};
 use mixdog_rt::{DurabilityIo, InteractiveIo, MaintenanceIo};
+use mixdog_workspace::ident::stat_version;
 use mixdog_workspace::localfs::LocalFileService;
 use serde_json::json;
 
@@ -21,10 +22,13 @@ use super::read_state::ReadState;
 use super::tests::{context_seeded_local, small_dir, text_of};
 use super::{GrepTool, ListTool, ReadTool};
 
-/// The local files as if last changed a minute earlier than they were, with the bytes and searches asked of them.
+/// The local files as if last changed a minute earlier than they were (unless `fresh`), with the searches asked of them and
+/// the bytes asked of those under `root`: a process's first read on Linux also looks at `/proc/version`.
 #[derive(Default)]
 struct Aged {
     inner: LocalFileService,
+    root: PathBuf,
+    fresh: AtomicBool,
     reads: Mutex<Vec<usize>>,
     searches: AtomicUsize,
     before_read: Mutex<Option<Change>>,
@@ -54,7 +58,14 @@ impl Aged {
         std::mem::take(&mut self.reads.lock().unwrap())
     }
 
-    fn aged(mut stat: FileStat) -> FileStat {
+    fn of_root(&self, path: &AbsPath) -> bool {
+        path.as_path().starts_with(&self.root)
+    }
+
+    fn aged(&self, mut stat: FileStat) -> FileStat {
+        if self.fresh.load(Ordering::Relaxed) {
+            return stat;
+        }
         for time in [&mut stat.modified, &mut stat.ctime].into_iter().flatten() {
             *time -= Duration::from_secs(60);
         }
@@ -65,7 +76,7 @@ impl Aged {
 #[async_trait]
 impl FileService for Aged {
     async fn stat(&self, lane: InteractiveIo, path: AbsPath) -> Result<FileStat, FsError> {
-        self.inner.stat(lane, path).await.map(Self::aged)
+        self.inner.stat(lane, path).await.map(|stat| self.aged(stat))
     }
 
     async fn stat_for_locator(&self, lane: InteractiveIo, path: AbsPath) -> Result<LocatorStat, FsError> {
@@ -77,6 +88,9 @@ impl FileService for Aged {
     }
 
     async fn read(&self, lane: InteractiveIo, path: AbsPath, range: ReadRange) -> Result<FileBytes, FsError> {
+        if !self.of_root(&path) {
+            return self.inner.read(lane, path, range).await;
+        }
         run(&self.before_read);
         let read = self.inner.read(lane, path, range).await?;
         self.reads.lock().unwrap().push(read.bytes.len());
@@ -89,7 +103,7 @@ impl FileService for Aged {
         let (stat, read) = self.inner.read_versioned(lane, path, offset, max_len).await?;
         self.reads.lock().unwrap().push(read.bytes.len());
         run(&self.after_read);
-        Ok((Self::aged(stat), read))
+        Ok((self.aged(stat), read))
     }
 
     async fn open_read_versioned(&self, lane: InteractiveIo, path: AbsPath, allow_symlink: bool) -> Result<Option<Box<dyn VersionedReader>>, FsError> {
@@ -141,7 +155,7 @@ impl FileService for Aged {
 
 fn workspace(seeds: Vec<(&str, String)>) -> (tempfile::TempDir, Arc<Aged>, ToolContext) {
     let (dir, root) = small_dir();
-    let files = Arc::new(Aged::default());
+    let files = Arc::new(Aged { root: root.as_path().to_path_buf(), ..Aged::default() });
     let mut ctx = context_seeded_local(&root, files.clone(), seeds.into_iter().map(|(name, text)| (name.to_owned(), text.into_bytes())).collect());
     ctx.thread_id = ThreadId::from("repeated");
     (dir, files, ctx)
@@ -155,10 +169,23 @@ fn reader() -> ReadTool {
 }
 
 /// Writes `text` over the file and sets its modification time back.
-fn rewrite(path: &Path, text: &str) {
+fn rewrite_once(path: &Path, text: &str) {
     let before = std::fs::metadata(path).unwrap().modified().unwrap();
     std::fs::write(path, text).unwrap();
     std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(before).unwrap();
+}
+
+/// Makes `change` until the file's stamps tell it. Those of a file a minute old always do, but these files are as new as the
+/// test, and Linux keeps stamps to a clock tick of up to 10 ms.
+fn stamped(path: &Path, change: impl Fn()) {
+    let before = stat_version(path).unwrap();
+    while stat_version(path).unwrap() == before {
+        change();
+    }
+}
+
+fn rewrite(path: &Path, text: &str) {
+    stamped(path, || rewrite_once(path, text));
 }
 
 fn rows(count: usize, width: usize) -> String {
@@ -194,16 +221,20 @@ async fn a_read_tells_its_file_under_the_path_the_call_names() {
     }
 }
 
+/// Of a file a minute old, and of one just written, whose change may leave its stamps as they were.
 #[tokio::test]
 async fn a_file_changed_after_its_rows_were_read_gets_no_view_line() {
-    let (_dir, files, ctx) = workspace(vec![("f.txt", rows(5, 3))]);
-    let path = ctx.cwd.join("f.txt");
-    *files.after_read.lock().unwrap() = Some(once(move || rewrite(path.as_path(), &rows(5, 3).replace("0000002", "0000009"))));
-    let out = reader().call(&ctx, window(1, 5)).await.unwrap();
-    assert_eq!(files.take_reads().len(), 2, "the changed file is read again");
-    assert!(out.read_files.len() == 2 && out.read_files[0].1 != out.read_files[1].1, "both states of the file are told: {:?}", out.read_files);
-    let (_, text) = text_of(Ok(out));
-    assert!(text.contains("row 0000002") && !text.contains("[f.txt#"), "{text}");
+    for (fresh, change) in [(false, rewrite as fn(&Path, &str)), (true, rewrite_once)] {
+        let (_dir, files, ctx) = workspace(vec![("f.txt", rows(5, 3))]);
+        files.fresh.store(fresh, Ordering::Relaxed);
+        let path = ctx.cwd.join("f.txt");
+        *files.after_read.lock().unwrap() = Some(once(move || change(path.as_path(), &rows(5, 3).replace("0000002", "0000009"))));
+        let out = reader().call(&ctx, window(1, 5)).await.unwrap();
+        assert_eq!(files.take_reads().len(), 2, "the changed file is read again");
+        assert!(out.read_files.len() == 2 && out.read_files[0].1 != out.read_files[1].1, "both states of the file are told: {:?}", out.read_files);
+        let (_, text) = text_of(Ok(out));
+        assert!(text.contains("row 0000002") && !text.contains("[f.txt#"), "{text}");
+    }
 }
 
 /// Of a file read whole (up to 10 MB) and of one read by windows.
@@ -293,7 +324,8 @@ async fn a_log_that_grows_at_every_read_is_read_and_one_rewritten_at_every_read_
                 if grows {
                     std::fs::OpenOptions::new().append(true).open(path.as_path()).unwrap().write_all(b"one more row\n").unwrap();
                 } else {
-                    std::fs::write(path.as_path(), text.replace('x', if n % 2 == 0 { "x" } else { "y" })).unwrap();
+                    let text = text.replace('x', if n % 2 == 0 { "x" } else { "y" });
+                    stamped(path.as_path(), || std::fs::write(path.as_path(), &text).unwrap());
                 }
             }));
             // The service's own check between two stats of one handle fails too, as it does while a writer is at work.
