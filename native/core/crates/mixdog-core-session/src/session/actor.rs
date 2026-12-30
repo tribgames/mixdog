@@ -2181,6 +2181,8 @@ pub(crate) struct SessionActor {
     /// The holds the queue keeps, by entry: the reports it took in ([`Inbox::TaskNotification`]) and the sends an earlier
     /// runtime queued on this worker, each kept while its entry runs unasked ([`SessionActor::keep_queue_holds`]).
     queue_holds: std::collections::HashMap<String, Vec<mixdog_core_api::work_provenance::WorkLease>>,
+    /// Who waits to hear that the wake a restart owed this thread was taken ([`Inbox::GenerationsEnded`]).
+    restart_wakes: Vec<oneshot::Sender<()>>,
     /// state.stats (usage totals), folded from each model call's usage event.
     stats: super::stats::SessionStats,
     steer_marked: Vec<QueuedId>,
@@ -2190,8 +2192,6 @@ pub(crate) struct SessionActor {
     /// steer peeks/reservations until the attempt finishes (`Flushed`, `NotSent`, or `PossiblySent`).
     sending_steers: std::collections::HashMap<String, super::run::AttemptId>,
     next_steer_attempt: u64,
-    /// Who waits to hear that the wake a restart owed this thread was taken ([`Inbox::GenerationsEnded`]).
-    restart_wakes: Vec<oneshot::Sender<()>>,
     steer_attempts: std::collections::HashMap<super::run::AttemptId, producer::SteerAttempt>,
     /// The calls of the running turn whose wait for the person its abort ended, by call id, with what their card reads: the
     /// abort's `Error: <reason>`, which Node's question and approval waits settle with (`runAbortable`, ask-user-tool.mjs:249,
@@ -2698,6 +2698,7 @@ impl SessionActor {
             loop_withdrawn: false,
             loop_removed: None,
             queue_holds: std::collections::HashMap::new(),
+            restart_wakes: Vec::new(),
             stats,
             steer_marked: Vec::new(),
             sending_steers: Default::default(),
@@ -2709,7 +2710,6 @@ impl SessionActor {
             detached_failures: Default::default(),
             restored_queue: false,
             resumed: false,
-            restart_wakes: Vec::new(),
             held_display: None,
             route_status: None,
             status_passes: 0,
@@ -2945,6 +2945,7 @@ impl SessionActor {
                 self.end_owed_post();
             }
             self.hold_core_while_busy();
+            self.answer_restart_wakes();
             self.publish_flags();
             self.stepped();
             if self.cell.closed.load(SeqCst)
@@ -2956,7 +2957,6 @@ impl SessionActor {
             {
                 break;
             }
-            self.answer_restart_wakes();
         }
         self.wind_down();
     }
@@ -5134,6 +5134,19 @@ impl SessionActor {
                 self.goal_work_released();
             }
             Inbox::CompletionsHeld(held) => self.receipts_listed(held),
+            Inbox::GenerationsEnded { restart, loaded } => {
+                // An archived thread is not woken for what an earlier run left.
+                let archived = restart.is_some() && self.deps.archive.resolve(self.id.as_str(), self.acked.header.get("archivedAt")).archived();
+                if !archived && self.run.is_none() && !self.impending_wake_batch().is_empty() {
+                    self.start_next_queued();
+                }
+                match restart {
+                    // Nothing of an archived thread is to be tried again.
+                    Some(taken) if archived => drop(taken.send(())),
+                    taken => self.restart_wakes.extend(taken),
+                }
+                drop(loaded);
+            }
             Inbox::SensitiveCarried => {
                 self.redact_prompts();
                 // The log now (a queued batch rewrites it before it appends anyway); the search rows once what is
@@ -5148,19 +5161,6 @@ impl SessionActor {
                 // does: its copy is then of the conversation the compaction left.
                 if idle && let Some(after) = &mut self.after_compaction {
                     after.waiting.push(Waiting::Plan(tx));
-            Inbox::GenerationsEnded { restart, loaded } => {
-                // An archived thread is not woken for what an earlier run left.
-                let archived = restart.is_some() && self.deps.archive.resolve(self.id.as_str(), self.acked.header.get("archivedAt")).archived();
-                if !archived && self.run.is_none() && !self.impending_wake_batch().is_empty() {
-                    self.start_next_queued();
-                }
-                match restart {
-                    // Nothing of an archived thread is to be tried again.
-                    Some(taken) if archived => drop(taken.send(())),
-                    taken => self.restart_wakes.extend(taken),
-                }
-                drop(loaded);
-            }
                     #[cfg(any(test, feature = "test-support"))]
                     self.cell.gate_holds.fetch_add(1, SeqCst);
                 } else {
@@ -5419,6 +5419,14 @@ impl SessionActor {
             self.queue_holds.entry(qid.clone()).or_default().push(hold);
             self.loop_check = true;
         }
+        // A generation's end is in the thread now: it keeps its place in its set, and no longer holds the others back.
+        if origin.is_none() {
+            let task = mixdog_js::js_trim(&task_id);
+            if let Some(order) = self.deps.wakes.gathered_order(task) {
+                entry[completions::START_ORDER] = Value::from(order);
+            }
+            self.deps.wakes.gather_closed(task);
+        }
         // The same completion queued twice is one entry; its waiter follows that enqueue. Delivered live again (a re-attached
         // report waking the completion a thread opened for it kept), the entry still starts its turn.
         if self.projected.queue.iter().any(|q| q.qid == qid) {
@@ -5433,14 +5441,6 @@ impl SessionActor {
         let record = Record::Queue(QueueRecord { qid: id(&qid), action: QueueAction::Enqueue, reason: None, op: None, entry: Some(Slot::Inline(entry)) });
         self.accept_record(record, Class::Normal, Display::None, Vec::new(), acks(durable));
         // A running turn takes the completion where it next takes its queue.
-        // A generation's end is in the thread now: it keeps its place in its set, and no longer holds the others back.
-        if origin.is_none() {
-            let task = mixdog_js::js_trim(&task_id);
-            if let Some(order) = self.deps.wakes.gathered_order(task) {
-                entry[completions::START_ORDER] = Value::from(order);
-            }
-            self.deps.wakes.gather_closed(task);
-        }
         if live && self.run.is_none() {
             self.start_next_queued();
         }

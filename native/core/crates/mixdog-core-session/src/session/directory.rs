@@ -1196,15 +1196,6 @@ impl SessionDirectory {
                 tracing::warn!(owner = owner.as_str(), task, "a cut tool call's owner was not told; the next start tells it");
             }
         }
-    }
-
-    /// [`Self::send_notice`]. The end of a command counts as told once `owner` has stored it, and is given up where it never will
-    /// ([`RunError::Closed`](super::run::RunError::Closed)); any other is left to the next start. That an agent's
-    /// report was stored is told to [`Self::set_report_stored`].
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn queue_notice(
-        &self,
-        owner: &ThreadId,
         // A generation goes on in the media store, but no set waits for it any more: what its owner's queue held back for it
         // wakes the owner now.
         for lease in provenance.adopt(&mixdog_core_api::work_provenance::LaunchProvenance::is_generation) {
@@ -1240,6 +1231,15 @@ impl SessionDirectory {
         let (handle, loaded) = held?;
         handle.inbox.send(Inbox::GenerationsEnded { restart: Some(answer), loaded: Some(loaded) }).await.ok()?;
         Some(taken)
+    }
+
+    /// [`Self::send_notice`]. The end of a command counts as told once `owner` has stored it, and is given up where it never will
+    /// ([`RunError::Closed`](super::run::RunError::Closed)); any other is left to the next start. That an agent's
+    /// report was stored is told to [`Self::set_report_stored`].
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn queue_notice(
+        &self,
+        owner: &ThreadId,
         surface: &str,
         task_id: &str,
         status: &str,
@@ -1989,6 +1989,15 @@ impl SessionDirectory {
                     .and_then(|dir| dir.loaded(thread))
                     .is_some_and(|handle| handle.cell.run.load().is_none() && mixdog_store::agent_mode::is_agent_owner(&**handle.cell.header.load()))
             }
+
+            fn gathered(&self, thread: &ThreadId) {
+                let Some(handle) = self.0.upgrade().and_then(|dir| dir.loaded(thread)) else { return };
+                let message = Inbox::GenerationsEnded { restart: None, loaded: None };
+                if let Err(mpsc::error::TrySendError::Full(message)) = handle.inbox.try_send(message) {
+                    let inbox = handle.inbox.clone();
+                    drop(mixdog_rt::spawn("generations-ended", TaskClass::Work, async move { inbox.send(message).await }));
+                }
+            }
         }
         inner.deps.wakes.register_queued(Arc::new(SessionQueuedWake(Arc::downgrade(inner))));
     }
@@ -2015,15 +2024,6 @@ impl SessionDirectory {
         }
     }
 
-
-            fn gathered(&self, thread: &ThreadId) {
-                let Some(handle) = self.0.upgrade().and_then(|dir| dir.loaded(thread)) else { return };
-                let message = Inbox::GenerationsEnded { restart: None, loaded: None };
-                if let Err(mpsc::error::TrySendError::Full(message)) = handle.inbox.try_send(message) {
-                    let inbox = handle.inbox.clone();
-                    drop(mixdog_rt::spawn("generations-ended", TaskClass::Work, async move { inbox.send(message).await }));
-                }
-            }
     /// Woken whenever a thread leaves the directory.
     #[cfg(any(test, feature = "test-support"))]
     pub fn left(&self) -> &tokio::sync::Notify {
