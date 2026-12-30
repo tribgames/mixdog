@@ -12,7 +12,7 @@ import { rehearsalDrafts, rehearsalLeftovers, releaseState, stageDraft, staleCan
 import { exceptionProblems } from './exceptions.mjs';
 import { idKey } from './ids.mjs';
 import { buildInventory } from './inventory.mjs';
-import { loadPlan, planProblems } from './plan.mjs';
+import { clausesFor, loadPlan, planProblems } from './plan.mjs';
 import { reconcile, reconcileJoin } from './reconcile.mjs';
 import { loadActions, loadWorkflows, matrixSize, wiringProblems } from './wiring.mjs';
 import { packagesByName, parseJunit, targetOfBinaryId, junitRecords } from './adapters.mjs';
@@ -2021,6 +2021,40 @@ test('a skip on Linux discharges only Linux: Windows still needs its own pass or
     ).length,
     1
   );
+});
+
+test('a case that skips on Linux and passes on Windows needs no exception; one that passes on neither is refused', () => {
+  const { manifest, plan } = baseline();
+  const skipped = NODE_PASSES().map((record) => ({ ...record, status: 'skip', reasonCode: 'uncoded', reasonText: 'x' }));
+  const received = (windows) => [
+    receiptOf(plan, 'linux/node/1of1', 'root', skipped),
+    receiptOf(plan, 'windows/node/1of1', 'root', windows),
+    ...REST(plan),
+  ];
+  assert.deepEqual(run({ manifest, plan, receipts: received(NODE_PASSES()) }), []);
+  const nowhere = run({ manifest, plan, receipts: received([...NODE_PASSES().slice(0, 2), skipped[2]]) });
+  assert.equal(nowhere.filter((text) => text.startsWith('unexcepted skip') && text.includes('top')).length, 2);
+});
+
+test('a windowsOnly route takes the files whose own text skips cases off Windows', () => {
+  const windows = {
+    name: 'windows-only',
+    family: 'node',
+    owner: OWNER,
+    windowsOnly: true,
+    include: ['src/**/*.test.mjs'],
+    requires: [clause('windows/node/1of1')],
+  };
+  const texts = {
+    'src/a.test.mjs': "test('x', { skip: process.platform !== 'win32' && 'Windows only' }, () => {});",
+    'src/b.test.mjs': "test('x', { skip: !isWindows }, () => {});",
+    'src/c.test.mjs': "if (process.platform !== 'win32') prepare();",
+    'src/d.test.mjs': "test('x', { skip: process.platform === 'win32' }, () => {});",
+  };
+  const routed = Object.keys(texts).filter(
+    (path) => clausesFor(makePlan({ routes: [windows] }), 'node', path, (file) => texts[file]).requires.length
+  );
+  assert.deepEqual(routed, ['src/a.test.mjs', 'src/b.test.mjs']);
 });
 
 test('a classified file is not required to run, but what it reports is still checked', () => {

@@ -1165,11 +1165,13 @@
       "name": "windows-only",
       "family": "node",
       "owner": "release-engineering",
-      "include": [
-        "apps/desktop/scripts/direct-e2e-isolation.test.mjs",
-        "apps/desktop/scripts/dev-isolated-hidden.test.mjs",
-        "apps/desktop/src/main/browser/profile-import-own-cookies.test.mjs",
-        "apps/desktop/src/main/window-priority.test.mjs"
+      "windowsOnly": true,
+      "include": ["apps/desktop/**/*.test.mjs"],
+      "exclude": [
+        "apps/desktop/**/*.slow.test.mjs",
+        "apps/desktop/**/*.live.test.mjs",
+        "apps/desktop/**/*.electron.test.mjs",
+        "apps/desktop/src/main/computer/**"
       ],
       "requires": [
         {
@@ -1181,12 +1183,9 @@
       "name": "windows-only-slow",
       "family": "node",
       "owner": "release-engineering",
-      "include": [
-        "apps/desktop/src/main/browser/profile-import-saved-key.slow.test.mjs",
-        "apps/desktop/scripts/deploy-core-prebuild.slow.test.mjs",
-        "apps/desktop/scripts/dev-fast-snapshot.slow.test.mjs",
-        "apps/desktop/scripts/dev-isolated-lifecycle.slow.test.mjs"
-      ],
+      "windowsOnly": true,
+      "include": ["apps/desktop/**/*.slow.test.mjs"],
+      "exclude": ["apps/desktop/src/main/computer/**"],
       "requires": [
         {
           "anyOf": ["windows/desktop-computer/2of2#windows-slow"]
@@ -1197,7 +1196,9 @@
       "name": "windows-only-root",
       "family": "node",
       "owner": "release-engineering",
-      "include": ["src/runtime/shared/file-permissions.test.mjs"],
+      "windowsOnly": true,
+      "include": ["src/**/*.test.mjs", "scripts/**/*.test.mjs"],
+      "exclude": ["**/*.slow.test.mjs", "**/*.live.test.mjs", "**/*.electron.test.mjs"],
       "requires": [
         {
           "anyOf": ["windows/desktop-computer/2of2#windows-only-root"]
@@ -1867,7 +1868,7 @@
         "commands": [
           "node scripts/ci/coverage/cli.mjs reconcile --root . --manifest coverage/manifest.json --evidence evidence --rust-lists rust-lists --sha \"$EXPECTED_SHA\" --run-id \"$GITHUB_RUN_ID\" --attempt \"$GITHUB_RUN_ATTEMPT\" --repository \"$GITHUB_REPOSITORY\" --workflow \"$GITHUB_WORKFLOW_REF\""
         ],
-        "digest": "151af3de34c7e8e9b1871f9aef21de266b6b5502b6ac94e0244788b41610af18"
+        "digest": "7888a6db1acffe258bf7782f0ebff219621e196207e3247f4aa36aefe586275a"
       },
       "release.yml#prepared-runtime-join": {
         "if": "",

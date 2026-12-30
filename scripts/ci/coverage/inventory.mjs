@@ -79,13 +79,13 @@ function workspaceMembers(tracked, read) {
   return roots;
 }
 
-function newCollector(plan) {
+function newCollector(plan, read) {
   const errors = [];
   const units = [];
   const classified = new Map();
   /** Routes a test file (a family's runner reports its cases) to the legs the plan names, or reports it unrouted. */
   const assign = (family, path) => {
-    const { requires } = clausesFor(plan, family, path);
+    const { requires } = clausesFor(plan, family, path, read);
     units.push({ id: [family, path], source: path, requires });
     if (requires.length === 0)
       errors.push({
@@ -239,7 +239,7 @@ export function buildInventory({
   sha = null,
   read = (path) => readFileSync(join(root, path), 'utf8'),
 }) {
-  const collector = newCollector(plan);
+  const collector = newCollector(plan, read);
   discoverScriptTests(collector, tracked, read);
   collectRustUnits({ ...collector, plan }, tracked, read);
   flagStrayTests(collector, tracked);

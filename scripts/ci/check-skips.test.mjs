@@ -113,6 +113,33 @@ test('a skip with another test, platform, kind or reason code than its tuple fai
   }
 });
 
+test('off Windows a skip of a file the plan also runs on Windows needs no exception; a skip on Windows does', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'check-skips-'));
+  try {
+    const route = (extra) => ({
+      legs: ['linux', 'windows'].map((os) => ({ id: `${os}/node/1of1`, slots: [{ id: 'root' }] })),
+      routes: [
+        { family: 'node', include: ['src/*.test.mjs'], requires: [{ anyOf: ['linux/node/1of1'] }] },
+        { family: 'node', include: ['src/*.test.mjs'], requires: [{ anyOf: ['windows/node/1of1'] }], ...extra },
+      ],
+    });
+    const record = { kind: 'case', id: id('new'), status: 'skip', reasonText: 'Windows only' };
+    const path = receipt(dir, 'a', [record]);
+    const problems = (platform, text) =>
+      receiptsProblems([path], exceptions(), platform, { plan: route({ windowsOnly: true }), read: () => text }).filter(
+        (problem) => /no reviewed exception/.test(problem)
+      ).length;
+    // In two parts: whole, it would make this file a Windows-only one.
+    const windowsOnly = `${'skip'}: process.platform !== 'win32' && 'Windows only'`;
+    assert.equal(problems('linux', windowsOnly), 0);
+    assert.equal(problems('darwin', windowsOnly), 0);
+    assert.equal(problems('win32', windowsOnly), 1);
+    assert.equal(problems('linux', "skip: !existsSync('x') && 'Windows only'"), 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a missing, incomplete, failed or tampered receipt fails, and so does a reused invocation id', () => {
   const dir = mkdtempSync(join(tmpdir(), 'check-skips-'));
   try {

@@ -4,14 +4,16 @@
 // core_tests, core_build, mixdogd_linux, mixdogd_windows, mixdogd_matrix_linux, mixdogd_matrix_windows, test_matrix_linux,
 // core_systems, core_macos, core_windows, macos_build, windows_build, build_matrix_linux, core_real_matrix,
 // lint_matrix, core_doctests, core_daemon, store_key_<program>.
+// core_system_args, core_system_filter, core_system_features (what macOS and Windows test).
 // --all is the full gate (every crate, three systems); without it a push or a pull request (the crates the change can affect,
-// Linux). --shipped is a release commit whose base passed the full gate: core-real on the three systems and no crate. Also store_key_<program>: the content key of each program a job keeps in its store (STORES).
+// Linux). --system-base is a push's: the crates whose system-specific code differs from that commit are tested on macOS and Windows
+// too. --shipped is a release commit whose base passed the full gate: core-real on the three systems and no crate. Also store_key_<program>: the content key of each program a job keeps in its store (STORES).
 //
 // Usage: node scripts/ci/core-select.mjs --changed <file with one path per line> [--all] [--mixdogd-dev true|false] [--mixdogd-windows true|false]
 //          [--shipped] [--metadata <cargo metadata json>] [--root <repository root>]
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -104,7 +106,9 @@ const WORKSPACE_INPUTS = /^(native\/core\/(Cargo\.(toml|lock)|\.cargo\/|vendor\/
 const NODE_TEST = /(?:\.test|-test)\.(?:mjs|ts)$|^benchmarks\/.*(?:\/tests\/|\/test_[^/]*\.py$)/;
 
 // The libraries of four standalone native tools are built into the core by the crates of the same name (their sources are
-// `path = "../../../mixdog-spawn/src/lib.rs"` and so on); their own tests are not compiled by the core.
+// `path = "../../../mixdog-spawn/src/lib.rs"` and so on); their own tests are not compiled by the core. Those
+// crates are no members of the workspace, so `cargo metadata` names them only as dependencies of the members.
+const OUTSIDE = ['mixdog-spawn', 'mixdog-patch', 'mixdog-graph', 'mixdog-secure-desktop'];
 const STANDALONE = /^native\/(mixdog-(?:spawn|patch|graph|secure-desktop))\/(?:src\/|Cargo\.(?:toml|lock)$|build\.rs$)/;
 
 // Reader text classification only: a changed file propagates whatever its name; a reader in these files reaches its tests alone.
@@ -142,20 +146,26 @@ export function readWorkspace({ root, metadata }) {
         { cwd: join(root, 'native/core'), encoding: 'utf8', maxBuffer: 1 << 28 }
       )
     );
-  const names = new Set(meta.packages.map((pkg) => pkg.name));
+  const names = new Set([...meta.packages.map((pkg) => pkg.name), ...OUTSIDE]);
+  // A crate that links one of OUTSIDE compiles what that one depends on too.
+  const through = new Map(
+    OUTSIDE.map((name) => {
+      const manifest = join(root, 'native/core/crates', name, 'Cargo.toml');
+      const text = existsSync(manifest) ? readFileSync(manifest, 'utf8') : '';
+      return [name, [...text.matchAll(/^(mixdog-[\w-]+)\s*=/gm)].map((match) => match[1])];
+    })
+  );
+  const linked = (dependencies) => [
+    ...new Set(
+      dependencies.flatMap((dep) => [dep.name, ...(through.get(dep.name) ?? [])]).filter((name) => names.has(name))
+    ),
+  ];
   return meta.packages.map((pkg) => ({
     name: pkg.name,
     dir: slash(relative(root, resolve(pkg.manifest_path, '..'))),
-    deps: [...new Set(pkg.dependencies.map((dep) => dep.name).filter((name) => names.has(name)))],
+    deps: linked(pkg.dependencies),
     // What a build of the crate compiles: normal and build dependencies, optional ones included.
-    buildDeps: [
-      ...new Set(
-        pkg.dependencies
-          .filter((dep) => dep.kind !== 'dev')
-          .map((dep) => dep.name)
-          .filter((name) => names.has(name))
-      ),
-    ],
+    buildDeps: linked(pkg.dependencies.filter((dep) => dep.kind !== 'dev')),
     requiredFeatures: [...new Set((pkg.targets ?? []).flatMap((target) => target['required-features'] ?? []))],
     testFeatures: pkg.metadata?.mixdog?.['test-features'] ?? [],
   }));
@@ -388,6 +398,8 @@ function classifyChanges({ changed, all, byName, owner, readers, included, testM
     if (standalone) {
       direct.add(standalone[1]);
       propagate.add(standalone[1]);
+      // Its native_mirrors holds the two manifests of each such library to one another.
+      direct.add('mixdog-testkit');
       continue;
     }
     const crate = owner(path);
@@ -459,6 +471,11 @@ function affectedPackages({ crates, byName, direct, propagate }) {
   }
   const tested = crates.filter((crate) => crate.deps.some((dep) => reached.has(dep))).map((crate) => crate.name);
   const affected = new Set([...direct, ...reached, ...tested]);
+  return withPrograms(affected, byName);
+}
+
+// The packages, with those whose programs their tests start.
+function withPrograms(affected, byName) {
   // Core media replays spawn this binary beside deps; include its package so
   // nextest archives the non-test executable and its CARGO_BIN_EXE metadata.
   if (affected.size && byName.has('mixdog-exthost-worker')) affected.add('mixdog-exthost-worker');
@@ -470,6 +487,154 @@ function affectedPackages({ crates, byName, direct, propagate }) {
         for (const needs of needed.packages) affected.add(needs);
   affected.delete(HACK);
   return [...affected].filter((name) => byName.has(name)).sort();
+}
+
+// Code that differs by system: a file named for a system, the areas whose behaviour is the system's own whatever the code says,
+// and a source or manifest that asks for the system in a `cfg`.
+const NAMED_SYSTEMS = {
+  macos: /(^|[/_.-])(macos|darwin|unix|posix)([/_.-]|$)/,
+  windows: /(^|[/_.-])(windows|win32|win)([/_.-]|$)/,
+};
+const SYSTEM_AREA = /(^|[/_])(process|terminal|pty|paths?|install(er)?)([/_.]|$)/;
+
+/** The systems beside Linux whose build of `text` a `cfg` in it changes. */
+export function cfgSystems(text) {
+  const systems = new Set();
+  for (const { index, 0: head } of text.matchAll(/\bcfg(?:_attr\b|\b!?)\s*\(/g)) {
+    let end = index + head.length;
+    for (let depth = 1; depth > 0 && end < text.length; end += 1) {
+      if (text[end] === '(') depth += 1;
+      else if (text[end] === ')') depth -= 1;
+    }
+    const predicate = text.slice(index, end);
+    if (!/\b(windows|unix|target_(os|family|vendor))\b/.test(predicate)) continue;
+    const negated = /\bnot\s*\(/.test(predicate);
+    if (negated || /\b(unix|macos|apple)\b/.test(predicate)) systems.add('macos');
+    if (negated || /\bwindows\b/.test(predicate)) systems.add('windows');
+  }
+  return systems;
+}
+
+/**
+ * The systems beside Linux that the declarations of a source under `dir` are gated for: the `cfg`s on each `mod` line from the file up
+ * to its target's root, on the inline modules around them, and `#![cfg]` in the files that hold them. A name two folders answer to
+ * counts for both.
+ */
+function moduleSystems(root, dir, sourceOf) {
+  const files = new Set(walkRust(join(root, dir)).map((file) => slash(relative(root, file))));
+  const parents = new Map();
+  const inner = new Map();
+  for (const file of files) {
+    const raw = sourceOf(file);
+    const code = codeOnly(raw);
+    // The code's blanks hide a string's text, and `target_os = "macos"` needs it.
+    const source = (start, end) => withoutCommentLines(raw.slice(start, end));
+    inner.set(
+      file,
+      cfgSystems(
+        [...code.matchAll(/#!\[\s*cfg\s*\([^\]]*\]/g)].map((m) => source(m.index, m.index + m[0].length)).join('\n')
+      )
+    );
+    const folder = posix.dirname(file);
+    const bases = [folder, file.replace(/\.rs$/, '')];
+    const blocks = [];
+    let from = 0;
+    for (const { index, 0: mark } of code.matchAll(/[{};]/g)) {
+      const head = source(from, index);
+      const name = /\bmod\s+(?:r#)?(\w+)\s*$/.exec(code.slice(from, index))?.[1];
+      if (mark === '{') blocks.push({ name, head });
+      else if (mark === '}') blocks.pop();
+      else if (name) {
+        const inside = blocks.flatMap((block) => block.name ?? []);
+        const paths = [...head.matchAll(/\bpath\s*=\s*"([^"]+)"/g)].map((match) => match[1]);
+        const gates = cfgSystems([...blocks.map((block) => block.head), head].join('\n'));
+        for (const base of bases)
+          for (const child of [`${name}.rs`, `${name}/mod.rs`, ...paths]) {
+            const target = posix.join(base, ...inside, child);
+            if (files.has(target) && target !== file)
+              parents.set(target, [...(parents.get(target) ?? []), { file, gates }]);
+          }
+      }
+      from = index + 1;
+    }
+  }
+  return (path) => {
+    const systems = new Set();
+    const seen = new Set([path]);
+    for (const file of seen)
+      for (const parent of parents.get(file) ?? []) {
+        for (const system of [...parent.gates, ...inner.get(parent.file)]) systems.add(system);
+        seen.add(parent.file);
+      }
+    return systems;
+  };
+}
+
+/**
+ * The crates that own the system-specific code among `changed`, the packages their tests need, and the systems it is for. A library
+ * outside the workspace is tested here through the crates that link it.
+ */
+function systemCrates({ root, crates: members, changed, byName, owner, textOf, sourceOf }) {
+  const systems = new Set();
+  const crates = new Set();
+  const modules = new Map();
+  const gatesOf = (dir, path) => {
+    if (!modules.has(dir)) modules.set(dir, moduleSystems(root, dir, sourceOf));
+    return modules.get(dir)(path);
+  };
+  for (const raw of changed) {
+    const path = slash(raw.trim());
+    const standalone = STANDALONE.exec(path)?.[1];
+    const name = standalone ?? owner(path)?.name;
+    if (!name || name === HACK) continue;
+    let found = Object.keys(NAMED_SYSTEMS).filter((system) => NAMED_SYSTEMS[system].test(path));
+    if (!found.length && /(\.rs|\/Cargo\.toml)$/.test(path)) {
+      const text = SYSTEM_AREA.test(path) ? null : textOf(path);
+      const dir = standalone ? `native/${standalone}` : byName.get(name).dir;
+      found = text === null ? Object.keys(NAMED_SYSTEMS) : [...new Set([...cfgSystems(text), ...gatesOf(dir, path)])];
+    }
+    if (!found.length) continue;
+    if (byName.has(name)) crates.add(name);
+    else for (const crate of members) if (crate.buildDeps.includes(name)) crates.add(crate.name);
+    for (const system of found) systems.add(system);
+  }
+  return { systems: [...systems], crates: [...crates].sort(), packages: withPrograms(new Set(crates), byName) };
+}
+
+/**
+ * The text of each Rust source and manifest under native/ that differs between `base` and HEAD, both sides of it: a `cfg` the change
+ * removes made the file as system-specific as one it adds. One diff, because git fetches the contents a blobless base lacks once for
+ * it. Null for a path it does not hold, and for every path when git cannot tell.
+ */
+function changedTexts(root, base) {
+  const texts = new Map();
+  try {
+    const diff = execFileSync(
+      'git',
+      [
+        'diff',
+        '--no-renames',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--no-color',
+        '--text',
+        '-U1000000',
+        base,
+        'HEAD',
+        '--',
+        ':(glob)native/**/*.rs',
+        ':(glob)native/**/Cargo.toml',
+      ],
+      { cwd: root, encoding: 'utf8', maxBuffer: 1 << 30 }
+    );
+    for (const part of diff.split(/^(?=diff --git )/m)) {
+      const path = /^diff --git a\/(.+) b\/\1\n/.exec(part)?.[1];
+      if (path) texts.set(path, part);
+    }
+  } catch (error) {
+    console.error(`[core-select] every changed source counts as system-specific: ${error.message}`);
+  }
+  return (path) => texts.get(path) ?? null;
 }
 
 // The #[ignore]d tests that need a Postgres runtime run from the same build; a profile whose package is not in the build
@@ -521,6 +686,7 @@ function jobMatrices({
   mixdogdWindows,
   windowsDaemonStored,
   systems,
+  tested,
   ownMachines,
   release,
   linuxShippingDone,
@@ -529,7 +695,7 @@ function jobMatrices({
   const test = {};
   const build = {};
   for (const { maxLegs, testsPerLeg = TESTS_PER_LEG, buildRunner, testRunner, daemonRunner, ...system } of SYSTEMS) {
-    const on = scope !== 'none' && systems.includes(system.os);
+    const on = scope !== 'none' && tested.includes(system.os);
     // release.yml waits for mixdogd-linux-x64 before calling this gate. An unnamed caller gives no such guarantee.
     const buildReserved = release && !linuxShippingDone && buildRunner === 'mixdog-pc-linux';
     const buildOwn = Boolean(buildRunner) && !buildReserved && ownMachines.includes(buildRunner);
@@ -731,9 +897,9 @@ export function storeInputs({
     if (pending.length) {
       const name = pending.pop();
       if (built.has(name)) continue;
-      built.add(name);
       const crate = byName.get(name);
       if (!crate) continue;
+      built.add(name);
       for (const dep of crate.buildDeps) add(dep);
       files.push(...(sources.get(name) ?? []));
       scanManifest(crate.dir);
@@ -836,6 +1002,8 @@ function programKeys({ root, crates, stage, sourceOf, devTestSource }) {
  * @param {string[]} [options.ownMachines] the project's own runners that are online now (SYSTEMS `buildRunner`): a system
  *   whose machine is among them builds its archive (and its dev daemon when core-build-<os> is not using that machine)
  *   there, any other on its hosted runner. None for a pull request from a fork.
+ * @param {(path: string) => string | null} [options.systemText] a push's: the text of a changed Rust source or manifest, both sides
+ *   of the change, or null when it cannot be read (systemCrates)
  */
 export function selectCore({
   root,
@@ -848,6 +1016,7 @@ export function selectCore({
   mixdogdDev = false,
   mixdogdWindows = false,
   storedKeys = new Set(),
+  systemText,
   metadata,
   stage,
 }) {
@@ -881,23 +1050,38 @@ export function selectCore({
     scope === 'all' ? crates.filter((crate) => crate.name !== HACK) : packages.map((name) => byName.get(name));
   const tests = selected.reduce((sum, crate) => sum + textOf(crate).count, 0);
 
-  const archiveArgs = scope === 'all' ? '--workspace' : packages.map((name) => `-p ${name}`).join(' ');
-  const filter = scope === 'all' ? 'all()' : packages.map((name) => `package(=${name})`).join(' | ');
+  const argsOf = (names) => names.map((name) => `-p ${name}`).join(' ');
+  const filterOf = (names) => names.map((name) => `package(=${name})`).join(' | ');
+  const archiveArgs = scope === 'all' ? '--workspace' : argsOf(packages);
+  const filter = scope === 'all' ? 'all()' : filterOf(packages);
   // A partial build may not include the dependents that enable the crate's own test features in the full workspace.
-  const features = selected
-    .flatMap((crate) => {
-      const enabled = new Set(crate.requiredFeatures);
-      if (scope === 'packages') for (const feature of crate.testFeatures) enabled.add(feature);
-      return [...enabled].map((feature) => `${crate.name}/${feature}`);
-    })
-    .join(',');
+  const featuresOf = (list, partial) =>
+    list
+      .flatMap((crate) => {
+        const enabled = new Set(crate.requiredFeatures);
+        if (partial) for (const feature of crate.testFeatures) enabled.add(feature);
+        return [...enabled].map((feature) => `${crate.name}/${feature}`);
+      })
+      .join(',');
+  const features = featuresOf(selected, scope === 'packages');
   const pgProfiles = pgProfilesOf(selected);
   const [linuxSystem] = SYSTEMS.filter((system) => system.os === 'linux').map(
     ({ maxLegs, buildRunner, testRunner, daemonRunner, ...system }) => system
   );
   const pgMatrix = pgProfiles.map((profile) => ({ ...linuxSystem, profile }));
-  // The full gate tests on the three systems; a push and a pull request on Linux.
+  // The full gate tests on the three systems; a push and a pull request on Linux, and a push the crates whose system-specific code
+  // it changed on that code's systems too.
   const systems = all ? SYSTEMS.map((system) => system.os) : ['linux'];
+  const touched = systemCrates({
+    root,
+    crates,
+    changed: all || !systemText ? [] : changed,
+    byName,
+    owner,
+    textOf: systemText,
+    sourceOf,
+  });
+  const tested = [...systems, ...touched.systems];
   const pgMacos = all ? pgProfiles : [];
   const entry = selected.some((crate) => crate.name === 'mixdog-entry');
   // Only release.yml (`gate: release`) runs `mixdogd-build.yml` beside the gate; other workflow_call callers
@@ -916,6 +1100,7 @@ export function selectCore({
       storeKeys.store_key_mixdogd_dev !== undefined &&
       storedKeys.has(`${WINDOWS_DEV_STORE}${storeKeys.store_key_mixdogd_dev}`),
     systems,
+    tested,
     ownMachines,
     release: reserveForMixdogd,
     linuxShippingDone: gate === 'release',
@@ -931,7 +1116,7 @@ export function selectCore({
   // `mixdog-pc-linux2` is WSL on the PC that builds core-tests (windows), the full gate's longest job (median 894 s, ending
   // at 972 s in 15 runs): lint there was the fourth Rust build on that PC. On a hosted runner it took the same time (median
   // 367 s against 364 s, ending at 497 s against 429 s, 5 and 12 runs), far inside the Windows job.
-  const windowsOnPc = build.windows.some(({ runner }) => runner === 'mixdog-pc');
+  const windowsOnPc = all && build.windows.some(({ runner }) => runner === 'mixdog-pc');
   // Clippy and the plain stable compile on the systems the core is built for (the full gate's three, Linux otherwise).
   const lint =
     scope === 'none'
@@ -962,8 +1147,8 @@ export function selectCore({
   return {
     core: scope !== 'none',
     core_systems: JSON.stringify(scope === 'none' ? [] : systems),
-    core_macos: scope !== 'none' && systems.includes('macos'),
-    core_windows: scope !== 'none' && systems.includes('windows'),
+    core_macos: scope !== 'none' && tested.includes('macos'),
+    core_windows: scope !== 'none' && tested.includes('windows'),
     build_matrix_linux: JSON.stringify({ include: build.linux }),
     core_real_matrix: JSON.stringify({ include: real }),
     lint_matrix: JSON.stringify({ include: lint }),
@@ -975,6 +1160,10 @@ export function selectCore({
     core_archive_args: archiveArgs,
     core_filter: filter,
     core_features: features,
+    // What macOS and Windows build and test.
+    core_system_args: all ? archiveArgs : argsOf(touched.packages),
+    core_system_filter: all ? filter : filterOf(touched.crates),
+    core_system_features: all ? features : featuresOf(touched.packages.map((name) => byName.get(name)), true),
     core_pg: pgMatrix.length > 0,
     core_pg_matrix: JSON.stringify({ include: pgMatrix }),
     core_pg_macos_profiles: JSON.stringify(pgMacos),
@@ -1011,6 +1200,7 @@ function parseArgs(argv) {
     else if (arg === '--mixdogd-dev') out.mixdogdDev = argv[++i] === 'true';
     else if (arg === '--mixdogd-windows') out.mixdogdWindows = argv[++i] === 'true';
     else if (arg === '--stored-keys') out.storedKeys = argv[++i];
+    else if (arg === '--system-base') out.systemBase = argv[++i];
     else if (arg === '--metadata') out.metadata = argv[++i];
     else if (arg === '--root') out.root = argv[++i];
     else throw new Error(`unknown argument ${arg}`);
@@ -1033,6 +1223,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     mixdogdDev: args.mixdogdDev,
     mixdogdWindows: args.mixdogdWindows,
     storedKeys: new Set(args.storedKeys ? readFileSync(args.storedKeys, 'utf8').split(/\r?\n/).filter(Boolean) : []),
+    systemText: args.systemBase && !args.all ? changedTexts(root, args.systemBase) : undefined,
     metadata: args.metadata ? JSON.parse(readFileSync(args.metadata, 'utf8')) : undefined,
     stage: execFileSync('git', ['ls-files', '-s', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
       .split('\0')

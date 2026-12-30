@@ -64,7 +64,7 @@ export function reconcile({ manifest, plan, exceptions, receipts, context, rustL
     );
   }
   const excepted = exceptions.exceptions;
-  const { used, usedAt } = skipProblems(observed, dropped, excepted, fail);
+  const { used, usedAt } = skipProblems({ observed, dropped, excepted, passed, plan, fail });
   routingProblems(required, observed, dropped, fail);
   replacementProblems({ excepted, used, usedAt, passed, promised, plan, context, at, fail });
   return [...new Set(problems)].sort(compareKeys);
@@ -225,8 +225,11 @@ function vanishedProblems({ plan, rustLists, expected, shown, fail }) {
   }
 }
 
-/** Step 4: an exact reviewed exception for every skip; marks the tuples used and which obligations reported them. */
-function skipProblems(observed, dropped, excepted, fail) {
+/**
+ * Step 4: for every skip an exact reviewed exception, or, off Windows, a pass of the same case on another system in this run; marks
+ * the tuples used and which obligations reported them.
+ */
+function skipProblems({ observed, dropped, excepted, passed, plan, fail }) {
   const used = new Set();
   /** tuple → the obligations that reported the skip it excuses */
   const usedAt = new Map();
@@ -247,6 +250,12 @@ function skipProblems(observed, dropped, excepted, fail) {
         reasonText: observation.reasonText,
       };
       const index = excepted.findIndex((tuple) => allows(tuple, probe));
+      observation.elsewhere =
+        kind === 'skip' &&
+        observation.os !== 'windows' &&
+        observation.kind === 'case' &&
+        (passed.get(observation.key) ?? []).some((where) => osOf(plan, where) !== observation.os);
+      if (index < 0 && observation.elsewhere) continue;
       if (index < 0)
         fail(
           `unexcepted skip: ${observation.key} ${kind} on ${observation.os} (${observation.leg} slot ${observation.slot}) reason ${observation.reasonCode}${observation.reasonText ? ` "${observation.reasonText}"` : ''} has no reviewed exception`
@@ -283,7 +292,10 @@ function routingProblems(required, observed, dropped, fail) {
       // a leg that only skips a file is not where it runs: its skips must each say where the case runs instead
       const elsewhere =
         here.length > 0 &&
-        here.every((observation) => isSkipped(observation) && observation.tuple?.replacement.kind === 'runs');
+        here.every(
+          (observation) =>
+            isSkipped(observation) && (observation.elsewhere || observation.tuple?.replacement.kind === 'runs')
+        );
       if (!ran && !elsewhere)
         fail(
           `no-cases: ${unit} ran no case in ${clause.anyOf.join(' or ')}: nothing was reported there, or every report was a failure or a skip with no replacement`

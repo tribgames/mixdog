@@ -1,8 +1,8 @@
 # Starts the full Release Gate of main once a day when its newest commit has not passed one, so what a partial push gate cannot
 # see is found the next morning and not on a release day. The gate is an ordinary manual run (release-gate.yml, `full_gate`):
 # the same jobs, the same proof for a release (scripts/ci/gate-proof.mjs), in the same list of runs.
-# A release comes first: nothing starts while a Deploy, a push's or a manual gate, or another publishing workflow is under way,
-# and one that starts later cancels the gate this started.
+# A release comes first: the gate waits while a Deploy, a push's or a manual gate, or another publishing workflow is under way, and
+# one of them but a push's that starts later cancels the gate this started. A day without a passed gate opens an issue (`tell`).
 name: Daily Gate
 
 on:
@@ -23,9 +23,10 @@ defaults:
     shell: bash
 
 env:
-  # The runs a daily gate gives way to; RUN is its own.
+  # The runs a daily gate waits for, and, once it runs (RUN is its own), those it gives way to: every one but a push's gate. Pushes
+  # come all day, and a gate that ended for each would pass on none.
   BUSY: >-
-    .workflow_runs[] | select(.event != "pull_request" and (.id | tostring) != env.RUN)
+    .workflow_runs[] | select(.event != "pull_request" and (.id | tostring) != env.RUN and (.event != "push" or (env.RUN // "") == ""))
     | select(.path | test("^\\.github/workflows/(release-gate|deploy|refresh-runtime-manifest|tidy-engines-mirror|recover-relay)\\.yml"))
     | "\(.name) #\(.run_number) (\(.status))"
 
@@ -39,7 +40,7 @@ jobs:
       actions: read
       contents: read
     outputs:
-      proven: ${{ steps.proof.outputs.proven }}
+      base: ${{ steps.proof.outputs.base }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -48,17 +49,16 @@ jobs:
       - name: Look for a passed full gate of this commit
         id: proof
         env:
-          BASE: ${{ github.sha }}
-          HEAD: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/ci/gate-proof.mjs
+        run: node scripts/ci/last-green.mjs --full
 
-  # start, watch and end run no code of the repository: no checkout, no action, only the GitHub API through gh.
+  # start, watch, end and tell run no code of the repository: no checkout, no action, only the GitHub API through gh.
   start:
     needs: look
-    if: ${{ needs.look.outputs.proven == 'false' }}
+    if: ${{ needs.look.outputs.base != github.sha }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Waits for the machines as long as a hosted job may run; a day without an hour for the gate fails.
+    timeout-minutes: 360
     permissions:
       actions: write
     outputs:
@@ -69,11 +69,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           repo=$GITHUB_REPOSITORY
-          # By status, not the newest runs: a Deploy re-run days later keeps its old place in the list.
-          for status in queued in_progress; do
-            taken=$(gh api "repos/$repo/actions/runs?status=$status&per_page=100" --jq "$BUSY")
-            if [ -n "$taken" ]; then echo "::notice::no gate today, the machines are taken: ${taken//$'\n'/, }"; exit 0; fi
-          done
+          # Whether a run needs the machines; a list GitHub does not give counts as one.
+          busy() {
+            # By status, not the newest runs: a Deploy re-run days later keeps its old place in the list.
+            for status in queued in_progress; do
+              taken=$(gh api "repos/$repo/actions/runs?status=$status&per_page=100" --jq "$BUSY") || taken="the list of runs"
+              if [ -n "$taken" ]; then echo "waiting for ${taken//$'\n'/, }"; return 0; fi
+            done
+            return 1
+          }
+          while busy; do sleep 60; done
           gh api --method POST "repos/$repo/actions/workflows/release-gate.yml/dispatches" -f ref=main -f 'inputs[full_gate]=true' \
             -F return_run_details=true --jq '"run=\(.workflow_run_id)"' >> "$GITHUB_OUTPUT"
 
@@ -86,25 +91,31 @@ jobs:
     timeout-minutes: 360
     permissions:
       actions: read
+    outputs:
+      verdict: ${{ steps.watch.outputs.verdict }}
     env:
       RUN: ${{ needs.start.outputs.run }}
     steps:
-      - env:
+      - id: watch
+        env:
           GH_TOKEN: ${{ github.token }}
         run: |
           repo=$GITHUB_REPOSITORY
           url="$GITHUB_SERVER_URL/$repo/actions/runs/$RUN"
           echo "The full gate of main: $url" | tee -a "$GITHUB_STEP_SUMMARY"
           while true; do
-            verdict=$(gh api "repos/$repo/actions/runs/$RUN" --jq 'select(.status == "completed") | .conclusion')
+            # A read GitHub does not answer says nothing, here and below: the next round reads again.
+            verdict=$(gh api "repos/$repo/actions/runs/$RUN" --jq 'select(.status == "completed") | .conclusion') || verdict=""
             case "$verdict" in
               "") ;;
-              success | cancelled) echo "::notice::the full gate ended with $verdict: $url"; exit 0 ;;
+              success | cancelled)
+                echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+                echo "::notice::the full gate ended with $verdict: $url"; exit 0 ;;
               *) echo "::error::the full gate of main ended with $verdict: $url"; exit 1 ;;
             esac
             # `queued` first, so a run that starts between the two reads is in the second.
             for status in queued in_progress; do
-              taken=$(gh api "repos/$repo/actions/runs?status=$status&per_page=100" --jq "$BUSY")
+              taken=$(gh api "repos/$repo/actions/runs?status=$status&per_page=100" --jq "$BUSY") || taken=""
               if [ -n "$taken" ]; then echo "::notice::the gate gives way to ${taken//$'\n'/, }"; exit 0; fi
             done
             # A push's gate and a Deploy spend their first minute on a hosted runner, so half of it is soon enough; three reads each
@@ -129,3 +140,42 @@ jobs:
         run: |
           status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq .status) || true
           [ "$status" = completed ] || gh run cancel "$RUN" -R "$GITHUB_REPOSITORY"
+
+  # An issue stays open from the first day main has no passed full gate to the first it has one again, as Suite Health's do. A gate
+  # that gave way to a release, or that someone cancelled, says nothing either way.
+  tell:
+    needs: [look, start, watch]
+    if: ${{ always() && needs.look.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: The daily full gate of main fails
+          PROVEN: ${{ needs.look.outputs.base == github.sha || needs.watch.outputs.verdict == 'success' }}
+          FAILED: ${{ needs.look.result != 'success' || (needs.look.outputs.base != github.sha && (needs.start.result != 'success' || needs.watch.result != 'success')) }}
+          RUN: ${{ needs.start.outputs.run }}
+        run: |
+          if [ "$PROVEN" != true ] && [ "$FAILED" != true ]; then exit 0; fi
+          issue=$(gh api --paginate "repos/$GH_REPO/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" \
+            | jq -rs --arg title "$TITLE" '[add[] | select(.title == $title and (has("pull_request") | not))][0] // empty | "\(.number) \(.state)"')
+          read -r number state <<< "$issue" || true
+          if [ "$PROVEN" = true ]; then
+            if [ "$state" = open ]; then gh issue close "$number"; fi
+            exit 0
+          fi
+          report="$RUNNER_TEMP/report.md"
+          echo "No full gate has passed for the newest commit of main, so \`npm run release:patch\` cannot release it yet." > "$report"
+          if [ -n "$RUN" ]; then
+            printf '\nThe gate: %s\n\n' "$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$RUN" >> "$report"
+            gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=30" \
+              --jq '.jobs[] | select(.conclusion == "failure" and .name != "complete") | "- \(.name)"' >> "$report" || true
+          fi
+          printf '\nThe daily run: %s\n' "$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID" >> "$report"
+          if [ -z "$number" ]; then gh issue create --title "$TITLE" --body-file "$report"; exit 0; fi
+          gh issue edit "$number" --body-file "$report"
+          if [ "$state" = closed ]; then gh issue reopen "$number"; fi

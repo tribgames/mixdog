@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { OS_OF, allows, loadExceptions } from './coverage/exceptions.mjs';
-import { loadPlan } from './coverage/plan.mjs';
+import { clausesFor, loadPlan } from './coverage/plan.mjs';
+import { readTracked } from './coverage/windows-only.mjs';
 import { readReceipts, receiptProblems } from './receipt.mjs';
 
 const observedOf = (record, platform, slot) => ({
@@ -18,8 +19,29 @@ const observedOf = (record, platform, slot) => ({
   reasonText: record.reasonText ?? '',
 });
 
-/** The problems of a set of receipts: each is intact, none shares an invocation id, every skip has an exact exception. */
-export function receiptsProblems(paths, exceptions, platform = process.platform, { strict = false } = {}) {
+/**
+ * Whether a skip off Windows is of a file the plan also runs on Windows. There a skip needs an exception, so the case runs or is
+ * refused in that job, and the reconciliation wants its pass.
+ */
+const runsOnWindows = (record, os, plan, read) =>
+  plan !== undefined &&
+  os !== 'windows' &&
+  record.status === 'skip' &&
+  record.id[0] === 'node' &&
+  clausesFor(plan, 'node', record.id[1], read).requires.some((clause) =>
+    clause.anyOf.some((where) => where.startsWith('windows/'))
+  );
+
+/**
+ * The problems of a set of receipts: each is intact, none shares an invocation id, every skip has an exact exception or is of a file
+ * that `plan` also runs on Windows.
+ */
+export function receiptsProblems(
+  paths,
+  exceptions,
+  platform = process.platform,
+  { strict = false, plan, read = readTracked } = {}
+) {
   const problems = [];
   const ids = new Map();
   const os = OS_OF[platform] ?? platform;
@@ -47,7 +69,10 @@ export function receiptsProblems(paths, exceptions, platform = process.platform,
       if (strict) problems.push(`${where} where no skip is accepted`);
       else if (record.kind === 'suite')
         problems.push(`${where}: a skipped suite has no reviewed exception: skip its cases, not the suite`);
-      else if (!exceptions.exceptions.some((tuple) => allows(tuple, observedOf(record, os, receipt.envelope?.slot))))
+      else if (
+        !exceptions.exceptions.some((tuple) => allows(tuple, observedOf(record, os, receipt.envelope?.slot))) &&
+        !runsOnWindows(record, os, plan, read)
+      )
         problems.push(`${where} on ${os} has no reviewed exception`);
     }
   }
@@ -73,7 +98,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === fileURLToPath(pathToFi
     console.error('usage: check-skips.mjs receipts [--strict] <receipt.json>... | matches <list.json>');
     process.exit(2);
   }
-  const problems = receiptsProblems([file, ...rest], loadExceptions(loadPlan()), process.platform, { strict });
+  const plan = loadPlan();
+  const problems = receiptsProblems([file, ...rest], loadExceptions(plan), process.platform, { strict, plan });
   for (const problem of problems) console.error(problem);
   if (problems.length) {
     console.error(

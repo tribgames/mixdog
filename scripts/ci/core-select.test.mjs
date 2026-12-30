@@ -217,6 +217,78 @@ test('outside the full gate the core runs on Linux: the crates a change can affe
   assert.deepEqual(packages(select(['native/core/crates/delta/src/lib.rs'])), ['delta']);
 });
 
+test("a push's system-specific change tests its own crate, not the dependents, on the systems it is for", () => {
+  const lib = 'native/core/crates/alpha/src/lib.rs';
+  const on = (paths, text = '') => {
+    const result = select(paths, { systemText: () => text });
+    return [result.core_macos, result.core_windows, result.core_system_filter];
+  };
+  const mac = [true, false, 'package(=alpha)'];
+  const windows = [false, true, 'package(=alpha)'];
+  const both = [true, true, 'package(=alpha)'];
+  const none = [false, false, ''];
+  for (const [text, wanted] of [
+    ['pub fn f() {}', none],
+    ['#[cfg(test)]\nmod t {}\n#[cfg(not(feature = "x"))]\nfn f() {}', none],
+    ['#[cfg(target_os = "linux")]\nfn f() {}', none],
+    ['#[cfg(windows)]\nfn f() {}', windows],
+    ['#[cfg(unix)]\nfn f() {}', mac],
+    ['if cfg!(target_os = "macos") {}', mac],
+    ['#[cfg_attr(\n    not(windows),\n    allow(dead_code)\n)]\nfn f() {}', both],
+    ["[target.'cfg(windows)'.dependencies]", windows],
+    // git gave no text
+    [null, both],
+  ])
+    assert.deepEqual(on([lib], text), wanted, String(text));
+  assert.deepEqual(on(['native/core/crates/alpha/src/exec/macos.rs']), mac);
+  assert.deepEqual(on(['native/core/crates/alpha/src/sys_windows.rs']), windows);
+  for (const area of ['process.rs', 'terminal/mod.rs', 'paths.rs', 'server_ensure/install.rs', 'voice/installer.rs'])
+    assert.deepEqual(on([`native/core/crates/alpha/src/${area}`]), both, area);
+  assert.deepEqual(on(['docs/windows.md', 'apps/desktop/src/main/terminal/x.ts']), none);
+  // The dependents are tested on Linux alone; a pull request asks for no other system, the full gate for every crate on each.
+  assert.deepEqual(packages(select([lib], { systemText: () => null })), ['alpha', 'beta', 'gamma']);
+  assert.deepEqual([select([lib]).core_macos, select([lib]).core_windows], [false, false]);
+  const all = select([lib], { all: true, systemText: () => null });
+  assert.deepEqual([all.core_system_args, all.core_system_filter], ['--workspace', 'all()']);
+  // Where each builds: the project's own machine while it is on; Linux keeps its own as in any other push.
+  const own = select([lib], { systemText: () => null, ownMachines: ['mixdog-pc', 'mixdog-m4-build', 'mixdog-pc-linux'] });
+  assert.deepEqual([own.macos_build, own.windows_build], ['mixdog-m4-build', 'mixdog-pc']);
+  assert.equal(JSON.parse(own.test_matrix_linux).include[0].runner, 'mixdog-pc-linux');
+});
+
+test("a source without a `cfg` of its own is for the systems its module's declarations are gated for", () => {
+  const dir = 'native/core/crates/gated/src';
+  file(
+    `${dir}/lib.rs`,
+    [
+      '// #[cfg(windows)] mod plain;',
+      'pub mod plain;',
+      '#[cfg(windows)]\npub mod live;',
+      '#[cfg(target_os = "macos")]\n#[path = "other/named.rs"]\nmod renamed;',
+      '#[cfg(target_os = "macos")]\nmod inline {\n    pub mod inside;\n}',
+      'mod whole;',
+    ].join('\n')
+  );
+  file(`${dir}/live/mod.rs`, 'mod deep;');
+  file(`${dir}/whole.rs`, '#![cfg(windows)]\nmod part;');
+  for (const path of ['plain.rs', 'live/deep.rs', 'other/named.rs', 'inline/inside.rs', 'whole/part.rs', 'orphan.rs'])
+    file(`${dir}/${path}`, 'pub fn f() {}\n');
+  const graph = { packages: [crate('gated')] };
+  const on = (path) => {
+    const result = select([`${dir}/${path}`], { metadata: graph, systemText: () => 'pub fn f() {}' });
+    return [result.core_macos, result.core_windows];
+  };
+  for (const [path, wanted] of [
+    ['plain.rs', [false, false]],
+    ['orphan.rs', [false, false]],
+    ['live/deep.rs', [false, true]],
+    ['other/named.rs', [true, false]],
+    ['inline/inside.rs', [true, false]],
+    ['whole/part.rs', [false, true]],
+  ])
+    assert.deepEqual(on(path), wanted, path);
+});
+
 test('clippy and the plain compile run where the archive is built; doctests only for the doctest packages the selection holds', () => {
   file('native/core/crates/mixdog-core-api/src/lib.rs', '/// ```\n/// assert!(true);\n/// ```\npub fn f() {}\n');
   const withDoc = { packages: [...metadata.packages, crate('mixdog-core-api', ['alpha'])] };
@@ -764,18 +836,37 @@ test('the stored key core-select looks for is the one mixdogd-windows keeps', ()
   );
 });
 
-test("the standalone native tools are the core's crates of the same name", () => {
-  const withSpawn = {
-    packages: [...metadata.packages, crate('mixdog-spawn'), crate('user', ['mixdog-spawn'])],
+test('a standalone native tool, which the workspace does not list, tests the core crates that link it', () => {
+  const graph = {
+    packages: [
+      ...metadata.packages,
+      crate('linker', ['mixdog-spawn']),
+      crate('above', ['linker']),
+      { ...crate('scripted'), dependencies: [{ name: 'mixdog-spawn', kind: 'dev' }] },
+      crate('mixdog-testkit'),
+    ],
   };
-  file('native/core/crates/mixdog-spawn/src/lib.rs', '');
-  file('native/core/crates/user/src/lib.rs', '');
-  const result = selectCore({ root, changed: ['native/mixdog-spawn/src/lib.rs'], metadata: withSpawn });
-  assert.deepEqual(packages(result), ['mixdog-spawn', 'user']);
-  assert.equal(
-    selectCore({ root, changed: ['native/mixdog-spawn/tests/atomic_job.rs'], metadata: withSpawn }).core_scope,
-    'all'
+  for (const name of ['linker', 'above', 'scripted', 'mixdog-testkit']) file(`native/core/crates/${name}/src/lib.rs`, '');
+  file('native/core/crates/mixdog-spawn/Cargo.toml', 'mixdog-rt = { path = "../mixdog-rt", optional = true }\n');
+  file('native/mixdog-spawn/src/lib.rs', '#[cfg(windows)]\nmod console;');
+  file('native/mixdog-spawn/src/console.rs', 'pub fn f() {}');
+  const source = 'native/mixdog-spawn/src/console.rs';
+  const result = select([source], { metadata: graph, systemText: () => 'pub fn f() {}' });
+  assert.deepEqual(packages(result), ['above', 'linker', 'mixdog-testkit', 'scripted']);
+  assert.deepEqual(
+    [result.core_macos, result.core_windows, result.core_system_filter],
+    [false, true, 'package(=linker)']
   );
+  assert.equal(select(['native/mixdog-spawn/tests/atomic_job.rs'], { metadata: graph }).core_scope, 'all');
+  // What the tool itself is built from reaches the crates that link it.
+  file('native/core/crates/mixdog-rt/src/lib.rs', '');
+  const withRt = { packages: [...graph.packages, crate('mixdog-rt')] };
+  assert.deepEqual(packages(select(['native/core/crates/mixdog-rt/src/lib.rs'], { metadata: withRt })), [
+    'above',
+    'linker',
+    'mixdog-rt',
+    'scripted',
+  ]);
 });
 
 test("the relay's test-support feature is named only when the relay is built", () => {

@@ -33,6 +33,7 @@ export const CACHE_FAMILIES = [
   /^(main-native-cargo-(?:Linux|macOS|Windows)-(?:X64|ARM64)-)/i,
   /^(relay-release-linux-(?:X64|ARM64)-)/i,
   /^(patch-test-cargo-)/i,
+  /^(office-fonts-(?:Linux|macOS)-)/i,
   /^(browser-import-cargo-(?:Linux|macOS|Windows)-)/i,
   /^(secure-desktop-cargo-(?:Linux|macOS|Windows)-)/i,
   /^(window-cargo-(?:Linux|macOS|Windows)-)/i,

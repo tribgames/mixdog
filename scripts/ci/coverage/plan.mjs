@@ -205,12 +205,23 @@ export function planProblems(plan) {
   rustProblems(plan, problems);
   return problems;
 }
-/** Clauses of every route whose include globs match `path` for `family`, as canonical obligations; none is an error for the caller. */
-export function clausesFor(plan, family, path) {
+/**
+ * A Node test file that skips cases off Windows, by its own text: `skip: process.platform !== 'win32' && '...'`, or a skip by the
+ * constant `isWindows` or `WINDOWS`. release-gate.yml (step `paths`) selects the Windows job by the same words.
+ */
+export const WINDOWS_ONLY =
+  /(^|[^A-Za-z])(skip|missing)\s*[:=]\s*(process\.platform !== 'win32'|!(isWindows|WINDOWS)([^A-Za-z]|$))/;
+
+/**
+ * Clauses of every route whose include globs match `path` for `family`, as canonical obligations; none is an error for the caller. A
+ * route with `windowsOnly` takes the files among them that WINDOWS_ONLY names, by the text `read` gives.
+ */
+export function clausesFor(plan, family, path, read) {
   const clauses = new Map();
   const routes = [];
   for (const route of plan.routes) {
     if (route.family !== family || !matchesAny(path, route.include) || matchesAny(path, route.exclude ?? [])) continue;
+    if (route.windowsOnly && !WINDOWS_ONLY.test(read(path))) continue;
     routes.push(route.name);
     for (const clause of route.requires) {
       const anyOf = clause.anyOf.map((ref) => obligationOf(plan, ref)).sort();

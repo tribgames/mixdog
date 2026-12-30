@@ -226,7 +226,7 @@ export function provesFull(run, jobs) {
   );
 }
 
-async function api(path) {
+export async function api(path) {
   const response = await fetch(`https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}${path}`, {
     headers: {
       Accept: 'application/vnd.github+json',
@@ -238,17 +238,21 @@ async function api(path) {
   return response.json();
 }
 
+/** The jobs of a run's latest attempt. */
+export async function jobsOf(id) {
+  const jobs = [];
+  for (let page = 1; ; page += 1) {
+    const { jobs: some } = await api(`/actions/runs/${id}/jobs?filter=latest&per_page=30&page=${page}`);
+    jobs.push(...some);
+    if (some.length < 30) return jobs;
+  }
+}
+
 /** The passed full gate of `sha`, as its run's URL, or none. */
 async function fullGateOf(sha) {
   const { workflow_runs: runs } = await api(`/actions/workflows/release-gate.yml/runs?head_sha=${sha}&per_page=100`);
   for (const run of runs.filter((entry) => entry.head_sha === sha)) {
-    const jobs = [];
-    for (let page = 1; ; page += 1) {
-      const { jobs: some } = await api(`/actions/runs/${run.id}/jobs?filter=latest&per_page=30&page=${page}`);
-      jobs.push(...some);
-      if (some.length < 30) break;
-    }
-    if (provesFull(run, jobs)) return run.html_url;
+    if (provesFull(run, await jobsOf(run.id))) return run.html_url;
   }
   return null;
 }
