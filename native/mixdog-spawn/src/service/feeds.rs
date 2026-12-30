@@ -7,8 +7,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
-#[cfg(test)]
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use base64::Engine;
@@ -49,7 +47,6 @@ use crate::manager::LocalProcessManager;
 use crate::terminal::PumpPoint;
 use crate::terminal::PumpTell;
 use crate::terminal::REPLAY_BUFFER_LIMIT;
-#[cfg(all(test, feature = "core-test"))]
 use crate::terminal::ReplayBuffer;
 use crate::terminal::TerminalId;
 
@@ -92,238 +89,75 @@ impl FeedView for StateView {
     }
 }
 
-const SCREEN_COMPACT_UNITS: usize = 4_096;
-const SCREEN_SEAL_UNITS: usize = 32_768;
-const SCREEN_COMPACT_DEPTH: u16 = 64;
-const SCREEN_MAX_SEALED: usize = 16;
+/// A terminal's output is kept in chunks of at least this many bytes: what an event may copy beside its own bytes.
+const SCREEN_CHUNK: usize = 4_096;
 
-fn utf16_len(s: &str) -> usize {
-    if s.is_ascii() { s.len() } else { s.chars().map(char::len_utf16).sum() }
+#[cfg(test)]
+thread_local! {
+    /// The snapshot texts built on this thread.
+    static SCREEN_TEXTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn slice_last_utf16(s: &str, total_u16: usize, limit: usize) -> String {
-    if total_u16 <= limit {
-        return s.to_owned();
+/// What Node's replay buffer holds after `parts`.
+fn replay_window<'a>(parts: impl IntoIterator<Item = &'a String>) -> String {
+    let mut window = ReplayBuffer::new(REPLAY_BUFFER_LIMIT, 0);
+    for part in parts {
+        window.append(part);
     }
-    let mut skip = total_u16 - limit;
-    let mut out = String::with_capacity(s.len().min(limit.saturating_mul(3)));
-    for (byte_idx, ch) in s.char_indices() {
-        if skip == 0 {
-            out.push_str(&s[byte_idx..]);
-            break;
-        }
-        let u = ch.len_utf16();
-        if skip >= u {
-            skip -= u;
-        } else {
-            out.push('\u{FFFD}');
-            out.push_str(&s[byte_idx + ch.len_utf8()..]);
-            break;
-        }
-    }
-    out
+    window.read()
 }
 
+/// The read model of a terminal's feed. A clone shares the text, which never changes once a chunk holds it, so every event can publish
+/// one; the snapshot's text is built only when a reader's snapshot is encoded.
 #[derive(Clone)]
-struct ScreenSegment {
-    text: Arc<str>,
-    utf16_len: usize,
-}
-
-struct TailNode {
-    prev: Option<Arc<TailNode>>,
-    text: Arc<str>,
-    utf16_len: usize,
-    depth: u16,
-    tail_units: usize,
-}
-
-/// Persistent segmented terminal replay window: each output chunk appends with amortized, bounded copying and snapshots share immutable segments
-/// via `Arc`, materializing the UTF-16 bounded `text` only inside `FeedView::encode_snapshot` when a subscriber attaches or recovers.
-struct ScreenBuffer {
-    limit: usize,
-    sealed: Arc<[ScreenSegment]>,
-    sealed_units: usize,
-    tail: Option<Arc<TailNode>>,
-    #[cfg(test)]
-    materializations: Arc<AtomicUsize>,
-}
-
-impl ScreenBuffer {
-    #[cfg(not(test))]
-    fn new(limit: usize) -> Self {
-        Self { limit: limit.max(1), sealed: Arc::from([]), sealed_units: 0, tail: None }
-    }
-
-    #[cfg(test)]
-    fn with_counter(limit: usize, materializations: Arc<AtomicUsize>) -> Self {
-        Self { limit: limit.max(1), sealed: Arc::from([]), sealed_units: 0, tail: None, materializations }
-    }
-
-    fn append_bytes(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        let cow = String::from_utf8_lossy(bytes);
-        let text: &str = &cow;
-        let u16_len = utf16_len(text);
-        if u16_len == 0 {
-            return;
-        }
-        if u16_len >= self.limit {
-            let kept = slice_last_utf16(text, u16_len, self.limit);
-            self.sealed = Arc::from([ScreenSegment { text: Arc::from(kept), utf16_len: self.limit }]);
-            self.sealed_units = self.limit;
-            self.tail = None;
-            return;
-        }
-        let prev_units = self.tail.as_ref().map_or(0, |t| t.tail_units);
-        let prev_depth = self.tail.as_ref().map_or(0, |t| t.depth);
-        let next_units = prev_units + u16_len;
-        let next_depth = prev_depth + 1;
-        if next_units < SCREEN_COMPACT_UNITS && next_depth < SCREEN_COMPACT_DEPTH {
-            self.tail =
-                Some(Arc::new(TailNode { prev: self.tail.clone(), text: Arc::from(text), utf16_len: u16_len, depth: next_depth, tail_units: next_units }));
-            return;
-        }
-        let mut chain = Vec::with_capacity(usize::from(prev_depth));
-        let mut cur = self.tail.as_deref();
-        let mut byte_len = text.len();
-        while let Some(node) = cur {
-            byte_len += node.text.len();
-            chain.push(node);
-            cur = node.prev.as_deref();
-        }
-        let mut joined = String::with_capacity(byte_len);
-        for node in chain.into_iter().rev() {
-            joined.push_str(&node.text);
-        }
-        joined.push_str(text);
-        self.tail = None;
-
-        let mut segs: Vec<ScreenSegment> = Vec::with_capacity(self.sealed.len() + 1);
-        segs.extend(self.sealed.iter().cloned());
-        segs.push(ScreenSegment { text: Arc::from(joined), utf16_len: next_units });
-        self.sealed_units += next_units;
-
-        let mut drop_count = 0usize;
-        while drop_count + 1 < segs.len() && self.sealed_units.saturating_sub(segs[drop_count].utf16_len) >= self.limit {
-            self.sealed_units -= segs[drop_count].utf16_len;
-            drop_count += 1;
-        }
-        if drop_count > 0 {
-            segs.drain(..drop_count);
-        }
-        if segs.len() > SCREEN_MAX_SEALED {
-            let mut merged: Vec<ScreenSegment> = Vec::with_capacity(segs.len());
-            let mut idx = 0usize;
-            while idx < segs.len() {
-                let mut end = idx + 1;
-                let mut units = segs[idx].utf16_len;
-                let mut bytes_sum = segs[idx].text.len();
-                while end < segs.len() && units + segs[end].utf16_len <= SCREEN_SEAL_UNITS {
-                    units += segs[end].utf16_len;
-                    bytes_sum += segs[end].text.len();
-                    end += 1;
-                }
-                if end == idx + 1 {
-                    merged.push(segs[idx].clone());
-                } else {
-                    let mut buf = String::with_capacity(bytes_sum);
-                    for seg in &segs[idx..end] {
-                        buf.push_str(&seg.text);
-                    }
-                    merged.push(ScreenSegment { text: Arc::from(buf), utf16_len: units });
-                }
-                idx = end;
-            }
-            segs = merged;
-        }
-        self.sealed = Arc::from(segs);
-    }
-
-    fn view(&self, id: FeedId, exited: bool) -> Arc<dyn FeedView> {
-        Arc::new(ScreenView {
-            id,
-            limit: self.limit,
-            sealed: Arc::clone(&self.sealed),
-            tail: self.tail.clone(),
-            exited,
-            #[cfg(test)]
-            materializations: Arc::clone(&self.materializations),
-        })
-    }
-
-    #[cfg(all(test, feature = "core-test"))]
-    fn materialize(&self) -> String {
-        materialize_screen(&self.sealed, self.tail.as_deref(), self.limit)
-    }
-}
-
-fn materialize_screen(sealed: &[ScreenSegment], tail: Option<&TailNode>, limit: usize) -> String {
-    let mut chain = Vec::new();
-    let mut cur = tail;
-    let mut tail_bytes = 0usize;
-    while let Some(node) = cur {
-        tail_bytes += node.text.len();
-        chain.push(node);
-        cur = node.prev.as_deref();
-    }
-    let sealed_u16: usize = sealed.iter().map(|s| s.utf16_len).sum();
-    let tail_u16 = tail.map_or(0, |t| t.tail_units);
-    let total_u16 = sealed_u16 + tail_u16;
-    let mut skip = total_u16.saturating_sub(limit);
-    let est_bytes = sealed.iter().map(|s| s.text.len()).sum::<usize>() + tail_bytes;
-    let mut out = String::with_capacity(est_bytes.min(limit.saturating_mul(3)));
-    let chunks = sealed.iter().map(|s| (s.text.as_ref(), s.utf16_len)).chain(chain.into_iter().rev().map(|n| (n.text.as_ref(), n.utf16_len)));
-    for (chunk, chunk_u16) in chunks {
-        if skip == 0 {
-            out.push_str(chunk);
-        } else if chunk_u16 <= skip {
-            skip -= chunk_u16;
-        } else {
-            for (byte_idx, ch) in chunk.char_indices() {
-                if skip == 0 {
-                    out.push_str(&chunk[byte_idx..]);
-                    break;
-                }
-                let u = ch.len_utf16();
-                if skip >= u {
-                    skip -= u;
-                } else {
-                    out.push('\u{FFFD}');
-                    out.push_str(&chunk[byte_idx + ch.len_utf8()..]);
-                    skip = 0;
-                    break;
-                }
-            }
-        }
-    }
-    out
-}
-
 struct ScreenView {
     id: FeedId,
-    limit: usize,
-    sealed: Arc<[ScreenSegment]>,
-    tail: Option<Arc<TailNode>>,
+    /// Full chunks with their UTF-16 length, oldest first: no more of them than the window needs.
+    chunks: Arc<Vec<(Arc<String>, usize)>>,
+    /// The output after them, shorter than [`SCREEN_CHUNK`].
+    tail: Arc<String>,
     exited: bool,
-    #[cfg(test)]
-    materializations: Arc<AtomicUsize>,
+}
+
+impl ScreenView {
+    fn new(id: FeedId) -> Self {
+        Self { id, chunks: Arc::default(), tail: Arc::default(), exited: false }
+    }
+
+    fn append(&mut self, bytes: &[u8]) {
+        let mut text = [self.tail.as_str(), &String::from_utf8_lossy(bytes)].concat();
+        if text.len() < SCREEN_CHUNK {
+            self.tail = Arc::new(text);
+            return;
+        }
+        let mut units = text.encode_utf16().count();
+        if units > REPLAY_BUFFER_LIMIT {
+            text = replay_window([&text]);
+            units = REPLAY_BUFFER_LIMIT;
+        }
+        self.tail = Arc::default();
+        let chunks = Arc::make_mut(&mut self.chunks);
+        chunks.push((Arc::new(text), units));
+        let mut held: usize = chunks.iter().map(|(_, units)| units).sum();
+        while held - chunks[0].1 >= REPLAY_BUFFER_LIMIT {
+            held -= chunks.remove(0).1;
+        }
+    }
+
+    fn text(&self) -> String {
+        #[cfg(test)]
+        SCREEN_TEXTS.set(SCREEN_TEXTS.get() + 1);
+        replay_window(self.chunks.iter().map(|(text, _)| text.as_ref()).chain([self.tail.as_ref()]))
+    }
 }
 
 impl FeedView for ScreenView {
-    fn encode_snapshot(&self, _lane: &InLane<CpuInteractive>, at: FeedPosition, _window: &Window) -> Bytes {
-        #[cfg(test)]
-        self.materializations.fetch_add(1, Ordering::Relaxed);
-        let text = materialize_screen(&self.sealed, self.tail.as_deref(), self.limit);
-        let state = if self.exited { json!({ "text": text, "exited": true }) } else { json!({ "text": text }) };
-        let params = FeedSnapshotParams { feed_id: self.id.clone(), state };
-        encode(
-            "feed/snapshot",
-            serde_json::to_value(params).expect("snapshot params serialize"),
-            FeedStamp { id: self.id.clone(), epoch: at.epoch, seq: at.seq, from: None },
-        )
+    fn encode_snapshot(&self, lane: &InLane<CpuInteractive>, at: FeedPosition, window: &Window) -> Bytes {
+        let mut state = json!({ "text": self.text() });
+        if self.exited {
+            state["exited"] = json!(true);
+        }
+        StateView { id: self.id.clone(), state }.encode_snapshot(lane, at, window)
     }
 }
 
@@ -355,8 +189,8 @@ impl FramePublisher {
         self.publish_view(method, params, Some(view));
     }
 
-    /// Appends one notification and optionally swaps the read model without eagerly building snapshot JSON.
-    pub(crate) fn publish_view(&self, method: &str, params: Value, view: Option<Arc<dyn FeedView>>) {
+    /// Appends one notification and moves the read model to `view`, or leaves it as it is.
+    fn publish_view(&self, method: &str, params: Value, view: Option<Arc<dyn FeedView>>) {
         let _one_producer = self.producer.lock().unwrap_or_else(|e| e.into_inner());
         let position = self.feed.position();
         let seq = position.seq + 1;
@@ -431,9 +265,6 @@ struct Entry {
     /// Runs once a claim's hold is taken (`ProcessFeeds::hold_new_output`). Tests only.
     #[cfg(test)]
     after_mark: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// How many times `ScreenView::encode_snapshot` materialized the replay buffer. Tests only.
-    #[cfg(test)]
-    screen_materializations: Arc<AtomicUsize>,
     /// Told the bytes of output the pump has taken, after each output event went through the relay buffer (`u64::MAX` when it ends):
     /// a terminal tab's activity changes wait for it (`SpawnedTerminal::order`).
     taken: OnceLock<PumpTell>,
@@ -597,8 +428,6 @@ impl ProcessFeeds {
             ordered: tokio::sync::watch::Sender::new(0),
             #[cfg(test)]
             after_mark: Mutex::new(None),
-            #[cfg(test)]
-            screen_materializations: Arc::new(AtomicUsize::new(0)),
             taken: OnceLock::new(),
             published: tokio::sync::watch::Sender::new(0),
         })
@@ -751,10 +580,7 @@ impl ProcessFeeds {
         };
         // The window a late subscriber is given: Node's replay buffer, the last 200,000 UTF-16 units (a cut may fall inside a non-BMP
         // character, which then reads as U+FFFD at the window's start).
-        #[cfg(test)]
-        let mut screen = ScreenBuffer::with_counter(REPLAY_BUFFER_LIMIT, Arc::clone(&entry.screen_materializations));
-        #[cfg(not(test))]
-        let mut screen = ScreenBuffer::new(REPLAY_BUFFER_LIMIT);
+        let mut screen = ScreenView::new(entry.publisher.id().clone());
         // The relay feed's framing (Node's relay lane), timed on the runtime's clock.
         let mut relay = RelayBuffer::default();
         // Each delta names where its bytes start in the process's output, as a relay frame does: a client sees the output a pump
@@ -783,7 +609,7 @@ impl ProcessFeeds {
                         // A split non-BMP character occupies four bytes at the cut; its low unit leads the next frame.
                         *start += 4;
                     }
-                    self.lane.publish_view("process/outputDelta", params, None);
+                    self.lane.publish("process/outputDelta", params, json!({}));
                 }
             }
         };
@@ -826,12 +652,10 @@ impl ProcessFeeds {
             };
             match event {
                 Some(ProcessEvent::Output { bytes, .. }) => {
-                    let view = if entry.text {
-                        screen.append_bytes(&bytes);
-                        Some(screen.view(entry.publisher.id().clone(), false))
-                    } else {
-                        None
-                    };
+                    let view = entry.text.then(|| {
+                        screen.append(&bytes);
+                        Arc::new(screen.clone()) as Arc<dyn FeedView>
+                    });
                     output(&entry.publisher, &bytes, taken, view);
                     // Node's relay lane takes output into its buffer only while a phone reads the terminal lane
                     // (remote-relay-push-lanes.ts:98-101): output from before the first reader never reaches it, and with no reader
@@ -855,12 +679,13 @@ impl ProcessFeeds {
                     }
                 }
                 Some(ProcessEvent::Exited { exit, .. }) => {
-                    let view: Arc<dyn FeedView> = if entry.text {
-                        screen.view(entry.publisher.id().clone(), true)
+                    let params = named(exited_params(handle, &exit));
+                    if entry.text {
+                        screen.exited = true;
+                        entry.publisher.publish_view("process/exited", params, Some(Arc::new(screen)));
                     } else {
-                        Arc::new(StateView { id: entry.publisher.id().clone(), state: json!({ "exited": true }) })
-                    };
-                    entry.publisher.publish_view("process/exited", named(exited_params(handle, &exit)), Some(view));
+                        entry.publisher.publish("process/exited", params, json!({ "exited": true }));
+                    }
                     // Node's relay lane sends what waits when its 16 ms are up, exit or not; the tab's exit on the lane follows it.
                     if let Some(due) = relay.due() {
                         tokio::time::sleep_until(due).await;
@@ -1261,90 +1086,47 @@ mod tests {
     }
 
     #[test]
-    fn screen_buffer_matches_replay_buffer_across_utf16_and_surrogate_boundaries() {
-        let mut expected = ReplayBuffer::new(16, 0);
-        let mut actual = ScreenBuffer::with_counter(16, Arc::new(AtomicUsize::new(0)));
-        let chunks: &[&[u8]] = &[
-            b"abcde",
-            "한글😀🚀".as_bytes(),
-            &[0xFF, 0xFE, b'z'],
-            b"",
-            "😀😀😀😀😀😀😀😀😀".as_bytes(),
-            "x😀y".as_bytes(),
-            b"0123456789abcdef0123456789",
-            "tail😀end".as_bytes(),
-        ];
-        for chunk in chunks {
-            expected.append(&String::from_utf8_lossy(chunk));
-            actual.append_bytes(chunk);
-            assert_eq!(actual.materialize(), expected.read());
+    fn a_screen_view_reads_exactly_the_window_at_its_position() {
+        let mut replay = ReplayBuffer::new(REPLAY_BUFFER_LIMIT, 0);
+        let mut screen = ScreenView::new(FeedId::from("process:screen"));
+        let mut events: Vec<Vec<u8>> = vec![b"first".to_vec(), "a😀".repeat(REPLAY_BUFFER_LIMIT / 2).into_bytes()];
+        // One unit each: the window's start passes through a surrogate pair.
+        events.extend(std::iter::repeat_n(b"x".to_vec(), 5));
+        events.extend([vec![0xf0, 0x9f], vec![0x98, 0x80, b'z'], Vec::new(), "한😀".as_bytes().to_vec()]);
+        events.extend((0..40).map(|i| "b😀".repeat(i * 100).into_bytes()));
+        events.extend(std::iter::repeat_n(b"y".to_vec(), 5));
+        let mut views = Vec::new();
+        for bytes in events {
+            replay.append(&String::from_utf8_lossy(&bytes));
+            screen.append(&bytes);
+            views.push((screen.clone(), replay.read()));
         }
-
-        // Split a 4-byte emoji right at the UTF-16 limit boundary: must emit U+FFFD like ReplayBuffer.
-        let mut exp_split = ReplayBuffer::new(3, 0);
-        let mut act_split = ScreenBuffer::with_counter(3, Arc::new(AtomicUsize::new(0)));
-        exp_split.append("ab😀cd");
-        act_split.append_bytes("ab😀cd".as_bytes());
-        assert_eq!(act_split.materialize(), exp_split.read());
-        assert_eq!(act_split.materialize(), "\u{FFFD}cd");
-
-        // Exercise sealing and compaction across many chunks past REPLAY_BUFFER_LIMIT.
-        let mut exp_big = ReplayBuffer::new(REPLAY_BUFFER_LIMIT, 0);
-        let mut act_big = ScreenBuffer::with_counter(REPLAY_BUFFER_LIMIT, Arc::new(AtomicUsize::new(0)));
-        for i in 0..160usize {
-            let line = format!("chunk-{i:04}-😀-{}", "x".repeat(2_000));
-            exp_big.append(&line);
-            act_big.append_bytes(line.as_bytes());
+        assert!(views.iter().any(|(_, expected)| expected.starts_with('\u{FFFD}')), "no cut fell inside a pair");
+        // Read after everything was appended: a view holds nothing later than its position.
+        for (at, (view, expected)) in views.iter().enumerate() {
+            assert!(view.text() == *expected, "the view after event {at} differs from the replay window");
         }
-        assert_eq!(act_big.materialize(), exp_big.read());
-        assert_eq!(utf16_len(&act_big.materialize()), REPLAY_BUFFER_LIMIT);
     }
 
     #[tokio::test]
-    async fn hidden_terminal_output_does_not_materialize_screen_until_snapshot() {
+    async fn a_hidden_terminal_builds_its_text_only_for_a_snapshot() {
         use mixdog_core_api::domain::process::OutputStream;
-        use mixdog_core_api::feed::subscribe;
-        use mixdog_core_api::ids::ConnectionId;
-        use mixdog_core_api::mock::MockConnection;
-        use mixdog_core_api::mock::MockLimits;
-        use mixdog_core_api::sink::ConnectionSink;
+        use mixdog_core_api::mock::FeedTap;
 
         let manager = LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, crate::manager::ProcessConfig::default());
-        let scoped = Arc::new(mixdog_core_api::mock::MockScopedFeeds::new(MockLimits::default()));
-        let feeds = ProcessFeeds::new(manager, Arc::clone(&scoped) as Arc<dyn ScopedFeeds>);
-
-        let output = Feed::new(4 * 1024 * 1024);
-        let mut expected = ReplayBuffer::new(REPLAY_BUFFER_LIMIT, 0);
-        for i in 0..120usize {
-            let chunk = format!("line-{i:04}-😀-{}\n", "a".repeat(2_200));
-            expected.append(&chunk);
-            output.push_output(OutputStream::Stdout, chunk.as_bytes());
+        let feeds = ProcessFeeds::new(manager, Arc::new(mixdog_core_api::mock::MockScopedFeeds::new(mixdog_core_api::mock::MockLimits::default())));
+        let output = Feed::new(1 << 20);
+        for _ in 0..20 {
+            output.push_output(OutputStream::Stdout, "line\n".repeat(1_000).as_bytes());
         }
         output.push_exit(ProcessExit { status: ExitStatus::Code(0), killed: None });
-
         feeds.terminal_opened("term_hidden", terminal(1), output, Box::new(|| None));
         let entry = feeds.entries.lock().unwrap().get("term_hidden").cloned().unwrap();
         feeds.pump(&entry).await;
+        assert_eq!(SCREEN_TEXTS.get(), 0, "output nobody reads built the text");
 
-        assert_eq!(
-            entry.screen_materializations.load(Ordering::Relaxed),
-            0,
-            "pumping 120 chunks + exit with no subscribers must materialize the replay screen 0 times"
-        );
-
-        let conn = MockConnection::new(ConnectionId(1), MockLimits::default());
-        let attached = subscribe(&entry.publisher.source(), SubscriptionId::from("late"), Window::Fixed, None, &conn).unwrap();
-        conn.send_control_release(Bytes::from_static(b"ok"), attached.release).unwrap();
-        assert_eq!(entry.screen_materializations.load(Ordering::Relaxed), 1, "snapshot materializes exactly once");
-
-        let snapshot = conn
-            .drain_text()
-            .into_iter()
-            .filter_map(|line| line.strip_prefix("late:").and_then(|raw| serde_json::from_str::<Value>(raw).ok()))
-            .find(|note| note["method"] == "feed/snapshot")
-            .expect("late attach receives feed/snapshot");
-        let state = &snapshot["params"]["state"];
-        assert_eq!(state["exited"], json!(true));
-        assert_eq!(state["text"].as_str().unwrap(), expected.read());
+        let frames = FeedTap::attach(&entry.publisher.feed).notifications_until(|frames| !frames.is_empty()).await;
+        assert_eq!(SCREEN_TEXTS.get(), 1);
+        assert_eq!(frames[0]["params"]["state"], json!({ "text": "line\n".repeat(20_000), "exited": true }));
     }
 }
