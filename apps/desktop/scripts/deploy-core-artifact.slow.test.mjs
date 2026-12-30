@@ -138,7 +138,7 @@ function accessOf(paths) {
   );
 }
 
-test('the build reads its copy of the OAuth client, which no one but this user could open at any moment of its writing', {
+test('the build reads its copy of the OAuth client, which no other person could open at any moment of its writing', {
   skip: process.platform !== 'win32' && 'Windows access lists',
 }, async (t) => {
   const f = await fixture(t);
@@ -164,7 +164,9 @@ test('the build reads its copy of the OAuth client, which no one but this user c
   assert.equal(await readFile(copy, 'utf8'), client);
   const { me, rows } = accessOf([copy]);
   assert.ok(seen.length, 'the copy was looked at while its access was set');
-  for (const row of seen) assert.deepEqual([row.who].flat(), [me], `${row.path} existed letting in ${row.who}`);
+  // The system and its administrators read every file anyway; a folder whose parent hands nothing down names them.
+  const others = (who) => [who].flat().filter((sid) => ![me, 'S-1-5-18', 'S-1-5-32-544'].includes(sid));
+  for (const row of seen) assert.deepEqual(others(row.who), [], `${row.path} existed letting in ${row.who}`);
   assert.equal(rows[0].protected, true, 'its access is its own: a change to the build folder does not reach it');
   assert.deepEqual([rows[0].who].flat(), [me]);
   assert.deepEqual(await files(), [copy], 'nothing else of the placement is left');

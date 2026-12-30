@@ -252,10 +252,10 @@ async function currentUserSid() {
 }
 
 /** Puts the PRIVATE_INPUTS of the checkout `from` where the build in `worktree` reads them, and removes a copy `from`
- *  no longer has. On Windows the copy is readable by this user alone from its creation: the build folder's own access
+ *  no longer has. On Windows no other person can read the copy from its creation on: the build folder's own access
  *  lets every signed-in user read what it holds, and a handle opened before a later restriction keeps its access. So
- *  it is created in a folder only this user can open, given that access as its own (a move keeps it), and moved into
- *  place. `run` runs icacls. */
+ *  it is created in a folder no other person can open, given this user's access alone as its own (a move keeps it),
+ *  and moved into place. `run` runs icacls. */
 export async function placePrivateInputs({ from, worktree, platform = process.platform, run = execFileAsync }) {
   for (const path of PRIVATE_INPUTS) {
     const target = join(worktree, ...path.split('/'));
