@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::io;
+use std::io::Write;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -56,9 +57,18 @@ impl ProgramFolder {
     }
 
     /// Ends every process that runs a file of the folder and those it started ([`programs_in`]), and returns once the system has
-    /// confirmed each exit and the process table holds none; an error names what still runs after [`ROUNDS`] rounds.
+    /// confirmed each exit and the process table holds none; an error names what still runs after [`ROUNDS`] rounds, or refused its kill.
+    /// The end of a killed program is waited for however long the machine takes: one that never ends is the test's time limit, and what
+    /// is written here names it then.
     pub fn end_programs(&self) -> io::Result<()> {
-        end_all(|| programs_in(self.path()), |program| terminate(program.identity, Duration::ZERO))
+        end_all(
+            || programs_in(self.path()),
+            |program| {
+                // Not `eprintln!`: what the test harness captures is lost with a test that is ended for its time.
+                let _ = writeln!(io::stderr(), "ending {program}");
+                terminate(program.identity, Duration::ZERO, None)
+            },
+        )
     }
 }
 
@@ -98,7 +108,7 @@ fn end_all(mut look: impl FnMut() -> io::Result<Vec<Program>>, mut end: impl FnM
         }
         for program in &running {
             if !end(program)? {
-                return Err(io::Error::other(format!("{program} outlived its kill")));
+                return Err(io::Error::other(format!("{program} could not be killed")));
             }
         }
     }

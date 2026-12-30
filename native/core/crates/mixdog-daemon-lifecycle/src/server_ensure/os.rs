@@ -52,6 +52,10 @@ const BOOT_LOOK: Duration = Duration::from_millis(100);
 /// The grace `stopDaemon` gives a core that did not answer its `/stop` between SIGTERM and SIGKILL (`graceMs`).
 const TERMINATE_GRACE: Duration = Duration::from_secs(20);
 
+/// How long the system may take to end a core it was told to kill. A busy machine took more than Node's 5 s, and this run then failed
+/// though the core was ending. The time the next core gets to be ready: a machine that needs longer for the end would fail its start too.
+const KILL_WAIT: Duration = READY_BOUND;
+
 pub struct OsHost {
     home: PathBuf,
 }
@@ -284,7 +288,8 @@ impl CoreAccess for OsAccess {
     }
 
     fn terminate(&self, core: &ServerCore) -> Result<(), EnsureError> {
-        let ended = crate::verdict::terminate(Self::identity(core)?, TERMINATE_GRACE).map_err(|e| EnsureError::Core(format!("ending the core: {e}")))?;
+        let ended = crate::verdict::terminate(Self::identity(core)?, TERMINATE_GRACE, Some(KILL_WAIT))
+            .map_err(|e| EnsureError::Core(format!("ending the core: {e}")))?;
         if ended { Ok(()) } else { Err(EnsureError::DaemonStop(core.pid)) }
     }
 

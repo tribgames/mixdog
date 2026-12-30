@@ -5,6 +5,7 @@ use std::os::windows::io::OwnedHandle;
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::Foundation::STILL_ACTIVE;
 use windows_sys::Win32::Foundation::WAIT_FAILED;
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::Storage::FileSystem::FILE_NOTIFY_CHANGE_DIR_NAME;
@@ -14,6 +15,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_NOTIFY_CHANGE_SIZE;
 use windows_sys::Win32::Storage::FileSystem::FindCloseChangeNotification;
 use windows_sys::Win32::Storage::FileSystem::FindFirstChangeNotificationW;
 use windows_sys::Win32::System::Threading::CreateEventW;
+use windows_sys::Win32::System::Threading::GetExitCodeProcess;
 use windows_sys::Win32::System::Threading::INFINITE;
 use windows_sys::Win32::System::Threading::PROCESS_ACCESS_RIGHTS;
 use windows_sys::Win32::System::Threading::PROCESS_SYNCHRONIZE;
@@ -96,7 +98,15 @@ impl ExitWatch {
     /// signal, and so does this.
     pub(super) fn signal(&self, _kill: bool) -> io::Result<()> {
         // SAFETY: a valid process handle opened with PROCESS_TERMINATE.
-        if unsafe { TerminateProcess(raw(&self.0), 1) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+        if unsafe { TerminateProcess(raw(&self.0), 1) } != 0 {
+            return Ok(());
+        }
+        let refused = io::Error::last_os_error();
+        // One whose end has begun has its exit code, and is refused a second end.
+        let mut code = 0u32;
+        // SAFETY: valid handle, opened with the query right, and out-pointer.
+        let read = unsafe { GetExitCodeProcess(raw(&self.0), &mut code) } != 0;
+        if read && code != STILL_ACTIVE as u32 { Ok(()) } else { Err(refused) }
     }
 
     fn open_with(identity: ProcessIdentity, access: PROCESS_ACCESS_RIGHTS) -> io::Result<Option<Self>> {

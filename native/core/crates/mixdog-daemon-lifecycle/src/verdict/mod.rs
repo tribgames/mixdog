@@ -82,23 +82,27 @@ impl ArmedExit {
     }
 }
 
-/// How long Node's `terminateProcess` waits after its SIGKILL.
-const KILL_WAIT: Duration = Duration::from_secs(5);
-
 /// Node's `terminateProcess(pid, graceMs)` (`remote-install-daemon.ts`): SIGTERM, `grace` for the exit, then SIGKILL
-/// and [`KILL_WAIT`] more; each exit confirmed by the OS on the identity, so a reused pid is never signalled or waited
-/// on. `Ok(false)` when the process outlived both. A failed signal is ignored, as Node's `try { process.kill } catch {}`.
-pub fn terminate(identity: ProcessIdentity, grace: Duration) -> io::Result<bool> {
+/// and `after_kill` more; each exit confirmed by the OS on the identity, so a reused pid is never signalled or waited
+/// on. A process that was killed runs nothing of its own any more, but it is there until the system has let go of its
+/// files and memory, which takes a busy machine many seconds: `after_kill` is `None` where only that end counts.
+/// `Ok(false)` when the kill was refused, or the process is there after `after_kill`.
+pub fn terminate(identity: ProcessIdentity, grace: Duration, after_kill: Option<Duration>) -> io::Result<bool> {
     let Some(exit) = ExitWatch::open_to_end(identity)? else {
         return Ok(true);
     };
-    for (kill, within) in [(false, grace), (true, KILL_WAIT)] {
-        let _ = exit.signal(kill);
-        if exited_within(&exit, within)? {
-            return Ok(true);
-        }
+    // Ignored when it fails, as Node's `try { process.kill } catch {}`.
+    let _ = exit.signal(false);
+    if exited_within(&exit, grace)? {
+        return Ok(true);
     }
-    Ok(false)
+    if exit.signal(true).is_err() {
+        return exited_within(&exit, Duration::ZERO);
+    }
+    match after_kill {
+        Some(within) => exited_within(&exit, within),
+        None => ArmedExit { exit, interrupt: Interrupt::new()? }.wait().map(|()| true),
+    }
 }
 
 /// Whether the watched process exits within `within`: the wait for its exit, woken by a timer at the end of `within`.

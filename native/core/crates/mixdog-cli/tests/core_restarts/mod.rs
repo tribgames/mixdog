@@ -29,6 +29,12 @@ fn goes_on(file: &str) -> Value {
     json!({ "command": if cfg!(windows) { format!("Add-Content {file} ran; Start-Sleep 600") } else { format!("echo ran >> {file}; sleep 600") } })
 }
 
+/// An answer long enough that a summary of the conversation is shorter. The end of a full conversation is kept beside its summary, so
+/// one that is to be summarized by itself needs `times` more: a debug core takes over a second for that long an answer, so only it does.
+fn at_length(times: usize) -> String {
+    format!("Noted. {}", "The door is by the sea. ".repeat(1_500 * times))
+}
+
 fn ask_helper() -> Reply {
     Reply::call("agent", json!({ "action": "spawn", "agent": "worker", "tag": "helper", "prompt": "count the files" }))
 }
@@ -159,19 +165,21 @@ async fn a_compaction_a_kill_cut_leaves_the_conversation_whole_and_one_asked_for
         _ if ask.is_summary() && again.load(SeqCst) => Reply::text(SUMMARY),
         _ if ask.is_summary() => Reply::held("## Goal"),
         last if last.contains("tell me") => Reply::held("Half an answer"),
-        // Enough that a summary is shorter.
-        last if last.contains("remember") => Reply::text(&format!("Noted. {}", "The door is by the sea. ".repeat(10_000))),
+        last if last.contains("remember everything") => Reply::text(&at_length(7)),
+        last if last.contains("remember") => Reply::text(&at_length(1)),
         last if last.contains("fill it") => Reply::call("shell", json!({ "command": "echo full" })).after(499_995),
         _ => Reply::text("Noted"),
     });
     let core = machine.start().await;
     let mut threads = Vec::new();
-    for _ in 0..4 {
+    for prompt in ["remember everything", "remember the door", "remember the door", "remember the door"] {
         let thread = core.conversation(&machine).await;
         core.open(&thread).await;
-        core.send(&thread, "remember the blue door").await;
-        core.told_when(&thread, "an answer", |told| count(told, "Noted") > 0).await;
+        core.send(&thread, prompt).await;
         threads.push(thread);
+    }
+    for thread in &threads {
+        core.told_when(thread, "an answer", |told| count(told, "Noted") > 0).await;
     }
     core.send(&threads[0], "fill it").await;
     until("the automatic one", async || (!machine.model.asked(|ask| ask.is_summary()).is_empty()).then_some(())).await;
@@ -198,23 +206,31 @@ async fn a_compaction_a_kill_cut_leaves_the_conversation_whole_and_one_asked_for
     }
     assert_eq!(summaries(), 5, "one cut by the kill, one asked for before it, that one again and the two that waited");
     let told = core.told(&threads[0]).await;
-    assert_eq!((core.cuts(&threads[0]).await, count(&told, "remember the blue door"), count(&told, "[exit code: 0]")), (1, 1, 1), "{told:#?}");
+    assert_eq!((core.cuts(&threads[0]).await, count(&told, "remember everything"), count(&told, "[exit code: 0]")), (1, 1, 1), "{told:#?}");
     core.kill().await;
 
     // Made once, it is not made again.
     let core = machine.start().await;
-    for (thread, cuts) in threads.iter().zip([1, 0, 1, 1]) {
+    for thread in &threads {
         core.open(thread).await;
         core.send(thread, "still there").await;
+    }
+    for (thread, cuts) in threads.iter().zip([1, 0, 1, 1]) {
         core.told_when(thread, "the next answer", |told| told.iter().skip_while(|line| !line.contains("still there")).any(|line| line.contains("Noted"))).await;
         assert_eq!(core.cuts(thread).await, cuts);
     }
     assert_eq!(summaries(), 6, "the full conversation's next turn is the only one to summarize");
-    core.kill().await;
+}
 
-    // Nor after a kill that followed its commit at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_whose_core_dies_right_after_its_commit_is_not_made_again() {
+    let machine = Machine::new(json!({ "compaction": { "precompute": false } }), |ask| match ask.last() {
+        _ if ask.is_summary() => Reply::text(SUMMARY),
+        last if last.contains("remember") => Reply::text(&at_length(1)),
+        _ => Reply::text("Noted"),
+    });
     let core = machine.start_with(&[("MIXDOG_NEW_TASK_CRASH_AT", "compaction-committed")]).await;
-    let thread = &threads[1];
+    let thread = &core.conversation(&machine).await;
     core.open(thread).await;
     core.send(thread, "remember the green door").await;
     core.told_when(thread, "an answer", |told| told.last().is_some_and(|last| last.contains("The door is by the sea"))).await;
@@ -225,7 +241,7 @@ async fn a_compaction_a_kill_cut_leaves_the_conversation_whole_and_one_asked_for
     core.open(thread).await;
     core.send(thread, "and now").await;
     core.told_when(thread, "the next answer", |told| told.iter().skip_while(|line| !line.contains("and now")).any(|line| line.contains("Noted"))).await;
-    assert_eq!(summaries(), 7);
+    assert_eq!(machine.model.asked(|ask| ask.is_summary()).len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

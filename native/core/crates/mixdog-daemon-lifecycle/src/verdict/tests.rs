@@ -462,6 +462,30 @@ fn exit_watch_confirms_exit_and_interrupt_wakes() {
     let stale = ProcessIdentity { pid: process.identity.pid, start_ms: process.identity.start_ms };
     assert!(ExitWatch::open(stale).unwrap().is_none(), "an exited identity is never watched");
 }
+/// Regression: on a busy machine the system took longer than 5 s to end a killed core, and it was said to have outlived its kill.
+#[cfg(windows)]
+#[test]
+fn a_killed_process_the_system_is_still_ending_is_waited_for() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn DebugActiveProcessStop(pid: u32) -> i32;
+    }
+    // The end of a debugged process waits for its debugger, this thread.
+    const DEBUG_ONLY_THIS_PROCESS: u32 = 0x0000_0002;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = Command::new(r"C:\Windows\System32\ping.exe");
+    std::os::windows::process::CommandExt::creation_flags(&mut command, DEBUG_ONLY_THIS_PROCESS | CREATE_NO_WINDOW);
+    let mut child = command.args(["-n", "120", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+    let identity = OsProcessTable.query(u64::from(child.id())).unwrap().unwrap().identity;
+    let within_no_time = terminate(identity, Duration::ZERO, Some(Duration::ZERO)).unwrap();
+    // Waits on another thread, which the end of the hold lets go.
+    let waiting = std::thread::spawn(move || terminate(identity, Duration::ZERO, None));
+    // SAFETY: plain FFI call on a process this thread debugs.
+    assert_ne!(unsafe { DebugActiveProcessStop(child.id()) }, 0);
+    child.wait().unwrap();
+    assert!(!within_no_time, "it was still there");
+    assert!(waiting.join().unwrap().unwrap());
+}
 // ---------------------------------------------------------------------------
 // LR §11.6 pid reuse, on real processes
 // ---------------------------------------------------------------------------

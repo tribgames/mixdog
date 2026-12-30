@@ -61,7 +61,8 @@ impl ExitWatch {
         Ok(sys::ExitWatch::open_to_end(identity)?.map(Self))
     }
 
-    /// SIGTERM, or SIGKILL when `kill`, to the watched process (on Windows both end it, as Node's `process.kill`).
+    /// SIGTERM, or SIGKILL when `kill`, to the watched process (on Windows both end it, as Node's `process.kill`). An error when it
+    /// was refused; none when the process has ended or is being ended already.
     pub(crate) fn signal(&self, kill: bool) -> io::Result<()> {
         self.0.signal(kill)
     }

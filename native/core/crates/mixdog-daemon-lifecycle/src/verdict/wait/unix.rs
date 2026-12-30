@@ -117,6 +117,14 @@ impl DirWatch {
     }
 }
 
+/// The result of sending a signal: a process that has ended needs none.
+fn sent(ret: libc::c_int) -> io::Result<()> {
+    match cvt(ret) {
+        Err(error) if error.raw_os_error() != Some(libc::ESRCH) => Err(error),
+        _ => Ok(()),
+    }
+}
+
 pub(super) struct ExitWatch {
     fd: OwnedFd,
     #[cfg(target_os = "macos")]
@@ -145,7 +153,7 @@ impl ExitWatch {
     pub(super) fn signal(&self, kill: bool) -> io::Result<()> {
         let signal = if kill { libc::SIGKILL } else { libc::SIGTERM };
         // SAFETY: plain syscall on a valid pidfd; no siginfo, no flags.
-        cvt(unsafe { libc::syscall(libc::SYS_pidfd_send_signal, self.fd.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), 0) } as libc::c_int).map(drop)
+        sent(unsafe { libc::syscall(libc::SYS_pidfd_send_signal, self.fd.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), 0) } as libc::c_int)
     }
 
     /// SIGTERM, or SIGKILL when `kill`. The pid was proven the identity's after its exit was registered.
@@ -153,7 +161,7 @@ impl ExitWatch {
     pub(super) fn signal(&self, kill: bool) -> io::Result<()> {
         let signal = if kill { libc::SIGKILL } else { libc::SIGTERM };
         // SAFETY: plain FFI call.
-        cvt(unsafe { libc::kill(self.pid as libc::pid_t, signal) }).map(drop)
+        sent(unsafe { libc::kill(self.pid as libc::pid_t, signal) })
     }
 
     #[cfg(target_os = "linux")]
