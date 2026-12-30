@@ -98,12 +98,12 @@
 .session-outputs-close:is(:hover, :focus-visible) {
   background: var(--mx-hover);
 }
-.session-outputs-row:is(:hover, :has(:focus-visible)) > .session-outputs-close {
+:where(html:not([data-mixdog-touch])) .session-outputs-row:is(:hover, :has(:focus-visible)) > .session-outputs-close {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
 }
-.session-outputs-row:is(:hover, :has(:focus-visible)) .session-outputs-state {
+:where(html:not([data-mixdog-touch])) .session-outputs-row:is(:hover, :has(:focus-visible)) .session-outputs-state {
   opacity: 0;
   visibility: hidden;
 }

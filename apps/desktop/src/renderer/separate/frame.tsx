@@ -17,6 +17,7 @@ import { installPreferenceSync } from '../preference-sync';
 import { installGlobalRendererDiagnostics, reportRendererFailure } from '../RendererRecovery';
 import { installScrollbarMetrics } from '../scrollbar-metrics';
 import { TooltipLayer } from '../TooltipLayer';
+import { installTouchGestures } from '../touch-gestures';
 import { Button } from '../ui/primitives';
 import { useAppThemePreference } from '../use-app-theme-preference';
 import './separate.css';
@@ -142,6 +143,7 @@ export function mountSeparateFrame(): void {
   const removals = [
     installGlobalRendererDiagnostics(),
     installFocusModality(),
+    installTouchGestures(),
     installScrollbarMetrics(),
     installMotionVisibility(),
     installDecorativeMotionSync(),

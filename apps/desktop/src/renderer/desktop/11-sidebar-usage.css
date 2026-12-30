@@ -748,9 +748,9 @@
 .session-sidebar .session-row:has(.session-row-unread-dot) .session-row-main:has(.session-row-fork-toggle) {
   padding-right: 18px;
 }
-.session-sidebar .session-row:hover:has(.session-row-action) .session-row-main:has(.session-row-fork-toggle),
-.session-sidebar
-  .session-row:has(:focus-visible):has(.session-row-action)
+:where(html:not([data-mixdog-touch]))
+  .session-sidebar
+  .session-row:is(:hover, :has(:focus-visible)):has(.session-row-action)
   .session-row-main:has(.session-row-fork-toggle),
 .session-sidebar
   .session-row.confirming-delete:has(.session-row-action)
@@ -833,8 +833,8 @@ html:not([data-mixdog-mobile-tabs]) .session-sidebar .session-sidebar-sessions >
 /* The action cluster keeps one position on every row, so the archive button
    is always where the pointer expects it; while revealed it covers the
    trailing dot, status or mute bell, which hides underneath. */
-.session-row:hover:has(.session-row-action) :is(.session-row-unread-dot, .session-row-status, .session-row-muted),
-.session-row:has(:focus-visible):has(.session-row-action)
+:where(html:not([data-mixdog-touch]))
+  .session-row:is(:hover, :has(:focus-visible)):has(.session-row-action)
   :is(.session-row-unread-dot, .session-row-status, .session-row-muted),
 .session-row.confirming-delete:has(.session-row-action)
   :is(.session-row-unread-dot, .session-row-status, .session-row-muted) {

@@ -1303,18 +1303,16 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
   pointer-events: none;
   cursor: pointer;
 }
-.session-row:hover .session-row-action,
 /* Keyboard-only focus reveal: plain click focus kept the SELECTED row's
-   archive/delete cluster visible without hover. */
-.session-row:has(:focus-visible) .session-row-action,
-.session-row-action:focus-visible,
+   archive/delete cluster visible without hover. A finger reveals none of them:
+   its tap opens the row, its long-press the row's menu (touch-gestures.ts). */
+:where(html:not([data-mixdog-touch])) .session-row:is(:hover, :has(:focus-visible)) .session-row-action,
 .session-row.confirming-delete .session-row-action {
   color: var(--mx-icon);
   opacity: 1;
   pointer-events: auto;
 }
-.session-row:hover .session-row-actions,
-.session-row:has(:focus-visible) .session-row-actions,
+:where(html:not([data-mixdog-touch])) .session-row:is(:hover, :has(:focus-visible)) .session-row-actions,
 .session-row.confirming-delete .session-row-actions {
   background: linear-gradient(
     to right,
@@ -1340,27 +1338,27 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
 .session-row-action.session-row-archive {
   color: var(--mx-danger);
 }
-.session-row:hover .session-row-action.session-row-archive,
-.session-row:has(:focus-visible) .session-row-action.session-row-archive {
+:where(html:not([data-mixdog-touch]))
+  .session-row:is(:hover, :has(:focus-visible))
+  .session-row-action.session-row-archive {
   color: var(--mx-danger);
   opacity: 1;
 }
 .session-row-action.session-row-archive:hover {
   color: var(--mx-danger);
-  opacity: 1;
 }
 /* Favorite star: same 24px hit area, 14px glyph and reveal as the archive
    button, in the full icon ink on row hover/focus. It is hidden at rest even
    for a favorite (the Favorites section is the indicator); a favorite's star
    is filled in the accent while revealed. */
-.session-row:hover .session-row-action.session-row-favorite,
-.session-row:has(:focus-visible) .session-row-action.session-row-favorite {
+:where(html:not([data-mixdog-touch]))
+  .session-row:is(:hover, :has(:focus-visible))
+  .session-row-action.session-row-favorite {
   color: var(--mx-icon);
   opacity: 1;
 }
 .session-row-action.session-row-favorite:hover {
   color: var(--mx-text);
-  opacity: 1;
 }
 .session-row:hover .session-row-action.session-row-favorite.active,
 .session-row:has(:focus-visible) .session-row-action.session-row-favorite.active,
@@ -1375,13 +1373,16 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
 /* While an action cluster is revealed (star+archive, restore+delete, or the
    delete confirmation, which is always shown) the title ends before its
    buttons with a real ellipsis. At rest the row is untouched. */
-.session-row:hover:has(.session-row-action) .session-row-copy,
-.session-row:has(:focus-visible):has(.session-row-action) .session-row-copy,
+:where(html:not([data-mixdog-touch]))
+  .session-row:is(:hover, :has(:focus-visible)):has(.session-row-action)
+  .session-row-copy,
 .session-row.confirming-delete:has(.session-row-action) .session-row-copy {
   padding-right: 52px;
 }
-.session-row:hover:has(.session-row-action) .session-row-copy b,
-.session-row:has(:focus-visible):has(.session-row-action) .session-row-copy b,
+:where(html:not([data-mixdog-touch]))
+  .session-row:is(:hover, :has(:focus-visible)):has(.session-row-action)
+  .session-row-copy
+  b,
 .session-row.confirming-delete:has(.session-row-action) .session-row-copy b {
   text-overflow: ellipsis;
   -webkit-mask-image: none;
@@ -1400,14 +1401,16 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
   color: var(--mx-danger);
   opacity: 0;
 }
-.session-row:hover .session-row-action.session-row-delete,
-.session-row:has(:focus-visible) .session-row-action.session-row-delete {
+:where(html:not([data-mixdog-touch]))
+  .session-row:is(:hover, :has(:focus-visible))
+  .session-row-action.session-row-delete {
   /* Full danger tone the moment the ROW is hovered — the generic action rule
      above would otherwise keep it grey until the icon itself is hovered. */
   color: var(--mx-danger);
   opacity: 1;
 }
-.session-row-action.session-row-delete:hover {
+/* Under the finger that confirmed a delete, it is hovered with the pair gone. */
+:where(html:not([data-mixdog-touch])) .session-row-action.session-row-delete:hover {
   color: var(--mx-danger);
   opacity: 1;
 }

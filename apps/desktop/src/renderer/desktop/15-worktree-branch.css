@@ -80,7 +80,8 @@
   margin: 0 0 6px;
 }
 /* The "…" trigger takes the end mark's place on hover or focus, the name
-   staying where it is; right-click opens the same menu. */
+   staying where it is; right-click opens the same menu, and so does a
+   finger's long-press, which shows no "…" (touch-gestures.ts). */
 .branch-row-shell {
   position: relative;
 }
@@ -104,32 +105,22 @@
   opacity: 0;
   pointer-events: none;
 }
-.branch-row-shell:is(:hover, :focus-within) > .branch-row-more,
-.branch-row-shell > .branch-row-more[aria-expanded="true"] {
+:where(html:not([data-mixdog-touch])) .branch-row-shell:is(:hover, :focus-within) > .branch-row-more,
+:where(html:not([data-mixdog-touch])) .branch-row-shell > .branch-row-more[aria-expanded="true"] {
   opacity: 1;
   pointer-events: auto;
 }
-.branch-row-shell:is(:hover, :focus-within) > .branch-menu-item > :is(small, .branch-menu-check) {
+:where(html:not([data-mixdog-touch]))
+  .branch-row-shell:is(:hover, :focus-within)
+  > .branch-menu-item
+  > :is(small, .branch-menu-check) {
   visibility: hidden;
 }
 /* A row with no end mark keeps the "…" off the name's end. */
-.branch-row-shell:is(:hover, :focus-within) > .branch-menu-item:not(:has(> small, > .branch-menu-check)) {
+:where(html:not([data-mixdog-touch]))
+  .branch-row-shell:is(:hover, :focus-within)
+  > .branch-menu-item:not(:has(> small, > .branch-menu-check)) {
   padding-right: 34px;
-}
-/* Touch has no hover: a long-press opens the row's menu, so no "…" sits next
-   to the check. */
-@media (hover: none) {
-  .branch-row-shell:is(:hover, :focus-within) > .branch-row-more,
-  .branch-row-shell > .branch-row-more[aria-expanded="true"] {
-    opacity: 0;
-    pointer-events: none;
-  }
-  .branch-row-shell:is(:hover, :focus-within) > .branch-menu-item > :is(small, .branch-menu-check) {
-    visibility: visible;
-  }
-  .branch-row-shell:is(:hover, :focus-within) > .branch-menu-item:not(:has(> small, > .branch-menu-check)) {
-    padding-right: 8px;
-  }
 }
 .branch-row-more:hover,
 .branch-row-more[aria-expanded="true"] {

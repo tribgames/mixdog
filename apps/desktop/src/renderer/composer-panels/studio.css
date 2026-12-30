@@ -68,7 +68,7 @@
   color: var(--mx-text-faint);
   cursor: default;
 }
-html:not([data-mixdog-mobile-tabs])
+html:not([data-mixdog-mobile-tabs], [data-mixdog-touch])
   [data-panel="studio"]
   .session-outputs-row:is(:hover, :has(:focus-visible))
   .agent-row-meta-sep {

@@ -547,10 +547,12 @@ html[data-resizing="true"] webview {
   color: var(--mx-warning);
   background: transparent;
   opacity: 0;
+  pointer-events: none;
 }
-.problem-tree-row:hover .problem-quick-fix,
-.problem-tree-row:focus-within .problem-quick-fix {
+/* A finger's tap is the row's: it opens the code, where the editor has its own bulb. */
+:where(html:not([data-mixdog-touch])) .problem-tree-row:is(:hover, :focus-within) .problem-quick-fix {
   opacity: 1;
+  pointer-events: auto;
 }
 .problem-quick-fix:hover {
   background: var(--mx-hover);

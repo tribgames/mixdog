@@ -1,17 +1,23 @@
-// Touch has no hover and no right button. Two consequences are corrected here,
+// Touch has no hover and no right button. Three consequences are corrected here,
 // for touch input only (a mouse is never touched, a pen only where its long-press
 // lifts a row, as a finger's does):
 //
+// - A tap leaves its emulated :hover, and at times its focus, on what it
+//   pressed. From a finger's touch until a mouse or a navigation key is used the
+//   root carries TOUCH_ATTRIBUTE, and a stylesheet rule that reveals a control
+//   on hover or focus begins `:where(html:not([data-mixdog-touch]))`: no tap
+//   reveals it, the long-press menu has its action.
 // - Tap through hidden controls. A tap first moves the emulated mouse, which
 //   applies :hover, and the browser hit-tests again for the click. A control
-//   that rests hidden and becomes clickable only under :hover (a row's archive
-//   button) then takes a tap that began on its row. Such a click is returned to
-//   the element the finger actually pressed.
+//   that rests hidden and becomes clickable only under :hover (one a tap does
+//   reveal, as a reply's copy button) then takes the tap that revealed it. Such
+//   a click is returned to the element the finger actually pressed.
 // - Long-press is the right-click. Android may fire `contextmenu` itself, iOS
 //   never does; whichever comes first opens the menu and the other is dropped.
 import { DRAWER_COMMITTED_EVENT, DRAWER_LIVE_ATTRIBUTE } from './drawer-intent';
 import { TOUCH_LONG_PRESS_MS, TOUCH_SLOP_PX } from './remote-browser-touch';
 
+const TOUCH_ATTRIBUTE = 'data-mixdog-touch';
 /** The release after a menu opened lands its emulated mouse events on that
  *  menu; they still belong to the press. */
 const RELEASE_WINDOW_MS = 800;
@@ -54,7 +60,17 @@ export function installTouchGestures(
   const doc = win.document;
   const own = new WeakSet<Event>();
   let press: Press | null = null;
+  let touching = false;
 
+  const setTouching = (next: boolean): void => {
+    if (next === touching) return;
+    touching = next;
+    doc.documentElement.toggleAttribute(TOUCH_ATTRIBUTE, next);
+  };
+  // Not Enter or Space: a phone's on-screen keyboard types those.
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (/^(Tab|Arrow)/.test(event.key)) setTouching(false);
+  };
   const stopTimer = (): void => {
     if (press?.timer) win.clearTimeout(press.timer);
     if (press) press.timer = 0;
@@ -97,6 +113,7 @@ export function installTouchGestures(
   };
 
   const onPointerDown = (event: PointerEvent): void => {
+    setTouching(event.pointerType === 'touch');
     const origin = event.target instanceof win.Element ? event.target : null;
     const { pointerType } = event;
     if (pointerType !== 'touch' && !(pointerType === 'pen' && origin?.closest(HOLD_HANDLE_SELECTOR))) return;
@@ -122,6 +139,7 @@ export function installTouchGestures(
     if (!origin.closest(EDITABLE_SELECTOR)) press.timer = win.setTimeout(openMenu, longPressMs);
   };
   const onPointerMove = (event: PointerEvent): void => {
+    setTouching(event.pointerType === 'touch');
     if (!sameTouch(event) || !press?.timer) return;
     if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > TOUCH_SLOP_PX) stopTimer();
   };
@@ -203,6 +221,7 @@ export function installTouchGestures(
     [doc, 'pointermove', onPointerMove as EventListener, { capture: true, passive: true }],
     [doc, 'pointerup', onPointerEnd as EventListener, { capture: true }],
     [doc, 'pointercancel', onPointerEnd as EventListener, { capture: true }],
+    [doc, 'keydown', onKeyDown as EventListener, { capture: true }],
     [doc, 'contextmenu', onContextMenu as EventListener, { capture: true }],
     [doc, 'mousedown', onMouseButton as EventListener, { capture: true }],
     [doc, 'mouseup', onMouseButton as EventListener, { capture: true }],
@@ -213,6 +232,7 @@ export function installTouchGestures(
     stopTimer();
     disarmScrollGuard();
     press = null;
+    setTouching(false);
     for (const [target, type, listener, options] of listeners) target.removeEventListener(type, listener, options);
   };
 }

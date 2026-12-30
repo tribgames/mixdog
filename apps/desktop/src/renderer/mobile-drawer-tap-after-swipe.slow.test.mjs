@@ -78,7 +78,9 @@ const ENTRY = `
           renderView: (id, active) => h(SessionSidebar, {
             open: active, sessions, sessionsReady: true, selection: { kind: 'new' }, onNewTask() {},
             onResumeSession: (id) => window.opened.push(id),
-            onRenameSession: none, onArchiveSession: none, onFavoriteSession: none, onDeleteSession: none,
+            onRenameSession: none, onDeleteSession: none,
+            onArchiveSession: async (id) => { window.opened.push('archive:' + id); },
+            onFavoriteSession: async (id) => { window.opened.push('favorite:' + id); },
           }),
         })),
       h(SidebarBackdrop, { open: sidebarOpen, onClose: () => { window.opened.push('scrim'); applySidebarOpen(false); } }),
@@ -238,6 +240,36 @@ test('a row tapped while the swiped-open drawer still glides opens its session',
   await view.openDrawer();
   await view.page.waitForFunction(() => slides.includes('transitionrun'));
   assert.equal((await tapRow(view)).sliding, true);
+});
+
+test('every tap at the right end of a session row opens the session, never the star or Archive a mouse finds there', async (t) => {
+  const { page, openDrawer, drawerAtRest, opened, settled } = await launch(t);
+  await openDrawer();
+  await drawerAtRest();
+  const id = await page.evaluate(() => rowAt(150, 400));
+  const actions = `[data-session-id="${id}"] .session-row-action`;
+  const spots = await page.$$eval(actions, (buttons) =>
+    buttons.map((button) => {
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return [x + width / 2, y + height / 2];
+    })
+  );
+  const shown = () => page.$$eval(actions, (buttons) => buttons.map((button) => getComputedStyle(button).opacity));
+  assert.equal(spots.length, 2, 'the star and Archive');
+  // Twice each: a tap leaves its emulated hover on the row for the next one. Apart, as two at once are a double tap.
+  for (const spot of [...spots, ...spots]) {
+    await page.touchscreen.tap(...spot);
+    await delay(400);
+  }
+  assert.deepEqual(await opened(), [id, id, id, id]);
+  assert.deepEqual(await shown(), ['0', '0']);
+
+  await page.mouse.move(...spots[0]);
+  await settled();
+  assert.deepEqual(await shown(), ['1', '1'], 'a mouse on the same page still finds them');
+  await page.mouse.click(...spots[0]);
+  await settled();
+  assert.equal((await opened()).at(-1), `favorite:${id}`);
 });
 
 test('each control of the right dock takes the tap right after its swipe, once', async (t) => {

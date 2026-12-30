@@ -1496,8 +1496,7 @@ html[data-mixdog-mobile-tabs] .dock-pr-create > footer > .mx-button:not(#_) {
   pointer-events: none;
   background: linear-gradient(to right, transparent 0, var(--mx-hover) 12px);
 }
-.dock-pr-row:hover .dock-pr-row-actions,
-.dock-pr-row:focus-within .dock-pr-row-actions {
+:where(html:not([data-mixdog-touch])) .dock-pr-row:is(:hover, :focus-within) .dock-pr-row-actions {
   opacity: 1;
   pointer-events: auto;
 }
