@@ -100,6 +100,11 @@ fn is_ending(pid: u32) -> bool {
 }
 
 pub fn start_ms(handle: &OwnedHandle) -> io::Result<u64> {
+    Ok(created(handle)?.saturating_sub(UNIX_EPOCH_FILETIME) / 10_000)
+}
+
+/// When the process of `handle` was made, as the system noted it then.
+fn created(handle: &OwnedHandle) -> io::Result<u64> {
     let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
     let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
     // SAFETY: valid handle and out-pointers.
@@ -107,8 +112,54 @@ pub fn start_ms(handle: &OwnedHandle) -> io::Result<u64> {
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
-    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-    Ok(ticks.saturating_sub(UNIX_EPOCH_FILETIME) / 10_000)
+    Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQuerySystemInformation(class: i32, information: *mut std::ffi::c_void, length: u32, needed: *mut u32) -> i32;
+}
+
+/// [`created`] of a process this user may not open, from the list of all of them.
+fn created_as_listed(pid: u32) -> io::Result<Option<u64>> {
+    const SYSTEM_PROCESS_INFORMATION: i32 = 5;
+    const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+    // Where an entry (`SYSTEM_PROCESS_INFORMATION`) has its creation time and its id, in 64-bit words; the first word's low half is
+    // how many bytes on the next entry begins.
+    const CREATED: usize = 4;
+    const ID: usize = 10;
+    let mut list = vec![0u64; 64 * 1024];
+    loop {
+        let mut needed = 0u32;
+        // SAFETY: the buffer is the size given in bytes, aligned as its entries are.
+        let status = unsafe { NtQuerySystemInformation(SYSTEM_PROCESS_INFORMATION, list.as_mut_ptr().cast(), (list.len() * 8) as u32, &mut needed) };
+        match status {
+            // Room for the ones that start in between.
+            STATUS_INFO_LENGTH_MISMATCH => list = vec![0u64; (needed as usize / 8).max(list.len()) + 8 * 1024],
+            0.. => break,
+            _ => return Err(io::Error::other(format!("the list of processes: NTSTATUS {status:#x}"))),
+        }
+    }
+    let mut at = 0;
+    loop {
+        if list[at + ID] == u64::from(pid) {
+            return Ok(Some(list[at + CREATED]));
+        }
+        match list[at] as u32 {
+            0 => return Ok(None),
+            next => at += next as usize / 8,
+        }
+    }
+}
+
+/// The creation time: a clock set later leaves it.
+pub(super) fn start_mark(pid: u32) -> io::Result<Option<String>> {
+    let created = match open(pid, 0)? {
+        Opened::Running(handle) => Some(created(&handle)?),
+        Opened::Denied => created_as_listed(pid)?,
+        Opened::Gone => None,
+    };
+    Ok(created.map(|created| created.to_string()))
 }
 
 fn image(handle: &OwnedHandle) -> Option<PathBuf> {

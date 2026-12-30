@@ -224,6 +224,23 @@ pub(super) fn query(pid: u32) -> io::Result<Option<ProcessInfo>> {
     Ok(Some(ProcessInfo { identity: ProcessIdentity { pid, start_ms }, image: image(pid), command_line: command_line(pid) }))
 }
 
+/// The start as the kernel noted it at the fork: a clock set later leaves it. `proc_pidinfo` tells it of one's own processes only,
+/// `KERN_PROC_PID` of all: a `kinfo_proc`, 648 bytes that begin with the seconds and, in the low half of the next word, the
+/// microseconds.
+pub(super) fn start_mark(pid: u32) -> io::Result<Option<String>> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid as c_int];
+    let mut info = [0i64; 128];
+    let mut size = size_of::<[i64; 128]>();
+    // SAFETY: the buffer is `size` bytes.
+    if unsafe { libc::sysctl(mib.as_mut_ptr(), 4, info.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if size == 0 {
+        return Err(io::Error::other(format!("the kernel shows no process {pid}")));
+    }
+    Ok(Some(format!("{}.{:06}", info[0], info[1] as i32)))
+}
+
 pub(super) fn listens(pid: u32, port: u16) -> io::Result<bool> {
     let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     Ok(tcp_rows(pid)?.iter().any(|row| row.remote.is_none() && row.local == loopback))

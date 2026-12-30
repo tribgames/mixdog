@@ -7,6 +7,7 @@ use super::super::log_index::Known;
 use super::registry::Leases;
 use super::registry::ProcessStarts;
 use super::registry::RETENTION_MS;
+use super::registry::StartMarks;
 use super::*;
 
 /// Whether a process exists.
@@ -119,7 +120,7 @@ impl ExecRuntime {
                 let named = id.is_some();
                 let kept = KeptJob { id: id.unwrap_or_else(|| file.clone()), record };
                 let owner = kept.owner();
-                if aged && kept.is_over(self.alive.get(), self.process_starts.get()) {
+                if aged && kept.is_over(self.alive.get(), self.process_starts.get(), self.start_marks.get()) {
                     self.log_index.remove(owner.as_str(), &kept.id);
                     remove.push(file);
                 } else if named {
@@ -251,8 +252,8 @@ impl super::super::wake::EndNotices for ExecRuntime {
 }
 
 impl KeptJob {
-    /// Whether nothing of the job runs any more, as far as its record, `alive` and `starts` tell.
-    fn is_over(&self, alive: Option<&Alive>, starts: Option<&ProcessStarts>) -> bool {
+    /// Whether nothing of the job runs any more, as far as its record, `alive`, `starts` and `marks` tell.
+    fn is_over(&self, alive: Option<&Alive>, starts: Option<&ProcessStarts>, marks: Option<&StartMarks>) -> bool {
         if self.record.get("state").and_then(serde_json::Value::as_str) == Some("finished") {
             if self.record.get("processTreeGone") != Some(&false.into()) {
                 return true;
@@ -265,22 +266,34 @@ impl KeptJob {
         let (Some(alive), false) = (alive, self.background()) else { return false };
         // A record that names no process of its own goes by the runtime that wrote it, unless that is this one, which does not
         // hold it.
-        let of = if self.job_pid() > 0 { self.job_pid() } else { self.writer() };
-        of == 0 || of == std::process::id() || !alive(of)
+        let (of, start) = if self.job_pid() > 0 { (self.job_pid(), spill::PID_START) } else { (self.writer(), spill::WRITER_START) };
+        of == std::process::id() || !self.is_same(of, start, alive, marks)
     }
 
     /// Whether the job still runs, or another process that runs it is there to end it: the core that wrote its record, over
-    /// whose folder a second one started. A process younger than the job only got that core's id. The job's own process may be
-    /// younger: a queued job is recorded as started before its process is.
-    pub(super) fn may_run(&self, alive: &Alive, starts: Option<&ProcessStarts>) -> bool {
-        let pid = self.job_pid();
-        (pid > 0 && alive(pid)) || self.has_writer(alive, starts)
+    /// whose folder a second one started.
+    pub(super) fn may_run(&self, alive: &Alive, starts: Option<&ProcessStarts>, marks: Option<&StartMarks>) -> bool {
+        self.runs(alive, marks) || self.has_writer(alive, starts, marks)
     }
 
-    /// Whether the core that wrote the record still runs, beside this one.
-    pub(super) fn has_writer(&self, alive: &Alive, starts: Option<&ProcessStarts>) -> bool {
+    /// Whether the job's own process still runs. In a record without its mark any process of the id counts as it: that it is
+    /// younger than the job tells nothing, for a queued job is recorded as started before its process is.
+    pub(super) fn runs(&self, alive: &Alive, marks: Option<&StartMarks>) -> bool {
+        self.is_same(self.job_pid(), spill::PID_START, alive, marks)
+    }
+
+    /// Whether the core that wrote the record still runs, beside this one. In a record without its mark a process younger than the
+    /// job only got that core's id.
+    pub(super) fn has_writer(&self, alive: &Alive, starts: Option<&ProcessStarts>, marks: Option<&StartMarks>) -> bool {
         let writer = self.writer();
         let reused = || starts.and_then(|starts| starts(writer)).zip(self.number("startedAtMs")).is_some_and(|(process, job)| process > job);
-        writer > 0 && writer != std::process::id() && alive(writer) && !reused()
+        writer != std::process::id() && self.is_same(writer, spill::WRITER_START, alive, marks) && (self.record.contains_key(spill::WRITER_START) || !reused())
+    }
+
+    /// Whether a process has the id `pid` whose start has the mark the record keeps as `start`; one that cannot be compared counts.
+    fn is_same(&self, pid: u32, start: &str, alive: &Alive, marks: Option<&StartMarks>) -> bool {
+        pid > 0
+            && alive(pid)
+            && self.record.get(start).zip(marks).is_none_or(|(kept, marks)| marks(pid).map_or(true, |now| now.is_some_and(|now| *kept == now)))
     }
 }

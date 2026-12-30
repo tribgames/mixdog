@@ -142,6 +142,13 @@ pub fn start_ms(pid: u32) -> io::Result<Option<u64>> {
     Ok(sys::query(pid)?.map(|info| info.identity.start_ms))
 }
 
+/// What the system keeps of the start of the process `pid` names, whichever user's it is: the same for the process's whole life,
+/// however the clock is set, and another for a later process of the same id. `None` for one known to have ended; an error where the
+/// system does not tell.
+pub fn start_mark(pid: u32) -> io::Result<Option<String>> {
+    sys::start_mark(pid)
+}
+
 /// Whether `pid` may still be running (`isPidAlive`): only a table that answers "no such process" proves it gone. A table that
 /// cannot answer proves nothing, so the process counts as alive and its files are kept. A recycled pid is told apart from its
 /// old holder by nothing: it reads as alive, which keeps a dead writer's temp, never removes a live one's.
@@ -154,6 +161,15 @@ mod tests {
     use super::Holders::Known;
     use super::Holders::Waiting;
     use super::*;
+
+    #[test]
+    fn every_users_process_has_a_start_mark_of_its_own() {
+        let own = start_mark(std::process::id()).unwrap();
+        assert_eq!(start_mark(std::process::id()).unwrap(), own);
+        // The system's own first process, which this user may not open.
+        let first = start_mark(if cfg!(windows) { 4 } else { 1 }).unwrap();
+        assert!(own.is_some() && first.is_some() && first != own);
+    }
 
     /// Sockets by number, each held by the process of ten times that number; the ones above 9 by none that can be seen.
     #[test]

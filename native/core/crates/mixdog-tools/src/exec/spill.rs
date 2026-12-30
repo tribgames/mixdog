@@ -120,6 +120,11 @@ impl Shared {
 /// Of an ownership record: the job's id. A record without it is of a version that named the files by the id itself.
 const TASK_ID: &str = "taskId";
 
+/// Of an ownership record: the marks of the starts of the job's process (`pid`) and of the core that wrote it (`clientHostPid`), by
+/// which a later process of the same id is told from them. A record of 1.5.10 and before has none.
+pub(super) const PID_START: &str = "pidStart";
+pub(super) const WRITER_START: &str = "clientHostStart";
+
 /// Whether an earlier version named a job's files `name`, its id: a shell task's, nothing that reaches outside the folder.
 pub(super) fn id_named(name: &str) -> bool {
     name.strip_prefix("task-").is_some_and(|rest| !rest.is_empty() && !rest.contains(std::path::is_separator))
@@ -811,11 +816,17 @@ impl LogWriter {
         if lock(&self.shared.state).gaps.iter().any(Option::is_some) { LogsClosed::Incomplete } else { LogsClosed::Complete }
     }
 
-    /// Names the job's owner and process in its ownership record, before the first drain writes it.
-    pub fn name_process(&self, owner: &str, pid: u32) {
+    /// Names the job's owner and process, with the mark of its start, in its ownership record, before the first drain writes it.
+    pub fn name_process(&self, owner: &str, pid: u32, start: Option<String>) {
         let mut fields = lock(&self.shared.fields);
         fields.insert("ownerSessionId".into(), owner.into());
         fields.insert("pid".into(), pid.into());
+        fields.extend(start.map(|mark| (PID_START.to_owned(), mark.into())));
+    }
+
+    /// Puts the mark of this process's start in the ownership record, beside its id.
+    pub(super) fn name_writer(&self, start: String) {
+        lock(&self.shared.fields).insert(WRITER_START.into(), start.into());
     }
 
     /// Adds `fields` to the job's ownership record (`publishShellJobRecord` of a promoted job): the record is written again

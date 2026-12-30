@@ -231,6 +231,10 @@ pub(super) type Leases = HashMap<String, mixdog_core_api::work_provenance::WorkL
 /// When the process of an id started, in Unix ms; `None` where the system does not tell.
 pub type ProcessStarts = Arc<dyn Fn(u32) -> Option<u64> + Send + Sync>;
 
+/// What tells the process of an id from a later one of the same id, however the clock is set; `None` for one known to have ended, an
+/// error where the system does not tell.
+pub type StartMarks = Arc<dyn Fn(u32) -> std::io::Result<Option<String>> + Send + Sync>;
+
 pub(super) fn masked(mask: &std::sync::OnceLock<CommandMask>, owner: &ThreadId, text: &str) -> String {
     mask.get().map_or_else(|| text.to_owned(), |mask| mask(owner, text))
 }
@@ -264,6 +268,8 @@ pub struct ExecRuntime {
     pub(super) alive: std::sync::OnceLock<super::tidy::Alive>,
     /// [`Self::set_process_starts`].
     pub(super) process_starts: std::sync::OnceLock<ProcessStarts>,
+    /// [`Self::set_start_marks`].
+    pub(super) start_marks: std::sync::OnceLock<StartMarks>,
     kill_verify_ms: std::sync::atomic::AtomicU64,
     /// How [`Self::reconcile_lost_jobs`] ended, `None` until it has: `true` when it told every owner of a job an earlier
     /// runtime left running, and from then on a job whose completion can still be delivered is one this runtime holds.
@@ -474,6 +480,7 @@ impl ExecRuntime {
             unsettled: Mutex::new(None),
             alive: std::sync::OnceLock::new(),
             process_starts: std::sync::OnceLock::new(),
+            start_marks: std::sync::OnceLock::new(),
             kill_verify_ms: std::sync::atomic::AtomicU64::new(super::super::KILL_VERIFY.as_millis() as u64),
             reconciled: tokio::sync::watch::Sender::new(None),
             artifacts: Mutex::new(Vec::new()),
@@ -513,6 +520,15 @@ impl ExecRuntime {
     /// Binds what tells an earlier runtime from a process that got its id later. Unbound, any process of the id counts as it.
     pub fn set_process_starts(&self, starts: ProcessStarts) {
         let _ = self.process_starts.set(starts);
+    }
+
+    /// Binds what the records keep of the starts of a job's process and of its runtime, to tell both from later ones of their ids.
+    pub fn set_start_marks(&self, marks: StartMarks) {
+        let _ = self.start_marks.set(marks);
+    }
+
+    fn start_mark(&self, pid: u32) -> Option<String> {
+        self.start_marks.get().filter(|_| pid > 0).and_then(|marks| marks(pid).ok()?)
     }
 
     fn masked(&self, owner: &ThreadId, text: &str) -> String {
@@ -970,7 +986,7 @@ impl ExecRuntime {
         let pty = ask::PtySlot::new();
         let filter = request.pty.is_some().then(|| ask::open_pty(&pty));
         let (handle, source, pid) = Self::spawn_or_claim(processes, request, filter, standby, cancel, spawn_limit).await?;
-        logs.name_process(owner.as_str(), pid);
+        logs.name_process(owner.as_str(), pid, self.start_mark(pid));
         let (settled, _) = watch::channel(false);
         let started_ms = self.now_ms();
         let oem = self.config.oem;
@@ -1135,7 +1151,9 @@ impl ExecRuntime {
         if cancelled || cancel.is_cancelled() {
             let _ = processes.kill(&handle);
         }
-        logs.describe(job.background_record(pid, job.started_ms, job.provenance().as_ref()));
+        let mut fields = job.background_record(pid, job.started_ms, job.provenance().as_ref());
+        fields.extend(self.start_mark(pid).map(|mark| (spill::PID_START.to_owned(), mark.into())));
+        logs.describe(fields);
         ask::limit_interactive(job, processes);
         mixdog_rt::spawn("shell-collect", TaskClass::Work, collect(job.clone(), source, self.clone(), logs, processes.clone()));
         self.watch_check_ins(&job.owner);
@@ -1229,7 +1247,11 @@ impl ExecRuntime {
     /// The writer of the logs of job `task_id`; `held`, `tells_running`: [`spill::Keeping`].
     fn log_writer(&self, task_id: &str, [stdout, stderr]: [&Path; 2], held: bool, tells_running: bool) -> spill::LogWriter {
         let keeping = spill::Keeping { task_id: task_id.to_owned(), held, tells_running, index: Some(self.log_index.clone()) };
-        spill::LogWriter::with(self.config.lanes.pty, stdout, stderr, keeping)
+        let logs = spill::LogWriter::with(self.config.lanes.pty, stdout, stderr, keeping);
+        if let Some(mark) = self.start_mark(std::process::id()) {
+            logs.name_writer(mark);
+        }
+        logs
     }
 
     async fn spawn_or_claim(
@@ -1985,11 +2007,19 @@ impl ExecRuntime {
                 continue;
             }
             let lease = leases.remove(&kept.id);
-            if kept.may_run(alive, self.process_starts.get()) {
+            let marks = self.start_marks.get();
+            let (runs, has_writer) = (kept.runs(alive, marks), kept.has_writer(alive, self.process_starts.get(), marks));
+            if runs || has_writer {
                 self.adopt(&kept);
+                if runs
+                    && !kept.record.contains_key(spill::PID_START)
+                    && let Some(mark) = self.start_mark(kept.job_pid())
+                {
+                    kept.record.insert(spill::PID_START.into(), mark.into());
+                }
                 // Its end comes in this run or later, whatever its owner did before. A core that still runs writes the record itself.
                 if let Some(provenance) = self.provenance()
-                    && !kept.has_writer(alive, self.process_starts.get())
+                    && !has_writer
                 {
                     kept.record.insert("runtimeId".into(), provenance.runtime_id().into());
                     kept.record.insert(ADOPTED_AT.into(), self.now_ms().into());
@@ -2117,11 +2147,11 @@ impl ExecRuntime {
         if live.is_empty() {
             return;
         }
-        let (weak, starts) = (self.weak.clone(), self.process_starts.get().cloned());
+        let (weak, starts, marks) = (self.weak.clone(), self.process_starts.get().cloned(), self.start_marks.get().cloned());
         drop(mixdog_rt::spawn("shell-earlier-alive", TaskClass::Work, async move {
             while !live.is_empty() {
                 mixdog_rt::time::sleep(TERMINATION_RECHECK).await;
-                let (gone, running): (Vec<_>, Vec<_>) = live.into_iter().partition(|(_, kept)| !kept.may_run(&alive, starts.as_ref()));
+                let (gone, running): (Vec<_>, Vec<_>) = live.into_iter().partition(|(_, kept)| !kept.may_run(&alive, starts.as_ref(), marks.as_ref()));
                 live = running;
                 let Some(runtime) = weak.upgrade() else { return };
                 let at = runtime.now_ms();

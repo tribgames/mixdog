@@ -4794,6 +4794,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             // 0: the system denies it.
             Some(process.identity.start_ms).filter(|at| *at > 0)
         }));
+        exec.set_start_marks(Arc::new(mixdog_launch::process::start_mark));
         drop(mixdog_rt::spawn("shell-restart-reconcile", mixdog_rt::TaskClass::Work, async move {
             let alive = |pid: u32| mixdog_core_session::session::agent_registry::restart::ProcessProbe::alive(&crate::os_probe::OsProbe, u64::from(pid));
             exec.reconcile_lost_jobs(Arc::new(alive)).await;

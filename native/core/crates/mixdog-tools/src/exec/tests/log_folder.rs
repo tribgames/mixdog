@@ -80,7 +80,7 @@ async fn a_held_job_that_may_outlive_its_runtime_is_on_record_until_nothing_of_i
     let record = || std::fs::read_to_string(dir.path().join("l").join("task-u.owner.json")).ok();
     let keeping = spill::Keeping { task_id: "task-u".into(), held: true, tells_running: true, index: None };
     let writer = spill::LogWriter::with(mixdog_rt::testing::tokens().pty_io, &logs[0], &logs[1], keeping);
-    writer.name_process("t", 7);
+    writer.name_process("t", 7, None);
     writer.open().await;
     while record().is_none_or(|record| record.is_empty()) {
         tokio::task::yield_now().await;
@@ -340,6 +340,86 @@ async fn a_younger_process_with_a_gone_cores_id_is_not_that_core() {
     assert_eq!(ends, ["shell/task-reused/failed"]);
     let watched = ["task-reused", "task-theirs", "task-unsure"].map(|owner| rig.runtime.may_use_temp(&ThreadId::from(owner)));
     assert_eq!(watched, [false, true, true]);
+}
+
+/// A process that got the id of a gone command's process has another mark of its start than the record: the command is told as lost at
+/// once, as is one whose process is known to have ended. One with the mark is adopted, though it waited for its slot and is younger
+/// than its job; so is one whose start is not told, and in a record without a mark, which gets it then, any process of the id.
+#[tokio::test]
+async fn a_later_process_with_a_gone_commands_id_is_not_that_command() {
+    let told = Arc::new(Told::default());
+    let rig = rig_full(Arc::new(OsPromptElevation), Some(told.clone()));
+    let store = mixdog_store::work_provenance::WorkProvenanceStore::open(rig.dir.path().join("work-provenance.json"), rig.tokens.durability_io);
+    rig.runtime.set_provenance(store.await.unwrap());
+    let [gone, runs, ended, untold] = [1, 2, 3, 4].map(|n| std::process::id().wrapping_add(n));
+    for (id, pid, mark) in [
+        ("task-reused", runs, Some("earlier")),
+        ("task-ended", ended, Some("earlier")),
+        ("task-queued", runs, Some("now")),
+        ("task-untold", untold, Some("earlier")),
+        ("task-old", runs, None),
+    ] {
+        let mut record = serde_json::json!({"pid": pid, "clientHostPid": gone, "ownerSessionId": id, "state": "running", "background": true,
+            "command": "x", "queued": false, "startedAtMs": golden_ms()});
+        if let Some(mark) = mark {
+            record["pidStart"] = mark.into();
+        }
+        kept_job(&rig, id, record, "");
+    }
+    rig.runtime.set_process_starts(Arc::new(|_| Some(golden_ms() + 3_600_000)));
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = reads.clone();
+    rig.runtime.set_start_marks(Arc::new(move |pid| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match pid {
+            pid if pid == runs => Ok(Some("now".to_owned())),
+            pid if pid == ended => Ok(None),
+            _ => Err(std::io::ErrorKind::PermissionDenied.into()),
+        }
+    }));
+    rig.runtime.reconcile_lost_jobs(Arc::new(move |pid| pid != gone)).await;
+    let mut ends: Vec<String> = told.0.lock().unwrap().iter().map(|(owner, _, _)| owner.as_str().to_owned()).collect();
+    ends.sort();
+    assert_eq!(ends, ["task-ended", "task-reused"]);
+    for adopted in ["task-queued", "task-untold", "task-old"] {
+        assert!(rig.runtime.may_use_temp(&ThreadId::from(adopted)), "{adopted}");
+    }
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 5, "one read for each record");
+    let old = std::fs::read_to_string(folder(&rig).join("task-old.owner.json")).unwrap();
+    assert!(old.contains(r#""pidStart":"now""#), "{old}");
+}
+
+/// The record of a command tells the starts of its process and of its core, also where it waited for its slot first.
+#[tokio::test]
+async fn a_record_marks_the_starts_of_its_process_and_its_core() {
+    let rig = rig();
+    rig.runtime.set_start_marks(Arc::new(|pid| Ok(Some(format!("start of {pid}")))));
+    rig.shell.call(&ctx(&rig, "a"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    rig.processes.spawned.notified().await;
+    rig.runtime.set_admission(Arc::new(LocalShellAdmission::new(1, 16)));
+    let (shell, holder) = (ShellTool::new(rig.runtime.clone()), ctx(&rig, "holder"));
+    let held = tokio::spawn(async move { shell.call(&holder, serde_json::json!({"command": "npm run dev"})).await });
+    rig.processes.spawned.notified().await;
+    let short_wait = |key: &str| (key == "MIXDOG_SHELL_ADMISSION_WAIT_MS").then(|| "20".to_owned());
+    let queued = body(rig.shell.run(&ctx(&rig, "b"), serde_json::json!({"command": "npm run dev"}), false, &short_wait).await);
+    assert!(queued.contains("queued as background task"), "{queued}");
+    exit(&rig, "task-holder");
+    let _ = held.await.unwrap();
+    for id in ["task-a", "task-b"] {
+        let marked = async {
+            loop {
+                let text = std::fs::read(folder(&rig).join(format!("{id}.owner.json"))).unwrap_or_default();
+                let record: JsonValue = serde_json::from_slice(&text).unwrap_or_default();
+                if let Some(pid) = record["pid"].as_u64().filter(|pid| *pid > 0) {
+                    assert_eq!(record["pidStart"], format!("start of {pid}"));
+                    assert_eq!(record["clientHostStart"], format!("start of {}", std::process::id()));
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        mixdog_rt::time::timeout(std::time::Duration::from_secs(20), marked).await.expect(id);
+    }
 }
 
 /// The core of a delete ended and left its note; another core that read the conversation's records before then removes their files

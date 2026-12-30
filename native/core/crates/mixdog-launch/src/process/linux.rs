@@ -53,6 +53,16 @@ pub(super) fn query(pid: u32) -> io::Result<Option<ProcessInfo>> {
     Ok(Some(ProcessInfo { identity: ProcessIdentity { pid, start_ms }, image, command_line }))
 }
 
+/// The start in ticks since the boot of that id.
+pub(super) fn start_mark(pid: u32) -> io::Result<Option<String>> {
+    // One that is not there may only be hidden from this user.
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    let ticks = stat.rfind(')').and_then(|close| stat[close + 1..].split_whitespace().nth(19));
+    let ticks = ticks.ok_or_else(|| io::Error::other(format!("unparseable /proc/{pid}/stat")))?;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    Ok(Some(format!("{}:{ticks}", boot.trim())))
+}
+
 /// Inodes of LISTEN sockets bound to 127.0.0.1:`port`.
 fn listen_inodes(port: u16) -> io::Result<Vec<u64>> {
     let table = fs::read_to_string("/proc/net/tcp")?;
