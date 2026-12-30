@@ -1500,7 +1500,7 @@ fn user_row(item: &Value, meta: Opt) -> Map<String, Value> {
     put_route(&mut row, meta);
     put_text(&mut row, "device", fld(item_ref, "device"));
     put_text(&mut row, "checkpointId", fld(item_ref, "checkpointId"));
-    // `persistedUserTranscriptMetadata`: who sent a bot's message.
+    // `persistedUserTranscriptMetadata`: who sent a message of another session.
     let details = fld(item_ref, "details");
     put_text(&mut row, "sender", fld(details, "sender"));
     put_text(&mut row, "fromAgent", fld(details, "fromAgent"));

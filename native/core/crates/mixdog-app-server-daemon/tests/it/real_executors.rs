@@ -1,4 +1,4 @@
-//! The daemon boots the real executors (`boot_executors`, what `mixdogd serve` calls), not the inline test backend: lane
+//! The daemon boots the real executors (`boot_executors`), not the inline test backend: lane
 //! jobs run on their lane's threads, a blocked lane never holds the control runtime, and the stall monitor sees a wedged lane.
 //! Own test binary: it installs the process-wide executors.
 

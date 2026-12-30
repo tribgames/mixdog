@@ -355,9 +355,6 @@
      once here so no state rule re-spells the gradient stack. */
   --mx-flat-press: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-bg-base);
   --mx-flat-hover-contrast: linear-gradient(var(--mx-contrast-hover), var(--mx-contrast-hover)), var(--mx-bg-contrast);
-  --mx-flat-press-contrast:
-    linear-gradient(var(--mx-contrast-hover), var(--mx-contrast-hover)),
-    linear-gradient(var(--mx-contrast-hover), var(--mx-contrast-hover)), var(--mx-bg-contrast);
 
   /* ── 5. Status ── */
   /* Each appearance's semantic inks and fills, by name: the theme blocks

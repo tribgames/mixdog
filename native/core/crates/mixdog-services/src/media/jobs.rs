@@ -546,7 +546,7 @@ struct Job {
     cancel: CancellationToken,
     /// Set exactly while the job is queued.
     launch: Option<Launch>,
-    /// Past its slot time, or a charged run collected after a restart: it goes on without one of its lane's slots.
+    /// Past its slot time, refused, or a charged run collected after a restart: it goes on without one of its lane's slots.
     released: bool,
     /// When it ends as timed out; none where it runs on no Dreamina run.
     overdue_at: Option<Instant>,
@@ -702,7 +702,7 @@ impl MediaJobs {
             let mut snapshot = record.snapshot("running");
             match run {
                 // Collected at once, never in line and without a lane slot: a charged run is only followed, a cancel cannot
-                // take it back, and its queries take their turn among the other runs followed so.
+                // take it back, and its queries take their turn among those of all runs followed.
                 Ok(submission) => {
                     let ran_for = Duration::from_millis(u64::try_from(now - record.started_at).unwrap_or(0));
                     // One handed over has its answer: only its pictures are left to fetch. One answered with an error

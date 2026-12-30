@@ -1365,7 +1365,7 @@ pub fn with_homebrew_path(path: Option<&str>, exists: impl Fn(&str) -> bool) -> 
 }
 
 /// The account's login shell (what `chsh` chose; a Dock launch's `$SHELL` comes from launchd, not the user), then the fixed system shells.
-#[allow(clippy::disallowed_types, reason = "login-shell adoption runs synchronously on daemon startup before boot_executors creates runtimes")]
+#[allow(clippy::disallowed_types, reason = "login-shell adoption runs synchronously on daemon startup before the runtimes are created")]
 fn login_shell_candidates() -> Vec<String> {
     let account = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).ok().and_then(|user| {
         if cfg!(target_os = "macos") {

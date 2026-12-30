@@ -162,7 +162,7 @@ pub enum ServeError {
 }
 
 /// Starts the process's executors (RT-C, RT-W and the lanes) and installs them as the one backend, once. Every production entry point that submits lane jobs or spawns
-/// through `mixdog_rt` calls this before it does; the `Arc` is what the stall monitor reads and must outlive them.
+/// through `mixdog_rt` calls this before it does, but for [`run`], whose threads answer the app's window; the `Arc` is what the stall monitor reads and must outlive them.
 pub fn boot_executors() -> Result<(Arc<Executors>, LaneTokens), ServeError> {
     Ok(mixdog_rt::exec::boot(RtConfig::detect())?)
 }
