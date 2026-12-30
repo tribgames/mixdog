@@ -231,12 +231,14 @@ async fn the_relay_closing_ends_every_stream() {
     assert_eq!(view_requests(&desktop).last().map(|(on, _)| *on), Some(false));
 }
 
+type SenderEvents = Box<dyn Fn(SenderEvent) + Send + Sync>;
+
 /// Peers whose tracks really encode the pictures the live view hands over; the network's part is told by the test.
 struct EncodingPeers {
     ids: AtomicU64,
     acks: tokio::sync::mpsc::UnboundedSender<Value>,
     track: Mutex<Option<Arc<Vp8Track>>>,
-    events: Mutex<Option<Box<dyn Fn(SenderEvent) + Send + Sync>>>,
+    events: Mutex<Option<SenderEvents>>,
 }
 
 const PEER: &str = "connection-id-0001";
@@ -258,7 +260,7 @@ impl Peers for EncodingPeers {
         _ice: &[IceServer],
         _receive_codecs: &[String],
         source: Arc<SharedSource>,
-        events: Box<dyn Fn(SenderEvent) + Send + Sync>,
+        events: SenderEvents,
     ) -> Result<(), String> {
         let track = Vp8Track::start(mixdog_rt::testing::tokens().media_thread, source).map_err(|error| error.to_string())?;
         *lock(&self.track) = Some(track);

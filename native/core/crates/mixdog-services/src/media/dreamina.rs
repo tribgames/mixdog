@@ -612,7 +612,9 @@ pub struct Dreamina {
     /// A run is asked about as soon as it is submitted; off outside tests.
     asks_at_once: std::sync::atomic::AtomicBool,
     /// The empty nodes last listed on each canvas, and when: read once for all the runs that ask at a time.
-    empty_nodes: tokio::sync::Mutex<HashMap<String, (mixdog_rt::time::Instant, HashSet<String>)>>,
+    empty_nodes: Mutex<HashMap<String, (mixdog_rt::time::Instant, HashSet<String>)>>,
+    /// The one permit to list them.
+    listing: tokio::sync::Semaphore,
 }
 
 /// One generation as the lane hands it over.
@@ -1256,7 +1258,8 @@ impl Dreamina {
             runs: tokio::sync::Semaphore::new(GATE_PERMITS as usize),
             followers: tokio::sync::Semaphore::new(FOLLOWERS),
             asks_at_once: std::sync::atomic::AtomicBool::new(false),
-            empty_nodes: tokio::sync::Mutex::default(),
+            empty_nodes: Mutex::default(),
+            listing: tokio::sync::Semaphore::new(1),
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let this = dreamina.clone();
@@ -4129,8 +4132,8 @@ impl Dreamina {
     /// Whether `node` is listed as empty on its canvas. One listing taken after `began` answers for every run asked about
     /// within [`FOLLOW_PAUSE_FIRST`] of it; one that cannot be read, or misses the node, answers no.
     async fn is_empty_node(&self, project: &str, node: &str, began: mixdog_rt::time::Instant, cancel: &CancellationToken) -> bool {
-        let mut listings = self.empty_nodes.lock().await;
-        if let Some((read_at, nodes)) = listings.get(project)
+        let Ok(_listing) = self.listing.acquire().await else { return false };
+        if let Some((read_at, nodes)) = held(&self.empty_nodes).get(project)
             && *read_at >= began
             && read_at.elapsed() < FOLLOW_PAUSE_FIRST
         {
@@ -4157,7 +4160,7 @@ impl Dreamina {
             offset += items.len();
         }
         let empty = nodes.contains(node);
-        listings.insert(project.to_owned(), (read_at, nodes));
+        held(&self.empty_nodes).insert(project.to_owned(), (read_at, nodes));
         empty
     }
 

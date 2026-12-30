@@ -108,7 +108,7 @@ impl I420Buf {
         self.resize(width, height);
         let luma = limited_range(LUMA_SPAN);
         for (out, row) in self.y.chunks_exact_mut(width).zip(src.chunks_exact(stride)) {
-            for (out, pixel) in out.iter_mut().zip(row.chunks_exact(3)) {
+            for (out, pixel) in out.iter_mut().zip(row.as_chunks::<3>().0) {
                 *out = luma[usize::from(pixel[0])];
             }
         }
@@ -177,8 +177,10 @@ fn jpeg_fault(error: zune_jpeg::errors::DecodeErrors) -> MediaError {
     invalid(format!("jpeg: {error:?}"))
 }
 
+type OpenJpeg<'a> = (JpegDecoder<ZCursor<&'a [u8]>>, (usize, usize));
+
 /// A JPEG of colours and a size the live view takes, by its header, and its size.
-pub(super) fn open_jpeg(data: &[u8]) -> Result<(JpegDecoder<ZCursor<&[u8]>>, (usize, usize)), MediaError> {
+pub(super) fn open_jpeg(data: &[u8]) -> Result<OpenJpeg<'_>, MediaError> {
     let bound = MAX_DIMENSION as usize;
     // The encoder wants what a JPEG holds, luma and chroma: never made RGB, a picture costs half the time.
     let options = DecoderOptions::default().set_max_width(bound).set_max_height(bound).jpeg_set_out_colorspace(ColorSpace::YCbCr);

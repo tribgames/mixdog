@@ -237,21 +237,13 @@ impl FileIdentity {
     }
 
     fn has_strong_identity(&self) -> bool {
-        if self.modified.is_none() {
-            return false;
-        }
         #[cfg(unix)]
-        {
-            true
-        }
+        let identified = true;
         #[cfg(windows)]
-        {
-            self.win_id.is_some_and(|w| w.volume_serial != 0 || w.file_index != 0)
-        }
+        let identified = self.win_id.is_some_and(|w| w.volume_serial != 0 || w.file_index != 0);
         #[cfg(not(any(unix, windows)))]
-        {
-            false
-        }
+        let identified = false;
+        identified && self.modified.is_some()
     }
 
     fn is_stat_safe_at(&self, now: std::time::SystemTime) -> bool {

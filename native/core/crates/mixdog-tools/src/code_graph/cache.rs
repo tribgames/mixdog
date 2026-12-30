@@ -2296,11 +2296,11 @@ impl GraphCache {
                 std::collections::hash_map::Entry::Vacant(slot) => {
                     slot.insert(entry);
                 }
-                std::collections::hash_map::Entry::Occupied(mut newer) => {
-                    if let StagedKind::Graph { delta, .. } = &mut newer.get_mut().kind {
-                        entry.kind.owe(delta);
-                    }
-                }
+                std::collections::hash_map::Entry::Occupied(mut newer) => match &mut newer.get_mut().kind {
+                    StagedKind::Graph { delta, .. } => entry.kind.owe(delta),
+                    #[cfg(test)]
+                    StagedKind::StrongGraph { .. } | StagedKind::Files { .. } => {}
+                },
             }
         }
     }
