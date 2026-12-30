@@ -12,7 +12,9 @@ test.before(async () => {
 });
 test.after(() => browser?.close());
 
-/** Runs in the page: `window.watch(ms, steps)` reads every painted frame for `ms`, `steps` run at their times. */
+/** Runs in the page: `window.watch(ms, steps, said)` reads every painted frame for `ms`, `steps` run at their times. With
+ *  `said`, on until the reply shows the words streamed so many times and its rows rest: when it shows them, and how long a
+ *  glide takes, goes by the lines they make in the machine's font. */
 function installWatch() {
   const shown = (selector) =>
     document.querySelector(`.persistent-pane-surface:not([data-retained]) ${selector}`) ?? undefined;
@@ -46,8 +48,15 @@ function installWatch() {
       following: view.dataset.following === 'true',
     };
   };
-  window.watch = (ms, steps = []) =>
-    new Promise((done) => {
+  /** Whether every row stands at its place, where the frame before had it. Not whether anything is left on them. */
+  const rests = (frame, before) => {
+    const drawn = ({ rows }) => JSON.stringify(Object.values(rows).map(({ key, top, foot }) => [key, top, foot]));
+    return Object.values(frame.rows).every(({ lower }) => lower === 0) && drawn(frame) === drawn(before);
+  };
+  const shows = () =>
+    shown('.transcript-virtual-row[data-timeline-key="A:tx1"]').textContent.split('go on a little.').length - 1;
+  window.watch = (ms, steps = [], said = 0) =>
+    new Promise((done, fail) => {
       const due = steps.map(([at, act]) => [at, new Function(`return (${act})`)()]);
       const frames = [];
       const probe = document.body.appendChild(document.createElement('div'));
@@ -58,11 +67,14 @@ function installWatch() {
         const observer = new ResizeObserver(() => {
           observer.disconnect();
           frames.push({ at, ...read() });
-          if (at < ms) requestAnimationFrame(tick);
-          else {
-            probe.remove();
-            done(frames);
+          const ended = at >= ms && (said === 0 || (shows() === said && rests(frames.at(-1), frames.at(-2))));
+          if (!ended && at < ms + 10_000) {
+            requestAnimationFrame(tick);
+            return;
           }
+          probe.remove();
+          if (ended) done(frames);
+          else fail(new Error(`the rows did not come to rest, ${shows()} of ${said} deliveries shown`));
         });
         observer.observe(probe);
       };
@@ -75,6 +87,14 @@ const watch = (p, ms, steps = []) =>
     (length, acts) => window.watch(length, acts),
     ms,
     steps.map(([at, act]) => [at, act.toString()])
+  );
+/** The same, until the rows rest under all `said` deliveries of the reply. */
+const watchToRest = (p, said, steps) =>
+  p.run(
+    (length, acts, count) => window.watch(length, acts, count),
+    steps.at(-1)[0],
+    steps.map(([at, act]) => [at, act.toString()]),
+    said
   );
 const streams = (core) =>
   core.stream('A', 'A few more words of the reply come in here and go on a little. ', undefined, 'tx1');
@@ -123,7 +143,7 @@ const glides = (frame) => Object.values(frame.rows).some(({ lower }) => lower !=
 
 test('lines of a followed reply bring the rows up in one glide: the end is kept, the working line stands, nothing shows over it', async (t) => {
   const p = await streamingPane(t);
-  const frames = await watch(p, 3400, lines(12));
+  const frames = await watchToRest(p, 13, lines(12));
   const [first] = frames;
   const moved = first.rows[PROMPT].top - frames.at(-1).rows[PROMPT].top;
   assert.ok(moved > 60, `the reply grew by lines (${moved}px)`);
@@ -203,9 +223,9 @@ test('rows pushed out of view mid-glide stand whole on the ones under them as th
     view.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }));
     view.scrollTop -= 100;
   };
-  const scrolled = await watch(
+  const scrolled = await watchToRest(
     p,
-    900,
+    9,
     [0, 20, 40, 55, 70].map((at) => [at, up])
   );
   assert.ok(glides(scrolled[0]), 'they glide as the reader comes');
@@ -228,7 +248,8 @@ test('rows pushed out of view mid-glide stand whole on the ones under them as th
 
 test('a prompt sent while the rows glide raises them whole, and leaves nothing on them', async (t) => {
   const p = await streamingPane(t);
-  const frames = await watch(p, 1600, [
+  // The reply of the turn the prompt starts is told twice.
+  const frames = await watchToRest(p, 2, [
     ...lines(8, 80),
     [700, (core) => core.prompt('A', { text: 'And this too. '.repeat(40), at: Date.now() })],
     [720, streams],
