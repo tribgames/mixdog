@@ -27,6 +27,7 @@ Bản cập nhật này giúp mở ngay các tệp và video lớn trên điện
 - Việc dọn dẹp worktree nay xóa các worktree có thay đổi đã nằm trong nhánh chính, và giữ lại những worktree có tệp không tồn tại ở nơi nào khác.
 - Biểu tượng ứng dụng nay bỏ viền bạc và hiển thị rõ nét hơn ở kích thước nhỏ.
 - Thống nhất các nút: nút dưới cửa sổ trên điện thoại chia đều chiều rộng, nút thêm dưới tiêu đề dùng dấu cộng, còn Xóa/Gỡ dùng chữ đỏ rồi nút đỏ đặc để xác nhận.
+- Trên máy tính bảng và máy tính màn hình cảm ứng, các nút vốn chỉ hiện khi di chuột (như gỡ tệp đính kèm, mở hoặc hủy thay đổi tệp) nay hiện khi chạm; các nhánh có menu `⋯`.
 - Tin nhắn gửi từ phiên khác hoặc bot nay hiển thị người gửi và thời gian phía trên khung bong bóng có viền; nhấn vào tên để mở phiên đó.
 
 ### Sửa lỗi
@@ -39,7 +40,9 @@ Bản cập nhật này giúp mở ngay các tệp và video lớn trên điện
 - Sửa lỗi terminal của một cuộc trò chuyện mở ở thư mục khác thay vì thư mục làm việc của nó.
 - Sửa lỗi màn hình trình duyệt máy tính trên điện thoại chuyển từ video sang ảnh tĩnh hoặc hiển thị lại trang trước đó.
 - Sửa lỗi trên điện thoại, nút thả xuống hoặc nút menu tự mở khi bạn bắt đầu cuộn trên đó; nay chúng chỉ mở khi chạm (#717).
-- Sửa lỗi trên điện thoại, chạm vào một phiên trong danh sách có thể nhấn nhầm nút Yêu thích hoặc Lưu trữ đang ẩn thay vì mở phiên.
+- Sửa lỗi trên điện thoại, chạm vào một phiên trong danh sách nhấn nhầm nút Yêu thích hoặc Lưu trữ đang ẩn; hai nút này nay chỉ hiện trên phiên đang chọn.
+- Sửa lỗi trên máy tính bảng và máy tính màn hình cảm ứng, thao tác chạm nhấn trúng các nút đang ẩn như xóa ảnh trong Studio hoặc đóng thẻ khác.
+- Sửa lỗi trên điện thoại, chạm vào bất kỳ chỗ nào trên hàng của một tác vụ Studio đang chạy sẽ hủy tác vụ đó.
 - Sửa lỗi một số gói bị thiếu trong Thống kê và một số công việc bị tính hai lần.
 - Sửa lỗi khi chọn mô hình cho agent, ô chọn mô hình và các menu mở ra bị kéo giãn ra toàn bộ cửa sổ.
 - Sửa lỗi không thể xem hoặc chọn mô hình trong Tách phiên.

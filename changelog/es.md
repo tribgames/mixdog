@@ -28,6 +28,7 @@ Esta actualización abre al instante archivos grandes y vídeos en el teléfono,
 - La limpieza de Worktrees ahora elimina los que ya tienen sus cambios en la rama principal y conserva cualquiera con archivos que no existen en otro lugar.
 - Se ajustó el icono de la aplicación para quitar el borde plateado y que se vea más nítido en tamaños pequeños.
 - Se unificaron los botones: al pie de ventana en el teléfono se reparten el ancho por igual, los de añadir bajo un título usan un icono de más y Eliminar/Quitar usan texto rojo y confirmación en rojo sólido.
+- En tabletas y PC con pantalla táctil, los botones visibles solo al pasar el ratón ahora se muestran al tocar, como quitar un adjunto o abrir y descartar archivos modificados; las ramas tienen un menú `⋯`.
 - Los mensajes enviados desde otra sesión o un bot ahora muestran remitente y hora sobre una burbuja con contorno; pulsa el nombre para abrir esa sesión.
 
 ### Correcciones de errores
@@ -40,7 +41,9 @@ Esta actualización abre al instante archivos grandes y vídeos en el teléfono,
 - Se corrigió que la terminal de una conversación se abriera en una carpeta distinta de su carpeta de trabajo.
 - Se corrigió que la vista del navegador del PC en el teléfono cambiara de vídeo a imágenes fijas o mostrara la página anterior.
 - Se corrigió que en el teléfono los desplegables y botones de menú se abrieran al empezar a desplazarse; ahora solo se abren al pulsar (#717).
-- Se corrigió que pulsar una sesión de la lista en el teléfono pudiera activar el botón oculto de favoritos o Archivar en vez de abrirla.
+- Se corrigió que pulsar una sesión de la lista en el teléfono activara el botón oculto de favoritos o Archivar; ahora ambos solo se muestran en la sesión seleccionada.
+- Se corrigió que, en tabletas y PC con pantalla táctil, un toque pulsara botones ocultos, como eliminar una imagen en Studio o cerrar otra pestaña.
+- Se corrigió que, en el teléfono, pulsar en cualquier parte de la fila de un trabajo en curso de Studio lo cancelara.
 - Se corrigió que faltaran algunos planes en Estadísticas y que algunos trabajos se contaran dos veces.
 - Se corrigió que, al elegir el modelo de un agente, el campo del modelo y los menús que abre se estiraran por toda la ventana.
 - Se corrigió que no se pudiera ver ni elegir el modelo en Bifurcar sesión.

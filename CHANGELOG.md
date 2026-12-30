@@ -29,6 +29,7 @@ This update opens large files and videos right away on your phone, lets you view
 - Changed worktree cleanup to remove worktrees whose changes are already in the main branch, and to keep any with files found nowhere else.
 - Adjusted the app icon to drop the silver rim and look clearer at small sizes.
 - Adjusted buttons so phone bottom buttons share width evenly, list add buttons use a plus icon, and Delete/Remove use red text then a solid red confirmation.
+- Changed mouse-only buttons on tablets and touch-screen PCs to show on touch—removing attachments, opening or discarding changed files—with a `⋯` menu for branches.
 - Changed messages sent from another session or a bot to show the sender and time in an outlined bubble; tap the name to open that session.
 
 ### Bug fixes
@@ -41,7 +42,9 @@ This update opens large files and videos right away on your phone, lets you view
 - Fixed a conversation's terminal opening in a folder other than its working folder.
 - Fixed the PC browser view on your phone switching from video to still images or showing the previous page.
 - Fixed dropdown and menu buttons on your phone opening when you start scrolling on them; they now open only on a tap (#717).
-- Fixed tapping a session in the list on your phone pressing the hidden favorite or Archive button instead of opening the session.
+- Fixed tapping a session in your phone's list pressing the hidden favorite or Archive button; those buttons now show on the selected session only.
+- Fixed a touch on a tablet or touch-screen PC pressing hidden buttons, such as deleting a picture in Studio or closing another tab.
+- Fixed tapping anywhere in a running Studio job's row on your phone cancelling it.
 - Fixed some plans missing from Statistics and some work being counted twice.
 - Fixed the model field and its menus stretching across the whole window when choosing an agent's model.
 - Fixed the model not being shown or selectable in Fork session.
