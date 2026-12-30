@@ -453,14 +453,9 @@ export type AddonKind = 'extensions' | 'connectors';
 
 /** The lowest first. */
 export const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
-/** They have their places beside each other, told of or not: with other figures none goes anywhere. */
-const USUAL_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-/** The efforts that stand beside each other, lowest first. */
-export function effortsOf({ sweet }: StatsFigures): string[] {
-  const found = new Set([
-    ...USUAL_EFFORTS,
-    ...sweet.flatMap((row) => [row.sweet, ...row.efforts.map(({ effort }) => effort)]),
-  ]);
+/** The efforts that stand beside each other, lowest first: those of any model, whichever models are chosen. */
+export function effortsOf(figures: StatsFigures): string[] {
+  const found = new Set(sweetsOf(figures).flatMap((row) => [row.sweet, ...row.efforts.map(({ effort }) => effort)]));
   return EFFORTS.filter((effort) => found.has(effort));
 }
 

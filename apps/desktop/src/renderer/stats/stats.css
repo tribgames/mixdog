@@ -890,7 +890,7 @@ button.pubstats-title,
   --name-line: var(--mx-line-micro);
   --name-lines: 3;
   display: grid;
-  grid-template: var(--high) / var(--cols) repeat(3, max-content);
+  grid-template: var(--high) / minmax(0, 1fr) repeat(3, max-content);
   column-gap: 10px;
   margin-bottom: 32px;
   padding: 1px 16px 4px;
@@ -904,52 +904,103 @@ button.pubstats-title,
 .pubstats-sweet > .pubstats-list-head {
   height: var(--high);
 }
-.pubstats-sweet > .pubstats-list-head > :first-child {
-  grid-column: 2;
-  padding-inline-start: 8px;
-}
 .pubstats-sweet > section {
-  min-height: calc(56px * var(--mx-content-scale, 1));
+  grid-template-rows: minmax(calc(48px * var(--mx-content-scale, 1)), auto);
+  row-gap: 4px;
+  padding-bottom: 10px;
   box-shadow: 0 1px var(--stats-line);
 }
 .pubstats-sweet > section:last-child {
   box-shadow: none;
 }
 .pubstats-rungs {
+  --plot: calc(92px * var(--mx-content-scale, 1));
+  position: relative;
+  order: 1;
+  grid-column: 1 / -1;
+  container-type: inline-size;
   display: grid;
-  grid-template-columns: var(--rungs);
-  column-gap: 2px;
+  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+}
+.pubstats-rungs > svg {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+  height: var(--plot);
+  overflow: visible;
+  pointer-events: none;
+}
+.pubstats-rungs line {
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linecap: round;
 }
 .pubstats-rungs > button {
+  position: relative;
   grid-row: 1;
-  height: calc(44px * var(--mx-content-scale, 1));
+  min-width: 0;
   display: grid;
-  align-content: center;
   justify-items: center;
-  border-radius: 8px;
+  padding-top: calc(var(--plot) + 6px);
   color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
+  /* The longest name is five times as wide as its type is high. */
+  font-size: min(var(--mx-font-meta), 100cqw / var(--n) / 5);
   line-height: var(--mx-line-minor);
   white-space: nowrap;
 }
+.pubstats-rungs > button > i {
+  position: absolute;
+  top: calc(var(--plot) * var(--y));
+  left: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ink);
+  translate: -50% -50%;
+}
 .pubstats-window .pubstats-rungs small {
+  position: absolute;
+  top: calc(var(--plot) * var(--y) - 12px);
+  left: 50%;
   color: inherit;
+  /* "100%" is not quite three times as wide as its type is high. */
+  font-size: min(var(--mx-font-micro), 100cqw / var(--n) / 3.2);
+  translate: -50% -100%;
 }
-.pubstats-rungs > :is(:hover, [data-picked]) {
-  background: var(--mx-hover);
+.pubstats-window .pubstats-rungs small[data-under] {
+  top: calc(var(--plot) * var(--y) + 12px);
+  translate: -50%;
 }
-/* The figures that stand there unasked, of no recommended effort, have no more than this: a field would recommend it. */
-.pubstats-rungs > :is([aria-checked="true"], [data-spot]) {
+/* The figures that stand there unasked, of no recommended effort, have no more than this: a ring would recommend it. */
+.pubstats-rungs > :is(:hover, [aria-checked="true"], [data-spot]) {
   color: var(--mx-text);
 }
-.pubstats-rungs > [data-spot] {
-  background: color-mix(in srgb, var(--ink) 30%, transparent);
-}
-.pubstats-rungs > [data-spot] > span {
+.pubstats-rungs > [data-spot] > * {
   font-weight: var(--mx-weight-semibold);
 }
-.pubstats-rungs > [data-picked] {
-  box-shadow: inset 0 0 0 1px var(--mx-text-muted);
+.pubstats-rungs i::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border: 1.5px solid transparent;
+  border-radius: 50%;
+}
+.pubstats-rungs > :hover > i::after {
+  border-color: var(--mx-border-strong);
+}
+.pubstats-rungs > [data-spot] > i::after {
+  border-color: var(--ink);
+}
+.pubstats-rungs > [data-picked] > i::after {
+  border-color: var(--mx-text);
+}
+/* An effort without figures has no point, and keeps the frame of a button. */
+html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible:has(> i) {
+  outline: 0;
+}
+html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
+  outline: var(--mx-key-ring);
+  outline-offset: -1.5px;
 }
 .pubstats-costs {
   grid-column: -4 / -1;
@@ -961,9 +1012,6 @@ button.pubstats-title,
 .pubstats-costs > span {
   min-width: calc(var(--own) * var(--mx-content-scale, 1));
 }
-.pubstats-costs > p {
-  position: relative;
-}
 .pubstats-window .pubstats-costs b {
   font-weight: var(--mx-weight-regular);
 }
@@ -972,40 +1020,15 @@ button.pubstats-title,
   display: block;
   height: 0;
 }
-/* The efforts have the whole width, under the name and what they take. */
-.pubstats-sweet[data-stacked] {
-  grid-template-columns: minmax(0, 1fr) repeat(3, max-content);
-}
-[data-stacked] > .pubstats-list-head > :first-child {
-  grid-column: 1;
-  padding: 0;
-}
-.pubstats-sweet[data-stacked] > section {
-  grid-template-rows: minmax(calc(44px * var(--mx-content-scale, 1)), auto);
-  row-gap: calc(6px * var(--mx-content-scale, 1));
-  padding: 4px 0 8px;
-}
-[data-stacked] .pubstats-rungs {
-  order: 1;
-  grid-column: 1 / -1;
-}
 [data-lined] > .pubstats-list-head {
   align-content: center;
 }
 [data-lined] :is(.pubstats-list-head > :first-child, .pubstats-who) {
   grid-column: 1 / -1;
 }
+/* The difference stands between what an effort takes and the line. */
 [data-lined] .pubstats-rungs {
   margin-top: calc(12px * var(--mx-content-scale, 1));
-}
-[data-wrapped] .pubstats-rungs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-[data-wrapped] .pubstats-rungs > button {
-  min-width: calc(44px * var(--mx-content-scale, 1));
-  padding-inline: 6px;
 }
 [data-phone] .pubstats-sweet {
   padding-inline: 12px;
@@ -2079,8 +2102,11 @@ button.pubstats-title,
 [data-loading] .pubstats-flow path {
   --ink: color-mix(in srgb, var(--mx-text) 34%, var(--mx-popup-bg));
 }
-[data-loading] :is(.pubstats-whole, .pubstats-tile, .pubstats-rungs > [data-spot]) {
+[data-loading] :is(.pubstats-whole, .pubstats-tile) {
   background: var(--mx-hover);
+}
+[data-loading] .pubstats-rungs {
+  --ink: var(--mx-pressed);
 }
 [data-loading] :is(.pubstats-rod > i, .pubstats-curve-names i:not([class])) {
   background: var(--mx-hover);
