@@ -35,18 +35,14 @@ pub(crate) fn path_is_link_or_reparse(path: &Path) -> std::io::Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    if meta.file_type().is_symlink() {
-        return Ok(true);
-    }
+    let link = meta.file_type().is_symlink();
     #[cfg(windows)]
-    {
+    let link = link || {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    Ok(link)
 }
 
 /// The lock file at `path`, its folder made; `None` where `path` has no folder.
