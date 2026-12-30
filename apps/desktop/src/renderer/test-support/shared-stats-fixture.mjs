@@ -88,7 +88,7 @@ export function sharedFigures(period = 7, over = {}) {
             tokS: days(period, 78),
           })),
           sweet: [
-            { ...MODELS[2], sweet: 'low', efforts: efforts([80, 0.5], [80.4, 0.51]) },
+            { ...MODELS[2], sweet: null, efforts: efforts([80, 0.5], [80.4, 0.51]) },
             { ...MODELS[0], sweet: 'medium', efforts: efforts([77, 0.45], [84, 0.5], [85, 1]) },
           ],
         }),

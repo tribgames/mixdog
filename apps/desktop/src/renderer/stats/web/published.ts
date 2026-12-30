@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useSyncExternalStore } from 'react';
 
 import type { UseFigures } from '../stats-content';
-import { readStatsFigures, STATS_PERIODS, type StatsFigures, type StatsSpan } from '../stats-figures';
+import { readStatsFigures, type StatsFigures, type StatsSpan } from '../stats-figures';
 
 /** As long as the page waits for its other figures. */
 const ANSWER_MS = 10_000;
@@ -12,7 +12,7 @@ type Known = Partial<Record<StatsSpan, StatsFigures | 'few' | 'offline'>>;
  *  called when others come into use or somebody presses "try again": when to ask is decided outside. */
 export function publishedFigures(onWanted: () => void) {
   let known: Known = {};
-  let wanted: readonly StatsSpan[] = [];
+  let wanted: { spans: readonly StatsSpan[]; extra: readonly StatsSpan[] } = { spans: [], extra: [] };
   const tags = new Map<StatsSpan, string>();
   const answered = new Map<StatsSpan, number>();
   const asking = new Map<StatsSpan, Promise<number | null>>();
@@ -64,17 +64,18 @@ export function publishedFigures(onWanted: () => void) {
       readers.add(reader);
       return () => void readers.delete(reader);
     },
-    want(spans: readonly StatsSpan[]) {
-      wanted = spans;
+    /** `spans`: what the page is of; `extra`: what it can do without. */
+    want(next: typeof wanted) {
+      wanted = next;
       onWanted();
     },
     again: onWanted,
     /** Of figures that could not be asked for, when they were read; null when all in sight are as the server has them, and
-     *  where the page has none and says so itself: the file of 1 day may be there for the days to choose from alone. */
+     *  where the page has none and says so itself. */
     ask: async () => {
-      const spans = wanted;
-      const old = (await Promise.all(spans.map(look))).filter((since) => since !== null);
-      if (spans.some((span) => span !== 1 && known[span] === 'offline')) return null;
+      const { spans, extra } = wanted;
+      const old = (await Promise.all([...new Set([...extra, ...spans])].map(look))).filter((since) => since !== null);
+      if (spans.some((span) => known[span] === 'offline')) return null;
       return old.length ? Math.min(...old) : null;
     },
   };
@@ -82,15 +83,11 @@ export function publishedFigures(onWanted: () => void) {
 
 export const Published = createContext(publishedFigures(() => undefined));
 
-export const usePublishedFigures: UseFigures = (_api, spans) => {
+export const usePublishedFigures: UseFigures = (_api, spans, extra) => {
   const published = useContext(Published);
   const known = useSyncExternalStore(published.subscribe, published.known);
-  const names = spans.join();
-  useEffect(() => {
-    published.want(
-      names.split(',').map((name) => ([1, ...STATS_PERIODS] as const).find((one) => `${one}` === name) ?? name)
-    );
-  }, [published, names]);
+  const wanted = JSON.stringify({ spans, extra });
+  useEffect(() => published.want(JSON.parse(wanted)), [published, wanted]);
   // The page around says itself since when the server is out of reach (`ask`).
   return { of: (span) => known[span], isAwaited: () => true, since: null, again: published.again };
 };

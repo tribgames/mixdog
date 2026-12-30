@@ -39,7 +39,7 @@ import {
 } from './stats-pages';
 import { Empty, LayoutContext, LoadingContext, NoFigures, type StatsLayout, StatsScroller } from './stats-parts';
 import { placeholderFigures } from './stats-placeholder';
-import { daysIn, rangeAnswer } from './stats-range';
+import { advised, daysIn, rangeAnswer, SWEET_PERIOD } from './stats-range';
 import { type DayBounds, PeriodPick } from './stats-range-picker';
 import type { StatsApi, StatsRoutes } from './stats-routes';
 import { SweetPage } from './stats-sweet';
@@ -152,16 +152,23 @@ interface Standing {
   /** Its days. */
   of: string;
   figures: StatsFigures;
+  /** The file their recommended efforts are from, where they have none of their own. */
+  advice: SharedFigures | undefined;
   /** When newer ones may take their place. */
   until: number;
 }
 
 /** The figures of the days somebody chose, made once of the same answers. */
-function useRangeAnswer(range: DayRange | null, days: ReadonlyArray<SharedFigures | undefined>) {
-  const made = useRef<{ range: DayRange; days: typeof days; answer: SharedFigures | undefined } | null>(null);
+function useRangeAnswer(
+  range: DayRange | null,
+  days: ReadonlyArray<SharedFigures | undefined>,
+  advice: SharedFigures | undefined
+) {
+  const made = useRef<{ range: DayRange; of: typeof days; answer: SharedFigures | undefined } | null>(null);
   if (!range) return undefined;
-  if (made.current?.range !== range || days.some((day, at) => day !== made.current?.days[at]))
-    made.current = { range, days, answer: rangeAnswer(days, range) };
+  const of = [...days, advice];
+  if (made.current?.range !== range || of.some((one, at) => one !== made.current?.of[at]))
+    made.current = { range, of, answer: rangeAnswer(days, range, advice) };
   return made.current.answer;
 }
 /** The days there are to choose from, as any of the files says, the first of them before the others. */
@@ -227,15 +234,20 @@ export function useStatsContent({
   const period = asked ?? opensOn;
   // The open day has no file of its own yet.
   const spans: StatsSpan[] = range ? daysIn(range).map((day) => (day === bounds?.to ? 1 : day)) : [period];
-  const figures = useFigures(person?.api, range || picking ? [...new Set<StatsSpan>([1, ...spans])] : spans);
+  /** The days somebody chose recommend no effort of themselves. */
+  const isAdvised = range !== null && page === 'sweet';
+  const advisers: StatsSpan[] = isAdvised ? [SWEET_PERIOD] : [];
+  const figures = useFigures(person?.api, spans, range || picking ? [1, ...advisers] : []);
   const told = boundsOf([1 as const, ...STATS_PERIODS].map(figures.of));
   if (told && (told.to !== bounds?.to || told.firstDay !== bounds.firstDay)) setBounds(told);
-  const chosen = useRangeAnswer(range, spans.map(figures.of));
+  const advice = isAdvised ? figures.of(SWEET_PERIOD) : 'few';
+  const chosen = useRangeAnswer(range, spans.map(figures.of), advice);
   const newest = range ? chosen : figures.of(period);
   const of = range ? `${range.startDay} ${range.endDay}` : `${period}`;
   // What the page stands on: the newest there was when it was opened or its days were chosen, for as long as somebody reads
   // it. Until the figures of another period are there, its places stay and its words are bars. One without the page's
-  // figures shows nothing, and another page stands on none but its own.
+  // figures shows nothing, and another page stands on none but its own. Recommended efforts that were not to be had come to
+  // the figures that stand there as soon as they are.
   const held = useRef<Standing | null>(null);
   if (typeof newest === 'object') {
     const now = held.current;
@@ -243,7 +255,9 @@ export function useStatsContent({
       now?.page === page &&
       now.of === of &&
       (now.figures === newest || (Date.now() < now.until && (has(now.figures) || !has(newest))));
-    if (!stands) held.current = { page, of, figures: newest, until: Date.now() + STAY_MS };
+    if (!stands) held.current = { page, of, figures: newest, advice, until: Date.now() + STAY_MS };
+    else if (typeof advice === 'object' && typeof now.advice !== 'object')
+      held.current = { ...now, figures: advised(now.figures, advice), advice };
   } else if (newest || held.current?.page !== page) held.current = null;
   const answer = typeof newest === 'object' ? held.current?.figures : newest;
   const [, setTurn] = useState(0);
@@ -263,7 +277,7 @@ export function useStatsContent({
   const isStanding = known !== undefined && has(known);
   const ready = models !== 'ready' || routes.ready;
   /** Whether any are held is known in a moment: until then nothing on the page changes. */
-  const isLooking = answer === undefined && !spans.some(figures.isAwaited);
+  const isLooking = answer === undefined && ![...spans, ...advisers].some(figures.isAwaited);
   const loading = !ready || (answer === undefined && !isLooking && !(isStanding && held.current?.of === of));
   /** Nothing is known of the page yet, or not which of its models are wanted. */
   const isBlank = loading && (!ready || !isStanding);

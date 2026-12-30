@@ -882,7 +882,7 @@ button.pubstats-title,
   text-underline-offset: 3px;
 }
 
-/* ── which effort is worth it ── */
+/* ── which effort is recommended ── */
 .pubstats-sweet {
   --cols: 164px minmax(0, 1fr) 258px;
   --four: 72px 62px 76px 48px;
@@ -891,12 +891,6 @@ button.pubstats-title,
 }
 .pubstats-sweet > * {
   column-gap: 8px;
-}
-.pubstats-sweet:not([data-stacked]) > .pubstats-list-head {
-  height: 58px;
-  box-sizing: border-box;
-  align-items: end;
-  padding-bottom: 7px;
 }
 .pubstats-sweet > section {
   display: grid;
@@ -922,26 +916,20 @@ button.pubstats-title,
   display: grid;
   grid-template-columns: var(--four);
 }
-.pubstats-four-names {
-  row-gap: 4px;
-}
 .pubstats-four-names > * {
   justify-self: end;
 }
-/* The one head of the three figures that are told of the same lines. */
-.pubstats-window .pubstats-per {
-  grid-column: 2 / -1;
-  justify-self: stretch;
-  margin-inline-start: 14px;
-  padding-bottom: 3px;
-  box-shadow: 0 1px var(--stats-line);
-  text-align: center;
-}
-.pubstats-per + :is(span, p) {
-  grid-column: 1;
-}
 .pubstats-sweet .pubstats-name > span {
   color: var(--mx-text-soft);
+}
+/* In the free room of the row: with it and without, the name stands in the same place. */
+.pubstats-sweet .pubstats-who {
+  position: relative;
+}
+.pubstats-verdict {
+  position: absolute;
+  top: 100%;
+  inset-inline: 40px 0;
 }
 .pubstats-rungs {
   position: relative;
@@ -1005,7 +993,8 @@ button.pubstats-title,
 .pubstats-rungs > :hover > i::after {
   border-color: var(--mx-border-strong);
 }
-.pubstats-rungs > [aria-checked="true"] > i::after {
+/* The figures that stand there unasked, of no recommended effort, have none: a ring would recommend it. */
+.pubstats-rungs > [aria-checked="true"]:is([data-spot], [data-picked]) > i::after {
   border-color: var(--mx-text);
 }
 .pubstats-window .pubstats-rungs > :focus-visible {
@@ -1039,14 +1028,14 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 .pubstats-sweet[data-stacked] > section {
   padding: 14px 0 18px;
 }
-.pubstats-window [data-stacked] .pubstats-per {
-  margin: 0 0 4px;
-  text-align: start;
+[data-stacked] .pubstats-verdict {
+  position: static;
+  flex: none;
 }
 [data-stacked] :is(.pubstats-marks, .pubstats-rungs, .pubstats-four) {
   grid-column: 1;
 }
-/* What is between it and the effort that is worth it stands in the room under the row. */
+/* What is between it and the recommended effort stands in the room under the row. */
 [data-stacked] .pubstats-four > p {
   height: 36px;
   grid-template-rows: 16px 20px 16px;

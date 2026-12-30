@@ -63,7 +63,7 @@ export interface EffortRow extends Within<EffortFact> {
 }
 export type EffortFact = 'kept' | 'limit' | 'ms' | 'tokens';
 export interface SweetRow extends ModelRow {
-  /** The effort that is worth it, where the limit of one that counts is known. */
+  /** The effort the server recommends by its last 30 days, whatever days these are: `efforts` may lack it. */
   sweet?: string;
   efforts: EffortRow[];
 }

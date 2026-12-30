@@ -110,7 +110,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         id: 'sweet',
         label: t('Sweet spot'),
         title: t('Sweet spot'),
-        hint: t('Within 10 points of the best kept code, the least limit per kept line'),
+        hint: t('The effort that keeps the same code for the least of the limit, over the last 30 days'),
         icon: Target,
         choices: ['models'],
         has: (figures) => sweetsOf(figures).length > 0,

@@ -42,10 +42,11 @@ async function readFigures(api: StatsApi | undefined, span: StatsSpan, held?: tr
   return { figures: read, text: JSON.stringify(figures), since, awaits };
 }
 
-/** The figures of the wanted periods and days, and newer ones while they are in sight and the window is not hidden; after
+/** The figures of the periods and days a page is of (`spans`) and of those it can do without (`extra`), and newer ones while they are in sight and the window is not hidden; after
  *  joining until the person's own are in. What the core holds of them stands until they are answered. undefined: not
  *  answered yet. */
-export function useSharedFigures(api: StatsApi | undefined, wanted: readonly StatsSpan[]) {
+export function useSharedFigures(api: StatsApi | undefined, spans: readonly StatsSpan[], extra: readonly StatsSpan[]) {
+  const wanted = [...new Set([...extra, ...spans])];
   const [read, setRead] = useState<Partial<Record<StatsSpan, Answer>>>({});
   /** Those the core holds nothing of: they are there when the server has answered. */
   const [awaited, setAwaited] = useState<ReadonlySet<StatsSpan>>(() => new Set());

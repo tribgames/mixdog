@@ -6,12 +6,12 @@ import {
   DAY,
   dayStart,
   type EffortFact,
-  type EffortRow,
   EFFORTS,
   MOST_ROWS,
   SPEED_FACTS,
   type SpeedFigures,
   type StatsFigures,
+  type StatsPeriod,
   sum,
   TREND_FACTS,
   type TrendCourses,
@@ -20,6 +20,8 @@ import type { SharedFigures } from './use-shared-figures';
 
 /** As many days as can be chosen at once. */
 export const MOST_DAYS = 90;
+/** Whose file has the server's recommended efforts for any days: that of a day may keep an old choice. */
+export const SWEET_PERIOD: StatsPeriod = 30;
 
 /** The day `count` days after `day`. */
 export const dayAfter = (day: string, count: number) =>
@@ -122,24 +124,6 @@ function addonsOf(days: ReadonlyArray<readonly AddonRow[]>): AddonRow[] {
     .map(({ id, on, used }, at) => ({ id, on: Math.round(on), used: Math.round(used), rank: at + 1 }));
 }
 
-/** Kept code this many points below the best effort's still counts. */
-const POINTS = 10;
-/** Limits this close to the least are the same; a hair more, since 0.7 x 1.1 is not 0.77 to the last digit. */
-const CLOSE = 1.1 * (1 + 1e-9);
-
-/** Which of a model's efforts, the lowest first, is worth it: of those whose kept code counts, the one that takes the least
- *  of the limit; of those as close to it, the quickest, and of these the lowest. The server's own choice for its periods. */
-export function sweetSpot(efforts: readonly EffortRow[]): string | undefined {
-  if (efforts.length < 2) return undefined;
-  const best = Math.max(...efforts.map(({ kept }) => kept));
-  const good = efforts.flatMap(({ effort, kept, limit, ms = Number.POSITIVE_INFINITY }) =>
-    kept >= best - POINTS && limit !== undefined ? [{ effort, limit, ms }] : []
-  );
-  const least = Math.min(...good.map(({ limit }) => limit));
-  const [first, ...others] = good.filter(({ limit }) => limit <= least * CLOSE);
-  return first && others.reduce((quickest, one) => (one.ms < quickest.ms ? one : quickest), first).effort;
-}
-
 const speedOf = (days: OnDays<SpeedFigures>) =>
   mediansOf(
     days,
@@ -154,7 +138,8 @@ const takenOf = (days: OnDays<Told<EffortFact>>) => {
   return kept === undefined ? null : { kept, ...taken };
 };
 
-/** `days`: the figures of each day of `range`, null for one without. What moved against days before is not known of them. */
+/** `days`: the figures of each day of `range`, null for one without. What moved against days before is not known of them, nor
+ *  which efforts are recommended (`advised`). */
 export function rangeFigures(days: ReadonlyArray<StatsFigures | null>, range: DayRange): StatsFigures {
   const known = days.filter((day) => day !== null);
   const daysOf = <T>(read: (day: StatsFigures) => readonly T[] | undefined): OnDays<T> =>
@@ -197,7 +182,7 @@ export function rangeFigures(days: ReadonlyArray<StatsFigures | null>, range: Da
     ).flatMap(({ last: { model, maker }, rows }) => {
       const efforts = byEffort(rows, takenOf);
       // One effort alone has nothing to be compared with.
-      return efforts.length > 1 ? [{ model, maker, sweet: sweetSpot(efforts), efforts }] : [];
+      return efforts.length > 1 ? [{ model, maker, efforts }] : [];
     }),
     plans: meansOf(
       daysOf((day) => day.plans),
@@ -231,13 +216,24 @@ export function rangeFigures(days: ReadonlyArray<StatsFigures | null>, range: Da
   };
 }
 
-/** What the days of a range say together, once every one of them is answered. */
+/** The figures with the efforts that `advice` recommends. */
+export function advised(figures: StatsFigures, advice: StatsFigures): StatsFigures {
+  const recommended = new Map(advice.sweet.map(({ model, sweet }) => [model, sweet]));
+  return { ...figures, sweet: figures.sweet.map((row) => ({ ...row, sweet: recommended.get(row.model) })) };
+}
+
+/** What the days of a range say together, once every one of them is answered, and the file of SWEET_PERIOD (`advice`): where
+ *  that one cannot be had, no effort is recommended. */
 export function rangeAnswer(
   days: ReadonlyArray<SharedFigures | undefined>,
-  range: DayRange
+  range: DayRange,
+  advice: SharedFigures | undefined
 ): SharedFigures | undefined {
   if (days.includes(undefined)) return undefined;
   if (days.includes('offline')) return 'offline';
   const figures = days.map((day) => (typeof day === 'object' ? day : null));
-  return figures.some((day) => day) ? rangeFigures(figures, range) : 'few';
+  if (!figures.some((day) => day)) return 'few';
+  if (advice === undefined) return undefined;
+  const own = rangeFigures(figures, range);
+  return typeof advice === 'object' ? advised(own, advice) : own;
 }

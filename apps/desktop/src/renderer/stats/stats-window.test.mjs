@@ -584,6 +584,67 @@ test('the line under a model of the sweet spots names the effort whose figures s
   assert.deepEqual(texts('.pubstats-empty'), ['No models'], 'a filter that leaves none');
 });
 
+test('a recommended effort without figures stands by its name, and what nobody recommended or pressed is not marked', async (t) => {
+  const efforts = ['low', 'medium'].map((effort, at) => ({ effort, kept: 80 + at, limit: 1 }));
+  const sweet = ['low', null, undefined, 'max'].map((spot, at) => ({
+    ...{ model: `m-${at}`, maker: 'x', sweet: spot, efforts },
+  }));
+  const { all, texts, click } = await open(t, {
+    page: 'Sweet spot',
+    answers: { 7: { figures: sharedFigures(7, { sweet }) } },
+  });
+  const rows = () =>
+    all('.pubstats-sweet > section').map((row) => [
+      row.querySelector('.pubstats-name > :last-child').textContent,
+      row.querySelector('.pubstats-verdict')?.textContent.trim(),
+      row.querySelector('[data-spot], [data-picked]')?.dataset.effort,
+      [...row.querySelectorAll('.pubstats-four b')].map(({ textContent }) => textContent).join(' '),
+      row.querySelectorAll('[role="radio"][tabindex="0"]').length,
+    ]);
+  const others = [
+    ['Low', undefined, 'low', '80% 1.0% — —', 1],
+    ['Medium', undefined, undefined, '81% 1.0% — —', 1],
+    ['Medium', undefined, undefined, '81% 1.0% — —', 1],
+  ];
+  assert.deepEqual(rows(), [...others, ['Max', 'Recommended', undefined, '— — — —', 1]]);
+  await click(all('.pubstats-rungs')[3].querySelector('[data-effort="low"]'));
+  assert.deepEqual(rows(), [...others, ['Low', 'Recommended Max', 'low', '80% 1.0% — —', 1]]);
+  assert.equal(texts('.pubstats-four small').length, 0, 'nothing is compared with what has no figures');
+});
+
+test('days one chooses recommend what the 30-day file says, and have their figures without it', async (t) => {
+  const efforts = ['low', 'medium'].map((effort, at) => ({ effort, kept: 80 + at }));
+  const row = { model: 'm', maker: 'x', efforts };
+  const day = '2026-12-21';
+  const answers = {
+    [day]: { figures: figuresOfDay(day, { sweet: [{ ...row, sweet: 'medium' }] }) },
+    30: { figures: sharedFigures(30, { sweet: [{ ...row, sweet: 'low' }] }) },
+  };
+  for (const [month, spots] of [
+    [answers[30], ['low']],
+    [{ unreachable: true }, []],
+    [{}, []],
+  ])
+    await t.test(spots.length ? 'with it' : `without it, ${JSON.stringify(month)}`, async (t) => {
+      const given = { ...answers, 30: month };
+      const window = await open(t, { page: 'Performance', answers: given });
+      const { host, all, goTo } = window;
+      await chooseDays(window, day, day);
+      assert.ok(!host.asked.some(([, span]) => span === 30), 'no other page needs it');
+      await goTo('Sweet spot');
+      assert.ok(host.asked.some(([, span]) => span === 30));
+      const shown = () =>
+        ['.pubstats-rungs [role="radio"]', '.pubstats-rungs [data-spot]'].map((one) =>
+          all(one).map(({ dataset }) => dataset.effort)
+        );
+      assert.deepEqual(shown(), [['low', 'medium'], spots]);
+      given[30] = answers[30];
+      await goTo('Performance');
+      await goTo('Sweet spot');
+      assert.deepEqual(shown(), [['low', 'medium'], ['low']], 'it comes to the figures that stand there already');
+    });
+});
+
 /** From here on minutes go by when `pass` lets them. */
 function clockOf(t, { document, window }) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });

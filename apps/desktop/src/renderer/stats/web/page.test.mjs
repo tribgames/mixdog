@@ -119,6 +119,23 @@ test('a page without figures says itself that the server is out of reach, and th
   assert.equal(typeof (await ask()), 'number', 'since when, of figures that stand there');
 });
 
+test('without the file of the recommended efforts the open day has its figures, and is still told to be old', async (t) => {
+  const row = { model: 'm', maker: 'openai', efforts: ['low', 'high'].map((effort) => ({ effort, kept: 40 })) };
+  const files = {
+    ...{ 7: sharedFigures(7), 30: new Error('out of reach') },
+    1: sharedFigures(1, { sweet: [{ ...row, sweet: 'low' }] }),
+  };
+  const { ask, click, all, texts } = await open(t, 'sweet', files);
+  await click(all('#tools [role="combobox"]').at(-1));
+  await click(all('[role="option"]').at(-1));
+  for (let end = 0; end < 2; end++) await click(all('[data-day="2026-12-24"]')[0]);
+  await click(all('#tools form button').at(-1));
+  const shown = () => [all('.pubstats-rungs [role="radio"]').length, all('.pubstats-rungs [data-spot]').length];
+  assert.deepEqual([shown(), texts('.pubstats-empty')], [[2, 0], []]);
+  files[1] = new Error('out of reach');
+  assert.equal(typeof (await ask()), 'number');
+});
+
 test('a page that comes back out of the memory of the browser, or online, looks at once whether there is anything newer', async (t) => {
   const { asked, window, texts, files, show } = await open(t, 'share');
   const [row] = sharedFigures(7).share.all.rows;

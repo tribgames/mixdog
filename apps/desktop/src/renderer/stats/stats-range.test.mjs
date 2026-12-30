@@ -2,24 +2,24 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { figuresOfDay } from '../test-support/shared-stats-fixture.mjs';
+import { figuresOfDay, sharedFigures } from '../test-support/shared-stats-fixture.mjs';
 import { readStatsFigures } from './stats-figures.ts';
-import { daysIn, rangeFigures, sweetSpot } from './stats-range.ts';
+import { daysIn, rangeAnswer, rangeFigures } from './stats-range.ts';
 
 const read = (name) => JSON.parse(readFileSync(new URL(`../test-support/${name}.json`, import.meta.url), 'utf8'));
 /** What the server made of made-up reports: `7`, `1` and the closed days of that week. The open day has no report yet. */
 const FILES = read('shared-stats-days');
-/** What the server's own choice of an effort is tested by, too (its `lib/sweet.cases.json`). */
 const SWEET = read('shared-stats-sweet');
 
 const week = readStatsFigures(FILES[7], 7);
 const told = (startDay, endDay) =>
-  rangeFigures(
+  rangeAnswer(
     daysIn({ startDay, endDay }).map((day) => {
       const span = day === FILES[1].to ? 1 : day;
       return readStatsFigures(FILES[span], span);
     }),
-    { startDay, endDay }
+    { startDay, endDay },
+    week
   );
 const plain = (value) => JSON.parse(JSON.stringify(value));
 /** The rows without what moved, by what they are of. */
@@ -130,13 +130,27 @@ test('a figure is told of the days in which three people had it, and is then the
   assert.deepEqual([keptOf(1, 2), keptOf(3, 3), keptOf(2, 3), keptOf(1, 4)], [undefined, undefined, 80, 65]);
 });
 
-test('the effort that is worth it is the one the server would choose', () => {
-  const { days, efforts, sweet } = SWEET.span;
+test('the efforts of chosen days have the medians of those days, and the 30-day file alone says which is recommended', () => {
+  const { days, efforts } = SWEET.span;
+  const model = { model: 'm', maker: 'x' };
+  // The file of a day keeps the choice of its time.
   const figures = days.map((own, at) => {
     const day = `2026-12-0${at + 1}`;
-    return readStatsFigures(figuresOfDay(day, { sweet: own ? [{ model: 'm', maker: 'x', efforts: own }] : [] }), day);
+    return readStatsFigures(figuresOfDay(day, { sweet: own ? [{ ...model, sweet: 'low', efforts: own }] : [] }), day);
   });
-  const [row] = rangeFigures(figures, { startDay: '2026-12-01', endDay: `2026-12-0${days.length}` }).sweet;
-  assert.deepEqual([plain(row.efforts), row.sweet], [efforts, sweet]);
-  for (const choice of SWEET.choices) assert.equal(sweetSpot(choice.efforts) ?? null, choice.sweet, choice.of);
+  const range = { startDay: '2026-12-01', endDay: `2026-12-0${days.length}` };
+  const month = (sweet) => readStatsFigures(sharedFigures(30, { sweet }), 30);
+  for (const [advice, sweet] of [
+    [month([{ ...model, sweet: 'high', efforts: [] }]), 'high'],
+    [month([{ ...model, sweet: 'max', efforts: [] }]), 'max'],
+    [month([{ ...model, sweet: null, efforts: [] }]), undefined],
+    [month([{ ...model, efforts: [] }]), undefined],
+    [month([]), undefined],
+    ['few', undefined],
+    ['offline', undefined],
+  ]) {
+    const [row] = rangeAnswer(figures, range, advice).sweet;
+    assert.deepEqual([plain(row.efforts), row.sweet], [efforts, sweet]);
+  }
+  assert.equal(rangeAnswer(figures, range, undefined), undefined, 'it is waited for');
 });

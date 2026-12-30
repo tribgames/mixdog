@@ -15,19 +15,18 @@ import { byPercent, duration, limitPercent, onOneLine, points, tokens, whole } f
 import { nothing, type StatsView } from './stats-pages';
 import { inked, ModelMark, modelEffort, told, useStatsLayout, Word } from './stats-parts';
 
-/** What an effort is told by; the last three are per 100 kept lines, which stands over them. */
-const facts = (): ReadonlyArray<{ key: EffortFact; name: string; tip?: string; say(value: number): string }> => [
+/** What an effort is told by. */
+const facts = (): ReadonlyArray<{ key: EffortFact; name: string; tip: string; say(value: number): string }> => [
   {
     key: 'kept',
     name: onOneLine(t('Code kept')),
     tip: t('Lines still there 24 hours after they were written'),
     say: whole,
   },
-  { key: 'limit', name: t('Statistics: Limit'), say: limitPercent },
-  { key: 'ms', name: t('Statistics: Time'), say: duration },
-  { key: 'tokens', name: t('Tokens'), say: tokens },
+  { key: 'limit', name: t('Statistics: Limit'), tip: t('For 100 lines that are kept'), say: limitPercent },
+  { key: 'ms', name: t('Statistics: Time'), tip: t('For 100 lines that are kept'), say: duration },
+  { key: 'tokens', name: t('Tokens'), tip: t('For 100 lines that are kept'), say: tokens },
 ];
-const Per = () => <small className="pubstats-per">{t('Per 100 kept lines')}</small>;
 
 /** What another effort brings, in points, and what it costs, in per cent. */
 function apart(key: EffortFact, from: EffortRow, to: EffortRow): string {
@@ -50,8 +49,10 @@ const isLow = (efforts: readonly EffortRow[], at: number) => {
   return beside.every((one) => one >= kept) && beside.some((one) => one > kept);
 };
 
-/** A model's efforts as the points of a line, each at the place it has in every row; the one that is worth it has a ring. The
- *  figures are those of the one its name says: that one, or the one that keeps the most, until another is pressed. */
+/** A model's efforts as the points of a line, each at the place it has in every row; the recommended one has a ring, and one
+ *  that is pressed. The figures are those of the one its name says: the recommended one, or without any the one that keeps
+ *  the most, until another is pressed. One that is recommended and has no figures in these days stands there by its name
+ *  alone. */
 function SweetLine({
   row,
   marks,
@@ -65,10 +66,14 @@ function SweetLine({
   high: number;
   point: number;
 }) {
-  const spot = row.efforts.find(({ effort }) => effort === row.sweet);
   const [picked, setPicked] = useState<string | null>(null);
+  const pointOf = (wanted: string | null | undefined) => row.efforts.find(({ effort }) => effort === wanted);
+  const spot = pointOf(row.sweet);
   const best = row.efforts.reduce((top, one) => (one.kept > top.kept ? one : top));
-  const now = row.efforts.find(({ effort }) => effort === picked) ?? spot ?? best;
+  const named = pointOf(picked)?.effort ?? row.sweet ?? best.effort;
+  const now = pointOf(named);
+  /** Where the keys begin. */
+  const reached = now ?? best;
   const { low, top } = range(row);
   const x = ({ effort }: EffortRow) => `${cut(((marks.indexOf(effort) + 0.5) / marks.length) * 100)}%`;
   const y = ({ kept }: EffortRow) => cut(high / 2 + ((low + top) / 2 - kept) * point);
@@ -76,7 +81,7 @@ function SweetLine({
     const way = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[event.key];
     if (!way) return;
     event.preventDefault();
-    const next = row.efforts[row.efforts.indexOf(now) + way];
+    const next = row.efforts[row.efforts.indexOf(reached) + way];
     if (!next) return;
     setPicked(next.effort);
     event.currentTarget.querySelector<HTMLElement>(`[data-effort="${next.effort}"]`)?.focus({ preventScroll: true });
@@ -90,9 +95,14 @@ function SweetLine({
             <Word>{statsModelName(row.model)}</Word>
           </b>
           <span>
-            <Word>{modelEffort(now.effort)}</Word>
+            <Word>{modelEffort(named)}</Word>
           </span>
         </span>
+        {row.sweet && !spot && (
+          <small className="pubstats-verdict">
+            <Word>{named === row.sweet ? t('Recommended') : `${t('Recommended')} ${modelEffort(row.sweet)}`}</Word>
+          </small>
+        )}
       </div>
       <div
         className="pubstats-rungs"
@@ -115,9 +125,10 @@ function SweetLine({
             role="radio"
             aria-checked={one === now}
             aria-label={`${modelEffort(one.effort)} ${whole(one.kept)}`}
-            tabIndex={one === now ? 0 : -1}
+            tabIndex={one === reached ? 0 : -1}
             data-effort={one.effort}
             data-spot={one === spot ? '' : undefined}
+            data-picked={one.effort === picked ? '' : undefined}
             style={{ gridColumn: marks.indexOf(one.effort) + 1, '--y': `${y(one)}px` } as CSSProperties}
             onClick={() => setPicked(one.effort)}
           >
@@ -127,14 +138,13 @@ function SweetLine({
         ))}
       </div>
       <div className="pubstats-four">
-        {stacked && <Per />}
         {facts().map(({ key, name, tip, say }) => {
-          const value = now[key];
+          const value = now?.[key];
           return (
             <p key={key}>
-              {stacked && <small {...(tip && told(tip))}>{name}</small>}
+              {stacked && <small {...told(tip)}>{name}</small>}
               <b>{value === undefined ? '—' : <Word>{say(value)}</Word>}</b>
-              {spot && now !== spot && <small>{apart(key, spot, now)}</small>}
+              {spot && now && now !== spot && <small>{apart(key, spot, now)}</small>}
             </p>
           );
         })}
@@ -147,7 +157,7 @@ function SweetLine({
 const BESIDE = 470;
 const LEAST_MARK = 40;
 
-/** 스윗스팟: which effort of a model is worth it. */
+/** 스윗스팟: which effort of a model the server recommends. */
 export function SweetPage({ view }: { view: StatsView }) {
   const { figures, filter } = view;
   const { tight, width } = useStatsLayout();
@@ -174,9 +184,9 @@ export function SweetPage({ view }: { view: StatsView }) {
           </p>
           {!stacked && (
             <p className="pubstats-four-names">
-              <Per />
               {facts().map(({ key, name, tip }) => (
-                <span key={key} tabIndex={tip ? 0 : undefined} {...(tip && told(tip))}>
+                // biome-ignore lint/a11y/noNoninteractiveTabindex: it says more once it is reached
+                <span key={key} tabIndex={0} {...told(tip)}>
                   {name}
                 </span>
               ))}
