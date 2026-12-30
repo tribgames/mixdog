@@ -380,9 +380,9 @@ iana-time-zone = "0.1.65" # the OS zone for mixdog_js::time (JS Date local time)
 clap = "4"
 crossbeam-channel = "0.5.15"
 dirs = "6"
-secret-service = "4" # not in Codex's pins; the pure-Rust (zbus) Secret Service client behind the Linux keychain (mixdog-secrets)
+secret-service = "5.2" # not in Codex's pins; the pure-Rust (zbus) Secret Service client behind the Linux keychain (mixdog-secrets)
 security-framework = "3" # not in Codex's pins; the macOS keychain items `security add-generic-password` reads and writes (mixdog-secrets)
-zbus = { version = "4.4", default-features = false } # not in Codex's pins; D-Bus error types behind the Linux keychain (mixdog-secrets)
+zbus = { version = "5.19.1", default-features = false } # not in Codex's pins; D-Bus error types behind the Linux keychain (mixdog-secrets)
 dom_query = "0.29" # not in Codex (web extraction)
 dom_smoothie = "0.19" # not in Codex (web extraction)
 encoding_rs = "0.8" # not in Codex (web charset decoding)
