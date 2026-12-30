@@ -1,7 +1,7 @@
 import type { WebContents } from 'electron';
 
 import { CHROME_LIKENESS_SCRIPT, PERMISSION_STATE_PATTERN } from './chrome-likeness';
-import { pageRests } from './page-rest';
+import { setPageRest } from './page-rest';
 import { CDP_REQUEST_TIMEOUT_MS } from './host-types';
 import { DIALOG_BRIDGE_PATTERN, DIALOG_BRIDGE_SCRIPT } from './dialog-bridge';
 import type { BrowserGuestStateStore } from './host-state';
@@ -489,7 +489,7 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
     if (on) unfocused.delete(guest);
     else unfocused.add(guest);
     const returned = () => {
-      if (!unfocused.has(guest)) pageRests.delete(guest);
+      if (!unfocused.has(guest)) setPageRest(guest, undefined);
     };
     const live = liveDebuggerFor(guest);
     if (!live?.isAttached()) {

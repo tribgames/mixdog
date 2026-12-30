@@ -26,7 +26,7 @@ import { LinkedSignInStore } from './linked-sign-in-store';
 import { createBrowserPartition } from './partition';
 import { browserOpenRequest } from './page-reveal';
 import { giveBrowserPageWindow, setBrowserPageActivity } from './page-hosts';
-import { pageRests } from './page-rest';
+import { setPageRest } from './page-rest';
 import { type ConversationsOver, createBrowserPartViews } from './part-views';
 import type { BrowserPermissionPolicyStore } from './permissions';
 import type { FillEngine } from './credential-autofill';
@@ -495,7 +495,7 @@ export function createBrowserHostFoundation(
     // An offscreen page rests by its painting (page-power): it is never hidden.
     const hides = !guest.isOffscreen();
     // Whether the page is told that it is hidden (preload/browser-rest.ts).
-    if (hides && activity === 'hidden') pageRests.set(guest, trackedDisplay.power.restsUnnoticed(guest));
+    if (hides && activity === 'hidden') setPageRest(guest, trackedDisplay.power.restsUnnoticed(guest));
     setBrowserPageActivity(guest, activity);
     // An emulated focus keeps Chromium drawing a hidden page.
     if (hides) devtools.cdp.emulateFocus(guest, activity !== 'hidden');

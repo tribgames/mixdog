@@ -127,8 +127,19 @@ export function keepRestUnseen(target: Window, isTop: boolean): void {
   let windowLeft = false;
   let left: EventTarget | null = null;
   const ask = (): boolean => ipcRenderer.sendSync('mixdog-browser-page-rests') === true;
+  // A page may call `hasFocus()` at any rate, so the top page keeps the answer and main tells it of changes.
+  let rests: boolean | undefined;
+  if (isTop) {
+    ipcRenderer.on('mixdog-browser-page-rests-changed', (_event, now) => {
+      rests = now === true;
+    });
+  }
   const unnoticed = (): boolean => {
-    if (document.visibilityState !== 'hidden') return ask();
+    if (document.visibilityState !== 'hidden') {
+      if (!isTop) return ask();
+      rests ??= ask();
+      return rests;
+    }
     hiddenUnnoticed ??= ask();
     return hiddenUnnoticed;
   };

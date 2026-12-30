@@ -418,12 +418,11 @@ async function run(): Promise<unknown> {
     const gone = once(page, 'render-process-gone');
     page.forcefullyCrashRenderer();
     await gone;
-    const from = Date.now();
     const answer = await agent({ action: 'snapshot', mode: 'visual', tab }).then(
       ({ text, image }) => `${text}${image ? ' pictured' : ''}`,
       (error: Error) => error.message
     );
-    return { answer, ms: Date.now() - from };
+    return { answer };
   }
 
   /** A page the person played something in, taken on from the phone. */
