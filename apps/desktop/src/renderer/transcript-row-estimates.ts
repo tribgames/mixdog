@@ -1,5 +1,6 @@
 import type { RendererCacheName } from '../shared/renderer-cache';
 import type { TranscriptItem } from './desktop-types';
+import { messageSenderOf } from './message-sender';
 import { profileCacheStorage } from './profile-cache-storage';
 import { isThreadDivider } from './transcript-primitives';
 import { groupSteps, type TranscriptRowModel } from './transcript-rows';
@@ -80,6 +81,14 @@ function itemMarkdownFeatures(item: TranscriptItem | undefined): string {
   return features;
 }
 
+/** A message another session or a bot sent carries its sender's line: its heights are apart from the reader's own, and
+ *  from those stored before it did. '' for the reader's own, whose heights stay as they were stored. */
+function sentInAs(item: TranscriptItem | undefined): string {
+  const sender = messageSenderOf(item);
+  if (!sender) return '';
+  return sender.agentId ? '|sent-bot' : '|sent';
+}
+
 /** Coarse content signature: rows with one shape render to similar heights. */
 function transcriptRowShape(row: TranscriptRowModel): string {
   switch (row._tag) {
@@ -94,7 +103,7 @@ function transcriptRowShape(row: TranscriptRowModel): string {
       // A steer line (waiting, sending or read) adds one fixed-height line.
       const steerLine = row.item?.steer || row.item?.steered === true || row.item?.fromQueue === true ? 1 : 0;
       // The 0 keeps the shape the one stored heights were learned under.
-      return `user:${lengthBucket(text)}:${lines}:0:${steerLine}`;
+      return `user:${lengthBucket(text)}:${lines}:0:${steerLine}${sentInAs(row.item)}`;
     }
     case 'AssistantPart': {
       const text = textOf(row.item);
@@ -118,6 +127,7 @@ function transcriptRowShape(row: TranscriptRowModel): string {
 function drawnAs(row: TranscriptRowModel): string {
   if (row._tag === 'ToolActivity' && row.made) return '|made';
   const inside = isInside(row) ? '|inside' : '';
+  if (row._tag === 'UserMessage') return `${inside}${sentInAs(row.item)}`;
   if (row._tag !== 'ToolActivity' || !row.bare) return inside;
   return `${inside}|bare${row.alone ? '|alone' : ''}`;
 }
@@ -128,7 +138,7 @@ function drawnAs(row: TranscriptRowModel): string {
 function transcriptRowKind(row: TranscriptRowModel): string {
   switch (row._tag) {
     case 'UserMessage':
-      return `user:${lengthBucket(textOf(row.item))}`;
+      return `user:${lengthBucket(textOf(row.item))}${sentInAs(row.item)}`;
     case 'AssistantPart':
       return `reply:${row.item?.kind ?? ''}${row.item?.room?.kind ? `/${row.item.room.kind}` : ''}:${lengthBucket(textOf(row.item))}`;
     case 'ToolActivity':

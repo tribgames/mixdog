@@ -174,7 +174,7 @@ impl SessionActor {
             pending::record_typed(&mut body);
         }
         if let Some(meta) = pending::steered_meta(&next.entry) {
-            for key in ["sender", "fromAgent", "hop", "botChain", "roomRow"] {
+            for key in ["sender", "fromAgent", "fromSession", "fromName", "hop", "botChain", "roomRow"] {
                 if let Some(value) = meta.get(key) {
                     body["meta"]["transcript"][key] = value.clone();
                 }

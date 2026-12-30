@@ -302,6 +302,7 @@ fn mixy() -> Origin {
         target_session: false,
         text_only: false,
         envelope_name: None,
+        agent_name: "Mixy".into(),
         hop: 0,
         bot_chain: Vec::new(),
     }

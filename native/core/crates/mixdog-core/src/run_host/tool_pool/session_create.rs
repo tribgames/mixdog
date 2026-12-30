@@ -586,7 +586,7 @@ impl SessionSend {
         if !owned {
             // New work from this sender: the session acts as the sender does, as a session it sends to would.
             self.rebind.rebind(&session_id, caller).await?;
-            let meta = Map::from_iter([("sender".to_owned(), json!("lead"))]);
+            let meta = self.sent_meta(caller, acting_bot).await;
             let submission = Submission { hop: independent_hop, bot_chain: Vec::new(), meta, settled: false, follow: None };
             if self.tasks.intake().submit(&session_id, prompt, &request_id, submission).await?.is_none() {
                 return Err(format!("session: task session {session_id} did not accept the brief"));
@@ -604,6 +604,7 @@ impl SessionSend {
             target_session: false,
             text_only: false,
             envelope_name: None,
+            agent_name: self.names.name(agent_id).await,
             hop: self.chains.hop(caller),
             bot_chain,
         };

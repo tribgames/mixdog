@@ -27247,6 +27247,20 @@
             "null"
           ]
         },
+        "fromName": {
+          "description": "That session's title as it was then, or the sending bot's name; absent without one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fromSession": {
+          "description": "The session that sent the message, when another one did.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "heldRequest": {
           "anyOf": [
             {

@@ -47,6 +47,8 @@ pub struct Origin {
     pub text_only: bool,
     /// The sender's name in the envelope of the message (`envelopeName`).
     pub envelope_name: Option<String>,
+    /// The bot's display name, which its message's row shows, enveloped or not.
+    pub agent_name: String,
     pub hop: u32,
     pub bot_chain: Vec<String>,
 }
@@ -115,15 +117,30 @@ pub fn wrap_agent_message(content: &Value, name: &str, agent_id: &str) -> Value 
     Value::Array(std::iter::once(Value::Object(head)).chain(rest.iter().cloned()).collect())
 }
 
-/// `sendTranscriptMeta(origin)` without the hop and the bot chain, which the submission carries
-/// apart: `sender: 'lead'`, and `fromAgent` when the bot writes into a session that is not its own.
-pub fn sender_meta(origin: &Origin) -> Map<String, Value> {
+/// The transcript meta of a message session `from_session` sends into another: `sender: 'lead'`, and who it is for the app
+/// to name (`fromName` only when there is one). Never part of the model's prompt.
+pub fn lead_meta(from_session: &str, from_name: Option<&str>) -> Map<String, Value> {
     let mut meta = Map::new();
     meta.insert("sender".into(), json!("lead"));
-    if origin.envelope_name.is_some() {
-        meta.insert("fromAgent".into(), json!(origin.agent_id));
+    if !from_session.is_empty() {
+        meta.insert("fromSession".into(), json!(from_session));
+    }
+    if let Some(name) = from_name {
+        meta.insert("fromName".into(), json!(name));
     }
     meta
+}
+
+/// [`lead_meta`] of a bot's message: the bot (`fromAgent`), named by its display name.
+pub fn bot_meta(from_session: &str, agent_id: &str, name: &str) -> Map<String, Value> {
+    let mut meta = lead_meta(from_session, Some(name));
+    meta.insert("fromAgent".into(), json!(agent_id));
+    meta
+}
+
+/// `sendTranscriptMeta(origin)` without the hop and the bot chain, which the submission carries apart.
+pub fn sender_meta(origin: &Origin) -> Map<String, Value> {
+    bot_meta(&origin.session_id, &origin.agent_id, &origin.agent_name)
 }
 
 /// How a send's turn ended (`turnStatus(detail)` and its text).

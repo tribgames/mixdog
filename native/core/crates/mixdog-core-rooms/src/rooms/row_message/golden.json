@@ -144,7 +144,6 @@
     "at": 8,
     "fromSession": "sess_lead_1",
     "fromAgent": "gh",
-    "fromName": "Lead",
     "text": "hi"
    },
    "message": {
@@ -155,8 +154,7 @@
      "room": {
       "kind": "user",
       "fromSession": "sess_lead_1",
-      "fromAgent": "gh",
-      "fromName": "Lead"
+      "fromAgent": "gh"
      },
      "transcript": {
       "at": 8,

@@ -9230,6 +9230,14 @@ sender?: string,
  */
 fromAgent?: string,
 /**
+ * The session that sent the message, when another one did.
+ */
+fromSession?: string,
+/**
+ * That session's title as it was then, or the sending bot's name; absent without one.
+ */
+fromName?: string,
+/**
  * Delivered into the running turn (steering): the row's read mark.
  */
 steered?: boolean,

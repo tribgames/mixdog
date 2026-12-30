@@ -439,6 +439,12 @@ pub struct UserRowDetails {
     /// The bot that sent the message (a bot's `session send`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_agent: Option<String>,
+    /// The session that sent the message, when another one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_session: Option<String>,
+    /// That session's title as it was then, or the sending bot's name; absent without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
     /// Delivered into the running turn (steering): the row's read mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steered: Option<bool>,

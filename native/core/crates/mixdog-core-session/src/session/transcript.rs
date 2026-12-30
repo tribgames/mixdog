@@ -477,7 +477,7 @@ impl Transcript for RecordTranscript {
             "mode": entry.get("mode").and_then(Value::as_str).filter(|mode| !mode.is_empty()).unwrap_or("prompt"),
             "priority": entry.get("priority").and_then(Value::as_str).filter(|priority| !priority.is_empty()).unwrap_or("next"),
         });
-        for key in ["sender", "device", "fromAgent"] {
+        for key in ["sender", "device", "fromAgent", "fromSession", "fromName"] {
             if let Some(held) = entry.pointer(&format!("/transcriptMeta/{key}")).and_then(Value::as_str).filter(|held| !held.is_empty()) {
                 row[key] = json!(held);
             }

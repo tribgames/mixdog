@@ -962,7 +962,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   line-height: var(--mx-line-ui);
 }
 /* A prompt's send time in its foot line, shown with the actions beside it; in a bot chat it always stands. */
-.message.user:not(.mx-chat-row *, :hover, :focus-within) .message-time {
+.message.user:not(.mx-chat-row *, :hover, :focus-within) .message-user-foot > .message-time {
   opacity: 0;
 }
 .message.user .message-time {
@@ -997,7 +997,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 /* No hover to reveal them: they rest visible. */
 @media (hover: none), (pointer: coarse) {
   .message.user .message-user-actions .message-actions,
-  .message.user:not(.mx-chat-row *) .message-time {
+  .message.user:not(.mx-chat-row *) .message-user-foot > .message-time {
     opacity: 1;
   }
   .message.user .message-user-actions .message-actions {
@@ -1087,12 +1087,13 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .message.user .message-steer[data-touch] {
   height: 44px;
 }
-/* Those 10px (or a phone's 36px copy boxes' overhang) hang past the message's row,
+/* Those 10px (or a phone's 36px copy boxes' or a sender's name's overhang) hang past the message's row,
    whose clip would cut them off the tap targets: the row's clip reaches past
    them, and the row stands over the next one's top (above the live band's
    raised reasoning row too), so the whole target takes the tap. */
 .transcript-virtual-row:has(.message-steer[data-touch]),
-html[data-mixdog-mobile-tabs] .transcript-virtual-row:has(:is(.message-user-foot, .response-footer) .message-actions) {
+html[data-mixdog-mobile-tabs]
+  .transcript-virtual-row:has(:is(.message-user-foot, .response-footer) .message-actions, button.message-source-name) {
   overflow-clip-margin: 10px;
   z-index: 3;
 }
@@ -1117,12 +1118,82 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row:has(:is(.message-user-foot
   min-height: 44px;
   padding: 0 6px;
 }
+/* The line over a message that is not the reader's own (message-source.tsx): one line of one height whatever its name, so
+   it adds the same to every such row. A long name is cut; what the sender is and the time stay. */
 .message.user .message-source {
-  margin: 0 6px 3px 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  height: 24px;
+  margin: 0 2px 2px 0;
+}
+.message-source-name {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 24px;
+  margin: 0 -2px 0 0;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text);
+  background: none;
+  font: inherit;
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-semibold);
+  line-height: var(--mx-line-meta);
+}
+button.message-source-name {
+  cursor: pointer;
+  transition: background var(--mx-motion-ink);
+}
+@media (hover: hover) {
+  button.message-source-name:hover {
+    background: var(--mx-hover);
+  }
+}
+/* Inside its box: the line stands on the row's upper edge, which would cut a ring around it. */
+button.message-source-name:focus-visible {
+  outline: 2px solid var(--mx-focus);
+  outline-offset: -2px;
+}
+.message-source-name > span:not(.message-source-face) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.message-source-name > svg {
+  flex: none;
+  color: var(--mx-icon-muted);
+}
+.message-source-face {
+  width: 16px;
+  height: 16px;
+}
+.message-source-kind {
+  flex: none;
+  padding: 0 6px;
+  border: var(--mx-hairline) solid var(--mx-border);
+  border-radius: var(--mx-radius-pill);
   color: var(--mx-text-muted);
   font-size: var(--mx-font-micro);
-  font-weight: var(--mx-weight-semibold);
-  letter-spacing: var(--mx-tracking-wide);
+  font-weight: var(--mx-weight-regular);
+  line-height: var(--mx-line-meta);
+  white-space: nowrap;
+}
+/* A phone's 44px target centres on the line and hangs past it, over the bubble's own padding. */
+html[data-mixdog-mobile-tabs] button.message-source-name {
+  position: relative;
+  z-index: 1;
+  height: 44px;
+  margin-block: -10px;
 }
 .message.user .message-body {
   width: fit-content;
@@ -1136,6 +1207,11 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row:has(:is(.message-user-foot
   border: 0;
   border-radius: var(--mx-radius-sheet);
   background: var(--mx-user-bubble);
+}
+/* Not the reader's own words: an outline in the bubble's place, no fill. */
+.message.user[data-sent-in] > .message-body {
+  background: none;
+  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-strong);
 }
 .message.user .message-body p {
   margin: 0;

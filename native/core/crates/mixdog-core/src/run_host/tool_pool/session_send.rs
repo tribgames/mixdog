@@ -24,6 +24,8 @@ use mixdog_services::task_reports::send::Submission;
 use mixdog_services::task_reports::send::TaskSends;
 use mixdog_services::task_reports::send::TurnEnd;
 use mixdog_services::task_reports::send::TurnSubmit;
+use mixdog_services::task_reports::send::bot_meta;
+use mixdog_services::task_reports::send::lead_meta;
 use mixdog_store::schema::record::Header;
 use mixdog_tools::orch::session::ControlCall;
 use serde_json::Map;
@@ -206,6 +208,7 @@ struct RoomSubmit {
     agent_id: String,
     from_session: String,
     from_agent: String,
+    from_title: Option<String>,
 }
 
 /// A followed room call's watch, the bot chain remembered under the submission id it follows.
@@ -255,6 +258,7 @@ impl TurnSubmit for RoomSubmit {
             prompt: content,
             from_session: self.from_session.clone(),
             from_agent: self.from_agent.clone(),
+            from_title: self.from_title.clone(),
             id: id.to_owned(),
             hop: submission.hop,
             on_settled,
@@ -377,6 +381,16 @@ impl SessionSend {
         self.directory.stored_header(&ThreadId::from(session_id)).await
     }
 
+    /// The title a message `session_id` sends is named by.
+    pub(super) async fn sender_title(&self, session_id: &str) -> Option<String> {
+        Some(clean(self.header(session_id).await?.get("title"))).filter(|title| !title.is_empty())
+    }
+
+    /// The transcript meta of an unreported message `caller` sends: the bot's when it acts as `bot`, else the session's.
+    pub(super) async fn sent_meta(&self, caller: &str, bot: &str) -> Map<String, Value> {
+        if bot.is_empty() { lead_meta(caller, self.sender_title(caller).await.as_deref()) } else { bot_meta(caller, bot, &self.names.name(bot).await) }
+    }
+
     /// `sendReportOrigin` (`agentTasks.reportOrigin`): the stored origin of a task session agent
     /// `agent_id` created (reporting to the conversation the send came from), else one for this
     /// send only; none for a caller that is no agent conversation.
@@ -396,12 +410,14 @@ impl SessionSend {
                 target_session: stored.get("target").and_then(Value::as_str) == Some("session"),
                 text_only: stored.get("textOnly").is_some_and(|t| !matches!(t, Value::Null | Value::Bool(false))),
                 envelope_name: None,
+                agent_name: self.names.name(agent_id).await,
                 hop: 0,
                 bot_chain: Vec::new(),
             });
         }
         let title = clean(target.as_ref().and_then(|t| t.get("title")));
         let title = mixdog_js::slice_utf16(if title.is_empty() { session_id } else { &title }, TITLE_LIMIT);
+        let name = self.names.name(agent_id).await;
         // Files come back only from sessions the agent created or its own room member threads.
         let own = room_member_of_session(session_id).is_some_and(|member| member.agent_id == agent_id);
         Some(Origin {
@@ -411,7 +427,8 @@ impl SessionSend {
             notify: true,
             target_session: true,
             text_only: !own,
-            envelope_name: if own { None } else { Some(self.names.name(agent_id).await) },
+            envelope_name: (!own).then(|| name.clone()),
+            agent_name: name,
             hop: 0,
             bot_chain: Vec::new(),
         })
@@ -440,6 +457,8 @@ impl SessionSend {
         let turn_session = room.as_ref().map_or(session_id, |room| room.session_id.as_str()).to_owned();
         let parts = self.admitted_parts(&turn_session, &target_bot, &call.attachment_parts).await?;
         let prompt = handoff_content(text, &parts);
+        // Only a room's row is named from it.
+        let from_title = if room.is_some() { self.sender_title(caller).await } else { None };
         let submit = room.as_ref().map(|room| {
             Arc::new(RoomSubmit {
                 host: room.host.clone(),
@@ -447,6 +466,7 @@ impl SessionSend {
                 agent_id: room.agent_id.clone(),
                 from_session: caller.to_owned(),
                 from_agent: agent_id.to_owned(),
+                from_title,
             })
         });
         let to = room.as_ref().map(|room| room.agent_id.as_str());
@@ -497,7 +517,7 @@ impl SessionSend {
             None => {
                 // New work from this sender: a delegated target acts as the sender does.
                 self.rebind.rebind(session_id, caller).await?;
-                let meta = Map::from_iter([("sender".to_owned(), json!("lead"))]);
+                let meta = self.sent_meta(caller, this).await;
                 let id = format!("send_{}", uuid::Uuid::new_v4());
                 let submission = Submission { hop, bot_chain, meta, settled: false, follow: None };
                 self.tasks.intake().submit(session_id, prompt.clone(), &id, submission).await?.is_some()

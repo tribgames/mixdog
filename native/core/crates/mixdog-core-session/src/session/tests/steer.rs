@@ -1551,7 +1551,9 @@ async fn a_persons_steer_into_another_sessions_turn_makes_its_work_the_users() {
             })
         }
     }));
-    let directory = SessionDirectory::new(rig.deps());
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.transcript = Arc::new(crate::session::transcript::RecordTranscript);
+    let directory = SessionDirectory::new(Arc::new(deps));
     let requester = |handle: &SessionHandle| handle.live_header().header().get("turnRequester").map_or(Value::Null, |stored| stored["requester"].clone());
     for (way, sender) in [("enter", "person"), ("turn/steer", "person"), ("enter", "bot")] {
         let handle = start_thread(&directory).await;
@@ -1575,7 +1577,9 @@ async fn a_persons_steer_into_another_sessions_turn_makes_its_work_the_users() {
                 .await;
             }
         } else {
-            assert!(directory.submit_session_message(&handle.id, &json!("More from the bot"), "send_2", 1, &["bob".to_owned()], Some("bob")).await);
+            let meta = serde_json::Map::from_iter([("fromSession".to_owned(), json!("sess_bob")), ("fromName".to_owned(), json!("Bob"))]);
+            let sent = directory.submit_chained_turn(&handle.id, &json!("More from the bot"), "send_2", 1, &["bob".to_owned()], &meta, "").await;
+            assert!(sent.is_some());
             eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
         }
         ready.notify_one();
@@ -1585,6 +1589,15 @@ async fn a_persons_steer_into_another_sessions_turn_makes_its_work_the_users() {
         assert_eq!(requester(&handle), want, "{way} by the {sender}: the steer's commit");
         release.notify_one();
         eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+        if sender == "bot" {
+            // The message that joined the turn is stored with who sent it.
+            let items = directory.transcript_items(&handle.id).await.expect("items");
+            let from = items.iter().find_map(|item| match item {
+                mixdog_protocol::ThreadItem::UserMessage { details, .. } => details.from_session.clone().zip(details.from_name.clone()),
+                _ => None,
+            });
+            assert_eq!(from, Some(("sess_bob".to_owned(), "Bob".to_owned())));
+        }
     }
     directory.shutdown().await;
 }

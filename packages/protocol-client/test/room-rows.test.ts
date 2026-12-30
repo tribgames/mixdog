@@ -37,11 +37,12 @@ test('a user row takes the message id and time from meta, and shows a row from a
   const fromLead = row({
     type: 'roomRow',
     id: 'i3',
-    room: { kind: 'user', fromSession: 's1', to: ['gh'] },
+    room: { kind: 'user', fromSession: 's1', fromName: 'Website work', to: ['gh'] },
     text: 'status?',
     meta: {},
   });
   assert.equal(fromLead.sender, 'lead');
+  assert.equal((fromLead.room as Obj).fromName, 'Website work');
   assert.equal('fromAgent' in fromLead, false);
 });
 

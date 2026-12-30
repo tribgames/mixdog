@@ -71,7 +71,7 @@ pub(crate) fn live_form(
             }
             // `beginTurn`'s `transcriptMeta` rides every live row of the turn: a bot's message names its sender and chain.
             if let Some(turn) = turn.and_then(Value::as_object) {
-                for key in ["sender", "fromAgent", "hop", "botChain"] {
+                for key in ["sender", "fromAgent", "fromSession", "fromName", "hop", "botChain"] {
                     if let Some(value) = turn.get(key) {
                         meta.ext.entry(key.to_owned()).or_insert_with(|| value.clone());
                     }

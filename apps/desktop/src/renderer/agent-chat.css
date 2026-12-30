@@ -132,6 +132,20 @@ html[data-mixdog-mobile-tabs] .conversation[data-chat-mode="agent"] {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* Another bot's message: its name and what it is, as the line over a message sent into a session (12-transcript.css). */
+.mx-chat-name[data-sent-in] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: var(--mx-line-meta);
+}
+.mx-chat-name > .message-source-name {
+  margin: -4px -2px -4px -4px;
+}
+html[data-mixdog-mobile-tabs] .mx-chat-name > button.message-source-name {
+  margin-block: -14px;
+}
 .mx-chat-line {
   display: flex;
   align-items: flex-end;
@@ -252,6 +266,9 @@ html[data-mixdog-mobile-tabs] .mx-chat-row .mx-chat-actions .message-actions {
   grid-column: 1 / -1;
   white-space: nowrap;
 }
+.mx-chat-row[data-side="user"] .message.user > .message-source {
+  grid-column: 1 / -1;
+}
 /* The time follows an action: the action's box keeps clear of it. */
 .mx-chat-row[data-side="user"] .message-steer:has(+ .message-time) > .message-steer-action {
   margin-inline-end: 0;
@@ -316,6 +333,9 @@ html[data-mixdog-mobile-tabs] .mx-chat-row .mx-chat-actions .message-actions {
   /* The page ink: the wash is a light blue on paper, where white read 1.5:1. */
   color: var(--mx-text);
   background: color-mix(in srgb, var(--mx-accent) 20%, var(--mx-user-bubble));
+}
+.mx-chat-row[data-side="user"] .message.user[data-sent-in] > .message-body {
+  background-color: transparent;
 }
 /* Default look (no colour theme, no skin): on the wash, quoted replies' muted ink (light, 4.17:1) and a skill
    mention (3.98:1 dark, 3.44:1 light) fall short, so the bubble takes the values the theme guard fits for it.
@@ -410,16 +430,6 @@ html[data-mixdog-mobile-tabs] .mx-chat-row .mx-chat-actions .message-actions {
 }
 .mx-routine-trigger-head > .mx-routine-more {
   margin-top: 0;
-}
-/* A bot's message into this chat. */
-.mx-chat-bot-tag {
-  margin-left: 6px;
-  padding: 0 6px;
-  border: var(--mx-hairline) solid var(--mx-border-muted);
-  border-radius: var(--mx-radius-pill);
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-micro);
-  font-weight: var(--mx-weight-regular, 400);
 }
 /* Work handed to sessions (agent-task-line.tsx AgentHandoffBlock): one faint
    line per piece under the turn's reply, a bot target with its face, the dot

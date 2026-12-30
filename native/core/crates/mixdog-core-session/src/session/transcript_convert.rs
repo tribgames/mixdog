@@ -164,6 +164,8 @@ fn user_item(mut row: Row, ctx: &Ctx<'_>) -> ThreadItem {
         routine_trigger: take_as::<RoutineTrigger>(&mut row, "routineTrigger"),
         sender: take_str(&mut row, "sender"),
         from_agent: take_str(&mut row, "fromAgent"),
+        from_session: take_str(&mut row, "fromSession"),
+        from_name: take_str(&mut row, "fromName"),
         steered: take_bool(&mut row, "steered"),
         attachments: take_as::<Vec<MessageAttachment>>(&mut row, "attachments").unwrap_or_default(),
         image_refs: take_as::<Vec<ImageRef>>(&mut row, "imageRefs").unwrap_or_default(),

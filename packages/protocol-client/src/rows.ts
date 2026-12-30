@@ -1501,9 +1501,11 @@ function userRow(item: Obj, m: Obj): Obj {
     ...routeFields(m),
     ...present('device', item.device),
     ...present('checkpointId', item.checkpointId),
-    // `persistedUserTranscriptMetadata`: who sent a bot's message.
+    // `persistedUserTranscriptMetadata`: who sent a message of another session.
     ...present('sender', details.sender),
     ...present('fromAgent', details.fromAgent),
+    ...present('fromSession', details.fromSession),
+    ...present('fromName', details.fromName),
     ...(details.typed === true ? { typed: true } : {}),
     ...routineTriggerField(details.routineTrigger),
     ...reactionsField(details.reactions),

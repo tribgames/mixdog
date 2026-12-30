@@ -584,7 +584,7 @@ struct Submissions {
 /// The input row's `meta.transcript` as Node persists it (`persistedUserTranscriptMetadata`): its fields in that order, then
 /// what the core adds (`clientSubmissionId`); `completionVerb` is the turn's (`beginTurn`) and is not persisted.
 fn persisted_user_order(meta: &mut serde_json::Map<String, Value>) {
-    const ORDER: [&str; 18] = [
+    const ORDER: [&str; 20] = [
         "messageId",
         "attemptId",
         "at",
@@ -595,6 +595,8 @@ fn persisted_user_order(meta: &mut serde_json::Map<String, Value>) {
         "sender",
         "device",
         "fromAgent",
+        "fromSession",
+        "fromName",
         "hop",
         "botChain",
         "roomRow",

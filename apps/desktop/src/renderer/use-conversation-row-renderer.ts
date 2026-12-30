@@ -67,6 +67,7 @@ import { HeightSeat } from './transcript-height-motion';
 import { paintsNothing } from './transcript-list-row-nodes';
 import { connectorCardIds } from './connectors-model';
 import { useRoomContacts } from './agent-room-parts';
+import { messageSenderOf } from './message-sender';
 import type { DesktopPromptContent, DesktopSubmitOptions } from '../shared/contract';
 import type { ConversationProps } from './conversation-pane-props';
 import { type TurnCardsSeat, transcriptRowNode } from './conversation-support';
@@ -832,7 +833,10 @@ function agentChatRow(
   const place = agentChatPlace(rows, index, cardKey);
   const speaker = place?.side === 'agent' ? place.speaker || homeAgent : '';
   const member = speaker ? label(speaker) : null;
-  const named = member && item?.room?.name ? { ...member, name: item.room.name } : member;
+  const sender = row._tag === 'UserMessage' && place?.bot ? messageSenderOf(row.item) : null;
+  // A row keeps the name it was said or sent under.
+  const saidAs = sender?.name || item?.room?.name;
+  const named = member && saidAs ? { ...member, name: saidAs } : member;
   // Agent mode has no coding chrome: the completion footer stays out, and the
   // changed-files card moves out of the bubble into the column below it.
   // A greeting's suggestions comment (greeting-suggestions.ts) leaves its text.
@@ -862,7 +866,7 @@ function agentChatRow(
   const copyText = chatCopyText(rows, index, Boolean(routine));
   const bubble = createElement(
     AgentChatRow,
-    { place: cardPlace, member: named, card: Boolean(routine), after, copyText },
+    { place: cardPlace, member: named, card: Boolean(routine), after, copyText, sender },
     body
   );
   // The turn's end seats its visualize cards under its reply (or the error

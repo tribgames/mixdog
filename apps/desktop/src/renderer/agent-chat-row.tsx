@@ -18,6 +18,8 @@ import { stripRoutineTriggerHeader } from '../shared/core-src/runtime/shared/rou
 import { OPEN_AGENT_PANEL_EVENT, setAgentPanelTab } from './agent-panel-tab';
 import { OPEN_TASK_SESSION_EVENT } from './agent-task-events';
 import type { TranscriptItem } from './desktop-types';
+import type { MessageSender } from './message-sender';
+import { MessageSourceKind, MessageSourceName } from './message-source';
 import { showLocalizedErrorToast } from './desktop-toasts';
 import { registerIdleReclaim } from './idle-reclaim';
 import { t } from './i18n';
@@ -455,8 +457,11 @@ export function AgentChatRow({
   band = false,
   after,
   copyText = '',
+  sender = null,
   children,
 }: {
+  /** Another bot's message into this chat (`place.bot`): who sent it. */
+  sender?: MessageSender | null;
   /** The typing band: its name line is one fixed line (agent-chat.css). */
   band?: boolean;
   /** Under the bubble, in its column (the turn's hand-off lines). */
@@ -501,7 +506,7 @@ export function AgentChatRow({
         ref={row}
         className="mx-chat-row"
         data-side={side}
-        data-first={place?.first ? 'true' : undefined}
+        data-first={place?.first && !place.sentIn ? 'true' : undefined}
         data-last={place?.last ? 'true' : undefined}
         data-card={card ? 'routine' : undefined}
       >
@@ -511,10 +516,17 @@ export function AgentChatRow({
             <div
               className="mx-chat-name"
               data-band={band ? 'true' : undefined}
+              data-sent-in={sender ? 'true' : undefined}
               title={band && member.name ? member.name : undefined}
             >
-              {member.name}
-              {place?.bot && <span className="mx-chat-bot-tag">{t('Bot message')}</span>}
+              {sender ? (
+                <>
+                  <MessageSourceName sender={sender} name={member.name} />
+                  <MessageSourceKind sender={sender} />
+                </>
+              ) : (
+                member.name
+              )}
             </div>
           )}
           <div className="mx-chat-line">

@@ -37,6 +37,8 @@ pub struct Ask {
     pub prompt: Value,
     pub from_session: String,
     pub from_agent: String,
+    /// The sending session's title, if it has one.
+    pub from_title: Option<String>,
     pub id: String,
     pub hop: u32,
     pub on_settled: Option<SettledObserver>,
@@ -235,7 +237,10 @@ impl RoomAsk for RoomAsks {
         if !ask.from_agent.is_empty() {
             row.insert("fromAgent".into(), json!(ask.from_agent));
         }
-        row.insert("fromName".into(), json!(from_name));
+        // The row names the sender to the app; the member's prompt and the call keep `from_name`.
+        if let Some(shown) = if ask.from_agent.is_empty() { ask.from_title } else { Some(from_name.clone()) } {
+            row.insert("fromName".into(), json!(shown));
+        }
         if let Some(upload) = upload {
             row.insert("upload".into(), upload);
         }

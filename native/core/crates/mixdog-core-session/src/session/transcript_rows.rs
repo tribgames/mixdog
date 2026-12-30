@@ -262,7 +262,7 @@ pub fn metadata(message: &Value) -> Metadata {
     fields.extend(route_fields(value));
     // `clientSubmissionId` has no key in Node's stored metadata: Node's row takes its `id` from the submission instead
     // (`pushUserOrSyntheticItem(text, id)`), which the item carries here.
-    for key in ["sender", "device", "fromAgent", "checkpointId", "clientSubmissionId"] {
+    for key in ["sender", "device", "fromAgent", "fromSession", "fromName", "checkpointId", "clientSubmissionId"] {
         put_text(&mut fields, key, value);
     }
     let attachments = normalize_attachments(value.get("attachments"));

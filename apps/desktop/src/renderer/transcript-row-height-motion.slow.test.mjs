@@ -417,6 +417,7 @@ test("a chat's first row, of any kind, gives up its day and name at once as olde
     reply: { kind: 'assistant', text: words(1) },
     prompt: { kind: 'user', text: words(1) },
     'message of another bot': { kind: 'user', text: words(1), fromAgent: 'scout' },
+    'message of another session': { kind: 'user', text: words(1), sender: 'lead', fromSession: 's2', fromName: 'Site' },
     'routine card': { kind: 'notice', text: '', routine },
   };
   for (const [kind, row] of Object.entries(kinds)) {

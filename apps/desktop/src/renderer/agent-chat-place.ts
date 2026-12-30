@@ -6,6 +6,7 @@ import { asRecord } from './text-format';
 import { desktopToolDisplayIdentity } from './transcript-tool-core';
 import { toolActivityResultValue } from './transcript-tool-result';
 import type { TranscriptItem } from './desktop-types';
+import { messageSenderOf } from './message-sender';
 import type { TranscriptRowModel } from './transcript-rows';
 import {
   type RoutineTrigger,
@@ -20,8 +21,10 @@ export interface AgentChatPlace {
   speaker: string;
   /** `kind:name` of the routine whose result this bubble is. */
   source?: string;
-  /** Another bot's message into this chat: its name carries the "봇 메시지" tag. */
+  /** Another bot's message into this chat: its name carries the "봇" tag. */
   bot?: boolean;
+  /** Another session's message: it carries its own sender and time, so it joins no run and is no part of the user's. */
+  sentIn?: boolean;
   first: boolean;
   last: boolean;
   /** The key of the run's next bubble; none on its last. */
@@ -123,12 +126,6 @@ export function roomQuestionSeatsAt(
  *  now, appended under a fresh id per turn and dropped between turns. */
 export function isRoomTypingItem(item: TranscriptItem | undefined): boolean {
   return item?.kind === 'notice' && item.room?.kind === 'typing';
-}
-
-/** The bot that sent a user-kind row (`fromAgent`, a bot's `session send`
- *  into this chat); '' for the user's own and a lead's message. */
-function chatBotSenderOf(item: TranscriptItem | undefined): string {
-  return item?.kind === 'user' && typeof item.fromAgent === 'string' ? item.fromAgent : '';
 }
 
 /** A tool round's `session` calls, aggregated members included, in call
@@ -842,7 +839,7 @@ export function taskWaitPromptAt(rows: readonly TranscriptRowModel[], index: num
   return handoffIndexOf(rows).waitPrompts.has(index);
 }
 
-type Sender = { side: AgentChatSide; speaker: string; source?: string; bot?: boolean };
+type Sender = { side: AgentChatSide; speaker: string; source?: string; bot?: boolean; sentIn?: boolean };
 
 /** A schedule's or webhook's result stored before results carried their routine marker: the agent's own Markdown bubble
  *  in a chat (AgentRoutineBody), and a message the conversation find reads. */
@@ -866,8 +863,11 @@ function rowSender(rows: readonly TranscriptRowModel[], index: number, cardKey?:
   // bot's message into this chat is that bot's bubble, not the user's.
   if (row._tag === 'UserMessage') {
     if (chatRoutineTriggerOf(row.item)) return { side: 'aside', speaker: '' };
-    const bot = chatBotSenderOf(row.item);
-    return bot ? { side: 'agent', speaker: bot, bot: true } : { side: 'user', speaker: '' };
+    const sender = messageSenderOf(row.item);
+    if (!sender) return { side: 'user', speaker: '' };
+    return sender.agentId
+      ? { side: 'agent', speaker: sender.agentId, bot: true }
+      : { side: 'user', speaker: '', sentIn: true };
   }
   const item = rowItem(row);
   if (row._tag === 'AssistantPart' && item) {
@@ -981,6 +981,8 @@ export function agentChatPlace(
   const sentMeanwhile = (row: TranscriptRowModel) => Boolean(rowItem(row)?.steer || rowItem(row)?.steered);
   const grouped = (hit: { sender: Sender; row: TranscriptRowModel } | null) =>
     (own.side === 'agent' || own.side === 'user') &&
+    !own.sentIn &&
+    !hit?.sender.sentIn &&
     hit?.sender.side === own.side &&
     hit.sender.speaker === own.speaker &&
     Boolean(hit.sender.bot) === Boolean(own.bot) &&

@@ -23,7 +23,9 @@ window.HTMLElement.prototype.scrollIntoView = () => {};
 
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
-const { roomSessionId } = await import('../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs');
+const { roomMemberSessionId, roomSessionId } = await import(
+  '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs'
+);
 const { AgentRoutineCard } = await import('./agent-chat-row.tsx');
 const { useConversationRowRenderer } = await import('./use-conversation-row-renderer.ts');
 const { publishAgentRooms } = await import('./agent-room-store.ts');
@@ -450,7 +452,7 @@ test('bot-to-bot: the bot’s answer is the session completion card under its fa
   await show(botTaskReplies.slice(0, 1));
   const card = main().querySelector('.mx-task-card');
   assert.ok(card, 'the completion card');
-  assert.equal(main().querySelector('.mx-bot-fold, .mx-chat-bot-tag'), null, 'no folded bot bubble');
+  assert.equal(main().querySelector('.mx-bot-fold, .message-source-kind'), null, 'no folded bot bubble');
   assert.ok(card.querySelector('.mx-task-card-face'), 'the bot’s face');
   assert.equal(card.querySelector('.turn-changes-title strong').textContent, MARKETER);
   assert.equal(card.querySelector('.mx-task-card-meta').textContent, 'Session · Completed');
@@ -459,6 +461,92 @@ test('bot-to-bot: the bot’s answer is the session completion card under its fa
   assert.match(card.querySelector('.mx-task-card-answer').textContent, /Got it/);
   await act(async () => card.querySelector('.turn-changes-view').click());
   assert.equal(opened.at(-1), botTaskReplies[0].item.routine.sessionId);
+});
+
+test('a message another session sent says who sent it and opens that session; the user’s own beside it stays as it was', async (t) => {
+  const { show, main } = mountBotChat(t);
+  const opened = [];
+  const onOpen = (event) => opened.push(event.detail.sessionId);
+  window.addEventListener('mixdog:open-session-link', onOpen);
+  t.after(() => window.removeEventListener('mixdog:open-session-link', onOpen));
+  const { rowOf } = await import('../../../../packages/protocol-client/src/rows.ts');
+  const row = (item) => ({ _tag: 'UserMessage', key: item.id, turnKey: item.id, item: rowOf(item) });
+  const sent = (id, details) =>
+    row({
+      type: 'userMessage',
+      id,
+      content: [{ type: 'text', text: id }],
+      details: { sender: 'lead', ...details },
+      meta: { at: DAY1 },
+    });
+  const roomLine = (id, room) =>
+    row({ type: 'roomRow', id, text: id, room: { kind: 'user', ...room }, meta: { at: DAY1 } });
+  const own = [user('own-before', DAY1), user('own-after', DAY1)];
+  const others = [
+    sent('titled', { fromSession: DEV, fromName: 'Website work' }),
+    sent('untitled', { fromSession: 'sess_untitled' }),
+    sent('older', {}),
+    roomLine('room', { fromSession: 'sess_room', fromName: 'Launch notes' }),
+    roomLine('older-room', { fromSession: 'sess_old', fromName: 'Lead' }),
+  ];
+  const bubble = (text) =>
+    [...main().querySelectorAll('.message.user')].find(
+      (node) => node.querySelector('.message-body').textContent === text
+    );
+  const drawn = (text) => (bubble(text).closest('.mx-chat-row') ?? bubble(text)).outerHTML;
+  for (const agentMode of [true, false]) {
+    const alone = [];
+    for (const message of own) {
+      await show([message], agentMode);
+      alone.push(drawn(message.key));
+    }
+    await show([own[0], ...others, own[1]], agentMode);
+    assert.deepEqual(
+      own.map((message) => drawn(message.key)),
+      alone,
+      'the user’s own words: no sender, their own tail and time'
+    );
+    assert.deepEqual(
+      others.map(({ key }) =>
+        [...bubble(key).querySelector('.message-source').children].map((node) => node.textContent.replace(/\s/g, ' '))
+      ),
+      [
+        ['Website work', 'Another session', '1:36 PM'],
+        ['Another session', '1:36 PM'],
+        ['Another session', '1:36 PM'],
+        ['Launch notes', 'Another session', '1:36 PM'],
+        ['Another session', '1:36 PM'],
+      ]
+    );
+    assert.doesNotMatch(main().textContent, /lead/i);
+    opened.length = 0;
+    for (const { key } of others) await act(async () => bubble(key).querySelector('.message-source button')?.click());
+    assert.deepEqual(
+      opened,
+      [DEV, 'sess_untitled', 'sess_room', 'sess_old'],
+      'the one that does not tell has no press'
+    );
+  }
+
+  await show([sent('from-bot', { fromAgent: MARKETER, fromSession: CLERK_HOME, fromName: 'Marketer' })]);
+  assert.equal(main().querySelector('.mx-chat-name').textContent, 'MarketerBot');
+  await act(async () => main().querySelector('.mx-chat-name button').click());
+  assert.equal(opened.at(-1), CLERK_HOME);
+
+  // A task session a bot made is an ordinary one: the bot's own chat, or the room it spoke in, is a press away.
+  const fromSeat = {
+    fromAgent: MARKETER,
+    fromSession: roomMemberSessionId('release01', MARKETER),
+    fromName: 'Marketer',
+  };
+  await show([sent('from-room', fromSeat), roomLine('older-from-room', fromSeat)], false);
+  for (const key of ['from-room', 'older-from-room']) {
+    const line = bubble(key).querySelector('.message-source');
+    assert.ok(line.querySelector('.message-source-face'), 'the bot’s face');
+    assert.match(line.textContent, /^MarketerBot/);
+    await act(async () => line.querySelector('button').click());
+    assert.equal(opened.pop(), ROOM);
+  }
 });
 
 const SENT_LINE = 'Sent to Dev session · Working·Open';

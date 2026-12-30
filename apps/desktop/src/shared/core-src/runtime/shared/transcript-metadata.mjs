@@ -66,8 +66,9 @@ export function normalizeMessageAttachments(value) {
 
 /**
  * Who a user-kind row came from, as the row's own fields: the sender, the
- * submitting device and the bot that sent it. One definition for the delivered
- * steering row and the still-queued one, so both render the same.
+ * submitting device, the bot and the session that sent it, and its name. One
+ * definition for the delivered steering row and the still-queued one, so both
+ * render the same.
  */
 export function transcriptSourceFields(value) {
   if (!value || typeof value !== 'object') return {};
@@ -75,6 +76,8 @@ export function transcriptSourceFields(value) {
     ...(typeof value.sender === 'string' && value.sender ? { sender: value.sender } : {}),
     ...(typeof value.device === 'string' && value.device ? { device: value.device } : {}),
     ...(typeof value.fromAgent === 'string' && value.fromAgent ? { fromAgent: value.fromAgent } : {}),
+    ...(typeof value.fromSession === 'string' && value.fromSession ? { fromSession: value.fromSession } : {}),
+    ...(typeof value.fromName === 'string' && value.fromName ? { fromName: value.fromName } : {}),
   };
 }
 

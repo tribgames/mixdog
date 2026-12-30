@@ -18,7 +18,8 @@ import { MarkdownOpenFileContext, MarkdownSessionContext, MarkdownTranscriptItem
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { ChatSentAtContext, MessageTime, TranscriptDayDivider } from './transcript-message-time';
-import { useRoomContacts } from './agent-room-parts';
+import { messageSenderOf } from './message-sender';
+import { MessageSourceLine } from './message-source';
 import { stripAgentMessageEnvelope } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
 import { NoticeDetailDisclosure } from './ErrorNotice';
 import { localizeSessionNotice } from './session-notice';
@@ -259,18 +260,6 @@ function readsVisible(item: TranscriptItem): boolean {
     // loose completion-wrapper shape hides RUNTIME-injected rows only.
     (item.typed !== true && isInternalTranscriptDisplayText(text, { lenientWrapper: false }))
   );
-}
-
-function transcriptSourceLabel(item: TranscriptItem): string {
-  if (item.kind !== 'user' || item.fromAgent) return '';
-  return String(item.sender || '').toLowerCase() === 'lead' ? 'LEAD' : '';
-}
-
-/** The name of the bot that sent a user-kind row (`fromAgent`), where a
- *  lead's brief would read LEAD. */
-function BotSourceLabel({ agentId }: { agentId: string }) {
-  const { label } = useRoomContacts(true);
-  return <small className="message-source">{label(agentId).name}</small>;
 }
 
 const streamingRowCounts = new Map<string, number>();
@@ -651,7 +640,7 @@ export const TranscriptRow = memo(
     if (item.kind === 'notice') return <NoticeRow item={item} sessionId={sessionScope} />;
     if (item.kind !== 'user' && item.kind !== 'assistant') return null;
     const user = item.kind === 'user';
-    const sourceLabel = transcriptSourceLabel(item);
+    const sender = messageSenderOf(item);
     const text = user ? userTranscriptDisplayText(item) : String(item.text || '');
     if (user && isTranscriptCancelledStatusText(text)) {
       const cause = isProcessRestartStatusText(text) ? 'restart' : undefined;
@@ -699,11 +688,11 @@ export const TranscriptRow = memo(
         <article
           ref={rowRef}
           className={`message ${user ? 'user' : 'assistant'} ${streaming || live ? 'streaming' : 'settled'} ${item.pending ? 'pending' : ''}`}
+          data-sent-in={sender ? 'true' : undefined}
           aria-live={streaming || announceSettled ? 'off' : undefined}
           aria-busy={item.pending === true ? 'true' : undefined}
         >
-          {sourceLabel && <small className="message-source">{sourceLabel}</small>}
-          {user && item.fromAgent ? <BotSourceLabel agentId={item.fromAgent} /> : null}
+          {sender ? <MessageSourceLine sender={sender} time={sentTime} /> : null}
           {user && item.room?.to?.length ? <RoomAddressChip room={item.room} fromUser /> : null}
           {user &&
             (attachedImages.length > 0 ||
@@ -778,9 +767,9 @@ export const TranscriptRow = memo(
           {user && (
             <div className="message-user-foot">
               <UserMessageActions item={item} copyText={userCopyText(sent, tweaksFold.lines, pastedTexts)} />
-              {chatSentAt === null ? sentTime : null}
+              {chatSentAt === null && !sender ? sentTime : null}
               <SteerStatus item={item} />
-              {chatSentAt === null ? null : sentTime}
+              {chatSentAt === null || sender ? null : sentTime}
             </div>
           )}
           {showFooter && completion && !footerAfterCards && (

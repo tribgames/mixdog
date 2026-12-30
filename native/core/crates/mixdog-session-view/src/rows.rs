@@ -1504,6 +1504,8 @@ fn user_row(item: &Value, meta: Opt) -> Map<String, Value> {
     let details = fld(item_ref, "details");
     put_text(&mut row, "sender", fld(details, "sender"));
     put_text(&mut row, "fromAgent", fld(details, "fromAgent"));
+    put_text(&mut row, "fromSession", fld(details, "fromSession"));
+    put_text(&mut row, "fromName", fld(details, "fromName"));
     if fld(details, "typed") == Some(&json!(true)) {
         row.insert("typed".to_owned(), json!(true));
     }
@@ -1973,6 +1975,9 @@ mod tests {
         let user = json!({ "type": "roomRow", "id": "r3", "text": "yo", "room": { "kind": "user", "fromSession": true }, "meta": { "messageId": "m3" } });
         let row = row_of(&user).unwrap().value;
         assert_eq!((row["kind"].clone(), row["id"].clone(), row["sender"].clone()), (json!("user"), json!("m3"), json!("lead")));
+        let sent = json!({ "type": "userMessage", "id": "u", "content": [], "details": { "sender": "lead", "fromSession": "sess_a", "fromName": "Build" }, "meta": {} });
+        let row = row_of(&sent).unwrap().value;
+        assert_eq!((row["fromSession"].clone(), row["fromName"].clone()), (json!("sess_a"), json!("Build")));
     }
 
     #[test]

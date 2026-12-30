@@ -195,7 +195,9 @@ pub fn normalize_room_row(row: &Value) -> Result<Value, String> {
             out.insert("fromAgent".into(), json!(agent));
         }
         let sender = clean_name(row.get("fromName"));
-        out.insert("fromName".into(), json!(if sender.is_empty() { "Lead".to_owned() } else { sender }));
+        if !sender.is_empty() {
+            out.insert("fromName".into(), json!(sender));
+        }
     }
     if !targets.is_empty() {
         out.insert("to".into(), json!(targets.iter().map(|(id, _)| id).collect::<Vec<_>>()));

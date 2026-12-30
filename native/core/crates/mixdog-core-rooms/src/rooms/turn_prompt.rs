@@ -327,7 +327,10 @@ fn append_rows(lines: &mut Vec<String>, rows: &[Value], myself: &PromptMember, s
         } else {
             "to you only".to_owned()
         };
-        let who = match text_field(row, "fromName") {
+        // A session's `fromName` is its title, which only the app shows: the model reads "Lead" for it.
+        let shown = text_field(row, "fromName");
+        let named = shown.filter(|_| truthy(row, "fromAgent")).or_else(|| (shown.is_some() || truthy(row, "fromSession")).then_some("Lead"));
+        let who = match named {
             Some(name) => {
                 format!("{} ({}, from another session, not the user)", label(name), if truthy(row, "fromAgent") { "another bot" } else { "the user's Lead" })
             }
