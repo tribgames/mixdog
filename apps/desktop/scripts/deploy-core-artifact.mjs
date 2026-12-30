@@ -243,7 +243,9 @@ async function privateInputsDigest(root) {
 }
 
 async function currentUserSid() {
-  const { stdout } = await execFileAsync('whoami', ['/user', '/fo', 'csv', '/nh'], { windowsHide: true });
+  // By its path: under Git Bash the name is another program's.
+  const whoami = join(process.env.SystemRoot, 'System32', 'whoami.exe');
+  const { stdout } = await execFileAsync(whoami, ['/user', '/fo', 'csv', '/nh'], { windowsHide: true });
   const sid = stdout.trim().split(',').pop()?.replaceAll('"', '') ?? '';
   if (!sid.startsWith('S-')) throw new Error(`whoami named no SID: ${stdout.trim()}`);
   return sid;
