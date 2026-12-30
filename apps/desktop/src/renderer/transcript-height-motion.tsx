@@ -677,8 +677,8 @@ export interface HeightSeatProps {
   /** Mounted live, lands at its full height in the commit that mounts it: a prompt sent shows where it rests. A row that
    *  comes to lead lands in the commit that changes it. */
   leads?: boolean;
-  /** Nothing is painted over the row in its list. Rows come over it only from history: what of its head they take (a chat's
-   *  day and name) goes at once, and its text stays where it is. */
+  /** Nothing is painted over the row in its list. Rows come over it only from history: what its head becomes by them (it
+   *  takes its date) it is at once, and its text stays where it is. */
   first?: boolean;
   /** The content is laid out only to be measured, before any paint: the box takes its height at once and no motion
    *  starts. The state kept after it eases from the height painted before the trial. */

@@ -93,7 +93,8 @@ export function launchSwitchBrowser({ virtualTime = false, dpr = 0 } = {}) {
  *  reads composited frames, a running motion's state, or input typed while frames go by. `phoneApp`, with `phone`: the
  *  page as the phone app draws it (its runtime sheet and viewport variables), at the browser's own pixel ratio.
  *  `harness`: another entry, which loads the rig's own and adds to it. `terminal`: with the terminal's library, for a page
- *  that opens one. `replyStyle`: how much of a turn's work its conversations show. */
+ *  that opens one. `replyStyle`: how much of a turn's work its conversations show. `serve`: takes a request of the page to
+ *  answer itself, and returns whether it did. */
 export async function openSwitchPage(
   browser,
   {
@@ -105,6 +106,7 @@ export async function openSwitchPage(
     harness = HARNESS,
     terminal = false,
     replyStyle = 'full',
+    serve = () => false,
   } = {}
 ) {
   // What the app keeps across windows (the chat text size a case set) is not what an earlier case left.
@@ -139,7 +141,7 @@ export async function openSwitchPage(
   });
   // A real origin: stores that persist (font settings, panel state) refuse an opaque one.
   await page.setRequestInterception(true);
-  page.on('request', (request) => request.respond({ contentType: 'text/html', body: PAGE }));
+  page.on('request', (request) => serve(request) || request.respond({ contentType: 'text/html', body: PAGE }));
   await page.goto(ORIGIN);
   if (phone) await page.evaluate(() => document.documentElement.setAttribute('data-mixdog-mobile-tabs', ''));
   if (virtualTime) await installVirtualClock(page);

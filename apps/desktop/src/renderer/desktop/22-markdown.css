@@ -894,8 +894,8 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
   gap: 8px;
   margin-bottom: 6px;
 }
-/* A fixed frame from the first paint: the loading box and the picture once it loads are the same size, so a picture
-   arriving moves nothing around it. */
+/* A fixed frame from the first paint: the loading box, the picture once it loads and the link in its place where there
+   is none are the same size, so what comes moves nothing around it. */
 .markdown-local-image {
   display: inline-block;
   vertical-align: middle;
@@ -909,6 +909,14 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
   overflow: hidden;
   background: var(--mx-bg-layer-1);
   cursor: zoom-in;
+}
+.markdown-local-image[data-state="missing"] {
+  display: inline-grid;
+  place-items: center;
+  padding: 12px;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  cursor: auto;
 }
 .markdown-local-image:focus-visible {
   outline: 2px solid var(--mx-focus);

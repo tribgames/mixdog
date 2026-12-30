@@ -77,6 +77,7 @@ import {
   standsWhereHeld,
   towardLowerEnd,
   underLiveEnd,
+  wordsInView,
 } from './transcript-list-reading-anchor';
 import { registerTranscriptWidthSync } from './transcript-list-resize-patch';
 import { useLiveArrivals } from './transcript-list-arrivals';
@@ -355,6 +356,9 @@ export function TranscriptList({
   const prevFollowingRef = useRef(following);
   const rowElementsDirtyRef = useRef(true);
   const anchorRef = useRef<LiveAnchor[]>([]);
+  const firstMessageRef = useRef<{ rows: readonly TranscriptRowModel[]; at: number } | null>(null);
+  /** The rows that paint, for the reader's place as for the gaps between rows (`rowSteps`). */
+  const paintedRef = useRef<PaintedRows | null>(null);
   const answerStartRef = useRef<AnswerStart | null>(null);
   const pressedLineRef = useRef<PressedLine | null>(null);
   const onFollowYieldRef = useRef(onFollowYield);
@@ -535,6 +539,7 @@ export function TranscriptList({
     bottomInset,
     rowElementsRef,
     shuttingRef,
+    followingRef,
     offTop: deviation.amount,
   });
   /** Writes the height the rows' space keeps under rows that end higher: a selection's, or the pressed line's room. */
@@ -553,7 +558,7 @@ export function TranscriptList({
     (key: unknown): (() => void) | undefined => {
       const view = viewport.current;
       if (!view || !followingRef.current || !shownRef.current) return undefined;
-      return pressedRoom.keep(key, view.clientHeight);
+      return pressedRoom.keep(key, { most: view.clientHeight });
     },
     [pressedRoom, viewport]
   );
@@ -990,6 +995,21 @@ export function TranscriptList({
     []
   );
 
+  /** The first message that shows: the only one a page of older rows gives a date or a name. */
+  const firstMessageAt = useCallback((): number => {
+    const currentRows = rowsRef.current;
+    if (firstMessageRef.current?.rows !== currentRows)
+      firstMessageRef.current = {
+        rows: currentRows,
+        at: currentRows.findIndex(
+          (row, index) =>
+            (row._tag === 'UserMessage' || (row._tag === 'AssistantPart' && row.item.kind !== 'turndone')) &&
+            paintedRef.current?.paints(index) !== false
+        ),
+      };
+    return firstMessageRef.current.at;
+  }, []);
+
   // Captures visible mounted in-flow rows as a fallback chain of content-origin
   // top-edge anchors. Rows starting inside the viewport come first so a row
   // crossing the top can grow above them without shifting visible rows below;
@@ -1012,6 +1032,8 @@ export function TranscriptList({
     const logicalTop = element.scrollTop + deviation.amount();
     const heldFirst: LiveAnchor[] = [];
     const inside: LiveAnchor[] = [];
+    /** Room alone: what stands under it may take a date between them. */
+    const gaps: LiveAnchor[] = [];
     const crossing: LiveAnchor[] = [];
     const underEnd: LiveAnchor[] = [];
     const last = Math.min(win.end, currentRows.length - 1);
@@ -1049,19 +1071,24 @@ export function TranscriptList({
             )
           ) {
             heldFirst.push(heldBy('top', viewportTop, inner));
-          } else if (growsAtEnd(row, el)) {
+            continue;
+          }
+          const grows = growsAtEnd(row, el);
+          if (grows || rect.bottom >= visibleBottom - 0.5) {
+            const holds = grows ? heldFirst : crossing;
             // A share of a block (`ratio`) names no line. What is still to be made up for above the line (the row's top
             // does not tell it) is left in its place.
             if (inner && inner.ratio === undefined)
-              heldFirst.push(heldBy('line', inner.viewportOffset - parkedGrowthAbove(el), inner));
-            heldFirst.push(heldBy('top', viewportTop, inner));
-          } else if (rect.bottom >= visibleBottom - 0.5) {
-            crossing.push(heldBy('top', viewportTop, inner));
+              holds.push(heldBy('line', inner.viewportOffset - parkedGrowthAbove(el), inner));
+            holds.push(heldBy('top', viewportTop, inner));
           } else {
             crossing.push(heldBy('bottom', rect.bottom - viewRect.top, inner));
           }
         } else {
-          (underLiveEnd(currentRows, i) ? underEnd : inside).push(heldBy('top', viewportTop));
+          const held = [heldBy('top', viewportTop)];
+          const words = i === firstMessageAt() ? wordsInView(el, viewRect.top) : undefined;
+          if (words) held.unshift(heldBy('line', words.viewportOffset, words));
+          (underLiveEnd(currentRows, i) ? underEnd : row._tag === 'TurnGap' ? gaps : inside).push(...held);
         }
       }
     }
@@ -1081,7 +1108,7 @@ export function TranscriptList({
         });
       }
     }
-    const candidates = [...heldFirst, ...inside, ...crossing, ...underEnd];
+    const candidates = [...heldFirst, ...inside, ...gaps, ...crossing, ...underEnd];
     if (candidates.length === 0) return null;
     for (const candidate of inside) {
       takeParkedGrowthAbove(rowElementsRef.current.get(candidate.key));
@@ -1095,7 +1122,7 @@ export function TranscriptList({
     }
     anchorRef.current = candidates;
     return candidates[0] ?? null;
-  }, [deviation, model, sendRise, viewport, widthPending]);
+  }, [deviation, firstMessageAt, model, sendRise, viewport, widthPending]);
   const captureLiveAnchor = useCallback(() => endGlide.still(readLiveAnchor), [endGlide, readLiveAnchor]);
 
   /** Tells that a pressed line has landed once no row behind it eases or has text to parse, and lets it go once no row over
@@ -1175,7 +1202,11 @@ export function TranscriptList({
       // block (`ratio`) names no line.
       const anchor =
         candidates.find(
-          (candidate) => candidate.inner?.ratio === undefined && rowOf(candidate) && pointOf(candidate) !== undefined
+          (candidate) =>
+            candidate.inner?.ratio === undefined &&
+            !candidate.inner?.begins &&
+            rowOf(candidate) &&
+            pointOf(candidate) !== undefined
         ) ?? candidates.find(rowOf);
       const rowEl = anchor && rowOf(anchor);
       const point = anchor && pointOf(anchor);
@@ -1366,15 +1397,26 @@ export function TranscriptList({
       const settledRect = rowEl.getBoundingClientRect();
       const viewportOffset = settledRect.top - viewRect.top;
       scrollClampedTopRef.current = null;
-      anchorRef.current = [
-        {
-          key,
-          index,
-          documentEdge: landed + viewportOffset,
-          viewportOffset,
-          edge: 'top',
-        },
-      ];
+      const placed: LiveAnchor = {
+        key,
+        index,
+        documentEdge: landed + viewportOffset,
+        viewportOffset,
+        edge: 'top',
+      };
+      const words = index === firstMessageAt() ? wordsInView(rowEl, viewRect.top) : undefined;
+      anchorRef.current = words
+        ? [
+            {
+              ...placed,
+              documentEdge: landed + words.viewportOffset,
+              viewportOffset: words.viewportOffset,
+              edge: 'line',
+              inner: words,
+            },
+            placed,
+          ]
+        : [placed];
       // An offset the extent cannot reach yet (the rows under it, or the row itself, not grown to it) stays owed: it is
       // put again as the rows change (`landOwedPlace`), until it is reached.
       const reached = Math.abs(settledRect.top - viewRect.top - targetViewportOffset) < 0.5;
@@ -1428,8 +1470,6 @@ export function TranscriptList({
     () => createTranscriptRowNodes(rows, renderRow, leaving, listedRows),
     [rows, renderRow, leaving, listedRows]
   );
-  // The rows that paint, for the reader's place as for the gaps between rows (`rowSteps`).
-  const paintedRef = useRef<PaintedRows | null>(null);
   paintedRef.current = {
     paints: (index) => rowNodes.paints(index),
     below: (index) => rowNodes.paintedBelow(index),
@@ -1877,6 +1917,8 @@ export function TranscriptList({
         if (nextIdx >= 0) candidate.index = nextIdx;
       }
     }
+    const stayed = rowsChanged ? prevRowsRef.current.find((row) => model.indexOfKey(row.key) >= 0) : undefined;
+    const olderCame = stayed !== undefined && model.indexOfKey(stayed.key) > 0;
     noteScrollJumpRows(prevRowsRef.current, rows);
     // Every commit re-arms it: none left with unchanged rows.
     armLeavingBand(bandLeftHeight, viewport.current?.ownerDocument.defaultView ?? null);
@@ -1987,7 +2029,11 @@ export function TranscriptList({
       if (spacer.current?.parentElement?.dataset.rowsAtFoot === 'true') readScrollInset(true);
       if (followingRef.current) {
         const stood = domTop.current;
-        pinEndNow(false, wasLaidOut && !widthChanged && !shownChanged && !followingChanged && !promptCame);
+        // Older rows coming over those in view move none of them.
+        pinEndNow(
+          false,
+          wasLaidOut && !widthChanged && !shownChanged && !followingChanged && !promptCame && !olderCame
+        );
         // Rows read or let go of over the ones in view move the offset and not what is seen.
         if (promptCame && wasLaidOut && !followingChanged && stood !== null && grownOver !== null)
           sendRise.rise(element.scrollTop - stood - grownOver);
@@ -2164,7 +2210,9 @@ export function TranscriptList({
     // From a row's own effect in a commit of new rows, the window is still the one before them: spacers written for it
     // give a wrong end to keep the reader's rows by. The list's own effect of that commit lays them out.
     const uncommitted = rowsRef.current !== prevRowsRef.current;
-    if (!laidOut || !element || uncommitted || (!changed && shifts.length === 0)) {
+    // Boxes that open and shut in one row may leave its height, and move the line pressed between them.
+    const moved = changed || shifts.length > 0 || pressedLineRef.current !== null;
+    if (!laidOut || !element || uncommitted || !moved) {
       settle();
       return;
     }
@@ -2609,23 +2657,16 @@ export function TranscriptList({
       followingRef,
       pressedLineRef,
       pressRef,
-      keepRoom: (key) => {
-        const taken = pressedRoom.keep(key);
+      keepRoom: (key, line) => {
+        const taken = pressedRoom.keep(key, { line });
         latestViewportHandlers.current.writeSpaceFloor();
         return taken;
       },
+      openInRoom: pressedRoom.open,
       holdHeader: (header, key, opening, landed) => {
-        const held = answerStartRef.current;
-        if (!opening) {
-          if (held?.line === header) answerStartRef.current = null;
-          return;
-        }
-        // What opens inside a group or a line of work held already: the header over it stays the one kept.
-        const within = (work: AnswerStart) => {
-          const over = rowsRef.current[model.indexOfKey(work.key)];
-          return work.key === key || (over?._tag === 'TurnWork' && keysBehind(over).includes(String(key)));
-        };
-        if (held && held.line !== header && !held.yielded && within(held)) return;
+        // The line pressed last is the one kept, whatever was held before it: one that shuts is kept by its room.
+        answerStartRef.current = null;
+        if (!opening) return;
         const top = header.getBoundingClientRect().top - root.getBoundingClientRect().top;
         answerStartRef.current = {
           line: header,

@@ -112,6 +112,7 @@ const rowOptions = (sessionId, overrides = {}) => ({
   submit: async () => true,
   questionCard: null,
   agentMode: true,
+  historyStart: true,
   ...overrides,
 });
 

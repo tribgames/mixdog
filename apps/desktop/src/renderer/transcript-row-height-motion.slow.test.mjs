@@ -145,7 +145,6 @@ const HARNESS = `
       for (let at = 0; at < 30; at += 1) await frame();
       return sample(null, []);
     },
-    leave() { flushSync(() => root.render(null)); },
     /** The sizes the list kept for the session's rows when it was left. */
     kept: () => Object.fromEntries((readTranscriptVirtualSnapshot('s1')?.measurements ?? []).map((m) => [m.key, m.size])),
     keyOf: (selector) => [...view().querySelectorAll(selector)].at(-1)?.closest('.transcript-virtual-row')?.dataset.timelineKey,
@@ -185,15 +184,6 @@ const HARNESS = `
       }
       const held = header(key).querySelector('.tool-chevron svg').style.transform;
       return { before, headerBefore, startedAt, pressedAt, frames, held };
-    },
-    sample: (keys) => sample(null, keys),
-    /** The next state comes in: every frame after, the watched rows and how far the view is from its end. */
-    async step(next, keys, count = 30) {
-      const startedAt = performance.now();
-      state = next;
-      for (const listener of listeners) listener();
-      const frames = await watch(() => null, keys, count);
-      return { startedAt, frames };
     },
     setEntering(entering) {
       const section = document.querySelector('.conversation');
@@ -406,49 +396,5 @@ test('a call the reader opens in view eases open: rows above stay, the header st
   assert.deepEqual([shut.frames.at(-1).turned, shut.held], [0, '']);
   const still = await pressTwice();
   assert.deepEqual([still.frames.at(-1).turned, still.held], [0, ''], 'and shut as it did');
-  assert.deepEqual(errors, []);
-});
-
-test("a chat's first row, of any kind, gives up its day and name at once as older rows come over it: what it shows stays", async (t) => {
-  const { page, errors } = await openPage(t);
-  const words = (paragraphs) => Array.from({ length: paragraphs }, (_, n) => paragraph(n)).join('\n\n');
-  const routine = { kind: 'schedule', name: 'Report', status: 'completed', summary: words(1) };
-  const kinds = {
-    reply: { kind: 'assistant', text: words(1) },
-    prompt: { kind: 'user', text: words(1) },
-    'message of another bot': { kind: 'user', text: words(1), fromAgent: 'scout' },
-    'message of another session': { kind: 'user', text: words(1), sender: 'lead', fromSession: 's2', fromName: 'Site' },
-    'routine card': { kind: 'notice', text: '', routine },
-  };
-  for (const [kind, row] of Object.entries(kinds)) {
-    const items = [
-      // The page begins with the end of a turn, of which a chat draws nothing: a prompt under it has the gap over it.
-      { kind: 'turndone', id: 'd1', status: 'complete', verb: 'Completed', finalAssistantId: 'a1' },
-      { ...row, id: 'first', at: 200 },
-      { kind: 'user', id: 'u2', text: 'Prompt', at: 300 },
-      { kind: 'assistant', id: 'a2', text: words(7), at: 400 },
-    ];
-    const older = [
-      { kind: 'user', id: 'u1', text: 'Prompt', at: 50 },
-      { kind: 'assistant', id: 'a1', text: words(1), at: 100 },
-    ];
-    const keys = ['s1:first', 's1:a1'];
-    await page.evaluate((s) => window.fixture.mount(s), { items, busy: false, agentMode: true });
-    const { before, run } = await page.evaluate(
-      async (next, watched) => {
-        const { rows } = window.fixture.sample(watched);
-        return { before: rows[watched[0]], run: await window.fixture.step(next, watched) };
-      },
-      { items: [...older, ...items], busy: false, agentMode: true },
-      keys
-    );
-    const rest = run.frames.at(-1).rows;
-    const [first] = keys;
-    assert.ok(before.height - rest[first].height > 30, `${kind}: it stood with its head (${before.height}px)`);
-    assert.equal(rest[first].top + rest[first].height, before.top + before.height, `${kind}: its foot stays`);
-    for (const [at, { rows }] of run.frames.entries())
-      assert.deepEqual(rows, rest, `${kind}, frame ${at}: it and the row over it stand where they rest`);
-    await page.evaluate(() => window.fixture.leave());
-  }
   assert.deepEqual(errors, []);
 });

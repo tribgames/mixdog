@@ -679,6 +679,7 @@ export function useConversationRowRenderer({
           disclosureScope,
           connectorCards,
           waiting,
+          historyStart,
         });
       };
       if (row._tag === 'BandRest') return rowNode(row);
@@ -783,6 +784,7 @@ function agentChatRow(
     disclosureScope,
     connectorCards,
     waiting,
+    historyStart,
   }: {
     rowNode: (row: TranscriptRowModel) => ReactNode;
     label: ReturnType<typeof useRoomContacts>['label'];
@@ -794,6 +796,7 @@ function agentChatRow(
     disclosureScope: string;
     connectorCards: readonly ReactNode[] | null;
     waiting: ReadonlySet<string>;
+    historyStart: boolean;
   }
 ): ReactNode {
   // The turn's hand-off lines, at the row that carries them (handoffLinesAt).
@@ -830,7 +833,7 @@ function agentChatRow(
   if (row._tag === 'UserMessage' && chatRoutineTriggerOf(row.item)) {
     return asideRow(createElement(AgentRoutineTrigger, { item: row.item, sessionId: disclosureScope }));
   }
-  const place = agentChatPlace(rows, index, cardKey);
+  const place = agentChatPlace(rows, index, { cardKey, historyStart });
   const speaker = place?.side === 'agent' ? place.speaker || homeAgent : '';
   const member = speaker ? label(speaker) : null;
   const sender = row._tag === 'UserMessage' && place?.bot ? messageSenderOf(row.item) : null;
@@ -849,7 +852,9 @@ function agentChatRow(
   if (group && group.at(-1) !== index) return null;
   const runs = group?.map((at) => (rows[at] as { item: TranscriptItem }).item) ?? [];
   const cardPlace =
-    group && place ? { ...place, first: agentChatPlace(rows, group[0], cardKey)?.first ?? place.first } : place;
+    group && place
+      ? { ...place, first: agentChatPlace(rows, group[0], { cardKey, historyStart })?.first ?? place.first }
+      : place;
   // Another bot's message into this chat is that bot's bubble (place.bot),
   // never the user's; its answer to this chat's send is its report card.
   const botMessage = row._tag === 'UserMessage' && place?.bot ? row.item : undefined;

@@ -89,8 +89,8 @@ function still(frames, of, what) {
   assert.ok(worst < 1, `${what} moved ${worst}px: ${[...new Set(places)].join(', ')}`);
 }
 
-async function working(t, style, ratio) {
-  const page = await openedList(t, 40, { style, ratio });
+async function working(t, style, ratio, rows = 40) {
+  const page = await openedList(t, rows, { style, ratio, virtualTime: true });
   const base = await page.evaluate(() => window.fixture.state().items.slice(0, -1));
   const turn = (...own) => [...base, prompt, ...own];
   await page.evaluate((items) => window.fixture.set({ items, liveItem: null, bandRest: true }), turn());
@@ -162,7 +162,8 @@ test('what is pressed at the followed end stands still however often and quickly
     ['full', 1],
     ['concise', 1.25],
   ]) {
-    const { page, turn } = await working(t, style, ratio);
+    // The rows over them are never all in the view: at its first row nothing holds a line that what is over it leaves.
+    const { page, turn } = await working(t, style, ratio, 160);
     const result = 'a line of the file\n'.repeat(12);
     const calls = [1, 2, 3].map((n) => ({ ...read(`t${n}`, n * 1000), result }));
     const items = turn(...calls, say('a1', LONG, 5000), done('a1'));
@@ -196,19 +197,98 @@ test('what is pressed at the followed end stands still however often and quickly
       await fixture.settle();
       const moved = [topOf(line) - from, fixture.view().scrollTop - top];
       await press(line, 30);
+      const view = fixture.view();
       const [one, two] = document.querySelectorAll('.tool-activity-item-toggle[aria-expanded="false"]');
       const quick = [];
-      for (let round = 0; round < 3; round += 1) {
-        await press(one, 4);
-        quick.push(await press(two, 30));
+      const foot = view.getBoundingClientRect().bottom;
+      // While the one over it still moves, a little or far, and with the room of some shut before under them.
+      for (const frames of [4, 4, 4, 5, 3, 5, 6, 3, 2, 7, 2, 2, 5, 2, 8, 6, 1, 2, 7, 3, 4, 1, 6]) {
+        await press(one, frames);
+        const inView = topOf(two) < foot;
+        const moved = await press(two, 30);
+        if (inView) quick.push(moved);
       }
       return { rounds, moved, quick };
     }, items);
     assert.ok(Math.max(...rounds) < 1, `${style}: the line moved by ${rounds}`);
     assert.ok(Math.max(...moved.map(Math.abs)) < 1, `${style}: the rounds leave it, and the view, ${moved} off`);
-    assert.ok(Math.max(...quick) < 1, `${style}: a call moved by ${quick} as the one over it opens or shuts`);
+    assert.ok(quick.length > 10, `${style}: ${quick.length} are pressed in view`);
+    // One is pressed up to a device pixel off its place, and kept as near.
+    assert.ok(Math.max(...quick) < 1.5, `${style}: a call moved by ${quick} as the one over it opens or shuts`);
   }
 });
+
+const PLACES = { PC: { style: 'full', width: 1100 }, phone: { style: 'concise', width: 412 } };
+for (const [where, { style, width }] of Object.entries(PLACES))
+  test(`a call pressed while the one over it still moves stands, whichever of them opens or shuts, in the middle and at the end (${where})`, async (t) => {
+    const page = await openedList(t, 40, { style, width, virtualTime: true });
+    const result = 'a line of the file\n'.repeat(12);
+    const calls = [1, 2, 3].map((n) => ({ ...read(`t${n}`, n * 1000), result }));
+    const seen = await page.evaluate(
+      async (own, after) => {
+        const { fixture } = window;
+        const base = fixture.state().items.slice(0, -1);
+        const topOf = (node) => node.getBoundingClientRect().top;
+        const seen = {};
+        for (const place of ['middle', 'end']) {
+          fixture.set({ items: [...base, ...own, ...(place === 'middle' ? after : [])], liveItem: null, busy: true });
+          await fixture.settle();
+          const work = fixture.pane.rows.filter((row) => row._tag === 'TurnWork').at(-2).key;
+          const line = fixture.rowOf(work).querySelector('.turn-work > button');
+          if (line.ariaExpanded !== 'true') line.click();
+          await fixture.settle();
+          const view = fixture.view();
+          for (const first of ['opens', 'shuts'])
+            for (const second of ['opens', 'shuts'])
+              for (const apart of [1, 2, 4, 7]) {
+                const heads = () =>
+                  fixture.rowOf('work:t1:tool-activity').querySelectorAll('.tool-activity-item-toggle');
+                const stand = async (head, open) => {
+                  if ((head.ariaExpanded === 'true') !== open) head.click();
+                  await fixture.settle();
+                };
+                await stand(heads()[0], first === 'shuts');
+                await stand(heads()[1], second === 'shuts');
+                const [one, two] = heads();
+                // Up and back: no room of the case before is left under the rows.
+                await fixture.leaveEnd(600);
+                await fixture.leaveEnd(-9999);
+                if (place === 'end') fixture.follow();
+                else await fixture.leaveEnd(300 - topOf(one));
+                await fixture.settle();
+                one.click();
+                for (let at = 0; at < apart; at += 1) await fixture.frame();
+                const from = topOf(two);
+                const box = view.getBoundingClientRect();
+                const inView = from > box.top && from < box.bottom;
+                two.click();
+                let most = 0;
+                for (let at = 0; at < 40; at += 1) {
+                  await fixture.frame();
+                  most = Math.max(most, Math.abs(topOf(two) - from));
+                }
+                seen[`${place}: ${second} ${apart} frames after the one over it ${first}`] = { most, inView };
+              }
+        }
+        return seen;
+      },
+      [
+        prompt,
+        ...calls,
+        say('a1', 'Done.', 5000),
+        done('a1'),
+        { kind: 'user', id: 'q2', text: 'And?', at: at + 800_000 },
+        read('n0', 801_000),
+      ],
+      [say('a2', LONG.repeat(6), 803_000)]
+    );
+    const cases = Object.entries(seen);
+    t.diagnostic(JSON.stringify(cases.filter(([, { inView }]) => !inView).map(([label]) => label)));
+    assert.deepEqual(
+      cases.filter(([, { most }]) => most >= 1.5).map(([label, { most }]) => `${label}: by ${most.toFixed(1)}px`),
+      []
+    );
+  });
 
 test('a header that has landed holds nothing: at another width the line read at the top of the view stands', async (t) => {
   const { page, turn } = await working(t, 'full');
@@ -293,7 +373,7 @@ test('lines that shut together at the followed end leave the rows over the first
 });
 
 test('the view goes on with its end as the composer grows over work opened there', async (t) => {
-  const page = await openedList(t, 0, { style: 'concise' });
+  const page = await openedList(t, 0, { style: 'concise', virtualTime: true });
   const items = [prompt, read('t1', 1000), say('a1', LONG, 3000), read('t2', 5000)];
   const shown = { items, liveItem: null, dock: 100 };
   const ends = await page.evaluate(async (first) => {

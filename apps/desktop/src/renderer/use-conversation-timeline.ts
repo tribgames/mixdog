@@ -304,8 +304,6 @@ export function useConversationTimeline({
   if (!showTimeline || listHeld) listMounted.current = '';
   else if (placedRows) listMounted.current = identity;
   const transcriptListShown = showTimeline && !listHeld && listMounted.current === identity;
-  // Keep the end in place while older pages fill the pane. A complete short history starts at the top on every visit.
-  const rowsAtFoot = transcriptListShown && following && source.transcriptHasOlder === true;
   const timelineVisit = `${identity}\n${presentation.visit}`;
   // A visit that opens its reader on a record the kept rows hold no row of (a search hit in a kept session) puts it
   // nowhere they show: the timeline is covered for that visit until the record is read and its reader placed on it. The
@@ -380,6 +378,13 @@ export function useConversationTimeline({
       onTranscriptHiddenChange?.(false);
     },
   });
+  // Keep the end in place while older pages fill the pane. A complete short history starts at the top on every visit. The
+  // rows shown stay at the edge they were shown at, whatever is read or let go of meanwhile.
+  const shownAtFoot = useRef<{ visit: string; atFoot: boolean } | null>(null);
+  let rowsAtFoot = transcriptListShown && following && source.transcriptHasOlder === true;
+  if (!populated || !transcriptRevealed) shownAtFoot.current = null;
+  else if (shownAtFoot.current?.visit === timelineVisit) rowsAtFoot = shownAtFoot.current.atFoot;
+  else shownAtFoot.current = { visit: timelineVisit, atFoot: rowsAtFoot };
   // Only a list's first reveal enters it (TranscriptEnteringContext): a later visit of the list kept mounted puts up rows
   // its reader saw, whose live text goes on revealing from what showed. The list is keyed by its identity, so another
   // identity in between unmounted it and the next one mounts fresh.

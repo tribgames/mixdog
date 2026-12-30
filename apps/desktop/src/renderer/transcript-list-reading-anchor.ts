@@ -4,6 +4,8 @@ export interface InnerReadingAnchor {
   node: HTMLElement;
   viewportOffset: number;
   ratio?: number;
+  /** The words of a row that begins in the view (`wordsInView`): not the line at its top. */
+  begins?: boolean;
   /** The first character of the held line: at another width the lines of its block break elsewhere. */
   text?: { node: Text; offset: number };
 }
@@ -230,6 +232,14 @@ function innerReadingAnchor(
     viewportOffset: 0,
     ratio: Math.max(0, Math.min(1, (viewRect.top - crossing.rect.top) / crossing.rect.height)),
   };
+}
+
+/** The words of a row that begin in the view: over them the row takes and gives up a date and a name. */
+export function wordsInView(rowEl: HTMLElement, viewTop: number): InnerReadingAnchor | undefined {
+  const node = rowEl.querySelector<HTMLElement>('.mx-chat-line, .message');
+  const rect = node?.getBoundingClientRect();
+  if (!node || !rect || rect.height <= 0 || rect.width <= 0 || rect.top < viewTop) return undefined;
+  return { node, viewportOffset: rect.top - viewTop, begins: true };
 }
 
 /** Where the held point stands now; undefined once it is not laid out. */

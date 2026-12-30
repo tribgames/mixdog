@@ -1,4 +1,4 @@
-import { useContext, useId, useReducer, useRef, useState, type ReactNode } from 'react';
+import { useContext, useId, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { ImageLightbox, lightboxItemsFor, useLightboxRegistration, type LightboxItem } from './image-lightbox';
 import { t } from './i18n';
 import { usePictureHold } from './local-image-hold';
@@ -57,7 +57,21 @@ export function MarkdownLocalImage({
   // The host's OS cannot open anything for a paired device (the lightbox offers Download / Share).
   const openDefault = target && !isRemoteHostRenderer() ? () => void openProjectFileInDefaultApp(target) : undefined;
   useLightboxRegistration(button, ready ? { id, src: url, name, target, openDefault } : null);
-  if (!ready && (preview.unavailable || broken || hold.missing)) return <>{children}</>;
+  // The frame may have been seen by the time no picture comes for it: it stays, with the link in it, until the reply is
+  // shown again.
+  const framed = useRef(false);
+  const missing = !ready && (preview.unavailable || broken || hold.missing);
+  useLayoutEffect(() => {
+    if (!missing) framed.current = true;
+  }, [missing]);
+  if (missing)
+    return framed.current ? (
+      <span className="markdown-local-image" data-state="missing">
+        {children}
+      </span>
+    ) : (
+      children
+    );
   if (!ready) {
     return <span className="markdown-local-image" data-state="loading" aria-hidden="true" />;
   }

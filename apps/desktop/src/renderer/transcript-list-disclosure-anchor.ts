@@ -42,6 +42,7 @@ export function bindDisclosureToggleAnchor(
     pressRef,
     holdHeader,
     keepRoom,
+    openInRoom,
     releaseFloors,
     onCommitted,
   }: {
@@ -60,8 +61,10 @@ export function bindDisclosureToggleAnchor(
     /** `header`, of the row `key`, opens what is under it at the followed end, or shuts it; `landed`: whether that is
      *  done. */
     holdHeader: (header: Element, key: unknown, opening: boolean, landed: () => boolean) => void;
-    /** Something in the row `key` shuts; returns what is told as the page has taken that in. */
-    keepRoom: (key: unknown) => () => void;
+    /** `header`, of the row `key`, shuts what is under it; returns what is told as the page has taken that in. */
+    keepRoom: (key: unknown, header: Element) => () => void;
+    /** `header`, of the row `key`, opens what is under it into the room kept, if any is. */
+    openInRoom: (key: unknown, header: Element) => void;
     /** Lets go of the heights replies being written are kept at: the rows opened or shut change the step over one. */
     releaseFloors: () => void;
     /** What the last press opened or shut in its own row stands as it stays. */
@@ -118,10 +121,11 @@ export function bindDisclosureToggleAnchor(
       { ...edgeAt(rowEl), edge: 'top' },
       ...anchorRef.current.filter((candidate) => candidate.key !== row.key),
     ];
+    if (detail?.opening) openInRoom(row.key, target);
     if (detail && (!detail.opening || followingRef.current)) {
       let done = false;
       const release = detail.release;
-      const shut = detail.opening ? undefined : keepRoom(row.key);
+      const shut = detail.opening ? undefined : keepRoom(row.key, target);
       detail.release = () => {
         done = true;
         shut?.();

@@ -7,7 +7,7 @@ import { desktopToolDisplayIdentity } from './transcript-tool-core';
 import { toolActivityResultValue } from './transcript-tool-result';
 import type { TranscriptItem } from './desktop-types';
 import { messageSenderOf } from './message-sender';
-import type { TranscriptRowModel } from './transcript-rows';
+import { opensLocalDay, type TranscriptRowModel } from './transcript-rows';
 import {
   type RoutineTrigger,
   isRoutineQuietReply,
@@ -897,7 +897,6 @@ function rowTime(row: TranscriptRowModel | undefined): number {
   return typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : 0;
 }
 
-const dayOf = (at: number) => new Date(at).toDateString();
 const minuteOf = (at: number) => Math.floor(at / 60_000);
 
 /** Whether the typing bubble at `rows[index]` (the live band, or a room's
@@ -955,11 +954,12 @@ export function routineGroupOf(rows: readonly TranscriptRowModel[], index: numbe
   return members.sort((a, b) => a - b);
 }
 
-/** The chat place of `rows[index]`; null for a row outside the grouping. */
+/** The chat place of `rows[index]`; null for a row outside the grouping. `historyStart`: no older rows are still to come
+ *  over these. While some are, whether the first message held begins a run or a day cannot be told, and it shows neither. */
 export function agentChatPlace(
   rows: readonly TranscriptRowModel[],
   index: number,
-  cardKey?: string
+  { cardKey, historyStart }: { cardKey?: string; historyStart: boolean }
 ): AgentChatPlace | null {
   const own = rowSender(rows, index, cardKey);
   if (!own) return null;
@@ -989,13 +989,10 @@ export function agentChatPlace(
     (hit.sender.source ?? '') === (own.source ?? '') &&
     sentMeanwhile(hit.row) === sentMeanwhile(rows[index]) &&
     together(hit.row);
-  let newDay = false;
-  if (at) {
-    let previous = 0;
-    for (let back = index - 1; back >= 0 && !previous; back -= 1) previous = rowTime(rows[back]);
-    newDay = !previous || dayOf(previous) !== dayOf(at);
-  }
+  const newDay = at > 0 && opensLocalDay(at, index, (back) => rowTime(rows[back]), historyStart) === true;
+  const above = neighbour(-1);
+  const opensRun = above ? !grouped(above) : historyStart;
   const below = neighbour(1);
   const next = below && grouped(below) ? String(below.row.key) : undefined;
-  return { ...own, first: newDay || !grouped(neighbour(-1)), last: next === undefined, next, at, newDay };
+  return { ...own, first: newDay || opensRun, last: next === undefined, next, at, newDay };
 }

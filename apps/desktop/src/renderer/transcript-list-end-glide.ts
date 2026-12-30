@@ -148,8 +148,6 @@ interface RowPlace {
   shows: number;
   /** Nothing is drawn over its box: the working band. */
   band: boolean;
-  /** Room alone, between two turns: it is drawn over nothing. */
-  gap: boolean;
   /** The last call it shows. */
   item: { element: Element; top: number } | null;
   /** Where what it says is first seen (`textInView`). */
@@ -158,8 +156,8 @@ interface RowPlace {
 
 /** The body of a message, or all of one without words, or what any other row of a chat has under its head (`AgentChatRow`);
  *  or the first of its blocks that begins in the view where that begins over it, and the same within a block that reaches
- *  into the view alone. What changes over that (the day over a message, a chat's name, a picture that is gone) moves the
- *  row's top and nothing that is seen.
+ *  into the view alone. What changes over that (the day over a message, blocks over the view) moves the row's top and
+ *  nothing that is seen.
  *  Read from the end, where the view is: a long reply costs what shows of it. */
 function textInView(row: HTMLElement, message: boolean, from: number): RowPlace['text'] {
   const body = (message && row.querySelector('.message-body')) || row.querySelector('.mx-chat-line, .message');
@@ -183,11 +181,8 @@ function textInView(row: HTMLElement, message: boolean, from: number): RowPlace[
 function placeOf(row: HTMLElement, viewTop: number): RowPlace | null {
   const content = row.firstElementChild as HTMLElement | null;
   if (!content) return null;
-  const own = content.getBoundingClientRect();
-  // A row that draws nothing moves unseen, and what comes over it does not go with it.
-  if (own.height === 0) return null;
   const from = viewTop + glideOffset(row);
-  const top = own.top - from;
+  const top = content.getBoundingClientRect().top - from;
   let first = content.firstElementChild;
   if (first?.classList.contains('turn-work-sign')) first = first.nextElementSibling;
   // What shows nothing has no place of its own.
@@ -202,7 +197,6 @@ function placeOf(row: HTMLElement, viewTop: number): RowPlace | null {
     top,
     shows,
     band: tag === 'Thinking' || tag === 'BandRest',
-    gap: tag === 'TurnGap',
     item: element && call && call.height > 0 ? { element, top: call.top - from } : null,
     text: textInView(row, tag === 'AssistantPart' || tag === 'UserMessage', from),
   };
@@ -302,7 +296,7 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
       }
       const under: { edge: number; glide: Glide }[] = [];
       let foot = Number.POSITIVE_INFINITY;
-      for (const { row, top, shows, band, gap } of gliding.size > 0 ? places : []) {
+      for (const { row, top, shows, band } of gliding.size > 0 ? places : []) {
         const glide = gliding.get(row) ?? STILL;
         const cuts = under
           .map((other) => ({ over: foot - other.edge, glide: apart(glide, other.glide) }))
@@ -314,7 +308,7 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
           want(row.firstElementChild, within);
           if (cuts.length > 0) clips.set(row, cutBy(Math.max(...cuts.map(({ over }) => over))));
         } else want(row, glide, cuts);
-        if (!gap) under.push({ edge: band ? top : shows, glide });
+        under.push({ edge: band ? top : shows, glide });
         foot = top;
       }
 
@@ -439,15 +433,13 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
       // A call that comes in over one shown already takes its room at once, from what stands over it: gliding, it would
       // first push that one down.
       let atOnce = 0;
-      let up = 0;
-      for (const { row, shows, item, gap } of now) {
+      for (const { row, shows, item } of now) {
         const before = was.get(row);
         if (!before && was.size > 0) unseen.set(row, view.performance.now());
         if (!before || unseen.has(row)) continue;
         const { text } = before;
         const seen = text && row.contains(text.element) ? text.element.getBoundingClientRect() : undefined;
-        // A gap goes with the row under it: what that gives up of its head is nothing the gap shows.
-        if (!gap) up = text && seen?.height ? text.top - (seen.top - box.top - glideOffset(row)) : before.shows - shows;
+        const up = text && seen?.height ? text.top - (seen.top - box.top - glideOffset(row)) : before.shows - shows;
         if (item && before.item?.element === item.element) {
           const inside = up - (before.item.top - item.top) - atOnce;
           if (Math.abs(inside) >= MOVED_PX) atOnce += inside;

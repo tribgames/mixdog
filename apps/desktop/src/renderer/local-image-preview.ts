@@ -13,6 +13,7 @@ export interface LocalImagePreview {
 }
 
 const PENDING: LocalImagePreview = { url: '', target: null, unavailable: false };
+const UNAVAILABLE: LocalImagePreview = { ...PENDING, unavailable: true };
 
 /** Remote surfaces only: a blob: URL for an image at a HOST absolute path (an
  *  approval's rendered preview page). The path is described by the host's own
@@ -72,15 +73,13 @@ export function useLocalImagePreview(
   }, []);
   const key = `${project}\0${path}\0${sessionId}`;
   const mediaSession = useMediaSessionEpoch();
-  const current = state.key === key ? state.value : PENDING;
+  const pending = window.mixdogDesktop?.previewProjectFile ? PENDING : UNAVAILABLE;
+  const current = state.key === key ? state.value : pending;
   const blobLease = useBlobPreviewLease(active ? current.url : '', refreshRevokedBlob);
   // biome-ignore lint/correctness/useExhaustiveDependencies: mediaSession, blobRefresh and retry only re-trigger the resolve.
   useEffect(() => {
     const previewFile = window.mixdogDesktop?.previewProjectFile;
-    if (!previewFile) {
-      setState({ key, value: { ...PENDING, unavailable: true } });
-      return;
-    }
+    if (!previewFile) return;
     let active = true;
     void verifyLocalLink(project, path, sessionId || undefined)
       .then(async (target) => {
@@ -91,7 +90,7 @@ export function useLocalImagePreview(
         setState({ key, value: { url: preview.url, target, unavailable: false } });
       })
       .catch(() => {
-        if (active) setState({ key, value: { ...PENDING, unavailable: true } });
+        if (active) setState({ key, value: UNAVAILABLE });
       });
     return () => {
       active = false;

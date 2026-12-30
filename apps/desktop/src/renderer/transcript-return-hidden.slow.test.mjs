@@ -1,6 +1,7 @@
 // The page hidden (a minimised window, a backgrounded phone app) while the shown reply goes on and ends, then shown again,
 // in the real pane (test-support/session-switch-*): the frames from the return go from the one kept to the final one in
-// one step, the reader's place kept, and none of what arrived away paints while the page is hidden.
+// one step, the reader's place kept, and none of what arrived away paints while the page is hidden. A reply that goes on is
+// shown the same way, and paced from there.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { rig } from './test-support/session-switch-transcript.mjs';
@@ -161,6 +162,60 @@ function assertOneStep({ kept, hidden, back }, label) {
 // The parses are released a few frames after the return (after the wake's catch-up), well inside the pane's bound
 // (conversation-return-hold.ts).
 const RELEASE_AT = 6;
+
+test('a phone back to a running reply shows what it missed in one step, and what comes after it paced', async (t) => {
+  const p = await rig(t, { width: 360, height: 800, phone: true, virtualTime: true });
+  await p.act((text) => {
+    const { core, ws } = window.rig;
+    core.seed('A', 3);
+    ws.open(ws.session('A'));
+    core.prompt('A');
+    core.stream('A', text, { snapshotRevision: 1 });
+  }, first);
+  /** The characters the reply shows in every painted frame from the one `text` comes in until `whole` of them show. */
+  const shownAs = (text, revisions, whole) =>
+    p.run(
+      (key, delta, told, until) =>
+        new Promise((done, fail) => {
+          const counts = [];
+          const look = () => {
+            const reply = document.querySelector(`[data-timeline-key="${key}"] .message.assistant .markdown`);
+            counts.push(reply?.textContent.replace(/\s+/g, ' ').trim().length ?? 0);
+            if (counts.at(-1) >= until) done(counts);
+            else if (counts.length > 1200) fail(new Error(`it shows ${counts.at(-1)} of ${until}`));
+            else requestAnimationFrame(look);
+          };
+          requestAnimationFrame(() => {
+            if (delta) window.rig.core.stream('A', delta, told);
+            look();
+          });
+        }),
+      KEY,
+      text,
+      revisions,
+      whole
+    );
+  let before = squashed(first);
+  await shownAs('', undefined, before);
+  let text = first;
+  const missed = words('missed', 60);
+  for (const revisions of [{ snapshotRevision: 2 }, { catchUpRevision: 1 }]) {
+    text += missed;
+    const whole = squashed(text);
+    const counts = await shownAs(missed, revisions, whole);
+    assert.deepEqual(
+      counts.filter((count) => count !== before),
+      [whole],
+      `${JSON.stringify(revisions)}: in one step`
+    );
+    before = whole;
+  }
+  const whole = squashed(text + missed);
+  const counts = await shownAs(missed, undefined, whole);
+  const steps = counts.slice(1).map((count, at) => count - counts[at]);
+  assert.ok(Math.min(...steps) >= 0, 'nothing shown goes');
+  assert.ok(Math.max(...steps) < squashed(missed) / 3, `paced, the largest step ${Math.max(...steps)} characters`);
+});
 
 for (const [surface, options] of [
   ['PC', {}],

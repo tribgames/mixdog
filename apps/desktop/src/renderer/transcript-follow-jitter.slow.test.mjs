@@ -7,7 +7,7 @@ import { launchSwitchBrowser, openSwitchPage } from './test-support/session-swit
 
 let browser;
 test.before(async () => {
-  browser = await launchSwitchBrowser();
+  browser = await launchSwitchBrowser({ virtualTime: true });
 });
 test.after(() => browser?.close());
 
@@ -183,7 +183,7 @@ function tailDrift(frames, rest) {
 
 /** `reply: false`: the turn runs with no reply streaming yet. */
 async function streamingPane(t, { reply = true } = {}) {
-  const p = await openSwitchPage(browser);
+  const p = await openSwitchPage(browser, { virtualTime: true });
   t.after(async () => {
     const { errors } = p;
     await p.page.close();
@@ -332,7 +332,7 @@ test("a streamed table is laid out as it settles: a followed reply that ends in 
     ['ends in a table', ''],
     ['goes on after a table', 'The last words.'],
   ]) {
-    const p = await openSwitchPage(browser);
+    const p = await openSwitchPage(browser, { virtualTime: true });
     t.after(async () => {
       const { errors } = p;
       await p.page.close();
@@ -367,6 +367,14 @@ test("a streamed table is laid out as it settles: a followed reply that ends in 
         }),
       tail || 'so an even grid would wrap it'
     );
+    // The last line's glide has ended: until then the rows are drawn under their places.
+    await p.run(async () => {
+      const glides = () =>
+        document
+          .getAnimations()
+          .some(({ effect }) => effect.target.matches('.transcript-virtual-row, .transcript-virtual-row-content'));
+      while (glides()) await new Promise(requestAnimationFrame);
+    });
     await p.act(() => {});
     const rest = await p.run(lineProbe, 'Zanzibar');
     assert.equal(rest.following, true, `${label}: the pane follows the running turn`);
@@ -414,7 +422,19 @@ test("the island and the composer changing height never resize the transcript's 
     ['the composer shrinks', ['Backspace', 'Backspace', 'Backspace', 'Backspace', 'Backspace', 'Backspace']],
   ]) {
     await p.run(() => window.__jitter.reset());
-    const painted = p.run(() => window.__jitter.paint(40));
+    const from = Number((await p.run(() => window.__jitter.sample())).carried.split(',')[2]);
+    // Every frame from before the first key until the composer stands at its new height after the last.
+    const painted = p.run(() => {
+      let still = 0;
+      let last = '';
+      window.typed = false;
+      return window.__jitter.paintUntil(() => {
+        const { carried } = window.__jitter.sample();
+        still = window.typed && carried === last ? still + 1 : 0;
+        last = carried;
+        return still >= 20;
+      });
+    });
     for (const key of keys) {
       const [modifier, name] = key.includes('+') ? key.split('+') : [null, key];
       if (modifier) await p.page.keyboard.down(modifier);
@@ -422,7 +442,14 @@ test("the island and the composer changing height never resize the transcript's 
       if (modifier) await p.page.keyboard.up(modifier);
       await p.run(() => window.rig.core.stream('A', 'and a few more words '));
     }
-    const frames = await painted;
+    await p.run(() => {
+      window.typed = true;
+    });
+    const { frames, reached } = await painted;
+    assert.ok(reached, `${label}: it comes to rest`);
+    const heights = frames.map(({ carried }) => Number(carried.split(',')[2]));
+    const grown = heights.at(-1) - from;
+    assert.ok(label.endsWith('grows') ? grown > 40 : grown < -40, `${label}: by ${grown}px`);
     const { scrolls } = await p.run(() => window.__jitter.log);
     judgeDockChange(
       t,

@@ -5,6 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import { launchSwitchBrowser, openSwitchPage } from './test-support/session-switch-rig.mjs';
+import { installVirtualClock } from './test-support/virtual-clock.mjs';
 
 let browser;
 test.before(async () => {
@@ -335,6 +336,7 @@ async function glidingAlone(t) {
   const page = await browser.newPage();
   t.after(() => page.close());
   await page.setContent('<div id="root"></div>');
+  await installVirtualClock(page);
   await page.addScriptTag({ content: outputFiles[0].text });
   const lower = await page.evaluate(async () => {
     window.lines(2);
@@ -421,38 +423,6 @@ test('what changes over the view in a reply taller than it moves no line in the 
   });
   const still = { over: 0, few: true, under: true };
   assert.deepEqual(drawn, { blocks: still, list: still, code: still });
-});
-
-test('an older row stands at its place at once as the reply loses its head to it, with a row between that draws nothing', async (t) => {
-  const page = await glidingAlone(t);
-  const moves = await page.evaluate(async () => {
-    await window.stall();
-    const prompt = document.getElementById('prompt');
-    const comesUnderPrompt = (tag, px) =>
-      prompt.insertAdjacentHTML(
-        'afterend',
-        `<div class="transcript-virtual-row"><div data-tag="${tag}" style="height: ${px}px"></div></div>`
-      );
-    const reply = document.getElementById('reply').firstElementChild;
-    document.getElementById('band').firstElementChild.style.height = '26px';
-    reply.style.height = 'auto';
-    reply.innerHTML = '<div style="height: 56px"></div><div class="message-body" style="height: 180px"></div>';
-    const view = reply.closest('[style*="overflow"]');
-    const pin = () => {
-      view.scrollTop = view.scrollHeight;
-      window.glide.follow(true);
-      return document.getAnimations().length;
-    };
-    prompt.firstElementChild.hidden = true;
-    comesUnderPrompt('ToolActivity', 0);
-    pin();
-    await window.stall();
-    pin();
-    reply.firstElementChild.remove();
-    comesUnderPrompt('AssistantPart', 84);
-    return pin();
-  });
-  assert.equal(moves, 0);
 });
 
 test('a glide under way ends at its place as the window is hidden, and as reduced motion is turned on', async (t) => {

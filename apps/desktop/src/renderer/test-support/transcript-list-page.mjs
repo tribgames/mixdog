@@ -2,10 +2,12 @@
 // costs it counted (`window.work`).
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import puppeteer from 'puppeteer-core';
 import { appStyles } from './app-styles.mjs';
 import { build } from './cached-build.mjs';
 import { pageAssets } from './page-assets.mjs';
 import { warmPage } from './shared-chrome.mjs';
+import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './virtual-clock.mjs';
 
 const HARNESS = `
   import { createRoot } from 'react-dom/client';
@@ -468,12 +470,14 @@ const parserWorker = () =>
 
 /** A conversation of `rows` rows at its followed end, its last reply streaming. `worker`: replies are parsed by the app's
  *  worker, as in the app, not only on the page. `launch` starts the file's Chrome
- *  (warmPage); at a `ratio` of 0 the page has that Chrome's own. */
+ *  (warmPage); at a `ratio` of 0 the page has that Chrome's own. `virtualTime`: its frames, timers and motions go by a clock
+ *  of their own, for a file whose every page does. */
 export async function openedList(
   t,
   rows,
-  { launch, ratio = 1, items = [], style = 'full', worker = false, width = 1100 } = {}
+  { launch, ratio = 1, items = [], style = 'full', worker = false, width = 1100, virtualTime = false } = {}
 ) {
+  if (virtualTime) launch = (options) => puppeteer.launch({ ...options, args: VIRTUAL_CLOCK_ARGS });
   const page = await warmPage(t, { launch, replyStyle: style });
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error.stack ?? error)));
@@ -482,6 +486,7 @@ export async function openedList(
   await page.setContent(
     '<!doctype html><html><head><style>html,body,#root{height:100%;margin:0}</style></head><body><div id="root"></div></body></html>'
   );
+  if (virtualTime) await installVirtualClock(page);
   await page.evaluate(PROBE);
   if (worker) {
     await page.evaluate(

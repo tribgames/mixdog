@@ -1496,10 +1496,26 @@ function messageDatedAt(row: TranscriptRowModel, loop: TurnLoop | undefined): nu
   return replyEndedAt(row.item, row.completion, loop && turnLoopEndOf(loop, row.completion));
 }
 
+/** Whether what is dated `at`, at `index`, opens a local day: `datedAt` tells the time of each row before it, 0 for one
+ *  that says nothing of the day. Undefined while it cannot be told: no dated row before it is loaded, and older rows are
+ *  still to come. */
+export function opensLocalDay(
+  at: number,
+  index: number,
+  datedAt: (back: number) => number,
+  historyStart: boolean
+): boolean | undefined {
+  for (let back = index - 1; back >= 0; back -= 1) {
+    const before = datedAt(back);
+    if (before) return localDay(before) !== localDay(at);
+  }
+  return historyStart ? true : undefined;
+}
+
 /** The date shown above `rows[index]`: the message's time when its local day is not the day of the last dated message
  *  shown before it, or when it is the conversation's first dated message; 0 for none. Rows with no time of their own
- *  (tool rounds, undated records) say nothing of the day and are passed over. Undefined while it cannot be told: no
- *  dated message before it is loaded yet, or a settled reply has no time yet. */
+ *  (tool rounds, undated records) say nothing of the day and are passed over. Undefined while it cannot be told
+ *  (`opensLocalDay`), or a settled reply has no time yet. */
 export function transcriptDayDividerAt(
   rows: readonly TranscriptRowModel[],
   index: number,
@@ -1509,11 +1525,10 @@ export function transcriptDayDividerAt(
   if (row?._tag !== 'UserMessage' && !(row?._tag === 'AssistantPart' && row.item.kind === 'assistant')) return 0;
   const at = messageDatedAt(row, loop);
   if (!at) return row._tag === 'UserMessage' ? 0 : undefined;
-  for (let back = index - 1; back >= 0; back -= 1) {
+  const datedAt = (back: number): number => {
     const before = rows[back] as TranscriptRowModel;
-    if (!rowShowsItem(before) || hidden?.(back)) continue;
-    const dated = messageDatedAt(before, loop);
-    if (dated) return localDay(dated) === localDay(at) ? 0 : at;
-  }
-  return historyStart ? at : undefined;
+    return rowShowsItem(before) && !hidden?.(back) ? messageDatedAt(before, loop) : 0;
+  };
+  const opens = opensLocalDay(at, index, datedAt, historyStart);
+  return opens === undefined ? undefined : opens ? at : 0;
 }
