@@ -51,6 +51,11 @@ export function weightForFile(file, { weights = {}, dirDefaults = {}, defaultMs 
   return isPositiveMs(defaultMs) ? defaultMs : 1000;
 }
 
+/** The files whose place in a shard is a guess: they have no measured weight of their own. */
+export function unweightedFiles(files, { weights = {} } = {}) {
+  return files.filter((file) => !isPositiveMs(weights[file]));
+}
+
 /**
  * Partitions `files` into `count` buckets using Longest Processing Time (LPT) greedy assignment.
  * Every file appears in exactly one bucket; unknown files receive their directory or lane default weight.

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +10,27 @@ import { loadShardWeights, weightForFile } from './weighted-shard.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const WEIGHTS_PATH = join(ROOT, 'scripts/ci/desktop-shard-weights.json');
+
+test('shard 1 names the files without a weight, the other shards stay silent', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mixdog-weights-'));
+  try {
+    for (const name of ['a', 'b', 'c']) writeFileSync(join(dir, `${name}.test.mjs`), '');
+    writeFileSync(join(dir, 'weights.json'), '{"lanes":{"fast":{"weights":{"a.test.mjs":9,"b.test.mjs":0}}}}');
+    const run = (shard) =>
+      spawnSync(
+        process.execPath,
+        [join(ROOT, 'scripts/test.mjs'), '--list', '--shard-weights', 'weights.json', `--test-shard=${shard}/2`],
+        { cwd: dir, encoding: 'utf8' }
+      );
+    const first = run(1);
+    assert.equal(first.status, 0, first.stderr);
+    assert.match(first.stderr, /^::warning::2 of 3 fast test files have no weight in .*: b\.test\.mjs c\.test\.mjs$/m);
+    assert.doesNotMatch(first.stdout, /::warning::/);
+    assert.doesNotMatch(run(2).stderr, /::warning::/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('desktop-shard-weights.json covers desktop slow and fast lanes as complete disjoint partitions', () => {
   const desktopDir = join(ROOT, 'apps/desktop');

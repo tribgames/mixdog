@@ -5,7 +5,13 @@ import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beginReceipt, childrenOf, finishReceipt } from './ci/receipt.mjs';
 import { DEFAULT_TEST_TIMEOUT_MS, LONG_TEST_TIMEOUT_MS, runNodeTests } from './lib/run-node-tests.mjs';
-import { extractShardOption, loadShardWeights, selectWeightedShard, weightForFile } from './lib/weighted-shard.mjs';
+import {
+  extractShardOption,
+  loadShardWeights,
+  selectWeightedShard,
+  unweightedFiles,
+  weightForFile,
+} from './lib/weighted-shard.mjs';
 
 const FILE_LANES = ['fast', 'slow', 'live', 'electron'];
 const LANES = [...FILE_LANES, 'all'];
@@ -458,6 +464,13 @@ async function run(options) {
     const { shard, rest } = extractShardOption(nodeArgs);
     if (!shard) throw new Error('--shard-weights requires --test-shard=<index>/<count>');
     const laneWeights = loadShardWeights(options.shardWeights, options.lane);
+    const unweighted = unweightedFiles(files, laneWeights);
+    if (shard.index === 1 && unweighted.length > 0) {
+      // On stderr: --list prints only files on stdout. GitHub reads the annotation from either.
+      console.error(
+        `::warning::${unweighted.length} of ${files.length} ${options.lane} test files have no weight in ${options.shardWeights}: ${unweighted.join(' ')}`
+      );
+    }
     files = selectWeightedShard(files, { ...shard, ...laneWeights });
     if (options.lane === 'slow') {
       durationHints = Object.fromEntries(files.map((file) => [file, weightForFile(file, laneWeights)]));

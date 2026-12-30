@@ -23,7 +23,8 @@ run in the root fast and slow lanes. The lane comes from the file name:
 A file over ~10s alone is renamed `*.slow.test.mjs`; nothing else changes. The
 desktop fast lane is split four ways and the slow lane six ways, one machine
 per shard. `scripts/test.mjs` assigns files using `scripts/ci/desktop-shard-weights.json`
-before calling `node --test`. The root default lane is sharded by
+before calling `node --test`, and shard 1 warns with the names of files that have
+no weight there. The root default lane is sharded by
 `scripts/ci/node-shards.mjs`, which sizes the count from the files
 the lane discovers (one shard per 250 files, at most three; one today).
 
@@ -116,28 +117,49 @@ Each rule below was a slow or intermittent test in this repository. The general 
 
 ## Local gate
 
-`npm run gate:local` shares one worker budget across the four test lanes,
-desktop build and type checks. The default is half the available cores, up to
-eight workers; `MIXDOG_TEST_CONCURRENCY` sets the total. All lanes run, including
-after one fails. Local file timings take precedence over CI weights when
-planning desktop shards. Shards share a renderer bundle cache for this gate
-only, removed when all shards finish. Each runner still has private test data.
+`npm run gate:local` (`scripts/gate-push.mjs`) checks what is about to be pushed: the commits past `origin/main` as last
+fetched (`-- --base <ref>` for another base). Every check runs on the commit that was HEAD when the run began, in a checkout
+of it alone: `.mixdog-gate-push` beside the repository. Nothing uncommitted counts, and the working tree may be edited or
+committed to meanwhile. The checkout is kept between runs with its dependencies (its first run, and a changed lockfile, cost
+an `npm ci`) and a Cargo build folder of its own: a crate's first build there compiles its tests from nothing, later ones
+only what changed since.
+It first warns when the last finished gate of main is red, with the run and its failed jobs, then runs one check at a time,
+cheapest first, and goes on after a failure. The last line is the pass or the failures by name; before it stand what CI
+runs for the change and this does not, and the changed files of `apps/desktop` that no test here reaches. `-- --list` prints
+the checks and runs none; it selects from the working tree, uncommitted files included.
 
-`npm run gate:local -- --changed-since <ref>` runs a partial changed-scope
-preflight using `scripts/test.mjs --changed-since <ref>` (pass `HEAD` to include
-uncommitted working-tree edits and untracked files, or a range such as
-`origin/main..HEAD` or `origin/main...HEAD` for commits only). Pre-checks,
-builds, and type checks still run; only matching fast and slow test files
-(including `@test-exclusive` files) execute, and timing history for unselected
-files is preserved. Output is labeled `partial; NOT a full pass`, skipped lanes
-are printed, and each lane's selector diagnostics (unaccounted paths and preload
-notices) are forwarded verbatim on stderr. A partial run **never touches**
-`.git/mixdog-gate-passes.json`—it neither writes a pass nor modifies or
-withdraws an existing one, even on failure. Reachability is limited to relative
-imports, literal file URLs, and `// @test-input` (`import type` is erased);
-`live`/`electron` lanes and CI-only jobs are not run. Run `npm run gate:local`
-or `npm run gate:local:clean` without `--changed-since` for a full local pass;
-CI remains the complete gate.
+| Check | When |
+| --- | --- |
+| the `run` steps of job `checks` that call node, are not advisory and set no `id` | every change; `core-inputs`, `lane-core-reads` and `set-core-version` only when it touches what they read (`TRIGGERS`) |
+| coverage inventory, `wrong leg` slots of named test files, stale exceptions | every change |
+| `coverage.slow.test.mjs` | `.github/` or `scripts/ci/coverage/` |
+| changelog locales | `CHANGELOG.md` or `changelog/` |
+| test-feature drift | `core-select.mjs` selects a crate |
+| rustfmt (the touched crates; everything when `rustfmt.toml` or the toolchain changes) | the gate's `rustfmt` |
+| `apps/mobile` `check:source` | the gate's `relay` |
+| `apps/mobile` `typecheck:shell` (otherwise) | the gate's `mobile`, `packages` or `desktop_sources` |
+| desktop fast and slow files | those `--changed-since` reaches |
+| `release-gate-wiring.slow.test.mjs` | the gate's `runtime` |
+| clippy with `-D warnings` | a changed crate that CI lints (the daemon and its dependencies) |
+| `cargo nextest -p` | each crate with a changed file; one whose tests start another package's program (`TEST_PROGRAMS`) runs in a step of its own that builds that program too |
+| `mixdog-app-protocol` and `mixdog-testkit` `it` | `core-select.mjs` selects the crate |
+
+"The gate's" names an output of the `paths` step of `release-gate.yml`, which the local gate runs itself (Git's bash), as for
+a pull request. Cargo goes through `cargo-gate.ps1` where the machine has it (the desktop lanes' own `pretest` does not).
+It cannot tell about macOS or Linux, and does not run dependent crates, the root Node lanes, or the `live` and `electron`
+lanes; CI remains the complete gate.
+
+### Full local pass
+
+`npm run gate:local -- --full` or `npm run gate:local:clean` (`scripts/gate-local.mjs`) runs every Node lane instead, and
+records a pass. It shares one worker budget across the four test lanes, desktop build and type checks. The default is half
+the available cores, up to eight workers; `MIXDOG_TEST_CONCURRENCY` sets the total. All lanes run, including after one
+fails. Local file timings take precedence over CI weights when planning desktop shards. Shards share a renderer bundle cache
+for this gate only, removed when all shards finish. Each runner still has private test data.
+
+`npm run gate:local -- --full --changed-since <ref>` narrows the test lanes with `scripts/test.mjs --changed-since <ref>`
+(pass `HEAD` to include uncommitted working-tree edits and untracked files). Builds and type checks still run, output is
+labeled `partial; NOT a full pass`, and the run **never touches** `.git/mixdog-gate-passes.json`.
 
 ## The Rust core's committed suite
 
@@ -305,8 +327,8 @@ path. The handoff downloads the worker's manifest by artifact ID and stages the 
   slot, an undeclared leg, a reported case whose file or target the inventory does not assign, a failure (a retry is a failure),
   a report from a leg no clause of its file names, a file or target with no passing case on a leg of one of its clauses
   (`no-cases`: nothing ran there, or every report was a failure or a skip), and a skip or ignore with no exact exception for that
-  platform. A leg that only skipped a file still counts when every skip is an exception whose `runs` replacement names a slot
-  where that same case passed. A skipped suite has no exception form. Case names come from the runner at run time, so a computed, generated or
+  platform. A skip on Linux or macOS of a case that passed on another system in the same run needs none. A leg that only skipped a
+  file still counts when every skip is such a one, or an exception whose `runs` replacement names a slot where that same case passed. A skipped suite has no exception form. Case names come from the runner at run time, so a computed, generated or
   macro-made name is fine; the Rust listings (`rust-lists-<os>`) only tell which targets exist per build variant and which
   ignored tests a profile leg runs.
 
@@ -321,6 +343,11 @@ path. The handoff downloads the worker's manifest by artifact ID and stages the 
   child's build (a partition or a profile leg of the same archive: every partition reports an ignored child, and its starter runs in one); an ignored Rust test a profile leg runs is not credited by the listing: the same case must pass on that profile leg; `{kind: "none", reason}` states
   that nothing replaces it. A replacement in a join leg is checked by `cli.mjs join` in `release.yml` `prepared-runtime-join`
   against the gate's manifest of the same commit, before `publish`.
+- **Windows-only tests.** A new one needs no entry anywhere. A Node test file whose text says `skip: process.platform !== 'win32'`
+  (or `skip: !isWindows`, `!WINDOWS`), under `apps/desktop` or a fast one under `src` or `scripts`, is routed to the Windows leg
+  by the `windowsOnly` routes of `plan.json`; `desktop-computer` runs what `windows-only.mjs` lists from them, a change of the
+  file selects that job, and its skips elsewhere are accepted. On Windows a skip still needs its exception, so a case that runs on
+  no system is refused.
 - **Wiring.** `cli.mjs wiring` parses the workflows against closed lists, not by recognising commands: in every workflow that
   calls the gate each job is a sink in `plan.json` `sinks` (it must need the gate, and the join where the caller joins, and carry
   exactly the one reviewed `if`, or none) or a reviewed non-sink in `nonSinks` with a reason, and a job in neither is an error.
@@ -514,14 +541,26 @@ What each part of `release-gate.yml` runs, and when, and which run proves what:
 | Run                                                                                                                                                      | Rust core                                                           | Other lanes     | Reconciliation |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | --------------- | -------------- |
 | Pull request                                                                                                                                             | the crates the change can affect, built, linted and tested on Linux | by changed path | no             |
-| Full gate: a push to main, every `workflow_call` (the release unless its base is proved, the mirror, the runtime refresh), a manual run with `full_gate` | every crate on Linux, macOS and Windows                             | every lane      | yes            |
+| Push to main                                                                                                                                             | as a pull request, and on macOS and Windows the crates whose system-specific code changed | by changed path | no             |
+| Full gate: a push that changed a shared input, every `workflow_call` (the release unless its base is proved, the mirror, the runtime refresh), a manual run with `full_gate` | every crate on Linux, macOS and Windows                             | every lane      | yes            |
 
-A pull request proves that the crates the change can affect build and their tests pass on Linux. Only the full gate
-compiles the macOS and Windows code and proves the core's tests there, and only the full gate is a release: a push and a call
-are full runs whatever the selection says (`changes.outputs.full`, pinned by `wiring.mjs`), a full run requires every job of the
+A push selects by everything that changed since the last commit of `main` proven green, not since the push before it
+(`scripts/ci/last-green.mjs`): what was red, skipped behind a failure or cancelled since then runs again, so a green push means
+that nothing on `main` is known broken or unchecked but for what the full gate alone runs. A commit is proven by a green push that
+itself selected this way, by a passed full gate, or by being the latest release's, and the push must descend from it: after a
+force push that took it off `main` the push is the full gate. Without such a commit, or without an answer
+from GitHub, the push is the full gate; so is every push after a red full gate, until one is green.
+
+Code that differs by system is a file named for one (`macos.rs`, `sys_windows.rs`), one of the process, terminal, path and
+installer sources, or a source or manifest whose `cfg` asks for the system (`core-select.mjs` `systemCrates`). A push tests the
+crate that owns it, without its dependents, on the systems the code is for: `core-tests-macos` and `core-tests-windows`, without
+the listings, the PostgreSQL profiles and the hand-off.
+
+Only the full gate proves every crate's tests on macOS and Windows, and only the full gate is a release: a call
+is a full run whatever the selection says (`changes.outputs.full`, pinned by `wiring.mjs`), a full run requires every job of the
 graph to have succeeded, and the reconciliation then requires the evidence of every leg of `plan.json` on its system, so a gate
 that did not run the three systems cannot pass a release. A newer push cancels an older one's run: the older commit has no
-verdict of its own, and the newer run tests the whole tree.
+verdict of its own, and the newer run selects what it left unchecked.
 
 A deploy does not run the full gate twice. Its release commit is the pushed commit with the release stamp on it: the version
 lines and the dated changelog headings. The release's call of the gate passes that pushed commit as `base`, and `changes`
@@ -533,9 +572,11 @@ gate: a resumed deploy, a base whose run a newer push cancelled, a deploy that p
 source the core compiles in), and a release commit carrying anything else but the stamp are all tested in full.
 
 Two things start a manual full gate by themselves. `daily-gate.yml` does once a day when the newest commit of `main` has not passed
-one: it starts nothing while a Deploy, a push's or a manual gate or another publishing workflow runs, cancels its gate when one
-starts, and its own run fails when the gate fails. `npm run release:patch` (`scripts/release-dispatch.mjs`) does when the push's
-run of the commit is partial, and cancels that run, whose lanes the full gate runs too.
+one (a release's commit has, in its own call): it waits while a Deploy, a push's or a manual gate or another publishing workflow
+runs, and cancels its gate when one of them but a push's starts. When the gate fails, or a day has no room for it, its own run fails
+and the issue "The daily full gate of main fails" opens, with the failed jobs; the next passed one closes it. `npm run
+release:patch` (`scripts/release-dispatch.mjs`) does when the push's run of the commit is partial: it cancels that run, whose lanes
+the full gate runs too, waits, and deploys on a pass alone; any other end is one line and no release.
 
 A manual run with `full_gate` of a commit that already passed the full gate adds no check: `changes` finds that run with the same
 script, names it in the summary and selects nothing. Beside a push that changed no shared input it is not a repeat: that push
@@ -550,13 +591,13 @@ benchmark fixtures and the relay pages). They were found by a scan of the core's
 `release-gate-wiring.slow.test.mjs` runs the scan: a core source that reads a path outside the set fails it, and a reach to the
 repository root it cannot resolve fails it until `REVIEWED` says what that code reads. An input `INPUT_READERS` names selects the
 crates listed for it instead of every crate (with their dependents where a build reads it); `input-readers.mjs` fails the same
-test and the `changes` job when a crate reads such an input, directly or through a module's imports, and is not listed. A test
+test and the `checks` job when a crate reads such an input, directly or through a module's imports, and is not listed. A test
 that starts a program of another package (`mixdogd` beside the test) is in `TEST_PROGRAMS` with that package, which every
 selection of the test's crate then builds; the same script fails on such a test that is not listed.
 
 A push that changes only `native/core` runs the desktop and root lanes only when it touches a core path they read:
 `DESKTOP_CORE` and `RUNTIME_CORE` in the `changes` job of `release-gate.yml` list them, and the full gate runs every lane anyway.
-`scripts/ci/lane-core-reads.mjs`, a step of `changes`, follows the imports of every desktop and root lane test, the desktop
+`scripts/ci/lane-core-reads.mjs`, a step of `checks`, follows the imports of every desktop and root lane test, the desktop
 sources and the build and test scripts the lanes run, and fails when one of them reads a `native/core` path neither list matches.
 A test that starts reading a new core path adds that path to the list of its lane.
 
@@ -607,8 +648,8 @@ consumes it (the test runs the selection over a table of paths).
   the job summary. Nothing a release ships, nor the mixdogd `core-real` or the dev daemon jobs build, goes through it, and
   `core-lint` compiles the archive's selection, every target, on plain stable on each system the archive is built for
   (`release-gate-wiring.slow.test.mjs` pins both). `core-lint` runs on Linux for a pull request and on the three systems in
-  the full gate; the format check (`rustfmt`) runs inside `changes` before downstream jobs fan out (selected by the files it
-  formats on a pull request and run in every full run, stopping the gate early on a format failure). The source inventory runs on
+  the full gate; the format check (`rustfmt`) runs in `checks`, with the guards of the checkout, beside the lanes (selected by the
+  files it formats and run in every full run), so its failure fails the run and hides no lane. The source inventory runs on
   every run; the reconciliation against it only in the full gate. A pull request selects against its base, both sides of a
   rename. Core-real builds the shipping profile in every full run.
   The legs of `core-tests-linux` and `core-tests-macos` each need their own system's archive alone: they
@@ -650,9 +691,9 @@ consumes it (the test runs the selection over a table of paths).
   checks the archive's selection once on plain stable: when the selection holds the daemon (`core_daemon`; every full run),
   `scripts/ci/clippy-dispatch.rs` (with `scripts/ci/clippy-graph.mjs`) dispatches the daemon (all targets) and its workspace
   dependency libraries/build scripts to plain-stable `clippy-driver` and every other target to plain `rustc`, without
-  `RUSTC_BOOTSTRAP` or `-Z` flags, failing after the pass if any `clippy-driver` unit emitted a warning. The `rustfmt` step in `changes` checks the whole workspace (`cargo fmt --all -- --check` for `native/core` and for each
+  `RUSTC_BOOTSTRAP` or `-Z` flags, failing after the pass if any `clippy-driver` unit emitted a warning. The `rustfmt` step in `checks` checks the whole workspace (`cargo fmt --all -- --check` for `native/core` and for each
   standalone tool under `native/` that has a `Cargo.lock`, configured by `native/rustfmt.toml`; `native/core/vendor` and the
-  generated tables marked `#[rustfmt::skip]` are left alone) before downstream jobs start. `core-real` starts directly from `changes` (never waiting on `mixdogd-linux`), builds the process-tree helper and
+  generated tables marked `#[rustfmt::skip]` are left alone). `core-real` starts directly from `changes` (never waiting on `mixdogd-linux`), builds the process-tree helper and
   runs its suites and the harness suites, and on Linux and macOS in a full gate (manual `full_gate` or a gate call)
   also builds (or on a `release` call downloads from `release.yml` `mixdogd`) and boots the shipping `mixdogd` — the same binary
   the npm packages ship. Separately, `core-real-dev` waits only for `changes` and `mixdogd-linux`, builds the small
@@ -701,7 +742,7 @@ third only points.
      all (the prepared-Windows-runtime step of `desktop-package.yml`: the suite skips without a runtime, which is the failure).
 
    A skipped or todo Node test, an ignored Rust test and a skipped Python test fails the job unless an exact tuple in
-   `scripts/ci/coverage/exceptions.json` names it (see "Release coverage" above).
+   `scripts/ci/coverage/exceptions.json` names it, or it is a Windows-only case skipped elsewhere (see "Release coverage" above).
 
    What this does not see: a test that **returns early without reporting a skip** (`if (!existsSync(p)) return;`) counts as a
    pass and no layer here can see it; the advisory scan `scripts/ci/scan-silent-returns.mjs` points at those shapes. Lanes the gate

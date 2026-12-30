@@ -66,7 +66,7 @@
     "lint": "biome lint",
     "lint:changed": "node scripts/lint-changed.mjs",
     "test:bench-tools": "node scripts/test-direct.mjs --test-force-exit benchmarks/terminal-bench-2.1/harness/anthropic_oauth_preflight_rust.test.mjs benchmarks/terminal-bench-2.1/harness/prebake-rust.test.mjs",
-    "gate:local": "node scripts/gate-local.mjs",
+    "gate:local": "node scripts/gate-push.mjs",
     "gate:local:clean": "node scripts/gate-local-clean.mjs",
     "check:rust-crates-notice": "node scripts/rust-crates-notice.mjs --check",
     "test:release-assets": "node scripts/test-direct.mjs scripts/check-release-version.test.mjs scripts/generate-voice-runtime-manifest.test.mjs",
