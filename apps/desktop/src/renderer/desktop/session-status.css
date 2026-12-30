@@ -107,8 +107,7 @@
   border: 0;
 }
 .quiet-cue-stop:hover {
-  background: var(--mx-danger-bg);
-  color: var(--mx-danger);
+  background: var(--mx-pressed);
 }
 .quiet-cue-stop:focus-visible {
   outline: 1px solid var(--mx-focus);

@@ -33,29 +33,9 @@
   font-size: var(--mx-font-ui);
 }
 
-.remote-web-page-way {
-  position: relative;
-  height: 36px;
-  margin-top: 2px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-action-bg);
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
+/* The cover lets every touch through but the one on its button. */
+.remote-web-page-loading > button {
   pointer-events: auto;
-  cursor: pointer;
-}
-
-/* The touch target of the phone's rows, around the button's own height. */
-.remote-web-page-way::after {
-  content: "";
-  position: absolute;
-  inset: -4px 0;
-}
-
-.remote-web-page-way:hover {
-  background: var(--mx-pressed);
 }
 
 .browser-remote-status.remote-web-page-line {

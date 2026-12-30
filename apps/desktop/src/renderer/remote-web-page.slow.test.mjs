@@ -184,10 +184,10 @@ test('a start that takes long says so and has a way out; past its limit it ends 
   });
   await phone.go(`${ADDRESS}/a`);
   await phone.shows('starting');
-  await phone.page.waitForSelector('.remote-web-page-way');
+  await phone.page.waitForSelector('.remote-web-page-loading button');
   assert.match(await phone.text('.remote-web-page-loading'), /localhost:5173.*Loading is taking longer than usual/);
   const asked = await phone.pictures();
-  await phone.run(() => document.querySelector('.remote-web-page-way').click());
+  await phone.run(() => document.querySelector('.remote-web-page-loading button').click());
   await assertPicture(phone, { address: `${ADDRESS}/a`, asked });
 
   await phone.menu();
@@ -204,7 +204,7 @@ test('a slow server is no failed start: the page host is ready, the page comes w
     window.hurry = { 10000: 1500, 5000: 1600 };
   });
   await phone.go(`${ADDRESS}/quiet`);
-  await phone.page.waitForSelector('.remote-web-page-way');
+  await phone.page.waitForSelector('.remote-web-page-loading button');
   assert.equal(await phone.view(), 'starting');
   await phone.pageFrame().evaluate(() => say('painted'));
   await phone.shows('shown');

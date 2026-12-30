@@ -350,7 +350,7 @@ test('the Gmail detail lists both accounts by address; 연결 해제 on one remo
   const dialog = document.body.querySelector('[data-extension-dialog="connector"]');
   assert.match(dialog.textContent, /work@example\.com/);
   assert.match(dialog.textContent, /me@gmail\.com/);
-  assert.ok(button(dialog, '+ Add account'));
+  assert.ok(dialog.querySelector('[aria-label="Add account"]'));
   assert.equal(button(dialog, 'Add another account'), undefined, 'Gmail adds by app password only');
   assert.equal(button(dialog, 'Disconnect'), undefined, 'Disconnect lives in each row ⋯ menu');
   const menus = dialog.querySelectorAll('.extensions-item .row-overflow-trigger');
@@ -475,7 +475,7 @@ test('without the built-in Google client a second account asks for a key first a
   await click(rowOf(pane.host, 'google-calendar').querySelector('.extensions-row-open'));
   const detail = document.body.querySelector('[data-extension-dialog="connector"]');
   assert.doesNotMatch(detail.textContent, /no built-in Google sign-in/, 'the connected account needs no note');
-  await click(button(detail, '+ Add account'));
+  await click(detail.querySelector('[aria-label="Add account"]'));
   await settle();
   const keyDialog = document.body.querySelector('[data-extension-dialog="connector-key"]');
   assert.ok(keyDialog, 'the own-key dialog opens instead of a doomed sign-in');
@@ -549,7 +549,7 @@ test('an API-key or connection-string connector adds an account through its cred
   ]) {
     calls.length = 0;
     await click(rowOf(pane.host, id).querySelector('.extensions-row-open'));
-    await click(button(document.body.querySelector('[data-extension-dialog="connector"]'), '+ Add account'));
+    await click(document.body.querySelector('[data-extension-dialog="connector"] [aria-label="Add account"]'));
     await settle();
     assert.ok(!calls.some(([capability]) => capability === 'addConnectorAccount'), 'nothing is sent before the key');
     const sheet = document.body.querySelector('[data-extension-dialog="connector-key"]');

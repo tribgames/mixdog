@@ -122,7 +122,7 @@ test('a program keeps the question before it runs, and code and scripts stay in 
     await f.press();
     const dialog = f.doc.querySelector('.file-launch-dialog');
     assert.equal(dialog.querySelector('h3').textContent, 'Run this file?');
-    await act(async () => dialog.querySelector('button.secondary').click());
+    await act(async () => dialog.querySelector('footer .is-quiet').click());
     assert.deepEqual(asked, [[PROJECT, 'dist/setup.exe']]);
     assert.deepEqual(f.calls, []);
   });

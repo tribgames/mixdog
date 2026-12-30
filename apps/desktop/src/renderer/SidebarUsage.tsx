@@ -44,6 +44,7 @@ import { orderedSubscriptions, SUBSCRIPTIONS, type Subscription } from './subscr
 import { useBotOrder } from './bot-order-store';
 import { useProviderReorder } from './provider-reorder';
 import { SideViewHeader, SideViewTitle } from './side-view-title';
+import { Button } from './ui/primitives';
 import {
   quotaWindows,
   subscriptionRow,
@@ -211,12 +212,12 @@ function ResetCreditPanel({
         <div className="sidebar-usage-reset-confirmation">
           <p>{t('This uses one available reset credit and immediately resets eligible Codex rate-limit windows.')}</p>
           <div className="sidebar-usage-reset-actions">
-            <button type="button" disabled={resetting} onClick={onCancel}>
+            <Button variant="quiet" size="sm" disabled={resetting} onClick={onCancel}>
               {t('Cancel')}
-            </button>
-            <button type="button" disabled={resetting} onClick={onConfirm}>
+            </Button>
+            <Button variant="primary" size="sm" disabled={resetting} onClick={onConfirm}>
               {resetting ? t('Using…') : t('Confirm')}
-            </button>
+            </Button>
           </div>
         </div>
       )}

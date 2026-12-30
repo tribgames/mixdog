@@ -10,7 +10,8 @@ const SYNTAX = ['comment', 'keyword', 'control', 'string', 'number', 'type', 'fu
 type SyntaxInk = `syntax-${(typeof SYNTAX)[number]}`;
 
 /** The inks the guard fits: the theme's ink roles, and inks no theme sets but whose surfaces it repaints
-    (Persistent's mark, a recognised skill mention, the Ultrafast speed word, the code card's syntax hues). */
+    (Persistent's mark, a recognised skill mention, the Ultrafast speed word, the words of a button that starts a
+    delete, the code card's syntax hues). */
 export type Ink =
   | Extract<
       ThemeRole,
@@ -29,6 +30,7 @@ export type Ink =
   | 'persistent'
   | 'skill-mention'
   | 'route-ultra'
+  | 'quiet-danger'
   | SyntaxInk;
 
 /** How each ink is painted (as its readers declare `color`), and what the guard writes when it fits it: the theme
@@ -52,6 +54,8 @@ export const INKS: Readonly<Record<Ink, { paint: string; role?: ThemeRole; token
     paint: 'var(--mx-route-ultra-ink, color-mix(in srgb, var(--mx-danger) 50%, var(--mx-warning)))',
     token: '--mx-route-ultra-ink',
   },
+  // The danger ink on a button's plate (ui/tokens.css): fitted as its own token so notices and menus keep the theme's.
+  'quiet-danger': { paint: 'var(--mx-quiet-danger-ink)', token: '--mx-quiet-danger-ink' },
   ...(Object.fromEntries(
     SYNTAX.map((name) => [`syntax-${name}`, { paint: `var(--mx-syntax-${name})`, token: `--mx-syntax-${name}` }])
   ) as Record<SyntaxInk, { paint: string; token: string }>),
@@ -143,7 +147,6 @@ export const STYLESHEET_TOKENS: ReadonlyArray<{
       '--mx-persistent': 'var(--mx-tone-dark-persistent)',
       '--mx-popup-bg': 'var(--mx-bg-base)',
       '--mx-card-header-surface': 'var(--mx-surface-plate)',
-      '--mx-flat-press-danger': 'linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-danger-bg)',
     },
   },
   {
@@ -201,6 +204,12 @@ export const STYLESHEET_TOKENS: ReadonlyArray<{
     selector: ':root[data-mixdog-theme="light"]',
     modes: ['light'],
     tokens: Object.fromEntries(SYNTAX.map((name) => [`--mx-syntax-${name}`, `var(--mx-tone-light-syntax-${name})`])),
+  },
+  {
+    file: 'ui/tokens.css',
+    selector: ':root',
+    modes: ['dark', 'light'],
+    tokens: { '--mx-quiet-danger-ink': 'var(--mx-danger)' },
   },
 ];
 
@@ -281,24 +290,15 @@ const TOOL_ROW_HEADER = rule(
   'background',
   'var(--mx-card-header-surface)'
 );
-const DANGER_BUTTON = rule(
+/** The plate of Cancel and of a button that starts a delete. */
+const QUIET_BUTTON = rule('ui/tokens.css', '.mx-button:is(.is-quiet, .is-quiet-danger)', '--b-fill', 'var(--mx-hover)');
+const QUIET_BUTTON_PRESSED = rule(
   'ui/tokens.css',
-  ':where(.mx-button, footer button)',
-  '--mx-btn-danger-bg',
-  'var(--mx-danger-bg)'
+  '.mx-button:is(.is-quiet, .is-quiet-danger):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled)',
+  '--b-fill',
+  'var(--mx-pressed)'
 );
-const DANGER_BUTTON_HOVER = rule(
-  'ui/tokens.css',
-  ':where(.mx-button, footer button)',
-  '--mx-btn-danger-bg-hover',
-  'linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-danger-bg)'
-);
-const DANGER_BUTTON_PRESSED = rule(
-  'ui/tokens.css',
-  ':where(.mx-button, footer button)',
-  '--mx-btn-danger-bg-press',
-  'var(--mx-flat-press-danger)'
-);
+const KEPT_POPUP = rule('desktop/19-studio.css', '.studio-kept-pop', 'background', 'var(--mx-bg-layer-1)');
 const DROP_LABEL = rule('desktop/19-studio.css', '.studio-drag-say', 'background', 'var(--mx-danger-bg)');
 /** The dragged picture's ghost, label included, is drawn at this opacity over what it passes. */
 const DRAG_GHOST = rule('desktop/19-studio.css', '.studio-drag-ghost', 'opacity', '0.9');
@@ -325,7 +325,7 @@ export const WASHES: ReadonlyArray<{
   { name: 'warning-bg', surfaces: ['notice-warn'], ink: 'warning', weight: 16, under: 'background' },
   {
     name: 'danger-bg',
-    surfaces: ['notice-error', 'danger-button', 'danger-button-hover', 'danger-button-pressed', 'drop-label'],
+    surfaces: ['notice-error', 'drop-label'],
     ink: 'danger',
     weight: 16,
     under: 'background',
@@ -430,22 +430,20 @@ export const READING_SURFACES: readonly Surface[] = [
   { id: 'tool-row', paint: TOOL_ROW_HEADER.value, rule: TOOL_ROW_HEADER, inks: ['text', 'text-muted'] },
   { id: 'diff-added-on-row', paint: DIFF_ADDED.value, rule: DIFF_ADDED, over: 'tool-row', inks: ['success'] },
   { id: 'diff-removed-on-row', paint: DIFF_REMOVED.value, rule: DIFF_REMOVED, over: 'tool-row', inks: ['danger'] },
-  // A destructive confirmation's button at rest, hovered and pressed, in its dialog.
-  { id: 'danger-button', paint: DANGER_BUTTON.value, rule: DANGER_BUTTON, over: 'surface', inks: ['danger'] },
-  {
-    id: 'danger-button-hover',
-    paint: DANGER_BUTTON_HOVER.value,
-    rule: DANGER_BUTTON_HOVER,
-    over: 'surface',
-    inks: ['danger'],
-  },
-  {
-    id: 'danger-button-pressed',
-    paint: DANGER_BUTTON_PRESSED.value,
-    rule: DANGER_BUTTON_PRESSED,
-    over: 'surface',
-    inks: ['danger'],
-  },
+  // A button that starts a delete, at rest and hovered or pressed: on the sheet, in a dialog or popup, in a side panel.
+  ...(['canvas', 'menu', 'sidebar'] as const).flatMap((over): Surface[] => [
+    { id: `quiet-button-on-${over}`, paint: QUIET_BUTTON.value, rule: QUIET_BUTTON, over, inks: ['quiet-danger'] },
+    {
+      id: `quiet-button-pressed-on-${over}`,
+      paint: QUIET_BUTTON_PRESSED.value,
+      rule: QUIET_BUTTON_PRESSED,
+      over,
+      inks: ['quiet-danger'],
+    },
+  ]),
+  // The Studio's "Clear kept" row, bare on its popup and hovered.
+  { id: 'studio-kept', paint: KEPT_POPUP.value, rule: KEPT_POPUP, inks: ['quiet-danger'] },
+  { id: 'studio-kept-hover', paint: 'var(--mx-hover)', over: 'studio-kept', inks: ['quiet-danger'] },
   // The Studio's "Drop to remove" label, in the dragged ghost over the canvas.
   { id: 'drop-label', paint: DROP_LABEL.value, rule: DROP_LABEL, veil: DRAG_GHOST, inks: ['danger'] },
   // Inline code inside a link takes the link's ink on its own wash.

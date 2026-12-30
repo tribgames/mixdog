@@ -28,7 +28,7 @@ import { record } from './record-utils';
 import { bytesFromBase64 } from './remote-file-range';
 import { byteSize } from './text-format';
 import { FieldNote } from './ui/field';
-import { Button } from './ui/primitives';
+import { IconButton } from './ui/primitives';
 
 // Shape and limits mirror the core's bots/attachments.rs (mixdog-services).
 export type AutomationAttachment = {
@@ -244,9 +244,13 @@ export function AutomationAttachButton({
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
-      <Button variant="quiet" icon="plus" disabled={disabled} onClick={() => input.current?.click()}>
-        {t('Attach files')}
-      </Button>
+      <IconButton
+        size="sm"
+        icon="plus"
+        label={t('Attach files')}
+        disabled={disabled}
+        onClick={() => input.current?.click()}
+      />
       <input
         ref={input}
         type="file"

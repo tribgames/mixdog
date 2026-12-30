@@ -349,6 +349,7 @@ function ConnectedDevicesGroup({
                       </Button>
                     )}
                     <Button
+                      variant="quiet-danger"
                       size="sm"
                       disabled={Boolean(revokingClient) || Boolean(client.pendingRemoval)}
                       onClick={() =>
@@ -417,7 +418,12 @@ function SavedHostsGroup({
                   <Button size="sm" disabled={busy} onClick={() => setDialog({ kind: 'rename-host', host })}>
                     {t('Rename')}
                   </Button>
-                  <Button size="sm" disabled={busy} onClick={() => setDialog({ kind: 'forget', host })}>
+                  <Button
+                    variant="quiet-danger"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => setDialog({ kind: 'forget', host })}
+                  >
                     {t('Forget')}
                   </Button>
                 </>
@@ -486,7 +492,12 @@ function SshHostsGroup({
                 <Button size="sm" disabled={busy} onClick={() => setDialog({ kind: 'cleanup-ssh', host })}>
                   {t('Clean up the server…')}
                 </Button>
-                <Button size="sm" disabled={busy} onClick={() => setDialog({ kind: 'forget-ssh', host })}>
+                <Button
+                  variant="quiet-danger"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => setDialog({ kind: 'forget-ssh', host })}
+                >
                   {t('Forget')}
                 </Button>
               </>

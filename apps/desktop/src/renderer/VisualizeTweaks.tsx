@@ -12,6 +12,7 @@ import {
   visualizeTweakValues,
   visualizeTweakVersion,
 } from './visualize-tweaks-store';
+import { Button } from './ui/primitives';
 import './visualize-tweaks.css';
 
 function TweakControl({
@@ -149,18 +150,18 @@ export function VisualizeTweaksDrawer({
         </div>
       ))}
       <div className="visualize-tweaks-actions">
-        <button
-          type="button"
+        <Button
+          size="sm"
           disabled={!moved}
           onClick={() => {
             for (const section of sections) resetVisualizeTweaks(sessionId, tab.id, section.index, section.version);
           }}
         >
           {t('Reset all')}
-        </button>
-        <button type="button" className="is-primary" disabled={!moved} onClick={use}>
+        </Button>
+        <Button variant="primary" size="sm" disabled={!moved} onClick={use}>
           {t('Use these values')}
-        </button>
+        </Button>
       </div>
     </div>
   );

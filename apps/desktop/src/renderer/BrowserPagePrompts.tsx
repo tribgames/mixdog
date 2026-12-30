@@ -4,6 +4,8 @@ import { BROWSER_PERMISSION_MAX_SITES } from '../shared/browser-permission-polic
 import type { DesktopBrowserPageAction, DesktopBrowserPageFrame } from '../shared/contract';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
+import { DialogFoot } from './ui/dialog';
+import { Button } from './ui/primitives';
 
 function focusOnArrival(node: HTMLElement | null) {
   node?.focus({ preventScroll: true });
@@ -163,23 +165,22 @@ export function BrowserPagePrompts({
             )}
           </div>
           {!waiting && (
-            <footer>
+            <DialogFoot>
               {cancellable && (
-                <button type="button" disabled={busy} onClick={asking && !devices ? deny : dismiss}>
+                <Button variant="quiet" disabled={busy} onClick={asking && !devices ? deny : dismiss}>
                   {asking && !devices ? t('Deny') : t('Cancel')}
-                </button>
+                </Button>
               )}
-              <button
-                type="button"
-                className="primary"
+              <Button
+                variant="primary"
                 disabled={busy || (devices !== undefined && !picked)}
                 onClick={accept}
-                // biome-ignore lint/a11y/noAutofocus: a page dialog must put focus on its default action
+                // A page dialog puts the focus on its default action.
                 autoFocus={dialog.type !== 'prompt' && !asking}
               >
                 {confirmLabel}
-              </button>
-            </footer>
+              </Button>
+            </DialogFoot>
           )}
         </>
       ) : (
@@ -274,21 +275,15 @@ function FileChooserCard({ busy, onCancel, onChoose }: { busy: boolean; onCancel
       <header>
         <h3>{t('Choose files')}</h3>
       </header>
-      <footer>
-        <button type="button" disabled={busy} onClick={onCancel}>
+      <DialogFoot>
+        <Button variant="quiet" disabled={busy} onClick={onCancel}>
           {t('Cancel')}
-        </button>
-        <button
-          type="button"
-          className="primary"
-          disabled={busy}
-          onClick={onChoose}
-          // biome-ignore lint/a11y/noAutofocus: a file-chooser dialog must put focus on its default action
-          autoFocus
-        >
+        </Button>
+        {/* A file-chooser dialog puts the focus on its default action. */}
+        <Button variant="primary" disabled={busy} onClick={onChoose} autoFocus>
           {t('Choose files')}
-        </button>
-      </footer>
+        </Button>
+      </DialogFoot>
     </>
   );
 }

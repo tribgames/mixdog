@@ -15,6 +15,8 @@ import { emptyStateHost } from './empty-state-host';
 import { t } from './i18n';
 import type { UndoFailure } from './message-undo';
 import { containDialogTab, PaneDialogLayer } from './sidebar-dialog';
+import { DialogFoot } from './ui/dialog';
+import { Button } from './ui/primitives';
 import './desktop/message-undo.css';
 
 const FILE_REASON: Record<DesktopUndoFileReason, string> = {
@@ -358,23 +360,18 @@ export function MessageUndoDialog({
             </>
           )}
         </div>
-        <footer>
-          {/* biome-ignore lint/a11y/noAutofocus: a destructive confirmation opens on its safe choice */}
-          <button type="button" className="secondary" autoFocus onClick={onCancel}>
+        <DialogFoot>
+          {/* A destructive confirmation opens on its safe choice. */}
+          <Button variant="quiet" autoFocus onClick={onCancel}>
             {t('Cancel')}
-          </button>
-          <button type="button" disabled={!conversationChoice?.available} onClick={() => onConfirm('conversationOnly')}>
+          </Button>
+          <Button disabled={!conversationChoice?.available} onClick={() => onConfirm('conversationOnly')}>
             {t('Conversation only')}
-          </button>
-          <button
-            type="button"
-            className="danger"
-            disabled={!filesGo}
-            onClick={() => onConfirm('conversationAndFiles', force)}
-          >
+          </Button>
+          <Button variant="danger" disabled={!filesGo} onClick={() => onConfirm('conversationAndFiles', force)}>
             {t('Conversation + files')}
-          </button>
-        </footer>
+          </Button>
+        </DialogFoot>
       </section>
     </PaneDialogLayer>
   );

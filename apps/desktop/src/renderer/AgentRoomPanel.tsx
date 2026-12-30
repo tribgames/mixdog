@@ -16,7 +16,7 @@ import { showLocalizedErrorToast } from './desktop-toasts';
 import { t } from './i18n';
 import { InitialSurface } from './InitialSurface';
 import { Group, Row } from './ui/group';
-import { Button, IconButton } from './ui/primitives';
+import { IconButton } from './ui/primitives';
 import { Switch } from './ui/switch';
 import './routines.css';
 
@@ -168,14 +168,14 @@ function RoomPanelBody({
       <Group
         title={`${t('Members')} ${members.length}`}
         actions={
-          <Button
+          <IconButton
             size="sm"
+            icon="plus"
+            label={t('Invite bots')}
             aria-expanded={adding}
             disabled={busy || members.length >= ROOM_MAX_MEMBERS || invitable.length === 0}
             onClick={() => setAdding((open) => !open)}
-          >
-            {t('Add')}
-          </Button>
+          />
         }
       >
         {members.map((member) => (

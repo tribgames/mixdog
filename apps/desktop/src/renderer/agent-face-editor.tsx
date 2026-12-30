@@ -206,7 +206,7 @@ function AvatarStateRow({
           </Button>
         )}
         {own && (
-          <Button size="sm" disabled={disabled} onClick={onRemove}>
+          <Button variant="quiet-danger" size="sm" disabled={disabled} onClick={onRemove}>
             {t('Remove')}
           </Button>
         )}

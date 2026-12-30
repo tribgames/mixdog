@@ -12,6 +12,7 @@ import { useMobileBack } from './mobile-back';
 import { closeRemoteScreen, useRemoteScreenOpen } from './remote-screen-request';
 import { chooseScreenEntry, readScreenDisplays } from './remote-screen-state';
 import { remoteWebrtcHost } from './remote-webrtc-bridge';
+import { Button } from './ui/primitives';
 
 const RemoteScreenPane = lazy(() => import('./RemoteScreenPane'));
 
@@ -82,9 +83,9 @@ function MonitorSheet({
           ))}
         </div>
         <div className="remote-screen-cancel">
-          <button type="button" onClick={onCancel}>
+          <Button variant="quiet" onClick={onCancel}>
             {t('Cancel')}
-          </button>
+          </Button>
         </div>
       </div>
     </>
@@ -142,12 +143,12 @@ function RemoteScreenOverlay() {
           role="status"
         />
         <div className="remote-screen-actions">
-          <button type="button" className="remote-screen-primary" onClick={pickAgain}>
+          <Button variant="primary" size="sm" onClick={pickAgain}>
             {t('Try again')}
-          </button>
-          <button type="button" onClick={closeRemoteScreen}>
+          </Button>
+          <Button size="sm" onClick={closeRemoteScreen}>
             {t('Close')}
-          </button>
+          </Button>
         </div>
       </ScreenStateCard>
     );
@@ -156,9 +157,9 @@ function RemoteScreenOverlay() {
       <ScreenStateCard>
         <span>{t('No display is available to view.')}</span>
         <div className="remote-screen-actions">
-          <button type="button" onClick={closeRemoteScreen}>
+          <Button size="sm" onClick={closeRemoteScreen}>
             {t('Close')}
-          </button>
+          </Button>
         </div>
       </ScreenStateCard>
     );

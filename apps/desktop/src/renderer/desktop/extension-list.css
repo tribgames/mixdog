@@ -62,6 +62,9 @@
   background: transparent;
   box-shadow: none;
 }
+.extensions-pane .settings-group-body > .mx-button {
+  justify-self: start;
+}
 .extensions-pane .settings-empty:not(.settings-empty-list) {
   width: 100%;
   margin: 0;

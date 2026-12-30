@@ -150,10 +150,14 @@ export function ThemeFilesGroup() {
         }}
       />
       <Row title={t('Theme files')} layout="auto">
-        <Button onClick={() => fileInput.current?.click()}>{t('Import theme file')}</Button>
-        <Button onClick={exportFile}>{t('Export theme file')}</Button>
+        <Button size="sm" onClick={() => fileInput.current?.click()}>
+          {t('Import theme file')}
+        </Button>
+        <Button size="sm" onClick={exportFile}>
+          {t('Export theme file')}
+        </Button>
         {active && !isPresetThemeId(active) && (
-          <Button variant="quiet-danger" onClick={() => removeUserTheme(active)}>
+          <Button variant="quiet-danger" size="sm" onClick={() => removeUserTheme(active)}>
             {t('Remove theme')}
           </Button>
         )}

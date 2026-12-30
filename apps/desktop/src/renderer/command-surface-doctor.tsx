@@ -4,6 +4,8 @@ import { record } from './record-utils';
 import { resolveDesktopSlashCommand, type SettingsSection } from './slash-commands';
 import { emptyStateHost } from './empty-state-host';
 import { requestBuiltInFeature } from './settings/built-in-feature-request';
+import { DialogFoot } from './ui/dialog';
+import { Button } from './ui/primitives';
 
 /** The core's verdicts: `absent` is a part the subsystem needs that is missing, `notApplicable` a subsystem that is not set
  * up, `notChecked` a check that did not look. */
@@ -283,11 +285,11 @@ export function DoctorBody({
           </ul>
         </>
       )}
-      <footer className="doctor-surface-actions">
-        <button type="button" disabled={running} onClick={onRerun}>
+      <DialogFoot>
+        <Button variant="primary" disabled={running} onClick={onRerun}>
           {running ? t('Checking…') : t('Run diagnostics again')}
-        </button>
-      </footer>
+        </Button>
+      </DialogFoot>
     </div>
   );
 }

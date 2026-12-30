@@ -118,7 +118,13 @@ export function BrowserPermissionsGroup({ api, active }: { api: PermissionsApi; 
                     if (next) save(next);
                   }}
                 />
-                <Button onClick={() => save(withoutBrowserPermissionSite(policy, rule))}>{t('Remove')}</Button>
+                <Button
+                  variant="quiet-danger"
+                  size="sm"
+                  onClick={() => save(withoutBrowserPermissionSite(policy, rule))}
+                >
+                  {t('Remove')}
+                </Button>
               </div>
             </li>
           ))}

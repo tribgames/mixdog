@@ -20,7 +20,7 @@ import { t } from '../i18n';
 import { record } from '../record-utils';
 import { Chip } from '../ui/chip';
 import { Dialog } from '../ui/dialog';
-import { Button } from '../ui/primitives';
+import { Button, IconButton } from '../ui/primitives';
 import {
   ExtensionBody,
   ExtensionItemList,
@@ -328,9 +328,13 @@ export function ConnectorDetail({
             title={t('Account')}
             action={
               addAccount ? (
-                <Button disabled={busy || locked || pending} onClick={addAccount}>
-                  + {t('Add account')}
-                </Button>
+                <IconButton
+                  size="sm"
+                  icon="plus"
+                  label={t('Add account')}
+                  disabled={busy || locked || pending}
+                  onClick={addAccount}
+                />
               ) : undefined
             }
           >

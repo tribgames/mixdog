@@ -93,7 +93,7 @@ function LoginRow({
     actions = null;
   } else if (provider.keyless) {
     actions = provider.custom ? (
-      <Button size="sm" disabled={disabled} onClick={onLogOut}>
+      <Button variant="quiet-danger" size="sm" disabled={disabled} onClick={onLogOut}>
         {t('Delete')}
       </Button>
     ) : null;
@@ -111,7 +111,12 @@ function LoginRow({
             {t('Change')}
           </Button>
         )}
-        <Button size="sm" disabled={disabled} onClick={onLogOut}>
+        <Button
+          variant={provider.custom ? 'quiet-danger' : 'secondary'}
+          size="sm"
+          disabled={disabled}
+          onClick={onLogOut}
+        >
           {provider.custom ? t('Delete') : t('Log out')}
         </Button>
       </>

@@ -1359,6 +1359,14 @@ html:not([data-mixdog-mobile-tabs])
   gap: 6px;
   padding-top: 2px;
 }
+/* As on a dialog's foot (ui/dialog.css). */
+html[data-mixdog-mobile-tabs] .dock-pr-create > footer {
+  flex-wrap: wrap;
+}
+html[data-mixdog-mobile-tabs] .dock-pr-create > footer > .mx-button:not(#_) {
+  flex: 1 1 0;
+  min-width: fit-content;
+}
 .dock-pr-results {
   min-width: 0;
   display: grid;

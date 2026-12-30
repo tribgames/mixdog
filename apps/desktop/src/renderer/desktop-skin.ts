@@ -272,6 +272,7 @@ const SKIN_PROPS = [
   '--mx-skin-chrome-muted',
   '--mx-skin-danger',
   '--mx-skin-danger-bg',
+  '--mx-skin-quiet-danger',
 ];
 
 function customMeta(): CustomMeta | null {
@@ -349,15 +350,17 @@ export function skinVars(id: SkinId, settings: SkinSettings, theme: SkinTheme): 
   // as the skin paints it: bare, and under the skin's hover and press fills.
   const tone = image && settings.plate !== 'tint' ? settings.plate : theme;
   const dangerBg = stylesheetColor('--mx-danger-bg', tone);
-  const filled = (amount: number) => blend(palette.chromeInk, dangerBg, Math.round(amount * 1000) / 1000);
-  const danger = fitInk(
-    stylesheetColor('--mx-danger', tone),
-    [dangerBg, filled(palette.marks.fill), filled(palette.marks.fillStrong)],
-    GUARD_CONTRAST
-  );
+  const filled = (paper: string) =>
+    [palette.marks.fill, palette.marks.fillStrong].map((amount) =>
+      blend(palette.chromeInk, paper, Math.round(amount * 1000) / 1000)
+    );
+  const fitDanger = (backdrops: string[]) => fitInk(stylesheetColor('--mx-danger', tone), backdrops, GUARD_CONTRAST);
+  const danger = fitDanger([dangerBg, ...filled(dangerBg)]);
   return {
     '--mx-skin-danger': danger,
     '--mx-skin-danger-bg': dangerBg,
+    // The words of a button that starts a delete, at rest and pressed on the skin's opaque paper (33-skin.css).
+    '--mx-skin-quiet-danger': fitDanger(filled(palette.tint)),
     '--mx-skin-image': image ? `url("${image}")` : 'none',
     '--mx-skin-pos': colors.focal,
     '--mx-skin-accent': palette.accent,

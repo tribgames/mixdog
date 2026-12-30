@@ -1,4 +1,4 @@
-import { Plus, RefreshCw } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { type AcpAgentGroup, type AcpAgentStatus, acpAgentGroups, acpAgentsOf } from '../acp-agent-status';
@@ -278,7 +278,7 @@ function AgentAccountCard({
         source={accounts}
         renderActions={() =>
           agent.canSignOut && (
-            <Button variant="quiet-danger" disabled={disabled} onClick={onDisconnect}>
+            <Button variant="quiet-danger" size="sm" disabled={disabled} onClick={onDisconnect}>
               {t('Disconnect')}
             </Button>
           )
@@ -286,7 +286,8 @@ function AgentAccountCard({
         headerAction={
           agent.canSignIn && (
             <IconButton
-              icon={<Plus size={16} aria-hidden="true" />}
+              size="sm"
+              icon="plus"
               disabled={disabled}
               // The agent keeps one account: its own sign-in, run again, puts another in this one's place.
               label={t('Sign in with another account')}
@@ -510,7 +511,7 @@ function AcpAgentRow({
     }
     if (rowSigningIn || running(shown) || shown.state === 'unsupported') return null;
     const leaveAction = shown.canSignOut ? (
-      <Button disabled={blocked} onClick={leave}>
+      <Button variant="quiet-danger" size="sm" disabled={blocked} onClick={leave}>
         {t('Disconnect')}
       </Button>
     ) : null;
@@ -519,34 +520,34 @@ function AcpAgentRow({
     let primary: ReactNode;
     if (shown.canInstall && shown.state === 'notInstalled') {
       primary = (
-        <Button disabled={blocked} aria-label={t('Install {{name}}', own)} onClick={onInstall}>
+        <Button size="sm" disabled={blocked} aria-label={t('Install {{name}}', own)} onClick={onInstall}>
           {shown.lastError?.action === 'install' ? t('Retry') : t('Install')}
         </Button>
       );
     } else if (shown.canInstall && (shown.state === 'versionTooOld' || shown.state === 'versionUnknown')) {
       primary = (
-        <Button disabled={blocked} aria-label={t('Update {{name}}', own)} onClick={onInstall}>
+        <Button size="sm" disabled={blocked} aria-label={t('Update {{name}}', own)} onClick={onInstall}>
           {shown.lastError?.action === 'update' ? t('Retry') : t('Update')}
         </Button>
       );
     } else if (shown.canSignIn && shown.state === 'signedOut') {
       primary = (
-        <Button disabled={blocked} aria-label={t('Connect {{name}}', own)} onClick={connect}>
+        <Button size="sm" disabled={blocked} aria-label={t('Connect {{name}}', own)} onClick={connect}>
           {stepFault ? t('Retry') : t('Connect')}
         </Button>
       );
     } else {
       // A row with no action of its own goes on by the core looking again, as its words say; a failed check is retried so.
       primary = (
-        <Button disabled={checkBlocked} onClick={onCheckAgain}>
+        <Button size="sm" disabled={checkBlocked} onClick={onCheckAgain}>
           {shown.state === 'failed' ? t('Retry') : t('Check again')}
         </Button>
       );
     }
     return leaveAction ? (
       <>
-        {leaveAction}
         {primary}
+        {leaveAction}
       </>
     ) : (
       primary

@@ -102,6 +102,7 @@ export function ProviderAccountsList({
             )}
             {!listOnly && pool && pool.accounts.length > 0 && (
               <IconButton
+                size="sm"
                 icon={<RefreshCw size={16} aria-hidden="true" />}
                 label={t('Refresh usage')}
                 disabled={refreshing}
@@ -266,6 +267,7 @@ export function ProviderAccountsList({
                     <div className="settings-resource-actions">
                       {selectable && (
                         <Button
+                          size="sm"
                           data-account-use=""
                           disabled={pending}
                           onClick={() => void change({ selectedId: account.id })}

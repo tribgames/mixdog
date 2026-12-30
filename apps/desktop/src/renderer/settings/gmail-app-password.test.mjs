@@ -155,7 +155,7 @@ test('the app-password dialog verifies on the host, explains a refusal, then con
   assert.match(detail.textContent, /Searches, reads and organizes your mail\./);
   assert.match(detail.textContent, /Sending and Trash ask first\./);
   assert.ok(detail.querySelector('.row-overflow-trigger'), 'the account row has a ⋯ menu');
-  assert.ok(button(detail, '+ Add account'));
+  assert.ok(detail.querySelector('[aria-label="Add account"]'));
   assert.equal(button(detail, 'Change app password'), undefined, 'no stacked link');
   assert.equal(button(detail, 'Disconnect'), undefined, 'no footer disconnect for Gmail');
   assert.equal(button(detail, 'Use my Google key'), undefined);

@@ -1,4 +1,3 @@
-import { Plus } from 'lucide-react';
 import { errorMessage } from './editor-pane-session-errors';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 
@@ -19,7 +18,7 @@ import { Chip } from './ui/chip';
 import { Dialog } from './ui/dialog';
 import { TextField } from './ui/fields';
 import { Group, Row } from './ui/group';
-import { Button } from './ui/primitives';
+import { Button, IconButton } from './ui/primitives';
 import {
   memoryFailedCopy,
   memoryRuntimeState,
@@ -294,7 +293,7 @@ function ProjectUndoSnapshotsSection({
             layout="auto"
           >
             {rowStatus && <Chip tone="warn">{rowStatus}</Chip>}
-            <Button variant="quiet-danger" disabled={!canClear} onClick={() => void handleClear()}>
+            <Button variant="quiet-danger" size="sm" disabled={!canClear} onClick={() => void handleClear()}>
               {phase === 'clearing' ? t('Clearing…') : t('Clear all checkpoints')}
             </Button>
           </Row>
@@ -543,20 +542,18 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
                   >
                     {t('Refresh')}
                   </Button>
-                  <Button
+                  <IconButton
                     size="sm"
-                    icon={<Plus size={14} aria-hidden="true" />}
+                    icon="plus"
+                    label={t('Add memory')}
                     disabled={memoriesLoading || memoryBusy || addingMemory || !memoryScope}
-                    aria-label={t('Add memory')}
                     onClick={() => {
                       setAddingMemory(true);
                       setAddMemoryDraft('');
                       setAddMemoryScope(path ?? '');
                       setConfirmDeleteMemory(null);
                     }}
-                  >
-                    {t('Add')}
-                  </Button>
+                  />
                 </div>
               }
             >

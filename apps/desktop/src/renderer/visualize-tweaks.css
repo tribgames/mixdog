@@ -84,21 +84,3 @@
   gap: 6px;
   padding-top: 4px;
 }
-.visualize-tweaks-actions button {
-  padding: 3px 10px;
-  border: 1px solid var(--mx-border);
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.visualize-tweaks-actions button.is-primary {
-  border-color: transparent;
-  background: var(--mx-accent);
-  color: var(--mx-grey-50);
-}
-.visualize-tweaks-actions button:disabled {
-  opacity: 0.4;
-  cursor: default;
-}

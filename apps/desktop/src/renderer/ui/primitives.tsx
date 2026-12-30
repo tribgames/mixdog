@@ -10,8 +10,9 @@ import type { ControlSize } from './field';
 
 const drawn = (icon: ReactNode, size: number) => (typeof icon === 'string' ? <MxIcon name={icon} size={size} /> : icon);
 
-/** A press that says what it does. One `primary` (or `danger`) to a place; `secondary` for the rest; `quiet` beside
- *  them (Cancel, Delete with `quiet-danger`); `plain`, without a plate, at the end of a title's line in a side panel. */
+/** A press that says what it does. One `primary` to a place; `secondary` for the rest; `quiet` beside them (Cancel);
+ *  `plain`, without a plate, at the end of a title's line in a side panel. A press that starts a delete, removal or
+ *  disconnection is `quiet-danger`; the one that answers the question before it is `danger`. */
 export function Button({
   variant = 'secondary',
   size = 'md',

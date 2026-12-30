@@ -47,12 +47,12 @@
   --mx-icon-2xl: 24px;
 }
 
-/* THE text-button spec, shared by the dialog footers (30-dialogs.css) and
-   the shared Button (.mx-button). Declared on the buttons, not :root, so each
-   plate resolves against the button's own scope: a skin preview's accent or
-   the danger guard's ink and plate. Secondary = the settings dropdown
-   trigger's plate; primary = the accent fill. */
-:where(.mx-button, footer button) {
+/* THE text-button spec of the shared Button (.mx-button). Declared on the
+   buttons, not :root, so each plate resolves against the button's own scope:
+   a skin preview's accent. Secondary = the settings dropdown trigger's plate;
+   primary = the accent fill; danger = one red in every theme and skin, whose
+   text holds 4.5:1 at rest, hovered and pressed. */
+:where(.mx-button) {
   --mx-btn-height: var(--mx-control-md);
   --mx-btn-height-compact: var(--mx-control-sm);
   --mx-btn-pad: var(--mx-space-3);
@@ -70,10 +70,10 @@
   --mx-btn-primary-bg-hover: color-mix(in srgb, var(--mx-accent-bg) 86%, white);
   --mx-btn-primary-bg-press: color-mix(in srgb, var(--mx-accent-bg) 86%, black);
   --mx-btn-primary-weight: var(--mx-weight-semibold);
-  --mx-btn-danger-fg: var(--mx-danger);
-  --mx-btn-danger-bg: var(--mx-danger-bg);
-  --mx-btn-danger-bg-hover: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-danger-bg);
-  --mx-btn-danger-bg-press: var(--mx-flat-press-danger);
+  --mx-btn-danger-fg: var(--mx-grey-50);
+  --mx-btn-danger-bg: var(--mx-tone-light-danger);
+  --mx-btn-danger-bg-hover: color-mix(in srgb, var(--mx-btn-danger-bg) 86%, white);
+  --mx-btn-danger-bg-press: color-mix(in srgb, var(--mx-btn-danger-bg) 86%, black);
 }
 /* A variant and a state only set the button's inks; one rule draws them. `is-set` is a button the shared component drew
    without a class of the screen's own: its id (see field.css) keeps every screen's button rules off it. */
@@ -124,12 +124,20 @@
 .mx-button:is(.is-quiet, .is-quiet-danger):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   --b-fill: var(--mx-pressed);
 }
-.mx-button.is-quiet-danger:is(
-  :hover:where(:active, html:not([data-mixdog-mobile-tabs]) *),
-  :active,
-  :focus-visible
-):not(:disabled) {
-  --b-ink: var(--mx-btn-danger-fg);
+/* The words of a button that starts a delete. In the default look the danger ink falls short over the hovered and
+   pressed plate (3.97:1 dark, 4.36:1 light), so they have one that holds 4.5:1 there. A colour theme's guard fits its
+   own (appearance/reading-surfaces.ts), and so does a skin (desktop-skin.ts). */
+:root {
+  --mx-quiet-danger-ink: var(--mx-danger);
+}
+:root[data-mixdog-theme="basic"]:not([data-mixdog-user-theme]):not([data-mixdog-skin]) {
+  --mx-quiet-danger-ink: #ff8c88;
+}
+:root[data-mixdog-theme="light"]:not([data-mixdog-user-theme]):not([data-mixdog-skin]) {
+  --mx-quiet-danger-ink: #ae1c1b;
+}
+.mx-button.is-quiet-danger {
+  --b-ink: var(--mx-quiet-danger-ink);
 }
 .mx-button.is-plain {
   --b-ink: var(--mx-text-muted);
@@ -160,6 +168,7 @@
   --b-ink: var(--mx-btn-danger-fg);
   --b-fill: var(--mx-btn-danger-bg);
   --b-ring: none;
+  --b-weight: var(--mx-btn-primary-weight);
 }
 .mx-button.is-danger:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   --b-fill: var(--mx-btn-danger-bg-hover);
@@ -300,7 +309,7 @@ html[data-mx-input="keyboard"] .mx-button.is-set:not(#_):focus-visible {
   .mx-button.is-set:not(#_) {
     border: 1px solid ButtonText;
   }
-  .mx-button.is-set.is-primary:not(#_) {
+  .mx-button.is-set:is(.is-primary, .is-danger):not(#_) {
     border-color: Highlight;
     color: HighlightText;
     background: Highlight;

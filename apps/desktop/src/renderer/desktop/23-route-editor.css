@@ -864,6 +864,10 @@
 .command-surface-facts dd.command-surface-facts-control {
   overflow: visible;
 }
+/* A phone's field has no width of its own (route-chain-editor.css). */
+html[data-mixdog-mobile-tabs] .command-surface-facts dd.command-surface-facts-control {
+  justify-self: stretch;
+}
 /* Carry mode: two radio cards under the readings. */
 .inherit-surface-choices {
   display: grid;
@@ -978,44 +982,9 @@
   line-height: var(--mx-line-meta);
 }
 /* The decision is its own band on the card's hairline. */
-.inherit-surface-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
+:is(.inherit-surface, .doctor-surface) > footer {
   padding: 12px 16px;
   border-top: var(--mx-hairline) solid var(--mx-border-muted);
-}
-.inherit-surface-actions > button {
-  min-height: 30px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 14px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-grey-100);
-  background: var(--mx-bg-contrast);
-  box-shadow: var(--mx-button-contrast);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-semibold);
-  cursor: pointer;
-}
-/* Dismissal stays quiet next to the committing action. */
-.inherit-surface-actions > button.inherit-surface-cancel {
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  box-shadow: none;
-  font-weight: var(--mx-weight-regular);
-}
-.inherit-surface-actions > button.inherit-surface-cancel:hover:not(:disabled) {
-  background: var(--mx-hover);
-}
-.inherit-surface-actions > button:hover:not(:disabled) {
-  background: var(--mx-flat-hover-contrast);
-}
-.inherit-surface-actions > button:active:not(:disabled) {
-  background: var(--mx-flat-press-contrast);
 }
 /* /doctor wears the same ONE frame: verdict band, one row per check with its
    fix, and the re-run action on the card's own footer hairline. The old
@@ -1173,27 +1142,6 @@
 }
 .doctor-check-fix:hover {
   background: var(--mx-hover);
-}
-.doctor-surface-actions {
-  display: flex;
-  justify-content: flex-end;
-  padding: 12px 16px;
-  border-top: var(--mx-hairline) solid var(--mx-border-muted);
-}
-.doctor-surface-actions > button {
-  min-height: 30px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-grey-100);
-  background: var(--mx-bg-contrast);
-  box-shadow: var(--mx-button-contrast);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-semibold);
-  cursor: pointer;
-}
-.doctor-surface-actions > button:hover:not(:disabled) {
-  background: var(--mx-flat-hover-contrast);
 }
 .command-surface .settings-group-body {
   min-width: 0;

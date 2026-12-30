@@ -130,9 +130,6 @@
 .connectors-row[data-nested="true"] {
   padding-left: 20px;
 }
-.connectors-row[data-connector-row="add-custom-connector"] b {
-  color: var(--mx-text-soft);
-}
 
 .connectors-can-do {
   margin: 0;

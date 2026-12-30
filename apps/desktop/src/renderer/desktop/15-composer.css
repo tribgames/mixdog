@@ -1891,15 +1891,6 @@ ul.composer-island-jobs > .composer-island-row {
 .composer-island .session-goal-control[data-primary="true"]:hover:not(:disabled) {
   background: color-mix(in srgb, var(--mx-accent) 24%, transparent);
 }
-.composer-island .session-goal-control[data-danger="true"] {
-  font-weight: var(--mx-weight-medium);
-  color: var(--mx-danger);
-  background: color-mix(in srgb, var(--mx-danger) 14%, transparent);
-  box-shadow: inset 0 0 0 var(--mx-hairline) color-mix(in srgb, var(--mx-danger) 30%, transparent);
-}
-.composer-island .session-goal-control[data-danger="true"]:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--mx-danger) 22%, transparent);
-}
 .composer-island-button:disabled {
   opacity: var(--mx-op-disabled);
   cursor: default;

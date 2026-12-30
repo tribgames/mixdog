@@ -35,6 +35,7 @@ import {
 } from './session-goal-presentation';
 import { ComposerGoalDialog } from './ComposerGoalDialog';
 import { IslandPanelHead } from './IslandPanelFoot';
+import { Button } from './ui/primitives';
 import { useClock } from './use-clock';
 
 export { goalCompletedTimeLabel, goalElapsedLabel, goalTimeLabel } from './session-goal-presentation';
@@ -758,27 +759,25 @@ export function SessionGoalIsland({ snapshot }: { snapshot: Snapshot }) {
                     {t('Stop this goal? Progress is kept, but it will not resume automatically.')}
                   </p>
                   <div className="session-goal-actions">
-                    <button
-                      type="button"
-                      className="session-goal-control"
-                      data-quiet="true"
+                    <Button
+                      variant="quiet"
+                      size="sm"
                       ref={cancelRef}
                       disabled={pending}
                       onClick={() => setConfirmStop(false)}
                     >
                       {t('Cancel')}
-                    </button>
-                    <button
-                      type="button"
-                      className="session-goal-control"
-                      data-danger="true"
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
                       disabled={pending}
                       onClick={async () => {
                         if (await control('stop')) setConfirmStop(false);
                       }}
                     >
                       {t('Confirm stop')}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               ) : terminal ? (

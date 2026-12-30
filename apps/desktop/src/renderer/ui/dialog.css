@@ -213,16 +213,28 @@ html[data-mx-input="keyboard"] .mx-dialog-close:not(#_):focus-visible {
   gap: 8px;
   padding: 12px var(--edge) 0;
 }
+/* `DialogFoot`, on whatever card it closes; the card gives the padding. */
 .mx-dialog-foot {
   flex: none;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 16px var(--edge) 24px;
 }
-.mx-dialog-gap {
-  flex: 1 1 0;
+.mx-dialog-foot > .error-notice {
+  flex: 1 0 100%;
+}
+/* One box, so the answers that do not fit beside Delete take the next line together. */
+.mx-dialog-answers {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+.mx-dialog-card > .mx-dialog-foot {
+  padding: 16px var(--edge) 24px;
 }
 :is(.is-large, .is-middle) > .mx-dialog-foot {
   padding-block: 14px;
@@ -353,6 +365,19 @@ html[data-mixdog-mobile-tabs][data-mixdog-keyboard="open"] .mx-dialog-room[data-
 [data-fill] > .mx-dialog-card > .mx-dialog-main > .mx-dialog-content.mx-dialog-content {
   gap: 28px;
 }
+/* A phone's buttons fill the width in equal shares; those that do not fit side by side fill a line of their own. */
+html[data-mixdog-mobile-tabs] .mx-dialog-answers {
+  display: contents;
+}
+html[data-mixdog-mobile-tabs] .mx-dialog-foot .mx-button:not(#_) {
+  flex: 1 1 0;
+  min-width: fit-content;
+}
+/* A word on the thing stands over them all. */
+html[data-mixdog-mobile-tabs] .mx-dialog-foot > :not(button, .mx-dialog-answers) {
+  flex: 1 0 100%;
+  order: -1;
+}
 [data-fill] > .mx-dialog-card.mx-dialog-card > .mx-dialog-foot {
   padding: 12px 16px 16px;
   border-top: var(--mx-hairline) solid var(--mx-border-muted);
@@ -362,13 +387,6 @@ html[data-mixdog-mobile-tabs][data-mixdog-keyboard="open"] .mx-dialog-room[data-
 }
 [data-fill] > .mx-dialog-card > .mx-dialog-notes {
   border-top: var(--mx-hairline) solid var(--mx-border-muted);
-}
-[data-fill] > .mx-dialog-card > .mx-dialog-foot > .mx-dialog-gap {
-  display: none;
-}
-[data-fill] > .mx-dialog-card > .mx-dialog-foot > :last-child:not(#_) {
-  flex: 1 1 0;
-  min-width: max-content;
 }
 html[data-mixdog-mobile-tabs] .is-question > .mx-dialog-head {
   padding-inline-end: 8px;

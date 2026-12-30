@@ -393,10 +393,10 @@ export function resolveTheme(theme: ParsedTheme, appMode: Appearance): ResolvedT
   };
   guardInks();
   for (let round = 0; round < 3 && liftText(); round += 1) guardInks();
-  // A wash tinted with its own ink (a warning notice's card, a changed-line count's chip, a destructive button) cannot
-  // be read by fitting that ink against it alone: a brighter ink tints a brighter wash. The wash is held at a share of
-  // its tint while the ink is fitted against it, and the share kept is the one whose larger change (the ink's or a
-  // wash's, in sRGB steps) is smallest: at share 0 a wash is the plate the ink was already fitted on, so a share holds.
+  // A wash tinted with its own ink (a warning notice's card, a changed-line count's chip) cannot be read by fitting
+  // that ink against it alone: a brighter ink tints a brighter wash. The wash is held at a share of its tint while the
+  // ink is fitted against it, and the share kept is the one whose larger change (the ink's or a wash's, in sRGB steps)
+  // is smallest: at share 0 a wash is the plate the ink was already fitted on, so a share holds.
   for (const ink of new Set(WASHES.map((wash) => wash.ink))) {
     const washes = WASHES.filter((wash) => wash.ink === ink);
     const backdrops = () => inkBackdrops(ink, painted(), mode);

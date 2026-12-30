@@ -424,7 +424,7 @@ function ProviderStep({
                     </span>
                   )}
                   {!checking && Boolean(provider.authenticated || provider.reauthRequired) && (
-                    <Button variant="quiet" disabled={Boolean(pending)} onClick={() => forget(provider)}>
+                    <Button variant="quiet-danger" disabled={Boolean(pending)} onClick={() => forget(provider)}>
                       {t('Forget')}
                     </Button>
                   )}
@@ -476,7 +476,7 @@ function ProviderStep({
                     {provider.authenticated ? t('Replace') : t('Connect')}
                   </Button>
                   {Boolean(provider.stored || (!provider.env && provider.authenticated)) && (
-                    <Button variant="quiet" disabled={Boolean(pending)} onClick={() => forget(provider)}>
+                    <Button variant="quiet-danger" disabled={Boolean(pending)} onClick={() => forget(provider)}>
                       {t('Forget')}
                     </Button>
                   )}

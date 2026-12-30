@@ -12,6 +12,7 @@ import { VISUALIZE_ELEMENT_ROLES } from '../shared/visualize-comment-kinds';
 import { rectFromFractions, type VisualizeFeedbackRect, type VisualizePagePick } from '../shared/visualize-feedback';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
+import { Button } from './ui/primitives';
 
 const CARD_WIDTH_PX = 288;
 /** Between the comment card and its target, and the card and the pane's edge (CSS px). */
@@ -112,9 +113,9 @@ export function VisualizeCommentCard({
         <span className="visualize-region-note-number">{number}</span>
         <b className="visualize-region-note-label">{label}</b>
         {editing ? (
-          <button type="button" className="visualize-region-note-delete" onClick={remove}>
+          <Button variant="quiet-danger" size="sm" onClick={remove}>
             {t('Delete')}
-          </button>
+          </Button>
         ) : null}
       </div>
       {crumbs.length > 1 && pick && (
@@ -155,12 +156,12 @@ export function VisualizeCommentCard({
         <span className="visualize-region-note-keys">
           <kbd>Enter</kbd> {editing ? t('Save') : t('Add')} · <kbd>Esc</kbd> {t('Cancel')}
         </span>
-        <button type="button" onClick={close}>
+        <Button variant="quiet" size="sm" onClick={close}>
           {t('Cancel')}
-        </button>
-        <button type="submit" className="is-primary" disabled={!note.trim()}>
+        </Button>
+        <Button type="submit" variant="primary" size="sm" disabled={!note.trim()}>
           {editing ? t('Save') : t('Add')}
-        </button>
+        </Button>
       </div>
     </form>
   );

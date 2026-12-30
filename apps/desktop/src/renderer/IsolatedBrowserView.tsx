@@ -14,6 +14,7 @@ import { createBrowserPixelPresentation } from './browser-pixel-presentation';
 import { BrowserPageList } from './BrowserPageList';
 import { presentPageNatively } from './native-page-presentation';
 import { BrowserPagePrompts } from './BrowserPagePrompts';
+import { Button } from './ui/primitives';
 import './desktop/browser-isolated-view.css';
 
 /** Metadata cadence while the page draws itself natively. */
@@ -334,8 +335,8 @@ export const IsolatedBrowserView = forwardRef<
           {unconfirmedText && (
             <div className="browser-input-recovery" role="status">
               <span>{t('Some typed text could not be confirmed. Copy it before retrying.')}</span>
-              <button
-                type="button"
+              <Button
+                size="sm"
                 onClick={() => {
                   void copyTextToClipboard(unconfirmedText).catch((error) =>
                     setActionFailure(String(error?.message || error))
@@ -343,10 +344,10 @@ export const IsolatedBrowserView = forwardRef<
                 }}
               >
                 {t('Copy')}
-              </button>
-              <button type="button" onClick={() => client.clearUnconfirmedText()}>
+              </Button>
+              <Button variant="quiet-danger" size="sm" onClick={() => client.clearUnconfirmedText()}>
                 {t('Clear')}
-              </button>
+              </Button>
             </div>
           )}
         </div>

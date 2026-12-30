@@ -1,4 +1,4 @@
-import { ExternalLink, Plus } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { acpAgentGroups } from '../acp-agent-status';
@@ -427,6 +427,7 @@ function OAuthProvidersCard({
                 )}
                 <Button
                   variant="quiet-danger"
+                  size="sm"
                   disabled={busy}
                   onClick={() => {
                     confirm({
@@ -552,14 +553,18 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
         actions={
           <>
             {!provider.authenticated && openKeyId !== id && (
-              <Button data-provider-connect={id} disabled={busy} onClick={() => openKeyForm(id)}>
+              <Button size="sm" data-provider-connect={id} disabled={busy} onClick={() => openKeyForm(id)}>
                 {t('Connect')}
               </Button>
             )}
             {typeof provider.url === 'string' &&
               /^https:\/\//.test(provider.url) &&
               (provider.authenticated || openKeyId === id) && (
-                <Button disabled={busy} onClick={() => openKeyConsole(String(provider.url))}>
+                <Button
+                  size={keyFormOpen ? 'md' : 'sm'}
+                  disabled={busy}
+                  onClick={() => openKeyConsole(String(provider.url))}
+                >
                   {provider.authenticated ? `${t('API keys')} ↗` : t('Get API key ↗')}
                 </Button>
               )}
@@ -584,6 +589,7 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
             ) && (
               <Button
                 variant="quiet-danger"
+                size="sm"
                 disabled={busy}
                 onClick={() => {
                   confirm({
@@ -743,15 +749,10 @@ export function OAuthControl({
   return (
     <>
       {addAccount && (
-        <IconButton
-          icon={<Plus size={16} aria-hidden="true" />}
-          label={t('Add account')}
-          disabled={disabled}
-          onClick={() => void start()}
-        />
+        <IconButton size="sm" icon="plus" label={t('Add account')} disabled={disabled} onClick={() => void start()} />
       )}
       {!addAccount && (
-        <Button disabled={disabled} onClick={() => void start()}>
+        <Button size={accountId ? 'sm' : 'md'} disabled={disabled} onClick={() => void start()}>
           {accountId ? t('Reconnect') : t('Connect')}
         </Button>
       )}

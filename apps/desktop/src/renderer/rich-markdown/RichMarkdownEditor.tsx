@@ -346,7 +346,7 @@ export default function RichMarkdownEditor(props: RichMarkdownEditorProps) {
         {held !== null ? (
           <div className="rich-markdown-held" role="alert">
             <span>{held}</span>
-            <Button size="sm" onClick={discardHeld}>
+            <Button variant="quiet-danger" size="sm" onClick={discardHeld}>
               {t('Discard edit')}
             </Button>
           </div>

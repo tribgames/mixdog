@@ -379,7 +379,7 @@ export function EditorPaneAlerts({
               <Button size="sm" onClick={onRestoreBackup}>
                 {t('Restore Backup')}
               </Button>
-              <Button variant="quiet" size="sm" onClick={onDiscardBackup}>
+              <Button variant="quiet-danger" size="sm" onClick={onDiscardBackup}>
                 {t('Discard Backup')}
               </Button>
             </>

@@ -143,10 +143,10 @@ test('a pressed file that can carry a macro asks first wherever its card stands;
         assert.equal(Boolean(f.document.querySelector('.file-launch-dialog')), asks);
         if (asks) {
           assert.deepEqual(launched, []);
-          await f.choose('.file-launch-dialog button.secondary');
+          await f.choose('.file-launch-dialog .is-quiet');
           assert.deepEqual(launched, [], 'refusing opens nothing');
           await f.press();
-          await f.choose('.file-launch-dialog button.primary');
+          await f.choose('.file-launch-dialog .is-primary');
         }
         assert.deepEqual(launched, [name]);
 

@@ -1226,7 +1226,8 @@ html[data-mixdog-mobile-tabs]
 html[data-mixdog-mobile-tabs]
   .mixdog-settings-layer
   > .command-surface
-  :is(.doctor-surface-actions, .inherit-surface-actions) {
+  :is(.doctor-surface, .inherit-surface)
+  > footer {
   margin-top: auto;
 }
 html[data-mixdog-mobile-tabs] .mixdog-settings-layer > .mixdog-settings-v2 {
@@ -1501,10 +1502,6 @@ html[data-mixdog-mobile-tabs] :is(.schedules-dialog, .mx-dialog) > header {
   align-items: center;
   padding: 6px 8px 6px 16px;
 }
-html[data-mixdog-mobile-tabs] :is(.schedules-dialog footer button, .mx-dialog > footer button) {
-  min-height: var(--mx-touch);
-  padding-inline: 16px;
-}
 html[data-mixdog-mobile-tabs] .mx-dialog > footer {
   /* The layer already clears the home indicator; the footer only keeps the
      dialog's own gutter instead of reserving the inset a second time. */
@@ -1536,39 +1533,9 @@ html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) {
   border-radius: 0;
   box-shadow: none;
 }
-/* The actions share the floor at full width, each at least as wide as its
-   label; a note or an error over them takes its own line. */
 html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > footer,
 html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > form > footer {
   margin-top: auto;
-  flex-direction: row;
-  flex-wrap: wrap;
-}
-html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > footer > :not(button),
-html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > form > footer > :not(button) {
-  flex: 1 0 100%;
-}
-html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > footer > button,
-html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > form > footer > button,
-html[data-mixdog-mobile-tabs]
-  .mixdog-settings-layer
-  > .command-surface
-  :is(.doctor-surface-actions, .inherit-surface-actions)
-  > button {
-  flex: 1 1 0;
-  min-width: max-content;
-}
-/* Stretched over its share of the floor, the ghost Cancel read as a stray word: it takes the ladder's quiet plate,
-   which a tap's stuck hover leaves alone; the press itself still washes through the ladder's rules. */
-html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) > footer > button.secondary:not(:active),
-html[data-mixdog-mobile-tabs]
-  [role="dialog"]:has(> header .dialog-close-back)
-  > form
-  > footer
-  > button.secondary:not(:active) {
-  color: var(--mx-text);
-  background: var(--mx-popup-action-bg);
-  box-shadow: var(--mx-popup-action-ring);
 }
 /* The editors' scrolling form stacks as a column so its footer can rest on the floor. */
 html[data-mixdog-mobile-tabs] .schedules-dialog:has(> header .dialog-close-back) > form {

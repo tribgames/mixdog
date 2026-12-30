@@ -403,6 +403,11 @@ html[data-mixdog-mobile-tabs] .changed-elsewhere.changed-elsewhere > button {
 html[data-mixdog-mobile-tabs] .agent-profile-footer-note {
   flex-basis: 100%;
 }
+/* As on a dialog's foot (ui/dialog.css). */
+html[data-mixdog-mobile-tabs] .agent-profile-footer > .mx-button:not(#_) {
+  flex: 1 1 0;
+  min-width: fit-content;
+}
 html[data-mixdog-mobile-tabs] .agent-panel {
   /* Buttons, padding, and the note's own line above them. */
   --agent-profile-bar: calc(var(--mx-touch) + 42px + env(safe-area-inset-bottom, 0px));

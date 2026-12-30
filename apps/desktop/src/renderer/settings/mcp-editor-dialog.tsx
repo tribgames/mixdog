@@ -423,15 +423,15 @@ export function McpEditorDialog({
                 control={
                   oauthActions &&
                   (!signedIn ? (
-                    <Button disabled={busy} onClick={() => onConnect?.(name)}>
+                    <Button size="sm" disabled={busy} onClick={() => onConnect?.(name)}>
                       {t('Connect')}
                     </Button>
                   ) : (
                     <>
-                      <Button disabled={busy} onClick={() => onConnect?.(name)}>
+                      <Button size="sm" disabled={busy} onClick={() => onConnect?.(name)}>
                         {t('Reconnect')}
                       </Button>
-                      <Button variant="quiet-danger" disabled={busy} onClick={() => onDisconnect?.(name)}>
+                      <Button variant="quiet-danger" size="sm" disabled={busy} onClick={() => onDisconnect?.(name)}>
                         {t('Disconnect')}
                       </Button>
                     </>

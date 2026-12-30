@@ -10,7 +10,8 @@ import { useMobileBack } from './mobile-back';
 import { isPhoneSurfaceMarked } from './mobile-surface';
 import { centreOnPaneSurface } from './pane-dialog-room';
 import { acquireTitleBarDim } from './titlebar-dim';
-import { Dialog } from './ui/dialog';
+import { Dialog, DialogFoot } from './ui/dialog';
+import { Button } from './ui/primitives';
 
 /** Keeps Tab / Shift+Tab cycling inside a modal card (its keydown handler). */
 export function containDialogTab(event: KeyboardEvent<HTMLElement>) {
@@ -70,26 +71,30 @@ export function PaneDialogLayer({
   );
 }
 
-/** Editor footer: the error line, then Cancel / Save. */
+/** Editor footer: the error line, then Cancel and the button that submits the form. */
 export function EditorDialogFooter({
   error,
   busy,
+  main = t('Save'),
+  disabled = false,
   onCancel,
 }: {
   error: ScreenNotice;
   busy: boolean;
+  main?: string;
+  /** `main` alone takes no press. */
+  disabled?: boolean;
   onCancel(): void;
 }) {
   return (
-    <footer>
-      {error && <ErrorNotice {...screenNoticeProps(error)} />}
-      <button type="button" className="secondary" disabled={busy} onClick={onCancel}>
+    <DialogFoot left={error && <ErrorNotice {...screenNoticeProps(error)} />}>
+      <Button variant="quiet" disabled={busy} onClick={onCancel}>
         {t('Cancel')}
-      </button>
-      <button type="submit" disabled={busy}>
-        {t('Save')}
-      </button>
-    </footer>
+      </Button>
+      <Button variant="primary" type="submit" disabled={busy || disabled}>
+        {main}
+      </Button>
+    </DialogFoot>
   );
 }
 

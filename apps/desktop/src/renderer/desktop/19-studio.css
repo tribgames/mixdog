@@ -125,8 +125,9 @@
   margin: 0 4px;
   background: var(--mx-border);
 }
-.studio-selection-bar > .studio-cleanup-danger {
-  color: var(--mx-danger);
+.studio-selection-bar > button.studio-cleanup-danger,
+.studio-selection-bar > button.studio-cleanup-danger:hover:not(:disabled) {
+  color: var(--mx-quiet-danger-ink);
 }
 /* What a connector account has left to spend. */
 .studio-balance {
@@ -1536,6 +1537,10 @@ html[data-mixdog-mobile-tabs] .studio-tile[data-size="tiny"] .studio-tile-warnin
 .studio-attach-menu-choose:hover:not(:disabled) {
   color: var(--mx-text);
   background: var(--mx-hover);
+}
+.studio-kept-clear,
+.studio-kept-clear:hover {
+  color: var(--mx-quiet-danger-ink);
 }
 .studio-kept-clear:focus-visible,
 .studio-attach-menu-choose:focus-visible {
@@ -2947,8 +2952,9 @@ html[data-mixdog-skin] .desktop-boot-cover > .desktop-loading-surface {
   gap: 2px;
   font-variant-numeric: tabular-nums;
 }
-.studio-detail-actions > .studio-detail-danger {
-  color: var(--mx-danger);
+.studio-detail-actions > .studio-detail-danger,
+.studio-detail-actions > .studio-detail-danger:hover:not(:disabled) {
+  color: var(--mx-quiet-danger-ink);
 }
 /* The stage over the strip of every loaded work. */
 .studio-detail-view {

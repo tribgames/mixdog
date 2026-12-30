@@ -12,7 +12,8 @@ import { t, uiFormatLocale } from './i18n';
 import { ErrorNotice, errorMessageText, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { watchBrowserDialogFocus } from './browser-dialog-focus';
 import { useMobileBack } from './mobile-back';
-import { DialogCloseGlyphs } from './ui/primitives';
+import { DialogFoot } from './ui/dialog';
+import { Button, DialogCloseGlyphs } from './ui/primitives';
 import { scrimDismiss } from './scrim-dismiss';
 import './browser-import-dialog.css';
 
@@ -454,24 +455,21 @@ export function BrowserImportDialog({ open, onClose, layer = 'pane' }: BrowserIm
           // biome-ignore lint/suspicious/noArrayIndexKey: one notice per failed kind, replaced as a whole on each run.
           <ErrorNotice key={index} {...screenNoticeProps(notice)} />
         ))}
-        <footer>
-          <button type="button" className="browser-import-secondary" disabled={busy} onClick={requestClose}>
+        <DialogFoot>
+          <Button variant="quiet" disabled={busy} onClick={requestClose}>
             {finished ? t('Close') : t('Cancel')}
-          </button>
+          </Button>
           {(!finished || errors.length > 0) && (
-            <button
-              type="button"
-              className="browser-import-primary"
-              disabled={
-                busy || loading || !profileId || !selectedItems.length || (sensitiveSelected && !administratorApproved)
-              }
+            <Button
+              variant="primary"
+              busy={busy}
+              disabled={loading || !profileId || !selectedItems.length || (sensitiveSelected && !administratorApproved)}
               onClick={startImport}
             >
-              {busy ? <ProgressSpinner size={16} /> : null}
               {finished ? t('Retry') : t('Import')}
-            </button>
+            </Button>
           )}
-        </footer>
+        </DialogFoot>
       </section>
     </div>
   );

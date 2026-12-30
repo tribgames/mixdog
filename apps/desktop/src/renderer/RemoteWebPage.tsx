@@ -5,6 +5,7 @@ import { ErrorNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { ProgressSpinner } from './ProgressSpinner';
 import type { WebPageController, WebPageView } from './remote-web-page-state';
+import { Button } from './ui/primitives';
 import './remote-web-page.css';
 
 /** One line over the page or the picture, in the place of the panel's own messages. */
@@ -79,9 +80,9 @@ export function RemoteWebPage({
           {slow && (
             <>
               <span className="remote-web-page-slow">{t('Loading is taking longer than usual')}</span>
-              <button type="button" className="remote-web-page-way" onClick={onPicture}>
+              <Button size="sm" onClick={onPicture}>
                 {t('View in PC browser')}
-              </button>
+              </Button>
             </>
           )}
         </div>

@@ -9,6 +9,8 @@ import { normalizeModelOptions } from './provider-display';
 import { record } from './record-utils';
 import { inheritancePreflight, sessionModelSelection, type InheritanceFit } from './session-inheritance';
 import { type SidebarReferenceKey, useSidebarReferences } from './sidebar-reference-cache';
+import { DialogFoot } from './ui/dialog';
+import { Button } from './ui/primitives';
 
 const INHERIT_REFERENCE_KEYS = [
   'quickProviderModels',
@@ -210,14 +212,14 @@ export function InheritBody({
           blocked && <ErrorNotice summary={blocked} role="status" />
         )}
       </div>
-      <footer className="inherit-surface-actions">
+      <DialogFoot>
         {onClose && (
-          <button type="button" className="inherit-surface-cancel" disabled={running} onClick={onClose}>
+          <Button variant="quiet" disabled={running} onClick={onClose}>
             {t('Cancel')}
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
+        <Button
+          variant="primary"
           disabled={Boolean(blocked) || waiting || running}
           onClick={() => {
             if (blocked || !onInherit || !route || running) return;
@@ -231,8 +233,8 @@ export function InheritBody({
           }}
         >
           {actionLabel}
-        </button>
-      </footer>
+        </Button>
+      </DialogFoot>
     </div>
   );
 }

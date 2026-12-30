@@ -193,47 +193,10 @@
 .browser-import-dialog footer {
   position: sticky;
   bottom: -14px;
-  display: flex;
   margin: auto -14px -14px;
-  justify-content: flex-end;
-  gap: 8px;
   padding: 10px 14px;
   border-top: 1px solid var(--mx-border-muted);
   background: var(--mx-surface-plate);
-}
-
-.browser-import-secondary,
-.browser-import-primary {
-  display: inline-flex;
-  min-width: 72px;
-  height: 32px;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 14px;
-  border: 1px solid transparent;
-  border-radius: var(--mx-radius-md);
-  cursor: pointer;
-  flex: 1;
-}
-
-.browser-import-secondary {
-  background: var(--mx-action-bg);
-  color: var(--mx-text);
-}
-
-/* The accent SURFACE carries the white label in both themes; the accent ink
-   is a light blue on dark and read 2.1:1 under white. */
-.browser-import-primary {
-  border-color: var(--mx-accent-bg);
-  background: var(--mx-accent-bg);
-  color: var(--mx-grey-50);
-}
-
-.browser-import-secondary:disabled,
-.browser-import-primary:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
 }
 
 @container (min-width: 1200px) {
@@ -283,11 +246,6 @@
     border-top: 0;
     background: transparent;
   }
-
-  .browser-import-secondary,
-  .browser-import-primary {
-    flex: none;
-  }
 }
 
 @container (max-width: 480px) {
@@ -303,9 +261,6 @@
   }
 }
 
-html[data-mixdog-mobile-tabs] :is(.browser-import-secondary, .browser-import-primary) {
-  height: var(--mx-touch, 44px);
-}
 html[data-mixdog-mobile-tabs] .browser-import-source select {
   height: var(--mx-touch, 44px);
 }

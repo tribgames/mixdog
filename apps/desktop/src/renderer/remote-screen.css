@@ -194,40 +194,6 @@ html[data-remote-screen] {
   pointer-events: auto;
 }
 
-.remote-screen-note .remote-screen-actions button {
-  height: 32px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-hover);
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-semibold);
-  cursor: pointer;
-}
-
-.remote-screen-note .remote-screen-actions .remote-screen-primary {
-  background: var(--mx-text);
-  color: var(--mx-bg-base);
-}
-
-.remote-screen-note .remote-screen-actions button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.browser-remote-empty .remote-screen-actions button {
-  height: 32px;
-  padding: 0 12px;
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-semibold);
-}
-
-.browser-remote-empty .remote-screen-actions .remote-screen-primary {
-  background: var(--mx-text);
-  color: var(--mx-bg-base);
-}
-
 /* The monitor sheet (frame B): the popup surface with the sheet radius, rows in
    the connection list's grammar. */
 .remote-screen-scrim {
@@ -316,29 +282,6 @@ html[data-remote-screen] {
   padding: 0 8px;
 }
 
-.remote-screen-sheet-buttons button {
-  min-width: 88px;
-  height: var(--mx-touch-main);
-  padding: 0 16px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-hover);
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-semibold);
-  cursor: pointer;
-}
-
-.remote-screen-sheet-buttons .remote-screen-primary {
-  background: var(--mx-text);
-  color: var(--mx-bg-base);
-}
-
-.remote-screen-sheet-buttons button:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
 .remote-screen-list {
   border-radius: var(--mx-radius-xl);
   box-shadow: var(--mx-card-outline);
@@ -416,16 +359,4 @@ html[data-remote-screen] {
   display: flex;
   justify-content: flex-end;
   padding: 10px 8px 0;
-}
-
-.remote-screen-cancel button {
-  height: 32px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-hover);
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-semibold);
-  cursor: pointer;
 }

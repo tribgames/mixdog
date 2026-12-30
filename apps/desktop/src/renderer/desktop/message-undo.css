@@ -130,18 +130,6 @@
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
 }
-/* A phone or narrow pane stacks the choices, the safe one last (nearest the thumb). */
-@container (max-width: 480px) {
-  .message-undo-dialog > footer {
-    flex-direction: column-reverse;
-    align-items: stretch;
-  }
-}
-html[data-mixdog-mobile-tabs] .message-undo-dialog > footer {
-  flex-direction: column-reverse;
-  align-items: stretch;
-}
-html[data-mixdog-mobile-tabs] .message-undo-dialog > footer button,
 html[data-mixdog-mobile-tabs] .message-undo-force label,
 html[data-mixdog-mobile-tabs] .message-undo-more summary {
   min-height: var(--mx-touch);

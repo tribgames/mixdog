@@ -193,6 +193,18 @@ function useMoreBelow(card: RefObject<HTMLElement | null>, body: RefObject<HTMLE
   }, [card, body, form]);
 }
 
+/** The buttons that close a popup, on `Dialog` and on a card with a frame of its own: `left` (Delete, a word on the thing)
+ *  at the start, the answers at the end, Cancel first and the main one last. Each is as wide as its words, on a phone as
+ *  wide as the others. */
+export function DialogFoot({ left, children }: { left?: ReactNode; children: ReactNode }) {
+  return (
+    <footer className="mx-dialog-foot">
+      {left}
+      <div className="mx-dialog-answers">{children}</div>
+    </footer>
+  );
+}
+
 /** THE frame of every popup but Settings: title, close button, footer, focus, Escape, scrim and the phone's page. A
  *  screen gives words and fields; sizes, places and keys are decided here. */
 export function Dialog({
@@ -417,14 +429,18 @@ export function Dialog({
           </div>
         )}
         {(main || cancelLabel || del || left) && (
-          <footer className="mx-dialog-foot">
-            {del && (
-              <Button variant="quiet-danger" disabled={locked || del.disabled} onClick={() => setAsking(true)}>
-                {t('Delete')}
-              </Button>
-            )}
-            {left}
-            <span className="mx-dialog-gap" />
+          <DialogFoot
+            left={
+              <>
+                {del && (
+                  <Button variant="quiet-danger" disabled={locked || del.disabled} onClick={() => setAsking(true)}>
+                    {t('Delete')}
+                  </Button>
+                )}
+                {left}
+              </>
+            }
+          >
             {cancelLabel && (
               <Button variant="quiet" disabled={locked} data-first={cancelFirst ? '' : undefined} onClick={close}>
                 {cancelLabel}
@@ -442,7 +458,7 @@ export function Dialog({
                 {main.label}
               </Button>
             )}
-          </footer>
+          </DialogFoot>
         )}
       </Card>
       {del && asking && (

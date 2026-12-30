@@ -41,7 +41,7 @@ test('a HID chooser connects only the device a person picks', async (context) =>
     { id: 'hid-2', name: '' },
   ];
   await show({ frame: chooser('permission_1', devices), control });
-  const connect = () => document.querySelector('footer .primary');
+  const connect = () => document.querySelector('footer .is-primary');
   const radios = () => [...document.querySelectorAll('.browser-device-list input[type="radio"]')];
   assert.equal(connect().textContent, t('Connect'));
   assert.equal(connect().disabled, true, 'nothing is connected before a pick');
@@ -69,6 +69,6 @@ test('a HID chooser connects only the device a person picks', async (context) =>
     t('No devices to connect. Connect a device to this PC and it appears here.')
   );
   assert.equal(connect().disabled, true);
-  await act(async () => document.querySelector('footer button:not(.primary)').click());
+  await act(async () => document.querySelector('footer .is-quiet').click());
   assert.deepEqual(sent.at(-1), { type: 'answer-dialog', requestId: 'permission_2', accept: false });
 });

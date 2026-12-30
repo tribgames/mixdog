@@ -329,7 +329,11 @@ export function StudioFaces({
       <header>
         <IconButton icon={<ArrowLeft size={16} aria-hidden="true" />} label={t('Back')} onClick={onBack} />
         <h3 id={title}>{elementName(id, data)}</h3>
-        {phone && <Button onClick={onRemove}>{t('Remove')}</Button>}
+        {phone && (
+          <Button variant="quiet-danger" size="sm" onClick={onRemove}>
+            {t('Remove')}
+          </Button>
+        )}
         {id === 'usage' && (
           <Segmented
             size="sm"

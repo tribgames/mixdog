@@ -4,6 +4,8 @@ import type { FileLaunchConfirmation } from '../shared/local-files';
 import { t } from './i18n';
 import { acquireTitleBarDim } from './titlebar-dim';
 import { SetiFileIcon } from './SetiFileIcon';
+import { DialogFoot } from './ui/dialog';
+import { Button } from './ui/primitives';
 
 function FileLaunchDialog({ path, answer }: { path: string; answer(approved: boolean): void }) {
   const name = path.replace(/\\/g, '/').split('/').at(-1) || path;
@@ -43,14 +45,14 @@ function FileLaunchDialog({ path, answer }: { path: string; answer(approved: boo
         </div>
         <p id="file-launch-warning">{t('Only run files you trust.')}</p>
       </div>
-      <footer>
-        <button ref={cancel} type="button" className="secondary" onClick={() => answer(false)}>
+      <DialogFoot>
+        <Button ref={cancel} variant="quiet" onClick={() => answer(false)}>
           {t('Cancel')}
-        </button>
-        <button type="button" className="primary" onClick={() => answer(true)}>
+        </Button>
+        <Button variant="primary" onClick={() => answer(true)}>
           {t('Run')}
-        </button>
-      </footer>
+        </Button>
+      </DialogFoot>
     </dialog>
   );
 }

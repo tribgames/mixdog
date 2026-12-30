@@ -339,7 +339,7 @@ export function AuthPanel({ api = window.mixdogDesktop, active = true }: { api?:
             >
               {t('Import')}
             </Button>
-            <Button onClick={() => setDialog({ login: null })}>{t('Add')}</Button>
+            <IconButton size="sm" icon="plus" label={t('Add login')} onClick={() => setDialog({ login: null })} />
           </div>
         }
       >
@@ -494,7 +494,7 @@ function LoginDialog({
               {totpCleared && <span>{t('The authenticator key will be removed when you save.')}</span>}
               <Button
                 size="sm"
-                variant="quiet"
+                variant={totpCleared ? 'quiet' : 'quiet-danger'}
                 onClick={() => {
                   setTotpCleared(!totpCleared);
                   if (!totpCleared) setTotpSecret('');

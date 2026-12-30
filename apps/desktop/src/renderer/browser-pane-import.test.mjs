@@ -71,7 +71,7 @@ test('a refused import keeps the kinds that reported done and fails the rest wit
   try {
     await view.render();
     await act(async () => view.host.querySelector('.browser-import-admin input').click());
-    await act(async () => view.host.querySelector('.browser-import-primary').click());
+    await act(async () => view.host.querySelector('.browser-import-dialog .is-primary').click());
     assert.deepEqual(failedRows(view.host), ['Cookies']);
     assert.match(view.host.querySelector('.browser-import-items').textContent, /5 imported/);
     assert.match(view.host.textContent, /Failed to import: Importer stopped\./);
@@ -101,7 +101,7 @@ test('cookie-only import exposes approval and sends only the selected data', asy
   try {
     await view.render();
     const approval = document.querySelector('.browser-import-admin input');
-    const importButton = document.querySelector('.browser-import-primary');
+    const importButton = document.querySelector('.browser-import-dialog .is-primary');
     assert.ok(approval, 'cookie import must expose administrator approval');
     assert.ok(importButton);
     assert.equal(importButton.disabled, true);
@@ -136,7 +136,7 @@ test('cookies the built-in browser could not store are counted beside the ones i
   try {
     await view.render();
     await act(async () => document.querySelector('.browser-import-admin input').click());
-    await act(async () => document.querySelector('.browser-import-primary').click());
+    await act(async () => document.querySelector('.browser-import-dialog .is-primary').click());
     assert.match(
       view.host.querySelector('.browser-import-items').textContent,
       /30 imported · 1,234 cookies could not be imported/
@@ -161,12 +161,12 @@ test('partial cookie import shows the returned count and failure even without pr
   try {
     await view.render();
     await act(async () => document.querySelector('.browser-import-admin input').click());
-    await act(async () => document.querySelector('.browser-import-primary').click());
+    await act(async () => document.querySelector('.browser-import-dialog .is-primary').click());
     assert.match(view.host.textContent, /Some data could not be imported/);
     assert.match(view.host.querySelector('.browser-import-items').textContent, /12 imported/);
     assert.equal(view.host.querySelectorAll('.browser-import-state.is-failed').length, 1);
     assert.match(view.host.textContent, /2 decryption failures/);
-    assert.equal(view.host.querySelector('.browser-import-primary').textContent, 'Retry');
+    assert.equal(view.host.querySelector('.browser-import-dialog .is-primary').textContent, 'Retry');
   } finally {
     await act(async () => view.root.unmount());
     view.host.remove();

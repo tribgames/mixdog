@@ -95,11 +95,11 @@ test('a file that could run asks before a press hands it over; refusing opens no
   );
   setLinkOpenPlace('default-app');
   await f.press();
-  await act(async () => f.dialog().querySelector('button.secondary').click());
+  await act(async () => f.dialog().querySelector('footer .is-quiet').click());
   await settle();
   assert.equal(f.names().filter((name) => name === 'openAttachmentFile').length, 1);
   await f.press();
-  await act(async () => f.dialog().querySelector('button.primary').click());
+  await act(async () => f.dialog().querySelector('footer .is-primary').click());
   await settle();
   assert.deepEqual(f.calls.at(-1).slice(2), ['old.xls', path, 'link']);
   assert.equal(f.dialog(), null);

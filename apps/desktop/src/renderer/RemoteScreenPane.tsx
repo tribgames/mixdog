@@ -37,6 +37,7 @@ import {
   type ScreenView,
 } from './remote-screen-state';
 import { createScreenCursorStore } from './remote-screen-touch';
+import { Button } from './ui/primitives';
 import { useRemoteScreen } from './use-remote-screen';
 import { useScreenInput, type ScreenKeyboardHandlers } from './use-screen-input';
 import { useScreenViewport } from './use-screen-viewport';
@@ -153,9 +154,9 @@ function BlockedNote({
         ))}
         {panel.action && (
           <div className="remote-screen-actions">
-            <button type="button" className="remote-screen-primary" disabled={panel.busy} onClick={onInstall}>
+            <Button variant="primary" size="sm" disabled={panel.busy} onClick={onInstall}>
               {panel.action === 'update' ? t('Approve access again') : t('Approve PC access')}
-            </button>
+            </Button>
           </div>
         )}
       </div>
@@ -269,16 +270,12 @@ function AccessSheet({
           )}
         </p>
         <div className="remote-screen-sheet-buttons">
-          <button type="button" disabled={busy} onClick={onCancel}>
+          <Button variant="quiet" disabled={busy} onClick={onCancel}>
             {t('Cancel')}
-          </button>
-          <button
-            type="submit"
-            className="remote-screen-primary"
-            disabled={busy || !screenHelperFormReady(form, asksAccount)}
-          >
+          </Button>
+          <Button type="submit" variant="primary" disabled={busy || !screenHelperFormReady(form, asksAccount)}>
             {busy ? t('Checking…') : t('Approve')}
-          </button>
+          </Button>
         </div>
       </form>
     </>
@@ -307,12 +304,12 @@ function StoppedCard({
           : t('The connection ended from the PC’s indicator. Press the button to view again.')}
       </span>
       <div className="remote-screen-actions">
-        <button type="button" className="remote-screen-primary" onClick={onRestart}>
+        <Button variant="primary" size="sm" onClick={onRestart}>
           {removed ? t('Choose a display') : t('View again')}
-        </button>
-        <button type="button" onClick={onClose}>
+        </Button>
+        <Button size="sm" onClick={onClose}>
           {t('Close')}
-        </button>
+        </Button>
       </div>
     </ScreenStateCard>
   );
@@ -629,12 +626,12 @@ export default function RemoteScreenPane({ display, onClose, onPickAgain }: Remo
               role="status"
             />
             <div className="remote-screen-actions">
-              <button type="button" className="remote-screen-primary" onClick={retry}>
+              <Button variant="primary" size="sm" onClick={retry}>
                 {t('Try again')}
-              </button>
-              <button type="button" onClick={onClose}>
+              </Button>
+              <Button size="sm" onClick={onClose}>
                 {t('Close')}
-              </button>
+              </Button>
             </div>
           </ScreenStateCard>
         )}
@@ -661,12 +658,12 @@ export default function RemoteScreenPane({ display, onClose, onPickAgain }: Remo
             {t('Approve PC access once to handle administrator prompts and the lock screen from your phone.')}
           </span>
           <div className="remote-screen-actions">
-            <button type="button" className="remote-screen-primary" onClick={openSheetFromNotice}>
+            <Button variant="primary" size="sm" onClick={openSheetFromNotice}>
               {t('Approve PC access')}
-            </button>
-            <button type="button" onClick={() => setNoticeOpen(false)}>
+            </Button>
+            <Button size="sm" onClick={() => setNoticeOpen(false)}>
               {t('Not now')}
-            </button>
+            </Button>
           </div>
         </div>
       )}

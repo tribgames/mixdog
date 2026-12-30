@@ -16,11 +16,9 @@ const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (char) => 
 // The app's dialog tokens (desktop/30-dialogs.css), in both schemes; the scheme follows the app's theme (nativeTheme).
 const STYLE = `
 :root { color-scheme: dark; --bg: #1c1c1e; --border: rgba(255,255,255,.08); --text: #ececec; --muted: #a1a1a6;
-  --action: rgba(255,255,255,.07); --hover: rgba(255,255,255,.12); --danger: #ff6b61; --danger-bg: rgba(255,107,97,.14);
-  --ring: #6aa1ff; }
+  --action: rgba(255,255,255,.07); --hover: rgba(255,255,255,.12); --ring: #6aa1ff; }
 @media (prefers-color-scheme: light) { :root { color-scheme: light; --bg: #ffffff; --border: rgba(0,0,0,.1);
-  --text: #1d1d1f; --muted: #6e6e73; --action: rgba(0,0,0,.05); --hover: rgba(0,0,0,.09); --danger: #d93025;
-  --danger-bg: rgba(217,48,37,.1); --ring: #2f6fe4; } }
+  --text: #1d1d1f; --muted: #6e6e73; --action: rgba(0,0,0,.05); --hover: rgba(0,0,0,.09); --ring: #2f6fe4; } }
 html, body { margin: 0; background: var(--bg); color: var(--text); overflow: hidden;
   font: 13px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; user-select: none; }
 #${IDS.card} { box-sizing: border-box; border: 1px solid var(--border); }
@@ -30,7 +28,8 @@ footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px 
 button { min-height: 32px; padding: 0 13px; border: 0; border-radius: 8px; font: inherit; color: var(--text);
   background: var(--action); cursor: pointer; }
 button:hover { background: var(--hover); }
-button.danger { color: var(--danger); background: var(--danger-bg); font-weight: 600; }
+button.danger { color: #fff; background: #c8201f; font-weight: 600; }
+button.danger:hover { background: #d03f3e; }
 button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 `;
 

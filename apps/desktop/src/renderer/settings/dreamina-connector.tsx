@@ -304,7 +304,12 @@ export function DreaminaConnectorDetail({
         )}
         {!connected && reconnect && (
           <ExtensionSection title={t('Connection')}>
-            <Button disabled={busy || locked} onClick={() => void update({ connected: false })}>
+            <Button
+              variant="quiet-danger"
+              size="sm"
+              disabled={busy || locked}
+              onClick={() => void update({ connected: false })}
+            >
               {t('Disconnect')}
             </Button>
           </ExtensionSection>

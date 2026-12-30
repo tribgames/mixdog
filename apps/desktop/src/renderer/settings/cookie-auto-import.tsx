@@ -176,7 +176,12 @@ export function CookieAutoImportGroup({
             <span className="mixdog-settings__row-desc">{t('Chrome key saved on this PC (encrypted).')}</span>
           </div>
           <div className="settings-row-control">
-            <Button disabled={busy} onClick={() => void run(() => api.browserCookieAutoImportForgetKey?.())}>
+            <Button
+              variant="quiet-danger"
+              size="sm"
+              disabled={busy}
+              onClick={() => void run(() => api.browserCookieAutoImportForgetKey?.())}
+            >
               {t('Forget saved key')}
             </Button>
           </div>

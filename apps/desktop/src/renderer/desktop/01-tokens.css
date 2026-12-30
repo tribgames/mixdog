@@ -354,7 +354,6 @@
   /* Flat action washes: ONE overlay over the family's own plate, composed
      once here so no state rule re-spells the gradient stack. */
   --mx-flat-press: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-bg-base);
-  --mx-flat-press-danger: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-danger-bg);
   --mx-flat-hover-contrast: linear-gradient(var(--mx-contrast-hover), var(--mx-contrast-hover)), var(--mx-bg-contrast);
   --mx-flat-press-contrast:
     linear-gradient(var(--mx-contrast-hover), var(--mx-contrast-hover)),

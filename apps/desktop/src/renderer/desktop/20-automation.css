@@ -26,9 +26,9 @@
   gap: 6px;
   white-space: nowrap;
 }
-/* The scrim layer, the card chrome, the header ladder, the footer plate and
-   the button ladder are declared ONCE for every modal in the dialog system
-   (30-dialogs.css). Only what belongs to the composer's goal and pasted-text
+/* The scrim layer, the card chrome and the header ladder are declared ONCE for
+   every modal in the dialog system (30-dialogs.css), the row of buttons in
+   ui/dialog.css. Only what belongs to the composer's goal and pasted-text
    editors stays here: how wide the card is, and how its scrolling form body is
    laid out. */
 .schedules-dialog {
@@ -108,11 +108,6 @@
   z-index: 1;
   margin: 0 calc(-1 * var(--mx-dialog-inset)) calc(-1 * var(--mx-dialog-inset));
   padding: 12px var(--mx-dialog-inset) var(--mx-dialog-inset);
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
   /* The CARD's plate, not a raised layer: layer-1 painted a lighter band under
      the form so the floor read as a separate, empty strip. */
   background: var(--mx-popup-bg);

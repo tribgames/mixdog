@@ -1,4 +1,4 @@
-import { Blocks, ChevronDown, ChevronRight, Plus } from 'lucide-react';
+import { Blocks, ChevronDown, ChevronRight } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import type { ConnectorCatalogEntry } from '../../shared/core-src/runtime/shared/connector-catalog.mjs';
 import { subscribeSetupChanges } from '../setup-change-refresh';
@@ -47,7 +47,7 @@ import {
   PluginRemovalDialog,
 } from './connector-dialogs';
 import { Group } from '../ui/group';
-import { IconButton } from '../ui/primitives';
+import { Button, IconButton } from '../ui/primitives';
 
 type DetailTarget =
   | { kind: 'catalog'; id: string }
@@ -394,12 +394,14 @@ export function ConnectorsPanel(context: PanelContext) {
             />
           );
         })}
-        <ConnectorRow
-          id="add-custom-connector"
-          icon={<Plus size={16} aria-hidden="true" />}
-          title={t('Add custom connector')}
-          onOpen={() => (connectLocked ? lockedToast() : setAddOpen(true))}
-        />
+        <Button
+          variant="quiet"
+          size="sm"
+          icon="plus"
+          onClick={() => (connectLocked ? lockedToast() : setAddOpen(true))}
+        >
+          {t('Add custom connector')}
+        </Button>
       </Group>
       {dialog}
       {keyEntry && <ConnectorKeySheet entry={keyEntry.entry} add={keyEntry.add} onClose={() => setKeyEntry(null)} />}

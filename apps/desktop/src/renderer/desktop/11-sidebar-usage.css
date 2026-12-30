@@ -600,24 +600,11 @@
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
 }
-.sidebar-usage-reset-actions button {
-  min-height: 26px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  font-size: var(--mx-font-meta);
-}
 .sidebar-usage-reset-actions {
   display: flex;
   justify-content: flex-end;
   gap: 6px;
   margin-left: auto;
-}
-.sidebar-usage-reset-actions button:last-child {
-  color: var(--mx-text-accent);
-  background: var(--mx-pressed);
 }
 .sidebar-usage-reset-credit button:disabled {
   opacity: var(--mx-op-disabled);

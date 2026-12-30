@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type RefObject } from 'react';
-import { containDialogTab, PaneDialogLayer } from './sidebar-dialog';
-import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
+import { containDialogTab, EditorDialogFooter, PaneDialogLayer } from './sidebar-dialog';
+import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { DialogCloseGlyphs } from './ui/primitives';
 import type { GoalSnapshot } from './desktop-types';
@@ -115,15 +115,13 @@ export function ComposerGoalDialog({
             />
             <small>{t('Use 0 for no time limit. Paused time does not count.')}</small>
           </label>
-          <footer>
-            {error && <ErrorNotice {...screenNoticeProps(error)} />}
-            <button type="button" className="secondary" disabled={busy} onClick={close}>
-              {t('Cancel')}
-            </button>
-            <button type="submit" disabled={busy || disabled || !objective.trim()}>
-              {t(initialGoal ? 'Save' : 'Start goal')}
-            </button>
-          </footer>
+          <EditorDialogFooter
+            error={error}
+            busy={busy}
+            main={t(initialGoal ? 'Save' : 'Start goal')}
+            disabled={disabled || !objective.trim()}
+            onCancel={close}
+          />
         </form>
       </section>
     </PaneDialogLayer>

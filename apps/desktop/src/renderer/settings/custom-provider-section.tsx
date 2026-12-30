@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
 
 import { t } from '../i18n';
 import { ListEmpty, ResourceRow } from './capability-controls';
@@ -822,7 +821,8 @@ export function CustomProvidersSection({
         <div className="settings-group-head">
           <h3>{t('Custom providers')}</h3>
           <IconButton
-            icon={<Plus size={16} aria-hidden="true" />}
+            size="sm"
+            icon="plus"
             label={t('Add custom provider')}
             disabled={busy || loading || editing !== null}
             onClick={() => openEditor('new')}
@@ -847,11 +847,12 @@ export function CustomProvidersSection({
               meta={provider.configError ? String(provider.configError) : undefined}
               actions={
                 <>
-                  <Button disabled={busy || editing !== null} onClick={() => openEditor(id)}>
+                  <Button size="sm" disabled={busy || editing !== null} onClick={() => openEditor(id)}>
                     {t('Edit')}
                   </Button>
                   <Button
                     variant="quiet-danger"
+                    size="sm"
                     disabled={busy}
                     onClick={() =>
                       confirm({
