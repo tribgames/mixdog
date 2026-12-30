@@ -597,6 +597,8 @@ fn events_and_failures_survive_the_wire() {
     assert_eq!(wire.message, "failed with [redacted]");
     let (back, outcome) = failure_in(serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap()).unwrap();
     error.message = "failed with [redacted]".into();
+    // The wire carries no scope: this side states it from the fields that came.
+    error.scope = Some(p::ErrorScope::Account);
     assert_eq!((back, outcome), (error, w::ProxyOutcome::Fallback { model: "m2".into() }));
 }
 

@@ -5,12 +5,20 @@
 //! Message text is read only where `providerErrorKind` reads it: for an error no
 //! typed code decides (see [`wording_kind`] and [`Facts::text`]).
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 
+use mixdog_js::JsRegex;
 use regex::RegexSet;
 
+use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
+use mixdog_core_api::domain::provider::ErrorScope;
+use mixdog_core_api::domain::provider::ProviderError;
+use mixdog_core_api::domain::provider::QuotaLimitScope;
 use mixdog_core_api::domain::provider::QuotaScope;
 use mixdog_core_api::domain::provider::TransportFault;
 
@@ -100,9 +108,14 @@ static BUDGET_SPENT_WORDING: LazyLock<RegexSet> = LazyLock::new(|| {
         r"(?i)(?:out of|insufficient|no (?:more|remaining)) (?:credits?|funds|balance)",
         r"(?i)credits? (?:have been |has been |are |is )?(?:exhausted|depleted|used up)",
         r"(?i)billing (?:hard )?limit",
+        r"(?i)credit balance is too low",
     ])
     .expect("static patterns")
 });
+
+pub(crate) fn says_budget_spent(text: &str) -> bool {
+    BUDGET_SPENT_WORDING.is_match(text)
+}
 
 /// `providerErrorKind`'s wording fallback: an error read as `unknown` or
 /// `invalid_request` whose text names a token-context or request-size refusal
@@ -142,7 +155,16 @@ pub fn kind_from_code(code: &str) -> Option<ErrorKind> {
         return Some(ErrorKind::Policy);
     }
     Some(match code {
-        "cyber_policy" | "bio_policy" | "content_filter" | "safety" | "recitation" | "invalid_prompt" => ErrorKind::Policy,
+        "cyber_policy"
+        | "bio_policy"
+        | "content_filter"
+        | "safety"
+        | "recitation"
+        | "invalid_prompt"
+        | "inference_hook_denied"
+        | "ai_policy_required"
+        | "ai_policy_soft_block_banner"
+        | "ai_policy_soft_block_cli" => ErrorKind::Policy,
         "insufficient_quota"
         | "credit_balance_exhausted"
         | "organization_spend_limit_exceeded"
@@ -169,7 +191,8 @@ pub fn kind_from_code(code: &str) -> Option<ErrorKind> {
         | "api_key_expired"
         | "access_token_expired"
         | "auth_context_expired"
-        | "auth_expired" => ErrorKind::Auth,
+        | "auth_expired"
+        | crate::providers::openai::error::STRONG_SESSION_REQUIRED => ErrorKind::Auth,
         "permission_error" | "permission_denied" | "forbidden" | "service_disabled" | "api_key_service_blocked" => ErrorKind::Permission,
         "server_is_overloaded" | "overloaded_error" | "overloaded" | "server_overloaded" | "model_capacity_exhausted" | "model_capacity_exceeded" => {
             ErrorKind::Overloaded
@@ -292,9 +315,195 @@ fn window_adjusted(kind: ErrorKind, facts: &Facts<'_>) -> ErrorKind {
     }
 }
 
+// "The model must be the subject of the refusal" (`MODEL_UNAVAILABLE_RE` of `shared/error-presentation.mjs`), flags `im`.
+const PREDICATE: &str = r"(?:(?:is|was|has been)\s+)?(?:not found|does not exist|doesn'?t exist|not (?:supported|available)|(?:currently\s+)?unavailable|no longer (?:available|supported)|deprecated|retired|removed)\b";
+const SENTENCE_START: &str = r"(?:^|[.:;!]\s+)";
+
+static MODEL_UNAVAILABLE: LazyLock<JsRegex> = LazyLock::new(|| {
+    let pattern = [
+        format!(r#"{SENTENCE_START}(?:(?:the|this|that|requested|selected|publisher)\s+)*models?(?:\/\S+|\s+[`'"]?[\w./:@-]+[`'"]?)?\s+{PREDICATE}"#),
+        format!(r#"{SENTENCE_START}(?:the\s+)?[`'"][^`'"\n]+[`'"]\s+model\s+{PREDICATE}"#),
+        format!(r"{SENTENCE_START}(?:unknown|invalid|unsupported) model\b"),
+        format!(r"{SENTENCE_START}no endpoints found for [\w.-]+\/[\w.:-]+"),
+        r"\bis not a valid model\b".to_owned(),
+        r"^model: \S+$".to_owned(),
+    ]
+    .join("|");
+    JsRegex::new_static(&pattern, "im")
+});
+
+/// Whether the text of a failure says the requested model is unknown, retired or not offered to this account.
+pub fn names_unavailable_model(text: &str) -> bool {
+    MODEL_UNAVAILABLE.is_match(text)
+}
+
+fn is_account_wide_block_code(code: &str) -> bool {
+    matches!(
+        code,
+        "api_key_service_blocked"
+            | "service_disabled"
+            | "validation_required"
+            | "suspicious_usage_blocked"
+            | "account_closed"
+            | "account_blocked"
+            | "account_disabled"
+            | "account_suspended"
+            | "organization_disabled"
+            | "workspace_disabled"
+            | "subscription_required"
+            | "subscription_inactive"
+            | "billing_disabled"
+            | "billing_not_active"
+    )
+}
+
+fn is_model_entitlement_code(code: &str) -> bool {
+    matches!(
+        code,
+        "not_high_enough_permissions"
+            | "pro_user_only"
+            | "model_blocked"
+            | "usage_not_included"
+            | "model_access_denied"
+            | "model_not_allowed"
+            | "plan_required"
+            | "tier_required"
+            | "entitlement_required"
+            | "insufficient_tier"
+    )
+}
+
+fn normalized_code(error: &ProviderError) -> Option<String> {
+    let lower = error.code.as_deref()?.trim().to_ascii_lowercase();
+    (!lower.is_empty()).then(|| lower.strip_prefix("error_").unwrap_or(&lower).to_owned())
+}
+
+/// What a refused sign-in or entitlement holds: the whole account, or this model on it.
+fn access_scope(error: &ProviderError, code: Option<&str>) -> Option<ErrorScope> {
+    if error.reauth_required || error.account_blocked || error.verification_url.is_some() || error.kind == ErrorKind::Auth {
+        return Some(ErrorScope::Account);
+    }
+    if error.status == Some(401) && (error.kind.is_quota() || error.kind == ErrorKind::Unknown) {
+        return Some(ErrorScope::Account);
+    }
+    if error.status == Some(403) && error.kind == ErrorKind::Billing {
+        return Some(ErrorScope::Account);
+    }
+    if code.is_some_and(is_account_wide_block_code) && (error.kind == ErrorKind::Permission || matches!(error.status, Some(401 | 403))) {
+        return Some(ErrorScope::Account);
+    }
+    if error.status == Some(403) && matches!(error.kind, ErrorKind::Entitlement | ErrorKind::QuotaExhausted) {
+        return Some(ErrorScope::Model);
+    }
+    if (error.kind == ErrorKind::Permission && matches!(error.status, None | Some(401 | 403)))
+        || (error.status == Some(403) && error.kind == ErrorKind::Unknown)
+    {
+        return code.filter(|c| is_model_entitlement_code(c)).map(|_| ErrorScope::Model);
+    }
+    None
+}
+
+fn scope_of(error: &ProviderError) -> Option<ErrorScope> {
+    let code = normalized_code(error);
+    let code = code.as_deref();
+    if matches!(error.kind, ErrorKind::Overloaded | ErrorKind::Transient | ErrorKind::ServiceTierUnavailable) {
+        return Some(ErrorScope::Service);
+    }
+    if code == Some(crate::providers::google::error::REQUEST_REJECTED) {
+        return Some(ErrorScope::Request);
+    }
+    if let Some(scope) = access_scope(error, code) {
+        return Some(scope);
+    }
+    match error.kind {
+        ErrorKind::ContextOverflow
+        | ErrorKind::RequestTooLarge
+        | ErrorKind::Policy
+        | ErrorKind::ImageRejected
+        | ErrorKind::ReplayRejected
+        | ErrorKind::ToolSchemaRejected => Some(ErrorScope::Request),
+        ErrorKind::InvalidRequest => {
+            let model = matches!(error.status, Some(404 | 410))
+                || matches!(code, Some("model_not_found" | "model_not_supported"))
+                || names_unavailable_model(&error.message);
+            Some(if model { ErrorScope::Model } else { ErrorScope::Request })
+        }
+        ErrorKind::RateLimited | ErrorKind::QuotaExhausted | ErrorKind::Billing | ErrorKind::Entitlement if !matches!(error.status, Some(401 | 403)) => {
+            Some(if matches!(error.quota_limit_scope, Some(QuotaLimitScope::Model { .. })) { ErrorScope::Model } else { ErrorScope::Account })
+        }
+        _ => None,
+    }
+}
+
+/// States what `error` is about, once, where it comes in: rotation, retry and the fallback chain read
+/// [`scope`](mixdog_core_api::domain::provider::ProviderErrorFields::scope), never the provider's words. A scope the
+/// adapter stated stands.
+pub fn state_scope(error: &mut ProviderError) {
+    if error.scope.is_none() {
+        error.scope = scope_of(error);
+    }
+}
+
+/// [`state_scope`] for a failure `provider` answered with, noting in the log what this version cannot read of it.
+pub fn settle(provider: &str, error: &mut ProviderError) {
+    state_scope(error);
+    if error.delivery != DeliveryState::Accepted || error.transport.is_some() || error.tail_refusal.is_some() {
+        return;
+    }
+    let code = normalized_code(error);
+    let known = |code: &str| {
+        kind_from_code(code).is_some()
+            || is_account_wide_block_code(code)
+            || is_model_entitlement_code(code)
+            || matches!(code, "resource_exhausted" | crate::providers::google::error::REQUEST_REJECTED)
+    };
+    if error.kind == ErrorKind::Unknown {
+        note_unread(provider, "wording", error);
+    } else if code.is_some_and(|code| !known(&code)) {
+        note_unread(provider, "code", error);
+    } else if error.scope.is_none() {
+        note_unread(provider, "scope", error);
+    }
+}
+
+/// One log line per run for each provider and kind of answer this version does not know: a change on the other side shows
+/// there. Never the message, which can quote the user.
+pub(crate) fn note_unread(provider: &str, what: &str, error: &ProviderError) {
+    /// Codes are the provider's: a service that answers a new one each time does not grow the log.
+    const MAX_NOTED: usize = 256;
+    static NOTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    let code = error.code.as_deref().map_or("-", |code| {
+        let plain = code.len() <= 64 && code.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        if plain { code } else { "unprintable" }
+    });
+    let status = error.status.map_or_else(|| "-".to_owned(), |status| status.to_string());
+    let line = format!("provider={provider} unread={what} kind={:?} status={status} code={code}", error.kind);
+    let mut noted = NOTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if noted.len() < MAX_NOTED && noted.insert(line.clone()) {
+        drop(noted);
+        mixdog_rt::turn_trace!("[provider-answer] {line}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a provider starts to answer is seen once per run, without its words.
+    #[test]
+    fn an_answer_this_version_cannot_read_is_noted_once_without_its_words() {
+        let mut error = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::Accepted);
+        error.status = Some(400);
+        error.code = Some("brand_new_code".into());
+        error.message = "private words of the user".into();
+        let (lines, _capture) = mixdog_rt::node_log::capture_trace();
+        settle("unread-test", &mut error.clone());
+        settle("unread-test", &mut error.clone());
+        error.code = Some("invalid_request_error".into());
+        settle("unread-test", &mut error);
+        let lines: Vec<_> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+        assert_eq!(lines, ["[provider-answer] provider=unread-test unread=code kind=InvalidRequest status=400 code=brand_new_code"]);
+    }
 
     fn status(status: u16) -> Facts<'static> {
         Facts { status: Some(status), ..Facts::default() }

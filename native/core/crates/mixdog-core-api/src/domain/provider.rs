@@ -1997,6 +1997,19 @@ impl ErrorKind {
             )
     }
 }
+/// What a failure is about: what has to change before a request can succeed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ErrorScope {
+    /// This request: another account or model is refused the same way, and so is the same request later.
+    Request,
+    /// The model asked for, or the group of models whose allowance it draws on, on this account.
+    Model,
+    /// The account, whatever the model.
+    Account,
+    /// The provider's service: no account is at fault.
+    Service,
+}
+
 /// The facts that end a link or stream (SPEC §4.9 cases 1–4).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TransportFault {
@@ -2186,6 +2199,7 @@ impl std::fmt::Debug for ProviderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let ProviderErrorFields {
             kind,
+            scope,
             code,
             status,
             retry_after,
@@ -2226,6 +2240,7 @@ impl std::fmt::Debug for ProviderError {
         } = &*self.0;
         f.debug_struct("ProviderError")
             .field("kind", kind)
+            .field("scope", scope)
             .field("code", code)
             .field("status", status)
             .field("retry_after", retry_after)
@@ -2285,6 +2300,9 @@ impl std::ops::DerefMut for ProviderError {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ProviderErrorFields {
     pub kind: ErrorKind,
+    /// What the failure is about. The adapter states it where only the provider's words tell; `retry::classify::state_scope`
+    /// fills it from the typed fields where an attempt's failure comes in. `None`: the failure does not say.
+    pub scope: Option<ErrorScope>,
     /// Provider code verbatim (`CODE_KINDS` vocabulary).
     pub code: Option<String>,
     pub status: Option<u16>,
@@ -2299,7 +2317,8 @@ pub struct ProviderErrorFields {
     /// `markProviderRecoveryExhausted(..., { terminal: true })`): a first-byte timeout past the policy's retries. It ends the
     /// send before the non-streaming fallback that an ordinary exhaustion still gets once (`canFallbackNonStreaming`).
     pub recovery_terminal: bool,
-    /// Anthropic `x-should-retry`.
+    /// Anthropic `x-should-retry`, or the adapter's own word: `Some(false)` where the request was refused for good or the
+    /// adapter has tried enough already, so neither the ladder nor the account pool sends it again on this account.
     pub should_retry: Option<bool>,
     pub exposure: Exposure,
     pub delivery: DeliveryState,
@@ -2425,6 +2444,7 @@ impl ProviderError {
     pub fn new(kind: ErrorKind, delivery: DeliveryState) -> Self {
         Self(Box::new(ProviderErrorFields {
             kind,
+            scope: None,
             code: None,
             status: None,
             retry_after: None,

@@ -5,6 +5,7 @@ use std::time::SystemTime;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ErrorResponse;
+use mixdog_core_api::domain::provider::ErrorScope;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::QuotaScope;
 use mixdog_js::JsRegex;
@@ -54,9 +55,21 @@ static BARE_SECONDS: LazyLock<JsRegex> = LazyLock::new(|| re(r"^\d+(?:\.\d+)?$",
 /// "Please retry in 34.07s" (Gemini API) / "reset after 2h1m1s" (Cloud Code).
 static MESSAGE_DELAY: LazyLock<JsRegex> = LazyLock::new(|| re(r"(?:please retry in|reset after)\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s))+)", "i"));
 static LIMIT_ZERO: LazyLock<JsRegex> = LazyLock::new(|| re(r"limit:\s*0(?!\d|\.\d)", "i"));
-static CONTRACT_CAPACITY_MESSAGE: LazyLock<JsRegex> = LazyLock::new(|| re(r"exhausted your capacity|capacity exceeded|model_capacity_exhausted", "i"));
+static CONTRACT_CAPACITY_MESSAGE: LazyLock<JsRegex> = LazyLock::new(|| re(r"no capacity available|capacity exceeded|model_capacity_exhausted", "i"));
 static SCOPE_DAY: LazyLock<JsRegex> = LazyLock::new(|| re(r"per[\s_-]?day|daily", "i"));
 static SCOPE_MINUTE: LazyLock<JsRegex> = LazyLock::new(|| re(r"per[\s_-]?minute", "i"));
+/// The account's own allowance on a model (a `QUOTA_EXHAUSTED` says so in these words), not the server's capacity.
+static ACCOUNT_CAPACITY: LazyLock<JsRegex> = LazyLock::new(|| re(r"exhausted your capacity", "i"));
+/// The plan's own allowance ran out, as opposed to a per-minute throttle.
+static PLAN_QUOTA: LazyLock<JsRegex> = LazyLock::new(|| {
+    re(
+        r"\b(?:(?:individual|model|third-party|weekly)\s+quota\s+(?:reached|exhausted)|(?:5-hour|weekly)\s+(?:third-party\s+)?(?:(?:usage|quota)\s+)?limit\s+reached|quota\s+limit\s+reached|you have exhausted your quota on this model)\b|usage limit reached",
+        "i",
+    )
+});
+/// The countdown of a notice: `Resets in 4h10m37s`, `Your limit will reset in 3 days`.
+static RESET_IN: LazyLock<JsRegex> = LazyLock::new(|| re(r"\bresets?\s+in\s+([^.\n]+)", "i"));
+static RESET_PART: LazyLock<JsRegex> = LazyLock::new(|| re(r"([0-9]+)\s*(days?|hours?|minutes?|seconds?|d|h|m|s)", "gi"));
 /// `antigravityError`'s rate-limit wordings, read on an untyped 429 only.
 static ANTIGRAVITY_CAPACITY_MESSAGE: LazyLock<JsRegex> =
     LazyLock::new(|| re(r"capacity|overloaded|resource exhausted|server (?:is )?(?:currently )?busy", "i"));
@@ -84,6 +97,7 @@ pub(crate) fn reject_request(error: &mut ProviderError, detail: &str) {
     error.kind = ErrorKind::RateLimited;
     error.status = Some(429);
     error.code = Some(REQUEST_REJECTED.to_owned());
+    error.scope = Some(ErrorScope::Request);
     error.should_retry = Some(false);
     error.message = format!("Antigravity API 429 request rejected: {detail}");
 }
@@ -115,19 +129,92 @@ pub(crate) fn states_429(data: &Value) -> bool {
     objects.iter().any(|o| o.get("code").and_then(Value::as_u64) == Some(429) || o.get("status").and_then(Value::as_str) == Some("RESOURCE_EXHAUSTED"))
 }
 
-/// The limit that the fields of a 429's `data` name (a reason, a window, a delay or a reset time), with no message of its
-/// own; `None` when they name none.
-pub(crate) fn named_limit(data: &Value, now: SystemTime) -> Option<ProviderError> {
+/// Whether `text` says that the plan's own allowance ran out.
+pub(crate) fn is_plan_quota(text: &str) -> bool {
+    PLAN_QUOTA.is_match(text)
+}
+
+fn reset_in(text: &str) -> Option<Duration> {
+    let countdown = RESET_IN.captures(text)?;
+    let mut seconds = 0.0;
+    for part in RESET_PART.captures_iter(countdown.get(1)?) {
+        let unit = match part.get(2).unwrap_or_default().as_bytes().first().map(u8::to_ascii_lowercase) {
+            Some(b'd') => 86_400.0,
+            Some(b'h') => 3_600.0,
+            Some(b'm') => 60.0,
+            _ => 1.0,
+        };
+        seconds += mixdog_js::string_to_number(part.get(1).unwrap_or_default()) * unit;
+    }
+    Duration::try_from_secs_f64(seconds).ok().filter(|wait| !wait.is_zero())
+}
+
+/// The one verdict on a 429, 503 or 529 of Antigravity, whichever road it came by (the gateway's response, `agy`'s words
+/// with the data beside them): what it is about, whether it is waited for, and until when. `err` carries the typed fields,
+/// `words` all the provider said, `shown` what is told of it.
+fn settle_antigravity(err: &mut ProviderError, words: &str, shown: &str, detail: Option<&Value>, now: SystemTime) {
+    // A typed refusal of another kind is no limit.
+    if err.kind.is_deterministic() && !err.kind.is_quota() {
+        return;
+    }
+    let names_no_limit =
+        err.code.as_deref().is_none_or(|code| code == "resource_exhausted") && err.retry_after.is_none() && err.reset_at.is_none() && err.quota_scope.is_none();
+    if err.status == Some(429) && names_no_limit && is_bare_refusal(words) {
+        return reject_request(err, shown);
+    }
+    if err.retry_after.is_none() {
+        err.retry_after = err.reset_at.and_then(|at| at.duration_since(now).ok()).or_else(|| reset_in(words));
+    }
+    err.reset_at = err.reset_at.or_else(|| now.checked_add(err.retry_after?));
+    let typed = matches!(err.code.as_deref(), Some("quota_exhausted" | "rate_limit_exceeded" | "model_capacity_exhausted"));
+    let code = if err.kind == ErrorKind::Billing || (err.status != Some(429) && err.kind.is_quota()) {
+        None
+    } else if err.status != Some(429) {
+        Some("model_capacity_exhausted")
+    } else if is_plan_quota(words) {
+        err.quota_scope = Some(QuotaScope::Plan);
+        Some("quota_exhausted")
+    } else if typed {
+        None
+    } else if ACCOUNT_CAPACITY.is_match(words) {
+        Some("rate_limit_exceeded")
+    } else if ANTIGRAVITY_CAPACITY_MESSAGE.is_match(words) {
+        Some("model_capacity_exhausted")
+    } else if ANTIGRAVITY_RATE_LIMIT_MESSAGE.is_match(words) {
+        Some("rate_limit_exceeded")
+    } else {
+        if names_no_limit {
+            crate::retry::classify::note_unread("antigravity", "limit", err);
+        }
+        None
+    };
+    if let Some(code) = code {
+        err.code = Some(code.to_owned());
+    }
+    err.kind = kind_of(&typed_codes(err.code.as_deref(), detail), err.status, err.quota_scope);
+    // A limit that outlasts every wait of a send is a spent allowance, whatever its name.
+    if err.kind == ErrorKind::RateLimited && err.retry_after.is_some_and(|wait| wait > super::policy::GEMINI_RETRY_ADVICE_LIMIT) {
+        err.kind = ErrorKind::QuotaExhausted;
+        err.code = Some("quota_exhausted".to_owned());
+    }
+    err.scope = match err.kind {
+        ErrorKind::RateLimited | ErrorKind::QuotaExhausted => Some(ErrorScope::Model),
+        ErrorKind::Overloaded => Some(ErrorScope::Service),
+        _ => None,
+    };
+}
+
+/// A limit as `agy` passes it on: `message` and the `data` of its RPC error.
+pub(crate) fn cli_limit(message: &str, data: &Value, shown: String, now: SystemTime) -> ProviderError {
     let mut objects = Vec::new();
     error_objects(data, &mut objects);
-    let contract = contract(Some(&Value::Array(objects)), None, None, now_ms(now));
-    if contract.names_no_limit() {
-        return None;
-    }
-    let mut err = typed_error(String::new(), Some(429), contract.code.clone(), None, &contract);
-    err.retry_after = err.retry_after.or_else(|| err.reset_at?.duration_since(now).ok());
-    err.should_retry = Some(!err.kind.is_deterministic());
-    Some(err)
+    let words = if data.is_null() { message.to_owned() } else { format!("{message} {}", data.as_str().map_or_else(|| data.to_string(), str::to_owned)) };
+    let contract = contract(Some(&Value::Array(objects)), None, Some(&Value::String(words.clone())), now_ms(now));
+    let code = contract.code.clone().or_else(|| Some("resource_exhausted".to_owned()));
+    let mut err = typed_error(shown.clone(), Some(429), code, None, &contract);
+    settle_antigravity(&mut err, &words, &shown, None, now);
+    err.should_retry = Some(err.should_retry.unwrap_or(!err.kind.is_deterministic()));
+    err
 }
 
 /// The words of `data`: its error's own message or detail, never a body.
@@ -235,15 +322,7 @@ impl Contract {
     }
 
     pub fn reset_at(&self) -> Option<SystemTime> {
-        self.reset_at_ms.map(|ms| SystemTime::UNIX_EPOCH + Duration::from_millis(ms.max(0.0) as u64))
-    }
-
-    /// Only `error.status`, which every 429 carries: no reason, window or time.
-    fn names_no_limit(&self) -> bool {
-        self.code.as_deref().is_none_or(|code| code == "resource_exhausted")
-            && self.retry_after_ms.is_none()
-            && self.reset_at_ms.is_none()
-            && self.quota_scope.is_none()
+        self.reset_at_ms.and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(ms.max(0.0) as u64)))
     }
 }
 
@@ -315,6 +394,7 @@ pub fn contract(details: Option<&Value>, google_status: Option<&Value>, message:
     let list = details.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let Details { reason, mut retry_after_ms, mut reset_at_ms, day, minute, zero_limit } = scan_details(list);
     let text = message.and_then(Value::as_str).unwrap_or("");
+    let zero_limit = zero_limit || LIMIT_ZERO.is_match(text);
     let capacity = CAPACITY_REASONS.contains(&reason.as_str())
         || (reason.is_empty() && !day && !minute && retry_after_ms.is_none() && CONTRACT_CAPACITY_MESSAGE.is_match(text));
     let mut quota_scope = if day {
@@ -337,7 +417,8 @@ pub fn contract(details: Option<&Value>, google_status: Option<&Value>, message:
     {
         reset_at_ms = Some(now_ms + ms);
     }
-    if !capacity && quota_scope.is_none() && (TERMINAL_REASONS.contains(&reason.as_str()) || zero_limit) {
+    // An allowance of nothing stays spent after any window or advised delay.
+    if !capacity && ((zero_limit && !day) || (quota_scope.is_none() && TERMINAL_REASONS.contains(&reason.as_str()))) {
         quota_scope = Some(QuotaScope::Plan);
     }
     let status = google_status.and_then(Value::as_str).map(|s| mixdog_js::js_trim(s).to_lowercase()).unwrap_or_default();
@@ -464,25 +545,13 @@ fn antigravity_error(response: &ErrorResponse, text: &str, endpoint: &str, now: 
         Contract::default()
     };
     let mut err = typed_error(format!("Antigravity {status} ({endpoint}): {scrubbed}"), response.status, contract.code.clone(), detail, &contract);
-    let capacity = || Some("model_capacity_exhausted".to_owned());
-    match response.status {
-        Some(503 | 529) if !err.kind.is_deterministic() => err.code = capacity(),
-        Some(429) if !matches!(err.code.as_deref(), Some("quota_exhausted" | "rate_limit_exceeded" | "model_capacity_exhausted")) => {
-            if ANTIGRAVITY_CAPACITY_MESSAGE.is_match(&message) {
-                err.code = capacity();
-            } else if ANTIGRAVITY_RATE_LIMIT_MESSAGE.is_match(&message) {
-                err.code = Some("rate_limit_exceeded".to_owned());
-            }
-        }
-        _ => {}
+    err.retry_after = err.retry_after.or_else(|| header_advice(&response.headers));
+    if matches!(response.status, Some(429 | 503 | 529)) {
+        settle_antigravity(&mut err, &message, &scrubbed, detail, now);
     }
-    err.kind = kind_of(&typed_codes(err.code.as_deref(), detail), response.status, contract.quota_scope);
     if response.status == Some(403) && VALIDATION_REQUIRED.is_match(text) {
         require_verification(&mut err, detail, &message);
         err.kind = kind_of(&typed_codes(err.code.as_deref(), detail), response.status, contract.quota_scope);
-    }
-    if response.status == Some(429) && contract.names_no_limit() && header_advice(&response.headers).is_none() && is_bare_refusal(&message) {
-        reject_request(&mut err, &scrubbed);
     }
     err
 }
@@ -559,11 +628,17 @@ pub fn classify(response: &ErrorResponse, dialect: &ErrorDialect, now: SystemTim
         None => rest_error(response, &text, dialect.label, now),
     };
     err.retry_after = err.retry_after.or_else(|| header_advice(&response.headers));
-    // Only a rate limit is re-read here: the wording of an overflow is not this codec's to read.
-    if err.kind == ErrorKind::RateLimited {
+    read_wording(&mut err);
+    err
+}
+
+/// What a rate limit or an invalid argument says of itself only in its words: a spent budget, a context too long.
+fn read_wording(err: &mut ProviderError) {
+    if err.kind == ErrorKind::InvalidRequest && crate::retry::classify::says_budget_spent(&err.message) {
+        err.kind = ErrorKind::Billing;
+    } else if matches!(err.kind, ErrorKind::RateLimited | ErrorKind::InvalidRequest) {
         err.kind = crate::retry::classify::wording_kind_scoped(err.kind, &err.message, err.quota_scope, err.retry_after);
     }
-    err
 }
 
 const MODEL_GARDEN: &str = "https://console.cloud.google.com/agent-platform/publishers";
@@ -657,9 +732,10 @@ pub fn in_band(chunk: &Value, dialect: &ErrorDialect, now: SystemTime) -> Option
     let contract = contract_of(Some(&body), now);
     // `applyGeminiErrorContract` keeps no prior code: the error has none.
     let mut err = typed_error(message, status, contract.code.clone(), Some(&body), &contract);
-    if dialect.antigravity_endpoint.is_some() && status == Some(429) && contract.names_no_limit() && is_bare_refusal(&shown) {
-        reject_request(&mut err, &mixdog_js::slice_utf16(&shown, 300));
+    if dialect.antigravity_endpoint.is_some() && status == Some(429) {
+        settle_antigravity(&mut err, &shown, &mixdog_js::slice_utf16(&shown, 300), Some(&body), now);
     }
+    read_wording(&mut err);
     Some(err)
 }
 
@@ -712,11 +788,6 @@ mod tests {
         assert_eq!((quota.kind, quota.quota_scope), (ErrorKind::QuotaExhausted, Some(QuotaScope::Plan)));
         let rpm = classify(&response(429, reason("RATE_LIMIT_EXCEEDED")), ANTIGRAVITY);
         assert_eq!(rpm.kind, ErrorKind::RateLimited);
-        // An untyped 429 is a rate limit unless its wording names capacity (`antigravityError`).
-        let untyped = classify(&response(429, json!({"error":{"message":"slow down"}})), ANTIGRAVITY);
-        assert_eq!(untyped.kind, ErrorKind::RateLimited);
-        let worded = classify(&response(429, json!({"error":{"message":"server busy, capacity exceeded"}})), ANTIGRAVITY);
-        assert_eq!((worded.kind, worded.code.as_deref()), (ErrorKind::Overloaded, Some("model_capacity_exhausted")));
         let overloaded = classify(&response(503, json!({"error":{"message":"oops"}})), ANTIGRAVITY);
         assert_eq!(overloaded.kind, ErrorKind::Overloaded);
         assert_eq!(classify(&response(503, json!({"error":{"message":"oops"}})), GEMINI).kind, ErrorKind::Transient);

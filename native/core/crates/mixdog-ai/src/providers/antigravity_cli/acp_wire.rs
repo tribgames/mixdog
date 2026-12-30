@@ -23,8 +23,8 @@ use std::time::SystemTime;
 use mixdog_core_api::domain::media_input::MediaWire;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
+use mixdog_core_api::domain::provider::ErrorScope;
 use mixdog_core_api::domain::provider::ProviderError;
-use mixdog_core_api::domain::provider::QuotaScope;
 use mixdog_core_api::domain::provider::Usage;
 use regex::Regex;
 use serde::Deserialize;
@@ -46,6 +46,7 @@ use crate::catalog::guess_context_window;
 use crate::client_versions::compare_semver;
 use crate::client_versions::is_semver;
 use crate::oauth::CredentialIo;
+use crate::providers::google::error as google;
 use crate::retry::classify::wording_kind;
 
 use super::credentials::PROVIDER_ID;
@@ -93,12 +94,6 @@ static RE_INBAND_QUOTA_DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("valid regex")
 });
-static RE_PLAN_QUOTA: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:(?:individual|model|third-party|weekly)\s+quota\s+(?:reached|exhausted)|(?:5-hour|weekly)\s+(?:third-party\s+)?(?:(?:usage|quota)\s+)?limit\s+reached|quota\s+limit\s+reached|you have exhausted your quota on this model)\b")
-        .expect("valid regex")
-});
-static RE_RESET_IN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bresets?\s+in\s+([^.\n]+)").expect("valid regex"));
-static RE_RESET_PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([0-9]+)\s*(days?|hours?|minutes?|seconds?|d|h|m|s)").expect("valid regex"));
 static RE_INBAND_CONTEXT_OVERFLOW_DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)^(?:(?:(?:(?:http|api|provider|upstream)\s+)?error|invalid_argument|invalid_request_error|bad_request|failed_precondition|request failed)(?:\s*\([^)\n]*\))?\s*:\s*)*",
@@ -2213,125 +2208,75 @@ pub enum AcpSessionError {
 }
 
 /// Classifies an ACP error message (and optional JSON-RPC error code) into [`AcpSessionError`].
+pub fn classify_acp_error(message: &str, rpc_code: Option<i64>) -> AcpSessionError {
+    classify_rpc_error(message, rpc_code, &Value::Null)
+}
+
+/// [`classify_acp_error`] with the `data` of the RPC error. A limit is read from both, by the verdict the gateway's own
+/// answers get; of the rest the message decides, and the data only where it says nothing. What is told is the message, or
+/// the words of a `data` that says more than an unknown one, never JSON.
 ///
 /// Classification runs on the full internal text before sanitizing the surfaced diagnostic message.
-pub fn classify_acp_error(message: &str, rpc_code: Option<i64>) -> AcpSessionError {
-    let lower = message.to_ascii_lowercase();
-    let safe_message = sanitize_diagnostic(message);
-
-    if rpc_code == Some(-32002) || is_lost_session_text(&lower) {
-        return AcpSessionError::LostSession(safe_message);
-    }
-
-    if is_disabled_reply(&lower) {
-        let mut err = ProviderError::new(ErrorKind::Permission, DeliveryState::Accepted);
-        err.status = Some(403);
-        err.code = Some("account_disabled".into());
-        err.account_blocked = true;
-        err.should_retry = Some(false);
-        err.message = safe_message;
-        return AcpSessionError::Provider(err);
-    }
-
-    if is_plan_quota_text(message) {
-        let mut err = ProviderError::new(ErrorKind::QuotaExhausted, DeliveryState::Accepted);
-        err.status = Some(429);
-        err.code = Some("QUOTA_EXHAUSTED".to_owned());
-        err.quota_scope = Some(QuotaScope::Plan);
-        err.reset_at = quota_reset_in(message).map(|wait| SystemTime::now() + wait);
-        err.should_retry = Some(false);
-        err.message = safe_message;
-        return AcpSessionError::Provider(err);
-    }
-
-    // The CLI hands on Google's message alone, so its wording has to tell a refused request from a limit.
-    if crate::providers::google::error::is_bare_refusal(message) {
-        let mut err = ProviderError::new(ErrorKind::RateLimited, DeliveryState::Accepted);
-        crate::providers::google::error::reject_request(&mut err, &safe_message);
-        return AcpSessionError::Provider(err);
-    }
-
-    if is_rate_limit_text(message) {
-        return AcpSessionError::Provider(rate_limited(message, safe_message));
-    }
-
-    if is_auth_error_text(message) {
-        let mut err = ProviderError::new(ErrorKind::Auth, DeliveryState::Accepted);
-        err.status = Some(401);
-        err.code = Some("UNAUTHENTICATED".to_owned());
-        err.reauth_required = true;
-        err.should_retry = Some(false);
-        err.message = safe_message;
-        return AcpSessionError::Provider(err);
-    }
-
-    if is_context_overflow_text(message) {
-        let mut err = ProviderError::new(ErrorKind::ContextOverflow, DeliveryState::Accepted);
-        err.status = Some(400);
-        err.code = Some("context_length_exceeded".to_owned());
-        err.should_retry = Some(false);
-        err.message = safe_message;
-        return AcpSessionError::Provider(err);
-    }
-
-    if lower.contains("overloaded") || lower.contains("code 503") || lower.contains("code 529") || lower.contains("unavailable") {
-        let mut err = ProviderError::new(ErrorKind::Overloaded, DeliveryState::Accepted);
-        err.status = Some(503);
-        err.should_retry = Some(true);
-        err.message = safe_message;
-        return AcpSessionError::Provider(err);
-    }
-
-    let mut err = ProviderError::new(ErrorKind::Unknown, DeliveryState::Accepted);
-    err.message = safe_message;
-    AcpSessionError::Provider(err)
-}
-
-/// A rate limit that comes back when `text` says.
-fn rate_limited(text: &str, message: String) -> ProviderError {
-    let mut err = ProviderError::new(ErrorKind::RateLimited, DeliveryState::Accepted);
-    err.status = Some(429);
-    err.code = Some("RESOURCE_EXHAUSTED".to_owned());
-    err.retry_after = quota_reset_in(text);
-    err.should_retry = Some(true);
-    err.message = message;
-    err
-}
-
-/// [`classify_acp_error`] with the `data` of the RPC error: a limit its fields name decides over the message, and what
-/// is told is the message, or the words of a `data` that says more than an unknown one, never JSON.
-pub(super) fn classify_rpc_error(message: &str, rpc_code: Option<i64>, data: &serde_json::Value) -> AcpSessionError {
-    use crate::providers::google::error as google;
-    let told = match classify_acp_error(message, rpc_code) {
-        AcpSessionError::Provider(told) if !data.is_null() => told,
-        settled => return settled,
-    };
-    let text = data.as_str().map_or_else(|| data.to_string(), str::to_owned);
-    let AcpSessionError::Provider(beside) = classify_acp_error(&text, None) else {
+pub(crate) fn classify_rpc_error(message: &str, rpc_code: Option<i64>, data: &Value) -> AcpSessionError {
+    let text = if data.is_null() { String::new() } else { data.as_str().map_or_else(|| data.to_string(), str::to_owned) };
+    if rpc_code == Some(-32002) || is_lost_session_text(&message.to_ascii_lowercase()) || is_lost_session_text(&text.to_ascii_lowercase()) {
         return AcpSessionError::LostSession(sanitize_diagnostic(message));
-    };
-    let unknown = told.kind == ErrorKind::Unknown;
-    let words = sanitize_diagnostic(&google::data_words(data).filter(|_| unknown).unwrap_or_else(|| message.to_owned()));
-    let limited = told.kind == ErrorKind::RateLimited || (unknown && (beside.kind == ErrorKind::RateLimited || google::states_429(data)));
-    if limited && let Some(mut limit) = google::named_limit(data, SystemTime::now()) {
-        limit.retry_after = limit.retry_after.or(told.retry_after);
-        limit.message = words;
-        return AcpSessionError::Provider(limit);
     }
-    let refused = google::is_rejected_request(&told);
-    let mut err = if (unknown || refused) && beside.kind != ErrorKind::Unknown {
-        beside
-    } else if refused && !google::is_bare_refusal(&format!("{message} {text}")) {
-        rate_limited(&text, String::new())
-    } else {
-        return AcpSessionError::Provider(told);
+    let refused = |mut err: ProviderError, told: &str| {
+        err.message = sanitize_diagnostic(told);
+        crate::retry::classify::state_scope(&mut err);
+        AcpSessionError::Provider(err)
     };
-    if google::is_rejected_request(&err) {
-        google::reject_request(&mut err, &words);
-    } else {
-        err.message = words;
+    let limited = states_limit(message);
+    if !limited && let Some(err) = other_refusal(message) {
+        return refused(err, message);
     }
-    AcpSessionError::Provider(err)
+    let told = google::data_words(data).filter(|_| !limited).unwrap_or_else(|| message.to_owned());
+    let beside = other_refusal(&text);
+    if limited || states_limit(&text) || google::states_429(data) {
+        let limit = google::cli_limit(message, data, sanitize_diagnostic(&told), SystemTime::now());
+        // The data beside a bare sentence can name another cause.
+        return match beside.filter(|_| limit.scope == Some(ErrorScope::Request)) {
+            Some(err) => refused(err, &told),
+            None => AcpSessionError::Provider(limit),
+        };
+    }
+    match beside {
+        Some(err) => refused(err, &told),
+        None => refused(ProviderError::new(ErrorKind::Unknown, DeliveryState::Accepted), message),
+    }
+}
+
+/// What `text` refuses other than by a limit.
+fn other_refusal(text: &str) -> Option<ProviderError> {
+    let lower = text.to_ascii_lowercase();
+    let refusal = |kind, status, code: Option<&str>, retry| {
+        let mut err = ProviderError::new(kind, DeliveryState::Accepted);
+        err.status = Some(status);
+        err.code = code.map(str::to_owned);
+        err.should_retry = Some(retry);
+        err
+    };
+    if is_disabled_reply(&lower) {
+        let mut err = refusal(ErrorKind::Permission, 403, Some("account_disabled"), false);
+        err.account_blocked = true;
+        Some(err)
+    } else if is_auth_error_text(text) {
+        let mut err = refusal(ErrorKind::Auth, 401, Some("UNAUTHENTICATED"), false);
+        err.reauth_required = true;
+        Some(err)
+    } else if is_context_overflow_text(text) {
+        Some(refusal(ErrorKind::ContextOverflow, 400, Some("context_length_exceeded"), false))
+    } else if lower.contains("overloaded") || lower.contains("code 503") || lower.contains("code 529") || lower.contains("unavailable") {
+        Some(refusal(ErrorKind::Overloaded, 503, None, true))
+    } else {
+        None
+    }
+}
+
+/// Whether `text` is a limit's: the CLI hands on Google's message alone, so its wording has to tell.
+fn states_limit(text: &str) -> bool {
+    google::is_plan_quota(text) || google::is_bare_refusal(text) || is_rate_limit_text(text)
 }
 
 fn is_context_overflow_text(text: &str) -> bool {
@@ -2341,30 +2286,6 @@ fn is_context_overflow_text(text: &str) -> bool {
 fn is_rate_limit_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     is_inband_quota_diagnostic(text) || lower.contains("resource_exhausted") || lower.contains("code 429") || lower.contains("too many requests")
-}
-
-/// The plan's own allowance ran out (`Individual quota reached`, `Third-party quota reached`, `Usage Limit Reached`), as
-/// opposed to a per-minute throttle: retrying on the same sign-in cannot help before its reset.
-fn is_plan_quota_text(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    RE_PLAN_QUOTA.is_match(&lower) || lower.contains("usage limit reached")
-}
-
-/// The countdown a quota or rate-limit notice names: `Resets in 4h10m37s`, `Your limit will reset in 3 days`.
-fn quota_reset_in(text: &str) -> Option<Duration> {
-    let lower = text.to_ascii_lowercase();
-    let span = RE_RESET_IN.captures(&lower)?.get(1)?.as_str();
-    let mut seconds = 0u64;
-    for part in RE_RESET_PART.captures_iter(span) {
-        let n: u64 = part[1].parse().ok()?;
-        seconds += n * match &part[2] {
-            unit if unit.starts_with('d') => 86_400,
-            unit if unit.starts_with('h') => 3_600,
-            unit if unit.starts_with('m') => 60,
-            _ => 1,
-        };
-    }
-    (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
 fn is_auth_error_text(text: &str) -> bool {
@@ -3061,66 +2982,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_acp_error_maps_rate_limit_auth_and_lost_session() {
-        for msg in ["RESOURCE_EXHAUSTED: rate limit exceeded", "HTTP error (code 429) from upstream", "429 Too Many Requests"] {
-            match classify_acp_error(msg, None) {
-                AcpSessionError::Provider(err) => {
-                    assert_eq!(err.kind, ErrorKind::RateLimited, "msg={msg}");
-                    assert_eq!(err.status, Some(429), "msg={msg}");
-                    assert_eq!(err.should_retry, Some(true), "msg={msg}");
-                }
-                other => panic!("expected RateLimited for {msg}, got {other:?}"),
-            }
-        }
-
-        for bare in [
-            "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).",
-            "agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): Resource has been exhausted (e.g. check quota).: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).",
-        ] {
-            match classify_acp_error(bare, None) {
-                AcpSessionError::Provider(err) => {
-                    assert!(crate::providers::google::error::is_rejected_request(&err), "msg={bare}");
-                    assert_eq!((err.kind, err.status, err.should_retry), (ErrorKind::RateLimited, Some(429), Some(false)), "msg={bare}");
-                }
-                other => panic!("expected a refused request for {bare}, got {other:?}"),
-            }
-        }
-        match classify_acp_error("RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Resets in 5s.", None) {
-            AcpSessionError::Provider(err) => {
-                assert_eq!((err.kind, err.retry_after, err.should_retry), (ErrorKind::RateLimited, Some(Duration::from_secs(5)), Some(true)));
-            }
-            other => panic!("expected RateLimited, got {other:?}"),
-        }
-
-        let before = SystemTime::now();
-        for (msg, reset) in [
-            ("Individual quota reached. Resets in 4h10m37s.", Some(Duration::from_secs(4 * 3600 + 10 * 60 + 37))),
-            (
-                "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 158h37m19s.",
-                Some(Duration::from_secs(158 * 3600 + 37 * 60 + 19)),
-            ),
-            ("Individual quota reached. Resets in 10m.", Some(Duration::from_secs(600))),
-            (
-                "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 3 days.",
-                Some(Duration::from_secs(3 * 86_400)),
-            ),
-            ("Usage Limit Reached\n\nYou have reached your current quota for this period.", None),
-        ] {
-            match classify_acp_error(msg, None) {
-                AcpSessionError::Provider(err) => {
-                    assert_eq!((err.kind, err.quota_scope, err.should_retry), (ErrorKind::QuotaExhausted, Some(QuotaScope::Plan), Some(false)), "msg={msg}");
-                    let named = err.reset_at.map(|at| at.duration_since(before).unwrap());
-                    match reset {
-                        Some(reset) => {
-                            assert!(named.is_some_and(|named| named >= reset && named < reset + Duration::from_secs(5)), "msg={msg} named={named:?}")
-                        }
-                        None => assert_eq!(named, None, "msg={msg}"),
-                    }
-                }
-                other => panic!("expected QuotaExhausted for {msg}, got {other:?}"),
-            }
-        }
-
+    fn classify_acp_error_maps_auth_and_lost_session() {
         for msg in ["UNAUTHENTICATED: token expired", "Request failed (code 401)", "Authentication required", "OAuth error: invalid_grant"] {
             match classify_acp_error(msg, None) {
                 AcpSessionError::Provider(err) => {

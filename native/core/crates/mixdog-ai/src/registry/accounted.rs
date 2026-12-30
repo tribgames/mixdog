@@ -456,8 +456,10 @@ impl AccountedAdapter {
                 now: Arc::clone(&self.deps.now),
                 wire_left: None,
                 prompt_timing: self.name == crate::providers::antigravity_cli::PROVIDER_ID,
+                provider: self.name.clone(),
             })),
             Err(mut error) => {
+                crate::retry::classify::settle(&self.name, &mut error);
                 let (accounting, report) = pending.close();
                 report.fill_failure(&mut error);
                 // Neither a pre-transport cache refusal nor a local quota skip is a billable attempt.
@@ -754,6 +756,8 @@ impl PendingOpen {
 struct AccountedStream {
     inner: Box<dyn ModelStream>,
     prompt_timing: bool,
+    /// The provider that answers, named where its answer cannot be read.
+    provider: String,
     pending: PendingOpen,
     /// Dropping the waiter cannot cancel the write. Polling again returns the terminal event
     /// without polling the provider a second time.
@@ -858,6 +862,7 @@ impl ModelStream for AccountedStream {
                 let eof = failure.is_none();
                 let mut error =
                     failure.and_then(Result::err).unwrap_or_else(|| ProviderError::transport(TransportFault::TruncatedStream, self.inner.delivery()));
+                crate::retry::classify::settle(&self.provider, &mut error);
                 report.fill_failure(&mut error);
                 let write = hold_or_finish(accounting, self.pending.group.take(), Some(error.clone()));
                 let event = (!eof).then_some(Err(error));

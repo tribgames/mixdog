@@ -21,7 +21,9 @@ use std::time::UNIX_EPOCH;
 use async_trait::async_trait;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
+use mixdog_core_api::domain::provider::ErrorScope;
 use mixdog_core_api::domain::provider::ProviderError;
+use mixdog_core_api::domain::provider::QuotaLimitScope;
 use tokio_util::sync::CancellationToken;
 
 use super::Account;
@@ -306,18 +308,11 @@ struct Ledger {
     waited_ms: i64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AuthFailureScope {
-    /// Whole account cannot authenticate or serve any model.
-    Account,
-    /// Account is signed in, but lacks entitlement/access for the requested model.
-    Model,
-}
-
 #[derive(Clone, Debug)]
 struct Verdict {
     exhausted: bool,
-    auth: Option<AuthFailureScope>,
+    /// A refused sign-in or entitlement: the whole account, or this model on it.
+    auth: Option<ErrorScope>,
     evidence: bool,
     credit_measured: bool,
     until: i64,
@@ -337,84 +332,14 @@ fn clamp_ms(value: Option<i64>, fallback: i64) -> i64 {
     value.filter(|v| *v >= 0).unwrap_or(fallback)
 }
 
-fn is_server_side(kind: ErrorKind) -> bool {
-    matches!(kind, ErrorKind::Overloaded | ErrorKind::Transient | ErrorKind::ServiceTierUnavailable)
-}
-
-fn normalized_error_code(error: &ProviderError) -> Option<String> {
-    let raw = error.code.as_deref()?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let lower = raw.to_ascii_lowercase();
-    Some(lower.strip_prefix("error_").unwrap_or(&lower).to_owned())
-}
-
-fn is_account_wide_block_code(code: &str) -> bool {
-    matches!(
-        code,
-        "api_key_service_blocked"
-            | "service_disabled"
-            | "validation_required"
-            | "suspicious_usage_blocked"
-            | "account_closed"
-            | "account_blocked"
-            | "account_disabled"
-            | "account_suspended"
-            | "organization_disabled"
-            | "workspace_disabled"
-            | "subscription_required"
-            | "subscription_inactive"
-            | "billing_disabled"
-            | "billing_not_active"
-    )
-}
-
-fn is_model_entitlement_code(code: &str) -> bool {
-    matches!(
-        code,
-        "not_high_enough_permissions"
-            | "pro_user_only"
-            | "model_blocked"
-            | "usage_not_included"
-            | "model_access_denied"
-            | "model_not_allowed"
-            | "plan_required"
-            | "tier_required"
-            | "entitlement_required"
-            | "insufficient_tier"
-    )
-}
-
-fn auth_failure_scope(error: &ProviderError) -> Option<AuthFailureScope> {
-    if is_server_side(error.kind) {
-        return None;
-    }
-    if error.reauth_required || error.account_blocked || error.verification_url.is_some() || error.kind == ErrorKind::Auth {
-        return Some(AuthFailureScope::Account);
-    }
-    let code = normalized_error_code(error);
-    if error.status == Some(401) && (error.kind.is_quota() || error.kind == ErrorKind::Unknown) {
-        return Some(AuthFailureScope::Account);
-    }
-    if error.status == Some(403) && error.kind == ErrorKind::Billing {
-        return Some(AuthFailureScope::Account);
-    }
-    if let Some(code) = code.as_deref()
-        && is_account_wide_block_code(code)
-        && (error.kind == ErrorKind::Permission || matches!(error.status, Some(401 | 403)))
-    {
-        return Some(AuthFailureScope::Account);
-    }
-    if error.status == Some(403) && matches!(error.kind, ErrorKind::Entitlement | ErrorKind::QuotaExhausted) {
-        return Some(AuthFailureScope::Model);
-    }
-    if (error.kind == ErrorKind::Permission && matches!(error.status, None | Some(401 | 403)))
-        || (error.status == Some(403) && error.kind == ErrorKind::Unknown)
-    {
-        return code.as_deref().filter(|c| is_model_entitlement_code(c)).map(|_| AuthFailureScope::Model);
-    }
-    None
+/// What of the account a refused sign-in or entitlement holds, `None` for any other failure.
+fn refused_access(error: &ProviderError) -> Option<ErrorScope> {
+    let access = matches!(error.kind, ErrorKind::Auth | ErrorKind::Permission)
+        || error.reauth_required
+        || error.account_blocked
+        || error.verification_url.is_some()
+        || matches!(error.status, Some(401 | 403));
+    error.scope.filter(|scope| access && (*scope == ErrorScope::Account || (*scope == ErrorScope::Model && error.kind != ErrorKind::InvalidRequest)))
 }
 
 fn cooling_until(row: &Account, model: &str) -> i64 {
@@ -509,7 +434,7 @@ impl AccountRotation {
     ) -> Result<Verdict, AccountError> {
         let error = &failed.error;
         let now = self.now();
-        let delay = error.retry_after.map_or(0, |d| d.as_millis() as i64);
+        let delay = error.retry_after.map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
         let reset_at = error.reset_at.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
         let floor = policy.map_or(0, |p| clamp_ms(p.floor_ms, 0));
         let until_for = |with_reset: bool, reason: &str| -> (i64, bool, bool) {
@@ -517,7 +442,7 @@ impl AccountRotation {
                 return (reset_at, true, true);
             }
             if delay > 0 {
-                return (now + delay.max(floor), true, false);
+                return (now.saturating_add(delay.max(floor)), true, false);
             }
             match policy {
                 Some(p) => {
@@ -531,8 +456,8 @@ impl AccountRotation {
             let (until, server_scheduled, reset) = until_for(with_reset, reason);
             Verdict { exhausted: true, auth: None, evidence, credit_measured: false, until, server_scheduled, reset, capped: false }
         };
-        // Google turned this request down, whichever account carries it.
-        if is_server_side(error.kind) || crate::providers::google::error::is_rejected_request(error) {
+        // The request itself is refused, or the service is down, whichever account carries it.
+        if matches!(error.scope, Some(ErrorScope::Request | ErrorScope::Service)) {
             return Ok(Verdict::not_exhausted());
         }
         // Only an explicit quota / plan / billing refusal advances the roster
@@ -550,7 +475,7 @@ impl AccountRotation {
             return Ok(Verdict { credit_measured, ..blocked(true, "quota", true) });
         }
         if pool_policy != Policy::Manual
-            && let Some(scope) = auth_failure_scope(error)
+            && let Some(scope) = refused_access(error)
         {
             return Ok(Verdict {
                 exhausted: true,
@@ -598,17 +523,19 @@ impl AccountRotation {
             return Ok(());
         }
         let (block_model, limit) = match v.auth {
-            Some(AuthFailureScope::Account) => ("", policy::AUTH_BLOCK_LIMIT.to_owned()),
-            Some(AuthFailureScope::Model) => (model, policy::AUTH_BLOCK_LIMIT.to_owned()),
+            Some(ErrorScope::Account) => ("", policy::AUTH_BLOCK_LIMIT.to_owned()),
+            Some(_) => (model, policy::AUTH_BLOCK_LIMIT.to_owned()),
             None => (model, failed.quota_limit.clone()),
         };
+        let named = || failed.error.quota_limit_scope.clone().filter(|scope| matches!(scope, QuotaLimitScope::Model { .. }));
+        let scope = v.auth.is_none().then(|| policy::model_group(provider, model).or_else(named)).flatten();
         self.store
             .block(
                 provider,
                 id,
                 v.until,
                 block_model,
-                BlockOptions { server_scheduled: v.server_scheduled, quota: v.evidence, credit_measured: v.credit_measured, limit, reset: v.reset },
+                BlockOptions { server_scheduled: v.server_scheduled, quota: v.evidence, credit_measured: v.credit_measured, limit, reset: v.reset, scope },
             )
             .await?;
         Ok(())
@@ -630,11 +557,13 @@ impl AccountRotation {
         let Some(row) = pool.account(account_id) else {
             return Ok(false);
         };
-        let verdict = self.judge(provider, row, model, failed, cooldown, plan_meters_apply, pool.uses_credits(), pool.policy()).await?;
+        let mut failed = failed.clone();
+        crate::retry::classify::state_scope(&mut failed.error);
+        let verdict = self.judge(provider, row, model, &failed, cooldown, plan_meters_apply, pool.uses_credits(), pool.policy()).await?;
         if !verdict.exhausted {
             return Ok(false);
         }
-        self.record_block(provider, account_id, model, failed, &verdict).await?;
+        self.record_block(provider, account_id, model, &failed, &verdict).await?;
         Ok(true)
     }
 
@@ -1090,6 +1019,7 @@ impl AccountRotation {
                 }
                 Err(failed) => failed,
             };
+            crate::retry::classify::state_scope(&mut failed.error);
             let failed_at = self.now();
             // The session's cache owner refused this account's attempt before transport: no account failed, and the
             // rebuilt attempt is admitted against whichever account serves it then.
@@ -1114,9 +1044,10 @@ impl AccountRotation {
             if verdict.evidence {
                 ledger.evidenced.insert(row.id.clone());
             } else if verdict.auth.is_none() {
-                // An attempt that outlasted its cooldown waited the limit out itself (the Antigravity CLI repeats a 429 for
-                // over two minutes): this send does not go back to that account, nor is it repeated once none is left.
-                if attempt_ms < cooldown_ms {
+                // An attempt that outlasted its cooldown waited the limit out itself, and one the adapter says is not to be sent
+                // again has been tried enough (the Antigravity CLI repeats a 429 for over two minutes): this send does not go back
+                // to that account, nor is it repeated once none is left.
+                if attempt_ms < cooldown_ms && failed.error.should_retry != Some(false) {
                     ledger.cooled.insert(row.id.clone());
                 } else {
                     failed.error.should_retry = Some(false);

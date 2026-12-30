@@ -1,0 +1,111 @@
+{
+  "agy_bare": {
+    "from": "agy's in-band notice, commit 7410dc7988 (acp_wire.rs)",
+    "message": "agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): Resource has been exhausted (e.g. check quota).: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota)."
+  },
+  "agy_bare_with_data": {
+    "from": "agy's JSON-RPC error and Google's RetryInfo beside it, commit 7410dc7988 (host.rs)",
+    "message": "Resource has been exhausted (e.g. check quota).",
+    "data": { "error": { "code": 429, "message": "Resource has been exhausted (e.g. check quota).", "status": "RESOURCE_EXHAUSTED", "details": [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "12s" }] } }
+  },
+  "http_bare": {
+    "from": "Antigravity gateway, commit 7410dc7988 (google/error.rs)",
+    "status": 429,
+    "body": { "error": { "code": 429, "message": "Resource has been exhausted (e.g. check quota).", "status": "RESOURCE_EXHAUSTED" } }
+  },
+  "agy_capacity": {
+    "from": "agy's notice, commit 5c8fffa86b (acp_wire.rs)",
+    "message": "RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model."
+  },
+  "agy_capacity_4h": {
+    "from": "agy's notice, commit 7410dc7988 (acp_wire.rs), with the countdown of commit 5c8fffa86b's quota notice",
+    "message": "RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Resets in 4h."
+  },
+  "http_capacity": {
+    "from": "Antigravity gateway, commit ddd72b02e2 (antigravity_image_tests.rs), without its details",
+    "status": 429,
+    "body": { "error": { "code": 429, "message": "You have exhausted your capacity on this model.", "status": "RESOURCE_EXHAUSTED" } }
+  },
+  "http_capacity_2h": {
+    "from": "Antigravity gateway, commit ddd72b02e2 (antigravity_image_tests.rs)",
+    "status": 429,
+    "body": { "error": { "code": 429, "message": "You have exhausted your capacity on this model. Your quota will reset after 2h1m1s.", "status": "RESOURCE_EXHAUSTED", "details": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "QUOTA_EXHAUSTED", "metadata": { "quotaResetDelay": "2h1m1s" } }] } }
+  },
+  "agy_individual_quota": {
+    "from": "agy's notice, commit 5c8fffa86b (acp_wire.rs)",
+    "message": "Individual quota reached. Resets in 4h10m37s."
+  },
+  "agy_third_party_quota": {
+    "from": "agy's notice, commit 5c8fffa86b (acp_wire.rs)",
+    "message": "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 158h37m19s."
+  },
+  "agy_no_capacity": {
+    "from": "this PC, ~/.mixdog/data/history/tool-failures.jsonl (agy, picture model)",
+    "message": "transport error (Unavailable, HTTP 503): No capacity available for model gemini-nano-banana-3 on the server: UNAVAILABLE (code 503): No capacity available for model gemini-nano-banana-3 on the server"
+  },
+  "agy_capacity_data_2h": {
+    "from": "agy's notice, commit 5c8fffa86b (acp_wire.rs), with the gateway's own sentence of commit ddd72b02e2 as its data",
+    "message": "RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model.",
+    "data": { "error": { "code": 429, "message": "You have exhausted your capacity on this model. Your quota will reset after 2h1m1s." } }
+  },
+  "http_credits_503": {
+    "from": "Antigravity's reason for a spent credit balance (google/error.rs), as a 503",
+    "status": 503,
+    "body": { "error": { "code": 503, "message": "Insufficient G1 credits balance.", "status": "UNAVAILABLE", "details": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "INSUFFICIENT_G1_CREDITS_BALANCE" }] } }
+  },
+  "http_policy_required": {
+    "from": "Antigravity gateway, a peer client's recorded body",
+    "status": 401,
+    "body": { "error": { "code": 401, "message": "Policy required", "status": "UNAUTHENTICATED", "details": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "AI_POLICY_REQUIRED" }] } }
+  },
+  "gemini_limit_zero": {
+    "from": "Gemini API, a peer client's recorded body, with the RetryInfo of its sibling case",
+    "status": 429,
+    "body": { "error": { "code": 429, "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://ai.google.dev/gemini-api/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/usage?tab=rate-limit. \n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0\nPlease retry in 59.906331105s.", "status": "RESOURCE_EXHAUSTED", "details": [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "59s" }] } }
+  },
+  "gemini_spending_cap": {
+    "from": "Gemini API, a peer client's recorded sentence, as the 400 it reads it on",
+    "status": 400,
+    "body": { "error": { "code": 400, "message": "Your project has exceeded its monthly spending cap. Please go to AI Studio at https://ai.studio/spend to manage your project spend cap.", "status": "INVALID_ARGUMENT" } }
+  },
+  "gemini_context": {
+    "from": "Gemini API, the sentence recorded in this repository's context tests",
+    "status": 400,
+    "body": { "error": { "code": 400, "message": "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).", "status": "INVALID_ARGUMENT" } }
+  },
+  "claude_low_balance": {
+    "from": "Anthropic API, a peer client's recorded body",
+    "status": 400,
+    "body": { "type": "error", "error": { "type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API." } }
+  },
+  "codex_hook_denied": {
+    "from": "Codex backend, a peer client's recorded body",
+    "status": 403,
+    "body": { "error": { "code": "inference_hook_denied", "message": "This request was rejected." } }
+  },
+  "codex_strong_session": {
+    "from": "Codex backend, a peer client's recorded body",
+    "status": 403,
+    "body": { "error": { "code": "daybreak_red_strong_session_required", "message": "This request was rejected." } }
+  },
+  "claude_limit": {
+    "from": "Anthropic OAuth, commit abf1f9b9cb (key_pool_account_tests.rs)",
+    "status": 429,
+    "body": { "type": "error", "error": { "type": "rate_limit_error", "message": "This request would exceed your account's rate limit." } }
+  },
+  "claude_fast_unsupported": {
+    "from": "issue #696",
+    "status": 400,
+    "body": { "type": "error", "error": { "type": "invalid_request_error", "message": "'claude-opus-5-6' does not support the `speed` parameter. This feature is only available on supported models." } }
+  },
+  "codex_usage_limit": {
+    "from": "sentence: this PC, ~/.mixdog/data/llm-title.log 2026-08-05; fields as openai/error.rs reads them",
+    "status": 429,
+    "body": { "error": { "type": "usage_limit_reached", "message": "The usage limit has been reached", "plan_type": "pro", "resets_in_seconds": 7200 } }
+  },
+  "codex_context": {
+    "from": "Codex's context_length_exceeded, commit 5c8fffa86b (acp_wire.rs, the sentence)",
+    "status": 400,
+    "body": { "error": { "type": "invalid_request_error", "code": "context_length_exceeded", "message": "Your input exceeds the context window of this model." } }
+  }
+}

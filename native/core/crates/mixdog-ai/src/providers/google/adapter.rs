@@ -31,6 +31,7 @@ use mixdog_core_api::domain::provider::SendEnd;
 use mixdog_core_api::domain::provider::SendStages;
 use mixdog_core_api::domain::provider::StopReason;
 use mixdog_core_api::domain::provider::StreamEvent;
+use mixdog_core_api::domain::provider::TransportFault;
 use mixdog_core_api::domain::provider::WireCodec;
 use mixdog_core_api::domain::provider::WireDecoder;
 use mixdog_core_api::domain::provider::WireRequest;
@@ -421,9 +422,17 @@ impl GoogleAdapter {
     ) -> Result<(HttpResponse, AttemptHandle), ProviderError> {
         let mut authorization = self.admitted(self.auth.authorize().await?)?;
         let mut sent = self.send_authorized(driver, request, wire, &authorization, recovery).await?;
-        if sent.0.status == 401 && !crate::providers::compat::login::opencode_go::gateway_owns_auth_recovery() && self.auth.rejected(&authorization).await {
-            authorization = self.admitted(self.auth.authorize().await?)?;
-            sent = self.send_authorized(driver, request, wire, &authorization, recovery).await?;
+        if sent.0.status == 401 && !crate::providers::compat::login::opencode_go::gateway_owns_auth_recovery() {
+            let (status, attempt) = (sent.0.status, sent.1);
+            let refused = sent.0.read_all().await;
+            // A 401 can also ask for a policy the request lacks, which no other credential brings.
+            let about_credential = refused.as_ref().map_or(true, |read| self.codec.classify(read).kind != ErrorKind::Policy);
+            if about_credential && self.auth.rejected(&authorization).await {
+                authorization = self.admitted(self.auth.authorize().await?)?;
+                return self.send_authorized(driver, request, wire, &authorization, recovery).await;
+            }
+            let ErrorResponse { headers, body, .. } = refused?;
+            sent = (HttpResponse { status, headers, body: Box::new(ReadBody(Some(body.into()))) }, attempt);
         }
         Ok(sent)
     }
@@ -1167,6 +1176,16 @@ impl Continuation {
         let answered = response.read_all().await.ok()?;
         let payload: Value = serde_json::from_slice(&answered.body).ok()?;
         payload.get("candidates").and_then(Value::as_array).is_some_and(|c| !c.is_empty()).then_some(payload)
+    }
+}
+
+/// The body of a response already read whole.
+struct ReadBody(Option<bytes::Bytes>);
+
+#[async_trait]
+impl BodyStream for ReadBody {
+    async fn next(&mut self) -> Option<Result<bytes::Bytes, TransportFault>> {
+        self.0.take().map(Ok)
     }
 }
 

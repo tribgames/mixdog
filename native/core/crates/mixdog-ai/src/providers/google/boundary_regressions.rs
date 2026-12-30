@@ -152,6 +152,44 @@ async fn vertex_terminal_failures_carry_reported_usage_without_completing_the_tu
     }
 }
 
+/// Counts the refreshes a refused credential asks for.
+#[derive(Default)]
+struct Refreshing(std::sync::atomic::AtomicUsize);
+
+#[async_trait]
+impl RequestAuth for Refreshing {
+    async fn authorize(&self) -> Result<Authorization, ProviderError> {
+        Ok(Authorization { headers: vec![("Authorization".into(), "Bearer fixture".into())], identity: String::new() })
+    }
+
+    async fn rejected(&self, _: &Authorization) -> bool {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+    }
+}
+
+#[tokio::test]
+async fn a_401_that_asks_for_a_policy_refreshes_nothing_and_an_expired_token_does() {
+    let body = |reason: &str| {
+        Bytes::from(
+            json!({"error": {"code": 401, "message": "Policy required", "status": "UNAUTHENTICATED",
+            "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason}]}})
+            .to_string(),
+        )
+    };
+    for (reason, kind, refreshes, sends) in [("AI_POLICY_REQUIRED", ErrorKind::Policy, 0, 1), ("ACCESS_TOKEN_EXPIRED", ErrorKind::Auth, 1, 2)] {
+        let http = Arc::new(Script::default());
+        for _ in 0..sends {
+            http.answer(401, [Ok(body(reason))]);
+        }
+        let auth = Arc::new(Refreshing::default());
+        let codec = GoogleCodec::antigravity("https://gateway.invalid", "project", "1.0.0", traits());
+        let adapter = super::adapter::GoogleAdapter::new(codec, super::policy::antigravity(), http.clone(), auth.clone(), String::new());
+        let error = adapter.attempt(Arc::new(request())).await.err().expect("a refusal");
+        assert_eq!(error.kind, kind, "{error:?}");
+        assert_eq!((auth.0.load(std::sync::atomic::Ordering::SeqCst), http.sent.lock().unwrap().len()), (refreshes, sends), "{reason}");
+    }
+}
+
 fn usage_frame(metadata: Value) -> Bytes {
     Bytes::from(format!("data: {}\n\n", json!({"usageMetadata": metadata})))
 }

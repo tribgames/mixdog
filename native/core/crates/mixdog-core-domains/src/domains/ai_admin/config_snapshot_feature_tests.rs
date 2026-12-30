@@ -3,7 +3,6 @@
 
 use std::io::Write as _;
 use std::sync::Arc;
-use std::time::Duration;
 
 use mixdog_ai::oauth::{Pace, SystemPace};
 use mixdog_core_config::config::ConfigWatcher;
@@ -21,9 +20,9 @@ fn foreign_write(path: &std::path::Path, text: &str) {
 }
 
 async fn within<T>(what: &str, wait: impl std::future::Future<Output = T>) -> T {
-    match mixdog_rt::time::timeout(Duration::from_secs(5), wait).await {
+    match mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, wait).await {
         Ok(done) => done,
-        Err(_) => panic!("waited 5 s for {what}"),
+        Err(_) => panic!("waited in vain for {what}"),
     }
 }
 

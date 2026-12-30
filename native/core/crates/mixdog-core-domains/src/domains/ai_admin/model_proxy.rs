@@ -733,6 +733,7 @@ pub fn failure_in(f: w::ProxyFailure) -> Result<(p::ProviderError, w::ProxyOutco
     e.quota_limit_scope = f.quota_limit_scope.and_then(|scope| serde_json::from_value(scope).ok());
     e.quota_hold = f.quota_hold.and_then(|hold| serde_json::from_value(hold).ok());
     e.notices = f.notices.into_iter().map(|n| p::ProviderNotice { message: n.message, warn: n.warn, notice: n.notice.map(notice_payload_in) }).collect();
+    mixdog_ai::retry::classify::state_scope(&mut e);
     Ok((e, f.outcome))
 }
 

@@ -12,13 +12,13 @@ use mixdog_core_api::domain::provider::ProviderError;
 use serde_json::Value;
 
 const RESET_HEADER: &str = "anthropic-ratelimit-unified-reset";
-/// A subscription-window refusal carries one of these. A 429 without them is a
-/// capacity blip or a routing refusal: the account's quota is not exhausted.
-const QUOTA_HEADERS: [&str; 2] = ["anthropic-ratelimit-unified-representative-claim", "anthropic-ratelimit-unified-overage-status"];
 
-fn has_quota_headers(headers: &[(String, String)]) -> bool {
-    QUOTA_HEADERS.iter().any(|name| header(headers, name).is_some_and(|v| !v.is_empty()))
+/// Whether the subscription's window refused the request. The claim and overage headers also come with a 429 the window
+/// allowed: that one is a short limit, and the account's quota is not exhausted.
+fn quota_rejected(headers: &[(String, String)]) -> bool {
+    header(headers, "anthropic-ratelimit-unified-status").is_some_and(|status| status.trim().eq_ignore_ascii_case("rejected"))
 }
+
 /// Anthropic's documented error-type enumeration → kind.
 fn kind_for_code(code: &str) -> Option<ErrorKind> {
     Some(match code {
@@ -108,7 +108,7 @@ pub(crate) fn quota_error_text(response: &ErrorResponse, secrets: &[&str]) -> St
     // error cuts it to 200 characters.
     let body = crate::oauth::scrub::scrub_oauth_secrets(&String::from_utf8_lossy(&response.body), secrets);
     let detail = if body.is_empty() { String::new() } else { format!(": {}", mixdog_js::slice_utf16(&body, 200)) };
-    let kind = if has_quota_headers(&response.headers) { "quota/rate limit" } else { "request rejected" };
+    let kind = if quota_rejected(&response.headers) { "quota/rate limit" } else { "request rejected" };
     format!("Anthropic OAuth API {} {kind}{retry}{detail}", response.status.unwrap_or(0))
 }
 /// The unified rate-limit window reset (epoch seconds).
@@ -165,7 +165,8 @@ pub(crate) fn classify_response(response: &ErrorResponse) -> ProviderError {
     // A 413 is a byte-size refusal, never a prompt-token one.
     let code = if response.status == Some(413) { Some("request_too_large".to_owned()) } else { wire_type };
     let mut kind = code.as_deref().and_then(kind_for_code).or_else(|| response.status.map(kind_for_status)).unwrap_or(ErrorKind::Transient);
-    if response.status == Some(429) && has_quota_headers(&response.headers) {
+    let spent = response.status == Some(429) && kind == ErrorKind::RateLimited && quota_rejected(&response.headers);
+    if spent {
         kind = ErrorKind::QuotaExhausted;
     }
     let mut err = ProviderError::new(kind, DeliveryState::Accepted);
@@ -173,10 +174,10 @@ pub(crate) fn classify_response(response: &ErrorResponse) -> ProviderError {
     // `applyAnthropicErrorContract`: a body that names no type gets the documented one for its status.
     err.code = code.or_else(|| response.status.and_then(status_type).map(str::to_owned));
     err.retry_after = retry_after(&response.headers);
-    err.reset_at = reset_at(&response.headers);
     // The window the refusal named (`five_hour`, `seven_day`, `seven_day_opus`...): the roster attributes the block
     // to that meter, so a family-only refusal cannot idle another family.
-    if response.status == Some(429) {
+    if spent {
+        err.reset_at = reset_at(&response.headers);
         err.quota_limit = header(&response.headers, "anthropic-ratelimit-unified-representative-claim")
             .map(|claim| claim.trim().to_ascii_lowercase())
             .filter(|claim| !claim.is_empty())
@@ -195,6 +196,9 @@ pub(crate) fn classify_response(response: &ErrorResponse) -> ProviderError {
     };
     // `providerErrorKind`'s wording fallback: a 400 whose only signal is its text.
     err.kind = crate::retry::classify::wording_kind_scoped(err.kind, &err.message, err.quota_scope, err.retry_after);
+    if err.kind == ErrorKind::InvalidRequest && crate::retry::classify::says_budget_spent(&err.message) {
+        err.kind = ErrorKind::Billing;
+    }
     // `isThinkingReplayRejection`: a reasoning replay the API will not take back, typed for the loop's repair.
     crate::providers::rejections::mark_replay_rejection(&mut err);
     err

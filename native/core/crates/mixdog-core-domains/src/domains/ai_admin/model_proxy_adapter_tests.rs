@@ -161,7 +161,7 @@ async fn dropping_the_stream_gives_the_call_up() {
     let given_up = Arc::new(tokio::sync::Notify::new());
     let stream = stand_in(Watched(given_up.clone())).attempt(Arc::new(hi())).await.expect("the call streams");
     drop(stream);
-    tokio::time::timeout(std::time::Duration::from_secs(5), given_up.notified()).await.expect("the call was given up");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, given_up.notified()).await.expect("the call was given up");
 }
 
 /// A pinned send goes to the PC only when the PC states it keeps pins; one that predates them would send through its

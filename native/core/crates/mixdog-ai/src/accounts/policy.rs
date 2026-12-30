@@ -47,6 +47,31 @@ pub fn scoped_window_labels(provider: &str) -> &'static [&'static str] {
     }
 }
 
+/// The models that share `model`'s allowance on an account of `provider`, where that is known without a reading of its
+/// meters. A refusal then holds that group alone: an account at its limit is asked once for each group before its reset, not
+/// once for each model.
+pub fn model_group(provider: &str, model: &str) -> Option<QuotaLimitScope> {
+    if !matches!(provider, "antigravity-oauth" | "acp-antigravity") || model.is_empty() {
+        return None;
+    }
+    let tokens = |tokens: &[&str]| tokens.iter().map(|token| (*token).to_owned()).collect::<Vec<_>>();
+    let (models, except) = if names_model(model, &tokens(&["argon"])) {
+        (tokens(&["argon"]), Vec::new())
+    } else if names_model(model, &tokens(&["gemini"])) {
+        (tokens(&["gemini"]), tokens(&["argon"]))
+    } else {
+        (Vec::new(), tokens(&["gemini"]))
+    };
+    Some(QuotaLimitScope::Model { models, except })
+}
+
+/// The group stored with `block`. An older version keeps a row's unknown fields beside a block of its own, so one that does
+/// not hold the refused model is not this block's.
+fn block_group(block: &Block) -> Option<&QuotaLimitScope> {
+    let earned = js_trim(block.blocked_model.as_deref()?);
+    block.blocked_scope.as_ref().filter(|scope| scope_covers(scope, earned))
+}
+
 pub fn stale_quota_windows(provider: &str, windows: &[Window]) -> bool {
     let labels = scoped_window_labels(provider);
     windows.iter().any(|w| labels.contains(&js_trim(&w.label)) && w.models.is_none() && w.except.is_none())
@@ -222,7 +247,7 @@ pub fn block_covered_by_credits(usage: &Option<Usage>, block: &Block) -> bool {
 }
 
 /// A refusal earned by one model must not idle a model drawing on another
-/// meter. With no scoped meter to attribute it to, the block is account-wide.
+/// meter. With no scoped meter to attribute it to, it holds the group stored with it, else the account.
 pub(super) fn block_applies_to_model(usage: &Option<Usage>, block: &Block, model: &str) -> bool {
     let earned = js_trim(block.blocked_model.as_deref().unwrap_or(""));
     if model.is_empty() {
@@ -240,7 +265,10 @@ pub(super) fn block_applies_to_model(usage: &Option<Usage>, block: &Block, model
     if earned.is_empty() || earned == model {
         return true;
     }
-    windows.is_empty() || windows.iter().any(|w| quota_window_applies_to_model(w, model))
+    if windows.is_empty() {
+        return block_group(block).is_none_or(|group| scope_covers(group, model));
+    }
+    windows.iter().any(|w| quota_window_applies_to_model(w, model))
 }
 
 /// Whether `row` is currently held by an automatic-pool auth/entitlement block for `model`.
@@ -421,8 +449,10 @@ pub fn account_limit(row: &Account, now: i64, use_credits: bool) -> Option<Limit
     let windows = windows_of(&row.usage);
     let blocks = row.blocks();
     let covered = credits_cover_windows(row, use_credits);
+    // A block that holds one group with no meter to name it is shown by the model that earned it.
+    let held = |b: &Block| claim_family(b).or_else(|| auth_block_model(b)).or_else(|| block_group(b).and(b.blocked_model.clone()));
     let covering: Vec<(Vec<&Window>, Option<String>)> =
-        blocks.iter().filter(|b| b.blocked_until > now).map(|b| (block_windows(&row.usage, b), claim_family(b).or_else(|| auth_block_model(b)))).collect();
+        blocks.iter().filter(|b| b.blocked_until > now).map(|b| (block_windows(&row.usage, b), held(b))).collect();
     if covering.iter().any(|(meters, family)| (meters.is_empty() && family.is_none()) || meters.iter().any(|w| !is_scoped(w))) {
         return Some(Limit::Account);
     }
@@ -714,7 +744,7 @@ pub fn account_holds(row: &Account, now: i64, use_credits: bool) -> Vec<Hold> {
         } else if let Some(claimed) = block.blocked_limit.as_deref().and_then(claim_limit_scope) {
             holds.push(held(claimed));
         } else {
-            holds.push(held(QuotaLimitScope::Account));
+            holds.push(held(block_group(&block).cloned().unwrap_or(QuotaLimitScope::Account)));
         }
     }
     for window in windows_of(&row.usage) {

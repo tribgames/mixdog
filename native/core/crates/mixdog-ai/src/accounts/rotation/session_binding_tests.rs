@@ -154,7 +154,8 @@ async fn a_refused_antigravity_request_tries_one_account_and_moves_no_session() 
     }
 }
 
-/// A rate limit is the account's: it holds every session off it, for the time the answer names.
+/// A rate limit is the account's on its model group: it holds every session of that group off it, for the time the answer
+/// names, and the session stays bound to it for the other groups.
 #[tokio::test]
 async fn an_antigravity_rate_limit_cools_the_account_for_every_session_as_long_as_it_says() {
     for policy in [Policy::Limit, Policy::Headroom] {
@@ -164,7 +165,7 @@ async fn an_antigravity_rate_limit_cools_the_account_for_every_session_as_long_a
         error.retry_after = Some(std::time::Duration::from_secs(7));
         let mut script = Script::new(vec![(ID_A, vec![Err(Failed::new(error))]), (ID_B, vec![Ok("moved")])]);
         script.cooldown = agy_cooldown();
-        assert_eq!(rotation.pool_send(AGY, &session("s1", Some(ID_A)), &script).await.unwrap(), "moved@22/22", "{policy:?}");
+        assert_eq!(rotation.pool_send(AGY, &session("s1", Some(ID_A)), &script).await.unwrap(), "moved@22/11", "{policy:?}");
         let pool = store.pool(AGY).await.unwrap();
         assert_eq!(pool.account(ID_A).unwrap().blocks().iter().map(|b| b.blocked_until).collect::<Vec<_>>(), [1_800_000_007_000], "{policy:?}");
         assert_eq!(rotation.planned_account_id(AGY, &session("s2", Some(ID_A))).await.unwrap().as_deref(), Some(ID_B), "{policy:?}");
@@ -181,7 +182,7 @@ async fn an_account_picked_while_a_fallback_answers_wins_over_it() {
     let mut script = Script::new(vec![(ID_A, vec![Err(Failed::new(limited()))]), (ID_B, vec![Ok("answer")])]);
     script.cooldown = agy_cooldown();
     script.picks = Some((store.clone(), ID_B, ID_C));
-    assert_eq!(rotation.pool_send(AGY, &session("s1", Some(ID_A)), &script).await.unwrap(), "answer@22/22");
+    assert_eq!(rotation.pool_send(AGY, &session("s1", Some(ID_A)), &script).await.unwrap(), "answer@22/11");
     assert_eq!(script.account_changes(), 0);
     assert_eq!(rotation.planned_account_id(AGY, &session("s1", Some(ID_B))).await.unwrap().as_deref(), Some(ID_C));
 }

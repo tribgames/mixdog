@@ -25,7 +25,7 @@ fn ladder(steps: &[u64]) -> Backoff {
     Backoff::Ladder(steps.iter().copied().map(secs).collect())
 }
 
-pub(super) const GEMINI_RETRY_ADVICE_LIMIT: Duration = secs(300);
+pub(crate) const GEMINI_RETRY_ADVICE_LIMIT: Duration = secs(300);
 
 /// Gemini API and Vertex AI (`gemini-retry-policy.mjs`): ten attempts opening
 /// the request, then four attempts for a stream that dies after it opened.

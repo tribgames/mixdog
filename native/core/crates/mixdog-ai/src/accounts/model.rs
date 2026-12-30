@@ -2,6 +2,7 @@
 //! (camelCase), unknown fields survive a rewrite, and timestamps are integer
 //! milliseconds (a float written by another build reads as its integer part).
 
+use mixdog_core_api::domain::provider::QuotaLimitScope;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
@@ -105,6 +106,9 @@ pub struct Block {
     pub blocked_reset: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_peak: Option<PeakUse>,
+    /// The models the refused allowance serves, known without a reading of the meters ([`super::policy::model_group`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_scope: Option<QuotaLimitScope>,
 }
 
 impl Block {
@@ -143,6 +147,8 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_peak: Option<PeakUse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_scope: Option<QuotaLimitScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_buckets: Option<Vec<Block>>,
     /// The user's own ceiling on every percentage window of the account: a window at or past it serves no model it
     /// gates. `None`: no cap.
@@ -170,6 +176,7 @@ impl Account {
                 blocked_with_credits: self.blocked_with_credits,
                 blocked_reset: self.blocked_reset,
                 blocked_peak: self.blocked_peak.clone(),
+                blocked_scope: self.blocked_scope.clone(),
             });
         }
         blocks
@@ -184,6 +191,7 @@ impl Account {
         self.blocked_with_credits = None;
         self.blocked_reset = None;
         self.blocked_peak = None;
+        self.blocked_scope = None;
         self.blocked_buckets = None;
     }
 
@@ -198,6 +206,7 @@ impl Account {
         self.blocked_with_credits = latest.blocked_with_credits;
         self.blocked_reset = latest.blocked_reset;
         self.blocked_peak = latest.blocked_peak;
+        self.blocked_scope = latest.blocked_scope;
         if !blocks.is_empty() {
             self.blocked_buckets = Some(blocks);
         }

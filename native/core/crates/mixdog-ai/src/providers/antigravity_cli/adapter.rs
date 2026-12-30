@@ -488,10 +488,11 @@ async fn persist_model_cache_if_current(
     .map_err(|err| format!("write model cache failed: {err}"))
 }
 
-fn adapter_retry_policy() -> RetryPolicy {
+pub(crate) fn adapter_retry_policy() -> RetryPolicy {
     let mut policy = RetryPolicy::codex_default();
     for row in [&mut policy.request, &mut policy.midstream, &mut policy.transport, &mut policy.connection] {
         row.schedule.max_retries = 1;
+        row.schedule.advice.ceiling = Some(crate::providers::google::policy::GEMINI_RETRY_ADVICE_LIMIT);
         row.by_kind.clear();
     }
     policy.recovery = None;
@@ -733,11 +734,15 @@ struct AntigravityCliStream {
     delivery: DeliveryState,
     /// Whether the request holds audio or video.
     media: bool,
+    began: Instant,
 }
+
+/// The CLI repeats a limit or a full server by itself for a little over two minutes before it passes it on.
+const CLI_RETRY_LOOP: Duration = Duration::from_secs(120);
 
 impl AntigravityCliStream {
     fn new(rx: mpsc::Receiver<Result<StreamEvent, ProviderError>>, cancel: CancellationToken, media: bool) -> Self {
-        Self { rx, cancel, delivery: DeliveryState::NotSent, media }
+        Self { rx, cancel, delivery: DeliveryState::NotSent, media, began: Instant::now() }
     }
 }
 
@@ -757,6 +762,9 @@ impl ModelStream for AntigravityCliStream {
                 self.delivery = err.delivery;
                 if self.media {
                     state_prompt_refusal(err);
+                }
+                if matches!(err.kind, ErrorKind::RateLimited | ErrorKind::Overloaded) && self.began.elapsed() >= CLI_RETRY_LOOP {
+                    err.should_retry = Some(false);
                 }
             }
         }
@@ -2317,6 +2325,21 @@ mod tests {
                 mcp_calls,
                 mcp_servers: Vec::new(),
             })
+        }
+    }
+
+    /// The CLI passes a limit on at once, or after repeating it by itself: only the first is worth another run of it.
+    #[tokio::test]
+    async fn a_limit_the_cli_repeated_for_two_minutes_is_not_sent_again() {
+        for (waited, retry) in [(Duration::ZERO, Some(true)), (CLI_RETRY_LOOP, Some(false))] {
+            let (tx, rx) = mpsc::channel(1);
+            let mut limit = ProviderError::new(ErrorKind::RateLimited, DeliveryState::Accepted);
+            limit.should_retry = Some(true);
+            tx.send(Err(limit)).await.unwrap();
+            let mut stream = AntigravityCliStream::new(rx, CancellationToken::new(), false);
+            stream.began = stream.began.checked_sub(waited).unwrap();
+            let error = stream.next().await.unwrap().unwrap_err();
+            assert_eq!(error.should_retry, retry, "{waited:?}");
         }
     }
 

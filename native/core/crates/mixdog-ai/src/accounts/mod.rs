@@ -24,6 +24,7 @@ pub(crate) use binding::carry;
 pub use binding::has_explicit_provider_auth_binding;
 pub use binding::replace_provider_auth_bindings;
 pub use binding::with_provider_account;
+use mixdog_core_api::domain::provider::QuotaLimitScope;
 use mixdog_js::js_trim;
 use mixdog_js::slice_utf16;
 use mixdog_js::utf16_len;
@@ -242,6 +243,8 @@ pub struct BlockOptions {
     pub limit: String,
     /// `until` is the quota reset the server named: kept as given.
     pub reset: bool,
+    /// The models the refused allowance serves, where it is known apart from the meters.
+    pub scope: Option<QuotaLimitScope>,
 }
 
 fn model_tokens(tokens: Option<Vec<String>>) -> Option<Vec<String>> {
@@ -351,6 +354,8 @@ pub fn slot_stamp(
     signed_in_stamp(provider, &doc, now_ms)
 }
 
+#[cfg(test)]
+mod answers_tests;
 #[cfg(test)]
 mod rotation_tests;
 #[cfg(test)]
@@ -887,6 +892,7 @@ impl AccountStore {
                 blocked_with_credits: with_credits.then_some(true),
                 blocked_reset: options.reset.then_some(true),
                 blocked_peak: None,
+                blocked_scope: options.scope,
             };
             if options.reset {
                 block.blocked_peak = Some(PeakUse { until: block.blocked_until, used_pct: refused_use(&row.usage, &block) });

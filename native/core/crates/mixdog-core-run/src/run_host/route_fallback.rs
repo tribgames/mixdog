@@ -17,11 +17,10 @@ pub use mixdog_agent::recovery::{strip_provider_replay, strip_provider_replay_me
 use mixdog_agent::text_only::TextOnlyInput;
 use mixdog_ai::registry::providers::OAUTH_PROVIDER_NAMES;
 use mixdog_ai::retry::classify::kind_from_code;
+pub use mixdog_ai::retry::classify::names_unavailable_model;
 use mixdog_ai::service::routes::{CacheLifetime, compaction_cache_warm};
-use mixdog_core_api::domain::provider::{ErrorKind, H2FrameSender, ProviderAdapter, ProviderError, TransportFault, Usage, UsdTicks};
-use mixdog_js::JsRegex;
+use mixdog_core_api::domain::provider::{ErrorKind, ErrorScope, H2FrameSender, ProviderAdapter, ProviderError, TransportFault, Usage, UsdTicks};
 use serde_json::{Value, json};
-use std::sync::LazyLock;
 
 use super::hop_host::{API_KEY_PROVIDERS, provider_entry};
 use super::route_chain::BotRoutes;
@@ -85,29 +84,6 @@ fn h2_transport_fault_json(error: &ProviderError) -> Option<Value> {
     Some(Value::Object(map))
 }
 
-// "The model must be the subject of the refusal" (`MODEL_UNAVAILABLE_RE` of
-// `shared/error-presentation.mjs`), flags `im`.
-const PREDICATE: &str = r"(?:(?:is|was|has been)\s+)?(?:not found|does not exist|doesn'?t exist|not (?:supported|available)|(?:currently\s+)?unavailable|no longer (?:available|supported)|deprecated|retired|removed)\b";
-const SENTENCE_START: &str = r"(?:^|[.:;!]\s+)";
-
-static MODEL_UNAVAILABLE: LazyLock<JsRegex> = LazyLock::new(|| {
-    let pattern = [
-        format!(r#"{SENTENCE_START}(?:(?:the|this|that|requested|selected|publisher)\s+)*models?(?:\/\S+|\s+[`'"]?[\w./:@-]+[`'"]?)?\s+{PREDICATE}"#),
-        format!(r#"{SENTENCE_START}(?:the\s+)?[`'"][^`'"\n]+[`'"]\s+model\s+{PREDICATE}"#),
-        format!(r"{SENTENCE_START}(?:unknown|invalid|unsupported) model\b"),
-        format!(r"{SENTENCE_START}no endpoints found for [\w.-]+\/[\w.:-]+"),
-        r"\bis not a valid model\b".to_owned(),
-        r"^model: \S+$".to_owned(),
-    ]
-    .join("|");
-    JsRegex::new_static(&pattern, "im")
-});
-
-/// Whether the text of a failure says the requested model is unknown, retired or not offered to this account.
-pub fn names_unavailable_model(text: &str) -> bool {
-    MODEL_UNAVAILABLE.is_match(text)
-}
-
 /// The kind name Node's `providerErrorKind` gives.
 pub fn kind_name(kind: ErrorKind) -> &'static str {
     match kind {
@@ -150,6 +126,9 @@ pub fn route_fallback_verdict(error: &ProviderError) -> RouteVerdict {
     let status = error.status.unwrap_or(0);
     let hop = |yes: bool| if yes { RouteVerdict::Hop } else { RouteVerdict::Stay };
     match error.kind {
+        ErrorKind::ContextOverflow => RouteVerdict::Context,
+        // Another model is refused the same request.
+        _ if error.scope == Some(ErrorScope::Request) => RouteVerdict::Stay,
         ErrorKind::QuotaExhausted
         | ErrorKind::Entitlement
         | ErrorKind::Billing
@@ -161,11 +140,7 @@ pub fn route_fallback_verdict(error: &ProviderError) -> RouteVerdict {
         // Server answers (408/5xx/typed transient code) and typed statusless endpoint-connect / transport
         // failures (after retry exhaustion, with clean exposure checked above) can fall back to another route.
         ErrorKind::Transient => hop(status >= 408 || error.code.as_deref().and_then(kind_from_code) == Some(ErrorKind::Transient) || error.transport.is_some()),
-        ErrorKind::InvalidRequest => {
-            let code = error.code.as_deref().unwrap_or_default();
-            hop(status == 404 || status == 410 || matches!(code, "model_not_found" | "model_not_supported") || names_unavailable_model(&error.message))
-        }
-        ErrorKind::ContextOverflow => RouteVerdict::Context,
+        ErrorKind::InvalidRequest => hop(error.scope == Some(ErrorScope::Model)),
         _ => RouteVerdict::Stay,
     }
 }
@@ -2701,10 +2676,39 @@ mod reconsider_tests {
     fn a_refused_audio_or_video_file_never_moves_the_turn_to_another_model() {
         let mut refused = ProviderError::new(ErrorKind::InvalidRequest, mixdog_core_api::domain::provider::DeliveryState::NotProcessed);
         refused.status = Some(404);
+        mixdog_ai::retry::classify::state_scope(&mut refused);
         assert_eq!(route_fallback_verdict(&refused), RouteVerdict::Hop);
         for code in ["media-model", "media-endpoint", "media-request-too-large"] {
             refused.code = Some(code.into());
             assert_eq!(route_fallback_verdict(&refused), RouteVerdict::Stay, "{code}");
+        }
+    }
+
+    /// Answers Antigravity really gave (`mixdog-ai`'s fixtures, each with its source): a request it turned down is turned
+    /// down by every model, a limit and a full server are left for the next one.
+    #[test]
+    fn a_request_the_provider_turned_down_does_not_hop_and_its_limits_do() {
+        use mixdog_ai::providers::antigravity_cli::acp_wire::{AcpSessionError, classify_acp_error};
+        use mixdog_ai::providers::google::error::{ErrorDialect, classify};
+        let answers: Value = serde_json::from_str(include_str!("../../../mixdog-ai/tests/fixtures/provider_answers.json")).unwrap();
+        for (name, verdict) in [
+            ("agy_bare", RouteVerdict::Stay),
+            ("http_bare", RouteVerdict::Stay),
+            ("agy_capacity_4h", RouteVerdict::Hop),
+            ("http_capacity_2h", RouteVerdict::Hop),
+            ("agy_no_capacity", RouteVerdict::Hop),
+        ] {
+            let told = &answers[name];
+            let error = match told["message"].as_str().map(|words| classify_acp_error(words, None)) {
+                Some(AcpSessionError::Provider(error)) => error,
+                Some(lost) => panic!("{name}: {lost:?}"),
+                None => {
+                    let body = told["body"].to_string().into_bytes();
+                    let response = mixdog_core_api::domain::provider::ErrorResponse { status: Some(429), headers: Vec::new(), body };
+                    classify(&response, &ErrorDialect::antigravity("https://daily-cloudcode-pa.googleapis.com"), std::time::SystemTime::now())
+                }
+            };
+            assert_eq!(route_fallback_verdict(&error), verdict, "{name}: {error:?}");
         }
     }
 
