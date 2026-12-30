@@ -33,13 +33,7 @@ const DESKTOP_FEATURES: Readonly<Record<DesktopFeatureId, boolean>> = {
 };
 
 type DesktopSidebarDestination =
-  | 'sessions'
-  | 'projects'
-  | 'workflows'
-  | 'extensions'
-  | 'skills'
-  | 'schedules'
-  | 'webhooks';
+  'sessions' | 'projects' | 'workflows' | 'extensions' | 'skills' | 'schedules' | 'webhooks';
 
 export type DesktopUtilityDockTab = 'agents' | 'search' | 'source-control' | 'pull-requests';
 

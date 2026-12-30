@@ -59,9 +59,11 @@ function staleTests({ metadata, target, listing, listedAt }) {
   const made = Object.values(binaries).map((binary) => binary['binary-path']);
   if (!made.length) refuse('it names no test program');
   const listed = meta['target-directory'];
-  if (typeof listed !== 'string' || key(listed) !== key(target)) refuse(`it is of a build in ${listed}, not in ${target}`);
+  if (typeof listed !== 'string' || key(listed) !== key(target))
+    refuse(`it is of a build in ${listed}, not in ${target}`);
   const missing = testBinariesOf(metadata).filter((id) => !Object.hasOwn(binaries, id));
-  if (missing.length) refuse(`it is not of a build of every crate: ${missing.length} test programs are missing, the first ${missing[0]}`);
+  if (missing.length)
+    refuse(`it is not of a build of every crate: ${missing.length} test programs are missing, the first ${missing[0]}`);
 
   const deps = new Map(profileFoldersOf(target).map((folder) => [key(join(folder, 'deps')), join(folder, 'deps')]));
   const kept = new Set(made.map(key));
@@ -76,7 +78,10 @@ function staleTests({ metadata, target, listing, listedAt }) {
   const placed = new Map(
     Object.values(meta['non-test-binaries'] ?? {})
       .flat()
-      .map(({ name, path }) => [name.replaceAll('-', '_'), statSync(join(target, path), { throwIfNoEntry: false })?.size])
+      .map(({ name, path }) => [
+        name.replaceAll('-', '_'),
+        statSync(join(target, path), { throwIfNoEntry: false })?.size,
+      ])
   );
   return [...folders].flatMap((folder) => {
     checked(folder, target);
@@ -119,7 +124,10 @@ export function sweepKeptTests({ metadata, target, file, remove = unlinkSync }) 
     }
   }
   const removed = stale.length - lines.length;
-  return [`[sweep-kept-tests] ${target}: removed ${removed} test programs of earlier builds, ${(bytes / 2 ** 30).toFixed(1)} GB`, ...lines];
+  return [
+    `[sweep-kept-tests] ${target}: removed ${removed} test programs of earlier builds, ${(bytes / 2 ** 30).toFixed(1)} GB`,
+    ...lines,
+  ];
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

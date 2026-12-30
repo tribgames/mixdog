@@ -3,15 +3,7 @@ import { type ControlNameProps, useControlName } from './field';
 import './checkbox.css';
 
 type Decided =
-  | 'type'
-  | 'role'
-  | 'className'
-  | 'style'
-  | 'checked'
-  | 'onChange'
-  | 'aria-label'
-  | 'aria-invalid'
-  | 'aria-describedby';
+  'type' | 'role' | 'className' | 'style' | 'checked' | 'onChange' | 'aria-label' | 'aria-invalid' | 'aria-describedby';
 
 /** One of several, or a yes that waits for a Save; what counts at once is a `Switch`. A native box in the app's look,
  *  named by its `Choice`, its `<label>` (hovering that shows its hover too), the `Row` around it or `label`. With

@@ -107,7 +107,10 @@ async function boot(options: {
   win.setTimeout = (fn: () => void, ms: number) => timers.push({ fn, ms });
   win.mixdogNative = {
     platform: 'android',
-    call: async (method: string, args?: { origins?: string[]; hostIds?: string[]; pcs?: string[]; hostId?: string }) => {
+    call: async (
+      method: string,
+      args?: { origins?: string[]; hostIds?: string[]; pcs?: string[]; hostId?: string }
+    ) => {
       if (method === 'setAllowedOrigins')
         Object.assign(mx, { origins: args?.origins, hostIds: args?.hostIds, pcs: args?.pcs });
       if (method === 'setPendingLaunch') mx.pending = args?.hostId ?? '';

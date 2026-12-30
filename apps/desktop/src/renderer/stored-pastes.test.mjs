@@ -13,9 +13,7 @@ window.mixdogDesktop = {
   }),
 };
 
-const { readBackStoredPastes, sentPastedTexts, subscribeStoredPastes } = await import(
-  './transcript-attachments.tsx'
-);
+const { readBackStoredPastes, sentPastedTexts, subscribeStoredPastes } = await import('./transcript-attachments.tsx');
 const { deleteSessionImagePreviews } = await import('./image-preview-store.ts');
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));

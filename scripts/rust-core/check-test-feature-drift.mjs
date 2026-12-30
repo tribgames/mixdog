@@ -21,7 +21,9 @@ if (!drifted) {
   process.exit(1);
 }
 if (drifted[1] !== '0') {
-  process.stderr.write(`${run.stdout}\n${drifted[1]} native/core manifest(s) have drifted test features; run: python scripts/rust-core/unify-test-features.py native/core --write\n`);
+  process.stderr.write(
+    `${run.stdout}\n${drifted[1]} native/core manifest(s) have drifted test features; run: python scripts/rust-core/unify-test-features.py native/core --write\n`
+  );
   process.exit(1);
 }
 console.log('native/core test features are unified');

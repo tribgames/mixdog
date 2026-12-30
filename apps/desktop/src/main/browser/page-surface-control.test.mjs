@@ -31,9 +31,18 @@ function personPane(onSend = () => {}) {
   return { state, page, input, held: () => state.holdsUnfinishedWork(page, false) };
 }
 
-const press = { type: 'pointer', phase: 'mousePressed', x: 1, y: 1, button: 'left', buttons: 1, modifiers: 0, clickCount: 1 };
+const press = {
+  type: 'pointer',
+  phase: 'mousePressed',
+  x: 1,
+  y: 1,
+  button: 'left',
+  buttons: 1,
+  modifiers: 0,
+  clickCount: 1,
+};
 
-test("text a person typed, pasted or composed holds the page once the page took it", async () => {
+test('text a person typed, pasted or composed holds the page once the page took it', async () => {
   for (const action of [
     { type: 'text', text: 'hi' },
     { type: 'key', key: 'a' },

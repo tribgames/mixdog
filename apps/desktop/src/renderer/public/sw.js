@@ -191,9 +191,7 @@ async function cacheFirst(request) {
   // Return the original response immediately. The extending fetch event owns
   // the streamed clone until cache.put and one coalesced trim complete.
   const { response, stored } = fetchAsset(cache, key, request);
-  const maintenance = stored
-    .then((kept) => (kept ? scheduleAssetCacheTrim(cache) : undefined))
-    .catch(() => undefined);
+  const maintenance = stored.then((kept) => (kept ? scheduleAssetCacheTrim(cache) : undefined)).catch(() => undefined);
   return { response: await response, maintenance };
 }
 

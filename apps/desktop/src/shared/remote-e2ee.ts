@@ -665,8 +665,7 @@ export function relayE2EETransportNegotiated(challenge: RelayE2EEChallenge, hell
 }
 
 export type RelayE2EEControlOpen =
-  | { stale: false; sequence: number; value: unknown }
-  | { stale: true; sequence: number };
+  { stale: false; sequence: number; value: unknown } | { stale: true; sequence: number };
 
 interface RelayE2EEHandshakeState {
   send?: string;

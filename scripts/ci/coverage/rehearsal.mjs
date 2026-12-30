@@ -32,7 +32,8 @@ const isPlain = (value) => value === null || ['string', 'number', 'boolean'].inc
 /** true, false, or null when the value's truthiness is not known. */
 function truth(value) {
   if (isUnknown(value)) return value.truthy ?? null;
-  if (isPartial(value)) return value.parts.some((part) => part === RUN || (typeof part === 'string' && part !== '')) || null;
+  if (isPartial(value))
+    return value.parts.some((part) => part === RUN || (typeof part === 'string' && part !== '')) || null;
   return !(value === false || value === null || value === 0 || value === '' || Number.isNaN(value));
 }
 
@@ -115,7 +116,11 @@ const SECRET_ANY = /(?<![\w.-])secrets\b(?!\s*(?:\.\s*[A-Za-z_][\w-]*|\[\s*'(?:[
  */
 function secretsRead(text) {
   for (const [, inner] of text.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) if (SECRET_ANY.test(inner)) return null;
-  return new Set([...text.matchAll(SECRET_NAMED)].map(([, dotted, indexed]) => (dotted ?? indexed.replaceAll("''", "'")).toUpperCase()));
+  return new Set(
+    [...text.matchAll(SECRET_NAMED)].map(([, dotted, indexed]) =>
+      (dotted ?? indexed.replaceAll("''", "'")).toUpperCase()
+    )
+  );
 }
 
 const TOKEN = /\s*(?:(\d+(?:\.\d+)?)|'((?:[^']|'')*)'|([A-Za-z_][\w-]*)|(&&|\|\||==|!=|<=|>=|[!<>()[\].,*]))/y;
@@ -130,7 +135,8 @@ function tokenize(text) {
     const [, number, string, name, op] = match;
     if (number !== undefined) tokens.push({ value: Number(number) });
     else if (string !== undefined) tokens.push({ value: string.replaceAll("''", "'") });
-    else if (name !== undefined) tokens.push(/^(?:true|false|null)$/.test(name) ? { value: JSON.parse(name) } : { name });
+    else if (name !== undefined)
+      tokens.push(/^(?:true|false|null)$/.test(name) ? { value: JSON.parse(name) } : { name });
     else tokens.push({ op });
   }
   return tokens;
@@ -262,7 +268,14 @@ function evaluateNode(node, scope) {
 }
 
 /** What a rehearsal knows of an expression's contexts: its inputs, the env it set, the run id, the jobs proven skipped. */
-function scopeOf({ inputs, dispatch = {}, env = {}, skipped = () => false, output = () => UNKNOWN, needSkipped = false }) {
+function scopeOf({
+  inputs,
+  dispatch = {},
+  env = {},
+  skipped = () => false,
+  output = () => UNKNOWN,
+  needSkipped = false,
+}) {
   return {
     needSkipped,
     lookup([root, key, ...more]) {
@@ -343,7 +356,9 @@ const ownTag = (value) =>
 
 function describe(value) {
   if (isPartial(value))
-    return JSON.stringify(value.parts.map((part) => (typeof part === 'string' ? part : part === RUN ? '<run id>' : '<unknown>')).join(''));
+    return JSON.stringify(
+      value.parts.map((part) => (typeof part === 'string' ? part : part === RUN ? '<run id>' : '<unknown>')).join('')
+    );
   return isUnknown(value) ? 'an unknown value' : JSON.stringify(value);
 }
 
@@ -413,7 +428,25 @@ function gitPush(words) {
   return null;
 }
 
-const GH_API_VALUE_FLAGS = new Set(['-H', '--header', '-f', '--raw-field', '-F', '--field', '--input', '-q', '--jq', '-t', '--template', '-X', '--method', '--hostname', '--cache', '-p', '--preview']);
+const GH_API_VALUE_FLAGS = new Set([
+  '-H',
+  '--header',
+  '-f',
+  '--raw-field',
+  '-F',
+  '--field',
+  '--input',
+  '-q',
+  '--jq',
+  '-t',
+  '--template',
+  '-X',
+  '--method',
+  '--hostname',
+  '--cache',
+  '-p',
+  '--preview',
+]);
 const GH_API_FIELD_FLAGS = new Set(['-f', '--raw-field', '-F', '--field', '--input']);
 
 /** A `gh api` among the words: its path and whether it writes (a method other than GET, or fields, which make it a POST). */
@@ -431,7 +464,12 @@ function ghApi(words) {
       }
       const split = word.startsWith('--') ? word.indexOf('=') : word.length > 2 ? 2 : -1;
       const flag = split < 0 ? word : word.slice(0, split);
-      const value = split < 0 ? (GH_API_VALUE_FLAGS.has(flag) ? words[++at] : undefined) : word.slice(split + (word.startsWith('--') ? 1 : 0));
+      const value =
+        split < 0
+          ? GH_API_VALUE_FLAGS.has(flag)
+            ? words[++at]
+            : undefined
+          : word.slice(split + (word.startsWith('--') ? 1 : 0));
       if (flag === '-X' || flag === '--method') method = String(value).toUpperCase();
       if (GH_API_FIELD_FLAGS.has(flag)) fields = true;
     }
@@ -459,7 +497,10 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
       `${rehearsal.entry} must have the boolean dispatch input ${rehearsal.input}, false by default: a dispatch that does not ask for a rehearsal is a release`
     );
   const forbidden = rehearsal.forbidden ?? {};
-  const commands = (forbidden.commands ?? []).map(({ pattern, operation }) => ({ pattern: new RegExp(pattern), operation }));
+  const commands = (forbidden.commands ?? []).map(({ pattern, operation }) => ({
+    pattern: new RegExp(pattern),
+    operation,
+  }));
   const uses = (forbidden.uses ?? []).map(({ pattern, operation }) => ({ pattern: new RegExp(pattern), operation }));
   const writers = (rehearsal.draftWriters ?? []).map((pattern) => new RegExp(pattern));
   const sinks = new Set((plan.sinks ?? []).map(({ workflow, job }) => `${workflow}#${job}`));
@@ -468,12 +509,16 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
   const reached = new Set();
   const candidates = /^refs\/[\w-]+\/$/.test(rehearsal.candidateRefs ?? '') ? rehearsal.candidateRefs : null;
   if (!candidates)
-    report('plan.json rehearsal.candidateRefs must name the one ref namespace a rehearsal may write (refs/<name>/): every push is refused');
+    report(
+      'plan.json rehearsal.candidateRefs must name the one ref namespace a rehearsal may write (refs/<name>/): every push is refused'
+    );
   const candidate = (ref) => candidates !== null && ref.startsWith(candidates) && !ref.split('/').includes('..');
   const draftCleanup = rehearsal.draftCleanup ?? '';
   const [draftFile, draftJob] = draftCleanup.split('#');
   if (!Object.hasOwn(cleanup, draftCleanup))
-    report(`plan.json rehearsal.draftCleanup (${JSON.stringify(draftCleanup)}) must name the job of rehearsal.cleanup that deletes the draft`);
+    report(
+      `plan.json rehearsal.draftCleanup (${JSON.stringify(draftCleanup)}) must name the job of rehearsal.cleanup that deletes the draft`
+    );
   // github.event.inputs of a dispatch are strings; a called workflow and a composite action see their caller's event.
   const dispatch = { [rehearsal.input]: 'true' };
 
@@ -493,7 +538,9 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
     if (!/^actions\/upload-artifact[@/]/.test(step.uses ?? '')) return;
     const days = interpolate(step.with?.['retention-days'], scope);
     if (!same(isPlain(days) ? days : NaN, 1))
-      report(`${label} uploads an artifact whose retention-days is ${describe(days)} in a rehearsal, not 1: what a rehearsal builds is unmerged code`);
+      report(
+        `${label} uploads an artifact whose retention-days is ${describe(days)} in a rehearsal, not 1: what a rehearsal builds is unmerged code`
+      );
   };
 
   const commandProblems = (label, run) => {
@@ -502,7 +549,10 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
         if (pattern.test(line)) report(`${label} may ${operation} in a rehearsal`);
       for (const words of commandsOf(line)) {
         const push = gitPush(words);
-        if (push && (push.unnamed || !push.refspecs.length || !push.refspecs.every((spec) => candidate(spec.split(':').at(-1)))))
+        if (
+          push &&
+          (push.unnamed || !push.refspecs.length || !push.refspecs.every((spec) => candidate(spec.split(':').at(-1))))
+        )
           report(`${label} may push a branch or a tag in a rehearsal`);
         const call = ghApi(words);
         const ref = call?.write && /(?:^|\/)git\/(refs(?:\/[^?]*)?)(?:\?|$)/.exec(call.path)?.[1];
@@ -524,10 +574,13 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
   };
   /** A scope whose env is the step's own over `scope`'s: the step's `env` wins over every other while it runs. */
   const withStepEnv = (step, scope) => {
-    const own = Object.fromEntries(Object.entries(step.env ?? {}).map(([key, value]) => [key, asString(interpolate(value, scope))]));
+    const own = Object.fromEntries(
+      Object.entries(step.env ?? {}).map(([key, value]) => [key, asString(interpolate(value, scope))])
+    );
     return {
       ...scope,
-      lookup: (path) => (path[0] === 'env' && path.length === 2 && Object.hasOwn(own, path[1]) ? own[path[1]] : scope.lookup(path)),
+      lookup: (path) =>
+        path[0] === 'env' && path.length === 2 && Object.hasOwn(own, path[1]) ? own[path[1]] : scope.lookup(path),
     };
   };
   /**
@@ -537,7 +590,11 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
    */
   const stepProblems = (label, step, outer, { secrets, inDraftWorkflow, tag, replaced, seen = [] }) => {
     const scope = withStepEnv(step, outer);
-    heldProblems(label, `${step.run ?? ''}\n${JSON.stringify(step.env ?? {})}\n${JSON.stringify(step.with ?? {})}`, secrets);
+    heldProblems(
+      label,
+      `${step.run ?? ''}\n${JSON.stringify(step.env ?? {})}\n${JSON.stringify(step.with ?? {})}`,
+      secrets
+    );
     commandProblems(label, step.run);
     retentionProblems(label, step, scope);
     for (const { pattern, operation } of uses)
@@ -548,13 +605,20 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
     if (writers.some((pattern) => commandLines(step.run).some((line) => pattern.test(line)))) {
       writes = true;
       if (!inDraftWorkflow)
-        report(`${label} writes a release draft in a rehearsal outside ${draftFile}, so ${draftCleanup} cannot wait for it`);
+        report(
+          `${label} writes a release draft in a rehearsal outside ${draftFile}, so ${draftCleanup} cannot wait for it`
+        );
       if (!ownTag(own))
         report(
-          `${label} writes a release draft in a rehearsal under the tag ${describe(own)}${!ownEnv && replaced ? ' (its job\'s RELEASE_TAG, which a step before it may replace through $GITHUB_ENV)' : ''}, not the rehearsal's own (${REHEARSAL_TAG_PREFIX}, then the run id): it could fill, resume or remove a release's draft`
+          `${label} writes a release draft in a rehearsal under the tag ${describe(own)}${!ownEnv && replaced ? " (its job's RELEASE_TAG, which a step before it may replace through $GITHUB_ENV)" : ''}, not the rehearsal's own (${REHEARSAL_TAG_PREFIX}, then the run id): it could fill, resume or remove a release's draft`
         );
     }
-    if (!actions || typeof step.uses !== 'string' || !step.uses.startsWith('./.github/actions/') || seen.includes(step.uses))
+    if (
+      !actions ||
+      typeof step.uses !== 'string' ||
+      !step.uses.startsWith('./.github/actions/') ||
+      seen.includes(step.uses)
+    )
       return writes;
     const action = actions[step.uses];
     if (!action) report(`${label} uses ${step.uses}, which does not exist`);
@@ -565,7 +629,13 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
       if (truth(condition(innerStep.if, inner)) === false) continue;
       const where = `${label} (${step.uses} step ${JSON.stringify(innerStep.name ?? innerStep.uses ?? '')})`;
       const replacedHere = ran || (replaced && !ownEnv);
-      const context = { secrets, inDraftWorkflow, tag: ran ? UNKNOWN : own, replaced: replacedHere, seen: [...seen, step.uses] };
+      const context = {
+        secrets,
+        inDraftWorkflow,
+        tag: ran ? UNKNOWN : own,
+        replaced: replacedHere,
+        seen: [...seen, step.uses],
+      };
       if (stepProblems(where, innerStep, inner, context)) writes = true;
       ran = true;
     }
@@ -590,7 +660,9 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
     const inDraftWorkflow = file === draftFile || callers.includes(draftFile);
     const writes = new Set();
     const top = scopeOf({ inputs, dispatch });
-    const env = Object.fromEntries(Object.entries(workflow.env ?? {}).map(([key, value]) => [key, asString(interpolate(value, top))]));
+    const env = Object.fromEntries(
+      Object.entries(workflow.env ?? {}).map(([key, value]) => [key, asString(interpolate(value, top))])
+    );
     groupProblems(file, workflow.concurrency, top);
     const jobs = workflow.jobs ?? {};
     const off = new Map();
@@ -646,7 +718,9 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
       groupProblems(ref, job.concurrency, scope);
       if (typeof job.uses === 'string') {
         if (!job.uses.startsWith('./.github/workflows/')) {
-          report(`${ref} may call ${job.uses} in a rehearsal, a workflow outside the repository this check cannot read`);
+          report(
+            `${ref} may call ${job.uses} in a rehearsal, a workflow outside the repository this check cannot read`
+          );
           continue;
         }
         const callee = job.uses.slice('./.github/workflows/'.length);
@@ -699,7 +773,9 @@ export function rehearsalProblems(workflows, plan, fail, actions) {
     rehearsal.entry,
     { [rehearsal.input]: true },
     [],
-    Object.fromEntries(Object.entries(forbidden.secrets ?? {}).map(([name, operation]) => [name, { secret: name, operation }]))
+    Object.fromEntries(
+      Object.entries(forbidden.secrets ?? {}).map(([name, operation]) => [name, { secret: name, operation }])
+    )
   );
   for (const ref of Object.keys(cleanup))
     if (!reached.has(ref)) report(`the rehearsal cleanup job ${ref} is not a job of a workflow a rehearsal enters`);

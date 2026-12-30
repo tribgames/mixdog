@@ -317,9 +317,7 @@ interface SnapshotEnv {
 }
 
 export type SnapshotOutcome =
-  | { status: 'recorded'; version: VisualizeVersion }
-  | { status: 'unchanged' }
-  | { status: 'too-large' };
+  { status: 'recorded'; version: VisualizeVersion } | { status: 'unchanged' } | { status: 'too-large' };
 
 /** One queued snapshot of a tab's files (see the store's `record`/`snapshot`). */
 async function takeSnapshot(

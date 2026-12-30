@@ -584,9 +584,7 @@ export async function claimNotificationClick(environment: AppStateEnvironment = 
 }
 
 export type NotificationRoute =
-  | { action: 'open'; sessionId: string }
-  | { action: 'switch'; url: string }
-  | { action: 'ignore' };
+  { action: 'open'; sessionId: string } | { action: 'switch'; url: string } | { action: 'ignore' };
 
 /**
  * Where a tap goes. One browser hears from every PC it is paired with, so a

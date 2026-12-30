@@ -35,12 +35,8 @@ window.mixdogDesktop = {
   },
 };
 
-const { detectConnectorSource, uniqueServerName } = await import(
-  '../connectors-model.ts'
-);
-const { connectCatalogConnector, connectorLoginState, cancelConnectorLogin } = await import(
-  '../connector-connect.ts'
-);
+const { detectConnectorSource, uniqueServerName } = await import('../connectors-model.ts');
+const { connectCatalogConnector, connectorLoginState, cancelConnectorLogin } = await import('../connector-connect.ts');
 const { connectorById } = await import('../../shared/core-src/runtime/shared/connector-catalog.mjs');
 const { CategoryPanel } = await import('./capability-panels.tsx');
 const { McpEditorDialog } = await import('./mcp-editor-dialog.tsx');

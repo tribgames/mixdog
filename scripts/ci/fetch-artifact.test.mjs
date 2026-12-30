@@ -32,7 +32,9 @@ async function served(t, { recorded = digest, blob = () => false, zip = () => fa
     if (url.pathname === '/repos/o/r/actions/artifacts/7/zip') {
       seen.addresses += 1;
       if (zip({ address: seen.addresses, response })) return;
-      response.writeHead(302, { location: `http://localhost:${server.address().port}/blob?address=${seen.addresses}` }).end();
+      response
+        .writeHead(302, { location: `http://localhost:${server.address().port}/blob?address=${seen.addresses}` })
+        .end();
       return;
     }
     assert.equal(url.pathname, '/repos/o/r/actions/artifacts/7');
@@ -84,7 +86,9 @@ test('a block that breaks off is fetched again, from a new address', async (t) =
   assert.ok(readFileSync(file).equals(bytes));
 });
 
-test('a silent connection is given up, before the headers or between chunks, and a slow one is not', { timeout: 30_000 }, async (t) => {
+test('a silent connection is given up, before the headers or between chunks, and a slow one is not', {
+  timeout: 30_000,
+}, async (t) => {
   const stall = 1000;
   // The silence limits run on a clock the test moves.
   const limits = new Set();

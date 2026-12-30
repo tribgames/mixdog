@@ -5,7 +5,10 @@ import test from 'node:test';
 registerHooks({
   resolve(specifier, context, next) {
     return specifier === 'electron'
-      ? { url: 'data:text/javascript,export default {};export const BrowserWindow = {};export const ipcMain = {};', shortCircuit: true }
+      ? {
+          url: 'data:text/javascript,export default {};export const BrowserWindow = {};export const ipcMain = {};',
+          shortCircuit: true,
+        }
       : next(specifier, context);
   },
 });

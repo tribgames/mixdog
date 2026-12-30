@@ -134,7 +134,13 @@ test('every workflow that runs cargo or installs Rust, and every container scrip
     runs.push(file);
     assert.equal(workflow.env?.[OPT_OUT], '1', file);
   }
-  for (const file of ['release-gate.yml', 'mixdogd-build.yml', 'graph-release.yml', 'desktop-package.yml', 'linux-arm-push.yml'])
+  for (const file of [
+    'release-gate.yml',
+    'mixdogd-build.yml',
+    'graph-release.yml',
+    'desktop-package.yml',
+    'linux-arm-push.yml',
+  ])
     assert.ok(runs.includes(file), file);
   for (const script of ['linux-build-core-old-glibc.sh', 'linux-build-native-old-glibc.sh']) {
     const text = read(`apps/desktop/scripts/${script}`);
@@ -569,7 +575,10 @@ test('release-gate.yml: a partial selection built on the own Linux machine is li
   assert.equal(list.if, inPlace);
   // the upload runs beside the tests, from its own name of the archive (GitHub refuses an `if` on a wait step)
   assert.equal(upload.background, true);
-  assert.match(build[keep].run, /ln -f "\$RUNNER_TEMP\/core-tests-\$\{GATE_KEY\}-linux\.tar\.zst" core-tests\.tar\.zst/);
+  assert.match(
+    build[keep].run,
+    /ln -f "\$RUNNER_TEMP\/core-tests-\$\{GATE_KEY\}-linux\.tar\.zst" core-tests\.tar\.zst/
+  );
   const uploaded = build.find((step) => step.wait === 'archive');
   assert.ok(build.indexOf(uploaded) > build.indexOf(profiles[1]));
   assert.equal(uploaded.if, undefined);
@@ -854,9 +863,13 @@ test('daily-gate.yml: the full gate waits until no other run needs the machines,
     const slash = (path) => path.replaceAll('\\', '/');
     try {
       const answers = { active: active.map((workflow_runs) => ({ workflow_runs })), queued: [{ workflow_runs: [] }] };
-      answers.verdict = verdicts.map((conclusion) => ({ status: conclusion ? 'completed' : 'in_progress', conclusion }));
+      answers.verdict = verdicts.map((conclusion) => ({
+        status: conclusion ? 'completed' : 'in_progress',
+        conclusion,
+      }));
       for (const [kind, list] of Object.entries(answers))
-        for (const [at, answer] of list.entries()) writeFileSync(join(dir, `${kind}-${at}.json`), JSON.stringify(answer));
+        for (const [at, answer] of list.entries())
+          writeFileSync(join(dir, `${kind}-${at}.json`), JSON.stringify(answer));
       const output = join(dir, 'output');
       writeFileSync(output, '');
       const runStep = (job, RUN = '') => {
@@ -950,10 +963,7 @@ test('daily-gate.yml: a commit proven in full starts nothing, and a day without 
   assert.deepEqual(needsOf(tell), ['look', 'start', 'watch']);
   assert.equal(tell.if, "${{ always() && needs.look.result != 'skipped' }}");
   const { env, run } = stepsOf(tell)[0];
-  assert.equal(
-    env.PROVEN,
-    "${{ needs.look.outputs.base == github.sha || needs.watch.outputs.verdict == 'success' }}"
-  );
+  assert.equal(env.PROVEN, "${{ needs.look.outputs.base == github.sha || needs.watch.outputs.verdict == 'success' }}");
   assert.equal(
     env.FAILED,
     "${{ needs.look.result != 'success' || (needs.look.outputs.base != github.sha && (needs.start.result != 'success' || needs.watch.result != 'success')) }}"
@@ -1192,7 +1202,9 @@ test("release-gate.yml: a job that can run on the project's own Mac relies on no
     assert.ok(setup >= 0 && setup < node, `${name} runs node before it is set up`);
     for (const { run = '' } of steps)
       if (run.includes('brew install'))
-        assert.ok(run.indexOf('/opt/homebrew/bin') >= 0 && run.indexOf('/opt/homebrew/bin') < run.indexOf('brew install'));
+        assert.ok(
+          run.indexOf('/opt/homebrew/bin') >= 0 && run.indexOf('/opt/homebrew/bin') < run.indexOf('brew install')
+        );
   }
 });
 
@@ -2362,12 +2374,16 @@ test('release-gate.yml: nextest inputs and the computer helper select their PR c
       'apps/desktop/src/main/browser/part-windows.electron.test.mjs',
     ].map((path) => selects([path], [...linuxOnly, 'desktop_windows'].sort())),
     // A test file that skips cases off Windows runs there too, by its own text.
-    ...["skip: process.platform !== 'win32' && 'Windows only',", 'const o = {\n  skip:\n    !isWindows,\n};'].map((text) =>
-      selects(['apps/desktop/src/main/new.test.mjs'], [...linuxOnly, 'desktop_windows'].sort(), { text })
+    ...["skip: process.platform !== 'win32' && 'Windows only',", 'const o = {\n  skip:\n    !isWindows,\n};'].map(
+      (text) => selects(['apps/desktop/src/main/new.test.mjs'], [...linuxOnly, 'desktop_windows'].sort(), { text })
     ),
-    selects(['src/runtime/new.test.mjs'], ['desktop', 'desktop_sources', 'desktop_tests', 'desktop_windows', 'runtime'], {
-      text: "skip: process.platform !== 'win32'",
-    }),
+    selects(
+      ['src/runtime/new.test.mjs'],
+      ['desktop', 'desktop_sources', 'desktop_tests', 'desktop_windows', 'runtime'],
+      {
+        text: "skip: process.platform !== 'win32'",
+      }
+    ),
     selects(['scripts/new.test.mjs'], ['desktop_computer', 'desktop_windows', 'runtime'], {
       text: "skip: process.platform !== 'win32'",
     }),
@@ -3335,10 +3351,7 @@ exit 0`
     // The entry of a key is never written again: a check with an error writes one of its own, once, and only one without an
     // error the entry a later run takes as an exact hit.
     assert.equal(plain.id, 'compile');
-    for (const name of [
-      'Keep only the third-party dependencies in the cache',
-      'Save the checked dependencies',
-    ])
+    for (const name of ['Keep only the third-party dependencies in the cache', 'Save the checked dependencies'])
       assert.match(
         stepsOf(lint).find((step) => step.name === name).if,
         /^always\(\) && !cancelled\(\) && .* && steps\.compile\.outputs\.ended == 'true' && \(steps\.compile\.outputs\.checked == 'true' \|\| !endsWith\(steps\.deps\.outputs\.cache-matched-key, format\('\{0\}-ended', steps\.cargo-key\.outputs\.key\)\)\)$/,
@@ -4274,7 +4287,11 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
     const [, runners, count, targets, built] =
       new RegExp(`machine ${output} "\\$(\\w+)" (\\d) '([^']+)' (\\d) '`).exec(probeRun) ?? [];
     assert.equal(runners, own);
-    assert.equal(Number(count), legs.length + 1, `the probe waits for every runner of ${own}: the legs' and the gate's`);
+    assert.equal(
+      Number(count),
+      legs.length + 1,
+      `the probe waits for every runner of ${own}: the legs' and the gate's`
+    );
     assert.equal(Number(built), legs.length);
     const machine = new RegExp(warmWorkflow.env[own]);
     for (const [target, runner] of owns) {
@@ -4338,7 +4355,8 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   const yieldRun = yieldJob.steps[0].run;
   assert.match(yieldRun, /trap '\[ "\$ended" = true \] \|\| gh run cancel "\$GITHUB_RUN_ID" -R "\$repo"' EXIT/);
   // A run started again keeps its old place in the list of runs: both reads ask by status, of queued and running ones.
-  const asked = /busy=\$\(for status in queued in_progress; do gh api "[^"]*\/actions\/runs\?status=\$status&per_page=100" --jq "\$BUSY" \|\| exit 1; done\)\n\s*if \[ -n "\$busy" \]; then [^\n]*exit 0; fi/;
+  const asked =
+    /busy=\$\(for status in queued in_progress; do gh api "[^"]*\/actions\/runs\?status=\$status&per_page=100" --jq "\$BUSY" \|\| exit 1; done\)\n\s*if \[ -n "\$busy" \]; then [^\n]*exit 0; fi/;
   assert.match(probeRun, asked);
   assert.match(yieldRun, asked);
   assert.match(yieldRun, /"\$MAC" = true \]; then want=\$\(\(want \+ 2\)\); own\+="\|\$M4"; fi/);
@@ -4346,7 +4364,9 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   assert.match(yieldRun, /if \[ -n "\$other" \]; then [^\n]*exit 0; fi/);
   assert.match(yieldRun, /if \[ "\$ended_legs" -ge "\$want" \]; then ended=true; exit 0; fi\n/);
   // Cancelling a job leaves its container compiling: the build removes it.
-  const containerEnd = stepsOf(mixdogdBuild.jobs.build).find((step) => /^docker rm -f "\$CONTAINER"/.test(step.run ?? ''));
+  const containerEnd = stepsOf(mixdogdBuild.jobs.build).find((step) =>
+    /^docker rm -f "\$CONTAINER"/.test(step.run ?? '')
+  );
   assert.match(containerEnd.if, /^\$\{\{ cancelled\(\)/);
   assert.ok(yieldRun.search(asked) < yieldRun.indexOf('sleep '), 'the first read comes before the first wait');
   const uploads = stepsOf(mixdogdBuild.jobs.build).filter(

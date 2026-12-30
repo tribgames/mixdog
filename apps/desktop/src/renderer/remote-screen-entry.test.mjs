@@ -9,9 +9,7 @@ for (const key of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'navi
 }
 
 const { phoneDockScreenAction } = await import('./phone-dock-switch.ts');
-const { closeRemoteScreen, openRemoteScreen, remoteScreenOpen } = await import(
-  './remote-screen-request.ts'
-);
+const { closeRemoteScreen, openRemoteScreen, remoteScreenOpen } = await import('./remote-screen-request.ts');
 
 test('the ⋯ menu item opens the view and is absent without a host that serves it', () => {
   assert.equal(phoneDockScreenAction(false, true), null);

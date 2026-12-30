@@ -246,7 +246,10 @@ async function run(): Promise<unknown> {
     const drag = ({ debugger: devtools }: WebContents, type: string, x = 200, y = 200) =>
       devtools.sendCommand('Input.dispatchDragEvent', { type, x, y, data });
     const fire = (type: string) =>
-      inPage(main.webContents, `void document.querySelector('.browser-tab').dispatchEvent(new DragEvent('${type}', { bubbles: true }))`);
+      inPage(
+        main.webContents,
+        `void document.querySelector('.browser-tab').dispatchEvent(new DragEvent('${type}', { bubbles: true }))`
+      );
     await fire('dragstart');
     const fromApp: Array<string | null> = [await gone()];
     await fire('dragend');
@@ -345,7 +348,10 @@ async function run(): Promise<unknown> {
         event.stopImmediatePropagation();
       }, true); void 0`
     );
-    await inPage(page, `globalThis.keys = []; addEventListener('keydown', (event) => keys.push(event.key), true); void 0`);
+    await inPage(
+      page,
+      `globalThis.keys = []; addEventListener('keydown', (event) => keys.push(event.key), true); void 0`
+    );
     const press = (keyCode: string, modifiers: Array<'control'>) => {
       for (const type of ['keyDown', 'keyUp'] as const) page.sendInputEvent({ type, keyCode, modifiers });
     };
@@ -382,13 +388,19 @@ async function run(): Promise<unknown> {
     );
     await until('the page away for a dialog', async () => (await drawn(main, page)) === null);
     // The agent goes on with a page out of sight.
-    await inPage(page, `document.body.insertAdjacentHTML('beforeend', '<button style="position:fixed;left:20px;top:200px">Go</button>')`);
+    await inPage(
+      page,
+      `document.body.insertAdjacentHTML('beforeend', '<button style="position:fixed;left:20px;top:200px">Go</button>')`
+    );
     await agent({ action: 'snapshot' });
     await agent({ action: 'click', target: { role: 'button', name: 'Go', exact: true } });
     const driven = await agent({ action: 'evaluate', script: 'document.title + pressed' });
     const hidden = (await drawn(main, page)) === null;
     await clear();
-    const composed = { events: await inPage(page, 'composed'), text: await inPage(page, `document.getElementById('field').value`) };
+    const composed = {
+      events: await inPage(page, 'composed'),
+      text: await inPage(page, `document.getElementById('field').value`),
+    };
     await inPage(page, `document.getElementById('field').value = ''; void 0`);
 
     // The GPU process dies: pictures from then on.
@@ -397,7 +409,10 @@ async function run(): Promise<unknown> {
     process.kill(gpu.pid);
     const off = () => logged.filter(([event]) => event === 'browser-native-view-off').map(([, data]) => data);
     await until('the line about it', () => off().length > 0);
-    await until('the page a picture', async () => (await drawn(main, page)) === null && (await pictured(main)) === 'moves');
+    await until(
+      'the page a picture',
+      async () => (await drawn(main, page)) === null && (await pictured(main)) === 'moves'
+    );
     await pause(600);
     const after = { lines: off(), native: await drawn(main, page) };
     return { approval, keys, composed, agent: [driven.text, hidden], after };
@@ -442,10 +457,7 @@ async function run(): Promise<unknown> {
   } else await inPage(page, 'document.exitFullscreen()');
   await pause(300);
   const ownShown = !native && browserPageWindow(page)?.isVisible() === true;
-  await until(
-    'the size of the panel after it',
-    async () => !main.isFullScreen() && (await fits(main, page))
-  );
+  await until('the size of the panel after it', async () => !main.isFullScreen() && (await fits(main, page)));
   // Electron gives a window back from fullscreen with its frame added to its size.
   mainSize = await pageSize(page);
 

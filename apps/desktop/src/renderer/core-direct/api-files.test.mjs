@@ -91,10 +91,7 @@ test('project list and lifecycle, each change announced so phones refresh', asyn
   assert.ok(methods.includes('project/update') && methods.includes('project/delete'));
   assert.deepEqual(sent()[1][1], { path: 'C:/a' });
   assert.deepEqual(sent().find(([m]) => m === 'project/update')[1], { path: 'C:/a', alias: 'A' });
-  await waitUntil(
-    () => sent().filter(([m]) => m === 'ui/settings/announce').length === 3,
-    'the three announces'
-  );
+  await waitUntil(() => sent().filter(([m]) => m === 'ui/settings/announce').length === 3, 'the three announces');
   assert.equal(sent().filter(([m]) => m === 'ui/settings/announce').length, 3);
 });
 

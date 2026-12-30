@@ -42,7 +42,15 @@ const CORE_LOCK = 'native/core/Cargo.lock';
 const GRAPH_CARGO = 'native/mixdog-graph/Cargo.toml';
 const GRAPH_MIRROR = 'native/core/crates/mixdog-graph/Cargo.toml';
 const GRAPH_LOCK = 'native/mixdog-graph/Cargo.lock';
-const VERSIONED = new Set([...APP_PACKAGES, ...APP_LOCKS, CORE_MANIFEST, CORE_LOCK, GRAPH_CARGO, GRAPH_MIRROR, GRAPH_LOCK]);
+const VERSIONED = new Set([
+  ...APP_PACKAGES,
+  ...APP_LOCKS,
+  CORE_MANIFEST,
+  CORE_LOCK,
+  GRAPH_CARGO,
+  GRAPH_MIRROR,
+  GRAPH_LOCK,
+]);
 const GRAPH_MANIFEST = 'src/runtime/agent/orchestrator/tools/graph-manifest.json';
 const STRICT = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const WORKSPACE_VERSION = /(\[workspace\.package\][\s\S]*?^\s*version\s*=\s*")([^"]+)(")/m;
@@ -85,7 +93,10 @@ function transitions(read, changed) {
   app.coreFrom = tomlVersion(read('base', CORE_MANIFEST), WORKSPACE_VERSION);
   const graphChanged = [GRAPH_CARGO, GRAPH_MIRROR, GRAPH_LOCK].some((path) => changed.has(path));
   const graph = graphChanged
-    ? { from: tomlVersion(read('base', GRAPH_CARGO), PACKAGE_VERSION), to: tomlVersion(read('head', GRAPH_CARGO), PACKAGE_VERSION) }
+    ? {
+        from: tomlVersion(read('base', GRAPH_CARGO), PACKAGE_VERSION),
+        to: tomlVersion(read('head', GRAPH_CARGO), PACKAGE_VERSION),
+      }
     : null;
   // The manifest names the graph tool's version of the release commit, bumped by this stamp or already pending at the base.
   const graphManifest = changed.has(GRAPH_MANIFEST) ? tomlVersion(read('head', GRAPH_CARGO), PACKAGE_VERSION) : null;
@@ -114,7 +125,8 @@ function stampGraphManifest(base, version, { graphRelease, chain, tree }) {
   const tag = `graph-v${version}`;
   if (!graphRelease) throw new Error(`no published ${tag} release`);
   if (graphRelease.tag !== tag) throw new Error(`the release read is ${graphRelease.tag}, not ${tag}`);
-  if (!chain.includes(graphRelease.commit)) throw new Error(`${tag} names ${graphRelease.commit}, not a commit of this release`);
+  if (!chain.includes(graphRelease.commit))
+    throw new Error(`${tag} names ${graphRelease.commit}, not a commit of this release`);
   if (tree(graphRelease.commit, GRAPH_SOURCE) !== tree('head', GRAPH_SOURCE))
     throw new Error(`${tag} was built from another ${GRAPH_SOURCE} than the release commit's`);
   const value = JSON.parse(base);
@@ -123,7 +135,10 @@ function stampGraphManifest(base, version, { graphRelease, chain, tree }) {
       const file = url.slice(url.lastIndexOf('/') + 1);
       const sha256 = graphRelease.assets[file];
       if (!/^[0-9a-f]{64}$/.test(sha256 ?? '')) throw new Error(`${tag} records no digest for ${file}`);
-      return [platform, { url: url.replace(/\/releases\/download\/[^/]+\/[^/]+$/, `/releases/download/${tag}/${file}`), sha256 }];
+      return [
+        platform,
+        { url: url.replace(/\/releases\/download\/[^/]+\/[^/]+$/, `/releases/download/${tag}/${file}`), sha256 },
+      ];
     })
   );
   return `${JSON.stringify({ version, _comment: value._comment, assets }, null, 2)}\n`;
@@ -151,16 +166,20 @@ function stampedContentProblems(changed, read, date, provenance) {
     return [`the stamped versions cannot be read: ${error.message}`];
   }
   const { app, graph } = versions;
-  if (!STRICT.test(app.to ?? '')) problems.push(`package.json's version ${JSON.stringify(app.to)} is not a release version`);
+  if (!STRICT.test(app.to ?? ''))
+    problems.push(`package.json's version ${JSON.stringify(app.to)} is not a release version`);
   if (graph && !(STRICT.test(graph.to ?? '') && graph.to !== graph.from))
     problems.push(`the graph tool's version does not move to a release version (${graph.from} -> ${graph.to})`);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) problems.push(`the base commit's date ${JSON.stringify(date)} is not a day`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? ''))
+    problems.push(`the base commit's date ${JSON.stringify(date)} is not a day`);
   for (const path of changed) {
     try {
       const expected = expectedStamp(path, read('base', path), versions, provenance);
       const actual = read('head', path);
       const same =
-        typeof expected === 'string' ? actual === expected : JSON.stringify(JSON.parse(actual)) === JSON.stringify(expected);
+        typeof expected === 'string'
+          ? actual === expected
+          : JSON.stringify(JSON.parse(actual)) === JSON.stringify(expected);
       if (!same) problems.push(`${path} is not the base's copy with the release stamp alone`);
     } catch (error) {
       problems.push(`${path}: ${error.message}`);
@@ -207,7 +226,8 @@ export function stampProblems({ nameStatus, patch, read, date, graphRelease = nu
     if (!hunk && /^(?:old|new|deleted file|new file) mode /.test(line))
       problems.push(`${path}: a file mode change (${line}) is not a stamp`);
     if (line.startsWith('@@')) hunk = true;
-    if (path === null || !hunk || !/^[+-]/.test(line) || !(APP_PACKAGES.includes(path) || APP_LOCKS.includes(path))) continue;
+    if (path === null || !hunk || !/^[+-]/.test(line) || !(APP_PACKAGES.includes(path) || APP_LOCKS.includes(path)))
+      continue;
     const text = line.slice(1);
     if (!JSON_VERSION_LINE.test(text)) problems.push(`${path}: ${JSON.stringify(text)} is not a stamp line`);
   }

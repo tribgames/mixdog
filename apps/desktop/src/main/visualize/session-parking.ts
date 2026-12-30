@@ -124,11 +124,7 @@ type HydratedTabOutcome =
     };
 
 /** A tab hydrated as it was parked: nothing of it is read again from disk. */
-const parkedAsIs = (
-  parked: ParkedTab,
-  panes: VisualizePaneView[],
-  shown: TabState['shown']
-): HydratedTabOutcome => ({
+const parkedAsIs = (parked: ParkedTab, panes: VisualizePaneView[], shown: TabState['shown']): HydratedTabOutcome => ({
   kind: 'ready',
   targets: parked.targets,
   panes,

@@ -20,16 +20,7 @@ export type ComposerPanelTab = `panel:${string}`;
  *  segment opens the pane's side dock instead, and is a tab only where the
  *  surface has no dock. */
 export type ComposerIslandTab =
-  | ''
-  | 'goal'
-  | 'agents'
-  | 'shells'
-  | 'files'
-  | 'files-menu'
-  | 'branch'
-  | 'git'
-  | 'resume'
-  | ComposerPanelTab;
+  '' | 'goal' | 'agents' | 'shells' | 'files' | 'files-menu' | 'branch' | 'git' | 'resume' | ComposerPanelTab;
 
 export const panelTab = (element: string): ComposerPanelTab => `panel:${element}`;
 /** The element whose panel the tab is; '' for the island's own tabs. */

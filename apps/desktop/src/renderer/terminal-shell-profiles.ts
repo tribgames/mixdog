@@ -7,9 +7,7 @@ export type ShellProfile = { id: string; label: string; path: string; default?: 
 /** loading = not answered yet; ready = answered (possibly empty); failed =
  *  the request threw or returned a non-list, so the UI can offer a retry. */
 export type ShellProfilesState =
-  | { status: 'loading' }
-  | { status: 'ready'; profiles: ShellProfile[] }
-  | { status: 'failed' };
+  { status: 'loading' } | { status: 'ready'; profiles: ShellProfile[] } | { status: 'failed' };
 
 let shellProfilesCache: ShellProfile[] | null = null;
 let shellProfilesRequest: Promise<ShellProfilesState> | null = null;

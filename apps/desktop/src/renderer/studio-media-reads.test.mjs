@@ -501,7 +501,8 @@ test('the late picture of a timed-out run refreshes the gallery though its tile 
 });
 
 test('the late item of a batch refreshes the gallery after the batch landed or was listed as ended', async (context) => {
-  const partial = (id) => job(id, { status: 'done', recovered: true, progress: 100, assetId: 'a', assetIds: ['a', 'b'] });
+  const partial = (id) =>
+    job(id, { status: 'done', recovered: true, progress: 100, assetId: 'a', assetIds: ['a', 'b'] });
   const whole = (id) => ({ ...partial(id), assetIds: ['a', 'b', 'c'] });
   const { core, state, drain, refreshed, setAssets } = await mountJobs(context, { initial: [partial('listed')] });
   await drain();

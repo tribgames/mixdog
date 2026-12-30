@@ -11,16 +11,7 @@ import { isRemoteBrowserRenderer } from './remote-ui-projection';
 export type ConnectionTimelinePath = 'cold' | 'pairing' | 'return' | 'redial';
 
 export type ConnectionTimelinePhase =
-  | 'page-load'
-  | 'dial'
-  | 'reuse'
-  | 'open'
-  | 'challenge'
-  | 'e2ee-ready'
-  | 'initialize'
-  | 'probe'
-  | 'synced'
-  | 'usable';
+  'page-load' | 'dial' | 'reuse' | 'open' | 'challenge' | 'e2ee-ready' | 'initialize' | 'probe' | 'synced' | 'usable';
 
 export interface ConnectionTimelineEntry {
   readonly phase: ConnectionTimelinePhase;

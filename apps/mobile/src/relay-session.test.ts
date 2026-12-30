@@ -319,14 +319,31 @@ test('a frame handed over as a value leaves a session without the transport as t
   const { deps, identity, pairing } = await makeDeps(ws, () => 1_000, closed);
   const state: ConnectorState = { active: null, current: null, parked: null };
   const ready = new Promise<TransportWriter>((resolve, reject) => {
-    new RelaySession({ state, deps, ws, url: 'wss://relay.test/ws', pairing, reuse: null, sink: { frame: () => {}, closed: () => {} }, resolve, reject });
+    new RelaySession({
+      state,
+      deps,
+      ws,
+      url: 'wss://relay.test/ws',
+      pairing,
+      reuse: null,
+      sink: { frame: () => {}, closed: () => {} },
+      resolve,
+      reject,
+    });
   });
   ws.onopen?.();
   const challenge = createRelayE2EEChallenge();
   const helloSent = ws.waitForSend((frame) => typeof frame === 'string' && frame.includes('e2ee-hello'));
   ws.onmessage?.({ data: JSON.stringify(challenge) });
   const server = await acceptRelayE2EEClientHello(identity, challenge, JSON.parse((await helloSent) as string));
-  ws.onmessage?.({ data: await server.encryptJson({ type: 'e2ee-ready', version: 1, hostName: 'PC', ...server.handshakeConfirmation() }) });
+  ws.onmessage?.({
+    data: await server.encryptJson({
+      type: 'e2ee-ready',
+      version: 1,
+      hostName: 'PC',
+      ...server.handshakeConfirmation(),
+    }),
+  });
   const writer = await ready;
   const before = ws.sent.length;
   const bytes = new Uint8Array([0, 1, 2, 250, 251, 252, 253]);
@@ -374,7 +391,12 @@ test("a relay that strips the PC's transport offer from the challenge cannot lea
   });
   ws.onopen?.();
 
-  const offered = { ...createRelayE2EEChallenge(), binaryFrames: 1 as const, transportWebrtc: 1 as const, resume: 1 as const };
+  const offered = {
+    ...createRelayE2EEChallenge(),
+    binaryFrames: 1 as const,
+    transportWebrtc: 1 as const,
+    resume: 1 as const,
+  };
   const seen: Record<string, unknown> = { ...offered };
   delete seen.transportWebrtc;
   const helloSent = ws.waitForSend((frame) => typeof frame === 'string' && frame.includes('e2ee-hello'));
@@ -386,7 +408,12 @@ test("a relay that strips the PC's transport offer from the challenge cannot lea
   assert.equal(server.transportEnabled, false);
   assert.equal(typeof server.handshakeConfirmation().transcript, 'string');
   ws.onmessage?.({
-    data: await server.encryptJson({ type: 'e2ee-ready', version: 1, hostName: 'PC', ...server.handshakeConfirmation() }),
+    data: await server.encryptJson({
+      type: 'e2ee-ready',
+      version: 1,
+      hostName: 'PC',
+      ...server.handshakeConfirmation(),
+    }),
   });
 
   const error = await outcome;
@@ -474,7 +501,11 @@ test('a pairing with no key it can keep answers an offering PC without one, and 
 });
 
 /** A session over `ws` with `deps`: 'opened', or the error its open was refused with. */
-function sessionOutcome(ws: RelayHoldingSocket, deps: RelayConnectorDeps, pairing: ReturnType<typeof relayE2EEPairingMaterial>) {
+function sessionOutcome(
+  ws: RelayHoldingSocket,
+  deps: RelayConnectorDeps,
+  pairing: ReturnType<typeof relayE2EEPairingMaterial>
+) {
   const state: ConnectorState = { active: null, current: null, parked: null };
   return new Promise<'opened' | Error>((resolve) => {
     new RelaySession({
@@ -549,7 +580,11 @@ test('a pairing whose key its storage could not give, refused by the PC for want
   ws.onopen?.();
   const helloSent = ws.waitForSend((frame) => typeof frame === 'string' && frame.includes('e2ee-hello'));
   ws.onmessage?.({ data: JSON.stringify({ ...createRelayE2EEChallenge(), deviceKey: 1 }) });
-  assert.equal(JSON.parse((await helloSent) as string).devicePublicKey, undefined, 'the offer was seen, the key could not be read');
+  assert.equal(
+    JSON.parse((await helloSent) as string).devicePublicKey,
+    undefined,
+    'the offer was seen, the key could not be read'
+  );
   ws.onclose?.({ code: 4004, reason: 'this device answers with its device key' });
   assert.notEqual(await outcome, 'opened');
   assert.deepEqual(
@@ -562,7 +597,10 @@ test('a pairing whose record cannot say whether its PC offered device keys ends 
   const ws = new RelayHoldingSocket();
   const closed: Array<{ code: number; reason: string }> = [];
   const made = await makeDeps(ws, () => 1_000, closed);
-  const deps: RelayConnectorDeps = { ...made.deps, deviceKeysOffered: () => Promise.reject(new Error('IndexedDB is unavailable')) };
+  const deps: RelayConnectorDeps = {
+    ...made.deps,
+    deviceKeysOffered: () => Promise.reject(new Error('IndexedDB is unavailable')),
+  };
   const outcome = sessionOutcome(ws, deps, made.pairing);
   ws.onopen?.();
   ws.onmessage?.({ data: JSON.stringify(createRelayE2EEChallenge()) });
@@ -588,8 +626,15 @@ test('with device keys off the phone asks for no key, answers an offering challe
   const helloSent = ws.waitForSend((frame) => typeof frame === 'string' && frame.includes('e2ee-hello'));
   ws.onmessage?.({ data: JSON.stringify(challenge) });
   const hello = JSON.parse((await helloSent) as string);
-  assert.deepEqual([hello.devicePublicKey, hello.deviceSignature, hello.deviceApproval], [undefined, undefined, undefined]);
-  assert.equal((await acceptRelayE2EEClientHello(made.identity, challenge, hello)).devicePublicKey, null, 'the PC reads no key');
+  assert.deepEqual(
+    [hello.devicePublicKey, hello.deviceSignature, hello.deviceApproval],
+    [undefined, undefined, undefined]
+  );
+  assert.equal(
+    (await acceptRelayE2EEClientHello(made.identity, challenge, hello)).devicePublicKey,
+    null,
+    'the PC reads no key'
+  );
   ws.onclose?.({ code: 4004, reason: 'this device answers with its device key' });
   assert.notEqual(await outcome, 'opened');
   assert.deepEqual(

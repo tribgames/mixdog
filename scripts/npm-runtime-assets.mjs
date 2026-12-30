@@ -12,13 +12,25 @@
 //     the archive of one platform, from folders that hold its built programs.
 // The version is the root package.json's (the one Deploy stamps); the build id names the commit the release gate verified.
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createGzip } from 'node:zlib';
 
-import { OFFICE_TEMPLATES_DIR, OFFICE_TEMPLATES_SOURCE, OFFICE_TEMPLATE_FILES } from '../apps/desktop/scripts/core-layout.mjs';
+import {
+  OFFICE_TEMPLATES_DIR,
+  OFFICE_TEMPLATES_SOURCE,
+  OFFICE_TEMPLATE_FILES,
+} from '../apps/desktop/scripts/core-layout.mjs';
 import { RUNTIME_MANIFEST, manifestProblems } from '../bin/runtime.mjs';
 import { NATIVE_PROGRAMS, PLATFORMS, platformOf, programFile, runtimeAssetName } from './npm-platforms.mjs';
 
@@ -96,14 +108,22 @@ export async function writeRuntimeArchive({ key, from, out, templates = OFFICE_T
     const source = programs.has(path)
       ? from.map((dir) => join(dir, path)).find((candidate) => existsSync(candidate))
       : join(templates, path.slice(OFFICE_TEMPLATES_DIR.length + 1));
-    if (!source || !existsSync(source)) throw new Error(`${path} of ${key} is not built (looked in ${programs.has(path) ? from.join(', ') : templates})`);
+    if (!source || !existsSync(source))
+      throw new Error(`${path} of ${key} is not built (looked in ${programs.has(path) ? from.join(', ') : templates})`);
     return { path, source, size: statSync(source).size, mode: programs.has(path) ? 0o755 : 0o644 };
   });
   mkdirSync(out, { recursive: true });
   const asset = runtimeAssetName(key);
   const file = join(out, asset);
   await writeTar(entries, file);
-  return { key, asset, file, length: statSync(file).size, sha256: await sha256Of(file), files: Object.fromEntries(entries.map(({ path, size }) => [path, size])) };
+  return {
+    key,
+    asset,
+    file,
+    length: statSync(file).size,
+    sha256: await sha256Of(file),
+    files: Object.fromEntries(entries.map(({ path, size }) => [path, size])),
+  };
 }
 
 /** The runtime manifest of `archives` (what `writeRuntimeArchive` returned), checked as the launcher checks it. */
@@ -146,7 +166,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     const artifacts = resolve(one('--artifacts'));
     const archives = await Promise.all(
       PLATFORMS.map(({ key, target }) =>
-        writeRuntimeArchive({ key, from: [join(artifacts, `mixdogd-${target}`), join(artifacts, `mixdog-entry-${target}`)], out: resolve(out) })
+        writeRuntimeArchive({
+          key,
+          from: [join(artifacts, `mixdogd-${target}`), join(artifacts, `mixdog-entry-${target}`)],
+          out: resolve(out),
+        })
       )
     );
     const manifest = runtimeManifest({
@@ -159,7 +183,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     writePackageFiles(resolve(one('--package')), manifest);
     for (const { file, length, sha256 } of archives) process.stdout.write(`${file} ${length} ${sha256}\n`);
   } else if (all('--from').length > 0 && one('--key') && out) {
-    const archive = await writeRuntimeArchive({ key: one('--key'), from: all('--from').map((dir) => resolve(dir)), out: resolve(out) });
+    const archive = await writeRuntimeArchive({
+      key: one('--key'),
+      from: all('--from').map((dir) => resolve(dir)),
+      out: resolve(out),
+    });
     process.stdout.write(`${archive.file} ${archive.length} ${archive.sha256}\n`);
   } else {
     process.stderr.write(

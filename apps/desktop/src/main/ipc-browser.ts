@@ -372,7 +372,11 @@ export function registerBrowserIpc(options: BrowserIpcOptions): void {
     if (fillId !== undefined && (typeof fillId !== 'string' || !/^secret_[A-Za-z0-9-]{8,80}$/.test(fillId))) {
       throw new TypeError('Saved-login fill binding is invalid.');
     }
-    return browser.browserCredentialFill(requiredSessionId(sessionId), normalizeBrowserCredentialId(credentialId), fillId);
+    return browser.browserCredentialFill(
+      requiredSessionId(sessionId),
+      normalizeBrowserCredentialId(credentialId),
+      fillId
+    );
   });
   handle(DESKTOP_IPC.browserSignedInSites, () => host('Browser sign-ins').browserSignedInSites());
   handle(DESKTOP_IPC.browserSignOutSite, (_event, site) =>
@@ -383,7 +387,9 @@ export function registerBrowserIpc(options: BrowserIpcOptions): void {
   handle(DESKTOP_IPC.browserVaultSave, (_event, input) =>
     host('Saved logins').browserVaultSave(normalizeVaultLoginInput(input))
   );
-  handle(DESKTOP_IPC.browserVaultDelete, (_event, id) => host('Saved logins').browserVaultDelete(requiredVaultLoginId(id)));
+  handle(DESKTOP_IPC.browserVaultDelete, (_event, id) =>
+    host('Saved logins').browserVaultDelete(requiredVaultLoginId(id))
+  );
   handle(DESKTOP_IPC.browserLinkedSignIns, () => host('Saved logins').browserLinkedSignIns());
   handle(DESKTOP_IPC.browserLinkedSignInDelete, (_event, id) =>
     host('Saved logins').browserLinkedSignInDelete(requiredVaultLoginId(id, 'Linked sign-in'))

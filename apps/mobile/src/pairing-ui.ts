@@ -21,13 +21,7 @@ export type PreviewState = (typeof PREVIEW_STATES)[number];
 /** Steps the app can be on. `camera-off` is a variant of scan-unavailable. */
 export type Step = 'start' | 'code' | 'waiting' | 'waiting-offline' | 'result';
 export type ResultKind =
-  | 'declined'
-  | 'expired'
-  | 'revoked'
-  | 'network-error'
-  | 'outdated'
-  | 'scan-unavailable'
-  | 'camera-off';
+  'declined' | 'expired' | 'revoked' | 'network-error' | 'outdated' | 'scan-unavailable' | 'camera-off';
 
 export const STRINGS = {
   en: {

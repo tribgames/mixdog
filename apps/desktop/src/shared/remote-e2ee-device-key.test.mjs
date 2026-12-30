@@ -43,7 +43,10 @@ for (const transport of [false, true]) {
   test(`${form}: a hello presents the device key and signs the handshake with it; the PC reads the key it checked`, async () => {
     const { identity, challenge, pairing } = await offered({ transport });
     const key = await deviceKey();
-    const { hello } = await createRelayE2EEClientHandshake(pairing, challenge, { transportWebrtc: transport, deviceKey: key });
+    const { hello } = await createRelayE2EEClientHandshake(pairing, challenge, {
+      transportWebrtc: transport,
+      deviceKey: key,
+    });
     assert.equal(hello.devicePublicKey, key.publicKey);
     assert.match(hello.deviceSignature, /^[A-Za-z0-9_-]{86}$/u);
     const server = await acceptRelayE2EEClientHello(identity, challenge, hello);
@@ -53,7 +56,10 @@ for (const transport of [false, true]) {
   test(`${form}: another key, another signature or half of the pair is refused`, async () => {
     const { identity, challenge, pairing } = await offered({ transport });
     const [key, other] = await Promise.all([deviceKey(), deviceKey()]);
-    const { hello } = await createRelayE2EEClientHandshake(pairing, challenge, { transportWebrtc: transport, deviceKey: key });
+    const { hello } = await createRelayE2EEClientHandshake(pairing, challenge, {
+      transportWebrtc: transport,
+      deviceKey: key,
+    });
     const { hello: others } = await createRelayE2EEClientHandshake(pairing, challenge, {
       transportWebrtc: transport,
       deviceKey: other,
@@ -66,13 +72,18 @@ for (const transport of [false, true]) {
       { ...hello, devicePublicKey: undefined, deviceSignature: undefined },
     ];
     for (const forged of altered) {
-      await assert.rejects(acceptRelayE2EEClientHello(identity, challenge, JSON.parse(JSON.stringify(forged))), refused);
+      await assert.rejects(
+        acceptRelayE2EEClientHello(identity, challenge, JSON.parse(JSON.stringify(forged))),
+        refused
+      );
     }
   });
 
   // The relay removes the offer from the challenge on its way to the phone; the PC checks the hello against the challenge it sent.
   test(`${form}: a phone that never saw the offer the relay removed presents no key, and the PC ${
-    transport ? 'refuses its hello: the proof covers the challenge as the phone saw it' : 'reads its hello as the legacy one'
+    transport
+      ? 'refuses its hello: the proof covers the challenge as the phone saw it'
+      : 'reads its hello as the legacy one'
   }`, async () => {
     const { identity, challenge, pairing } = await offered({ transport });
     const { deviceKey: _offer, ...stripped } = challenge;
@@ -87,8 +98,7 @@ for (const transport of [false, true]) {
 }
 
 test('the id a phone claims its pairing under is the one the PC computes for its device key', async () => {
-  const publicKey =
-    'BPnrSBUGUZcIpuXafQXDH2Mrfxh_3hkyHYOtDCs5mZ8ApiVWgu2RhrtQ2Jk7UroGyBnElQTbbtm2slIHDBlQHMk';
+  const publicKey = 'BPnrSBUGUZcIpuXafQXDH2Mrfxh_3hkyHYOtDCs5mZ8ApiVWgu2RhrtQ2Jk7UroGyBnElQTbbtm2slIHDBlQHMk';
   assert.equal(await relayDeviceKeyId(publicKey), 'da42fb1ac0b23a0db972e82e5526ce27cad5afa8a1866aced0d105d4210ef8b7');
 });
 
@@ -100,7 +110,11 @@ test('an approval opens only for the device key id it was sealed for', async () 
   const another = await relayDeviceKeyId((await deviceKey()).publicKey);
   const sealed = await sealRelayE2EEPairingMaterial(pairing, claim.publicKey, mine);
   assert.deepEqual(await openSealedRelayE2EEPairingMaterial(sealed, claim, mine), pairing);
-  assert.equal(await openSealedRelayE2EEPairingMaterial(sealed, claim, another), null, 'the relay named another credential');
+  assert.equal(
+    await openSealedRelayE2EEPairingMaterial(sealed, claim, another),
+    null,
+    'the relay named another credential'
+  );
 });
 
 test('an approval carries its secret to the claimant alone, and a hello presents it under the device key’s signature', async () => {
@@ -110,15 +124,29 @@ test('an approval carries its secret to the claimant alone, and a hello presents
   const key = await deviceKey();
   const id = await relayDeviceKeyId(key.publicKey);
   const secret = 'Q'.repeat(43);
-  const opened = await openSealedRelayE2EEPairingMaterial(await sealRelayE2EEPairingMaterial(pairing, claim.publicKey, id, secret), claim, id);
+  const opened = await openSealedRelayE2EEPairingMaterial(
+    await sealRelayE2EEPairingMaterial(pairing, claim.publicKey, id, secret),
+    claim,
+    id
+  );
   assert.equal(opened.approval, secret, 'the secret the PC sealed');
   const malformed = await sealRelayE2EEPairingMaterial(pairing, claim.publicKey, id, 'short');
-  assert.equal(await openSealedRelayE2EEPairingMaterial(malformed, claim, id), null, 'a malformed secret refuses the approval');
-  const older = await openSealedRelayE2EEPairingMaterial(await sealRelayE2EEPairingMaterial(pairing, claim.publicKey, id), claim, id);
+  assert.equal(
+    await openSealedRelayE2EEPairingMaterial(malformed, claim, id),
+    null,
+    'a malformed secret refuses the approval'
+  );
+  const older = await openSealedRelayE2EEPairingMaterial(
+    await sealRelayE2EEPairingMaterial(pairing, claim.publicKey, id),
+    claim,
+    id
+  );
   assert.equal(older.approval, undefined, 'a PC that seals none');
 
   const challenge = { ...createRelayE2EEChallenge(), binaryFrames: 1, deviceKey: 1 };
-  const { hello } = await createRelayE2EEClientHandshake(pairing, challenge, { deviceKey: { ...key, approval: secret } });
+  const { hello } = await createRelayE2EEClientHandshake(pairing, challenge, {
+    deviceKey: { ...key, approval: secret },
+  });
   assert.equal(hello.deviceApproval, secret);
   assert.equal((await acceptRelayE2EEClientHello(identity, challenge, hello)).devicePublicKey, key.publicKey);
   await assert.rejects(
@@ -127,7 +155,9 @@ test('an approval carries its secret to the claimant alone, and a hello presents
     'the relay cannot change it'
   );
   const { deviceKey: _offer, ...unoffered } = challenge;
-  const { hello: keyless } = await createRelayE2EEClientHandshake(pairing, unoffered, { deviceKey: { ...key, approval: secret } });
+  const { hello: keyless } = await createRelayE2EEClientHandshake(pairing, unoffered, {
+    deviceKey: { ...key, approval: secret },
+  });
   assert.equal(keyless.deviceApproval, undefined, 'presented only with the key');
 });
 
@@ -175,7 +205,9 @@ test('a hello without a device key is, byte for byte, the one the 1.5.5 page sen
     delete globalThis.crypto.subtle.generateKey;
   });
   for (const transport of [false, true]) {
-    const { hello } = await createRelayE2EEClientHandshake(LEGACY.pairing, LEGACY.challenge, { transportWebrtc: transport });
+    const { hello } = await createRelayE2EEClientHandshake(LEGACY.pairing, LEGACY.challenge, {
+      transportWebrtc: transport,
+    });
     assert.equal(JSON.stringify(hello), transport ? LEGACY.transport : LEGACY.plain, transport ? 'transport' : 'plain');
   }
 });

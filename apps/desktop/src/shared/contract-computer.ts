@@ -10,14 +10,7 @@ export interface DesktopComputerCapability {
 }
 
 export type DesktopComputerCapabilityName =
-  | 'capture'
-  | 'windows'
-  | 'accessibility'
-  | 'semanticActions'
-  | 'pointer'
-  | 'keyboard'
-  | 'clipboard'
-  | 'ocr';
+  'capture' | 'windows' | 'accessibility' | 'semanticActions' | 'pointer' | 'keyboard' | 'clipboard' | 'ocr';
 
 export interface DesktopLinuxComputerReadiness {
   session: 'wayland' | 'x11';

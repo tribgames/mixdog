@@ -513,7 +513,9 @@ export function createVisualizeService(deps: VisualizeServiceDeps) {
       const held = sessions.get(owner)?.tabs;
       const tabs = result.tabs?.map((tab) => {
         const state = held?.find((candidate) => candidate.id === tab.id);
-        return state && !state.url && !state.inline ? { ...tab, paths: state.targets.map((target) => target.path) } : tab;
+        return state && !state.url && !state.inline
+          ? { ...tab, paths: state.targets.map((target) => target.path) }
+          : tab;
       });
       // The note is for the model; the field is what chat cards read.
       return {

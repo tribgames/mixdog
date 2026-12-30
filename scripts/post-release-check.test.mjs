@@ -50,16 +50,24 @@ test('the asset contract matches the exact set release.yml verifies', () => {
   const verify = sealed.findIndex((step) => /^ *node scripts\/ci\/release-assets\.mjs verify-desktop$/m.test(step.run));
   const upload = sealed.findIndex((step) => /^ *node scripts\/ci\/publish-npm\.mjs upload-runtime /m.test(step.run));
   assert.ok(upload >= 0 && upload < verify, 'the runtime archives are in the draft before it is verified');
-  assert.ok([jobs['push-release-refs'].needs].flat().includes('seal-release'), 'the refs move only once the draft is verified');
+  assert.ok(
+    [jobs['push-release-refs'].needs].flat().includes('seal-release'),
+    'the refs move only once the draft is verified'
+  );
   assert.ok([jobs.publish.needs].flat().includes('push-release-refs'), 'publication follows the refs');
-  assert.ok(jobs.publish.steps.some((step) => /^ *node scripts\/ci\/release-assets\.mjs publish-desktop /m.test(step.run)));
+  assert.ok(
+    jobs.publish.steps.some((step) => /^ *node scripts\/ci\/release-assets\.mjs publish-desktop /m.test(step.run))
+  );
   const publisher = jobs['publish-npm'];
   assert.ok(publisher.needs.includes('publish'), 'npm waits for the public GitHub release');
   const steps = publisher.steps;
   const reachable = steps.findIndex((step) => /^ *node scripts\/ci\/publish-npm\.mjs verify-public /m.test(step.run));
   const npm = steps.findIndex((step) => /^ *node scripts\/ci\/publish-npm\.mjs publish /m.test(step.run));
   // The package points at the archives: they are public, and download as it names them, before npm has it.
-  assert.ok(reachable >= 0 && reachable < npm, 'npm publishes only once the archives it names are publicly downloadable');
+  assert.ok(
+    reachable >= 0 && reachable < npm,
+    'npm publishes only once the archives it names are publicly downloadable'
+  );
   assert.deepEqual([...ASSET_CONTRACT].sort(), [...DESKTOP_ASSET_NAMES].sort());
 });
 

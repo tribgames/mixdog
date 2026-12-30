@@ -98,8 +98,7 @@ export interface FrameHeader {
 }
 
 export type DecodedFrame =
-  | { kind: 'control'; message: ControlMessage }
-  | { kind: 'video'; header: FrameHeader; pixels: Buffer };
+  { kind: 'control'; message: ControlMessage } | { kind: 'video'; header: FrameHeader; pixels: Buffer };
 
 // ---- Mutual challenge-response (mirrors security.rs) ----------------------
 

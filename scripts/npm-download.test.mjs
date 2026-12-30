@@ -118,7 +118,11 @@ test('a download writes exactly the asset, follows redirects, and sends no crede
   const port = await listen(t, origin(seen, false));
   const dir = scratch(t);
   const file = join(dir, 'a');
-  const env = { NODE_AUTH_TOKEN: 'npm-secret', npm_config__authToken: 'npm-secret', npm_config_userconfig: join(dir, '.npmrc') };
+  const env = {
+    NODE_AUTH_TOKEN: 'npm-secret',
+    npm_config__authToken: 'npm-secret',
+    npm_config_userconfig: join(dir, '.npmrc'),
+  };
   await download({ url: `http://127.0.0.1:${port}/redirect`, file, length: BODY.length, env });
   assert.deepEqual(readFileSync(file), BODY);
   assert.equal(seen.length, 2);
@@ -127,34 +131,57 @@ test('a download writes exactly the asset, follows redirects, and sends no crede
     assert.ok(!JSON.stringify(headers).includes('npm-secret'));
     assert.equal(headers['user-agent'], 'mixdog-runtime');
   }
-  await assert.rejects(download({ url: `http://127.0.0.1:${port}/missing`, file, length: BODY.length, env: {} }), /\/missing answered HTTP 404/);
-  await assert.rejects(download({ url: `http://127.0.0.1:${port}/asset`, file, length: BODY.length + 1, env: {} }), /is \d+ bytes, not the \d+ bytes of the release asset/);
+  await assert.rejects(
+    download({ url: `http://127.0.0.1:${port}/missing`, file, length: BODY.length, env: {} }),
+    /\/missing answered HTTP 404/
+  );
+  await assert.rejects(
+    download({ url: `http://127.0.0.1:${port}/asset`, file, length: BODY.length + 1, env: {} }),
+    /is \d+ bytes, not the \d+ bytes of the release asset/
+  );
 });
 
-test('through a proxy the download is a CONNECT tunnel that carries the proxy\'s own user, and NO_PROXY skips it', async (t) => {
+test("through a proxy the download is a CONNECT tunnel that carries the proxy's own user, and NO_PROXY skips it", async (t) => {
   const seen = [];
   const asked = [];
   const port = await listen(t, origin(seen, false));
   const proxyPort = await listen(t, proxy(asked));
   const file = join(scratch(t), 'a');
-  await download({ url: `http://127.0.0.1:${port}/asset`, file, length: BODY.length, env: { HTTP_PROXY: `http://user:pa%20ss@127.0.0.1:${proxyPort}` } });
+  await download({
+    url: `http://127.0.0.1:${port}/asset`,
+    file,
+    length: BODY.length,
+    env: { HTTP_PROXY: `http://user:pa%20ss@127.0.0.1:${proxyPort}` },
+  });
   assert.deepEqual(readFileSync(file), BODY);
-  assert.deepEqual(asked, [{ target: `127.0.0.1:${port}`, auth: `Basic ${Buffer.from('user:pa ss').toString('base64')}` }]);
-  assert.equal(seen[0]['proxy-authorization'], undefined, 'the proxy\'s user stays with the proxy');
+  assert.deepEqual(asked, [
+    { target: `127.0.0.1:${port}`, auth: `Basic ${Buffer.from('user:pa ss').toString('base64')}` },
+  ]);
+  assert.equal(seen[0]['proxy-authorization'], undefined, "the proxy's user stays with the proxy");
   // A proxy that is not there is never tried for a host NO_PROXY names.
   const closed = net.createServer();
   const closedPort = await listen(t, closed);
   await new Promise((resolve) => closed.close(resolve));
-  await download({ url: `http://127.0.0.1:${port}/asset`, file, length: BODY.length, env: { HTTP_PROXY: `http://127.0.0.1:${closedPort}`, NO_PROXY: '127.0.0.1' } });
+  await download({
+    url: `http://127.0.0.1:${port}/asset`,
+    file,
+    length: BODY.length,
+    env: { HTTP_PROXY: `http://127.0.0.1:${closedPort}`, NO_PROXY: '127.0.0.1' },
+  });
   assert.equal(asked.length, 1);
   const refusing = await listen(t, proxy([], 407));
   await assert.rejects(
-    download({ url: `http://127.0.0.1:${port}/asset`, file, length: BODY.length, env: { HTTP_PROXY: `http://127.0.0.1:${refusing}` } }),
+    download({
+      url: `http://127.0.0.1:${port}/asset`,
+      file,
+      length: BODY.length,
+      env: { HTTP_PROXY: `http://127.0.0.1:${refusing}` },
+    }),
     /refused the tunnel to 127\.0\.0\.1:\d+: HTTP\/1\.1 407 No/
   );
 });
 
-test('an https origin is trusted with npm\'s cafile, directly and through the proxy; never downgraded to http by a redirect', async (t) => {
+test("an https origin is trusted with npm's cafile, directly and through the proxy; never downgraded to http by a redirect", async (t) => {
   const seen = [];
   const asked = [];
   const port = await listen(t, origin(seen, true));
@@ -164,15 +191,32 @@ test('an https origin is trusted with npm\'s cafile, directly and through the pr
   writeFileSync(cafile, CA);
   const file = join(dir, 'a');
   const url = `https://127.0.0.1:${port}/redirect`;
-  await assert.rejects(download({ url, file, length: BODY.length, env: {} }), (error) => error.code !== undefined && /certificate/i.test(error.message));
+  await assert.rejects(
+    download({ url, file, length: BODY.length, env: {} }),
+    (error) => error.code !== undefined && /certificate/i.test(error.message)
+  );
   await download({ url, file, length: BODY.length, env: { npm_config_cafile: cafile } });
   assert.deepEqual(readFileSync(file), BODY);
   rmSync(file);
-  await download({ url, file, length: BODY.length, env: { npm_config_cafile: cafile, npm_config_https_proxy: `http://127.0.0.1:${proxyPort}` } });
+  await download({
+    url,
+    file,
+    length: BODY.length,
+    env: { npm_config_cafile: cafile, npm_config_https_proxy: `http://127.0.0.1:${proxyPort}` },
+  });
   assert.deepEqual(readFileSync(file), BODY);
-  assert.deepEqual(asked.map(({ target }) => target), [`127.0.0.1:${port}`, `127.0.0.1:${port}`], 'the redirect is tunnelled too');
+  assert.deepEqual(
+    asked.map(({ target }) => target),
+    [`127.0.0.1:${port}`, `127.0.0.1:${port}`],
+    'the redirect is tunnelled too'
+  );
   await assert.rejects(
-    download({ url: `https://127.0.0.1:${port}/downgrade?to=http://127.0.0.1:1/asset`, file, length: BODY.length, env: { npm_config_ca: CA } }),
+    download({
+      url: `https://127.0.0.1:${port}/downgrade?to=http://127.0.0.1:1/asset`,
+      file,
+      length: BODY.length,
+      env: { npm_config_ca: CA },
+    }),
     /redirects to http: 127\.0\.0\.1:1, which is not https/
   );
 });

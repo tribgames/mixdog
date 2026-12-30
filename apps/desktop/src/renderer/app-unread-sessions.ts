@@ -236,13 +236,7 @@ export function useUnreadSessions({
     const consumed = consumedUnread || (last?.state === 'failed' && last.consumed);
     if (typeof markSessionRead !== 'function' || !shouldPublishSessionRead(row, messageCount, consumed)) return;
     // A dot read at a count already sent is news to the other surfaces; the count alone is not.
-    if (
-      !consumed &&
-      last &&
-      last.state !== 'failed' &&
-      last.count === messageCount &&
-      last.epoch === row.compactCount
-    )
+    if (!consumed && last && last.state !== 'failed' && last.count === messageCount && last.epoch === row.compactCount)
       return;
     const mark: SentReadMark = { count: messageCount, epoch: row.compactCount, consumed, state: 'sent' };
     readMarks.current.set(row.id, mark);

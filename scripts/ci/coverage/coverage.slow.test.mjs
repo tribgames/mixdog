@@ -8,7 +8,13 @@ import { fileURLToPath } from 'node:url';
 
 import { contentHash, makeRecord, integrityProblems, EVIDENCE_VERSION } from './evidence.mjs';
 import { artifactName, artifactTemplate, loadRustLists } from './artifacts.mjs';
-import { rehearsalDrafts, rehearsalLeftovers, releaseState, stageDraft, staleCandidateRefs } from '../release-state.mjs';
+import {
+  rehearsalDrafts,
+  rehearsalLeftovers,
+  releaseState,
+  stageDraft,
+  staleCandidateRefs,
+} from '../release-state.mjs';
 import { exceptionProblems } from './exceptions.mjs';
 import { idKey } from './ids.mjs';
 import { buildInventory } from './inventory.mjs';
@@ -285,12 +291,20 @@ test('the one leg of a machine that ran every partition of a system stands for e
   assert.deepEqual(run({ manifest, plan, receipts: [...receipts.filter((entry) => !partitions(entry)), whole] }), []);
   // with the partitions' own receipts beside it, each has two
   const beside = run({ manifest, plan, receipts: [...receipts, whole] });
-  assert.equal(beside.filter((text) => /a second receipt for linux\/core\/[12]of2 slot root/.test(text)).length, 2, beside.join('\n'));
+  assert.equal(
+    beside.filter((text) => /a second receipt for linux\/core\/[12]of2 slot root/.test(text)).length,
+    2,
+    beside.join('\n')
+  );
   // a one-leg name of a job the plan has no partitions of is still unknown
   const stray = receiptOf(plan, 'linux/core/1of2', 'root', []);
   stray.path = 'linux/other/1of1#root';
   stray.receipt.envelope.leg = 'linux/other/1of1';
-  assert.ok(run({ manifest, plan, receipts: [...receipts, stray] }).some((text) => /names the leg linux\/other\/1of1, which the plan does not declare/.test(text)));
+  assert.ok(
+    run({ manifest, plan, receipts: [...receipts, stray] }).some((text) =>
+      /names the leg linux\/other\/1of1, which the plan does not declare/.test(text)
+    )
+  );
 });
 
 test('a partial rerun reuses successful legs from the same run, without mixing attempts inside a leg', () => {
@@ -1207,7 +1221,11 @@ test('release refs: no force, candidates only before the gate, and every sink ch
     [
       'the Android release goes public before the desktop release',
       (w) => {
-        w['release.yml'].jobs['publish-mobile-android'].needs = ['coverage-gate', 'push-release-refs', 'mobile-android'];
+        w['release.yml'].jobs['publish-mobile-android'].needs = [
+          'coverage-gate',
+          'push-release-refs',
+          'mobile-android',
+        ];
       },
       /publish-mobile-android must list publish/,
     ],
@@ -1408,7 +1426,8 @@ test('release refs: no force, candidates only before the gate, and every sink ch
 test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues with no release and removes what it made: each way of breaking that fails the wiring', () => {
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   const loaded = loadWorkflows(root);
-  const stepOf = (job, pattern) => job.steps.find((step) => pattern.test(step.run ?? '') || pattern.test(step.name ?? ''));
+  const stepOf = (job, pattern) =>
+    job.steps.find((step) => pattern.test(step.run ?? '') || pattern.test(step.name ?? ''));
   const mutations = [
     [
       'the leased ref push runs in a rehearsal',
@@ -1449,7 +1468,8 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
     [
       'a guard an `||` undoes',
       (w) => {
-        w['release.yml'].jobs['deploy-relay'].if = "${{ !inputs.rehearsal && needs.publish.result == 'success' || always() }}";
+        w['release.yml'].jobs['deploy-relay'].if =
+          "${{ !inputs.rehearsal && needs.publish.result == 'success' || always() }}";
       },
       /release\.yml#deploy-relay is a release sink a rehearsal may run/,
     ],
@@ -1499,7 +1519,8 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
     [
       "a rehearsal's draft is made under the release's tag",
       (w) => {
-        stepOf(w['release.yml'].jobs['prepare-github-release'], /Create or resume/).env.RELEASE_TAG = '${{ inputs.tag }}';
+        stepOf(w['release.yml'].jobs['prepare-github-release'], /Create or resume/).env.RELEASE_TAG =
+          '${{ inputs.tag }}';
       },
       /release\.yml#prepare-github-release step "Create or resume one hidden draft" writes a release draft in a rehearsal under the tag an unknown value/,
     ],
@@ -1525,7 +1546,7 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
       /deploy\.yml#candidate-cleanup deletes the run's candidate refs and must run however a rehearsal ended/,
     ],
     [
-      "a cancelled rehearsal keeps its draft",
+      'a cancelled rehearsal keeps its draft',
       (w) => {
         w['release.yml'].jobs['remove-rehearsal-draft'].if = '${{ !cancelled() && inputs.rehearsal }}';
       },
@@ -1549,7 +1570,8 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
     [
       'git pushes from another directory',
       (w) => {
-        stepOf(w['deploy.yml'].jobs['prepare-app'], /git push/).run += '\ngit -C apps/desktop push origin "HEAD:refs/tags/v9.9.9"\n';
+        stepOf(w['deploy.yml'].jobs['prepare-app'], /git push/).run +=
+          '\ngit -C apps/desktop push origin "HEAD:refs/tags/v9.9.9"\n';
       },
       /deploy\.yml#prepare-app step ".*" may push a branch or a tag in a rehearsal/,
     ],
@@ -1622,7 +1644,8 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
     [
       'a forbidden secret read by index',
       (w) => {
-        stepOf(w['release.yml'].jobs['seal-release'], /upload-runtime/).env.NODE_AUTH_TOKEN = "${{ secrets[ 'Npm_Token' ] }}";
+        stepOf(w['release.yml'].jobs['seal-release'], /upload-runtime/).env.NODE_AUTH_TOKEN =
+          "${{ secrets[ 'Npm_Token' ] }}";
       },
       /release\.yml#seal-release step "Upload the runtime archives to the hidden draft" may run in a rehearsal and holds NPM_TOKEN, which publishes to npm/,
     ],
@@ -1674,9 +1697,9 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
     [
       'a rehearsal keeps a signed package for the default retention',
       (w) => {
-        delete w['desktop-package.yml'].jobs.package.steps.find((step) => step.name === 'Upload the Linux packages for verification').with[
-          'retention-days'
-        ];
+        delete w['desktop-package.yml'].jobs.package.steps.find(
+          (step) => step.name === 'Upload the Linux packages for verification'
+        ).with['retention-days'];
       },
       /desktop-package\.yml#package step "Upload the Linux packages for verification" uploads an artifact whose retention-days is an unknown value in a rehearsal, not 1/,
     ],
@@ -1687,7 +1710,10 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
     assert.match(wiringProblems(workflows, loadPlan(), loadActions(root)).join('\n'), pattern, label);
   }
   const actions = loadActions(root);
-  actions['./.github/actions/assert-sha'].runs.steps.push({ run: 'git push origin HEAD:refs/heads/main', shell: 'bash' });
+  actions['./.github/actions/assert-sha'].runs.steps.push({
+    run: 'git push origin HEAD:refs/heads/main',
+    shell: 'bash',
+  });
   assert.match(
     wiringProblems(structuredClone(loaded), loadPlan(), actions).join('\n'),
     /\(\.\/\.github\/actions\/assert-sha step ""\) may push a branch or a tag in a rehearsal/,
@@ -1706,8 +1732,15 @@ test('a rehearsal pushes, tags, publishes, deploys and uploads nothing, queues w
   );
   const defaulted = loadActions(root);
   const assertSha = defaulted['./.github/actions/assert-sha'];
-  assertSha.inputs = { ...assertSha.inputs, dispatched: { description: 'x', default: '${{ github.event.inputs.rehearsal }}' } };
-  assertSha.runs.steps.push({ if: "inputs.dispatched == 'true'", run: 'git push origin HEAD:refs/heads/main', shell: 'bash' });
+  assertSha.inputs = {
+    ...assertSha.inputs,
+    dispatched: { description: 'x', default: '${{ github.event.inputs.rehearsal }}' },
+  };
+  assertSha.runs.steps.push({
+    if: "inputs.dispatched == 'true'",
+    run: 'git push origin HEAD:refs/heads/main',
+    shell: 'bash',
+  });
   assert.match(
     wiringProblems(structuredClone(loaded), loadPlan(), defaulted).join('\n'),
     /\(\.\/\.github\/actions\/assert-sha step ""\) may push a branch or a tag in a rehearsal/,
@@ -2025,7 +2058,12 @@ test('a skip on Linux discharges only Linux: Windows still needs its own pass or
 
 test('a case that skips on Linux and passes on Windows needs no exception; one that passes on neither is refused', () => {
   const { manifest, plan } = baseline();
-  const skipped = NODE_PASSES().map((record) => ({ ...record, status: 'skip', reasonCode: 'uncoded', reasonText: 'x' }));
+  const skipped = NODE_PASSES().map((record) => ({
+    ...record,
+    status: 'skip',
+    reasonCode: 'uncoded',
+    reasonText: 'x',
+  }));
   const received = (windows) => [
     receiptOf(plan, 'linux/node/1of1', 'root', skipped),
     receiptOf(plan, 'windows/node/1of1', 'root', windows),
@@ -2537,13 +2575,24 @@ test('a draft release is staged by its listing: a release of another commit is n
   assert.deepEqual(stageDraft([draft], 'v1.2.3', draft.target_commitish), { action: 'resume', id: 7 });
   // what a deploy that did not publish left does not stop the next one
   assert.deepEqual(stageDraft([draft], 'v1.2.3', 'b'.repeat(40)), { action: 'replace', id: 7 });
-  assert.deepEqual(stageDraft([{ ...draft, draft: false }], 'v1.2.3', draft.target_commitish), { action: 'resume', id: 7 });
-  assert.throws(() => stageDraft([{ ...draft, draft: false }], 'v1.2.3', 'b'.repeat(40)), /public release 7 .* not resumed/);
+  assert.deepEqual(stageDraft([{ ...draft, draft: false }], 'v1.2.3', draft.target_commitish), {
+    action: 'resume',
+    id: 7,
+  });
+  assert.throws(
+    () => stageDraft([{ ...draft, draft: false }], 'v1.2.3', 'b'.repeat(40)),
+    /public release 7 .* not resumed/
+  );
 });
 
 test("what a rehearsal left when its own cleanup never ran goes with the next one: never a release's, a running rehearsal's or a Deploy's", () => {
   const runs = {
-    41: { status: 'completed', conclusion: 'cancelled', path: '.github/workflows/deploy.yml', display_title: 'Release rehearsal on next' },
+    41: {
+      status: 'completed',
+      conclusion: 'cancelled',
+      path: '.github/workflows/deploy.yml',
+      display_title: 'Release rehearsal on next',
+    },
     43: { status: 'in_progress', path: '.github/workflows/deploy.yml', display_title: 'Release rehearsal on other' },
     44: { status: 'completed', conclusion: 'failure', path: '.github/workflows/deploy.yml', display_title: 'Deploy' },
   };
@@ -2555,13 +2604,21 @@ test("what a rehearsal left when its own cleanup never ran goes with the next on
     { id: 4, tag_name: 'v1.2.3', draft: true },
     { id: 5, tag_name: 'rehearsal-45-v1.2.3', draft: true },
   ];
-  const refs = ['41/native', '41/app', '42/app', '43/app', '44/app', '45/app'].map((name) => ({ ref: `refs/mixdog-candidates/${name}` }));
+  const refs = ['41/native', '41/app', '42/app', '43/app', '44/app', '45/app'].map((name) => ({
+    ref: `refs/mixdog-candidates/${name}`,
+  }));
   assert.deepEqual(rehearsalLeftovers({ releases, refs, run, current: '42' }), {
     drafts: [1],
     refs: ['refs/mixdog-candidates/41/native', 'refs/mixdog-candidates/41/app'],
   });
   assert.throws(
-    () => rehearsalLeftovers({ releases: [{ id: 6, tag_name: 'rehearsal-41-v1.2.3', draft: false }], refs: [], run, current: '42' }),
+    () =>
+      rehearsalLeftovers({
+        releases: [{ id: 6, tag_name: 'rehearsal-41-v1.2.3', draft: false }],
+        refs: [],
+        run,
+        current: '42',
+      }),
     /release 6 of rehearsal-41-v1\.2\.3 is public/
   );
 });
@@ -2573,9 +2630,16 @@ test('the candidate refs of a Deploy run go seven days after it finished, never 
     51: { ...deploy, status: 'completed', conclusion: 'failure', updated_at: '2026-12-02T23:59:59Z' },
     52: { ...deploy, status: 'completed', conclusion: 'failure', updated_at: '2026-12-03T00:00:01Z' },
     53: { ...deploy, status: 'in_progress', updated_at: '2026-11-01T00:00:00Z' },
-    54: { status: 'completed', conclusion: 'failure', path: '.github/workflows/other.yml', updated_at: '2026-11-01T00:00:00Z' },
+    54: {
+      status: 'completed',
+      conclusion: 'failure',
+      path: '.github/workflows/other.yml',
+      updated_at: '2026-11-01T00:00:00Z',
+    },
   };
-  const refs = ['51/native', '51/app', '52/app', '53/app', '54/app', '55/app'].map((name) => ({ ref: `refs/mixdog-candidates/${name}` }));
+  const refs = ['51/native', '51/app', '52/app', '53/app', '54/app', '55/app'].map((name) => ({
+    ref: `refs/mixdog-candidates/${name}`,
+  }));
   assert.deepEqual(staleCandidateRefs({ refs, run: (id) => runs[id] ?? null, now }), [
     'refs/mixdog-candidates/51/native',
     'refs/mixdog-candidates/51/app',
@@ -2589,7 +2653,10 @@ test("a rehearsal removes only its own drafts: never a release's draft, never a 
   assert.deepEqual(rehearsalDrafts([draft, release, { ...draft, id: 9 }], tag), [7, 9]);
   assert.deepEqual(rehearsalDrafts([release], tag), []);
   assert.throws(() => rehearsalDrafts([release], 'v1.2.3'), /v1\.2\.3 is not a rehearsal's tag/);
-  assert.throws(() => rehearsalDrafts([draft, { ...draft, id: 10, draft: false }], tag), /release 10 of rehearsal-42-v1\.2\.3 is public/);
+  assert.throws(
+    () => rehearsalDrafts([draft, { ...draft, id: 10, draft: false }], tag),
+    /release 10 of rehearsal-42-v1\.2\.3 is public/
+  );
 });
 
 test("receipt identities are validated by producer, family and kind: a case must carry the runner's case component", () => {
@@ -2864,7 +2931,8 @@ test("a child-process case every partition reports ignored is replaced by its st
 
 test('a package with no test target shares its name without an error; two with test targets do not', () => {
   const files = {
-    'core/crates/tool/Cargo.toml': '[package]\nname = "tool"\n\n[lib]\npath = "../../../tool/src/lib.rs"\ntest = false\n',
+    'core/crates/tool/Cargo.toml':
+      '[package]\nname = "tool"\n\n[lib]\npath = "../../../tool/src/lib.rs"\ntest = false\n',
     'tool/Cargo.toml': '[package]\nname = "tool"\n',
     'tool/src/lib.rs': '',
   };
@@ -3058,7 +3126,9 @@ test('split join legs accept reused attempt-1 prepare evidence beside attempt-2 
       exceptions,
       receipts: [prepareReceipt],
       context: joinContext,
-    }).some((text) => text.startsWith('missing: no receipt for leg windows/desktop-package/1of1 slot packaged-artifact'))
+    }).some((text) =>
+      text.startsWith('missing: no receipt for leg windows/desktop-package/1of1 slot packaged-artifact')
+    )
   );
 });
 

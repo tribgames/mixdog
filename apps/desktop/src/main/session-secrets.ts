@@ -33,7 +33,9 @@ export function createSessionSecrets() {
      *  replaced whole; markers already in `text` (secret-markers.ts) are left
      *  as they are. */
     redact(sessionId: string, text: string): string {
-      const secrets = [...(sessionSecrets.get(sessionId) || [])].filter(isSearchable).sort((a, b) => b.length - a.length);
+      const secrets = [...(sessionSecrets.get(sessionId) || [])]
+        .filter(isSearchable)
+        .sort((a, b) => b.length - a.length);
       return redactSecrets(text, secrets, REDACTED_MARKER);
     },
     /** The session ended: its secrets and focus leave memory. */

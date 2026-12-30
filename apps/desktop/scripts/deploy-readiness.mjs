@@ -182,7 +182,8 @@ export async function waitAdoption({
   };
   for (;;) {
     const entry = await reported();
-    if (entry?.event === 'desktop-core-adopted') return { adopted: true, reason: `the new app adopted core ${pid} at ${entry.at}` };
+    if (entry?.event === 'desktop-core-adopted')
+      return { adopted: true, reason: `the new app adopted core ${pid} at ${entry.at}` };
     if (entry) return { adopted: false, reason: `the new app was refused core ${pid} at ${entry.at}` };
     if (!alive(pid)) return { adopted: false, reason: `core ${pid} ended without the new app adopting it` };
     if (now() >= deadline) {

@@ -15,9 +15,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { createRoot } = await import('react-dom/client');
 const { StarterGuide } = await import('./StarterGuide.tsx');
 const { resetSidebarReferenceCache } = await import('./sidebar-reference-cache.ts');
-const { resetMixyStatus } = await import(
-  './mixy-identity.ts'
-);
+const { resetMixyStatus } = await import('./mixy-identity.ts');
 
 test.after(() => dom.window.close());
 

@@ -479,10 +479,7 @@ export interface RemoteTransportPing {
   sent?: number;
 }
 export type RemoteTransportControl =
-  | RemoteTransportSignal
-  | RemoteTransportAck
-  | RemoteTransportRepair
-  | RemoteTransportPing;
+  RemoteTransportSignal | RemoteTransportAck | RemoteTransportRepair | RemoteTransportPing;
 
 function ackRanges(value: unknown, through: number): Array<[number, number]> {
   if (!Array.isArray(value) || value.length > REMOTE_TRANSPORT_MAX_ACK_RANGES) fail('ack ranges');
@@ -762,9 +759,7 @@ export const remoteTransportAssemblyPool = new RemoteTransportAssemblyPool();
  *              its window (the session holds no more than its record budget,
  *              as a relay leg waiting for room does today). */
 export type RemoteTransportAssembly =
-  | { state: 'complete'; payload: unknown }
-  | { state: 'partial' }
-  | { state: 'wait' };
+  { state: 'complete'; payload: unknown } | { state: 'partial' } | { state: 'wait' };
 
 /** Turns the opened, in-order record payloads of ONE session back into
  *  application messages, with relay-equivalent serialized-bytes semantics:

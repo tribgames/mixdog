@@ -31,7 +31,14 @@ test('a manifest write that fails partway leaves the manifest a core of another 
     const folder = join(dir, 'runtime');
     mkdirSync(folder);
     const layout = (install, write) =>
-      ensureNativeLayout({ folder, packageRoot: join(dir, install, 'node_modules', 'mixdog'), platform: 'linux', arch: 'x64', exists: () => false, write });
+      ensureNativeLayout({
+        folder,
+        packageRoot: join(dir, install, 'node_modules', 'mixdog'),
+        platform: 'linux',
+        arch: 'x64',
+        exists: () => false,
+        write,
+      });
     layout('a');
     const before = readFileSync(join(folder, 'js-runtime.json'), 'utf8');
     const full = (path, text) => {
@@ -50,7 +57,10 @@ const unsupportedHost = `${process.platform}-${process.arch} is not a platform m
 function hostKey() {
   const candidate = PLATFORMS.find(({ key }) => nativeCandidates().includes(key));
   if (!candidate) {
-    assert.ok(!nativeCandidates().some((key) => SUPPORTED_KEYS.includes(key)), `${process.platform}-${process.arch} is supported and has no candidate`);
+    assert.ok(
+      !nativeCandidates().some((key) => SUPPORTED_KEYS.includes(key)),
+      `${process.platform}-${process.arch} is supported and has no candidate`
+    );
   }
   return candidate;
 }
@@ -58,9 +68,15 @@ function hostKey() {
 /** An installed package of 1.0.0 whose runtime for this host is in the cache of `data`, its `mixdog` a copy of node. */
 function installWithRuntime(dir, candidate) {
   // `mixdog -p <script>` runs the script.
-  const contents = { ...programContents(candidate.platform), [programFile('mixdog', candidate.platform)]: readFileSync(process.execPath) };
+  const contents = {
+    ...programContents(candidate.platform),
+    [programFile('mixdog', candidate.platform)]: readFileSync(process.execPath),
+  };
   const entry = runtimeEntry({ key: candidate.key, version: '1.0.0', contents });
-  const packageRoot = writePackage(join(dir, 'node_modules', 'mixdog'), { version: '1.0.0', targets: { [candidate.key]: entry } });
+  const packageRoot = writePackage(join(dir, 'node_modules', 'mixdog'), {
+    version: '1.0.0',
+    targets: { [candidate.key]: entry },
+  });
   const data = join(dir, 'data');
   return { packageRoot, data, folder: writeReadyRuntime({ data, key: candidate.key, entry, contents }) };
 }
@@ -72,7 +88,10 @@ test('the launcher, and the command an install made by 1.4.5 links to, start the
   try {
     const { packageRoot, data, folder } = installWithRuntime(dir, candidate);
     const env = { ...process.env, MIXDOG_DATA_DIR: data };
-    const run = spawnSync(process.execPath, [join(packageRoot, 'bin', 'mixdog.mjs'), '-p', 'process.exit(7)'], { encoding: 'utf8', env });
+    const run = spawnSync(process.execPath, [join(packageRoot, 'bin', 'mixdog.mjs'), '-p', 'process.exit(7)'], {
+      encoding: 'utf8',
+      env,
+    });
     assert.equal(run.status, 7, run.stderr);
     assert.deepEqual(JSON.parse(readFileSync(join(folder, 'js-runtime.json'), 'utf8')), {
       program: 'node',
@@ -89,16 +108,23 @@ test('the launcher, and the command an install made by 1.4.5 links to, start the
   }
 });
 
-test('at first use the launcher fetches the runtime the install\'s scripts did not, and offline names the asset and the import command', async (t) => {
+test("at first use the launcher fetches the runtime the install's scripts did not, and offline names the asset and the import command", async (t) => {
   const candidate = hostKey();
   if (!candidate) return t.skip(unsupportedHost);
   const dir = scratch();
   try {
     const built = join(dir, 'built');
     mkdirSync(built);
-    for (const name of ['mixdog', 'mixdogd', 'mixdog-askpass']) writeFileSync(join(built, programFile(name, candidate.platform)), name);
+    for (const name of ['mixdog', 'mixdogd', 'mixdog-askpass'])
+      writeFileSync(join(built, programFile(name, candidate.platform)), name);
     const archive = await writeRuntimeArchive({ key: candidate.key, from: [built], out: join(dir, 'assets') });
-    const manifest = runtimeManifest({ archives: [archive], version: '1.0.0', buildId: 'b', repository: 'o/r', tag: 'v1.0.0' });
+    const manifest = runtimeManifest({
+      archives: [archive],
+      version: '1.0.0',
+      buildId: 'b',
+      repository: 'o/r',
+      tag: 'v1.0.0',
+    });
     const packageRoot = writePackage(join(dir, 'node_modules', 'mixdog'), { version: '1.0.0', manifest });
     const env = { MIXDOG_DATA_DIR: join(dir, 'data') };
     const replan = () => launchPlan({ packageRoot, swapped: false, argv: ['--plain'], env });
@@ -113,9 +139,18 @@ test('at first use the launcher fetches the runtime the install\'s scripts did n
         throw new Error('connect ETIMEDOUT');
       },
     });
-    assert.match(offline.error, new RegExp(`mixdog 1\\.0\\.0 for ${candidate.key} is not installed, and fetching it failed: connect ETIMEDOUT`));
-    assert.match(offline.error, new RegExp(`https://github\\.com/o/r/releases/download/v1\\.0\\.0/mixdog-runtime-${candidate.key}\\.tar\\.gz`));
-    assert.match(offline.error, new RegExp(`mixdog-runtime import <path to mixdog-runtime-${candidate.key}\\.tar\\.gz>`));
+    assert.match(
+      offline.error,
+      new RegExp(`mixdog 1\\.0\\.0 for ${candidate.key} is not installed, and fetching it failed: connect ETIMEDOUT`)
+    );
+    assert.match(
+      offline.error,
+      new RegExp(`https://github\\.com/o/r/releases/download/v1\\.0\\.0/mixdog-runtime-${candidate.key}\\.tar\\.gz`)
+    );
+    assert.match(
+      offline.error,
+      new RegExp(`mixdog-runtime import <path to mixdog-runtime-${candidate.key}\\.tar\\.gz>`)
+    );
     // A download that is not the archive the manifest names installs nothing.
     const wrong = await provisionedPlan(plan.provision, replan, {
       packageRoot,
@@ -123,7 +158,10 @@ test('at first use the launcher fetches the runtime the install\'s scripts did n
       stderr,
       fetchArchive: async ({ file, length }) => writeFileSync(file, Buffer.alloc(length)),
     });
-    assert.match(wrong.error, /fetching it failed: .+ is not mixdog-runtime-.+ of mixdog 1\.0\.0: its SHA-256 is [0-9a-f]{64}, the release's is [0-9a-f]{64}/);
+    assert.match(
+      wrong.error,
+      /fetching it failed: .+ is not mixdog-runtime-.+ of mixdog 1\.0\.0: its SHA-256 is [0-9a-f]{64}, the release's is [0-9a-f]{64}/
+    );
     assert.ok(replan().provision, 'still not installed');
     const asked = [];
     const fetched = await provisionedPlan(plan.provision, replan, {
@@ -136,7 +174,13 @@ test('at first use the launcher fetches the runtime the install\'s scripts did n
       },
     });
     assert.deepEqual(asked, [`https://github.com/o/r/releases/download/v1.0.0/mixdog-runtime-${candidate.key}.tar.gz`]);
-    assert.equal(fetched.program, join(runtimeFolder(runtimeCacheRoot(env.MIXDOG_DATA_DIR), candidate.key, manifest.targets[candidate.key]), programFile('mixdog', candidate.platform)));
+    assert.equal(
+      fetched.program,
+      join(
+        runtimeFolder(runtimeCacheRoot(env.MIXDOG_DATA_DIR), candidate.key, manifest.targets[candidate.key]),
+        programFile('mixdog', candidate.platform)
+      )
+    );
     assert.deepEqual(fetched.args, ['--plain']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -171,14 +215,26 @@ test('a failed re-run falls back to the program in place, fetching its runtime f
   try {
     const built = join(dir, 'built');
     mkdirSync(built);
-    for (const name of ['mixdog', 'mixdogd', 'mixdog-askpass']) writeFileSync(join(built, programFile(name, candidate.platform)), name);
+    for (const name of ['mixdog', 'mixdogd', 'mixdog-askpass'])
+      writeFileSync(join(built, programFile(name, candidate.platform)), name);
     const archive = await writeRuntimeArchive({ key: candidate.key, from: [built], out: join(dir, 'assets') });
-    const manifest = runtimeManifest({ archives: [archive], version: '1.0.0', buildId: 'b', repository: 'o/r', tag: 'v1.0.0' });
+    const manifest = runtimeManifest({
+      archives: [archive],
+      version: '1.0.0',
+      buildId: 'b',
+      repository: 'o/r',
+      tag: 'v1.0.0',
+    });
     const packageRoot = writePackage(join(dir, 'node_modules', 'mixdog'), { version: '1.0.0', manifest });
     const env = { MIXDOG_DATA_DIR: join(dir, 'data') };
     const replan = () => launchPlan({ packageRoot, swapped: false, argv: ['--plain'], env });
     const said = { text: '', write: (text) => (said.text += text) };
-    const options = { packageRoot, env, stderr: said, fetchArchive: async ({ file }) => copyFileSync(archive.file, file) };
+    const options = {
+      packageRoot,
+      env,
+      stderr: said,
+      fetchArchive: async ({ file }) => copyFileSync(archive.file, file),
+    };
     const reexec = { program: process.execPath, args: [], env: {}, reexec: true };
     const lost = replan();
     assert.ok(lost.provision, 'the cache lacks the runtime');
@@ -188,7 +244,13 @@ test('a failed re-run falls back to the program in place, fetching its runtime f
     const starting = fresh.next('start');
     fresh.started[0].child.emit('error', new Error('spawn ENOENT'));
     await starting;
-    assert.equal(fresh.started[1].program, join(runtimeFolder(runtimeCacheRoot(env.MIXDOG_DATA_DIR), candidate.key, manifest.targets[candidate.key]), programFile('mixdog', candidate.platform)));
+    assert.equal(
+      fresh.started[1].program,
+      join(
+        runtimeFolder(runtimeCacheRoot(env.MIXDOG_DATA_DIR), candidate.key, manifest.targets[candidate.key]),
+        programFile('mixdog', candidate.platform)
+      )
+    );
     assert.deepEqual(fresh.started[1].args, ['--plain']);
 
     // A fetch after which the cache still lacks it.
@@ -211,5 +273,6 @@ test('the package declares the command and the runtime command, provisions at in
   assert.equal(rootManifest.optionalDependencies, undefined);
   assert.match(rootManifest.scripts.postinstall, /node bin\/mixdog-runtime\.mjs postinstall$/);
   assert.ok(rootManifest.files.includes('bin/'));
-  for (const tool of ['!scripts/npm-*.mjs', '!scripts/check-npm-packages.mjs']) assert.ok(rootManifest.files.includes(tool), tool);
+  for (const tool of ['!scripts/npm-*.mjs', '!scripts/check-npm-packages.mjs'])
+    assert.ok(rootManifest.files.includes(tool), tool);
 });

@@ -68,7 +68,6 @@ for (const [name, opened] of Object.entries(folds)) {
     assert.equal(rows(blank).length, 1, 'thinking with no word has no row');
     assert.equal(blank.thought ?? null, null);
   });
-
 }
 
 test('a window opened among the texts, calls and thoughts of a reply shows them in order, and once as its record comes', () => {

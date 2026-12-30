@@ -141,7 +141,9 @@ test('a capture over the frame budget goes ahead of its result as a blob', async
   const { text, image } = await serve(command);
   assert.equal(text, 'Captured');
   assert.deepEqual([image.mimeType, image.data, image.blob.size], ['image/png', undefined, png.length]);
-  assert.ok(calls.length > 1 && calls.every(([method, bytes]) => method === 'blob/put' && bytes < MAX_INBOUND_FRAME_BYTES));
+  assert.ok(
+    calls.length > 1 && calls.every(([method, bytes]) => method === 'blob/put' && bytes < MAX_INBOUND_FRAME_BYTES)
+  );
   result = capture(png.subarray(0, 3000));
   assert.deepEqual(await serve(command), result);
 });

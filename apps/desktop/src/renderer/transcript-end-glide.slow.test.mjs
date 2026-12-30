@@ -416,7 +416,10 @@ test('what changes over the view in a reply taller than it moves no line in the 
       first.style.height = '200px';
       const over = await pin();
       drawn[shape] = { over, few: reads < 60 };
-      (body.querySelector(grows ?? '.markdown') ?? body).insertAdjacentHTML('beforeend', block(26, grows ? 'li' : 'div'));
+      (body.querySelector(grows ?? '.markdown') ?? body).insertAdjacentHTML(
+        'beforeend',
+        block(26, grows ? 'li' : 'div')
+      );
       drawn[shape].under = (await pin()) > 0;
     }
     return drawn;

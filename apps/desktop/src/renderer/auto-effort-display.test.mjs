@@ -19,7 +19,18 @@ window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventL
 window.mixdogDesktop = { setTitleBarDimmed() {}, rendererDiagnostic() {} };
 
 const { ModelRouteLabel } = await import('./provider-display.tsx');
-const { convertLegacyAutoEffort, effortAutoField, effortAutoKey, mergeEffortAuto, needsLegacyAutoEffortConversion, pickEffortAuto, publishAutoEffort, readEffortAuto, resolveEffortAuto, routeAutoEffortActive } = await import('./auto-effort-store.ts');
+const {
+  convertLegacyAutoEffort,
+  effortAutoField,
+  effortAutoKey,
+  mergeEffortAuto,
+  needsLegacyAutoEffortConversion,
+  pickEffortAuto,
+  publishAutoEffort,
+  readEffortAuto,
+  resolveEffortAuto,
+  routeAutoEffortActive,
+} = await import('./auto-effort-store.ts');
 const { convertDraftPanePrefs, convertLegacyModelSelection } = await import('./draft-pane-prefs-store.ts');
 
 const setSwitch = (enabled, installed = true) =>

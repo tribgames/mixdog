@@ -1,5 +1,16 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
@@ -30,7 +41,12 @@ function kept(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const target = join(root, 'target');
   const manifest = join(root, 'Cargo.toml');
-  return { root, target, manifest, metadata: { target_directory: target, build_directory: target, workspace_root: root } };
+  return {
+    root,
+    target,
+    manifest,
+    metadata: { target_directory: target, build_directory: target, workspace_root: root },
+  };
 }
 
 const write = (target, files) => {
@@ -40,7 +56,8 @@ const write = (target, files) => {
   }
 };
 
-const forget = (target, options = {}) => forgetPrograms({ target, folders: profileFoldersOf(target), programs: PROGRAMS, ...options });
+const forget = (target, options = {}) =>
+  forgetPrograms({ target, folders: profileFoldersOf(target), programs: PROGRAMS, ...options });
 
 // The Windows build folder of the project's machine as run 46204864593 found it: the programs of the 1.5.1 build of the day
 // before, under the names cargo gives an MSVC executable whatever build made it, beside what every build names by its own hash.
@@ -81,12 +98,15 @@ test('a kept build folder keeps no program of an earlier build in any profile fo
   write(target, [...programs, ...reused]);
 
   assert.deepEqual(
-    profileFoldersOf(target).map((folder) => folder.slice(target.length + 1).replaceAll('\\', '/')).sort(),
+    profileFoldersOf(target)
+      .map((folder) => folder.slice(target.length + 1).replaceAll('\\', '/'))
+      .sort(),
     ['debug', 'release', 'x86_64-pc-windows-msvc/debug', 'x86_64-pc-windows-msvc/release']
   );
   assert.equal(forget(target), programs.length);
 
-  for (const file of programs) assert.equal(existsSync(join(target, file)), false, `${file} stays for the next build to take as its own`);
+  for (const file of programs)
+    assert.equal(existsSync(join(target, file)), false, `${file} stays for the next build to take as its own`);
   for (const file of reused) assert.equal(existsSync(join(target, file)), true, `${file} was removed`);
   assert.equal(forget(target), 0, 'a folder already without them');
   assert.deepEqual(profileFoldersOf(join(target, 'none')), [], 'a folder no build has made yet');
@@ -135,21 +155,33 @@ test('with keepRecorded a program stays only beside the fingerprint of the build
   at(300, of151);
   assert.throws(() => keep({ remove: () => {} }), /bin-mixdog stays after its removal/);
   mkdirSync(join(root, 'elsewhere'));
-  symlinkSync(join(root, 'elsewhere'), join(target, 'debug', '.fingerprint', `mixdog-entry-${'f'.repeat(16)}`), 'junction');
+  symlinkSync(
+    join(root, 'elsewhere'),
+    join(target, 'debug', '.fingerprint', `mixdog-entry-${'f'.repeat(16)}`),
+    'junction'
+  );
   assert.throws(() => keep(), /is a link: the fingerprints behind it are not read/);
 });
 
 test('what the tests of a killed run left is removed before the build, and an entry that is held is named and stays', (t) => {
   const { root, target } = kept(t);
   assert.deepEqual(clearTestScratch(target), { removed: 0, held: [] }, 'a folder no test has made yet');
-  write(target, ['tmp/node-free-daemon-1/mixdogd', 'tmp/pty-install-2/js-runtime.json', 'tmp/loose', 'debug/.fingerprint/x']);
+  write(target, [
+    'tmp/node-free-daemon-1/mixdogd',
+    'tmp/pty-install-2/js-runtime.json',
+    'tmp/loose',
+    'debug/.fingerprint/x',
+  ]);
   write(root, ['outside/file']);
   symlinkSync(join(root, 'outside'), join(target, 'tmp', 'pty-install-2', 'linked'), 'junction');
   const busy = (path) => {
     if (path.endsWith('daemon-1')) throw Object.assign(new Error('resource busy or locked'), { code: 'EBUSY' });
     rmSync(path, { recursive: true });
   };
-  assert.deepEqual(clearTestScratch(target, busy), { removed: 2, held: [`${join(target, 'tmp', 'node-free-daemon-1')} (EBUSY)`] });
+  assert.deepEqual(clearTestScratch(target, busy), {
+    removed: 2,
+    held: [`${join(target, 'tmp', 'node-free-daemon-1')} (EBUSY)`],
+  });
   assert.deepEqual(readdirSync(join(target, 'tmp')), ['node-free-daemon-1']);
   assert.deepEqual(clearTestScratch(target), { removed: 1, held: [] });
   assert.deepEqual(readdirSync(join(target, 'tmp')), []);
@@ -166,7 +198,10 @@ test("the kept folder is the one of this job's own checkout or its CARGO_TARGET_
   const [manifest, target] = [join(root, 'native', 'Cargo.toml'), join(root, 'native', 'target')];
   mkdirSync(target, { recursive: true });
   const at = (folder, env) =>
-    keptTarget(manifest, { cargo: () => JSON.stringify({ target_directory: folder }), env: { GITHUB_ACTIONS: 'true', GITHUB_WORKSPACE: root, ...env } }).target;
+    keptTarget(manifest, {
+      cargo: () => JSON.stringify({ target_directory: folder }),
+      env: { GITHUB_ACTIONS: 'true', GITHUB_WORKSPACE: root, ...env },
+    }).target;
   assert.equal(at(target), target);
   const outside = join(root, 'machine');
   assert.equal(at(outside, { CARGO_TARGET_DIR: outside }), outside);
@@ -183,11 +218,24 @@ test("the kept folder is the one of this job's own checkout or its CARGO_TARGET_
 test('a layout the removal does not know fails the step instead of leaving a program in place', (t) => {
   const { root, target, manifest, metadata } = kept(t);
   assert.equal(targetOf({ metadata, manifest }), target);
-  assert.throws(() => targetOf({ metadata: { ...metadata, build_directory: join(root, 'build') }, manifest }), /has a build directory of its own/);
-  assert.throws(() => targetOf({ metadata: { ...metadata, target_directory: join(root, 'elsewhere') }, manifest }), /not the target folder beside it/);
+  assert.throws(
+    () => targetOf({ metadata: { ...metadata, build_directory: join(root, 'build') }, manifest }),
+    /has a build directory of its own/
+  );
+  assert.throws(
+    () => targetOf({ metadata: { ...metadata, target_directory: join(root, 'elsewhere') }, manifest }),
+    /not the target folder beside it/
+  );
   // a machine's folder outside the checkout (CARGO_TARGET_DIR) is the target folder where cargo reports it, and only there
   const outside = join(root, 'kept');
-  assert.equal(targetOf({ metadata: { ...metadata, target_directory: outside, build_directory: outside }, manifest, kept: outside }), outside);
+  assert.equal(
+    targetOf({
+      metadata: { ...metadata, target_directory: outside, build_directory: outside },
+      manifest,
+      kept: outside,
+    }),
+    outside
+  );
   assert.throws(() => targetOf({ metadata, manifest, kept: outside }), /not CARGO_TARGET_DIR/);
 
   // a cdylib or dylib of a path package keeps one file name whatever build made it, on every platform: a member's, or the library
@@ -237,7 +285,11 @@ test('a layout the removal does not know fails the step instead of leaving a pro
     write(other, ['outside/debug/.fingerprint/x', 'outside/debug/deps/mixdog.exe']);
     mkdirSync(dirname(join(through, linked)), { recursive: true });
     symlinkSync(join(other, 'outside', to), join(through, linked), 'junction');
-    assert.throws(() => profileFoldersOf(through), (error) => error.message.startsWith(`${join(through, linked)} is a link:`), linked);
+    assert.throws(
+      () => profileFoldersOf(through),
+      (error) => error.message.startsWith(`${join(through, linked)} is a link:`),
+      linked
+    );
     assert.equal(existsSync(join(other, 'outside', 'debug', 'deps', 'mixdog.exe')), true, linked);
   }
 });
@@ -281,21 +333,46 @@ test("the libraries of the lock's path packages outside the workspace are read f
     { name: 'mixdog-spawn', version: '0.1.12' },
   ]);
   const ids = { 'regress@0.10.5': 'vendor/regress#0.10.5', 'mixdog-spawn@0.1.12': 'crates/mixdog-spawn#0.1.12' };
-  const at = (relativeId) => `path+${pathToFileURL(join(root, relativeId.split('#')[0])).href}#${relativeId.split('#')[1]}`;
+  const at = (relativeId) =>
+    `path+${pathToFileURL(join(root, relativeId.split('#')[0])).href}#${relativeId.split('#')[1]}`;
   const libraries = { regress: 'rlib', 'mixdog-spawn': 'rlib' };
   const cargo = (words) => {
     if (words[0] === 'pkgid') return `${at(ids[words.at(-1)])}\n`;
-    assert.deepEqual(words.slice(0, 5), ['metadata', '--offline', '--no-deps', '--format-version', '1'], 'nothing over the network');
+    assert.deepEqual(
+      words.slice(0, 5),
+      ['metadata', '--offline', '--no-deps', '--format-version', '1'],
+      'nothing over the network'
+    );
     const name = basename(dirname(words.at(-1)));
-    return JSON.stringify({ packages: [{ id: at(ids[Object.keys(ids).find((key) => key.startsWith(`${name}@`))]), name, targets: [{ name, kind: [libraries[name]], crate_types: [libraries[name]] }] }] });
+    return JSON.stringify({
+      packages: [
+        {
+          id: at(ids[Object.keys(ids).find((key) => key.startsWith(`${name}@`))]),
+          name,
+          targets: [{ name, kind: [libraries[name]], crate_types: [libraries[name]] }],
+        },
+      ],
+    });
   };
   const outside = pathPackagesOutside({ ...metadata, packages: members }, manifest, cargo);
-  assert.deepEqual(outside.map(({ name }) => name), ['regress', 'mixdog-spawn']);
+  assert.deepEqual(
+    outside.map(({ name }) => name),
+    ['regress', 'mixdog-spawn']
+  );
   assert.deepEqual(programsOf(members, outside), []);
   libraries['mixdog-spawn'] = 'cdylib';
-  assert.throws(() => programsOf(members, pathPackagesOutside({ ...metadata, packages: members }, manifest, cargo)), /mixdog-spawn target mixdog-spawn is cdylib/);
+  assert.throws(
+    () => programsOf(members, pathPackagesOutside({ ...metadata, packages: members }, manifest, cargo)),
+    /mixdog-spawn target mixdog-spawn is cdylib/
+  );
   ids['regress@0.10.5'] = 'registry+https://github.com/rust-lang/crates.io-index#regress@0.10.5';
-  assert.throws(() => pathPackagesOutside({ ...metadata, packages: members }, manifest, (words) => (words[0] === 'pkgid' ? ids[words.at(-1)] : cargo(words))), /not a path package/);
+  assert.throws(
+    () =>
+      pathPackagesOutside({ ...metadata, packages: members }, manifest, (words) =>
+        words[0] === 'pkgid' ? ids[words.at(-1)] : cargo(words)
+      ),
+    /not a path package/
+  );
 });
 
 test('a program the step cannot remove stops the build, naming the file and what runs it', (t) => {
@@ -306,7 +383,8 @@ test('a program the step cannot remove stops the build, naming the file and what
   };
   assert.throws(
     () => forget(target, { remove: busy, holders: () => ['4242 "D:\\a\\target\\debug\\deps\\mixdog.exe" exec'] }),
-    (error) => error.message.includes(join(target, 'debug', 'deps', 'mixdog.exe')) && /EBUSY\): run by 4242 /.test(error.message)
+    (error) =>
+      error.message.includes(join(target, 'debug', 'deps', 'mixdog.exe')) && /EBUSY\): run by 4242 /.test(error.message)
   );
   assert.throws(() => forget(target, { remove: () => {} }), /mixdog\.exe stays after its removal/);
 });

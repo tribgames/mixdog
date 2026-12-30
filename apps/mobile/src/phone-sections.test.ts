@@ -139,7 +139,11 @@ test('installed phone re-pairs in the same page: all existing listeners move to 
   const lateEvents = [...a.events],
     lateChanges = [...a.changes];
   phone.resetPairing();
-  assert.equal(a.events.size + a.changes.size, 0, 'unpairing releases the old client without waiting for a replacement');
+  assert.equal(
+    a.events.size + a.changes.size,
+    0,
+    'unpairing releases the old client without waiting for a replacement'
+  );
   phone.replace(b); // Installed pairing UI only removes its overlay; api and subscriber identities stay unchanged.
   assert.equal(
     rendered.get('config', 'notifications')?.value,
@@ -177,7 +181,11 @@ test('installed phone re-pairs in the same page: all existing listeners move to 
   assert.equal((await api.snapshot()).entries[0].value, 'latest');
   for (const stop of stops) stop();
   rendered.dispose();
-  assert.equal(b.events.size + b.changes.size + phone.listeners.size + phone.resets.size, 0, 'last unsubscribe releases every observer');
+  assert.equal(
+    b.events.size + b.changes.size + phone.listeners.size + phone.resets.size,
+    0,
+    'last unsubscribe releases every observer'
+  );
 });
 
 test('ordinary redial restores each active project watch once; unwatch and project change release ownership', async () => {

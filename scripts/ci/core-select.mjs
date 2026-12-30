@@ -1163,7 +1163,12 @@ export function selectCore({
     // What macOS and Windows build and test.
     core_system_args: all ? archiveArgs : argsOf(touched.packages),
     core_system_filter: all ? filter : filterOf(touched.crates),
-    core_system_features: all ? features : featuresOf(touched.packages.map((name) => byName.get(name)), true),
+    core_system_features: all
+      ? features
+      : featuresOf(
+          touched.packages.map((name) => byName.get(name)),
+          true
+        ),
     core_pg: pgMatrix.length > 0,
     core_pg_matrix: JSON.stringify({ include: pgMatrix }),
     core_pg_macos_profiles: JSON.stringify(pgMacos),

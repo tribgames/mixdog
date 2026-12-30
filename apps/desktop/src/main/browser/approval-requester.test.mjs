@@ -5,11 +5,7 @@ import { EventEmitter } from 'node:events';
 
 import { waitUntil } from '../bounded-wait.mjs';
 import { decideBrowserApproval, requestBrowserApproval, setBrowserApprovalHooks } from './approval-dialog.ts';
-import {
-  approvalSurfaceSessionId,
-  createApprovalRequesterResolver,
-  ownBotOfSession,
-} from './approval-requester.ts';
+import { approvalSurfaceSessionId, createApprovalRequesterResolver, ownBotOfSession } from './approval-requester.ts';
 import { desktopSessionSummaries } from '../desktop-state.ts';
 import {
   roomMemberSessionId,

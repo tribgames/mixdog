@@ -284,7 +284,10 @@ async function checkFeedMain([feedPath, ...paths]) {
     throw new Error('usage: RELEASE_VERSION=X.Y.Z post-release-check.mjs check-feed <feed> <file>...');
   const problems = await checkLocalFeed({ feedPath, paths, version });
   for (const problem of problems) console.log(`::error title=Update feed::${problem}`);
-  if (!problems.length) console.log(`${basename(feedPath)} lists ${paths.map((path) => basename(path)).join(', ')} with their sizes and sha512`);
+  if (!problems.length)
+    console.log(
+      `${basename(feedPath)} lists ${paths.map((path) => basename(path)).join(', ')} with their sizes and sha512`
+    );
   return problems.length ? 1 : 0;
 }
 

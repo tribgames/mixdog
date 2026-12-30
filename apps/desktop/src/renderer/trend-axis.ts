@@ -13,9 +13,7 @@ const apart = (a: Extent, b: Extent) => a.right + LABEL_GAP <= b.left || b.right
 export function fittingLabels(labels: Extent[], bounds: Extent, now: Extent | null): boolean[] {
   const roomy = labels.map(
     (label) =>
-      label.left >= bounds.left + LABEL_GAP &&
-      label.right <= bounds.right - LABEL_GAP &&
-      (!now || apart(label, now))
+      label.left >= bounds.left + LABEL_GAP && label.right <= bounds.right - LABEL_GAP && (!now || apart(label, now))
   );
   for (let every = 1; ; every += 1) {
     const shown = roomy.map((fits, index) => fits && (labels.length - 1 - index) % every === 0);

@@ -65,8 +65,12 @@ test('the workspace version and the workspace-versioned binaries of Cargo.lock m
 test('every tracked lock that carries workspace crates is one the release moves, and the release commits it', async () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const version = await workspaceVersion(join(root, 'native/core/Cargo.toml'));
-  const member = new RegExp(`name = "mixdog-[^"]+"\\r?\\nversion = "${version.replaceAll('.', '\\.')}"\\r?\\n(?!source = )`);
-  const tracked = execFileSync('git', ['ls-files', '*Cargo.lock'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
+  const member = new RegExp(
+    `name = "mixdog-[^"]+"\\r?\\nversion = "${version.replaceAll('.', '\\.')}"\\r?\\n(?!source = )`
+  );
+  const tracked = execFileSync('git', ['ls-files', '*Cargo.lock'], { cwd: root, encoding: 'utf8' })
+    .split('\n')
+    .filter(Boolean);
   const carrying = [];
   for (const path of tracked) if (member.test(await readFile(join(root, path), 'utf8'))) carrying.push(path);
   assert.deepEqual(carrying.sort(), [...CORE_VERSION_LOCKS].sort());

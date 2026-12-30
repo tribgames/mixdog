@@ -54,13 +54,17 @@ const sha256File = async (file) =>
 async function tarThrough(archive, args, { cwd, create = false }) {
   const file = await open(archive, create ? 'w' : 'r');
   try {
-    const child = spawn('tar', args, { cwd, stdio: create ? ['ignore', file.fd, 'pipe'] : [file.fd, 'ignore', 'pipe'] });
+    const child = spawn('tar', args, {
+      cwd,
+      stdio: create ? ['ignore', file.fd, 'pipe'] : [file.fd, 'ignore', 'pipe'],
+    });
     let stderr = '';
     child.stderr.setEncoding('utf8').on('data', (chunk) => {
       stderr += chunk;
     });
     const [code, signal] = await once(child, 'close');
-    if (code !== 0) throw new Error(`tar ${args.join(' ')} in ${cwd} failed (${signal ?? `exit ${code}`}): ${stderr.trim()}`);
+    if (code !== 0)
+      throw new Error(`tar ${args.join(' ')} in ${cwd} failed (${signal ?? `exit ${code}`}): ${stderr.trim()}`);
   } finally {
     await file.close();
   }

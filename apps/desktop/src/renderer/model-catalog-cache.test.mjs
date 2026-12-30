@@ -14,7 +14,14 @@ globalThis.window = {
   },
 };
 
-const { cachedModelRow, invalidateSharedModelCatalogRequest, readCachedModelCatalog, requestModelCatalog, subscribeModelCatalogInvalidation, writeCachedModelCatalog } = await import('./model-catalog-cache.ts');
+const {
+  cachedModelRow,
+  invalidateSharedModelCatalogRequest,
+  readCachedModelCatalog,
+  requestModelCatalog,
+  subscribeModelCatalogInvalidation,
+  writeCachedModelCatalog,
+} = await import('./model-catalog-cache.ts');
 
 const CATALOG = [
   {

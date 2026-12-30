@@ -94,8 +94,7 @@ export interface RemoteWebrtcGeometry {
  *  does), or return to the page's own geometry. Never sent for keyboard,
  *  rotation, zoom or pan, which are presentation only. */
 export type RemoteWebrtcResize =
-  | { mode: 'fit-client'; cssWidth: number; cssHeight: number; deviceScaleFactor: number }
-  | { mode: 'page' };
+  { mode: 'fit-client'; cssWidth: number; cssHeight: number; deviceScaleFactor: number } | { mode: 'page' };
 
 export type RemoteWebrtcFingerprintAlgorithm = 'sha-256' | 'sha-384' | 'sha-512';
 
@@ -149,14 +148,7 @@ export type RemoteWebrtcIceTransportPolicy = typeof REMOTE_WEBRTC_ICE_TRANSPORT_
  * closed       The viewer left; terminal.
  */
 export type RemoteWebrtcTransportState =
-  | 'relay'
-  | 'negotiating'
-  | 'connected'
-  | 'promoting'
-  | 'webrtc'
-  | 'demoting'
-  | 'cooldown'
-  | 'closed';
+  'relay' | 'negotiating' | 'connected' | 'promoting' | 'webrtc' | 'demoting' | 'cooldown' | 'closed';
 
 export const REMOTE_WEBRTC_TRANSITIONS: Readonly<
   Record<RemoteWebrtcTransportState, readonly RemoteWebrtcTransportState[]>
@@ -418,13 +410,7 @@ export type RemoteScreenInput =
 export type RemoteScreenHelperState = 'not-needed' | 'active' | 'starting' | 'missing' | 'failed' | 'in-use';
 
 export type RemoteScreenStopReason =
-  | 'user'
-  | 'disabled'
-  | 'revoked'
-  | 'viewer-left'
-  | 'superseded'
-  | 'display-removed'
-  | 'error';
+  'user' | 'disabled' | 'revoked' | 'viewer-left' | 'superseded' | 'display-removed' | 'error';
 
 /** What the phone may ask of the PC's secure-desktop helper: an install, an
  *  update of an outdated one, or nothing (installed, another Windows
@@ -458,11 +444,7 @@ export type RemoteScreenHelperInstallOutcome =
 /** The helper's advisory codes the phone is told about
  *  (native/mixdog-secure-desktop/docs/ipc-spec.md, "Error codes"). */
 export type RemoteScreenHelperIssue =
-  | 'grant_key_missing'
-  | 'grant_expired'
-  | 'input_failed'
-  | 'desktop_unavailable'
-  | 'sas_disabled_by_policy';
+  'grant_key_missing' | 'grant_expired' | 'input_failed' | 'desktop_unavailable' | 'sas_disabled_by_policy';
 
 export const REMOTE_SCREEN_HELPER_ISSUES: readonly RemoteScreenHelperIssue[] = [
   'grant_key_missing',

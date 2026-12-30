@@ -130,8 +130,13 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
     ((guest, cdp, method, params, timeoutMs, signal) => sendCdp(guest, cdp, method, params, timeoutMs, signal));
   const dispatchCdp: BrowserCdpDispatch =
     host.dispatchCdp ??
-    (<T>(_guest: WebContents, cdp: Electron.Debugger, method: string, params: Record<string, unknown>, sessionId?: string) =>
-      cdp.sendCommand(method, params, sessionId) as Promise<T>);
+    (<T>(
+      _guest: WebContents,
+      cdp: Electron.Debugger,
+      method: string,
+      params: Record<string, unknown>,
+      sessionId?: string
+    ) => cdp.sendCommand(method, params, sessionId) as Promise<T>);
   const driving = new WeakMap<WebContents, DriveRecord>();
   /** Pages at rest, which must not count as focused (see emulateFocus). */
   const unfocused = new WeakSet<WebContents>();
@@ -328,9 +333,7 @@ export function createBrowserCdpSessionInit(host: BrowserCdpSessionInitHost, sen
     const keys = [`${sessionId ?? ''}|runtime`, `${sessionId ?? ''}|log`];
     const skip = replaySkipped.get(guest) ?? Number.NEGATIVE_INFINITY;
     const releases = on
-      ? keys.map((key) =>
-          holdReplayFloor(guest, key, Math.max(skip, replay.seen.get(key) ?? Number.NEGATIVE_INFINITY))
-        )
+      ? keys.map((key) => holdReplayFloor(guest, key, Math.max(skip, replay.seen.get(key) ?? Number.NEGATIVE_INFINITY)))
       : [];
     try {
       await Promise.allSettled(

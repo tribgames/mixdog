@@ -86,5 +86,4 @@ for (const [route, to] of ROUTES) {
     assert.equal(env.state.open, true);
     env.dispose();
   });
-
 }

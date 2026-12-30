@@ -190,14 +190,7 @@ export const PENDING_LOGIN_PHASES: ReadonlySet<ConnectorLoginPhase> = new Set([
 /** What one connector row (and its detail) shows. `pending` carries the
  *  current step and offers only 취소; `connected` never carries a step. */
 export type ConnectorRowStatus =
-  | 'pending'
-  | 'connected'
-  | 'failed'
-  | 'disabled'
-  | 'needs-reauth'
-  | 'needs-connect'
-  | 'error'
-  | 'idle';
+  'pending' | 'connected' | 'failed' | 'disabled' | 'needs-reauth' | 'needs-connect' | 'error' | 'idle';
 
 export interface ConnectorRowView {
   status: ConnectorRowStatus;

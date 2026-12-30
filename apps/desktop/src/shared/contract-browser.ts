@@ -11,9 +11,7 @@ export interface DesktopBrowserImportProfile {
 
 /** Why a source cannot hand an item over here; the dialog words it in the UI language. */
 export type DesktopBrowserImportUnsupportedReason =
-  | 'password-importer-missing'
-  | 'credential-encryption-unavailable'
-  | 'cookie-importer-missing';
+  'password-importer-missing' | 'credential-encryption-unavailable' | 'cookie-importer-missing';
 
 export interface DesktopBrowserImportSource {
   id: string;

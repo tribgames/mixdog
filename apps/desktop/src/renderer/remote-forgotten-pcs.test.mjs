@@ -57,7 +57,8 @@ async function openPage(t, { deviceId, hash = '', forgotten = [], usedAt = LAST_
   dom.window.mixdogNative = {
     platform: 'android',
     call: async (method, args) => {
-      if (method === 'getStoredViewKey') return viewKeys.has(args.hostId) ? Buffer.alloc(32, 1).toString('base64') : null;
+      if (method === 'getStoredViewKey')
+        return viewKeys.has(args.hostId) ? Buffer.alloc(32, 1).toString('base64') : null;
       return method === 'dropStoredViewKey' ? viewKeys.delete(args.hostId) : null;
     },
   };

@@ -7,8 +7,7 @@ export const MIXDOG_PROJECT_PATHS_MIME = 'application/x-mixdog-project-paths';
 export const MIXDOG_ABSOLUTE_PATHS_MIME = 'application/x-mixdog-folder-paths';
 
 type MixdogFileDragPayload =
-  | { kind: 'project'; projectPath: string; paths: string[] }
-  | { kind: 'absolute'; paths: string[] };
+  { kind: 'project'; projectPath: string; paths: string[] } | { kind: 'absolute'; paths: string[] };
 
 function transferTypes(transfer: DataTransfer): string[] {
   return Array.from(transfer.types ?? []);

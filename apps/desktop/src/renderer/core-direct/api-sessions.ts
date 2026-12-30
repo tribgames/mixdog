@@ -173,7 +173,10 @@ export function createSessionsApi(ctx: DirectContext): SessionsApi {
     // One request: the connection itself sends a lost reply's request again under the press's `opId`.
     takeOverTurn: (sessionId, takeover) => svc('takeOverTurn', [trimmed(sessionId), takeover]),
     inheritSession: async (sourceSessionId, selection, options) => {
-      const asked = options as { compact?: unknown; beforePosition?: string; throughPosition?: string } | null | undefined;
+      const asked = options as
+        | { compact?: unknown; beforePosition?: string; throughPosition?: string }
+        | null
+        | undefined;
       return withDirectErrors(
         (await session.chat()).inheritSession(trimmed(sourceSessionId), selection ?? null, {
           compact: asked?.compact === true,

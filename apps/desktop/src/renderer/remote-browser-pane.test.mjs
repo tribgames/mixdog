@@ -98,9 +98,7 @@ function createTestClock() {
 }
 
 const { default: RemoteBrowserPane, TOUCH_INDICATOR_MS } = await import('./RemoteBrowserPane.tsx');
-const { DOUBLE_TAP_TIMEOUT_MS } = await import(
-  './remote-browser-touch.ts'
-);
+const { DOUBLE_TAP_TIMEOUT_MS } = await import('./remote-browser-touch.ts');
 // The surface host imports its stylesheet; styles play no part here.
 const cssStub = registerHooks({
   resolve: (specifier, context, nextResolve) =>

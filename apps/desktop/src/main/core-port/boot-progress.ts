@@ -59,10 +59,7 @@ export interface BootReportSource {
 
 export interface LaunchAttempt {
   /** What the core does before it serves as the launcher reads it (null when nothing). Ignored once the attempt has ended. */
-  readonly progress: (
-    progress: { stage: BootStage; done: number; total: number } | null,
-    boot: number | null
-  ) => void;
+  readonly progress: (progress: { stage: BootStage; done: number; total: number } | null, boot: number | null) => void;
   /** The attempt ended with a serving core. */
   succeeded(): void;
   /** The attempt ended without one: the error to throw (a start that fails the same way again carries `coreLaunchFailed`). */
@@ -266,7 +263,9 @@ export class BootReports implements BootReportSource {
       const held = typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : null;
       if (!held || (held.coreSpawnFailed === undefined && !('coreDiscovery' in held))) return error;
       const blocked = error as { coreBlocked?: BlockedStart['block']; coreBlockedAccess?: unknown };
-      this.blockedStart = blocked.coreBlocked ? { block: blocked.coreBlocked, access: blocked.coreBlockedAccess } : null;
+      this.blockedStart = blocked.coreBlocked
+        ? { block: blocked.coreBlocked, access: blocked.coreBlockedAccess }
+        : null;
       this.failure = {
         message: error instanceof Error ? error.message : String(error),
         exitCode: null,

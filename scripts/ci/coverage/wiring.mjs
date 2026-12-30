@@ -185,7 +185,8 @@ function gateJobProblems(workflows, plan, fail) {
     return;
   }
   if (!gate.on?.workflow_call?.inputs?.ref?.required) fail('release-gate.yml must be callable with a required ref');
-  if (!gate.on?.workflow_call?.inputs?.gate?.required) fail('release-gate.yml must be callable with a required gate name');
+  if (!gate.on?.workflow_call?.inputs?.gate?.required)
+    fail('release-gate.yml must be callable with a required gate name');
   if (!needsOf(gate.jobs.complete).includes('inventory')) fail('release-gate.yml complete does not need inventory');
   const jobsOfLegs = new Map();
   for (const leg of plan.legs.filter((entry) => entry.workflow === 'release-gate.yml'))
@@ -286,8 +287,7 @@ function artifactProblems(workflows, fail) {
             fail(`${where}: only producers replace their run-scoped artifact; downloads never merge`);
           const shipped =
             !upload &&
-            ((name === 'core-real' && given === SHIPPED_MIXDOGD) ||
-              (name === 'relay-rust' && given === SHIPPED_RELAY));
+            ((name === 'core-real' && given === SHIPPED_MIXDOGD) || (name === 'relay-rust' && given === SHIPPED_RELAY));
           if (!shipped && !KINDS.some((kind) => given.startsWith(artifactTemplate(kind))))
             fail(`${where}: the artifact ${JSON.stringify(given)} is not named by kind, gate and SHA (artifacts.mjs)`);
         } else if (String(given).startsWith('join-evidence') && given !== JOIN_EVIDENCE)

@@ -7,13 +7,7 @@ export const SEEN_VERSION_KEY = 'mixdog.desktop.whats-new-seen-version';
 type VersionStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
 export type WhatsNewStatus =
-  | 'pending'
-  | 'fresh-install'
-  | 'current'
-  | 'already-shown'
-  | 'downgrade'
-  | 'server-window'
-  | 'storage-unavailable';
+  'pending' | 'fresh-install' | 'current' | 'already-shown' | 'downgrade' | 'server-window' | 'storage-unavailable';
 
 // Versions closed during this session, so a remount never repeats one even
 // when the stored mark could not be written.

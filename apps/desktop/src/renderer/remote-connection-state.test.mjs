@@ -13,11 +13,9 @@ installTestDom(null, {
   expose: ['Event', 'navigator'],
 });
 
-const {
-  clearRemoteConnectionState,
-  REMOTE_DESKTOP_OFFLINE_CLOSE,
-  setRemoteConnectionState,
-} = await import('./remote-connection-state.ts');
+const { clearRemoteConnectionState, REMOTE_DESKTOP_OFFLINE_CLOSE, setRemoteConnectionState } = await import(
+  './remote-connection-state.ts'
+);
 const { RemoteConnectionBanner, useRemoteConnectionLine, useRemoteSendBlocked } = await import(
   './RemoteConnectionBanner.tsx'
 );

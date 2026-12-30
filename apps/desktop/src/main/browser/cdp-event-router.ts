@@ -119,7 +119,12 @@ export function createBrowserCdpEventRouter(host: BrowserCdpEventRouterHost) {
     host.targetDetached(guest, ended);
   };
   /** A dropped call asks again for the mute until it was sent. */
-  const admitted = (guest: WebContents, diagnostics: GuestRecord, timestamp: unknown, engine?: EngineEventSink): boolean => {
+  const admitted = (
+    guest: WebContents,
+    diagnostics: GuestRecord,
+    timestamp: unknown,
+    engine?: EngineEventSink
+  ): boolean => {
     const tripping = !diagnostics.consoleFlood.tripped;
     if (tripping && consoleAdmitted(diagnostics, timestamp)) return true;
     if (tripping) {
@@ -251,7 +256,12 @@ export function createBrowserCdpEventRouter(host: BrowserCdpEventRouterHost) {
         const dismissed = parseDialogBridgeNotice(params);
         if (dismissed) noteDismissedDialog(guest, dismissed);
         else if (!component(params.executionContextId) && admitted(guest, diagnostics, params.timestamp, engine)) {
-          engine.forward(guest, name, boundedConsoleCall(params, (text) => state.redactText(guest, text)), sessionId);
+          engine.forward(
+            guest,
+            name,
+            boundedConsoleCall(params, (text) => state.redactText(guest, text)),
+            sessionId
+          );
         }
         return true;
       }

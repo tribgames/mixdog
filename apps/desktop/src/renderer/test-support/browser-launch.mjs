@@ -102,9 +102,7 @@ function hasExplicitUserDataDir(options) {
 function isRetryableLaunchError(error, options) {
   if (error?.name === 'TimeoutError') return true;
   return (
-    !hasExplicitUserDataDir(options) &&
-    typeof error?.message === 'string' &&
-    TEMP_PROFILE_LOCK_RE.test(error.message)
+    !hasExplicitUserDataDir(options) && typeof error?.message === 'string' && TEMP_PROFILE_LOCK_RE.test(error.message)
   );
 }
 

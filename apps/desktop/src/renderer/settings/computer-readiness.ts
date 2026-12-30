@@ -9,13 +9,7 @@ import { PC_ACCESS_FIRST_INSTALL } from '../../shared/pc-access-offer';
 import { t } from '../i18n';
 
 export type ComputerReadinessIcon =
-  | 'pointer'
-  | 'window'
-  | 'clipboard'
-  | 'text'
-  | 'monitor'
-  | 'accessibility'
-  | 'shield';
+  'pointer' | 'window' | 'clipboard' | 'text' | 'monitor' | 'accessibility' | 'shield';
 
 type ComputerReadinessAction =
   | { kind: 'approve_pc_access'; label: string }

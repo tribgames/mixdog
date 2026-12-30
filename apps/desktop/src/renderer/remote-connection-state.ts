@@ -17,13 +17,7 @@ export const REMOTE_WAKE_EVENT = 'mixdog:remote-wake';
 export const REMOTE_DESKTOP_OFFLINE_CLOSE = DESKTOP_OFFLINE_CLOSE;
 
 type RemoteConnectionPhase =
-  | 'approval'
-  | 'registration'
-  | 'websocket'
-  | 'encryption'
-  | 'sync'
-  | 'connected'
-  | 'background';
+  'approval' | 'registration' | 'websocket' | 'encryption' | 'sync' | 'connected' | 'background';
 export type RemoteConnectionIssue =
   | 'registration-failed'
   | 'websocket-timeout'

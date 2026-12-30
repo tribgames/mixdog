@@ -447,7 +447,9 @@ function legsOf(planLegs, id) {
   if (own) return [own];
   const whole = /^(.+)\/1of1$/.exec(id);
   if (!whole) return [];
-  return [...planLegs.values()].filter((leg) => leg.id.startsWith(`${whole[1]}/`) && /^\d+of\d+$/.test(leg.id.slice(whole[1].length + 1)));
+  return [...planLegs.values()].filter(
+    (leg) => leg.id.startsWith(`${whole[1]}/`) && /^\d+of\d+$/.test(leg.id.slice(whole[1].length + 1))
+  );
 }
 
 function artifacts(receipts, legs, context, fail) {
@@ -477,7 +479,8 @@ function artifacts(receipts, legs, context, fail) {
     const discharged = legsOf(planLegs, env.leg);
     if (discharged.length === 0) fail(`${path}: names the leg ${env.leg}, which the plan does not declare`);
     for (const leg of discharged) {
-      if (OS_OF[receipt.platform] !== leg.os) fail(`${path}: ran on ${receipt.platform}, the leg ${leg.id} is ${leg.os}`);
+      if (OS_OF[receipt.platform] !== leg.os)
+        fail(`${path}: ran on ${receipt.platform}, the leg ${leg.id} is ${leg.os}`);
       const slot = leg.slots.find((entry) => entry.id === env.slot);
       if (!slot) {
         fail(`${path}: slot ${env.slot} is not a slot of ${leg.id} (${leg.slots.map((entry) => entry.id).join(', ')})`);

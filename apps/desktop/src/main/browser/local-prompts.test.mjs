@@ -39,7 +39,11 @@ function chooserPage({ files = [fileURLToPath(import.meta.url)], chooser = {}, o
     chooseFiles: async () => ({ canceled: false, filePaths: files }),
   });
   const choose = (extra = {}) =>
-    prompts.answer(page, { type: 'choose-files', requestId: prompts.describe(page).fileChooser.id, ...extra }, () => {});
+    prompts.answer(
+      page,
+      { type: 'choose-files', requestId: prompts.describe(page).fileChooser.id, ...extra },
+      () => {}
+    );
   return { state, page, attached, choose };
 }
 

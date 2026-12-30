@@ -227,7 +227,10 @@ test("server bundles built by another job are adopted only when they match this 
   await assert.rejects(adopt(), /darwin-arm64: the bundled mixdogd is not the mixdogd built for aarch64-apple-darwin/);
   writeFileSync(join(targetDir, 'aarch64-apple-darwin', 'release', 'mixdogd'), 'binary for aarch64-apple-darwin');
   writeFileSync(join(source, 'mixdog-server-linux-arm64.tgz'), 'tampered');
-  await assert.rejects(adopt(), /linux-arm64: .*mixdog-server-linux-arm64\.tgz (is \d+ bytes|does not match the manifest)/);
+  await assert.rejects(
+    adopt(),
+    /linux-arm64: .*mixdog-server-linux-arm64\.tgz (is \d+ bytes|does not match the manifest)/
+  );
   await assert.rejects(
     adopt({ prebuiltServerCores: join(producerRuntime, 'nowhere') }),
     /have no readable servers\.json/

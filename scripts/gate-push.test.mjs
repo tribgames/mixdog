@@ -117,7 +117,11 @@ test('the checks of the first job come from the workflow, one added later includ
   const jobs = {
     checks: {
       steps: [
-        { name: 'reads', run: 'node scripts/ci/lane-core-reads.mjs', env: { A: '${{ needs.changes.outputs.desktop_re }}' } },
+        {
+          name: 'reads',
+          run: 'node scripts/ci/lane-core-reads.mjs',
+          env: { A: '${{ needs.changes.outputs.desktop_re }}' },
+        },
         { name: 'new one', run: 'node scripts/new-check.mjs' },
         { name: 'advisory', run: 'node x.mjs', 'continue-on-error': true },
         { name: 'output', id: 'rustfmt', run: 'node y.mjs' },

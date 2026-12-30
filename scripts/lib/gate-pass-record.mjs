@@ -160,7 +160,8 @@ function addPass(record, sha, { passedAt, durationMs, maxEntries }) {
 // A run of `sha` starts: its earlier pass is withdrawn and the run is registered, both written before this returns, so
 // the pass stands again only if a run passes (endGateRun). Throws when that cannot be established; the run must stop.
 export function beginGateRun(file, sha, { pid = process.pid } = {}) {
-  if (!file || !SHA_RE.test(sha ?? '')) throw new Error(`invalid gate run target (${file ?? 'none'}, ${sha ?? 'none'})`);
+  if (!file || !SHA_RE.test(sha ?? ''))
+    throw new Error(`invalid gate run target (${file ?? 'none'}, ${sha ?? 'none'})`);
   const id = randomUUID();
   withRecordLock(file, () => {
     const record = readRecord(file);

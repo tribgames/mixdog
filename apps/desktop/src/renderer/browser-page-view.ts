@@ -3,9 +3,7 @@ import { revealBrowserPane } from './browser-page-request';
 import { clearBorrowedBrowserTab, showBorrowedBrowserTab } from './browser-pane-borrowed-tab';
 
 type BrowserPageViewResult =
-  | { status: 'shown' }
-  | { status: 'gone'; message: string }
-  | { status: 'failed'; message: string };
+  { status: 'shown' } | { status: 'gone'; message: string } | { status: 'failed'; message: string };
 
 /** A `select-tab` page id (`p14`), normalized from case-insensitive `P14`; null for tab names or `v1` refs. */
 function canonicalPageId(tabId: string): string | null {

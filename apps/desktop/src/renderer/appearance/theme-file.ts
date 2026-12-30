@@ -149,8 +149,7 @@ export type ParsedTheme = {
 };
 
 export type ThemeParseResult =
-  | { ok: true; theme: ParsedTheme; warnings: ThemeProblem[] }
-  | { ok: false; error: ThemeProblem };
+  { ok: true; theme: ParsedTheme; warnings: ThemeProblem[] } | { ok: false; error: ThemeProblem };
 
 const TOP_KEYS = new Set(['$schema', 'name', 'appearance', 'defs', 'roles']);
 const DEF_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*$/;

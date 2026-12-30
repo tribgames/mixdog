@@ -120,8 +120,7 @@ async function run(): Promise<void> {
       );
 
     state.for(guest).actor = 'agent';
-    const engineOpen = (open: boolean, id = 's') =>
-      when(async () => (await read(`${id}.matches(":open")`)) === open);
+    const engineOpen = (open: boolean, id = 's') => when(async () => (await read(`${id}.matches(":open")`)) === open);
     const boxAfter = async (script: string) => {
       const before = JSON.stringify(describe()?.box);
       await read(script);

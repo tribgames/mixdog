@@ -8,7 +8,6 @@ export const OFFSCREEN_PARTITION = 'mixdog-offscreen';
  *  `session.defaultSession` and separate from `OFFSCREEN_PARTITION`'s per-window request filter. */
 export const OFFSCREEN_FETCH_PARTITION = 'mixdog-offscreen-fetch';
 
-
 /** What a frame from another origin runs under: everything but its origin. */
 const FOREIGN_FRAME_POLICY = 'sandbox allow-scripts allow-forms allow-modals allow-pointer-lock allow-presentation';
 

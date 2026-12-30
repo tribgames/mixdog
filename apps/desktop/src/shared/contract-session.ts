@@ -175,8 +175,7 @@ export type DesktopUndoErrorCode = UndoErrorCode;
 export type DesktopUndoIneligibleCode = UndoIneligibleCode;
 /** A refused undo request's closed cause, as the rejected Error's `detail`. */
 export type DesktopUndoErrorDetail =
-  | { kind: 'undoError'; reason: UndoErrorCode }
-  | { kind: 'undoIneligible'; reason: UndoIneligibleCode };
+  { kind: 'undoError'; reason: UndoErrorCode } | { kind: 'undoIneligible'; reason: UndoIneligibleCode };
 /** Why the runtime refused a turn's undo or reapply (`turnReviewRefused`); a refusal's error carries it as its `code`. */
 export type DesktopTurnReviewErrorCode = TurnReviewErrorCode;
 export type DesktopUndoPromptOffer = UndoPromptOffer;
@@ -750,8 +749,7 @@ export interface DesktopPromptFilePart {
 }
 
 export type DesktopPromptContent =
-  | string
-  | Array<DesktopPromptTextPart | DesktopPromptImagePart | DesktopPromptFilePart>;
+  string | Array<DesktopPromptTextPart | DesktopPromptImagePart | DesktopPromptFilePart>;
 
 export type DesktopPromptPriority = 'now' | 'next' | 'later';
 

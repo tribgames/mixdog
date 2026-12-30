@@ -600,7 +600,7 @@ export function reviewTextBoxFit(
   return issues;
 }
 
- // 1.5in at 72pt per inch
+// 1.5in at 72pt per inch
 
 export function reviewStatLabelProximity(boxes = [], { maximumGap = 36 } = {}) {
   const issues = [];

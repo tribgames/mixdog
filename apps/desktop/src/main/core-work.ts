@@ -26,12 +26,7 @@ const jobsHoldUntil = (entry: { value: unknown } | undefined): number => {
 };
 
 /** Returns the removal of the observers. */
-export function observeCoreWork({
-  connection,
-  subscribeSessions,
-  holdUntil,
-  turnEnded,
-}: CoreWorkOptions): () => void {
+export function observeCoreWork({ connection, subscribeSessions, holdUntil, turnEnded }: CoreWorkOptions): () => void {
   const held = connection.snapshot();
   // A core that is gone cannot say its work ended: what it last said counts only while its app feed is up.
   let live = held.status === 'ready';

@@ -27,8 +27,7 @@ export interface VisualizeCommentHint {
 /** What a label is built from: an element the page described, or a region
  *  (`time` in seconds on a video, `elements` = HTML elements inside it). */
 export type VisualizeCommentSubject =
-  | { type: 'element'; role: VisualizeElementRole; name: string }
-  | { type: 'region'; time?: number; elements?: number };
+  { type: 'element'; role: VisualizeElementRole; name: string } | { type: 'region'; time?: number; elements?: number };
 
 export type VisualizeCommentPane = Pick<VisualizePaneView, 'kind'> & Partial<Pick<VisualizePaneView, 'inline'>>;
 

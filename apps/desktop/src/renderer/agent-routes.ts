@@ -11,8 +11,7 @@ const AGENT_KEYS = ['agents'] as const;
 const UNKNOWN_ROUTE: RecordValue = {};
 
 export type AgentRoutesApi =
-  | (NonNullable<Parameters<typeof useSidebarReferences>[0]> & Partial<Pick<DesktopApi, 'getSnapshot'>>)
-  | undefined;
+  (NonNullable<Parameters<typeof useSidebarReferences>[0]> & Partial<Pick<DesktopApi, 'getSnapshot'>>) | undefined;
 
 /** The routes the agents `ids` run on, in that order, read while `wanted`. An agent without a model of its own runs on
  *  Main's. A route is empty until it is known. */

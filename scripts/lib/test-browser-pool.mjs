@@ -103,7 +103,10 @@ export function pooledProcessOptions(options = {}) {
     return null;
   }
   const args = options.args ?? [];
-  if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string' || /^--(user-data-dir|remote-debugging)/.test(arg)))
+  if (
+    !Array.isArray(args) ||
+    args.some((arg) => typeof arg !== 'string' || /^--(user-data-dir|remote-debugging)/.test(arg))
+  )
     return null;
   return canonical({ ...pick(options, PROCESS_OPTIONS), headless: options.headless ?? true });
 }
@@ -182,7 +185,9 @@ async function readWsEndpoint(userDataDir, browser, deadline, isClosing, puppete
     }
     await delay(10);
   }
-  throw new Error(isClosing() ? 'the test browser pool is closing' : 'Browser closed before DevTools endpoint was ready');
+  throw new Error(
+    isClosing() ? 'the test browser pool is closing' : 'Browser closed before DevTools endpoint was ready'
+  );
 }
 
 // The browser processes being launched, by profile directory: puppeteer.launch keeps its child process to itself until
@@ -587,7 +592,9 @@ async function describeUnanswered({ params = {}, exceptions, ask }) {
           () => true,
           () => false
         );
-      report.push(`page: stuck in ${stopped ? 'a script that never ended' : "the browser's own work, no script to stop"}`);
+      report.push(
+        `page: stuck in ${stopped ? 'a script that never ended' : "the browser's own work, no script to stop"}`
+      );
     }
   }
   return report.map((line) => `\n  ${line}`).join('');

@@ -3,7 +3,15 @@ import test from 'node:test';
 
 import { WORKER_ORIGIN, loadWorker, memoryCacheStorage } from './sw-test-harness.mjs';
 
-const { SHARE_CACHE_NAME, SHARE_CLAIM_PARAM, claimSharedIntake, publishSharedIntake, readSharedIntake, resetSharedIntake, subscribeSharedIntake } = await import('./share-target-intake.ts');
+const {
+  SHARE_CACHE_NAME,
+  SHARE_CLAIM_PARAM,
+  claimSharedIntake,
+  publishSharedIntake,
+  readSharedIntake,
+  resetSharedIntake,
+  subscribeSharedIntake,
+} = await import('./share-target-intake.ts');
 
 const DEVICE_ROUTE = '/d/device-a/';
 

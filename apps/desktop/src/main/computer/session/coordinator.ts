@@ -12,14 +12,7 @@ export type ComputerUseActivityPhase =
   | 'paused_user_takeover';
 
 export type ComputerUseCursorEffect =
-  | 'move'
-  | 'prepare'
-  | 'press'
-  | 'click'
-  | 'double_click'
-  | 'drag'
-  | 'scroll'
-  | 'type';
+  'move' | 'prepare' | 'press' | 'click' | 'double_click' | 'drag' | 'scroll' | 'type';
 
 export interface ComputerUseActivity {
   sessionId: string;

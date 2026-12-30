@@ -231,7 +231,8 @@ export const IsolatedBrowserView = forwardRef<
       // What opens gives the keyboard back to where it was: here, and so to the page.
       if (opens) keyboard.current?.focus({ preventScroll: true });
       if (pane) pressKey.current(key);
-      else document.body.dispatchEvent(new window.KeyboardEvent('keydown', { ...key, bubbles: true, cancelable: true }));
+      else
+        document.body.dispatchEvent(new window.KeyboardEvent('keydown', { ...key, bubbles: true, cancelable: true }));
     });
     // The shortcut is over, and nothing took the keyboard: the page has it again.
     const ended = ({ ctrlKey, metaKey }: KeyboardEvent) => {

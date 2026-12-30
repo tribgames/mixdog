@@ -46,9 +46,7 @@ type OwnDragSource = Exclude<StudioDragSource, { from: 'files' }>;
 /** Whether the model takes what is dragged: in the way in use, after switching to another way, or not at all.
  *  `full`: the way in use takes it only in place of a held one, and why it cannot join beside them. */
 export type StudioDropFit =
-  | { fit: 'here'; full?: string }
-  | { fit: 'switch'; way: string; label: string }
-  | { fit: 'refuse'; reason: string };
+  { fit: 'here'; full?: string } | { fit: 'switch'; way: string; label: string } | { fit: 'refuse'; reason: string };
 
 /** What letting go does where the pointer is. */
 export type StudioDropAction = 'put' | 'replace' | 'swap' | 'reorder' | 'add' | 'remove' | 'refuse';

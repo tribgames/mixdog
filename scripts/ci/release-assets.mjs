@@ -244,7 +244,9 @@ export async function promoteAssets(files) {
   const differs = ({ named, record }) => named && !sameAsset(named, record);
   const other = set.find(differs);
   if (other && set.every(({ named }) => named?.state === 'uploaded'))
-    throw new Error(`Draft asset name ${other.record.name} is occupied before its staged upload is promoted, in a complete set`);
+    throw new Error(
+      `Draft asset name ${other.record.name} is occupied before its staged upload is promoted, in a complete set`
+    );
   for (const { record, named, staged } of set) {
     if (named && !differs({ named, record })) continue;
     if (!staged || !sameAsset(staged, { ...record, name: stagedName(record.name) }))
@@ -265,8 +267,14 @@ export async function promoteAssets(files) {
   }
   for (const { record, named, staged } of set) {
     if (named && !differs({ named, record })) continue;
-    const renamed = api(`repos/${repo}/releases/assets/${staged.id}`, ['--method', 'PATCH', '-f', `name=${record.name}`]);
-    if (!sameAsset(renamed, record)) throw new Error(`Promoting ${record.name} did not keep the verified bytes under its name`);
+    const renamed = api(`repos/${repo}/releases/assets/${staged.id}`, [
+      '--method',
+      'PATCH',
+      '-f',
+      `name=${record.name}`,
+    ]);
+    if (!sameAsset(renamed, record))
+      throw new Error(`Promoting ${record.name} did not keep the verified bytes under its name`);
   }
   return expected;
 }
@@ -296,7 +304,8 @@ export const DESKTOP_ASSET_NAMES = Object.freeze([
  *  carries lists for each, which is the only description of them a desktop trusts. */
 export function serverBundleRecords(manifest, version) {
   const problems = serverManifestProblems(manifest, { version });
-  if (problems.length) throw new Error(`The server manifest is not one of release ${version}:\n- ${problems.join('\n- ')}`);
+  if (problems.length)
+    throw new Error(`The server manifest is not one of release ${version}:\n- ${problems.join('\n- ')}`);
   return Object.values(manifest.binaries).map(({ bundle }) => ({
     name: bundle.asset,
     size: bundle.size,

@@ -198,7 +198,8 @@ test('no deploy runs, and none succeeds, on a snapshot that failed its type chec
       'exit /b 2',
       '',
     ].join('\r\n'),
-    deploy: 'Add-Content "$env:MX_STATE\\deploys" "check:$(Get-Content "$env:MX_STATE\\check" -ErrorAction SilentlyContinue)"\nexit 0\n',
+    deploy:
+      'Add-Content "$env:MX_STATE\\deploys" "check:$(Get-Content "$env:MX_STATE\\check" -ErrorAction SilentlyContinue)"\nexit 0\n',
   });
   const result = f.deploy();
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);

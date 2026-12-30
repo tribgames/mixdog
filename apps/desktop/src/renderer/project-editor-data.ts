@@ -117,8 +117,7 @@ export function memoryResultError(value: unknown): string {
  *  ended without the database (its cause, and whether another opening can succeed: a folder the database cannot use stays so until the
  *  user changes it). */
 export type MemoryRuntimeState =
-  | { kind: 'starting'; phase: MemoryOpeningPhase }
-  | { kind: 'failed'; cause: string; retry: boolean };
+  { kind: 'starting'; phase: MemoryOpeningPhase } | { kind: 'failed'; cause: string; retry: boolean };
 
 export function memoryRuntimeState(reason: unknown): MemoryRuntimeState | undefined {
   const code = codedErrorCode(reason);

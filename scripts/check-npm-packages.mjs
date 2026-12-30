@@ -6,7 +6,16 @@
 // installed, the archive of a platform imported into a scratch data folder and every program started through the launcher, and
 // mixdog hands a helper's line to the mixdogd beside it, which it does only to the mixdogd of its own version.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -14,7 +23,14 @@ import { gunzipSync } from 'node:zlib';
 
 import { nativeCandidates } from '../bin/native-layout.mjs';
 import { PAIR_CHECK_ARGS, pairProblem } from './ci/check-program-pair.mjs';
-import { RUNTIME_MANIFEST, extractArchive, manifestProblems, runtimeCacheRoot, runtimeFolder, verifyArchive } from '../bin/runtime.mjs';
+import {
+  RUNTIME_MANIFEST,
+  extractArchive,
+  manifestProblems,
+  runtimeCacheRoot,
+  runtimeFolder,
+  verifyArchive,
+} from '../bin/runtime.mjs';
 import { LEGACY_ENTRY, LEGACY_ENTRY_SOURCE, runtimeFiles } from './npm-runtime-assets.mjs';
 import { PLATFORMS, platformOf, programFile, runtimeAssetName } from './npm-platforms.mjs';
 
@@ -80,46 +96,69 @@ export const LAUNCHER_FILES = Object.freeze([
   'src/skill-script-entry.mjs',
 ]);
 
-const PROGRAM_NAMES = new Set(['mixdog', 'mixdogd', 'mixdog-askpass', 'mixdog.exe', 'mixdogd.exe', 'mixdog-askpass.exe']);
+const PROGRAM_NAMES = new Set([
+  'mixdog',
+  'mixdogd',
+  'mixdog-askpass',
+  'mixdog.exe',
+  'mixdogd.exe',
+  'mixdog-askpass.exe',
+]);
 
 /**
  * The problems of the tarball of the package: a list of sentences, empty when it is what the release publishes. Its runtime
  * manifest names exactly `platforms`, each archive under its asset name with the layout of its platform, at `version`, of
  * build `buildId` and at `repository`/`tag` when those are given.
  */
-export function mainProblems({ entries, version, platforms = PLATFORMS.map(({ key }) => key), buildId, repository, tag }) {
+export function mainProblems({
+  entries,
+  version,
+  platforms = PLATFORMS.map(({ key }) => key),
+  buildId,
+  repository,
+  tag,
+}) {
   const problems = [];
   const manifest = jsonOf(entries, 'package.json', 'the package');
   if (manifest.name !== 'mixdog') problems.push(`the package is named ${manifest.name}`);
-  if (manifest.version !== version) problems.push(`the package is version ${manifest.version}, the release is ${version}`);
+  if (manifest.version !== version)
+    problems.push(`the package is version ${manifest.version}, the release is ${version}`);
   if (manifest.optionalDependencies !== undefined)
     problems.push(`the package lists optional dependencies: ${JSON.stringify(manifest.optionalDependencies)}`);
   const bin = { mixdog: 'bin/mixdog.mjs', 'mixdog-runtime': 'bin/mixdog-runtime.mjs' };
-  if (JSON.stringify(manifest.bin) !== JSON.stringify(bin)) problems.push(`the package's bin is ${JSON.stringify(manifest.bin)}, not ${JSON.stringify(bin)}`);
+  if (JSON.stringify(manifest.bin) !== JSON.stringify(bin))
+    problems.push(`the package's bin is ${JSON.stringify(manifest.bin)}, not ${JSON.stringify(bin)}`);
   for (const path of LAUNCHER_FILES) if (!fileOf(entries, path)) problems.push(`the package lacks package/${path}`);
   const legacy = fileOf(entries, LEGACY_ENTRY);
   if (legacy && legacy.data.toString('utf8') !== LEGACY_ENTRY_SOURCE)
     problems.push(`the package's ${LEGACY_ENTRY} is not the command an install made by 1.4.5 starts`);
   for (const entry of entries)
-    if (PROGRAM_NAMES.has(entry.path.split('/').pop())) problems.push(`the package carries a native program: ${entry.path}`);
+    if (PROGRAM_NAMES.has(entry.path.split('/').pop()))
+      problems.push(`the package carries a native program: ${entry.path}`);
   if (!fileOf(entries, `bin/${RUNTIME_MANIFEST}`)) return problems;
   const runtime = runtimeManifestOf(entries);
   problems.push(...manifestProblems(runtime, version).map((problem) => `the runtime manifest: ${problem}`));
-  if (repository !== undefined && runtime.repository !== repository) problems.push(`the runtime manifest names the repository ${runtime.repository}, not ${repository}`);
-  if (tag !== undefined && runtime.tag !== tag) problems.push(`the runtime manifest names the tag ${runtime.tag}, not ${tag}`);
+  if (repository !== undefined && runtime.repository !== repository)
+    problems.push(`the runtime manifest names the repository ${runtime.repository}, not ${repository}`);
+  if (tag !== undefined && runtime.tag !== tag)
+    problems.push(`the runtime manifest names the tag ${runtime.tag}, not ${tag}`);
   const keys = Object.keys(runtime.targets ?? {});
-  for (const key of platforms) if (!keys.includes(key)) problems.push(`the runtime manifest names no runtime for ${key}`);
+  for (const key of platforms)
+    if (!keys.includes(key)) problems.push(`the runtime manifest names no runtime for ${key}`);
   for (const key of keys) {
     if (!platforms.includes(key)) {
       problems.push(`the runtime manifest names a runtime for ${key}, which this release does not build`);
       continue;
     }
     const entry = runtime.targets[key];
-    if (entry.asset !== runtimeAssetName(key)) problems.push(`${key}: the asset is ${entry.asset}, not ${runtimeAssetName(key)}`);
-    if (buildId !== undefined && entry.buildId !== buildId) problems.push(`${key}: the build is ${entry.buildId}, not ${buildId}`);
+    if (entry.asset !== runtimeAssetName(key))
+      problems.push(`${key}: the asset is ${entry.asset}, not ${runtimeAssetName(key)}`);
+    if (buildId !== undefined && entry.buildId !== buildId)
+      problems.push(`${key}: the build is ${entry.buildId}, not ${buildId}`);
     const expected = runtimeFiles(platformOf(key).platform).sort();
     const listed = Object.keys(entry.files ?? {}).sort();
-    if (JSON.stringify(listed) !== JSON.stringify(expected)) problems.push(`${key}: the runtime lists ${listed.join(', ')}, not ${expected.join(', ')}`);
+    if (JSON.stringify(listed) !== JSON.stringify(expected))
+      problems.push(`${key}: the runtime lists ${listed.join(', ')}, not ${expected.join(', ')}`);
   }
   return problems;
 }
@@ -129,7 +168,8 @@ export async function runtimeProblems({ manifest, dir }) {
   const problems = [];
   const entries = Object.entries(manifest.targets);
   const assets = entries.map(([, entry]) => entry.asset);
-  for (const name of readdirSync(dir)) if (!assets.includes(name)) problems.push(`${dir} holds ${name}, which is no asset of the runtime manifest`);
+  for (const name of readdirSync(dir))
+    if (!assets.includes(name)) problems.push(`${dir} holds ${name}, which is no asset of the runtime manifest`);
   for (const [key, entry] of entries) {
     const file = join(dir, entry.asset);
     if (!existsSync(file)) {
@@ -153,9 +193,11 @@ export async function runtimeProblems({ manifest, dir }) {
 export function findTarball(dir) {
   const names = readdirSync(dir);
   const tarballs = names.filter((name) => name.endsWith('.tgz'));
-  if (tarballs.length !== 1 || names.length !== 1) throw new Error(`${dir} holds ${names.join(', ') || 'nothing'}, not the one tarball of the package`);
+  if (tarballs.length !== 1 || names.length !== 1)
+    throw new Error(`${dir} holds ${names.join(', ') || 'nothing'}, not the one tarball of the package`);
   const manifest = jsonOf(readTarball(join(dir, tarballs[0])), 'package.json', tarballs[0]);
-  if (tarballs[0] !== `${manifest.name}-${manifest.version}.tgz`) throw new Error(`${tarballs[0]} does not match its package identity`);
+  if (tarballs[0] !== `${manifest.name}-${manifest.version}.tgz`)
+    throw new Error(`${tarballs[0]} does not match its package identity`);
   return join(dir, tarballs[0]);
 }
 
@@ -182,14 +224,17 @@ export function runInstall({ main, archive, key, version, tmp }) {
   extractTarball(main, packageRoot);
   const data = join(tmp, 'data');
   // A data folder of its own, and no npm settings: this install never reaches the network.
-  const env = Object.fromEntries(Object.entries({ ...process.env, MIXDOG_DATA_DIR: data }).filter(([name]) => !/^npm_config_/i.test(name)));
+  const env = Object.fromEntries(
+    Object.entries({ ...process.env, MIXDOG_DATA_DIR: data }).filter(([name]) => !/^npm_config_/i.test(name))
+  );
   const imported = run(process.execPath, [join(packageRoot, 'bin', 'mixdog-runtime.mjs'), 'import', archive], { env });
   if (imported.status !== 0) {
     problems.push(`mixdog-runtime import exited ${imported.status}: ${imported.stderr.trim()}`);
     return problems;
   }
   const status = run(process.execPath, [join(packageRoot, 'bin', 'mixdog-runtime.mjs'), 'status'], { env });
-  if (status.status !== 0) problems.push(`mixdog-runtime status exited ${status.status} after the import: ${status.stdout.trim()}`);
+  if (status.status !== 0)
+    problems.push(`mixdog-runtime status exited ${status.status} after the import: ${status.stdout.trim()}`);
   for (const [label, entry, extra] of [
     ['the launcher', join(packageRoot, 'bin', 'mixdog.mjs'), {}],
     // 1.4.5 starts its swapped-in package this way.
@@ -197,7 +242,8 @@ export function runInstall({ main, archive, key, version, tmp }) {
   ]) {
     const help = run(process.execPath, [entry, '--help'], { env: { ...env, ...extra } });
     if (help.status !== 0) problems.push(`${label} exited ${help.status} on --help: ${help.stderr.trim()}`);
-    else if (!help.stdout.startsWith('mixdog')) problems.push(`the --help of ${label} does not begin with "mixdog": ${help.stdout.slice(0, 80)}`);
+    else if (!help.stdout.startsWith('mixdog'))
+      problems.push(`the --help of ${label} does not begin with "mixdog": ${help.stdout.slice(0, 80)}`);
   }
   const runtime = JSON.parse(readFileSync(join(packageRoot, 'bin', RUNTIME_MANIFEST), 'utf8'));
   const folder = runtimeFolder(runtimeCacheRoot(data), key, runtime.targets[key]);
@@ -214,7 +260,10 @@ export function runInstall({ main, archive, key, version, tmp }) {
   }
   const core = run(join(folder, programFile('mixdogd', platform)), ['--version'], { env });
   const reported = core.status === 0 ? core.stdout.trim().split(/\s+/).pop() : undefined;
-  if (reported !== version) problems.push(`mixdogd reports ${reported ?? `exit ${core.status}: ${core.stderr.trim()}`}, the release is ${version}`);
+  if (reported !== version)
+    problems.push(
+      `mixdogd reports ${reported ?? `exit ${core.status}: ${core.stderr.trim()}`}, the release is ${version}`
+    );
   // mixdog hands a helper's line over only to a mixdogd of its own version (scripts/ci/check-program-pair.mjs).
   const pair = pairProblem({
     mixdog: run(join(folder, programFile('mixdog', platform)), PAIR_CHECK_ARGS, { env, cwd: tmp }),
@@ -241,7 +290,11 @@ export async function checkPackages({
   const main = findTarball(dir);
   const entries = readTarball(main);
   const problems = mainProblems({ entries, version, platforms, buildId, repository, tag });
-  if (!fileOf(entries, `bin/${RUNTIME_MANIFEST}`) || problems.some((problem) => problem.startsWith('the runtime manifest:'))) return problems;
+  if (
+    !fileOf(entries, `bin/${RUNTIME_MANIFEST}`) ||
+    problems.some((problem) => problem.startsWith('the runtime manifest:'))
+  )
+    return problems;
   const manifest = runtimeManifestOf(entries);
   problems.push(...(await runtimeProblems({ manifest, dir: runtime })));
   if (runKey) {
@@ -249,7 +302,9 @@ export async function checkPackages({
     else if (problems.length === 0) {
       const tmp = mkdtempSync(join(tmpdir(), 'mixdog-npm-check-'));
       try {
-        problems.push(...runInstall({ main, archive: join(runtime, manifest.targets[runKey].asset), key: runKey, version, tmp }));
+        problems.push(
+          ...runInstall({ main, archive: join(runtime, manifest.targets[runKey].asset), key: runKey, version, tmp })
+        );
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }
@@ -290,5 +345,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   });
   for (const problem of problems) process.stderr.write(`mixdog-check: ${problem}\n`);
   if (problems.length > 0) process.exit(1);
-  process.stdout.write(`mixdog-check: the package and the runtime archives of ${platforms.length} platform(s) are as released${runKey ? `; ${runKey} starts` : ''}\n`);
+  process.stdout.write(
+    `mixdog-check: the package and the runtime archives of ${platforms.length} platform(s) are as released${runKey ? `; ${runKey} starts` : ''}\n`
+  );
 }

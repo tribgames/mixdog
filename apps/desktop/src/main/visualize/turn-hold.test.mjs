@@ -203,7 +203,15 @@ test('marks made after the last load outlive the turn, a park and late events; a
     await annotate();
     changed();
     await t.service.setTurnActive(SESSION, false);
-    const marked = { revision: 1, marks: ['h1'], versions: [[1, 0], [2, 1]], picture: 'PIC2' };
+    const marked = {
+      revision: 1,
+      marks: ['h1'],
+      versions: [
+        [1, 0],
+        [2, 1],
+      ],
+      picture: 'PIC2',
+    };
     assert.deepEqual(shown(), marked, 'the reopened content is not loaded again');
     changed();
     await t.service.settled();
@@ -220,7 +228,15 @@ test('marks made after the last load outlive the turn, a park and late events; a
     writeFileSync(page, '<h1>two</h1>');
     changed();
     await t.service.setTurnActive(SESSION, false);
-    const rewritten = { revision: 2, marks: [], versions: [[1, 0], [2, 2]], picture: 'PIC2' };
+    const rewritten = {
+      revision: 2,
+      marks: [],
+      versions: [
+        [1, 0],
+        [2, 2],
+      ],
+      picture: 'PIC2',
+    };
     assert.deepEqual(shown(), rewritten, 'the same bytes written again reload: what the page reads may be new');
 
     await t.service.setTurnActive(SESSION, true);
@@ -228,7 +244,16 @@ test('marks made after the last load outlive the turn, a park and late events; a
     t.service.reportNavigation(t.shown().at(-1).state.tabs[0].panes[0].url, 404);
     await t.service.settled();
     await t.service.setTurnActive(SESSION, false);
-    const reloaded = { revision: 3, marks: [], versions: [[1, 0], [2, 2], [3, 1]], picture: 'PIC3' };
+    const reloaded = {
+      revision: 3,
+      marks: [],
+      versions: [
+        [1, 0],
+        [2, 2],
+        [3, 1],
+      ],
+      picture: 'PIC3',
+    };
     assert.deepEqual(shown(), reloaded, 'a write without an event is loaded at the end, a renewed lease or not');
     changed();
     await t.service.settled();
@@ -311,8 +336,24 @@ test('an open followed by a pending question is shown before the answer; work af
       input: { targets: ['site/b.html'], label: 'Option B' },
     });
     const cards = [
-      { id: 'c1', callId: 'call-a', pending: false, targets: ['site/a.html'], label: 'Option A', tabId: 'v1', at: openAAt },
-      { id: 'c2', callId: 'call-b', pending: false, targets: ['site/b.html'], label: 'Option B', tabId: 'v2', at: openBAt },
+      {
+        id: 'c1',
+        callId: 'call-a',
+        pending: false,
+        targets: ['site/a.html'],
+        label: 'Option A',
+        tabId: 'v1',
+        at: openAAt,
+      },
+      {
+        id: 'c2',
+        callId: 'call-b',
+        pending: false,
+        targets: ['site/b.html'],
+        label: 'Option B',
+        tabId: 'v2',
+        at: openBAt,
+      },
     ];
     for (const event of published.splice(0)) applyVisualizeEvent(event);
 
@@ -357,22 +398,18 @@ test('an open followed by a pending question is shown before the answer; work af
       'chat cards follow the same release before the answer'
     );
     for (const snapshot of [t.service.snapshot(), t.service.hostSnapshot()]) {
-      assert.deepEqual([snapshot[0].held, snapshot[0].heldSince, snapshot[0].active, ids(snapshot[0])], [
-        undefined,
-        undefined,
-        'v2',
-        ['v1', 'v2'],
-      ]);
+      assert.deepEqual(
+        [snapshot[0].held, snapshot[0].heldSince, snapshot[0].active, ids(snapshot[0])],
+        [undefined, undefined, 'v2', ['v1', 'v2']]
+      );
     }
     const phone = remoteVisualizeState(structuredClone(t.service.hostSnapshot())[0]);
     assert.deepEqual([phone.held, phone.active, ids(phone)], [undefined, 'v2', ['v1', 'v2']]);
     const hostWait = t.hostEvents.at(-1);
-    assert.deepEqual([hostWait.held, hostWait.reveal, hostWait.tab, ids(hostWait.state)], [
-      undefined,
-      true,
-      'v2',
-      ['v1', 'v2'],
-    ]);
+    assert.deepEqual(
+      [hostWait.held, hostWait.reveal, hostWait.tab, ids(hostWait.state)],
+      [undefined, true, 'v2', ['v1', 'v2']]
+    );
 
     // User answers the question: the turn resumes and further opens/edits are held again.
     mock.timers.tick(50);

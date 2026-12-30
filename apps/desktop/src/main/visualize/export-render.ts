@@ -122,7 +122,6 @@ export function failedRequestLine(
 }
 const MAX_EXPORT_PROBLEMS = 10;
 
-
 /** The export plus what went wrong in the page while it rendered (uncaught
  *  errors and console errors/warnings, blocked requests, failed loads and
  *  subresources). `options.signal` aborts the render and destroys its window;
@@ -455,8 +454,7 @@ export const THUMBNAIL_VIEWPORT = { width: EXPORT_WIDTH, height: 800 };
 /** Typed outcome of an off-screen card thumbnail render. `blank`: the page has drawn nothing. `offline`: drawn without
  *  the outside network it may use, since that did not answer. */
 export type PageThumbnailResult =
-  | { refused: false; data: Buffer; stable: boolean; blank?: true; offline?: true }
-  | { refused: true };
+  { refused: false; data: Buffer; stable: boolean; blank?: true; offline?: true } | { refused: true };
 
 /** Awaits in-page readiness: document load (or DOMContentLoaded when
  *  `waitForLoad: false`), fonts, readable same-origin child frames

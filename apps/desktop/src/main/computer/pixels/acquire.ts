@@ -10,8 +10,7 @@ export interface Rect {
 export type PixelBackend = 'screen' | 'app_owned' | 'composited';
 
 export type PixelTarget =
-  | { kind: 'display'; displayId?: string; index?: number }
-  | { kind: 'window'; windowId: string };
+  { kind: 'display'; displayId?: string; index?: number } | { kind: 'window'; windowId: string };
 
 export interface PixelRequest {
   target: PixelTarget;
@@ -73,10 +72,7 @@ export interface AcquiredPixels {
 }
 
 export type PixelErrorCode =
-  | 'computer_capture_unavailable'
-  | 'computer_capture_permission'
-  | 'computer_window_gone'
-  | 'invalid_params';
+  'computer_capture_unavailable' | 'computer_capture_permission' | 'computer_window_gone' | 'invalid_params';
 
 /** A capture that could not be made: `code` is what the core reads in the error's `data.code`. */
 export class PixelsError extends Error {

@@ -12,7 +12,12 @@ import {
   SERVER_PLATFORM_TARGETS,
   serverBundleAsset,
 } from '../../apps/desktop/src/main/ssh/server-manifest.mjs';
-import { DESKTOP_ASSET_NAMES, SERVER_BUNDLE_ASSET_NAMES, serverBundleRecords, verifyAssets } from './release-assets.mjs';
+import {
+  DESKTOP_ASSET_NAMES,
+  SERVER_BUNDLE_ASSET_NAMES,
+  serverBundleRecords,
+  verifyAssets,
+} from './release-assets.mjs';
 
 const hex = (text) => createHash('sha256').update(text).digest('hex');
 
@@ -25,7 +30,12 @@ function manifest() {
         target,
         sha256: hex(`mixdogd ${key}`),
         size: 10 + at,
-        bundle: { asset: serverBundleAsset(key), sha256: hex(`bundle ${key}`), size: 100 + at, content: hex(`content ${key}`) },
+        bundle: {
+          asset: serverBundleAsset(key),
+          sha256: hex(`bundle ${key}`),
+          size: 100 + at,
+          content: hex(`content ${key}`),
+        },
       },
     ])
   );
@@ -45,10 +55,12 @@ test('a completed draft asset with the same name and size must still match the v
 test('the release is published only with every server bundle on the draft as the bytes the manifest lists', () => {
   const carried = manifest();
   const records = serverBundleRecords(carried, '1.5.0');
-  assert.deepEqual(
-    records.map(({ name }) => name).sort(),
-    ['mixdog-server-darwin-arm64.tgz', 'mixdog-server-darwin-x64.tgz', 'mixdog-server-linux-arm64.tgz', 'mixdog-server-linux-x64.tgz']
-  );
+  assert.deepEqual(records.map(({ name }) => name).sort(), [
+    'mixdog-server-darwin-arm64.tgz',
+    'mixdog-server-darwin-x64.tgz',
+    'mixdog-server-linux-arm64.tgz',
+    'mixdog-server-linux-x64.tgz',
+  ]);
   const linux = records.find(({ name }) => name === 'mixdog-server-linux-x64.tgz');
   assert.deepEqual(linux, {
     name: 'mixdog-server-linux-x64.tgz',
@@ -141,7 +153,12 @@ export function execFile(command, args, callback) {
 const releaseAssets = new URL('./release-assets.mjs', import.meta.url);
 
 /** Runs `script` (release-assets.mjs) `args` against a fake GitHub holding `release` and `assets`; the outcome, the calls and the state. */
-function againstGithub(dir, { release, assets, env, uploads = false, breaksOff, renames }, args, script = fileURLToPath(releaseAssets)) {
+function againstGithub(
+  dir,
+  { release, assets, env, uploads = false, breaksOff, renames },
+  args,
+  script = fileURLToPath(releaseAssets)
+) {
   const fake = join(dir, 'fake-github.mjs');
   const hooks = join(dir, 'hooks.mjs');
   const register = join(dir, 'register.mjs');
@@ -155,7 +172,10 @@ function againstGithub(dir, { release, assets, env, uploads = false, breaksOff, 
       return next(specifier, context);
     }\n`
   );
-  writeFileSync(register, `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(hooks).href)});\n`);
+  writeFileSync(
+    register,
+    `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(hooks).href)});\n`
+  );
   writeFileSync(state, JSON.stringify({ repo: 'o/r', release, assets, uploads, breaksOff, renames, calls: [] }));
   const output = join(dir, 'output');
   writeFileSync(output, '');
@@ -166,7 +186,7 @@ function againstGithub(dir, { release, assets, env, uploads = false, breaksOff, 
   return { ...run, output: readFileSync(output, 'utf8'), ...JSON.parse(readFileSync(state, 'utf8')) };
 }
 
-test('a re-run after the release went public goes on where it holds exactly the run\'s assets, and changes nothing on it', (t) => {
+test("a re-run after the release went public goes on where it holds exactly the run's assets, and changes nothing on it", (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'release-assets-rerun-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const ref = 'a'.repeat(40);
@@ -177,14 +197,22 @@ test('a re-run after the release went public goes on where it holds exactly the 
     writeFileSync(join(dir, name), `bytes of ${name}`);
     return { name, size: Buffer.byteLength(`bytes of ${name}`), digest: `sha256:${hex(`bytes of ${name}`)}` };
   });
-  const feed = 'files:\n  - url: mixdog-desktop-linux-x86_64.AppImage\n  - url: mixdog-desktop-linux-amd64.deb\npath: mixdog-desktop-linux-x86_64.AppImage\n';
+  const feed =
+    'files:\n  - url: mixdog-desktop-linux-x86_64.AppImage\n  - url: mixdog-desktop-linux-amd64.deb\npath: mixdog-desktop-linux-x86_64.AppImage\n';
   const assets = [...records, ...bundles].map((record, id) => ({
     ...record,
     id,
     state: 'uploaded',
     ...(record.name.startsWith('latest-linux') ? { content: feed } : {}),
   }));
-  const release = { id: 42, tag_name: 'v1.5.0', target_commitish: ref, draft: false, prerelease: false, upload_url: 'https://uploads.github.com/repos/o/r/releases/42/assets{?name,label}' };
+  const release = {
+    id: 42,
+    tag_name: 'v1.5.0',
+    target_commitish: ref,
+    draft: false,
+    prerelease: false,
+    upload_url: 'https://uploads.github.com/repos/o/r/releases/42/assets{?name,label}',
+  };
   const env = {
     GH_TOKEN: 'token',
     GITHUB_REPOSITORY: 'o/r',
@@ -195,7 +223,14 @@ test('a re-run after the release went public goes on where it holds exactly the 
     SERVER_BUNDLES_MANIFEST: JSON.stringify(carried),
     WINDOWS_ASSETS: JSON.stringify(records),
     ...Object.fromEntries(
-      ['MAC_ARM64_ASSETS', 'MAC_X64_ASSETS', 'LINUX_ARM64_ASSETS', 'LINUX_X64_ASSETS', 'MERGED_FEED', 'NPM_RUNTIME_ASSETS'].map((key) => [key, '[]'])
+      [
+        'MAC_ARM64_ASSETS',
+        'MAC_X64_ASSETS',
+        'LINUX_ARM64_ASSETS',
+        'LINUX_X64_ASSETS',
+        'MERGED_FEED',
+        'NPM_RUNTIME_ASSETS',
+      ].map((key) => [key, '[]'])
     ),
   };
   const runtimes = local.filter((name) => name.startsWith('mixdog-runtime-'));
@@ -204,27 +239,56 @@ test('a re-run after the release went public goes on where it holds exactly the 
 
   const upload = againstGithub(dir, published, ['upload', ...runtimes.map((name) => join(dir, name))]);
   assert.equal(upload.status, 0, upload.stderr);
-  assert.deepEqual(JSON.parse(upload.output.replace(/^assets=/, '')), records.filter(({ name }) => runtimes.includes(name)));
+  assert.deepEqual(
+    JSON.parse(upload.output.replace(/^assets=/, '')),
+    records.filter(({ name }) => runtimes.includes(name))
+  );
   for (const command of [['verify-desktop'], ['publish-desktop', join(dir, 'notes.md')]]) {
     const run = againstGithub(dir, published, command);
     assert.equal(run.status, 0, run.stderr);
-    assert.ok(run.release.draft === false && run.calls.every((call) => call.startsWith('gh api ') && !call.includes('--method')), run.calls.join('\n'));
+    assert.ok(
+      run.release.draft === false &&
+        run.calls.every((call) => call.startsWith('gh api ') && !call.includes('--method')),
+      run.calls.join('\n')
+    );
   }
 
   // Bytes the run did not make are never put on it, nor accepted from it.
-  const rebuilt = { ...published, assets: assets.map((asset) => (asset.name === runtimes[0] ? { ...asset, digest: `sha256:${hex('rebuilt')}` } : asset)) };
+  const rebuilt = {
+    ...published,
+    assets: assets.map((asset) =>
+      asset.name === runtimes[0] ? { ...asset, digest: `sha256:${hex('rebuilt')}` } : asset
+    ),
+  };
   const refused = againstGithub(dir, rebuilt, ['upload', join(dir, runtimes[0])]);
   assert.notEqual(refused.status, 0);
-  assert.match(refused.stderr, new RegExp(`v1\\.5\\.0 is public without ${runtimes[0].replaceAll('.', '\\.')} as these bytes, and a public release is never changed`));
-  assert.ok(refused.calls.every((call) => !call.startsWith('curl')), 'nothing was uploaded');
+  assert.match(
+    refused.stderr,
+    new RegExp(
+      `v1\\.5\\.0 is public without ${runtimes[0].replaceAll('.', '\\.')} as these bytes, and a public release is never changed`
+    )
+  );
+  assert.ok(
+    refused.calls.every((call) => !call.startsWith('curl')),
+    'nothing was uploaded'
+  );
   assert.match(againstGithub(dir, rebuilt, ['verify-desktop']).stderr, /differs from the verified bytes/);
-  const extra = { ...published, assets: [...assets, { id: 99, name: 'stray.zip', state: 'uploaded', size: 1, digest: `sha256:${hex('stray')}` }] };
-  assert.match(againstGithub(dir, extra, ['publish-desktop', join(dir, 'notes.md')]).stderr, /must both cover the exact release asset set/);
+  const extra = {
+    ...published,
+    assets: [...assets, { id: 99, name: 'stray.zip', state: 'uploaded', size: 1, digest: `sha256:${hex('stray')}` }],
+  };
+  assert.match(
+    againstGithub(dir, extra, ['publish-desktop', join(dir, 'notes.md')]).stderr,
+    /must both cover the exact release asset set/
+  );
   const elsewhere = { ...published, release: { ...release, target_commitish: 'b'.repeat(40) } };
   assert.match(againstGithub(dir, elsewhere, ['verify-desktop']).stderr, /is not the expected release of v1\.5\.0/);
 
   // The first attempt publishes the draft.
-  const draft = againstGithub(dir, { ...published, release: { ...release, draft: true } }, ['publish-desktop', join(dir, 'notes.md')]);
+  const draft = againstGithub(dir, { ...published, release: { ...release, draft: true } }, [
+    'publish-desktop',
+    join(dir, 'notes.md'),
+  ]);
   assert.equal(draft.status, 0, draft.stderr);
   assert.equal(draft.release.draft, false);
   assert.ok(draft.calls.some((call) => call.includes('--method PATCH')));
@@ -239,7 +303,10 @@ test('a re-run after the release went public goes on where it holds exactly the 
   assert.notEqual(rehearsal.status, 0);
   assert.match(rehearsal.stderr, /rehearsal-7-v1\.5\.0 is not an app release tag/);
   assert.equal(rehearsal.release.draft, true);
-  assert.ok(rehearsal.calls.every((call) => !call.includes('--method')), rehearsal.calls.join('\n'));
+  assert.ok(
+    rehearsal.calls.every((call) => !call.includes('--method')),
+    rehearsal.calls.join('\n')
+  );
 });
 
 test('a runtime release (scripts/generate-runtime-manifest.mjs) is still published through publishDraft', (t) => {
@@ -270,7 +337,10 @@ test('a runtime release (scripts/generate-runtime-manifest.mjs) is still publish
   );
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.release.draft, false);
-  assert.ok(run.calls.some((call) => call.includes('--method PATCH') && call.includes('make_latest=false')), run.calls.join('\n'));
+  assert.ok(
+    run.calls.some((call) => call.includes('--method PATCH') && call.includes('make_latest=false')),
+    run.calls.join('\n')
+  );
 });
 
 test('a package whose smoke failed after its transfer leaves no asset name its rebuilt retry is refused by', (t) => {
@@ -290,7 +360,13 @@ test('a package whose smoke failed after its transfer leaves no asset name its r
     prerelease: false,
     upload_url: 'https://uploads.github.com/repos/o/r/releases/42/assets{?name,label}',
   };
-  const env = { GH_TOKEN: 'token', GITHUB_REPOSITORY: 'o/r', RELEASE_TAG: 'v1.5.0', RELEASE_REF: ref, RELEASE_ID: '42' };
+  const env = {
+    GH_TOKEN: 'token',
+    GITHUB_REPOSITORY: 'o/r',
+    RELEASE_TAG: 'v1.5.0',
+    RELEASE_REF: ref,
+    RELEASE_ID: '42',
+  };
   const own = (run) => run.assets.filter(({ name }) => names.includes(name)).map(({ name }) => name);
 
   // Attempt 1: the transfer completes, the smoke fails, so nothing is promoted.
@@ -319,8 +395,14 @@ test('a package whose smoke failed after its transfer leaves no asset name its r
 
   // A promotion never takes a name other bytes hold, nor promotes bytes other than the checked ones.
   sign(3);
-  assert.match(againstGithub(dir, { release, assets: promoted.assets, env }, ['promote', ...files]).stderr, /occupied before/);
-  assert.match(againstGithub(dir, { release, assets: second.assets, env }, ['promote', ...files]).stderr, /No staged upload/);
+  assert.match(
+    againstGithub(dir, { release, assets: promoted.assets, env }, ['promote', ...files]).stderr,
+    /occupied before/
+  );
+  assert.match(
+    againstGithub(dir, { release, assets: second.assets, env }, ['promote', ...files]).stderr,
+    /No staged upload/
+  );
 });
 
 // Job 161850715905: the .deb and the feed had arrived, the AppImage broke off after 150 s, and the retry stopped at all three.
@@ -344,7 +426,13 @@ test('an upload that broke off part-way is run again with rebuilt files, and wha
     prerelease: false,
     upload_url: 'https://uploads.github.com/repos/o/r/releases/42/assets{?name,label}',
   };
-  const env = { GH_TOKEN: 'token', GITHUB_REPOSITORY: 'o/r', RELEASE_TAG: 'v1.5.0', RELEASE_REF: ref, RELEASE_ID: '42' };
+  const env = {
+    GH_TOKEN: 'token',
+    GITHUB_REPOSITORY: 'o/r',
+    RELEASE_TAG: 'v1.5.0',
+    RELEASE_REF: ref,
+    RELEASE_ID: '42',
+  };
   const github = (assets, extra) => ({ release, assets, env, uploads: true, ...extra });
 
   build(1);
@@ -396,12 +484,22 @@ test('a set cut between its renames is replaced whole by a rebuilt retry, wherev
     prerelease: false,
     upload_url: 'https://uploads.github.com/repos/o/r/releases/42/assets{?name,label}',
   };
-  const env = { GH_TOKEN: 'token', GITHUB_REPOSITORY: 'o/r', RELEASE_TAG: 'v1.5.0', RELEASE_REF: ref, RELEASE_ID: '42' };
+  const env = {
+    GH_TOKEN: 'token',
+    GITHUB_REPOSITORY: 'o/r',
+    RELEASE_TAG: 'v1.5.0',
+    RELEASE_REF: ref,
+    RELEASE_ID: '42',
+  };
   const run = (command, assets, extra) =>
     againstGithub(dir, { release, assets, env, uploads: true, ...extra }, [command, ...files]);
 
   let assets = [];
-  for (const [attempt, renames] of [[1, 1], [2, 2], [3, 0]]) {
+  for (const [attempt, renames] of [
+    [1, 1],
+    [2, 2],
+    [3, 0],
+  ]) {
     build(attempt);
     const staged = run('stage', assets);
     assert.equal(staged.status, 0, staged.stderr);
@@ -418,7 +516,10 @@ test('a set cut between its renames is replaced whole by a rebuilt retry, wherev
   assert.deepEqual(isPublic.assets, staged.assets);
   const replaced = run('promote', staged.assets);
   assert.equal(replaced.status, 0, replaced.stderr);
-  assert.match(replaced.stdout, /left the draft's set unfinished: mixdog-desktop-win-x64\.exe \(uploaded, .* is replaced by/);
+  assert.match(
+    replaced.stdout,
+    /left the draft's set unfinished: mixdog-desktop-win-x64\.exe \(uploaded, .* is replaced by/
+  );
   verifyAssets(replaced.assets, records, names);
 
   const same = run('promote', run('stage', replaced.assets).assets);

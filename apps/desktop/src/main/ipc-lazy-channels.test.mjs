@@ -20,8 +20,15 @@ const listed = (...families) => families.flatMap((family) => LAZY_IPC_CHANNELS[f
 const anything = new Proxy({}, { get: () => async () => null });
 
 test('each lazily loaded family registers exactly the channels ipc.ts reserves for it, in order', () => {
-  assert.ok(Object.values(LAZY_IPC_CHANNELS).flat().every((channel) => Object.values(DESKTOP_IPC).includes(channel)));
-  assert.deepEqual(handled(registerFileDialogIpc, { window: {}, dialog: {}, nativeT: (key) => key }), listed('fileDialogs'));
+  assert.ok(
+    Object.values(LAZY_IPC_CHANNELS)
+      .flat()
+      .every((channel) => Object.values(DESKTOP_IPC).includes(channel))
+  );
+  assert.deepEqual(
+    handled(registerFileDialogIpc, { window: {}, dialog: {}, nativeT: (key) => key }),
+    listed('fileDialogs')
+  );
   assert.deepEqual(handled(registerProjectIpc, { host: {}, shell: {} }), listed('projects'));
   assert.deepEqual(handled(registerProjectFileIpc, { host: {}, shell: {} }), listed('projectFiles'));
   // A server window: the project-file family registers the server's own after its own.

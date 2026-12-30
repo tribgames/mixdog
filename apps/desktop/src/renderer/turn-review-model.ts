@@ -152,9 +152,7 @@ export function summarizeTurnReviewPatch(patch: string): TurnReviewSummary {
 }
 
 export type TurnReviewDiffSegment =
-  | string
-  | { patch: string; cwd?: string }
-  | { row: TurnReviewRowRef; summary: UiDiffSummary; cwd?: string };
+  string | { patch: string; cwd?: string } | { row: TurnReviewRowRef; summary: UiDiffSummary; cwd?: string };
 
 function analyzeSegment(segment: TurnReviewDiffSegment): AnalyzedFile[] {
   if (typeof segment !== 'string' && !('patch' in segment)) {

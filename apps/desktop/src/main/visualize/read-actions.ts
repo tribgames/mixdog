@@ -366,7 +366,9 @@ export function createReadActions(ctx: ReadContext) {
       const tab = ctx.tabs.findTab(request.sessionId, request.tab);
       if (tab.url) throw new Error(`tab ${tab.id} lives in the browser panel; capture it with the browser tool`);
       if (displaysMissingLive(tab)) throw new Error(`tab ${tab.id}'s file is missing`);
-      const output = request.output ? await resolveCaptureOutput(request.cwd, request.output, request.scratchDir) : null;
+      const output = request.output
+        ? await resolveCaptureOutput(request.cwd, request.output, request.scratchDir)
+        : null;
       // During an agent turn the tab is drawn off screen, never shown.
       const held = offscreen(ctx, request.sessionId, tab);
       let drawn = '';

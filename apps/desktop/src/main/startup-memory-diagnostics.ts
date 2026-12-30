@@ -1,7 +1,4 @@
-import {
-  failedStartupProcessMemorySample,
-  type StartupProcessMemorySample,
-} from './process-memory-diagnostics';
+import { failedStartupProcessMemorySample, type StartupProcessMemorySample } from './process-memory-diagnostics';
 
 export const STARTUP_PROCESS_MEMORY_EVENT = 'startup-process-memory';
 

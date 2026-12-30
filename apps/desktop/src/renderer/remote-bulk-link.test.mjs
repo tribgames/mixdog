@@ -128,5 +128,4 @@ for (const { mbps, rttMs } of LINKS) {
     assert.ok(ms <= bare * 1.1 + 5 * rttMs, `${Math.round(ms)} ms for ${Math.round(bare)} ms of bytes`);
     assert.ok(waits.approval <= 600 + rttMs, `an approval took ${Math.round(waits.approval)} ms`);
   });
-
 }

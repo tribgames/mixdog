@@ -165,7 +165,12 @@ test('routes ALL_TARGETS to clippy-driver on every target and LIB_TARGETS on lib
     // pkg-dep / pkg-macro (LIB_TARGETS): lib, proc-macro, build script -> clippy; --test and bin -> plain rustc
     ['dep lib', 'pkg-dep', ['--crate-name', 'pkg_dep', '--crate-type', 'lib', 'src/lib.rs'], 'clippy'],
     ['dep rlib=', 'pkg-dep', ['--crate-name=pkg_dep', '--crate-type=rlib', 'src/lib.rs'], 'clippy'],
-    ['macro proc-macro', 'pkg-macro', ['--crate-name', 'pkg_macro', '--crate-type', 'proc-macro', 'src/lib.rs'], 'clippy'],
+    [
+      'macro proc-macro',
+      'pkg-macro',
+      ['--crate-name', 'pkg_macro', '--crate-type', 'proc-macro', 'src/lib.rs'],
+      'clippy',
+    ],
     [
       'dep build script',
       'pkg-dep',
@@ -203,11 +208,12 @@ test('forwards stderr verbatim and records JSON and plain-text clippy warnings w
   rmSync(warnFile, { force: true });
 
   // Non-warning JSON (artifact + error + note) must not create the warnings file
-  const nonWarnStderr = [
-    '{"$message_type":"artifact","artifact":"target/lib.rmeta","emit":"metadata"}',
-    '{"$message_type":"diagnostic","message":"nested {\\"level\\":\\"warning\\"}","level":"note"}',
-    'note: some plain note',
-  ].join('\n') + '\n';
+  const nonWarnStderr =
+    [
+      '{"$message_type":"artifact","artifact":"target/lib.rmeta","emit":"metadata"}',
+      '{"$message_type":"diagnostic","message":"nested {\\"level\\":\\"warning\\"}","level":"note"}',
+      'note: some plain note',
+    ].join('\n') + '\n';
   const clean = runWrapper(
     [rustcStub, '--crate-name', 'pkg_dep', '--crate-type', 'lib', 'src/lib.rs'],
     baseEnv(warnFile, { CARGO_PKG_NAME: 'pkg-dep', STUB_STDERR: nonWarnStderr })

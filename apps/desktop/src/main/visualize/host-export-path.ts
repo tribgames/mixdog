@@ -16,11 +16,7 @@ import {
   stackedDocument,
   tiledDocument,
 } from './export-offscreen';
-import {
-  type PageThumbnailResult,
-  renderPageExportDetailed,
-  renderPageThumbnail,
-} from './export-render';
+import { type PageThumbnailResult, renderPageExportDetailed, renderPageThumbnail } from './export-render';
 import { CONTENT_WAIT_MS, PAGE_SETTLE_LIMIT_MS } from './page-content';
 import type { VisualizeServiceDeps } from './service';
 

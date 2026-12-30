@@ -14,11 +14,7 @@ import { timeFormatOptions } from './time-format-preference';
 /** The ONE trailing status of a row, strongest first: blocked on the user,
  *  failed, working, unread. Done-and-read shows nothing. */
 export type AgentChatIndicator =
-  | { kind: 'attention' }
-  | { kind: 'error' }
-  | { kind: 'running' }
-  | { kind: 'unread'; count: number }
-  | null;
+  { kind: 'attention' } | { kind: 'error' } | { kind: 'running' } | { kind: 'unread'; count: number } | null;
 
 const WORKING_STATES: ReadonlySet<DesktopAgentActivityState> = new Set(['running', 'queued', 'waiting']);
 

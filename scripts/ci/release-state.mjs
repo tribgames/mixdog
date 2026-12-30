@@ -81,7 +81,9 @@ export function rehearsalDrafts(releases, tag) {
   const found = releases.filter((release) => release.tag_name === tag);
   const published = found.filter((release) => !release.draft);
   if (published.length)
-    throw new Error(`release ${published.map(({ id }) => id).join(', ')} of ${tag} is public: a rehearsal publishes none`);
+    throw new Error(
+      `release ${published.map(({ id }) => id).join(', ')} of ${tag} is public: a rehearsal publishes none`
+    );
   return found.map(({ id }) => id);
 }
 
@@ -108,7 +110,8 @@ export function rehearsalLeftovers({ releases, refs, run, current }) {
   const drafts = [];
   for (const release of releases) {
     if (!leftBy(REHEARSAL_TAG_RUN.exec(release.tag_name ?? '')?.[1])) continue;
-    if (!release.draft) throw new Error(`release ${release.id} of ${release.tag_name} is public: a rehearsal publishes none`);
+    if (!release.draft)
+      throw new Error(`release ${release.id} of ${release.tag_name} is public: a rehearsal publishes none`);
     drafts.push(release.id);
   }
   return { drafts, refs: refs.map(({ ref }) => ref).filter((ref) => leftBy(CANDIDATE_REF_RUN.exec(ref)?.[1])) };
@@ -146,7 +149,12 @@ export function staleCandidateRefs({ refs, run, now, days = CANDIDATE_REF_DAYS }
 // The jobs that run this file check out scripts/ci alone, so release-guard.mjs isHttp404 is not at hand: an explicit 404 only.
 function readRun(repo, id) {
   try {
-    return JSON.parse(execFileSync('gh', ['api', `repos/${repo}/actions/runs/${id}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    return JSON.parse(
+      execFileSync('gh', ['api', `repos/${repo}/actions/runs/${id}`], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    );
   } catch (error) {
     if (/\bHTTP 404\b/.test(String(error.stderr ?? ''))) return null;
     throw error;
@@ -154,10 +162,12 @@ function readRun(repo, id) {
 }
 
 export function removeRehearsalDrafts(repo, tag) {
-  for (const id of rehearsalDrafts(listReleases(repo), tag)) gh(['api', '--method', 'DELETE', `repos/${repo}/releases/${id}`]);
+  for (const id of rehearsalDrafts(listReleases(repo), tag))
+    gh(['api', '--method', 'DELETE', `repos/${repo}/releases/${id}`]);
   // A draft makes no tag; one of this name is a breach of the rehearsal, reported and never deleted here.
   const refs = JSON.parse(gh(['api', `repos/${repo}/git/matching-refs/tags/${tag}`]));
-  if (refs.some(({ ref }) => ref === `refs/tags/${tag}`)) throw new Error(`the tag ${tag} exists, and a rehearsal makes no tag`);
+  if (refs.some(({ ref }) => ref === `refs/tags/${tag}`))
+    throw new Error(`the tag ${tag} exists, and a rehearsal makes no tag`);
   const leftovers = rehearsalLeftovers({
     releases: listReleases(repo),
     refs: JSON.parse(gh(['api', `repos/${repo}/git/matching-refs/mixdog-candidates/`])),
@@ -166,7 +176,9 @@ export function removeRehearsalDrafts(repo, tag) {
   });
   for (const id of leftovers.drafts) gh(['api', '--method', 'DELETE', `repos/${repo}/releases/${id}`]);
   for (const ref of leftovers.refs) gh(['api', '--method', 'DELETE', `repos/${repo}/git/${ref}`]);
-  console.log(`removed what earlier rehearsals left: ${leftovers.drafts.length} drafts, ${leftovers.refs.length} candidate refs`);
+  console.log(
+    `removed what earlier rehearsals left: ${leftovers.drafts.length} drafts, ${leftovers.refs.length} candidate refs`
+  );
 }
 
 export function removeStaleCandidateRefs(repo, now = Date.now()) {

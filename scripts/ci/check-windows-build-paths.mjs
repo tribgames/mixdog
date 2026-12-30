@@ -10,7 +10,9 @@ import { resolve, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export function normalizeWinPath(input) {
-  const slash = String(input ?? '').trim().replaceAll('/', '\\');
+  const slash = String(input ?? '')
+    .trim()
+    .replaceAll('/', '\\');
   const stripped = slash.replace(/\\+$/, '');
   return stripped.toLowerCase();
 }
@@ -69,7 +71,9 @@ export function evaluatePaths({ logPath, entries, read = (p) => readFileSync(p, 
   if (!logPath) {
     return {
       ok: false,
-      warnings: ['No Defender exclusion log to read: set MIXDOG_BUILD_ROOT or MIXDOG_DEFENDER_LOG, or pass --log <path>'],
+      warnings: [
+        'No Defender exclusion log to read: set MIXDOG_BUILD_ROOT or MIXDOG_DEFENDER_LOG, or pass --log <path>',
+      ],
     };
   }
   if (!exists(logPath)) {
@@ -86,7 +90,9 @@ export function evaluatePaths({ logPath, entries, read = (p) => readFileSync(p, 
   } catch (err) {
     return {
       ok: false,
-      warnings: [`Could not read Defender exclusion log at ${logPath}: ${err instanceof Error ? err.message : String(err)}`],
+      warnings: [
+        `Could not read Defender exclusion log at ${logPath}: ${err instanceof Error ? err.message : String(err)}`,
+      ],
     };
   }
   const parsed = parseExclusionLog(text);

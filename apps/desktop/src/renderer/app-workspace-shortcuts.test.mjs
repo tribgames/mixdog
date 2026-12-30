@@ -13,9 +13,7 @@ installTestDom(null, {
   expose: ['navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement'],
 });
 
-const { useWorkspaceShortcuts } = await import(
-  './app-workspace-shortcuts.ts'
-);
+const { useWorkspaceShortcuts } = await import('./app-workspace-shortcuts.ts');
 const { setSessionTabMode } = await import('./session-tab-mode.ts');
 
 function Harness({ actions }) {

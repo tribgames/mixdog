@@ -20,11 +20,7 @@ export const LAZY_IPC_CHANNELS = {
     DESKTOP_IPC.openExternal,
     DESKTOP_IPC.openLocalFileLink,
   ],
-  projectFiles: [
-    DESKTOP_IPC.localPageUrl,
-    DESKTOP_IPC.previewProjectFile,
-    DESKTOP_IPC.previewDocumentFile,
-  ],
+  projectFiles: [DESKTOP_IPC.localPageUrl, DESKTOP_IPC.previewProjectFile, DESKTOP_IPC.previewDocumentFile],
   /** A server window's own, registered by the project-file family after the four above. */
   serverFiles: [
     DESKTOP_IPC.serverUploadBegin,

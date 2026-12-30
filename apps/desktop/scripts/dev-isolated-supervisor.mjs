@@ -5,7 +5,19 @@
 // loopback phone relay in-process, and tears down the whole unit automatically on idle timeout,
 // TTL expiry, owner-process exit, session scratch-dir removal, app exit, or /stop request.
 import { spawn } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, watch, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  watch,
+  writeFileSync,
+} from 'node:fs';
 import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import { registerHooks } from 'node:module';
@@ -181,12 +193,7 @@ export function rewriteCdpJsonBody(raw, targetPort, listenPort) {
 
 /** Proxies HTTP + WebSocket CDP traffic from public `listenPort` to Electron's `targetPort`,
  *  rewriting `webSocketDebuggerUrl` and `devtoolsFrontendUrl` on `/json*` responses and reporting active/idle transitions. */
-function startCdpProxy({
-  listenPort,
-  targetPort,
-  onActivityStart = () => {},
-  onActivityEnd = () => {},
-}) {
+function startCdpProxy({ listenPort, targetPort, onActivityStart = () => {}, onActivityEnd = () => {} }) {
   const activeSockets = new Set();
   let activeRequests = 0;
 
@@ -381,9 +388,7 @@ async function main() {
 
   // The phone browser is not use by itself: a probe that drives it is attached to the app's CDP port meanwhile.
   const isBusy = () =>
-    (cdpProxy?.activeClientCount() ?? 0) > 0 ||
-    (cdpProxy?.activeRequestCount() ?? 0) > 0 ||
-    activeRelaySockets > 0;
+    (cdpProxy?.activeClientCount() ?? 0) > 0 || (cdpProxy?.activeRequestCount() ?? 0) > 0 || activeRelaySockets > 0;
 
   const statusPayload = () => ({
     ok: true,
@@ -474,9 +479,7 @@ async function main() {
 
   let persistChain = Promise.resolve();
   function persistLastUsed(iso) {
-    persistChain = persistChain
-      .then(() => updateLeaseLastUsed(root, name, startedAt, iso))
-      .catch(() => {});
+    persistChain = persistChain.then(() => updateLeaseLastUsed(root, name, startedAt, iso)).catch(() => {});
     return persistChain;
   }
 
@@ -533,18 +536,16 @@ async function main() {
       // (Electron, Vite/esbuild, mixdogd, ext-worker, postgres, capture browsers).
       job.terminate();
       await persistChain;
-      const result = await cleanupStoppedInstance(
-        root,
-        name,
-        { devProfileDir, killed: job.pids(), reason }
-      ).catch((error) => ({
-        name,
-        killed: job.pids(),
-        remaining: [],
-        removed: false,
-        carried: [],
-        error: error.message,
-      }));
+      const result = await cleanupStoppedInstance(root, name, { devProfileDir, killed: job.pids(), reason }).catch(
+        (error) => ({
+          name,
+          killed: job.pids(),
+          remaining: [],
+          removed: false,
+          carried: [],
+          error: error.message,
+        })
+      );
       if (exitAfter) {
         if (controlServer) {
           controlServer.closeAllConnections?.();
@@ -659,7 +660,10 @@ async function main() {
     } else {
       const desktop = createHiddenDesktop(`mixdog-${basename(instanceDir)}`);
       desktop.cancelDialogs((title) =>
-        appendFileSync(logPath, `[hidden run] The system dialog "${title}" was cancelled (start with --show to answer it)\n`)
+        appendFileSync(
+          logPath,
+          `[hidden run] The system dialog "${title}" was cancelled (start with --show to answer it)\n`
+        )
       );
       appChild = desktop.spawn(program, args, {
         cwd: desktopDir,

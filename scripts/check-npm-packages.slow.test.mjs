@@ -48,12 +48,19 @@ function builtPrograms() {
 async function release(dir, programs, { keys = KEYS, version = VERSION, extra = [] } = {}) {
   const assets = join(dir, 'assets');
   const archives = [];
-  for (const key of keys) archives.push(await writeRuntimeArchive({ key, from: [programs(key.split('-')[0])], out: assets }));
+  for (const key of keys)
+    archives.push(await writeRuntimeArchive({ key, from: [programs(key.split('-')[0])], out: assets }));
   const manifest = runtimeManifest({ archives, version, buildId: 'build-1', repository: 'o/r', tag: `v${version}` });
   const main = writePackage(join(dir, 'main'), { version, manifest });
   writeFileSync(
     join(main, 'package.json'),
-    JSON.stringify({ name: 'mixdog', version, type: 'module', bin: { mixdog: 'bin/mixdog.mjs', 'mixdog-runtime': 'bin/mixdog-runtime.mjs' }, files: ['bin/', 'src/'] })
+    JSON.stringify({
+      name: 'mixdog',
+      version,
+      type: 'module',
+      bin: { mixdog: 'bin/mixdog.mjs', 'mixdog-runtime': 'bin/mixdog-runtime.mjs' },
+      files: ['bin/', 'src/'],
+    })
   );
   for (const [path, text] of extra) writeFileSync(join(main, path), text);
   const out = join(dir, 'tarballs');
@@ -78,9 +85,25 @@ test('the packed package of a release and its archives are accepted, and npm pac
   const dir = mkdtempSync(join(tmpdir(), 'mixdog-npm-check-test-'));
   try {
     const { out, assets } = await release(dir, fakePrograms(dir));
-    assert.deepEqual(await checkPackages({ dir: out, runtime: assets, platforms: KEYS, version: VERSION, buildId: 'build-1', repository: 'o/r', tag: `v${VERSION}` }), []);
+    assert.deepEqual(
+      await checkPackages({
+        dir: out,
+        runtime: assets,
+        platforms: KEYS,
+        version: VERSION,
+        buildId: 'build-1',
+        repository: 'o/r',
+        tag: `v${VERSION}`,
+      }),
+      []
+    );
     const files = readTarball(join(out, `mixdog-${VERSION}.tgz`)).map((entry) => entry.path);
-    for (const path of ['package/bin/runtime-manifest.json', 'package/src/cli.mjs', 'package/bin/mixdog-runtime.mjs', 'package/bin/download.mjs'])
+    for (const path of [
+      'package/bin/runtime-manifest.json',
+      'package/src/cli.mjs',
+      'package/bin/mixdog-runtime.mjs',
+      'package/bin/download.mjs',
+    ])
       assert.ok(files.includes(path), path);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -94,20 +117,26 @@ test('a package that carries a program, of another version, or beside archives t
     writeFileSync(join(assets, 'mixdog-runtime-win32-x64.tar.gz'), 'not the archive');
     const problems = (await checkPackages({ dir: out, runtime: assets, platforms: KEYS, version: VERSION })).join('\n');
     assert.match(problems, /carries a native program: package\/bin\/mixdogd/);
-    assert.match(problems, /win32-x64: .*mixdog-runtime-win32-x64\.tar\.gz is \d+ bytes, not the \d+ bytes of mixdog-runtime-win32-x64\.tar\.gz of mixdog 9\.8\.7/);
+    assert.match(
+      problems,
+      /win32-x64: .*mixdog-runtime-win32-x64\.tar\.gz is \d+ bytes, not the \d+ bytes of mixdog-runtime-win32-x64\.tar\.gz of mixdog 9\.8\.7/
+    );
     const other = (await checkPackages({ dir: out, runtime: assets, platforms: KEYS, version: '9.8.8' })).join('\n');
     assert.match(other, /the package is version 9\.8\.7, the release is 9\.8\.8/);
     assert.match(other, /linux-x64: the version "9\.8\.7" is not the package's 9\.8\.8/);
     // The folder of the package holds it alone.
     copyFileSync(join(out, `mixdog-${VERSION}.tgz`), join(out, 'mixdog-linux-x64-9.8.7.tgz'));
-    await assert.rejects(checkPackages({ dir: out, runtime: assets, platforms: KEYS, version: VERSION }), /not the one tarball of the package/);
+    await assert.rejects(
+      checkPackages({ dir: out, runtime: assets, platforms: KEYS, version: VERSION }),
+      /not the one tarball of the package/
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 const programs = builtPrograms();
-test('the launcher of the packed package starts every program of this machine\'s archive, imported with its own command', {
+test("the launcher of the packed package starts every program of this machine's archive, imported with its own command", {
   skip: programs
     ? false
     : 'no built mixdog, mixdogd and mixdog-askpass (set MIXDOG_TEST_NATIVE_DIR to a folder holding them)',

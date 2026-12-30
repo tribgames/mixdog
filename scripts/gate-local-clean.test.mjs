@@ -181,7 +181,11 @@ test('a failed run of a commit withdraws its earlier pass, so the next run does 
   assert.deepEqual(gateRuns, [0, 1, 1]);
 
   // A run that ends before the gate (npm ci fails and throws, or a step throws) withdraws the pass as well.
-  const failingInstall = async (installDir) => ({ dir: installDir, code: installDir === '.' ? 1 : 0, output: 'npm ERR!' });
+  const failingInstall = async (installDir) => ({
+    dir: installDir,
+    code: installDir === '.' ? 1 : 0,
+    output: 'npm ERR!',
+  });
   const throwingGate = async () => {
     throw new Error('gate crashed');
   };
@@ -360,12 +364,15 @@ test('pruneStaleGateWorktrees removes only a clean, unlocked worktree an ended g
     result.failed.map((entry) => entry.path),
     [refused]
   );
-  assert.deepEqual(result.kept.map((entry) => [entry.path, entry.reason]).sort(), [
-    [changed, 'it has changes'],
-    [live, `its gate run (pid ${livePid}) is still running`],
-    [locked, 'it is locked'],
-    [unmarked, 'no record that a gate run made it'],
-  ].sort());
+  assert.deepEqual(
+    result.kept.map((entry) => [entry.path, entry.reason]).sort(),
+    [
+      [changed, 'it has changes'],
+      [live, `its gate run (pid ${livePid}) is still running`],
+      [locked, 'it is locked'],
+      [unmarked, 'no record that a gate run made it'],
+    ].sort()
+  );
   assert.ok(
     removeCalls.every((args) => !args.includes('--force')),
     'git is never told to remove what it would refuse'

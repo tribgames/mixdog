@@ -79,8 +79,7 @@ export const separateBrowserHost = (
   part: SeparatePart,
   shows: () => SeparatePart = () => part,
   over?: ConversationsOver
-): BrowserIpcHost =>
-  isBrowserViewPart(part) ? browserPartHost(host, () => shows() as BrowserViewPart, over) : host;
+): BrowserIpcHost => (isBrowserViewPart(part) ? browserPartHost(host, () => shows() as BrowserViewPart, over) : host);
 
 interface PartView<W> {
   viewer: string;
@@ -101,7 +100,13 @@ interface PartView<W> {
 export interface BrowserPartViewsHost<W> {
   sessions: Pick<
     BrowserSessionRegistry,
-    'sessionIdForGuest' | 'sessionIds' | 'currentGuest' | 'selectGuest' | 'visibleGuests' | 'backgroundPages' | 'agentPage'
+    | 'sessionIdForGuest'
+    | 'sessionIds'
+    | 'currentGuest'
+    | 'selectGuest'
+    | 'visibleGuests'
+    | 'backgroundPages'
+    | 'agentPage'
   >;
   pageId(guest: WebContents): string;
   mainWindow: W;
@@ -140,7 +145,16 @@ export function createBrowserPartViews<W>(host: BrowserPartViewsHost<W>) {
       const viewer = browserPartViewer({ kind: 'conversation', sessionId });
       const { window } = above;
       const root = above.host ?? above;
-      views.set(viewer, { viewer, sessionId, window, home: true, tabs: null, named: new Set(), waiting: null, host: root });
+      views.set(viewer, {
+        viewer,
+        sessionId,
+        window,
+        home: true,
+        tabs: null,
+        named: new Set(),
+        waiting: null,
+        host: root,
+      });
       const selected = sessions.currentGuest(sessionId);
       if (selected) lasts.set(viewer, selected);
       announceOf(viewer, sessionId);

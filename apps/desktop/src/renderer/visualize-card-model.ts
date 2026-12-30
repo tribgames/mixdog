@@ -425,17 +425,7 @@ export function visualizeCardHeldPicture(tab: VisualizeTabView | null, version: 
 }
 
 export type VisualizeCardKind =
-  | 'html'
-  | 'image'
-  | 'markdown'
-  | 'mermaid'
-  | 'svg'
-  | 'chart'
-  | 'pdf'
-  | 'document'
-  | 'audio'
-  | 'video'
-  | 'split';
+  'html' | 'image' | 'markdown' | 'mermaid' | 'svg' | 'chart' | 'pdf' | 'document' | 'audio' | 'video' | 'split';
 
 const FILE_KINDS: Array<[RegExp, VisualizeCardKind]> = [
   [/\.html?$/i, 'html'],
@@ -647,7 +637,8 @@ export function visualizeCardOwnVersion(
     return live || (readRecent(cardVersions, versionKey) ?? call.version ?? 0);
   }
   return (
-    versionProducedAt(tab?.versions, call.at) || (readRecent(cardVersions, `${sessionId}\0${call.id}`) ?? call.version ?? 0)
+    versionProducedAt(tab?.versions, call.at) ||
+    (readRecent(cardVersions, `${sessionId}\0${call.id}`) ?? call.version ?? 0)
   );
 }
 // Tab titles as the agent gave them at open ("v1" → "요금제 배치 시안"), per

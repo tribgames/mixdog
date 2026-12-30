@@ -38,7 +38,9 @@ export const stagedManifest = (staged) => runtimeManifestOf(readTarball(findTarb
  */
 export async function uploadRuntime({ manifest, runtimeDir, repository, tag, upload }) {
   if (manifest.repository !== repository || manifest.tag !== tag)
-    throw new Error(`the package points at ${manifest.repository} ${manifest.tag}, not at this release, ${repository} ${tag}`);
+    throw new Error(
+      `the package points at ${manifest.repository} ${manifest.tag}, not at this release, ${repository} ${tag}`
+    );
   const entries = Object.values(manifest.targets);
   const records = await upload(entries.map((entry) => join(runtimeDir, entry.asset)));
   for (const entry of entries) {
@@ -53,7 +55,14 @@ export async function uploadRuntime({ manifest, runtimeDir, repository, tag, upl
  * Downloads every archive of `manifest` from its public URL (`urlOf`) and requires its bytes and layout. Publication reaches
  * the download hosts a little after the release turns public, so a failed attempt is tried again after 5, 10, 20 and 40 s.
  */
-export async function verifyPublic({ manifest, fetchArchive = download, urlOf = assetUrl, env = {}, sleep = defaultSleep, delays = [5000, 10000, 20000, 40000] }) {
+export async function verifyPublic({
+  manifest,
+  fetchArchive = download,
+  urlOf = assetUrl,
+  env = {},
+  sleep = defaultSleep,
+  delays = [5000, 10000, 20000, 40000],
+}) {
   const scratch = mkdtempSync(join(tmpdir(), 'mixdog-runtime-public-'));
   try {
     await Promise.all(
@@ -62,12 +71,19 @@ export async function verifyPublic({ manifest, fetchArchive = download, urlOf = 
           const file = join(scratch, `${key}-${attempt}`);
           const folder = join(scratch, `${key}-${attempt}.d`);
           try {
-            await fetchArchive({ url: urlOf(manifest, entry), file, length: entry.length, env, userAgent: 'mixdog-release-check' });
+            await fetchArchive({
+              url: urlOf(manifest, entry),
+              file,
+              length: entry.length,
+              env,
+              userAgent: 'mixdog-release-check',
+            });
             await verifyArchive(file, entry);
             await extractArchive(file, folder, entry.files, platformOf(key).platform);
             return;
           } catch (error) {
-            if (attempt >= delays.length) throw new Error(`${entry.asset} is not publicly downloadable as the package names it: ${error.message}`);
+            if (attempt >= delays.length)
+              throw new Error(`${entry.asset} is not publicly downloadable as the package names it: ${error.message}`);
             await sleep(delays[attempt]);
           } finally {
             rmSync(file, { force: true });
@@ -146,7 +162,9 @@ function publishNpmPackage(pkg, dryRun) {
       { stdio: 'inherit' }
     );
     child.on('error', reject);
-    child.on('close', (code) => (code === 0 ? resolvePublish() : reject(new Error(`npm publish ${pkg.name} exited ${code}`))));
+    child.on('close', (code) =>
+      code === 0 ? resolvePublish() : reject(new Error(`npm publish ${pkg.name} exited ${code}`))
+    );
   });
 }
 
@@ -163,7 +181,8 @@ async function publish(staged, version, dryRun) {
 }
 
 function requireVersion(version) {
-  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version ?? '')) throw new Error('Expected the release version');
+  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version ?? ''))
+    throw new Error('Expected the release version');
 }
 
 /**
@@ -186,7 +205,8 @@ export async function untilPublished(check, sleep = defaultSleep) {
 /** `confirm`: the registry serves mixdog@`version` with `integrity`, the published tarball's (see `untilPublished`). */
 export async function confirmPublished(version, integrity, check = alreadyPublished, sleep = defaultSleep) {
   requireVersion(version);
-  if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(integrity ?? '')) throw new Error("Expected the published tarball's sha512 integrity");
+  if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(integrity ?? ''))
+    throw new Error("Expected the published tarball's sha512 integrity");
   await untilPublished(() => check({ name: 'mixdog', version, integrity }), sleep);
 }
 

@@ -12,8 +12,7 @@ const renderer = new URL('../src/renderer/', import.meta.url);
 const TOUCH = ':where(html[data-mixdog-touch], html[data-mixdog-touch] *)';
 const run = (css) => postcss([cssTouchHover()]).process(css, { from: undefined });
 /** The transform's output with TOUCH written `T`, on one line. */
-const short = (css) =>
-  run(css).css.replaceAll(TOUCH, 'T').replace(/\s+/g, ' ').replaceAll('}@', '} @').trim();
+const short = (css) => run(css).css.replaceAll(TOUCH, 'T').replace(/\s+/g, ' ').replaceAll('}@', '} @').trim();
 
 const HOVERS = [
   ['.a:hover > .b', '.a:hover:not(T) > .b'],
@@ -72,7 +71,10 @@ test('in a rule that only paints, :hover is also what a finger presses, with the
     'border: 1px solid red',
   ])
     assert.ok(!paints(declarations), declarations);
-  assert.ok(!short('@media (hover: hover) { .a:hover { color: red } }').includes(':active'), 'nor in a block for a mouse');
+  assert.ok(
+    !short('@media (hover: hover) { .a:hover { color: red } }').includes(':active'),
+    'nor in a block for a mouse'
+  );
 });
 
 test('nested rules, keyframes, @supports, @layer and comments stay as they are', () => {
@@ -86,10 +88,15 @@ test('nested rules, keyframes, @supports, @layer and comments stay as they are',
 
 test('what (hover: hover) holds is for no finger', () => {
   assert.equal(
-    short('@media (hover: hover) and (min-width: 9px) { .a, .b::before { x: y } @supports (a: b) { .c > .d { x: y } } }'),
+    short(
+      '@media (hover: hover) and (min-width: 9px) { .a, .b::before { x: y } @supports (a: b) { .c > .d { x: y } } }'
+    ),
     '@media (hover: hover) and (min-width: 9px) { .a:not(T), .b:not(T)::before { x: y } @supports (a: b) { .c > .d:not(T) { x: y } } }'
   );
-  assert.equal(short('@media (hover: hover) { .a:hover { x: y } }'), '@media (hover: hover) { .a:hover:not(T) { x: y } }');
+  assert.equal(
+    short('@media (hover: hover) { .a:hover { x: y } }'),
+    '@media (hover: hover) { .a:hover:not(T) { x: y } }'
+  );
   assert.equal(
     short('@media (hover: hover), print { .a { x: y } }'),
     '@media (hover: hover), print { .a:not(T) { x: y } } @media print { .aT { x: y } }',
@@ -142,7 +149,8 @@ test('every stylesheet of the app takes it once, stays valid CSS and guards its 
   for (const name of readdirSync(renderer, { recursive: true }).filter((file) => file.endsWith('.css'))) {
     const css = readFileSync(new URL(name.replaceAll('\\', '/'), renderer), 'utf8');
     postcss.parse(css).walkDecls(({ prop, value }) => {
-      for (const [, used] of value.matchAll(/var\((--[\w-]+)/g)) uses.set(used, (uses.get(used) ?? new Set()).add(prop));
+      for (const [, used] of value.matchAll(/var\((--[\w-]+)/g))
+        uses.set(used, (uses.get(used) ?? new Set()).add(prop));
     });
     if (!css.includes('hover')) continue;
     const once = postcss(plugins).process(css, { from: name }).css;

@@ -81,8 +81,9 @@ export function boundedConsoleCall(
   redact: (text: string) => string
 ): Record<string, unknown> {
   const args = Array.isArray(params.args) ? (params.args as BrowserConsoleArgument[]) : [];
-  const frame = (params.stackTrace as { callFrames?: Array<{ url?: string; lineNumber?: number }> } | undefined)
-    ?.callFrames?.find((candidate) => candidate.url);
+  const frame = (
+    params.stackTrace as { callFrames?: Array<{ url?: string; lineNumber?: number }> } | undefined
+  )?.callFrames?.find((candidate) => candidate.url);
   return {
     type: params.type,
     args: [{ type: 'string', value: maskedConsoleText(args, redact) }],

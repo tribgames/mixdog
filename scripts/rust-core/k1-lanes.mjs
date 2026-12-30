@@ -71,13 +71,7 @@ export const LANES = {
     replaces:
       'scripts/compact-smoke.mjs (a fresh session compacts, the marker rows are written, pressure and images are handled)',
     pkg: 'mixdog-agent',
-    filters: [
-      'compact_fresh',
-      'compact_session',
-      'compact_marker',
-      'compact_pressure',
-      'compact_image',
-    ],
+    filters: ['compact_fresh', 'compact_session', 'compact_marker', 'compact_pressure', 'compact_image'],
     unproven:
       'the handoff and summary wording byte for byte: the tests that compared it with the Node recording are retired, and no selected test asserts the wording',
   },
@@ -108,7 +102,11 @@ const DEADLINE_MS = 3_600_000;
 // The test children skip the user-data backup guard, as Node's own tests do: without it every config open and write in
 // a test makes two backup snapshots (one test: 35.3 s without, 4.6 s with). The one test that asserts on the guard's
 // jobs pins its own environment (mixdog-core-config tests/config_lanes.rs).
-const CHILD_ENV = { ...process.env, MIXDOG_SKIP_USER_DATA_BACKUP: '1', __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: '1' };
+const CHILD_ENV = {
+  ...process.env,
+  MIXDOG_SKIP_USER_DATA_BACKUP: '1',
+  __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: '1',
+};
 
 /** One cargo command of a lane, to its exit, under the deadline; `label` names the lane and the step in a failure. */
 export function runChild(

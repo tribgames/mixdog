@@ -139,8 +139,7 @@ const SINGLE: Readonly<Record<string, Single>> = {
   listAgentMemory: ([agentId]) => one('agent/memory/list', { agentId }),
   deleteAgentMemory: ([agentId, entry]) =>
     one('agent/memory/delete', { agentId, entryId: entry.id, indexRevision: entry.indexRevision }),
-  inheritSession: ([threadId, route, options]) =>
-    one('thread/fork', given({ threadId, route, ...options }), 'reply'),
+  inheritSession: ([threadId, route, options]) => one('thread/fork', given({ threadId, route, ...options }), 'reply'),
   // A room log runs no turn: a message into it is the room's (`session-host.ts:1089-1091` → `agentRooms.send`), `room/send`
   // with the same input, whose reply is `true`.
   submitToSession: ([threadId, prompt, options]) =>

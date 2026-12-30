@@ -3,7 +3,14 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { noteOfficeWrite } from '../core/office-write-ledger.mjs';
 import { presetLabels } from '../shared/labels.mjs';
-import { OFFICE_RELATIONSHIP_BASE, XML_HEADER, tagPattern, xmlAttribute, xmlDecode, xmlEncode } from './portable-xml.mjs';
+import {
+  OFFICE_RELATIONSHIP_BASE,
+  XML_HEADER,
+  tagPattern,
+  xmlAttribute,
+  xmlDecode,
+  xmlEncode,
+} from './portable-xml.mjs';
 
 // The first eight bytes of every legacy Office (OLE compound) file.
 const OLE_COMPOUND_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);

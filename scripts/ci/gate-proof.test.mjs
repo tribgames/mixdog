@@ -16,7 +16,9 @@ const lock = (version, left = '1.0.0') =>
     packages: { '': { name: 'mixdog', version }, 'node_modules/left': { version: left } },
   });
 const lockEntry = (name, version, source) =>
-  ['[[package]]', `name = "${name}"`, `version = "${version}"`, ...(source ? [`source = "${source}"`] : []), ''].join('\n');
+  ['[[package]]', `name = "${name}"`, `version = "${version}"`, ...(source ? [`source = "${source}"`] : []), ''].join(
+    '\n'
+  );
 const coreLock = ({ app = '1.5.2', graph = '0.1.37', library = '0.0.0', serde = '1.0.0' } = {}) =>
   [
     lockEntry('mixdog-cli', app),
@@ -25,7 +27,8 @@ const coreLock = ({ app = '1.5.2', graph = '0.1.37', library = '0.0.0', serde = 
     lockEntry('mixdog-graph', graph),
     lockEntry('serde', serde, 'registry+https://github.com/rust-lang/crates.io-index'),
   ].join('\n');
-const changelog = (heading = '') => `# Changelog\n\n## Unreleased\n\n${heading}- Fixed a thing.\n\n## v1.5.2 - 2026-11-30\n\n- Old.\n`;
+const changelog = (heading = '') =>
+  `# Changelog\n\n## Unreleased\n\n${heading}- Fixed a thing.\n\n## v1.5.2 - 2026-11-30\n\n- Old.\n`;
 const BASE = {
   'package.json': pkg('1.5.2'),
   'package-lock.json': lock('1.5.2'),
@@ -33,7 +36,8 @@ const BASE = {
   'apps/desktop/package-lock.json': lock('1.5.2'),
   'apps/relay/package.json': pkg('1.5.2'),
   'apps/relay/package-lock.json': lock('1.5.2'),
-  'native/core/Cargo.toml': '[workspace]\nmembers = ["crates/*"]\n\n[workspace.package]\nversion = "1.5.2" # == root package.json version\nedition = "2021"\n',
+  'native/core/Cargo.toml':
+    '[workspace]\nmembers = ["crates/*"]\n\n[workspace.package]\nversion = "1.5.2" # == root package.json version\nedition = "2021"\n',
   'native/core/Cargo.lock': coreLock(),
   'native/mixdog-spawn/Cargo.lock': lockEntry('mixdog-core', '0.0.0'),
   'native/mixdog-graph/Cargo.toml': '[package]\nname = "mixdog-graph"\nversion = "0.1.37"\n',
@@ -58,7 +62,10 @@ const APP_STAMP = {
 // What deploy.yml native-commit commits for graph 0.1.38.
 const GRAPH_STAMP = {
   'native/mixdog-graph/Cargo.toml': BASE['native/mixdog-graph/Cargo.toml'].replace('0.1.37', '0.1.38'),
-  'native/core/crates/mixdog-graph/Cargo.toml': BASE['native/core/crates/mixdog-graph/Cargo.toml'].replace('0.1.37', '0.1.38'),
+  'native/core/crates/mixdog-graph/Cargo.toml': BASE['native/core/crates/mixdog-graph/Cargo.toml'].replace(
+    '0.1.37',
+    '0.1.38'
+  ),
   'native/mixdog-graph/Cargo.lock': lockEntry('mixdog-graph', '0.1.38'),
 };
 
@@ -68,7 +75,8 @@ function diffOf(path, before, after) {
   const b = after.split('\n');
   const lcs = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
   for (let i = a.length - 1; i >= 0; i--)
-    for (let j = b.length - 1; j >= 0; j--) lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+    for (let j = b.length - 1; j >= 0; j--)
+      lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
   const lines = [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`];
   let i = 0;
   let j = 0;
@@ -106,20 +114,38 @@ function judge(changes, { date = '2026-12-02', extraPatch = '', base = BASE, ...
 
 test('the writers deploy.yml runs make a stamp the proof accepts', () => {
   assert.deepEqual(judge(APP_STAMP), []);
-  assert.deepEqual(judge({ ...GRAPH_STAMP, ...APP_STAMP, 'native/core/Cargo.lock': coreLock({ app: '1.5.3', graph: '0.1.38' }) }), []);
+  assert.deepEqual(
+    judge({ ...GRAPH_STAMP, ...APP_STAMP, 'native/core/Cargo.lock': coreLock({ app: '1.5.3', graph: '0.1.38' }) }),
+    []
+  );
   assert.deepEqual(judge({}), [], 'a release commit that is its base');
 });
 
 test('a version-shaped line outside the entries the writers stamp is not a stamp', () => {
   // a dependency's version in a package lock
-  assert.match(judge({ ...APP_STAMP, 'package-lock.json': lock('1.5.3', '1.0.1') }).join('\n'), /package-lock\.json is not the base's copy/);
+  assert.match(
+    judge({ ...APP_STAMP, 'package-lock.json': lock('1.5.3', '1.0.1') }).join('\n'),
+    /package-lock\.json is not the base's copy/
+  );
   // a registry crate, and a library crate the writers leave at 0.0.0, in the core's lock
-  assert.match(judge({ ...APP_STAMP, 'native/core/Cargo.lock': coreLock({ app: '1.5.3', serde: '1.0.1' }) }).join('\n'), /Cargo\.lock is not/);
-  assert.match(judge({ ...APP_STAMP, 'native/core/Cargo.lock': coreLock({ app: '1.5.3', library: '1.5.3' }) }).join('\n'), /Cargo\.lock is not/);
+  assert.match(
+    judge({ ...APP_STAMP, 'native/core/Cargo.lock': coreLock({ app: '1.5.3', serde: '1.0.1' }) }).join('\n'),
+    /Cargo\.lock is not/
+  );
+  assert.match(
+    judge({ ...APP_STAMP, 'native/core/Cargo.lock': coreLock({ app: '1.5.3', library: '1.5.3' }) }).join('\n'),
+    /Cargo\.lock is not/
+  );
   // a lock no writer touches
-  assert.match(judge({ ...APP_STAMP, 'native/mixdog-spawn/Cargo.lock': lockEntry('mixdog-core', '0.0.1') }).join('\n'), /not a file the deploy stamps/);
+  assert.match(
+    judge({ ...APP_STAMP, 'native/mixdog-spawn/Cargo.lock': lockEntry('mixdog-core', '0.0.1') }).join('\n'),
+    /not a file the deploy stamps/
+  );
   // a package stamped with another version than the release's
-  assert.match(judge({ ...APP_STAMP, 'apps/desktop/package.json': pkg('1.5.4') }).join('\n'), /apps\/desktop\/package\.json is not/);
+  assert.match(
+    judge({ ...APP_STAMP, 'apps/desktop/package.json': pkg('1.5.4') }).join('\n'),
+    /apps\/desktop\/package\.json is not/
+  );
   // the graph tool's lock entry moved without its manifest
   assert.ok(judge({ ...APP_STAMP, 'native/mixdog-graph/Cargo.lock': lockEntry('mixdog-graph', '0.1.38') }).length > 0);
 });
@@ -166,10 +192,14 @@ test('a resumed version folds its Unreleased notes under its heading, and nothin
   const resumed = (notes, heading = '## v1.5.3 - 2026-12-01') =>
     `# Changelog\n\n## Unreleased\n\n${notes}${heading}\n\n- Shipped.\n\n## v1.5.2 - 2026-11-30\n\n- Old.\n`;
   const base = { ...BASE, ...APP_STAMP, 'CHANGELOG.md': resumed('- Recovery fix.\n\n') };
-  const folded = '# Changelog\n\n## Unreleased\n\n## v1.5.3 - 2026-12-01\n\n- Recovery fix.\n\n- Shipped.\n\n## v1.5.2 - 2026-11-30\n\n- Old.\n';
+  const folded =
+    '# Changelog\n\n## Unreleased\n\n## v1.5.3 - 2026-12-01\n\n- Recovery fix.\n\n- Shipped.\n\n## v1.5.2 - 2026-11-30\n\n- Old.\n';
   assert.deepEqual(judge({ 'CHANGELOG.md': folded }, { base }), []);
   // the notes changed on the way, or the heading's date moved
-  assert.match(judge({ 'CHANGELOG.md': folded.replace('Recovery fix', 'Other fix') }, { base }).join('\n'), /CHANGELOG\.md is not/);
+  assert.match(
+    judge({ 'CHANGELOG.md': folded.replace('Recovery fix', 'Other fix') }, { base }).join('\n'),
+    /CHANGELOG\.md is not/
+  );
   assert.ok(judge({ 'CHANGELOG.md': folded.replace('2026-12-01', '2026-12-02') }, { base }).length > 0);
 });
 
@@ -183,7 +213,10 @@ test('the graph manifest is accepted only as graph-release.yml writes it for the
       assets: Object.fromEntries(
         Object.entries(FILES).map(([platform, file]) => [
           platform,
-          { url: `https://github.com/tribgames/mixdog/releases/download/graph-v${version}/${file}`, sha256: digests[file] },
+          {
+            url: `https://github.com/tribgames/mixdog/releases/download/graph-v${version}/${file}`,
+            sha256: digests[file],
+          },
         ])
       ),
     });
@@ -213,18 +246,30 @@ test('the graph manifest is accepted only as graph-release.yml writes it for the
   assert.match(judge(swapped, provenance({ graphRelease: null })).join('\n'), /no published graph-v0\.1\.37 release/);
   // a digest other than the one GitHub records for the release's asset
   assert.match(
-    judge({ ...stamp, [MANIFEST]: manifest('0.1.38', { ...published, 'mixdog-graph-win32-x64.exe': 'd'.repeat(64) }) }, provenance()).join('\n'),
+    judge(
+      { ...stamp, [MANIFEST]: manifest('0.1.38', { ...published, 'mixdog-graph-win32-x64.exe': 'd'.repeat(64) }) },
+      provenance()
+    ).join('\n'),
     /graph-manifest\.json is not/
   );
   // a release whose tag names a commit outside this release, or built from another graph source
-  assert.match(judge(stamp, provenance({ graphRelease: { ...release, commit: 'stranger' } })).join('\n'), /not a commit of this release/);
   assert.match(
-    judge(stamp, provenance({ chain: ['app', 'elsewhere', 'base'], graphRelease: { ...release, commit: 'elsewhere' } })).join('\n'),
+    judge(stamp, provenance({ graphRelease: { ...release, commit: 'stranger' } })).join('\n'),
+    /not a commit of this release/
+  );
+  assert.match(
+    judge(
+      stamp,
+      provenance({ chain: ['app', 'elsewhere', 'base'], graphRelease: { ...release, commit: 'elsewhere' } })
+    ).join('\n'),
     /another native\/mixdog-graph/
   );
   // an asset the release does not hold
   assert.match(
-    judge(stamp, provenance({ graphRelease: { ...release, assets: { 'mixdog-graph-darwin-arm64': 'a'.repeat(64) } } })).join('\n'),
+    judge(
+      stamp,
+      provenance({ graphRelease: { ...release, assets: { 'mixdog-graph-darwin-arm64': 'a'.repeat(64) } } })
+    ).join('\n'),
     /records no digest for mixdog-graph-win32-x64\.exe/
   );
 });

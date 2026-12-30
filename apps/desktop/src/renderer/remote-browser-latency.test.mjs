@@ -178,7 +178,6 @@ for (const ordered of [true, false]) {
     const open = await waitsWhile(w, 9_000, view(w));
     assert.deepEqual(open.waited, closed.waited);
   });
-
 }
 
 /** The connection's calls against a PC 200 ms away that runs input as it arrives; a tab is shown once its control arrives. */

@@ -38,28 +38,10 @@ export type BrowserApprovalKind = 'submit' | 'post' | 'upload' | 'confirm';
 export type SubmitRisk = 'clear' | 'credential' | 'delete' | 'uncertain';
 
 export type ApprovalStepVerb =
-  | 'fill'
-  | 'select'
-  | 'click'
-  | 'press'
-  | 'upload'
-  | 'hover'
-  | 'scroll'
-  | 'read'
-  | 'navigate'
-  | 'other';
+  'fill' | 'select' | 'click' | 'press' | 'upload' | 'hover' | 'scroll' | 'read' | 'navigate' | 'other';
 
 export type ApprovalFallbackKind =
-  | 'field'
-  | 'button'
-  | 'link'
-  | 'checkbox'
-  | 'radio'
-  | 'switch'
-  | 'tab'
-  | 'menuItem'
-  | 'option'
-  | 'select';
+  'field' | 'button' | 'link' | 'checkbox' | 'radio' | 'switch' | 'tab' | 'menuItem' | 'option' | 'select';
 
 export interface ApprovalStepSummary {
   verb: ApprovalStepVerb;

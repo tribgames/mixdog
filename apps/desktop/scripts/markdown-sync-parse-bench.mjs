@@ -85,9 +85,14 @@ const deliveryTimes = (deliveries) => {
   doc.retire();
   return times.slice(1);
 };
-const paragraph = (units) => `Opening ${'word with **bold** and [a link](https://e.co) '.repeat(units / 46)}`.slice(0, units);
-const growing = (start, step, count, piece) => Array.from({ length: count }, (_, index) => `${start}${piece(index).slice(0, step * index)}`);
-const codeLines = Array.from({ length: 12_000 }, (_, index) => `  const value${index} = compute(${index}, "argument");\n`).join('');
+const paragraph = (units) =>
+  `Opening ${'word with **bold** and [a link](https://e.co) '.repeat(units / 46)}`.slice(0, units);
+const growing = (start, step, count, piece) =>
+  Array.from({ length: count }, (_, index) => `${start}${piece(index).slice(0, step * index)}`);
+const codeLines = Array.from(
+  { length: 12_000 },
+  (_, index) => `  const value${index} = compute(${index}, "argument");\n`
+).join('');
 // A code block parsed while short, then grown to `at` before its next parse, then 300 deliveries of a few words each.
 function* fenceDeliveries(at) {
   yield `Intro.\n\n\`\`\`ts\n${codeLines.slice(0, 2_000)}`;
@@ -107,7 +112,9 @@ const scenarios = {
   // An open block past the 64 KiB live-parse cutoff, shown as written.
   'raw open block past the cutoff': growing(paragraph(70_000), 12, 200, () => ' and more words'.repeat(200)),
   // An open code block its parse lags behind, then one past the cutoff, growing a line at a time.
-  ...Object.fromEntries([20_000, 80_000, 320_000].map((at) => [`open code block at ${at / 1000}k`, fenceDeliveries(at)])),
+  ...Object.fromEntries(
+    [20_000, 80_000, 320_000].map((at) => [`open code block at ${at / 1000}k`, fenceDeliveries(at)])
+  ),
 };
 const updates = Object.entries(scenarios).map(([scenario, deliveries]) => {
   const sorted = deliveryTimes(deliveries).sort((a, b) => a - b);

@@ -11,9 +11,7 @@ installTestDom(null, {
   expose: ['window'],
 });
 
-const { loadSandboxedPage } = await import(
-  './sandboxed-page-preview.ts'
-);
+const { loadSandboxedPage } = await import('./sandboxed-page-preview.ts');
 
 function fakeFrame() {
   const replaced = [];

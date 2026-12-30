@@ -72,7 +72,11 @@ for (const native of [false, true]) {
     if (native) {
       const { fromApp, givenUp, fromElsewhere, own } = seen.drags;
       assert.deepEqual(fromApp, [null, 'moves'], 'a tab dragged takes the page out until it is let go');
-      assert.deepEqual(fromElsewhere, [null, null, 'moves'], 'and so does what comes from outside, first over the page');
+      assert.deepEqual(
+        fromElsewhere,
+        [null, null, 'moves'],
+        'and so does what comes from outside, first over the page'
+      );
       assert.equal(givenUp, 'moves', 'or goes again from there');
       assert.deepEqual(own, ['moves', 'moves'], 'the page keeps what it drags itself');
     }
@@ -111,7 +115,13 @@ test('the page’s own view keeps the app’s keys, approvals and a syllable, an
   assert.deepEqual(seen.keys.page, ['b', 'a'], 'and the rest is the page’s');
   assert.match(seen.agent[0], /moves1/, 'the agent clicks and reads while it is out of sight');
   assert.equal(seen.agent[1], true);
-  assert.deepEqual(seen.composed, { events: [['compositionstart', ''], ['compositionend', '하']], text: '하' });
+  assert.deepEqual(seen.composed, {
+    events: [
+      ['compositionstart', ''],
+      ['compositionend', '하'],
+    ],
+    text: '하',
+  });
   assert.equal(seen.after.native, null);
   assert.deepEqual(seen.after.lines, [{ reason: 'gpu-process-killed', pages: 1, pictured: 1 }]);
 });

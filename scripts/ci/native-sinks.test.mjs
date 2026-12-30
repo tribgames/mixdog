@@ -20,7 +20,12 @@ test('the runtime worker is called when its plan builds or recovers, not when it
   assert.equal(runtimeWorkerRuns({ tag, sha: SHA, force: false }, planner('recover')), true);
   assert.equal(runtimeWorkerRuns({ tag, sha: SHA, force: true }, planner('build')), true);
   // deploy.yml `runtime` passes force_rebuild: inputs.native == 'force' and refresh_manifest: false
-  assert.deepEqual(asked.at(-1), { RELEASE_TAG: tag, RELEASE_REF: SHA, FORCE_REBUILD: 'true', REFRESH_MANIFEST: 'false' });
+  assert.deepEqual(asked.at(-1), {
+    RELEASE_TAG: tag,
+    RELEASE_REF: SHA,
+    FORCE_REBUILD: 'true',
+    REFRESH_MANIFEST: 'false',
+  });
   assert.equal(asked[0].FORCE_REBUILD, 'false');
 });
 
@@ -30,7 +35,10 @@ test('the voice runtime worker is called when its plan builds a release or hands
   assert.equal(voiceWorkerRuns(planner('true', 'true')), true);
   assert.equal(voiceWorkerRuns(planner('false', 'true')), true);
   // a plan that does not say there is nothing to do is not read as nothing to do
-  assert.equal(voiceWorkerRuns(() => ({})), true);
+  assert.equal(
+    voiceWorkerRuns(() => ({})),
+    true
+  );
 });
 
 test("a worker's plan is read from what it writes to GITHUB_OUTPUT, and a failed plan fails instead of reading as nothing to do", () => {
@@ -39,11 +47,14 @@ test("a worker's plan is read from what it writes to GITHUB_OUTPUT, and a failed
     const writes = join(dir, 'writes.mjs');
     writeFileSync(
       writes,
-      "import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.GITHUB_OUTPUT, `mode=${process.env.MODE}\\nmatrix=[{\"k\":\"a=b\"}]\\n`);\n"
+      'import { appendFileSync } from \'node:fs\';\nappendFileSync(process.env.GITHUB_OUTPUT, `mode=${process.env.MODE}\\nmatrix=[{"k":"a=b"}]\\n`);\n'
     );
     assert.deepEqual(workerPlan([writes], { MODE: 'skip' }), { mode: 'skip', matrix: '[{"k":"a=b"}]' });
     const fails = join(dir, 'fails.mjs');
-    writeFileSync(fails, "import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.GITHUB_OUTPUT, 'mode=skip\\n');\nprocess.exitCode = 1;\n");
+    writeFileSync(
+      fails,
+      "import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.GITHUB_OUTPUT, 'mode=skip\\n');\nprocess.exitCode = 1;\n"
+    );
     assert.throws(() => workerPlan([fails], {}), /failed: exit status 1/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

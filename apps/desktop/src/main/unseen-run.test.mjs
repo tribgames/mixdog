@@ -87,7 +87,10 @@ test('pages of a hidden run are refused notifications and keep their other permi
   session.setPermissionRequestHandler((_contents, permission, callback) => callback(permission !== 'geolocation'));
   session.setPermissionCheckHandler((_contents, permission) => permission !== 'geolocation');
   assert.deepEqual([requested('notifications'), requested('geolocation'), requested('midi')], [false, false, true]);
-  assert.deepEqual([check(null, 'notifications'), check(null, 'geolocation'), check(null, 'midi')], [false, false, true]);
+  assert.deepEqual(
+    [check(null, 'notifications'), check(null, 'geolocation'), check(null, 'midi')],
+    [false, false, true]
+  );
 });
 
 test('an installed app takes no notice of the switch it inherits', () => {

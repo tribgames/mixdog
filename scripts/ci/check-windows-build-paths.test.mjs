@@ -80,10 +80,16 @@ test('evaluatePaths reports missing log, non-added status, uncovered paths, and 
 });
 
 test('defaultLogPath resolves beside MIXDOG_BUILD_ROOT runner dir', () => {
-  assert.equal(defaultLogPath({ MIXDOG_BUILD_ROOT: 'E:/build-root/runner' }), 'E:\\build-root\\tmp\\defender-exclusions.log');
+  assert.equal(
+    defaultLogPath({ MIXDOG_BUILD_ROOT: 'E:/build-root/runner' }),
+    'E:\\build-root\\tmp\\defender-exclusions.log'
+  );
   assert.equal(defaultLogPath({ MIXDOG_BUILD_ROOT: 'E:/build-root' }), 'E:\\build-root\\tmp\\defender-exclusions.log');
   assert.equal(defaultLogPath({ MIXDOG_BUILD_ROOT: 'E:\\' }), 'E:\\mixdog-build\\tmp\\defender-exclusions.log');
-  assert.equal(defaultLogPath({ MIXDOG_DEFENDER_LOG: 'F:\\logs\\defender.log', MIXDOG_BUILD_ROOT: 'E:\\' }), 'F:\\logs\\defender.log');
+  assert.equal(
+    defaultLogPath({ MIXDOG_DEFENDER_LOG: 'F:\\logs\\defender.log', MIXDOG_BUILD_ROOT: 'E:\\' }),
+    'F:\\logs\\defender.log'
+  );
   assert.equal(defaultLogPath({}), null);
 });
 

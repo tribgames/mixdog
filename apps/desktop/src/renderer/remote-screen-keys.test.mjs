@@ -127,7 +127,6 @@ for (const order of ORDERINGS) {
     assert.deepEqual(b.sent, [{ type: 'screen-text', text: 'abc' }]);
     assert.equal(bodyOf(b.element.value), '');
   });
-
 }
 
 const press = (b, key, extra = {}) => b.text.keyDown({ key, code: key, keyCode: 0, ...extra }, b.element);

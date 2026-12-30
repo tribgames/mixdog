@@ -22,9 +22,7 @@ import { dispatchZoomAt } from './zoom-target';
 import { emptyStateHost } from './empty-state-host';
 
 type InlineState =
-  | { status: 'loading' }
-  | { status: 'ready'; doc: string; apart: boolean }
-  | { status: 'error'; error: string };
+  { status: 'loading' } | { status: 'ready'; doc: string; apart: boolean } | { status: 'error'; error: string };
 
 /** Present only on a paired remote client. */
 const isRemoteClient = () => Boolean(window.mixdogDesktop?.visualizePaneSource);

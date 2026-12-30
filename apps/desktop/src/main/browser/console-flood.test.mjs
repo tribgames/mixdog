@@ -99,18 +99,31 @@ test('a console flood reaches the core as bounded text, without walking a previe
   const notices = h.forwarded().filter((event) => event.method === 'Log.entryAdded');
   assert.equal(notices.length, 1, 'one notice, as a page error the core reports among new errors');
   assert.equal(notices[0].params.entry.level, 'error');
-  assert.match(notices[0].params.entry.text, /console messages, exceptions and dialog notices are paused until it navigates/);
+  assert.match(
+    notices[0].params.entry.text,
+    /console messages, exceptions and dialog notices are paused until it navigates/
+  );
 
   // After the trip, the dialog bridge notice and execution contexts still route.
   h.route(
     h.guest,
     {},
     'Runtime.consoleAPICalled',
-    { type: 'debug', timestamp: 700, args: [{ value: '__mixdogDialogDismissed' }, { value: 'alert' }, { value: 'hi' }] },
+    {
+      type: 'debug',
+      timestamp: 700,
+      args: [{ value: '__mixdogDialogDismissed' }, { value: 'alert' }, { value: 'hi' }],
+    },
     undefined
   );
   assert.equal(h.state.for(h.guest).dismissedDialog?.message, 'hi');
-  h.route(h.guest, {}, 'Runtime.executionContextCreated', { context: { id: 2, origin: 'https://flood.test' } }, undefined);
+  h.route(
+    h.guest,
+    {},
+    'Runtime.executionContextCreated',
+    { context: { id: 2, origin: 'https://flood.test' } },
+    undefined
+  );
   h.route(h.guest, {}, 'Runtime.exceptionThrown', { timestamp: 701, exceptionDetails: { text: 'boom' } }, undefined);
   const after = h.forwarded().map((event) => event.method);
   assert.ok(after.includes('Runtime.executionContextCreated'));
@@ -131,9 +144,8 @@ test('a cut console text never keeps part of a stored credential or a token-shap
   const guest = {};
   state.rememberSecret(guest, secret);
   const call = (...texts) =>
-    boundedConsoleCall(
-      { type: 'log', args: texts.map((value) => ({ type: 'string', value })) },
-      (text) => state.redactText(guest, text)
+    boundedConsoleCall({ type: 'log', args: texts.map((value) => ({ type: 'string', value })) }, (text) =>
+      state.redactText(guest, text)
     ).args[0].value;
   const pad = 'a'.repeat(7_990);
   // The cut at 8,000 characters falls inside each secret.

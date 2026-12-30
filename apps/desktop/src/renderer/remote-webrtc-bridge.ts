@@ -54,7 +54,8 @@ export function remoteWebrtcHost(api: DesktopApi | undefined): api is RemoteWebr
  *  before it. Read per use: a reconnect may reach another host. */
 export function remoteBrowserInputOrdered(api: DesktopApi | undefined): boolean {
   return (
-    remoteWebrtcHost(api) && (api as { remoteBrowserInputOrder?: boolean } | undefined)?.remoteBrowserInputOrder === true
+    remoteWebrtcHost(api) &&
+    (api as { remoteBrowserInputOrder?: boolean } | undefined)?.remoteBrowserInputOrder === true
   );
 }
 

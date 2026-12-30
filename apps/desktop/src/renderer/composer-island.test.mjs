@@ -263,7 +263,9 @@ test('Stop calls stopShellJob once; a refused stop keeps the row running with a 
     },
   });
   await waitFor(
-    () => document.querySelector('.composer-island-row .agent-activity-elapsed')?.textContent === translate('Island: Stopped')
+    () =>
+      document.querySelector('.composer-island-row .agent-activity-elapsed')?.textContent ===
+      translate('Island: Stopped')
   );
   assert.equal(
     document.querySelector('.composer-island-row .agent-activity-elapsed').textContent,

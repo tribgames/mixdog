@@ -66,7 +66,10 @@ test('capture allows optional output, session scratchDir, and rejects escapes ou
       resolveCaptureOutput(cwd, join(base, 'elsewhere', 'o.png'), scratch),
       OutsideWorkingDirectoryError
     );
-    await assert.rejects(resolveCaptureOutput(cwd, join(scratch, '..', 'escape.png'), scratch), OutsideWorkingDirectoryError);
+    await assert.rejects(
+      resolveCaptureOutput(cwd, join(scratch, '..', 'escape.png'), scratch),
+      OutsideWorkingDirectoryError
+    );
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

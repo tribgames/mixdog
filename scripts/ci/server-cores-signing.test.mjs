@@ -90,7 +90,8 @@ test('a release packages the macOS server bundles only as signed by the Develope
     )
   );
   const linuxUpload = build.jobs['server-cores'].steps.find(
-    (step) => step.uses?.startsWith('actions/upload-artifact@') && nameOf(step.with?.name, inputs) === 'server-cores-linux'
+    (step) =>
+      step.uses?.startsWith('actions/upload-artifact@') && nameOf(step.with?.name, inputs) === 'server-cores-linux'
   );
   assert.match(linuxUpload.with.path, /mixdog-server-linux-\*\.tgz/);
   const finalUpload = signer.steps[uploads];
@@ -112,9 +113,14 @@ test('a package takes a kept mixdogd only when it has the digest of the run’s 
   assert.deepEqual(producersOf('mixdog-core-digests', inputs), ['server-cores']);
   const cores = build.jobs['server-cores'].steps;
   const stages = cores.findIndex((step) => step.uses === './.github/actions/stage-mixdogd');
-  const records = cores.findIndex((step) => /sha256sum -- \*\/release\/mixdogd \*\/release\/mixdog-askpass/.test(step.run ?? ''));
+  const records = cores.findIndex((step) =>
+    /sha256sum -- \*\/release\/mixdogd \*\/release\/mixdog-askpass/.test(step.run ?? '')
+  );
   const uploads = cores.findIndex((step) => step.with?.name === 'mixdog-core-digests');
-  assert.ok(stages >= 0 && stages < records && records < uploads, 'the digests are of the artifacts this run downloaded');
+  assert.ok(
+    stages >= 0 && stages < records && records < uploads,
+    'the digests are of the artifacts this run downloaded'
+  );
   assert.equal(cores[uploads].if, undefined, 'every call records them');
 
   const pack = load('desktop-package.yml').jobs.package.steps;
@@ -247,7 +253,8 @@ test('the Linux verification builds its bundles without the macOS signer', () =>
 // the job would run: the Linux verification calls the build with read access.
 test('no job of the bundle build asks for write access', () => {
   for (const [name, job] of Object.entries(build.jobs))
-    for (const [scope, access] of Object.entries(job.permissions ?? {})) assert.notEqual(access, 'write', `${name} ${scope}`);
+    for (const [scope, access] of Object.entries(job.permissions ?? {}))
+      assert.notEqual(access, 'write', `${name} ${scope}`);
   for (const [scope, access] of Object.entries(build.permissions ?? {})) assert.notEqual(access, 'write', scope);
 });
 
@@ -261,13 +268,19 @@ test('a release uploads the signed set’s bundles to its draft after checking t
   assert.ok([job.needs].flat().includes('prepare-github-release'));
   assert.equal(job.permissions.contents, 'write');
   assert.equal(producersOf('server-cores', inputs).length, 1);
-  assert.ok([job.needs].flat().includes('server-cores'), 'it takes the set once the call that signs and uploads it is done');
+  assert.ok(
+    [job.needs].flat().includes('server-cores'),
+    'it takes the set once the call that signs and uploads it is done'
+  );
   const takes = job.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'));
   assert.equal(takes.with.name, 'server-cores');
   const at = (pattern) => job.steps.findIndex((step) => pattern.test(step.run ?? ''));
   const checks = at(/verify-staged-package\.mjs --server-set=server-cores-in/);
   const uploads = at(/upload-release-assets\.sh server-cores-in\/mixdog-server-\*\.tgz/);
-  assert.ok(job.steps.indexOf(takes) < checks && checks >= 0 && checks < uploads, 'the bundles are checked before they are uploaded');
+  assert.ok(
+    job.steps.indexOf(takes) < checks && checks >= 0 && checks < uploads,
+    'the bundles are checked before they are uploaded'
+  );
   // The packages carry the manifest alone, so the bundles are held to the run's own mixdogd builds here, once.
   const stages = job.steps.findIndex((step) => step.uses === './.github/actions/stage-mixdogd');
   const built = at(/stage-core\.mjs --servers-only --server-cores=server-cores-in/);
@@ -290,7 +303,13 @@ test('a release uploads the signed set’s bundles to its draft after checking t
   assert.equal(job.outputs.manifest, '${{ steps.manifest.outputs.manifest }}');
   assert.match(job.steps.find((step) => step.id === 'manifest').run, /server-cores-in\/servers\.json/);
   // The packagers take the same set; the SSH install of the installers fetches what this job uploads.
-  for (const name of ['desktop-windows', 'desktop-darwin-arm64', 'desktop-darwin-x64', 'desktop-linux-x64', 'desktop-linux-arm64'])
+  for (const name of [
+    'desktop-windows',
+    'desktop-darwin-arm64',
+    'desktop-darwin-x64',
+    'desktop-linux-x64',
+    'desktop-linux-arm64',
+  ])
     assert.ok([release.jobs[name].needs].flat().includes('server-cores'), name);
 
   // seal-release verifies the draft before the refs move, publish verifies it again as it makes it public
@@ -299,7 +318,9 @@ test('a release uploads the signed set’s bundles to its draft after checking t
     ['publish', 'publish-desktop'],
   ]) {
     assert.ok([release.jobs[job].needs].flat().includes('server-bundle-assets'), job);
-    const step = release.jobs[job].steps.find((candidate) => (candidate.run ?? '').includes(`release-assets.mjs ${command}`));
+    const step = release.jobs[job].steps.find((candidate) =>
+      (candidate.run ?? '').includes(`release-assets.mjs ${command}`)
+    );
     assert.equal(step.env.SERVER_BUNDLES_MANIFEST, '${{ needs.server-bundle-assets.outputs.manifest }}', command);
   }
 });
@@ -324,9 +345,7 @@ test('no step that runs a program of the bundles sees the Developer ID certifica
   assert.equal(importers.length, 1, 'one step imports the certificate');
   // It touches no bundle and hands the secrets to no later step.
   assert.doesNotMatch(importers[0].run, /server-cores|apps\/|GITHUB_ENV/);
-  const deletes = job.steps.filter(
-    (step) => step.if === 'always()' && /security delete-keychain/.test(step.run ?? '')
-  );
+  const deletes = job.steps.filter((step) => step.if === 'always()' && /security delete-keychain/.test(step.run ?? ''));
   const starts = job.steps.filter((step) => /sign-server-cores\.mjs --start/.test(step.run ?? ''));
   assert.equal(starts.length, 1, 'one step runs the signed core');
   const at = (step) => job.steps.indexOf(step);

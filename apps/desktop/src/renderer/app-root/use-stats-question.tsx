@@ -59,7 +59,11 @@ export function useStatsQuestion({
   });
 
   useEffect(() => {
-    const ask = () => questionModule.load().then(() => setStage('open'), () => undefined);
+    const ask = () =>
+      questionModule.load().then(
+        () => setStage('open'),
+        () => undefined
+      );
     window.addEventListener(ASK_SHARED_STATS_EVENT, ask);
     return () => window.removeEventListener(ASK_SHARED_STATS_EVENT, ask);
   }, []);

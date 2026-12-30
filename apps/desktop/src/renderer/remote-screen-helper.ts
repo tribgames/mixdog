@@ -215,9 +215,7 @@ export interface ScreenHelperGrantMessage extends RemoteScreenHelperGrant {
 }
 
 export type ScreenHelperClientMessage =
-  | ScreenHelperInstallMessage
-  | ScreenHelperEnrollMessage
-  | ScreenHelperGrantMessage;
+  ScreenHelperInstallMessage | ScreenHelperEnrollMessage | ScreenHelperGrantMessage;
 
 /** The sheet's request: the pairing's key (made now if this is the first
  *  use), then its public half to the PC with the typed Windows password (the

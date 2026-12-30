@@ -1764,7 +1764,8 @@ export class LiveMarkdownDocument {
       read: readUpTo(this.tailText, this.tailStart, reached.through, reached.ahead),
     };
     this.tailRest = { units: this.tailUnits, text: this.tailText, rendering };
-    if (last && !this.restRefused) this.placed = { rows, start: this.tailStart, through: last.through, ahead: last.ahead };
+    if (last && !this.restRefused)
+      this.placed = { rows, start: this.tailStart, through: last.through, ahead: last.ahead };
     return rendering;
   }
 
@@ -1928,10 +1929,17 @@ export class LiveMarkdownDocument {
       const child = path[level + 1];
       // `lead` and the lines from `from` on, as this container's; the nodes in it that `lead` does not hold.
       const parsedAs = (openers: ReadonlySet<number>, lead: string, from: number) => {
-        const parsed = containerIn(parsedWithin(lead + text.slice(from), start + from - lead.length), path, level, openers);
+        const parsed = containerIn(
+          parsedWithin(lead + text.slice(from), start + from - lead.length),
+          path,
+          level,
+          openers
+        );
         const block = tag === 'table' ? parsed?.children?.find((part) => part.tagName === 'tbody') : parsed;
         const own = (block?.children ?? []).findIndex((part) => (part.offset ?? -1) >= lead.length);
-        return own < 0 ? null : (block?.children ?? []).slice(own).map((part) => shifted(part, from - lead.length - by));
+        return own < 0
+          ? null
+          : (block?.children ?? []).slice(own).map((part) => shifted(part, from - lead.length - by));
       };
       if (LINE_WRAPPERS.has(tag)) {
         if (child.node.offset === undefined) continue;

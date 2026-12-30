@@ -306,7 +306,8 @@ function collectAllElectronProcesses(getAppMetrics: App['getAppMetrics']): {
     if (existing.type === 'Unknown' && entry.type !== 'Unknown') existing.type = entry.type;
     if (existing.name === undefined && entry.name !== undefined) existing.name = entry.name;
     if (existing.serviceName === undefined && entry.serviceName !== undefined) existing.serviceName = entry.serviceName;
-    if (existing.workingSetKb === undefined && entry.workingSetKb !== undefined) existing.workingSetKb = entry.workingSetKb;
+    if (existing.workingSetKb === undefined && entry.workingSetKb !== undefined)
+      existing.workingSetKb = entry.workingSetKb;
     if (existing.peakWorkingSetKb === undefined && entry.peakWorkingSetKb !== undefined) {
       existing.peakWorkingSetKb = entry.peakWorkingSetKb;
     }

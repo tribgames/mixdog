@@ -136,14 +136,16 @@ test('a read of a removed history file cannot bring its old visits back after a 
   ]);
   const started = Promise.withResolvers();
   const finish = Promise.withResolvers();
-  t.after(configureImportedHistoryCacheForTesting({
-    readFile: async (path) => {
-      const data = await readFile(path, 'utf8');
-      started.resolve();
-      await finish.promise;
-      return data;
-    },
-  }));
+  t.after(
+    configureImportedHistoryCacheForTesting({
+      readFile: async (path) => {
+        const data = await readFile(path, 'utf8');
+        started.resolve();
+        await finish.promise;
+        return data;
+      },
+    })
+  );
   const service = createService(dir);
   const pending = service.searchHistory('old');
   await started.promise;

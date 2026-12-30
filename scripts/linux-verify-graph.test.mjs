@@ -130,7 +130,10 @@ test('release.yml: native tools built once, the full lane consumes them, and pub
   );
   assert.deepEqual(
     calls.map(([name, job]) => [name, job.with.arch]),
-    [['linux-native-tools-x64', 'x64'], ['linux-native-tools-arm64', 'arm64']]
+    [
+      ['linux-native-tools-x64', 'x64'],
+      ['linux-native-tools-arm64', 'arm64'],
+    ]
   );
   const testsCall = release.jobs['linux-verify-tests'];
   assert.equal(testsCall.uses, './.github/workflows/linux-desktop-verify.yml');
@@ -157,7 +160,10 @@ test('release.yml: native tools built once, the full lane consumes them, and pub
   assert.equal(release.jobs.publish.if, undefined);
   for (const [name, job] of calls) {
     const deps = ancestorsOf(release.jobs, `desktop-linux-${job.with.arch}`);
-    assert.deepEqual([...deps].filter((dep) => dep.startsWith('linux-native-tools-')), [name]);
+    assert.deepEqual(
+      [...deps].filter((dep) => dep.startsWith('linux-native-tools-')),
+      [name]
+    );
   }
   assert.match(read('desktop-package.yml'), /name: native-tools-glibc228-\$\{\{ inputs\.arch \}\}/);
 });
@@ -174,7 +180,8 @@ test('release graph (reusable call simulated): publish runs only when every inne
   const inner = ok.inner['linux-verify-full'].results;
   assert.equal(inner['native-tools'], 'skipped');
   assert.equal(inner.tests, 'skipped');
-  for (const name of PACKAGE_PROOFS) assert.equal(inner[name], 'success', `${name} must have run inside the release call`);
+  for (const name of PACKAGE_PROOFS)
+    assert.equal(inner[name], 'success', `${name} must have run inside the release call`);
 
   const testsFailed = releaseRun({}, {}, { tests: 'failure' });
   assert.equal(testsFailed.results['linux-verify-tests'], 'failure');

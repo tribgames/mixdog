@@ -13,8 +13,7 @@ import { assertObservationInputAllowed } from './observation-policy';
 import { computerErrorCode } from '../../../shared/core-src/runtime/computer-bridge/error-code.mjs';
 
 export type DispatchAuthority =
-  | Awaited<ReturnType<ComputerExecutionPolicy['dispatchAuthority']>>
-  | Record<string, never>;
+  Awaited<ReturnType<ComputerExecutionPolicy['dispatchAuthority']>> | Record<string, never>;
 
 export type ElectronTextRenderer = NonNullable<ReturnType<typeof electronWindowForNativeId>>;
 

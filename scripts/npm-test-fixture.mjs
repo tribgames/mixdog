@@ -45,7 +45,10 @@ export function writeReadyRuntime({ data, key, entry, contents }) {
 }
 
 /** A package of `version` in `dir`: the real launcher, the skill entry, the 1.4.5 command and `manifest` (else one of `targets`). */
-export function writePackage(dir, { version, targets, manifest = { schema: 1, repository: 'o/r', tag: `v${version}`, targets } }) {
+export function writePackage(
+  dir,
+  { version, targets, manifest = { schema: 1, repository: 'o/r', tag: `v${version}`, targets } }
+) {
   mkdirSync(join(dir, 'bin'), { recursive: true });
   mkdirSync(join(dir, 'src'), { recursive: true });
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'mixdog', version, type: 'module' }));

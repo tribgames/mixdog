@@ -114,9 +114,7 @@ const TURN_CHANGES_CAPABILITY = 'getTurnChanges' satisfies DesktopCapability;
 export const REVERT_TURN_CHANGES_CAPABILITY = 'revertTurnChanges' satisfies DesktopCapability;
 export const REAPPLY_TURN_CHANGES_CAPABILITY = 'reapplyTurnChanges' satisfies DesktopCapability;
 export type TurnChangesCapability =
-  | typeof TURN_CHANGES_CAPABILITY
-  | typeof REVERT_TURN_CHANGES_CAPABILITY
-  | typeof REAPPLY_TURN_CHANGES_CAPABILITY;
+  typeof TURN_CHANGES_CAPABILITY | typeof REVERT_TURN_CHANGES_CAPABILITY | typeof REAPPLY_TURN_CHANGES_CAPABILITY;
 /** Bounded backoff while the runtime is still recording the turn. */
 const TURN_CHANGES_PENDING_DELAYS_MS = [400, 800, 1600, 3200, 6400, 12800];
 

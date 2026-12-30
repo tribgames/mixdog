@@ -12,8 +12,7 @@ export interface EditorNavigationLocation {
 }
 
 export type NavigationHistoryEntry =
-  | { kind: 'session'; id: string }
-  | { kind: 'editor'; location: EditorNavigationLocation };
+  { kind: 'session'; id: string } | { kind: 'editor'; location: EditorNavigationLocation };
 
 export interface NavigationHistory {
   entries: NavigationHistoryEntry[];

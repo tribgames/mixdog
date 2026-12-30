@@ -46,5 +46,9 @@ test('a stamped renderer reports the package version and ships every changelog',
   assert.equal(readFileSync(join(renderer, 'plain.html'), 'utf8'), '<html><head></head></html>');
   const before = readFileSync(join(renderer, 'index.html'), 'utf8');
   stampAppMeta(renderer, root);
-  assert.equal(readFileSync(join(renderer, 'index.html'), 'utf8'), before, 'restamping the same sources changes nothing');
+  assert.equal(
+    readFileSync(join(renderer, 'index.html'), 'utf8'),
+    before,
+    'restamping the same sources changes nothing'
+  );
 });

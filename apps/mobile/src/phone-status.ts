@@ -63,8 +63,14 @@ export function terminalOfClose(code: number, reason: string, deviceKeys: boolea
 }
 
 /** The pairing-lost state a terminal close names. */
-export function pairingLostOf(code: number, reason: string, deviceKeys: boolean): Extract<PhoneConnection, { state: 'pairing-lost' }> {
-  return isDeviceTakenClose({ code, reason }, deviceKeys) ? { state: 'pairing-lost', taken: true } : { state: 'pairing-lost' };
+export function pairingLostOf(
+  code: number,
+  reason: string,
+  deviceKeys: boolean
+): Extract<PhoneConnection, { state: 'pairing-lost' }> {
+  return isDeviceTakenClose({ code, reason }, deviceKeys)
+    ? { state: 'pairing-lost', taken: true }
+    : { state: 'pairing-lost' };
 }
 
 export function phoneConnectionOf(status: ConnectionStatus): PhoneConnection {

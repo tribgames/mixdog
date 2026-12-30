@@ -14,9 +14,7 @@ const MAX_LABEL_CHARS = 120;
 
 /** An `annotate` operation (validated by the tool parser). */
 export type VisualizeAnnotationOp =
-  | { add: Array<{ selector: string; label?: string }> }
-  | { remove: string[] }
-  | { clear: true };
+  { add: Array<{ selector: string; label?: string }> } | { remove: string[] } | { clear: true };
 
 /** `list` after `op`, applied to every pane in `panes` (the tab's HTML panes):
  *  `add` replaces a mark of the same selector, `remove` drops by selector,

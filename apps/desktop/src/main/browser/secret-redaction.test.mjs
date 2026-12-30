@@ -63,7 +63,11 @@ test('the registry keeps every non-empty secret of a session until it ends and s
   inputs.remember('s1', '731');
   inputs.remember('s1', '');
   assert.deepEqual(inputs.secretsOf('s1'), ['731'], 'a three-character value is kept, an empty one is not');
-  assert.equal(inputs.redact('s1', 'cvv 731 ok, [lines 1-731]'), 'cvv 731 ok, [lines 1-731]', 'too short to search for');
+  assert.equal(
+    inputs.redact('s1', 'cvv 731 ok, [lines 1-731]'),
+    'cvv 731 ok, [lines 1-731]',
+    'too short to search for'
+  );
   // The 65th value (and every later one) leaves the first in place.
   for (let n = 1; n < 100; n += 1) inputs.remember('s1', `secret-${String(n).padStart(3, '0')}`);
   assert.equal(inputs.secretsOf('s1').length, 100);

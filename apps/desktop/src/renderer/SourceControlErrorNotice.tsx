@@ -2,12 +2,7 @@ import { t } from './i18n';
 import { ErrorNotice, safeErrorDetails } from './ErrorNotice';
 
 type SourceControlErrorKind =
-  | 'authentication'
-  | 'conflict'
-  | 'network'
-  | 'non-fast-forward'
-  | 'protected-branch'
-  | 'generic';
+  'authentication' | 'conflict' | 'network' | 'non-fast-forward' | 'protected-branch' | 'generic';
 
 type SourceControlErrorPresentation = {
   kind: SourceControlErrorKind;

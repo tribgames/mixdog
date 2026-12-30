@@ -26,10 +26,14 @@ function existing(path) {
  * @param {string[]} paths
  * @param {(folder: string) => number} freeBytes free bytes of the volume `folder` is on
  */
-export function shortOfSpace(gib, paths, freeBytes = (folder) => {
-  const { bavail, bsize } = statfsSync(folder);
-  return bavail * bsize;
-}) {
+export function shortOfSpace(
+  gib,
+  paths,
+  freeBytes = (folder) => {
+    const { bavail, bsize } = statfsSync(folder);
+    return bavail * bsize;
+  }
+) {
   return paths
     .map((path) => ({ path, free: freeBytes(existing(path)) }))
     .filter(({ free }) => free < gib * GIB)

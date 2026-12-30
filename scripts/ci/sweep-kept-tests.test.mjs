@@ -1,5 +1,16 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -38,7 +49,11 @@ function checkout(t) {
     write,
     metadata: { workspace_members: ['js'], packages: [{ id: 'js', name: 'mixdog-js', targets }] },
     listing: {
-      'rust-binaries': { 'mixdog-js': binary(MADE[0]), 'mixdog-js::it': binary(MADE[1]), 'mixdog-js::bin/mixdogd': binary(MADE[2]) },
+      'rust-binaries': {
+        'mixdog-js': binary(MADE[0]),
+        'mixdog-js::it': binary(MADE[1]),
+        'mixdog-js::bin/mixdogd': binary(MADE[2]),
+      },
       'rust-build-meta': {
         'target-directory': target,
         'non-test-binaries': { js: [{ name: 'skill-run-probe', kind: 'bin-exe', path: 'debug/skill-run-probe' }] },
@@ -76,7 +91,10 @@ test('the hashed programs the build did not make go, and what it placed or cargo
   for (const name of others) write(join(deps, name));
   mkdirSync(join(deps, 'folder-eeeeeeeeeeeeeeee'));
   assert.deepEqual(sweep(build), [`[sweep-kept-tests] ${target}: removed 3 test programs of earlier builds, 0.0 GB`]);
-  assert.deepEqual(readdirSync(deps).sort(), [...MADE, ...others, 'skill_run_probe-4444444444444444', 'folder-eeeeeeeeeeeeeeee'].sort());
+  assert.deepEqual(
+    readdirSync(deps).sort(),
+    [...MADE, ...others, 'skill_run_probe-4444444444444444', 'folder-eeeeeeeeeeeeeeee'].sort()
+  );
   assert.deepEqual(sweep(build), [`[sweep-kept-tests] ${target}: removed 0 test programs of earlier builds, 0.0 GB`]);
 });
 
@@ -94,7 +112,10 @@ test('an empty listing and one of a selection of the crates are refused', (t) =>
   refused({ ...build, listing: {} }, /it names no test program/);
   refused({ ...build, listing: { ...build.listing, 'rust-binaries': {} } }, /it names no test program/);
   const { 'mixdog-js::it': _, ...selection } = build.listing['rust-binaries'];
-  refused({ ...build, listing: { ...build.listing, 'rust-binaries': selection } }, /not of a build of every crate: 1 .* missing, the first mixdog-js::it/);
+  refused(
+    { ...build, listing: { ...build.listing, 'rust-binaries': selection } },
+    /not of a build of every crate: 1 .* missing, the first mixdog-js::it/
+  );
 });
 
 test("a listing older than the folder's programs, and one whose programs are not there, are refused", (t) => {

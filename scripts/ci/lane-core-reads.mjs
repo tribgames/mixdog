@@ -82,7 +82,17 @@ function scriptEntries(known, read, dir, names) {
 }
 const LANE_SCRIPTS = {
   '.': ['preinstall', 'install', 'postinstall', 'prepare', 'test', 'test:slow'],
-  'apps/desktop': ['preinstall', 'install', 'postinstall', 'prepare', 'test', 'test:slow', 'typecheck', 'build', 'build:fast'],
+  'apps/desktop': [
+    'preinstall',
+    'install',
+    'postinstall',
+    'prepare',
+    'test',
+    'test:slow',
+    'typecheck',
+    'build',
+    'build:fast',
+  ],
   'apps/mixdogd-npm': ['preinstall', 'install', 'postinstall', 'prepare', 'test'],
 };
 

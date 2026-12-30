@@ -18,7 +18,10 @@ import { pathToFileURL } from 'node:url';
 const CARGO_CACHE_SCHEMA = 1;
 
 export function neutralCargoManifest(text) {
-  return text.replace(/(\[workspace\.package\][\s\S]*?^\s*version\s*=\s*")[^"]+(")/m, (_, head, tail) => `${head}${tail}`);
+  return text.replace(
+    /(\[workspace\.package\][\s\S]*?^\s*version\s*=\s*")[^"]+(")/m,
+    (_, head, tail) => `${head}${tail}`
+  );
 }
 
 export function neutralCargoLock(text) {
@@ -28,7 +31,8 @@ export function neutralCargoLock(text) {
   );
 }
 
-const DEPENDENCY_TABLE = /^\[(?:target\.(?:'[^']*'|"[^"]*"|[^\]]+)\.)?(?:(?:dev|build)-)?dependencies(?:\.[^\]]+)?\]$|^\[features\]$/;
+const DEPENDENCY_TABLE =
+  /^\[(?:target\.(?:'[^']*'|"[^"]*"|[^\]]+)\.)?(?:(?:dev|build)-)?dependencies(?:\.[^\]]+)?\]$|^\[features\]$/;
 
 /**
  * What a member crate's manifest decides of the compiled third-party packages: its dependency tables and features (which

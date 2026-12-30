@@ -35,13 +35,58 @@ function base(history, options = {}) {
 test('a red, skipped-behind or cancelled run is never the start: the last green commit before it is', async () => {
   for (const [name, history, wanted] of [
     // 50754960335, 52013643351, 52689265413: each red, the push after it starts before the red one
-    ['red full gate', [['a', 'success', full], ['b', 'failure', full]], 'a'],
-    ['red desktop lane, then a red push', [['a', 'success', partial], ['b', 'failure', partial], ['c', 'failure', partial]], 'a'],
-    ['cancelled by a newer push', [['a', 'success', partial], ['b', 'cancelled', partial]], 'a'],
-    ['still running', [['a', 'success', partial], ['b', null, partial]], 'a'],
-    ['green again', [['a', 'success', full], ['b', 'failure', full], ['c', 'success', partial]], 'c'],
+    [
+      'red full gate',
+      [
+        ['a', 'success', full],
+        ['b', 'failure', full],
+      ],
+      'a',
+    ],
+    [
+      'red desktop lane, then a red push',
+      [
+        ['a', 'success', partial],
+        ['b', 'failure', partial],
+        ['c', 'failure', partial],
+      ],
+      'a',
+    ],
+    [
+      'cancelled by a newer push',
+      [
+        ['a', 'success', partial],
+        ['b', 'cancelled', partial],
+      ],
+      'a',
+    ],
+    [
+      'still running',
+      [
+        ['a', 'success', partial],
+        ['b', null, partial],
+      ],
+      'a',
+    ],
+    [
+      'green again',
+      [
+        ['a', 'success', full],
+        ['b', 'failure', full],
+        ['c', 'success', partial],
+      ],
+      'c',
+    ],
     // 50758600610, 52027721393, 52719540299: green by the change of their own push alone
-    ['green under the old rule', [['a', 'success', full], ['b', 'failure', full], ['c', 'success', unproved]], 'a'],
+    [
+      'green under the old rule',
+      [
+        ['a', 'success', full],
+        ['b', 'failure', full],
+        ['c', 'success', unproved],
+      ],
+      'a',
+    ],
   ])
     assert.equal(await base(history), wanted, name);
 });

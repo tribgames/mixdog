@@ -20,12 +20,22 @@ import test from 'node:test';
 import { startPlan } from '../bin/mixdog.mjs';
 import { READY_FILE } from '../bin/runtime.mjs';
 import { packageComplete, performPendingSwap } from '../bin/staged-swap.mjs';
-import { programContents, runtimeEntry, writePackage as writeLauncherPackage, writeReadyRuntime } from './npm-test-fixture.mjs';
+import {
+  programContents,
+  runtimeEntry,
+  writePackage as writeLauncherPackage,
+  writeReadyRuntime,
+} from './npm-test-fixture.mjs';
 
 const KEY = 'linux-x64';
 const contents = (version) => programContents('linux', `program ${version}`);
 const entryOf = (version) =>
-  runtimeEntry({ key: KEY, version, contents: contents(version), sha256: createHash('sha256').update(version).digest('hex') });
+  runtimeEntry({
+    key: KEY,
+    version,
+    contents: contents(version),
+    sha256: createHash('sha256').update(version).digest('hex'),
+  });
 
 /** A package of `version` in `dir` whose runtime for the test host (linux-x64) is ready in the cache of `data`; its folder. */
 const install = (dir, version, data) => {
@@ -77,7 +87,11 @@ test('a completed staged version newer than the installed one replaces the packa
   assert.equal(r.version(), '1.5.1');
   assert.deepEqual(readdirSync(join(r.packageRoot, '..')), ['mixdog'], 'no backup is left beside the package');
   assert.deepEqual(r.staging(), [], 'the staged folder moved into place and the lock is gone');
-  assert.deepEqual(readdirSync(join(r.data, 'runtime')), ['1.5.1'], 'the runtime of 1.5.0 is gone, the one of 1.5.1 runs');
+  assert.deepEqual(
+    readdirSync(join(r.data, 'runtime')),
+    ['1.5.1'],
+    'the runtime of 1.5.0 is gone, the one of 1.5.1 runs'
+  );
   assert.equal(packageComplete(r.packageRoot, r.host), true);
 });
 
@@ -116,13 +130,22 @@ test('a staged package whose verified runtime is not ready never replaces the in
   const damages = {
     'no runtime in the cache': (_v, _pkg, folder) => rmSync(folder, { recursive: true }),
     'a runtime of other bytes': (_v, _pkg, folder) =>
-      writeFileSync(join(folder, READY_FILE), readFileSync(join(folder, READY_FILE), 'utf8').replace(/"sha256":"[0-9a-f]+"/, `"sha256":"${'f'.repeat(64)}"`)),
+      writeFileSync(
+        join(folder, READY_FILE),
+        readFileSync(join(folder, READY_FILE), 'utf8').replace(/"sha256":"[0-9a-f]+"/, `"sha256":"${'f'.repeat(64)}"`)
+      ),
     'a program of the runtime missing': (_v, _pkg, folder) => rmSync(join(folder, 'mixdogd')),
-    'a program of the runtime of another size': (_v, _pkg, folder) => writeFileSync(join(folder, 'mixdog-askpass'), 'x'),
+    'a program of the runtime of another size': (_v, _pkg, folder) =>
+      writeFileSync(join(folder, 'mixdog-askpass'), 'x'),
     'a manifest with no runtime for this host': (version, pkg) =>
       writeFileSync(
         join(pkg, 'bin', 'runtime-manifest.json'),
-        JSON.stringify({ schema: 1, repository: 'o/r', tag: `v${version}`, targets: { 'darwin-arm64': { ...entryOf(version), asset: 'mixdog-runtime-darwin-arm64.tar.gz' } } })
+        JSON.stringify({
+          schema: 1,
+          repository: 'o/r',
+          tag: `v${version}`,
+          targets: { 'darwin-arm64': { ...entryOf(version), asset: 'mixdog-runtime-darwin-arm64.tar.gz' } },
+        })
       ),
     'no launcher': (_v, pkg) => rmSync(join(pkg, 'bin', 'mixdog.mjs')),
     'no runtime module': (_v, pkg) => rmSync(join(pkg, 'bin', 'runtime.mjs')),
@@ -134,7 +157,11 @@ test('a staged package whose verified runtime is not ready never replaces the in
     assert.equal(r.swap(), false, what);
     assert.equal(r.version(), '1.5.0', what);
     assert.deepEqual(readdirSync(join(r.packageRoot, '..')), ['mixdog'], what);
-    assert.equal(packageComplete(r.packageRoot, r.host), true, `${what}: the installed package and its runtime are untouched`);
+    assert.equal(
+      packageComplete(r.packageRoot, r.host),
+      true,
+      `${what}: the installed package and its runtime are untouched`
+    );
   }
 });
 
@@ -160,8 +187,16 @@ test('a package that is incomplete once in place is swapped back out and the wor
   assert.equal(swapped, false);
   assert.equal(asked, 1);
   assert.equal(r.version(), '1.5.0', 'the working install is back');
-  assert.deepEqual(readdirSync(join(r.packageRoot, '..')), ['mixdog'], 'neither the backup nor the rejected package is left');
-  assert.deepEqual(readdirSync(join(r.data, 'runtime')).sort(), ['1.5.0', '1.5.1'], 'the runtime of the working version stays');
+  assert.deepEqual(
+    readdirSync(join(r.packageRoot, '..')),
+    ['mixdog'],
+    'neither the backup nor the rejected package is left'
+  );
+  assert.deepEqual(
+    readdirSync(join(r.data, 'runtime')).sort(),
+    ['1.5.0', '1.5.1'],
+    'the runtime of the working version stays'
+  );
 });
 
 test('a swap that cannot restore a usable install ends the start with the backup named', (t) => {

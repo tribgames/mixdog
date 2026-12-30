@@ -46,11 +46,7 @@ export type RemoteTransportPeerCommand =
   | { type: 'close'; connectionId: string };
 
 export type RemoteTransportPeerFailure =
-  | 'ice-failed'
-  | 'dtls-failed'
-  | 'channel-failed'
-  | 'protocol-error'
-  | 'peer-host-unavailable';
+  'ice-failed' | 'dtls-failed' | 'channel-failed' | 'protocol-error' | 'peer-host-unavailable';
 
 export type RemoteTransportPeerEvent =
   | { type: 'ready' }

@@ -560,7 +560,9 @@ async function openInline(
   assertSessionHeld(ctx, sessionId, releaseEpoch, [pane]);
   const state = sessionOf(sessionId);
   let tab = state.tabs.find((candidate) => candidate.key === key);
-  const sharedSource = content.deferred ? content.source : reuseInlineSource(content.source, sessionInlineSources(state, tab));
+  const sharedSource = content.deferred
+    ? content.source
+    : reuseInlineSource(content.source, sessionInlineSources(state, tab));
   // Each slot owns a fresh shell sharing only the immutable source string so races and historical versions stay isolated.
   const liveInline: VisualizeInlineContent = { ...content, source: sharedSource };
   pane.inline = { ...liveInline };

@@ -10,7 +10,9 @@ installTestDom(null, {
   expose: ['Element', 'HTMLElement', 'Event'],
 });
 
-const { heldToolOutputReads, prefetchToolOutputs, resetFullToolOutputs, TOOL_OUTPUT_PREFETCH_RETRY_MS } = await import('./tool-full-output.tsx');
+const { heldToolOutputReads, prefetchToolOutputs, resetFullToolOutputs, TOOL_OUTPUT_PREFETCH_RETRY_MS } = await import(
+  './tool-full-output.tsx'
+);
 const { resetToolOutputPrefetch } = await import('./tool-output-prefetch.ts');
 
 const cutRow = (id) => ({

@@ -17,8 +17,7 @@ export interface OverlayPoint {
 }
 
 export type SuggestItem =
-  | { kind: 'command'; command: RichMarkdownBlockCommand }
-  | { kind: 'emoji'; code: string; emoji: string };
+  { kind: 'command'; command: RichMarkdownBlockCommand } | { kind: 'emoji'; code: string; emoji: string };
 
 export function RichMarkdownSuggestMenu({
   items,

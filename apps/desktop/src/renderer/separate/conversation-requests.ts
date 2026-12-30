@@ -50,7 +50,9 @@ export interface ConversationRequests {
 
 type RequestName = keyof ConversationRequests;
 export type ConversationRequestHandlers = {
-  [Name in Exclude<RequestName, 'event' | 'reveal-terminal' | 'setup-lane'>]: (detail: ConversationRequests[Name]) => void;
+  [Name in Exclude<RequestName, 'event' | 'reveal-terminal' | 'setup-lane'>]: (
+    detail: ConversationRequests[Name]
+  ) => void;
 };
 
 /** News for the main window, which shows nothing for it. */

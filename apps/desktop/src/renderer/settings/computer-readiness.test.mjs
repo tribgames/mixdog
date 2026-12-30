@@ -17,12 +17,8 @@ window.HTMLElement.prototype.detachEvent = () => {};
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 
 const { createRoot } = await import('react-dom/client');
-const { computerReadinessBlocking, computerReadinessRows } = await import(
-  './computer-readiness.ts'
-);
-const { ComputerReadinessSection, useComputerReadiness } = await import(
-  './computer-readiness-section.tsx'
-);
+const { computerReadinessBlocking, computerReadinessRows } = await import('./computer-readiness.ts');
+const { ComputerReadinessSection, useComputerReadiness } = await import('./computer-readiness-section.tsx');
 
 const ready = { state: 'ready' };
 const linux = (capabilities = {}, extra = {}) => ({

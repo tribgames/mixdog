@@ -27,8 +27,7 @@ const { values } = parseArgs({
     chrome: { type: 'string' },
   },
 });
-if (!values.out)
-  throw new Error('usage: phone-shot.mjs --out=<dir> [--port=<cdpPort>] [--eval=<file.eval>]');
+if (!values.out) throw new Error('usage: phone-shot.mjs --out=<dir> [--port=<cdpPort>] [--eval=<file.eval>]');
 const chrome =
   values.chrome ||
   process.env.CHROME ||
@@ -50,7 +49,8 @@ if (!cdpPort) {
   cdpPort = String(info.cdpPort);
 }
 const lease = await findLeaseByPort(root, cdpPort);
-if (!lease) throw new Error(`No isolated instance on CDP ${cdpPort}; start one with dev:isolated:ensure --phone-relay.`);
+if (!lease)
+  throw new Error(`No isolated instance on CDP ${cdpPort}; start one with dev:isolated:ensure --phone-relay.`);
 if (!/^ws:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}\/?$/.test(lease.relayUrl || '')) {
   throw new Error(`Instance is not on a loopback relay (relayUrl=${lease.relayUrl}); start it with --phone-relay.`);
 }
@@ -86,7 +86,10 @@ try {
         };
         const off = api.sections.subscribe((push) => {
           if (push.kind === 'status' && push.status === 'closed') {
-            done(rejectWait, new Error(push.link?.closed?.message || 'Core connection closed before remote section arrived.'));
+            done(
+              rejectWait,
+              new Error(push.link?.closed?.message || 'Core connection closed before remote section arrived.')
+            );
             return;
           }
           if (

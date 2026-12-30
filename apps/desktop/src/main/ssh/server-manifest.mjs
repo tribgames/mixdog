@@ -53,12 +53,14 @@ export function serverManifestProblems(manifest, { version } = {}) {
   const binaries = manifest?.binaries ?? {};
   const keys = Object.keys(binaries).sort();
   const wanted = Object.keys(SERVER_PLATFORM_TARGETS).sort();
-  if (keys.join() !== wanted.join()) problems.push(`it lists ${keys.join(', ') || 'no platform'}, not ${wanted.join(', ')}`);
+  if (keys.join() !== wanted.join())
+    problems.push(`it lists ${keys.join(', ') || 'no platform'}, not ${wanted.join(', ')}`);
   for (const [key, entry] of Object.entries(binaries)) {
     const target = SERVER_PLATFORM_TARGETS[key];
     if (!target) continue;
     if (entry?.target !== target) problems.push(`${key}: the target is ${entry?.target}, not ${target}`);
-    if (!SHA256.test(entry?.sha256 ?? '') || !positive(entry?.size)) problems.push(`${key}: the mixdogd sha256 or size is missing`);
+    if (!SHA256.test(entry?.sha256 ?? '') || !positive(entry?.size))
+      problems.push(`${key}: the mixdogd sha256 or size is missing`);
     const bundle = entry?.bundle;
     if (bundle?.asset !== serverBundleAsset(key))
       problems.push(`${key}: the bundle asset is ${bundle?.asset}, not ${serverBundleAsset(key)}`);

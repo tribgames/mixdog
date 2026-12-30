@@ -44,6 +44,8 @@ export function runtimeWorkerRuns({ tag, sha, force }, plan = workerPlan) {
 
 /** build-voice-runtime.yml `plan-immutable-release` with deploy.yml `voice`'s inputs: it builds a release or hands one's manifest on. */
 export function voiceWorkerRuns(plan = workerPlan) {
-  const { build_needed: build, sync_needed: sync } = plan([script('plan-voice-runtime-release.mjs')], { INPUT_TAG: '' });
+  const { build_needed: build, sync_needed: sync } = plan([script('plan-voice-runtime-release.mjs')], {
+    INPUT_TAG: '',
+  });
   return build !== 'false' || sync !== 'false';
 }

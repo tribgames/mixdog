@@ -252,7 +252,11 @@ test('project undo snapshot IPC validation enforces arity, untrimmed absolute pa
 
   for (const badPath of BAD_PATHS) {
     const badProject = { capability: 'clearProjectUndoSnapshots', args: [badPath, '/work/repo', 0] };
-    assert.throws(() => requiredDesktopCapabilityRequest(badProject), /projectPath is invalid/, JSON.stringify(badPath));
+    assert.throws(
+      () => requiredDesktopCapabilityRequest(badProject),
+      /projectPath is invalid/,
+      JSON.stringify(badPath)
+    );
     assert.throws(
       () => requiredCapabilityRequestUsing(badProject, isAbsoluteHostPath),
       /projectPath is invalid/,
@@ -372,9 +376,7 @@ test('project undo snapshot capabilities route to project/* ops and invoke value
   };
   const cleared = { cleared: true, freedBytes: 4096, remainingBytes: 0 };
 
-  const control = recordingLane(async (method) =>
-    method === 'project/getProjectUndoSnapshots' ? usage : cleared
-  );
+  const control = recordingLane(async (method) => (method === 'project/getProjectUndoSnapshots' ? usage : cleared));
   const readResult = await control.lane.invoke('getProjectUndoSnapshots', ['/work/alpha'], undefined);
   const clearResult = await control.lane.invoke(
     'clearProjectUndoSnapshots',
@@ -406,9 +408,7 @@ test('project undo snapshot capabilities route to project/* ops and invoke value
     []
   );
 
-  const scoped = recordingLane(async (method) =>
-    method === 'project/getProjectUndoSnapshots' ? usage : cleared
-  );
+  const scoped = recordingLane(async (method) => (method === 'project/getProjectUndoSnapshots' ? usage : cleared));
   const scopedRead = await scoped.lane.invoke('getProjectUndoSnapshots', ['/work/alpha'], 'pane-1');
   const scopedClear = await scoped.lane.invoke(
     'clearProjectUndoSnapshots',

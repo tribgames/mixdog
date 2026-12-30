@@ -495,9 +495,7 @@ function checkReleasedChangelogParse(englishText) {
     return ['CHANGELOG.md: no dated release sections found'];
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(releases[0].date)) {
-    return [
-      `CHANGELOG.md: latest release ${releases[0].version} has invalid date ${JSON.stringify(releases[0].date)}`,
-    ];
+    return [`CHANGELOG.md: latest release ${releases[0].version} has invalid date ${JSON.stringify(releases[0].date)}`];
   }
   return [];
 }
@@ -760,9 +758,7 @@ export async function runCleanLocalGate({
     : defaultTsxCacheDir(mainCheckoutRoot);
   const gateEnv = { ...env, MIXDOG_TEST_TSX_CACHE_DIR: tsxCacheDir };
   const resolvedCheckCiPass =
-    checkCiPass === undefined
-      ? (sha) => checkCiFullGatePassed({ commitSha: sha, repoRoot, gitRunner })
-      : checkCiPass;
+    checkCiPass === undefined ? (sha) => checkCiFullGatePassed({ commitSha: sha, repoRoot, gitRunner }) : checkCiPass;
 
   const skipDecision = decideGateSkip({
     commitSha,

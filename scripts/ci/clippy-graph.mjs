@@ -13,9 +13,7 @@ import { pathToFileURL } from 'node:url';
 export function clippyDepPackages(meta, rootPackage) {
   const packages = meta.packages ?? [];
   const memberIds = Array.isArray(meta.workspace_members) ? new Set(meta.workspace_members) : null;
-  const workspacePackages = memberIds
-    ? packages.filter((pkg) => memberIds.has(pkg.id))
-    : packages;
+  const workspacePackages = memberIds ? packages.filter((pkg) => memberIds.has(pkg.id)) : packages;
   const byName = new Map(workspacePackages.map((pkg) => [pkg.name, pkg]));
   if (!byName.has(rootPackage)) {
     throw new Error(`clippy-graph: workspace package "${rootPackage}" not found`);

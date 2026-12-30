@@ -61,7 +61,9 @@ const stat = (path) => {
 };
 
 function refuseUnhashed(pkg, target) {
-  const unknown = [...target.kind, ...(target.crate_types ?? [])].filter((type) => !HASHED.has(type) && !PROGRAMS.has(type));
+  const unknown = [...target.kind, ...(target.crate_types ?? [])].filter(
+    (type) => !HASHED.has(type) && !PROGRAMS.has(type)
+  );
   if (unknown.length)
     throw new Error(
       `${pkg.name} target ${target.name} is ${unknown.join(', ')}: cargo may name it without its build's hash, and this does not remove it`
@@ -95,7 +97,8 @@ export function lockedPathPackages(lock, members) {
     .flatMap((block) => {
       const field = (key) => new RegExp(`^${key} = "([^"]*)"$`, 'm').exec(block)?.[1];
       const [name, version] = [field('name'), field('version')];
-      if (!name || !version) throw new Error(`a package of the lock has no name and version: ${block.trim().split('\n')[0]}`);
+      if (!name || !version)
+        throw new Error(`a package of the lock has no name and version: ${block.trim().split('\n')[0]}`);
       return field('source') === undefined && !own.has(`${name}@${version}`) ? [{ name, version }] : [];
     });
 }
@@ -108,15 +111,33 @@ export function pathPackagesOutside(metadata, manifest, cargo) {
   const lock = readFileSync(join(metadata.workspace_root, 'Cargo.lock'), 'utf8');
   const read = new Map();
   return lockedPathPackages(lock, metadata.packages).map(({ name, version }) => {
-    const id = cargo(['pkgid', '--offline', '--manifest-path', manifest, `${name}@${version}`], dirname(manifest)).trim();
-    if (!id.startsWith('path+file:')) throw new Error(`the lock's ${name} ${version} has no source, and cargo names it ${id}, not a path package`);
+    const id = cargo(
+      ['pkgid', '--offline', '--manifest-path', manifest, `${name}@${version}`],
+      dirname(manifest)
+    ).trim();
+    if (!id.startsWith('path+file:'))
+      throw new Error(`the lock's ${name} ${version} has no source, and cargo names it ${id}, not a path package`);
     if (!read.has(id)) {
       const folder = fileURLToPath(id.slice('path+'.length).split('#')[0]);
-      const own = JSON.parse(cargo(['metadata', '--offline', '--no-deps', '--format-version', '1', '--manifest-path', join(folder, 'Cargo.toml')], folder));
+      const own = JSON.parse(
+        cargo(
+          [
+            'metadata',
+            '--offline',
+            '--no-deps',
+            '--format-version',
+            '1',
+            '--manifest-path',
+            join(folder, 'Cargo.toml'),
+          ],
+          folder
+        )
+      );
       for (const pkg of own.packages) read.set(pkg.id, pkg);
     }
     const pkg = read.get(id);
-    if (!pkg) throw new Error(`cargo names the lock's ${name} ${version} ${id}, and the manifest there does not hold it`);
+    if (!pkg)
+      throw new Error(`cargo names the lock's ${name} ${version} ${id}, and the manifest there does not hold it`);
     return pkg;
   });
 }
@@ -125,11 +146,17 @@ export function pathPackagesOutside(metadata, manifest, cargo) {
 export function targetOf({ metadata, manifest, kept }) {
   const target = resolve(metadata.target_directory);
   if (kept !== undefined && target !== resolve(kept))
-    throw new Error(`${manifest} builds into ${target}, not CARGO_TARGET_DIR ${kept}, which the job's later steps read`);
+    throw new Error(
+      `${manifest} builds into ${target}, not CARGO_TARGET_DIR ${kept}, which the job's later steps read`
+    );
   if (kept === undefined && target !== resolve(dirname(manifest), 'target'))
-    throw new Error(`${manifest} builds into ${target}, not the target folder beside it, which the job's later steps read`);
+    throw new Error(
+      `${manifest} builds into ${target}, not the target folder beside it, which the job's later steps read`
+    );
   if (metadata.build_directory !== undefined && resolve(metadata.build_directory) !== target)
-    throw new Error(`${manifest} has a build directory of its own (${metadata.build_directory}): its programs are not where this removes them`);
+    throw new Error(
+      `${manifest} has a build directory of its own (${metadata.build_directory}): its programs are not where this removes them`
+    );
   return target;
 }
 
@@ -145,7 +172,12 @@ export function keptTarget(manifest, { cargo = runCargo, env = process.env } = {
   const workspace = resolve(env.GITHUB_WORKSPACE);
   const kept = env.CARGO_TARGET_DIR || undefined;
   if (kept !== undefined && !isAbsolute(kept)) throw new Error(`CARGO_TARGET_DIR ${kept} is not an absolute path`);
-  const metadata = JSON.parse(cargo(['metadata', '--offline', '--no-deps', '--format-version', '1', '--manifest-path', manifest], dirname(manifest)));
+  const metadata = JSON.parse(
+    cargo(
+      ['metadata', '--offline', '--no-deps', '--format-version', '1', '--manifest-path', manifest],
+      dirname(manifest)
+    )
+  );
   const target = targetOf({ metadata, manifest, kept });
   const inside = relative(workspace, target);
   if (kept === undefined && (!inside || inside.startsWith('..') || isAbsolute(inside)))
@@ -167,7 +199,9 @@ export function profileFoldersOf(target) {
       const path = join(folder, name);
       const found = stat(path);
       if (found.isSymbolicLink())
-        throw new Error(`${path} is a link: a profile folder could lie behind it, outside ${target}, and it is not followed`);
+        throw new Error(
+          `${path} is a link: a profile folder could lie behind it, outside ${target}, and it is not followed`
+        );
       return found.isDirectory() ? [path] : [];
     });
   const fingerprinted = (folder) => stat(join(folder, '.fingerprint')) !== null;
@@ -185,7 +219,11 @@ const msvcProgram = (folder, name) => join(folder, 'deps', `${underscored(name)}
 const filesOf = (folder, { name, kind }) =>
   kind === 'bin'
     ? [join(folder, name), join(folder, `${name}.exe`), msvcProgram(folder, name)]
-    : [join(folder, 'examples', name), join(folder, 'examples', `${name}.exe`), join(folder, 'examples', `${underscored(name)}.exe`)];
+    : [
+        join(folder, 'examples', name),
+        join(folder, 'examples', `${name}.exe`),
+        join(folder, 'examples', `${underscored(name)}.exe`),
+      ];
 
 /** The fingerprints of the bin targets built in a profile folder, by target name. */
 function recordsOf(folder) {
@@ -216,7 +254,12 @@ export function holdersOf(path) {
         '-Command',
         'Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $env:MIXDOG_HELD } | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }',
       ],
-      { encoding: 'utf8', env: { ...process.env, MIXDOG_HELD: path }, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }
+      {
+        encoding: 'utf8',
+        env: { ...process.env, MIXDOG_HELD: path },
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      }
     );
     return out.split(/\r?\n/).filter(Boolean);
   } catch {
@@ -230,7 +273,14 @@ export function holdersOf(path) {
  * `holders` are the file system's and holdersOf unless a test gives its own.
  * @returns {number} the files removed
  */
-export function forgetPrograms({ target, folders, programs, keepRecorded = false, remove = unlinkSync, holders = holdersOf }) {
+export function forgetPrograms({
+  target,
+  folders,
+  programs,
+  keepRecorded = false,
+  remove = unlinkSync,
+  holders = holdersOf,
+}) {
   let removed = 0;
   const drop = (path, folder) => {
     checked(path, folder);
@@ -252,7 +302,10 @@ export function forgetPrograms({ target, folders, programs, keepRecorded = false
       for (const path of filesOf(folder, program)) {
         const found = stat(path);
         if (!found) continue;
-        if (!found.isFile()) throw new Error(`${path} is ${found.isSymbolicLink() ? 'a link' : 'not a file'} where cargo writes ${program.name}`);
+        if (!found.isFile())
+          throw new Error(
+            `${path} is ${found.isSymbolicLink() ? 'a link' : 'not a file'} where cargo writes ${program.name}`
+          );
         if (program.kind === 'bin' && path === msvcProgram(folder, program.name)) {
           const own = records.get(program.name) ?? [];
           const older = own.filter((record) => stat(record).mtimeMs < found.mtimeMs);
@@ -304,9 +357,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const folders = profileFoldersOf(target);
     const removed = forgetPrograms({ target, folders, programs, keepRecorded });
     const cleared = folders.map((folder) => relative(target, folder)).join(', ') || 'none yet';
-    console.log(`[forget-kept-programs] ${target}: removed ${removed} files of ${programs.length} programs from its profile folders (${cleared})`);
+    console.log(
+      `[forget-kept-programs] ${target}: removed ${removed} files of ${programs.length} programs from its profile folders (${cleared})`
+    );
     const scratch = clearTestScratch(target);
-    if (scratch.removed) console.log(`[forget-kept-programs] removed ${scratch.removed} folders that ended tests left in ${join(target, 'tmp')}`);
+    if (scratch.removed)
+      console.log(
+        `[forget-kept-programs] removed ${scratch.removed} folders that ended tests left in ${join(target, 'tmp')}`
+      );
     for (const held of scratch.held) console.log(`::warning::${held}, which a test left, stays until the next build`);
   }
 }

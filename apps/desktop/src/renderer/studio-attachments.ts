@@ -79,9 +79,7 @@ export type StudioSlotTarget =
 
 /** An attachment handed to `studioSlotPut` or `studioSlotAdd`. */
 export type StudioSlotItem<R extends StudioPictureLike = StudioPictureLike> =
-  | { kind: 'image'; item: R }
-  | { kind: 'video'; item: StudioClip }
-  | { kind: 'audio'; item: StudioClip };
+  { kind: 'image'; item: R } | { kind: 'video'; item: StudioClip } | { kind: 'audio'; item: StudioClip };
 
 type StudioSlotOutcome = 'ok' | 'duplicate' | 'full' | 'invalid' | 'noop';
 

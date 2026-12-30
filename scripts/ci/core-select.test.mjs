@@ -251,7 +251,10 @@ test("a push's system-specific change tests its own crate, not the dependents, o
   const all = select([lib], { all: true, systemText: () => null });
   assert.deepEqual([all.core_system_args, all.core_system_filter], ['--workspace', 'all()']);
   // Where each builds: the project's own machine while it is on; Linux keeps its own as in any other push.
-  const own = select([lib], { systemText: () => null, ownMachines: ['mixdog-pc', 'mixdog-m4-build', 'mixdog-pc-linux'] });
+  const own = select([lib], {
+    systemText: () => null,
+    ownMachines: ['mixdog-pc', 'mixdog-m4-build', 'mixdog-pc-linux'],
+  });
   assert.deepEqual([own.macos_build, own.windows_build], ['mixdog-m4-build', 'mixdog-pc']);
   assert.equal(JSON.parse(own.test_matrix_linux).include[0].runner, 'mixdog-pc-linux');
 });
@@ -846,7 +849,8 @@ test('a standalone native tool, which the workspace does not list, tests the cor
       crate('mixdog-testkit'),
     ],
   };
-  for (const name of ['linker', 'above', 'scripted', 'mixdog-testkit']) file(`native/core/crates/${name}/src/lib.rs`, '');
+  for (const name of ['linker', 'above', 'scripted', 'mixdog-testkit'])
+    file(`native/core/crates/${name}/src/lib.rs`, '');
   file('native/core/crates/mixdog-spawn/Cargo.toml', 'mixdog-rt = { path = "../mixdog-rt", optional = true }\n');
   file('native/mixdog-spawn/src/lib.rs', '#[cfg(windows)]\nmod console;');
   file('native/mixdog-spawn/src/console.rs', 'pub fn f() {}');

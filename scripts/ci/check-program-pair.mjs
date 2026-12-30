@@ -37,7 +37,8 @@ export function pairProblem({ mixdog, mixdogd }) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const command = process.argv.slice(process.argv.indexOf('--') + 1);
-  if (!process.argv.includes('--') || !command.length) throw new Error('usage: check-program-pair.mjs -- [<wrapper...>] <mixdog>');
+  if (!process.argv.includes('--') || !command.length)
+    throw new Error('usage: check-program-pair.mjs -- [<wrapper...>] <mixdog>');
   const wrapper = command.slice(0, -1);
   const ran = (program) =>
     spawnSync(wrapper[0] ?? program, [...wrapper.slice(1), ...(wrapper.length ? [program] : []), ...PAIR_CHECK_ARGS], {

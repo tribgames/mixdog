@@ -102,7 +102,9 @@ export function planBackgroundAdmission(request: {
   const { sessionId, adding, pages, now } = request;
   const ownPages = pages.filter((page) => page.sessionId === sessionId).sort((a, b) => a.lastUsedAt - b.lastUsedAt);
   if (ownPages.length + adding > MAX_BACKGROUND_TABS_PER_SESSION) {
-    const listed = ownPages.map((page) => `${JSON.stringify(page.name)} (${idleAge(now - page.lastUsedAt)})`).join(', ');
+    const listed = ownPages
+      .map((page) => `${JSON.stringify(page.name)} (${idleAge(now - page.lastUsedAt)})`)
+      .join(', ');
     const openList = listed ? `: ${listed}` : '';
     throw new Error(
       `this session already has ${ownPages.length} background tabs open (at most ${MAX_BACKGROUND_TABS_PER_SESSION} per session)${openList}; close_tab (with tab, tabs, or all:true) before opening another`

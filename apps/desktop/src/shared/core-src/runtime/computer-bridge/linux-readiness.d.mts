@@ -6,14 +6,7 @@ export interface LinuxComputerCapability {
   optional?: boolean;
 }
 export type LinuxComputerCapabilityName =
-  | 'capture'
-  | 'windows'
-  | 'accessibility'
-  | 'semanticActions'
-  | 'pointer'
-  | 'keyboard'
-  | 'clipboard'
-  | 'ocr';
+  'capture' | 'windows' | 'accessibility' | 'semanticActions' | 'pointer' | 'keyboard' | 'clipboard' | 'ocr';
 export interface LinuxComputerReadiness {
   session: 'wayland' | 'x11';
   desktop: 'gnome' | 'kde' | 'sway' | 'hyprland' | 'other';
