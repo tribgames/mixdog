@@ -1048,10 +1048,6 @@ impl mixdog_core::run_host::tool_pool::session_port::ThreadRequests for LateRequ
         self.bound().transcript(thread).await
     }
 
-    fn compact_after_turn(&self, thread: &ThreadId) -> Result<(), mixdog_core_api::CoreError> {
-        self.bound().compact_after_turn(thread)
-    }
-
     async fn submit(
         &self,
         thread: &ThreadId,

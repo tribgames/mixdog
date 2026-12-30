@@ -761,6 +761,14 @@ impl SessionActor {
         if self.compactions > 0 || self.compaction_held() {
             let abort = mixdog_agent::cancel::Abort::runtime_abort(self.id.as_str(), mixdog_agent::cancel::USER_CANCEL);
             self.cell.abort_compaction(&abort);
+            // Nor does a later start run what the person stopped here, nor one still waiting behind it.
+            (self.manual_compact_due, self.compact_scheduled) = (false, false);
+            if [&self.projected.header, &self.acked.header].iter().any(|header| header.contains_key(super::turn_ops::COMPACTION_OWED)) {
+                let ((ack, kept), (tx, wait)) = (oneshot::channel(), oneshot::channel());
+                self.owe_compaction(false, vec![Effect::MarkAck(ack)]);
+                super::undo_ops::map_ack(kept, tx);
+                waits.push(wait);
+            }
             stopped = true;
         }
         if self.settling || self.end_parked() {

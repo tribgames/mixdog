@@ -801,7 +801,7 @@ struct OwnerQueue {
 
 #[async_trait]
 impl restart::RestartNotices for OwnerQueue {
-    async fn queue_durably(&self, _: &ThreadId, execution: &str, _: String) -> Result<(), String> {
+    async fn queue_durably(&self, _: &ThreadId, execution: &str, _: &str, _: String) -> Result<(), String> {
         self.queued.fetch_add(1, Ordering::SeqCst);
         {
             let mut queue = self.queue.lock().unwrap();
@@ -817,7 +817,7 @@ impl restart::RestartNotices for OwnerQueue {
         Ok(())
     }
 
-    async fn show(&self, _: &ThreadId, _: &str, _: String) {}
+    async fn show(&self, _: &ThreadId, _: &str, _: &str, _: String) {}
 }
 
 impl OwnerQueue {

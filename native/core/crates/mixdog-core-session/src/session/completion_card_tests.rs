@@ -438,8 +438,8 @@ async fn late_agent_completion_preview_retains_no_listened_ids_and_preserves_del
     // 5. Queue-less restart display (`queue_durably` before `show`).
     let restart = idle_owner(&directory, "sess-restart").await;
     let restart_body = failed_envelope("restart:task-r1", error);
-    RestartNotices::queue_durably(directory.as_ref(), &restart.id, "restart:task-r1", restart_body.clone()).await.expect("queued");
-    RestartNotices::show(directory.as_ref(), &restart.id, "restart:task-r1", restart_body).await;
+    RestartNotices::queue_durably(directory.as_ref(), &restart.id, "restart:task-r1", "failed", restart_body.clone()).await.expect("queued");
+    RestartNotices::show(directory.as_ref(), &restart.id, "restart:task-r1", "failed", restart_body).await;
     eventually_on!(&[&restart.cell.stepped, &rig.store.committed], || {
         (tool_cards(&restart).len() == 1 && restart.cell.unacked.load(SeqCst) == 0).then_some(())
     })

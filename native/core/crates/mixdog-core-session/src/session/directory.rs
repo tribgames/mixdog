@@ -43,6 +43,7 @@ use mixdog_store::schema::record::Record;
 use mixdog_store::schema::record::SESSION_RECORD_VERSION;
 use mixdog_store::schema::record::SessionRecord;
 use mixdog_store::schema::record::TurnEndForm;
+use mixdog_tools::exec::Told;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -183,6 +184,8 @@ pub trait RowWrites: Send + Sync {
     /// Stops taking writes bound for a session's header, then resolves once every row write accepted before that was
     /// put or refused.
     async fn drain(&self);
+    /// Resolves once every row write accepted before the call was put or refused.
+    async fn stored(&self) {}
     /// The cutoff: the directory drains its slots next, and the header writes a drain that overran left are settled
     /// here, before this returns, not when their session's put comes back. One still queued was provably not submitted
     /// and is answered refused; one at its put may have reached its journal and is answered indeterminate, never
@@ -776,6 +779,8 @@ pub(crate) struct DirState {
     exit_close: std::sync::OnceLock<Arc<dyn ExitClose>>,
     /// The row writes drained before the threads stop (`RowWrites`).
     row_writes: std::sync::OnceLock<Arc<dyn RowWrites>>,
+    /// Told the task of each agent's report its owner has stored, or never will.
+    report_stored: std::sync::OnceLock<Arc<dyn Fn(&str) + Send + Sync>>,
     /// The threads that are listed before they are there (`ArrivingThreads`).
     arriving: std::sync::OnceLock<Arc<dyn ArrivingThreads>>,
     /// Where a thread's moved live facts republish its roster row (every cell holds it).
@@ -951,6 +956,8 @@ impl mixdog_workspace::release::FolderRelease for SessionHeadRelease {
     }
 }
 /// `CLOSE_ALL_DEADLINE_MS` (`teardown.mjs`).
+/// What the owner of a background tool call that the core's end cut reads.
+const CUT_CALL: &str = "Error: process restart: the daemon restarted while this tool call was running";
 const CLOSE_ALL_DEADLINE: std::time::Duration = std::time::Duration::from_millis(5000);
 
 /// The wait before a carried mark's thread, refused while it owes a rewrite from the start, is opened again.
@@ -987,6 +994,10 @@ impl mixdog_tools::exec::TaskNotifier for SessionDirectory {
     /// The same, for a job the turn at bot-chain `hop` started: the card's meta and the queued entry carry the hop, and the
     /// completion returns at it (`toolCompletionMeta`, `ctx.hop`).
     async fn finished_at_hop(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, hop: u32) -> bool {
+        self.told_at_hop(owner, surface, task_id, status, notification, hop).await == Told::Taken
+    }
+
+    async fn told_at_hop(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, hop: u32) -> Told {
         self.report(owner, surface, task_id, status, notification, None, hop).await
     }
 
@@ -1001,7 +1012,7 @@ impl mixdog_tools::exec::TaskNotifier for SessionDirectory {
         card: Option<Value>,
         hold: Option<mixdog_core_api::work_provenance::WorkLease>,
     ) -> bool {
-        let taken = self.report(owner, surface, task_id, status, notification, card, 0).await;
+        let taken = self.report(owner, surface, task_id, status, notification, card, 0).await == Told::Taken;
         drop(hold);
         taken
     }
@@ -1034,9 +1045,9 @@ impl SessionDirectory {
     /// [`TaskNotifier::finished_at_hop`](mixdog_tools::exec::TaskNotifier::finished_at_hop) with what the completion's card shows
     /// beyond `notification` (`card`).
     #[allow(clippy::too_many_arguments)]
-    async fn report(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, card: Option<Value>, hop: u32) -> bool {
+    async fn report(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, card: Option<Value>, hop: u32) -> Told {
         if self.completion_suppressed(owner, task_id) || self.is_past(owner, task_id).await {
-            return false;
+            return Told::Never;
         }
         let mut meta = json!({ "execution_surface": surface, "execution_id": task_id, "status": status });
         if hop > 0 {
@@ -1046,6 +1057,16 @@ impl SessionDirectory {
             meta["card"] = card.clone();
         }
         self.show_completion(owner, notification.clone(), meta).await;
+        if surface == "agent" {
+            // The agent's row says it ended, and that this report is owed, before the owner has the report: a crash in between
+            // would have the next start tell the owner that the agent was cut.
+            if let Some(writes) = self.inner.row_writes.get()
+                && mixdog_rt::time::timeout(CLOSE_ALL_DEADLINE, writes.stored()).await.is_err()
+            {
+                tracing::warn!(owner = owner.as_str(), "an agent's report is told before its row was saved");
+            }
+            super::new_task::crash_gate("agent-report-unstored");
+        }
         // An agent's owner waits for the report with no turn running, and may have been unloaded meanwhile: the report wakes it
         // all the same.
         self.queue_notice(owner, surface, task_id, status, notification, card, hop, surface == "agent").await
@@ -1136,15 +1157,41 @@ impl SessionDirectory {
     /// `submitSession(.. mode: 'task-notification', origin: 'channel')` of the channel session
     /// router (`channel-session-router.mjs:19-29`): the text joins the thread's queue by the
     /// same path as a completion. A submit starts its turn on a thread it had to open too.
-    /// False when the thread could not be opened or is gone.
+    /// True once it is stored there; false when the thread could not be opened, is gone or did not store it.
     pub async fn queue_channel_notification(&self, owner: &ThreadId, text: String) -> bool {
-        self.send_notice(owner, "", "", "", text, None, Some(super::completions::ORIGIN_CHANNEL), None, 0, true).await
+        let (durable, stored) = oneshot::channel();
+        self.send_notice(owner, "", "", "", text, None, Some(super::completions::ORIGIN_CHANNEL), Some(durable), 0, true).await
+            && matches!(stored.await, Ok(Ok(())))
+    }
+
+    /// Tells the owners of the background tool calls that ended with the last core that they were cut. A call's record stays open
+    /// until its owner stored that, so what this start cannot tell is the next one's.
+    pub async fn tell_cut_calls(&self) {
+        let Some(provenance) = self.provenance() else { return };
+        for lease in provenance.adopt(&mixdog_core_api::work_provenance::LaunchProvenance::ends_with_core) {
+            let Some(call) = provenance.get(lease.task_id()) else { continue };
+            let (owner, task) = (ThreadId::from(call.origin_thread.as_str()), call.task_id.as_str());
+            let text = mixdog_agent::agent_tool::board::render_failed_call(task, call.operation.as_deref().unwrap_or("tool"), CUT_CALL);
+            if !self.completion_suppressed(&owner, task) {
+                let meta = json!({ "execution_surface": "tool", "execution_id": task, "status": "failed" });
+                self.show_completion(&owner, text.clone(), meta).await;
+            }
+            let (durable, stored) = oneshot::channel();
+            self.send_notice(&owner, "tool", task, "failed", text, None, None, Some(durable), 0, false).await;
+            if matches!(stored.await, Ok(Ok(()) | Err(super::run::RunError::Closed))) {
+                let ended = call.settled_at_ms.unwrap_or(call.admitted_at_ms);
+                provenance.mark_settled(task, mixdog_core_api::work_provenance::WorkState::Failed, ended).await;
+            } else {
+                tracing::warn!(owner = owner.as_str(), task, "a cut tool call's owner was not told; the next start tells it");
+            }
+        }
     }
 
     /// [`Self::send_notice`]. The end of a command counts as told once `owner` has stored it, and is given up where it never will
-    /// ([`RunError::Closed`](super::run::RunError::Closed)); any other is left to the next start.
+    /// ([`RunError::Closed`](super::run::RunError::Closed)); any other is left to the next start. That an agent's
+    /// report was stored is told to [`Self::set_report_stored`].
     #[allow(clippy::too_many_arguments)]
-    async fn queue_notice(
+    pub(super) async fn queue_notice(
         &self,
         owner: &ThreadId,
         surface: &str,
@@ -1154,19 +1201,32 @@ impl SessionDirectory {
         card: Option<Value>,
         hop: u32,
         wakes_opened: bool,
-    ) -> bool {
-        if surface != "shell" {
-            return self.send_notice(owner, surface, task_id, status, text, card, None, None, hop, wakes_opened).await;
-        }
+    ) -> Told {
         let (durable, stored) = oneshot::channel();
         let taken = self.send_notice(owner, surface, task_id, status, text, card, None, Some(durable), hop, wakes_opened).await;
-        let (wakes, task) = (self.inner.deps.wakes.clone(), task_id.to_owned());
-        drop(mixdog_rt::spawn("command-end-stored", TaskClass::Work, async move {
+        let told: Arc<dyn Fn(&str) + Send + Sync> = match (surface, self.inner.report_stored.get()) {
+            ("shell", _) => {
+                let wakes = self.inner.deps.wakes.clone();
+                Arc::new(move |task| wakes.end_stored(task))
+            }
+            ("agent", Some(told)) => told.clone(),
+            // The board that kept a tool call closes its record by this answer.
+            ("tool", _) => {
+                return match stored.await {
+                    Ok(Ok(())) if taken => Told::Taken,
+                    Ok(Ok(()) | Err(super::run::RunError::Closed)) => Told::Never,
+                    _ => Told::Owed,
+                };
+            }
+            _ => return if taken { Told::Taken } else { Told::Owed },
+        };
+        let task = task_id.to_owned();
+        drop(mixdog_rt::spawn("completion-stored", TaskClass::Work, async move {
             if matches!(stored.await, Ok(Ok(()) | Err(super::run::RunError::Closed))) {
-                wakes.end_stored(&task);
+                told(&task);
             }
         }));
-        taken
+        if taken { Told::Taken } else { Told::Owed }
     }
 
     /// `wakes_opened`: a thread opened for the notice starts its turn, as a loaded one does; so does one opened for the end of a
@@ -1826,6 +1886,7 @@ impl SessionDirectory {
             owner_teardown: std::sync::OnceLock::new(),
             exit_close: std::sync::OnceLock::new(),
             row_writes: std::sync::OnceLock::new(),
+            report_stored: std::sync::OnceLock::new(),
             arriving: std::sync::OnceLock::new(),
             live_rows: Default::default(),
             stop_latches: Default::default(),
@@ -2035,16 +2096,6 @@ impl SessionDirectory {
         let deps = &self.inner.deps;
         let (history, _) = super::reads::history_tail(&deps.store, &deps.transcript, deps.lanes, id, rows).await?;
         Ok(history.rows.into_iter().map(|(item, _)| item).collect())
-    }
-
-    /// `rt.pendingCompactSessionIds.add(id)` of the `session` tool's compact: the loaded thread compacts
-    /// when its turn settles (once, whatever the turn's outcome). A thread that is not loaded has no turn to wait for.
-    pub fn schedule_compact_after_turn(&self, id: &ThreadId) -> Result<(), CoreError> {
-        let Some(handle) = self.inner.loaded(id).filter(|handle| !handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst)) else {
-            return Err(mixdog_core_base::support::failed("session", format!("session: {} is not loaded", id.as_str())));
-        };
-        handle.cell.pending_compact.store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
     }
 
     /// `abortSession({sessionId})` for the `session` tool's cancel: the user's interrupt of the
@@ -2810,6 +2861,11 @@ impl SessionDirectory {
     /// Binds the row writes a shutdown drains before it stops the threads; once.
     pub fn set_row_writes(&self, writes: Arc<dyn RowWrites>) -> Result<(), &'static str> {
         self.inner.row_writes.set(writes).map_err(|_| "the row writes are already bound")
+    }
+
+    /// Binds who is told the task of each agent's report its owner has stored, or never will; once.
+    pub fn set_report_stored(&self, told: Arc<dyn Fn(&str) + Send + Sync>) -> Result<(), &'static str> {
+        self.inner.report_stored.set(told).map_err(|_| "the stored reports are already bound")
     }
 
     /// Binds the threads that are listed before they are there; once.

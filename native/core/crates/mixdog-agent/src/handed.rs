@@ -1097,8 +1097,9 @@ mod tests {
         }
         calls.let_go("c1").await;
 
-        let next =
-            tokio::time::timeout(Duration::from_secs(5), calls.call_by(edit("c2", "a.txt"), due)).await.expect("the next call waited for the one let go of");
+        let next = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, calls.call_by(edit("c2", "a.txt"), due))
+            .await
+            .expect("the next call waited for the one let go of");
         assert_eq!(next.message.tool_call_id(), Some("c2"));
         approvals.approve.notify_one();
         let first = first.await;
@@ -1190,13 +1191,13 @@ mod tests {
 
         // Second call completes while first is still inside its tool implementation.
         let second =
-            tokio::time::timeout(Duration::from_secs(5), calls.call_by(second_call, due)).await.expect("sibling call must not wait on first call's lane");
+            tokio::time::timeout(mixdog_testkit::HANG_LIMIT, calls.call_by(second_call, due)).await.expect("sibling call must not wait on first call's lane");
         assert_eq!(second.message.text(), "ok:second");
 
         // Releasing first does not disturb anything else and lets first finish cleanly.
         calls.let_go("c1").await;
         release.notify_one();
-        let first = tokio::time::timeout(Duration::from_secs(5), first).await.expect("first completes");
+        let first = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, first).await.expect("first completes");
         assert_eq!(first.message.text(), "ok:first");
         let recorded = seen.lock().unwrap().clone();
         assert!(recorded.iter().any(|s| s == "second:true"), "{recorded:?}");
@@ -1281,7 +1282,7 @@ mod tests {
     async fn until_started<T>(running: &mut (impl Future<Output = T> + Unpin), starts: &mut tokio::sync::watch::Receiver<usize>, count: usize) {
         tokio::select! {
             _ = running => panic!("the calls ended while their tools were held"),
-            held = tokio::time::timeout(Duration::from_secs(5), starts.wait_for(|started| *started == count)) => {
+            held = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, starts.wait_for(|started| *started == count)) => {
                 drop(held.expect("the tools start").expect("the tool is kept"));
             }
         }

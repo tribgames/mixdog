@@ -94,6 +94,7 @@ impl SessionActor {
                     if error.data.get("failureReason").and_then(Value::as_str)
                         == Some(mixdog_agent::agent_tool::flow::worker_turns::COMPACT_FAILED_FAILURE)
             ),
+            core_stopped: matches!(outcome, RunOutcome::Interrupted) && slot.cancel.close_reason() == mixdog_agent::interrupt::AbortReason::CoreStop,
             queued: self.queue_starts_unasked(),
             submissions: slot.work.submissions.clone(),
         };

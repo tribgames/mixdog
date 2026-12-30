@@ -280,11 +280,6 @@ fn a_goal_whose_turn_a_forced_stop_cut_goes_on_after_the_restart() {
 }
 
 #[test]
-fn a_goal_whose_turn_a_confirmed_stop_cut_goes_on_after_the_restart() {
-    a_stop_of_the_core_keeps_the_goal(CoreStop::Confirmed);
-}
-
-#[test]
 fn a_goal_whose_turn_only_the_sessions_close_cut_goes_on_after_the_restart() {
     a_stop_of_the_core_keeps_the_goal(CoreStop::Fenced);
 }

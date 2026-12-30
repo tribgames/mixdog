@@ -84,9 +84,12 @@ async fn a_stop_while_a_compaction_holds_the_session_cancels_the_compaction() {
     eventually_on!(&[&handle.cell.stepped], || handle.cell.gated.load(SeqCst).then_some(())).await;
     let cancel = super::super::testing::lock(&rig.compaction.cancels)[0].clone();
     assert!(!cancel.is_aborted());
+    let owed = || handle.cell.header.load().contains_key("compactionOwed");
+    assert!(owed(), "a core that dies now leaves it to the next start");
     let stopped = handle.stop(stop_now()).await.expect("stop");
     assert_eq!((&stopped["aborted"], &stopped["reason"]), (&json!(true), &Value::Null), "{stopped}");
     assert!(cancel.is_aborted(), "the compaction holding the session was cancelled through its owner");
+    assert!(!owed(), "stopped, no later start runs it, though its end has not come yet");
     hold.notify_one();
 }
 

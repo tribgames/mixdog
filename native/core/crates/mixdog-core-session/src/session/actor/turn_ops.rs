@@ -60,6 +60,10 @@ impl Drop for CompactionEnding {
     }
 }
 
+/// Header key: a compaction the user asked for has yet to end, so one a restart cut or came before is made once the thread is
+/// resumed.
+pub(super) const COMPACTION_OWED: &str = "compactionOwed";
+
 /// Those waiting on the background question in flight, each with the operation it answers.
 type BackgroundWaiters = Vec<(Option<OpId>, Waiter)>;
 
@@ -105,7 +109,7 @@ impl SessionActor {
     /// Routes one of [`super::super::turn_ops::is_actor_method`].
     pub(super) fn turn_op(&mut self, req: CoreRequest, tx: Waiter) -> Result<(), (CoreError, Waiter)> {
         let done = match req.method.as_str() {
-            "thread/pushNotice" => self.push_notice(&req),
+            "thread/pushNotice" => return self.push_notice(req, tx),
             // rememberPromptHistory(text): the draft Esc cleared joins the cwd's persisted history, through the writer a submitted prompt uses
             // (the republish of the list is that writer's: PromptFlushed). true when there was a text to keep (Node answered whether the write
             // landed; the writer here retries a write that did not).
@@ -140,9 +144,11 @@ impl SessionActor {
                 // the thread; the turn's completion runs it.
                 if params.options.as_ref().and_then(|options| options.get("afterTurn")) == Some(&Value::Bool(true)) {
                     self.compact_scheduled = true;
-                    Ok(Value::Null)
+                    self.owe_compaction(true, vec![Effect::Reply { op: req.op, tx: Some(tx), value: Value::Null }]);
+                    return Ok(());
                 } else if self.ui_busy() && requested {
-                    Ok(self.schedule_compact_for_turn_end())
+                    self.schedule_compact_for_turn_end(req.op.clone(), tx);
+                    return Ok(());
                 } else {
                     self.compact_start(req.op.clone(), tx, params.options, requested);
                     return Ok(());
@@ -154,7 +160,8 @@ impl SessionActor {
                     return Err((undo_pending(), tx));
                 }
                 self.compact_scheduled = true;
-                Ok(json!({}))
+                self.owe_compaction(true, vec![Effect::Reply { op: req.op, tx: Some(tx), value: json!({}) }]);
+                return Ok(());
             }
             "turn/retryFailed" => {
                 if self.pending_undo_blocking() {
@@ -323,6 +330,11 @@ impl SessionActor {
             self.cell
                 .abort_compaction(&mixdog_agent::cancel::Abort { message: CLEAR_SUPERSEDED.into(), reason: mixdog_agent::interrupt::AbortReason::Unnamed });
         }
+        let kept = requested.then(|| {
+            let (ack, kept) = oneshot::channel();
+            self.owe_compaction(true, vec![Effect::MarkAck(ack)]);
+            kept
+        });
         self.compactions += 1;
         self.compaction_seq += 1;
         let id = self.compaction_seq;
@@ -342,6 +354,9 @@ impl SessionActor {
             let _core_abort = core_abort;
             // However the task ends (a panic, a drop), the compaction's end is reported, so its command status cannot stay set.
             let mut ending = CompactionEnding(Some((jobs.clone(), id)));
+            if let Some(kept) = kept {
+                let _ = kept.await;
+            }
             let result = match compaction.compact(&thread, trigger, require_reduction, requested, &cancel).await {
                 Ok(result) => result.unwrap_or(Value::Null),
                 Err(error) => {
@@ -363,14 +378,46 @@ impl SessionActor {
 
     /// `scheduleCompactForTurnEnd` (`session-api/commands.mjs`): a user's `/compact` while a turn runs is announced and runs once
     /// the turn and the queued follow-ups finish ([`Self::drain_pass`]); one schedule at a time, a repeat is told it already is.
-    fn schedule_compact_for_turn_end(&mut self) -> Value {
+    /// The answer waits until the request is saved.
+    fn schedule_compact_for_turn_end(&mut self, op: Option<OpId>, tx: Waiter) {
         let (code, text) = if std::mem::replace(&mut self.manual_compact_due, true) {
             ("compact-already-scheduled", "Compact already scheduled for turn end")
         } else {
             ("compact-scheduled", "Compact scheduled: runs when the current turn finishes")
         };
         self.notice_coded(None, text, "info", mixdog_agent::env::NoticePayload::new(code));
-        super::super::turn_ops::compact_scheduled_for_turn_end()
+        let value = super::super::turn_ops::compact_scheduled_for_turn_end();
+        self.owe_compaction(true, vec![Effect::Reply { op, tx: Some(tx), value }]);
+    }
+
+    /// Whether a compaction asked for has yet to start.
+    fn compaction_waits(&self) -> bool {
+        self.manual_compact_due || self.compact_scheduled
+    }
+
+    /// No compaction runs any more: none is owed but one that waits, and one the core's stop cut, which is the next start's.
+    pub(super) fn compaction_paid(&mut self) {
+        if !self.compaction_waits() && !self.compacting() && !self.compaction_refused() && !self.deleting && !self.tombstoned {
+            self.owe_compaction(false, Vec::new());
+        }
+    }
+
+    /// Whether the thread owes a compaction its user or its model asked for, as its header keeps it ([`COMPACTION_OWED`]);
+    /// `effects` follow once that is saved.
+    pub(super) fn owe_compaction(&mut self, owed: bool, effects: Vec<Effect>) {
+        let stated = self.projected.header.contains_key(COMPACTION_OWED) == owed;
+        if stated && self.acked.header.contains_key(COMPACTION_OWED) == owed {
+            return effects.into_iter().for_each(|effect| self.effect_done(effect));
+        }
+        let mut change = HeaderChange::default();
+        if stated {
+            // Its record is still being saved: `effects` follow behind it.
+        } else if owed {
+            change.set.insert(COMPACTION_OWED.into(), Value::Bool(true));
+        } else {
+            change.unset.push(COMPACTION_OWED.into());
+        }
+        self.accept_record(Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }), Class::Control, Display::None, Vec::new(), effects);
     }
 
     /// The command status ends: `commandBusy` and `commandStatus` leave the runtime section, once.
@@ -650,7 +697,9 @@ impl SessionActor {
     pub(super) fn run_scheduled_compaction(&mut self, goal_active: bool) {
         let (tx, rx) = oneshot::channel();
         self.after_compaction = Some(AfterCompaction { waiting: Vec::new(), goal_active });
-        self.compact_start(None, tx, None, false);
+        if self.compact_start(None, tx, None, false).is_none() {
+            self.compaction_paid();
+        }
         let jobs = self.jobs_tx.clone();
         tokio::spawn(async move {
             let _ = rx.await;
@@ -1160,27 +1209,38 @@ impl SessionActor {
         });
     }
 
-    fn push_notice(&mut self, req: &CoreRequest) -> Result<Value, CoreError> {
-        let params: mixdog_app_protocol::v2::params::ThreadPushNoticeParams = parse(&req.params, "ThreadPushNoticeParams")?;
+    /// The notice's id, once the notice is stored.
+    fn push_notice(&mut self, req: CoreRequest, tx: Waiter) -> Result<(), (CoreError, Waiter)> {
+        let params: mixdog_app_protocol::v2::params::ThreadPushNoticeParams = match parse(&req.params, "ThreadPushNoticeParams") {
+            Ok(params) => params,
+            Err(error) => return Err((error, tx)),
+        };
         let value = super::super::live_rows::polish_notice_text(&params.text);
         if value.is_empty() {
-            return Ok(Value::Null);
+            self.replied(req.op, tx, Ok(Value::Null));
+            return Ok(());
         }
-        let tone = params.level.as_deref().unwrap_or("info");
-        let id = match params.code.as_deref().filter(|code| !code.is_empty()) {
-            Some(code) => {
-                let mut payload = mixdog_agent::env::NoticePayload::new(code);
-                if let Some(map) = params.params {
-                    payload.params = map;
-                }
-                if let Some(detail) = params.detail.filter(|detail| !detail.trim().is_empty()) {
-                    payload = payload.detail(detail);
-                }
-                self.notice_coded(None, &value, tone, payload)
+        let payload = params.code.as_deref().filter(|code| !code.is_empty()).map(|code| {
+            let mut payload = mixdog_agent::env::NoticePayload::new(code);
+            if let Some(map) = params.params {
+                payload.params = map;
             }
-            None => self.notice(None, &value, tone),
-        };
-        Ok(id.map_or(Value::Null, Value::String))
+            match params.detail.filter(|detail| !detail.trim().is_empty()) {
+                Some(detail) => payload.detail(detail),
+                None => payload,
+            }
+        });
+        let id = new_id();
+        let row = super::display_rows::notice_row(&id, &value, params.level.as_deref().unwrap_or("info"), payload.as_ref());
+        let reply = Effect::Reply { op: req.op, tx: Some(tx), value: Value::String(id.clone()) };
+        if let Err(refused) = self.show_stored_then(None, &id, row, vec![reply]) {
+            for effect in refused {
+                if let Effect::Reply { op, tx, .. } = effect {
+                    self.effect_done(Effect::Reply { op, tx, value: Value::Null });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `clearSessionChangeHistory` (`integrations.mjs`): refused while the session runs a turn,
@@ -1256,7 +1316,9 @@ impl SessionActor {
         // in the commit, so the agent's next turn starts a session of its own on the compacted context.
         let agent_session = super::super::turn_ops::AGENT_SESSION;
         let leaves_agent = self.projected.header.contains_key(agent_session);
-        let header: Option<super::super::run::DeferredHeader> = (header.is_some() || leaves_agent).then(|| {
+        // In the commit too: a start after it would compact again.
+        let pays = self.projected.header.contains_key(COMPACTION_OWED) && !self.compaction_waits();
+        let header: Option<super::super::run::DeferredHeader> = (header.is_some() || leaves_agent || pays).then(|| {
             let appended = appended.clone();
             Box::new(move |current: &_| {
                 let mut change = match header {
@@ -1267,6 +1329,9 @@ impl SessionActor {
                     change.set.shift_remove(agent_session);
                     change.unset.retain(|key| key != agent_session);
                     change.unset.push(agent_session.to_owned());
+                }
+                if pays {
+                    change.unset.push(COMPACTION_OWED.to_owned());
                 }
                 change
             }) as super::super::run::DeferredHeader
@@ -1283,6 +1348,7 @@ impl SessionActor {
         tokio::spawn(async move {
             let answer = match durable.await {
                 Ok(Ok(())) => {
+                    super::super::new_task::crash_gate("compaction-committed");
                     // `pruneCompactedOffloads(session)` on the actor (`prune_offloads`); the commit answers after it.
                     let (told, pruned) = oneshot::channel();
                     if jobs.send(JobDone::PruneOffloads(told)).is_ok() {

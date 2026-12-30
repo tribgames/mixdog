@@ -301,13 +301,15 @@ macro_rules! js_falsy_sql {
     };
 }
 
-/// Conservative superset of `!Liveness::alive(row.get("runtimePid"))`; `?1` is `own_pid` when exact in `f64`, else `NULL`.
+/// Conservative superset of `!Liveness::alive(row)`; `?1` is `own_pid` when exact in `f64`, else `NULL`. A row that names the
+/// start of its process may be of a former one that had this one's pid.
 macro_rules! foreign_runtime_pid_sql {
     () => {
         "(COALESCE(json_extract(worker, '$.runtimePid'), 0) NOT IN (0, '') \
          AND (typeof(json_extract(worker, '$.runtimePid')) NOT IN ('integer', 'real') \
               OR (json_extract(worker, '$.runtimePid') > 0 \
-                  AND (?1 IS NULL OR json_extract(worker, '$.runtimePid') <> ?1))))"
+                  AND (?1 IS NULL OR json_extract(worker, '$.runtimePid') <> ?1 \
+                       OR COALESCE(json_extract(worker, '$.runtimeStart'), '') <> ''))))"
     };
 }
 
@@ -347,17 +349,19 @@ pub(crate) const RESTART_FAILURE_MAPS_SQL: &str = "SELECT id, worker, 0 FROM ses
              AND json_extract(worker, '$.failureReason') = 'process-restart')) \
     ORDER BY created_at DESC, id";
 
-/// Worker maps failed with `process-restart` whose restart notice is still unnotified.
+/// Worker maps that owe their owner word of how their task ended: failed with `process-restart` and still unnotified, or with a
+/// report not yet stored (`reportOwed`).
 pub(crate) const PENDING_RESTART_FAILURE_MAPS_SQL: &str = concat!(
     "SELECT id, worker, 0 FROM sessions WHERE worker_tag IS NOT NULL AND +deleted = 0 AND log_id <> '' ",
     "AND NOT EXISTS (SELECT 1 FROM withheld_sessions w WHERE w.id = sessions.id) ",
     "AND (json_type(worker) IS NOT 'object' ",
-    "OR (json_extract(worker, '$.status') = 'failed' ",
+    "OR (COALESCE(json_extract(worker, '$.ownerSessionId'), '') <> '' AND (",
+    js_truthy_sql!("$.reportOwed"),
+    " OR (json_extract(worker, '$.status') = 'failed' ",
     "AND json_extract(worker, '$.failureReason') = 'process-restart' ",
-    "AND COALESCE(json_extract(worker, '$.ownerSessionId'), '') <> '' ",
     "AND ",
     js_falsy_sql!("$.restartNotified"),
-    ")) ORDER BY created_at DESC, id"
+    ")))) ORDER BY created_at DESC, id"
 );
 
 /// Worker maps whose `ownerSessionId` may match non-empty `?1` and whose `restartNotified` is unset (or stripped because withheld).

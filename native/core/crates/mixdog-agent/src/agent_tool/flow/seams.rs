@@ -300,6 +300,8 @@ pub struct TurnOutcome {
     pub stalled: bool,
     /// The turn ended in [`crate::run::AgentError::CompactFailed`].
     pub compact_failed: bool,
+    /// The core's stop cut the turn: the next start tells the owner, as after a crash.
+    pub core_stopped: bool,
     /// A later turn starts from the session's queue unasked: a follow-up queued behind this turn that it did not take as
     /// steering runs next. A queue left with only what waits for a decision (a slash command, a held prompt) starts none.
     pub queued: bool,
@@ -342,6 +344,9 @@ pub struct RowUpdate {
     pub turn_started_at: Option<String>,
     pub finished_at: Option<String>,
     pub failure_reason: Option<String>,
+    /// The task whose end the owner has not stored yet: written with the end itself, so a process that dies in between leaves
+    /// the next one to tell it ([`ReportSettled`](crate::agent_tool::board::ReportSettled) lets go of it).
+    pub report_owed: Option<String>,
 }
 
 #[async_trait]

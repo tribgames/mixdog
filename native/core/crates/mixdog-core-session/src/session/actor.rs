@@ -480,10 +480,12 @@ fn left_queue_refusal() -> CoreError {
 }
 
 /// The header a fork of a thread starts from. It is a conversation of its own: the external agent's session, any pending undo
-/// and the open turn loop stay the source's.
+/// the open turn loop and the compaction asked for stay the source's.
 pub(super) fn fork_header(source: &Header) -> Header {
     let mut header = source.clone();
-    for key in [super::turn_ops::AGENT_SESSION, super::undo::PENDING_UNDO_KEY, super::undo::RETAINED_UNDO_KEY, super::turn_loop::HEADER_KEY] {
+    for key in
+        [super::turn_ops::AGENT_SESSION, super::undo::PENDING_UNDO_KEY, super::undo::RETAINED_UNDO_KEY, super::turn_loop::HEADER_KEY, turn_ops::COMPACTION_OWED]
+    {
         header.shift_remove(key);
     }
     header
@@ -2197,6 +2199,8 @@ pub(crate) struct SessionActor {
     detached_failures: std::collections::HashMap<String, (ItemRecord, Value)>,
     /// Opened from the store, not yet resumed: the first resume drains the restored queue.
     restored_queue: bool,
+    /// A client resumed it in this process.
+    resumed: bool,
     /// The context display fields a running turn published, held for the turn's end ([`Self::on_context_section`]).
     held_display: Option<ThreadContext>,
     /// What a route move read for the header it is about to write ([`Self::route_status_read`]), taken by the step that accepts the
@@ -2695,6 +2699,7 @@ impl SessionActor {
             handover: None,
             detached_failures: Default::default(),
             restored_queue: false,
+            resumed: false,
             held_display: None,
             route_status: None,
             status_passes: 0,
@@ -2965,6 +2970,7 @@ impl SessionActor {
                 }
                 self.opened = Some(ready);
                 self.normalize_stale_compacting();
+                self.manual_compact_due = self.projected.header.contains_key(turn_ops::COMPACTION_OWED);
                 self.let_go_of_closed_loop();
                 self.recover();
                 if !self.recovering {
@@ -3759,6 +3765,7 @@ impl SessionActor {
                 }
                 if !self.compacting() {
                     self.end_command_status();
+                    self.compaction_paid();
                     // What queued behind the command goes on (`drain.mjs`: the commandBusy release re-kicks the queue).
                     self.start_next_queued();
                 }
@@ -3961,7 +3968,7 @@ impl SessionActor {
             && !self.tombstoned
             && self.acked.header.get("closed") != Some(&Value::Bool(true))
             && !self.compaction_refused()
-            && (std::mem::take(&mut self.compact_scheduled) | self.cell.pending_compact.swap(false, SeqCst))
+            && std::mem::take(&mut self.compact_scheduled)
         {
             self.run_scheduled_compaction(active);
             self.flush_settling_retries();
@@ -4165,7 +4172,7 @@ impl SessionActor {
             }
             // What an earlier process left queued runs at the first resume: the restore alone starts no turn
             // (`restoreLeadSteeringFromDisk`, `steering.mjs:291`), the resume's release drains it once (`resume.mjs:72`).
-            // A resume also drains the rows the thread holds queued now.
+            // A resume also drains what the thread holds queued now, a completion it was opened for among it.
             Ctl::Resumed => {
                 // The view coming restarts the idle clock (`addSubscriber`'s `onViewersChange`, `idleClock.refresh`): an unload the
                 // deadline decided before the client's attach is counted is void ([`Self::idle_checked`]).
@@ -4173,8 +4180,9 @@ impl SessionActor {
                 self.arm_rest();
                 self.arm_agent_idle();
                 let refresh_cancelled = self.sync_resumed_tools();
+                self.resumed = true;
                 let restored = std::mem::take(&mut self.restored_queue);
-                if !refresh_cancelled && (restored || !self.projected.queued_rows().is_empty()) {
+                if !refresh_cancelled && (restored || self.manual_compact_due || self.queue_holds_work()) {
                     self.start_next_queued();
                 }
                 // The session boundary of the resume (`rearmGoalContinuationOnSessionBoundaries`): the continuation queued before it
@@ -5307,9 +5315,10 @@ impl SessionActor {
         // A closing or closed owner never queues a completion (`notification-bus.mjs` `notifySessionCompletion`: `if
         // (!open) return handled`): the close cancels the session's shells, and their completions must not enqueue
         // model work for it. Nor does the owner in a core that stops, which ends its agents and shells: its queue is the next
-        // start's.
+        // start's. A tool call's end whose card already showed is taken all the same: the next start would show a second.
         let closed = self.acked.header.get("closed") == Some(&Value::Bool(true));
-        if origin.is_none() && (self.deleting || self.tombstoned || self.core_stops() || self.cell.closed.load(SeqCst) || closed) {
+        let stops = self.core_stops() && !(surface == "tool" && listened.is_some());
+        if origin.is_none() && (self.deleting || self.tombstoned || stops || self.cell.closed.load(SeqCst) || closed) {
             if let Some(durable) = durable {
                 // Only the stored tombstone is for good: another close can be undone, and the session opened again.
                 let _ = durable.send(Err(if closed { RunError::Closed } else { RunError::NotApplied }));
@@ -5334,6 +5343,8 @@ impl SessionActor {
         // The end of an earlier run's command that wakes nobody now wakes nobody when the thread is opened again either. It never wakes a
         // thread the person archived meanwhile.
         let earlier = self.deps.wakes.of_earlier_run(&task_id);
+        // A client resumed the thread while it was opened for this: the resume's drain found the queue without it.
+        let live = live || (!earlier && origin.is_none() && self.resumed);
         let live = live && !(earlier && self.deps.archive.resolve(self.id.as_str(), self.acked.header.get("archivedAt")).archived());
         if unwoken || (!live && earlier) {
             completions::keep_unwoken(&mut entry);

@@ -147,3 +147,31 @@ async fn a_stop_before_the_dequeue_leaves_the_queued_prompt_to_run() {
     eventually_on!(&[&handle.cell.stepped], || (handle.cell.queued.load().is_empty() && idle(&handle) && !handle.cell.busy.load(SeqCst)).then_some(())).await;
     assert_eq!(super::super::tests::runs_started(&rig, &handle.id), 1, "it ran after the hold opened");
 }
+
+/// A pushed notice and a message from outside are answered once they are stored: their sender takes the answer for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_and_a_channel_message_are_answered_once_stored() {
+    use mixdog_store::schema::record::Record;
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    let (arrived, go) = rig.store.hold_record(|record| matches!(record, Record::Item(_)));
+    let mut told = std::pin::pin!(call(&handle, "thread/pushNotice", json!({ "text": "The backup is done." }), "n-1"));
+    tokio::select! {
+        biased;
+        answer = &mut told => panic!("answered before it was stored: {answer:?}"),
+        () = arrived.notified() => {}
+    }
+    go.send(()).expect("the store waits");
+    assert!(told.await.expect("answered").is_string());
+
+    let (arrived, go) = rig.store.hold_record(|record| matches!(record, Record::Queue(_)));
+    let mut told = std::pin::pin!(directory.queue_channel_notification(&handle.id, "PR opened".into()));
+    tokio::select! {
+        biased;
+        taken = &mut told => panic!("answered before it was stored: {taken}"),
+        () = arrived.notified() => {}
+    }
+    go.send(()).expect("the store waits");
+    assert!(told.await);
+}

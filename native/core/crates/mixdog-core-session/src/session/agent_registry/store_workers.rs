@@ -8,7 +8,7 @@ use super::Place;
 use super::Revision;
 use super::Row;
 use super::WorkerStore;
-use super::restart::{is_active_worker_row, is_restart_failure, is_unnotified_restart_failure, runtime_pid_may_be_foreign};
+use super::restart::{is_active_worker_row, is_restart_failure, is_unnotified_restart_failure, owed_report, runtime_may_be_foreign};
 use super::rows::{is_lead_pool_agent, truthy};
 use super::signals;
 use async_trait::async_trait;
@@ -1287,9 +1287,9 @@ impl WorkerStore for StoreWorkers {
                 return false;
             }
             if dead_only {
-                (is_active_worker_row(row) || truthy(row.get("awaitingUser"))) && runtime_pid_may_be_foreign(row.get("runtimePid"), own_pid)
+                (is_active_worker_row(row) || truthy(row.get("awaitingUser"))) && runtime_may_be_foreign(row, own_pid)
             } else {
-                is_active_worker_row(row) || (truthy(row.get("awaitingUser")) && runtime_pid_may_be_foreign(row.get("runtimePid"), own_pid))
+                is_active_worker_row(row) || (truthy(row.get("awaitingUser")) && runtime_may_be_foreign(row, own_pid))
             }
         })
         .await
@@ -1298,7 +1298,8 @@ impl WorkerStore for StoreWorkers {
     async fn restart_failure_worker_maps(&self, unnotified_only: bool) -> Result<Vec<(String, Row)>, String> {
         let maps = self.index.restart_failure_worker_maps(unnotified_only).await.map_err(|e| format!("{e:?}"))?;
         self.merge_kept(maps, |row| {
-            !is_lead_pool_agent(row.get("agent")) && if unnotified_only { is_unnotified_restart_failure(row) } else { is_restart_failure(row) }
+            !is_lead_pool_agent(row.get("agent"))
+                && if unnotified_only { is_unnotified_restart_failure(row) || !owed_report(row).is_empty() } else { is_restart_failure(row) }
         })
         .await
     }
@@ -1569,6 +1570,12 @@ impl super::super::directory::RowWrites for StoreWorkers {
         };
         if let Err(error) = self.writers.flushed(&mark).await {
             tracing::warn!(%error, "[agent] a worker row was not saved before the sessions stopped");
+        }
+    }
+
+    async fn stored(&self) {
+        if let Err(error) = self.settled().await {
+            tracing::warn!(%error, "[agent] a worker row was not saved before its report");
         }
     }
 

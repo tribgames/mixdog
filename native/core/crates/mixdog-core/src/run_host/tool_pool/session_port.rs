@@ -125,8 +125,6 @@ pub trait ThreadRequests: Send + Sync {
     async fn set_caller_cwd(&self, thread: &ThreadId, path: &str) -> Result<String, CoreError>;
     /// The user's interrupt of the turn running in `thread` (`abortSession`): whether one was.
     fn interrupt(&self, thread: &ThreadId) -> Result<bool, CoreError>;
-    /// `rt.pendingCompactSessionIds.add(id)`: `thread` compacts once, when its running turn settles.
-    fn compact_after_turn(&self, thread: &ThreadId) -> Result<(), CoreError>;
     /// The stored transcript of `thread`, oldest first (`service.readSession({ transcriptRange })`'s rows).
     async fn transcript(&self, thread: &ThreadId) -> Result<Vec<ThreadItem>, CoreError>;
     /// `service.submitSession({ sessionId, prompt: content, options: { id, mode: 'prompt', transcriptMeta: { sender: 'lead',
@@ -171,10 +169,6 @@ impl ThreadRequests for SettingsRequests {
         self.directory.interrupt_running_turn(thread)
     }
 
-    fn compact_after_turn(&self, thread: &ThreadId) -> Result<(), CoreError> {
-        self.directory.schedule_compact_after_turn(thread)
-    }
-
     async fn transcript(&self, thread: &ThreadId) -> Result<Vec<ThreadItem>, CoreError> {
         self.directory.transcript_items(thread).await
     }
@@ -206,10 +200,6 @@ impl ThreadRequests for SessionDirectory {
 
     fn interrupt(&self, thread: &ThreadId) -> Result<bool, CoreError> {
         self.interrupt_running_turn(thread)
-    }
-
-    fn compact_after_turn(&self, thread: &ThreadId) -> Result<(), CoreError> {
-        self.schedule_compact_after_turn(thread)
     }
 
     async fn transcript(&self, thread: &ThreadId) -> Result<Vec<ThreadItem>, CoreError> {

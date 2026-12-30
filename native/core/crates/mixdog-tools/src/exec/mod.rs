@@ -83,6 +83,7 @@ pub use jobs::ShellSource;
 pub use jobs::SurvivorWatch;
 pub use jobs::Survivors;
 pub use jobs::TaskNotifier;
+pub use jobs::Told;
 pub use jobs::TreeUse;
 pub use jobs::TypedSecret;
 pub use jobs::WaitedSilence;

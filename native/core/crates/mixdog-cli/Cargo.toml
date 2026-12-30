@@ -114,6 +114,8 @@ mixdog-graph-host = { workspace = true, optional = true }
 mixdog-daemon-lifecycle = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The argument of `mixdogd server-ensure` (tests/core_restarts).
+base64 = { workspace = true }
 # The stand-in provider of the process-level exec tests: the request head and the gzip body the provider sends.
 flate2 = { workspace = true }
 httparse = { workspace = true }

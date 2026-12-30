@@ -362,10 +362,6 @@ impl ThreadRequests for Requests {
     fn interrupt(&self, _: &ThreadId) -> Result<bool, CoreError> {
         Ok(self.interrupted)
     }
-    fn compact_after_turn(&self, thread: &ThreadId) -> Result<(), CoreError> {
-        self.calls.lock().expect("calls").push((thread.as_str().to_owned(), "compact-after-turn".to_owned(), Value::Null));
-        Ok(())
-    }
     async fn submit(&self, thread: &ThreadId, _: &Value, id: &str, _: u32, _: &[String], _: Option<&str>) -> Result<bool, CoreError> {
         self.calls.lock().expect("calls").push((thread.as_str().to_owned(), "submit".to_owned(), json!(id)));
         Ok(true)

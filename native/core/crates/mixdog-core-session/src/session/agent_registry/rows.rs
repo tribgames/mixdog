@@ -233,9 +233,22 @@ pub fn normalize_row(row: &Row) -> Option<Row> {
     if row.get("released") == Some(&Value::Bool(true)) {
         out.insert("released".into(), Value::Bool(true));
     }
+    for key in [RUNTIME_START, REPORT_OWED] {
+        let held = clean(row.get(key));
+        if !held.is_empty() {
+            out.insert(key.into(), Value::String(held));
+        }
+    }
     let keep = !is_lead_pool_agent(out.get("agent")) && !clean(out.get("tag")).is_empty() && !clean(out.get("sessionId")).is_empty();
     keep.then_some(out)
 }
+
+/// The start mark of the process `runtimePid` names: another program may have got that id since.
+pub(super) const RUNTIME_START: &str = "runtimeStart";
+
+/// The task that ended and whose owner has not stored its report yet. An upsert that names none leaves it, until another task of
+/// the worker starts: the row then tells of that one.
+pub(super) const REPORT_OWED: &str = "reportOwed";
 
 /// The fields a whole-row write keeps from the stored row when it brings none.
 const KEPT_FIELDS: [&str; 15] = [
@@ -271,9 +284,17 @@ pub fn apply_upsert(prev: Option<&Row>, normalized: Row, now_iso: &str) -> Row {
             merged.insert(field.into(), kept.clone());
         }
     }
+    // The mark is the pid's: a new pid never stands beside the stored one's.
+    if !blank(normalized.get("runtimePid")) && !normalized.contains_key(RUNTIME_START) {
+        merged.shift_remove(RUNTIME_START);
+    }
+    let task = clean(normalized.get("task_id"));
+    if !task.is_empty() && !normalized.contains_key(REPORT_OWED) && clean(prev.get(REPORT_OWED)) != task {
+        merged.shift_remove(REPORT_OWED);
+    }
     let prev_task = clean(prev.get("task_id"));
     if !prev_task.is_empty()
-        && prev_task == clean(normalized.get("task_id"))
+        && prev_task == task
         && !is_terminal_row(prev)
         && !is_terminal_row(&normalized)
         && stamp_ms(prev.get("turnStartedAt")) > stamp_ms(prev.get("finishedAt"))
@@ -365,6 +386,11 @@ pub fn row_from_session(
     }
     row.insert("clientHostPid".into(), pid_value(positive_int(extra.get("clientHostPid")).or_else(|| positive_int(session.get("clientHostPid")))));
     row.insert("runtimePid".into(), Value::from(positive_int(extra.get("runtimePid")).unwrap_or_else(|| u64::from(std::process::id()))));
+    for key in [RUNTIME_START, REPORT_OWED] {
+        if !over(key).is_empty() {
+            row.insert(key.into(), Value::String(over(key)));
+        }
+    }
     row.insert("cwd".into(), first([pick("cwd"), over("cwd")]));
     row.insert("task_id".into(), text_or_null(clean(either(extra, "task_id", "taskId"))));
     for key in ["error", "failureReason", "restartNotified"] {

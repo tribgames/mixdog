@@ -211,7 +211,7 @@ mod tests {
                 tokio::task::yield_now().await;
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(5), ended).await.expect("the cancel ends what was under way");
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, ended).await.expect("the cancel ends what was under way");
         drop((execution, step));
     }
 }

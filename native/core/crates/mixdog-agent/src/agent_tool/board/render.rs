@@ -38,6 +38,11 @@ fn render_completion(task_id: &str, tag: &str, status: &str, subject: &str, resu
     lines.join("\n")
 }
 
+/// The `<task-notification>` of the call `task_id` of `tool` that failed with `error` and has no row.
+pub fn render_failed_call(task_id: &str, tool: &str, error: &str) -> String {
+    render_completion(task_id, "", "failed", &format!("Tool call \"{tool}\""), "", error, "")
+}
+
 /// `resultTextForTask`.
 pub(super) fn body_of(task: &Record) -> String {
     if let Some(text) = task.result_text.as_deref().filter(|t| !t.is_empty()) {

@@ -40,11 +40,11 @@ async fn a_kept_row_is_told_once_survives_a_restart_and_leaves_once_settled() {
     struct Told(Mutex<Vec<(String, String)>>);
     #[async_trait]
     impl restart::RestartNotices for Told {
-        async fn queue_durably(&self, owner: &ThreadId, execution: &str, _: String) -> Result<(), String> {
+        async fn queue_durably(&self, owner: &ThreadId, execution: &str, _: &str, _: String) -> Result<(), String> {
             self.0.lock().unwrap().push((owner.as_str().to_owned(), execution.to_owned()));
             Ok(())
         }
-        async fn show(&self, _: &ThreadId, _: &str, _: String) {}
+        async fn show(&self, _: &ThreadId, _: &str, _: &str, _: String) {}
     }
 
     let rig = Rig::new();
@@ -194,11 +194,11 @@ async fn a_task_the_stall_watchdog_ended_fails_and_is_told_with_the_watchdog_nam
     struct Texts(Mutex<Vec<String>>);
     #[async_trait]
     impl restart::RestartNotices for Texts {
-        async fn queue_durably(&self, _: &ThreadId, _: &str, text: String) -> Result<(), String> {
+        async fn queue_durably(&self, _: &ThreadId, _: &str, _: &str, text: String) -> Result<(), String> {
             self.0.lock().unwrap().push(text);
             Ok(())
         }
-        async fn show(&self, _: &ThreadId, _: &str, _: String) {}
+        async fn show(&self, _: &ThreadId, _: &str, _: &str, _: String) {}
     }
     let (rig, registry, board) = lost_task_world();
     rig.store.write("s-owed", None);
@@ -242,4 +242,41 @@ async fn a_slow_write_does_not_tell_the_owner_again_when_it_took_the_entry() {
     assert_eq!(*owner.taken.lock().unwrap(), ["restart:t-1"]);
     assert!(owner.queue.lock().unwrap().is_empty(), "no second entry for the owner to take");
     assert_eq!(owner.queued.load(Ordering::SeqCst), 1);
+}
+
+/// A report still owed is told under its task, and is then owed no more by the row in memory nor by the stored one. Another task of
+/// the worker owes nothing for the one before it.
+#[tokio::test]
+async fn an_owed_report_is_its_tasks_and_is_let_go_of_wherever_the_row_is_held() {
+    #[derive(Default)]
+    struct Texts(Mutex<Vec<(String, String)>>);
+    #[async_trait]
+    impl restart::RestartNotices for Texts {
+        async fn queue_durably(&self, _: &ThreadId, execution: &str, _: &str, text: String) -> Result<(), String> {
+            self.0.lock().unwrap().push((execution.to_owned(), text));
+            Ok(())
+        }
+        async fn show(&self, _: &ThreadId, _: &str, _: &str, _: String) {}
+    }
+    let (rig, registry, board) = lost_task_world();
+    rig.store.write("s-owed", None);
+    let row = json!({
+        "status": "failed", "stage": "failed", "error": "it stopped", "failureReason": "watchdog-stall", "runtimePid": PID + 1,
+        "task_id": "t-1", "reportOwed": "t-1", "finishedAt": at(NOW), "updatedAt": at(NOW),
+    });
+    for id in ["s-told", "s-busy"] {
+        rig.store.write(id, Some(worker_row(id, id, row.clone())));
+        rig.store.sessions.lock().unwrap().push(session(id, id, &at(NOW), json!({ "updatedAt": at(NOW) })));
+    }
+    registry.pool_index().await.unwrap();
+    let write = |id: &str, extra: Value| registry.upsert_worker_row(&session(id, id, &at(NOW), json!({})), id, &obj(extra));
+    write("s-busy", json!({ "status": "running", "stage": "running", "task_id": "t-2" }));
+    assert_eq!(rig.store.map("s-busy").unwrap().get("reportOwed"), None, "the new task owes nothing for the one before");
+
+    let told = Texts::default();
+    assert_eq!(restart::notify_restart_failures(&registry, &told, &board, &at(NOW)).await.unwrap(), 1);
+    let texts = told.0.lock().unwrap().clone();
+    assert!(texts[0].0 == "t-1" && texts[0].1.contains("it stopped: watchdog-stall"), "{texts:?}");
+    write("s-told", json!({ "status": "idle", "stage": "idle" }));
+    assert_eq!(rig.store.map("s-told").unwrap().get("reportOwed"), None, "the row in memory let go of it too");
 }

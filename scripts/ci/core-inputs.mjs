@@ -170,6 +170,10 @@ export const REVIEWED = {
     reads: NODE_RUNTIME,
     why: 'the Node runtime from the package root',
   },
+  'native/core/crates/mixdog-cli/tests/core_restarts/machine.rs': {
+    reads: NODE_RUNTIME,
+    why: 'the Node runtime from the package root',
+  },
   'native/core/crates/mixdog-office/tests/live_com/other.rs': {
     reads: NODE_RUNTIME,
     why: 'the script runtime from the package root',

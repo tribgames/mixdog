@@ -401,14 +401,25 @@ impl WorkerTurns {
     }
 
     /// `settledWorkerStatus` then the write: the row settles on the turn's real outcome.
-    fn settle_row(&self, session_id: &str, status: FinalStatus, stalled: bool, compact_failed: bool, job: Option<&JobHandle>) {
-        let restarted = job.is_some_and(|j| j.is_cancelled() && j.terminal_reason().as_deref() == Some(PROCESS_RESTART_FAILURE));
+    /// `owed`: the task whose owner is to be told of this end; `cut`: the task the core's stop cut.
+    #[allow(clippy::too_many_arguments)]
+    fn settle_row(
+        &self,
+        session_id: &str,
+        status: FinalStatus,
+        stalled: bool,
+        compact_failed: bool,
+        job: Option<&JobHandle>,
+        owed: Option<String>,
+        cut: Option<String>,
+    ) {
+        let restarted = cut.is_some() || job.is_some_and(|j| j.is_cancelled() && j.terminal_reason().as_deref() == Some(PROCESS_RESTART_FAILURE));
         let mut update = if restarted {
             RowUpdate {
                 status: Some("failed".into()),
                 stage: Some("failed".into()),
                 failure_reason: Some(PROCESS_RESTART_FAILURE.into()),
-                task_id: job.map(|j| Some(j.task_id().to_owned())),
+                task_id: cut.or_else(|| job.map(|j| j.task_id().to_owned())).map(Some),
                 ..RowUpdate::default()
             }
         } else if stalled {
@@ -428,6 +439,7 @@ impl WorkerTurns {
             }
         };
         update.finished_at = Some(iso_from_ms(self.inner.clock.now_ms()));
+        update.report_owed = owed.filter(|_| !restarted);
         let tag = self.inner.names.tag_for_session(session_id);
         self.inner.rows.upsert(session_id, tag.as_deref(), update);
         (self.inner.changed)();
@@ -502,16 +514,19 @@ impl WorkerTurns {
             queued.as_ref().is_some_and(|(followup, task_id)| followup.board.get(task_id, &Scope::default()).is_some_and(|s| s.status == "cancelled"));
         let (status, stalled, compact_failed) =
             if queued_cancelled { (FinalStatus::Cancelled, false, false) } else { settled_turn_status(outcome, &agent, job.as_deref()) };
-        self.settle_row(&owner.session_id, status, stalled, compact_failed, job.as_deref());
+        let notified = match &job {
+            Some(job) => job.board().notify_session(job.task_id()),
+            None => queued.as_ref().and_then(|(followup, _)| followup.owner.notify_session()),
+        };
+        let task = job.as_ref().map(|job| job.task_id()).or(queued.as_ref().map(|(_, task_id)| task_id.as_str()));
+        let owed = task.filter(|_| notified.is_some() && !matches!(status, FinalStatus::Cancelled)).map(str::to_owned);
+        let cut = task.filter(|_| outcome.core_stopped && !job.as_deref().is_some_and(JobHandle::is_cancelled) && !queued_cancelled).map(str::to_owned);
+        self.settle_row(&owner.session_id, status, stalled, compact_failed, job.as_deref(), owed, cut);
         if let Some(queued) = &queued
             && let Some(prov) = queued.0.board.provenance()
         {
             prov.unbind_live_turn(&owner.session_id, &outcome.turn_id, &queued.1);
         }
-        let notified = match &job {
-            Some(job) => job.board().notify_session(job.task_id()),
-            None => queued.as_ref().and_then(|(followup, _)| followup.owner.notify_session()),
-        };
         owner.state().ending = Some(Ending { turn_id: outcome.turn_id.clone(), queued, notified, agent, stalled, cancelled: queued_cancelled });
     }
 
@@ -713,7 +728,7 @@ impl Claim {
             state.current.is_none() && state.started == *started_before
         };
         if settle {
-            turns.settle_row(&self.session_id, status, false, false, self.job.as_deref());
+            turns.settle_row(&self.session_id, status, false, false, self.job.as_deref(), None, None);
         }
     }
 }

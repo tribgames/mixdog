@@ -47,6 +47,10 @@ const DOMAIN: &str = "shell jobs";
 /// What a closing session does to the shells it owns (`cancelOwnedShellProcesses`).
 pub trait OwnedShells: Send + Sync {
     fn cancel_owned(&self, owner: &ThreadId);
+    /// The process ends under `owner`'s open session: what the next start tells it was cut is left as it is.
+    fn leave_owned(&self, owner: &ThreadId) {
+        self.cancel_owned(owner);
+    }
 }
 
 impl OwnedShells for ShellControl {
@@ -71,6 +75,11 @@ impl OwnedShells for ReleasesToolCalls {
             notice: mixdog_agent::agent_tool::board::CancelNotice::Never,
             ..Default::default()
         });
+    }
+
+    /// A tool call's launch record stays open ([`SessionDirectory::tell_cut_calls`](super::SessionDirectory::tell_cut_calls)).
+    fn leave_owned(&self, owner: &ThreadId) {
+        self.shells.leave_owned(owner);
     }
 }
 

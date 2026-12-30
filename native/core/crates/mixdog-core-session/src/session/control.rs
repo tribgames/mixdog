@@ -411,9 +411,6 @@ pub(crate) struct ControlCell {
     /// The running manual compaction's signal (Node's session abort controller, which a compaction reads through
     /// `getSessionAbortSignal`): a close, a delete or a shutdown aborts it with their own text.
     pub compaction_cancel: Mutex<Option<mixdog_agent::cancel::Cancel>>,
-    /// A compaction the model scheduled (`session action=compact`: Node's `pendingCompactSessionIds`): the actor
-    /// runs it, once, when the next turn of this thread settles.
-    pub pending_compact: std::sync::atomic::AtomicBool,
     /// The scheduled compaction holds the thread's turns back (`afterCompaction`), as the actor last stepped: a prompt
     /// submitted meanwhile is Node's ask waiting on the gate, which a stop still hands back to the composer.
     pub gated: std::sync::atomic::AtomicBool,

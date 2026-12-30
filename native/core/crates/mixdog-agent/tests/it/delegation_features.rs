@@ -1082,6 +1082,7 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
         result: Some(TurnResult { content: "first answer".into(), iterations: 1, ..TurnResult::default() }),
         stalled: false,
         compact_failed: false,
+        core_stopped: false,
         queued: true,
         submissions: Vec::new(),
     });
@@ -1100,6 +1101,7 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
         result: Some(TurnResult { content: "queued follow-up answer".into(), iterations: 1, ..TurnResult::default() }),
         stalled: false,
         compact_failed: false,
+        core_stopped: false,
         queued: false,
         submissions: Vec::new(),
     });
@@ -1147,6 +1149,7 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
         result: Some(TurnResult { content: "claimed turn".into(), iterations: 1, ..TurnResult::default() }),
         stalled: false,
         compact_failed: false,
+        core_stopped: false,
         queued: false,
         submissions: Vec::new(),
     });

@@ -78,6 +78,11 @@ impl HeldCompletions for ProducerHolds {
         }
         held.extend(self.board.held_by(owner.as_str()));
         held.extend(self.calls.held_by(owner.as_str()));
+        // Those the last core's end cut, on their way to it ([`SessionDirectory::tell_cut_calls`](super::SessionDirectory::tell_cut_calls)).
+        if let Some(provenance) = self.calls.provenance() {
+            let cut = provenance.holding(owner.as_str()).into_iter().map(|held| held.work).filter(|work| work.ends_with_core());
+            held.extend(cut.map(|work| work.task_id).filter(|task| !self.calls.is_active(task)));
+        }
         Holding::Held(held)
     }
 }

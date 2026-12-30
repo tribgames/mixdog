@@ -186,7 +186,10 @@ pub(crate) async fn stop_session_work(
     caller: &'static str,
     waiting: Waiting,
 ) {
-    shells.cancel_owned(thread);
+    match waiting {
+        Waiting::Kept => shells.leave_owned(thread),
+        Waiting::Dropped => shells.cancel_owned(thread),
+    }
     abort_and_drop(directory, thread, reason, caller, waiting).await;
     read_state.release_session(thread.as_str());
 }

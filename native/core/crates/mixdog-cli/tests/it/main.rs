@@ -3,6 +3,8 @@
 
 #[path = "../acp_mcp_bridge.rs"]
 mod acp_mcp_bridge;
+#[path = "../core_restarts/mod.rs"]
+mod core_restarts;
 #[cfg(windows)]
 #[path = "../crash_record.rs"]
 mod crash_record;

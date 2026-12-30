@@ -290,7 +290,16 @@ impl StoreState {
             // its runtime was last seen alive. Queued follow-up sends remain durable in the worker thread's queue and are
             // stopped against that queue rather than assumed gone.
             let queued_send = record.operation.as_deref() == Some("queued-send");
-            if live.kind == WorkKind::AgentTask && !queued_send {
+            if live.ends_with_core() {
+                // Dated as its runtime's other work, and open until its owner is told ([`WorkProvenance::adopt`]).
+                state.leases.insert(id.clone(), Leased { running: 1, ..Leased::default() });
+                state.adoptable.insert(id.clone());
+                if live.settled_at_ms.is_none() {
+                    let at = state.alive[&record.runtime_id];
+                    record.change(|live| live.settled_at_ms = Some(at));
+                    reconciled_agents = true;
+                }
+            } else if live.kind == WorkKind::AgentTask && !queued_send {
                 let at = state.alive[&record.runtime_id];
                 record.change(|live| {
                     live.state = WorkState::Failed;

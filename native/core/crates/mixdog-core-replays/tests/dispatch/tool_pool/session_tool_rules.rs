@@ -79,10 +79,6 @@ impl ThreadRequests for Transcripts {
         Ok(serde_json::to_value(ThreadItemsListResponse { data, has_older, has_newer: end < items.len(), next_cursor, backwards_cursor: None }).expect("page"))
     }
 
-    fn compact_after_turn(&self, _: &ThreadId) -> Result<(), CoreError> {
-        unreachable!("the session tool schedules a compaction through `thread/compact/schedule`")
-    }
-
     async fn transcript(&self, _: &ThreadId) -> Result<Vec<mixdog_protocol::ThreadItem>, CoreError> {
         unreachable!("the session tool reads transcripts through `thread/items/list`")
     }

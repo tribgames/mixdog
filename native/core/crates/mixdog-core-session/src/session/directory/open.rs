@@ -598,7 +598,6 @@ impl DirInner {
             #[cfg(any(test, feature = "test-support"))]
             start_fences: Default::default(),
             compaction_cancel: Default::default(),
-            pending_compact: Default::default(),
             gated: Default::default(),
             deferring: Default::default(),
             starting_turns: Default::default(),

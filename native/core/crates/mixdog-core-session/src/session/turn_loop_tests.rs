@@ -682,7 +682,7 @@ async fn work_and_reports_that_died_with_the_process_hold_no_loop() {
 }
 
 /// A turn the process died in, its reply begun, is closed by recovery with the loop its draft named; the agent its loop waited
-/// on died too, so that end closes it. (A turn cut before its reply began keeps only its prompt and has no end.)
+/// on died too, so that end closes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovered_end_keeps_the_loop_of_the_turn_it_closes() {
     let rig = Rig::new();

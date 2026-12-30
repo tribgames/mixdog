@@ -26,6 +26,10 @@ impl ProcessProbe for OsProbe {
         // Node's `pid != (pid | 0)` check: only a 32-bit signed integer reaches the OS.
         i32::try_from(pid).is_ok_and(sys::alive)
     }
+
+    fn start_mark(&self, pid: u64) -> Option<String> {
+        mixdog_launch::process::start_mark(u32::try_from(pid).ok()?).ok()?
+    }
 }
 
 #[cfg(unix)]

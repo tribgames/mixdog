@@ -525,7 +525,7 @@ async fn a_command_the_end_of_the_core_ended_is_told_at_the_next_start() {
             let why = match (*task, killed) {
                 ("task-halted~3", _) => "<status>cancelled</status>",
                 (_, true) => "its outcome was lost",
-                (_, false) => "the app closed while this shell task was running",
+                (_, false) => "Mixdog closed or was updated while this shell task was running",
             };
             let ends = told(task);
             assert!(ends.len() == 1 && ends[0].contains(why), "{case}: {ends:?}");
@@ -1529,4 +1529,119 @@ async fn undo_stops_a_call_moved_to_the_background_and_drops_its_report() {
     assert!(!calls.is_active(&task_id));
     let late = h.directory.finished_at_hop(&lead.id, "tool", &task_id, "completed", "late explore result".into(), 0).await;
     assert!(!late, "the undone call's report never reaches the session");
+}
+
+/// The directory, with the work of an end undone as the end is sent to it.
+struct UndoneAsItEnds(Arc<SessionDirectory>, Arc<WorkProvenanceStore>);
+
+#[async_trait]
+impl TaskNotifier for UndoneAsItEnds {
+    async fn finished(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String) -> bool {
+        self.0.finished(owner, surface, task_id, status, notification).await
+    }
+
+    async fn told_at_hop(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, hop: u32) -> mixdog_tools::exec::Told {
+        let target = mixdog_core_api::work_provenance::SuppressionTarget { task_id: task_id.to_owned(), owner_thread: owner.as_str().to_owned() };
+        self.1.suppress_completions("undo-1", &[target], 500).await.unwrap();
+        self.0.told_at_hop(owner, surface, task_id, status, notification, hop).await
+    }
+}
+
+/// The record of a background call stays open only where the next start has its end to tell, and no core shows a card for an end it
+/// leaves to that start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_calls_record_stays_open_only_where_the_next_start_tells_its_end() {
+    use mixdog_store::schema::{blob::Slot, record::Record};
+    use mixdog_tools::exec::Told;
+
+    // What stands as the call ends, whether its record then stays open, and the cards this core showed.
+    for (case, open, cards) in
+        [("told", false, 1), ("core stops", true, 0), ("core stops behind the card", false, 1), ("closed", false, 0), ("gone", false, 0), ("undone", false, 0)]
+    {
+        let h = UndoHarness::new(None).await;
+        let owner = if case == "gone" { ThreadId::from("sess-never-was") } else { crate::session::tests::start_thread(&h.directory).await.id.clone() };
+        let notifier: Arc<dyn TaskNotifier> =
+            if case == "undone" { Arc::new(UndoneAsItEnds(h.directory.clone(), h.provenance.clone())) } else { h.directory.clone() };
+        let calls = JobBoard::of_tool_calls(FixedClock::new(1_700_000_000_000), Some(notifier));
+        calls.set_provenance(h.provenance.clone());
+        let task = calls.new_task_id();
+        let launch = LaunchProvenance {
+            task_id: task.clone(),
+            kind: WorkKind::AgentTask,
+            origin_thread: owner.as_str().to_owned(),
+            turn_id: Some("turn-1".into()),
+            tool_call_id: Some("c1".into()),
+            parent_task_id: None,
+            operation: Some("explore".into()),
+            label: None,
+            worker_session_id: None,
+            worker_turn_id: None,
+            queued_id: None,
+            owns_worker_session: false,
+            promoted: false,
+            has_survivors: false,
+            awaited: false,
+            host_pid: std::process::id(),
+            runtime_id: h.provenance.runtime_id().to_owned(),
+            state: WorkState::Running,
+            admitted_at_ms: 100,
+            settled_at_ms: None,
+            completion_qid: None,
+        };
+        let lease = h.provenance.admit(launch).await.unwrap();
+        let (end, ended) = oneshot::channel::<()>();
+        let job = NewJob {
+            task_id: Some(task.clone()),
+            operation: "explore".into(),
+            owner: JobOwner { caller_session_id: Some(owner.as_str().to_owned()), ..JobOwner::default() },
+            ..NewJob::default()
+        };
+        calls
+            .start(job, move |_| async move {
+                let _ = ended.await;
+                Err("nothing found".to_owned())
+            })
+            .unwrap();
+        calls.lease_run(&task, lease);
+
+        match case {
+            "core stops" => h.directory.stop_starts(),
+            "core stops behind the card" => {
+                let meta = json!({ "execution_surface": "tool", "execution_id": task, "status": "failed" });
+                assert!(
+                    h.directory.show_completion(&owner, mixdog_agent::agent_tool::board::render_failed_call(&task, "explore", "nothing found"), meta).await
+                );
+                let handle = h.directory.handle(&owner).unwrap();
+                crate::eventually_on!(&[&handle.cell.stepped], || (!handle.cell.view.load().items.is_empty()).then_some(())).await;
+                h.directory.stop_starts();
+            }
+            "closed" => {
+                let providers = Arc::new(mixdog_ai::registry::providers::ProviderRegistry::new(Arc::new(super::testing::NoProviders)));
+                let reads = Arc::new(mixdog_tools::fs::ReadState::new(None));
+                let close = super::close::SessionClose::new(h.directory.clone(), providers, Arc::new(super::testing::NoShells), reads);
+                assert!(close.close(owner.as_str(), "manual").await);
+            }
+            _ => {}
+        }
+        end.send(()).unwrap();
+        let taken = matches!(case, "told" | "core stops behind the card");
+        let answered = async {
+            while !calls.session_undeliverable("", Some(&task)) && !calls.session_delivered("", Some(&task)) {
+                tokio::task::yield_now().await;
+            }
+        };
+        awaiting(|| format!("the answer to the call's end, {case}"), answered).await;
+        assert_eq!(calls.session_delivered("", Some(&task)), taken, "{case}");
+        assert_eq!(h.provenance.get(&task).is_some_and(|record| !record.state.is_terminal()), open, "{case}");
+        let shown = h.rig.store.records(&owner).into_iter().filter(|(_, record)| match record {
+            Record::Item(item) => matches!(&item.body, Slot::Inline(body) if body.get("completion").is_some_and(|card| card.to_string().contains(&task))),
+            _ => false,
+        });
+        assert_eq!(shown.count(), cards, "{case}");
+        if case == "undone" {
+            // The undo that comes between the end's first look and its sending.
+            let late = h.directory.queue_notice(&owner, "tool", &task, "failed", "late".into(), None, 0, false).await;
+            assert_eq!(late, Told::Never);
+        }
+    }
 }

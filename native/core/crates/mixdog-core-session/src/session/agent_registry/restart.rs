@@ -27,6 +27,10 @@ const FRESH_MS: i64 = 2 * 60 * 1000;
 /// Whether a process exists (`process.kill(pid, 0)`; a permission error means it does).
 pub trait ProcessProbe: Send + Sync {
     fn alive(&self, pid: u64) -> bool;
+    /// The start mark of the process that has the id `pid` now ([`AgentRegistry::set_own_start`]); `None` when it cannot be told.
+    fn start_mark(&self, _pid: u64) -> Option<String> {
+        None
+    }
 }
 
 /// What the settlement reads of the running daemon.
@@ -84,29 +88,34 @@ pub fn is_active_worker_row(row: &Row) -> bool {
     !is_cancelled_status(&stage) && (!status.is_empty() || is_active_status(&stage))
 }
 
-pub(super) fn runtime_pid_may_be_foreign(pid: Option<&Value>, own_pid: u64) -> bool {
-    let id = Some(mixdog_js::to_number_of(pid)).filter(|n| !n.is_nan()).unwrap_or(0.0);
-    id > 0.0 && id != own_pid as f64
+/// Whether another process than this one may have written `row`: it names another pid, or a start mark to tell a former process
+/// by whose pid this one got.
+pub(super) fn runtime_may_be_foreign(row: &Row, own_pid: u64) -> bool {
+    let id = Some(mixdog_js::to_number_of(row.get("runtimePid"))).filter(|n| !n.is_nan()).unwrap_or(0.0);
+    id > 0.0 && (id != own_pid as f64 || !clean(row.get(RUNTIME_START)).is_empty())
 }
 
 impl Liveness<'_> {
-    /// `runtimeAlive(pid)`: an unknown pid, and this process, are alive.
-    fn alive(&self, pid: Option<&Value>) -> bool {
-        let id = Some(mixdog_js::to_number_of(pid)).filter(|n| !n.is_nan()).unwrap_or(0.0);
-        if id <= 0.0 || id == self.own_pid as f64 {
+    /// `runtimeAlive(pid)`: an unknown pid, and this process, are alive. A process that got the pid after the row's own ended is
+    /// not the row's, whether it is this one or any other program.
+    fn alive(&self, row: &Row) -> bool {
+        let id = Some(mixdog_js::to_number_of(row.get("runtimePid"))).filter(|n| !n.is_nan()).unwrap_or(0.0);
+        if id <= 0.0 {
             return true;
         }
-        self.probe.alive(id as u64)
+        let start = clean(row.get(RUNTIME_START));
+        let same = start.is_empty() || self.probe.start_mark(id as u64).is_none_or(|now| now == start);
+        same && (id == self.own_pid as f64 || self.probe.alive(id as u64))
     }
 
     /// `runtimeDied(row)`.
     fn died(&self, row: &Row) -> bool {
-        positive_int(row.get("runtimePid")).is_some() && !self.alive(row.get("runtimePid"))
+        positive_int(row.get("runtimePid")).is_some() && !self.alive(row)
     }
 
     /// `isStaleApprovalWait(row)`.
     fn stale_wait(&self, row: &Row) -> bool {
-        truthy(row.get("awaitingUser")) && !self.alive(row.get("runtimePid"))
+        truthy(row.get("awaitingUser")) && !self.alive(row)
     }
 
     /// `liveness.isStaleActive(row, now)`.
@@ -168,7 +177,7 @@ pub fn settle_rows(rows: &[(String, Row)], dead_only: bool, live: &Liveness<'_>)
         let stale = if dead_only { is_active_worker_row(row) && live.died(row) } else { live.stale_active(row) };
         if stale {
             any = true;
-            let elsewhere = positive_int(row.get("runtimePid")).is_some_and(|pid| pid != live.own_pid);
+            let elsewhere = positive_int(row.get("runtimePid")).is_some_and(|pid| pid != live.own_pid) || live.died(row);
             let next = if elsewhere { live.failed_row(row, PROCESS_RESTART_FAILURE, false) } else { live.idle_row(row, false) };
             // `idle_row` (and `failed_row`) already clears `awaitingUser`.
             if next != *row {
@@ -189,6 +198,11 @@ pub fn settle_rows(rows: &[(String, Row)], dead_only: bool, live: &Liveness<'_>)
 /// `isUnnotifiedRestartFailure(row)`.
 pub fn is_unnotified_restart_failure(row: &Row) -> bool {
     is_restart_failure(row) && !clean(row.get("ownerSessionId")).is_empty() && !truthy(row.get("restartNotified"))
+}
+
+/// The task `row` ended with and whose owner has not stored its report; empty when none is owed.
+pub(super) fn owed_report(row: &Row) -> String {
+    if clean(row.get("ownerSessionId")).is_empty() { String::new() } else { clean(row.get(REPORT_OWED)) }
 }
 
 pub(super) fn is_restart_failure(row: &Row) -> bool {
@@ -245,6 +259,62 @@ impl AgentRegistry {
             .into_iter()
             .filter(|(_, row)| if unnotified_only { is_unnotified_restart_failure(row) } else { is_restart_failure(row) })
             .collect())
+    }
+
+    /// The start mark every row this process writes names beside its pid. Set once, at start, before any row is written.
+    pub fn set_own_start(&self, mark: String) {
+        let _ = self.own_start.set(mark);
+    }
+
+    /// Whether this process wrote `row`.
+    fn is_own(&self, row: &Row) -> bool {
+        let start = clean(row.get(RUNTIME_START));
+        positive_int(row.get("runtimePid")) == Some(u64::from(std::process::id())) && (start.is_empty() || self.own_start.get().is_none_or(|own| *own == start))
+    }
+
+    /// The rows whose task ended in an earlier process that did not live to see its report stored. This process brings its own.
+    async fn untold_reports(&self) -> Result<Vec<(String, Row)>, String> {
+        let rows = Self::pool_rows(self.store.restart_failure_worker_maps(true).await?);
+        Ok(rows.into_iter().filter(|(_, row)| !is_active_worker_row(row) && !owed_report(row).is_empty() && !self.is_own(row)).collect())
+    }
+
+    /// The report of `task` needs no telling any more: the row of its worker `session` lets go of it.
+    pub fn report_settled(self: &Arc<Self>, session: &str, task: &str) {
+        if !self.let_go_where_held(session, task) {
+            let (registry, session, task) = (self.clone(), session.to_owned(), task.to_owned());
+            drop(mixdog_rt::spawn("agent-report-settled", mixdog_rt::TaskClass::Work, async move {
+                if let Err(error) = registry.let_go_of_report(&session, &task).await {
+                    tracing::warn!(%error, "[agent] a report's owner was told, but its row still owes it");
+                }
+            }));
+        }
+    }
+
+    /// Lets go of the report of `task` on the row this process holds of `session`; `false` when it holds none.
+    fn let_go_where_held(&self, session: &str, task: &str) -> bool {
+        let mut st = self.lock();
+        let Some(mut map) = st.map(session).cloned() else { return false };
+        if clean(map.get(REPORT_OWED)) == task {
+            map.shift_remove(REPORT_OWED);
+            self.persist(&mut st, session, Some(map));
+        }
+        true
+    }
+
+    async fn let_go_of_report(&self, session: &str, task: &str) -> Result<(), String> {
+        self.store.settled().await?;
+        let rows = self.store.worker_maps_by_ids(&[session.to_owned()]).await?;
+        // The next write of a row held here starts from the held one, whatever the store has.
+        if self.let_go_where_held(session, task) {
+            return Ok(());
+        }
+        for (id, mut row) in rows {
+            if id == session && clean(row.get(REPORT_OWED)) == task {
+                row.shift_remove(REPORT_OWED);
+                self.store.write(session, Some(row));
+            }
+        }
+        Ok(())
     }
 
     /// The previous process `pid` was ended by the stall watchdog: the rows its end fails carry `cause`, and their failure and
@@ -398,20 +468,28 @@ impl AgentRegistry {
 #[async_trait]
 pub trait RestartNotices: Send + Sync {
     /// Resolves once the notice is stored in the owner's queue; the same `execution` queued again is one entry.
-    async fn queue_durably(&self, owner: &ThreadId, execution: &str, text: String) -> Result<(), String>;
+    async fn queue_durably(&self, owner: &ThreadId, execution: &str, status: &str, text: String) -> Result<(), String>;
     /// The live, best-effort card on the owner's attached views.
-    async fn show(&self, owner: &ThreadId, execution: &str, text: String);
+    async fn show(&self, owner: &ThreadId, execution: &str, status: &str, text: String);
+    /// The stored result of `worker`'s last turn.
+    async fn result_of(&self, _worker: &ThreadId) -> String {
+        String::new()
+    }
 }
 
 #[async_trait]
 impl RestartNotices for crate::session::SessionDirectory {
-    async fn queue_durably(&self, owner: &ThreadId, execution: &str, text: String) -> Result<(), String> {
-        self.queue_completion_durably(owner, "agent", execution, "failed", text).await
+    async fn queue_durably(&self, owner: &ThreadId, execution: &str, status: &str, text: String) -> Result<(), String> {
+        self.queue_completion_durably(owner, "agent", execution, status, text).await
     }
 
-    async fn show(&self, owner: &ThreadId, execution: &str, text: String) {
-        let meta = serde_json::json!({ "execution_surface": "agent", "execution_id": execution, "status": "failed" });
+    async fn show(&self, owner: &ThreadId, execution: &str, status: &str, text: String) {
+        let meta = serde_json::json!({ "execution_surface": "agent", "execution_id": execution, "status": status });
         self.show_completion(owner, text, meta).await;
+    }
+
+    async fn result_of(&self, worker: &ThreadId) -> String {
+        clean(self.stored_fields(worker, &["lastHandoff"]).await.unwrap_or_default().get("lastHandoff"))
     }
 }
 
@@ -514,9 +592,9 @@ pub async fn notify_restart_failures(registry: &AgentRegistry, notices: &dyn Res
             let owner = ThreadId::from(owner_id.as_str());
             // The card goes first, as every completion's: the queued copy then knows its card stands for it and shows no row of
             // its own (`suppressDisplay`), where Node's queue dedups the later mirror by the same id.
-            notices.show(&owner, &execution, text.clone()).await;
+            notices.show(&owner, &execution, "failed", text.clone()).await;
             crate::session::new_task::crash_gate("restart-notice-unstored");
-            if let Err(error) = notices.queue_durably(&owner, &execution, text).await {
+            if let Err(error) = notices.queue_durably(&owner, &execution, "failed", text).await {
                 tracing::warn!("[agent-tool] restart notification retry pending: {error}");
                 continue;
             }
@@ -525,6 +603,36 @@ pub async fn notify_restart_failures(registry: &AgentRegistry, notices: &dyn Res
         }
         registry.mark_restart_notified(&[session], stamp).await?;
         registry.restart_notice_stamped(&execution);
+        told += 1;
+    }
+    for (session, row) in registry.untold_reports().await? {
+        let (task, owner_id) = (owed_report(&row), clean(row.get("ownerSessionId")));
+        let stage = registry.claim_restart_notice(&task, &session, &owner_id);
+        if stage == Some(NoticeStage::Queueing) {
+            continue;
+        }
+        let _queueing = (stage.is_none()).then(|| Queueing { registry, execution: &task });
+        if stage.is_none() {
+            let status = if row.get("status").and_then(Value::as_str) == Some("failed") { "failed" } else { "completed" };
+            let error = if status == "failed" {
+                [clean(row.get("error")), clean(row.get("failureReason"))].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(": ")
+            } else {
+                String::new()
+            };
+            let result = notices.result_of(&ThreadId::from(session.as_str())).await;
+            let text = mixdog_agent::agent_tool::board::render_agent_completion(&task, &clean(row.get("tag")), status, &result, &error, "");
+            let owner = ThreadId::from(owner_id.as_str());
+            // Under the task's own id, as the process that ended would have told it: an owner that had stored it drops this one.
+            notices.show(&owner, &task, status, text.clone()).await;
+            if let Err(error) = notices.queue_durably(&owner, &task, status, text).await {
+                tracing::warn!("[agent-tool] an untold report's retry is pending: {error}");
+                continue;
+            }
+            registry.restart_notice_stored(&task, &session, &owner_id);
+            crate::session::new_task::crash_gate("agent-report-stored");
+        }
+        registry.let_go_of_report(&session, &task).await?;
+        registry.restart_notice_stamped(&task);
         told += 1;
     }
     Ok(told)

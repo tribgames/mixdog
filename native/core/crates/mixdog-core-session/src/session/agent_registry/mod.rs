@@ -172,7 +172,8 @@ pub trait WorkerStore: Send + Sync {
     async fn settlement_worker_maps(&self, _dead_only: bool, _own_pid: u64) -> Result<Vec<(String, Row)>, String> {
         self.worker_maps().await
     }
-    /// Candidate worker maps failed with `process-restart` (`unnotified_only`: still awaiting notice).
+    /// Candidate worker maps failed with `process-restart` (`unnotified_only`: still awaiting notice, and with them the rows that
+    /// owe their owner a report).
     /// Stores may narrow the read to a sound superset; defaults to [`Self::worker_maps`].
     async fn restart_failure_worker_maps(&self, _unnotified_only: bool) -> Result<Vec<(String, Row)>, String> {
         self.worker_maps().await
@@ -331,6 +332,8 @@ pub struct AgentRegistry {
     restart_notices: Mutex<HashMap<String, restart::RestartNotice>>,
     /// The previous process the stall watchdog ended, and what its interrupted work is told ([`Self::note_watchdog_exit`]).
     watchdog_exit: std::sync::OnceLock<(u64, String)>,
+    /// The start mark of this process, which every row it writes names beside its pid ([`Self::set_own_start`]).
+    own_start: std::sync::OnceLock<String>,
     /// `descriptor.parked` (`agent-tree.mjs`): the idle agents the idle release parked, until a turn starts on them. Of
     /// this process only, as Node's descriptors are.
     parked: Mutex<HashSet<String>>,
@@ -859,6 +862,7 @@ impl AgentRegistry {
             loads: Mutex::default(),
             restart_notices: Mutex::default(),
             watchdog_exit: std::sync::OnceLock::new(),
+            own_start: std::sync::OnceLock::new(),
             parked: Mutex::default(),
             cancelled: Mutex::default(),
             sweeper: std::sync::OnceLock::new(),
@@ -1194,7 +1198,11 @@ impl AgentRegistry {
         let id = clean(session.get("id"));
         let stage = self.live.runtime_stage(&id);
         let turn = self.live.running_pick(&id);
-        if let Some(row) = row_from_session(session, tag, extra, stage.as_deref(), turn.as_ref().map(Option::as_ref), &iso(self.now())) {
+        let mut extra = std::borrow::Cow::Borrowed(extra);
+        if let Some(start) = self.own_start.get().filter(|_| clean(extra.get("runtimePid")).is_empty()) {
+            extra.to_mut().insert(RUNTIME_START.into(), start.as_str().into());
+        }
+        if let Some(row) = row_from_session(session, tag, &extra, stage.as_deref(), turn.as_ref().map(Option::as_ref), &iso(self.now())) {
             self.upsert_row_if(st, &row, upsert);
         }
     }

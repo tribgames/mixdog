@@ -6,8 +6,8 @@ impl SessionActor {
     /// amended when a later completion extends it), so it is one occurrence where it showed, live and reopened; the
     /// completion's queued copy names it, and the row its turn stores shows nothing beside it.
     pub(super) fn completion_card(&mut self, content: &str, meta: &Value, expect_notification: bool) {
-        // A stopping core takes no command's end: the next start tells it, and shows it then.
-        if self.core_stops() && meta.get("execution_surface").and_then(Value::as_str) == Some("shell") {
+        // A stopping core takes no command's, agent's nor tool call's end: the next start tells it, and shows it then.
+        if self.core_stops() && matches!(meta.get("execution_surface").and_then(Value::as_str), Some("shell" | "agent" | "tool")) {
             return;
         }
         let Some(card) = self.cards.admit(content, meta) else { return };
@@ -116,12 +116,6 @@ impl SessionActor {
         Some((record, shown))
     }
 
-    /// A notice the user reads in the transcript (`pushNotice(text, tone, {transcript: true})`): `{kind: 'notice', id,
-    /// text, tone}`, stored, of `turn` when a turn says it; `text` is already polished. Its row's id.
-    pub(super) fn notice(&mut self, turn: Option<&TurnId>, text: &str, tone: &str) -> Option<String> {
-        self.notice_with(turn, text, tone, None)
-    }
-
     /// A coded transcript notice storing `code`, `params`, and optional raw `detail` beside the English fallback `text`.
     pub(in crate::session) fn notice_coded(
         &mut self,
@@ -133,13 +127,11 @@ impl SessionActor {
         self.notice_with(turn, text, tone, Some(&notice))
     }
 
+    /// A notice the user reads in the transcript (`pushNotice(text, tone, {transcript: true})`): `{kind: 'notice', id,
+    /// text, tone}`, stored, of `turn` when a turn says it; `text` is already polished. Its row's id.
     pub(super) fn notice_with(&mut self, turn: Option<&TurnId>, text: &str, tone: &str, notice: Option<&mixdog_agent::env::NoticePayload>) -> Option<String> {
         let id = new_id();
-        let mut row = json!({ "kind": "notice", "id": id, "text": text, "tone": tone });
-        if let Some(notice) = notice {
-            notice_fields(&mut row, notice);
-        }
-        self.show_stored(turn, &id, row)?;
+        self.show_stored(turn, &id, notice_row(&id, text, tone, notice))?;
         Some(id)
     }
 
@@ -148,4 +140,12 @@ impl SessionActor {
     pub(super) fn card_stands(&self, body: &Value) -> bool {
         body.pointer(CARD_ID).is_some_and(Value::is_string)
     }
+}
+
+pub(super) fn notice_row(id: &str, text: &str, tone: &str, notice: Option<&mixdog_agent::env::NoticePayload>) -> Value {
+    let mut row = json!({ "kind": "notice", "id": id, "text": text, "tone": tone });
+    if let Some(notice) = notice {
+        notice_fields(&mut row, notice);
+    }
+    row
 }

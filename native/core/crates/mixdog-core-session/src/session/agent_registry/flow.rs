@@ -76,6 +76,7 @@ fn patch(update: RowUpdate) -> Row {
     put("turnStartedAt", update.turn_started_at);
     put("finishedAt", update.finished_at);
     put("failureReason", update.failure_reason);
+    put(super::rows::REPORT_OWED, update.report_owed);
     if let Some(task) = update.task_id {
         extra.insert("task_id".into(), task.map_or(Value::Null, Value::String));
     }

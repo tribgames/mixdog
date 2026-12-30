@@ -25,14 +25,15 @@ fn crashed_end(rid: &str, left: &super::super::seams::CrashedRows, own: &[(mixdo
             _ => None,
         })
     };
-    let left = left.rows.iter().rev().find_map(|row| stated(row.iid.as_str(), &row.body));
-    left.or_else(|| own.iter().rev().find_map(|(iid, body)| stated(iid.as_str(), body))).or_else(|| {
-        // The restart line an earlier recovery stored before it was cut: the context keeps its text, not its end.
+    let stated_left = left.rows.iter().rev().find_map(|row| stated(row.iid.as_str(), &row.body));
+    stated_left.or_else(|| own.iter().rev().find_map(|(iid, body)| stated(iid.as_str(), body))).or_else(|| {
+        // The restart line an earlier recovery stored before it was cut: the context keeps its text, not its end. A turn that left
+        // nothing (its draft had not landed) was cut all the same, and the person is told so.
         let cut = own.iter().any(|(_, body)| {
             body.get("role").and_then(Value::as_str) == Some("user")
                 && body.get("content").and_then(Value::as_str).is_some_and(mixdog_protocol::text_class::is_process_restart_status_text)
         });
-        cut.then(|| {
+        (cut || !left.sealed).then(|| {
             let mut row = serde_json::Map::new();
             row.insert("kind".into(), json!("turndone"));
             row.insert("status".into(), json!("cancelled"));

@@ -732,6 +732,21 @@ impl mixdog_tools::exec::TaskNotifier for LateBoardNotifier {
             None => false,
         }
     }
+
+    async fn told_at_hop(
+        &self,
+        owner: &mixdog_protocol::ThreadId,
+        surface: &str,
+        task_id: &str,
+        status: &str,
+        notification: String,
+        hop: u32,
+    ) -> mixdog_tools::exec::Told {
+        match self.0.directory() {
+            Some(directory) => mixdog_tools::exec::TaskNotifier::told_at_hop(&*directory, owner, surface, task_id, status, notification, hop).await,
+            None => mixdog_tools::exec::Told::Owed,
+        }
+    }
 }
 
 /// The usage queue as a sink for callers that hold one sink for life (`QueuedLedger`): each row asks the source, as `ProcessInputs.ledger` does.

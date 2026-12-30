@@ -19,12 +19,12 @@ use super::super::undo::undo_scope_digest;
 use super::*;
 use mixdog_protocol::UndoErrorCode;
 
-fn map_ack(ack: oneshot::Receiver<Result<(), RunError>>, tx: oneshot::Sender<Result<(), CoreError>>) {
+pub(super) fn map_ack(ack: oneshot::Receiver<Result<(), RunError>>, tx: oneshot::Sender<Result<(), CoreError>>) {
     tokio::spawn(async move {
         let res = match ack.await {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(err)) => Err(CoreError::Internal { incident_id: format!("undo durability failed: {err:?}").into() }),
-            Err(_) => Err(CoreError::Internal { incident_id: "undo durability channel closed".into() }),
+            Ok(Err(err)) => Err(CoreError::Internal { incident_id: format!("durability failed: {err:?}").into() }),
+            Err(_) => Err(CoreError::Internal { incident_id: "durability channel closed".into() }),
         };
         let _ = tx.send(res);
     });
@@ -402,8 +402,8 @@ impl SessionActor {
         self.drain_held = false;
         self.pre_switch_compacted = None;
         self.compact_scheduled = false;
-        self.cell.pending_compact.store(false, SeqCst);
         self.manual_compact_due = false;
+        self.owe_compaction(false, Vec::new());
 
         let (ack_tx, ack_rx) = oneshot::channel();
         self.outbox.begin_unit(false);

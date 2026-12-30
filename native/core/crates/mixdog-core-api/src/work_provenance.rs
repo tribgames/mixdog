@@ -6,6 +6,9 @@ use std::fmt;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+/// What the task ids of tool calls that went on in the background start with.
+pub const TOOL_CALL_PREFIX: &str = "task_call_";
+
 /// Category of background or delegated work tracked by launch provenance.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -169,6 +172,11 @@ impl LaunchProvenance {
     /// Whether such work holds turn loops while its leases live: a shell job, which may be a server, only when awaited.
     pub fn may_hold_loops(&self) -> bool {
         self.kind != WorkKind::ShellJob || self.awaited
+    }
+
+    /// Whether this is a background tool call that ends with the core's process. A media job does not: its own store goes on with it.
+    pub fn ends_with_core(&self) -> bool {
+        self.kind == WorkKind::AgentTask && self.task_id.starts_with(TOOL_CALL_PREFIX) && self.operation.as_deref() != Some("media")
     }
 }
 
