@@ -479,7 +479,7 @@ fn left_queue_refusal() -> CoreError {
     coded("session", TURN_STOPPED, "The queued entry left the queue before the turn started.")
 }
 
-/// The header a fork of a thread starts from. It is a conversation of its own: the external agent's session, any pending undo
+/// The header a fork of a thread starts from. It is a conversation of its own: the external agent's session, any pending undo,
 /// the open turn loop and the compaction asked for stay the source's.
 pub(super) fn fork_header(source: &Header) -> Header {
     let mut header = source.clone();

@@ -177,7 +177,7 @@ pub(super) fn owner_available(desktop: Option<&Arc<dyn HostChannel>>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::HashMap;
     use std::collections::VecDeque;
     use std::sync::Mutex;
@@ -269,7 +269,7 @@ mod tests {
 
     const ACQUIRE: &str = r#"{"op":"acquire","action":7,"seq":3,"hold_ms":200,"answer_by":5.5}"#;
 
-    async fn next<T>(channel: &mut mpsc::UnboundedReceiver<T>) -> T {
+    pub(in crate::desktop) async fn next<T>(channel: &mut mpsc::UnboundedReceiver<T>) -> T {
         mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, channel.recv()).await.expect("in time").expect("sent")
     }
     #[tokio::test]

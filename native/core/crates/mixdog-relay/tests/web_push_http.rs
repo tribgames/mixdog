@@ -9,7 +9,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use mixdog_relay::http1::{Handler, HandlerFuture, Limits, Request, ResponseWriter, UpgradeRequest};
 use mixdog_relay::legs::desktop::DesktopHandle;
-use mixdog_relay::legs::hub::{Hub, HubConfig, LegSocket};
+use mixdog_relay::legs::hub::{Hub, HubConfig};
 use mixdog_relay::legs::ingress::IngressPool;
 use mixdog_relay::legs::watchdog::HandshakeTiming;
 use mixdog_relay::net::Server;
@@ -20,13 +20,12 @@ use mixdog_relay::web_push::frames;
 use mixdog_relay::web_push::http::WebPushEndpoint;
 use mixdog_relay::web_push::registry::{Registry, SUBSCRIPTIONS_FILE};
 use mixdog_relay::web_push::send::{PushClient, PushFuture, PushRequest};
-use mixdog_relay::ws::FlushCallback;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 mod support;
-use support::eventually;
+use support::{Fake, dechunk, eventually};
 
 const ENDPOINT: &str = "https://fcm.googleapis.com/fcm/send/subscription-1";
 const SECRET: &str = "0123456789abcdef";
@@ -75,53 +74,14 @@ impl PushClient for PushService {
 
 // ---- a desktop leg over an in-process socket ----
 
-struct Fake {
-    sent: Mutex<Vec<String>>,
-}
-
 impl Fake {
     fn frames_of(&self, kind: &str) -> Vec<Value> {
-        let parsed = locked(&self.sent).iter().filter_map(|text| mixdog_relay::js::parse(text).ok()).collect::<Vec<_>>();
+        let parsed = self.lock().iter().filter_map(|text| mixdog_relay::js::parse(text).ok()).collect::<Vec<_>>();
         parsed.into_iter().filter(|frame| frame["type"] == kind).collect()
     }
 
     fn count(&self, kind: &str) -> usize {
         self.frames_of(kind).len()
-    }
-}
-
-impl LegSocket for Fake {
-    fn is_open(&self) -> bool {
-        true
-    }
-
-    fn buffered_amount(&self) -> usize {
-        0
-    }
-
-    fn send_text(&self, text: Bytes, on_flushed: Option<FlushCallback>) {
-        locked(&self.sent).push(String::from_utf8_lossy(&text).into_owned());
-        if let Some(callback) = on_flushed {
-            callback(Ok(()));
-        }
-    }
-
-    fn send_binary(&self, _data: Bytes, on_flushed: Option<FlushCallback>) {
-        if let Some(callback) = on_flushed {
-            callback(Ok(()));
-        }
-    }
-
-    fn ping(&self) {}
-
-    fn close(&self, _code: u16, _reason: &[u8]) {}
-
-    fn terminate(&self) {}
-
-    fn hold_uplink(&self, _hold: bool) {}
-
-    fn read_held(&self) -> bool {
-        false
     }
 }
 
@@ -210,7 +170,7 @@ async fn start(data_dir: &Path, options: Options) -> Relay {
 
 impl Relay {
     fn leg(&self, device: &str) -> Leg {
-        let socket = Arc::new(Fake { sent: Mutex::new(Vec::new()) });
+        let socket = Fake::new();
         let handle = self.hub.attach_desktop(device, socket.clone(), None);
         Leg { socket, handle }
     }
@@ -294,20 +254,6 @@ impl Reply {
             held.eq_ignore_ascii_case(name).then(|| value.trim().to_owned())
         })
     }
-}
-
-fn dechunk(raw: &str) -> String {
-    let mut out = String::new();
-    let mut rest = raw;
-    while let Some((size, tail)) = rest.split_once("\r\n") {
-        let Ok(size) = usize::from_str_radix(size.split(';').next().unwrap_or("").trim(), 16) else { break };
-        if size == 0 || tail.len() < size {
-            break;
-        }
-        out.push_str(&tail[..size]);
-        rest = tail[size..].strip_prefix("\r\n").unwrap_or("");
-    }
-    out
 }
 
 fn register_body(tag: &str) -> Value {

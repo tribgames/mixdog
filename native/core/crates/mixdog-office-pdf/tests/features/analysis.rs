@@ -14,6 +14,8 @@ use mixdog_pdf::embed::FontEnv;
 use mixdog_raster::svg::SvgFonts;
 use serde_json::{Value, json};
 
+use crate::Noted;
+
 fn scratch(name: &str) -> PathBuf {
     tempfile::Builder::new().prefix(&format!("mixdog-office-pdf-analysis-{name}-")).tempdir().expect("a folder of its own").keep()
 }
@@ -46,14 +48,6 @@ fn a_search_finds_text_regardless_of_case_and_reports_its_page_line_and_box() {
     let two = find_pdf_text(&layout(&path), "total", &SearchOptions::default()).expect("searched");
     assert_eq!(two.matches.iter().map(|m| m.page).collect::<Vec<_>>(), [1, 2]);
     assert!(!two.truncated);
-}
-
-struct Noted(Mutex<Vec<PathBuf>>);
-
-impl WriteNote for Noted {
-    fn note_write(&self, path: &Path) {
-        self.0.lock().expect("lock").push(path.to_path_buf());
-    }
 }
 
 fn render(path: &Path, options: RenderPagesOptions) -> (Result<RenderedPages, mixdog_office_pdf::AnalysisError>, Arc<Noted>) {

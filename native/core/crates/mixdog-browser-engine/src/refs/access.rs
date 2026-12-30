@@ -69,6 +69,14 @@ impl RefError {
             _ => None,
         }
     }
+
+    pub(crate) fn into_host_error(self) -> HostCallError {
+        match self {
+            Self::Host(error) => error,
+            Self::Refused { message, .. } | Self::Failed(message) => HostCallError::Failed { message },
+            Self::Tool(error) => HostCallError::Failed { message: error.message_for_model },
+        }
+    }
 }
 
 impl fmt::Display for RefError {

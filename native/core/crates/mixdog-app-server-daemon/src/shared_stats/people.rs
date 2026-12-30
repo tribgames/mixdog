@@ -88,26 +88,15 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use async_trait::async_trait;
-    use bytes::Bytes;
-    use mixdog_ai::transport::BodyStream;
     use mixdog_ai::transport::Exchange;
     use mixdog_ai::transport::HttpResponse;
     use mixdog_core_api::domain::provider::DeliveryState;
     use mixdog_core_api::domain::provider::ErrorKind;
     use mixdog_core_api::domain::provider::ProviderError;
-    use mixdog_core_api::domain::provider::TransportFault;
     use mixdog_core_api::domain::provider::WireRequest;
 
+    use super::super::tests::OneChunk;
     use super::*;
-
-    struct OneChunk(Option<Bytes>);
-
-    #[async_trait]
-    impl BodyStream for OneChunk {
-        async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
-            self.0.take().map(Ok)
-        }
-    }
 
     /// Answers each request with the next of `answers`; `None` is no answer at all.
     #[derive(Default)]

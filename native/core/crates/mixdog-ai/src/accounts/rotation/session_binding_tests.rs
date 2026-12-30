@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 
 use super::*;
 use crate::accounts::AccountChange;
+use crate::accounts::rotation_tests::NoProbe;
 use crate::oauth::CredentialIo;
 use crate::oauth::pace::FakePace;
 
@@ -54,13 +55,6 @@ impl AccountSender<String> for Script {
     fn notify(&self, stage: Stage) {
         self.stages.lock().unwrap().push(stage);
     }
-}
-
-struct NoProbe;
-
-#[async_trait]
-impl UsageProbe for NoProbe {
-    async fn measure(&self, _: &str, _: &str, _: bool) {}
 }
 
 async fn headroom(dir: &tempfile::TempDir, selected: &str) -> (AccountRotation, AccountStore) {

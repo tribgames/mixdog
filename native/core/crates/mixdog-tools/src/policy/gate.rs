@@ -454,14 +454,14 @@ fn reason_of(hook_reason: Option<&str>, default: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use serde_json::json;
 
     use super::super::grants::GrantTable;
     use super::super::grants::MemoryGrantStore;
     use super::*;
 
-    fn bot() -> SessionFacts {
+    pub(in crate::policy) fn bot() -> SessionFacts {
         SessionFacts {
             agent_id: "mailer".into(),
             acting_bot: Some("mailer".into()),

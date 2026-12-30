@@ -14,7 +14,7 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::context::{ConfigFiles, LaneFiles, Platform, PreparedSpawn, SshChild, SshConfigFiles, SshSpawner, ToolRunner};
+use crate::context::{ConfigFiles, LaneFiles, NoConfigs, Platform, PreparedSpawn, SshChild, SshConfigFiles, SshSpawner, ToolRunner};
 use crate::diagnostics::Diagnostics;
 use crate::mixdog_config::mixdog_ssh_config_text;
 use crate::pins::owner_of;
@@ -63,18 +63,6 @@ impl ConfigFiles for MemFiles {
 
     fn is_file(&self, path: &Path) -> bool {
         self.read_text(path).is_some()
-    }
-}
-
-struct NoConfig;
-
-impl SshConfigFiles for NoConfig {
-    fn for_args(&self, _args: &[String]) -> Option<PathBuf> {
-        None
-    }
-
-    fn generic(&self) -> Option<PathBuf> {
-        None
     }
 }
 
@@ -160,7 +148,7 @@ fn env_with(platform: Platform, vars: &[(&str, &str)], files: Arc<dyn ConfigFile
         askpass_helper: None,
         server_cores_dir: None,
         files,
-        config_files: Arc::new(NoConfig),
+        config_files: Arc::new(NoConfigs),
         tools,
         spawner: Arc::new(NoSpawn),
         diagnostics: Arc::new(Diagnostics::new()),

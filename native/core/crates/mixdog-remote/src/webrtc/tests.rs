@@ -160,7 +160,7 @@ async fn a_carrier_connects_on_a_machine_that_refuses_the_mdns_socket() {
     config.hooks.mdns_socket = Some(refused_mdns_join);
     let builds = Arc::clone(&config.hooks.builds);
     let (carrier, mut events) = CarrierConnection::spawn(config);
-    let path = async {
+    let path = {
         let mut phone = Phone::new(false).await;
         carrier.offer(false);
         loop {
@@ -181,8 +181,7 @@ async fn a_carrier_connects_on_a_machine_that_refuses_the_mdns_socket() {
                 }
             }
         }
-    }
-    .await;
+    };
     assert_eq!(*builds.lock().unwrap(), vec![MulticastDnsMode::Disabled], "one build, without mDNS");
     assert_eq!(path, Some(CandidatePath::Direct));
 }
@@ -201,7 +200,7 @@ async fn carrier_connects_orders_events_and_moves_binary_both_ways() {
     let mut log: Vec<&'static str> = Vec::new();
     let mut messages_on_carrier: Vec<(CarrierChannel, Bytes)> = Vec::new();
     let mut offered = false;
-    let result = async {
+    let result = {
         let mut opened = false;
         let mut written = false;
         loop {
@@ -276,8 +275,7 @@ async fn carrier_connects_orders_events_and_moves_binary_both_ways() {
             received.push(message_rx.recv().await.unwrap());
         }
         received
-    }
-    .await;
+    };
     assert!(offered);
     let position = |what| log.iter().position(|entry| *entry == what);
     assert!(position("connected") < position("open"), "connected precedes open");

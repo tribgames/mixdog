@@ -483,9 +483,9 @@ struct AllowedTexts {
 
 /// What an allowed text is remembered by: the page's URL and the key of the text in its editor. `None` when the card named no text
 /// or the step does more than send it.
-fn text_grant(prompt: &BrowserApprovalPrompt) -> Option<(String, String)> {
+fn text_grant(prompt: &BrowserApprovalPrompt, key: &str) -> Option<(String, String)> {
     let sends_only = !prompt.payment && prompt.kinds == [BrowserApprovalRememberKind::Post];
-    (sends_only && !prompt.send_text_key.is_empty()).then(|| (prompt.url.clone(), prompt.send_text_key.clone()))
+    (sends_only && !key.is_empty()).then(|| (prompt.url.clone(), key.to_owned()))
 }
 
 /// The text the person put in place of the shown one, as its editor will hold it; empty when they cleared it, `None` when they
@@ -680,7 +680,7 @@ impl ApprovalPort for BrowserApprovals {
             Verdict::Ask { remember } => {
                 let answer = self.raise(&thread, &facts, &grants, &prompt, &kinds, remember).await?;
                 if attended_chat && matches!(answer, ApprovalAnswer::Allow { .. }) {
-                    self.allow_text(&facts, &prompt);
+                    self.allow_text(&facts, &prompt, &prompt.send_text_key);
                 }
                 Ok(answer)
             }
@@ -2010,8 +2010,8 @@ impl BrowserApprovals {
     }
 
     /// Remembers the text of an allowed card for the rest of the session's life.
-    fn allow_text(&self, facts: &SessionFacts, prompt: &BrowserApprovalPrompt) {
-        let (Some(life), Some(text)) = (facts.life.as_deref(), text_grant(prompt)) else { return };
+    fn allow_text(&self, facts: &SessionFacts, prompt: &BrowserApprovalPrompt, key: &str) {
+        let (Some(life), Some(text)) = (facts.life.as_deref(), text_grant(prompt, key)) else { return };
         let mut sessions = self.allowed_texts.lock().unwrap_or_else(PoisonError::into_inner);
         let allowed = sessions.entry(prompt.session_id.clone()).or_insert_with(|| AllowedTexts { life: life.to_owned(), texts: HashSet::new() });
         if allowed.life != life {
@@ -2021,7 +2021,7 @@ impl BrowserApprovals {
     }
 
     fn text_allowed(&self, facts: &SessionFacts, prompt: &BrowserApprovalPrompt) -> bool {
-        let (Some(life), Some(text)) = (facts.life.as_deref(), text_grant(prompt)) else { return false };
+        let (Some(life), Some(text)) = (facts.life.as_deref(), text_grant(prompt, &prompt.send_text_key)) else { return false };
         let sessions = self.allowed_texts.lock().unwrap_or_else(PoisonError::into_inner);
         sessions.get(&prompt.session_id).is_some_and(|allowed| allowed.life == life && allowed.texts.contains(&text))
     }
@@ -2030,7 +2030,7 @@ impl BrowserApprovals {
     async fn text_editable(&self, facts: &SessionFacts, prompt: &BrowserApprovalPrompt, kinds: &[ActionKind]) -> bool {
         !prompt.send_text_editor.is_empty()
             && facts.life.is_some()
-            && text_grant(prompt).is_some()
+            && text_grant(prompt, &prompt.send_text_key).is_some()
             && !is_kinds_blocked(&*self.store, &facts.agent_id, kinds).await
     }
 
@@ -2238,8 +2238,7 @@ impl BrowserApprovals {
             self.settle(thread, agent, (facts, grants), kinds, &answer, &device).await;
         }
         if let Some(text) = edited.filter(|text| !text.is_empty()) {
-            let changed = BrowserApprovalPrompt { send_text_key: draft_key(&prompt.send_text_editor, &text), ..prompt.clone() };
-            self.allow_text(facts, &changed);
+            self.allow_text(facts, prompt, &draft_key(&prompt.send_text_editor, &text));
             return Err(ToolError::new(ToolErrorCode::PermissionDenied, changed_text_message(&text)));
         }
         Ok(answer)

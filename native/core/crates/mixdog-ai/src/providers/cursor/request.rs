@@ -4,7 +4,6 @@
 //! becomes the request context.
 
 use std::collections::HashMap;
-use std::sync::LazyLock;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -357,8 +356,8 @@ pub fn prepare_tool(tool: &ToolDefinition) -> McpToolDefinition {
 /// 'openai', onToolExcluded, '[cursor] tool')`): a draft-07 one is lowered, a broken one left out and
 /// reported. The check runs whatever the tool choice, as in Node.
 pub fn selected_tools(request: &ModelRequest) -> Vec<McpToolDefinition> {
-    static SCHEMAS: LazyLock<SchemaMemo> = LazyLock::new(SchemaMemo::default);
-    let accepted = SCHEMAS.accepted_wire_tools(&request.tools, Rule::OpenAi, "[cursor] tool", &mut |excluded| report_exclusion(&request.options, excluded));
+    let accepted =
+        SchemaMemo::shared().accepted_wire_tools(&request.tools, Rule::OpenAi, "[cursor] tool", &mut |excluded| report_exclusion(&request.options, excluded));
     // `selectToolsForChoice`: `none` offers nothing; a named tool (Node's object form
     // `{ name }` / `{ type: 'function', function: { name } }`, which `RequestOptions.tool_choice`
     // carries as the bare name) narrows the offer to the tools of that name, none when there is no

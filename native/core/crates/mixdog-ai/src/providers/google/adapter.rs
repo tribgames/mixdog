@@ -935,7 +935,7 @@ impl ProviderAdapter for GoogleAdapter {
         // Decode the entire answer before returning any events: a refused unary answer must not dispatch tools.
         let (events, token) =
             if continuation.is_some() { decoder.unary_hop(payload).map_err(unary_failure)? } else { (decoder.unary(payload).map_err(unary_failure)?, None) };
-        let mut stream = GoogleStream::with_decoder(Box::new(EmptyBody), Decoder::Gemini(Box::new(decoder)));
+        let mut stream = GoogleStream::with_decoder(Box::new(ReadBody(None)), Decoder::Gemini(Box::new(decoder)));
         stream.gemini_ladder = self.gemini_ladder(&request.model);
         stream.require_answer(&request);
         stream.publish_usage();
@@ -1009,16 +1009,6 @@ impl ProviderAdapter for GoogleAdapter {
                 Err(error)
             }
         }
-    }
-}
-
-/// Nothing left to read: the unary answer, already decoded, or a continued hop's given-up response.
-struct EmptyBody;
-
-#[async_trait]
-impl BodyStream for EmptyBody {
-    async fn next(&mut self) -> Option<Result<bytes::Bytes, mixdog_core_api::domain::provider::TransportFault>> {
-        None
     }
 }
 
@@ -1179,7 +1169,7 @@ impl Continuation {
     }
 }
 
-/// The body of a response already read whole.
+/// The body of a response already read whole; `None` when nothing is left to read.
 struct ReadBody(Option<bytes::Bytes>);
 
 #[async_trait]
@@ -1582,7 +1572,7 @@ impl GoogleStream {
         if self.continuation.as_ref().is_some_and(|c| c.hop.is_some()) {
             // The hop's response is given up: let go of now, so it is reset, never left for the completion of a later hop
             // or of the re-issue to mark.
-            self.body = Box::new(EmptyBody);
+            self.body = Box::new(ReadBody(None));
             self.advance(HopStep::Failed(err, true)).await;
         } else {
             self.fail_turn(err);

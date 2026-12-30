@@ -397,7 +397,6 @@ impl Drop for HeadFollow {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup")]
 mod tests {
-
     use super::*;
 
     /// A checkout folder whose HEAD names `branch`.

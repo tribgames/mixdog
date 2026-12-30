@@ -141,8 +141,8 @@ impl DirInner {
     /// when it is opened for use. An open a person waits for: one that took long says which step did.
     pub(super) async fn load_for_open(&self, thread: &ThreadId, for_use: bool) -> Loaded {
         let began = self.deps.clock.now_ms();
-        self.settle_held_closed(thread).await;
-        self.settle_teardowns(thread).await;
+        wait_closing(&self.held_closed, thread).await;
+        wait_closing(&self.teardowns, thread).await;
         if let Some(there) = self.arriving.get().and_then(|arriving| arriving.arriving(thread)) {
             there.await;
         }

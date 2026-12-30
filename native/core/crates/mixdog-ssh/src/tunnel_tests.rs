@@ -16,7 +16,7 @@ use tokio::sync::oneshot;
 
 use crate::callback_forward::{CallbackForwardError, open_callback_forward};
 use crate::command::{FailureClass, TunnelBackoff, parse_ssh_target};
-use crate::context::{ChildExit, ConfigFiles, Platform, PreparedSpawn, SshChild, SshConfigFiles, SshEnv, SshSpawner, ToolOutput, ToolRunner};
+use crate::context::{ChildExit, ConfigFiles, NoConfigs, Platform, PreparedSpawn, SshChild, SshEnv, SshSpawner, ToolOutput, ToolRunner};
 use crate::diagnostics::Diagnostics;
 use crate::tunnel::{LocalForward, SshTunnel, Timing, TunnelSpec, TunnelState};
 
@@ -33,18 +33,6 @@ impl ConfigFiles for NoFiles {
 
     fn is_file(&self, _path: &Path) -> bool {
         false
-    }
-}
-
-struct NoConfigs;
-
-impl SshConfigFiles for NoConfigs {
-    fn for_args(&self, _args: &[String]) -> Option<PathBuf> {
-        None
-    }
-
-    fn generic(&self) -> Option<PathBuf> {
-        None
     }
 }
 

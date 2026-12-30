@@ -27,6 +27,14 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
+/// The next message of `rx`; `what` names it when none comes.
+pub async fn next_event<T>(what: &str, rx: &mut mpsc::UnboundedReceiver<T>) -> T {
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, rx.recv())
+        .await
+        .unwrap_or_else(|_| panic!("{what}"))
+        .unwrap_or_else(|| panic!("{what}: channel closed"))
+}
+
 pub struct NoEffects;
 impl PairCodeEffects for NoEffects {
     fn send(&mut self, _: Value) -> bool {

@@ -34,7 +34,6 @@ use crate::approval::payment::PaymentTarget;
 use crate::approval::payment::RefPaymentRead;
 use crate::approval::payment::probe_page_payment;
 use crate::approval::payment::probe_page_payment_with;
-use crate::refs::access::RefError;
 use crate::refs::access::RefTarget;
 use crate::refs::access::call_ref;
 use crate::refs::access::stale_ref_message;
@@ -359,9 +358,7 @@ async fn call_ref_with_recovery(
                         Ok(value)
                     }
                 }
-                Err(RefError::Host(err)) => Err(err),
-                Err(RefError::Failed(message) | RefError::Refused { message, .. }) => Err(HostCallError::Failed { message }),
-                Err(RefError::Tool(error)) => Err(HostCallError::Failed { message: error.message_for_model }),
+                Err(error) => Err(error.into_host_error()),
             }
         }
     };

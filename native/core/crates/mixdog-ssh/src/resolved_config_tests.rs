@@ -11,7 +11,7 @@ use async_trait::async_trait;
 
 use super::*;
 use crate::command::parse_ssh_target;
-use crate::context::{ConfigFiles, LaneFiles, Platform, PreparedSpawn, SshChild, SshSpawner, ToolRunner};
+use crate::context::{ConfigFiles, LaneFiles, NoConfigs, Platform, PreparedSpawn, SshChild, SshSpawner, ToolRunner};
 use crate::diagnostics::Diagnostics;
 
 fn dump(extra: &str) -> String {
@@ -25,18 +25,6 @@ struct NoSpawn;
 impl SshSpawner for NoSpawn {
     fn spawn(&self, _prepared: &PreparedSpawn) -> io::Result<Box<dyn SshChild>> {
         Err(io::Error::other("not used"))
-    }
-}
-
-struct NoConfig;
-
-impl SshConfigFiles for NoConfig {
-    fn for_args(&self, _args: &[String]) -> Option<PathBuf> {
-        None
-    }
-
-    fn generic(&self) -> Option<PathBuf> {
-        None
     }
 }
 
@@ -118,7 +106,7 @@ fn env_for(folder: &Path, tools: Arc<Ssh>) -> SshEnv {
         askpass_helper: None,
         server_cores_dir: None,
         files: Arc::new(LaneFiles(&mixdog_fsio::Unlaned)) as Arc<dyn ConfigFiles + Send + Sync>,
-        config_files: Arc::new(NoConfig),
+        config_files: Arc::new(NoConfigs),
         tools,
         spawner: Arc::new(NoSpawn),
         diagnostics: Arc::new(Diagnostics::new()),

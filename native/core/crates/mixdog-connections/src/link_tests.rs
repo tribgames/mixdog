@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use mixdog_app_protocol::v2::connections::SshHostKeyCheck;
 use mixdog_app_protocol::v2::model_proxy::{ProxyAnswer, ProxyCall};
 use mixdog_app_server_client::api::TransportHalves;
 use mixdog_app_server_client::mock::{MockConn, MockNetwork};
@@ -17,6 +18,7 @@ use mixdog_core_api::error::CoreError;
 use mixdog_rt::DurabilityIo;
 use mixdog_ssh::bootstrap::{BootstrapPhase, RemoteDiscovery, RemoteReport};
 use mixdog_ssh::command::parse_ssh_target;
+use mixdog_ssh::host_key::HostKeyInspection;
 use mixdog_ssh::session::{Transport, TunnelHandle};
 use mixdog_ssh::tunnel::{TunnelSpec, TunnelState};
 use serde_json::{Value, json};
@@ -320,6 +322,16 @@ fn count(counter: &AtomicUsize) -> usize {
 
 pub(crate) async fn within<T>(work: impl Future<Output = T>) -> T {
     mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, work).await.expect("timed out")
+}
+pub(crate) fn trusted() -> HostKeyInspection {
+    HostKeyInspection {
+        hops: Vec::new(),
+        check: SshHostKeyCheck::Trusted { authority: None, hops: None },
+        pin: None,
+        replace: None,
+        summary: None,
+        reviewed: None,
+    }
 }
 fn io_lane() -> DurabilityIo {
     mixdog_rt::testing::tokens().durability_io

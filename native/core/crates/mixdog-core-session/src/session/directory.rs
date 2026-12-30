@@ -285,6 +285,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Waits until what `closing` holds for the thread is over. The next runtime cannot open while the previous one still
+/// closes; the registration stays visible meanwhile, so shutdown can also join it.
+async fn wait_closing(closing: &Mutex<HashMap<ThreadId, watch::Receiver<()>>>, id: &ThreadId) {
+    let pending = lock(closing).get(id).cloned();
+    if let Some(mut finished) = pending {
+        let _ = finished.changed().await;
+    }
+}
+
 /// The members of `header` named in `fields`, in the header's own order (all of it for `None`).
 fn keep_fields(header: &mixdog_store::schema::record::Header, fields: Option<&[&str]>) -> mixdog_store::schema::record::Header {
     match fields {
@@ -957,9 +966,9 @@ impl mixdog_workspace::release::FolderRelease for SessionHeadRelease {
         }
     }
 }
-/// `CLOSE_ALL_DEADLINE_MS` (`teardown.mjs`).
 /// What the owner of a background tool call that the core's end cut reads.
 const CUT_CALL: &str = "Error: process restart: the daemon restarted while this tool call was running";
+/// `CLOSE_ALL_DEADLINE_MS` (`teardown.mjs`).
 const CLOSE_ALL_DEADLINE: std::time::Duration = std::time::Duration::from_millis(5000);
 
 /// The wait before a carried mark's thread, refused while it owes a rewrite from the start, is opened again.
@@ -1103,7 +1112,7 @@ impl SessionDirectory {
         if !awaited() {
             return true;
         }
-        self.inner.settle_teardowns(id).await;
+        wait_closing(&self.inner.teardowns, id).await;
         let released = self.inner.while_vacant(id, || (self.inner.take_queue_holds(id), self.inner.adopt_sends(id, &|_| true)));
         released.is_some() || !awaited()
     }
@@ -1554,23 +1563,6 @@ impl DirInner {
         #[cfg(any(test, feature = "test-support"))]
         self.left.notify_waiters();
         Some(stop)
-    }
-
-    /// The next runtime cannot open while the previous one still closes. Keep the registration
-    /// visible while waiting so shutdown can also join it.
-    async fn settle_teardowns(&self, id: &ThreadId) {
-        let pending = lock(&self.teardowns).get(id).cloned();
-        if let Some(mut finished) = pending {
-            let _ = finished.changed().await;
-        }
-    }
-
-    /// Waits for what holds the thread closed. The caller has the thread's slot, so nothing holds it closed again after.
-    async fn settle_held_closed(&self, id: &ThreadId) {
-        let held = lock(&self.held_closed).get(id).cloned();
-        if let Some(mut finished) = held {
-            let _ = finished.changed().await;
-        }
     }
 
     pub(crate) fn deps(&self) -> &Arc<SessionDeps> {
@@ -2915,7 +2907,7 @@ impl SessionDirectory {
     /// retirement has settled (the session's last write is in the catalog and, retired clean, its row is no longer marked
     /// for a writer). At once when none is.
     pub async fn unload_settled(&self, id: &ThreadId) {
-        self.inner.settle_teardowns(id).await;
+        wait_closing(&self.inner.teardowns, id).await;
     }
 
     /// [`Self::shutdown_for`] with the reason of a daemon stop.

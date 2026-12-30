@@ -26,7 +26,7 @@ use crate::cleanup::{CleanupOptions, CleanupProgress, cleanup_server};
 use crate::command::{FailureClass, SshError, SshTarget, parse_ssh_target};
 use crate::connect_failure::{ConnectError, failure_of};
 use crate::context::{
-    AttemptContext, ChildExit, ConfigFiles, ModelLogin, Platform, PreparedSpawn, SshChild, SshConfigFiles, SshEnv, SshSpawner, ToolOutput, ToolRunner,
+    AttemptContext, ChildExit, ConfigFiles, ModelLogin, NoConfigs, Platform, PreparedSpawn, SshChild, SshEnv, SshSpawner, ToolOutput, ToolRunner,
 };
 use crate::diagnostics::Diagnostics;
 use crate::install_wire::{
@@ -125,18 +125,6 @@ impl ConfigFiles for NoFiles {
 
     fn is_file(&self, _path: &Path) -> bool {
         false
-    }
-}
-
-struct NoConfigs;
-
-impl SshConfigFiles for NoConfigs {
-    fn for_args(&self, _args: &[String]) -> Option<PathBuf> {
-        None
-    }
-
-    fn generic(&self) -> Option<PathBuf> {
-        None
     }
 }
 

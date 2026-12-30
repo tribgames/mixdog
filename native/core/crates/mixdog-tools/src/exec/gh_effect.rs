@@ -1,4 +1,4 @@
-//! What a card asks about a `gh` command the outbound gate holds: a merge, a comment, a publishing, a changed setting, a
+//! What a card asks about a `gh` command the outbound gate of rooms and runs holds: a merge, a comment, a publishing, a changed setting, a
 //! deletion, or a write whose effect is not known. Wording only: which commands are held, and how strictly, is
 //! [`gh_outbound_kind`]'s answer alone.
 
@@ -28,17 +28,14 @@ pub(super) fn effect(words: &[String]) -> Option<ActionKind> {
     }
     let command = GhCommand::read(args);
     if command.words == ["api"] {
-        return api_effect(&GhApi::read(&args[command.ends[0]..]));
+        let api = GhApi::read(&args[command.ends[0]..]);
+        return (!api.only_reads()).then(|| request_effect(&api));
     }
     match (GhVerb::of(&command, args), command.words.as_slice()) {
         (Some(verb), _) if verb.applies(args) => Some(verb.asks),
         (None, [group, action, ..]) if command.sure && is_harmless(group, action) => None,
         _ => Some(ActionKind::RemoteWrite),
     }
-}
-
-fn api_effect(api: &GhApi) -> Option<ActionKind> {
-    (!api.only_reads()).then(|| request_effect(api))
 }
 
 /// What a `gh api` request that writes changes.

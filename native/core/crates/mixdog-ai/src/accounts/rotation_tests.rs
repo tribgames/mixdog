@@ -78,7 +78,7 @@ impl AccountSender<String> for Script {
     }
 }
 
-struct NoProbe;
+pub(super) struct NoProbe;
 
 #[async_trait]
 impl UsageProbe for NoProbe {

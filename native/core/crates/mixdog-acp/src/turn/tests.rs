@@ -1,14 +1,6 @@
 use super::*;
-
-struct OpenEvents(tokio::sync::Notify);
-
-#[async_trait::async_trait]
-impl mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent> for OpenEvents {
-    async fn next(&mut self) -> Option<mixdog_core_api::domain::process::ProcessEvent> {
-        self.0.notified().await;
-        None
-    }
-}
+use crate::connection::tests::ScriptedEvents;
+use crate::session::tests::OpenEvents;
 
 struct ActiveGuard(Arc<std::sync::atomic::AtomicUsize>);
 
@@ -1505,15 +1497,6 @@ async fn wait_until_notified(a: &tokio::sync::Notify, b: &tokio::sync::Notify, m
     }
 }
 
-struct ChannelEvents(tokio::sync::mpsc::UnboundedReceiver<mixdog_core_api::domain::process::ProcessEvent>);
-
-#[async_trait::async_trait]
-impl mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent> for ChannelEvents {
-    async fn next(&mut self) -> Option<mixdog_core_api::domain::process::ProcessEvent> {
-        self.0.recv().await
-    }
-}
-
 struct InteractiveProcesses {
     written_tx: tokio::sync::mpsc::UnboundedSender<Value>,
     events_rx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<mixdog_core_api::domain::process::ProcessEvent>>>,
@@ -1537,7 +1520,7 @@ impl mixdog_core_api::domain::process::ProcessManager for InteractiveProcesses {
         mixdog_core_api::domain::process::ProcessError,
     > {
         let rx = self.events_rx.lock().unwrap().take().expect("subscribed once");
-        Ok(Box::new(ChannelEvents(rx)))
+        Ok(Box::new(ScriptedEvents(rx)))
     }
 
     fn subscribe_holding(

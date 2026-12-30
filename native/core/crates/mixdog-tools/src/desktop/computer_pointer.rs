@@ -260,6 +260,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
+    use crate::desktop::computer_lease::tests::next;
 
     const GRACE: Duration = Duration::from_millis(40);
 
@@ -286,10 +287,6 @@ mod tests {
         let (seen, receive) = mpsc::unbounded_channel();
         let host = Arc::new(Host { running: AtomicBool::new(false), seen });
         (PointerHold::with_hold(host.clone(), GRACE), host, receive)
-    }
-
-    async fn next(seen: &mut mpsc::UnboundedReceiver<String>) -> String {
-        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, seen.recv()).await.expect("in time").expect("sent")
     }
 
     async fn quiet(seen: &mut mpsc::UnboundedReceiver<String>) -> bool {

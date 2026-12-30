@@ -26,6 +26,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use super::rotation::*;
+use super::rotation_tests::NoProbe;
 use super::*;
 use crate::oauth::pace::FakePace;
 use crate::providers::antigravity_cli::acp_wire::AcpSessionError;
@@ -151,13 +152,6 @@ impl AccountSender<String> for Asked {
 
     fn stamp(&self, _: &mut String, _: &str, _: &str) {}
     fn notify(&self, _: Stage) {}
-}
-
-struct NoProbe;
-
-#[async_trait]
-impl UsageProbe for NoProbe {
-    async fn measure(&self, _: &str, _: &str, _: bool) {}
 }
 
 struct Roster {
@@ -357,8 +351,8 @@ fn a_reset_told_in_the_datas_own_words_is_read() {
     assert_eq!(again(&error, &agy_policy()), None);
 }
 
-#[tokio::test]
-async fn a_spent_balance_stays_one_on_a_503() {
+#[test]
+fn a_spent_balance_stays_one_on_a_503() {
     let error = http("http_credits_503");
     assert_eq!((error.kind, scope_of(&error)), (ErrorKind::Billing, Some(ErrorScope::Account)), "{error:?}");
 }
@@ -473,8 +467,8 @@ async fn codex_limits_rotate_and_a_refused_context_does_not() {
     assert_eq!(roster.send("gpt-5.4", vec![context]).await.calls, ["1"]);
 }
 
-#[tokio::test]
-async fn a_hook_denial_is_the_requests() {
+#[test]
+fn a_hook_denial_is_the_requests() {
     let denied = codex("codex_hook_denied");
     assert_eq!((denied.kind, scope_of(&denied)), (ErrorKind::Policy, Some(ErrorScope::Request)));
     assert_eq!(again(&denied, &RetryPolicy::codex_default()), None);

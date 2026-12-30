@@ -2,14 +2,13 @@
 //! the relay. The stores are real files in a temporary folder. No ssh runs and nothing is bound.
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use mixdog_app_protocol::v2::connections::{PortForwardStatus, SshAgentState, SshAgentStatus, SshHostKeyCheck, SshServerLoginFlowState, SshServerLogins};
+use mixdog_app_protocol::v2::connections::{PortForwardStatus, SshAgentState, SshAgentStatus, SshServerLoginFlowState, SshServerLogins};
 use mixdog_core_api::ScopedFeeds;
 use mixdog_core_api::mock::{MockLimits, MockScopedFeeds};
 use mixdog_protocol::Origin;
@@ -27,6 +26,7 @@ use crate::cleanup_ops::{CleanupDeps, ServerCleaner};
 use crate::connect::{ConnectDeps, SshMachine};
 use crate::diagnostics_ops::DiagnosticsMachine;
 use crate::host_store::SshHostRecord;
+use crate::link::tests::{trusted, within};
 use crate::link_machine::LinkState;
 use crate::login::{LoginHelpers, StartedAskpass};
 use crate::paths::ConnectionsPaths;
@@ -372,17 +372,6 @@ impl ConnectionNotifier for FakeNotifier {
     }
 }
 
-fn trusted() -> HostKeyInspection {
-    HostKeyInspection {
-        hops: Vec::new(),
-        check: SshHostKeyCheck::Trusted { authority: None, hops: None },
-        pin: None,
-        replace: None,
-        summary: None,
-        reviewed: None,
-    }
-}
-
 struct FakeMachine {
     diagnostics: Arc<Diagnostics>,
 }
@@ -667,9 +656,6 @@ fn sweep() -> Vec<(&'static str, Value, CallContext)> {
     ]
 }
 
-async fn within<T>(work: impl Future<Output = T>) -> T {
-    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, work).await.expect("timed out")
-}
 async fn advance(duration: Duration) {
     mixdog_rt::time::sleep(duration).await;
     settle().await;

@@ -284,7 +284,7 @@ impl FormContext for FormCtx<'_> {
         let page = self.page;
         with_ref_recovery(page.recovery_host(), &mut *self.recovery, source_ref, |candidate| {
             let actions = actions.clone();
-            async move { actions.list_select_options(&candidate).await.map_err(ref_to_host) }
+            async move { actions.list_select_options(&candidate).await.map_err(RefError::into_host_error) }
         })
         .await
         .map_err(|error| match error {

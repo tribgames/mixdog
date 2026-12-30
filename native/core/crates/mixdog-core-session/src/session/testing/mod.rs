@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -2301,6 +2302,90 @@ impl Clock for FixedClock {
     fn now_ms(&self) -> i64 {
         self.0.load(Ordering::SeqCst) as i64
     }
+}
+
+/// A session and agent clock that holds its reading and never reaches a deadline.
+pub struct PinnedClock(pub AtomicI64);
+
+impl PinnedClock {
+    pub fn new(ms: i64) -> Arc<Self> {
+        Arc::new(Self(AtomicI64::new(ms)))
+    }
+}
+
+impl Clock for PinnedClock {
+    fn now_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn until_ms(&self, _ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+impl mixdog_agent::env::Clock for PinnedClock {
+    fn now_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// No script compiles as CommonJS.
+pub struct DummySyntax;
+
+#[async_trait::async_trait]
+impl mixdog_tools::exec::ScriptSyntax for DummySyntax {
+    async fn compiles_as_commonjs(&self, _: &ThreadId, _: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
+        Ok(false)
+    }
+}
+
+/// Shell job strips nobody reads.
+pub struct NoStrips;
+
+impl mixdog_spawn::tasks::TaskPublisher for NoStrips {
+    fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
+    fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
+    fn schedule_expiry(&self, _: u64) {}
+}
+
+pub struct NoopYielder;
+
+#[async_trait::async_trait]
+impl mixdog_agent::env::Yielder for NoopYielder {
+    async fn run_yielded(&self, task: futures::future::BoxFuture<'_, bool>, _: Option<&mixdog_agent::cancel::Cancel>) -> Result<(), String> {
+        let _ = task.await;
+        Ok(())
+    }
+}
+
+pub struct NoopLease;
+
+#[async_trait::async_trait]
+impl mixdog_agent::agent_tool::flow::seams::Lease for NoopLease {
+    fn yielder(&self) -> Arc<dyn mixdog_agent::env::Yielder> {
+        Arc::new(NoopYielder)
+    }
+    async fn release(self: Box<Self>) {}
+}
+
+pub struct ImmediateAdmission;
+
+#[async_trait::async_trait]
+impl mixdog_agent::agent_tool::flow::seams::Admission for ImmediateAdmission {
+    async fn acquire(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: &mixdog_agent::cancel::Cancel,
+    ) -> Result<Box<dyn mixdog_agent::agent_tool::flow::seams::Lease>, String> {
+        Ok(Box::new(NoopLease))
+    }
+}
+
+pub struct NoopStarts;
+
+impl mixdog_agent::agent_tool::flow::seams::TaskStarts for NoopStarts {
+    fn record(&self, _: &str, _: &str) {}
 }
 
 /// The surface follows the header's persisted `disallowedTools`.

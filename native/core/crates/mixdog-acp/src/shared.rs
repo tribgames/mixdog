@@ -1196,16 +1196,7 @@ impl Agents {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct SharedTestEvents(tokio::sync::Notify);
-
-    #[async_trait::async_trait]
-    impl mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent> for SharedTestEvents {
-        async fn next(&mut self) -> Option<mixdog_core_api::domain::process::ProcessEvent> {
-            self.0.notified().await;
-            None
-        }
-    }
+    use crate::session::tests::OpenEvents;
 
     struct SharedTestProcesses {
         killed: Arc<std::sync::atomic::AtomicBool>,
@@ -1233,7 +1224,7 @@ mod tests {
             Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
             mixdog_core_api::domain::process::ProcessError,
         > {
-            Ok(Box::new(SharedTestEvents(tokio::sync::Notify::new())))
+            Ok(Box::new(OpenEvents(tokio::sync::Notify::new())))
         }
 
         fn subscribe_holding(
@@ -1457,7 +1448,7 @@ mod tests {
                 Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
                 mixdog_core_api::domain::process::ProcessError,
             > {
-                Ok(Box::new(SharedTestEvents(tokio::sync::Notify::new())))
+                Ok(Box::new(OpenEvents(tokio::sync::Notify::new())))
             }
             fn subscribe_holding(
                 &self,

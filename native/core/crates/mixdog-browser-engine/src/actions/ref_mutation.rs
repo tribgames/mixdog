@@ -57,9 +57,7 @@ async fn prepare(
         Ok(()) => Ok(ref_id),
         Err(ActionableError::Cancelled(_)) => Err(HostCallError::Cancelled),
         Err(ActionableError::NotActionable(blocker)) => Err(HostCallError::Failed { message: blocker.message }),
-        Err(ActionableError::Failed(RefError::Host(error))) => Err(error),
-        Err(ActionableError::Failed(RefError::Refused { message, .. } | RefError::Failed(message))) => Err(HostCallError::Failed { message }),
-        Err(ActionableError::Failed(RefError::Tool(error))) => Err(HostCallError::Failed { message: error.message_for_model }),
+        Err(ActionableError::Failed(error)) => Err(error.into_host_error()),
     }
 }
 

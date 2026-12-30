@@ -1743,6 +1743,7 @@ mod tests {
     use crate::agents::AgentsParts;
     use crate::agents::Refusals;
     use crate::agents::Windows;
+    use crate::connection::tests::ScriptedEvents;
     use crate::files::TextFiles;
 
     struct NoRefusals;
@@ -1771,15 +1772,6 @@ mod tests {
         }
         async fn create(&self, _: AbsPath, _: String) -> Result<(), String> {
             Ok(())
-        }
-    }
-
-    struct ChannelEvents(mpsc::UnboundedReceiver<ProcessEvent>);
-
-    #[async_trait]
-    impl EventSource<ProcessEvent> for ChannelEvents {
-        async fn next(&mut self) -> Option<ProcessEvent> {
-            self.0.recv().await
         }
     }
 
@@ -1888,7 +1880,7 @@ mod tests {
 
         fn subscribe(&self, handle: &ProcessHandle, _from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
             let rx = self.events.lock().unwrap().remove(&handle.0).ok_or(ProcessError::UnknownHandle)?;
-            Ok(Box::new(ChannelEvents(rx)))
+            Ok(Box::new(ScriptedEvents(rx)))
         }
 
         fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {

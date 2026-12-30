@@ -10,6 +10,8 @@ use async_trait::async_trait;
 use mixdog_remote::bridge::{Bridge, DialError, Dialer, Frame, PhoneSink, Settling, ToPhone, UpEvent, Upstream};
 use tokio::sync::{Semaphore, mpsc};
 
+use crate::common::next_event as next;
+
 struct CoreSocket {
     to_core: mpsc::UnboundedSender<Frame>,
     from_core: mpsc::UnboundedReceiver<UpEvent>,
@@ -140,13 +142,6 @@ async fn rig(stream: bool) -> Rig {
     bridge.client_open_as("p", 0);
     let core = next("core dialed", &mut cores).await;
     Rig { bridge, core, phone, release, dropped }
-}
-
-async fn next<T>(what: &str, rx: &mut mpsc::UnboundedReceiver<T>) -> T {
-    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, rx.recv())
-        .await
-        .unwrap_or_else(|_| panic!("{what}"))
-        .unwrap_or_else(|| panic!("{what}: channel closed"))
 }
 
 /// Lets every task run until all of them wait (the clock is paused, so it moves only once nothing can run).

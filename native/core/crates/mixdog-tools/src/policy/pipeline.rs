@@ -734,6 +734,7 @@ mod tests {
     use mixdog_protocol::ConnectionKind;
     use mixdog_protocol::ToolApprovalDecision;
 
+    use super::super::gate::tests::bot;
     use super::super::grants::MemoryGrantStore;
     use super::super::grants::PermissionMode;
     use super::super::run_policy::RunKind;
@@ -858,17 +859,6 @@ mod tests {
             device: "Pixel".into(),
             connection_kind: ConnectionKind::Phone,
             at: 0,
-        }
-    }
-
-    fn bot() -> SessionFacts {
-        SessionFacts {
-            agent_id: "mailer".into(),
-            acting_bot: Some("mailer".into()),
-            contact_bot: Some("mailer".into()),
-            connector_agent_id: "mailer".into(),
-            run: None,
-            life: Some("life".into()),
         }
     }
 

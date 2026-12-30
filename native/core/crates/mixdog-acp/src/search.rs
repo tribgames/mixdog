@@ -1552,15 +1552,7 @@ mod tests {
     use super::*;
     use crate::connection::Connection;
     use crate::connection::Launch;
-
-    struct ScriptedEvents(mpsc::UnboundedReceiver<ProcessEvent>);
-
-    #[async_trait]
-    impl EventSource<ProcessEvent> for ScriptedEvents {
-        async fn next(&mut self) -> Option<ProcessEvent> {
-            self.0.recv().await
-        }
-    }
+    use crate::connection::tests::ScriptedEvents;
 
     struct ScriptedAgent {
         events: Mutex<Option<mpsc::UnboundedReceiver<ProcessEvent>>>,

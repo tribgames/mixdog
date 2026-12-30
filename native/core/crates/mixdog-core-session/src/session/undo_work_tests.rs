@@ -1,16 +1,14 @@
 use std::collections::HashMap;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_agent::agent_tool::board::{Completion, JobBoard, JobMeta, JobOwner, NewJob};
 use mixdog_agent::agent_tool::flow::job_starter::{JobStarter, StartContext};
-use mixdog_agent::agent_tool::flow::seams::{Admission, Lease, TaskStarts, TurnError, TurnResult, TurnSessions};
+use mixdog_agent::agent_tool::flow::seams::{TurnError, TurnResult, TurnSessions};
 use mixdog_agent::agent_tool::host::{CloseOptions, Hide, MemberClose, MemberOutcome, OpenSession, Sessions};
-use mixdog_agent::env::{Clock as AgentClock, Yielder};
 use mixdog_core_api::ThreadHandle;
 use mixdog_core_api::call::{CallContext, CoreRequest, Reply};
 use mixdog_core_api::domain::common::{AbsPath, EventSource};
@@ -24,53 +22,13 @@ use mixdog_core_api::work_provenance::{LaunchProvenance, StopOutcome, WorkKind, 
 use mixdog_protocol::{ProcessHandle, ToolCallId};
 use mixdog_rt::CancellationToken;
 use mixdog_store::work_provenance::WorkProvenanceStore;
-use mixdog_tools::exec::{ExecConfig, ExecRuntime, FixedShell, IoLanes, OsPromptElevation, ScriptSyntax, ShellControl, ShellTool, TaskNotifier, WakeHub};
+use mixdog_tools::exec::{ExecConfig, ExecRuntime, FixedShell, IoLanes, OsPromptElevation, ShellControl, ShellTool, TaskNotifier, WakeHub};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
-use super::Clock as SessionClock;
 use super::SessionDirectory;
-use super::testing::awaiting;
+use super::testing::{DummySyntax, ImmediateAdmission, NoStrips, NoopStarts, PinnedClock, awaiting};
 use super::undo_work::UndoWorkController;
-
-struct FixedClock(AtomicI64);
-
-impl FixedClock {
-    fn new(ms: i64) -> Arc<Self> {
-        Arc::new(Self(AtomicI64::new(ms)))
-    }
-}
-
-impl SessionClock for FixedClock {
-    fn now_ms(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
-    }
-
-    fn until_ms(&self, _ms: i64) -> Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-        Box::pin(std::future::pending())
-    }
-}
-
-impl AgentClock for FixedClock {
-    fn now_ms(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-struct DummySyntax;
-#[async_trait]
-impl ScriptSyntax for DummySyntax {
-    async fn compiles_as_commonjs(&self, _thread: &ThreadId, _script: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
-        Ok(false)
-    }
-}
-
-struct NoopStrips;
-impl mixdog_spawn::tasks::TaskPublisher for NoopStrips {
-    fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
-    fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
-    fn schedule_expiry(&self, _: u64) {}
-}
 
 struct ChanSource(mpsc::UnboundedReceiver<ProcessEvent>);
 
@@ -149,37 +107,6 @@ impl ProcessManager for ControlledProcesses {
     fn list(&self) -> Vec<ProcessInfo> {
         Vec::new()
     }
-}
-
-struct NoopYielder;
-#[async_trait]
-impl Yielder for NoopYielder {
-    async fn run_yielded(&self, task: futures::future::BoxFuture<'_, bool>, _cancel: Option<&mixdog_agent::cancel::Cancel>) -> Result<(), String> {
-        let _ = task.await;
-        Ok(())
-    }
-}
-
-struct NoopLease;
-#[async_trait]
-impl Lease for NoopLease {
-    fn yielder(&self) -> Arc<dyn Yielder> {
-        Arc::new(NoopYielder)
-    }
-    async fn release(self: Box<Self>) {}
-}
-
-struct ImmediateAdmission;
-#[async_trait]
-impl Admission for ImmediateAdmission {
-    async fn acquire(&self, _label: &str, _owner: Option<&str>, _cancel: &mixdog_agent::cancel::Cancel) -> Result<Box<dyn Lease>, String> {
-        Ok(Box::new(NoopLease))
-    }
-}
-
-struct NoopStarts;
-impl TaskStarts for NoopStarts {
-    fn record(&self, _call_id: &str, _task_id: &str) {}
 }
 
 #[derive(Default)]
@@ -289,7 +216,7 @@ pub(super) fn exec_runtime(dir: &std::path::Path, notifier: Option<Arc<dyn mixdo
 fn exec_runtime_on(dir: &std::path::Path, notifier: Option<Arc<dyn TaskNotifier>>, wake: Arc<WakeHub>) -> Arc<ExecRuntime> {
     let tokens = mixdog_rt::testing::tokens();
     ExecRuntime::new(ExecConfig {
-        tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoopStrips), || 1_700_000_000_000)),
+        tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoStrips), || 1_700_000_000_000)),
         lanes: IoLanes {
             interactive: tokens.interactive_io,
             durability: tokens.durability_io,
@@ -344,7 +271,7 @@ impl UndoHarness {
         let directory = Arc::new(SessionDirectory::new(rig.deps()));
         directory.set_provenance(provenance.clone());
 
-        let clock = FixedClock::new(1_700_000_000_000);
+        let clock = PinnedClock::new(1_700_000_000_000);
         let board = JobBoard::new(clock.clone(), Some(directory.clone()), None);
         board.set_provenance(provenance.clone());
         let sessions = Arc::new(RecordingSessions::default());
@@ -1469,9 +1396,9 @@ async fn undo_stops_a_call_moved_to_the_background_and_drops_its_report() {
     let h = UndoHarness::new(None).await;
     let lead = crate::session::tests::start_thread(&h.directory).await;
     let lead_id = lead.id.as_str().to_owned();
-    let calls = JobBoard::of_tool_calls(FixedClock::new(1_700_000_000_000), Some(h.directory.clone()));
+    let calls = JobBoard::of_tool_calls(PinnedClock::new(1_700_000_000_000), Some(h.directory.clone()));
     calls.set_provenance(h.provenance.clone());
-    let controller = UndoWorkController::new(h.provenance.clone(), h.directory.clone(), h.board.clone(), h.shells.clone(), FixedClock::new(1_700_000_000_000))
+    let controller = UndoWorkController::new(h.provenance.clone(), h.directory.clone(), h.board.clone(), h.shells.clone(), PinnedClock::new(1_700_000_000_000))
         .with_tool_calls(calls.clone());
 
     // The launch the call records as it is handed on, then its row, as the call does it.
@@ -1562,7 +1489,7 @@ async fn a_background_calls_record_stays_open_only_where_the_next_start_tells_it
         let owner = if case == "gone" { ThreadId::from("sess-never-was") } else { crate::session::tests::start_thread(&h.directory).await.id.clone() };
         let notifier: Arc<dyn TaskNotifier> =
             if case == "undone" { Arc::new(UndoneAsItEnds(h.directory.clone(), h.provenance.clone())) } else { h.directory.clone() };
-        let calls = JobBoard::of_tool_calls(FixedClock::new(1_700_000_000_000), Some(notifier));
+        let calls = JobBoard::of_tool_calls(PinnedClock::new(1_700_000_000_000), Some(notifier));
         calls.set_provenance(h.provenance.clone());
         let task = calls.new_task_id();
         let launch = LaunchProvenance {

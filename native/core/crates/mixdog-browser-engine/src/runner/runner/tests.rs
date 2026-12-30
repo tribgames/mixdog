@@ -742,7 +742,7 @@ fn the_typed_connection_loss_survives_every_conversion() {
     assert!(matches!(RunError::from(SettleError::ConnectionLost), RunError::ConnectionLost));
     assert!(matches!(RunError::from(ReplyWaitError::Settle(SettleError::ConnectionLost)), RunError::ConnectionLost));
     // Down the other way: a ref error that carries it is a host error that carries it.
-    assert_eq!(ref_to_host(RefError::Host(HostCallError::ConnectionLost)), HostCallError::ConnectionLost);
+    assert_eq!(RefError::Host(HostCallError::ConnectionLost).into_host_error(), HostCallError::ConnectionLost);
     assert_eq!(action_to_ref(ActionError::Host(HostCallError::ConnectionLost)), RefError::Host(HostCallError::ConnectionLost));
 }
 
@@ -1402,7 +1402,6 @@ impl crate::port::HostWire for DynamicHost {
     }
 }
 
-/// The approval port of a bot's own chat: records what it was asked, runs `during` while the card is open, and answers `allow`.
 #[derive(Clone, Copy)]
 enum Answer {
     Allow,
@@ -1417,6 +1416,7 @@ impl From<bool> for Answer {
     }
 }
 
+/// The approval port of a bot's own chat: records what it was asked, runs `during` while the card is open, and answers `answer`.
 struct OwnChat {
     prompts: Mutex<Vec<BrowserApprovalPrompt>>,
     answer: Answer,

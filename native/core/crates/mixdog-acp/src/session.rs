@@ -1904,7 +1904,7 @@ fn refuse_left(calls: Option<mpsc::UnboundedReceiver<ToolAsk>>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use async_trait::async_trait;
 
     use super::*;
@@ -1957,7 +1957,7 @@ mod tests {
         assert_eq!(started.cwd, here());
     }
 
-    struct OpenEvents(tokio::sync::Notify);
+    pub(crate) struct OpenEvents(pub(crate) tokio::sync::Notify);
 
     #[async_trait]
     impl mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent> for OpenEvents {
@@ -2091,16 +2091,6 @@ mod tests {
 
     #[tokio::test]
     async fn route_rejects_fs_read_text_file_when_quirk_disabled() {
-        struct IdleEvents(tokio::sync::Notify);
-
-        #[async_trait]
-        impl mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent> for IdleEvents {
-            async fn next(&mut self) -> Option<mixdog_core_api::domain::process::ProcessEvent> {
-                self.0.notified().await;
-                None
-            }
-        }
-
         struct RecordingProcesses {
             written_tx: mpsc::UnboundedSender<Value>,
             buf: Mutex<String>,
@@ -2122,7 +2112,7 @@ mod tests {
                 Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
                 mixdog_core_api::domain::process::ProcessError,
             > {
-                Ok(Box::new(IdleEvents(tokio::sync::Notify::new())))
+                Ok(Box::new(OpenEvents(tokio::sync::Notify::new())))
             }
             fn subscribe_holding(
                 &self,

@@ -146,6 +146,21 @@ pub trait SshConfigFiles: Send + Sync {
     fn generic(&self) -> Option<PathBuf>;
 }
 
+/// An ssh with no config file of Mixdog's.
+#[cfg(test)]
+pub(crate) struct NoConfigs;
+
+#[cfg(test)]
+impl SshConfigFiles for NoConfigs {
+    fn for_args(&self, _args: &[String]) -> Option<PathBuf> {
+        None
+    }
+
+    fn generic(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
 /// What the ssh code needs from the file system (a lane job in production, memory in tests).
 pub trait ConfigFiles {
     fn read_text(&self, path: &Path) -> Option<String>;

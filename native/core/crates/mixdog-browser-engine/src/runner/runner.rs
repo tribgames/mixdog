@@ -929,14 +929,6 @@ fn action_to_ref(error: ActionError) -> RefError {
     }
 }
 
-fn ref_to_host(error: RefError) -> HostCallError {
-    match error {
-        RefError::Host(error) => error,
-        RefError::Refused { message, .. } | RefError::Failed(message) => HostCallError::Failed { message },
-        RefError::Tool(error) => HostCallError::Failed { message: error.message_for_model },
-    }
-}
-
 /// `boundedInteger` of the command contract: `fallback` for a value that is not a finite number.
 fn bounded(value: Option<&Value>, fallback: i64, min: i64, max: i64) -> i64 {
     value.and_then(Value::as_f64).filter(|number| number.is_finite()).map_or(fallback, |number| number.trunc() as i64).clamp(min, max)

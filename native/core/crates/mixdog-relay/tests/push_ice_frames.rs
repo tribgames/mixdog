@@ -1,23 +1,22 @@
 //! The native push and ICE server frames of the desktop leg, through a live hub: the credential issuer, the capability, bind and send frames.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
 use mixdog_relay::ice;
 use mixdog_relay::ice::turn::{TurnConfig, turn_config_from_env, verify_turn_credential};
 use mixdog_relay::legs::desktop::DesktopHandle;
-use mixdog_relay::legs::hub::{Hub, HubConfig, LegSocket};
+use mixdog_relay::legs::hub::{Hub, HubConfig};
 use mixdog_relay::legs::ingress::IngressPool;
 use mixdog_relay::legs::watchdog::HandshakeTiming;
 use mixdog_relay::native_push::{BoxFuture, NativePushService, PushMessage, PushSender, SendResult, frames};
 use mixdog_relay::store::{DeviceStore, ProfileInput};
-use mixdog_relay::ws::FlushCallback;
 use serde_json::{Value, json};
 
 mod support;
-use support::eventually;
+use support::{Fake, eventually};
 
 const DEVICE: &str = "6f1d3c2e-8a4b-4c5d-9e7f-0a1b2c3d4e5f";
 const OTHER_DEVICE: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -28,57 +27,10 @@ const APNS_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef012345
 
 // ---- the socket stand-in ----
 
-struct Fake {
-    sent: Mutex<Vec<String>>,
-}
-
 impl Fake {
-    fn new() -> Arc<Self> {
-        Arc::new(Self { sent: Mutex::new(Vec::new()) })
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Vec<String>> {
-        self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     fn frames_of(&self, kind: &str) -> Vec<Value> {
         let texts = self.lock().clone();
         texts.iter().filter_map(|text| mixdog_relay::js::parse(text).ok()).filter(|value| value.get("type").and_then(Value::as_str) == Some(kind)).collect()
-    }
-}
-
-impl LegSocket for Fake {
-    fn is_open(&self) -> bool {
-        true
-    }
-
-    fn buffered_amount(&self) -> usize {
-        0
-    }
-
-    fn send_text(&self, text: Bytes, on_flushed: Option<FlushCallback>) {
-        self.lock().push(String::from_utf8_lossy(&text).into_owned());
-        if let Some(callback) = on_flushed {
-            callback(Ok(()));
-        }
-    }
-
-    fn send_binary(&self, _data: Bytes, on_flushed: Option<FlushCallback>) {
-        if let Some(callback) = on_flushed {
-            callback(Ok(()));
-        }
-    }
-
-    fn ping(&self) {}
-
-    fn close(&self, _code: u16, _reason: &[u8]) {}
-
-    fn terminate(&self) {}
-
-    fn hold_uplink(&self, _hold: bool) {}
-
-    fn read_held(&self) -> bool {
-        false
     }
 }
 

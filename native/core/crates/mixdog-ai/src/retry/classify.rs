@@ -2,8 +2,8 @@
 //! facts. An adapter gathers the facts from the status, headers and parsed
 //! body of a failed response, calls [`kind_of`] once and stores the kind in
 //! the [`ProviderError`](mixdog_core_api::domain::provider::ProviderError).
-//! Message text is read only where `providerErrorKind` reads it: for an error no
-//! typed code decides (see [`wording_kind`] and [`Facts::text`]).
+//! Message text is read only for an error no typed code decides and for a rate
+//! limit that may name a spent budget (see [`wording_kind_scoped`] and [`Facts::text`]).
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -49,8 +49,8 @@ pub struct Facts<'a> {
     pub transport: Option<&'a TransportFault>,
     /// An in-stream error event that carried no code.
     pub wire_error_without_code: bool,
-    /// The provider's message text, read only for an error no typed code
-    /// decides (`providerErrorKind`'s wording fallbacks).
+    /// The provider's message text, read only by the wording fallbacks
+    /// ([`wording_kind_scoped`]).
     pub text: Option<&'a str>,
 }
 
@@ -119,8 +119,8 @@ pub(crate) fn says_budget_spent(text: &str) -> bool {
 
 /// `providerErrorKind`'s wording fallback: an error read as `unknown` or
 /// `invalid_request` whose text names a token-context or request-size refusal
-/// is `context_overflow` or `request_too_large`. A typed code or any other
-/// kind always stands.
+/// is `context_overflow` or `request_too_large`. A `rate_limited` one that says
+/// the budget is spent is `quota_exhausted`; any other kind stands.
 pub fn wording_kind(kind: ErrorKind, text: &str) -> ErrorKind {
     wording_kind_scoped(kind, text, None, None)
 }

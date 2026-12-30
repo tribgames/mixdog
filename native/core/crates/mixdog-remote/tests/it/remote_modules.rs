@@ -15,6 +15,8 @@ use mixdog_rt::LaneToken;
 use serde_json::json;
 use tokio::sync::mpsc;
 
+use crate::common::next_event;
+
 #[test]
 fn leg_configs_keep_the_desktop_behavior_and_give_the_hook_leg_its_own() {
     use mixdog_remote::identity::DeviceIdentity;
@@ -906,12 +908,6 @@ async fn the_paired_device_list_shows_what_the_book_holds_whatever_the_relay_lis
         let shown: Vec<(String, String, bool)> = roster.list().into_iter().map(|row| (row.id, row.name, row.pending_removal)).collect();
         assert_eq!(shown, [(X.to_owned(), "Pixel".to_owned(), false), (GONE.to_owned(), "Old".to_owned(), true), (Y.to_owned(), String::new(), false)]);
     });
-}
-async fn next_event<T>(what: &str, rx: &mut mpsc::UnboundedReceiver<T>) -> T {
-    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, rx.recv())
-        .await
-        .unwrap_or_else(|_| panic!("{what}"))
-        .unwrap_or_else(|| panic!("{what}: channel closed"))
 }
 #[tokio::test(start_paused = true)]
 async fn bridge_is_byte_transparent_and_forwards_core_close() {

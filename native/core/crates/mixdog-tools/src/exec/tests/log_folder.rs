@@ -418,7 +418,7 @@ async fn a_record_marks_the_starts_of_its_process_and_its_core() {
                 tokio::task::yield_now().await;
             }
         };
-        mixdog_rt::time::timeout(std::time::Duration::from_secs(20), marked).await.expect(id);
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, marked).await.expect(id);
     }
 }
 

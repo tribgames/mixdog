@@ -1,25 +1,24 @@
 //! The media byte lane: route and path validation, encrypted bytes passed as sent, header neutralisation, credentials, per-desktop stream limits, timeouts, cancellation and backpressure.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
 use mixdog_relay::http1::{Handler, HandlerFuture, Limits, Request, ResponseWriter, UpgradeRequest, fail_request};
 use mixdog_relay::legs::desktop::DesktopHandle;
-use mixdog_relay::legs::hub::{Hub, HubConfig, LegSocket};
+use mixdog_relay::legs::hub::{Hub, HubConfig};
 use mixdog_relay::legs::ingress::IngressPool;
 use mixdog_relay::media::{MediaOptions, MediaProxy};
 use mixdog_relay::net::Server;
 use mixdog_relay::rate_limit::RateLimiter;
 use mixdog_relay::store::{DeviceStore, ProfileInput};
-use mixdog_relay::ws::FlushCallback;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 mod support;
-use support::hold_clock;
+use support::{Fake, hold_clock};
 
 const DEVICE: &str = "6f1d3c2e-8a4b-4c5d-9e7f-0a1b2c3d4e5f";
 const SECRET: &str = "0123456789abcdef";
@@ -28,15 +27,7 @@ const SID: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 // ---- the desktop leg stand-in ----
 
-struct Fake {
-    sent: Mutex<Vec<String>>,
-}
-
 impl Fake {
-    fn lock(&self) -> MutexGuard<'_, Vec<String>> {
-        self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     /// Every JSON frame of one type sent to the desktop, in order.
     fn frames_of(&self, kind: &str) -> Vec<Value> {
         let texts: Vec<String> = self.lock().clone();
@@ -45,41 +36,6 @@ impl Fake {
             .map(|text| mixdog_relay::js::parse(text).expect("a JSON frame"))
             .filter(|value| value.get("type").and_then(Value::as_str) == Some(kind))
             .collect()
-    }
-}
-
-impl LegSocket for Fake {
-    fn is_open(&self) -> bool {
-        true
-    }
-
-    fn buffered_amount(&self) -> usize {
-        0
-    }
-
-    fn send_text(&self, text: Bytes, on_flushed: Option<FlushCallback>) {
-        self.lock().push(String::from_utf8_lossy(&text).into_owned());
-        if let Some(callback) = on_flushed {
-            callback(Ok(()));
-        }
-    }
-
-    fn send_binary(&self, _data: Bytes, on_flushed: Option<FlushCallback>) {
-        if let Some(callback) = on_flushed {
-            callback(Ok(()));
-        }
-    }
-
-    fn ping(&self) {}
-
-    fn close(&self, _code: u16, _reason: &[u8]) {}
-
-    fn terminate(&self) {}
-
-    fn hold_uplink(&self, _hold: bool) {}
-
-    fn read_held(&self) -> bool {
-        false
     }
 }
 
@@ -219,7 +175,7 @@ async fn rig(options: MediaOptions, lane: bool, unauthorized_limit: usize) -> Ri
     assert!(store.authenticate(DEVICE, SECRET).await);
     let registered = store.register_client(DEVICE, "bbbbbbbb", &ProfileInput::text("Pixel", "android", "chrome")).await.expect("a browser credential");
     let hub = Hub::new(store, HubConfig { max_frame_bytes: 32 * 1024 * 1024, ..HubConfig::default() }, IngressPool::new());
-    let fake = Arc::new(Fake { sent: Mutex::new(Vec::new()) });
+    let fake = Fake::new();
     let handle = hub.attach_desktop(DEVICE, fake.clone(), None);
     let limiter = Arc::new(Mutex::new(RateLimiter::new(unauthorized_limit, 60_000)));
     let proxy = MediaProxy::start(hub, limiter, options).expect("the media prefix is free");

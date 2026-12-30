@@ -1163,7 +1163,7 @@ async fn tree_gone_by(processes: &Arc<dyn ProcessManager>, handle: &ProcessHandl
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     use async_trait::async_trait;
     use mixdog_core_api::domain::process::ProcessInfo;
@@ -1172,7 +1172,7 @@ mod tests {
 
     use super::*;
 
-    struct ScriptedEvents(mpsc::UnboundedReceiver<ProcessEvent>);
+    pub(crate) struct ScriptedEvents(pub(crate) mpsc::UnboundedReceiver<ProcessEvent>);
 
     #[async_trait]
     impl EventSource<ProcessEvent> for ScriptedEvents {

@@ -27,16 +27,9 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::session::testing::NoStrips;
 
 const LIMIT: Duration = Duration::from_secs(60);
-
-struct NoStrips;
-
-impl mixdog_spawn::tasks::TaskPublisher for NoStrips {
-    fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
-    fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
-    fn schedule_expiry(&self, _: u64) {}
-}
 
 struct AnySyntax;
 

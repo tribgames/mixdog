@@ -438,7 +438,7 @@ impl DomainService for BrowserBridgeRun {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::VecDeque;
     use std::path::Path;
     use std::path::PathBuf;
@@ -536,7 +536,7 @@ mod tests {
         }
     }
 
-    struct NoBlobs;
+    pub(in crate::desktop) struct NoBlobs;
 
     #[async_trait]
     impl BlobPort for NoBlobs {
@@ -545,7 +545,7 @@ mod tests {
         }
     }
 
-    struct NoFiles;
+    pub(in crate::desktop) struct NoFiles;
 
     #[async_trait]
     impl FilePort for NoFiles {

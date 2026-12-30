@@ -8,7 +8,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -17,9 +16,6 @@ use mixdog_agent::agent_tool::board::JobBoard;
 use mixdog_agent::agent_tool::board::JobMeta;
 use mixdog_agent::agent_tool::flow::job_starter::JobStarter;
 use mixdog_agent::agent_tool::flow::job_starter::StartContext;
-use mixdog_agent::agent_tool::flow::seams::Admission;
-use mixdog_agent::agent_tool::flow::seams::Lease;
-use mixdog_agent::agent_tool::flow::seams::TaskStarts;
 use mixdog_agent::agent_tool::flow::seams::TurnError;
 use mixdog_agent::agent_tool::flow::seams::TurnResult;
 use mixdog_agent::agent_tool::flow::seams::TurnSessions;
@@ -29,8 +25,6 @@ use mixdog_agent::agent_tool::host::MemberClose;
 use mixdog_agent::agent_tool::host::MemberOutcome;
 use mixdog_agent::agent_tool::host::OpenSession;
 use mixdog_agent::agent_tool::host::Sessions;
-use mixdog_agent::env::Clock as AgentClock;
-use mixdog_agent::env::Yielder;
 use mixdog_app_protocol::v2::thread::PendingUndoPhase;
 use mixdog_app_protocol::v2::thread::ThreadUndoPreviewResponse;
 use mixdog_app_protocol::v2::thread::ThreadUndoResponse;
@@ -73,18 +67,22 @@ use mixdog_tools::exec::ExecRuntime;
 use mixdog_tools::exec::FixedShell;
 use mixdog_tools::exec::IoLanes;
 use mixdog_tools::exec::OsPromptElevation;
-use mixdog_tools::exec::ScriptSyntax;
 use mixdog_tools::exec::ShellControl;
 use mixdog_tools::exec::WakeHub;
 use serde_json::json;
 use tokio::sync::oneshot;
 
-use super::Clock as SessionClock;
 use super::ItemCommit;
 use super::SessionDirectory;
 use super::SessionHandle;
 use super::seams::RunOutcome;
 use super::seams::ThreadStore;
+use super::testing::DummySyntax;
+use super::testing::ImmediateAdmission;
+use super::testing::NoStrips;
+use super::testing::NoopStarts;
+use super::testing::NoopYielder;
+use super::testing::PinnedClock;
 use super::testing::Rig;
 use super::testing::Script;
 use super::testing::awaiting;
@@ -741,36 +739,6 @@ async fn undo_refuses_scope_changed_when_conversation_or_review_changes() {
 
 // ── 5. Work still running at execute + pendingUndo mutation gating ───────────
 
-struct TestClock(AtomicI64);
-impl SessionClock for TestClock {
-    fn now_ms(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
-    }
-    fn until_ms(&self, _ms: i64) -> Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-        Box::pin(std::future::pending())
-    }
-}
-impl AgentClock for TestClock {
-    fn now_ms(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-struct DummySyntax;
-#[async_trait]
-impl ScriptSyntax for DummySyntax {
-    async fn compiles_as_commonjs(&self, _thread: &ThreadId, _script: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
-        Ok(false)
-    }
-}
-
-struct NoopStrips;
-impl mixdog_spawn::tasks::TaskPublisher for NoopStrips {
-    fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
-    fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
-    fn schedule_expiry(&self, _: u64) {}
-}
-
 struct NoopProcesses;
 #[async_trait]
 impl ProcessManager for NoopProcesses {
@@ -891,36 +859,6 @@ impl TurnSessions for NoopTurnSessions {
     }
 }
 
-struct NoopYielder;
-#[async_trait]
-impl Yielder for NoopYielder {
-    async fn run_yielded(&self, task: futures::future::BoxFuture<'_, bool>, _: Option<&mixdog_agent::cancel::Cancel>) -> Result<(), String> {
-        let _ = task.await;
-        Ok(())
-    }
-}
-
-struct DummyLease;
-#[async_trait]
-impl Lease for DummyLease {
-    fn yielder(&self) -> Arc<dyn Yielder> {
-        Arc::new(NoopYielder)
-    }
-    async fn release(self: Box<Self>) {}
-}
-
-struct ImmediateAdmission;
-#[async_trait]
-impl Admission for ImmediateAdmission {
-    async fn acquire(&self, _: &str, _: Option<&str>, _: &mixdog_agent::cancel::Cancel) -> Result<Box<dyn Lease>, String> {
-        Ok(Box::new(DummyLease))
-    }
-}
-struct NoopStarts;
-impl TaskStarts for NoopStarts {
-    fn record(&self, _: &str, _: &str) {}
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn undo_stops_running_turn_and_background_work_and_waits_for_real_exit() {
     let env = UndoTestEnv::new();
@@ -928,13 +866,13 @@ async fn undo_stops_running_turn_and_background_work_and_waits_for_real_exit() {
     let provenance = WorkProvenanceStore::in_memory();
     env.directory.set_provenance(provenance.clone());
 
-    let clock = Arc::new(TestClock(AtomicI64::new(1_700_000_000_000)));
+    let clock = PinnedClock::new(1_700_000_000_000);
     let board = JobBoard::new(clock.clone(), Some(env.directory.clone()), None);
     board.set_provenance(provenance.clone());
     let starter =
         JobStarter::new(board.clone(), Arc::new(NoopSessions), Arc::new(NoopTurnSessions), Arc::new(ImmediateAdmission), Arc::new(NoopStarts), Arc::new(|| {}));
     let exec = ExecRuntime::new(ExecConfig {
-        tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoopStrips), || 1_700_000_000_000)),
+        tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoStrips), || 1_700_000_000_000)),
         lanes: IoLanes {
             interactive: tokens.interactive_io,
             durability: tokens.durability_io,
@@ -4144,10 +4082,10 @@ async fn stuck_in_flight_tool_enters_needs_attention_and_can_be_abandoned() {
     let tokens = mixdog_rt::testing::tokens();
     let provenance = WorkProvenanceStore::in_memory();
     env.directory.set_provenance(provenance.clone());
-    let clock = Arc::new(TestClock(AtomicI64::new(1_700_000_000_000)));
+    let clock = PinnedClock::new(1_700_000_000_000);
     let board = JobBoard::new(clock.clone(), Some(env.directory.clone()), None);
     let exec = ExecRuntime::new(ExecConfig {
-        tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoopStrips), || 1_700_000_000_000)),
+        tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoStrips), || 1_700_000_000_000)),
         lanes: IoLanes {
             interactive: tokens.interactive_io,
             durability: tokens.durability_io,
@@ -4267,10 +4205,10 @@ async fn undo_waits_for_worker_turn_detached_tool_write_before_prepare() {
     let tokens = mixdog_rt::testing::tokens();
     let provenance = WorkProvenanceStore::in_memory();
     env.directory.set_provenance(provenance.clone());
-    let clock = Arc::new(TestClock(AtomicI64::new(1_700_000_000_000)));
+    let clock = PinnedClock::new(1_700_000_000_000);
     let board = JobBoard::new(clock.clone(), Some(env.directory.clone()), None);
     let exec = ExecRuntime::new(ExecConfig {
-        tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoopStrips), || 1_700_000_000_000)),
+        tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoStrips), || 1_700_000_000_000)),
         lanes: IoLanes {
             interactive: tokens.interactive_io,
             durability: tokens.durability_io,
@@ -4417,14 +4355,6 @@ async fn undo_waits_for_hidden_role_child_tool_write_across_linked_cancel_and_cl
     struct NoRelease;
     impl super::agent_registry::RuntimeRelease for NoRelease {
         fn release(&self, _: &ThreadId, _: &str) {}
-    }
-    struct NoopYielder;
-    #[async_trait::async_trait]
-    impl mixdog_agent::env::Yielder for NoopYielder {
-        async fn run_yielded(&self, task: futures::future::BoxFuture<'_, bool>, _cancel: Option<&mixdog_agent::cancel::Cancel>) -> Result<(), String> {
-            let _ = task.await;
-            Ok(())
-        }
     }
 
     let env = UndoTestEnv::new();

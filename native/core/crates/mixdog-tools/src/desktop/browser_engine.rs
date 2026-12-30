@@ -149,14 +149,10 @@ impl HostCommands for EngineHostCommands {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::path::PathBuf;
     use std::sync::Mutex;
 
-    use bytes::Bytes;
     use mixdog_browser_engine::ApprovalPort;
-    use mixdog_browser_engine::BlobPort;
-    use mixdog_browser_engine::FilePort;
     use mixdog_browser_engine::TakeoverPort;
     use mixdog_browser_engine::approval::classify::ActionPolicy;
     use mixdog_browser_engine::fake::Expect;
@@ -168,7 +164,6 @@ mod tests {
     use mixdog_browser_engine::runner::runner::EnginePorts;
     use mixdog_browser_engine::types::ApprovalAnswer;
     use mixdog_browser_engine::types::BrowserApprovalPrompt;
-    use mixdog_browser_engine::types::FileFacts;
     use mixdog_browser_engine::types::TakeoverGuard;
     use mixdog_browser_policy::url_policy::UrlPolicy;
     use mixdog_core_api::browser_action;
@@ -177,6 +172,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::desktop::browser_bridge_run::tests::NoBlobs;
+    use crate::desktop::browser_bridge_run::tests::NoFiles;
 
     /// A host channel that records the requests it was sent and says whether it serves the engine.
     struct Channel {
@@ -243,28 +240,6 @@ mod tests {
                 Some(refusal) => Err(refusal.to_owned()),
                 None => Ok(TakeoverGuard::new(CancellationToken::new(), None)),
             }
-        }
-    }
-
-    struct NoBlobs;
-
-    #[async_trait]
-    impl BlobPort for NoBlobs {
-        async fn read(&self, _: &str) -> Result<Bytes, String> {
-            Err("no blobs".to_owned())
-        }
-    }
-
-    struct NoFiles;
-
-    #[async_trait]
-    impl FilePort for NoFiles {
-        async fn stat(&self, _: &Path) -> FileFacts {
-            FileFacts::default()
-        }
-
-        async fn write_frame(&self, run_dir: &Path, _: Bytes, _: &str) -> std::io::Result<PathBuf> {
-            Ok(run_dir.to_path_buf())
         }
     }
 

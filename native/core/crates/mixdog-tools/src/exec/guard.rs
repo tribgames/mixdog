@@ -12,8 +12,8 @@
 //!      Only git as a stage's program counts, so quoted text, heredoc bodies and arguments are
 //!      data; best effort, and what it cannot tell runs.
 //!
-//! The same reading of a stage's program classifies the GitHub writes a command runs with `gh` for the outbound gate
-//! ([`gh_outbound_kind`]): by the words themselves where they are certain (`super::plain`), and otherwise with a loose scan that
+//! The same reading of a stage's program classifies the GitHub writes a command runs with `gh` for the outbound gate of
+//! rooms and runs ([`gh_outbound_kind`]): by the words themselves where they are certain (`super::plain`), and otherwise with a loose scan that
 //! fails closed.
 
 use std::sync::LazyLock;
@@ -933,7 +933,7 @@ fn loose_kinds(command: &str) -> Vec<ActionKind> {
     kinds
 }
 
-/// What `command`'s `gh` do outside the machine, for the outbound gate of bots and runs (`Tool::bot_outbound_kinds`): each kind
+/// What `command`'s `gh` do outside the machine, for the outbound gate of rooms and runs (`Tool::bot_outbound_kinds`): each kind
 /// once, a merge or deletion first. A command
 /// whose reading is certain in every shell of `shells` it may run in (`true`: PowerShell, `false`: a POSIX shell) is what its
 /// words say ([`plain_writes`](super::plain::plain_writes)): a read, a search term or a message that names a write is none. Any

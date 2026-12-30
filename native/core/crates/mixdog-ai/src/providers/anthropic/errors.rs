@@ -194,7 +194,7 @@ pub(crate) fn classify_response(response: &ErrorResponse) -> ProviderError {
         Some(status) => format!("Anthropic API {status}: {detail}"),
         None => format!("Anthropic API: {detail}"),
     };
-    // `providerErrorKind`'s wording fallback: a 400 whose only signal is its text.
+    // `providerErrorKind`'s wording fallback: a 400 whose only signal is its text, or a rate limit that says the budget is spent.
     err.kind = crate::retry::classify::wording_kind_scoped(err.kind, &err.message, err.quota_scope, err.retry_after);
     if err.kind == ErrorKind::InvalidRequest && crate::retry::classify::says_budget_spent(&err.message) {
         err.kind = ErrorKind::Billing;

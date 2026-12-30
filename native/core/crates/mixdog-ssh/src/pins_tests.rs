@@ -11,7 +11,7 @@ use async_trait::async_trait;
 
 use super::*;
 use crate::command::parse_ssh_target;
-use crate::context::{ConfigFiles, LaneFiles, Platform, PreparedSpawn, SshChild, SshConfigFiles, SshEnv, SshSpawner, ToolOutput, ToolRunner};
+use crate::context::{ConfigFiles, LaneFiles, NoConfigs, Platform, PreparedSpawn, SshChild, SshEnv, SshSpawner, ToolOutput, ToolRunner};
 use crate::diagnostics::Diagnostics;
 use crate::mixdog_config::{MixdogSshConfig, with_state_lock};
 
@@ -102,18 +102,6 @@ impl SshSpawner for NoSpawn {
     }
 }
 
-struct NoConfig;
-
-impl SshConfigFiles for NoConfig {
-    fn for_args(&self, _args: &[String]) -> Option<PathBuf> {
-        None
-    }
-
-    fn generic(&self) -> Option<PathBuf> {
-        None
-    }
-}
-
 /// An ssh that fails the test when it runs.
 struct NoSsh;
 
@@ -133,7 +121,7 @@ fn env_in(folder: &Path) -> SshEnv {
         askpass_helper: None,
         server_cores_dir: None,
         files: Arc::new(LaneFiles(&mixdog_fsio::Unlaned)) as Arc<dyn ConfigFiles + Send + Sync>,
-        config_files: Arc::new(NoConfig),
+        config_files: Arc::new(NoConfigs),
         tools: Arc::new(NoSsh),
         spawner: Arc::new(NoSpawn),
         diagnostics: Arc::new(Diagnostics::new()),

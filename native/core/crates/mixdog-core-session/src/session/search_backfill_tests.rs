@@ -33,6 +33,7 @@ use super::StoredSearchSessions;
 use crate::session::SessionDirectory;
 use crate::session::SessionLanes;
 use crate::session::StoreThreads;
+use crate::session::testing::NoStrips;
 use crate::session::testing::Rig;
 use crate::session::thread_state::SessionThreads;
 
@@ -176,14 +177,6 @@ fn rename_the_project(threads: &StoreThreads, session: &str) {
     let kept = threads.sessions_dir().parent().expect("the data dir").join(format!("{session}-log.original"));
     std::fs::rename(&log, kept).expect("keep the old file identity alive");
     std::fs::rename(next, &log).expect("replace first log");
-}
-
-struct NoStrips;
-
-impl mixdog_spawn::tasks::TaskPublisher for NoStrips {
-    fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
-    fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
-    fn schedule_expiry(&self, _: u64) {}
 }
 
 /// Where a session works is taken from its log while the index is known to lack its rows (a full disk, just when a cleanup is due),

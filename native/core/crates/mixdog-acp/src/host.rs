@@ -961,6 +961,7 @@ mod tests {
     use crate::agents::Refusals;
     use crate::agents::Windows;
     use crate::connection::Incoming;
+    use crate::connection::tests::ScriptedEvents;
 
     struct NoRefusals;
 
@@ -1002,15 +1003,6 @@ mod tests {
         async fn replace(&self, path: AbsPath, text: String) -> Result<(), String> {
             lock(&self.files).insert(path.as_path().to_path_buf(), text);
             Ok(())
-        }
-    }
-
-    struct ChannelEvents(mpsc::UnboundedReceiver<ProcessEvent>);
-
-    #[async_trait]
-    impl EventSource<ProcessEvent> for ChannelEvents {
-        async fn next(&mut self) -> Option<ProcessEvent> {
-            self.0.recv().await
         }
     }
 
@@ -1064,7 +1056,7 @@ mod tests {
                 self.spawn_release.notified().await;
                 let (tx, rx) = mpsc::unbounded_channel();
                 lock(&self.events).insert(request.handle.clone(), tx);
-                Ok((SpawnedProcess { handle: request.handle, pid: 100 }, Box::new(ChannelEvents(rx))))
+                Ok((SpawnedProcess { handle: request.handle, pid: 100 }, Box::new(ScriptedEvents(rx))))
             }
             fn subscribe(&self, _: &ProcessHandle, _: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
                 Err(ProcessError::UnknownHandle)
@@ -1187,7 +1179,7 @@ mod tests {
             async fn spawn_subscribed(&self, request: SpawnRequest) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
                 let (tx, rx) = mpsc::unbounded_channel();
                 *lock(&self.tx) = Some(tx);
-                Ok((SpawnedProcess { handle: request.handle, pid: 101 }, Box::new(ChannelEvents(rx))))
+                Ok((SpawnedProcess { handle: request.handle, pid: 101 }, Box::new(ScriptedEvents(rx))))
             }
             fn subscribe(&self, _: &ProcessHandle, _: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
                 Err(ProcessError::UnknownHandle)
@@ -1342,7 +1334,7 @@ mod tests {
                 self.spawns.fetch_add(1, Ordering::SeqCst);
                 let (tx, rx) = mpsc::unbounded_channel();
                 lock(&self.events).insert(request.handle.clone(), tx);
-                Ok((SpawnedProcess { handle: request.handle, pid: 200 }, Box::new(ChannelEvents(rx))))
+                Ok((SpawnedProcess { handle: request.handle, pid: 200 }, Box::new(ScriptedEvents(rx))))
             }
             fn subscribe(&self, _: &ProcessHandle, _: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
                 Err(ProcessError::UnknownHandle)
@@ -1529,13 +1521,13 @@ mod tests {
             if !matches!(&request.command, mixdog_core_api::domain::process::CommandSpec::Argv { program, .. } if program == "fake-agent") {
                 let seq = self.seq.fetch_add(1, Ordering::Relaxed);
                 let _ = tx.send(ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(1), killed: None } });
-                return Ok((SpawnedProcess { handle: request.handle, pid: 300 }, Box::new(ChannelEvents(rx))));
+                return Ok((SpawnedProcess { handle: request.handle, pid: 300 }, Box::new(ScriptedEvents(rx))));
             }
             self.spawns.fetch_add(1, Ordering::SeqCst);
             let now_live = self.live.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_live.fetch_max(now_live, Ordering::SeqCst);
             lock(&self.events).insert(request.handle.clone(), tx);
-            Ok((SpawnedProcess { handle: request.handle, pid: 300 }, Box::new(ChannelEvents(rx))))
+            Ok((SpawnedProcess { handle: request.handle, pid: 300 }, Box::new(ScriptedEvents(rx))))
         }
         fn subscribe(&self, _: &ProcessHandle, _: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
             Err(ProcessError::UnknownHandle)

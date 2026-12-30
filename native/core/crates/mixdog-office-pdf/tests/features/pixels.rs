@@ -1,7 +1,6 @@
 //! Page rendering asserted by pixels for small synthetic pages: what a drawn rectangle, a clip and a transform put on the raster
 //! follows from the PDF drawing rules, so the expected colours are read off the geometry, not off a recording.
 
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use mixdog_fonts::registry::Registry;
@@ -9,13 +8,7 @@ use mixdog_office_base::write_note::WriteNote;
 use mixdog_office_pdf::{RenderPagesOptions, render_pdf_pages};
 use mixdog_raster::image::Image;
 
-struct Noted(Mutex<Vec<PathBuf>>);
-
-impl WriteNote for Noted {
-    fn note_write(&self, path: &Path) {
-        self.0.lock().expect("lock").push(path.to_path_buf());
-    }
-}
+use crate::Noted;
 
 /// A one-page 100 x 100 point PDF whose page content is `content`, with a correct cross-reference table.
 fn page_pdf(content: &str) -> Vec<u8> {

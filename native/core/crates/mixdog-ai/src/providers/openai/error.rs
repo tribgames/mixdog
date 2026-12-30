@@ -1,7 +1,8 @@
 //! Classification of a failed OpenAI response, run once at the adapter
 //! boundary from typed fields only: HTTP status, headers, the parsed error
 //! object (`code`, `type`, `resets_at`, `resets_in_seconds`) and WS close
-//! codes. Message text is carried for logs and never inspected.
+//! codes. Message text decides a kind only through the shared wording
+//! fallback (`wording_kind_scoped`).
 
 use std::time::Duration;
 use std::time::SystemTime;
@@ -262,7 +263,7 @@ pub(super) fn classify(failure: &Failure<'_>) -> ProviderError {
         .filter(|m| !m.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| truncated(failure.message_fallback));
-    // `providerErrorKind`'s wording fallback: a 400 whose only signal is its text.
+    // `providerErrorKind`'s wording fallback: a 400 whose only signal is its text, or a rate limit that says the budget is spent.
     err.kind = crate::retry::classify::wording_kind_scoped(err.kind, &err.message, err.quota_scope, err.retry_after);
     err.reauth_required = err.code.as_deref() == Some(STRONG_SESSION_REQUIRED);
     if [err.code.as_deref(), kind_type.as_deref()].contains(&Some("usage_limit_reached"))
@@ -277,12 +278,9 @@ pub(super) fn classify(failure: &Failure<'_>) -> ProviderError {
 /// The limit apart from the plan's own that a refusal names: its id, and the model it is for.
 fn separate_limit(headers: &[(String, String)]) -> Option<(String, String)> {
     let id = header(headers, "x-codex-active-limit")?.to_lowercase().replace('_', "-");
-    let name = header(headers, &format!("x-{id}-limit-name")).filter(|name| names_separate_limit(name))?;
+    let name = header(headers, &format!("x-{id}-limit-name"))
+        .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("codex") && !name.eq_ignore_ascii_case("gpt-reserve"))?;
     Some((id, name.to_owned()))
-}
-
-fn names_separate_limit(name: &str) -> bool {
-    !name.is_empty() && !name.eq_ignore_ascii_case("codex") && !name.eq_ignore_ascii_case("gpt-reserve")
 }
 
 /// A non-success HTTP response (or a WebSocket upgrade rejection).
@@ -376,9 +374,8 @@ fn usage_limit_message(plan: &str, reset_ms: Option<f64>, promo: &str, reached_t
     let at = reset_ms.filter(|ms| *ms != 0.0).map(|ms| retry_timestamp(ms, now_ms as f64)).unwrap_or_default();
     let suffix = if at.is_empty() { " Try again later.".to_owned() } else { format!(" Try again at {at}.") };
     let suffix_or = if at.is_empty() { " or try again later.".to_owned() } else { format!(" or try again at {at}.") };
-    let name = limit_name.trim();
-    if names_separate_limit(name) {
-        return format!("You’ve hit your usage limit for {name}. Switch to another model now,{suffix_or}");
+    if !limit_name.is_empty() {
+        return format!("You’ve hit your usage limit for {limit_name}. Switch to another model now,{suffix_or}");
     }
     let workspace = match reached_type.to_lowercase().as_str() {
         "workspace_owner_credits_depleted" => Some("Your workspace is out of credits. Add credits to continue."),

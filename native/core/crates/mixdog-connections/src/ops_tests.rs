@@ -2,7 +2,6 @@
 //! machine the diagnostics read. No ssh runs and nothing is bound.
 
 use std::collections::{HashSet, VecDeque};
-use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -29,16 +28,13 @@ use crate::diagnostics_ops::{Asker, DiagnosticsMachine, DiagnosticsOps};
 use crate::host_list_ops::{HostLinks, HostList};
 use crate::host_store::{SshHostRecord, SshHostStore};
 use crate::link::LinkSpec;
+use crate::link::tests::within;
 use crate::link_machine::ModelLogin;
 use crate::login::{AskpassControl, LoginHelpers, StartedAskpass};
 use crate::paths::ConnectionsPaths;
 
 const ONE: ConnectionId = ConnectionId(1);
 const TARGET: &str = "dev@build.example";
-
-async fn within<T>(work: impl Future<Output = T>) -> T {
-    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, work).await.expect("timed out")
-}
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

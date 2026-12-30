@@ -86,7 +86,7 @@ const WEEK: Page = Page::Period("7");
 /// What the person's own names look like; none of it may leave.
 const PRIVATE: &str = "kimcorp";
 
-struct OneChunk(Option<Bytes>);
+pub(super) struct OneChunk(pub(super) Option<Bytes>);
 
 #[async_trait]
 impl BodyStream for OneChunk {
