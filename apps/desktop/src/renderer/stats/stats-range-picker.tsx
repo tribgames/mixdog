@@ -6,7 +6,7 @@ import { useMobileBack } from '../mobile-back';
 import { useCustomEditorDismiss } from '../UsagePeriodControls';
 import { dayAfter, MOST_DAYS } from './stats-range';
 
-/** The days to choose from: from the first that has figures to the open one. */
+/** The days to choose from: from the first that has figures to the last that is over. */
 export interface DayBounds {
   firstDay: string;
   to: string;
@@ -31,7 +31,7 @@ function RangeEditor({
 }: Choosing & { host: RefObject<HTMLElement | null> }) {
   const form = useRef<HTMLFormElement>(null);
   const [picked, setPicked] = useState(range);
-  const last = bounds?.to ?? new Date().toISOString().slice(0, 'YYYY-MM-DD'.length);
+  const last = bounds?.to ?? dayAfter(new Date().toISOString().slice(0, 'YYYY-MM-DD'.length), -1);
   const week = dayAfter(last, -6);
   const value = picked ?? { startDay: bounds && bounds.firstDay > week ? bounds.firstDay : week, endDay: last };
   useCustomEditorDismiss(true, host, onClose);
@@ -55,7 +55,8 @@ function RangeEditor({
       }}
     >
       <DateRangePicker
-        key={last}
+        // Its month is that of the days there are, once they are known; later ones move under no hand.
+        key={String(isReady)}
         value={value}
         minDay={bounds?.firstDay}
         maxDay={last}

@@ -14,7 +14,7 @@ struct File {
     sig: String,
 }
 
-/// Which of the published files: that of the days up to today, or of one day that is over. The name is that of the file.
+/// Which of the published files: that of a period of days, or of one day that is over. The name is that of the file.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Page {
     Period(&'static str),

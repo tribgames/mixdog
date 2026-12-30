@@ -7,7 +7,8 @@ import { readStatsFigures } from './stats-figures.ts';
 import { daysIn, rangeAnswer, rangeFigures } from './stats-range.ts';
 
 const read = (name) => JSON.parse(readFileSync(new URL(`../test-support/${name}.json`, import.meta.url), 'utf8'));
-/** What the server made of made-up reports: `7`, `1` and the closed days of that week. The open day has no report yet. */
+/** What the server made of made-up reports: `7`, `1` and the closed days of that week. It made `7` with the open day as
+ *  its last, told as `1` tells it: the sum is checked over the same seven points, though the app chooses no open day. */
 const FILES = read('shared-stats-days');
 const SWEET = read('shared-stats-sweet');
 

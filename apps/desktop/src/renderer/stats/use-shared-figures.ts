@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { record } from '../record-utils';
-import { DAY, readStatsFigures, type StatsFigures, type StatsSpan } from './stats-figures';
+import { DAY, mayStillCome, readStatsFigures, type StatsFigures, type StatsSpan } from './stats-figures';
 import type { StatsApi } from './stats-routes';
 
 /** What the core answered for a period or a day: figures, none yet (`few`), or none because the server is out of reach. */
@@ -15,6 +15,8 @@ interface Answer {
   since?: number;
   /** After joining: the first `report` is not taken yet, or it is and the `file` with it is about to come. */
   awaits?: unknown;
+  /** When it was asked for. */
+  at?: number;
 }
 const OFFLINE: Answer = { figures: 'offline' };
 const AGAIN_MS = 3_000;
@@ -24,22 +26,27 @@ const NEWER_MS = 5 * 60_000;
 /** When what was asked for `at` is asked for anew: at the end of the day (UTC) at the latest, as the last days are others
  *  from then on. */
 const dueAt = (at: number) => Math.min(at + NEWER_MS, (Math.floor(at / DAY) + 1) * DAY);
-/** A day that is over is asked for once, as soon as the server is there. */
+/** A day that is over is asked for once, as soon as the server is there, unless its file may still come. */
 const isSettled = (span: StatsSpan, answer: Answer | undefined) =>
-  typeof span === 'string' && answer !== undefined && answer.figures !== 'offline' && answer.since === undefined;
+  typeof span === 'string' &&
+  answer !== undefined &&
+  answer.figures !== 'offline' &&
+  answer.since === undefined &&
+  !(answer.figures === 'few' && mayStillCome(span, answer.at));
 
 const isHidden = () => document.visibilityState === 'hidden';
 
 async function readFigures(api: StatsApi | undefined, span: StatsSpan, held?: true): Promise<Answer> {
   const query = { ...(typeof span === 'string' ? { day: span } : { period: span }), ...(held && { held }) };
+  const at = Date.now();
   const [answer] = (await api?.readCapabilities?.([{ capability: 'getSharedStats', args: [query] }])) ?? [];
   if (!answer?.ok) return OFFLINE;
   const { figures, checkedAt, unreachable, sharing } = record(answer.value);
   const { awaits } = record(sharing);
   const read = readStatsFigures(figures, span);
-  if (!read) return { figures: unreachable === true ? 'offline' : 'few', awaits };
+  if (!read) return { figures: unreachable === true ? 'offline' : 'few', awaits, at };
   const since = unreachable === true && typeof checkedAt === 'number' ? checkedAt : undefined;
-  return { figures: read, text: JSON.stringify(figures), since, awaits };
+  return { figures: read, text: JSON.stringify(figures), since, awaits, at };
 }
 
 /** The figures of the periods and days a page is of (`spans`) and of those it can do without (`extra`), and newer ones while they are in sight and the window is not hidden; after
@@ -74,6 +81,8 @@ export function useSharedFigures(api: StatsApi | undefined, spans: readonly Stat
       const isNew = Boolean(answer.text) && answer.text !== now?.text;
       if (isNew || (now?.figures === 'offline' && answer.figures !== 'offline')) show(span, answer);
       else if (now?.text && answer.text && answer.since !== now.since) show(span, { ...now, since: answer.since });
+      // Nothing to draw, but it was seen later.
+      else if (now?.figures === 'few' && answer.figures === 'few') shown.current.set(span, answer);
       return isNew;
     },
     [show]

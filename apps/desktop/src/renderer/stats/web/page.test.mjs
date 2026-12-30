@@ -93,6 +93,7 @@ test('of days one chooses the ones that are over are asked for once, one without
     '2026-12-21': figuresOfDay('2026-12-21', { speed }),
     '2026-12-23': figuresOfDay('2026-12-23', { speed: { all: [{ ...speed.all[0], kept: 60 }] } }),
   };
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-25T12:00:00Z') });
   const { asked, ask, click, all, texts } = await open(t, 'speed', files);
   await click(all('#tools [role="combobox"]').at(-1));
   await click(all('[role="option"]').at(-1));
@@ -103,7 +104,28 @@ test('of days one chooses the ones that are over are asked for once, one without
   const days = asked.splice(0).map(([path]) => path.slice('/v1/public/'.length, -'.json'.length));
   assert.deepEqual(days.filter((day) => day !== '1').sort(), ['2026-12-21', '2026-12-22', '2026-12-23']);
   assert.equal(await ask(), null);
-  assert.deepEqual(asked, [['/v1/public/1.json', tagOf(files[1])]]);
+  assert.deepEqual(asked, []);
+});
+
+test('yesterday without a file is asked for again, until it has figures', async (t) => {
+  const files = { 7: sharedFigures(7), 1: sharedFigures(1), '2026-12-23': 404 };
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-24T00:05:00Z') });
+  const { asked, ask, click, all, texts } = await open(t, 'speed', files);
+  await click(all('#tools [role="combobox"]').at(-1));
+  await click(all('[role="option"]').at(-1));
+  for (let end = 0; end < 2; end++) await click(all('[data-day="2026-12-23"]')[0]);
+  await click(all('#tools form button').at(-1));
+  assert.deepEqual([texts('.pubstats-empty').length, texts('.pubstats-row')], [1, []]);
+  files['2026-12-23'] = new Error('out of reach');
+  assert.equal(await ask(), null, 'nothing stands there that could be old');
+  const speed = { all: [{ model: 'm', maker: 'openai', kept: 40 }] };
+  files['2026-12-23'] = figuresOfDay('2026-12-23', { speed });
+  t.mock.timers.setTime(Date.parse('2026-12-25T10:00:00Z'));
+  await ask();
+  assert.deepEqual(texts('.pubstats-row .pubstats-big'), ['40%']);
+  asked.length = 0;
+  await ask();
+  assert.deepEqual(asked, []);
 });
 
 test('a page without figures says itself that the server is out of reach, and the one around it does not', async (t) => {
@@ -113,26 +135,29 @@ test('a page without figures says itself that the server is out of reach, and th
   await click(all('[role="option"]').at(-1));
   for (let end = 0; end < 2; end++) await click(all('[data-day="2026-12-21"]')[0]);
   await click(all('#tools form button').at(-1));
-  files[1] = new Error('out of reach');
   assert.deepEqual([await ask(), texts('.pubstats-empty p')], [null, ['연결 안 됨']]);
   files['2026-12-21'] = figuresOfDay('2026-12-21');
-  assert.equal(typeof (await ask()), 'number', 'since when, of figures that stand there');
+  assert.deepEqual([await ask(), texts('.pubstats-empty p')], [null, []]);
 });
 
-test('without the file of the recommended efforts the open day has its figures, and is still told to be old', async (t) => {
+test('chosen days have their figures without the file of the recommended efforts, and an old one is told', async (t) => {
   const row = { model: 'm', maker: 'openai', efforts: ['low', 'high'].map((effort) => ({ effort, kept: 40 })) };
   const files = {
     ...{ 7: sharedFigures(7), 30: new Error('out of reach') },
-    1: sharedFigures(1, { sweet: [{ ...row, sweet: 'low' }] }),
+    1: sharedFigures(1),
+    '2026-12-23': figuresOfDay('2026-12-23', { sweet: [{ ...row, sweet: 'low' }] }),
   };
   const { ask, click, all, texts } = await open(t, 'sweet', files);
   await click(all('#tools [role="combobox"]').at(-1));
   await click(all('[role="option"]').at(-1));
-  for (let end = 0; end < 2; end++) await click(all('[data-day="2026-12-24"]')[0]);
+  for (let end = 0; end < 2; end++) await click(all('[data-day="2026-12-23"]')[0]);
   await click(all('#tools form button').at(-1));
   const shown = () => [all('.pubstats-rungs [role="radio"]').length, all('.pubstats-rungs [data-spot]').length];
   assert.deepEqual([shown(), texts('.pubstats-empty')], [[2, 0], []]);
-  files[1] = new Error('out of reach');
+  assert.equal(await ask(), null);
+  files[30] = sharedFigures(30);
+  await ask();
+  files[30] = new Error('out of reach');
   assert.equal(typeof (await ask()), 'number');
 });
 

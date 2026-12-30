@@ -39,7 +39,7 @@ import {
 } from './stats-pages';
 import { Empty, LayoutContext, LoadingContext, NoFigures, type StatsLayout, StatsScroller } from './stats-parts';
 import { placeholderFigures } from './stats-placeholder';
-import { advised, daysIn, rangeAnswer, SWEET_PERIOD } from './stats-range';
+import { advised, dayAfter, daysIn, rangeAnswer, SWEET_PERIOD } from './stats-range';
 import { type DayBounds, PeriodPick } from './stats-range-picker';
 import type { StatsApi, StatsRoutes } from './stats-routes';
 import { SweetPage } from './stats-sweet';
@@ -171,13 +171,15 @@ function useRangeAnswer(
     made.current = { range, of, answer: rangeAnswer(days, range, advice) };
   return made.current.answer;
 }
-/** The days there are to choose from, as any of the files says, the first of them before the others. */
-function boundsOf(files: ReadonlyArray<SharedFigures | undefined>): DayBounds | null {
-  const told = files.flatMap((file) =>
-    typeof file === 'object' && file.firstDay ? [{ firstDay: file.firstDay, to: file.to }] : []
-  );
-  const [lead] = told;
-  return lead ? { to: lead.to, firstDay: told.map(({ firstDay }) => firstDay).sort()[0] ?? lead.firstDay } : null;
+/** The days there are to choose from end before the open day, which only the file of 1 day names: those of 7 and 30 days
+ *  end on it or before it. The first of them is the earliest that any file names. */
+function boundsOf(open: SharedFigures | undefined, others: ReadonlyArray<SharedFigures | undefined>): DayBounds | null {
+  if (typeof open !== 'object') return null;
+  const to = dayAfter(open.to, -1);
+  const [firstDay] = [open, ...others]
+    .flatMap((file) => (typeof file === 'object' && file.firstDay ? [file.firstDay] : []))
+    .sort();
+  return firstDay && firstDay <= to ? { firstDay, to } : null;
 }
 /** Why there are none to choose from, once the file of the open day is answered. */
 function missingBounds(open: SharedFigures | undefined): string | undefined {
@@ -232,13 +234,12 @@ export function useStatsContent({
 
   const { title, hint, choices: offered, opensOn = STATS_PERIODS[0], has } = PAGES[page];
   const period = asked ?? opensOn;
-  // The open day has no file of its own yet.
-  const spans: StatsSpan[] = range ? daysIn(range).map((day) => (day === bounds?.to ? 1 : day)) : [period];
+  const spans: StatsSpan[] = range ? daysIn(range) : [period];
   /** The days somebody chose recommend no effort of themselves. */
   const isAdvised = range !== null && page === 'sweet';
   const advisers: StatsSpan[] = isAdvised ? [SWEET_PERIOD] : [];
-  const figures = useFigures(person?.api, spans, range || picking ? [1, ...advisers] : []);
-  const told = boundsOf([1 as const, ...STATS_PERIODS].map(figures.of));
+  const figures = useFigures(person?.api, spans, [...(picking ? [1 as const] : []), ...advisers]);
+  const told = boundsOf(figures.of(1), STATS_PERIODS.map(figures.of));
   if (told && (told.to !== bounds?.to || told.firstDay !== bounds.firstDay)) setBounds(told);
   const advice = isAdvised ? figures.of(SWEET_PERIOD) : 'few';
   const chosen = useRangeAnswer(range, spans.map(figures.of), advice);

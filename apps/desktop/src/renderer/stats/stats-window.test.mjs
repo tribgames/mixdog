@@ -289,9 +289,9 @@ test('days one chooses are read once each, and drawn when all of them are there'
   const period = () => texts('.pubstats-period')[0].replaceAll(/\s/g, ' ');
   assert.deepEqual([period(), all('form').length], ['CustomDec 21 – 23', 0]);
 
-  await chooseDays({ all, click: press }, '2026-12-22', '2026-12-24');
-  assert.deepEqual(asked(), [], 'days that are over are held, and the open one was just asked for');
-  assert.deepEqual([loading(), period()], [0, 'CustomDec 22 – 24']);
+  await chooseDays({ all, click: press }, '2026-12-22', '2026-12-23');
+  assert.deepEqual(asked(), [], 'days that are over are held, and the one-day file was just asked for');
+  assert.deepEqual([loading(), period()], [0, 'CustomDec 22 – 23']);
   await goTo('Share');
   assert.equal(all('.pubstats-moved').length, 0);
 
@@ -301,7 +301,79 @@ test('days one chooses are read once each, and drawn when all of them are there'
   assert.match(texts('.pubstats-frame')[0], /70%LowDec 23$/, 'one day has its figure, and no curve');
 });
 
-test('the days to choose from are known from any of the files, and where none names them the picker says why', async (t) => {
+test('the days to choose from end before the open day of the one-day file, whichever file comes first', async (t) => {
+  let arrive;
+  const week = sharedFigures(7, { to: '2026-12-23', firstDay: '2026-12-21' });
+  const answers = {
+    1: new Promise((resolve) => (arrive = resolve)),
+    7: { figures: week },
+    '2026-12-23': {},
+  };
+  const { host, window, all, texts, click } = await open(t, { page: 'Performance', answers });
+  await click(pickNamed(all, 'Period'));
+  await click(all('[role="option"]').find(({ textContent }) => textContent === 'Custom'));
+  assert.equal(all('form [type="submit"]')[0].disabled, true, 'the 7-day file does not say which day is open');
+  await act(async () => arrive({ figures: sharedFigures(1) }));
+  await waitFor(() => !all('form [type="submit"]')[0].disabled);
+  assert.deepEqual(freeDays(all), ['2026-12-21', '2026-12-22', '2026-12-23']);
+
+  host.asked.length = 0;
+  for (const day of ['2026-12-23', '2026-12-23']) await click(all(`[data-day="${day}"]`)[0]);
+  await click(all('form button[type="submit"]')[0]);
+  assert.deepEqual(
+    host.asked.map(([, span]) => span),
+    ['2026-12-23'],
+    'yesterday has its own file'
+  );
+  assert.deepEqual([texts('.pubstats-empty').length, texts('.pubstats-row')], [1, []], 'a day without figures');
+  assert.doesNotMatch(window.document.body.textContent, /Not connected/);
+});
+
+test('the open picker stays as it is when the other files come and the day turns', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-24T12:00:00Z') });
+  let arrive;
+  const answers = { 7: new Promise((resolve) => (arrive = resolve)) };
+  const { document, window, all } = await open(t, { page: 'Performance', loading: true, answers });
+  const press = (element) =>
+    act(async () => element.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true })));
+  await press(pickNamed(all, 'Period'));
+  await press(all('[role="option"]').find(({ textContent }) => textContent === 'Custom'));
+  await waitFor(() => !all('form [type="submit"]')[0].disabled);
+  assert.deepEqual(freeDays(all), ['2026-12-21', '2026-12-22', '2026-12-23']);
+  const [picker] = all('.mx-daterange');
+  await press(all('[data-day="2026-12-22"]')[0]);
+  await act(async () => arrive({ figures: sharedFigures(7, { to: '2026-12-23' }) }));
+  answers[1] = { figures: sharedFigures(1, { to: '2026-12-25' }) };
+  t.mock.timers.setTime(Date.parse('2026-12-25T00:10:00Z'));
+  await act(async () => document.dispatchEvent(new window.Event('visibilitychange')));
+  await waitFor(() => freeDays(all).includes('2026-12-24'));
+  assert.equal(all('.mx-daterange')[0], picker);
+  await press(all('[data-day="2026-12-24"]')[0]);
+  assert.deepEqual(edgesOf(all), ['2026-12-22', '2026-12-24'], 'the first press still counts');
+});
+
+test('a day without a file is asked for until an answer comes that is too late for one, and `1.json` only by the picker', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-24T00:05:00Z') });
+  const answers = { '2026-12-23': {} };
+  const opened = await open(t, { page: 'Performance', answers });
+  const { host, document, window, all, texts } = opened;
+  await chooseDays(opened, '2026-12-23', '2026-12-23');
+  assert.equal(texts('.pubstats-empty').length, 1);
+  const lookAt = async (time) => {
+    host.asked.length = 0;
+    t.mock.timers.setTime(Date.parse(time));
+    await act(async () => document.dispatchEvent(new window.Event('visibilitychange')));
+    return host.asked.map(([, span]) => span);
+  };
+  const speed = { all: [{ model: 'm', maker: 'openai', kept: 40 }] };
+  answers['2026-12-23'] = { figures: figuresOfDay('2026-12-23', { speed }) };
+  assert.deepEqual(await lookAt('2026-12-25T10:00:00Z'), ['2026-12-23']);
+  await waitFor(() => texts('.pubstats-row .pubstats-big')[0] === '40%');
+  assert.deepEqual(await lookAt('2026-12-25T11:00:00Z'), []);
+  assert.equal(all('.pubstats-empty').length, 0);
+});
+
+test('the days to choose from begin with the first that any file names, and where there are none the picker says why', async (t) => {
   const answers = { 1: { unreachable: true } };
   const { all, texts, click } = await open(t, { answers });
   await chooseDays({ all, click });
@@ -318,7 +390,11 @@ test('the days to choose from are known from any of the files, and where none na
   answers[30] = { figures: sharedFigures(30, { firstDay: '2026-12-22' }) };
   await choose('Last 30 days');
   await choose('Custom');
-  assert.deepEqual([freeDays(all), texts('form [role="status"]')], [['2026-12-22', '2026-12-23', '2026-12-24'], []]);
+  assert.deepEqual([freeDays(all), texts('form [role="status"]')], [[], ['Collecting data']]);
+  answers[1] = { figures: sharedFigures(1, { firstDay: '2026-12-23' }) };
+  await choose('Last 7 days');
+  await choose('Custom');
+  assert.deepEqual([freeDays(all), texts('form [role="status"]')], [['2026-12-22', '2026-12-23'], []]);
 });
 
 const freeDays = (all) => all('[data-day]:not(:disabled)').map(({ dataset }) => dataset.day);
@@ -327,8 +403,8 @@ const edgesOf = (all) => ['start', 'end'].map((edge) => all(`[data-range="${edge
 test('an older server names the days there are to choose from, and Escape closes the picker, not the window', async (t) => {
   const { document, window, all, click, opened } = await open(t);
   await chooseDays({ all, click });
-  assert.deepEqual(freeDays(all), ['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24']);
-  assert.deepEqual(edgesOf(all), ['2026-12-21', '2026-12-24'], 'the last week, as far as there are days');
+  assert.deepEqual(freeDays(all), ['2026-12-21', '2026-12-22', '2026-12-23']);
+  assert.deepEqual(edgesOf(all), ['2026-12-21', '2026-12-23'], 'the last week, as far as there are days');
   const leave = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
   assert.equal(document.activeElement.dataset.day, '2026-12-21');
   await act(async () => document.activeElement.dispatchEvent(leave));
@@ -341,16 +417,16 @@ test('ninety days at the most can be chosen at once, from the first that has fig
   const answers = { 1: { figures: sharedFigures(1, { firstDay: '2026-09-20' }) } };
   const { all, click } = await open(t, { answers });
   await chooseDays({ all, click });
-  assert.deepEqual(edgesOf(all), ['2026-12-18', '2026-12-24']);
+  assert.deepEqual(edgesOf(all), ['2026-12-17', '2026-12-23']);
   const back = () => click(all('form button').find((one) => one.getAttribute('aria-label') === 'Previous month'));
   const tabbed = () => all('[data-day][tabindex="0"]').map(({ disabled, dataset }) => [disabled, dataset.day]);
-  await click(all('[data-day="2026-12-24"]')[0]);
-  for (const day of ['2026-11-01', '2026-10-01', '2026-09-26']) {
+  await click(all('[data-day="2026-12-23"]')[0]);
+  for (const day of ['2026-11-01', '2026-10-01', '2026-09-25']) {
     await back();
     assert.deepEqual(tabbed(), [[false, day]], 'Tab reaches one day of every month');
   }
-  assert.equal(freeDays(all)[0], '2026-09-26', 'ninety days with the one that was pressed');
-  await click(all('[data-day="2026-09-26"]')[0]);
+  assert.equal(freeDays(all)[0], '2026-09-25', 'ninety days with the one that was pressed');
+  await click(all('[data-day="2026-09-25"]')[0]);
   assert.equal(freeDays(all)[0], '2026-09-20');
 });
 
@@ -707,9 +783,9 @@ test('a day the server was out of reach for is told as soon as it answers, and i
   answers[day] = {};
   asked();
   await pass(5);
-  assert.deepEqual([asked(), texts('.pubstats-empty')], [[1, day], ['Collecting data']]);
+  assert.deepEqual([asked(), texts('.pubstats-empty')], [[day], ['Collecting data']]);
   await pass(5);
-  assert.deepEqual(asked(), [1]);
+  assert.deepEqual(asked(), []);
 });
 
 test('newer figures are taken up in place while the window can be seen, and none is asked for while it is hidden', async (t) => {

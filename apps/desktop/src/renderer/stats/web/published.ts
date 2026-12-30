@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useSyncExternalStore } from 'react';
 
 import type { UseFigures } from '../stats-content';
-import { readStatsFigures, type StatsFigures, type StatsSpan } from '../stats-figures';
+import { mayStillCome, readStatsFigures, type StatsFigures, type StatsSpan } from '../stats-figures';
 
 /** As long as the page waits for its other figures. */
 const ANSWER_MS = 10_000;
@@ -41,9 +41,10 @@ export function publishedFigures(onWanted: () => void) {
     answered.set(span, Date.now());
   }
   /** Null once it is answered. What is in sight stays there while the server is out of reach: then, since when it is so. A
-   *  day that is over is asked for once. */
+   *  day that is over is asked for once, unless its file might still come when it was last answered. */
   const look = (span: StatsSpan) => {
-    if (typeof span === 'string' && answered.has(span)) return null;
+    const at = answered.get(span);
+    if (typeof span === 'string' && at !== undefined && !(known[span] === 'few' && mayStillCome(span, at))) return null;
     const under = asking.get(span);
     if (under) return under;
     const look = read(span)
@@ -51,7 +52,7 @@ export function publishedFigures(onWanted: () => void) {
       .catch(() => {
         const since = answered.get(span);
         if (since === undefined) put(span, 'offline');
-        return since ?? null;
+        return typeof known[span] === 'object' ? (since ?? null) : null;
       })
       .finally(() => asking.delete(span));
     asking.set(span, look);

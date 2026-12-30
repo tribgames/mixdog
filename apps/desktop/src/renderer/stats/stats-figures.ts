@@ -5,7 +5,7 @@ import { record, rows } from '../record-utils';
 import { subscriptionLabel } from '../subscription-providers';
 import { usageProviderLabel } from '../usage-format';
 
-/** The periods one can choose, in days up to today. */
+/** The periods one can choose, in days up to today or yesterday, as their files end. */
 export const STATS_PERIODS = [7, 30] as const;
 export type StatsPeriod = (typeof STATS_PERIODS)[number];
 /** What published figures are asked for by: a period, the open day with the one before it, or a day that is over
@@ -281,6 +281,9 @@ const valueIn =
 
 export const DAY = 86_400_000;
 export const dayStart = (day: string) => Date.parse(`${day}T00:00:00Z`);
+/** Whether a day without a file may still get one: yesterday's is made with its first report, which right after midnight
+ *  (UTC) may not be in. */
+export const mayStillCome = (day: string, now = Date.now()) => dayStart(day) >= now - (now % DAY) - DAY;
 const isDay = (value: unknown): value is string =>
   typeof value === 'string' &&
   /^\d{4}-\d{2}-\d{2}$/.test(value) &&
@@ -652,7 +655,7 @@ export function planCurve({ course }: PlanValue): PlanCurve {
   return { was: first?.factor, changes, days };
 }
 
-/** How many days the last day of the figures lies back: they end today, or when they were kept. */
+/** How many days the last day of the figures lies back: they end today or yesterday, or earlier when they were kept. */
 export const daysBehind = ({ to }: Pick<StatsFigures, 'to'>, now = Date.now()) =>
   Math.max(0, Math.floor((now - dayStart(to)) / DAY));
 
