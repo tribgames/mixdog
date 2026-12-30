@@ -56,10 +56,31 @@ function toldOn<K extends string>(days: OnDays<Told<K>>, key: K): Array<number |
   return isTold ? rows.map((row) => row?.[key] ?? null) : undefined;
 }
 
+/** A limit of the day `at` of the range, as it is told over the range. */
+type Level = (limit: number, at: number) => number;
+
+/** A day's limits are percents of what a plan was worth then, so each is told at what a percent is worth now: the median of
+ *  the last 7 days that say it. A day that does not keeps its own. */
+function levelOf(days: ReadonlyArray<StatsFigures | null>, maker: string): Level {
+  const worths = days.map((day) => day?.perPct.get(maker));
+  const now = median(worths.filter((worth) => worth !== undefined).slice(-7));
+  return (limit, at) => {
+    const worth = worths[at];
+    return worth === undefined ? limit : (limit * worth) / now;
+  };
+}
+
 /** The median of each figure over the days that have it, rounded as the server shows it; null without any. */
-function mediansOf<K extends string>(days: OnDays<Told<K>>, keys: readonly K[]): Partial<Record<K, number>> | null {
+function mediansOf<K extends string>(
+  days: OnDays<Told<K>>,
+  keys: readonly K[],
+  level: Level
+): Partial<Record<K, number>> | null {
   const known = keys.flatMap((key) => {
-    const values = toldOn(days, key)?.filter((value) => value !== null);
+    const isLimit = key === 'limit' || key === 'taskLimit';
+    const values = toldOn(days, key)?.flatMap((value, at) =>
+      value === null ? [] : [isLimit ? level(value, at) : value]
+    );
     return values ? [[key, (key === 'kept' ? Math.round : twoDigits)(median(values))] as const] : [];
   });
   return known.length ? (Object.fromEntries(known) as Partial<Record<K, number>>) : null;
@@ -124,17 +145,18 @@ function addonsOf(days: ReadonlyArray<readonly AddonRow[]>): AddonRow[] {
     .map(({ id, on, used }, at) => ({ id, on: Math.round(on), used: Math.round(used), rank: at + 1 }));
 }
 
-const speedOf = (days: OnDays<SpeedFigures>) =>
+const speedOf = (days: OnDays<SpeedFigures>, level: Level) =>
   mediansOf(
     days,
-    SPEED_FACTS.map(({ key }) => key)
+    SPEED_FACTS.map(({ key }) => key),
+    level
   );
 function coursesOf(days: OnDays<SpeedFigures>): TrendCourses | null {
   const courses = TREND_FACTS.map((fact) => [fact, toldOn(days, fact)] as const);
   return courses.some(([, course]) => course) ? Object.fromEntries(courses) : null;
 }
-const takenOf = (days: OnDays<Told<EffortFact>>) => {
-  const { kept, ...taken } = mediansOf(days, ['kept', 'limit', 'ms', 'tokens']) ?? {};
+const takenOf = (days: OnDays<Told<EffortFact>>, level: Level) => {
+  const { kept, ...taken } = mediansOf(days, ['kept', 'limit', 'ms', 'tokens'], level) ?? {};
   return kept === undefined ? null : { kept, ...taken };
 };
 
@@ -158,6 +180,8 @@ export function rangeFigures(days: ReadonlyArray<StatsFigures | null>, range: Da
     period: days.length,
     from: range.startDay,
     to: range.endDay,
+    // The server sums requests for the shares, mix, plans, add-ons and efforts of its 7 and 30 days. The files of days
+    // tell no request counts, so here they are means over the days and differ from the server's.
     share: byAgent((agent) => {
       const tables = daysOf(({ share }) => share.get(agent));
       return meansOf(tables, modelOf).map(({ last: { model, maker }, rows, share, rank }) => ({
@@ -168,7 +192,9 @@ export function rangeFigures(days: ReadonlyArray<StatsFigures | null>, range: Da
     }),
     speed: byAgent((agent) =>
       speedsOn(agent).flatMap(({ last: { model, maker }, rows }) => {
-        const [own, efforts] = [speedOf(rows), byEffort(rows, speedOf)];
+        const level = levelOf(days, maker);
+        const read = (own: OnDays<SpeedFigures>) => speedOf(own, level);
+        const [own, efforts] = [read(rows), byEffort(rows, read)];
         return own || efforts.length ? [{ model, maker, ...own, efforts }] : [];
       })
     ),
@@ -180,7 +206,8 @@ export function rangeFigures(days: ReadonlyArray<StatsFigures | null>, range: Da
       daysOf(({ sweet, few }) => [...sweet, ...few.sweet]),
       modelOf
     ).flatMap(({ last: { model, maker }, rows }) => {
-      const efforts = byEffort(rows, takenOf);
+      const level = levelOf(days, maker);
+      const efforts = byEffort(rows, (own: OnDays<Told<EffortFact>>) => takenOf(own, level));
       // One effort alone has nothing to be compared with.
       return efforts.length > 1 ? [{ model, maker, efforts }] : [];
     }),
@@ -204,14 +231,17 @@ export function rangeFigures(days: ReadonlyArray<StatsFigures | null>, range: Da
       daysOf((day) => day.value),
       ({ provider, tier }) => `${provider} ${tier}`
     ).map(({ last: { provider, tier, usd }, rows }) => {
-      const factor = median(rows.flatMap(([row]) => row?.factor ?? []));
+      const worth = median(rows.flatMap(([row]) => row?.worth ?? []));
+      // Not the median of the days' factors, which are rounded.
+      const factor = worth / usd;
       return {
         ...{ provider, tier, usd },
-        worth: Math.round(median(rows.flatMap(([row]) => row?.worth ?? []))),
+        worth: Math.round(worth),
         factor: factor < 10 ? Math.round(factor * 10) / 10 : Math.round(factor),
         course: rows.map(([row]) => row?.factor ?? null),
       };
     }),
+    perPct: new Map(),
     few: { speed: new Map(), sweet: [] },
   };
 }

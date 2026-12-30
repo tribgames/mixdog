@@ -7,39 +7,32 @@ import { readStatsFigures } from './stats-figures.ts';
 import { daysIn, rangeAnswer, rangeFigures } from './stats-range.ts';
 
 const read = (name) => JSON.parse(readFileSync(new URL(`../test-support/${name}.json`, import.meta.url), 'utf8'));
-/** What the server made of made-up reports: `7`, `1` and the closed days of that week. It made `7` with the open day as
- *  its last, told as `1` tells it: the sum is checked over the same seven points, though the app chooses no open day. */
-const FILES = read('shared-stats-days');
+/** The server's `sample/span.json`: what it made of made-up reports, `7` and the file of each of its days. One day has
+ *  no file, one has no `perPct`, and a percent of a limit is worth another sum on one. */
+const { 7: WEEK, ...DAYS } = read('shared-stats-span');
 const SWEET = read('shared-stats-sweet');
 
-const week = readStatsFigures(FILES[7], 7);
-const told = (startDay, endDay) =>
-  rangeAnswer(
-    daysIn({ startDay, endDay }).map((day) => {
-      const span = day === FILES[1].to ? 1 : day;
-      return readStatsFigures(FILES[span], span);
-    }),
-    { startDay, endDay },
-    week
-  );
 const plain = (value) => JSON.parse(JSON.stringify(value));
 /** The rows without what moved, by what they are of. */
 const rowsOf = (rows, keyOf) =>
-  new Map(rows.map((row) => [keyOf(row), plain(row)]).sort(([a], [b]) => (a < b ? -1 : 1)));
+  new Map(rows.map(({ move: _, ...row }) => [keyOf(row), plain(row)]).sort(([a], [b]) => (a < b ? -1 : 1)));
 
-test('seven days somebody chooses have the medians and the curves that the server has of them', () => {
-  const chosen = told(FILES[7].from, FILES[7].to);
+test('seven days somebody chooses have the limits, kept code, times, tokens and values that the server has of them', () => {
+  const week = readStatsFigures(WEEK, 7);
+  const range = { startDay: WEEK.from, endDay: WEEK.to };
+  const files = daysIn(range).map((day) => readStatsFigures(DAYS[day], day));
+  assert.equal(files.filter((file) => !file).length, 1, 'one day has no file');
+  const chosen = rangeAnswer(files, range, week);
   const courses = ({ kept = [], taskMs = [], tokS = [] }) =>
     [kept, taskMs, tokS].map((course) => Array.from({ length: 7 }, (_, at) => course[at] ?? null));
   const modelOf = ({ model }) => model;
-  const tables = ({ speed, trend, sweet, value }) => ({
-    speed: [...speed].map(([agent, rows]) => [
-      agent,
-      rowsOf(
-        rows.map(({ effort: _, ...row }) => row),
-        modelOf
-      ),
-    ]),
+  const byAgent = (tables, read) =>
+    new Map(
+      [...tables].sort(([a], [b]) => (a < b ? -1 : 1)).map(([agent, rows]) => [agent, rowsOf(rows.map(read), modelOf)])
+    );
+  // Not the efforts, shares, mix, plans and add-ons: the server sums requests for those.
+  const tables = ({ speed, trend, sweet }) => ({
+    speed: byAgent(speed, ({ effort: _, ...row }) => row),
     trend: rowsOf(
       trend.map(({ model, efforts, ...own }) => ({
         ...{ model, own: courses(own) },
@@ -51,67 +44,98 @@ test('seven days somebody chooses have the medians and the curves that the serve
       sweet.map(({ effort: _, ...row }) => row),
       modelOf
     ),
-    value: rowsOf(value, ({ provider, tier }) => `${provider} ${tier}`),
   });
   const [mine, server] = [chosen, week].map(tables);
   for (const [name, table] of Object.entries(server)) {
     assert.ok([...table].length, name);
     assert.deepEqual(mine[name], table, name);
   }
+  // The server takes the worth of the days before it is rounded: the last digit may be one off.
+  const values = ({ value }) => rowsOf(value, ({ provider, tier }) => `${provider} ${tier}`);
+  const [own, told] = [chosen, week].map(values);
+  assert.ok(told.size);
+  assert.deepEqual([...own.keys()], [...told.keys()]);
+  for (const [plan, { usd, worth, factor, course }] of told) {
+    const row = own.get(plan);
+    assert.deepEqual([row.usd, row.course], [usd, course], plan);
+    assert.ok(Math.abs(row.worth - worth) <= 1, `${plan} worth ${row.worth}, ${worth}`);
+    assert.ok(
+      Math.abs(row.factor - factor) <= (factor < 10 ? 0.1 : 1) + 1e-9,
+      `${plan} factor ${row.factor}, ${factor}`
+    );
+  }
 });
 
-test('the closed days of a week have the shares that the server has of them, to their rounding', () => {
-  const days = daysIn({ startDay: FILES[7].from, endDay: FILES[7].to });
-  const chosen = told(days[0], days.at(-2));
-  const near = (mine, server, by, what) => {
-    assert.deepEqual([...mine.keys()], [...server.keys()], what);
-    for (const [key, row] of server)
-      for (const part of ['share', 'on', 'used'])
-        if (part in row)
-          assert.ok(
-            Math.abs(mine.get(key)[part] - row[part]) <= by,
-            `${what} ${key}: ${mine.get(key)[part]}, ${row[part]}`
-          );
-  };
-  const compare = (what, by, tableOf, keyOf) => {
-    const [mine, server] = [chosen, week].map((figures) => rowsOf(tableOf(figures), keyOf));
-    assert.ok(server.size, what);
-    near(mine, server, by, what);
-  };
-  // Those of requests weigh each day by how many it had, which its file does not say.
-  for (const agent of ['all', 'lead'])
-    compare(
-      agent,
-      2,
-      ({ share }) => share.get(agent),
-      ({ model }) => model
-    );
-  compare(
-    'plans',
-    0.2,
-    ({ plans }) => plans,
-    ({ provider }) => provider
+const MODELS = {
+  opus: { model: 'claude-opus-5-5', maker: 'anthropic' },
+  astra: { model: 'gpt-6.3-astra', maker: 'openai' },
+};
+/** A day on which `model` took `limit` of a plan, for 100 kept lines at one effort and for a task. */
+function limitsOn(at, perPct, rows) {
+  const day = `2026-12-${String(at).padStart(2, '0')}`;
+  const efforts = ({ limit }) => ['low', 'high'].map((effort) => ({ effort, kept: 80, limit }));
+  return readStatsFigures(
+    figuresOfDay(day, {
+      perPct,
+      speed: { all: rows.map((row) => ({ ...row, taskLimit: row.limit, efforts: [] })) },
+      sweet: rows.map((row) => ({ ...row, efforts: efforts(row) })),
+    }),
+    day
   );
-  compare(
-    'tiers',
-    0.2,
-    ({ plans }) => plans.flatMap(({ provider, tiers }) => tiers.map((tier) => ({ ...tier, provider }))),
-    ({ provider, tier }) => `${provider} ${tier}`
-  );
-  compare(
-    'mix',
-    0.2,
-    ({ mix }) => mix,
-    ({ members }) => members.join(' ')
-  );
-  for (const kind of ['extensions', 'connectors'])
-    compare(
-      kind,
-      1,
-      (figures) => figures[kind],
-      ({ id }) => id
-    );
-  assert.ok(chosen.share.get('all').every((row) => row.move === undefined));
+}
+/** Of each model its limit per task and per 100 kept lines over the days. */
+function limitsOf(days) {
+  const range = { startDay: '2026-12-01', endDay: `2026-12-${String(days.length).padStart(2, '0')}` };
+  const { speed, sweet } = rangeFigures(days, range);
+  return speed.get('all').map(({ model, taskLimit }) => {
+    const { efforts } = sweet.find((row) => row.model === model);
+    return [taskLimit, efforts[1].limit];
+  });
+}
+
+test('limits of days on which a percent was worth another sum are told at what it is worth now', () => {
+  const opus = (limit) => [{ ...MODELS.opus, limit }];
+  const change = (perPct) => [
+    limitsOn(1, perPct && { anthropic: 2 }, opus(1.8)),
+    limitsOn(2, perPct && { anthropic: 3.8 }, opus(0.95)),
+    limitsOn(3, perPct && { anthropic: 3.8 }, []),
+  ];
+  assert.deepEqual([limitsOf(change(false)), limitsOf(change(true))], [[[1.4, 1.4]], [[0.95, 0.95]]]);
+  // Now is the middle of the last seven days that tell a worth, whether the model ran on them or not.
+  const later = Array.from({ length: 7 }, (_, at) => limitsOn(at + 2, { anthropic: at < 3 ? 2 : 4 }, []));
+  assert.deepEqual(limitsOf([limitsOn(1, { anthropic: 2 }, opus(1)), ...later]), [[0.5, 0.5]]);
+});
+
+test('a day or a maker without a worth counts its limits as they are', () => {
+  const both = [
+    { ...MODELS.astra, limit: 1 },
+    { ...MODELS.opus, limit: 1 },
+  ];
+  const of = (first, second) =>
+    limitsOf([limitsOn(1, first, both), limitsOn(2, second, both), limitsOn(3, second, [])]);
+  const same = [
+    [1, 1],
+    [1, 1],
+  ];
+  assert.deepEqual(of(undefined, undefined), same);
+  assert.deepEqual(of(undefined, { anthropic: 4 }), same);
+  assert.deepEqual(of({ anthropic: 2 }, { anthropic: 4 }), [
+    [1, 1],
+    [0.75, 0.75],
+  ]);
+  for (const bad of ['2', -2, 0, 1e9, null])
+    assert.deepEqual(of({ anthropic: bad }, { anthropic: 4 }), same, String(bad));
+  assert.deepEqual(of('x', [4]), same);
+});
+
+test('the value of a plan over chosen days is made of what it was worth, not of the rounded factors', () => {
+  const days = [208, 210].map((worth, at) => {
+    const day = `2026-12-0${at + 1}`;
+    const value = [{ provider: 'openai', tier: 'plus', usd: 20, worth, factor: Math.round(worth / 20) }];
+    return readStatsFigures(figuresOfDay(day, { value }), day);
+  });
+  const [row] = rangeFigures(days, { startDay: '2026-12-01', endDay: '2026-12-02' }).value;
+  assert.deepEqual([row.worth, row.factor, row.course], [209, 10, [10, 11]]);
 });
 
 test('a figure is told of the days in which three people had it, and is then the median of all that have it', () => {

@@ -115,6 +115,8 @@ export interface StatsFigures {
   extensions: AddonRow[];
   connectors: AddonRow[];
   value: ValueRow[];
+  /** Of a day: what a percent of the weekly limit of a $20 plan was worth on it, in USD, by maker. */
+  perPct: ReadonlyMap<string, number>;
   /** Of a day: what fewer than three people had in the week up to it, for the days that somebody chooses. */
   few: {
     speed: ReadonlyMap<string, SpeedRow[]>;
@@ -148,6 +150,7 @@ const amounts = {
   // One per cent of the week worth $1,000: in a month, and of a plan of $1.
   worth: upTo(435_000),
   factor: upTo(435_000),
+  perPct: within(1e-9, 1000),
 };
 export const MOST_ROWS = 100;
 /** Five subscriptions and more are told as one, without their names. */
@@ -194,6 +197,16 @@ const byAgent = <T>(value: unknown, read: (list: unknown) => T[]): ReadonlyMap<s
     Object.entries(record(value))
       .slice(0, MOST_ROWS)
       .map(([agent, list]) => [agent, read(list)])
+  );
+
+const perPctIn = (value: unknown): StatsFigures['perPct'] =>
+  new Map(
+    Object.entries(record(value))
+      .slice(0, MOST_ROWS)
+      .flatMap(([maker, one]) => {
+        const worth = amounts.perPct(one);
+        return worth === undefined ? [] : [[maker, worth] as const];
+      })
   );
 
 function rankedOf<T>(row: RecordValue, own: T): (T & { share: number; rank: number; move: Move }) | null {
@@ -315,6 +328,7 @@ const read = (figures: RecordValue, to: string, days: number): StatsFigures => (
   extensions: listOf(figures.extensions, addonIn, ({ id }) => id),
   connectors: listOf(figures.connectors, addonIn, ({ id }) => id),
   value: listOf(figures.value, valueIn(days), ({ provider, tier }) => `${provider} ${tier}`),
+  perPct: perPctIn(figures.perPct),
   few: fewIn(record(figures.few)),
 });
 const fewIn = ({ speed, sweet }: RecordValue): StatsFigures['few'] => ({
