@@ -44,26 +44,29 @@
   color: var(--mx-text-faint);
   cursor: default;
 }
-/* A phone has no pointer to rest on a row: the X keeps a column of its own beside the age. */
-html[data-mixdog-mobile-tabs] .composer-island-panel[data-panel="outputs"] > .agent-pool-list {
-  grid-template-columns: var(--mx-icon-md, 16px) minmax(0, 1fr) auto auto;
-}
-html[data-mixdog-mobile-tabs] [data-panel="outputs"] .agent-activity-status {
-  grid-column: 3;
-}
-html[data-mixdog-mobile-tabs] [data-panel="outputs"] .session-outputs-row .session-outputs-state {
-  opacity: 1;
-  visibility: visible;
-}
-html[data-mixdog-mobile-tabs] [data-panel="outputs"] .session-outputs-close {
-  position: static;
-  width: 32px;
-  height: 100%;
-  grid-column: 4;
-  grid-row: 1;
-  margin-right: -6px;
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-  transform: none;
+/* A finger has no pointer to rest on a row: the X keeps a column of its own beside the age. */
+@media (hover: none) {
+  .composer-island-panel[data-panel="outputs"] > .agent-pool-list {
+    grid-template-columns: var(--mx-icon-md, 16px) minmax(0, 1fr) auto auto;
+  }
+  [data-panel="outputs"] .agent-activity-status {
+    grid-column: 3;
+  }
+  .composer-island-panel[data-panel="outputs"] .session-outputs-row .session-outputs-state {
+    opacity: 1;
+    visibility: visible;
+  }
+  [data-panel="outputs"] .session-outputs-close {
+    position: relative;
+    inset: auto;
+    width: 32px;
+    height: 100%;
+    grid-column: 4;
+    grid-row: 1;
+    margin-right: -6px;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transform: none;
+  }
 }

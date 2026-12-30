@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { JSDOM } from 'jsdom';
-import { installTouchGestures } from './touch-gestures.ts';
+import { installTestDom } from './test-support/test-dom.mjs';
+import { byFinger, installTouchGestures, isHovered } from './touch-gestures.ts';
 
 const LONG_PRESS_MS = 20;
 
@@ -59,4 +61,41 @@ test('a tap that began on the row is not taken by a control revealed during it',
   assert.equal(click.defaultPrevented, true);
   assert.deepEqual(log, ['row-click:row']);
   dispose();
+});
+
+test('a mouse or a key right after a long-press is not taken for that press', async (t) => {
+  const { win, row, title, log, dispose } = setup();
+  t.after(dispose);
+  const longPress = async () => {
+    pointer(win, title, 'pointerdown');
+    await delay(LONG_PRESS_MS * 2);
+    pointer(win, title, 'pointerup');
+    assert.match(log.pop(), /^menu:/);
+  };
+  await longPress();
+  pointer(win, row, 'pointerdown', { pointerType: 'mouse' });
+  assert.equal(mouse(win, row, 'mousedown').defaultPrevented, false);
+  await longPress();
+  row.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  mouse(win, row, 'click');
+  assert.deepEqual(log, ['row-click:row']);
+});
+
+test('a finger hovers over nothing from its enter on, until a mouse is back', (t) => {
+  const { window: win, document: doc } = installTestDom(t);
+  t.after(installTouchGestures(win, LONG_PRESS_MS));
+  const row = doc.getElementById('root');
+  row.matches = (selector) => selector === ':hover';
+  assert.equal(isHovered(row), true);
+  assert.equal(byFinger(pointer(win, row, 'pointerenter')), true, 'its enter comes before its press');
+  pointer(win, row, 'pointerdown');
+  pointer(win, row, 'pointerup');
+  assert.equal(byFinger(mouse(win, row, 'mouseover')), true, 'an emulated event that names no device');
+  assert.equal(isHovered(row), false, 'the `:hover` a tap leaves');
+  const back = new win.MouseEvent('mouseover');
+  Object.defineProperty(back, 'sourceCapabilities', { value: { firesTouchEvents: false } });
+  assert.equal(byFinger({ nativeEvent: back }), false, 'a mouse enters before it moves');
+  assert.equal(byFinger(pointer(win, row, 'pointerenter', { pointerType: 'pen' })), false);
+  pointer(win, row, 'pointermove', { pointerType: 'mouse' });
+  assert.equal(isHovered(row), true);
 });

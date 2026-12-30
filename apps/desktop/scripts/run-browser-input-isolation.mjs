@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { placeSharp } from '../src/main/browser/electron-fixture.test-helper.mjs';
+import { cssTouchHoverEsbuild } from './css-touch-hover.ts';
 import {
   bundleElectronEntry,
   electronProcessEnv,
@@ -32,7 +33,7 @@ await withTempWorkspace(
         platform: 'browser',
         format: 'iife',
         jsx: 'automatic',
-        plugins: [withoutSeparateSurfaces],
+        plugins: [withoutSeparateSurfaces, cssTouchHoverEsbuild],
         define: { 'process.env.NODE_ENV': '"production"' },
         logLevel: 'warning',
       }),

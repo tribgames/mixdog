@@ -1,17 +1,21 @@
-// Touch has no hover and no right button. Three consequences are corrected here,
+// Touch has no hover and no right button. Four consequences are corrected here,
 // for touch input only (a mouse is never touched, a pen only where its long-press
 // lifts a row, as a finger's does):
 //
 // - A tap leaves its emulated :hover, and at times its focus, on what it
 //   pressed. From a finger's touch until a mouse or a navigation key is used the
-//   root carries TOUCH_ATTRIBUTE, and a stylesheet rule that reveals a control
-//   on hover or focus begins `:where(html:not([data-mixdog-touch]))`: no tap
-//   reveals it, the long-press menu has its action.
-// - Tap through hidden controls. A tap first moves the emulated mouse, which
-//   applies :hover, and the browser hit-tests again for the click. A control
-//   that rests hidden and becomes clickable only under :hover (one a tap does
-//   reveal, as a reply's copy button) then takes the tap that revealed it. Such
+//   root carries TOUCH_ATTRIBUTE. The build gives every stylesheet's :hover and
+//   (hover) media query no say then (scripts/css-touch-hover.ts); a rule that
+//   reveals a control on focus as well begins
+//   `:where(html:not([data-mixdog-touch]))`: no tap reveals it, the long-press
+//   menu has its action.
+// - Tap through hidden controls. A tap may give focus or run a hover handler
+//   before the browser hit-tests again for the click. A control that rests
+//   hidden and becomes clickable only then takes the tap that revealed it. Such
 //   a click is returned to the element the finger actually pressed.
+// - The first finger after a mouse comes down on the page the mouse left. A
+//   button that rests there unseen (opacity 0) does not take its tap: where the
+//   root's mark puts it away, the browser gives the click to what stands there.
 // - Long-press is the right-click. Android may fire `contextmenu` itself, iOS
 //   never does; whichever comes first opens the menu and the other is dropped.
 import { DRAWER_COMMITTED_EVENT, DRAWER_LIVE_ATTRIBUTE } from './drawer-intent';
@@ -36,15 +40,36 @@ const CONTROL_SELECTOR = [
   '[role="switch"]',
   '[role="option"]',
 ].join(', ');
+/** What is drawn by itself: a field may lie unseen over the face that stands for it. */
+const BUTTON_SELECTOR = 'a[href], button, [role="button"]';
 /** Text fields keep the platform's own long-press (selection, paste). */
 const EDITABLE_SELECTOR = 'input, textarea, [contenteditable]:not([contenteditable="false"])';
 /** A handle that lifts its row by the long-press (pointer-reorder.ts, touch: 'hold'). */
 const HOLD_HANDLE_SELECTOR = '[data-drag-handle~="hold"]';
 
+/** Whether a finger is behind `event`, which rests on nothing: neither its enter and focus nor the mouse events emulated
+ *  after its tap are a hover. A mouse that comes back enters before it moves, so an event that names its device is believed
+ *  over the page's mark (Chromium names it on mouse and focus events). */
+export function byFinger(event?: Event | { nativeEvent: Event }): boolean {
+  const { pointerType, sourceCapabilities } = (event && 'nativeEvent' in event ? event.nativeEvent : (event ?? {})) as {
+    pointerType?: string;
+    sourceCapabilities?: { firesTouchEvents: boolean } | null;
+  };
+  if (pointerType) return pointerType === 'touch';
+  return sourceCapabilities?.firesTouchEvents ?? document.documentElement.hasAttribute(TOUCH_ATTRIBUTE);
+}
+
+/** `:hover`, but not the one a tap leaves behind. */
+export function isHovered(element: Element | null): boolean {
+  return element !== null && !byFinger() && element.matches(':hover');
+}
+
 interface Press {
   id: number;
   pointerType: string;
   origin: Element;
+  /** The button it came down on, where that rests out of sight for a mouse to find. */
+  unseen: Element | null;
   x: number;
   y: number;
   timer: number;
@@ -67,8 +92,13 @@ export function installTouchGestures(
     touching = next;
     doc.documentElement.toggleAttribute(TOUCH_ATTRIBUTE, next);
   };
+  /** What comes after another input is that one's, no more the lifted finger's. */
+  const dropEnded = (): void => {
+    if (press?.endedAt) press = null;
+  };
   // Not Enter or Space: a phone's on-screen keyboard types those.
   const onKeyDown = (event: KeyboardEvent): void => {
+    dropEnded();
     if (/^(Tab|Arrow)/.test(event.key)) setTouching(false);
   };
   const stopTimer = (): void => {
@@ -113,9 +143,13 @@ export function installTouchGestures(
   };
 
   const onPointerDown = (event: PointerEvent): void => {
-    setTouching(event.pointerType === 'touch');
     const origin = event.target instanceof win.Element ? event.target : null;
     const { pointerType } = event;
+    // Asked before the root's mark brings up what a finger gets.
+    const button = pointerType === 'touch' ? origin?.closest(BUTTON_SELECTOR) : null;
+    const unseen = button?.checkVisibility?.({ opacityProperty: true }) === false ? button : null;
+    setTouching(pointerType === 'touch');
+    dropEnded();
     if (pointerType !== 'touch' && !(pointerType === 'pen' && origin?.closest(HOLD_HANDLE_SELECTOR))) return;
     // Beside a finger still resting on its menu or lifted row, another one changes nothing.
     if (!event.isPrimary && press?.opened && press.endedAt === 0) return;
@@ -130,6 +164,7 @@ export function installTouchGestures(
       id: event.pointerId,
       pointerType,
       origin,
+      unseen,
       x: event.clientX,
       y: event.clientY,
       timer: 0,
@@ -194,6 +229,10 @@ export function installTouchGestures(
       return;
     }
     const target = event.target instanceof win.Element ? event.target : null;
+    if (current.unseen) {
+      if (current.unseen.contains(target)) swallow(event);
+      return;
+    }
     const control = target?.closest(CONTROL_SELECTOR);
     if (!control || control.contains(current.origin)) return;
     // The finger was on the control's box, yet the press did not hit it: it

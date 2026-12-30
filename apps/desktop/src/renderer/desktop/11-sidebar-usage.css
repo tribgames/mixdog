@@ -840,3 +840,44 @@ html:not([data-mixdog-mobile-tabs]) .session-sidebar .session-sidebar-sessions >
   :is(.session-row-unread-dot, .session-row-status, .session-row-muted) {
   opacity: 0;
 }
+/* A finger points at nothing before it presses: the selected row keeps its pair in sight and makes a pointed row's
+   room for it, each button pressable to the row's edges. No other row has one, so a tap on it opens it. */
+@media (hover: none) {
+  .session-row.selected .session-row-action {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .session-row .session-row-action:disabled {
+    opacity: var(--mx-op-disabled);
+    pointer-events: none;
+  }
+  .session-row.selected .session-row-action::after {
+    content: "";
+    position: absolute;
+    inset: -6px 0;
+  }
+  .session-row.selected .session-row-action:first-child::after {
+    left: -12px;
+  }
+  .session-row.selected .session-row-action:last-child::after {
+    right: calc(12px - var(--mx-rail-trailing-center, 20px));
+  }
+  .session-row.selected .session-row-action.session-row-favorite {
+    color: var(--mx-icon);
+  }
+  .session-row.selected .session-row-action.session-row-favorite.active {
+    color: var(--mx-accent);
+  }
+  .session-row.selected:has(.session-row-action) .session-row-copy,
+  .session-sidebar .session-row.selected:has(.session-row-action) .session-row-main:has(.session-row-fork-toggle) {
+    padding-right: 52px;
+  }
+  .session-row.selected:has(.session-row-action) .session-row-copy b {
+    text-overflow: ellipsis;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .session-row.selected:has(.session-row-action) :is(.session-row-unread-dot, .session-row-status, .session-row-muted) {
+    opacity: 0;
+  }
+}

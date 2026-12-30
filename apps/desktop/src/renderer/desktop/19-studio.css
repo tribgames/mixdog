@@ -2999,7 +2999,7 @@ html[data-mixdog-skin] .desktop-boot-cover > .desktop-loading-surface {
   cursor: pointer;
   transition: opacity var(--mx-motion-chrome);
 }
-.studio-detail-film-thumb:hover,
+.studio-detail-film-thumb:is(:hover, :active),
 .studio-detail-film-run .studio-detail-film-thumb {
   opacity: 0.85;
 }

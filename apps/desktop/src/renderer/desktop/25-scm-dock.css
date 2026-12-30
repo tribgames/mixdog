@@ -515,7 +515,8 @@
 }
 /* Rename and Delete take the time's and the check's place while their row is
    pointed at or focused, as in the composer's branch menu. At rest they stay
-   reachable by Tab. */
+   reachable by Tab. Under a finger the row keeps a ⋯ instead, which opens its
+   menu (a phone shows both buttons, 07-mobile-chrome.css). */
 .dock-scm-branch-actions {
   position: absolute;
   right: 0;
@@ -523,16 +524,36 @@
   opacity: 0;
   pointer-events: none;
 }
-html:not([data-mixdog-mobile-tabs]) .dock-scm-branch-row:is(:hover, :focus-within) > .dock-scm-branch-actions {
-  position: static;
-  opacity: 1;
-  pointer-events: auto;
+@media (hover: hover) {
+  html:not([data-mixdog-mobile-tabs]) .dock-scm-branch-row:is(:hover, :focus-within) > .dock-scm-branch-actions {
+    position: static;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  html:not([data-mixdog-mobile-tabs])
+    .dock-scm-branch-row:is(:hover, :focus-within):has(> .dock-scm-branch-actions)
+    > .dock-scm-branch-main
+    > :is(small, .mx-menu-check) {
+    display: none;
+  }
 }
-html:not([data-mixdog-mobile-tabs])
-  .dock-scm-branch-row:is(:hover, :focus-within):has(> .dock-scm-branch-actions)
-  > .dock-scm-branch-main
-  > :is(small, .mx-menu-check) {
+.dock-scm-branch-more {
   display: none;
+}
+@media (hover: none) {
+  html:not([data-mixdog-mobile-tabs]) .dock-scm-branch-main {
+    height: 40px;
+    padding-right: 0;
+  }
+  html:not([data-mixdog-mobile-tabs]) .dock-scm-branch-actions {
+    display: none;
+  }
+  html:not([data-mixdog-mobile-tabs]) .dock-scm-branch-more {
+    width: 44px;
+    height: 40px;
+    flex: none;
+    display: grid;
+  }
 }
 .dock-scm-view-stage {
   position: relative;
@@ -843,6 +864,19 @@ html:not([data-mixdog-mobile-tabs])
   overflow: visible;
   opacity: 1;
   pointer-events: auto;
+}
+/* Under a finger they stand on every row, at its size. */
+@media (hover: none) {
+  .dock-scm-file .dock-scm-file-actions {
+    width: auto;
+    height: 28px;
+    overflow: visible;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .dock-scm-file-actions > .mx-icon-button.is-xs {
+    --b-box: 28px;
+  }
 }
 /* Narrow dock (workbench utility dock floor = DESKTOP_UTILITY_DOCK_MIN_WIDTH 300px,
    shared/window-layout.ts; the pane side dock floors at 280px, capped at 1160px).

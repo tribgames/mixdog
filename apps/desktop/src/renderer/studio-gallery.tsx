@@ -66,6 +66,7 @@ import {
 } from './studio-support';
 import type { StudioSharpPicture } from './studio-sharp-pictures';
 import { StudioThumbnail } from './studio-thumbnail';
+import { byFinger } from './touch-gestures';
 import { Slider } from './ui/slider';
 
 function tileStyle(tile: JustifiedTile, lastRow: boolean, gridWidth: number): CSSProperties {
@@ -533,7 +534,7 @@ function StudioAssetTile({
                 onOpenMenu(asset, elementMenuPoint(event.currentTarget));
               }
         }
-        onMouseEnter={hoverPreview ? () => onHoverStart(asset) : undefined}
+        onMouseEnter={hoverPreview ? (event) => !byFinger(event) && onHoverStart(asset) : undefined}
         onMouseLeave={hoverPreview ? onHoverEnd : undefined}
       >
         {mediaForeground && hoverPreview && hovering && assetUrl(asset.id, 'original') ? (

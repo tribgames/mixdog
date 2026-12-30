@@ -1,7 +1,9 @@
 // Figures over the days as curves: the names over them, one of them in front, and a day's figures where one points.
-import { type CSSProperties, Fragment, type PointerEvent, useLayoutEffect, useRef } from 'react';
+import { type CSSProperties, Fragment, type PointerEvent, useEffect, useLayoutEffect, useRef } from 'react';
 
 import { t, uiFormatLocale } from '../i18n';
+import { TOUCH_SLOP_PX } from '../remote-touch-gestures';
+import { byFinger } from '../touch-gestures';
 import { cut } from './stats-charts';
 import { type CurveDay, dayOf, daysBehind, type StatsFigures, valueOn } from './stats-figures';
 import { inked, penned, useStatsLayout, Word } from './stats-parts';
@@ -21,6 +23,54 @@ export interface PointedRow {
   name: string;
   note: string;
   says: ReadonlyArray<string | PerFigure>;
+}
+
+/** How one points at a day of a chart: a mouse by standing there, a finger by a tap or by going along the chart. A drag up
+ *  or down, a second finger and any press beside the chart point at no day. */
+export function useDayPointing(end: () => void) {
+  const chart = useRef<HTMLDivElement>(null);
+  /** The one finger that may point here, from where it came down; `along`: it went past the slop, sideways. */
+  const finger = useRef<{ x: number; y: number; along: boolean } | null>(null);
+  const leave = () => {
+    finger.current = null;
+    end();
+  };
+  const latest = useRef(leave);
+  latest.current = leave;
+  useEffect(() => {
+    const press = (event: globalThis.PointerEvent) => {
+      if (!event.isPrimary || !chart.current?.contains(event.target as Node)) latest.current();
+    };
+    document.addEventListener('pointerdown', press, true);
+    return () => document.removeEventListener('pointerdown', press, true);
+  }, []);
+  return (point: (event: PointerEvent<HTMLElement>) => void) => ({
+    ref: chart,
+    onPointerDown: (event: PointerEvent<HTMLElement>) => {
+      if (!byFinger(event)) point(event);
+      else if (event.isPrimary) finger.current = { x: event.clientX, y: event.clientY, along: false };
+    },
+    onPointerMove: (event: PointerEvent<HTMLElement>) => {
+      const from = finger.current;
+      if (byFinger(event) && !from?.along) {
+        if (!from) return;
+        const [dx, dy] = [Math.abs(event.clientX - from.x), Math.abs(event.clientY - from.y)];
+        if (Math.hypot(dx, dy) <= TOUCH_SLOP_PX) return;
+        if (dx <= dy) {
+          leave();
+          return;
+        }
+        from.along = true;
+      }
+      point(event);
+    },
+    onPointerUp: (event: PointerEvent<HTMLElement>) => {
+      if (byFinger(event) && !finger.current) return;
+      finger.current = null;
+      point(event);
+    },
+    onPointerCancel: leave,
+  });
 }
 
 /** What one points at: a line for each, the one in front stronger. */
@@ -302,7 +352,8 @@ export function CurveChart({
 
   const first = Math.max(...curves.map(({ days }) => days[0]?.ago ?? 0));
   const within = (ago: number) => Math.max(0, Math.min(first, ago));
-  const point = (event: PointerEvent<HTMLDivElement>) => {
+  const pointing = useDayPointing(() => onDay(null));
+  const point = (event: PointerEvent<HTMLElement>) => {
     const spot = event.clientX - event.currentTarget.getBoundingClientRect().left;
     onDay(within(Math.round(span * (1 - (spot - left) / (right - left)))));
   };
@@ -343,10 +394,9 @@ export function CurveChart({
         tabIndex={0}
         role="group"
         aria-label={`${label}: ${curves.map(({ name, said }) => `${name} ${said}`).join(', ')}`}
-        onPointerMove={point}
-        onPointerDown={point}
+        {...pointing(point)}
         onPointerLeave={(event) => {
-          if (event.pointerType !== 'touch') onDay(null);
+          if (!byFinger(event)) onDay(null);
         }}
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) onDay(null);

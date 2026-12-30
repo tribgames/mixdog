@@ -305,7 +305,7 @@ html[data-resizing="true"] webview {
   font-size: var(--mx-font-micro);
   line-height: var(--mx-line-meta);
 }
-.bottom-panel-tab:hover {
+.bottom-panel-tab:is(:hover, :active) {
   opacity: var(--mx-op-soft);
 }
 .bottom-panel-tab.is-active {

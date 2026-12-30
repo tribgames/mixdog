@@ -11,6 +11,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writ
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as esbuild from 'esbuild';
+import { cssTouchHoverEsbuild } from '../../../scripts/css-touch-hover.ts';
 
 // The app's own pictures, clips and fonts, which a bundle of any part of it can reach through a lazily loaded view. A test
 // that draws one names a loader of its own for it.
@@ -34,6 +35,14 @@ const HOLDER_LOOK_MS = 200;
 const HOLDER_BEAT_MS = 4_000;
 const HOLDER_STALL_MS = 20_000;
 const decoder = new TextDecoder();
+// Not among an entry's recorded loads: its output is given by the stylesheet, which the metafile lists, and by these.
+const STYLE_SOURCES = ['css-touch-hover.ts', 'css-subject-buckets.ts'].map(
+  (name) => new URL(`../../../scripts/${name}`, import.meta.url)
+);
+const withStyles = (options, plugins = options.plugins) => ({
+  ...options,
+  plugins: [...plugins, cssTouchHoverEsbuild],
+});
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 
@@ -172,7 +181,7 @@ async function lookup(file, options) {
 
 async function buildAndStore(file, options) {
   const loads = [];
-  const plugins = options.plugins?.map((plugin, index) => ({
+  const plugins = options.plugins.map((plugin, index) => ({
     name: plugin.name,
     setup: (builder) =>
       plugin.setup({
@@ -194,7 +203,7 @@ async function buildAndStore(file, options) {
   }));
   // The file system's clock: a file written in this very millisecond counts as written during the build.
   const startedAt = Date.now();
-  const result = await esbuild.build({ ...options, metafile: true, ...(plugins ? { plugins } : {}) });
+  const result = await esbuild.build({ ...withStyles(options, plugins), metafile: true });
   const files = snapshot(result.metafile, options.absWorkingDir ?? process.cwd());
   const entry = {
     ...files,
@@ -269,8 +278,9 @@ export async function build(
     plugins: [...(given.plugins ?? []), idleWorkers],
   };
   if (options.write !== false) throw new Error('cached build: only write: false builds are cached');
-  if (!cacheDir) return esbuild.build(options);
-  const key = sha(JSON.stringify(canonical({ esbuild: esbuild.version, cwd: process.cwd(), options })));
+  if (!cacheDir) return esbuild.build(withStyles(options));
+  const styles = STYLE_SOURCES.map(readDigest);
+  const key = sha(JSON.stringify(canonical({ esbuild: esbuild.version, cwd: process.cwd(), styles, options })));
   const file = join(cacheDir, `${key}.json`);
   const lock = join(cacheDir, `${key}.lock`);
   for (;;) {

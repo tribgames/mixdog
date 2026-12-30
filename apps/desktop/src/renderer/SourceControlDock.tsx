@@ -231,18 +231,20 @@ export function SourceControlDock({
   useEffect(() => {
     onReadyChange(readinessKey, !projectPath || statusReady);
   }, [onReadyChange, projectPath, readinessKey, statusReady]);
+  const openRowMenu = (label: string, items: () => ScmContextMenuItem[], point: MenuPoint) =>
+    commitImmediateOverlay(() => setContextMenu({ label, items: items(), ...point }));
   /** Right-click AND the keyboard's context key open the SAME menu; the
    *  keyboard has no pointer, so it anchors under the row instead. */
   const rowContextMenu = (label: string, items: () => ScmContextMenuItem[]) => ({
     onContextMenu: (event: React.MouseEvent<HTMLElement>) => {
       event.preventDefault();
       event.stopPropagation();
-      commitImmediateOverlay(() => setContextMenu({ label, items: items(), ...pointerMenuPoint(event) }));
+      openRowMenu(label, items, pointerMenuPoint(event));
     },
     onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
       if (!isContextMenuKey(event)) return;
       event.preventDefault();
-      commitImmediateOverlay(() => setContextMenu({ label, items: items(), ...elementMenuPoint(event.currentTarget) }));
+      openRowMenu(label, items, elementMenuPoint(event.currentTarget));
     },
   });
 
@@ -468,6 +470,7 @@ export function SourceControlDock({
             panelRef={branches.panelRef}
             panelStyle={branches.panelStyle}
             rowContextMenu={rowContextMenu}
+            onOpenRowMenu={openRowMenu}
             missingChannel={missingChannel}
             guarded={guarded}
             onOpen={branches.openPicker}

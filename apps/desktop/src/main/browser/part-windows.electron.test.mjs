@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { build } from 'esbuild';
 
+import { cssTouchHoverEsbuild } from '../../../scripts/css-touch-hover.ts';
 import { bundleElectronEntry, withoutSeparateSurfaces, withTempWorkspace } from '../../../scripts/electron-harness.mjs';
 import { placeSharp, runElectronFixture } from './electron-fixture.test-helper.mjs';
 
@@ -24,7 +25,7 @@ const runFixture = (native, scene = '') =>
           entryPoints: [source('../../renderer/test-support/browser-part-windows.tsx')],
           outfile: join(directory, 'pane.js'),
           ...{ bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'error' },
-          plugins: [withoutSeparateSurfaces],
+          plugins: [withoutSeparateSurfaces, cssTouchHoverEsbuild],
           // The approval cards' code view loads the editor when one opens.
           external: ['monaco-editor'],
           define: { 'process.env.NODE_ENV': '"production"' },

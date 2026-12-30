@@ -1304,8 +1304,8 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
   cursor: pointer;
 }
 /* Keyboard-only focus reveal: plain click focus kept the SELECTED row's
-   archive/delete cluster visible without hover. A finger reveals none of them:
-   its tap opens the row, its long-press the row's menu (touch-gestures.ts). */
+   archive/delete cluster visible without hover. A finger gets the pair on the
+   selected row alone, always (11-sidebar-usage.css); any other row it taps opens. */
 :where(html:not([data-mixdog-touch])) .session-row:is(:hover, :has(:focus-visible)) .session-row-action,
 .session-row.confirming-delete .session-row-action {
   color: var(--mx-icon);
@@ -1409,8 +1409,7 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
   color: var(--mx-danger);
   opacity: 1;
 }
-/* Under the finger that confirmed a delete, it is hovered with the pair gone. */
-:where(html:not([data-mixdog-touch])) .session-row-action.session-row-delete:hover {
+.session-row-action.session-row-delete:hover {
   color: var(--mx-danger);
   opacity: 1;
 }

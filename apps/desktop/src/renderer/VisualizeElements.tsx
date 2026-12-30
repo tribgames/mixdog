@@ -1,5 +1,5 @@
 import { AlertCircle, AlertTriangle, Info, RefreshCw, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type SyntheticEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { VisualizeTabView } from '../shared/visualize';
 import { postToPage, visualizeFeedbackPageMessage } from '../shared/visualize-feedback';
@@ -8,6 +8,7 @@ import { t } from './i18n';
 import { visualizeRequestId } from './visualize-feedback-gate';
 import { requestVisualizeElementPin } from './visualize-elements-store';
 import { emptyStateHost } from './empty-state-host';
+import { byFinger } from './touch-gestures';
 
 /** How long a page has to answer before the list calls it unavailable. */
 const ANSWER_TIMEOUT_MS = 1_500;
@@ -213,6 +214,15 @@ function unreadyMessage(reading: Exclude<PaneReading, { state: 'ready' }>): stri
   return t('This page is not running, so its elements cannot be listed.');
 }
 
+/** Outlines `selector` in the page while a mouse or the focus is on its row; a finger only presses the row. */
+function outlines(selector: string, hover: (selector: string | null) => void) {
+  const enter = (event: SyntheticEvent) => {
+    if (!byFinger(event)) hover(selector);
+  };
+  const leave = () => hover(null);
+  return { onMouseEnter: enter, onMouseLeave: leave, onFocus: enter, onBlur: leave };
+}
+
 function FindingRow({
   finding,
   onHover,
@@ -228,10 +238,7 @@ function FindingRow({
       <button
         type="button"
         className={`visualize-elements-row is-${finding.severity}`}
-        onMouseEnter={() => onHover(finding.selector)}
-        onMouseLeave={() => onHover(null)}
-        onFocus={() => onHover(finding.selector)}
-        onBlur={() => onHover(null)}
+        {...outlines(finding.selector, onHover)}
         data-trusted-click=""
         onClick={(event) => onPin(finding.selector, event.nativeEvent.isTrusted)}
       >
@@ -286,10 +293,7 @@ function InspectionReport({
                 <button
                   type="button"
                   className="visualize-elements-row"
-                  onMouseEnter={() => hover(item.selector)}
-                  onMouseLeave={() => hover(null)}
-                  onFocus={() => hover(item.selector)}
-                  onBlur={() => hover(null)}
+                  {...outlines(item.selector, hover)}
                   data-trusted-click=""
                   onClick={(event) => pin(item.selector, event.nativeEvent.isTrusted)}
                 >
@@ -312,10 +316,7 @@ function InspectionReport({
             <button
               type="button"
               className="visualize-elements-row"
-              onMouseEnter={() => hover(element.selector)}
-              onMouseLeave={() => hover(null)}
-              onFocus={() => hover(element.selector)}
-              onBlur={() => hover(null)}
+              {...outlines(element.selector, hover)}
               data-trusted-click=""
               onClick={(event) => pin(element.selector, event.nativeEvent.isTrusted)}
             >

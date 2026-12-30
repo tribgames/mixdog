@@ -126,7 +126,7 @@ button.mx-table-sort:not(#_) {
 [data-kind="figure"] > .mx-table-sort > svg {
   inset-inline: auto calc(100% + 2px);
 }
-button.mx-table-sort:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *) > svg {
+button.mx-table-sort:is(:hover, :active) > svg {
   opacity: var(--mx-op-ghost);
 }
 .mx-table th[aria-sort] > .mx-table-sort:not(#_) {

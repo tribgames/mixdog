@@ -9,7 +9,7 @@ type Specificity = [number, number, number];
 
 /** One unit of (id, class, type) weight that every element matches. */
 const PAD = [':not(#mx:where(:not(#mx)))', ':not(.mx:where(:not(.mx)))', ':not(mx:where(:not(mx)))'] as const;
-const LEGACY_PSEUDO_ELEMENTS = new Set(['before', 'after', 'first-line', 'first-letter']);
+export const LEGACY_PSEUDO_ELEMENTS = new Set(['before', 'after', 'first-line', 'first-letter']);
 
 /** Split at top-level occurrences of `separator` (outside (), [] and strings). */
 export function splitTopLevel(text: string, separator = ','): string[] {
@@ -38,7 +38,7 @@ export function splitTopLevel(text: string, separator = ','): string[] {
 }
 
 /** Index just past the `)` matching the `(` at `open`. */
-function closeParen(text: string, open: number): number {
+export function closeParen(text: string, open: number): number {
   let depth = 0;
   let quote = '';
   for (let index = open; index < text.length; index += 1) {

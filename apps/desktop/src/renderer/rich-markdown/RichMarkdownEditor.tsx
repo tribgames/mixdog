@@ -13,6 +13,7 @@ import { linkRangeAt, PROGRAMMATIC } from './rich-markdown-document';
 import { createRichMarkdownExtensions } from './rich-markdown-extensions';
 import { headingForAnchor, readHeadings } from '../editor-markdown-outline';
 import { openWebLinkInSystemBrowser } from '../MarkdownLink';
+import { byFinger } from '../touch-gestures';
 import { Button } from '../ui/primitives';
 import { richMarkdownLinkTarget } from './rich-markdown-links';
 import type { RichMarkdownModelSync } from './rich-markdown-model-sync';
@@ -220,6 +221,7 @@ export default function RichMarkdownEditor(props: RichMarkdownEditorProps) {
         return pasteRichMarkdown(editor, event);
       },
       hover(view: EditorView, event: MouseEvent): boolean {
+        if (byFinger(event)) return false;
         const anchor = (event.target as Element | null)?.closest?.('a[href]');
         if (!anchor || !view.dom.contains(anchor)) return false;
         if (hoverTimer.current) clearTimeout(hoverTimer.current);

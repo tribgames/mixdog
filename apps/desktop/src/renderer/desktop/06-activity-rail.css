@@ -180,18 +180,12 @@
 .workbench-side-icon-bar.is-vertical > button {
   isolation: isolate;
 }
-.activity-rail > button:hover::before,
-.activity-rail > button:focus-visible::before {
-  opacity: 1;
+.workbench-side-icon-bar.is-vertical > button:hover {
+  color: var(--mx-text);
 }
-/* A tap leaves its hover on the button, which would read as an open More. */
-@media (hover: hover) {
-  .workbench-side-icon-bar.is-vertical > button:hover {
-    color: var(--mx-text);
-  }
-  .workbench-side-icon-bar.is-vertical > button:hover::before {
-    opacity: 1;
-  }
+.workbench-side-icon-bar.is-vertical > button:is(:hover, :active)::before,
+.activity-rail > button:is(:hover, :active, :focus-visible)::before {
+  opacity: 1;
 }
 .workbench-side-icon-bar.is-vertical > button:is(.active, .is-active)::before {
   opacity: 1;
@@ -334,7 +328,7 @@ html[data-mx-input="keyboard"] .workbench-side-icon-bar.is-vertical > button:foc
   background: transparent;
   outline: 0;
 }
-.activity-rail > .remote-pc-switcher-rail > .remote-pc-rail-button:is(:hover, :focus-visible)::before {
+.activity-rail > .remote-pc-switcher-rail > .remote-pc-rail-button:is(:hover, :active, :focus-visible)::before {
   opacity: 1;
 }
 .activity-rail > .remote-pc-switcher-rail > .remote-pc-rail-button[aria-expanded="true"]::before {

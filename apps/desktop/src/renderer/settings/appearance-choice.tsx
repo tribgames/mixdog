@@ -17,6 +17,7 @@ import {
 import { getDesktopThemePreference, setDesktopThemePreference } from '../desktop-theme';
 import { HOST_DISPLAY_ADOPTED_EVENT } from '../host-display-sync';
 import { t } from '../i18n';
+import { byFinger } from '../touch-gestures';
 import { SkinCustomDialog } from './skin-custom-dialog';
 import './skin-panel.css';
 
@@ -82,10 +83,12 @@ function Card({
       className="skin-card"
       data-skin={id}
       onClick={() => onChoose(id)}
-      onPointerEnter={() => onPreview(id)}
+      onPointerEnter={(event) => {
+        if (!byFinger(event)) onPreview(id);
+      }}
       onPointerLeave={() => onPreview('')}
-      onFocus={() => {
-        onPreview(id);
+      onFocus={(event) => {
+        if (!byFinger(event)) onPreview(id);
         onFocusCard(id);
       }}
       onBlur={() => onPreview('')}

@@ -180,6 +180,12 @@
 .prompt-nav[data-gutter="narrow"]:is(:hover, :focus-within, [data-open]) .prompt-nav-mark {
   opacity: 1;
 }
+/* A finger never points at the edge first: it presses the conversation there, not a dot it cannot see. */
+@media (hover: none) {
+  .prompt-nav[data-gutter="narrow"]:not([data-open]) .prompt-nav-rail {
+    pointer-events: none;
+  }
+}
 .prompt-nav[data-gutter="none"] {
   display: none;
 }

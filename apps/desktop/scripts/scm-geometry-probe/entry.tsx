@@ -1,3 +1,7 @@
+import '../../src/renderer/ui/tokens.css';
+import '../../src/renderer/styles.css';
+import '../../src/renderer/desktop.css';
+import '../../src/renderer/pane-layout.css';
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SourceControlDock } from '../../src/renderer/SourceControlDock';

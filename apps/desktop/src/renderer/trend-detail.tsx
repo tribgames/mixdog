@@ -9,11 +9,13 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type SyntheticEvent,
 } from 'react';
 import { X } from 'lucide-react';
 import { t } from './i18n';
 import { useHoverPopover } from './hover-popover';
 import { acquireModalLayer } from './modal-layer';
+import { byFinger } from './touch-gestures';
 
 type TrendDetailMode = 'hover' | 'focus' | 'click';
 
@@ -75,15 +77,17 @@ export function useTrendDetail(dependencies: readonly unknown[]) {
       window.removeEventListener('resize', dismissOnResize);
     };
   }, [popover.open, activeKey, ...dependencies]);
-  const activate = (key: string, element: HTMLElement, mode: TrendDetailMode) => {
+  const activate = (key: string, event: SyntheticEvent<HTMLElement>, mode: TrendDetailMode) => {
+    // A tap enters and focuses its bucket before it clicks: the click alone tells whether that bucket's card was open.
+    if (mode !== 'click' && byFinger(event)) return;
     if (mode === 'hover' && popover.pinned) return;
-    anchorRef.current = element;
+    anchorRef.current = event.currentTarget;
     const changingPinned = mode === 'click' && popover.pinned && activeKey !== key;
     setActiveKey(key);
     if (changingPinned) popover.setOpen(true);
     else if (mode === 'click') popover.triggerProps.onClick();
-    else if (mode === 'focus') popover.triggerProps.onFocus();
-    else popover.hostProps.onMouseEnter();
+    else if (mode === 'focus') popover.triggerProps.onFocus(event);
+    else popover.hostProps.onMouseEnter(event);
   };
   return {
     popover,
@@ -94,8 +98,8 @@ export function useTrendDetail(dependencies: readonly unknown[]) {
     /** Spread on the element that holds the buckets and the card. */
     hostProps: {
       ...popover.hostProps,
-      onMouseEnter: () => {
-        if (popover.open) popover.hostProps.onMouseEnter();
+      onMouseEnter: (event: MouseEvent<HTMLElement>) => {
+        if (popover.open) popover.hostProps.onMouseEnter(event);
       },
       onKeyDownCapture: (event: KeyboardEvent<HTMLElement>) => {
         if (popover.open && event.key === 'Escape') {
@@ -109,9 +113,9 @@ export function useTrendDetail(dependencies: readonly unknown[]) {
       // The card IS this bucket's hint: the shared tooltip layer would echo
       // its accessible name in a second bubble under the chart.
       'data-tooltip': '',
-      onMouseEnter: (event: MouseEvent<HTMLElement>) => activate(key, event.currentTarget, 'hover'),
-      onFocus: (event: FocusEvent<HTMLElement>) => activate(key, event.currentTarget, 'focus'),
-      onClick: (event: MouseEvent<HTMLElement>) => activate(key, event.currentTarget, 'click'),
+      onMouseEnter: (event: MouseEvent<HTMLElement>) => activate(key, event, 'hover'),
+      onFocus: (event: FocusEvent<HTMLElement>) => activate(key, event, 'focus'),
+      onClick: (event: MouseEvent<HTMLElement>) => activate(key, event, 'click'),
       onBlur: popover.triggerProps.onBlur,
     }),
   };

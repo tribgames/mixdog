@@ -12,6 +12,7 @@ import { bootChunks } from './scripts/boot-chunks';
 import { chunkPrefetchPlugin } from './scripts/chunk-prefetch';
 import { linkedModuleRoots, otherDriveAssets } from './scripts/dev-linked-assets';
 import { cssSubjectBuckets } from './scripts/css-subject-buckets';
+import { cssTouchHover } from './scripts/css-touch-hover';
 import { appMetaPlugin } from './scripts/app-meta.mjs';
 import { computerSourceVitePlugin } from './scripts/computer-source-assets.mjs';
 import { remoteWebrtcSenderCspPlugin } from './scripts/remote-webrtc-sender-csp.mjs';
@@ -693,8 +694,9 @@ export default defineConfig({
     },
     // Selectors whose subject is a bare multi-argument `:is()` are spelled out
     // so the style engine keys each arm on its own subject instead of trying
-    // it on every element (scripts/css-subject-buckets.ts).
-    css: { postcss: { plugins: [cssSubjectBuckets()] } },
+    // it on every element (scripts/css-subject-buckets.ts). What is meant for
+    // a mouse at rest is off under a finger (scripts/css-touch-hover.ts).
+    css: { postcss: { plugins: [cssSubjectBuckets(), cssTouchHover()] } },
     plugins: [
       localFontDisplayFallback,
       inlineBootScript,

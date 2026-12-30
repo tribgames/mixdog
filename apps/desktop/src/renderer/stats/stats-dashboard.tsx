@@ -1,7 +1,8 @@
-import { type CSSProperties, Fragment, type ReactNode, useContext, useState } from 'react';
+import { type CSSProperties, Fragment, type PointerEvent, type ReactNode, useContext, useState } from 'react';
 
 import { t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
+import { byFinger } from '../touch-gestures';
 import { connectorName, extensionName } from './stats-addon-names';
 import { cut } from './stats-charts';
 import {
@@ -196,7 +197,7 @@ function PlansTile({ figures, onPress }: { figures: StatsFigures; onPress(): voi
   });
   const over = (id: string) => ({
     'data-on': part === id ? '' : undefined,
-    onPointerEnter: () => setPart(id),
+    onPointerEnter: (event: PointerEvent) => !byFinger(event) && setPart(id),
     onPointerLeave: () => setPart(null),
   });
   return (
@@ -285,7 +286,7 @@ function ValueTile({ figures, onPress }: { figures: StatsFigures; onPress(): voi
             key={index}
             data-on={provider === pointed ? '' : undefined}
             style={inked(subscriptionOf(provider).ink, { '--h': (best.factor / most).toFixed(4) })}
-            onPointerEnter={({ pointerType }) => pointerType !== 'touch' && setPointed(provider)}
+            onPointerEnter={(event) => !byFinger(event) && setPointed(provider)}
             onPointerLeave={() => setPointed(null)}
           >
             {/* A column of another height is another one, and the figure over it. */}

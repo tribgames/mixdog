@@ -323,6 +323,21 @@
   opacity: 1;
   transform: none;
 }
+/* A finger gets it on the item it has picked alone. */
+@media (hover: none) {
+  .composer-studio-item:not([data-picked]) > .composer-studio-off {
+    pointer-events: none;
+  }
+  .composer-studio-item[data-picked] > .composer-studio-off {
+    opacity: 1;
+    transform: none;
+  }
+  .composer-studio-item[data-picked] > .composer-studio-off::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+}
 .composer-studio-board[data-lifting] .composer-studio-off {
   display: none;
 }

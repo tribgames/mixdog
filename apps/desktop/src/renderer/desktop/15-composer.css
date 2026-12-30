@@ -1900,7 +1900,7 @@ ul.composer-island-jobs > .composer-island-row {
   cursor: default;
 }
 .composer-island-button-primary,
-.composer-island-button-primary:hover {
+.composer-island-button-primary:is(:hover, :active):not(:disabled) {
   /* A theme's accent-text (unset: the same white). */
   color: var(--mx-accent-fg, var(--mx-grey-50));
   background: var(--mx-accent-bg);
@@ -2870,9 +2870,9 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
   color: var(--mx-grey-100);
   /* LONGHAND on purpose: the phone paints this disc INSIDE a 44 touch target
      with background-clip: content-box, and the `background` shorthand resets
-     that clip. A tap leaves :hover stuck on touch, which let the shorthand win
-     on specificity, spill the fill across the padding, and draw the recording
-     disc larger than the send disc beside it on the phone. */
+     that clip. Under a press the shorthand would win on specificity, spill the
+     fill across the padding, and draw the recording disc larger than the send
+     disc beside it on the phone. */
   background-color: var(--mx-accent-bg);
 }
 .composer-mic.is-transcribing {
@@ -3546,7 +3546,7 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
   color: var(--mx-text-muted);
 }
 .slash-palette.skill-mention-palette .skill-mention-settings,
-.slash-palette.skill-mention-palette .skill-mention-settings:hover {
+.slash-palette.skill-mention-palette .skill-mention-settings:is(:hover, :active) {
   display: inline;
   width: auto;
   height: auto;
@@ -3886,6 +3886,32 @@ button.attachment-card-file {
 .attachment-card-remove:disabled {
   cursor: default;
   opacity: 0;
+}
+/* Under a finger both stand, at its size, 14px outside the card: the row's gaps and its padding on those two sides grow
+   with them, so they neither cover the next card nor are clipped. */
+@media (hover: none) {
+  .composer-attachments,
+  .composer-attachments.schedules-attachments {
+    padding-top: 18px;
+    padding-right: 16px;
+    gap: 22px 16px;
+  }
+  .attachment-card > :is(.attachment-card-edit, .attachment-card-remove) {
+    top: -14px;
+    width: 28px;
+    height: 28px;
+    opacity: 1;
+  }
+  .attachment-card > .attachment-card-remove {
+    right: -14px;
+  }
+  .attachment-card > .attachment-card-edit {
+    right: 16.8px;
+  }
+  .attachment-card > .attachment-card-remove:disabled {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 .composer-paste-dialog textarea {
   min-height: 320px;

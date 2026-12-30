@@ -25,6 +25,7 @@ import { useHoverPopover } from './hover-popover';
 import { centeredPanelOffset, rectFrom, viewportRect } from './anchored-panel';
 import { onTypeChange } from './appearance/type-changes';
 import { isPhoneSurfaceMarked } from './mobile-surface';
+import { isHovered } from './touch-gestures';
 import { cachedAutoEffortCapable, useAutoEffortShown } from './auto-effort-store';
 import { cachedModelCatalogRevision, cachedModelRow, subscribeCachedModelCatalog } from './model-catalog-cache';
 import { useAgentRoute } from './acp-agent-status';
@@ -1055,8 +1056,8 @@ function fitRunningCommands(foot: HTMLElement, count: HTMLElement): () => void {
   foot.addEventListener('pointerenter', enter);
   foot.addEventListener('pointerleave', leave);
   const stopType = onTypeChange(refit);
-  // The answer finished under the pointer. A phone's last touched part stays `:hover` with no finger on it.
-  if (!isPhoneSurfaceMarked() && foot.matches(':hover')) hold(0);
+  // The answer finished under the pointer.
+  if (isHovered(foot)) hold(0);
   return () => {
     stopType();
     foot.removeEventListener('pointerenter', enter);

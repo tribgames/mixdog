@@ -3,8 +3,9 @@
 import { type CSSProperties, Fragment, type PointerEvent, useId, useState } from 'react';
 
 import { t } from '../i18n';
+import { byFinger } from '../touch-gestures';
 import { cut } from './stats-charts';
-import { curved, dated, runsOf } from './stats-curves';
+import { curved, dated, runsOf, useDayPointing } from './stats-curves';
 import { type CurveDay, type EffortLine, EFFORTS, figureOn, type StatsFigures } from './stats-figures';
 import { spanName } from './stats-format';
 import { inked, ModelMark, modelEffort, penned, useStatsLayout, Word } from './stats-parts';
@@ -128,6 +129,7 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
   const under = useId();
   /** The day one points at, of the line in front. */
   const [day, setDay] = useState<CurveDay | null>(null);
+  const pointing = useDayPointing(() => setDay(null));
   const [picked, setPicked] = useState(model.front);
   const front = lines.find(({ effort }) => effort === picked) ?? lines[0];
   if (!front) return null;
@@ -157,7 +159,7 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
       role="group"
       aria-label={`${[name, effort, say(shown)].filter(Boolean).join(' ')}, ${day ? dated(figures, day.ago) : spanName(figures)}`}
       onPointerLeave={(event) => {
-        if (event.pointerType !== 'touch') setDay(null);
+        if (!byFinger(event)) setDay(null);
       }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setDay(null);
@@ -218,7 +220,7 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
         )}
       </div>
       {drawn && (
-        <div className="pubstats-trend-chart" style={{ height: high }} onPointerMove={point} onPointerDown={point}>
+        <div className="pubstats-trend-chart" style={{ height: high }} {...pointing(point)}>
           <svg width={wide} height={high} aria-hidden="true">
             <defs>
               <linearGradient id={under} x1="0" y1="0" x2="0" y2="1">

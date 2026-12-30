@@ -141,12 +141,14 @@
   user-select: none;
 }
 /* The whole row is the target: its wash reaches past it by the wash's own inset. */
-.clean-item:hover:not([data-locked])::before {
+.clean-item:not([data-locked])::before {
   content: "";
   position: absolute;
   z-index: -1;
   inset: 0 -8px;
   border-radius: var(--mx-radius-lg);
+}
+.clean-item:hover:not([data-locked])::before {
   background: var(--mx-hover);
 }
 .clean-item > span {

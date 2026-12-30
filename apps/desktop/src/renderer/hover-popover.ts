@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { FocusEvent, RefObject } from 'react';
+import type { FocusEvent, RefObject, SyntheticEvent } from 'react';
 
 import { useMobileBack } from './mobile-back';
 import { touchPrimaryPointer } from './surface-input-focus';
+import { byFinger, isHovered } from './touch-gestures';
 
 /** Grace window before an unpinned card closes after the pointer leaves its control; a pointer back inside the slot when it expires keeps the card open. */
 export const HOVER_POPOVER_CLOSE_DELAY_MS = 220;
@@ -17,12 +18,12 @@ type HoverPopover = {
   host: RefObject<HTMLDivElement | null>;
   hostProps: {
     ref: RefObject<HTMLDivElement | null>;
-    onMouseEnter: () => void;
+    onMouseEnter: (event: SyntheticEvent) => void;
     onMouseLeave: () => void;
   };
   triggerProps: {
     onClick: () => void;
-    onFocus: () => void;
+    onFocus: (event: SyntheticEvent) => void;
     onBlur: (event: FocusEvent<HTMLElement>) => void;
   };
   setOpen: (next: boolean) => void;
@@ -32,7 +33,8 @@ type HoverPopover = {
 
 /** ONE hover-intent contract for the status slots (context gauge, work card):
  *  hover opens, a click pins, Escape or a pointer landing outside closes, and
- *  a coarse pointer gets the same card from a tap. */
+ *  a finger, on any device, gets the same card from a tap and closes it with
+ *  the next. */
 export function useHoverPopover({
   open: controlledOpen,
   onOpenChange,
@@ -90,7 +92,7 @@ export function useHoverPopover({
         closeTimer.current = null;
         // The pointer can finish its trip on the CARD, which never re-enters the
         // host through mouseenter, so the live hover state is what decides.
-        if (pinnedRef.current || host.current?.matches(':hover')) return;
+        if (pinnedRef.current || isHovered(host.current)) return;
         if (controlledOpen === undefined) setLocalOpen(false);
         onOpenChange?.(false);
       },
@@ -131,7 +133,7 @@ export function useHoverPopover({
   const toggle = useCallback(() => {
     const next = !pinnedRef.current;
     setPinned(next);
-    setOpen(next || (!touch && host.current?.matches(':hover') === true));
+    setOpen(next || (!touch && isHovered(host.current)));
   }, [setOpen, setPinned, touch]);
 
   return {
@@ -140,8 +142,8 @@ export function useHoverPopover({
     host,
     hostProps: {
       ref: host,
-      onMouseEnter: () => {
-        if (!touch) setOpen(true);
+      onMouseEnter: (event: SyntheticEvent) => {
+        if (!touch && !byFinger(event)) setOpen(true);
       },
       // A pinned card ignores the pointer leaving; an unpinned one only starts
       // the grace timer.
@@ -151,8 +153,8 @@ export function useHoverPopover({
     },
     triggerProps: {
       onClick: toggle,
-      onFocus: () => {
-        if (hoverOpens) setOpen(true);
+      onFocus: (event: SyntheticEvent) => {
+        if (hoverOpens && !byFinger(event)) setOpen(true);
       },
       onBlur: (event: FocusEvent<HTMLElement>) => {
         if (pinnedRef.current || host.current?.contains(event.relatedTarget)) return;

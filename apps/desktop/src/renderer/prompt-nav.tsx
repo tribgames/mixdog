@@ -44,6 +44,7 @@ import {
   readerRows,
   useReaderPane,
 } from './transcript-list-reader-place';
+import { byFinger, isHovered } from './touch-gestures';
 import type { TranscriptRowModel } from './transcript-rows';
 import { TOUCH_POINTER_QUERY, useMediaBand } from './use-responsive-shell-bands';
 
@@ -652,13 +653,15 @@ function PromptRail(props: PromptNavProps) {
           onClick={(event) => {
             const keyboard = event.detail === 0;
             const index = keyboard ? (hover ?? reading) : pointerIndex(event);
-            if (index !== null) land(index);
+            // A narrow gutter shows a finger no dots: its first tap after a mouse, before prompt-nav.css hears of it, too.
+            const unseen = !keyboard && fit === 'narrow' && byFinger(event);
+            if (index !== null && !unseen) land(index);
             setHover(null);
             if (!keyboard) keepPaneFocus();
           }}
           onFocus={() => setHover(hoverRef.current ?? reading)}
           onBlur={() => {
-            if (!zoneRef.current?.matches(':hover')) setHover(null);
+            if (!isHovered(zoneRef.current)) setHover(null);
           }}
           onKeyDown={(event) => {
             if (event.altKey || event.ctrlKey || event.metaKey) return;

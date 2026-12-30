@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { build } from 'esbuild';
 
+import { cssTouchHoverEsbuild } from './css-touch-hover.ts';
 import { spawnElectron } from './electron-harness.mjs';
 
 /**
@@ -26,6 +27,7 @@ export async function runProbeFixture({ probeDir, artifactsDir, documentLang = '
     jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"production"' },
     loader: { '.woff2': 'file', '.woff': 'file', '.ttf': 'file', '.svg': 'file', '.png': 'file' },
+    plugins: [cssTouchHoverEsbuild],
     logLevel: 'warning',
   });
   const lang = documentLang ? ` lang="${documentLang}"` : '';

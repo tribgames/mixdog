@@ -107,15 +107,22 @@
   opacity: 0;
   visibility: hidden;
 }
-/* A phone has no hover: the X stands on the output open in the side panel,
-   as a phone tab's does on the active tab (tab-strip.css); its hit frame
-   reaches the touch minimum (shell-overrides.css). */
-html[data-mixdog-mobile-tabs] .session-outputs-row[data-selected] > .session-outputs-close {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-}
-html[data-mixdog-mobile-tabs] .session-outputs-row[data-selected] .session-outputs-state {
-  opacity: 0;
-  visibility: hidden;
+/* A finger points at no row first: the X stands on the output open in the
+   side panel, as a tab's does on the selected tab (tab-strip.css), and is
+   pressable past its box, up to the row's own edges. */
+@media (hover: none) {
+  .session-outputs-row[data-selected] > .session-outputs-close {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+  .session-outputs-row[data-selected] .session-outputs-state {
+    opacity: 0;
+    visibility: hidden;
+  }
+  .session-outputs-close::after {
+    content: "";
+    position: absolute;
+    inset: calc((100% - var(--session-rail-row, 100%)) / 2) -8px;
+  }
 }

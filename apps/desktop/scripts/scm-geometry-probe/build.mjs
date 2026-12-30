@@ -2,6 +2,7 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { cssTouchHoverEsbuild } from '../css-touch-hover.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -28,7 +29,7 @@ await build({
   format: 'iife',
   jsx: 'automatic',
   logLevel: 'info',
-  plugins: [workerStub],
+  plugins: [workerStub, cssTouchHoverEsbuild],
   define: { 'process.env.NODE_ENV': '"production"' },
   loader: { '.svg': 'empty', '.png': 'empty', '.jpg': 'empty', '.webm': 'empty', '.ttf': 'empty', '.woff2': 'empty' },
 });

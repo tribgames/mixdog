@@ -1,4 +1,4 @@
-import { ChevronDown, GitBranch, GitMerge, Plus } from 'lucide-react';
+import { ChevronDown, GitBranch, GitMerge, MoreHorizontal, Plus } from 'lucide-react';
 import type { CSSProperties, HTMLAttributes, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -9,8 +9,9 @@ import { MenuCheck } from './menu-check';
 import type { DesktopBranchOccupancy, DesktopGitBranch, DesktopGitStatus } from '../shared/contract';
 import { commitImmediateOverlay, usePressTrigger } from './immediate-overlay';
 import { touchPrimaryPointer } from './surface-input-focus';
-import { actionTitle, type ScmContextMenuItem } from './ScmContextMenu';
+import { actionTitle, elementMenuPoint, type ScmContextMenuItem } from './ScmContextMenu';
 import { operationInProgressReason } from './source-control-actions';
+import type { MenuPoint } from './source-control-history-list';
 import { emptyStateHost } from './empty-state-host';
 import { SearchField } from './ui/fields';
 import { Button } from './ui/primitives';
@@ -47,6 +48,7 @@ export function SourceControlBranchPicker({
   panelRef,
   panelStyle,
   rowContextMenu,
+  onOpenRowMenu,
   missingChannel,
   guarded,
   onOpen,
@@ -77,6 +79,7 @@ export function SourceControlBranchPicker({
   panelRef: RefObject<HTMLDivElement | null>;
   panelStyle: CSSProperties;
   rowContextMenu(label: string, items: () => ScmContextMenuItem[]): HTMLAttributes<HTMLDivElement>;
+  onOpenRowMenu(label: string, items: () => ScmContextMenuItem[], point: MenuPoint): void;
   missingChannel(label: string): string;
   guarded(action: () => void): void;
   onOpen(): void;
@@ -234,15 +237,15 @@ export function SourceControlBranchPicker({
                         if (external) {
                           rowTitle = t('Checked out in an external worktree: {{path}}', { path: held?.path ?? '' });
                         } else if (holder) rowTitle = t('Open the session that uses this branch');
+                        const menuLabel = t('Actions for branch {{value0}}', { value0: branch.name });
+                        const menuItems = () => branchMenuItems(branch);
                         return (
                           <div
                             className="dock-scm-branch-row"
                             data-current={branch.current || undefined}
                             data-occupancy={holder ? 'session' : external ? 'external' : undefined}
                             key={`${branch.remote}:${branch.name}`}
-                            {...rowContextMenu(t('Actions for branch {{value0}}', { value0: branch.name }), () =>
-                              branchMenuItems(branch)
-                            )}
+                            {...rowContextMenu(menuLabel, menuItems)}
                           >
                             <button
                               type="button"
@@ -291,6 +294,17 @@ export function SourceControlBranchPicker({
                                 )}
                               </span>
                             )}
+                            <button
+                              type="button"
+                              className="row-overflow-trigger dock-scm-branch-more"
+                              aria-label={menuLabel}
+                              aria-haspopup="menu"
+                              onClick={(event) =>
+                                onOpenRowMenu(menuLabel, menuItems, elementMenuPoint(event.currentTarget))
+                              }
+                            >
+                              <MoreHorizontal size={16} aria-hidden="true" />
+                            </button>
                           </div>
                         );
                       })}

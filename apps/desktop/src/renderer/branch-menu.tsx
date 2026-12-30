@@ -23,6 +23,7 @@ import { ProgressSpinner } from './ProgressSpinner';
 import { useSurfaceActive } from './surface-activity';
 import { isImeKey } from './question-card-keys';
 import { touchPrimaryPointer } from './surface-input-focus';
+import { isHovered } from './touch-gestures';
 import { clampOverlayIntoView } from './anchored-panel';
 import { closeOnFramePress, closeOnUserScroll } from './menu-dismiss';
 import { useAnchoredPlacement } from './use-anchored-placement';
@@ -1161,7 +1162,7 @@ function useStableMenuList(
   const rowNodes = () => Array.from(list.current?.querySelectorAll<HTMLElement>('[data-branch]') ?? []);
   const track = () => {
     const active = document.activeElement;
-    const node = rowNodes().find((row) => row === active || row.matches(':hover'));
+    const node = rowNodes().find((row) => row === active || isHovered(row));
     anchor.current = node?.dataset.branch ? { name: node.dataset.branch, top: node.getBoundingClientRect().top } : null;
   };
   // biome-ignore lint/correctness/useExhaustiveDependencies: rows is the trigger; the effect reads the DOM it produced

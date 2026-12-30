@@ -335,8 +335,8 @@ html[data-mixdog-mobile-tabs]
     .visualize-source-copy,
     .visualize-elements-head button
   )::after,
-/* Controls placed absolutely keep their own position; only the frame hangs past them. */
-html[data-mixdog-mobile-tabs] :is(.visualize-media-pin, .session-outputs-close)::after {
+/* A control placed absolutely keeps its own position; only the frame hangs past it. */
+html[data-mixdog-mobile-tabs] .visualize-media-pin::after {
   content: "";
   position: absolute;
   inset: min(0px, calc((100% - var(--mx-touch-min)) / 2));

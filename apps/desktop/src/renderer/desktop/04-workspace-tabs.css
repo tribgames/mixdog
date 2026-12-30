@@ -241,7 +241,7 @@
       the whole cell;
    4) the ACTIVE tab keeps its close to its floor, but under the same 84px line its X stops
       reserving a slot: it floats over the cell's right end and the label
-      steps aside for it only while the pointer or keyboard is on the tab.
+      steps aside for it only while the pointer or keyboard is on the tab, or a finger is in use.
       A reserved slot cost the active label ~20px, so it vanished well
       before its idle neighbours' at the same width; labels now drop at one shared floor. */
 @container (max-width: 84px) {
@@ -257,9 +257,10 @@
   .workspace-tab.active:is(:hover, :focus-within) .workspace-tab-main {
     padding-right: 18px;
   }
-  /* The floating X would cover the label, so it stays hover-only here. */
-  .workspace-tab.active:not(:hover):not(:focus-within):not(.dirty) .workspace-tab-close {
-    opacity: 0;
+  @media (hover: none) {
+    .workspace-tab.active .workspace-tab-main {
+      padding-right: 18px;
+    }
   }
 }
 @container (max-width: 48px) {
@@ -389,8 +390,30 @@
 .workspace-tab-close {
   transition: opacity var(--mx-motion-ink);
 }
-.workspace-tab:not(:hover):not(:has(:focus-visible)):not(.dirty) .workspace-tab-close {
-  opacity: 0;
+@media (hover: hover) {
+  .workspace-tab:not(:hover):not(:has(:focus-visible)):not(.dirty) .workspace-tab-close {
+    opacity: 0;
+  }
+}
+/* Under a finger the selected tab's X stands, pressable past its box; no other tab has one, so a tap anywhere on it
+   selects it. An unsaved tab keeps its dot, which closes the selected one alone. */
+@media (hover: none) {
+  .workspace-tab.active .workspace-tab-close::after {
+    content: "";
+    position: absolute;
+    inset: -12px;
+  }
+  .workspace-tab:not(.active) .workspace-tab-close {
+    pointer-events: none;
+  }
+  .workspace-tab:not(.active, .dirty) .workspace-tab-close {
+    display: none;
+  }
+  .workspace-tab:not(.active) .workspace-tab-main::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
 }
 .workspace-tab:focus-within {
   outline: 0;
@@ -572,7 +595,7 @@
   /* ProgressSpinner supplies the shared rotation contract. */
 }
 .workspace-tab-close {
-  position: static;
+  position: relative;
   z-index: 2;
   width: 20px;
   height: 20px;
