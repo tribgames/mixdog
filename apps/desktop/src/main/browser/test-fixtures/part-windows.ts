@@ -104,6 +104,12 @@ async function run(): Promise<unknown> {
       window.webContents,
       `[...document.querySelectorAll('.browser-tab-select')].map((tab) => [tab.textContent, tab.getAttribute('aria-selected') === 'true'])`
     );
+  /** The strip with the tab `title` selected: the pane reads it apart from the page's picture, which can come first. */
+  const stripOf = async (window: BrowserWindow, title: string): Promise<Array<[string, boolean]>> =>
+    (await until(`${title} selected in the strip`, async () => {
+      const tabs = await strip(window);
+      return tabs.some(([name, selected]) => selected && name === title) && tabs;
+    })) || [];
   /** The page in the middle of the pane, as the window draws it: null while it draws none. */
   const drawn = async (window: BrowserWindow, page: WebContents): Promise<string | null> => {
     if (native)
@@ -462,8 +468,8 @@ async function run(): Promise<unknown> {
   await count();
   const out = {
     facts: await facts(),
-    strip: await strip(apart),
-    selected: (await strip(main)).filter(([, selected]) => selected).map(([title]) => title),
+    strip: await stripOf(apart, 'moves'),
+    selected: (await stripOf(main, 'stays')).filter(([, selected]) => selected).map(([title]) => title),
     mainKept: await fits(main, stays),
   };
 
@@ -540,7 +546,7 @@ async function run(): Promise<unknown> {
   await count();
   const back = {
     facts: await facts(),
-    strip: await strip(main),
+    strip: await stripOf(main, 'moves'),
     same: (await guest()) === page,
   };
 
@@ -588,7 +594,7 @@ async function run(): Promise<unknown> {
       await window.mixdogDesktop.browserPageControl('s', { type: 'zoom', factor: 1.5, documentId });
     })()`
   );
-  const conversationShows = { fits: besideFits, tabs: await strip(beside), zoom: agents.getZoomFactor() };
+  const conversationShows = { fits: besideFits, tabs: await stripOf(beside, 'moves'), zoom: agents.getZoomFactor() };
   watcher({ type: 'closed', part: conversation, contentsId: beside.webContents.id });
   beside.destroy();
   await main.loadURL(`${origin}/shell`);
