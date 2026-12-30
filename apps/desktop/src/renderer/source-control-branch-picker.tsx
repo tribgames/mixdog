@@ -7,7 +7,7 @@ import { t } from './i18n';
 import { MenuCheck } from './menu-check';
 
 import type { DesktopBranchOccupancy, DesktopGitBranch, DesktopGitStatus } from '../shared/contract';
-import { commitImmediateOverlay } from './immediate-overlay';
+import { commitImmediateOverlay, usePressTrigger } from './immediate-overlay';
 import { touchPrimaryPointer } from './surface-input-focus';
 import { actionTitle, type ScmContextMenuItem } from './ScmContextMenu';
 import { operationInProgressReason } from './source-control-actions';
@@ -22,12 +22,6 @@ interface BranchCapabilities {
   rename: boolean;
   delete: boolean;
   merge: boolean;
-}
-
-interface PointerClickGuard {
-  markPointerActivation(): void;
-  consumePointerClick(): boolean;
-  clearPointerActivation(): void;
 }
 
 function deleteBlockedReason(branch: DesktopGitBranch): string | undefined {
@@ -52,7 +46,6 @@ export function SourceControlBranchPicker({
   triggerRef,
   panelRef,
   panelStyle,
-  clickGuard,
   rowContextMenu,
   missingChannel,
   guarded,
@@ -83,7 +76,6 @@ export function SourceControlBranchPicker({
   triggerRef: RefObject<HTMLButtonElement | null>;
   panelRef: RefObject<HTMLDivElement | null>;
   panelStyle: CSSProperties;
-  clickGuard: PointerClickGuard;
   rowContextMenu(label: string, items: () => ScmContextMenuItem[]): HTMLAttributes<HTMLDivElement>;
   missingChannel(label: string): string;
   guarded(action: () => void): void;
@@ -101,6 +93,7 @@ export function SourceControlBranchPicker({
 }) {
   // ABB: the open branch panel owns hardware back.
   useMobileBack(open, onClose);
+  const press = usePressTrigger(() => commitImmediateOverlay(open ? onClose : onOpen));
   const operationReason = operationInProgressReason(status);
   // A branch another Mixdog session holds is not checked out here: the click
   // goes to that session. An external worktree's branch cannot be checked out.
@@ -176,17 +169,7 @@ export function SourceControlBranchPicker({
         aria-expanded={open}
         disabled={!capabilities.list}
         title={status.upstreamName || status.branch}
-        onPointerDown={(event) => {
-          if (event.button !== 0) return;
-          clickGuard.markPointerActivation();
-          commitImmediateOverlay(open ? onClose : onOpen);
-        }}
-        onClick={(event) => {
-          if (clickGuard.consumePointerClick()) return;
-          if (event.detail !== 0) return;
-          commitImmediateOverlay(open ? onClose : onOpen);
-        }}
-        onPointerCancel={clickGuard.clearPointerActivation}
+        {...press}
       >
         <GitBranch size={14} aria-hidden="true" />
         <span>{status.detached ? 'Detached HEAD' : status.branch || 'No branch'}</span>

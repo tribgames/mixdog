@@ -7,7 +7,7 @@ import { useRef } from 'react';
 import type { DesktopGitFile } from '../shared/contract';
 import { confirmAction } from './app-confirm';
 import { t } from './i18n';
-import { useImmediateOverlayClickGuard } from './immediate-overlay';
+import { usePressTrigger } from './immediate-overlay';
 import { ProgressSpinner } from './ProgressSpinner';
 import { elementMenuPoint, type ScmContextMenuItem } from './ScmContextMenu';
 import type { sourceControlRemoteActions } from './source-control-remote-actions';
@@ -149,6 +149,7 @@ export function ChangedFilesHeader({
   stashReason,
   popStashReason,
   viewSortOpen,
+  viewSortTrigger,
   onSetAllIncluded,
   onDiscardAll,
   onStash,
@@ -165,6 +166,7 @@ export function ChangedFilesHeader({
   stashReason: string;
   popStashReason: string;
   viewSortOpen: boolean;
+  viewSortTrigger: React.RefObject<HTMLButtonElement | null>;
   onSetAllIncluded: (included: boolean, files?: DesktopGitFile[]) => void;
   onDiscardAll: () => void;
   onStash: () => void;
@@ -172,7 +174,9 @@ export function ChangedFilesHeader({
   onToggleViewSort: (point: MenuPoint) => void;
 }) {
   const viewSortMenuPoint = useRef<MenuPoint | null>(null);
-  const viewSortClickGuard = useImmediateOverlayClickGuard();
+  const viewSortPress = usePressTrigger((event) =>
+    onToggleViewSort(viewSortMenuPoint.current ?? elementMenuPoint(event.currentTarget))
+  );
   const rememberPoint = (event: React.SyntheticEvent<HTMLButtonElement>) => {
     viewSortMenuPoint.current = elementMenuPoint(event.currentTarget);
   };
@@ -227,6 +231,7 @@ export function ChangedFilesHeader({
             onClick={onPopStash}
           />
           <IconButton
+            ref={viewSortTrigger}
             size="xs"
             icon={<ArrowUpDown size={14} aria-hidden="true" />}
             label={t('View & Sort')}
@@ -234,17 +239,7 @@ export function ChangedFilesHeader({
             aria-expanded={viewSortOpen}
             onPointerEnter={rememberPoint}
             onFocus={rememberPoint}
-            onPointerDown={(event) => {
-              if (event.button !== 0) return;
-              viewSortClickGuard.markPointerActivation();
-              onToggleViewSort(viewSortMenuPoint.current ?? elementMenuPoint(event.currentTarget));
-            }}
-            onClick={(event) => {
-              if (viewSortClickGuard.consumePointerClick()) return;
-              if (event.detail !== 0) return;
-              onToggleViewSort(viewSortMenuPoint.current ?? elementMenuPoint(event.currentTarget));
-            }}
-            onPointerCancel={viewSortClickGuard.clearPointerActivation}
+            {...viewSortPress}
           />
         </span>
       </div>

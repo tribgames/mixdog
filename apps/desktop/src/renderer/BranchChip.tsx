@@ -11,7 +11,7 @@ import {
 
 import { BranchMenuLayer, useBranchMenuActions, useBranchMenuData, useBranchMenuOverlay } from './branch-menu';
 import { t } from './i18n';
-import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
+import { commitImmediateOverlay, usePressTrigger } from './immediate-overlay';
 import { ProgressSpinner } from './ProgressSpinner';
 import { branchChipState, branchInWorktree, branchRows, useWorktreeIntent } from './worktree-branch-model';
 
@@ -70,7 +70,6 @@ export function BranchChip({
     trigger
   );
   const [query, setQuery] = useState('');
-  const clickGuard = useImmediateOverlayClickGuard();
   const panelId = useId();
   const actions = useBranchMenuActions({
     draft,
@@ -103,6 +102,7 @@ export function BranchChip({
     });
     void load();
   };
+  const press = usePressTrigger(toggle);
 
   if (!menu) return loading ? (emptyTrigger ?? null) : null;
   const workspace = menu.workspace;
@@ -118,17 +118,7 @@ export function BranchChip({
     'aria-expanded': visible,
     'aria-controls': visible ? panelId : undefined,
     disabled,
-    onPointerDown: (event) => {
-      if (event.button !== 0) return;
-      clickGuard.markPointerActivation();
-      toggle();
-    },
-    onClick: (event) => {
-      if (clickGuard.consumePointerClick()) return;
-      if (event.detail !== 0) return;
-      toggle();
-    },
-    onPointerCancel: clickGuard.clearPointerActivation,
+    ...press,
   };
   return (
     <div

@@ -1,21 +1,12 @@
 // The composer's small popovers: the duration chip's slider and the price's "?" with its reason. Anchored over
 // their trigger on a PC, a bottom sheet on a phone.
 import { Timer, Zap } from 'lucide-react';
-import {
-  type CSSProperties,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from 'react';
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { anchoredPanelGeometry, anchoredPanelStyle, paneBounds, rectFrom } from './anchored-panel';
 import { ErrorNotice } from './ErrorNotice';
 import { t } from './i18n';
-import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
+import { commitImmediateOverlay, usePressTrigger } from './immediate-overlay';
 import { useMenuDismiss } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
 import { usePhoneSurfaceMarked } from './mobile-surface';
@@ -30,7 +21,6 @@ import { useStudioViewportRelayout } from './use-studio-route-menu-panels';
 function useStudioPopover(width: number, height: number, align: 'start' | 'end', placement: 'above' | 'below') {
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const clickGuard = useImmediateOverlayClickGuard();
   const [place, setPlace] = useState<{ style: CSSProperties; placement: 'above' | 'below' } | null>(null);
   const open = place !== null;
   const layout = useCallback(() => {
@@ -51,7 +41,7 @@ function useStudioPopover(width: number, height: number, align: 'start' | 'end',
     });
   }, [align, height, placement, width]);
   const close = useCallback(() => setPlace(null), []);
-  const toggle = () => commitImmediateOverlay(() => (open ? close() : layout()));
+  const press = usePressTrigger(() => commitImmediateOverlay(() => (open ? close() : layout())));
   useMenuDismiss({ open, close, trigger, panels: () => [panel.current] });
   useMobileBack(open, close);
   useStudioViewportRelayout(open, layout);
@@ -71,17 +61,7 @@ function useStudioPopover(width: number, height: number, align: 'start' | 'end',
     trigger: {
       ref: trigger,
       'aria-expanded': open,
-      onPointerDown: (event: ReactPointerEvent) => {
-        if (event.button !== 0) return;
-        clickGuard.markPointerActivation();
-        toggle();
-      },
-      onClick: (event: ReactMouseEvent) => {
-        if (clickGuard.consumePointerClick()) return;
-        if (event.detail !== 0) return;
-        toggle();
-      },
-      onPointerCancel: clickGuard.clearPointerActivation,
+      ...press,
     },
     panel: (label: string, className: string, children: ReactNode) =>
       place &&

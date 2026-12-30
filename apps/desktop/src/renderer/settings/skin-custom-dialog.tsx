@@ -1,8 +1,9 @@
 // "Add my picture": after choosing a file the user marks the picture's subject
 // (the app keeps chat text off it) and picks the accent, then applies.
-import { type PointerEvent, useState } from 'react';
+import { useState } from 'react';
 import { commitCustomSkin, type PreparedSkinImage } from '../desktop-skin';
 import { t } from '../i18n';
+import { usePressTrigger } from '../immediate-overlay';
 import { focalOfPoint } from '../skin-color';
 import { Dialog } from '../ui/dialog';
 import { Group, Row } from '../ui/group';
@@ -23,11 +24,11 @@ export function SkinCustomDialog({
   const [point, setPoint] = useState({ x: 0.5, y: 0.5 });
   const [accent, setAccent] = useState(prepared.accent);
   const [failed, setFailed] = useState(false);
-  const mark = (event: PointerEvent<HTMLDivElement>) => {
+  const mark = usePressTrigger<HTMLDivElement>((event) => {
     const box = event.currentTarget.getBoundingClientRect();
     if (!box.width || !box.height) return;
     setPoint({ x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height });
-  };
+  });
   const [focalX, focalY] = focalOfPoint(point.x, point.y).split(' ');
   const axis = (title: string, key: 'x' | 'y') => (
     <Row title={title}>
@@ -56,7 +57,7 @@ export function SkinCustomDialog({
     >
       {/* The pointer marks a point on the picture; the two sliders below set
           the same point one axis at a time, for the keyboard and screen readers. */}
-      <div className="skin-focal" aria-hidden="true" data-focal={`${focalX} ${focalY}`} onPointerDown={mark}>
+      <div className="skin-focal" aria-hidden="true" data-focal={`${focalX} ${focalY}`} {...mark}>
         <img src={prepared.dataUrl} alt="" draggable={false} />
         <div className="skin-focal-safe">
           <span>{t('Where the chat sits')}</span>

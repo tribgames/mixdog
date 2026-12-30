@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopBranchMenu, DesktopBranchOccupancy, DesktopGitBranch, DesktopGitStatus } from '../shared/contract';
 import { invokeWorktree } from './worktree-branch-model';
-import { useImmediateOverlayClickGuard } from './immediate-overlay';
 import type { ScmContextMenuState } from './ScmContextMenu';
 import { DEFAULT_BRANCH_NAMES, useAnchoredPanel } from './source-control-support';
 
@@ -26,7 +25,6 @@ export function useSourceControlBranches({
   /** Real default branch, resolved from the remote HEAD (see loadBranches). */
   const [defaultBranchName, setDefaultBranchName] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
-  const clickGuard = useImmediateOverlayClickGuard();
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [mergeMode, setMergeMode] = useState(false);
@@ -148,7 +146,6 @@ export function useSourceControlBranches({
     pickerVisible,
     closePicker,
     openPicker,
-    clickGuard,
     query,
     setQuery,
     loading,

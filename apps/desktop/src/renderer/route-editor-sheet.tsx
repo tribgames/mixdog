@@ -2,7 +2,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
 import type { ButtonHTMLAttributes, CSSProperties, MutableRefObject, ReactNode, RefObject } from 'react';
 import type { DesktopModelOption } from '../shared/contract';
 import { t } from './i18n';
-import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
+import { commitImmediateOverlay, usePressTrigger } from './immediate-overlay';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import type { RouteSpeed } from './model-route-utils';
 import { PersistentLabel } from './persistent-effort';
@@ -105,7 +105,7 @@ export function RouteTrigger({
   onShow(focusRow: 'first' | 'last'): void;
   onToggle(): void;
 }) {
-  const clickGuard = useImmediateOverlayClickGuard();
+  const toggles = usePressTrigger(() => commitImmediateOverlay(onToggle));
   // The aria-label hides the visible text; with a sign-in label the name
   // must carry it, or two rows of one model sound the same.
   const nameOf = (label: string) => (triggerProvider ? `${label}, ${triggerModel}, ${triggerProvider}` : label);
@@ -118,17 +118,7 @@ export function RouteTrigger({
       event.preventDefault();
       onShow(event.key === 'ArrowDown' ? 'first' : 'last');
     },
-    onPointerDown: (event) => {
-      if (event.button !== 0) return;
-      clickGuard.markPointerActivation();
-      commitImmediateOverlay(onToggle);
-    },
-    onClick: (event) => {
-      if (clickGuard.consumePointerClick()) return;
-      if (event.detail !== 0) return;
-      commitImmediateOverlay(onToggle);
-    },
-    onPointerCancel: clickGuard.clearPointerActivation,
+    ...toggles,
   };
   const copy = (
     <span className="route-trigger-copy">

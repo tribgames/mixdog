@@ -3,12 +3,12 @@
 // under the composer it is the model button and the catalog opens over it; in Settings it is a settings select
 // and the catalog opens under it. A phone shows it as a sheet.
 import { ChevronDown, Sparkles } from 'lucide-react';
-import { type MouseEvent, type PointerEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { onAnchorEdges } from './anchored-panel';
 import { t } from './i18n';
-import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
+import { commitImmediateOverlay, usePressTrigger } from './immediate-overlay';
 import { useMenuDismiss } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
 import { MxIcon } from './MxIcon';
@@ -55,7 +55,6 @@ export function StudioModelSelect({
   const panel = useRef<HTMLDivElement>(null);
   const brandPanel = useRef<HTMLDivElement>(null);
   const brandEscape = useRef<(() => boolean) | null>(null);
-  const clickGuard = useImmediateOverlayClickGuard();
   const [box, setBox] = useState<RoutePanelBox | null>(null);
   const [modelQuery, setModelQuery] = useState('');
   const open = box !== null;
@@ -88,11 +87,12 @@ export function StudioModelSelect({
     close();
     trigger.current?.focus({ preventScroll: true });
   }, [close]);
-  const toggle = () =>
+  const toggles = usePressTrigger(() =>
     commitImmediateOverlay(() => {
       if (open) close();
       else layout();
-    });
+    })
+  );
 
   // Escape steps out of an open brand first, then closes the catalog onto its row. The key stops here either
   // way, so a dialog holding the picker stays open.
@@ -126,17 +126,7 @@ export function StudioModelSelect({
   const press = {
     ref: trigger,
     disabled,
-    onPointerDown: (event: PointerEvent) => {
-      if (event.button !== 0) return;
-      clickGuard.markPointerActivation();
-      toggle();
-    },
-    onClick: (event: MouseEvent) => {
-      if (clickGuard.consumePointerClick()) return;
-      if (event.detail !== 0) return;
-      toggle();
-    },
-    onPointerCancel: clickGuard.clearPointerActivation,
+    ...toggles,
   };
   const catalog =
     box &&

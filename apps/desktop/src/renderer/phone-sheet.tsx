@@ -16,8 +16,8 @@ const openSheets: Array<() => void> = [];
 type Leave = { entry: () => void; sheet: HTMLElement; settle: (event: AnimationEvent) => void };
 const leaves = new Set<Leave>();
 let scrim: HTMLDivElement | null = null;
-/** The current press began on the scrim. A menu opens on the press of its trigger, so the click ending that same
- *  press lands on the scrim that has just appeared under the finger and must not close it. */
+/** The current press began on the scrim. A mouse opens a menu on the press of its trigger, so the click ending that same
+ *  press lands on the scrim that has just appeared under it and must not close it. */
 let scrimPressed = false;
 
 function closeNewestSheet(): void {

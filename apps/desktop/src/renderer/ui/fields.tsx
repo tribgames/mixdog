@@ -3,7 +3,7 @@ import {
   type ChangeEvent,
   type CSSProperties,
   type InputHTMLAttributes,
-  type PointerEvent,
+  type MouseEvent,
   type ReactNode,
   type Ref,
   type TextareaHTMLAttributes,
@@ -13,6 +13,7 @@ import {
 } from 'react';
 
 import { t } from '../i18n';
+import { usePressTrigger } from '../immediate-overlay';
 import { classes } from './classes';
 import { type ControlNameProps, type ControlSize, useControlName } from './field';
 import { Button } from './primitives';
@@ -65,10 +66,11 @@ const stepBy = (by: 1 | -1) => (input: HTMLInputElement) => {
   writeValue(String(Math.min(most, Math.max(least, Number(input.value) + by))))(input);
 };
 
-function focusFieldOnPress(event: PointerEvent<HTMLElement>): void {
-  if ((event.target as Element).closest('input, textarea, button')) return;
-  event.preventDefault();
-  event.currentTarget.querySelector<HTMLElement>('input, textarea')?.focus();
+/** On the plate itself: its edge, its icon, its unit. */
+const besideControls = ({ target }: MouseEvent) => !(target as Element).closest('input, textarea, button');
+
+function focusField(event: MouseEvent<HTMLElement>): void {
+  if (besideControls(event)) event.currentTarget.querySelector<HTMLElement>('input, textarea')?.focus();
 }
 
 function Plate({
@@ -85,6 +87,7 @@ function Plate({
   area?: boolean;
   children: ReactNode;
 }) {
+  const press = usePressTrigger<HTMLElement>(focusField);
   return (
     <span
       className={classes(
@@ -97,7 +100,12 @@ function Plate({
       style={width ? ({ '--own': `${width}px` } as CSSProperties) : undefined}
       data-invalid={invalid ? '' : undefined}
       data-off={disabled ? '' : undefined}
-      onPointerDown={focusFieldOnPress}
+      {...press}
+      onPointerDown={(event) => {
+        // A focused field keeps the focus, and a phone's keyboard with it.
+        if (besideControls(event)) event.preventDefault();
+        press.onPointerDown(event);
+      }}
     >
       {children}
     </span>

@@ -2,7 +2,7 @@ import { anchoredPanelGeometry, anchoredPanelStyle, onAnchorEdges, paneBounds } 
 import React, { type CSSProperties, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from './i18n';
-import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
+import { commitImmediateOverlay, usePressTrigger } from './immediate-overlay';
 import { closeOnFramePress } from './menu-dismiss';
 import { registerMobileBack } from './mobile-back';
 import { MxIcon } from './MxIcon';
@@ -117,7 +117,6 @@ export function OpenSelect({
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const preparedPosition = useRef<MenuPosition | null>(null);
-  const clickGuard = useImmediateOverlayClickGuard();
   const listboxId = useId();
   // Retained (inert) Dock tabs keep their pickers mounted; the listbox is a
   // body portal, so it closes with the owning surface instead of surviving as
@@ -203,7 +202,7 @@ export function OpenSelect({
       setOpen(true);
     });
   };
-  const toggleMenu = () => commitMenuOpen(!open);
+  const press = usePressTrigger(() => commitMenuOpen(!open));
 
   const select = (next: string, viaKeyboard = false) => {
     if (multiple) {
@@ -438,17 +437,7 @@ export function OpenSelect({
         disabled={disabled}
         onPointerEnter={rememberPosition}
         onFocus={rememberPosition}
-        onPointerDown={(event) => {
-          if (event.button !== 0) return;
-          clickGuard.markPointerActivation();
-          toggleMenu();
-        }}
-        onClick={(event) => {
-          if (clickGuard.consumePointerClick()) return;
-          if (event.detail !== 0) return;
-          toggleMenu();
-        }}
-        onPointerCancel={clickGuard.clearPointerActivation}
+        {...press}
         onKeyDown={onKeyDown}
       >
         {leading && <span className="mx-select-leading">{leading}</span>}

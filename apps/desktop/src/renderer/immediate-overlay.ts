@@ -1,25 +1,43 @@
+import { type MouseEvent, type PointerEvent, useRef } from 'react';
 import { flushSync } from 'react-dom';
-import { useRef } from 'react';
 
 /** Commits `update` before the input event returns; React's event batching otherwise defers it to a later microtask. */
 export function commitImmediateOverlay(update: () => void): void {
   flushSync(update);
 }
 
-/** A pointer activation is followed by a click that assistive bridges may synthesize with detail=0, so `detail` cannot tell it from a keyboard click. */
-export function useImmediateOverlayClickGuard() {
-  const pointerActivation = useRef(false);
+const waitsForTap = (pointerType: string | undefined) => pointerType === 'touch' || pointerType === 'pen';
+
+/** What every trigger that acts on a press takes. A mouse activates on the press. The press of a finger or a pen may be
+ *  the start of a scroll, so theirs activates on the click the browser gives a tap, and a scroll gets none. */
+export function usePressTrigger<E extends HTMLElement = HTMLButtonElement>(activate: (event: MouseEvent<E>) => void) {
+  const press = useRef<'acted' | 'waits' | null>(null);
   return {
-    markPointerActivation() {
-      pointerActivation.current = true;
+    onPointerDown(event: PointerEvent<E>) {
+      if (event.button !== 0) return;
+      press.current = waitsForTap(event.pointerType) ? 'waits' : 'acted';
+      if (press.current === 'acted') activate(event);
     },
-    consumePointerClick(): boolean {
-      if (!pointerActivation.current) return false;
-      pointerActivation.current = false;
-      return true;
+    onClick(event: MouseEvent<E>) {
+      const ended = press.current;
+      press.current = null;
+      // Assistive bridges may synthesize this click with detail=0, so `detail` cannot tell it from a keyboard click.
+      if (ended === 'acted') return;
+      if (event.detail === 0) {
+        activate(event);
+        return;
+      }
+      // A tap that lands beside a trigger can reach it as a click alone (the browser's touch target adjustment).
+      if (ended !== 'waits' && !waitsForTap((event.nativeEvent as globalThis.PointerEvent).pointerType)) return;
+      const trigger = event.currentTarget;
+      const focused = document.activeElement === trigger;
+      activate(event);
+      // A mouse's press focuses the trigger after what it opened took the focus, a tap before: both leave it there,
+      // so no opened search field raises the keyboard of a touch device.
+      if (focused) queueMicrotask(() => trigger.focus({ preventScroll: true }));
     },
-    clearPointerActivation() {
-      pointerActivation.current = false;
+    onPointerCancel() {
+      press.current = null;
     },
   };
 }

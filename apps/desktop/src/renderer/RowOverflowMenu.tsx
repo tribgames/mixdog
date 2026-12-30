@@ -2,7 +2,7 @@ import { ChevronRight, MoreHorizontal } from 'lucide-react';
 import { type KeyboardEvent, type MouseEvent, type RefObject, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
+import { commitImmediateOverlay, usePressTrigger } from './immediate-overlay';
 import { t } from './i18n';
 import { MenuCheck } from './menu-check';
 import { closeOnUserScroll, useMenuDismiss } from './menu-dismiss';
@@ -269,7 +269,6 @@ export function RowOverflowMenu({
   const panel = useRef<HTMLDivElement>(null);
   const subPanel = useRef<HTMLDivElement>(null);
   const anchorBounds = useRef<ReturnType<typeof captureRowMenuAnchor> | null>(null);
-  const clickGuard = useImmediateOverlayClickGuard();
   // The panel portals to document.body, beyond the reach of the surface's `inert`: unmount it with the surface.
   const surfaceActive = useSurfaceActive();
   const menuOpen = open && surfaceActive;
@@ -314,10 +313,10 @@ export function RowOverflowMenu({
   const rememberAnchor = (element: HTMLButtonElement) => {
     anchorBounds.current = captureRowMenuAnchor(element);
   };
-  const toggleMenu = (element: HTMLButtonElement) => {
-    if (!open && !anchorBounds.current) rememberAnchor(element);
+  const press = usePressTrigger((event) => {
+    if (!open && !anchorBounds.current) rememberAnchor(event.currentTarget);
     commitImmediateOverlay(() => setOpen((value) => !value));
-  };
+  });
   // A host element (see rowOverflowHostProps) asks this menu to open, at the
   // pointer when coordinates are given, otherwise at the trigger.
   useEffect(() => {
@@ -351,19 +350,7 @@ export function RowOverflowMenu({
         data-tooltip={tooltip ?? t('Actions')}
         onPointerEnter={(event) => rememberAnchor(event.currentTarget)}
         onFocus={(event) => rememberAnchor(event.currentTarget)}
-        // Pointer users see the menu on PRESS instead of waiting for release.
-        // Keyboard and assistive clicks have detail=0 and keep the click path.
-        onPointerDown={(event) => {
-          if (event.button !== 0) return;
-          clickGuard.markPointerActivation();
-          toggleMenu(event.currentTarget);
-        }}
-        onClick={(event) => {
-          if (clickGuard.consumePointerClick()) return;
-          if (event.detail !== 0) return;
-          toggleMenu(event.currentTarget);
-        }}
-        onPointerCancel={clickGuard.clearPointerActivation}
+        {...press}
       >
         <MoreHorizontal size={16} aria-hidden="true" />
       </button>

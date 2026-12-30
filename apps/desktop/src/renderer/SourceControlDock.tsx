@@ -137,6 +137,8 @@ export function SourceControlDock({
   // `inert` on the mounted-but-hidden pane cannot reach these document.body portals, so surface activity drives their open state.
   const surfaceActive = useSurfaceActive();
   const visibleContextMenu = surfaceActive ? contextMenu : null;
+  const viewSortOpen = visibleContextMenu?.label === t('View & Sort');
+  const viewSortTrigger = useRef<HTMLButtonElement>(null);
   const history = useSourceControlHistory({
     api,
     projectPath,
@@ -369,9 +371,7 @@ export function SourceControlDock({
   const toggleViewSortMenu = (point: MenuPoint) => {
     commitImmediateOverlay(() =>
       setContextMenu(
-        visibleContextMenu?.label === t('View & Sort')
-          ? null
-          : { label: t('View & Sort'), items: viewSortMenuItems(sortKey, chooseSortKey), ...point }
+        viewSortOpen ? null : { label: t('View & Sort'), items: viewSortMenuItems(sortKey, chooseSortKey), ...point }
       )
     );
   };
@@ -431,7 +431,11 @@ export function SourceControlDock({
   return (
     <div className="dock-source-control">
       {/* ONE portaled context menu for every row grammar in the dock. */}
-      <ScmContextMenu state={visibleContextMenu} onClose={closeContextMenu} />
+      <ScmContextMenu
+        state={visibleContextMenu}
+        onClose={closeContextMenu}
+        anchorRef={viewSortOpen ? viewSortTrigger : undefined}
+      />
       {status && !prOnly && projectSelect && <div className="utility-dock-project-row">{projectSelect}</div>}
       {/* Fixed toolbar: current branch, Push, and Fetch. Git action names and
         their supporting labels intentionally stay in English. */}
@@ -463,7 +467,6 @@ export function SourceControlDock({
             triggerRef={branches.triggerRef}
             panelRef={branches.panelRef}
             panelStyle={branches.panelStyle}
-            clickGuard={branches.clickGuard}
             rowContextMenu={rowContextMenu}
             missingChannel={missingChannel}
             guarded={guarded}
@@ -535,7 +538,8 @@ export function SourceControlDock({
               checkAllLabel={checkAllLabel}
               stashReason={stashReason.stash}
               popStashReason={stashReason.pop}
-              viewSortOpen={visibleContextMenu?.label === t('View & Sort')}
+              viewSortOpen={viewSortOpen}
+              viewSortTrigger={viewSortTrigger}
               onSetAllIncluded={setAllIncluded}
               onDiscardAll={discardAllChanges}
               onStash={stashChanges}

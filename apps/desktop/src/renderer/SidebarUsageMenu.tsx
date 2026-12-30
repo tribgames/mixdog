@@ -2,7 +2,7 @@ import { ChevronRight, MoreHorizontal } from 'lucide-react';
 import { type ComponentProps, type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
+import { commitImmediateOverlay, usePressTrigger } from './immediate-overlay';
 import { t } from './i18n';
 import { MenuCheck } from './menu-check';
 import { closeOnUserScroll, useMenuDismiss } from './menu-dismiss';
@@ -119,7 +119,6 @@ export function SidebarUsageMenu({
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const anchorBounds = useRef<ReturnType<typeof captureRowMenuAnchor> | null>(null);
-  const clickGuard = useImmediateOverlayClickGuard();
   useMobileBack(open, () => setOpen(false));
   const phoneSheet = usePhoneSheet(open, () => setOpen(false));
   const subPanel = useRef<HTMLDivElement>(null);
@@ -178,10 +177,10 @@ export function SidebarUsageMenu({
   const rememberAnchor = (element: HTMLButtonElement) => {
     anchorBounds.current = captureRowMenuAnchor(element);
   };
-  const toggleMenu = (element: HTMLButtonElement) => {
-    if (!open && !anchorBounds.current) rememberAnchor(element);
+  const press = usePressTrigger((event) => {
+    if (!open && !anchorBounds.current) rememberAnchor(event.currentTarget);
     commitImmediateOverlay(() => setOpen((value) => !value));
-  };
+  });
   // Roving focus within the panel the key was pressed in: the menu, or the Visible limits submenu.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(ENABLED_ITEM)];
@@ -246,17 +245,7 @@ export function SidebarUsageMenu({
         data-tooltip={t('Usage menu')}
         onPointerEnter={(event) => rememberAnchor(event.currentTarget)}
         onFocus={(event) => rememberAnchor(event.currentTarget)}
-        onPointerDown={(event) => {
-          if (event.button !== 0) return;
-          clickGuard.markPointerActivation();
-          toggleMenu(event.currentTarget);
-        }}
-        onClick={(event) => {
-          if (clickGuard.consumePointerClick()) return;
-          if (event.detail !== 0) return;
-          toggleMenu(event.currentTarget);
-        }}
-        onPointerCancel={clickGuard.clearPointerActivation}
+        {...press}
       >
         <MoreHorizontal size={16} aria-hidden="true" />
       </button>
