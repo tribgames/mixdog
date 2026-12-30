@@ -176,7 +176,12 @@ impl LaunchProvenance {
 
     /// Whether this is a background tool call that ends with the core's process. A media job does not: its own store goes on with it.
     pub fn ends_with_core(&self) -> bool {
-        self.kind == WorkKind::AgentTask && self.task_id.starts_with(TOOL_CALL_PREFIX) && self.operation.as_deref() != Some("media")
+        self.kind == WorkKind::AgentTask && self.task_id.starts_with(TOOL_CALL_PREFIX) && !self.is_generation()
+    }
+
+    /// Whether this is a media generation that went on in the background.
+    pub fn is_generation(&self) -> bool {
+        self.kind == WorkKind::AgentTask && self.task_id.starts_with(TOOL_CALL_PREFIX) && self.operation.as_deref() == Some("media")
     }
 }
 

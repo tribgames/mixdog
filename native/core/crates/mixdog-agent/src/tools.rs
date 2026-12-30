@@ -122,7 +122,10 @@ pub struct ToolEnv {
 /// table of background tool calls that runs it on, delivers its result to the session and cancels it.
 #[derive(Clone)]
 pub struct ToolBackground {
+    /// Tells of new user input and keeps the sets of generations that wake their session together.
     pub wake: Option<Arc<mixdog_tools::exec::WakeHub>>,
+    /// Whether new user input moves a long read into the background.
+    pub on_input: bool,
     pub calls: crate::agent_tool::board::JobBoard,
 }
 
@@ -1467,7 +1470,8 @@ async fn execute_gated(
     let mut ctx = tool_context(env, &call.id, spec, cwd, timeout, &target, edit_occurrence);
     ctx.progress = execution.reports();
     let generates = generates_media(&spec.name, &target.args);
-    let heeds_input = !env.ignore_user_input_wake && env.tool_env.background.as_ref().is_some_and(|background| background.wake.is_some());
+    let heeds_input =
+        !env.ignore_user_input_wake && env.tool_env.background.as_ref().is_some_and(|background| background.on_input && background.wake.is_some());
     let background = env.tool_env.background.clone().filter(|_| generates || (heeds_input && detaches_on_input(&spec.name)));
     // A call that may go on in the background holds a token of its own: the turn's stop reaches it only while it is in the
     // foreground, and once it is handed on only its task's cancel, its session's close or the turn's undo ends it.
@@ -1511,6 +1515,7 @@ async fn execute_gated(
     *edits = user_edits_note(&target.name, target.user_edits.as_deref(), true);
     let mutation_guard = mutation.and_then(|reuse| reuse.mutation_guard());
     let execution_started_at = env.clock.now_ms();
+    let order = background.as_ref().filter(|_| generates).and_then(|background| background.wake.as_ref()).map(|wake| wake.generation_order());
     let ran_name = execution_name.clone();
     let turn = if background.is_some() { tool_cancel.clone() } else { env.cancel.clone() };
     let execution: SharedExecution = Arc::new(std::sync::Mutex::new(Some(execution)));
@@ -1565,7 +1570,7 @@ async fn execute_gated(
                     // The placeholder answer is no result of the call: nothing of it is kept for reuse.
                     drop(reuse_write);
                     drop(mutation_guard);
-                    let running = Running { handle, cancel: tool_cancel, label, going_on, ask };
+                    let running = Running { handle, cancel: tool_cancel, label, going_on, ask, order };
                     return detached(
                         env,
                         &call.id,
@@ -1663,6 +1668,8 @@ struct Running {
     going_on: CallBackground,
     /// The tool's own ask for the hand-off; `None` when new user input made it.
     ask: Option<BackgroundAsk>,
+    /// A generation's place in the order its turn started them ([`mixdog_tools::exec::WakeHub::gather`]).
+    order: Option<u64>,
 }
 
 /// What a background call names its work by: what it generates, the address it fetches or the question it asks.
@@ -1700,9 +1707,49 @@ struct Launch<'a> {
 }
 
 /// The task a call handed on to the background runs as, with its launch recorded where the turn's other background work is.
-struct Admission {
+pub struct Admission {
     task_id: String,
     lease: Option<mixdog_core_api::work_provenance::WorkLease>,
+    /// The hub a generation is in its turn's set on ([`mixdog_tools::exec::WakeHub::gather`]).
+    gathered: Option<(Arc<mixdog_tools::exec::WakeHub>, mixdog_core_api::ids::ThreadId)>,
+}
+
+impl Admission {
+    /// The id its task is started under.
+    pub fn task_id(&self) -> &str {
+        &self.task_id
+    }
+
+    /// Puts a generation (it has a place in the `order` of its turn's) in that set; before its task runs, whose end may reach
+    /// the session at once.
+    fn gather(&mut self, env: &CallEnv, background: &ToolBackground, order: Option<u64>) {
+        let Some((wake, order)) = background.wake.clone().zip(order) else { return };
+        let thread = env.tool_env.thread_id.clone();
+        wake.gather(&thread, env.tool_env.turn_id.as_str(), &self.task_id, order);
+        self.gathered = Some((wake, thread));
+    }
+
+    /// Its task now runs on `board`.
+    pub fn started(self, board: &crate::agent_tool::board::JobBoard) {
+        let Self { task_id, lease, gathered } = self;
+        if let Some(lease) = lease {
+            board.lease_run(&task_id, lease);
+        }
+        if let Some((wake, thread)) = gathered {
+            let task = task_id.clone();
+            board.on_quiet(&task_id, move || wake.gather_over(&thread, &task));
+        }
+    }
+}
+
+/// Records and gathers a generation its caller keeps before its tool started, as one the loop hands on is. `None` where calls
+/// cannot go on in the background, or the record is refused.
+pub(crate) async fn kept_generation(env: &CallEnv, call_id: &str, tool: &str, label: Option<&str>) -> Option<Admission> {
+    let background = env.tool_env.background.as_ref()?;
+    let order = background.wake.as_ref().map(|wake| wake.generation_order());
+    let mut admission = admitted(env, background, Launch { call_id, tool, label, parent_task_id: None }).await.ok()?;
+    admission.gather(env, background, order);
+    Some(admission)
 }
 
 /// Records the launch of the call's task under the turn that made it, so that undoing the turn stops the task and drops its
@@ -1710,7 +1757,7 @@ struct Admission {
 async fn admitted(env: &CallEnv, background: &ToolBackground, launch: Launch<'_>) -> Result<Admission, ()> {
     let task_id = background.calls.new_task_id();
     let Some(provenance) = background.calls.provenance() else {
-        return Ok(Admission { task_id, lease: None });
+        return Ok(Admission { task_id, lease: None, gathered: None });
     };
     let (thread, turn) = (env.tool_env.thread_id.as_str(), env.tool_env.turn_id.as_str());
     let parent_task_id = launch.parent_task_id.map(str::to_owned).or_else(|| provenance.parent_task_for_turn(thread, turn));
@@ -1739,7 +1786,7 @@ async fn admitted(env: &CallEnv, background: &ToolBackground, launch: Launch<'_>
         completion_qid: None,
     };
     let lease = provenance.admit(record).await.map_err(drop)?;
-    Ok(Admission { task_id, lease: Some(lease) })
+    Ok(Admission { task_id, lease: Some(lease), gathered: None })
 }
 
 /// Hands a call whose tool still runs on to the session's table of background tool calls: the task ends with the call,
@@ -1756,8 +1803,10 @@ fn detached(
     admission: Admission,
     (dispatch_started_at, execution_started_at): (i64, i64),
 ) -> Executed {
-    let Running { handle, cancel, label, going_on, ask } = running;
-    let Admission { task_id, lease } = admission;
+    let Running { handle, cancel, label, going_on, ask, order } = running;
+    let mut admission = admission;
+    admission.gather(env, background, order);
+    let task_id = admission.task_id.clone();
     going_on.handed_on(&task_id);
     let stop = handle.abort_handle();
     let leftovers = cancel.clone();
@@ -1792,9 +1841,7 @@ fn detached(
             result
         })
         .expect("the id the table made for the task is new");
-    if let Some(lease) = lease {
-        background.calls.lease_run(&task_id, lease);
-    }
+    admission.started(&background.calls);
     let now = env.clock.now_ms();
     let mut text = format!(
         "background task\ntask_id: {task_id}\nsurface: tool\ntool: {tool}\nstatus: running\n\n{}",

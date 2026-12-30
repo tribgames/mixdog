@@ -17,7 +17,7 @@ impl SessionActor {
     pub(super) fn loop_holds(&self) -> super::super::turn_loop::Holds {
         let work = self.loop_work();
         let wake = std::cell::OnceCell::new();
-        let owed = self.projected.queue.iter().filter(|q| self.drains_unasked(q, &wake)).map(|q| q.qid.clone()).collect();
+        let owed = self.projected.queue.iter().filter(|q| self.owed_a_turn(q, &wake)).map(|q| q.qid.clone()).collect();
         let queued = self.queue_holds.values().flatten().map(|hold| hold.task_id().to_owned()).collect();
         super::super::turn_loop::Holds { work, owed, queued }
     }
@@ -29,7 +29,7 @@ impl SessionActor {
             return;
         }
         let wake = std::cell::OnceCell::new();
-        let owed: std::collections::HashSet<String> = self.projected.queue.iter().filter(|q| self.drains_unasked(q, &wake)).map(|q| q.qid.clone()).collect();
+        let owed: std::collections::HashSet<String> = self.projected.queue.iter().filter(|q| self.owed_a_turn(q, &wake)).map(|q| q.qid.clone()).collect();
         let gone: Vec<String> = self.queue_holds.keys().filter(|qid| !owed.contains(*qid)).cloned().collect();
         let released: Vec<_> = gone.iter().filter_map(|qid| self.queue_holds.remove(qid)).collect();
         drop(released);
@@ -70,7 +70,8 @@ impl SessionActor {
 
     /// What an earlier runtime left holding this thread's loop goes on holding it only when the loop the header kept waited on
     /// it (a send it queued on a worker): no later loop of this thread is that work's. A command's lease is the restart
-    /// reconcile's, not this thread's to drop. As a worker, the sends queued on it before the restart are its queue's to hold while
+    /// reconcile's, and a background tool call's is [`SessionDirectory::tell_cut_calls`](super::super::SessionDirectory::tell_cut_calls)'s,
+    /// not this thread's to drop. As a worker, the sends queued on it before the restart are its queue's to hold while
     /// their entries run unasked; one its queue no longer holds was taken or dropped before that runtime died.
     ///
     /// Known limits, accepted as the loop is a display fact a restart may close early: a queued send whose record names no
@@ -85,7 +86,8 @@ impl SessionActor {
         }
         let Some(provenance) = self.provenance() else { return };
         let kept: std::collections::HashSet<String> = self.turn_loop.as_ref().map(|open| open.work.iter().cloned().collect()).unwrap_or_default();
-        let earlier = provenance.holding(self.id.as_str()).into_iter().map(|held| held.work).filter(|work| work.kind != WorkKind::ShellJob);
+        let earlier = provenance.holding(self.id.as_str()).into_iter().map(|held| held.work);
+        let earlier = earlier.filter(|work| work.kind != WorkKind::ShellJob && !work.ends_with_core() && !work.is_generation());
         let stale: std::collections::HashSet<String> = earlier.map(|work| work.task_id).filter(|task| !kept.contains(task)).collect();
         drop(provenance.adopt(&|record| stale.contains(&record.task_id)));
         let me = self.id.as_str().to_owned();

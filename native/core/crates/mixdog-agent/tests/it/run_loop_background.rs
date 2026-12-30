@@ -148,6 +148,7 @@ struct Rig {
     probe: Arc<Probe>,
     release: watch::Sender<Option<String>>,
     stored: Arc<Mutex<Vec<String>>>,
+    on_input: bool,
 }
 
 /// A turn that calls `web_fetch` once and then answers, with a result cache and an artifact store.
@@ -167,13 +168,13 @@ fn rig_of(tool: &'static str, calls: Vec<JsonValue>) -> Rig {
     let delivered = Arc::new(Delivered::default());
     let calls = JobBoard::of_tool_calls(h.clock.clone(), Some(delivered.clone()));
     let signal = Cancel::from_token(&h.cancel);
-    Rig { h, tool, signal, wake: WakeHub::new(), calls, delivered, probe: Probe::new(), release: watch::channel(None).0, stored }
+    Rig { h, tool, signal, wake: WakeHub::new(), calls, delivered, probe: Probe::new(), release: watch::channel(None).0, stored, on_input: true }
 }
 
 impl Rig {
     fn run(&self) -> Run {
         let mut tool_env = self.h.tool_env();
-        tool_env.background = Some(ToolBackground { wake: Some(self.wake.clone()), calls: self.calls.clone() });
+        tool_env.background = Some(ToolBackground { wake: Some(self.wake.clone()), on_input: self.on_input, calls: self.calls.clone() });
         let tool = HeldFetch { spec: Echo::named(self.tool).spec().clone(), probe: self.probe.clone(), release: self.release.subscribe() };
         let mut config = config();
         config.signal = Some(self.signal.clone());
@@ -244,6 +245,22 @@ async fn new_user_input_moves_web_fetch_to_the_background_and_its_result_arrives
     assert!(notification.contains(&format!("<task-id>{task_id}</task-id>")), "{notification}");
     assert!(notification.contains(&format!("<result>\n{normal}\n</result>")), "{notification}");
     assert!(r.stored.lock().unwrap().is_empty(), "neither the placeholder nor the late result fills the cache");
+}
+
+/// An outside agent's turn: its hub keeps the sets of generations and moves no call.
+#[tokio::test]
+async fn new_user_input_moves_no_read_where_the_hub_only_keeps_sets() {
+    let mut r = rig();
+    r.on_input = false;
+    let release = async {
+        r.until_started().await;
+        r.wake.user_input(&ThreadId::from("t"));
+        tokio::task::yield_now().await;
+        assert!(r.calls.running_of("t").is_empty(), "the read stays in the foreground");
+        r.release.send_replace(Some("PAGE BODY".to_owned()));
+    };
+    let (output, ()) = tokio::join!(finish(r.run()), release);
+    assert_eq!(answer(&output), "PAGE BODY");
 }
 
 #[tokio::test]
@@ -379,6 +396,42 @@ async fn several_generations_each_go_on() {
     r.release.send_replace(Some("PICTURE".to_owned()));
     let sent = r.delivered.until(3).await;
     assert!(sent.iter().all(|(who, _)| who == "t:tool:completed"), "{sent:?}");
+}
+
+/// The sessions told that a set's last member had nothing more to tell.
+#[derive(Default)]
+struct Gathered(Mutex<Vec<String>>);
+
+impl mixdog_tools::exec::QueuedWake for Gathered {
+    fn gathered(&self, thread: &ThreadId) {
+        self.0.lock().unwrap().push(thread.as_str().to_owned());
+    }
+}
+
+/// The generations of one turn are one set; a cancelled one, which announces nothing, still ends for it.
+#[tokio::test]
+async fn the_generations_of_a_turn_are_one_set_and_a_cancelled_one_ends_for_it() {
+    let r = rig_of("media", vec![generation("one"), generation("two")]);
+    let gathered = Arc::new(Gathered::default());
+    r.wake.register_queued(gathered.clone());
+    r.run_with_input().await;
+    let tasks: Vec<String> = r.calls.running_of("t").into_iter().map(|(task, _)| task).collect();
+    assert!(tasks.iter().all(|task| r.wake.gather_waits(task)), "{tasks:?}");
+    assert!(r.wake.gathered_order(&tasks[0]) < r.wake.gathered_order(&tasks[1]));
+
+    let cancel = |task: &str| r.calls.cancel(task, "the session was closed", CancelNotice::Never);
+    cancel(&tasks[0]);
+    r.calls.wait_settled(&tasks[0]).await;
+    cancel(&tasks[1]);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while gathered.0.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both ends are told");
+    assert!(tasks.iter().all(|task| !r.wake.gather_waits(task) && r.wake.gathered_order(task).is_none()));
+    assert!(r.delivered.sent.lock().unwrap().is_empty());
 }
 
 /// A turn stopped with `reason` while its generation runs in the foreground.

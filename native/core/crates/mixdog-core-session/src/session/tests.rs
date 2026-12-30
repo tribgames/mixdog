@@ -1436,6 +1436,7 @@ mod eviction_and_recovery;
 mod followed_tail;
 mod goal_and_quota;
 mod held_prompts_and_wakes;
+mod media_sets;
 mod over_real_store;
 mod positioned_windows;
 mod queue_refusals;

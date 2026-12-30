@@ -16,6 +16,47 @@ thread_local! {
     pub(super) static HOOK_PROCESSES: RefCell<Option<Arc<dyn mixdog_core_api::domain::process::ProcessManager>>> = const { RefCell::new(None) };
     /// Optional turn-settings host builder for the next world (e.g. a real `LeadSurfaceHost`).
     pub(super) static TURN_SETTINGS: RefCell<Option<TurnSettingsBuilder>> = const { RefCell::new(None) };
+    /// Where the next world's calls go on in the background.
+    pub(super) static BACKGROUND: RefCell<Option<mixdog_agent::tools::ToolBackground>> = const { RefCell::new(None) };
+}
+
+/// A generation that asks to go on in the background as it starts, and never ends.
+struct KeptGeneration(ToolSpec);
+
+#[async_trait]
+impl Tool for KeptGeneration {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+    async fn call(&self, ctx: &ToolContext, _: JsonValue) -> ToolOutcome {
+        let background = ctx.options.background.as_ref().expect("the call has a way to the background");
+        background.go_on(mixdog_core_api::domain::tool::BackgroundAsk::AtOnce);
+        std::future::pending().await
+    }
+}
+
+/// An outside agent's calls go on by their own ask alone, never on new user input, yet the generations of its turn are
+/// one set as the loop's are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_generations_of_an_outside_agents_turn_are_one_set() {
+    let hub = mixdog_tools::exec::WakeHub::new();
+    let board = mixdog_agent::agent_tool::board::JobBoard::of_tool_calls(Arc::new(Fixed), None);
+    BACKGROUND.with(|slot| *slot.borrow_mut() = Some(mixdog_agent::tools::ToolBackground { wake: Some(hub.clone()), on_input: true, calls: board.clone() }));
+    let arguments = json!({ "action": "generate", "kind": "image", "prompt": "a fox" });
+    let call = ToolCall { id: "c1".into(), name: "media".into(), arguments, native_type: None };
+    let agent = Arc::new(Agent { call: Some(call), ..Agent::default() });
+    let header = json!({ "provider": "outside", "model": "default", "agent": "lead", "tools": [{ "name": "media" }] });
+    let mut spec = named("media").spec().clone();
+    spec.annotations = ToolAnnotations::default();
+    let pool: Vec<Arc<dyn Tool>> = vec![Arc::new(KeptGeneration(spec))];
+    let (world, id, handle) = outside_with_fallbacks_over(&agent, json!([]), Vec::new(), header, Some(pool)).await;
+
+    start_turn(&id, &handle, "draw").await;
+    until(&world, &handle, "the call's answer", || !lock(&agent.results).is_empty()).await;
+
+    let running = board.running_of(id.as_str());
+    assert_eq!(running.len(), 1, "{:?}", lock(&agent.results));
+    assert!(hub.gather_waits(&running[0].0), "the generation is in no set");
 }
 
 /// The agent of the route `outside`: it keeps what it is handed, makes `call` of the session's tools and ends the turn.

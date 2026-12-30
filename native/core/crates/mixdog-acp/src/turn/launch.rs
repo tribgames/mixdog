@@ -191,7 +191,12 @@ impl Launch {
                 };
                 let budget_name = budget_tool_name(&ask.name, &ask.arguments);
                 let generation = generation.map(|going_on| (going_on, mixdog_agent::tools::generation_label(&ask.name, &ask.arguments)));
+                let admission = match &generation {
+                    Some((_, label)) => calls.kept_generation(&id, budget_name, label.as_deref()).await,
+                    None => None,
+                };
                 let call = (calls, id.clone(), pending);
+                let generation = generation.map(|(going_on, label)| (going_on, label, admission));
                 let task = keep(&handover, &cwd, &ask.name, budget_name, call, generation, (image_output, fit.clone()), attachments, artifacts, running);
                 session.keep_call(ask.name.clone(), ask.arguments.clone(), task.clone());
                 let text = if user_input { crate::mcp::kept_user_input(budget_name, &task) } else { crate::mcp::kept(&ask.name, &task) };
@@ -216,7 +221,8 @@ pub(super) type PendingRow = (ItemId, tokio::sync::oneshot::Receiver<()>);
 /// background task of the session on its table of tool calls, which its `task` tool reads: the task ends with the call
 /// and keeps its result whole, images included, its end is delivered to the session, and a cancel of the task stops
 /// the call. However the call ends, what it still asks the person is closed. A `generation`'s tool has not started yet: it is
-/// told its task and ends only with that task's cancel, and the task is labelled as the loop labels one. The task's id.
+/// told its task and ends only with that task's cancel, the task is labelled as the loop labels one, and its admission, where
+/// it has one, gives the task its id and its place in its turn's set. The task's id.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn keep(
     handed: &Handover,
@@ -224,7 +230,7 @@ pub(super) fn keep(
     tool: &str,
     budget_tool: &str,
     (calls, id, pending): (Arc<HandedCalls>, String, Option<PendingRow>),
-    generation: Option<(CallBackground, Option<String>)>,
+    generation: Option<(CallBackground, Option<String>, Option<mixdog_agent::tools::Admission>)>,
     (image_output, fit): (crate::mcp::ImageOutput<'_>, Arc<dyn mixdog_core_api::domain::ext::ToolImageFitter>),
     attachments: Option<Arc<dyn crate::runs::Attachments>>,
     artifacts: Option<Arc<dyn mixdog_agent::offload::ArtifactStore>>,
@@ -236,11 +242,15 @@ pub(super) fn keep(
     let stop = call.abort_handle();
     let render: Arc<dyn Fn(&Value) -> String + Send + Sync> = Arc::new(|result: &Value| result["content"].as_str().unwrap_or_default().to_owned());
     let tool_name = budget_tool.to_owned();
-    let (going_on, label) = generation.unzip();
+    let (going_on, label, admission) = match generation {
+        Some((going_on, label, admission)) => (Some(going_on), label, admission),
+        None => (None, None, None),
+    };
     let generation_stop = going_on.as_ref().map(|going_on| going_on.stop().clone());
     let job = NewJob {
+        task_id: admission.as_ref().map(|admission| admission.task_id().to_owned()),
         operation: if going_on.is_some() { budget_tool } else { tool }.to_owned(),
-        label: label.flatten(),
+        label,
         owner: JobOwner { caller_session_id: Some(handed.thread.as_str().to_owned()), ..JobOwner::default() },
         cancel: Some(Arc::new(move || {
             if let Some(generation) = &generation_stop {
@@ -283,6 +293,9 @@ pub(super) fn keep(
         }
     });
     let task = started.expect("the table gives a task that names no id a new one");
+    if let Some(admission) = admission {
+        admission.started(handed.tools.tasks());
+    }
     if let Some(going_on) = going_on {
         going_on.handed_on(&task);
     }

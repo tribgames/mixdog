@@ -363,6 +363,8 @@ struct State {
     /// The jobs whose run has not exited, with the execution's lease once admitted ([`JobBoard::lease_run`]): a row may
     /// leave the board (pruned, withdrawn) while its run still goes on.
     runs: std::collections::HashMap<String, Option<WorkLease>>,
+    /// What waits to hear that the board has nothing more to tell of a job ([`JobBoard::on_quiet`]).
+    quiet: std::collections::HashMap<String, Box<dyn FnOnce() + Send>>,
 }
 
 fn is_record_delivered(task: &Record) -> bool {
@@ -797,6 +799,7 @@ impl JobBoard {
                 (!worker_active && !out.owner_session.is_empty()).then(|| out.owner_session.clone())
             }
         };
+        self.fire_quiet(&out.task_id);
         if let Some(owner) = changed {
             self.inner.changed.notify_waiters();
             if let Some(on_change) = &self.inner.on_change {
@@ -824,6 +827,7 @@ impl JobBoard {
             state.runs.remove(task_id).flatten()
         };
         self.run(effects);
+        self.fire_quiet(task_id);
         // The run exited: whatever reports it sent hold on by their own leases.
         if let Some(lease) = lease {
             lease.end_at(now);
@@ -841,6 +845,24 @@ impl JobBoard {
             }
         };
         drop(late);
+    }
+
+    /// Calls `heard` once, when the run of `task_id` has exited and no report of it is on its way or still to be sent: the
+    /// owner was told of its end, or never will be.
+    pub fn on_quiet(&self, task_id: &str, heard: impl FnOnce() + Send + 'static) {
+        self.lock().quiet.insert(task_id.to_owned(), Box::new(heard));
+        self.fire_quiet(task_id);
+    }
+
+    fn fire_quiet(&self, task_id: &str) {
+        let heard = {
+            let mut state = self.lock();
+            let busy = state.tasks.iter().any(|t| t.task_id == task_id && (!is_terminal(&t.status) || t.delivering_count > 0 || report_pending(t)));
+            if busy || state.runs.contains_key(task_id) { None } else { state.quiet.remove(task_id) }
+        };
+        if let Some(heard) = heard {
+            heard();
+        }
     }
 
     /// `pruneTasks`: rows finished more than the TTL ago (all rows when `force`) inside `scope`,

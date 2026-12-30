@@ -1205,6 +1205,41 @@ impl SessionDirectory {
     pub(super) async fn queue_notice(
         &self,
         owner: &ThreadId,
+        // A generation goes on in the media store, but no set waits for it any more: what its owner's queue held back for it
+        // wakes the owner now.
+        for lease in provenance.adopt(&mixdog_core_api::work_provenance::LaunchProvenance::is_generation) {
+            let Some(call) = provenance.get(lease.task_id()) else { continue };
+            let Some(taken) = self.wake_after_restart(&ThreadId::from(call.origin_thread.as_str())).await else { continue };
+            // The record stays open until the owner's wake is stored: a start that ends before it tries again.
+            let provenance = provenance.clone();
+            drop(mixdog_rt::spawn("generation-wake-taken", TaskClass::Work, async move {
+                if taken.await.is_ok() {
+                    let ended = call.settled_at_ms.unwrap_or(call.admitted_at_ms);
+                    provenance.mark_settled(&call.task_id, mixdog_core_api::work_provenance::WorkState::Failed, ended).await;
+                }
+            }));
+        }
+    }
+
+    /// Has `owner`, opened for it, take what its stored queue holds for a wake: what answers once that is stored, or `None`
+    /// when the next start is to try again.
+    async fn wake_after_restart(&self, owner: &ThreadId) -> Option<oneshot::Receiver<()>> {
+        let (answer, taken) = oneshot::channel();
+        let held = match self.inner.loaded_for_notice(owner) {
+            Some(held) => Some(held),
+            None if self.inner.open(owner, &CallContext::internal("task-notification")).await.is_ok() => self.inner.loaded_for_notice(owner),
+            None => {
+                // A thread that is gone is owed nothing.
+                if matches!(self.try_stored_presence(owner).await, Ok(false)) {
+                    let _ = answer.send(());
+                    return Some(taken);
+                }
+                return None;
+            }
+        };
+        let (handle, loaded) = held?;
+        handle.inbox.send(Inbox::GenerationsEnded { restart: Some(answer), loaded: Some(loaded) }).await.ok()?;
+        Some(taken)
         surface: &str,
         task_id: &str,
         status: &str,
@@ -1980,6 +2015,15 @@ impl SessionDirectory {
         }
     }
 
+
+            fn gathered(&self, thread: &ThreadId) {
+                let Some(handle) = self.0.upgrade().and_then(|dir| dir.loaded(thread)) else { return };
+                let message = Inbox::GenerationsEnded { restart: None, loaded: None };
+                if let Err(mpsc::error::TrySendError::Full(message)) = handle.inbox.try_send(message) {
+                    let inbox = handle.inbox.clone();
+                    drop(mixdog_rt::spawn("generations-ended", TaskClass::Work, async move { inbox.send(message).await }));
+                }
+            }
     /// Woken whenever a thread leaves the directory.
     #[cfg(any(test, feature = "test-support"))]
     pub fn left(&self) -> &tokio::sync::Notify {

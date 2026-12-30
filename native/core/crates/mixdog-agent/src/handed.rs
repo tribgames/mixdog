@@ -450,6 +450,11 @@ impl HandedCalls {
         lock(&self.tools).get(name).is_some()
     }
 
+    /// [`crate::tools::kept_generation`] of the turn's call `call_id` of `tool`.
+    pub async fn kept_generation(&self, call_id: &str, tool: &str, label: Option<&str>) -> Option<crate::tools::Admission> {
+        crate::tools::kept_generation(&self.env, call_id, tool, label).await
+    }
+
     /// The session's artifact store for offloading large tool results, if configured.
     pub fn artifacts(&self) -> Option<Arc<dyn ArtifactStore>> {
         self.artifacts.clone()
@@ -1295,7 +1300,7 @@ mod tests {
         for ignore_user_input_wake in [false, true] {
             let wake = mixdog_tools::exec::WakeHub::new();
             let board = crate::agent_tool::board::JobBoard::of_tool_calls(Arc::new(Fixed), None);
-            let background = crate::tools::ToolBackground { wake: Some(wake.clone()), calls: board.clone() };
+            let background = crate::tools::ToolBackground { wake: Some(wake.clone()), on_input: true, calls: board.clone() };
             let (calls, mut starts, release) = reporting_with(Arc::new(MockExecutions::default()), spec("web_fetch"), Some(background));
             let call = ToolCall { id: "c1".into(), name: "web_fetch".into(), arguments: json!({ "url": "https://example.com" }), native_type: None };
             let space = mixdog_core_api::domain::computer::CoordinateSpace::FramePixels;

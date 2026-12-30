@@ -234,12 +234,36 @@ impl SessionActor {
         super::super::control::is_held_by_stop(&q.entry)
     }
 
-    /// A queued completion that starts no turn ([`completions::is_unwoken`]) or waits for a wake the session does not allow now; `wake` keeps the one reading of
-    /// [`Self::completion_wake`] a pass needs.
+    /// Answers [`Inbox::GenerationsEnded`]'s restart wakes once the queue, stored and projected, holds no completion for one.
+    pub(super) fn answer_restart_wakes(&mut self) {
+        let waits = |q: &super::super::state::Queued| {
+            completions::is_notification(&q.entry) && !completions::is_channel(&q.entry) && !completions::is_unwoken(&q.entry)
+        };
+        if !self.restart_wakes.is_empty() && !self.projected.queue.iter().chain(&self.acked.queue).any(waits) {
+            for taken in self.restart_wakes.drain(..) {
+                // A wait that was given up dropped its end.
+                let _ = taken.send(());
+            }
+        }
+    }
+
+    /// A generation's end that waits for another of its set ([`mixdog_tools::exec::WakeHub::gather`]).
+    fn waits_for_set(&self, q: &super::super::state::Queued) -> bool {
+        q.entry.get("executionId").and_then(Value::as_str).is_some_and(|task| self.deps.wakes.gather_waits(task))
+    }
+
+    /// A drain takes the entry unasked ([`Self::drains_unasked`]), or will once its set has ended.
+    pub(super) fn owed_a_turn(&self, q: &super::super::state::Queued, wake: &std::cell::OnceCell<bool>) -> bool {
+        self.drains_unasked(q, wake)
+            || (self.waits_for_set(q) && !completions::is_unwoken(&q.entry) && !self.queued_stopped(q) && *wake.get_or_init(|| self.completion_wake()))
+    }
+
+    /// A queued completion that starts no turn ([`completions::is_unwoken`]), waits for another generation of its set, or waits
+    /// for a wake the session does not allow now; `wake` keeps the one reading of [`Self::completion_wake`] a pass needs.
     fn held_completion(&self, q: &super::super::state::Queued, wake: &std::cell::OnceCell<bool>) -> bool {
         completions::is_notification(&q.entry)
             && !completions::is_channel(&q.entry)
-            && (completions::is_unwoken(&q.entry) || !*wake.get_or_init(|| self.completion_wake()))
+            && (completions::is_unwoken(&q.entry) || self.waits_for_set(q) || !*wake.get_or_init(|| self.completion_wake()))
     }
 
     /// The queue holds something besides held completions and held `later` prompts: what keeps a failed turn's retry back.
@@ -258,7 +282,8 @@ impl SessionActor {
     /// (`dequeueQueueBatch` takes one priority bucket; a less urgent notice waits for the work ahead of it).
     fn next_wake_batch(&self, next: &super::super::state::Queued) -> Vec<super::super::state::Queued> {
         let (wake, rank) = (self.completion_wake(), priority_rank(&next.entry));
-        self.projected
+        let mut batch: Vec<super::super::state::Queued> = self
+            .projected
             .queue
             .iter()
             .filter(|q| {
@@ -271,7 +296,9 @@ impl SessionActor {
                     && !self.queued_suppressed_by_provenance(q)
             })
             .cloned()
-            .collect()
+            .collect();
+        completions::in_start_order(&mut batch, |q| &q.entry);
+        batch
     }
 
     /// The batch of the completion wake the drain would start next, empty when it would start none (it takes a prompt next,

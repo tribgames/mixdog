@@ -26,6 +26,9 @@ pub trait QueuedWake: Send + Sync {
     fn agent_left(&self, _thread: &ThreadId) -> bool {
         false
     }
+
+    /// A generation of `thread` ended that the others of its set may have waited for.
+    fn gathered(&self, _thread: &ThreadId) {}
 }
 
 /// The notices of the commands' ends, which leave out the output earlier results gave.
@@ -99,6 +102,30 @@ pub struct WakeHub {
     notices: Mutex<Option<Weak<dyn EndNotices>>>,
     /// Counts every user prompt of every thread, so a watcher of the counts learns of one as it is sent.
     prompted: tokio::sync::watch::Sender<u64>,
+    gathering: Mutex<Gathering>,
+}
+
+/// The generations in the background that wake their session together: those one turn of a thread started. Kept in memory
+/// only: the runs end with the process, so nothing of a set is waited for in the next.
+#[derive(Default)]
+struct Gathering {
+    started: u64,
+    /// By task id.
+    members: HashMap<String, Gathered>,
+}
+
+struct Gathered {
+    thread: ThreadId,
+    turn: String,
+    order: u64,
+    /// Its end is still to reach the thread.
+    open: bool,
+}
+
+impl Gathered {
+    fn set_of(&self, other: &Self) -> bool {
+        self.thread == other.thread && self.turn == other.turn
+    }
 }
 
 /// An active wait of one thread; dropping it ends the wait.
@@ -265,6 +292,53 @@ impl WakeHub {
 
     pub fn active_waits(&self, thread: &ThreadId) -> usize {
         lock(&self.state).waiters.get(thread).map_or(0, Vec::len)
+    }
+
+    /// The place of a generation that starts now among those of its set.
+    pub fn generation_order(&self) -> u64 {
+        let mut gathering = lock(&self.gathering);
+        gathering.started += 1;
+        gathering.started
+    }
+
+    /// The background task `task_id` of `thread` is a generation of the turn `turn`.
+    pub fn gather(&self, thread: &ThreadId, turn: &str, task_id: &str, order: u64) {
+        let member = Gathered { thread: thread.clone(), turn: turn.to_owned(), order, open: true };
+        lock(&self.gathering).members.insert(task_id.to_owned(), member);
+    }
+
+    /// Where `task_id` stands in the order its set was started; `None` once its whole set has ended.
+    pub fn gathered_order(&self, task_id: &str) -> Option<u64> {
+        lock(&self.gathering).members.get(task_id).map(|member| member.order)
+    }
+
+    /// Whether the end of `task_id` waits for another generation of its set before it wakes its thread.
+    pub fn gather_waits(&self, task_id: &str) -> bool {
+        let gathering = lock(&self.gathering);
+        let Some(member) = gathering.members.get(task_id) else { return false };
+        gathering.members.values().any(|other| other.open && other.set_of(member))
+    }
+
+    /// The end of `task_id` reached its thread, or never will: a set with none left open is forgotten.
+    pub fn gather_closed(&self, task_id: &str) {
+        let mut gathering = lock(&self.gathering);
+        let Some(member) = gathering.members.get_mut(task_id) else { return };
+        member.open = false;
+        let (thread, turn) = (member.thread.clone(), member.turn.clone());
+        let of_set = |other: &Gathered| other.thread == thread && other.turn == turn;
+        if !gathering.members.values().any(|other| other.open && of_set(other)) {
+            gathering.members.retain(|_, other| !of_set(other));
+        }
+    }
+
+    /// [`Self::gather_closed`] by the table that ran it, which has nothing more to tell of it: the thread looks at what it
+    /// held back.
+    pub fn gather_over(&self, thread: &ThreadId, task_id: &str) {
+        self.gather_closed(task_id);
+        let sources: Vec<Arc<dyn QueuedWake>> = lock(&self.queued).clone();
+        for source in sources {
+            source.gathered(thread);
+        }
     }
 }
 

@@ -2280,7 +2280,7 @@ async fn turn_world_routed(
         search_usage: mixdog_tools::web::NativeSearchUsageSinks::new(),
         reuses: Arc::default(),
         outside: outside_tests::OUTSIDE.with(|slot| slot.borrow_mut().take()),
-        background: None,
+        background: outside_tests::BACKGROUND.with(|slot| slot.borrow_mut().take()),
         deps: Box::new({
             move |runs| {
                 let mut deps = rig_deps;

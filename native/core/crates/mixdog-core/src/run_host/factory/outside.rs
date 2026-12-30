@@ -1021,7 +1021,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
     // An outside agent's calls go on in the background by the agent session's own hand-off or by their own ask, never on new
     // user input.
     if let Some(background) = &mut tool_env.background {
-        background.wake = None;
+        background.on_input = false;
     }
     review.start(&worktree);
     let prompts_turn = agents.prompts(&input_body);

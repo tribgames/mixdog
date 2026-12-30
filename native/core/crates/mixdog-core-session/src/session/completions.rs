@@ -67,6 +67,20 @@ pub fn is_unwoken(entry: &Value) -> bool {
     entry.get(UNWOKEN) == Some(&Value::Bool(true))
 }
 
+/// The member with a generation's place in the order its set was started ([`in_start_order`]).
+pub(crate) const START_ORDER: &str = "startOrder";
+
+/// Puts the generations among `batch` in the order they were started, in the places generations hold.
+pub(crate) fn in_start_order<T: Clone>(batch: &mut [T], entry: impl Fn(&T) -> &Value) {
+    let order = |one: &T| entry(one).get(START_ORDER).and_then(Value::as_u64);
+    let places: Vec<usize> = (0..batch.len()).filter(|&at| order(&batch[at]).is_some()).collect();
+    let mut generations: Vec<T> = places.iter().map(|&at| batch[at].clone()).collect();
+    generations.sort_by_key(order);
+    for (at, generation) in places.into_iter().zip(generations) {
+        batch[at] = generation;
+    }
+}
+
 /// The member with the notice a command's end would have had, had no earlier result given any of its output.
 const WHOLE: &str = "whole";
 

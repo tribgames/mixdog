@@ -1850,7 +1850,7 @@ async fn generation_cut(cut: GenerationCut) {
     };
     let signal = mixdog_agent::cancel::Cancel::new();
     parts.tools = mixdog_agent::tools::ToolSet::new(vec![Arc::new(generation)]);
-    parts.tool_env.background = Some(mixdog_agent::tools::ToolBackground { wake: None, calls: board.clone() });
+    parts.tool_env.background = Some(mixdog_agent::tools::ToolBackground { wake: None, on_input: false, calls: board.clone() });
     if cut == GenerationCut::SendNowUnapproved {
         parts.gate = Arc::new(NeverApproved);
     }
@@ -1905,6 +1905,64 @@ async fn generation_cut(cut: GenerationCut) {
     let tasks: Vec<_> = listed.iter().map(|task| (task.operation.as_str(), task.status.as_str())).collect();
     assert_eq!(tasks, if goes_on { vec![("media", "running")] } else { Vec::new() }, "{cut:?}");
     assert_eq!(stopped.lock().unwrap().as_ref().is_some_and(|stop: &CancellationToken| !stop.is_cancelled()), goes_on, "{cut:?}: the generation");
+}
+
+/// A generation still waiting for the person's approval as the turn ends is kept as a task before its tool starts: it is
+/// recorded and belongs to its turn's set as one the loop hands on does.
+#[tokio::test]
+async fn a_generation_kept_before_its_tool_starts_is_recorded_and_in_its_turns_set() {
+    use mixdog_core_api::work_provenance::WorkProvenance;
+
+    let mut parts = handed_parts("kept-media");
+    let thread = parts.tool_env.thread_id.clone();
+    let board = mixdog_agent::agent_tool::board::JobBoard::of_tool_calls(Arc::new(ZeroClock), None);
+    let provenance = mixdog_store::work_provenance::WorkProvenanceStore::in_memory();
+    board.set_provenance(provenance.clone());
+    let hub = mixdog_tools::exec::WakeHub::new();
+    let generation = Generation {
+        spec: mixdog_core_api::domain::tool::ToolSpec {
+            name: "media".into(),
+            title: None,
+            trigger: None,
+            public: true,
+            aliases: Vec::new(),
+            description: "Media.".into(),
+            input_schema: json!({ "type": "object" }),
+            annotations: Default::default(),
+            parallel_safe: true,
+            exclusive_with: Vec::new(),
+        },
+        started: CancellationToken::new(),
+        stopped: Arc::default(),
+    };
+    let signal = mixdog_agent::cancel::Cancel::new();
+    parts.tools = mixdog_agent::tools::ToolSet::new(vec![Arc::new(generation)]);
+    parts.tool_env.background = Some(mixdog_agent::tools::ToolBackground { wake: Some(hub.clone()), on_input: false, calls: board.clone() });
+    parts.gate = Arc::new(NeverApproved);
+    parts.cancel = signal.token();
+    parts.signal = Some(signal.clone());
+    let calls = Arc::new(mixdog_agent::handed::HandedCalls::new(parts));
+    let (mut session, _written, _events, _incoming) = interactive_session().await;
+    let handover = crate::mcp::Handover { thread: thread.clone(), tools: Arc::new(OffersMedia(board.clone())), bridge: None };
+    Arc::get_mut(&mut session).expect("the test's own session").handed = Some(handover);
+    let mut ctx = test_context(signal.token());
+    ctx.calls = Some(calls);
+    let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
+    let (launched, mut launched_rows) = tokio::sync::mpsc::unbounded_channel();
+    let mut reply = Reply::new(&session, surface.clone(), &ctx, launched);
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let arguments = json!({ "action": "generate", "kind": "image", "prompt": "a red fox" });
+    reply.handed(ToolAsk { name: "media".into(), arguments, received: tokio::time::Instant::now(), answer }).await.expect("the call is launched");
+
+    reply.launches_ended(surface.as_ref(), &reply.release.clone(), &mut launched_rows).await;
+
+    answered.await.expect("the call's answer");
+    let listed = mixdog_tools::exec::AgentTasks::list(&board, &thread);
+    assert_eq!(listed.len(), 1);
+    let task = listed[0].task_id.as_str();
+    assert!(hub.gather_waits(task), "the generation is in no set");
+    let record = provenance.get(task).expect("the generation is recorded");
+    assert_eq!((record.operation.as_deref(), record.turn_id.is_some()), (Some("media"), true));
 }
 
 /// Unknown-outcome rule on `session/prompt`: when a continuation prompt carrying a queued entry is written

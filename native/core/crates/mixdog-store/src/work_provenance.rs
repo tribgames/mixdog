@@ -290,7 +290,7 @@ impl StoreState {
             // its runtime was last seen alive. Queued follow-up sends remain durable in the worker thread's queue and are
             // stopped against that queue rather than assumed gone.
             let queued_send = record.operation.as_deref() == Some("queued-send");
-            if live.ends_with_core() {
+            if live.ends_with_core() || live.is_generation() {
                 // Dated as its runtime's other work, and open until its owner is told ([`WorkProvenance::adopt`]).
                 state.leases.insert(id.clone(), Leased { running: 1, ..Leased::default() });
                 state.adoptable.insert(id.clone());

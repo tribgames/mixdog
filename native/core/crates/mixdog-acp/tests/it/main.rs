@@ -1903,7 +1903,7 @@ impl Tools {
                 deadline_of: None,
                 notify: None,
                 review: None,
-                background: Some(mixdog_agent::tools::ToolBackground { wake: None, calls: self.board.clone() }),
+                background: Some(mixdog_agent::tools::ToolBackground { wake: None, on_input: false, calls: self.board.clone() }),
             },
             gate,
             hooks: Some(Arc::new(Witness(self.seen.clone()))),
