@@ -10,6 +10,7 @@ use std::fmt;
 
 use mixdog_app_protocol_host::v2::browser_engine::HostBrowserRefCallParams;
 use mixdog_app_protocol_host::v2::browser_engine::Precondition;
+use mixdog_core_api::domain::tool::ToolError;
 use mixdog_rt::CancellationToken;
 use serde_json::Value;
 
@@ -56,6 +57,8 @@ pub enum RefError {
     Refused { reason: ActionabilityReason, message: String },
     /// Anything else: a stale ref, a page-side exception, a refusal no wait changes.
     Failed(String),
+    /// A refusal the core already typed, handed on word for word.
+    Tool(Box<ToolError>),
 }
 
 impl RefError {
@@ -73,6 +76,7 @@ impl fmt::Display for RefError {
         match self {
             Self::Host(error) => fmt::Display::fmt(error, out),
             Self::Refused { message, .. } | Self::Failed(message) => out.write_str(message),
+            Self::Tool(error) => out.write_str(&error.message_for_model),
         }
     }
 }

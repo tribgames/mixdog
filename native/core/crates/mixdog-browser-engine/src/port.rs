@@ -118,6 +118,11 @@ pub trait EngineSink: Send + Sync {
 #[async_trait]
 pub trait ApprovalPort: Send + Sync {
     async fn ask(&self, prompt: BrowserApprovalPrompt) -> Result<ApprovalAnswer, ToolError>;
+
+    /// Whether `thread` is a bot's own one-to-one chat that no run owns: there a text is asked about as it is sent.
+    async fn attended_chat(&self, _thread: &ThreadId) -> bool {
+        false
+    }
 }
 
 /// A person's takeover of a session's pages.

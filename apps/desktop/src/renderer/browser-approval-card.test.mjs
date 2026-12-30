@@ -66,8 +66,8 @@ function desktop() {
       listener = next;
       return () => {};
     },
-    browserApprovalDecide: async (...args) => {
-      decisions.push(args);
+    browserApprovalDecide: async (id, decision, reason, sendText) => {
+      decisions.push([id, decision, reason, ...(sendText === undefined ? [] : [sendText])]);
     },
   };
   return { send: (prompt) => act(async () => listener(prompt)), decisions };
@@ -810,6 +810,59 @@ test('approval card strips query string and fragment from long URLs and shows si
     assert.ok(!addr.textContent.includes('?'), 'query string must never render on card');
     assert.ok(!addr.textContent.includes('#'), 'fragment must never render on card');
     await api.send({ id: 'oauth-url', closed: true });
+  } finally {
+    await act(async () => chat.unmount());
+    await act(async () => host.unmount());
+  }
+});
+
+test('a card of a text that is sent shows it whole under its title and sends what the person made of it', async () => {
+  const api = desktop();
+  const host = createRoot(doc.getElementById('host'));
+  const chat = createRoot(doc.getElementById('chat'));
+  await act(async () => host.render(React.createElement(BrowserApprovalHost)));
+  await act(async () => chat.render(React.createElement(Dock, { sessionId: 'sess_home_marketer' })));
+  try {
+    const docked = doc.getElementById('chat');
+    const sendText = `first\n\n${'long '.repeat(400)}end`;
+    await api.send(
+      prompt({
+        id: 'draft',
+        remember: { kinds: ['post'], session: true },
+        formFields: [{ label: 'Title', value: 'Release' }],
+        steps: [{ verb: 'click', role: 'button', label: 'Publish', submit: true }],
+        snapshot: { dataUrl: 'data:image/jpeg;base64,/9j/4AAQ', width: 640, height: 360 },
+        details: 'click @e12',
+        sendText,
+      })
+    );
+    assert.equal(docked.querySelector('.approval-title').textContent, 'Send or post this?');
+    assert.equal(docked.querySelector('.approval-words .approval-text').textContent, sendText);
+    assert.match(docked.querySelector('.approval-top').textContent, /TitleRelease$/);
+    assert.equal(docked.querySelector('.approval-page-snapshot'), null);
+    assert.equal(docked.querySelector('.approval-more'), null, 'nothing under the text looks like more of it');
+    assert.equal(docked.querySelector('.approval-edit'), null, 'a text the core cannot take back changed is only read');
+    await api.send({ id: 'draft', closed: true });
+
+    const editable = (id) =>
+      api.send(prompt({ id, remember: { kinds: ['post'], session: true }, sendText: 'draft', sendTextEditable: true }));
+    const type = (value) =>
+      act(async () => {
+        const area = docked.querySelector('.approval-edit textarea');
+        Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(area, value);
+        area.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      });
+    await editable('kept');
+    await settle();
+    await click(button(docked, 'Allow just once'));
+    await editable('changed');
+    await type('final');
+    await settle();
+    await click(button(docked, 'Allow just once'));
+    assert.deepEqual(api.decisions, [
+      ['kept', 'once', undefined],
+      ['changed', 'once', undefined, 'final'],
+    ]);
   } finally {
     await act(async () => chat.unmount());
     await act(async () => host.unmount());

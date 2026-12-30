@@ -75,6 +75,7 @@ impl From<RefError> for UploadError {
         match error {
             RefError::Host(error) => Self::Host(error),
             RefError::Refused { message, .. } | RefError::Failed(message) => Self::Failed(message),
+            RefError::Tool(error) => Self::Failed(error.message_for_model),
         }
     }
 }
@@ -352,6 +353,7 @@ mod tests {
             payment: false,
             unattended: false,
             sends: false,
+            sent_text_key: String::new(),
         }
     }
 

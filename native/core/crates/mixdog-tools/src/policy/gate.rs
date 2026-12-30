@@ -16,7 +16,8 @@
 //! (`Tool::outbound_kind`, and where a bot acts or a run owns the session
 //! `Tool::bot_outbound_kinds`: [`judged_kinds`]), passed in as
 //! [`GateCall::kinds`]. A call that does several things runs unasked only where
-//! each of them is allowed; else its card asks about the first that is not.
+//! each of them is allowed; else its card asks about the first that is not. In a bot's own attended chat a form and a move to
+//! the trash run unasked unless blocked.
 
 use mixdog_core_api::domain::approval::ActionKind;
 use mixdog_core_api::domain::tool::Tool;
@@ -71,6 +72,11 @@ impl SessionFacts {
         self.run.is_none()
     }
 
+    /// Whether the session is a bot's own chat with the person: no room, schedule or webhook, and no coding session.
+    pub fn bots_own_chat(&self) -> bool {
+        self.acting_bot.is_some() && self.attended()
+    }
+
     /// Who answers this session's cards ([`offered_scopes`]).
     pub fn caller(&self) -> Caller {
         if self.attended() { Caller::Attended } else { Caller::Unattended }
@@ -101,7 +107,7 @@ pub fn judged_kinds(facts: &SessionFacts, tool: &dyn Tool, args: &Value) -> Vec<
     let bot_or_run = facts.acting_bot.is_some() || facts.run.is_some();
     match tool.outbound_kind(args) {
         Some(kind) => vec![kind],
-        None if bot_or_run => tool.bot_outbound_kinds(args),
+        None if bot_or_run => tool.bot_outbound_kinds(args, facts.bots_own_chat()),
         None => Vec::new(),
     }
 }
@@ -320,6 +326,7 @@ pub async fn decide(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<GateVerdict,
         }
         match outbound_allowance(cx, &action, mode) {
             Some(answered) => allowed.push((kind, answered)),
+            None if facts.bots_own_chat() && matches!(kind, ActionKind::Form | ActionKind::Trash) => {}
             None => unanswered.push(kind),
         }
     }
@@ -330,10 +337,12 @@ pub async fn decide(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<GateVerdict,
     }
     // A hook's `ask` is about the whole call, never about what is left of it.
     let Some(kind) = (if asked { Some(first) } else { unanswered.first().copied() }) else {
+        // What runs unasked was answered by no grant, so a connector set to ask still asks.
+        let remembered = allowed.len() == call.kinds.len();
         for (kind, answered) in allowed {
             cx.store.record_audit(entry(kind, answered)).await?;
         }
-        return Ok(GateVerdict::Run { remembered: true });
+        return Ok(GateVerdict::Run { remembered });
     };
 
     let asks = call.asks.filter(|_| !kind.rememberable());
@@ -513,6 +522,23 @@ mod tests {
         assert_eq!(remember, [ApprovalRemember::Once, ApprovalRemember::Session, ApprovalRemember::Agent]);
         assert_eq!(plan.audit.action, Some(GrantKey::Kind(ActionKind::Comment)));
         assert_eq!(plan.audit.grant, Some(GrantKey::Kind(ActionKind::Comment)), "the answer is remembered for the action category");
+    }
+
+    #[tokio::test]
+    async fn a_form_and_a_trash_ask_only_outside_a_bots_own_chat() {
+        let default = PolicySettings::default();
+        for kind in [ActionKind::Form, ActionKind::Trash] {
+            let f = Fixture::new();
+            let run = async |facts: &SessionFacts, hook: HookAction| f.run(facts, default, "mcp__x__y", Some(kind), hook).await;
+            assert_eq!(run(&bot(), HookAction::Allow).await, GateVerdict::Run { remembered: false }, "{kind:?}");
+            assert!(matches!(run(&bot(), HookAction::Ask).await, GateVerdict::Ask(_)), "{kind:?}: a hook's ask stays");
+            let room = SessionFacts { run: Some(RunKind::Room), ..bot() };
+            assert!(matches!(run(&room, HookAction::Allow).await, GateVerdict::Ask(_)), "{kind:?}");
+            f.store.set_mode("mailer", &GrantKey::Kind(kind), PermissionMode::Allow);
+            assert_eq!(run(&bot(), HookAction::Allow).await, GateVerdict::Run { remembered: true }, "{kind:?}");
+            f.store.set_mode("mailer", &GrantKey::Kind(kind), PermissionMode::Block);
+            assert!(matches!(run(&bot(), HookAction::Allow).await, GateVerdict::Deny { rule: DenyRule::Blocked, .. }), "{kind:?}");
+        }
     }
 
     #[tokio::test]

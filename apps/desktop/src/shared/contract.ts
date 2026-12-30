@@ -1368,6 +1368,10 @@ export interface DesktopApi {
             };
             /** Click-only submit form field/value rows (secrets masked). */
             formFields?: Array<{ label: string; value: string; masked?: boolean }>;
+            /** The whole text the step sends (secrets redacted, line breaks kept). */
+            sendText?: string;
+            /** The person may change it before allowing. */
+            sendTextEditable?: boolean;
             paths: string[];
             /** Upload or cross-site receiver info: the page's origin, the origin of
              *  the receiving site/frame/form ('' = not confirmed), and each file
@@ -1386,8 +1390,13 @@ export interface DesktopApi {
   /** A paired device only: the sessions with a Browser Use approval waiting on
    *  the host, now and after each change (marks unsubscribed chats until opened). */
   onBrowserApprovalSessions?(listener: (sessionIds: string[]) => void): () => void;
-  /** `reason`: a denial's note for the asking agent (what to do instead). */
-  browserApprovalDecide?(id: string, decision: 'once' | 'session' | 'always' | 'deny', reason?: string): Promise<void>;
+  /** `reason`: a denial's note for the asking agent (what to do instead); `sendText`: the text the person changed on the card. */
+  browserApprovalDecide?(
+    id: string,
+    decision: 'once' | 'session' | 'always' | 'deny',
+    reason?: string,
+    sendText?: string
+  ): Promise<void>;
   browserProfileImportSources?(): Promise<DesktopBrowserImportSource[]>;
   browserProfileImportStart?(request: DesktopBrowserImportRequest): Promise<DesktopBrowserImportResult>;
   onBrowserProfileImportProgress?(listener: (progress: DesktopBrowserImportProgress) => void): () => void;

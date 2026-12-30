@@ -139,7 +139,7 @@ pub struct BrowserApprovalPrompt {
     pub favicon: Option<String>,
     /// Ask-time cropped snapshot of the bound page with optional target box.
     pub snapshot: Option<BrowserApprovalSnapshot>,
-    /// Click-only submit form field/value rows (secrets masked).
+    /// Click-only submit form field/value rows (secrets masked); with `send_text`, the filled fields beside its editor.
     pub form_fields: Vec<BrowserApprovalFormField>,
     /// Bound page metadata for ask-time snapshot capture (internal; never serialized directly to the card).
     pub page_id: String,
@@ -168,6 +168,12 @@ pub struct BrowserApprovalPrompt {
     pub payment: bool,
     /// Structural risk of a form submission from DOM inspection (`Clear`, `Credential`, `Delete`, `Uncertain`).
     pub submit_risk: SubmitRisk,
+    /// The whole text the step sends, secrets redacted, line breaks kept; `None` when no editor holding it was found.
+    pub send_text: Option<String>,
+    /// Identifies the exact text behind `send_text` in the editor it stands in (never shown); empty when there is none.
+    pub send_text_key: String,
+    /// The editor's identity when `send_text` is exactly what that one editor holds, so the person may change it; empty otherwise.
+    pub send_text_editor: String,
 }
 
 /// One file of an upload as it was when the person was asked.
@@ -200,6 +206,8 @@ pub struct Binding {
     pub unattended: bool,
     /// Whether the command sends (submit, post, or upload).
     pub sends: bool,
+    /// The key of the text the step sends, its editor and the fields beside it; empty when none was read.
+    pub sent_text_key: String,
 }
 
 /// A classified step: its class, what the person is shown, and what an approval of it binds (what

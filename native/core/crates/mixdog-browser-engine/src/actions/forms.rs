@@ -13,6 +13,8 @@ use crate::refs::control_state::SelectOptions;
 use crate::refs::ref_actions::RefActions;
 use crate::reply::reply::ToolReply;
 
+/// Set by the approval on a command whose Enter is asked about once the text is in the editor.
+pub const ASK_BEFORE_ENTER: &str = "_askBeforeEnter";
 /// A fill takes at most this many fields.
 const MAX_FILL_FIELDS: usize = 30;
 
@@ -55,6 +57,10 @@ pub trait FormContext: Send {
     async fn list_select_options(&mut self, source_ref: &str) -> Result<SelectOptions, RefError>;
     /// A stored login: the host matches the account to the page origin and writes the password itself.
     async fn fill_stored(&mut self, account: &str) -> Result<StoredLoginFill, RefError>;
+    /// Asks the person about the text the coming Enter sends, when the approval left that to this moment ([`ASK_BEFORE_ENTER`]).
+    async fn approve_enter(&mut self) -> Result<(), RefError> {
+        Ok(())
+    }
     /// `invalidateInteraction`: the refs the page held before the control changed are forgotten.
     fn invalidate_interaction(&mut self);
     /// The settled, verified snapshot reply for a completed gesture.
@@ -93,6 +99,7 @@ async fn after_edit(context: &mut dyn FormContext, submit: bool) -> Result<ToolR
     check_cancel(context)?;
     context.invalidate_interaction();
     if submit {
+        context.approve_enter().await?;
         context.ref_actions().press_key("Enter").await?;
     }
     let reply = context.action_snapshot().await?;
@@ -243,20 +250,30 @@ async fn fill_field(context: &mut dyn FormContext, field: &Value, field_ref: &st
     context.mutate_ref(field_ref, operation, editable).await
 }
 
+/// The text before the line break it ends in; `None` when it ends in none.
+pub fn before_last_line_break(text: &str) -> Option<&str> {
+    ["\r\n", "\n", "\r"].iter().find_map(|end| text.strip_suffix(end))
+}
+
 /// `type`: real keystrokes into one control, for the controls that only react while a person types.
 pub async fn type_text(context: &mut dyn FormContext) -> Result<ToolReply, RefError> {
     let command = context.command().clone();
     let Some(ref_id) = context.action_ref().await? else {
         return Err(failed("type requires ref (from snapshot) or target"));
     };
-    let Some(text) = command.get("text").and_then(Value::as_str).map(str::to_string) else {
+    let Some(mut text) = command.get("text").and_then(Value::as_str).map(str::to_string) else {
         return Err(failed("type requires text"));
     };
     let actions = context.ref_actions();
     if command.get("sensitive") == Some(&Value::Bool(true)) && !text.is_empty() {
         (actions.remember_secret)(&text);
     }
-    let submit_after = truthy(command.get("submit")) && !text.trim_end_matches('\r').ends_with('\n');
+    let mut submit_after = truthy(command.get("submit")) && !text.trim_end_matches('\r').ends_with('\n');
+    if truthy(command.get(ASK_BEFORE_ENTER)) {
+        // The last typed line break is itself the Enter that submits: it is pressed after the ask instead.
+        text.truncate(before_last_line_break(&text).map_or(text.len(), str::len));
+        submit_after = true;
+    }
     context.mutate_ref(&ref_id, mutation(move |ref_id| async move { actions.type_ref(&ref_id, &text).await }), true).await?;
     after_edit(context, submit_after).await
 }
@@ -538,6 +555,19 @@ mod tests {
             );
             type_text(&mut context).await.expect("typed with trailing newline");
             host.finish().expect("no second Enter from after_edit when text already ends with newline");
+        }
+        // Where Enter waits for the ask, the last line break is that Enter: it is not typed.
+        for text in ["123\n", "123\r\n"] {
+            let (mut context, host, _) = self::context(
+                json!({"ref": "p1-s2-e1", "text": text, "submit": true, "_askBeforeEnter": true}),
+                vec![
+                    call(json!({})),
+                    batch_done().with_params(json!({"steps": [{"op": "press"}, {"op": "press", "key": "Backspace"}, {"op": "type", "text": "123"}]})),
+                    batch_done().with_params(json!({"steps": [{"op": "press", "key": "Enter"}]})),
+                ],
+            );
+            type_text(&mut context).await.expect("typed, then Enter");
+            host.finish().expect("one Enter after the text");
         }
         // Without a trailing '\n', submit: true still dispatches one Enter in after_edit.
         let (mut context, host, _) = self::context(

@@ -2,7 +2,7 @@ import { Globe } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { approvalAllowIsPointerOnly } from '../shared/approval-enter-rule';
 import { loginSiteLabel } from '../shared/login-site';
-import { actionLabel, actionQuestion, alwaysAllowScope, useHandoverPage } from './ApprovalCard';
+import { actionLabel, actionQuestion, alwaysAllowScope, ApprovalTextEditor, useHandoverPage } from './ApprovalCard';
 import {
   type ApprovalButton,
   type ApprovalFact,
@@ -14,6 +14,7 @@ import {
   ApprovalTarget,
   ApprovalTop,
   ApprovalWhere,
+  ApprovalWords,
   addressOf,
   parseApprovalPageSnapshot,
   safeApprovalImageUrl,
@@ -26,6 +27,8 @@ import {
   type BrowserApprovalStepSummary,
 } from './browser-approval-protocol';
 export type { BrowserApprovalPrompt, BrowserApprovalStepSummary } from './browser-approval-protocol';
+import { takeHandedOver, useHandedOver } from './conversation-handed-over';
+import { useConversationReleaseHold } from './conversation-release';
 import { pcCoreClient } from './core-direct/client';
 import { setBrowserApprovalSessionIds, setHostBrowserApprovalSessionIds } from './browser-approval-marks';
 import { showDesktopToast } from './desktop-toasts';
@@ -198,17 +201,22 @@ export function useBrowserApprovals(sessionId: string): BrowserApprovalPrompt[] 
 // How a card the core raised is answered, by prompt id; a card without an entry came over the IPC channel.
 const protocolAnswers = new Map<string, BrowserApprovalAnswer>();
 
-function answer(prompt: BrowserApprovalPrompt, decision: 'once' | 'session' | 'always' | 'deny', reason = '') {
+function answer(
+  prompt: BrowserApprovalPrompt,
+  decision: 'once' | 'session' | 'always' | 'deny',
+  reason = '',
+  sendText?: string
+) {
   const viaCore = protocolAnswers.get(prompt.id);
   if (viaCore) {
-    if (viaCore(decision, reason || undefined)) {
+    if (viaCore(decision, reason || undefined, sendText)) {
       protocolAnswers.delete(prompt.id);
       drop(prompt.id);
     }
     return;
   }
   drop(prompt.id);
-  void window.mixdogDesktop?.browserApprovalDecide?.(prompt.id, decision, reason || undefined);
+  void window.mixdogDesktop?.browserApprovalDecide?.(prompt.id, decision, reason || undefined, sendText);
 }
 
 /** One step as a fact: a filled field as its label and value, any other step
@@ -265,7 +273,10 @@ function BrowserApprovalTarget({ prompt }: { prompt: BrowserApprovalPrompt }) {
 
 /** What it fills in and does. */
 function BrowserApprovalSteps({ prompt, hasMarkedSpot }: { prompt: BrowserApprovalPrompt; hasMarkedSpot: boolean }) {
-  const steps = (prompt.steps ?? []).map((step) => (step.label ? { ...step, label: controlName(step.label) } : step));
+  // Beside the text that is sent, the button it is sent by says nothing.
+  const steps = (prompt.sendText ? [] : (prompt.steps ?? [])).map((step) =>
+    step.label ? { ...step, label: controlName(step.label) } : step
+  );
   const facts = [
     ...(prompt.formFields ?? []).map((field) => ({
       label: controlName(field.label ?? '') || t('field'),
@@ -273,7 +284,7 @@ function BrowserApprovalSteps({ prompt, hasMarkedSpot }: { prompt: BrowserApprov
     })),
     ...stepFacts(steps, hasMarkedSpot),
   ];
-  const target = steps.length ? '' : localizeTargetText(controlName(prompt.target));
+  const target = steps.length || prompt.sendText ? '' : localizeTargetText(controlName(prompt.target));
   return (
     <>
       <ApprovalFacts facts={facts} />
@@ -346,6 +357,11 @@ export function BrowserApprovalCard({
   const [error, setError] = useState<ScreenNotice>('');
   const page = useHandoverPage(prompt, hostSessionId, setError);
   const own = useOwnWords(hostSessionId, prompt.id);
+  const draft = `approval:${prompt.id}`;
+  const [sendText, setSendText] = useState(() => takeHandedOver<string>(hostSessionId, draft) ?? prompt.sendText ?? '');
+  const edited = prompt.sendTextEditable && sendText !== prompt.sendText ? sendText : undefined;
+  useHandedOver(hostSessionId, draft, () => edited);
+  useConversationReleaseHold(() => edited !== undefined);
   const openPage = page.available ? () => void page.show('') : undefined;
   // A request that cannot be remembered offers no 항상 허용.
   const buttons: ApprovalButton[] = [
@@ -356,7 +372,7 @@ export function BrowserApprovalCard({
             label: t('Always allow'),
             always: true,
             hint: hint(scope, note),
-            onClick: () => answer(prompt, 'always'),
+            onClick: () => answer(prompt, 'always', '', edited),
           },
         ]
       : []),
@@ -364,12 +380,13 @@ export function BrowserApprovalCard({
       label: t('Allow just once'),
       tone: 'primary' as const,
       hint: hint(note, prompt.remember ? '' : everyTime),
-      onClick: () => answer(prompt, 'once'),
+      onClick: () => answer(prompt, 'once', '', edited),
     },
   ];
   const surface = surfaceOf(prompt);
   const elsewhere = Boolean(prompt.sessionId && prompt.sessionId !== surface && prompt.sessionId !== hostSessionId);
-  const snapshot = parseApprovalPageSnapshot(prompt.snapshot);
+  // The text itself says what is sent; its page is a click away.
+  const snapshot = prompt.sendText ? undefined : parseApprovalPageSnapshot(prompt.snapshot);
   const pageName = prompt.pageTitle?.trim() || grantSite || t('Browser');
   // The box for the person's words ends the card: beside the picture only where nothing comes after it.
   const beside = Boolean(snapshot) && !prompt.details;
@@ -398,7 +415,21 @@ export function BrowserApprovalCard({
         <BrowserApprovalSteps prompt={prompt} hasMarkedSpot={Boolean(snapshot?.targetBox)} />
         <BrowserApprovalFiles prompt={prompt} />
       </ApprovalTop>
-      {prompt.details && <ApprovalRaw text={prompt.details} />}
+      {prompt.sendText &&
+        (prompt.sendTextEditable ? (
+          <ApprovalTextEditor
+            text={sendText}
+            payload={prompt.sendText}
+            disabled={false}
+            settled={false}
+            onChange={setSendText}
+          />
+        ) : (
+          <ApprovalWords form="text">
+            <p className="approval-text">{spelled(prompt.sendText)}</p>
+          </ApprovalWords>
+        ))}
+      {prompt.details && !prompt.sendText && <ApprovalRaw text={prompt.details} />}
       {!beside && <ApprovalOwnWords />}
     </ApprovalPrompt>
   );

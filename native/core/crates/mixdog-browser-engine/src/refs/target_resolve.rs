@@ -131,6 +131,7 @@ impl From<RefError> for TargetError {
         match error {
             RefError::Host(error) => Self::Host(error),
             RefError::Refused { message, .. } | RefError::Failed(message) => Self::Failed(message),
+            RefError::Tool(error) => Self::Failed(error.message_for_model),
         }
     }
 }

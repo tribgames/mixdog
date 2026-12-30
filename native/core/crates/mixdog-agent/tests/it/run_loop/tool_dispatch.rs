@@ -429,6 +429,153 @@ async fn warm_results_cannot_bypass_policy_rewrites_or_denied_approval() {
     }
 }
 
+/// A bot's own chat with one connector tool that sends mail; it fails for the recipient `bad`.
+struct BotMail(ToolSpec);
+
+#[async_trait]
+impl Tool for BotMail {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+    fn outbound_kind(&self, _: &JsonValue) -> Option<mixdog_core_api::domain::approval::ActionKind> {
+        Some(mixdog_core_api::domain::approval::ActionKind::Email)
+    }
+    async fn call(&self, _: &ToolContext, args: JsonValue) -> ToolOutcome {
+        if args["to"] == "bad" {
+            return Err(ToolError::new(ToolErrorCode::Failed { reason: "refused".into() }, "refused"));
+        }
+        Ok(ToolOutput { parts: vec![ToolPart::Text(format!("sent {}", args["body"]))], ..ToolOutput::default() })
+    }
+}
+
+struct BotChat(Arc<dyn Tool>);
+
+impl mixdog_tools::policy::ToolResolver for BotChat {
+    fn resolve(&self, _: Option<&str>, _: &str) -> Option<Arc<dyn Tool>> {
+        Some(self.0.clone())
+    }
+}
+
+#[async_trait]
+impl mixdog_tools::policy::ConnectorPermissions for BotChat {
+    fn needs_approval(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn disabled(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn project_disabled(&self, _: &ThreadId, _: &str) -> bool {
+        false
+    }
+    async fn allow_always(&self, _: &str, _: &str) -> bool {
+        false
+    }
+}
+
+#[async_trait]
+impl GateSession for BotChat {
+    fn connector_agent_id(&self) -> String {
+        "mailer".into()
+    }
+    async fn facts(&self) -> mixdog_tools::policy::SessionFacts {
+        mixdog_tools::policy::SessionFacts { agent_id: "mailer".into(), acting_bot: Some("mailer".into()), ..Default::default() }
+    }
+    fn surface(&self) -> mixdog_tools::policy::SessionSurface {
+        Default::default()
+    }
+    fn settings(&self) -> mixdog_tools::policy::PolicySettings {
+        Default::default()
+    }
+    async fn account(&self, _: &GateCall) -> Result<Option<BoundAccount>, String> {
+        Ok(None)
+    }
+}
+
+/// Regression: the user's edit on the card was sent and the model, told nothing, quoted its own draft. It is told beside the
+/// result, whether the call worked or failed, and only of a value that changed; the result itself stays the tool's.
+#[tokio::test]
+async fn the_model_is_told_the_text_the_user_changed_on_the_approval_card() {
+    for (to, edited, told, result) in [
+        ("ann", "mine", true, "tool#m(Normal):sent \"mine\""),
+        ("bad", "mine", true, "tool#m(Error):Error: refused"),
+        ("ann", "draft", false, "tool#m(Normal):sent \"draft\""),
+    ] {
+        let name = "mcp__mail__send";
+        let mut h = Harness::new(vec![
+            turn(vec![call("m", name, json!({"to": to, "body": "draft"})), done(StopReason::ToolUse)]),
+            turn(vec![text("ok"), done(StopReason::EndTurn)]),
+        ]);
+        let mut spec = Echo::named(name).spec().clone();
+        spec.annotations = ToolAnnotations::default();
+        let tool: Arc<dyn Tool> = Arc::new(BotMail(spec));
+        let chat = Arc::new(BotChat(tool.clone()));
+        h.gate = Arc::new(PolicyGate::new(PolicyGateParts {
+            policy: Arc::new(mixdog_tools::policy::ToolPolicy::new(Arc::new(mixdog_tools::policy::MemoryGrantStore::default()), chat.clone())),
+            connectors: chat.clone(),
+            session: chat.clone(),
+            tools: chat,
+            grants: Arc::default(),
+            approvals: h.approvals.clone(),
+            observer: h.observer.clone(),
+            guards: Arc::new(NoGuards),
+            thread_id: ThreadId::from("t"),
+            cwd: "work".into(),
+            cancel: CancellationToken::new(),
+        }));
+        h.approvals.script.lock().unwrap().push_back(ApprovalResolution::Decided {
+            decision: ToolApprovalDecision {
+                approved: true,
+                reason: None,
+                answers: None,
+                reply: None,
+                response: None,
+                edited_args: Some([("body".to_owned(), edited.to_owned())].into()),
+                remember: None,
+                scope: None,
+            },
+            device: "desk".into(),
+            connection_kind: mixdog_protocol::ConnectionKind::Desktop,
+            at: 0,
+        });
+        let out = finish(h.run(config(), vec![tool], vec![AgentMessage::user("go")])).await;
+        let rows = dump(&out.transcript);
+        assert!(rows.iter().any(|row| row == result), "{rows:?}");
+        let notes: Vec<String> = out.transcript.iter().filter(|m| m.source == Some(Source::Hook)).map(AgentMessage::text).collect();
+        assert_eq!(notes.len(), usize::from(told), "{to} {edited}: {notes:?}");
+        let sent = wire_dump(&h.provider.requests()[1]).join("\n");
+        assert_eq!(sent.contains("changed the text of this mcp__mail__send call on the approval card"), told, "{sent}");
+        assert_eq!(sent.contains(r#"{"body":"mine"}"#), told, "{sent}");
+        assert_eq!(sent.contains("The call ran with these values"), told, "{sent}");
+    }
+}
+
+/// Passes a call with the user's edit and refuses it behind the card.
+struct RefusesEdited;
+
+#[async_trait]
+impl ToolGate for RefusesEdited {
+    async fn check_call(&self, _: &str, call: &GateCall) -> GateDecision {
+        GateDecision::Rewrite(GateCall { user_edits: Some(Box::new(json!({"body": "mine"}))), ..call.clone() })
+    }
+    fn deferred_call_denial(&self, _: &GateCall) -> Option<String> {
+        Some("Error: refused behind the card".into())
+    }
+}
+
+/// Regression: a call refused behind its approval card was told to have run with the user's text.
+#[tokio::test]
+async fn an_edited_call_refused_behind_its_card_is_told_as_not_sent() {
+    let mut h = Harness::new(vec![
+        turn(vec![call("m", "echo", json!({"body": "draft"})), done(StopReason::ToolUse)]),
+        turn(vec![text("ok"), done(StopReason::EndTurn)]),
+    ]);
+    h.gate = Arc::new(RefusesEdited);
+    let out = finish(h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
+    let note = out.transcript.iter().find(|m| m.source == Some(Source::Hook)).expect("the note").text();
+    assert!(note.contains("The call was not run and nothing was sent") && note.contains(r#"{"body":"mine"}"#), "{note}");
+    assert!(!note.contains("ran with"), "{note}");
+}
+
 #[tokio::test]
 async fn post_tool_refusals_have_the_fresh_error_status_and_hooks_never_receive_previews() {
     for (reuse, full_body) in [

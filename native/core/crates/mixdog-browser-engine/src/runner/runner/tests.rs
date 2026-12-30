@@ -26,7 +26,13 @@ impl SecretGuard for Masks {
     }
 
     fn remember(&self, _session_id: &str, _secret: &str) {}
+
+    fn holds(&self, _session_id: &str, value: &str) -> bool {
+        value == FILLED_SECRET
+    }
 }
+
+const FILLED_SECRET: &str = "a secret filled earlier";
 
 struct Allows;
 
@@ -1393,6 +1399,260 @@ impl crate::port::HostWire for DynamicHost {
 
     fn notify(&self, _method: &'static str, _params: Value) -> Result<(), HostCallError> {
         Ok(())
+    }
+}
+
+/// The approval port of a bot's own chat: records what it was asked, runs `during` while the card is open, and answers `allow`.
+#[derive(Clone, Copy)]
+enum Answer {
+    Allow,
+    Deny,
+    /// The person changed the text: the refusal the core hands back.
+    Changed(&'static str),
+}
+
+impl From<bool> for Answer {
+    fn from(allow: bool) -> Self {
+        if allow { Self::Allow } else { Self::Deny }
+    }
+}
+
+struct OwnChat {
+    prompts: Mutex<Vec<BrowserApprovalPrompt>>,
+    answer: Answer,
+    during: Box<dyn Fn() + Send + Sync>,
+}
+
+#[async_trait]
+impl ApprovalPort for OwnChat {
+    async fn ask(&self, prompt: BrowserApprovalPrompt) -> Result<ApprovalAnswer, ToolError> {
+        self.prompts.lock().unwrap().push(prompt);
+        (self.during)();
+        match self.answer {
+            Answer::Allow => Ok(ApprovalAnswer::Allow { remember: crate::types::Remember::Once }),
+            Answer::Deny => Ok(ApprovalAnswer::Deny { reason: String::new() }),
+            Answer::Changed(message) => Err(ToolError::new(ToolErrorCode::PermissionDenied, message)),
+        }
+    }
+
+    async fn attended_chat(&self, thread: &ThreadId) -> bool {
+        crate::approval::requester::is_home_chat(thread.as_str())
+    }
+}
+
+/// Where the text of the page's control `e1` stands: Enter goes there.
+#[derive(Clone, Copy, PartialEq)]
+enum On {
+    Editor,
+    SingleLine,
+    /// A single-line field whose form holds an editor with the text.
+    BesideEditor,
+    /// An editor in a frame of the page's own origin.
+    FrameEditor,
+    /// The button of a delete form in such a frame.
+    FrameDelete,
+}
+
+/// What a command did on a page with one control holding `text` (`e1`), a recipient beside it, and a `Reply` button (`e2`) that sends it.
+struct Sent {
+    outcome: Result<ToolReply, ToolError>,
+    prompts: Vec<BrowserApprovalPrompt>,
+    /// What the control held at each Enter or click.
+    texts: Vec<String>,
+}
+
+async fn send_on_page(
+    session: &str,
+    at: On,
+    held: &str,
+    action: &str,
+    input: Value,
+    answer: impl Into<Answer>,
+    changed_to: Option<(&'static str, &'static str)>,
+) -> Sent {
+    let text = Arc::new(Mutex::new((held.to_owned(), "ann".to_owned())));
+    let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (page_text, page_sent) = (text.clone(), sent.clone());
+    let snapshots = AtomicU64::new(0);
+    let facts = || page_facts("p1", 2);
+    let host = DynamicHost::new(move |method, params| {
+        let (holding, recipient) = page_text.lock().unwrap().clone();
+        let inspected = |button: bool| {
+            let mut value = json!({"resolved": true, "elementKey": if button { "k-reply" } else { "k-editor" }, "label": if button { "Reply" } else { "" },
+                "role": if button { "button" } else { "textbox" }, "nonSecret": !button, "isButtonLike": button, "receiverUrl": "https://a.test/"});
+            if !button {
+                value[if matches!(at, On::SingleLine | On::BesideEditor) { "isSingleLineField" } else { "isMultiLineEditor" }] = json!(true);
+            }
+            if at != On::SingleLine && !holding.trim().is_empty() {
+                value["sentText"] = json!({"text": holding, "masked": false, "enclosed": true, "editorKey": "k-editor", "fieldsKey": recipient,
+                    "fields": [{"label": "To", "value": recipient, "nonSecret": true}]});
+            }
+            if at == On::FrameDelete && !button {
+                value = json!({"resolved": true, "elementKey": "k-delete", "label": "Remove", "role": "button", "isSubmitControl": true,
+                    "isButtonLike": true, "isDeleteForm": true});
+            }
+            if matches!(at, On::FrameEditor | On::FrameDelete) && !button {
+                value = json!({"resolved": false, "inIframe": true, "frameFocus": value});
+            }
+            value
+        };
+        let button = params.get("ref").and_then(Value::as_str).is_some_and(|ref_id| ref_id.ends_with("-e2"));
+        match method {
+            "host/browser/pages/resolve" => Ok(json!({"page": page_row("p1", "v1"), "leaseId": "lease-1"})),
+            "host/browser/snapshot" => {
+                let sid = format!("p1-s{}", snapshots.fetch_add(1, Ordering::SeqCst) + 1);
+                let elements = vec![element(&format!("{sid}-e1"), "textbox", ""), element(&format!("{sid}-e2"), "button", "Reply")];
+                let body = payload(&sid, elements, "https://a.test/");
+                Ok(
+                    json!({"snapshotId": sid, "documentId": "p1:1", "revision": 1, "payload": serde_json::to_value(body).expect("payload"), "warnings": [], "facts": facts()}),
+                )
+            }
+            "host/browser/page/eval" => {
+                let script = params["expression"].as_str().unwrap_or_default();
+                let value =
+                    if script.contains("isSubmitControl") { json!([inspected(false)]) } else { json!({"pageCardEvidence": false, "resolved": [{"index": 0}]}) };
+                Ok(json!({"value": value, "facts": facts()}))
+            }
+            "host/browser/ref/call" => {
+                let script = params["functionDeclaration"].as_str().unwrap_or_default();
+                let value = if script.contains("cc-(number|exp") {
+                    json!({"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": false, "payLabel": false}]})
+                } else if script.contains("isSubmitControl") {
+                    inspected(button)
+                } else if script.contains("mixdog.approval.nodes") && script.contains("connected") {
+                    json!({"connected": true, "key": if button { "k-reply" } else { "k-editor" }})
+                } else if script.contains("mixdog.approval.nodes") {
+                    json!(if button { "k-reply" } else { "k-editor" })
+                } else if params["edits"] == json!(true) {
+                    let filled = params["args"][0].as_str().unwrap_or_default().to_owned();
+                    page_text.lock().unwrap().0 = filled.clone();
+                    json!({"value": filled})
+                } else if script == "function() { return Boolean(this && this.isConnected); }" {
+                    json!(true)
+                } else if button {
+                    json!({"x": 40, "y": 20, "via": "control"})
+                } else {
+                    json!({})
+                };
+                Ok(json!({"value": value, "facts": facts()}))
+            }
+            "host/browser/input/batch" => {
+                for step in params["steps"].as_array().into_iter().flatten() {
+                    if step["op"] == json!("type") {
+                        page_text.lock().unwrap().0 = step["text"].as_str().unwrap_or_default().to_owned();
+                    } else if step["op"] == json!("pointer") || step["key"].as_str().is_some_and(|key| key.ends_with("Enter")) {
+                        page_sent.lock().unwrap().push(page_text.lock().unwrap().0.clone());
+                    }
+                }
+                Ok(json!({"outcome": "completed", "completedSteps": 1, "timing": {"inputMs": 1.0, "keyEvents": 1, "mouseEvents": 0}, "facts": facts()}))
+            }
+            "host/browser/page/renderCheckpoint" => Ok(json!({"reached": true, "facts": facts()})),
+            "host/browser/page/domQuiet" => Ok(json!({"quiet": true, "mutations": 0, "facts": facts()})),
+            "host/browser/downloads" => Ok(json!({"items": []})),
+            other => panic!("unexpected RPC: {other}"),
+        }
+    });
+    let during: Box<dyn Fn() + Send + Sync> = match changed_to {
+        Some((changed, to)) => Box::new(move || *text.lock().unwrap() = (changed.to_owned(), to.to_owned())),
+        None => Box::new(|| {}),
+    };
+    let approvals = Arc::new(OwnChat { prompts: Mutex::default(), answer: answer.into(), during });
+    let ports = EnginePorts {
+        mirror: Arc::new(Mirror::new()),
+        hold: Arc::new(UserHold::new()),
+        approvals: approvals.clone(),
+        takeover: Arc::new(Takeovers(None)),
+        blobs: Arc::new(NoBlobs),
+        files: Arc::new(NoFiles),
+        secrets: Arc::new(Masks),
+        approval_policy: ActionPolicy::from_env(None, None, None, is_action),
+        urls: UrlPolicy::default(),
+        frame_dir: PathBuf::from("frames"),
+    };
+    let engine = BrowserEngine::new(host, ports);
+    run_in(&engine, session, "snapshot", json!({})).await.expect("snapshot");
+    let outcome = run_in(&engine, session, action, input).await;
+    let prompts = approvals.prompts.lock().unwrap().clone();
+    let texts = sent.lock().unwrap().clone();
+    Sent { outcome, prompts, texts }
+}
+
+/// However Enter reaches a multi-line editor of a bot's own chat, the card asks about the whole text it then holds.
+#[tokio::test(start_paused = true)]
+async fn a_text_sent_from_an_editor_is_asked_about_whole_and_only_in_a_bots_own_chat() {
+    const TEXT: &str = "first line\n\nsecond line";
+    let fill = json!({"ref": "p1-s1-e1", "text": TEXT, "submit": true});
+    let steps = json!({"steps": [{"action": "fill", "ref": "p1-s1-e1", "text": TEXT}, {"action": "press", "key": "Enter"}]});
+    let click = json!({"steps": [{"action": "fill", "ref": "p1-s1-e1", "text": TEXT}, {"action": "click", "ref": "p1-s1-e2"}]});
+    let cases = [
+        (On::Editor, TEXT, "press", json!({"key": "Enter"})),
+        (On::FrameEditor, TEXT, "press", json!({"key": "Enter"})),
+        (On::Editor, TEXT, "press", json!({"key": "Control+Enter"})),
+        (On::BesideEditor, TEXT, "press", json!({"key": "Enter"})),
+        (On::BesideEditor, TEXT, "fill", json!({"fields": [{"ref": "p1-s1-e1", "text": TEXT}], "submit": true})),
+        (On::Editor, "", "fill", fill.clone()),
+        (On::Editor, "", "type", json!({"ref": "p1-s1-e1", "text": format!("{TEXT}\n")})),
+        (On::Editor, "", "sequence", steps.clone()),
+        (On::Editor, "", "sequence", click),
+        (On::Editor, TEXT, "click", json!({"ref": "p1-s1-e2"})),
+    ];
+    for (at, held, action, input) in cases {
+        let sent = send_on_page("sess_home_ann", at, held, action, input.clone(), true, None).await;
+        sent.outcome.unwrap_or_else(|error| panic!("{action} {input}: {}", error.message_for_model));
+        assert_eq!(sent.prompts.len(), 1, "{action} {input}: one card");
+        assert_eq!(sent.prompts[0].kinds, [BrowserApprovalRememberKind::Post], "{action} {input}");
+        assert_eq!(sent.prompts[0].send_text.as_deref(), Some(TEXT), "{action} {input}");
+        let beside: Vec<_> = sent.prompts[0].form_fields.iter().map(|row| (row.label.as_str(), row.value.as_str())).collect();
+        assert_eq!(beside, [("To", "ann")], "{action} {input}");
+        assert_eq!(sent.texts, [TEXT], "{action} {input}: sent once, as shown");
+
+        let denied = send_on_page("sess_home_ann", at, held, action, input.clone(), false, None).await;
+        assert!(denied.outcome.expect_err("refused").message_for_model.contains(&browser_not_approved("")), "{action} {input}");
+        assert!(denied.texts.is_empty(), "{action} {input}: nothing left");
+
+        for change in [("something else", "ann"), (TEXT, "bob")] {
+            let changed = send_on_page("sess_home_ann", at, held, action, input.clone(), true, Some(change)).await;
+            assert!(changed.outcome.expect_err("the draft changed").message_for_model.contains("target changed"), "{action} {input} {change:?}");
+            assert!(changed.texts.is_empty(), "{action} {input} {change:?}: a draft nobody saw is not sent");
+        }
+    }
+    // An empty editor and a single-line field send no text of their own.
+    for (at, held) in [(On::Editor, ""), (On::SingleLine, "shoes")] {
+        let sent = send_on_page("sess_home_ann", at, held, "press", json!({"key": "Enter"}), true, None).await;
+        assert_eq!(sent.prompts[0].kinds, [BrowserApprovalRememberKind::Submit], "{held:?}");
+        assert_eq!(sent.prompts[0].send_text, None, "{held:?}");
+    }
+    // The control focused in a frame is judged in a bot's own chat; elsewhere the frame stays unread.
+    for (session, risk) in [("sess_home_ann", crate::types::SubmitRisk::Delete), ("sess_rmem_room01_ann", crate::types::SubmitRisk::Uncertain)] {
+        let sent = send_on_page(session, On::FrameDelete, "", "press", json!({"key": "Enter"}), true, None).await;
+        sent.outcome.expect("allowed");
+        assert_eq!(sent.prompts[0].submit_risk, risk, "{session}");
+    }
+    // What the caller marked secret is asked about, never shown: neither at its own Enter nor at a later step's.
+    let marked = json!({"ref": "p1-s1-e1", "text": TEXT, "submit": true, "sensitive": true});
+    let filled = json!({"steps": [{"action": "fill", "ref": "p1-s1-e1", "text": FILLED_SECRET, "sensitive": true}, {"action": "press", "key": "Enter"}]});
+    for (action, input) in [("fill", marked), ("sequence", filled)] {
+        let sent = send_on_page("sess_home_ann", On::Editor, "", action, input, true, None).await;
+        sent.outcome.expect("allowed");
+        assert_eq!((sent.prompts.len(), &sent.prompts[0].kinds[..]), (1, &[BrowserApprovalRememberKind::Post][..]), "{action}");
+        let shown = format!("{:?}", sent.prompts[0]);
+        assert!(sent.prompts[0].send_text.is_none() && !shown.contains("second line") && !shown.contains(FILLED_SECRET), "{action}: {shown}");
+    }
+    // A text the person changed comes back word for word, wherever the ask was made.
+    const CHANGED: &str = "<text>\nhunter2  at https://a.test/?token=abcdef123456\n\n  end\n</text>";
+    for (held, action, input) in [(TEXT, "press", json!({"key": "Enter"})), ("", "fill", fill.clone()), ("", "sequence", steps.clone())] {
+        let sent = send_on_page("sess_home_ann", On::Editor, held, action, input, Answer::Changed(CHANGED), None).await;
+        let error = sent.outcome.expect_err("handed back");
+        assert!(error.message_for_model.contains(CHANGED), "{action}: {}", error.message_for_model);
+        assert!(sent.texts.is_empty(), "{action}");
+    }
+    // A room seat and a coding session are asked as they were: the command as one submit, before anything is written.
+    for session in ["sess_rmem_room01_ann", "s1"] {
+        for (action, input) in [("fill", fill.clone()), ("sequence", steps.clone())] {
+            let sent = send_on_page(session, On::Editor, "", action, input, false, None).await;
+            assert_eq!(sent.prompts[0].kinds, [BrowserApprovalRememberKind::Submit], "{session} {action}");
+            assert_eq!((sent.prompts[0].action.as_str(), sent.prompts[0].send_text.as_deref()), (action, None), "{session}");
+        }
     }
 }
 

@@ -162,6 +162,7 @@ test('browserApprovalPrompt forwards page metadata, snapshot, formFields, and up
         { label: 'PIN', value: '••••', masked: true },
         { label: 'Empty', value: '' },
       ],
+      sendText: 'first line\n\nsecond line',
       files: [
         { name: 'receipt.png', path: '/a/receipt.png', size: 1200, outside: false, thumbnail: thumb },
         { name: 'notes.txt', path: '/a/notes.txt', size: 42, outside: false, thumbnail: 'https://evil.test/x.png' },
@@ -175,6 +176,7 @@ test('browserApprovalPrompt forwards page metadata, snapshot, formFields, and up
     { label: 'Note', value: 'Invoice' },
     { label: 'PIN', value: '••••', masked: true },
   ]);
+  assert.equal(prompt.sendText, 'first line\n\nsecond line');
   assert.equal(prompt.files[0].thumbnail, thumb);
   assert.equal('thumbnail' in prompt.files[1], false);
 
@@ -189,4 +191,5 @@ test('browserApprovalPrompt forwards page metadata, snapshot, formFields, and up
   });
   assert.equal('favicon' in unsafe, false);
   assert.equal('snapshot' in unsafe, false);
+  assert.equal('sendText' in unsafe, false, 'an older core sends none');
 });

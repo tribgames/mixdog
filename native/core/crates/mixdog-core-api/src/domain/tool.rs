@@ -753,13 +753,20 @@ pub trait Tool: Send + Sync {
 
     /// Every action kind this call performs outside the machine where a bot acts or a run owns the session (a schedule, a
     /// webhook, a room), each once and a deletion first: the only sessions the policy judges it in; an interactive coding
-    /// session's call stays unclassified.
-    fn bot_outbound_kinds(&self, _args: &JsonValue) -> Vec<ActionKind> {
+    /// session's call stays unclassified. `attended`: in a bot's own chat with a person, where only what the call states counts;
+    /// elsewhere also what it may hide.
+    fn bot_outbound_kinds(&self, _args: &JsonValue, _attended: bool) -> Vec<ActionKind> {
         Vec::new()
     }
 
     /// What the card asks about a call [`Self::bot_outbound_kinds`] classified, where that says more than the kind it is judged by.
-    fn outbound_question(&self, _args: &JsonValue) -> Option<ActionKind> {
+    fn outbound_question(&self, _args: &JsonValue, _attended: bool) -> Option<ActionKind> {
+        None
+    }
+
+    /// The text a call [`Self::bot_outbound_kinds`] classified sends from files its arguments only name, read in a session at
+    /// `cwd` when the card asks; at most the first `limit` bytes of each. `None` where there is none or it cannot be read.
+    async fn outbound_text(&self, _args: &JsonValue, _cwd: &std::path::Path, _limit: usize) -> Option<String> {
         None
     }
 

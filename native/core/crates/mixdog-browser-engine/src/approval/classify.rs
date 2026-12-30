@@ -15,6 +15,7 @@ use mixdog_browser_policy::suffix::registrable_domain;
 use mixdog_js::JsRegex;
 use mixdog_js::js_to_lowercase;
 use mixdog_js::js_trim;
+use mixdog_js::slice_utf16;
 use mixdog_protocol::ThreadId;
 
 use super::approval_rules;
@@ -62,6 +63,10 @@ static SELECTOR_VALUE_ATTR: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_st
 
 const MASKED_VALUE: &str = "••••";
 const MAX_STEP_VALUE_CHARS: usize = 80;
+/// The longest sent text a card shows, in UTF-16 units: the limit of the body of a connector's card.
+const SEND_TEXT_LIMIT: usize = 40_000;
+/// The longest value of a field beside a sent text.
+const DRAFT_FIELD_CHARS: usize = 300;
 const BROWSER_SITE_LIMIT: usize = 180;
 
 /// Why a step is refused or fails closed before or after the person was asked. [`fmt::Display`] is the text the agent is told
@@ -201,6 +206,67 @@ pub struct StepDomFacts {
     pub viewport: Option<ApprovalViewport>,
     /// Form field/value rows read from the target control's form (for click-only submit cards).
     pub form_fields: Vec<InspectedFormField>,
+    /// True when the target itself is a multi-line editor (textarea, contenteditable, `aria-multiline`).
+    pub is_multi_line_editor: bool,
+    /// True for a field of one line: Enter in it submits its form.
+    pub is_single_line_field: bool,
+    /// The control focused inside a frame of the page's own origin, when the target is that frame (then unresolved). Only an attended bot chat is
+    /// judged by it.
+    pub frame_focus: Option<Box<StepDomFacts>>,
+    /// The text the target would send: the target's own when it is a multi-line editor, else that of the editor belonging to it.
+    /// `None` when no such editor holds text.
+    pub sent_text: Option<SentText>,
+}
+
+impl StepDomFacts {
+    /// The control that takes the key: the one focused inside the frame, where the target is a frame.
+    pub fn focused(&self) -> &Self {
+        self.frame_focus.as_deref().unwrap_or(self)
+    }
+}
+
+/// The whole text of the editor a step sends from, line breaks kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SentText {
+    pub text: String,
+    /// The editor holds a secret: its text is bound but never shown.
+    pub masked: bool,
+    /// One form or dialog holds both the control and the editor.
+    pub enclosed: bool,
+    /// The identity of the editor (of each, when a form sends several).
+    pub editor_key: String,
+    /// The filled single-line fields beside the editor (title, recipient), as the card shows them.
+    pub fields: Vec<InspectedFormField>,
+    /// Tells every value of those fields from another, the masked and cut ones too.
+    pub fields_key: String,
+}
+
+impl SentText {
+    /// What an approval binds: equal exactly when the text ([`text_identity`]), its editor and the fields beside it are.
+    pub fn key(&self) -> String {
+        command_hash(&format!("{}\0{}\0{}", self.editor_key, self.fields_key, text_identity(&self.text)))
+    }
+
+    /// The text where it stands, whatever is beside it: what one approval covers.
+    pub fn draft_key(&self) -> String {
+        draft_key(&self.editor_key, &self.text)
+    }
+}
+
+pub fn draft_key(editor_key: &str, text: &str) -> String {
+    command_hash(&format!("{editor_key}\0{}", text_identity(text)))
+}
+
+/// What makes two texts of an editor the same: their lines without trailing blanks and empty lines, a no-break space read as a space.
+/// An editor does not hand back the empty lines and blanks it was given.
+pub fn text_identity(text: &str) -> String {
+    let text = editor_text(text).replace('\u{A0}', " ");
+    text.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+/// A text as the page script reads it back from an editor (`editorText` of `approval-inspect.js`).
+pub fn editor_text(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n").replace(['\u{200B}', '\u{FEFF}'], "").trim_end_matches('\n').to_owned()
 }
 
 /// One step as the policy reads it: the top-level command, a `sequence` step, or a batch `fill` field.
@@ -228,6 +294,10 @@ pub struct StepFacts {
     pub describe: String,
     /// Raw target address (ref, selector, or target spec) shown only inside the collapsed details disclosure.
     pub raw_target: String,
+    /// The step sends a text by [`sends_text`], in an attended bot chat.
+    pub posts_text: bool,
+    /// The step is asked about when it is reached, not with the command it belongs to: only then does the editor hold what it sends.
+    pub asked_at_dispatch: bool,
 }
 
 /// The command an approval is asked for.
@@ -248,6 +318,8 @@ pub struct ApprovalCommand {
     pub unattended_agent: String,
     /// An upload's paths as given.
     pub paths: Vec<String>,
+    /// The command comes from a bot's own one-to-one chat with the person present: a sent text is asked about as such.
+    pub attended_chat: bool,
 }
 
 fn normalized_action(raw: &str) -> String {
@@ -294,7 +366,14 @@ fn any_named(candidates: &[&str], name: &JsRegex) -> bool {
 /// - Right clicks open a context menu and do not activate a control.
 /// - Space on a focused activatable control is judged as a click on that control.
 /// - A send word asks whatever the control is, a navigating link included.
+/// - In an attended bot chat, a step that [`sends_text`] asks as `Post`.
 pub fn step_kind(step: &StepFacts) -> Option<Remember> {
+    if step.asked_at_dispatch {
+        return None;
+    }
+    if step.posts_text {
+        return Some(Remember::Post);
+    }
     if step.submit {
         return Some(Remember::Submit);
     }
@@ -306,21 +385,7 @@ pub fn step_kind(step: &StepFacts) -> Option<Remember> {
         return Some(Remember::Submit);
     }
     if action == "press" && is_space_key(&step.key) {
-        let dom = step.dom.as_ref()?;
-        let candidates = [dom.text.as_str(), dom.label.as_str()];
-        if dom.resolved && dom.is_submit_control {
-            if any_named(&candidates, &POST_CONTROL_NAME) {
-                return Some(Remember::Post);
-            }
-            return Some(Remember::Submit);
-        }
-        if dom.resolved
-            && (dom.is_button_like || dom.role.eq_ignore_ascii_case("button"))
-            && (any_named(&candidates, &POST_CONTROL_NAME) || any_named(&candidates, &SEND_CONTROL_NAME))
-        {
-            return Some(Remember::Post);
-        }
-        return None;
+        return key_activation_kind(step.dom.as_ref()?);
     }
     if action == "click" {
         if is_right_click(step) {
@@ -339,6 +404,42 @@ pub fn step_kind(step: &StepFacts) -> Option<Remember> {
         }
     }
     None
+}
+
+/// A key that activates the focused control, judged as a click on it.
+fn key_activation_kind(dom: &StepDomFacts) -> Option<Remember> {
+    let candidates = [dom.text.as_str(), dom.label.as_str()];
+    if dom.resolved && dom.is_submit_control {
+        if any_named(&candidates, &POST_CONTROL_NAME) {
+            return Some(Remember::Post);
+        }
+        return Some(Remember::Submit);
+    }
+    if dom.resolved
+        && (dom.is_button_like || dom.role.eq_ignore_ascii_case("button"))
+        && (any_named(&candidates, &POST_CONTROL_NAME) || any_named(&candidates, &SEND_CONTROL_NAME))
+    {
+        return Some(Remember::Post);
+    }
+    None
+}
+
+/// Whether the step sends a text by what the live page shows beyond [`step_kind`]: Enter in a multi-line editor that holds text or in a
+/// single-line field whose form or dialog holds one that does, Enter on a send control, or a native submit control with a send word whose form or dialog holds the text.
+pub fn sends_text(step: &StepFacts) -> bool {
+    let Some(dom) = step.dom.as_ref() else { return false };
+    let action = normalized_action(&step.action);
+    let enter = action == "press" && is_enter_key(&step.key);
+    if enter && (dom.is_multi_line_editor || dom.is_single_line_field) {
+        return dom.sent_text.is_some();
+    }
+    let activates = enter || (action == "press" && is_space_key(&step.key)) || (action == "click" && !is_right_click(step));
+    if !activates || !dom.resolved {
+        return false;
+    }
+    let named = [step.target_name.as_str(), dom.text.as_str(), dom.label.as_str()];
+    (enter && key_activation_kind(dom) == Some(Remember::Post))
+        || (dom.is_submit_control && dom.sent_text.as_ref().is_some_and(|sent| sent.enclosed) && any_named(&named, &SEND_CONTROL_NAME))
 }
 
 /// Whether payment evidence must be probed for this step: every submit/post step AND every activating click (or Space
@@ -897,6 +998,10 @@ pub fn collect_click_only_form_fields(command: &ApprovalCommand) -> Vec<BrowserA
     let Some(raw_fields) = source.and_then(|step| step.dom.as_ref()).map(|dom| &dom.form_fields) else {
         return Vec::new();
     };
+    form_rows(raw_fields, MAX_STEP_VALUE_CHARS)
+}
+
+fn form_rows(raw_fields: &[InspectedFormField], max_value_chars: usize) -> Vec<BrowserApprovalFormField> {
     let mut rows = Vec::new();
     for field in raw_fields {
         let cleaned_label = compact_text(&field.label, MAX_STEP_VALUE_CHARS);
@@ -906,7 +1011,7 @@ pub fn collect_click_only_form_fields(command: &ApprovalCommand) -> Vec<BrowserA
             || !field.non_secret
             || (!label.is_empty() && SENSITIVE_FIELD_NAME.is_match(&label))
             || looks_like_card_number(&field.value);
-        let value = if masked { MASKED_VALUE.to_owned() } else { compact_text(&redact_browser_text(&field.value), MAX_STEP_VALUE_CHARS) };
+        let value = if masked { MASKED_VALUE.to_owned() } else { compact_text(&redact_browser_text(&field.value), max_value_chars) };
         if value.is_empty() {
             continue;
         }
@@ -1029,6 +1134,11 @@ pub fn classify(plan: &AskPlan, command: &ApprovalCommand, facts: TargetFacts) -
     let form_fields = collect_click_only_form_fields(command);
     let target_box = primary_target_box(command);
     let target = target_token(&steps);
+    let sent = command.step.dom.as_ref().and_then(|dom| dom.sent_text.as_ref()).filter(|_| command.attended_chat && kind == BrowserApprovalKind::Post);
+    let shown = sent.filter(|sent| !sent.masked && !command.step.sensitive);
+    let send_text = shown.map(|sent| slice_utf16(&redact_browser_text(&sent.text), SEND_TEXT_LIMIT));
+    // Several editors have their keys joined by a space: no changed text could be put back into them.
+    let whole = shown.filter(|sent| !sent.editor_key.contains(' ') && send_text.as_deref().map(text_identity) == Some(text_identity(&sent.text)));
     let prompt = BrowserApprovalPrompt {
         thread_id: command.thread_id.clone(),
         action: normalized_action(&command.step.action),
@@ -1040,7 +1150,7 @@ pub fn classify(plan: &AskPlan, command: &ApprovalCommand, facts: TargetFacts) -
         page_title: clean_page_title(&facts.page_title, &facts.url),
         favicon: facts.favicon.as_deref().and_then(|raw| safe_data_image_url(raw, FAVICON_DATA_URL_MAX_CHARS)),
         snapshot: None,
-        form_fields,
+        form_fields: shown.map_or(form_fields, |sent| form_rows(&sent.fields, DRAFT_FIELD_CHARS)),
         page_id: facts.page_id,
         page_background: facts.page_background,
         document_id: facts.document_id.clone(),
@@ -1057,6 +1167,9 @@ pub fn classify(plan: &AskPlan, command: &ApprovalCommand, facts: TargetFacts) -
         session_life: command.session_life.clone(),
         payment,
         submit_risk,
+        send_text,
+        send_text_key: shown.map(SentText::draft_key).unwrap_or_default(),
+        send_text_editor: whole.map(|sent| sent.editor_key.clone()).unwrap_or_default(),
     };
     let binding = Binding {
         url: facts.url,
@@ -1068,6 +1181,7 @@ pub fn classify(plan: &AskPlan, command: &ApprovalCommand, facts: TargetFacts) -
         payment,
         unattended: command.unattended,
         sends: plan.sends(),
+        sent_text_key: sent.map(SentText::key).unwrap_or_default(),
     };
     BrowserApprovalAsk { kind, prompt, binding }
 }
@@ -1155,6 +1269,76 @@ mod tests {
         let planned_unattended = plan(&policy(), &unattended_btn).unwrap().expect("unattended button-like click probes payment");
         assert!(!planned_unattended.needs_ask(false));
         assert!(planned_unattended.needs_ask(true));
+    }
+
+    #[test]
+    fn a_text_is_the_same_whatever_empty_lines_and_blanks_its_editor_hands_back() {
+        for read in ["A b\n\n\nB", "A b\nB", "A\u{A0}b \n \n\n\n\nB\u{A0}\n", "A b\r\n\r\nB\u{200B}"] {
+            assert_eq!(draft_key("k", read), draft_key("k", "A b\n\nB"), "{read:?}");
+            let sent = |text: &str| SentText { text: text.into(), editor_key: "k".into(), ..Default::default() };
+            assert_eq!(sent(read).key(), sent("A b\n\nB").key(), "{read:?}");
+        }
+        for other in ["A b\n\nB.", "B\n\nA b", "A b B", "Ab\n\nB", " A b\nB"] {
+            assert_ne!(draft_key("k", other), draft_key("k", "A b\n\nB"), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_native_send_submit_and_enter_on_a_send_control_send_the_text_of_their_form() {
+        let step = |action: &str, key: &str, name: &str, native: bool, enclosed: Option<bool>| StepFacts {
+            action: action.into(),
+            key: key.into(),
+            dom: Some(StepDomFacts {
+                resolved: true,
+                text: name.into(),
+                is_submit_control: native,
+                is_button_like: true,
+                sent_text: enclosed.map(|enclosed| SentText { text: "hi".into(), enclosed, ..Default::default() }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for (action, key) in [("click", ""), ("press", "Space"), ("press", "Enter")] {
+            assert!(sends_text(&step(action, key, "Submit", true, Some(true))), "{action} {key}");
+            // No editor in its form, no editor at all, or no send word: an ordinary submit.
+            for (name, enclosed) in [("Submit", Some(false)), ("Submit", None), ("Save", Some(true)), ("저장", Some(true))] {
+                assert!(!sends_text(&step(action, key, name, true, enclosed)), "{action} {key} {name} {enclosed:?}");
+            }
+        }
+        assert!(sends_text(&step("press", "Enter", "Send", false, None)), "judged as a click on it");
+        assert!(!sends_text(&step("press", "Enter", "More", false, Some(true))));
+        assert!(!sends_text(&step("press", "Tab", "Send", false, Some(true))));
+    }
+
+    #[test]
+    fn a_sent_text_is_shown_whole_redacted_and_cut_at_the_cards_limit() {
+        let to = InspectedFormField { label: "To".into(), value: "r".repeat(400), non_secret: true, ..Default::default() };
+        let ask = |text: String, masked: bool, attended_chat: bool| {
+            let mut command = click("Reply");
+            command.attended_chat = attended_chat;
+            command.step.dom = Some(StepDomFacts {
+                resolved: true,
+                sent_text: Some(SentText { text, masked, editor_key: "k1".into(), fields: vec![to.clone()], ..Default::default() }),
+                ..Default::default()
+            });
+            let planned = plan(&policy(), &command).unwrap().unwrap();
+            classify(&planned, &command, TargetFacts { url: "https://a.test/".into(), ..Default::default() })
+        };
+        let shown = ask("one\n\ntwo ?token=abcdef123456".into(), false, true);
+        assert_eq!(shown.prompt.send_text.as_deref(), Some("one\n\ntwo ?token=[REDACTED]"));
+        assert_eq!(shown.prompt.form_fields[0].value.chars().count(), 300);
+        assert_ne!(shown.prompt.send_text_key, ask("one\n\ntwo ?token=zzzzzz123456".into(), false, true).prompt.send_text_key, "the exact text is the key");
+        let cut = ask("가".repeat(40_001), false, true);
+        assert_eq!(cut.prompt.send_text.as_ref().unwrap().chars().count(), 40_000);
+        let masked = ask("secret".into(), true, true);
+        // Only a text shown exactly as it stands in the editor may be changed.
+        for ask in [&shown, &cut, &masked] {
+            assert_eq!(ask.prompt.send_text_editor, "");
+        }
+        assert_eq!(ask("one\n\ntwo".into(), false, true).prompt.send_text_editor, "k1");
+        assert!(masked.prompt.send_text.is_none() && masked.prompt.send_text_key.is_empty() && !masked.binding.sent_text_key.is_empty());
+        let elsewhere = ask("hello".into(), false, false);
+        assert!(elsewhere.prompt.send_text.is_none() && elsewhere.binding.sent_text_key.is_empty());
     }
 
     #[test]

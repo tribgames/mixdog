@@ -7,7 +7,7 @@ const COPY: Record<string, () => string[]> = {
   confluence: () => [t('Searches and reads team pages.'), t('Creates and edits pages.')],
   dropbox: () => [t('Finds and reads files in Dropbox.'), t('Uploads and shares files.')],
   github: () => [t('Works with pull requests, issues and Actions.'), t('Uses your GitHub account for commits.')],
-  gmail: () => [t('Searches, reads and organizes your mail.'), t('Sending and Trash ask first.')],
+  gmail: () => [t('Searches, reads and organizes your mail.'), t('Sending asks first.')],
   'google-calendar': () => [t('Lists and searches events.'), t('Creates, changes and deletes events.')],
   'google-drive': () => [t('Finds and reads files created by or shared with the app.'), t('Creates files and Docs.')],
   'hugging-face': () => [t('Searches models, datasets and Spaces.'), t('Reads model cards and papers.')],

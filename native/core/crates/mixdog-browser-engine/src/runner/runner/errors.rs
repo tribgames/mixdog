@@ -58,6 +58,7 @@ impl From<ActionError> for RunError {
             ActionError::Cancelled(cancelled) => cancelled.into(),
             ActionError::Host(error) => error.into(),
             ActionError::Failed(message) => Self::Failed(message),
+            ActionError::Tool(error) => Self::Tool(*error),
         }
     }
 }
@@ -77,6 +78,7 @@ impl From<RefError> for RunError {
         match error {
             RefError::Host(error) => error.into(),
             RefError::Refused { message, .. } | RefError::Failed(message) => Self::Failed(message),
+            RefError::Tool(error) => Self::Tool(*error),
         }
     }
 }

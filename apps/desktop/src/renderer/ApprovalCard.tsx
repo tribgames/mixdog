@@ -694,8 +694,8 @@ function outboundFacts(model: ApprovalModel): ApprovalFact[] {
   ].filter((fact) => fact.value);
 }
 
-/** The editable text an outbound action sends, with the way back to the original. */
-function ApprovalTextEditor({
+/** The editable text an action sends, with the way back to the original. */
+export function ApprovalTextEditor({
   text,
   payload,
   disabled,

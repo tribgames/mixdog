@@ -526,9 +526,16 @@ pub struct BrowserApprovalPrompt {
     /// Ask-time cropped snapshot of the bound page with optional target box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<BrowserApprovalSnapshot>,
-    /// Click-only submit form field/value rows (secrets masked).
+    /// Click-only submit form field/value rows (secrets masked); with `send_text`, the filled fields beside its editor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form_fields: Option<Vec<BrowserApprovalFormField>>,
+    /// The whole text the step sends, secrets redacted, line breaks kept. Absent when none was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_text: Option<String>,
+    /// The person may change `send_text` before allowing: the answer's `editedArgs.sendText`. Always `true` when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "codegen", ts(type = "true"))]
+    pub send_text_editable: Option<bool>,
     pub paths: Vec<String>,
     /// Upload only: the page's origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]

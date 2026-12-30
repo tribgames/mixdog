@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::approval_rules;
+use super::classify::SentText;
 use super::classify::StepDomFacts;
 use crate::port::BrowserHost;
 use crate::refs::access::RefTarget;
@@ -139,6 +140,45 @@ struct RawInspected {
     viewport: Option<RawViewport>,
     #[serde(default)]
     form_fields: Vec<RawFormField>,
+    #[serde(default)]
+    is_multi_line_editor: bool,
+    #[serde(default)]
+    is_single_line_field: bool,
+    #[serde(default)]
+    frame_focus: Option<Box<RawInspected>>,
+    #[serde(default)]
+    sent_text: Option<RawSentText>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct RawSentText {
+    text: String,
+    masked: bool,
+    enclosed: bool,
+    editor_key: String,
+    fields: Vec<RawFormField>,
+    fields_key: String,
+}
+
+fn inspected_fields(raw: Vec<RawFormField>) -> Vec<InspectedFormField> {
+    raw.into_iter()
+        .take(24)
+        .map(|f| InspectedFormField { label: f.label, value: f.value, sensitive: f.sensitive, non_secret: f.non_secret, masked: f.masked })
+        .collect()
+}
+
+impl From<RawSentText> for SentText {
+    fn from(raw: RawSentText) -> Self {
+        Self {
+            text: raw.text,
+            masked: raw.masked,
+            enclosed: raw.enclosed,
+            editor_key: raw.editor_key,
+            fields: inspected_fields(raw.fields),
+            fields_key: raw.fields_key,
+        }
+    }
 }
 
 fn parse_rect(raw: Option<RawRect>) -> Option<BrowserApprovalBox> {
@@ -170,14 +210,15 @@ fn parse_viewport(raw: Option<RawViewport>) -> Option<ApprovalViewport> {
 impl From<RawInspected> for StepDomFacts {
     fn from(raw: RawInspected) -> Self {
         if !raw.resolved || raw.element_key.is_empty() {
-            return Self { resolved: false, unresolved: true, in_iframe: raw.in_iframe, ..Self::default() };
+            return Self {
+                resolved: false,
+                unresolved: true,
+                in_iframe: raw.in_iframe,
+                frame_focus: raw.frame_focus.map(|focus| Box::new(Self::from(*focus))).filter(|focus| focus.resolved),
+                ..Self::default()
+            };
         }
-        let form_fields = raw
-            .form_fields
-            .into_iter()
-            .take(24)
-            .map(|f| InspectedFormField { label: f.label, value: f.value, sensitive: f.sensitive, non_secret: f.non_secret, masked: f.masked })
-            .collect();
+        let form_fields = inspected_fields(raw.form_fields);
         Self {
             resolved: true,
             unresolved: false,
@@ -197,8 +238,22 @@ impl From<RawInspected> for StepDomFacts {
             rect: parse_rect(raw.rect),
             viewport: parse_viewport(raw.viewport),
             form_fields,
+            is_multi_line_editor: raw.is_multi_line_editor,
+            is_single_line_field: raw.is_single_line_field,
+            frame_focus: None,
+            sent_text: raw.sent_text.map(SentText::from),
         }
     }
+}
+
+/// The key of the text an inspected target would send; empty when it resolved to nothing or no editor holds any.
+pub fn sent_text_key(dom: Option<&StepDomFacts>) -> String {
+    dom.map(StepDomFacts::focused).and_then(|dom| dom.sent_text.as_ref()).map(SentText::key).unwrap_or_default()
+}
+
+/// The node key of an inspected target, that of the control focused inside a frame included; empty when none was read.
+pub fn element_key(dom: Option<&StepDomFacts>) -> &str {
+    dom.map(StepDomFacts::focused).filter(|dom| dom.resolved).map_or("", |dom| dom.element_key.as_str())
 }
 
 /// The isolated-world expression for `targets`.

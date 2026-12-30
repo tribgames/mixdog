@@ -62,6 +62,10 @@ pub trait Rebind: Send + Sync {
     async fn element_keys(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The key of the text the step would send now, as [`Binding::sent_text_key`]; empty when no editor holds any.
+    async fn sent_text_key(&self) -> String {
+        String::new()
+    }
     /// Outcome of the payment check immediately before dispatch; `Some` when payment probing applies to this step.
     async fn payment_probe(&self) -> Option<PaymentProbe> {
         None
@@ -111,6 +115,9 @@ pub async fn verify(
         if probe.failed && !probe.payment && (binding.unattended || !binding.payment) {
             return Err(ApprovalError::PaymentCheckFailed);
         }
+    }
+    if !binding.sent_text_key.is_empty() && rebind.sent_text_key().await != binding.sent_text_key {
+        return Err(ApprovalError::TargetChanged);
     }
     let last = rebind.target();
     if cancel.is_cancelled() || last.document_id != binding.document_id || last.url != binding.url {
@@ -233,6 +240,7 @@ mod tests {
         receiver: Mutex<String>,
         elements: Mutex<Vec<String>>,
         payment: Mutex<Option<PaymentProbe>>,
+        text: Mutex<String>,
     }
 
     impl Page {
@@ -242,6 +250,7 @@ mod tests {
                 receiver: Mutex::new(receiver.into()),
                 elements: Mutex::new(Vec::new()),
                 payment: Mutex::new(None),
+                text: Mutex::default(),
             }
         }
     }
@@ -258,6 +267,10 @@ mod tests {
 
         async fn element_keys(&self) -> Vec<String> {
             self.elements.lock().unwrap().clone()
+        }
+
+        async fn sent_text_key(&self) -> String {
+            self.text.lock().unwrap().clone()
         }
 
         async fn payment_probe(&self) -> Option<PaymentProbe> {
@@ -278,6 +291,7 @@ mod tests {
             payment: false,
             unattended: false,
             sends: false,
+            sent_text_key: String::new(),
         }
     }
 
@@ -365,6 +379,17 @@ mod tests {
         pay_bound.payment = false;
         pay_bound.unattended = true;
         assert_eq!(verify(&pay_bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::PaymentCheckFailed));
+    }
+
+    #[tokio::test]
+    async fn a_text_that_changed_after_the_answer_is_not_sent() {
+        let (disk, page) = (Disk::default(), Page::at("https://a.test/form", "p:1", ""));
+        let mut bound = binding("{}");
+        bound.sent_text_key = command_hash("hello");
+        *page.text.lock().unwrap() = command_hash("hello");
+        assert_eq!(verify(&bound, &allow(), "{}", &page, &disk, &token()).await, Ok(None));
+        *page.text.lock().unwrap() = command_hash("hello!");
+        assert_eq!(verify(&bound, &allow(), "{}", &page, &disk, &token()).await, Err(ApprovalError::TargetChanged));
     }
 
     #[tokio::test]

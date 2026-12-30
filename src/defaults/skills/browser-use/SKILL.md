@@ -226,11 +226,16 @@ Use `wait` with a concrete condition (`text`, `textGone`, `url` substring) or `e
   "Checkout and pay $25", "장바구니 결제하기"), and completion/status labels
   ("결제 완료", "주문 완료", "구매 확정") or non-primary clicks (right/middle) are
   not payment attempts. Otherwise, ordinary sessions
-  submit, post and upload without a card; a bot's own chat runs structurally
-  risk-free form submits without a card (unless blocked) and asks before risky
-  or uncertain submits, clicks on send/post controls, or uploads unless covered
-  by a standing or session allowance (unconfirmed receivers ask once and cannot
-  be remembered). Schedule and webhook runs skip non-payment cards unless the
+  submit, post and upload without a card. A bot's one-to-one chat submits,
+  signs in and uploads without a card (unless blocked) and asks before a text is
+  sent (a send/post control, or Enter in a multi-line editor that holds text)
+  and before a delete form; an allowed text is not asked about twice in its
+  editor on that page. Its card comes when the sending step is reached, so a
+  refused text stays written in the editor. If the user changed the text on the
+  card, the reply gives it whole: make the editor hold exactly that text,
+  changing only what differs so images, links and formatting stay, and send again. A room seat also asks before risky or uncertain submits
+  and uploads. A standing or session allowance covers all of these (unconfirmed
+  receivers ask once and cannot be remembered). Schedule and webhook runs skip non-payment cards unless the
   owning bot blocks the action, the owner is unknown, or the action is listed in
   `MIXDOG_BROWSER_CONFIRM_ACTIONS`. A denial dispatches nothing.
   `MIXDOG_BROWSER_CONFIRM_ACTIONS` and `MIXDOG_BROWSER_DENY_ACTIONS` optionally

@@ -61,7 +61,7 @@ fn leading_sleep_failure(command: &str, powershell: bool) -> Option<String> {
 }
 
 /// `(dir, rest)` for a command that starts with a plain `cd <dir>` and more.
-fn split_leading_cd(command: &str, powershell: bool) -> Option<(String, String)> {
+pub(super) fn split_leading_cd(command: &str, powershell: bool) -> Option<(String, String)> {
     let m = lazy_re!(r#"^\s*(?:cd|set-location)\s+(?:-path\s+)?(?:"([^"$`]+)"|'([^'$`]+)'|([^\s;&|<>"'`$(){}*?[,@%#!]+))\s*(?:;|&&)\s*(\S[\s\S]*)$"#, "i")
         .captures(command)?;
     let dir = m.get(1).or(m.get(2)).or(m.get(3))?;
@@ -107,6 +107,61 @@ pub(super) fn command_texts(command: &str) -> Vec<String> {
     texts
 }
 
+/// A heredoc's delimiter word, and whether leading tabs stand before it (`<<-`).
+pub(super) type Heredoc = (String, bool);
+
+/// The heredoc the `<<` at `at` opens, and where the text goes on behind its delimiter.
+pub(super) fn heredoc_at(chars: &[char], at: usize) -> (Heredoc, usize) {
+    let mut k = at + 2;
+    let strip_tabs = chars.get(k) == Some(&'-');
+    if strip_tabs {
+        k += 1;
+    }
+    while chars.get(k).is_some_and(|&c| c == ' ' || c == '\t') {
+        k += 1;
+    }
+    let (mut delimiter, mut open) = (String::new(), None::<char>);
+    while let Some(&c) = chars.get(k) {
+        match open {
+            Some(q) if c == q => open = None,
+            Some(_) => delimiter.push(c),
+            None if c == '\'' || c == '"' => open = Some(c),
+            None if c == '\\' => {
+                k += 1;
+                delimiter.extend(chars.get(k));
+            }
+            None if c.is_whitespace() || ";&|<>()".contains(c) => break,
+            None => delimiter.push(c),
+        }
+        k += 1;
+    }
+    ((delimiter, strip_tabs), k)
+}
+
+/// Where the text goes on behind the bodies of `heredocs`, the first of which starts at `i`.
+pub(super) fn after_heredocs(chars: &[char], mut i: usize, heredocs: &mut Vec<Heredoc>) -> usize {
+    for (delimiter, strip_tabs) in heredocs.drain(..) {
+        while i < chars.len() {
+            let end = (i..chars.len()).find(|&k| chars[k] == '\n').unwrap_or(chars.len());
+            let line: String = chars[i..end].iter().collect();
+            i = end + 1;
+            if (if strip_tabs { line.trim_start_matches('\t') } else { line.as_str() }) == delimiter {
+                break;
+            }
+        }
+    }
+    i
+}
+
+/// The PowerShell here-string the `@` at `at` opens: its quote, where its body starts, and where its closing quote stands.
+pub(super) fn here_string_at(chars: &[char], at: usize) -> Option<(char, usize, Option<usize>)> {
+    let quote = chars.get(at + 1).copied().filter(|c| matches!(c, '\'' | '"'))?;
+    let open_end = (at + 2..chars.len()).find(|&k| chars[k] == '\n')?;
+    let opens = chars[at + 2..open_end].iter().all(|c| c.is_whitespace());
+    let close = || (open_end + 1..chars.len().saturating_sub(1)).find(|&k| chars[k - 1] == '\n' && chars[k] == quote && chars[k + 1] == '@');
+    opens.then(|| (quote, open_end + 1, close()))
+}
+
 /// `text` without what the shell reads as data, read in one pass in source order: a `#` that starts a word (to the end of its
 /// line), and heredoc bodies for a POSIX shell or here-string bodies and block comments (`<#` to `#>`, across lines, read as one
 /// space) for `powershell`. None of them starts inside quotes or at an escaped character (a backslash escapes outside single
@@ -116,7 +171,7 @@ pub(super) fn command_texts(command: &str) -> Vec<String> {
 /// An unclosed one runs to the end.
 pub(super) fn without_data(text: &str, powershell: bool) -> String {
     let chars: Vec<char> = text.chars().collect();
-    let (mut out, mut quote, mut heredocs) = (String::new(), None::<char>, Vec::<(String, bool)>::new());
+    let (mut out, mut quote, mut heredocs) = (String::new(), None::<char>, Vec::<Heredoc>::new());
     let (mut i, mut escaped, mut last_literal, mut arithmetic) = (0, false, false, 0usize);
     while i < chars.len() {
         let ch = chars[i];
@@ -134,25 +189,12 @@ pub(super) fn without_data(text: &str, powershell: bool) -> String {
             out.push(ch);
         } else if ch == '\n' && !heredocs.is_empty() {
             out.push(ch);
-            i += 1;
-            for (delimiter, strip_tabs) in heredocs.drain(..) {
-                while i < chars.len() {
-                    let end = (i..chars.len()).find(|&k| chars[k] == '\n').unwrap_or(chars.len());
-                    let line: String = chars[i..end].iter().collect();
-                    i = end + 1;
-                    if (if strip_tabs { line.trim_start_matches('\t') } else { line.as_str() }) == delimiter {
-                        break;
-                    }
-                }
-            }
+            i = after_heredocs(&chars, i + 1, &mut heredocs);
             continue;
         } else if powershell
             && ch == '@'
-            && let Some(&q @ ('\'' | '"')) = chars.get(i + 1)
-            && let Some(open_end) = (i + 2..chars.len()).find(|&k| chars[k] == '\n')
-            && chars[i + 2..open_end].iter().all(|c| c.is_whitespace())
+            && let Some((q, _, close)) = here_string_at(&chars, i)
         {
-            let close = (open_end + 1..chars.len().saturating_sub(1)).find(|&k| chars[k - 1] == '\n' && chars[k] == q && chars[k + 1] == '@');
             out.extend(['@', q, q, '@']);
             i = close.map_or(chars.len(), |k| k + 2);
             continue;
@@ -176,31 +218,9 @@ pub(super) fn without_data(text: &str, powershell: bool) -> String {
             && chars.get(i + 2) != Some(&'<')
             && (i == 0 || chars[i - 1] != '<')
         {
-            let mut k = i + 2;
-            let strip_tabs = chars.get(k) == Some(&'-');
-            if strip_tabs {
-                k += 1;
-            }
-            while chars.get(k).is_some_and(|&c| c == ' ' || c == '\t') {
-                k += 1;
-            }
-            let (mut delimiter, mut open) = (String::new(), None::<char>);
-            while let Some(&c) = chars.get(k) {
-                match open {
-                    Some(q) if c == q => open = None,
-                    Some(_) => delimiter.push(c),
-                    None if c == '\'' || c == '"' => open = Some(c),
-                    None if c == '\\' => {
-                        k += 1;
-                        delimiter.extend(chars.get(k));
-                    }
-                    None if c.is_whitespace() || ";&|<>()".contains(c) => break,
-                    None => delimiter.push(c),
-                }
-                k += 1;
-            }
-            if !delimiter.is_empty() {
-                heredocs.push((delimiter, strip_tabs));
+            let (heredoc, _) = heredoc_at(&chars, i);
+            if !heredoc.0.is_empty() {
+                heredocs.push(heredoc);
             }
             out.push_str("<<");
             i += 2;
@@ -234,11 +254,14 @@ fn without_redirections(words: Vec<String>) -> Vec<String> {
     kept
 }
 
-/// The words of a pipeline stage from its program on: keywords, the call operator, an opening group,
-/// assignments, redirections and runners (`sudo`, `env`, `command`, ...) are stepped over. `None` for
-/// a stage that runs nothing: `command -v`/`-V` only asks where a program is.
+/// The words of a pipeline stage from its program on, its redirections dropped ([`from_program`]).
 fn program_words(stage: &str, powershell: bool) -> Option<Vec<String>> {
-    let mut words = without_redirections(tokenize_as(stage, powershell)?);
+    from_program(without_redirections(tokenize_as(stage, powershell)?))
+}
+
+/// `words` from their program on: keywords, the call operator, an opening group, assignments and runners (`sudo`, `env`,
+/// `command`, ...) are stepped over. `None` for a stage that runs nothing: `command -v`/`-V` only asks where a program is.
+pub(super) fn from_program(mut words: Vec<String>) -> Option<Vec<String>> {
     while let Some(first) = words.first() {
         if LEADING_WORDS.contains(&first.to_lowercase().as_str()) {
             words.remove(0);
@@ -505,7 +528,7 @@ fn is_body_text(args: &[String], at: usize) -> bool {
 }
 
 /// Whether `arg` gives the boolean `flag`: a short one also with others or a value behind it, a long one unless it says false.
-fn gives_flag(arg: &str, flag: &str) -> bool {
+pub(super) fn gives_flag(arg: &str, flag: &str) -> bool {
     match arg.strip_prefix(flag) {
         Some("") => true,
         Some(rest) if flag.starts_with("--") => rest.strip_prefix('=').is_some_and(|value| !["0", "f", "false"].contains(&value.to_ascii_lowercase().as_str())),
@@ -623,6 +646,23 @@ impl GhApi {
     pub(super) fn request(&self) -> (String, &str) {
         let method = self.method.clone().unwrap_or_else(|| if self.fields.is_empty() { "GET" } else { "POST" }.to_owned());
         (method, self.endpoint.as_deref().unwrap_or_default().split(['?', '#']).next().unwrap_or_default())
+    }
+
+    /// Whether the request states a write: a method that is none of a read, fields a request without a method posts, or a GraphQL
+    /// request where the command names a `mutation` or the source of its query (`@file` for `--input file`) is `hidden`. A word
+    /// whose meaning is not known states none.
+    pub(super) fn states_write(&self, mutation: bool, hidden: impl Fn(&str) -> bool) -> bool {
+        let (_, path) = self.request();
+        let path = path.strip_prefix("https://").and_then(|url| url.split_once('/')).map_or(path, |(_, path)| path);
+        let sends = |(flag, value): &(String, String)| {
+            if flag == "--input" { hidden(&format!("@{value}")) } else { value.strip_prefix("query=").is_some_and(&hidden) }
+        };
+        match self.method.as_deref() {
+            Some("GET" | "HEAD") => false,
+            None | Some("POST") if ["graphql", "api/graphql"].contains(&path.trim_matches('/')) => mutation || self.fields.iter().any(sends),
+            Some(_) => true,
+            None => !self.fields.is_empty(),
+        }
     }
 
     /// Whether the request certainly changes nothing: a GET, or a GraphQL document that is a query.
@@ -920,7 +960,7 @@ pub(crate) fn gh_outbound_kind(command: &str, shells: &[bool]) -> Option<ActionK
 }
 
 /// Each of `kinds` once, a merge or deletion first and the others in their order.
-fn distinct(kinds: impl IntoIterator<Item = ActionKind>) -> Vec<ActionKind> {
+pub(super) fn distinct(kinds: impl IntoIterator<Item = ActionKind>) -> Vec<ActionKind> {
     let mut found = Vec::new();
     for kind in kinds {
         if !found.contains(&kind) {

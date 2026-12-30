@@ -130,7 +130,14 @@ pub async fn sequence(cx: &mut ActionContext<'_>, runner: &dyn StepRunner) -> Re
                 Err(_) => String::new(),
             };
             let progress = if performed.is_empty() { "no step completed".to_string() } else { format!("completed {}", performed.join(", ")) };
-            return Err(ActionError::Failed(format!("Sequence stopped at step {} ({action}); {progress}. {error}\n\n{stopped}", index + 1)));
+            let message = format!("Sequence stopped at step {} ({action}); {progress}. {error}\n\n{stopped}", index + 1);
+            return Err(match error {
+                ActionError::Tool(mut refused) => {
+                    refused.message_for_model = message;
+                    ActionError::Tool(refused)
+                }
+                _ => ActionError::Failed(message),
+            });
         }
         performed.push(format!("{}:{action}", index + 1));
     }

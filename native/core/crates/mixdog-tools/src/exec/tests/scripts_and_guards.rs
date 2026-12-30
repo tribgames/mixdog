@@ -85,7 +85,8 @@ async fn the_shell_and_its_foreign_names_classify_a_gh_write_for_the_outbound_ga
     let tools: Vec<Arc<dyn Tool>> = std::iter::once(shell.clone() as Arc<dyn Tool>).chain(ForeignShellTool::of(&shell)).collect();
     for tool in &tools {
         let name = tool.spec().name.clone();
-        let kind = |command: &str| tool.bot_outbound_kinds(&serde_json::json!({ "command": command, "cwd": "repo" })).first().copied();
+        let judged = |command: &str, attended| tool.bot_outbound_kinds(&serde_json::json!({ "command": command, "cwd": "repo" }), attended).first().copied();
+        let kind = |command: &str| judged(command, false);
         assert_eq!(tool.outbound_kind(&serde_json::json!({ "command": "gh pr merge 7" })), None, "{name}: no classification for every session");
         assert_eq!(kind("gh issue comment 3 -b thanks"), Some(ActionKind::Comment), "{name}");
         assert_eq!(kind("gh pr review 7 --approve"), Some(ActionKind::Review), "{name}");
@@ -96,8 +97,26 @@ async fn the_shell_and_its_foreign_names_classify_a_gh_write_for_the_outbound_ga
         }
         assert_eq!(kind("echo 'gh pr merge 7'"), None, "{name}: printed text");
         assert_eq!(kind("echo 'gh pr merge 7' | sh"), Some(ActionKind::Delete), "{name}: text a shell runs");
-        assert!(tool.bot_outbound_kinds(&serde_json::json!({})).is_empty(), "{name}");
+        let beside = "gh pr view $n # merge";
+        assert_eq!((judged(beside, false), judged(beside, true)), (Some(ActionKind::Delete), None), "{name}: strict outside a bot's own chat only");
+        assert_eq!(judged("gh release create v1", true), Some(ActionKind::Publish), "{name}");
+        assert!(tool.bot_outbound_kinds(&serde_json::json!({}), true).is_empty(), "{name}");
     }
+}
+
+#[tokio::test]
+async fn the_text_of_a_named_body_file_is_read_from_the_calls_folder() {
+    let rig = rig();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    std::fs::write(dir.path().join("sub").join("a.md"), "안녕 body").unwrap();
+    let text = async |command: &str, cwd: Option<&str>, limit: usize| {
+        rig.shell.outbound_text(&serde_json::json!({ "command": command, "cwd": cwd }), dir.path(), limit).await
+    };
+    assert_eq!(text("gh pr comment 7 --body-file a.md", Some("sub"), 100).await.as_deref(), Some("안녕 body"));
+    assert_eq!(text("cd sub && gh pr comment 7 -F a.md", None, 6).await.as_deref(), Some("안녕"));
+    assert_eq!(text("gh pr comment 7 -F a.md", None, 100).await, None, "no such file");
+    assert_eq!(text("gh pr comment 7 -F sub", None, 100).await, None, "a folder");
 }
 
 /// On a Windows PowerShell host the shell and its `run` name read the command as PowerShell does; its `bash` name, which runs in
@@ -114,7 +133,7 @@ async fn a_powershell_host_classifies_a_gh_write_as_its_shell_reads_it() {
     let foreign = ForeignShellTool::of(&shell);
     let (bash, run) = (&foreign[0], &foreign[1]);
     assert_eq!((bash.spec().name.as_str(), run.spec().name.as_str()), ("bash", "run"));
-    let kind = |tool: &dyn Tool, command: &str| tool.bot_outbound_kinds(&serde_json::json!({ "command": command })).first().copied();
+    let kind = |tool: &dyn Tool, command: &str| tool.bot_outbound_kinds(&serde_json::json!({ "command": command }), false).first().copied();
     for tool in [shell.as_ref() as &dyn Tool, run.as_ref(), bash.as_ref()] {
         let name = tool.spec().name.clone();
         assert_eq!(kind(tool, "gh pr merge 7 `--help"), Some(Delete), "{name}");

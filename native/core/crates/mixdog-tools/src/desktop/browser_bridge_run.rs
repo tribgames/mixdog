@@ -116,6 +116,10 @@ impl ApprovalPort for BridgeApprovals {
         }
         self.inner.ask(prompt).await
     }
+
+    async fn attended_chat(&self, thread: &ThreadId) -> bool {
+        self.inner.attended_chat(thread).await
+    }
 }
 
 /// A command that did not answer: the redacted message, and the timing the host measured when it said.

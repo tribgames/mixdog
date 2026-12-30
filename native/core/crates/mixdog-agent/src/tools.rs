@@ -1072,7 +1072,9 @@ async fn execute_call_inner(
         );
     }
     let started = env.clock.now_ms();
-    let mut executed = execute_gated(&call, &env, &cwd, edit_occurrence, dispatch_started_at, execution).await;
+    let mut edits = None;
+    let mut executed = execute_gated(&call, &env, &cwd, edit_occurrence, dispatch_started_at, execution, &mut edits).await;
+    executed.follow_ups.extend(edits);
     if executed.cache_hit.is_none() {
         executed.tool_ms = (env.clock.now_ms() - started).max(0);
     }
@@ -1374,6 +1376,20 @@ pub(crate) fn needs_mcp_refresh(name: &str) -> bool {
     name.starts_with("mcp__") || matches!(name, "load_tool" | "call_tool")
 }
 
+/// What the model is told of a call whose text the user changed on its approval card: the transcript keeps the model's own
+/// arguments. `ran`: the tool was started with them.
+fn user_edits_note(name: &str, edits: Option<&JsonValue>, ran: bool) -> Option<AgentMessage> {
+    edits.map(|edits| {
+        let outcome = if ran {
+            "The call ran with these values, not yours; quote them, and use them if you retry"
+        } else {
+            "The call was not run and nothing was sent; use these values, not yours, if you retry"
+        };
+        let text = format!("<system-reminder>\nThe user changed the text of this {name} call on the approval card. {outcome}:\n{edits}\n</system-reminder>");
+        AgentMessage::sourced(Source::Hook, text)
+    })
+}
+
 async fn execute_gated(
     call: &ToolCall,
     env: &Arc<CallEnv>,
@@ -1381,6 +1397,7 @@ async fn execute_gated(
     edit_occurrence: Option<EditOccurrence>,
     dispatch_started_at: i64,
     execution: Option<crate::execution::Execution>,
+    edits: &mut Option<AgentMessage>,
 ) -> Executed {
     // `cwd` is the folder `prepareToolCall` read before anything of the call awaited (the catalog refresh below included): the
     // approval, the tool and the hooks all use it, whatever a Project switch does meanwhile.
@@ -1421,6 +1438,7 @@ async fn execute_gated(
         Some(Ok(target)) => target,
         Some(Err(text)) => return Executed::returned(&call.id, text),
     };
+    *edits = user_edits_note(&target.name, target.user_edits.as_deref(), false);
     if env.cancel.is_cancelled() {
         return cancelled();
     }
@@ -1490,6 +1508,7 @@ async fn execute_gated(
     if let Some(refused) = kept_by_full_disk(env, &call.id).await {
         return refused;
     }
+    *edits = user_edits_note(&target.name, target.user_edits.as_deref(), true);
     let mutation_guard = mutation.and_then(|reuse| reuse.mutation_guard());
     let execution_started_at = env.clock.now_ms();
     let ran_name = execution_name.clone();

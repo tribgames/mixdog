@@ -62,6 +62,11 @@ pub fn own_bot_of_session(session_id: &str) -> String {
     agent_id_of_home_session(session_id).or_else(|| room_member_of_session(session_id).map(|member| member.agent_id)).unwrap_or_default()
 }
 
+/// Whether `session_id` is a bot's one-to-one home chat (its room seat is not).
+pub fn is_home_chat(session_id: &str) -> bool {
+    agent_id_of_home_session(session_id).is_some()
+}
+
 /// The pool rows from `session_id`'s own up through its spawn parents, nearest first; empty for a session that is no sub-agent.
 fn agent_row_chain<'a>(session_id: &str, pool: &'a [PoolRow]) -> Vec<&'a PoolRow> {
     let mut chain: Vec<&PoolRow> = Vec::new();

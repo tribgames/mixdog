@@ -18,6 +18,8 @@ use mixdog_js::js_trim;
 const PAYLOAD_FIELDS: [&str; 6] = ["body", "text", "message", "content", "comment", "subject"];
 const TARGET_FIELDS: [&str; 9] = ["to", "recipient", "recipients", "channel", "channel_id", "chat_id", "thread", "url", "page"];
 const PAYLOAD_LIMIT: usize = 40_000;
+/// The bytes that hold the card's limit of any text: a UTF-16 unit takes at most three in UTF-8.
+pub(super) const PAYLOAD_BYTES: usize = PAYLOAD_LIMIT * 3;
 const MCP_PREFIX: &str = "mcp__";
 /// The detail a shell call's card carries its command under.
 pub const COMMAND_DETAIL: &str = "command";
@@ -47,6 +49,11 @@ pub struct OutboundCard {
 }
 
 impl OutboundCard {
+    /// Shows `text`, which the call sends from a file it names, as the card's read-only body.
+    pub(super) fn show_sent(&mut self, text: &str) {
+        self.payload = slice_utf16(text, PAYLOAD_LIMIT);
+    }
+
     pub fn to_json(&self) -> Value {
         // Node's detail lines come in `DETAIL_FIELDS` order (`requests.mjs`): mail headers, the payment, the delete, the
         // trash card's messages and their remainder; a shell command's line comes first.

@@ -248,6 +248,17 @@ pub async fn click(cx: &mut ActionContext<'_>) -> Result<ActionOutput, ActionErr
             return Err(ActionError::Failed(crate::approval::classify::ApprovalError::TargetChanged.to_string()));
         }
     }
+    if let (Some(expected_text), Some(eff_ref)) = (cx.recovery.approved_text_key.as_deref(), effective.as_deref()) {
+        let page_id = cx.page.facts().page_id;
+        let expect = expect_for(cx.page, Some(eff_ref));
+        let ref_target = RefTarget { page_id: &page_id, snapshot_id: snapshot_of_ref(eff_ref), ref_id: eff_ref, expect: Some(&expect) };
+        let inspect = crate::approval::inspect::approval_inspect_ref_function();
+        let live = crate::refs::access::call_ref(cx.host, &ref_target, &inspect, Vec::new(), cx.token()).await.ok();
+        let dom = live.and_then(crate::approval::inspect::parse_inspected_ref_value);
+        if crate::approval::inspect::sent_text_key(dom.as_ref()) != expected_text {
+            return Err(ActionError::Failed(crate::approval::classify::ApprovalError::TargetChanged.to_string()));
+        }
+    }
     step.hit_guard = effective.as_deref().map(hit_guard);
     let timing = send_input(cx, vec![InputStep::Pointer(step)], effective.as_deref()).await?;
     Ok(finished(semantic, timing))
@@ -286,12 +297,14 @@ pub async fn drag(cx: &mut ActionContext<'_>) -> Result<ActionOutput, ActionErro
 
 /// `press`: a key or a chord (`Enter`, `Control+A`); which keys exist, and which the clipboard rules refuse, is the host's.
 pub async fn press(cx: &mut ActionContext<'_>) -> Result<ActionOutput, ActionError> {
-    if let Some(expected_key) = cx.recovery.approved_element_key.as_deref() {
+    let (expected_key, expected_text) = (cx.recovery.approved_element_key.as_deref(), cx.recovery.approved_text_key.as_deref());
+    if expected_key.is_some() || expected_text.is_some() {
         let facts = cx.page.facts();
         let target = crate::approval::inspect::InspectTarget { use_active: true, ..Default::default() };
         let inspected = crate::approval::inspect::inspect_step_targets(cx.host, &facts.page_id, &[target], &facts.child_sessions, cx.token()).await;
-        let live_key = inspected.first().and_then(|slot| slot.as_ref()).filter(|dom| dom.resolved).map(|dom| dom.element_key.as_str()).unwrap_or("");
-        if live_key.is_empty() || live_key != expected_key {
+        let live_key = crate::approval::inspect::element_key(inspected.first().and_then(Option::as_ref));
+        let live_text = crate::approval::inspect::sent_text_key(inspected.first().and_then(Option::as_ref));
+        if expected_key.is_some_and(|key| live_key.is_empty() || live_key != key) || expected_text.is_some_and(|text| live_text != text) {
             return Err(ActionError::Failed(crate::approval::classify::ApprovalError::TargetChanged.to_string()));
         }
     }

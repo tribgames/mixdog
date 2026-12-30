@@ -59,6 +59,7 @@ async fn prepare(
         Err(ActionableError::NotActionable(blocker)) => Err(HostCallError::Failed { message: blocker.message }),
         Err(ActionableError::Failed(RefError::Host(error))) => Err(error),
         Err(ActionableError::Failed(RefError::Refused { message, .. } | RefError::Failed(message))) => Err(HostCallError::Failed { message }),
+        Err(ActionableError::Failed(RefError::Tool(error))) => Err(HostCallError::Failed { message: error.message_for_model }),
     }
 }
 

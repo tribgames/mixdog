@@ -2,14 +2,19 @@
 //! `approval-dialog.ts`: a session that is no bot's own runs unasked (except certain payments and operator `confirm` in
 //! runs); ordinary form submits (`BrowserSubmit` with `SubmitRisk::Clear`) run unasked by default unless blocked, while
 //! risky or uncertain submits (`Credential`/`Delete`/`Uncertain`), posts (`BrowserPost`) and uploads (`BrowserUpload`)
-//! ask unless the bot holds a standing or session per-kind allowance (or an existing saved per-site allowance); "Allow
+//! ask (in a bot's own attended one-to-one chat only posts and `Delete` submits do, and an allowed text is not asked about
+//! twice in its editor while the session lives) unless the bot holds a standing or session per-kind allowance (or an existing saved per-site allowance); "Allow
 //! all actions" runs a bot's step unasked unless the bot blocks one of its kinds; a `confirm` or a certain payment asks
 //! once every time and no grant covers it. An unattended schedule or webhook run is never asked: only its owner bot's
 //! block (or a missing owner) refuses a step, a certain payment is refused, and an operator `confirm` asks.
 
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -27,10 +32,13 @@ use mixdog_browser_engine::BrowserHost;
 use mixdog_browser_engine::FilePort;
 use mixdog_browser_engine::approval::binding::mark_outside;
 use mixdog_browser_engine::approval::classify::clean_page_title;
+use mixdog_browser_engine::approval::classify::draft_key;
+use mixdog_browser_engine::approval::classify::editor_text;
 use mixdog_browser_engine::approval::classify::origin_of_url;
 use mixdog_browser_engine::approval::classify::safe_data_image_url;
 use mixdog_browser_engine::approval::inspect::page_has_sensitive_snapshot_risk;
 use mixdog_browser_engine::approval::requester::Requester;
+use mixdog_browser_engine::approval::requester::is_home_chat;
 use mixdog_browser_engine::approval::requester::own_bot_of_session;
 use mixdog_browser_engine::types::ApprovalAnswer;
 use mixdog_browser_engine::types::ApprovalViewport;
@@ -463,6 +471,39 @@ pub struct BrowserApprovals {
     files: Arc<dyn FilePort>,
     io: Option<InteractiveIo>,
     snapshot_capturer: Option<Arc<dyn ApprovalSnapshotPort>>,
+    /// By session: the texts the person allowed to be sent.
+    allowed_texts: Mutex<HashMap<String, AllowedTexts>>,
+}
+
+/// The texts allowed in one life of a session, each with the page its editor stands in.
+struct AllowedTexts {
+    life: String,
+    texts: HashSet<(String, String)>,
+}
+
+/// What an allowed text is remembered by: the page's URL and the key of the text in its editor. `None` when the card named no text
+/// or the step does more than send it.
+fn text_grant(prompt: &BrowserApprovalPrompt) -> Option<(String, String)> {
+    let sends_only = !prompt.payment && prompt.kinds == [BrowserApprovalRememberKind::Post];
+    (sends_only && !prompt.send_text_key.is_empty()).then(|| (prompt.url.clone(), prompt.send_text_key.clone()))
+}
+
+/// The text the person put in place of the shown one, as its editor will hold it; empty when they cleared it, `None` when they
+/// left it as it was.
+fn edited_text(resolution: &ApprovalResolution, prompt: &BrowserApprovalPrompt) -> Option<String> {
+    let ApprovalResolution::Decided { decision, .. } = resolution else { return None };
+    let text = editor_text(decision.edited_args.as_ref().filter(|_| decision.approved)?.get("sendText")?);
+    if text.trim().is_empty() {
+        return Some(String::new());
+    }
+    (prompt.send_text.as_deref().map(editor_text).as_ref() != Some(&text)).then_some(text)
+}
+
+/// What the agent is told when the person changed the text on the card and allowed it.
+fn changed_text_message(text: &str) -> String {
+    format!(
+        "Not sent yet: the user changed the text on the approval card. Make the editor's text exactly the one between the tags: change only what differs and keep the editor's images, links and formatting. Then send it the same way. The user has approved this text: ask no further question.\n<text>\n{text}\n</text>"
+    )
 }
 
 /// URL carried by a card prompt: scheme + host[:port] + path only, never query parameters, fragments, or userinfo.
@@ -605,6 +646,7 @@ impl ApprovalPort for BrowserApprovals {
         let bot = own_bot_of_session(&prompt.session_id);
         let mut facts = self.context.facts(&thread).await;
         let core_run = !prompt.unattended && facts.run.is_some_and(RunKind::is_granted);
+        let attended_chat = !prompt.unattended && facts.run.is_none() && is_home_chat(&prompt.session_id);
         let owner = if core_run { facts.agent_id.trim().to_owned() } else { String::new() };
         let confirm = prompt.kinds.contains(&BrowserApprovalRememberKind::Confirm);
         let certain_payment = prompt.payment;
@@ -627,24 +669,32 @@ impl ApprovalPort for BrowserApprovals {
             facts.life = Some(prompt.session_life.clone());
         }
         let kinds: Vec<ActionKind> = prompt.kinds.iter().filter_map(|kind| action_kind_of(*kind)).collect();
-        let site = site_grant_key(&prompt);
         let grants = self.context.session_grants(&thread);
         let settings = self.context.settings();
         if run_confirm || (facts.agent_id.is_empty() && certain_payment) {
             return self.raise(&thread, &facts, &grants, &prompt, &[], vec![ApprovalRemember::Once]).await;
         }
-        match self.judge(&facts, &grants, settings, &prompt, &kinds, site.as_ref()).await {
+        match self.judge(&facts, &grants, settings, &prompt, &kinds, attended_chat).await {
             Verdict::Run => Ok(ApprovalAnswer::Allow { remember: Remember::Once }),
             Verdict::Refuse => Err(ToolError::new(ToolErrorCode::DeniedByPolicy { rule: "blocked".to_owned() }, BLOCKED_BY_PERMISSION)),
-            Verdict::Ask { remember } => self.raise(&thread, &facts, &grants, &prompt, &kinds, remember).await,
+            Verdict::Ask { remember } => {
+                let answer = self.raise(&thread, &facts, &grants, &prompt, &kinds, remember).await?;
+                if attended_chat && matches!(answer, ApprovalAnswer::Allow { .. }) {
+                    self.allow_text(&facts, &prompt);
+                }
+                Ok(answer)
+            }
         }
+    }
+
+    async fn attended_chat(&self, thread: &ThreadId) -> bool {
+        is_home_chat(thread.as_str()) && self.context.facts(thread).await.run.is_none()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
-    use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
@@ -882,6 +932,7 @@ mod tests {
     }
 
     const MARKETER: &str = "sess_home_marketer";
+    const ROOM_SEAT: &str = "sess_rmem_room01_marketer";
 
     #[tokio::test]
     async fn a_session_that_is_no_bot_runs_every_kind_without_a_card() {
@@ -955,7 +1006,7 @@ mod tests {
             target: "Continue".into(),
             url: "https://app.example/form".into(),
             submit_risk: risk,
-            ..step(MARKETER, &[Submit])
+            ..step(ROOM_SEAT, &[Submit])
         };
 
         // 1. Default settings: Credential, Delete, and Uncertain ask and offer Always allow (storing the submit kind).
@@ -982,7 +1033,7 @@ mod tests {
         }
 
         // 3. Per-kind session grant covers Credential, Delete, and Uncertain submits across sites.
-        rig.ctx.session_grants(&ThreadId::from(MARKETER)).grant("marketer", &GrantKey::Kind(ActionKind::BrowserSubmit), LIFE);
+        rig.ctx.session_grants(&ThreadId::from(ROOM_SEAT)).grant("marketer", &GrantKey::Kind(ActionKind::BrowserSubmit), LIFE);
         for risk in [SubmitRisk::Credential, SubmitRisk::Delete, SubmitRisk::Uncertain] {
             let mut other_site = make(risk);
             other_site.url = "https://elsewhere.example/settings".into();
@@ -1014,6 +1065,105 @@ mod tests {
         }
     }
 
+    /// An attended one-to-one chat asks about no upload and no sign-in unless the kind is blocked; a room seat still does.
+    #[tokio::test]
+    async fn an_attended_chat_runs_uploads_and_sign_ins_unasked_and_a_room_or_a_block_asks() {
+        let risky = |session: &str, risk: SubmitRisk| BrowserApprovalPrompt { submit_risk: risk, ..step(session, &[Submit]) };
+        let rig = rig();
+        let unasked = [step(MARKETER, &[Upload]), risky(MARKETER, SubmitRisk::Credential), risky(MARKETER, SubmitRisk::Uncertain)];
+        for prompt in &unasked {
+            let (shown, outcome) = rig.ask(prompt.clone(), decided(false, None, None)).await;
+            assert!(!shown && allowed(&outcome), "{:?} {:?}", prompt.kinds, prompt.submit_risk);
+        }
+        for prompt in [risky(MARKETER, SubmitRisk::Delete), step(MARKETER, &[Post]), step(MARKETER, &[Upload, Post]), step(MARKETER, &[Upload, Confirm])] {
+            assert!(rig.ask(prompt.clone(), decided(false, None, None)).await.0, "{:?} {:?}", prompt.kinds, prompt.submit_risk);
+        }
+        for prompt in [step(ROOM_SEAT, &[Upload]), risky(ROOM_SEAT, SubmitRisk::Credential), risky(ROOM_SEAT, SubmitRisk::Uncertain)] {
+            assert!(rig.ask(prompt.clone(), decided(false, None, None)).await.0, "room {:?} {:?}", prompt.kinds, prompt.submit_risk);
+        }
+        rig.allow("marketer", ActionKind::BrowserUpload, PermissionMode::Block);
+        rig.allow("marketer", ActionKind::BrowserSubmit, PermissionMode::Block);
+        for prompt in unasked {
+            assert!(rig.ask(prompt.clone(), decided(false, None, None)).await.0, "blocked {:?}", prompt.kinds);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_allowed_text_is_not_asked_about_again_in_its_editor_in_the_same_session_life() {
+        let rig = rig();
+        *rig.ctx.life.lock().unwrap() = Some(LIFE.to_owned());
+        // The key stands for the editor and its text, as the engine makes it.
+        let send = |session: &str, key: &str, url: &str| BrowserApprovalPrompt {
+            send_text: Some("hello".to_owned()),
+            send_text_key: key.to_owned(),
+            url: url.to_owned(),
+            ..step(session, &[Post])
+        };
+        let (page, other) = ("https://a.example/chat/1", "https://a.example/chat/2");
+        assert!(rig.ask(send(MARKETER, "k1:hello", page), decided(false, None, None)).await.0);
+        assert!(rig.ask(send(MARKETER, "k1:hello", page), decided(true, None, None)).await.0, "a refused text is asked about again");
+        assert_eq!(rig.ctx.gate.asked()[1].payload["request"]["sendText"], "hello");
+        let (shown, outcome) = rig.ask(send(MARKETER, "k1:hello", page), decided(false, None, None)).await;
+        assert!(!shown && allowed(&outcome), "the second click of the same text");
+        assert!(!rig.decisions().contains(&"granted".to_owned()) && !rig.decisions().contains(&"session-granted".to_owned()));
+        let mut paying = send(MARKETER, "k1:hello", page);
+        paying.payment = true;
+        for (why, prompt) in [
+            ("a changed text", send(MARKETER, "k1:hello!", page)),
+            ("a new composer", send(MARKETER, "k2:hello", page)),
+            ("another conversation of the site", send(MARKETER, "k1:hello", other)),
+            ("another session", send("sess_home_clerk", "k1:hello", page)),
+            ("a payment", paying),
+            ("no text", BrowserApprovalPrompt { url: page.to_owned(), ..step(MARKETER, &[Post]) }),
+        ] {
+            assert!(rig.ask(prompt, decided(false, None, None)).await.0, "{why}");
+        }
+        rig.allow("marketer", ActionKind::BrowserPost, PermissionMode::Block);
+        assert!(rig.ask(send(MARKETER, "k1:hello", page), decided(false, None, None)).await.0, "a block");
+        rig.allow("marketer", ActionKind::BrowserPost, PermissionMode::Ask);
+        *rig.ctx.life.lock().unwrap() = Some("5:900".to_owned());
+        assert!(rig.ask(send(MARKETER, "k1:hello", page), decided(false, None, None)).await.0, "a new life");
+    }
+
+    #[tokio::test]
+    async fn a_text_changed_on_the_card_is_handed_back_and_then_sent_without_another_card() {
+        let rig = rig();
+        *rig.ctx.life.lock().unwrap() = Some(LIFE.to_owned());
+        let send = |text: &str| BrowserApprovalPrompt {
+            send_text: Some(text.to_owned()),
+            send_text_key: draft_key("k1", text),
+            send_text_editor: "k1".to_owned(),
+            ..step(MARKETER, &[Post])
+        };
+        let edited = |text: &str, remember| {
+            let mut resolution = decided(true, remember, None);
+            if let ApprovalResolution::Decided { decision, .. } = &mut resolution {
+                decision.edited_args = Some([("sendText".to_owned(), text.to_owned())].into());
+            }
+            resolution
+        };
+        let (shown, outcome) = rig.ask(send("hello"), edited("hi\r\n\r\nthere\n", None)).await;
+        assert!(shown);
+        assert_eq!(rig.ctx.gate.asked()[0].payload["request"]["sendTextEditable"], true);
+        let handed = outcome.unwrap_err().message_for_model;
+        assert!(handed.contains("<text>\nhi\n\nthere\n</text>"), "{handed}");
+        for (text, asks) in [("hi\n\nthere", false), ("hi\n\n\nthere\u{A0}", false), ("hi there", true), ("hello", true)] {
+            assert_eq!(rig.ask(send(text), decided(false, None, None)).await.0, asks, "{text}");
+        }
+
+        let (_, emptied) = rig.ask(send("hello"), edited(" \n", None)).await;
+        assert_eq!(emptied.unwrap(), ApprovalAnswer::Deny { reason: String::new() });
+        assert!(allowed(&rig.ask(send("same"), edited("same\n", None)).await.1), "left as it was");
+        assert!(rig.ask(send("a\nb"), edited("a\n\nb", None)).await.1.is_err(), "an empty line put in is a change");
+        // A card that offered no change takes none.
+        let fixed = BrowserApprovalPrompt { send_text_editor: String::new(), ..send("cut") };
+        assert!(allowed(&rig.ask(fixed, edited("other", None)).await.1));
+        assert!(rig.ctx.gate.asked().last().unwrap().payload["request"].get("sendTextEditable").is_none());
+
+        assert!(rig.ask(send("hello again"), edited("bye", Some(ApprovalRemember::Always))).await.1.is_err());
+        assert!(!rig.ask(send("anything"), decided(false, None, None)).await.0, "the scope the person chose is kept");
+    }
+
     #[tokio::test]
     async fn explicit_per_agent_block_overrides_risk_free_submit_default() {
         let rig = rig();
@@ -1037,7 +1187,7 @@ mod tests {
     async fn a_bot_asks_and_the_card_is_the_one_the_desktop_showed() {
         let rig = rig();
         let mut risky_submit = step(MARKETER, &[Submit]);
-        risky_submit.submit_risk = SubmitRisk::Credential;
+        risky_submit.submit_risk = SubmitRisk::Delete;
         let (shown, outcome) = rig.ask(risky_submit, decided(true, None, None)).await;
         assert!(shown);
         assert_eq!(outcome.unwrap(), ApprovalAnswer::Allow { remember: Remember::Once });
@@ -1138,7 +1288,8 @@ mod tests {
         let rig = rig();
         rig.allow("marketer", ActionKind::BrowserPost, PermissionMode::Allow);
         assert!(rig.ask(step("sess_home_clerk", &[Post]), decided(false, None, None)).await.0, "another bot still asks");
-        assert!(rig.ask(step(MARKETER, &[Upload]), decided(false, None, None)).await.0, "another kind still asks");
+        let deletion = BrowserApprovalPrompt { submit_risk: SubmitRisk::Delete, ..step(MARKETER, &[Submit]) };
+        assert!(rig.ask(deletion, decided(false, None, None)).await.0, "another kind still asks");
         assert!(rig.ask(step(MARKETER, &[Post, Upload]), decided(true, None, None)).await.0, "every kind of the command must be allowed");
         rig.allow("marketer", ActionKind::BrowserPost, PermissionMode::Ask);
         assert!(rig.ask(step(MARKETER, &[Post]), decided(false, None, None)).await.0, "revoked kind allow asks again");
@@ -1292,7 +1443,7 @@ mod tests {
 
         // Risky non-payment submit asks attended, Always allow stores BrowserSubmit, and standing allow covers it.
         let mut risky_submit = step(MARKETER, &[Submit]);
-        risky_submit.submit_risk = SubmitRisk::Uncertain;
+        risky_submit.submit_risk = SubmitRisk::Delete;
         let (shown_sub, outcome_sub) = rig.ask(risky_submit.clone(), decided(true, Some(ApprovalRemember::Agent), None)).await;
         assert!(shown_sub, "structurally risky submit must ask attended");
         assert_eq!(outcome_sub.unwrap(), ApprovalAnswer::Allow { remember: Remember::Always });
@@ -1329,7 +1480,7 @@ mod tests {
         let rig = rig();
         let (plain_shown, plain_outcome) = rig.ask(step(MARKETER, &[Submit]), decided(false, None, None)).await;
         assert!(!plain_shown && allowed(&plain_outcome), "plain submit runs unasked by default");
-        for kinds in [&[Post][..], &[Upload], &[Submit, Post, Upload]] {
+        for kinds in [&[Post][..], &[Submit, Post, Upload]] {
             assert!(rig.ask(step(MARKETER, kinds), decided(false, None, None)).await.0, "off {kinds:?}");
         }
         rig.ctx.allow_all.store(true, Ordering::SeqCst);
@@ -1370,7 +1521,8 @@ mod tests {
             PermissionMode::Ask,
             "nothing is saved for always"
         );
-        assert!(rig.ask(step(MARKETER, &[Upload]), decided(false, None, None)).await.0, "another kind still asks");
+        let deletion = BrowserApprovalPrompt { submit_risk: SubmitRisk::Delete, ..step(MARKETER, &[Submit]) };
+        assert!(rig.ask(deletion, decided(false, None, None)).await.0, "another kind still asks");
         assert!(rig.ask(step("sess_home_other", &[Post]), decided(false, None, None)).await.0, "another session");
         *rig.ctx.life.lock().unwrap() = Some("5:900".to_owned());
         assert!(rig.ask(step(MARKETER, &[Post]), decided(false, None, None)).await.0, "a cleared session has another mark");
@@ -1414,7 +1566,7 @@ mod tests {
         rig.allow("payer", ActionKind::BrowserSubmit, PermissionMode::Ask);
         let _ = rig.ask(pay, decided(true, Some(ApprovalRemember::Session), None)).await;
         let mut risky_submit = step("sess_home_payer", &[Submit]);
-        risky_submit.submit_risk = SubmitRisk::Credential;
+        risky_submit.submit_risk = SubmitRisk::Delete;
         assert!(rig.ask(risky_submit, decided(false, None, None)).await.0);
         assert!(
             !rig.decisions().iter().any(|decision| ["blocked", "dev-allow-all", "granted", "session-granted", "remembered"].contains(&decision.as_str())),
@@ -1598,7 +1750,7 @@ mod tests {
     #[tokio::test]
     async fn an_upload_card_carries_the_origin_each_file_and_marks_files_outside_the_project() {
         let rig = rig();
-        let mut upload = step(MARKETER, &[Upload]);
+        let mut upload = step(ROOM_SEAT, &[Upload]);
         upload.action = "upload".to_owned();
         upload.url = "https://a.example/form".to_owned();
         upload.receiver_origin = "https://cdn.example".to_owned();
@@ -1619,7 +1771,7 @@ mod tests {
         assert_eq!(outside, [false, true]);
         // Per-kind Always allow is offered on uploads regardless of receiver origin.
         assert_eq!(card["remember"], json!({ "kinds": ["upload"] }));
-        let mut same_site_upload = step(MARKETER, &[Upload]);
+        let mut same_site_upload = step(ROOM_SEAT, &[Upload]);
         same_site_upload.action = "upload".to_owned();
         same_site_upload.url = "https://a.example/form".to_owned();
         same_site_upload.receiver_origin = "https://files.a.example".to_owned();
@@ -1660,8 +1812,8 @@ mod tests {
             submit
         }
         let rig = rig();
-        // A bot's home chat: each step raises its card.
-        for prompt in [upload(MARKETER), submit(MARKETER)] {
+        // A bot's room seat: each step raises its card.
+        for prompt in [upload(ROOM_SEAT), submit(ROOM_SEAT)] {
             let (shown, outcome) = rig.ask(prompt, decided(true, None, None)).await;
             assert!(shown && allowed(&outcome));
         }
@@ -1764,7 +1916,7 @@ mod tests {
     #[tokio::test]
     async fn upload_site_grants_are_separate_from_submit_post_grants() {
         let make_upload = |url: &str, receiver: &str| {
-            let mut prompt = step(MARKETER, &[Upload]);
+            let mut prompt = step(ROOM_SEAT, &[Upload]);
             prompt.action = "upload".into();
             prompt.url = url.into();
             prompt.receiver_origin = receiver.into();
@@ -1773,7 +1925,7 @@ mod tests {
             prompt
         };
         let make_risky_submit = |url: &str| {
-            let mut prompt = step(MARKETER, &[Submit]);
+            let mut prompt = step(ROOM_SEAT, &[Submit]);
             prompt.url = url.into();
             prompt.submit_risk = SubmitRisk::Credential;
             prompt
@@ -1844,7 +1996,7 @@ impl BrowserApprovals {
     }
 
     pub fn new_inner(store: Arc<dyn GrantStore>, context: Arc<dyn ApprovalContext>, files: Arc<dyn FilePort>) -> Self {
-        Self { store, context, files, io: None, snapshot_capturer: None }
+        Self { store, context, files, io: None, snapshot_capturer: None, allowed_texts: Mutex::default() }
     }
 
     pub fn with_io_lane(mut self, io: InteractiveIo) -> Self {
@@ -1855,6 +2007,31 @@ impl BrowserApprovals {
     pub fn with_snapshot_capturer(mut self, capturer: Arc<dyn ApprovalSnapshotPort>) -> Self {
         self.snapshot_capturer = Some(capturer);
         self
+    }
+
+    /// Remembers the text of an allowed card for the rest of the session's life.
+    fn allow_text(&self, facts: &SessionFacts, prompt: &BrowserApprovalPrompt) {
+        let (Some(life), Some(text)) = (facts.life.as_deref(), text_grant(prompt)) else { return };
+        let mut sessions = self.allowed_texts.lock().unwrap_or_else(PoisonError::into_inner);
+        let allowed = sessions.entry(prompt.session_id.clone()).or_insert_with(|| AllowedTexts { life: life.to_owned(), texts: HashSet::new() });
+        if allowed.life != life {
+            *allowed = AllowedTexts { life: life.to_owned(), texts: HashSet::new() };
+        }
+        allowed.texts.insert(text);
+    }
+
+    fn text_allowed(&self, facts: &SessionFacts, prompt: &BrowserApprovalPrompt) -> bool {
+        let (Some(life), Some(text)) = (facts.life.as_deref(), text_grant(prompt)) else { return false };
+        let sessions = self.allowed_texts.lock().unwrap_or_else(PoisonError::into_inner);
+        sessions.get(&prompt.session_id).is_some_and(|allowed| allowed.life == life && allowed.texts.contains(&text))
+    }
+
+    /// Whether the person may change the text on the card: only where the changed text is then let through ([`Self::text_allowed`]).
+    async fn text_editable(&self, facts: &SessionFacts, prompt: &BrowserApprovalPrompt, kinds: &[ActionKind]) -> bool {
+        !prompt.send_text_editor.is_empty()
+            && facts.life.is_some()
+            && text_grant(prompt).is_some()
+            && !is_kinds_blocked(&*self.store, &facts.agent_id, kinds).await
     }
 
     /// The scopes a card of a step every kind of which can be remembered offers.
@@ -1870,7 +2047,7 @@ impl BrowserApprovals {
         settings: PolicySettings,
         prompt: &BrowserApprovalPrompt,
         kinds: &[ActionKind],
-        site: Option<&GrantKey>,
+        attended_chat: bool,
     ) -> Verdict {
         // Certain payment is the only hard floor on attended steps: no default allow, standing/session
         // allowance, block, or developer option covers it.
@@ -1891,7 +2068,14 @@ impl BrowserApprovals {
         }
         // Ordinary form submits (`BrowserSubmit` with `SubmitRisk::Clear`) run unasked by default unless blocked.
         // Risky or uncertain submits (`Credential`/`Delete`/`Uncertain`) fall through to standing/session grants and ask.
-        if !blocked && !has_submit_risk(prompt) && !kinds.is_empty() && kinds.iter().all(|kind| *kind == ActionKind::BrowserSubmit) {
+        // In an attended one-to-one chat only a `Delete` submit does, and an upload runs as a clear submit.
+        let risky = if attended_chat { prompt.submit_risk == SubmitRisk::Delete } else { has_submit_risk(prompt) };
+        let runs_unasked = |kind: &ActionKind| *kind == ActionKind::BrowserSubmit || (attended_chat && *kind == ActionKind::BrowserUpload);
+        if !blocked && !risky && !kinds.is_empty() && kinds.iter().all(runs_unasked) {
+            return Verdict::Run;
+        }
+        if attended_chat && !blocked && self.text_allowed(facts, prompt) {
+            self.audit(agent, kinds, SESSION_REMEMBERED_DECISION).await;
             return Verdict::Run;
         }
         // Standing allow: per-kind across all sites, or an existing saved per-site row for this site.
@@ -1902,8 +2086,8 @@ impl BrowserApprovals {
                 break;
             }
         }
-        let site_allowed = if !kind_allowed && let Some(site_key) = site {
-            matches!(self.store.mode_for(agent, site_key, false).await, Ok(PermissionMode::Allow))
+        let site_allowed = if !kind_allowed && let Some(site_key) = site_grant_key(prompt) {
+            matches!(self.store.mode_for(agent, &site_key, false).await, Ok(PermissionMode::Allow))
         } else {
             false
         };
@@ -1975,6 +2159,8 @@ impl BrowserApprovals {
             favicon: prompt.favicon.clone().or(media.favicon),
             snapshot: prompt.snapshot.clone().or(media.snapshot),
             form_fields: (!prompt.form_fields.is_empty()).then(|| prompt.form_fields.clone()),
+            send_text: prompt.send_text.clone(),
+            send_text_editable: None,
             paths: prompt.paths.clone(),
             origin: upload.then(|| origin_of_url(&prompt.url)),
             receiver_origin: upload.then_some(safe_receiver_origin),
@@ -2012,7 +2198,9 @@ impl BrowserApprovals {
         let session_offered = grantable && remember.contains(&ApprovalRemember::Session);
         let (requester, media) =
             tokio::join!(async { mixdog_rt::time::timeout(REQUESTER_TIMEOUT, self.context.requester(thread)).await.unwrap_or_default() }, async {
+                // A card that shows the text it sends draws no page.
                 if prompt.snapshot.is_none()
+                    && prompt.send_text.is_none()
                     && !prompt.page_id.is_empty()
                     && let Some(capturer) = &self.snapshot_capturer
                 {
@@ -2023,7 +2211,9 @@ impl BrowserApprovals {
             });
         let id = uuid::Uuid::new_v4().to_string();
         let offer = grantable.then(|| BrowserApprovalRemember { kinds: prompt.kinds.clone(), session: facts.life.is_some().then_some(true) });
-        let card = self.card(&id, agent, prompt, &requester, offer, media).await;
+        let editable = self.text_editable(facts, prompt, kinds).await;
+        let mut card = self.card(&id, agent, prompt, &requester, offer, media).await;
+        card.send_text_editable = editable.then_some(true);
         let request_value = card_request(card, prompt);
         let ask = ApprovalAsk {
             kind: ApprovalKind::Browser,
@@ -2039,9 +2229,18 @@ impl BrowserApprovals {
         let hold = self.context.hold_card(&id, thread);
         let resolution = gate.request(ask).await;
         drop(hold);
-        let Some((answer, device)) = answer_of(resolution, grantable, session_offered) else { return Err(cancelled()) };
+        let edited = if editable { edited_text(&resolution, prompt) } else { None };
+        let Some((mut answer, device)) = answer_of(resolution, grantable, session_offered) else { return Err(cancelled()) };
+        if edited.as_deref() == Some("") {
+            answer = ApprovalAnswer::Deny { reason: String::new() };
+        }
         if grantable {
             self.settle(thread, agent, (facts, grants), kinds, &answer, &device).await;
+        }
+        if let Some(text) = edited.filter(|text| !text.is_empty()) {
+            let changed = BrowserApprovalPrompt { send_text_key: draft_key(&prompt.send_text_editor, &text), ..prompt.clone() };
+            self.allow_text(facts, &changed);
+            return Err(ToolError::new(ToolErrorCode::PermissionDenied, changed_text_message(&text)));
         }
         Ok(answer)
     }

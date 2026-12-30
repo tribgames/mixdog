@@ -16,6 +16,7 @@ use mixdog_app_protocol_host::v2::browser_engine::HostBrowserSnapshotResult;
 use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
 use mixdog_app_protocol_host::v2::browser_engine::Precondition;
 use mixdog_browser_policy::timing::Phase;
+use mixdog_core_api::domain::tool::ToolError;
 use mixdog_js::to_number_of;
 use mixdog_js::value_to_string;
 use mixdog_rt::CancelView;
@@ -59,6 +60,8 @@ pub enum ActionError {
     Host(HostCallError),
     /// A refusal or failure the agent reads, as the text says it.
     Failed(String),
+    /// A refusal the core already typed, handed on word for word.
+    Tool(Box<ToolError>),
 }
 
 impl fmt::Display for ActionError {
@@ -67,6 +70,7 @@ impl fmt::Display for ActionError {
             Self::Cancelled(cancelled) => fmt::Display::fmt(cancelled, out),
             Self::Host(error) => fmt::Display::fmt(error, out),
             Self::Failed(message) => out.write_str(message),
+            Self::Tool(error) => out.write_str(&error.message_for_model),
         }
     }
 }
@@ -90,6 +94,7 @@ impl From<RefError> for ActionError {
         match error {
             RefError::Host(error) => Self::Host(error),
             RefError::Refused { message, .. } | RefError::Failed(message) => Self::Failed(message),
+            RefError::Tool(error) => Self::Tool(error),
         }
     }
 }

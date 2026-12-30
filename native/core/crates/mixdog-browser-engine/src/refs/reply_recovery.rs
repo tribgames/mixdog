@@ -27,6 +27,8 @@ pub struct RefRecoveryContext {
     pub resolved_targets: Vec<String>,
     /// Per-document node identity key bound by the approval; verified immediately before dispatch.
     pub approved_element_key: Option<String>,
+    /// Key of the text the approval was given for; verified with the element key.
+    pub approved_text_key: Option<String>,
 }
 
 impl RefRecoveryContext {

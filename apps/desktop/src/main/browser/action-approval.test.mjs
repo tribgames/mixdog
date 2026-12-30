@@ -5,7 +5,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { browserNotApproved, createBrowserActionApproval, PAYMENT_CHECK_FAILED } from './action-approval.ts';
-import { approvalInspectRefFunction, inspectApprovalTargets, parseInspectedDomFacts } from './approval-inspect.ts';
+import {
+  approvalInspectExpression,
+  approvalInspectRefFunction,
+  inspectApprovalTargets,
+  parseInspectedDomFacts,
+} from './approval-inspect.ts';
 import { siteGrantAction } from './approval-dialog.ts';
 import { pageHasPayment } from './payment-evidence.ts';
 
@@ -46,8 +51,7 @@ test('human approval is one-shot and cannot survive cancellation, target, addres
         return variant !== 'deny';
       },
     });
-    const run = () =>
-      approval.approve(command, () => ({ url, identity }), controller.signal);
+    const run = () => approval.approve(command, () => ({ url, identity }), controller.signal);
     if (variant === 'allow') {
       await run();
       await run();
@@ -239,6 +243,190 @@ test('rule 3: element binding invalidates any kind when the live element changes
     ),
     /target changed; nothing was dispatched/
   );
+});
+
+test('approval-inspect.js reads the text a target sends from the editor that belongs to it', () => {
+  // jsdom lays nothing out and knows no contenteditable.
+  const prepare = (window) => {
+    window.Element.prototype.getBoundingClientRect = () => ({
+      width: 200,
+      height: 40,
+      top: 0,
+      left: 0,
+      right: 200,
+      bottom: 40,
+    });
+    Object.defineProperty(window.HTMLElement.prototype, 'isContentEditable', {
+      get() {
+        return Boolean(this.closest('[contenteditable="true"]'));
+      },
+    });
+  };
+  const open = (html) => {
+    const { window } = new JSDOM(html, { url: 'https://social.example/', runScripts: 'outside-only' });
+    prepare(window);
+    return window;
+  };
+  const read = (window, selector) => {
+    window.target = window.document.querySelector(selector);
+    return window.eval(`(${approvalInspectRefFunction()}).call(window.target)`);
+  };
+  const readFocus = (window) => window.eval(approvalInspectExpression([{ useActive: true }]))[0];
+  const inspect = (html, selector, focus) => {
+    const window = open(html);
+    if (focus) window.document.querySelector(selector).focus();
+    const facts = focus ? readFocus(window) : read(window, selector);
+    return { editor: facts.isMultiLineEditor === true, sent: facts.sentText?.text, masked: facts.sentText?.masked };
+  };
+  const text = (html, selector) => inspect(html, selector).sent;
+  // Enter: the focused editor itself.
+  assert.deepEqual(inspect('<textarea>a\n\nb\n</textarea>', 'textarea', true), {
+    editor: true,
+    sent: 'a\n\nb',
+    masked: false,
+  });
+  assert.deepEqual(inspect('<div tabindex="0" contenteditable="true" role="textbox">hi</div>', 'div', true), {
+    editor: true,
+    sent: 'hi',
+    masked: false,
+  });
+  assert.deepEqual(inspect('<textarea>  </textarea>', 'textarea', true), {
+    editor: true,
+    sent: undefined,
+    masked: undefined,
+  });
+  assert.deepEqual(inspect('<input value="shoes"><textarea>draft</textarea>', 'input', true), {
+    editor: false,
+    sent: undefined,
+    masked: undefined,
+  });
+  assert.equal(inspect('<textarea aria-label="password">x</textarea>', 'textarea', true).masked, true);
+  // What Chrome's innerText answers for `A`, an empty line and `B` in blocks of `<div>` and of `<p>`.
+  for (const innerText of ['A\n\n\nB', 'A\n\n\n\n\nB', 'A\n\u00a0\n\nB\n']) {
+    const window = open('<div tabindex="0" contenteditable="true"></div>');
+    const editor = window.document.querySelector('div');
+    Object.assign(editor, { innerText });
+    editor.focus();
+    assert.equal(readFocus(window).sentText.text, 'A\n\nB', JSON.stringify(innerText));
+  }
+  assert.equal(text('<form><textarea>A\n\n\nB</textarea><button>Post</button></form>', 'button'), 'A\n\n\nB');
+  assert.equal(
+    text('<div contenteditable="true" role="combobox">@kim hi</div><button>Reply</button>', 'button'),
+    '@kim hi'
+  );
+  // A search is no sent text, whatever element it is typed into.
+  for (const html of [
+    '<form role="search"><textarea role="combobox">shoes</textarea></form>',
+    '<search><textarea>shoes</textarea></search>',
+    '<textarea role="searchbox">shoes</textarea>',
+    '<textarea enterkeyhint="search">shoes</textarea>',
+    '<textarea aria-multiline="false">shoes</textarea>',
+    '<div role="search"><div tabindex="0" contenteditable="true">shoes</div></div>',
+    '<form><input value="ann"><input type="password" value="p"></form>',
+    '<div role="dialog"><input type="search" value="shoes"><textarea>draft</textarea></div>',
+  ]) {
+    const { editor, sent } = inspect(html, 'textarea, [contenteditable], input', true);
+    assert.deepEqual([editor, sent], [false, undefined], html);
+  }
+  // Enter in a single-line field sends the text its form or dialog holds.
+  for (const [open, close] of [
+    ['<form>', '</form>'],
+    ['<div role="dialog">', '</div>'],
+  ]) {
+    const html = `${open}<input value="Title"><textarea>body</textarea>${close}`;
+    assert.deepEqual(inspect(html, 'input', true), { editor: false, sent: 'body', masked: false }, html);
+  }
+  // Click: the control's own form or dialog.
+  const other = '<textarea>other draft</textarea>';
+  assert.equal(text(`${other}<form><textarea>mine</textarea><button>Post</button></form>`, 'button'), 'mine');
+  assert.equal(
+    text(
+      `${other}<div role="dialog"><p contenteditable="true">one</p><p contenteditable="true">two</p><button>Post</button></div>`,
+      'button'
+    ),
+    'one\n\ntwo'
+  );
+  // Else the nearest ancestor that holds exactly one.
+  assert.equal(
+    text(`${other}<div><div><textarea>near</textarea></div><div><button>Reply</button></div></div>`, 'button'),
+    'near'
+  );
+  assert.equal(text(`${other}<textarea>second</textarea><button>Reply</button>`, 'button'), undefined);
+  // The second click of a publish dialog reaches the editor behind it; a field of its own is what it sends.
+  assert.equal(
+    text(`<main aria-hidden="true">${other}</main><div role="dialog"><button>Publish</button></div>`, 'button'),
+    'other draft'
+  );
+  assert.equal(text(`${other}<form><input value="single line"><button>Reply</button></form>`, 'button'), undefined);
+  assert.equal(text('<textarea style="display:none">hidden</textarea><button>Post</button>', 'button'), undefined);
+
+  // Beside it: the filled single-line fields of its scope, never the editor's own text, a secret masked.
+  const draft =
+    '<input aria-label="Search" value="x"><div id="page"><section><input aria-label="To" value="ann"><input aria-label="Cc"><input aria-label="password" value="p">' +
+    '<div><textarea>hi</textarea></div><button>Reply</button></section></div>';
+  const window = open(draft);
+  const rows = (sent) => Array.from(sent.fields, ({ label, value }) => [label, value]);
+  const first = read(window, 'button').sentText;
+  assert.deepEqual(rows(first), [
+    ['To', 'ann'],
+    ['password', '••••'],
+  ]);
+  assert.equal(first.enclosed, false);
+  window.document.querySelector('textarea').focus();
+  assert.deepEqual(readFocus(window).sentText, first, 'Enter and a click send the same draft');
+  window.document.querySelector('[aria-label="password"]').value = 'q';
+  assert.notEqual(read(window, 'button').sentText.fieldsKey, first.fieldsKey, 'a masked value is bound too');
+  assert.deepEqual(
+    rows(
+      read(
+        open('<form><input aria-label="Title" value="T"><textarea>b</textarea><button>Submit</button></form>'),
+        'button'
+      ).sentText
+    ),
+    [['Title', 'T']]
+  );
+
+  // The editor keeps its key under a publish dialog; a new composer has another.
+  window.document.body.insertAdjacentHTML(
+    'beforeend',
+    '<div role="dialog"><button id="publish">Publish</button></div>'
+  );
+  assert.equal(read(window, '#publish').sentText.editorKey, first.editorKey);
+  window.document.querySelector('textarea').outerHTML = '<textarea>hi</textarea>';
+  assert.notEqual(read(window, '#publish').sentText.editorKey, first.editorKey);
+
+  // An editor in a frame of the same origin, made editable either way.
+  for (const editable of ['body', 'designMode']) {
+    const page = open('<form><input aria-label="Title" value="T"><iframe></iframe><button>Submit</button></form>');
+    const frame = page.document.querySelector('iframe');
+    prepare(frame.contentWindow);
+    const inner = frame.contentDocument;
+    inner.body.innerHTML = '<p>framed</p>';
+    if (editable === 'body') inner.body.setAttribute('contenteditable', 'true');
+    else inner.designMode = 'on';
+    const outside = read(page, 'button').sentText;
+    assert.deepEqual([outside.text, outside.enclosed, rows(outside)], ['framed', true, [['Title', 'T']]], editable);
+    frame.focus();
+    const focused = readFocus(page).frameFocus;
+    assert.equal(focused.isMultiLineEditor, true, editable);
+    assert.deepEqual([focused.sentText.text, focused.sentText.editorKey], ['framed', outside.editorKey], editable);
+  }
+  // A send control inside the frame, for an editor in the page around it.
+  const page = open('<div><textarea>around</textarea><iframe></iframe></div>');
+  const { contentWindow, contentDocument } = page.document.querySelector('iframe');
+  prepare(contentWindow);
+  contentDocument.body.innerHTML =
+    '<form method="post"><input type="hidden" name="_method" value="delete"><button>Remove</button></form>';
+  contentDocument.querySelector('button').focus();
+  page.document.querySelector('iframe').focus();
+  const { resolved, frameFocus } = readFocus(page);
+  assert.deepEqual(
+    [resolved, frameFocus.resolved, frameFocus.isSubmitControl, frameFocus.isDeleteForm],
+    [false, true, true, true]
+  );
+  contentDocument.body.innerHTML = '<button>Send</button>';
+  page.inner = contentDocument.querySelector('button');
+  assert.equal(page.eval(`(${approvalInspectRefFunction()}).call(window.inner)`).sentText.text, 'around');
 });
 
 test('rule 9: real-probe harness drives approval-inspect.js and payment-evidence.js end-to-end against real DOMs', async () => {

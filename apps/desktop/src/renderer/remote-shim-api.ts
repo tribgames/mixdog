@@ -486,10 +486,10 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
       }
       return listenOn(ctx.browserApprovalListeners, listener);
     },
-    browserApprovalDecide: async (id, decision, reason) => {
+    browserApprovalDecide: async (id, decision, reason, sendText) => {
       const entry = ctx.browserApprovals.get(id);
       if (!entry) return;
-      if (entry.answer(decision, reason)) {
+      if (entry.answer(decision, reason, sendText)) {
         ctx.browserApprovals.delete(id);
       } else {
         // Sending failed before leaving the client: restore the card until the core resolves it or the link drops.

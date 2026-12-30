@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
 use super::*;
+use crate::actions::forms::ASK_BEFORE_ENTER;
+use crate::actions::forms::before_last_line_break;
 use crate::actions::target::ActionPage;
 use crate::actions::target::snapshot_of_ref;
 use crate::approval::binding::ObservedTarget;
@@ -16,13 +18,16 @@ use crate::approval::classify::classify;
 use crate::approval::classify::has_newline;
 use crate::approval::classify::is_enter_key;
 use crate::approval::classify::is_space_key;
+use crate::approval::classify::sends_text;
 use crate::approval::classify::step_kind;
 use crate::approval::classify::step_probes_payment;
 use crate::approval::inspect::InspectPoint;
 use crate::approval::inspect::InspectTarget;
 use crate::approval::inspect::approval_inspect_ref_function;
+use crate::approval::inspect::element_key;
 use crate::approval::inspect::inspect_step_targets;
 use crate::approval::inspect::parse_inspected_ref_value;
+use crate::approval::inspect::sent_text_key;
 use crate::approval::payment::PaymentProbe;
 use crate::approval::payment::PaymentRefReader;
 use crate::approval::payment::PaymentTarget;
@@ -107,6 +112,8 @@ pub(super) fn step_facts(step: &Value, fallback: &str) -> StepFacts {
         dom: None,
         describe,
         raw_target: raw_target_of(step),
+        posts_text: false,
+        asked_at_dispatch: false,
     }
 }
 
@@ -134,6 +141,7 @@ pub(super) fn approval_command(thread: &ThreadId, command: &Value, identity: &st
         session_id: thread.as_str().to_owned(),
         session_life: command.get("session_life").and_then(Value::as_str).unwrap_or_default().to_owned(),
         unattended,
+        attended_chat: false,
         unattended_agent: if unattended {
             command.get("unattended_agent").and_then(Value::as_str).unwrap_or_default().trim().to_owned()
         } else {
@@ -353,6 +361,7 @@ async fn call_ref_with_recovery(
                 }
                 Err(RefError::Host(err)) => Err(err),
                 Err(RefError::Failed(message) | RefError::Refused { message, .. }) => Err(HostCallError::Failed { message }),
+                Err(RefError::Tool(error)) => Err(HostCallError::Failed { message: error.message_for_model }),
             }
         }
     };
@@ -545,6 +554,7 @@ fn merge_inspected(prev: Option<StepDomFacts>, inspected: Option<StepDomFacts>) 
             role: if prev.role.is_empty() { dom.role } else { prev.role },
             sensitive: prev.sensitive || dom.sensitive,
             non_secret: false,
+            frame_focus: dom.frame_focus,
             ..StepDomFacts::default()
         },
         (Some(prev), None) => StepDomFacts {
@@ -567,10 +577,38 @@ fn merge_inspected(prev: Option<StepDomFacts>, inspected: Option<StepDomFacts>) 
             role: dom.role,
             sensitive: dom.sensitive,
             non_secret: false,
+            frame_focus: dom.frame_focus,
             ..StepDomFacts::default()
         },
         (None, None) => StepDomFacts { resolved: false, unresolved: true, ..StepDomFacts::default() },
     }
+}
+
+/// Judges a step on the control focused inside a frame of the page's own origin, instead of on the frame.
+fn adopt_frame_focus(approval: &mut ApprovalCommand, bound: &mut BoundTargets) {
+    for (key, index) in bound.element_keys.iter_mut().zip(&bound.step_indices) {
+        let step = match index {
+            Some(index) => &mut approval.steps[*index],
+            None => &mut approval.step,
+        };
+        if let Some(focus) = step.dom.as_mut().and_then(|dom| dom.frame_focus.take()) {
+            *key = focus.element_key.clone();
+            step.sensitive |= focus.sensitive;
+            step.dom = Some(*focus);
+        }
+    }
+}
+
+/// A fill or type that presses Enter (a typed text's last line break is one) after it wrote into a multi-line editor, into a field
+/// beside one, or into a control that could not be read: what Enter sends is known once it is written.
+fn submits_after_edit(command: &Value, approval: &ApprovalCommand) -> bool {
+    let into_editor = |step: &StepFacts| {
+        step.dom.as_ref().is_some_and(|dom| dom.is_multi_line_editor || !dom.resolved || (dom.is_single_line_field && dom.sent_text.is_some()))
+    };
+    let typed_enter = approval.step.action == "type" && approval.step.value.as_deref().and_then(before_last_line_break).is_some();
+    (typed_enter || (approval.step.submit && matches!(approval.step.action.as_str(), "fill" | "type")))
+        && !truthy(command.get("savedAccount"))
+        && std::iter::once(&approval.step).chain(&approval.fields).any(into_editor)
 }
 
 /// The elements an approval binds: the inspected targets, the key each resolved to (empty when unresolved), the sequence step each
@@ -702,7 +740,7 @@ impl Inner {
             };
             let inspected = inspect_targets_on_page(page, None, &[target]).await?;
             let dom = inspected.into_iter().next().flatten();
-            let current = dom.as_ref().filter(|d| d.resolved).map(|d| d.element_key.as_str()).unwrap_or("");
+            let current = element_key(dom.as_ref());
             if current != expected_key {
                 return Err(ApprovalError::TargetChanged.into());
             }
@@ -758,18 +796,32 @@ impl Inner {
         // Enforce deny/invalid policy before touching the page.
         plan(&self.ports.approval_policy, &approval)?;
 
-        let bound = match page {
+        let mut bound = match page {
             Some(page) => self.bind_targets(command, page, &mut approval, recovery.as_deref_mut()).await?,
             None => BoundTargets::default(),
         };
 
         let is_sequence = approval.step.action == "sequence" && !approval.steps.is_empty();
-        let Some(asked) = plan(&self.ports.approval_policy, &approval)? else {
+        let Some(mut asked) = plan(&self.ports.approval_policy, &approval)? else {
             if is_sequence {
                 apply_recovered_sequence_refs(command, recovery.as_deref());
             }
             return Ok(None);
         };
+        approval.attended_chat = page.is_some() && !approval.unattended && self.ports.approvals.attended_chat(thread).await;
+        if approval.attended_chat {
+            adopt_frame_focus(&mut approval, &mut bound);
+            approval.step.posts_text = sends_text(&approval.step);
+            // What the session filled as a secret is not shown, whichever step wrote it.
+            if let Some(sent) = approval.step.dom.as_mut().and_then(|dom| dom.sent_text.as_mut()) {
+                let secret = |value: &str| self.ports.secrets.holds(session, value);
+                sent.masked |= secret(&sent.text);
+                for field in &mut sent.fields {
+                    field.masked |= secret(&field.value);
+                }
+            }
+            asked = plan(&self.ports.approval_policy, &approval)?.unwrap_or(asked);
+        }
         let grounding = page.and_then(|page| page.visual_grounding());
 
         // Probe payment per step in a sequence so each independently actionable payment step is its own occurrence
@@ -824,6 +876,26 @@ impl Inner {
         let payment = if is_sequence { !payment_indices.is_empty() } else { single_probe.payment };
         if is_sequence {
             apply_recovered_sequence_refs(command, recovery.as_deref());
+        }
+        if approval.attended_chat {
+            let confirms = |step: &StepFacts| self.ports.approval_policy.confirms_action(&step.action);
+            let mut deferred = false;
+            if is_sequence {
+                for (idx, step) in approval.steps.iter_mut().enumerate() {
+                    if step_kind(step).is_some() && !step_payment_at(idx) && !confirms(step) {
+                        step.asked_at_dispatch = true;
+                        deferred = true;
+                    }
+                }
+            } else if !payment && !confirms(&approval.step) && submits_after_edit(command, &approval) {
+                command[ASK_BEFORE_ENTER] = Value::Bool(true);
+                approval.step.asked_at_dispatch = true;
+                deferred = true;
+            }
+            if deferred {
+                let Some(left) = plan(&self.ports.approval_policy, &approval)? else { return Ok(None) };
+                asked = left;
+            }
         }
         if !asked.needs_ask(payment) {
             return Ok(None);
@@ -985,7 +1057,13 @@ impl Rebind for PageRebind<'_> {
         let Ok(inspected) = inspect_targets_on_page(self.page, None, self.inspect_targets).await else {
             return Vec::new();
         };
-        inspected.into_iter().map(|slot| slot.filter(|dom| dom.resolved).map(|dom| dom.element_key).unwrap_or_default()).collect()
+        inspected.iter().map(|slot| element_key(slot.as_ref()).to_owned()).collect()
+    }
+
+    async fn sent_text_key(&self) -> String {
+        let Some(target) = self.inspect_targets.first() else { return String::new() };
+        let inspected = inspect_targets_on_page(self.page, None, std::slice::from_ref(target)).await.unwrap_or_default();
+        sent_text_key(inspected.first().and_then(Option::as_ref))
     }
 
     async fn payment_probe(&self) -> Option<PaymentProbe> {

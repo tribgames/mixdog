@@ -16,12 +16,12 @@
   };
   const attr = (el, name) => (typeof el.getAttribute === 'function' ? el.getAttribute(name) || '' : '');
   // One id per element for as long as its document lives; an id is never handed to another element.
-  const nodeIdentityOf = (el) => {
+  const nodeIdentityOf = (el, realm = globalThis) => {
     if (typeof globalThis === 'undefined' || !el) return '';
-    let reg = globalThis[NODE_REG_SYM];
+    let reg = realm[NODE_REG_SYM];
     if (!reg) {
       reg = { token: 'w_' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36), seq: 0, ids: new WeakMap() };
-      globalThis[NODE_REG_SYM] = reg;
+      realm[NODE_REG_SYM] = reg;
     }
     let id = reg.ids.get(el);
     if (!id) {
@@ -251,7 +251,7 @@ __MIXDOG_ACCNAME__
     }
     if (!active) return { el: null, inIframe: false };
     const tag = (active.tagName || '').toUpperCase();
-    if (tag === 'IFRAME' || tag === 'FRAME') return { el: null, inIframe: true };
+    if (tag === 'IFRAME' || tag === 'FRAME') return { el: null, inIframe: true, frameFocus: focusInFrame(active) };
     if (tag === 'BODY' || tag === 'HTML') return { el: active, inIframe: false, isDocumentRoot: true };
     return { el: active, inIframe: false };
   };
@@ -409,6 +409,240 @@ __MIXDOG_ACCNAME__
     const nonSecret = !sensitive && isKnownNonSecretControl(f);
     return { sensitive, nonSecret, masked: sensitive || !nonSecret };
   };
+  const frameDocumentOf = (el) => {
+    if (!/^I?FRAME$/.test((el.tagName || '').toUpperCase())) return null;
+    try {
+      return el.contentDocument || null;
+    } catch {
+      return null;
+    }
+  };
+  // The frame element an element's document is shown in; null at the top and under another origin.
+  const frameOf = (el) => {
+    try {
+      const view = el.ownerDocument && el.ownerDocument.defaultView;
+      return (view && view.frameElement) || null;
+    } catch {
+      return null;
+    }
+  };
+  const parentAcross = (el) => parentAcrossShadow(el) || frameOf(el);
+  const closestAcross = (el, selector) => {
+    for (let cur = el; cur; cur = parentAcross(cur)) if (cur.matches && cur.matches(selector)) return cur;
+    return null;
+  };
+  const contains = (scope, el) => {
+    for (let cur = el; cur; cur = parentAcross(cur)) if (cur === scope) return true;
+    return false;
+  };
+  const inDesignMode = (el) => Boolean(el.ownerDocument && el.ownerDocument.designMode === 'on');
+  const isTextArea = (el) => {
+    const tag = (el.tagName || '').toUpperCase();
+    if (tag === 'TEXTAREA') return true;
+    if (tag === 'INPUT' || tag === 'BUTTON' || tag === 'SELECT') return false;
+    return Boolean(el.isContentEditable) || inDesignMode(el) || attr(el, 'aria-multiline') === 'true';
+  };
+  const editorRootOf = (el) => {
+    if ((el.tagName || '').toUpperCase() === 'TEXTAREA') return el;
+    if (inDesignMode(el)) return el.ownerDocument.body || el;
+    let root = el;
+    while (root.isContentEditable && root.parentElement && root.parentElement.isContentEditable) root = root.parentElement;
+    return root;
+  };
+  // A rich editor that suggests mentions is a combobox, too: only a textarea is a search box by that.
+  const isSearch = (el) =>
+    roleOf(el) === 'searchbox' ||
+    (roleOf(el) === 'combobox' && !el.isContentEditable && attr(el, 'aria-multiline') !== 'true') ||
+    attr(el, 'enterkeyhint').toLowerCase() === 'search' ||
+    Boolean(closestAcross(el, 'search, [role="search"]'));
+  const isMultiLineEditor = (el) => {
+    if (!isTextArea(el)) return false;
+    const editor = editorRootOf(el);
+    return attr(editor, 'aria-multiline') !== 'false' && !isSearch(editor);
+  };
+  const singleLineType = /^(?:text|search|email|url|tel|number|date|time|datetime-local|month|week|password)$/;
+  const isSingleLine = (el) =>
+    (el.tagName || '').toUpperCase() === 'INPUT' ? singleLineType.test(controlType(el)) : isTextArea(el) && !isMultiLineEditor(el);
+  // What holds the focus inside a frame of this origin; null when that cannot be read.
+  const focusInFrame = (frame) => {
+    let active = frame;
+    for (let depth = 0; active && depth < 16; depth += 1) {
+      const inner = frameDocumentOf(active) || active.shadowRoot;
+      if (!inner) break;
+      active = inner.activeElement || inner.body || null;
+    }
+    return active && !/^I?FRAME$/.test((active.tagName || '').toUpperCase()) ? active : null;
+  };
+  // Zero-width characters are what rich editors keep in an empty line.
+  const editorText = (el) => {
+    const plain = typeof el.value === 'string';
+    const text = String(plain ? el.value : typeof el.innerText === 'string' ? el.innerText : el.textContent || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\u200B\uFEFF]/g, '')
+      .replace(/\n+$/, '');
+    // innerText counts an empty line of a rich editor more than once.
+    return plain ? text : text.replace(/\n(?:[^\S\n]*\n)+/g, '\n\n');
+  };
+  // A dialog over the page hides the editor behind it from assistive technology only: what counts is that it is drawn.
+  const isDrawn = (el) => {
+    for (let cur = el; cur; cur = frameOf(cur)) {
+      if (typeof getComputedStyle === 'function') {
+        const style = getComputedStyle(cur);
+        if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse')) return false;
+      }
+      if (typeof cur.getBoundingClientRect !== 'function') continue;
+      const box = cur.getBoundingClientRect();
+      if (box.width <= 1 || box.height <= 1) return false;
+    }
+    return true;
+  };
+  // Every editor holding text and every single-line field, from the topmost document of this origin down.
+  const readDraftControls = (el) => {
+    let top = el;
+    for (let frame = frameOf(top); frame; frame = frameOf(top)) top = frame;
+    const held = [];
+    const fields = [];
+    const seen = new Set();
+    const roots = [top.ownerDocument || document];
+    for (let i = 0; i < roots.length; i += 1) {
+      const root = roots[i];
+      if (!root || typeof root.querySelectorAll !== 'function') continue;
+      for (const node of root.querySelectorAll('*')) {
+        if (node.shadowRoot) roots.push(node.shadowRoot);
+        const inner = frameDocumentOf(node);
+        if (inner) roots.push(inner);
+        const tag = (node.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'SELECT') {
+          if (!node.disabled && !/^(?:hidden|submit|button|reset|image|file)$/.test(controlType(node))) fields.push(node);
+          continue;
+        }
+        const editable = node.hasAttribute('contenteditable') || (tag === 'BODY' && inDesignMode(node));
+        if (tag !== 'TEXTAREA' && !editable && attr(node, 'aria-multiline') !== 'true') continue;
+        if (!isTextArea(node) || node.disabled || node.readOnly) continue;
+        const editor = editorRootOf(node);
+        if (seen.has(editor)) continue;
+        seen.add(editor);
+        if (!isMultiLineEditor(editor)) {
+          fields.push(editor);
+          continue;
+        }
+        const text = editorText(editor);
+        if (text.trim() && isDrawn(editor)) held.push({ node: editor, text });
+      }
+    }
+    return { held, fields };
+  };
+  const isFilled = (f) => Boolean(fieldRawValue(f).trim()) && isDrawn(f);
+  // The row a card shows of a field; null for one that is empty or no field.
+  const fieldRow = (f, max) => {
+    const fTag = (f.tagName || '').toUpperCase();
+    const fType = fTag === 'INPUT' ? (f.type || 'text').toLowerCase() : '';
+    if (fTag === 'BUTTON' || fTag === 'FIELDSET' || fTag === 'OUTPUT' || fTag === 'OBJECT') return null;
+    if (fTag === 'INPUT' && /^(?:hidden|submit|button|reset|image|file)$/.test(fType)) return null;
+    let label = labelOf(f);
+    let raw;
+    if (fTag === 'INPUT' && (fType === 'radio' || fType === 'checkbox')) {
+      if (!f.checked) return null;
+      raw = 'checked';
+      if (fType === 'radio') {
+        raw = associatedLabel(f) || f.value || 'selected';
+        const fieldset = typeof f.closest === 'function' ? f.closest('fieldset') : null;
+        const legend = fieldset && typeof fieldset.querySelector === 'function' ? fieldset.querySelector('legend') : null;
+        label = compact((legend && deepVisibleText(legend)) || attr(f, 'name') || label, 80) || label;
+      }
+    } else if (fTag === 'SELECT') {
+      raw = [...(f.selectedOptions || [])]
+        .map((opt) => compact(opt.textContent || opt.value || '', 80))
+        .filter(Boolean)
+        .join(', ');
+    } else if (f.isContentEditable) {
+      raw = compact(f.innerText || f.textContent || '', max);
+    } else {
+      raw = typeof f.value === 'string' ? f.value : '';
+    }
+    if (!raw) return null;
+    const { sensitive, nonSecret, masked } = fieldSensitivity(f, raw);
+    const value = masked ? '••••' : compact(raw, max);
+    return value ? { label, value, masked, sensitive, nonSecret } : null;
+  };
+  // Tells one set of field values from another without handing them out: a masked or cut value is bound too.
+  const digest = (text) => {
+    let a = 0xdeadbeef;
+    let b = 0x41c6ce57;
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      a = Math.imul(a ^ code, 2654435761);
+      b = Math.imul(b ^ code, 1597334677);
+    }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return (b >>> 0).toString(16) + ':' + (a >>> 0).toString(16);
+  };
+  const realmOf = (el) => (el.ownerDocument && el.ownerDocument.defaultView) || globalThis;
+  const dialogSelector = 'dialog, [role="dialog"], [role="alertdialog"]';
+  // The text sent from `editors` and what stands beside it in `scope`; `enclosed`: a form or dialog holds both the control and them.
+  const draftOf = (editors, scope, fields, enclosed) => {
+    const beside = scope
+      ? fields.filter(
+          (f) => (contains(scope, f) || formOwnerOf(f) === scope) && (isSingleLine(f) || formOwnerOf(f) === scope) && isFilled(f)
+        )
+      : [];
+    const rows = [];
+    for (const f of beside) {
+      if (rows.length >= 24) break;
+      const row = fieldRow(f, 300);
+      if (row) rows.push(row);
+    }
+    return {
+      text: editors.map(({ text }) => text).join('\n\n'),
+      masked: editors.some(({ node, text }) => isSensitiveField(node, text)),
+      enclosed,
+      editorKey: editors.map(({ node }) => nodeIdentityOf(node, realmOf(node))).join(' '),
+      fields: rows,
+      fieldsKey: digest(JSON.stringify(beside.map((f) => [nodeIdentityOf(f, realmOf(f)), fieldRawValue(f)]))),
+    };
+  };
+  const sentTextOf = (el, formOwner) => {
+    if (isMultiLineEditor(el)) {
+      const node = editorRootOf(el);
+      const text = editorText(node);
+      if (!text.trim()) return null;
+      const { held, fields } = readDraftControls(node);
+      let scope = formOwnerOf(node) || closestAcross(node, 'form') || closestAcross(node, dialogSelector);
+      const enclosed = Boolean(scope);
+      // Without one: the nearest ancestor with a filled field, unless another editor shares it.
+      for (let cur = scope ? null : parentAcross(node); cur; cur = parentAcross(cur)) {
+        if (held.some((other) => other.node !== node && contains(cur, other.node))) break;
+        if (fields.some((f) => isSingleLine(f) && contains(cur, f) && isFilled(f))) {
+          scope = cur;
+          break;
+        }
+      }
+      return draftOf([{ node, text }], scope, fields, enclosed);
+    }
+    const { held, fields } = readDraftControls(el);
+    if (!held.length) return null;
+    const form = formOwner || closestAcross(el, 'form');
+    if (isSingleLine(el)) {
+      // Enter in it submits its form; in a dialog without one it may send what the dialog holds, unless it searches there.
+      const scope = form || (isSearch(el) ? null : closestAcross(el, dialogSelector));
+      const found = scope ? held.filter(({ node }) => contains(scope, node) || formOwnerOf(node) === scope) : [];
+      return found.length ? draftOf(found, scope, fields, true) : null;
+    }
+    // What one form or dialog holds is sent together.
+    for (const scope of [form, closestAcross(el, dialogSelector)]) {
+      if (!scope) continue;
+      const found = held.filter(({ node }) => contains(scope, node) || formOwnerOf(node) === scope);
+      if (found.length) return draftOf(found, scope, fields, true);
+      // It sends what its own field holds, not the text of an editor outside it.
+      if (fields.some((f) => /^(?:text|textarea|search|email|url|tel)$/.test(controlType(f)) && isSingleLine(f) && contains(scope, f) && isFilled(f))) return null;
+    }
+    for (let scope = parentAcross(el); scope; scope = parentAcross(scope)) {
+      const found = held.filter(({ node }) => contains(scope, node));
+      if (found.length) return found.length === 1 ? draftOf(found, scope, fields, false) : null;
+    }
+    return null;
+  };
   const scanPopulatedSensitive = () => {
     const roots = [];
     const seenRoots = new Set();
@@ -455,7 +689,12 @@ __MIXDOG_ACCNAME__
     }
     return { hasPopulatedSensitive: false, unreadableFrames };
   };
-  const inspectEl = (rawEl, isDocumentRoot) => {
+  const editorFactsOf = (el) => {
+    if (!isMultiLineEditor(el)) return {};
+    const sentText = sentTextOf(el, null);
+    return { isMultiLineEditor: true, ...(sentText ? { sentText } : {}) };
+  };
+  const inspectEl = (rawEl, isDocumentRoot, realm) => {
     if (!rawEl || rawEl.isConnected === false) return null;
     const baseEl = rawEl.nodeType === 3 ? rawEl.parentElement : rawEl;
     if (!baseEl || baseEl.isConnected === false) return null;
@@ -463,7 +702,7 @@ __MIXDOG_ACCNAME__
     const doc = el.ownerDocument || document;
     const tag = (el.tagName || '').toUpperCase();
     if (isDocumentRoot || tag === 'BODY' || tag === 'HTML') {
-      const elementKey = nodeIdentityOf(rawEl);
+      const elementKey = nodeIdentityOf(rawEl, realm);
       const receiverUrl = (doc && doc.location && doc.location.href) || (typeof location !== 'undefined' ? location.href : '') || '';
       return {
         resolved: Boolean(elementKey),
@@ -478,6 +717,7 @@ __MIXDOG_ACCNAME__
         isNavigatingLink: false,
         receiverUrl,
         elementKey,
+        ...editorFactsOf(el),
       };
     }
     const role = roleOf(el);
@@ -489,10 +729,10 @@ __MIXDOG_ACCNAME__
     const isButtonLike = isSubmitControl || buttonLikeRoles.has(role) || (tag === 'A' && !isNavigatingLink);
     const { sensitive, nonSecret } = fieldSensitivity(el);
     const receiverUrl = receiverUrlOf(el, formOwner, doc, isSubmitControl);
-    const elementKey = nodeIdentityOf(rawEl);
+    const elementKey = nodeIdentityOf(rawEl, realm);
     let rect = null;
     let viewport = null;
-    if (typeof window !== 'undefined' && window === window.top && typeof el.getBoundingClientRect === 'function') {
+    if (typeof window !== 'undefined' && window === window.top && doc === document && typeof el.getBoundingClientRect === 'function') {
       const vw = Math.round(window.innerWidth || 0);
       const vh = Math.round(window.innerHeight || 0);
       const box = el.getBoundingClientRect();
@@ -561,55 +801,13 @@ __MIXDOG_ACCNAME__
       for (const f of candidates) {
         if (formFields.length >= 24) break;
         if (!f || f === el || f.disabled || !isVisibleCandidate(f)) continue;
-        const fTag = (f.tagName || '').toUpperCase();
-        const fType = fTag === 'INPUT' ? (f.type || 'text').toLowerCase() : '';
-        if (fTag === 'BUTTON' || fTag === 'FIELDSET' || fTag === 'OUTPUT' || fTag === 'OBJECT') continue;
-        if (fTag === 'INPUT' && (fType === 'hidden' || fType === 'submit' || fType === 'button' || fType === 'reset' || fType === 'image' || fType === 'file')) {
-          continue;
-        }
-        const fLabel = labelOf(f);
-        if (fTag === 'INPUT' && fType === 'radio') {
-          if (!f.checked) continue;
-          const optRaw = associatedLabel(f) || f.value || 'selected';
-          const sens = fieldSensitivity(f, optRaw);
-          const fieldset = typeof f.closest === 'function' ? f.closest('fieldset') : null;
-          const legend = fieldset && typeof fieldset.querySelector === 'function' ? fieldset.querySelector('legend') : null;
-          const groupLabel = compact((legend && deepVisibleText(legend)) || attr(f, 'name') || fLabel, 80);
-          formFields.push({ label: groupLabel || fLabel, value: sens.masked ? '••••' : compact(optRaw, 120), masked: sens.masked, sensitive: sens.sensitive, nonSecret: sens.nonSecret });
-          continue;
-        }
-        if (fTag === 'INPUT' && fType === 'checkbox') {
-          if (!f.checked) continue;
-          const sens = fieldSensitivity(f, 'checked');
-          formFields.push({ label: fLabel, value: sens.masked ? '••••' : 'checked', masked: sens.masked, sensitive: sens.sensitive, nonSecret: sens.nonSecret });
-          continue;
-        }
-        if (fTag === 'SELECT') {
-          const selected = [...(f.selectedOptions || [])].map((opt) => compact(opt.textContent || opt.value || '', 80)).filter(Boolean);
-          if (!selected.length) continue;
-          const joined = selected.join(', ');
-          const sens = fieldSensitivity(f, joined);
-          formFields.push({ label: fLabel, value: sens.masked ? '••••' : compact(joined, 120), masked: sens.masked, sensitive: sens.sensitive, nonSecret: sens.nonSecret });
-          continue;
-        }
-        if (f.isContentEditable) {
-          const textVal = compact(f.innerText || f.textContent || '', 120);
-          if (!textVal) continue;
-          const sens = fieldSensitivity(f, textVal);
-          formFields.push({ label: fLabel, value: sens.masked ? '••••' : textVal, masked: sens.masked, sensitive: sens.sensitive, nonSecret: sens.nonSecret });
-          continue;
-        }
-        const rawVal = typeof f.value === 'string' ? f.value : '';
-        if (!rawVal) continue;
-        const sens = fieldSensitivity(f, rawVal);
-        if (sens.masked) {
-          formFields.push({ label: fLabel, value: '••••', masked: true, sensitive: sens.sensitive, nonSecret: false });
-        } else {
-          const cleaned = compact(rawVal, 120);
-          if (cleaned) formFields.push({ label: fLabel, value: cleaned, masked: false, sensitive: false, nonSecret: true });
-        }
+        const row = fieldRow(f, 120);
+        if (row) formFields.push(row);
       }
     }
+    const singleLine = !isButtonLike && isSingleLine(el);
+    const sentText =
+      !isMultiLineEditor(el) && (singleLine || (tag !== 'INPUT' && tag !== 'SELECT') || isButtonLike) ? sentTextOf(el, formOwner) : null;
     return {
       resolved: Boolean(elementKey),
       inIframe: false,
@@ -628,12 +826,17 @@ __MIXDOG_ACCNAME__
       ...(rect ? { rect } : {}),
       ...(viewport ? { viewport } : {}),
       ...(formFields.length ? { formFields } : {}),
+      ...editorFactsOf(el),
+      ...(singleLine ? { isSingleLineField: true } : {}),
+      ...(sentText ? { sentText } : {}),
     };
   };
   const inspect = (spec) => {
     const found = findTarget(spec);
     if (!found.el) {
-      return found.inIframe ? { resolved: false, inIframe: true } : null;
+      if (!found.inIframe) return null;
+      const focus = found.frameFocus ? inspectEl(found.frameFocus, false, realmOf(found.frameFocus)) : null;
+      return { resolved: false, inIframe: true, ...(focus ? { frameFocus: focus } : {}) };
     }
     return inspectEl(found.el, Boolean(found.isDocumentRoot));
   };

@@ -153,7 +153,7 @@ test('the app-password dialog verifies on the host, explains a refusal, then con
   assert.match(detail.textContent, /Connected with an app password/);
   assert.doesNotMatch(detail.textContent, /search, read/i);
   assert.match(detail.textContent, /Searches, reads and organizes your mail\./);
-  assert.match(detail.textContent, /Sending and Trash ask first\./);
+  assert.match(detail.textContent, /Sending asks first\./);
   assert.ok(detail.querySelector('.row-overflow-trigger'), 'the account row has a ⋯ menu');
   assert.ok(detail.querySelector('[aria-label="Add account"]'));
   assert.equal(button(detail, 'Change app password'), undefined, 'no stacked link');

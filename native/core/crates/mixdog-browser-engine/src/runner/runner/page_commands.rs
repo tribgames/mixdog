@@ -824,6 +824,7 @@ impl PageCtx {
         if let Some(key) = bound.as_ref().and_then(|b| b.element_keys.first()).filter(|k| !k.is_empty()) {
             recovery.approved_element_key = Some(key.clone());
         }
+        recovery.approved_text_key = bound.as_ref().map(|b| b.sent_text_key.clone()).filter(|key| !key.is_empty());
         Ok(bound)
     }
 

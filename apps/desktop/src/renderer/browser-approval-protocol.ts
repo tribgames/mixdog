@@ -74,6 +74,10 @@ export type BrowserApprovalPrompt = {
   snapshot?: ApprovalPageSnapshotData;
   /** Click-only submit form field/value rows (secrets masked). */
   formFields?: Array<{ label: string; value: string; masked?: boolean }>;
+  /** The text that is sent, whole. */
+  sendText?: string;
+  /** The person may change it before allowing: it is the editor's own, nothing masked or cut. */
+  sendTextEditable?: boolean;
   paths: string[];
   origin?: string;
   receiverOrigin?: string;
@@ -85,10 +89,15 @@ export type BrowserApprovalPrompt = {
 
 export type BrowserApprovalChoice = 'once' | 'session' | 'always' | 'deny';
 
-/** The decision a card choice stands for. A deny carries the reason typed on the card, when there is one. */
-export function browserApprovalDecision(choice: BrowserApprovalChoice, reason?: string): ToolApprovalDecision {
+/** The decision a card choice stands for. A deny carries the reason typed on the card, when there is one; an allow the text the
+ *  person changed there. */
+export function browserApprovalDecision(
+  choice: BrowserApprovalChoice,
+  reason?: string,
+  sendText?: string
+): ToolApprovalDecision {
   if (choice === 'deny') return { approved: false, ...(reason ? { reason } : {}) };
-  return { approved: true, remember: choice };
+  return { approved: true, remember: choice, ...(sendText === undefined ? {} : { editedArgs: { sendText } }) };
 }
 
 type Obj = Record<string, unknown>;
@@ -181,6 +190,8 @@ export function browserApprovalPrompt(
     ...(favicon ? { favicon } : {}),
     ...(snapshot ? { snapshot } : {}),
     ...(formFields ? { formFields } : {}),
+    ...(text(card.sendText) ? { sendText: text(card.sendText) } : {}),
+    ...(card.sendTextEditable === true ? { sendTextEditable: true } : {}),
     paths: strings(card.paths),
     ...(text(card.origin) ? { origin: text(card.origin) } : {}),
     ...(text(card.receiverOrigin) ? { receiverOrigin: text(card.receiverOrigin) } : {}),
@@ -191,7 +202,7 @@ export function browserApprovalPrompt(
 }
 
 /** Answers the card; false when the answer could not leave (the card stays until the core resolves it or the connection drops). */
-export type BrowserApprovalAnswer = (choice: BrowserApprovalChoice, reason?: string) => boolean;
+export type BrowserApprovalAnswer = (choice: BrowserApprovalChoice, reason?: string, sendText?: string) => boolean;
 
 /** Calls `onPrompt` for every browser approval the core offers (the ones already held included) and `onResolved(promptId)`
  *  when the core resolved one elsewhere or the connection dropped (the client drops its held requests with the socket and the
@@ -222,9 +233,9 @@ export function subscribeBrowserApprovals(
       surfaceThreadId: text(params.surfaceThreadId) || undefined,
     });
     prompts.add(requestId);
-    onPrompt(prompt, (choice, reason) => {
+    onPrompt(prompt, (choice, reason, sendText) => {
       try {
-        client.respond(request.id as never, { result: browserApprovalDecision(choice, reason) as never });
+        client.respond(request.id as never, { result: browserApprovalDecision(choice, reason, sendText) as never });
         return true;
       } catch (error) {
         console.error('browser approval answer did not leave', error);

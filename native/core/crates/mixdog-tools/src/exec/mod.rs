@@ -17,6 +17,7 @@ pub use env::SCRATCH_VAR;
 pub use env::session_scratch_dir;
 mod fold;
 mod gh_effect;
+mod gh_own;
 mod guard;
 mod hoist;
 mod hygiene;

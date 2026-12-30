@@ -35,6 +35,9 @@ use mixdog_protocol::JsonValue;
 use mixdog_protocol::ProcessHandle;
 use mixdog_protocol::ThreadId;
 use mixdog_protocol::ToolCallId;
+use mixdog_rt::InLane;
+use mixdog_rt::InteractiveIo;
+use mixdog_rt::LaneToken;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
@@ -269,12 +272,16 @@ impl Tool for ForeignShellTool {
         &self.spec
     }
 
-    fn bot_outbound_kinds(&self, args: &JsonValue) -> Vec<ActionKind> {
-        self.shell.outbound_as(args, self.posix, super::guard::gh_outbound_kinds).unwrap_or_default()
+    fn bot_outbound_kinds(&self, args: &JsonValue, attended: bool) -> Vec<ActionKind> {
+        self.shell.kinds_as(args, self.posix, attended)
     }
 
-    fn outbound_question(&self, args: &JsonValue) -> Option<ActionKind> {
-        self.shell.outbound_as(args, self.posix, super::gh_effect::gh_question).flatten()
+    fn outbound_question(&self, args: &JsonValue, attended: bool) -> Option<ActionKind> {
+        self.shell.question_as(args, self.posix, attended)
+    }
+
+    async fn outbound_text(&self, args: &JsonValue, cwd: &Path, limit: usize) -> Option<String> {
+        self.shell.text_as(args, self.posix, cwd, limit).await
     }
 
     /// `adaptBash`: only the command is required; the other CLI's own extras (a timeout in its unit) are dropped, but `workdir`
@@ -979,12 +986,16 @@ impl Tool for ShellTool {
 
     /// A GitHub write the command runs with `gh` (a comment, a review, a merge or deletion) is outbound where a bot acts or a run
     /// owns the session; every other command, and any command of an interactive coding session, is not.
-    fn bot_outbound_kinds(&self, args: &JsonValue) -> Vec<ActionKind> {
-        self.outbound_as(args, false, super::guard::gh_outbound_kinds).unwrap_or_default()
+    fn bot_outbound_kinds(&self, args: &JsonValue, attended: bool) -> Vec<ActionKind> {
+        self.kinds_as(args, false, attended)
     }
 
-    fn outbound_question(&self, args: &JsonValue) -> Option<ActionKind> {
-        self.outbound_as(args, false, super::gh_effect::gh_question).flatten()
+    fn outbound_question(&self, args: &JsonValue, attended: bool) -> Option<ActionKind> {
+        self.question_as(args, false, attended)
+    }
+
+    async fn outbound_text(&self, args: &JsonValue, cwd: &Path, limit: usize) -> Option<String> {
+        self.text_as(args, false, cwd, limit).await
     }
 
     /// What the shell refuses is judged as it was sent.
@@ -1010,6 +1021,33 @@ impl ShellTool {
             (true, true) => &[false],
         };
         Some(read(command, shells))
+    }
+
+    fn kinds_as(&self, args: &JsonValue, posix: bool, attended: bool) -> Vec<ActionKind> {
+        self.outbound_as(args, posix, if attended { super::gh_own::stated_kinds } else { super::guard::gh_outbound_kinds }).unwrap_or_default()
+    }
+
+    fn question_as(&self, args: &JsonValue, posix: bool, attended: bool) -> Option<ActionKind> {
+        self.outbound_as(args, posix, if attended { super::gh_own::stated_question } else { super::gh_effect::gh_question }).flatten()
+    }
+
+    async fn text_as(&self, args: &JsonValue, posix: bool, cwd: &Path, limit: usize) -> Option<String> {
+        let (folder, files) = self.outbound_as(args, posix, super::gh_own::body_files).filter(|(_, files)| !files.is_empty())?;
+        let cwd = super::settle::effective_shell_cwd(cwd, args.get("cwd").and_then(JsonValue::as_str));
+        let cwd = PathBuf::from(super::settle::effective_shell_cwd(Path::new(&cwd), folder.as_deref()));
+        let read = move |lane: &InLane<InteractiveIo>| {
+            let text = |file: &String| {
+                use std::io::Read;
+                let path = cwd.join(file);
+                let mut bytes = Vec::new();
+                // Opening what is no file (a pipe, a device) may never return.
+                mixdog_fsio::is_file(lane, &path).then_some(())?;
+                mixdog_fsio::File::open(lane, &path).ok()?.take(limit as u64).read_to_end(&mut bytes).ok()?;
+                Some(String::from_utf8_lossy(&bytes).into_owned())
+            };
+            files.iter().map(text).collect::<Option<Vec<_>>>().map(|texts| texts.join("\n\n"))
+        };
+        self.runtime.config.lanes.interactive.submit(&CancellationToken::new(), read).ok()?.await.ok()?
     }
 
     /// The call, its misuse guards reading the command as POSIX syntax when `posix` and a bash resolves (`requestedShellType`: a call a foreign
