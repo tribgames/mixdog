@@ -4,49 +4,46 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
-Dieses Update öffnet große Dateien und Videos sofort auf dem Smartphone, zeigt `localhost`-Seiten Ihres PCs auf dem Smartphone an und ergänzt breitere Unterhaltungen sowie Formeln im Fließtext.
+Mit diesem Update beantworten Sie jede Abfragekarte in eigenen Worten, behalten beim Öffnen und Aktualisieren von Chats Ihre Leseposition und öffnen große Dateien sowie `localhost`-Seiten auf dem Smartphone.
 
 ### Neue Funktionen
 
+- **Direkt auf Karten antworten** — Auf Frage-, Freigabe-, Shell- und Zugangsdaten-Karten können Sie jetzt eine eigene Antwort eingeben; Token und Passwörter bleiben auch auf dem Smartphone in der Karte statt im Chat.
 - **Breite der Unterhaltung** — Unter Einstellungen → Design können Sie für Unterhaltungen jetzt zwischen Standard, Breit und Volle Breite wählen (#711).
 - **`localhost` auf dem Smartphone** — `localhost`-Links Ihres PCs öffnen sich jetzt im Browser-Bereich des Smartphones. Seiten, die das Smartphone nicht darstellen kann, öffnen sich als Ansicht des PC-Browsers.
 - **Formeln in Sätzen und Tabellen** — `$...$` wird jetzt in Sätzen und Tabellen als Formel dargestellt. Preise wie `$10` und Variablen wie `$PATH` bleiben normaler Text (#712).
 
 ### Änderungen
 
-- Dateien auf dem Smartphone öffnen sich jetzt unabhängig von ihrer Größe. Videos laufen bereits beim Herunterladen, und Sie können an jede Stelle springen.
+- Dateien auf dem Smartphone öffnen sich jetzt unabhängig von ihrer Größe, Videos werden gestreamt und lassen sich an jede Stelle spulen, und Office-Dateien werden als Original heruntergeladen.
+- Im Seitenbereich werden Dateien jetzt als Original gespeichert, vergrößerte Bilder lassen sich per Ziehen verschieben und hohe Bilder öffnen in Bereichsbreite.
 - Die Ansicht des PC-Browsers auf dem Smartphone wirkt jetzt schärfer und bewegt sich flüssiger.
-- Alle Seiten unter Statistiken bieten jetzt 7 Tage, 30 Tage oder einen eigenen Zeitraum (Aboseiten öffnen mit 30 Tagen, andere mit 7), und Leistung listet Modelle nach Reasoning-Aufwand auf.
-- Unter Statistiken richtet sich der empfohlene Aufwand unabhängig vom Zeitraum immer nach den letzten 30 Tagen und erscheint nur bei klarer Einsparung.
-- Unter Statistiken schließt der Wert von Claude-Plänen jetzt Fable aus und zeigt den eigenen Wert von Fable daneben an.
-- Durchlaufende Befehle wie Server lassen eine Unterhaltung nicht mehr als aktiv arbeitend erscheinen. Nur ein Befehl, auf den der Agent wartet, tut das.
+- Statistiken unterstützt jetzt 7 Tage, 30 Tage und eigene Zeiträume, und Leistung listet Modelle nach Reasoning-Aufwand auf.
+- Der empfohlene Aufwand unter Statistiken nutzt jetzt immer die letzten 30 Tage und erscheint nur, wenn er das Limit deutlich schont.
+- Die Seite „Sponsoren“ in den Einstellungen lädt bei jedem Öffnen aktuelle Sponsoren und Mitwirkende und zeigt offline die zuletzt geladene Liste an.
+- Hintergrundbefehle wie Server markieren eine Unterhaltung nicht mehr als aktiv arbeitend, es sei denn, der Agent wartet auf sie.
 - Unter Windows wird die App jetzt weniger langsam, wenn Builds oder Tests den gesamten Prozessor auslasten.
 - Sehr lange Antworten und Unterhaltungen öffnen sich jetzt schneller, beginnend am Ende (#709).
-- Nicht sichtbare Seiten, Videos und Visualisieren ruhen jetzt und verbrauchen weniger Arbeitsspeicher. Anrufe, laufendes Audio und Bild-in-Bild laufen weiter.
-- Angehängte Bilder werden jetzt in der größten Auflösung gesendet, die das Modell lesen kann.
-- Die Bereinigung von Worktrees entfernt jetzt Worktrees, deren Änderungen bereits im Hauptbranch sind, und behält alle mit Dateien, die sonst nirgends vorkommen.
+- Nicht sichtbare Seiten, Videos und Visualisieren ruhen jetzt und verbrauchen weniger Arbeitsspeicher; Anrufe, Aufnahmen, laufendes Audio und Bild-in-Bild laufen weiter.
 - Das App-Symbol kommt jetzt ohne silbernen Rand aus und wirkt in kleinen Größen klarer.
-- Schaltflächen wurden vereinheitlicht: Unten im Smartphone-Fenster teilen sie die Breite gleichmäßig, Hinzufügen-Schaltflächen unter Titeln zeigen ein Plus, und Löschen/Entfernen nutzt roten Text gefolgt von einer vollflächig roten Bestätigung.
+- Schaltflächen wurden angepasst: Unten auf dem Smartphone teilen sie sich die Breite, Hinzufügen-Schaltflächen in Listen zeigen ein Plus-Symbol, und Löschen/Entfernen bestätigt in vollflächigem Rot.
 - Auf Tablets und PCs mit Touchscreen erscheinen Schaltflächen, die sonst nur per Maus sichtbar sind, nun bei Berührung – etwa zum Entfernen von Anhängen oder Öffnen und Verwerfen geänderter Dateien; Branches erhalten ein `⋯`-Menü.
-- Nachrichten aus einer anderen Sitzung oder von einem Bot zeigen jetzt Absender und Uhrzeit über einer umrandeten Blase; ein Klick auf den Namen öffnet diese Sitzung.
+- Nachrichten aus einer anderen Sitzung oder von einem Bot zeigen Absender und Uhrzeit jetzt in einer umrandeten Blase; ein Tippen auf den Namen öffnet diese Sitzung.
 
 ### Fehlerbehebungen
 
 - Projekte auf einem verbundenen Netzlaufwerk wie `P:` wurden mit ihrem `\\server`-Pfad gespeichert, ließen sich dadurch nicht mehr finden und brachten Builds zum Scheitern (#713).
-- Antworten liefen nicht weiter, wenn die App neu startete, während sie auf einen Befehl warteten.
-- Direkt nach dem Öffnen einer Unterhaltung oder eines Bot-Chats verschoben sich Nachrichten nach oben und unten.
-- Antigravity wiederholte eine abgelehnte Anfrage minutenlang, und das Limit eines Modells blockierte die anderen Modelle desselben Kontos.
+- Bei Neustarts oder Abstürzen mitten in der Arbeit gingen Teilantworten, Berichte von Agenten oder Hintergrundaufgaben sowie wartende Befehle verloren; Unterhaltungen markieren jetzt die Unterbrechung und liefern Berichte nach dem Neustart nach.
+- Die Leseposition sprang beim Öffnen eines Chats, beim Einklappen von Tool-Aufrufen, beim Laden von Bildern oder während einer laufenden Antwort.
+- Ablehnungen wegen Ratenlimits führten zu wiederholten oder falschen Fehlern und blockierten andere Modelle; das betroffene Konto oder Modell pausiert jetzt bis zur angegebenen Zeit.
 - Antworten von Antigravity schlugen fehl, wenn während seiner Arbeit eine Nachricht gesendet wurde.
 - Das Terminal einer Unterhaltung öffnete sich in einem anderen Ordner als ihrem Arbeitsordner.
 - Die Ansicht des PC-Browsers auf dem Smartphone wechselte von Video zu Standbildern oder zeigte die vorherige Seite an.
 - Auf dem Smartphone öffneten sich Dropdown- und Menüschaltflächen, sobald man auf ihnen zu scrollen begann; jetzt öffnen sie sich nur noch per Tippen (#717).
-- Auf dem Smartphone konnte beim Tippen auf eine Sitzung in der Liste die ausgeblendete Schaltfläche „Favoriten“ oder „Archivieren“ ausgelöst werden; beide erscheinen jetzt nur bei der ausgewählten Sitzung.
-- Auf Tablets und PCs mit Touchscreen lösten Berührungen ausgeblendete Schaltflächen aus, etwa zum Löschen eines Bildes in Studio oder zum Schließen eines anderen Tabs.
-- Auf dem Smartphone brach ein Tippen an beliebiger Stelle einer laufenden Studio-Aufgabe diese ab.
+- Versehentliches Tippen auf Smartphones, Tablets und PCs mit Touchscreen löste ausgeblendete Schaltflächen aus oder brach eine laufende Studio-Aufgabe ab.
 - Einige Pläne fehlten in den Statistiken und manche Arbeiten wurden doppelt gezählt.
-- Beim Auswählen eines Agenten-Modells dehnten sich das Modellfeld und die geöffneten Menüs über das gesamte Fenster aus.
-- In „Sitzung abzweigen“ ließ sich das Modell weder sehen noch auswählen.
-- Von Dreamina abgelehnte Bilder blieben ohne Hinweis laufend und blockierten weitere; sie enden jetzt mit dem Grund von Dreamina als fehlgeschlagen, und neue Anfragen warten einige Minuten.
+- In „Sitzung abzweigen“ zeigte die Modellauswahl keine Modelle an und ließ keine Auswahl zu, und beim Wählen eines Agenten-Modells dehnte sie sich über das gesamte Fenster aus.
+- Von Dreamina abgelehnte Bilder blieben laufend und blockierten weitere; sie enden jetzt mit dem Grund von Dreamina als fehlgeschlagen, und neue Anfragen pausieren kurz.
 
 ## v1.5.10 - 2026-12-28
 

@@ -6,49 +6,46 @@ How to write it, the update banner included: `docs/release-notes.md`.
 
 ## Unreleased
 
-This update opens large files and videos right away on your phone, lets you view your PC's `localhost` pages from your phone, and adds wider conversations and math inside sentences.
+This update lets you answer any prompt card in your own words, keeps your reading place still while chats open or update, and opens large files and `localhost` pages on your phone.
 
 ### New features
 
+- **Answer cards directly** — Added typing your own reply on question, approval, shell and secret cards; tokens and passwords stay in the card, on phones too, not in chat.
 - **Conversation width** — Added a choice of Default, Wide or Full width for conversations in Settings → Theme (#711).
-- **`localhost` on your phone** — Added opening your PC's `localhost` links in the phone's browser panel. Pages the phone cannot show open as a view of the PC's browser.
-- **Math in sentences and tables** — Added showing `$...$` as math inside sentences and tables. Prices like `$10` and variables like `$PATH` stay as text (#712).
+- **`localhost` on your phone** — Added opening your PC's `localhost` links in the phone's browser panel; pages the phone cannot show open as a PC browser view.
+- **Math in sentences and tables** — Added showing `$...$` as math inside sentences and tables, while prices like `$10` and variables like `$PATH` stay text (#712).
 
 ### Changes
 
-- Changed files on your phone to open whatever their size. Videos play while they download and let you skip to any point.
+- Changed files on your phone to open at any size, stream and seek videos, and download Office files as originals.
+- Changed the side panel to save files as originals, drag zoomed pictures to pan, and open tall pictures at panel width.
 - Adjusted the PC browser view on your phone to look sharper and move more smoothly.
-- Changed Statistics to offer 7-day, 30-day, or custom periods (30 days for subscriptions, 7 for others) and Performance to list models by reasoning effort.
-- Changed recommended effort in Statistics to always use the last 30 days regardless of period, shown only when an effort clearly saves limit.
-- Changed the value of Claude plans in Statistics to leave out Fable and show Fable's own figure beside it.
-- Changed commands that keep running, such as servers, so they no longer leave a conversation shown as working. Only a command the agent waits for does.
+- Changed Statistics to support 7-day, 30-day and custom date ranges, and Performance to list models by reasoning effort.
+- Changed Statistics' recommended effort to always use the last 30 days and appear only when it clearly saves limit.
+- Changed the sponsors page in Settings to load current sponsors and contributors each time it opens, showing the last list offline.
+- Changed background commands like servers so they no longer mark a conversation as working unless the agent is waiting on them.
 - Changed the app on Windows to slow down less while builds or tests take up the whole processor.
 - Changed very long replies and conversations to open faster, starting from the end (#709).
-- Changed pages, videos and Visualize you cannot see to rest and use less memory. Calls, audio you are listening to and picture-in-picture go on.
-- Changed attached images to be sent at the largest size the model can read.
-- Changed worktree cleanup to remove worktrees whose changes are already in the main branch, and to keep any with files found nowhere else.
+- Changed hidden pages, videos and Visualize to rest and use less memory, while calls, recordings, audio playback and picture-in-picture continue.
 - Adjusted the app icon to drop the silver rim and look clearer at small sizes.
-- Adjusted buttons so phone bottom buttons share width evenly, list add buttons use a plus icon, and Delete/Remove use red text then a solid red confirmation.
+- Adjusted buttons so phone bottom buttons share width, list add buttons use a plus icon, and Delete/Remove confirm in solid red.
 - Changed mouse-only buttons on tablets and touch-screen PCs to show on touch—removing attachments, opening or discarding changed files—with a `⋯` menu for branches.
-- Changed messages sent from another session or a bot to show the sender and time in an outlined bubble; tap the name to open that session.
+- Changed messages from another session or bot to show sender and time in an outlined bubble; tap the name to open that session.
 
 ### Bug fixes
 
-- Fixed projects on a mapped network drive like `P:` being saved by their `\\server` path, which made them impossible to find again and broke builds (#713).
-- Fixed replies not going on when the app restarted while they were waiting for a command.
-- Fixed messages shifting up and down right after you open a conversation or a bot chat.
-- Fixed Antigravity retrying a refused request for minutes, and one model's limit blocking the account's other models.
+- Fixed projects on a mapped network drive like `P:` being saved by their `\\server` path, making them unfindable and breaking builds (#713).
+- Fixed restarts or crashes mid-work losing partial replies, agent or background-task reports, or waiting commands; conversations now mark the cut and deliver reports after restart.
+- Fixed what you are reading jumping when opening a chat, folding tool calls, loading images or streaming a reply.
+- Fixed rate-limit refusals causing repeated or wrong errors or blocking other models; the affected account or model now rests until the stated time.
 - Fixed Antigravity replies failing when you sent a message while it was working.
 - Fixed a conversation's terminal opening in a folder other than its working folder.
 - Fixed the PC browser view on your phone switching from video to still images or showing the previous page.
-- Fixed dropdown and menu buttons on your phone opening when you start scrolling on them; they now open only on a tap (#717).
-- Fixed tapping a session in your phone's list pressing the hidden favorite or Archive button; those buttons now show on the selected session only.
-- Fixed a touch on a tablet or touch-screen PC pressing hidden buttons, such as deleting a picture in Studio or closing another tab.
-- Fixed tapping anywhere in a running Studio job's row on your phone cancelling it.
+- Fixed dropdown and menu buttons on your phone opening as you start scrolling instead of only on a tap (#717).
+- Fixed accidental taps on phones, tablets and touch-screen PCs triggering hidden buttons or cancelling a running Studio job.
 - Fixed some plans missing from Statistics and some work being counted twice.
-- Fixed the model field and its menus stretching across the whole window when choosing an agent's model.
-- Fixed the model not being shown or selectable in Fork session.
-- Fixed refused Dreamina pictures staying running and blocking later ones; they now fail with Dreamina's reason and pause new requests for a few minutes.
+- Fixed the model picker not showing or selecting models in Fork session, and stretching across the window when choosing an agent's model.
+- Fixed refused Dreamina pictures staying running and blocking later ones; they now fail with Dreamina's reason and pause new requests briefly.
 
 ## v1.5.10 - 2026-12-28
 

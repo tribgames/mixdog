@@ -4,49 +4,46 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
-Bản cập nhật này giúp mở ngay các tệp và video lớn trên điện thoại, cho phép bạn xem các trang `localhost` của máy tính ngay từ điện thoại, đồng thời bổ sung tùy chọn mở rộng khung trò chuyện và hiển thị công thức toán trong câu.
+Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi thẻ yêu cầu, giữ nguyên vị trí đang đọc khi cuộc trò chuyện mở hoặc cập nhật, đồng thời mở tệp lớn và trang `localhost` trên điện thoại.
 
 ### Tính năng mới
 
+- **Trả lời trực tiếp trên thẻ** — Thêm khả năng tự nhập câu trả lời trên các thẻ câu hỏi, phê duyệt, lệnh và thông tin bí mật; token và mật khẩu được giữ trong thẻ ngay cả trên điện thoại, không hiện trong cuộc trò chuyện.
 - **Độ rộng cuộc trò chuyện** — Thêm tùy chọn Mặc định, Rộng hoặc Toàn bộ chiều rộng cho cuộc trò chuyện trong Cài đặt → Giao diện (#711).
-- **`localhost` trên điện thoại** — Thêm khả năng mở các liên kết `localhost` của máy tính trong bảng trình duyệt trên điện thoại. Những trang điện thoại không hiển thị được sẽ mở dưới dạng màn hình trình duyệt của máy tính.
-- **Công thức toán trong câu và bảng** — Thêm hiển thị `$...$` dưới dạng công thức toán ngay trong câu và bảng. Các mức giá như `$10` hay biến như `$PATH` vẫn giữ nguyên là văn bản (#712).
+- **`localhost` trên điện thoại** — Thêm khả năng mở các liên kết `localhost` của máy tính trong bảng trình duyệt trên điện thoại; những trang điện thoại không hiển thị được sẽ mở dưới dạng màn hình trình duyệt của máy tính.
+- **Công thức toán trong câu và bảng** — Thêm hiển thị `$...$` dưới dạng công thức toán trong câu và bảng, trong khi các mức giá như `$10` và biến như `$PATH` vẫn giữ nguyên là văn bản (#712).
 
 ### Thay đổi
 
-- Tệp trên điện thoại nay mở được bất kể dung lượng. Video phát ngay trong lúc đang tải và cho phép bạn tua tới bất kỳ đoạn nào.
+- Tệp trên điện thoại nay mở được ở mọi dung lượng, video phát trực tuyến và tua tự do, còn tệp Office được tải xuống đúng bản gốc.
+- Bảng bên nay lưu tệp đúng bản gốc, cho phép kéo ảnh đã phóng to để di chuyển và mở các ảnh cao vừa khít chiều rộng bảng.
 - Điều chỉnh màn hình trình duyệt máy tính trên điện thoại để hiển thị sắc nét hơn và chuyển động mượt hơn.
-- Mọi trang trong Thống kê nay đều chọn được 7 ngày, 30 ngày hoặc khoảng ngày tùy chọn (trang gói đăng ký mở ở 30 ngày, các trang khác ở 7 ngày), và Hiệu năng liệt kê mô hình theo mức độ suy luận.
-- Trong Thống kê, mức đề xuất nay luôn tính theo 30 ngày qua bất kể khoảng thời gian nào đang xem và chỉ hiện khi tiết kiệm hạn mức rõ rệt.
-- Trang Giá trị trong Thống kê nay tính giá trị các gói Claude tách riêng Fable và hiển thị số liệu riêng của Fable ngay bên cạnh.
-- Các lệnh vẫn tiếp tục chạy (như máy chủ) nay không còn khiến cuộc trò chuyện hiển thị là đang làm việc. Chỉ lệnh mà agent đang chờ mới hiển thị như vậy.
+- Thống kê nay hỗ trợ chọn khoảng 7 ngày, 30 ngày hoặc ngày tùy chỉnh, và Hiệu năng liệt kê mô hình theo mức suy luận.
+- Trong Thống kê, mức suy luận đề xuất nay luôn tính theo 30 ngày gần nhất và chỉ hiện khi tiết kiệm hạn mức rõ rệt.
+- Trang Nhà tài trợ trong Cài đặt nay tải danh sách nhà tài trợ và người đóng góp mới nhất mỗi khi mở, và hiển thị danh sách gần nhất khi ngoại tuyến.
+- Các lệnh chạy nền như máy chủ nay không còn đánh dấu cuộc trò chuyện là đang làm việc, trừ khi agent đang chờ lệnh đó.
 - Trên Windows, ứng dụng nay ít bị chậm hơn khi các tác vụ dựng hoặc kiểm thử dùng hết bộ xử lý.
 - Các câu trả lời và cuộc trò chuyện rất dài nay mở nhanh hơn, bắt đầu từ phần cuối (#709).
-- Các trang, video và Trực quan hóa đang không hiển thị nay tự nghỉ để dùng ít bộ nhớ hơn. Cuộc gọi, âm thanh bạn đang nghe và chế độ hình trong hình vẫn chạy bình thường.
-- Ảnh đính kèm nay được gửi ở kích thước lớn nhất mà mô hình có thể đọc.
-- Việc dọn dẹp worktree nay xóa các worktree có thay đổi đã nằm trong nhánh chính, và giữ lại những worktree có tệp không tồn tại ở nơi nào khác.
-- Biểu tượng ứng dụng nay bỏ viền bạc và hiển thị rõ nét hơn ở kích thước nhỏ.
-- Thống nhất các nút: nút dưới cửa sổ trên điện thoại chia đều chiều rộng, nút thêm dưới tiêu đề dùng dấu cộng, còn Xóa/Gỡ dùng chữ đỏ rồi nút đỏ đặc để xác nhận.
-- Trên máy tính bảng và máy tính màn hình cảm ứng, các nút vốn chỉ hiện khi di chuột (như gỡ tệp đính kèm, mở hoặc hủy thay đổi tệp) nay hiện khi chạm; các nhánh có menu `⋯`.
-- Tin nhắn gửi từ phiên khác hoặc bot nay hiển thị người gửi và thời gian phía trên khung bong bóng có viền; nhấn vào tên để mở phiên đó.
+- Các trang, video và Trực quan hóa đang ẩn nay tự nghỉ để dùng ít bộ nhớ hơn, trong khi cuộc gọi, bản ghi âm, phát âm thanh và hình trong hình vẫn tiếp tục.
+- Biểu tượng ứng dụng được điều chỉnh bỏ viền bạc và hiển thị rõ nét hơn ở kích thước nhỏ.
+- Điều chỉnh các nút để nút ở cạnh dưới trên điện thoại chia đều chiều rộng, nút thêm trong danh sách dùng biểu tượng dấu cộng, còn Xóa/Gỡ xác nhận bằng nút đỏ đặc.
+- Trên máy tính bảng và máy tính màn hình cảm ứng, các nút vốn chỉ hiện khi di chuột (như gỡ tệp đính kèm, mở hoặc hủy tệp đã đổi) nay hiện khi chạm, kèm menu `⋯` cho các nhánh.
+- Tin nhắn từ phiên khác hoặc bot nay hiển thị người gửi và thời gian trong khung bong bóng có viền; nhấn vào tên để mở phiên đó.
 
 ### Sửa lỗi
 
 - Sửa lỗi các dự án trên ổ đĩa mạng ánh xạ như `P:` bị lưu bằng đường dẫn `\\server`, khiến không thể tìm lại được và làm hỏng quá trình dựng (#713).
-- Sửa lỗi câu trả lời không chạy tiếp khi ứng dụng khởi động lại trong lúc đang chờ một lệnh.
-- Sửa lỗi tin nhắn bị dịch chuyển lên xuống ngay sau khi bạn mở một cuộc trò chuyện hoặc cuộc trò chuyện với bot.
-- Sửa lỗi Antigravity thử lại một yêu cầu bị từ chối trong nhiều phút, và giới hạn của một mô hình làm chặn các mô hình khác trong cùng tài khoản.
+- Sửa lỗi khởi động lại hoặc gặp sự cố giữa chừng làm mất câu trả lời dang dở, báo cáo của agent hay tác vụ nền và các lệnh đang chờ; cuộc trò chuyện nay đánh dấu điểm gián đoạn và gửi lại báo cáo sau khi khởi động lại.
+- Sửa lỗi vị trí đang đọc bị nhảy khi mở cuộc trò chuyện, thu gọn lệnh gọi công cụ, tải ảnh hoặc đang hiển thị câu trả lời trực tuyến.
+- Sửa lỗi từ chối do vượt giới hạn tần suất gây ra lỗi lặp lại, báo sai hoặc chặn các mô hình khác; tài khoản hoặc mô hình bị ảnh hưởng nay tạm nghỉ đến thời điểm được thông báo.
 - Sửa lỗi câu trả lời của Antigravity bị thất bại khi bạn gửi tin nhắn trong lúc mô hình đang làm việc.
 - Sửa lỗi terminal của một cuộc trò chuyện mở ở thư mục khác thay vì thư mục làm việc của nó.
 - Sửa lỗi màn hình trình duyệt máy tính trên điện thoại chuyển từ video sang ảnh tĩnh hoặc hiển thị lại trang trước đó.
-- Sửa lỗi trên điện thoại, nút thả xuống hoặc nút menu tự mở khi bạn bắt đầu cuộn trên đó; nay chúng chỉ mở khi chạm (#717).
-- Sửa lỗi trên điện thoại, chạm vào một phiên trong danh sách nhấn nhầm nút Yêu thích hoặc Lưu trữ đang ẩn; hai nút này nay chỉ hiện trên phiên đang chọn.
-- Sửa lỗi trên máy tính bảng và máy tính màn hình cảm ứng, thao tác chạm nhấn trúng các nút đang ẩn như xóa ảnh trong Studio hoặc đóng thẻ khác.
-- Sửa lỗi trên điện thoại, chạm vào bất kỳ chỗ nào trên hàng của một tác vụ Studio đang chạy sẽ hủy tác vụ đó.
+- Sửa lỗi trên điện thoại, nút thả xuống và nút menu tự mở khi bạn bắt đầu cuộn thay vì chỉ mở khi chạm (#717).
+- Sửa lỗi chạm nhầm trên điện thoại, máy tính bảng và máy tính màn hình cảm ứng kích hoạt các nút đang ẩn hoặc hủy một tác vụ Studio đang chạy.
 - Sửa lỗi một số gói bị thiếu trong Thống kê và một số công việc bị tính hai lần.
-- Sửa lỗi khi chọn mô hình cho agent, ô chọn mô hình và các menu mở ra bị kéo giãn ra toàn bộ cửa sổ.
-- Sửa lỗi không thể xem hoặc chọn mô hình trong Tách phiên.
-- Sửa lỗi ảnh bị Dreamina từ chối cứ chạy mãi và chặn các yêu cầu tiếp theo; nay tác vụ báo lỗi kèm lý do từ Dreamina và các yêu cầu mới sẽ chờ vài phút.
+- Sửa lỗi bộ chọn mô hình không hiển thị hoặc không chọn được mô hình trong Tách phiên, và bị kéo giãn khắp cửa sổ khi chọn mô hình cho agent.
+- Sửa lỗi ảnh bị Dreamina từ chối vẫn ở trạng thái đang chạy và chặn các yêu cầu sau; nay chúng báo lỗi kèm lý do từ Dreamina và tạm dừng ngắn các yêu cầu mới.
 
 ## v1.5.10 - 2026-12-28
 

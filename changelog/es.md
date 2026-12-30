@@ -5,49 +5,46 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
-Esta actualización abre al instante archivos grandes y vídeos en el teléfono, te permite ver las páginas `localhost` de tu PC desde el teléfono y añade conversaciones más anchas y fórmulas dentro de las frases.
+Esta actualización te permite responder con tus propias palabras a cualquier tarjeta de solicitud, mantiene estable tu punto de lectura mientras los chats se abren o actualizan y abre archivos grandes y páginas `localhost` en el teléfono.
 
 ### Nuevas funciones
 
+- **Responder directamente en las tarjetas** — Se añadió la posibilidad de escribir tu propia respuesta en tarjetas de preguntas, aprobaciones, comandos y secretos; los tokens y contraseñas se quedan en la tarjeta, también en el teléfono, y no pasan al chat.
 - **Ancho de la conversación** — Se añadió la opción de elegir Predeterminado, Amplio o Ancho completo para las conversaciones en Configuración → Tema (#711).
 - **`localhost` en el teléfono** — Se añadió la apertura de enlaces `localhost` de tu PC en el panel del navegador del teléfono. Las páginas que el teléfono no puede mostrar se abren como una vista del navegador del PC.
 - **Fórmulas en frases y tablas** — Se añadió la visualización de `$...$` como fórmulas matemáticas dentro de frases y tablas. Los precios como `$10` y las variables como `$PATH` siguen siendo texto (#712).
 
 ### Cambios
 
-- Los archivos en el teléfono ahora se abren sin importar su tamaño. Los vídeos se reproducen mientras se descargan y permiten saltar a cualquier punto.
+- Los archivos en el teléfono ahora se abren sin importar su tamaño, los vídeos se reproducen en streaming con salto a cualquier punto y los archivos de Office se descargan en su formato original.
+- En el panel lateral ahora puedes guardar archivos en su formato original, arrastrar imágenes ampliadas para desplazarte por ellas y abrir imágenes altas ajustadas al ancho del panel.
 - Se ajustó la vista del navegador del PC en el teléfono para verse más nítida y moverse con mayor fluidez.
-- Todas las páginas de Estadísticas ofrecen ahora 7 días, 30 días o un periodo elegido (30 días en suscripciones, 7 en el resto), y Rendimiento lista los modelos por nivel de razonamiento.
-- En Estadísticas, el nivel recomendado ahora se basa siempre en los últimos 30 días sin importar el periodo y solo aparece si ahorra cuota claramente.
-- El Valor de los planes de Claude en Estadísticas ahora excluye a Fable y muestra la cifra propia de Fable al lado.
-- Los comandos que siguen ejecutándose, como los servidores, ya no dejan una conversación marcada como en curso. Solo lo hace un comando al que el agente está esperando.
+- Estadísticas admite ahora intervalos de 7 días, 30 días y fechas personalizadas, y Rendimiento lista los modelos por nivel de razonamiento.
+- En Estadísticas, el nivel recomendado ahora se calcula siempre sobre los últimos 30 días y solo aparece cuando ahorra cuota de forma clara.
+- La página de patrocinadores en Configuración ahora carga los patrocinadores y colaboradores actuales cada vez que se abre, y muestra la última lista sin conexión.
+- Los comandos en segundo plano, como los servidores, ya no marcan una conversación como en curso salvo que el agente esté esperando su resultado.
 - En Windows, la aplicación ahora se ralentiza menos cuando las compilaciones o pruebas ocupan todo el procesador.
 - Las respuestas y conversaciones muy largas ahora se abren más rápido, empezando por el final (#709).
-- Las páginas, vídeos y Visualizar que no están visibles ahora reposan y consumen menos memoria. Las llamadas, el audio que estás escuchando y la imagen en imagen siguen funcionando.
-- Las imágenes adjuntas ahora se envían al mayor tamaño que el modelo puede leer.
-- La limpieza de Worktrees ahora elimina los que ya tienen sus cambios en la rama principal y conserva cualquiera con archivos que no existen en otro lugar.
+- Las páginas, los vídeos y Visualizar ocultos ahora reposan y consumen menos memoria, mientras las llamadas, las grabaciones, el audio en reproducción y la imagen en imagen continúan.
 - Se ajustó el icono de la aplicación para quitar el borde plateado y que se vea más nítido en tamaños pequeños.
-- Se unificaron los botones: al pie de ventana en el teléfono se reparten el ancho por igual, los de añadir bajo un título usan un icono de más y Eliminar/Quitar usan texto rojo y confirmación en rojo sólido.
+- Se ajustaron los botones para que los inferiores en el teléfono compartan el ancho, los de añadir en listas usen un icono de más y Eliminar/Quitar confirmen en rojo sólido.
 - En tabletas y PC con pantalla táctil, los botones visibles solo al pasar el ratón ahora se muestran al tocar, como quitar un adjunto o abrir y descartar archivos modificados; las ramas tienen un menú `⋯`.
-- Los mensajes enviados desde otra sesión o un bot ahora muestran remitente y hora sobre una burbuja con contorno; pulsa el nombre para abrir esa sesión.
+- Los mensajes de otra sesión o de un bot ahora muestran el remitente y la hora en una burbuja con contorno; pulsa el nombre para abrir esa sesión.
 
 ### Correcciones de errores
 
 - Se corrigió que los proyectos en una unidad de red asignada como `P:` se guardaran con su ruta `\\server`, lo que impedía volver a encontrarlos y hacía fallar las compilaciones (#713).
-- Se corrigió que las respuestas no continuaran cuando la aplicación se reiniciaba mientras esperaban un comando.
-- Se corrigió que los mensajes se desplazaran hacia arriba y hacia abajo justo después de abrir una conversación o un chat de bot.
-- Se corrigió que Antigravity reintentara durante minutos una solicitud rechazada y que el límite de un modelo bloqueara los demás modelos de la cuenta.
+- Se corrigió que los reinicios o cierres inesperados a mitad de un trabajo perdieran respuestas parciales, informes de agentes o tareas en segundo plano, o comandos en espera; ahora las conversaciones marcan el corte y entregan los informes tras reiniciar.
+- Se corrigió que el punto de lectura saltara al abrir un chat, contraer llamadas de herramientas, cargar imágenes o recibir una respuesta en streaming.
+- Se corrigió que los rechazos por límite de uso provocaran errores repetidos o incorrectos o bloquearan otros modelos; ahora la cuenta o el modelo afectado espera hasta la hora indicada.
 - Se corrigió que las respuestas de Antigravity fallaran al enviar un mensaje mientras estaba trabajando.
 - Se corrigió que la terminal de una conversación se abriera en una carpeta distinta de su carpeta de trabajo.
 - Se corrigió que la vista del navegador del PC en el teléfono cambiara de vídeo a imágenes fijas o mostrara la página anterior.
-- Se corrigió que en el teléfono los desplegables y botones de menú se abrieran al empezar a desplazarse; ahora solo se abren al pulsar (#717).
-- Se corrigió que pulsar una sesión de la lista en el teléfono activara el botón oculto de favoritos o Archivar; ahora ambos solo se muestran en la sesión seleccionada.
-- Se corrigió que, en tabletas y PC con pantalla táctil, un toque pulsara botones ocultos, como eliminar una imagen en Studio o cerrar otra pestaña.
-- Se corrigió que, en el teléfono, pulsar en cualquier parte de la fila de un trabajo en curso de Studio lo cancelara.
+- Se corrigió que en el teléfono los desplegables y botones de menú se abrieran al empezar a desplazarse en lugar de hacerlo solo al pulsar (#717).
+- Se corrigió que los toques accidentales en teléfonos, tabletas y PC con pantalla táctil activaran botones ocultos o cancelaran un trabajo de Studio en curso.
 - Se corrigió que faltaran algunos planes en Estadísticas y que algunos trabajos se contaran dos veces.
-- Se corrigió que, al elegir el modelo de un agente, el campo del modelo y los menús que abre se estiraran por toda la ventana.
-- Se corrigió que no se pudiera ver ni elegir el modelo en Bifurcar sesión.
-- Se corrigió que una imagen rechazada por Dreamina quedara en curso y frenara las siguientes; ahora falla con el motivo de Dreamina y las nuevas solicitudes esperan unos minutos.
+- Se corrigió que el selector de modelos no mostrara ni permitiera elegir modelos en Bifurcar sesión, y que se estirara por toda la ventana al elegir el modelo de un agente.
+- Se corrigió que las imágenes rechazadas por Dreamina quedaran en curso y bloquearan las siguientes; ahora fallan con el motivo de Dreamina y pausan brevemente las nuevas solicitudes.
 
 ## v1.5.10 - 2026-12-28
 

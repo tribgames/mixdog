@@ -4,49 +4,46 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
-Esta atualização abre arquivos grandes e vídeos na hora no celular, permite ver as páginas `localhost` do PC pelo celular e adiciona conversas mais largas e fórmulas matemáticas nas frases.
+Esta atualização permite responder a qualquer cartão de solicitação com suas próprias palavras, mantém a leitura estável enquanto os chats abrem ou atualizam e abre arquivos grandes e páginas `localhost` no celular.
 
 ### Novos recursos
 
+- **Responder direto nos cartões** — Adicionada a opção de digitar sua própria resposta em cartões de pergunta, aprovação, terminal e segredos; tokens e senhas ficam no cartão, inclusive no celular, sem aparecer no chat.
 - **Largura da conversa** — Adicionada a opção de escolher Padrão, Ampla ou Largura total para as conversas em Configurações → Tema (#711).
-- **`localhost` no celular** — Adicionada a abertura de links `localhost` do PC no painel de navegador do celular. Páginas que o celular não consegue exibir abrem como uma visualização do navegador do PC.
-- **Fórmulas em frases e tabelas** — Adicionada a exibição de `$...$` como fórmulas matemáticas dentro de frases e tabelas. Preços como `$10` e variáveis como `$PATH` continuam como texto (#712).
+- **`localhost` no celular** — Adicionada a abertura de links `localhost` do PC no painel de navegador do celular; páginas que o celular não consegue exibir abrem como visualização do navegador do PC.
+- **Fórmulas em frases e tabelas** — Adicionada a exibição de `$...$` como fórmulas matemáticas dentro de frases e tabelas, enquanto preços como `$10` e variáveis como `$PATH` continuam como texto (#712).
 
 ### Alterações
 
-- Arquivos no celular agora abrem independentemente do tamanho. Vídeos reproduzem enquanto baixam e permitem pular para qualquer ponto.
+- Arquivos no celular agora abrem em qualquer tamanho, vídeos reproduzem enquanto carregam com avanço livre e arquivos do Office são baixados no formato original.
+- O painel lateral agora salva arquivos no formato original, permite arrastar imagens ampliadas para mover e abre imagens altas na largura do painel.
 - A visualização do navegador do PC no celular foi ajustada para ficar mais nítida e se mover com mais suavidade.
-- Todas as páginas de Estatísticas agora oferecem 7 dias, 30 dias ou datas escolhidas (30 dias em assinaturas, 7 nas demais), e Desempenho lista os modelos por nível de raciocínio.
-- Em Estatísticas, o nível recomendado agora usa sempre os últimos 30 dias qualquer que seja o período e só aparece quando economiza claramente o limite.
-- O Valor dos planos Claude em Estatísticas agora exclui o Fable e mostra o número próprio do Fable ao lado.
-- Comandos que continuam rodando, como servidores, não deixam mais uma conversa marcada como em andamento. Apenas um comando que o agente está aguardando faz isso.
+- Estatísticas agora oferece intervalos de 7 dias, 30 dias e datas personalizadas, e Desempenho lista os modelos por esforço de raciocínio.
+- Em Estatísticas, o esforço recomendado agora usa sempre os últimos 30 dias e só aparece quando economiza claramente o limite.
+- A página Patrocinadores em Configurações agora carrega os patrocinadores e colaboradores atuais sempre que é aberta, exibindo a última lista quando estiver offline.
+- Comandos em segundo plano, como servidores, não marcam mais a conversa como em andamento, a menos que o agente esteja aguardando por eles.
 - No Windows, o aplicativo agora fica menos lento enquanto builds ou testes usam todo o processador.
 - Respostas e conversas muito longas agora abrem mais rápido, começando pelo final (#709).
-- Páginas, vídeos e Visualizar que não estão visíveis agora descansam e usam menos memória. Chamadas, áudio em reprodução e picture-in-picture continuam normalmente.
-- Imagens anexadas agora são enviadas no maior tamanho que o modelo consegue ler.
-- A limpeza de Worktrees agora remove as que já têm suas alterações na branch principal e mantém qualquer uma com arquivos que não existem em outro lugar.
+- Páginas, vídeos e Visualizar ocultos agora descansam para usar menos memória, enquanto chamadas, gravações, reprodução de áudio e picture-in-picture continuam normalmente.
 - O ícone do aplicativo foi ajustado para remover a borda prateada e ficar mais nítido em tamanhos pequenos.
-- Os botões foram padronizados: na parte inferior da janela no celular eles dividem a largura, os de adicionar sob um título usam um ícone de mais e Excluir/Remover usam texto vermelho e confirmação em vermelho sólido.
-- Em tablets e PCs com tela sensível ao toque, botões que só apareciam com o mouse agora surgem ao tocar, como remover anexos ou abrir e descartar arquivos alterados; branches têm um menu `⋯`.
-- Mensagens enviadas por outra sessão ou por um bot agora mostram remetente e horário sobre um balão contornado; toque no nome para abrir essa sessão.
+- Os botões foram ajustados para que os da parte inferior no celular dividam a largura, os de adicionar em listas usem um ícone de mais e Excluir/Remover confirmem em vermelho sólido.
+- Em tablets e PCs com tela sensível ao toque, botões que só apareciam com o mouse agora surgem ao tocar — como remover anexos ou abrir e descartar arquivos alterados — com um menu `⋯` para branches.
+- Mensagens de outra sessão ou de um bot agora mostram remetente e horário em um balão contornado; toque no nome para abrir essa sessão.
 
 ### Correções de bugs
 
 - Corrigido o problema em que projetos em uma unidade de rede mapeada como `P:` eram salvos pelo caminho `\\server`, impedindo que fossem encontrados novamente e quebrando builds (#713).
-- Corrigido o problema em que respostas não continuavam quando o aplicativo reiniciava enquanto aguardavam um comando.
-- Corrigido o problema em que as mensagens se deslocavam para cima e para baixo logo após abrir uma conversa ou um chat de bot.
-- Corrigido o Antigravity tentando novamente por minutos uma solicitação recusada e o limite de um modelo bloqueando os outros modelos da conta.
-- Corrigidas as falhas nas respostas do Antigravity quando uma mensagem era enviada enquanto ele trabalhava.
+- Corrigida a perda de respostas parciais, relatórios de agentes ou tarefas em segundo plano e comandos em espera quando o app reinicia ou trava no meio do trabalho; as conversas agora marcam a interrupção e entregam os relatórios ao reiniciar.
+- Corrigido o deslocamento do trecho em leitura ao abrir um chat, recolher chamadas de ferramentas, carregar imagens ou receber uma resposta em streaming.
+- Corrigidas recusas por limite de taxa que geravam erros repetidos ou incorretos e bloqueavam outros modelos; a conta ou modelo afetado agora aguarda até o horário indicado.
+- Corrigidas falhas nas respostas do Antigravity quando uma mensagem era enviada enquanto ele trabalhava.
 - Corrigido o terminal de uma conversa abrindo em uma pasta diferente da sua pasta de trabalho.
 - Corrigida a visualização do navegador do PC no celular trocando de vídeo para imagens estáticas ou mostrando a página anterior.
-- Corrigidos menus suspensos e botões de menu no celular abrindo ao começar a rolar sobre eles; agora eles só abrem com um toque (#717).
-- Corrigido tocar em uma sessão na lista no celular acionando o botão oculto de favoritos ou Arquivar; agora ambos aparecem apenas na sessão selecionada.
-- Corrigido o toque em tablets e PCs com tela sensível ao toque acionando botões ocultos, como excluir uma imagem no Studio ou fechar outra aba.
-- Corrigido tocar em qualquer parte da linha de uma tarefa em andamento do Studio no celular cancelando-a.
+- Corrigidos menus suspensos e botões de menu no celular abrindo ao começar a rolar, em vez de abrir apenas com um toque (#717).
+- Corrigidos toques acidentais em celulares, tablets e PCs com tela sensível ao toque que acionavam botões ocultos ou cancelavam uma tarefa em andamento no Studio.
 - Corrigidos alguns planos ausentes em Estatísticas e alguns trabalhos contados duas vezes.
-- Corrigido o problema em que, ao escolher o modelo de um agente, o campo de modelo e os menus que ele abre se esticavam por toda a janela.
-- Corrigido o problema em que não era possível ver nem escolher o modelo em Ramificar sessão.
-- Corrigido o problema em que uma imagem recusada pelo Dreamina ficava em andamento e travava as seguintes; agora ela falha com o motivo do Dreamina e novas solicitações aguardam alguns minutos.
+- Corrigido o seletor de modelos que não exibia nem selecionava modelos em Ramificar sessão e se esticava por toda a janela ao escolher o modelo de um agente.
+- Corrigido o problema em que imagens recusadas pelo Dreamina continuavam em andamento e bloqueavam as seguintes; agora falham com o motivo do Dreamina e pausam brevemente novas solicitações.
 
 ## v1.5.10 - 2026-12-28
 
