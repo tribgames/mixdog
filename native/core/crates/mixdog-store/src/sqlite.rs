@@ -427,7 +427,8 @@ impl SqliteStore {
             let repairer = Arc::new(repairer);
             for _ in 0..threads {
                 let (repairer, data) = (repairer.clone(), data.to_path_buf());
-                repairs.push(thread.spawn_thread("mixdog-index-repair", move |_| repair_owed(&repairer, &data)).map_err(|e| DbError::Write(e.to_string()))?);
+                repairs
+                    .push(thread.spawn_repair_thread("mixdog-index-repair", move || repair_owed(&repairer, &data)).map_err(|e| DbError::Write(e.to_string()))?);
             }
         }
         Ok(SqliteStore {

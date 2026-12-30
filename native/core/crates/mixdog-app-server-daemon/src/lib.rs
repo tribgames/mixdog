@@ -170,7 +170,7 @@ pub fn boot_executors() -> Result<(Arc<Executors>, LaneTokens), ServeError> {
 /// `owner`: the core ends with its launcher, which holds the other end of its stdin pipe (`serve --owner-stdin`).
 pub fn run(desktop_confirmation_pipe: bool, owner: bool) -> Result<(), ServeError> {
     adopt_login_shell_environment(std::io::IsTerminal::is_terminal(&std::io::stdin()));
-    let (executors, tokens) = boot_executors()?;
+    let (executors, tokens) = mixdog_rt::exec::boot(RtConfig { foreground: true, ..RtConfig::detect() })?;
     startup_end(executors.handle(TaskClass::Work).block_on(serve(&executors, tokens, desktop_confirmation_pipe, owner)))
 }
 

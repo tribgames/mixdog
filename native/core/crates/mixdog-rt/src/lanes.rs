@@ -59,6 +59,8 @@ pub enum ThreadKind {
     WebrtcMedia,
     /// The single write connection of one SQLite database (RL §8).
     SqliteWriter,
+    /// One of the threads that rebuild an index at open: not raised, as it has one per core.
+    SqliteRepair,
     /// The effort judge's own thread (one per judge model, as Node's judge worker) and the ONNX
     /// Runtime threads its session starts.
     EffortJudge,

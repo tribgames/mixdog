@@ -317,6 +317,15 @@ token!(
     /// SQLite writer threads (one per database).
     SqliteWriterThread: ThreadToken => ThreadKind::SqliteWriter
 );
+impl SqliteWriterThread {
+    /// Starts a named OS thread of kind [`ThreadKind::SqliteRepair`].
+    pub fn spawn_repair_thread<T: Send + 'static>(self, name: &str, body: impl FnOnce() -> T + Send + 'static) -> std::io::Result<std::thread::JoinHandle<T>> {
+        crate::exec::start_thread(name.to_owned(), None, move || {
+            crate::backend().enter_thread(ThreadKind::SqliteRepair);
+            body()
+        })
+    }
+}
 token!(
     /// The effort judge's thread and the ONNX Runtime threads of its session.
     JudgeThread: ThreadToken => ThreadKind::EffortJudge

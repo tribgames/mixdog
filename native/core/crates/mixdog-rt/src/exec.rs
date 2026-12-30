@@ -54,7 +54,8 @@ use threads::WorkerThreads;
 const LANES: [LaneKind; 7] =
     [LaneKind::CpuInteractive, LaneKind::CpuBulk, LaneKind::InteractiveIo, LaneKind::DurabilityIo, LaneKind::MaintenanceIo, LaneKind::SpawnIo, LaneKind::PtyIo];
 
-const THREAD_KINDS: [ThreadKind; 5] = [ThreadKind::Control, ThreadKind::Computer, ThreadKind::WebrtcMedia, ThreadKind::SqliteWriter, ThreadKind::EffortJudge];
+const THREAD_KINDS: [ThreadKind; 6] =
+    [ThreadKind::Control, ThreadKind::Computer, ThreadKind::WebrtcMedia, ThreadKind::SqliteWriter, ThreadKind::EffortJudge, ThreadKind::SqliteRepair];
 
 fn lane_index(kind: LaneKind) -> usize {
     match kind {
@@ -75,6 +76,7 @@ fn thread_index(kind: ThreadKind) -> usize {
         ThreadKind::WebrtcMedia => 2,
         ThreadKind::SqliteWriter => 3,
         ThreadKind::EffortJudge => 4,
+        ThreadKind::SqliteRepair => 5,
     }
 }
 
@@ -113,13 +115,24 @@ const fn lane_lease(kind: LaneKind) -> Duration {
 const fn thread_priority(kind: ThreadKind) -> Priority {
     match kind {
         ThreadKind::Control => Priority::AboveNormal,
-        ThreadKind::Computer | ThreadKind::SqliteWriter | ThreadKind::EffortJudge => Priority::Normal,
+        ThreadKind::Computer | ThreadKind::SqliteWriter | ThreadKind::EffortJudge | ThreadKind::SqliteRepair => Priority::Normal,
         ThreadKind::WebrtcMedia => Priority::BelowNormal,
     }
 }
 
 const CONTROL_PRIORITY: Priority = Priority::AboveNormal;
 const WORK_PRIORITY: Priority = Priority::Normal;
+
+/// `priority` of a thread that answers the window or streams a reply: one step up in a [`RtConfig::foreground`] process on
+/// Windows (elsewhere raising takes a privilege). The threads are raised, not the process class: every other thread stays at or
+/// below an ordinary program's, and so does every child process.
+const fn foreground_priority(foreground: bool, priority: Priority) -> Priority {
+    match priority {
+        Priority::Normal if foreground && cfg!(windows) => Priority::AboveNormal,
+        Priority::AboveNormal if foreground && cfg!(windows) => Priority::Highest,
+        other => other,
+    }
+}
 
 /// Size of one pooled lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +178,8 @@ pub struct RtConfig {
     pub spawn_io: PoolParams,
     /// Concurrent PTY or piped-child reader jobs (scaled by cores; the process manager is uncapped by default, DS §6.4).
     pub pty_max_live: usize,
+    /// The process serves a window: see [`foreground_priority`].
+    pub foreground: bool,
 }
 
 impl RtConfig {
@@ -192,6 +207,7 @@ impl RtConfig {
             // when a first-run scan stalls the warm 4.
             spawn_io: PoolParams { threads: 4, max_threads: 32, room: 64, queue: NODE_NORMAL_QUEUE },
             pty_max_live: 64 * cores,
+            foreground: false,
         }
     }
 
@@ -216,19 +232,22 @@ pub struct Executors {
     work_threads: WorkerThreads,
     threads_entered: [AtomicU64; THREAD_KINDS.len()],
     priority_failures: Arc<AtomicU64>,
+    foreground: bool,
 }
 
 impl Executors {
     pub fn start(config: RtConfig) -> io::Result<Self> {
         priority::init()?;
         let priority_failures = Arc::new(AtomicU64::new(0));
+        let control_priority = foreground_priority(config.foreground, CONTROL_PRIORITY);
+        let work_priority = foreground_priority(config.foreground, WORK_PRIORITY);
         #[cfg(feature = "virtual-clock")]
         let virtual_runtimes = if crate::virtual_clock::requested() {
             let on = |priority: Priority| {
                 let failures = priority_failures.clone();
                 move || apply_priority(priority, &failures)
             };
-            Some(crate::virtual_clock::start(on(CONTROL_PRIORITY), on(WORK_PRIORITY))?)
+            Some(crate::virtual_clock::start(on(control_priority), on(work_priority))?)
         } else {
             None
         };
@@ -238,15 +257,16 @@ impl Executors {
         let (control, work, control_runtime, work_runtime) = match virtual_runtimes {
             Some((control, work)) => (control, work, None, None),
             None => {
-                let control_runtime = runtime("mixdog-rt-c", config.control_threads, CONTROL_PRIORITY, &priority_failures, &control_threads)?;
-                let work_runtime = runtime("mixdog-rt-w", config.work_threads, WORK_PRIORITY, &priority_failures, &work_threads)?;
+                let control_runtime = runtime("mixdog-rt-c", config.control_threads, control_priority, &priority_failures, &control_threads)?;
+                let work_runtime = runtime("mixdog-rt-w", config.work_threads, work_priority, &priority_failures, &work_threads)?;
                 (control_runtime.handle().clone(), work_runtime.handle().clone(), Some(control_runtime), Some(work_runtime))
             }
         };
         let pooled = |kind: LaneKind, params: PoolParams| {
+            let serves_window = matches!(kind, LaneKind::CpuInteractive | LaneKind::InteractiveIo | LaneKind::DurabilityIo);
             LaneExec::pooled(
                 kind,
-                lane_priority(kind),
+                foreground_priority(config.foreground && serves_window, lane_priority(kind)),
                 params.threads,
                 params.max_threads,
                 params.room,
@@ -279,6 +299,7 @@ impl Executors {
             work_threads,
             threads_entered: std::array::from_fn(|_| AtomicU64::new(0)),
             priority_failures,
+            foreground: config.foreground,
         })
     }
 
@@ -388,7 +409,8 @@ impl Backend for Executors {
 
     fn enter_thread(&self, kind: ThreadKind) {
         self.threads_entered[thread_index(kind)].fetch_add(1, Relaxed);
-        apply_priority(thread_priority(kind), &self.priority_failures);
+        let serves_window = matches!(kind, ThreadKind::Control | ThreadKind::SqliteWriter);
+        apply_priority(foreground_priority(self.foreground && serves_window, thread_priority(kind)), &self.priority_failures);
     }
 
     fn capacity_notify(&self, lane: LaneKind) -> Option<Arc<Notify>> {

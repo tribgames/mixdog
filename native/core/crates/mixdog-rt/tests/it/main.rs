@@ -8,6 +8,8 @@ mod blocking_pool;
 mod elastic;
 #[path = "../executors.rs"]
 mod executors;
+#[path = "../foreground.rs"]
+mod foreground;
 #[path = "../lane_wedged.rs"]
 mod lane_wedged;
 #[path = "../submit_wait.rs"]

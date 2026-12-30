@@ -72,6 +72,7 @@ import { createTurnAttention, type TurnAttention } from './turn-attention';
 import type { InitializeResponse, WindowFocusEntry } from '../../../../packages/protocol/src/index.ts';
 import { paintedSessionIds, screenSessionIds, watchScreenSessions, windowHasSessionOpen } from './screen-sessions';
 import { micaLibraryPath } from './window-mica';
+import { raiseForegroundPriority } from './window-priority';
 import { onProtocolAttached, publishScreenSessions, watchScreenWindow } from './protocol/screen-sessions-publish';
 import { adoptProfileIfBehind } from './protocol/profile-adopt';
 import { desktopIdentity } from './desktop-identity';
@@ -456,13 +457,16 @@ app.commandLine.appendSwitch(
     .join(' ')
 );
 
-// Shell/agent launchers may themselves run below normal priority. The desktop
-// chrome must not inherit that class: keep main at normal while the service
-// explicitly lowers only the compute tree that should yield to the UI.
-try {
-  setPriority(0, osConstants.priority.PRIORITY_NORMAL);
-} catch (error) {
-  console.warn('Mixdog desktop main could not restore normal process priority:', error);
+// Shell/agent launchers may themselves run below normal priority, which the desktop chrome must not inherit.
+// On Windows it runs a step above the agents' commands, so a loaded machine does not freeze the app.
+if (process.platform === 'win32') {
+  raiseForegroundPriority(() => BrowserWindow.getAllWindows());
+} else {
+  try {
+    setPriority(0, osConstants.priority.PRIORITY_NORMAL);
+  } catch (error) {
+    console.warn('Mixdog desktop main could not restore normal process priority:', error);
+  }
 }
 
 const launchOptions = optionsOfLaunch(process.argv);

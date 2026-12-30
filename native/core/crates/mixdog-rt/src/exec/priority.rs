@@ -1,6 +1,6 @@
 //! Per-thread OS priority, set by the thread itself when it starts.
 //!
-//! - Windows: `SetThreadPriority` `ABOVE_NORMAL` / `NORMAL` / `BELOW_NORMAL`.
+//! - Windows: `SetThreadPriority` `HIGHEST` / `ABOVE_NORMAL` / `NORMAL` / `BELOW_NORMAL`.
 //! - Linux: per-thread `setpriority` with nice 0 for above-normal and normal, +10 for below-normal, never below the floor: the
 //!   nice of the process's thread-group leader, read once at boot, so a host launched below normal stays there. A thread starts
 //!   at its creator's nice, and without privilege it cannot take a lower one, so every thread that takes a priority is started
@@ -10,9 +10,11 @@
 use std::io;
 use std::thread::JoinHandle;
 
-/// The three scheduling levels the executor table uses.
+/// The scheduling levels the executor table uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Priority {
+    /// Windows only: the above-normal work of a foreground process.
+    Highest,
     AboveNormal,
     Normal,
     BelowNormal,
@@ -67,6 +69,7 @@ mod imp {
     use windows_sys::Win32::System::Threading::SetThreadPriority;
     use windows_sys::Win32::System::Threading::THREAD_PRIORITY_ABOVE_NORMAL;
     use windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL;
+    use windows_sys::Win32::System::Threading::THREAD_PRIORITY_HIGHEST;
     use windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL;
 
     pub(super) use super::start_here as start_thread;
@@ -77,6 +80,7 @@ mod imp {
 
     pub(super) fn set_current_thread(priority: Priority) -> io::Result<()> {
         let level = match priority {
+            Priority::Highest => THREAD_PRIORITY_HIGHEST,
             Priority::AboveNormal => THREAD_PRIORITY_ABOVE_NORMAL,
             Priority::Normal => THREAD_PRIORITY_NORMAL,
             Priority::BelowNormal => THREAD_PRIORITY_BELOW_NORMAL,
@@ -218,7 +222,7 @@ mod imp {
 
     fn nice_for(priority: Priority, floor: libc::c_int) -> libc::c_int {
         let desired = match priority {
-            Priority::AboveNormal | Priority::Normal => 0,
+            Priority::Highest | Priority::AboveNormal | Priority::Normal => 0,
             Priority::BelowNormal => 10,
         };
         // Higher nice is lower priority: never above the priority the process runs at.
@@ -255,7 +259,7 @@ mod imp {
 
     pub(super) fn set_current_thread(priority: Priority) -> io::Result<()> {
         let class = match priority {
-            Priority::AboveNormal => libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
+            Priority::Highest | Priority::AboveNormal => libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
             Priority::Normal => libc::qos_class_t::QOS_CLASS_DEFAULT,
             Priority::BelowNormal => libc::qos_class_t::QOS_CLASS_UTILITY,
         };
