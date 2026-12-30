@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { helperTest } from './lib/tree-helper-gate.mjs';
@@ -260,7 +260,10 @@ test('--end-inside ends a process only when it is verified inside the directory'
   const dir = mkdtempSync(join(tmpdir(), 'end-inside-'));
   const elsewhere = mkdtempSync(join(tmpdir(), 'end-inside-other-'));
   const exe = join(dir, WINDOWS ? 'inside.exe' : 'inside');
-  copyFileSync(process.execPath, exe);
+  // Linked on macOS: a new executable deleted during the check before its first start crashes the system's checker (syspolicyd),
+  // and every other program then waiting for its own first start waits for ever.
+  if (process.platform === 'darwin') symlinkSync(process.execPath, exe);
+  else copyFileSync(process.execPath, exe);
   const inside = spawn(exe, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
   const endInside = (where) =>
     spawnSync(helperPath(), ['--end-inside', where, String(inside.pid)], {

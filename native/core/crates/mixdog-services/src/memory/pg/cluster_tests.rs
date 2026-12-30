@@ -1,6 +1,6 @@
 use super::*;
 use crate::memory::tests::awaiting::{awaiting, awaiting_for};
-use crate::memory::tests::fakes::{Fake, as_postgres_names, dead_pid, pid_file, pid_file_started, serve_data_directory};
+use crate::memory::tests::fakes::{Fake, as_postgres_names, dead_pid, lay_out, pid_file, pid_file_started, serve_data_directory};
 use crate::memory::tests::support::preferred_port;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
@@ -479,7 +479,7 @@ fn runtime_with_failing_pg_ctl(dir: &Path) -> PgRuntime {
     let runtime = PgRuntime::new(dir.join("runtime"));
     let image = runtime.bin("pg_ctl");
     std::fs::create_dir_all(image.parent().unwrap()).unwrap();
-    std::fs::copy(if cfg!(windows) { r"C:\Windows\System32\choice.exe" } else { "/bin/sleep" }, &image).unwrap();
+    lay_out(if cfg!(windows) { r"C:\Windows\System32\choice.exe" } else { "/bin/sleep" }, &image);
     runtime
 }
 

@@ -4,6 +4,19 @@
 
 use std::path::Path;
 
+/// Lays out the system program `source` as `image`: a copy, a symbolic link on macOS.
+///
+/// macOS checks a new executable before its first start. One that is ended and deleted while it is being checked crashes the checker
+/// (`syspolicyd`), and every other program then waiting for its own first start, of any test or app, waits for ever.
+pub fn lay_out(source: &str, image: &Path) {
+    #[cfg(target_os = "macos")]
+    if !image.is_symlink() {
+        std::os::unix::fs::symlink(source, image).expect("link an image");
+    }
+    #[cfg(not(target_os = "macos"))]
+    std::fs::copy(source, image).expect("copy an image");
+}
+
 /// A process that stays alive and answers nothing, whose image is named `image_name` (a name tells nothing of a postmaster: a test names one
 /// `postgres` to show that). It is ended when this guard goes, whatever the test did.
 pub struct Fake(std::process::Child);
@@ -25,7 +38,7 @@ impl Fake {
             ("/bin/sleep", image_name.to_owned(), &["60"])
         };
         let image = dir.join(name);
-        std::fs::copy(source, &image).expect("copy an image");
+        lay_out(source, &image);
         let mut command = std::process::Command::new(image);
         command.args(args).stdout(std::process::Stdio::null());
         if let Some(folder) = folder {
