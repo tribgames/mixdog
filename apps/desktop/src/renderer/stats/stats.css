@@ -972,7 +972,7 @@ button.pubstats-title,
   translate: -50%;
 }
 /* The figures that stand there unasked, of no recommended effort, have no more than this: a ring would recommend it. */
-.pubstats-rungs > :is(:hover, [aria-checked="true"], [data-spot]) {
+.pubstats-rungs > button:is(:hover, [aria-checked="true"], [data-spot]) {
   color: var(--mx-text);
 }
 .pubstats-rungs > [data-spot] > * {

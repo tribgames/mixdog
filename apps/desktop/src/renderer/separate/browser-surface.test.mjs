@@ -40,6 +40,6 @@ test('a step of the agent that waits is answered in the window of its browser', 
     button.textContent.startsWith('Allow just once')
   );
   await act(async () => allow.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 })));
-  assert.deepEqual(decided, [['own', 'once', undefined]]);
+  assert.deepEqual(decided, [['own', 'once', undefined, undefined]]);
   assert.equal(window.document.querySelector('.approval-prompt'), null);
 });
