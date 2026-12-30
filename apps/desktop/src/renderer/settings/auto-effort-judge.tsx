@@ -43,7 +43,6 @@ function JudgeModel({
   return (
     <span className="auto-effort-judge-field">
       <ModelRouteEditor
-        dropdown
         ariaLabel={t('Model')}
         models={models}
         providerNames={providerNames}

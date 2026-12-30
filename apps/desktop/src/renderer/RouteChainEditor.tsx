@@ -140,9 +140,6 @@ export function RouteChainEditor({
               // One model may sit on two rows (API key and subscription).
               providerLabel
               accountPin={accountPin && index === 0}
-              // A chain row sits in a narrow panel or dialog column: the picker
-              // drops down under its field, and its panes open beside it only where they fit.
-              dropdown
               value={entry as unknown as DesktopModelSelection}
               models={models.filter((model) => {
                 const provider = canonicalRouteProvider(model.provider);

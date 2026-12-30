@@ -5,7 +5,6 @@ import {
   routeContentFit,
   routeDrillBox,
   routeDrillHeight,
-  routeDropdownBox,
   routeFlyoutBox,
   routeFlyoutFit,
   routeFlyoutFitsBeside,
@@ -111,16 +110,15 @@ export function useRouteLayout({
   setSheetBox,
   setFlyoutBox,
   setDrill,
-  dropdown = false,
+  field = false,
   rowWide = false,
   bottomSheet = false,
 }: {
   /** The sheet is a phone's bottom sheet across the screen: every pane drills into it. */
   bottomSheet?: boolean;
-  /** RouteEditor `dropdown`: the sheet hangs under (or above) the trigger at
-   *  its width; a pane flies out beside it where its panel has the room and
-   *  otherwise takes that same box. */
-  dropdown?: boolean;
+  /** The trigger is a form's field: the sheet is the composer panel's own
+   *  width whatever the field's, and nothing leaves the side panel around it. */
+  field?: boolean;
   /** The trigger is a session panel row: the sheet stands on the row's own edges (onAnchorEdges); its panes still
    *  open beside it, or over it where no side has the room. */
   rowWide?: boolean;
@@ -138,36 +136,7 @@ export function useRouteLayout({
   setFlyoutBox: Dispatch<SetStateAction<RoutePanelBox | null>>;
   setDrill: Dispatch<SetStateAction<boolean>>;
 }) {
-  // A dropdown hangs from the trigger itself and may use the rest of its lane
-  // (its `.route-editor` box: the field's row width) to the right of the chip.
-  const dropdownAnchor = useCallback(
-    (triggerRect: RouteTriggerRect) => {
-      const lane = trigger.current?.parentElement?.getBoundingClientRect();
-      return lane && lane.width > 0
-        ? {
-            left: triggerRect.left,
-            right: Math.max(lane.right, triggerRect.right),
-            top: triggerRect.top,
-            bottom: triggerRect.bottom,
-          }
-        : triggerRect;
-    },
-    [trigger]
-  );
-
-  // ...sized to the chip's natural label (never narrower than the chip) or the
-  // open pane's own preferred width, whichever is wider.
-  const dropdownBox = useCallback(
-    (triggerRect: RouteTriggerRect, height: number, bounds: RouteViewportBox, paneWidth = 0) => {
-      const chip = triggerRect.right - triggerRect.left;
-      const natural = trigger.current ? naturalTriggerWidth(trigger.current) : ROUTE_PANEL_WIDTH;
-      return routeDropdownBox(dropdownAnchor(triggerRect), height, bounds, Math.max(chip, natural, paneWidth));
-    },
-    [dropdownAnchor, trigger]
-  );
-
-  // ...and stays inside the side panel that holds it, never over the conversation.
-  const dropdownViewport = useCallback(
+  const fieldViewport = useCallback(
     (viewport: RouteViewportBox): RouteViewportBox => {
       const panel = trigger.current?.closest('.workbench-side-panel')?.getBoundingClientRect();
       if (!panel || panel.width <= 0 || panel.height <= 0) return viewport;
@@ -183,7 +152,6 @@ export function useRouteLayout({
   const paneLayout = useCallback(
     (nextSheet: RoutePanelBox, next: RouteSheetPane, viewport: RouteViewportBox) => {
       if (bottomSheet) return { box: nextSheet, drilled: true };
-      const triggerRect = trigger.current?.getBoundingClientRect();
       const row = rowButtons.current[next];
       const rowTop = row ? settledTop(row) : undefined;
       const size = {
@@ -191,33 +159,35 @@ export function useRouteLayout({
         width: preferredFlyoutWidth(next),
         catalog: next === 'model',
       };
-      if (dropdown && triggerRect) {
-        const bounds = dropdownViewport(viewport);
-        if (routeFlyoutFitsBeside(nextSheet, bounds, size.width)) {
-          return routePaneLayout(nextSheet, bounds, size, rowTop);
-        }
+      const bounds = field ? fieldViewport(viewport) : viewport;
+      const triggerRect = field ? trigger.current?.getBoundingClientRect() : undefined;
+      if (triggerRect && !routeFlyoutFitsBeside(nextSheet, bounds, size.width)) {
+        // Placed anew from the field: the side a short sheet fits may be a strip too low for the pane.
         const height = routeDrillHeight(size.maxHeight, bounds);
-        const box = dropdownBox(triggerRect, height, bounds, size.width);
+        const box = routeSheetBox(triggerRect, height, bounds, size.width, placement, align);
         return { box: size.catalog ? box : routeContentFit(box), drilled: true };
       }
-      return routePaneLayout(nextSheet, viewport, size, rowTop);
+      return routePaneLayout(nextSheet, bounds, size, rowTop);
     },
-    [bottomSheet, dropdown, dropdownBox, dropdownViewport, rowButtons, trigger]
+    [bottomSheet, field, fieldViewport, rowButtons, trigger, placement, align]
   );
 
   const measureSheet = useCallback(
     (triggerRect: RouteTriggerRect, viewport: RouteViewportBox, remeasure = false): RoutePanelBox => {
-      if (dropdown) return dropdownBox(triggerRect, sheetHeight, dropdownViewport(viewport));
       if (rowWide) {
         const row = { left: triggerRect.left, width: triggerRect.right - triggerRect.left };
         return onAnchorEdges(routeSheetBox(triggerRect, sheetHeight, viewport, row.width, placement, 'start'), row);
+      }
+      if (field) {
+        const bounds = fieldViewport(viewport);
+        return routeSheetBox(triggerRect, sheetHeight, bounds, ROUTE_PANEL_WIDTH, placement, align);
       }
       if (remeasure || labelWidth.current === null) {
         labelWidth.current = trigger.current ? naturalTriggerWidth(trigger.current) : ROUTE_PANEL_WIDTH;
       }
       return routeSheetBox(triggerRect, sheetHeight, viewport, labelWidth.current, placement, align);
     },
-    [dropdown, dropdownBox, dropdownViewport, rowWide, sheetHeight, labelWidth, trigger, placement, align]
+    [field, fieldViewport, rowWide, sheetHeight, labelWidth, trigger, placement, align]
   );
 
   /** Place the sheet and, when a pane is open, its flyout or drilled box. */

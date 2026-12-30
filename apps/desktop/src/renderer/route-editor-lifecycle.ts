@@ -16,7 +16,7 @@ type RouteSheetRefs = {
 /** The sheet's open/close state machine: which pane is open, the boxes the
  *  sheet and flyout occupy, and the refs the panes share. */
 export function useRouteSheet({
-  dropdown,
+  field = false,
   rowWide = false,
   placement,
   align,
@@ -24,7 +24,8 @@ export function useRouteSheet({
   surfaceActive,
   onOpenSheet,
 }: {
-  dropdown: boolean;
+  /** The trigger is a form's field (useRouteLayout). */
+  field?: boolean;
   /** The trigger is a session panel row: the sheet stands on its edges (useRouteLayout). */
   rowWide?: boolean;
   placement: 'above' | 'below';
@@ -108,7 +109,7 @@ export function useRouteSheet({
     setSheetBox,
     setFlyoutBox,
     setDrill,
-    dropdown,
+    field,
     rowWide,
     bottomSheet: phoneSheet,
   });

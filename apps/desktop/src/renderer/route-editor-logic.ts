@@ -90,22 +90,6 @@ export function routeSheetBox(
   );
 }
 
-/** A field's dropdown (RouteEditor `dropdown`): `trigger` is the lane it may
- *  use (left edge = the chip's). It takes the composer panel's width, widened
- *  to `preferredWidth` (the chip / model-name width), but never past the lane
- *  or viewport, so a narrow side panel still gets its full lane. Below the
- *  trigger unless only above has the room. A pane with no room beside it
- *  opens in this same footprint, sized to that pane. */
-export function routeDropdownBox(
-  trigger: RouteAnchorRect,
-  preferredHeight: number,
-  viewport: RouteViewport,
-  preferredWidth = ROUTE_PANEL_WIDTH
-): RoutePanelBox {
-  const width = Math.min(Math.max(1, trigger.right - trigger.left), routeSheetWidth(viewport, preferredWidth));
-  return anchoredRouteBox(trigger, preferredHeight, viewport, width, 'below', 'start');
-}
-
 function anchoredRouteBox(
   trigger: RouteAnchorRect,
   preferredHeight: number,

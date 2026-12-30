@@ -18,6 +18,12 @@
   width: 100%;
   flex: 1 1 0;
 }
+/* One width in every row whatever its model is called, less only where the row has less, with the × at the row's end.
+   A phone's field runs up to its ×. */
+html:not([data-mixdog-mobile-tabs]) .route-chain-row > .route-field {
+  flex: 0 1 calc(340px * var(--mx-content-scale, 1));
+  margin-inline-end: auto;
+}
 /* The field names its sign-in beside the model (#340); a long model name
    ellipsizes so the sign-in name and the effort always stay visible. */
 .route-field .route-trigger-copy > .model-route-label {

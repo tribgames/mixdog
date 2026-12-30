@@ -33,12 +33,6 @@ interface RouteEditorProps {
   /** Side the sheet opens toward: `above` for the composer's pill at the
    *  bottom of the screen, `below` for a dialog or settings field. */
   placement?: 'above' | 'below';
-  /** A side-panel field (bot profile, Lead editor): the sheet drops down at
-   *  the trigger's width and edges (above only without room below), a pane
-   *  flies out beside it where the panel has the room and otherwise opens
-   *  inside that same box, and the trigger never morphs — no flyout ever
-   *  leaves the panel. */
-  dropdown?: boolean;
   /** The pill edge the sheet lines up with: `start` where the pill grows
    *  rightwards (it leads its row), `end` where it sits at its row's right
    *  end and grows leftwards. */
@@ -104,7 +98,8 @@ interface RouteEditorProps {
   accountChoice?: RouteSessionChoice;
   /** The trigger is the session panel's row of this name (RouteTrigger). */
   triggerRowLabel?: string;
-  /** The trigger is a form's field (RouteTrigger). */
+  /** The trigger is a form's field (RouteTrigger): its menu keeps the composer panel's width, inside the side panel
+   *  that holds it. */
   field?: ControlSize;
   fieldLabel?: string;
 }
@@ -230,7 +225,6 @@ export function RouteEditor({
   answersModelPickerRequests = false,
   placement = 'above',
   align = 'start',
-  dropdown = false,
   sessionChoices = [],
   accountChoice,
   triggerRowLabel,
@@ -268,7 +262,7 @@ export function RouteEditor({
     (accountChoice ? ROUTE_SHEET_ROW_HEIGHT : 0) +
     (sessionChoices.length ? sessionChoices.length * ROUTE_SHEET_ROW_HEIGHT + ROUTE_SEPARATOR_HEIGHT : 0);
   const sheetState = useRouteSheet({
-    dropdown,
+    field: field !== undefined,
     // A trigger that is a session panel row opens its sheet on the row's edges.
     rowWide: Boolean(triggerRowLabel),
     placement,
@@ -425,7 +419,6 @@ export function RouteEditor({
             data-align={align}
             data-drilled={drilled ? '' : undefined}
             data-capped={panelBox.capped ? '' : undefined}
-            data-dropdown={dropdown ? '' : undefined}
             data-state={closing ? 'closing' : 'open'}
             data-phone-sheet={phoneSheet ? (drilled && pane === 'model' ? 'tall' : '') : undefined}
           >

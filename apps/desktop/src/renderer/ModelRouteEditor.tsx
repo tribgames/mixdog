@@ -40,7 +40,6 @@ export function ModelRouteEditor({
   labelForModel,
   providerNames,
   providerLabel = false,
-  dropdown = false,
   composerParity = false,
   autoEffortSwitch = false,
   turnEffort = '',
@@ -55,8 +54,6 @@ export function ModelRouteEditor({
   /** Name how the route signs in beside the model (route chain rows, where one
    *  model may sit on both an API key and a subscription). */
   providerLabel?: boolean;
-  /** Open as a dropdown under the trigger at its width (RouteEditor `dropdown`). */
-  dropdown?: boolean;
   /** Show the composer picker's Context slider and Auto effort switch. */
   composerParity?: boolean;
   /** Show the Auto effort switch without the rest of the composer parity set. */
@@ -287,7 +284,6 @@ export function ModelRouteEditor({
       onOpenSheet={autoEffortRoute.onOpenSheet}
       // A dialog/settings field: the sheet opens below it like every popup.
       placement="below"
-      dropdown={dropdown}
       accountChoice={accountChoice}
     />
   );
