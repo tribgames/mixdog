@@ -234,6 +234,8 @@ struct Who {
 struct JobSubmissionHook {
     jobs: Arc<MediaJobs>,
     id: String,
+    /// The [`hold::pause_key`] of its lane and who pays for it, kept here as its row may leave the table while it runs.
+    pause_key: String,
     /// When its run is asked about for the last time.
     follow_until: Instant,
     /// How long ago its journaled run was submitted; zero for a job started now.
@@ -305,27 +307,46 @@ impl dreamina::SubmissionHook for JobSubmissionHook {
     }
 
     fn refused(&self, reason: &str) {
-        self.jobs.pause_lane(&self.id, |lane, now| self.jobs.pauses.refused(lane, &self.id, reason, Duration::ZERO, now));
+        self.jobs.pause_lane(&self.pause_key, |lane, now| self.jobs.pauses.refused(lane, &self.id, reason, Duration::ZERO, now));
         self.jobs.release(&self.id);
     }
 
     fn refused_before(&self, reason: &str) {
         // A run of this session was told when it was answered.
         if !self.ran_for.is_zero() {
-            self.jobs.pause_lane(&self.id, |lane, now| self.jobs.pauses.refused(lane, &self.id, reason, self.ran_for, now));
+            self.jobs.pause_lane(&self.pause_key, |lane, now| self.jobs.pauses.refused(lane, &self.id, reason, self.ran_for, now));
         }
     }
 
     fn unclear(&self) {
-        self.jobs.pause_lane(&self.id, |lane, now| self.jobs.pauses.unclear(lane, &self.id, now));
+        self.jobs.pause_lane(&self.pause_key, |lane, now| self.jobs.pauses.unclear(lane, &self.id, now));
     }
 
     fn taken(&self) {
-        self.jobs.lane_took(&self.id);
+        self.jobs.lane_took(&self.pause_key, &self.id);
     }
 
     fn lane_wait(&self) -> Option<LaneWait> {
-        self.jobs.lane_wait(&self.id)
+        self.jobs.lane_wait(&self.pause_key, &self.id)
+    }
+}
+
+/// Lets go of the lane a job asks for when its work ends, however that ends and whether or not its row is still there.
+struct LaneTurn {
+    jobs: Arc<MediaJobs>,
+    id: String,
+    /// A run of the job is still asked about late.
+    open: bool,
+}
+
+impl Drop for LaneTurn {
+    fn drop(&mut self) {
+        // Without a runtime the core is stopping and no job is started.
+        if let Some(key) = self.jobs.pauses.ended(&self.id, self.open)
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            self.jobs.serve(hold::key_lane(&key));
+        }
     }
 }
 
@@ -1005,7 +1026,6 @@ impl MediaJobs {
             change(job);
             let settled = job.snapshot.clone();
             let _ = self.updates.send(JobEvent::Changed(settled.clone()));
-            self.pauses.ended(&job.pause_key, id);
             self.admit(&mut jobs, &settled["lane"])
         };
         for launch in ready {
@@ -1102,16 +1122,11 @@ impl MediaJobs {
         Some((until, reason))
     }
 
-    fn pause_key_of(&self, id: &str) -> Option<String> {
-        self.jobs.lock().unwrap().get(id).map(|job| job.pause_key.clone())
-    }
-
-    /// Job `id`'s submission was not taken: what `pause` makes of that for its [`hold::pause_key`] now (epoch ms), its queue
-    /// is told and served once the wait ends.
-    fn pause_lane(self: &Arc<Self>, id: &str, pause: impl FnOnce(&str, i64) -> Option<Instant>) {
-        let Some(key) = self.pause_key_of(id) else { return };
-        let Some(until) = pause(&key, (self.store.marks().now)()) else { return };
-        let lane = hold::key_lane(&key);
+    /// A submission of a job of `key`, a [`hold::pause_key`], was not taken: what `pause` makes of that now (epoch ms), its
+    /// queue is told and served once the wait ends.
+    fn pause_lane(self: &Arc<Self>, key: &str, pause: impl FnOnce(&str, i64) -> Option<Instant>) {
+        let Some(until) = pause(key, (self.store.marks().now)()) else { return };
+        let lane = hold::key_lane(key);
         self.serve(lane);
         self.keep_pauses();
         self.serve_at(lane.to_owned(), until);
@@ -1126,12 +1141,10 @@ impl MediaJobs {
         });
     }
 
-    /// Dreamina took job `id`'s submission: a lane that waited for that goes on as usual.
-    fn lane_took(self: &Arc<Self>, id: &str) {
-        if let Some(key) = self.pause_key_of(id)
-            && self.pauses.taken(&key, id)
-        {
-            self.serve(hold::key_lane(&key));
+    /// Dreamina took the submission of job `id` of `key`: a lane that waited for that goes on as usual.
+    fn lane_took(self: &Arc<Self>, key: &str, id: &str) {
+        if self.pauses.taken(key, id) {
+            self.serve(hold::key_lane(key));
             self.keep_pauses();
         }
     }
@@ -1148,13 +1161,13 @@ impl MediaJobs {
         });
     }
 
-    /// What job `id` waits for before it may submit, which its snapshot says; `None` once it may.
-    fn lane_wait(&self, id: &str) -> Option<LaneWait> {
+    /// What job `id` of `key` waits for before it may submit, which its snapshot says; `None` once it may.
+    fn lane_wait(&self, key: &str, id: &str) -> Option<LaneWait> {
         let mut jobs = self.jobs.lock().unwrap();
-        let job = jobs.get_mut(id)?;
-        let wait = self.pauses.claim(&job.pause_key, id);
+        let wait = self.pauses.claim(key, id);
+        let Some(job) = jobs.get_mut(id) else { return wait };
         let s = job.snapshot.as_object_mut().expect("snapshot is an object");
-        match self.lane_reason(&job.pause_key).filter(|_| wait.is_some()) {
+        match self.lane_reason(key).filter(|_| wait.is_some()) {
             Some((until, reason)) => {
                 s.insert("status".into(), json!("queued"));
                 say_waiting(s, until, Some(&reason));
@@ -1487,10 +1500,12 @@ impl MediaJobs {
             }
         }
         let (timed_out, settled) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let mut turn = LaneTurn { jobs: self.clone(), id: id.clone(), open: false };
         let _submitted_guard = tracked.then(|| {
             let hook = JobSubmissionHook {
                 jobs: self.clone(),
                 id: id.clone(),
+                pause_key: hold::pause_key(&resolved.lane, &who.payer),
                 follow_until,
                 ran_for,
                 late: late.is_some(),
@@ -1719,6 +1734,7 @@ impl MediaJobs {
         }
         let settled = settled.load(Ordering::Relaxed) || matches!(&outcome, RunOutcome::Failed { failure, .. } if failure.definite);
         let owed = open && !settled && !cancel.is_cancelled() && Instant::now() < follow_until && (late.is_some() || timed_out.load(Ordering::Relaxed));
+        turn.open = owed;
         if let (Some(_), true, RunOutcome::Failed { failure, .. }) = (&late, owed, &outcome) {
             // Still open: the job's row stays as it ended, saying what the run waits for.
             if matches!(failure.code.as_deref(), Some(dreamina::MEDIA_TIMEOUT | "MEDIA_LANE_UNAUTHENTICATED")) {
@@ -1749,6 +1765,8 @@ impl MediaJobs {
             // Its row may have left the table since it ended.
             self.jobs.lock().unwrap().entry(id.clone()).or_insert_with(|| Job::new(row, cancel.clone(), None));
         }
+        // Before the job settles: that serves the lane.
+        drop(turn);
         self.finish_job(&id, |job| {
             job.collecting = owed;
             let s = job.snapshot.as_object_mut().expect("snapshot is an object");
@@ -1831,6 +1849,7 @@ impl MediaJobs {
                 Err(_) => {}
             }
         }
+        self.pauses.ended(&id, false);
         if let Some(job) = self.jobs.lock().unwrap().get_mut(&id) {
             job.collecting = false;
         }

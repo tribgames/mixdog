@@ -309,13 +309,25 @@ impl LanePauses {
         true
     }
 
-    /// Job `id` has ended: the lane no longer waits on it.
-    pub(super) fn ended(&self, lane: &str, id: &str) {
+    /// Job `id` submits nothing more for now: no lane waits on it. While a run of it is `open`, that may still turn out to
+    /// be taken. Answers the lane it asked for.
+    pub(super) fn ended(&self, id: &str, open: bool) -> Option<String> {
         let mut lanes = self.lanes.lock().unwrap();
-        let Some(pause) = lanes.get_mut(lane).filter(|pause| pause.asking.as_deref() == Some(id)) else { return };
-        pause.asking = None;
+        let mut asked = None;
+        for (lane, pause) in lanes.iter_mut() {
+            if pause.asking.as_deref() == Some(id) {
+                pause.asking = None;
+                asked = Some(lane.clone());
+            }
+            if !open && pause.answered.as_deref() == Some(id) {
+                pause.answered = None;
+            }
+        }
         drop(lanes);
-        self.changed.send_replace(());
+        if asked.is_some() {
+            self.changed.send_replace(());
+        }
+        asked
     }
 
     /// Gives job `id` the lane's turn to submit, or names what it waits for.

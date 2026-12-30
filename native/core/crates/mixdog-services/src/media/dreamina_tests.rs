@@ -7119,6 +7119,96 @@ async fn a_cutout_without_a_result_times_out_its_job_and_comes_transparent_later
     assert_eq!(runs_of(&cli.inner, &["node", "cutout"]).len(), 1, "one cutout is charged");
 }
 
+/// Its cutouts are refused while `refusing`, then each is answered once `answer` is open.
+struct HeldCutouts {
+    inner: Arc<Unfinished>,
+    refusing: AtomicBool,
+    sent: AtomicUsize,
+    answer: watch::Sender<bool>,
+}
+
+#[async_trait]
+impl DreaminaCli for HeldCutouts {
+    async fn installed(&self) -> bool {
+        true
+    }
+
+    async fn install(&self, terminal: &str, command: &str) -> Result<(), String> {
+        self.inner.install(terminal, command).await
+    }
+
+    async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+        if args.starts_with(&["node".to_owned(), "cutout".to_owned()]) {
+            self.sent.fetch_add(1, Ordering::SeqCst);
+            if !self.refusing.load(Ordering::SeqCst) {
+                let _ = self.answer.subscribe().wait_for(|open| *open).await;
+            }
+            if self.refusing.load(Ordering::SeqCst) {
+                return ok(json!({ "items": [{ "error": { "message": REFUSED } }] }));
+            }
+        }
+        self.inner.run(args, timeout, cancel).await
+    }
+}
+
+/// A picture collected late asks for its lane after a pause with its cutout, its ended row swept before that or while the
+/// answer is awaited: nothing else goes meanwhile, and the answer, taken or refused, lets the lane go on.
+#[tokio::test(start_paused = true)]
+async fn a_lane_goes_on_after_a_late_cutout_asked_for_it_whose_row_was_swept() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    for (swept_before, refused) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("swept before it asks: {swept_before}, refused: {refused}");
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        let inner = Unfinished::new();
+        let cli = Arc::new(HeldCutouts { inner: inner.clone(), refusing: AtomicBool::new(true), sent: AtomicUsize::new(0), answer: watch::channel(false).0 });
+        let dreamina = stationary(cli.clone(), dir.path(), io);
+        dreamina.set(&json!({ "connected": true })).await.unwrap();
+        let (wall, start) = (Marks::default().now, tokio::time::Instant::now());
+        let began = wall();
+        let clock = Marks { now: Arc::new(move || began + i64::try_from(start.elapsed().as_millis()).unwrap()), ..Marks::default() };
+        let jobs = MediaJobs::new(Arc::new(MediaStore::with_marks(dir.path(), io, clock)), DreaminaTestGenerator::new(dreamina), Some(4));
+        let late = transparent_job(&jobs, 1).await;
+        assert_eq!(ended(&jobs, &late).await["errorCode"], MEDIA_TIMEOUT, "{case}");
+
+        let paused = transparent_job(&jobs, 1).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        inner.done.lock().unwrap().push(read_submissions(&media)[&paused].submit_id.clone());
+        assert!(ended(&jobs, &paused).await["warning"].as_str().unwrap().contains(REFUSED), "{case}");
+        cli.refusing.store(false, Ordering::SeqCst);
+        if swept_before {
+            tokio::time::sleep(Duration::from_secs(11 * 60)).await;
+            jobs.list();
+            assert!(jobs.get(&late).is_none(), "{case}");
+        }
+        inner.done.lock().unwrap().push(read_submissions(&media)[&late].submit_id.clone());
+        while cli.sent.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(11 * 60)).await;
+        jobs.list();
+        assert!(jobs.get(&late).is_none(), "{case}");
+        let next = jobs.start(&plain_picture()).await.unwrap();
+        assert_eq!((next["status"].as_str(), next["waitingFor"].as_str()), (Some("queued"), Some("providerInFlight")), "{case}: {next}");
+        let next = next["id"].as_str().unwrap().to_owned();
+
+        cli.refusing.store(refused, Ordering::SeqCst);
+        cli.answer.send_replace(true);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let shown = jobs.get(&next).unwrap();
+        if refused {
+            assert_eq!((shown["status"].as_str(), shown["waitUntil"].is_string()), (Some("queued"), true), "{case}: {shown}");
+            tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+        } else {
+            let cutout = read_submissions(&media)[&late].cutouts[0].submit_id.clone();
+            inner.done.lock().unwrap().push(cutout);
+        }
+        assert_eq!(jobs.get(&next).unwrap()["status"], "running", "{case}");
+        assert_eq!(once(&jobs, &late, |job| job["status"] == "done").await.get("warning").is_some(), refused, "{case}");
+        assert_eq!(cli.sent.load(Ordering::SeqCst), 2, "{case}: no cutout is sent twice");
+    }
+}
+
 /// Once Dreamina says after the timeout that it holds no record of the run, the job says that, its row back if it was swept,
 /// and the run is no longer asked about in this session; queries that only went unanswered before did not end it.
 #[tokio::test(start_paused = true)]
