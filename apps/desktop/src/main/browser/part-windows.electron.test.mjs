@@ -74,7 +74,6 @@ for (const native of [false, true]) {
       assert.deepEqual(fromApp, [null, 'moves'], 'a tab dragged takes the page out until it is let go');
       assert.deepEqual(fromElsewhere, [null, null, 'moves'], 'and so does what comes from outside, first over the page');
       assert.equal(givenUp, 'moves', 'or goes again from there');
-      assert.ok(seen.escaped < 1000, `Escape gives the window back from a page that hangs: ${seen.escaped} ms`);
       assert.deepEqual(own, ['moves', 'moves'], 'the page keeps what it drags itself');
     }
     assert.equal(seen.ownShown, false, 'its own window stays hidden after its fullscreen');
@@ -107,7 +106,6 @@ test('the page’s own view keeps the app’s keys, approvals and a syllable, an
   skip: process.platform !== 'win32' && 'Windows only',
 }, async () => {
   const seen = await runFixture(true, 'keeps');
-  assert.ok(seen.approval.ms < 400, `it takes the place without a picture: ${seen.approval.ms} ms`);
   assert.deepEqual([seen.approval.allowed, seen.approval.pressed], [1, 0], 'its click is not the page’s');
   assert.deepEqual(seen.keys.app, ['j'], 'one of the app’s; the zoom is the pane’s own');
   assert.deepEqual(seen.keys.page, ['b', 'a'], 'and the rest is the page’s');

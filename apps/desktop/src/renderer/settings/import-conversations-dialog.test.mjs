@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitFor } from '../test-support/wait-for.mjs';
 
 import React, { act } from 'react';
 import { installTestDom } from '../test-support/test-dom.mjs';
@@ -240,7 +241,7 @@ test('dialog: a selection made before a query refresh is dropped and cannot be s
   });
   assert.equal(primary().disabled, true);
   assert.equal(primary().textContent, 'Import');
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
+  await waitFor(() => reads === 2);
   // The refresh is in flight: nothing is selected and nothing can be picked or submitted.
   assert.equal(primary().disabled, true);
   assert.equal(

@@ -26,6 +26,26 @@ export async function launchIsolatingFrames(options) {
 
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true };
 
+/** In the page: from now on, notes the events of a tap at `x`, `y` and what lies under that point. */
+function noteTap(x, y) {
+  window.tapNote?.stop();
+  const name = (element) => element?.outerHTML?.slice(0, element.outerHTML.indexOf('>') + 1) ?? null;
+  const under = () => document.elementFromPoint(x, y);
+  const before = under();
+  const events = [];
+  const stop = new AbortController();
+  for (const type of ['touchstart', 'touchend', 'touchcancel', 'contextmenu', 'click'])
+    addEventListener(
+      type,
+      (event) => events.push({ type, target: name(event.target), underChanged: under() !== before }),
+      { capture: true, passive: true, signal: stop.signal }
+    );
+  window.tapNote = {
+    stop: () => stop.abort(),
+    report: () => ({ at: [x, y], under: name(before), underNow: name(under()), changed: under() !== before, events }),
+  };
+}
+
 /** `relay`: the shell is served from a relay origin that answers /preview-frame. `isolateFrames` holds for the whole test file.
  *  `viewport`: another screen than the phone's; on one without `hasTouch` the page has a mouse, and `tap` a finger beside it. */
 export async function openPhone(t, harness, name, { relay = false, isolateFrames = false, viewport = PHONE } = {}) {
@@ -104,9 +124,24 @@ export async function openPhone(t, harness, name, { relay = false, isolateFrames
       touchPoints: points.map(([x, y], id) => ({ x, y, id: id + 1 })),
     });
   };
+  let tapped = false;
   const tap = async (x, y) => {
+    await page.evaluate(noteTap, x, y);
+    tapped = true;
     await touch('touchStart', [[x, y]]);
     await touch('touchEnd', []);
   };
+  // A tap can get lost without a trace: a wait that fails after one says what the page got of it.
+  for (const method of ['waitForFunction', 'waitForSelector']) {
+    const original = page[method].bind(page);
+    page[method] = (...args) =>
+      original(...args).catch(async (error) => {
+        if (tapped) {
+          const note = await page.evaluate(() => window.tapNote?.report()).catch((failure) => failure.message);
+          error.message += `\nlast tap: ${JSON.stringify(note)}`;
+        }
+        throw error;
+      });
+  }
   return { page, messages, touch, tap };
 }

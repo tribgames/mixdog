@@ -31,7 +31,7 @@ test('a capture does not wait for pages that draw nothing: the others of one sho
     id: 'v1',
     panes: urls.map((url) => ({ kind: 'html', label: 'index.html', target: 'index.html', url })),
   };
-  const alone = await settledBodyCapture(window, 's1', tab, AbortSignal.timeout(3_000), noWait);
+  const alone = await settledBodyCapture(window, 's1', tab, new AbortController().signal, noWait);
   assert.ok(alone.image);
   assert.equal(alone.settled, true);
 

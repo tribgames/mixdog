@@ -69,8 +69,9 @@ function setup(overrides = {}) {
     tabIds,
     alive,
     reveals,
-    cleanup() {
+    async cleanup() {
       service.dispose();
+      await service.settled();
       rmSync(cwd, { recursive: true, force: true });
     },
   };
@@ -115,7 +116,7 @@ for (const [kind, end] of Object.entries(endings)) {
       assert.deepEqual(t.state().goneOpens ?? [], [], 'a verify open names no call');
       assert.ok(!t.state().history?.some((item) => item.label === 'Flow' || item.label === 'a.html'));
     } finally {
-      t.cleanup();
+      await t.cleanup();
     }
   });
 }

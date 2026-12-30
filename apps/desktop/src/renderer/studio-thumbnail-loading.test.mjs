@@ -300,9 +300,7 @@ for (const interruption of ['direct load', 'deactivation', 'unmount']) {
       const image = host.querySelector('[data-studio-asset-id="first"] img');
       assert.equal(image?.getAttribute('src'), 'https://mixdog.test/media/first');
       // Video tiles retain their direct URL while the 120ms stall timer starts fallback.
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 150));
-      });
+      await waitFor(() => finishRead);
       assert.equal(typeof finishRead, 'function');
       await act(async () => {
         if (interruption === 'direct load') image.dispatchEvent(new window.Event('load'));

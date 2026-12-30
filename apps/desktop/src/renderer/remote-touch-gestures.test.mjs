@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitUntil } from '../main/bounded-wait.mjs';
 
 import { createTouchGestures, FEEDBACK_RADIUS_PX, viewportGestureBindings } from './remote-touch-gestures.ts';
 import { initialView } from './remote-viewport.ts';
@@ -117,7 +118,7 @@ test('a tap held past the long-press time is no click; a long-press holds the le
     longPressMs: 5,
   });
   g.down(1, 50, 60);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await waitUntil(() => r.actions.length > 0, 'the long press');
   g.move(1, 52, 61);
   g.move(1, 90, 61);
   g.up(1, 95, 70);

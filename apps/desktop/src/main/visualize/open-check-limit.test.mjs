@@ -59,8 +59,9 @@ function setup(overrides = {}, answered = 0) {
     },
     reveals: () => events.filter((event) => event.reveal).map((event) => event.tab),
     active: () => service.snapshot().find((state) => state.sessionId === SESSION)?.active,
-    cleanup() {
+    async cleanup() {
       service.dispose();
+      await service.settled();
       rmSync(cwd, { recursive: true, force: true });
     },
   };
@@ -87,7 +88,7 @@ for (const [kind, input, opened] of [
       assert.deepEqual(s.reveals(), input.verify ? [] : ['v1']);
     } finally {
       t.mock.timers.reset();
-      s.cleanup();
+      await s.cleanup();
     }
   });
 }

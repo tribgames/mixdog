@@ -528,10 +528,11 @@ test('"This branch" never shows the rows of the branch left, though the reads af
   const view = mount(t, { gitReview: () => answer() });
   setSessionChangesSource('branch');
   t.after(() => purgeSessionChanges(session));
-  // A lane tells its readers in a frame.
-  const told = () => new Promise((resolve) => setTimeout(resolve, 40));
   const checkout = (branch) =>
     act(async () => {
+      // A lane tells its readers in a frame.
+      const told = Promise.withResolvers();
+      const off = defaultSessionLaneStore.subscribe(session, told.resolve);
       defaultSessionLaneStore.apply({
         sessionId: session,
         snapshot: {
@@ -541,7 +542,8 @@ test('"This branch" never shows the rows of the branch left, though the reads af
           workspace: { cwd: 'C:\\work\\switched', projectPath: cwd, repoCommonDir: `${cwd}/.git`, branch },
         },
       });
-      await told();
+      await told.promise;
+      off();
     });
   await checkout('left');
   const states = {};
@@ -578,7 +580,8 @@ test('"This branch" never shows the rows of the branch left, though the reads af
   // A lane without its workspace (a reconnect) says nothing about the branch.
   await act(async () => {
     defaultSessionLaneStore.apply({ sessionId: session, snapshot: { sessionId: session, items: [], workspace: null } });
-    await told();
+    // No reader is told of nothing: this only lets a frame pass.
+    await new Promise((resolve) => setTimeout(resolve, 40));
   });
   assert.deepEqual(seen(), [true, ['taken.ts']]);
 });

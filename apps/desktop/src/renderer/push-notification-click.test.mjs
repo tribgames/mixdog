@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitUntil } from '../main/bounded-wait.mjs';
 
 import {
   claimNotificationClick,
@@ -164,13 +165,14 @@ test('the push subscription is restated on each connection until the desktop acc
       { fetch: async () => new Response('', { status: 404 }), now: () => clock },
       workerMessages()
     );
-    const fire = async () => {
+    const fire = async (delivered) => {
       for (const listener of [...listeners]) listener();
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      if (delivered) await waitUntil(() => calls === delivered, `registration ${delivered}`);
+      else await new Promise((resolve) => setTimeout(resolve, 10));
     };
-    await fire(); // dropped under the call
+    await fire(1); // dropped under the call
     assert.equal(calls, 1);
-    await fire(); // the next connection delivers it
+    await fire(2); // the next connection delivers it
     assert.equal(calls, 2);
     await fire(); // a flapping connection right after: nothing new to say
     assert.equal(calls, 2, 'accepted: connections this close are left alone');
@@ -741,11 +743,11 @@ test('the app restates its subscription at once when the worker publishes a rene
       await new Promise((resolve) => setTimeout(resolve, 10));
       assert.equal(calls, 0);
       messages.send({ type: PUSH_SUBSCRIPTION_CHANGED_MESSAGE });
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await waitUntil(() => calls === 1, 'the renewal published');
       assert.equal(calls, 1);
       // Already stated this launch, yet a second renewal is still published.
       messages.send({ type: PUSH_SUBSCRIPTION_CHANGED_MESSAGE });
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await waitUntil(() => calls === 2, 'the second renewal published');
       assert.equal(calls, 2);
     }
   );
@@ -781,21 +783,22 @@ test('a stated subscription is restated for a re-paired PC and after the PC had 
   await withPushGlobals(
     { getSubscription: async () => fakeSubscription('https://push.example.com/1', null) },
     async () => {
-      const connect = async () => {
+      const connect = async (stated) => {
         ready();
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (stated) await waitUntil(() => calls === stated, `statement ${stated}`);
+        else await new Promise((resolve) => setTimeout(resolve, 10));
       };
-      await connect();
+      await connect(1);
       await connect();
       assert.equal(calls, 1);
       // Re-paired: a new credential the relay has never seen.
       const keys = remotePairingKeys(origin, PC_A);
       storage.setItem(keys.token, 'c'.repeat(64));
-      await connect();
+      await connect(2);
       assert.equal(calls, 2);
       // The PC restarted (perhaps updated) some time later.
       clock += PUSH_RESTATE_INTERVAL_MS + 1;
-      await connect();
+      await connect(3);
       assert.equal(calls, 3);
     }
   );

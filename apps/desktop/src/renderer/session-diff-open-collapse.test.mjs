@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 import { SessionDiffPane } from './SessionDiffPane.tsx';
 import { PHONE_UA } from './test-support/phone-pane-dom.mjs';
 
@@ -41,7 +42,7 @@ async function mount(t, sessionId, extra = {}, { phone = false, listed = () => F
     },
   };
   await act(async () => root.render(h(SessionDiffPane, { sessionId, active: true, onClose() {}, ...extra })));
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 30)));
+  await waitFor(() => document.querySelectorAll('.session-diff-section .session-diff-open').length === listed().length);
   const section = (path) =>
     [...document.querySelectorAll('.session-diff-section')].find((s) => s.dataset.sessionDiffPath === path);
   return { document, section };

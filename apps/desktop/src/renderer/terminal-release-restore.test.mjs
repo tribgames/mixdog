@@ -1346,7 +1346,7 @@ test('stale xterm acknowledgement from an old shell does not prematurely resume 
 
     // 2. Old shell emits 250,000 chars whose xterm parse callbacks remain pending.
     emitDelta(terminalId, 'O'.repeat(250_000), 'e1', 1, 1);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => oldCallbacks.length > 0);
     assert.ok(oldCallbacks.length > 0, 'old shell write must be pending in xterm');
 
     // 3. Real open spawns replacement incarnation 2 -> clears old buffer accounting and advances generation.
@@ -1366,7 +1366,7 @@ test('stale xterm acknowledgement from an old shell does not prematurely resume 
     // 4. Replacement shell emits 270,000 chars -> triggers terminal/pause.
     const newLive = 'N'.repeat(270_000);
     emitDelta(terminalId, newLive, 'e2', 1, 2);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => flowCalls.length > 0);
     assert.deepEqual(flowCalls, ['terminal/pause']);
 
     // 5. Old shell's pending xterm parse callbacks now finish (acking 250k with old generation).

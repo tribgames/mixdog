@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
+import { waitFor } from './test-support/wait-for.mjs';
 import React, { act } from 'react';
 import {
   MockNetwork,
@@ -119,6 +120,7 @@ test('useConversationSubmission releases accepted queued prompt once session lan
     streamPosition: { epoch: 'e1', seq: 25, order: 1 },
   });
   await act(async () => root.render(React.createElement(Pane, { snapshot: restoredSnapshot })));
+  await waitFor(() => latestSubmission.steerItems.length === 0);
   assert.deepEqual(latestSubmission.steerItems, []);
 });
 
@@ -280,12 +282,7 @@ test('phone follower authoritative snapshot and replay restores release zombie w
   }
 
   const waitForUpdates = async (count) => {
-    await act(async () => {
-      for (let i = 0; i < 100 && updates.length < count; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-    });
-    assert.ok(updates.length >= count, `expected at least ${count} updates, got ${updates.length}`);
+    await waitFor(() => updates.length >= count);
   };
 
   await act(async () => {
@@ -718,12 +715,7 @@ test('phone follower replayPending intermediate idle frame does not prematurely 
   }
 
   const waitForUpdates = async (count) => {
-    await act(async () => {
-      for (let i = 0; i < 100 && updates.length < count; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-    });
-    assert.ok(updates.length >= count, `expected at least ${count} updates, got ${updates.length}`);
+    await waitFor(() => updates.length >= count);
   };
 
   await act(async () => {

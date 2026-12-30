@@ -204,7 +204,8 @@ async function open(
   seen.tab = (key) => host.querySelector(`[data-key="${key}"]`);
   seen.host = host;
   seen.stored = async () => {
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+    // The layout's write is held back a moment; a page that is hidden writes it at once.
+    await act(async () => window.dispatchEvent(new window.Event('pagehide')));
     return shape(JSON.parse(window.localStorage.getItem(LAYOUT)).layout);
   };
   seen.asked = (name) => windows.calls.filter(([call]) => call === name);

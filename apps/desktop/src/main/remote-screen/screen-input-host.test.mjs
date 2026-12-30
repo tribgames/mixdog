@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitUntil } from '../bounded-wait.mjs';
 
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -128,7 +129,7 @@ test('an unresponsive helper is cleaned up after its kill, and a hung cleanup is
   await assert.rejects(host.command({ op: 'cursor' }), (error) => error.code === 'host_unresponsive');
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(fake.cleanups.length, 1);
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await waitUntil(() => fake.cleanups[0].killed, 'the cut of the hung cleanup');
   assert.equal(fake.cleanups[0].killed, true);
 });
 

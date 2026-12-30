@@ -103,7 +103,8 @@ for (const [device, viewport] of Object.entries(DEVICES)) {
     const { page, touch, tap, messages } = await openPhone(t, HARNESS, 'touch-controls', { viewport });
     assert.equal(await page.evaluate(() => matchMedia('(hover: hover)').matches), !viewport.hasTouch);
     await page.waitForSelector('.studio-run-cancel');
-    await wait(300);
+    await page.waitForSelector('.session-outputs-row[data-kind]');
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
     /** The places of all that `selector` names, and whether each can be seen there. */
     const places = (selector) =>
       page.$$eval(selector, (nodes) =>
@@ -122,9 +123,11 @@ for (const [device, viewport] of Object.entries(DEVICES)) {
         })
       );
     const seen = async (selector) => (await places(selector)).map((place) => place.seen && place.hit);
-    const press = async (spot) => {
+    const press = async (spot, done = 'window.did.length > 0') => {
       await page.evaluate(() => (window.did.length = 0));
       await tap(...spot);
+      await page.waitForFunction(done);
+      // Apart from the next tap, as two at once are a double tap.
       await wait(350);
       return page.evaluate(() => window.did);
     };
@@ -192,7 +195,11 @@ for (const [device, viewport] of Object.entries(DEVICES)) {
     );
     const menu = () =>
       page.$$eval('.dock-scm-context-menu [role="menuitem"]', (items) => items.map((item) => item.textContent));
-    assert.deepEqual(await press(more[1].middle), [], 'nothing is renamed, deleted or checked out');
+    assert.deepEqual(
+      await press(more[1].middle, "document.querySelector('.dock-scm-context-menu')"),
+      [],
+      'nothing is renamed, deleted or checked out'
+    );
     const byButton = await menu();
     assert.ok(byButton.includes('Rename…') && byButton.includes('Delete…'), byButton.join());
     const menuPlace = async () => {
@@ -204,17 +211,19 @@ for (const [device, viewport] of Object.entries(DEVICES)) {
     const underButton = await menuPlace();
     assert.ok(Math.abs(underButton[1] - more[1].middle[1]) < 40, `the menu is at its button: ${underButton}`);
     // A tap on the picker beside the menu closes the menu alone.
-    const closeMenu = async () => tap(...(await places('.dock-scm-branch-list h3'))[0].middle);
+    const closeMenu = async () => {
+      await tap(...(await places('.dock-scm-branch-list h3'))[0].middle);
+      await page.waitForFunction(() => !document.querySelector('.dock-scm-context-menu'));
+    };
     await closeMenu();
-    await page.waitForFunction(() => !document.querySelector('.dock-scm-context-menu'));
     await page.evaluate(() => document.querySelectorAll('.dock-scm-branch-more')[1].focus());
     await page.keyboard.press('Enter');
-    await wait(350);
+    await page.waitForSelector('.dock-scm-context-menu');
     assert.deepEqual([await menu(), await menuPlace()], [byButton, underButton], 'Enter opens it in the same place');
     await closeMenu();
     const [, row] = await places('.dock-scm-branch-main');
     await touch('touchStart', [row.middle]);
-    await wait(700);
+    await page.waitForSelector('.dock-scm-context-menu');
     await touch('touchEnd', []);
     assert.deepEqual(await menu(), byButton, 'the same menu as by a long press');
     await closeMenu();

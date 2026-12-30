@@ -41,6 +41,7 @@ const {
   svgDataUrl,
 } = await import('./editor-delimited.ts');
 const { EditorDelimitedTable, EditorMarkdownPreview, EditorSvgPreview } = await import('./EditorTextViews.tsx');
+const { textModel } = await import('./test-support/editor-text-model.mjs');
 const { preloadMarkdownBody } = await import('./markdown-body-loader.ts');
 const { preloadSyncMarkdownParser } = await import('./markdown-worker-client.ts');
 await preloadMarkdownBody();
@@ -165,21 +166,14 @@ test('the SVG preview is an image and never injects markup', async () => {
   }
 });
 
-function fakeModel(initial) {
-  const model = {
-    value: initial,
-    edits: [],
-    stops: 0,
-    getValue: () => model.value,
-    getFullModelRange: () => 'FULL',
-    pushStackElement: () => {
-      model.stops += 1;
-    },
-    pushEditOperations: (_before, edits) => {
-      model.edits.push(edits);
-      model.value = edits[0].text;
-      return null;
-    },
+/** Monaco's own text buffer, noting the edits pushed into it. */
+function recordedModel(initial) {
+  const model = textModel(initial);
+  const push = model.pushEditOperations.bind(model);
+  model.edits = [];
+  model.pushEditOperations = (before, edits, after) => {
+    model.edits.push(edits);
+    return push(before, edits, after);
   };
   return model;
 }
@@ -215,14 +209,15 @@ test('parse then serialize round-trips minimally quoted RFC 4180 text byte for b
 
 test('a cell edit writes the serialized grid to the model as one edit', () => {
   const text = 'name,qty\r\napple,1\r\n';
-  const model = fakeModel(text);
+  const model = recordedModel(text);
+  const full = model.getFullModelRange();
   const rows = setCell(parseDelimited(text, ',').rows, 1, 0, 'big, red');
   applyDelimitedToModel(model, serializeDelimited(rows, ',', detectDelimitedFormat(text)));
   assert.equal(model.edits.length, 1);
   assert.equal(model.edits[0].length, 1);
-  assert.equal(model.edits[0][0].range, 'FULL');
-  assert.equal(model.value, 'name,qty\r\n"big, red",1\r\n');
-  applyDelimitedToModel(model, model.value);
+  assert.deepEqual(model.edits[0][0].range, full);
+  assert.equal(model.getValue(), 'name,qty\r\n"big, red",1\r\n');
+  applyDelimitedToModel(model, model.getValue());
   assert.equal(model.edits.length, 1, 'an unchanged grid writes nothing');
 });
 
@@ -320,7 +315,7 @@ test('Ctrl/Cmd+S from a focused grid cell triggers save and is not consumed by t
 
 test('truncated files are read-only with the existing notice and never written', async () => {
   const big = Array.from({ length: DELIMITED_ROW_CAP + 10 }, (_, index) => `${index},v`).join('\n');
-  const model = fakeModel(big);
+  const model = recordedModel(big);
   const first = await renderGrid(big, { current: model });
   try {
     assert.ok(first.host.querySelector('.editor-table-notice'));
@@ -356,7 +351,7 @@ test('parseDelimited reports unterminated and stray quotes with positions', () =
 
 test('malformed CSV is read-only with a notice and never written', async () => {
   for (const bad of ['a,"b\nc,d', 'a,b\nx,y"z\n']) {
-    const model = fakeModel(bad);
+    const model = recordedModel(bad);
     const { host, root } = await renderGrid(bad, { current: model });
     try {
       assert.ok(host.querySelector('[role="grid"]'), 'still viewable');
@@ -367,32 +362,14 @@ test('malformed CSV is read-only with a notice and never written', async () => {
       await act(async () => root.unmount());
     }
     assert.equal(model.edits.length, 0);
-    assert.equal(model.value, bad);
+    assert.equal(model.getValue(), bad);
   }
 });
 
 test('Ctrl+Z / Ctrl+Y in the grid step the model history and redraw the table', async () => {
-  const model = fakeModel('name,qty\napple,1\n');
-  const past = [];
-  const future = [];
-  const push = model.pushEditOperations;
-  model.pushEditOperations = (before, edits) => {
-    past.push(model.value);
-    future.length = 0;
-    return push(before, edits);
-  };
-  model.undo = () => {
-    if (!past.length) return;
-    future.push(model.value);
-    model.value = past.pop();
-  };
-  model.redo = () => {
-    if (!future.length) return;
-    past.push(model.value);
-    model.value = future.pop();
-  };
+  const model = recordedModel('name,qty\napple,1\n');
   function Owner() {
-    const [snapshot, setSnapshot] = React.useState(model.value);
+    const [snapshot, setSnapshot] = React.useState(model.getValue());
     return React.createElement(EditorDelimitedTable, {
       text: snapshot,
       delimiter: ',',
@@ -410,28 +387,28 @@ test('Ctrl+Z / Ctrl+Y in the grid step the model history and redraw the table', 
   try {
     const before = rowCount();
     await act(async () => host.querySelector('.editor-table-add-row').click());
-    assert.equal(model.value, 'name,qty\napple,1\n,\n');
+    assert.equal(model.getValue(), 'name,qty\napple,1\n,\n');
     assert.equal(rowCount(), before + 1);
     const undo = await press({ key: 'z', ctrlKey: true });
     assert.equal(undo.defaultPrevented, true);
-    assert.equal(model.value, 'name,qty\napple,1\n');
+    assert.equal(model.getValue(), 'name,qty\napple,1\n');
     assert.equal(rowCount(), before, 'the grid redraws from the undone model');
     await press({ key: 'y', ctrlKey: true });
-    assert.equal(model.value, 'name,qty\napple,1\n,\n');
+    assert.equal(model.getValue(), 'name,qty\napple,1\n,\n');
     await press({ key: 'Z', ctrlKey: true, shiftKey: true });
-    assert.equal(model.value, 'name,qty\napple,1\n,\n', 'Ctrl+Shift+Z is redo, with nothing left to redo');
+    assert.equal(model.getValue(), 'name,qty\napple,1\n,\n', 'Ctrl+Shift+Z is redo, with nothing left to redo');
     await press({ key: 'z', metaKey: true });
-    assert.equal(model.value, 'name,qty\napple,1\n');
+    assert.equal(model.getValue(), 'name,qty\napple,1\n');
   } finally {
     await act(async () => root.unmount());
   }
 });
 
 test('a read-only file gets a read-only grid that never writes the model', async () => {
-  const model = fakeModel('name,qty\napple,1\n');
+  const model = recordedModel('name,qty\napple,1\n');
   const { host, root } = await render(
     React.createElement(EditorDelimitedTable, {
-      text: model.value,
+      text: model.getValue(),
       delimiter: ',',
       modelRef: { current: model },
       readOnly: true,
@@ -447,10 +424,10 @@ test('a read-only file gets a read-only grid that never writes the model', async
 });
 
 test('two grids on one model never write from a stale snapshot', async () => {
-  const model = fakeModel('h\n1\n');
+  const model = recordedModel('h\n1\n');
   const owners = [];
   function Owner({ index }) {
-    const [snapshot, setSnapshot] = React.useState(model.value);
+    const [snapshot, setSnapshot] = React.useState(model.getValue());
     owners[index] = setSnapshot;
     return React.createElement(EditorDelimitedTable, {
       text: snapshot,
@@ -464,13 +441,13 @@ test('two grids on one model never write from a stale snapshot', async () => {
   try {
     await act(async () => a.host.querySelector('.editor-table-add-row').click());
     await act(async () => a.host.querySelector('.editor-table-add-row').click());
-    assert.equal(model.value, 'h\n1\n\n\n');
+    assert.equal(model.getValue(), 'h\n1\n\n\n');
     // B still shows its old snapshot: its edit must not overwrite A's rows.
     await act(async () => b.host.querySelector('.editor-table-add-row').click());
-    assert.equal(model.value, 'h\n1\n\n\n');
+    assert.equal(model.getValue(), 'h\n1\n\n\n');
     // Once synced (EditorPane does this from onDidChangeContent) B builds on top.
     await act(async () => b.host.querySelector('.editor-table-add-row').click());
-    assert.equal(model.value, 'h\n1\n\n\n\n');
+    assert.equal(model.getValue(), 'h\n1\n\n\n\n');
   } finally {
     await act(async () => a.root.unmount());
     await act(async () => b.root.unmount());
@@ -495,8 +472,8 @@ test('oversized or malformed clipboard data is refused with a notice', async () 
   assert.equal(parseClipboardBlock(wide, ',').refused, true);
   assert.equal(parseClipboardBlock('a,"b', ',').refused, true);
   assert.equal(parseClipboardBlock('a,b', ',').refused, false);
-  const model = fakeModel('a,b\n1,2\n');
-  const { host, root } = await renderGrid(model.value, { current: model });
+  const model = recordedModel('a,b\n1,2\n');
+  const { host, root } = await renderGrid(model.getValue(), { current: model });
   try {
     await act(async () => {
       const cell = host.querySelectorAll('.rdg-row .rdg-cell')[1];
@@ -516,10 +493,10 @@ test('oversized or malformed clipboard data is refused with a notice', async () 
 });
 
 test('source-mode text changes re-parse into the grid', async () => {
-  const model = fakeModel('a,b\n1,2\n');
-  const { host, root } = await renderGrid(model.value, { current: model });
+  const model = recordedModel('a,b\n1,2\n');
+  const { host, root } = await renderGrid(model.getValue(), { current: model });
   try {
-    model.value = 'a,b\n1,2\n3,4\n';
+    model.setValue('a,b\n1,2\n3,4\n');
     await act(async () =>
       root.render(
         React.createElement(EditorDelimitedTable, {
@@ -530,7 +507,7 @@ test('source-mode text changes re-parse into the grid', async () => {
       )
     );
     await act(async () => host.querySelector('.editor-table-add-row').click());
-    assert.equal(model.value, 'a,b\n1,2\n3,4\n,\n');
+    assert.equal(model.getValue(), 'a,b\n1,2\n3,4\n,\n');
   } finally {
     await act(async () => root.unmount());
   }

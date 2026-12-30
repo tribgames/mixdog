@@ -91,16 +91,19 @@ for (const remote of [false, true]) {
       const frames = await mainFrames(page);
       t.diagnostic(`${name}: main frames in 0.5 s: ${JSON.stringify(frames)}`);
       assert.ok(frames.app <= 3, `${name}: ${JSON.stringify(frames)}`);
-      const moves = await frame.evaluate(async () => {
-        const at = () => [
-          getComputedStyle(document.querySelector('path')).strokeDashoffset,
-          document.querySelector('rect')?.getCTM().b,
-        ];
-        const before = at();
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        return JSON.stringify(before) !== JSON.stringify(at());
-      });
-      assert.ok(moves, `${name}: it moves on`);
+      const at = () =>
+        frame.evaluate(() =>
+          JSON.stringify([
+            getComputedStyle(document.querySelector('path')).strokeDashoffset,
+            document.querySelector('rect')?.getCTM().b,
+          ])
+        );
+      const before = await at();
+      const end = Date.now() + 10_000;
+      while ((await at()) === before) {
+        assert.ok(Date.now() < end, `${name}: it moves on`);
+        await wait(20);
+      }
     }
   });
 

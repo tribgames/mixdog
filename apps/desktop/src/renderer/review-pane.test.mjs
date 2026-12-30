@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 
 const { restore } = installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
@@ -79,10 +80,8 @@ test('a failed file diff read renders as an error, never as patch text', async (
     globalThis.requestAnimationFrame = saved.raf;
     delete document.hidden;
   });
-  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-
   await act(async () => root.render(React.createElement(ReviewPane, { cwd: '/repo' })));
-  await settle();
+  await waitFor(() => host.querySelector('.review-file-trigger'));
   const trigger = host.querySelector('.review-file-trigger');
   assert.ok(trigger, 'the changed file is listed');
   assert.equal(
@@ -91,7 +90,7 @@ test('a failed file diff read renders as an error, never as patch text', async (
     'no ⋯ off the phone: right-click owns the menu'
   );
   await act(async () => trigger.click());
-  await settle();
+  await waitFor(() => host.querySelector('.review-file-body .error-notice'));
 
   const body = host.querySelector('.review-file-body');
   assert.ok(body);

@@ -2,13 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 import { SessionDiffPane } from './SessionDiffPane.tsx';
 import { setSessionChangesSource } from './session-changes-store.ts';
 
 const h = React.createElement;
 const patchFor = (path) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-a\n+b\n`;
-// Landed file patches are announced in one batch per 100ms.
-const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
 const dom = (t) =>
   installTestDom(t, {
     expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent'],
@@ -42,7 +41,7 @@ async function mountPane(t, count, sessionId) {
   };
   setSessionChangesSource('uncommitted');
   await act(async () => view.root.render(h(SessionDiffPane, { sessionId, cwd, active: true, onClose() {} })));
-  await settle();
+  await waitFor(() => view.document.querySelector('.session-diff-section .inline-diff'));
   const stack = () => view.document.querySelector('.session-diff-stack');
   const sections = () => [...view.document.querySelectorAll('.session-diff-section')];
   const scrollTo = (top) =>

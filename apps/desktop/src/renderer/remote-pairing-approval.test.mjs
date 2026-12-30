@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitUntil } from '../main/bounded-wait.mjs';
 
 import { VirtualConsole } from 'jsdom';
 
@@ -8,13 +9,7 @@ import { sealRelayE2EEPairingMaterial } from '../shared/remote-e2ee.ts';
 import { fakeIndexedDB as namedIndexedDB } from './test-support/fake-indexeddb.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 
-const until = async (check, ms = 8000) => {
-  const end = performance.now() + ms;
-  while (!check()) {
-    if (performance.now() > end) throw new Error('timed out');
-    await new Promise((done) => setTimeout(done, 20));
-  }
-};
+const until = (check) => waitUntil(check, `${check}`, { pollMs: 20 });
 
 const MATERIAL = { version: 1, serverPublicKey: 'A'.repeat(87), pairingSecret: 'B'.repeat(43) };
 const TOKEN = 'a'.repeat(64);

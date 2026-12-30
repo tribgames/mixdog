@@ -205,7 +205,7 @@ test('an answer begun goes along to the question as it stands open there', async
   const chat = { shown: 'sess_ask', selected: 'sess_ask', lane: { items, toolApproval: QUESTION, busy: true } };
   await pane.show(chat);
   await pane.frame();
-  const field = () => pane.document.querySelector('.question-other input');
+  const field = () => pane.document.querySelector('.question-other textarea');
   const typeAnswer = (value) =>
     act(async () => {
       const element = field();

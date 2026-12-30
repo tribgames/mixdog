@@ -109,11 +109,12 @@ test('what asks the person takes the place at once, though the page gives no pic
     else asked.remove();
     await waitFor(() => p.shown.at(-1) === true);
   }
-  // It ends the wait that a menu began.
+  // It ends the wait that a menu began: on a clock that stands still, nothing else does.
+  t.mock.method(p.window, 'setTimeout', () => 0);
   p.cover(true);
   await waitFor(() => p.names().at(-1) === 'picture');
   p.ask(approval, RECT);
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(p.names().at(-1), 'park');
 });
 

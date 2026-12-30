@@ -99,7 +99,7 @@ test('a snapshot of any size is one atomic value: over the frame budget it is up
   const states = Array.from({ length: 60 }, (_, n) => fullSession(`s${n}`));
   const { host, log, folded, failures } = blobCore(states);
   host.start();
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  while (!folded.length && !failures.length) await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(failures, []);
   assert.ok(log.filter((method) => method === 'blob/put').length > 1, 'uploaded in chunks');
   assert.equal(log.filter((method) => method === 'host/state/set').length, 1, 'one call applies the whole snapshot');

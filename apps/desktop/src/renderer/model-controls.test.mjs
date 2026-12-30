@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitFor } from './test-support/wait-for.mjs';
 
 import React, { act, useState } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
@@ -578,7 +579,7 @@ test('a mounted composer keeps its model list through an empty catalog answer un
     // The retry brings the real catalog, which replaces the shown list.
     answer = [{ ...model, display: 'Refilled catalog entry' }];
     await act(async () => invalidateSharedModelCatalogRequest());
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    await waitFor(() => /Refilled catalog entry/.test(trigger()));
     assert.match(trigger(), /Refilled catalog entry/);
   } finally {
     await act(async () => root.unmount());

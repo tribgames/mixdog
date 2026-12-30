@@ -2,6 +2,7 @@
 // the way back to the app's PC list is the pairing screen's own.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitUntil } from '../main/bounded-wait.mjs';
 
 import { OFFLINE_LIST_MARK } from '../../../mobile/src/open-host.ts';
 import { remotePairingKeys } from './remote-pairing-recovery.ts';
@@ -11,9 +12,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 const ORIGIN = 'https://relay.example';
 const HOME = '0a1b2c3d4e5f60718293a4b5c6d7e8f9';
 
-const settle = async (done) => {
-  for (let i = 0; i < 200 && !done(); i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
-};
+const settle = (done) => waitUntil(done, `${done}`, { pollMs: 5 });
 const button = (role) => document.querySelector(`#mixdog-remote-pairing [data-role="${role}"]`);
 const title = () => document.querySelector('#mixdog-remote-pairing .mxp-title')?.textContent;
 

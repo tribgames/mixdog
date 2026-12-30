@@ -3,6 +3,7 @@
 // and data: URLs), and to the browser path otherwise. Uses a fake bridge.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitUntil } from '../main/bounded-wait.mjs';
 
 import { deliverPreferNative } from './file-download-transfer.ts';
 import { installNativeDownloadHook } from './native-download-hook.ts';
@@ -80,7 +81,7 @@ test('clicking <a download> on a blob: or data: URL saves through the bridge', a
   data.setAttribute('download', 'd.txt');
   document.body.append(data);
   data.click();
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await waitUntil(() => sent(calls, 'fileSaveBegin').length === 2, 'both saves begun');
   const begins = sent(calls, 'fileSaveBegin').map(([, args]) => [args.name, args.size]);
   assert.deepEqual(begins, [
     ['b.bin', 10],

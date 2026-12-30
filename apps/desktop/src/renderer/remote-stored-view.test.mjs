@@ -2,6 +2,7 @@
 // what a cold start makes of it.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitUntil } from '../main/bounded-wait.mjs';
 
 import { installRemotePairing } from './remote-shim-pairing.ts';
 import { createRemoteShimContext } from './remote-shim-state.ts';
@@ -105,13 +106,7 @@ async function restorePage(t, device, options) {
   return page;
 }
 
-const until = async (check) => {
-  const end = Date.now() + 5_000;
-  while (!check()) {
-    if (Date.now() > end) throw new Error('timed out');
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-};
+const until = (check) => waitUntil(check, `${check}`, { pollMs: 5 });
 const idle = () => new Promise((resolve) => setTimeout(resolve, 60));
 
 /** A visit that ended with `s1` open, stored as the app left. */
@@ -452,6 +447,9 @@ test('a conversation the PC answers it does not have is told deleted, also to an
   page.ctx.sessionGone('s1');
   await until(() => page.states.at(-1).laneEnd === 'gone');
   assert.equal(page.states.at(-1).sessionId, 's1');
+  const written = (old) => until(() => ![...device.records().values()].some(({ iv }) => iv.join() === old.join()));
+  await written(before);
+  const first = device.record().iv;
   const told = [];
   subscribeSessionDeleted((id) => told.push(id));
   await until(() => told.length > 0);
@@ -461,7 +459,7 @@ test('a conversation the PC answers it does not have is told deleted, also to an
   await idle();
   assert.deepEqual([told, late], [['s1', 's2'], []], 'each once');
 
-  await until(() => ![...device.records().values()].some(({ iv }) => iv.join() === before.join()));
+  await written(first);
   const next = await restorePage(t, device);
   await idle();
   assert.deepEqual([next.lists, next.states], [[], []], 'without the PC’s list');

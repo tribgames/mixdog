@@ -2,6 +2,7 @@
 // (ipc-projects.ts, ipc-project-files.ts, ipc-file-dialogs.ts through the service and operation lanes).
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitUntil } from '../../main/bounded-wait.mjs';
 
 import { createFilesApi } from './api-files.ts';
 import { sessionLanesOf } from './api-sessions.ts';
@@ -90,7 +91,10 @@ test('project list and lifecycle, each change announced so phones refresh', asyn
   assert.ok(methods.includes('project/update') && methods.includes('project/delete'));
   assert.deepEqual(sent()[1][1], { path: 'C:/a' });
   assert.deepEqual(sent().find(([m]) => m === 'project/update')[1], { path: 'C:/a', alias: 'A' });
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await waitUntil(
+    () => sent().filter(([m]) => m === 'ui/settings/announce').length === 3,
+    'the three announces'
+  );
   assert.equal(sent().filter(([m]) => m === 'ui/settings/announce').length, 3);
 });
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitUntil } from './bounded-wait.mjs';
 
 import { DESKTOP_IPC } from '../shared/contract-ipc.ts';
 import { backupWindow } from './test-support/editor-backup-window.mjs';
@@ -213,7 +214,7 @@ test('an async teardown timeout hook completes before exit even if teardown sett
       }),
   });
   const quit = sequence.begin();
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  await waitUntil(() => events.includes('timeout:start'), 'the teardown timeout');
   assert.deepEqual(events, ['teardown:start', 'timeout:start']);
   // Teardown finishing mid-kill (e.g. parent PID exited before grandchildren) must not exit before timeout hook finishes.
   finishTeardown();

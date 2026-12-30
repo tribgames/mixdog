@@ -181,8 +181,9 @@ function service(overrides = {}) {
     ...overrides,
   });
   const run = (action, input) => visualize.execute({ sessionId: 's1', cwd: dir, action, input });
-  const cleanup = () => {
+  const cleanup = async () => {
     visualize.dispose();
+    await visualize.settled();
     rmSync(dir, { recursive: true, force: true });
   };
   return { dir, calls, events, visualize, run, cleanup };
@@ -202,7 +203,7 @@ test('act refuses tabs without an HTML page and outputs outside the project', as
     );
     assert.equal(t.calls.offscreen.length, 0);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -231,6 +232,6 @@ test("a sub-agent's act and inspect while the lead is idle leave the page the us
     leftAlone('act');
     assert.match(acted.text, /off screen in a freshly loaded page at 390×844/);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });

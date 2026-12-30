@@ -3,6 +3,7 @@
 // and never starts that sign-in, and the card's status text is not truncated.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitFor } from './test-support/wait-for.mjs';
 
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -42,12 +43,12 @@ const { connectorById } = await import('../shared/core-src/runtime/shared/connec
 const started = () =>
   calls.filter(([capability]) => ['addMcpServer', 'beginMcpOAuthLogin'].includes(capability)).length;
 
-async function render(element) {
+async function render(element, drawn) {
   const host = document.createElement('main');
   document.body.append(host);
   const root = createRoot(host);
   await act(async () => root.render(element));
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  await waitFor(() => drawn(host));
   return {
     host,
     async unmount() {
@@ -67,7 +68,9 @@ test('Gmail never takes the Google sign-in: not from the connect function, not f
   window.addEventListener(OPEN_CONNECTORS_EVENT, () => {
     opened += 1;
   });
-  const pane = await render(React.createElement(ConnectorChatCard, { id: 'gmail' }));
+  const pane = await render(React.createElement(ConnectorChatCard, { id: 'gmail' }), (host) =>
+    /app password/.test(host.textContent)
+  );
   const card = pane.host.querySelector('[data-connector-card="gmail"]');
   assert.match(card.textContent, /app password/);
   assert.doesNotMatch(card.textContent, /Sign in in the browser/);

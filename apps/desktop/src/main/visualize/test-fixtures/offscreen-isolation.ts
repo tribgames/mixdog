@@ -23,6 +23,8 @@ app.on('window-all-closed', () => undefined);
 // An external site on a name of its own, served from this process.
 const EXTERNAL = 'cookies.test';
 app.commandLine.appendSwitch('host-resolver-rules', `MAP ${EXTERNAL} 127.0.0.1`);
+// A system proxy would resolve EXTERNAL itself, past the rule above.
+app.commandLine.appendSwitch('no-proxy-server');
 // A self-signed test certificate for EXTERNAL (P-256, valid to 2126).
 const EXTERNAL_KEY = `-----BEGIN PRIVATE KEY-----
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSwQZJpIAlCqcqhwz
@@ -373,9 +375,7 @@ async function run() {
     left[name] = 'every render ended';
     for (let i = 1; i <= 8; i++) {
       try {
-        await inspectPageOffscreen(pageA.replace(/page\.html$/, `${name}.html`), false, '1', {
-          signal: AbortSignal.timeout(10_000),
-        });
+        await inspectPageOffscreen(pageA.replace(/page\.html$/, `${name}.html`), false, '1');
       } catch (error) {
         left[name] = `render ${i}: ${(error as Error).message}`;
         break;
@@ -392,12 +392,9 @@ async function run() {
     async (exec) => {
       for (let i = 1; i <= 3; i++) {
         await exec('window.earlier = true; location.reload()');
-        const until = Date.now() + 5_000;
         const again = 'window.earlier !== true && document.readyState';
-        while ((await Promise.race([exec(again).catch(() => ''), pause(1_000)])) !== 'complete') {
-          if (Date.now() > until) return `load ${i} hangs`;
-          await pause(50);
-        }
+        // Asked again while the old document takes the question with it; the test's limit ends a load that hangs.
+        while ((await Promise.race([exec(again).catch(() => ''), pause(1_000)])) !== 'complete') await pause(50);
       }
       return 'every load ended';
     },
@@ -431,19 +428,21 @@ async function run() {
     );
     await Promise.race([hasLoaded, dying]);
     for (const window of BrowserWindow.getAllWindows()) end(window);
-    left[name] = String(await Promise.race([dying, pause(5_000).then(() => 'still there after 5 s')]));
-    await dying;
+    left[name] = String(await dying);
   }
 
   // A snapshot closes the files its page asked for, one whose download the page cancelled too.
   await writeFile(join(second, 'large.bin'), Buffer.alloc(64 * 1024 * 1024));
   await writeFile(join(second, 'cancels.html'), `<!doctype html><h1>x</h1><script>${leaving.cancelled}</script>`);
   await snapshot(second, 'cancels.html');
-  await pause(500);
-  left.snapshot = await open(join(second, 'large.bin'), constants.O_RDONLY | EXCLUSIVE).then(
-    (file) => file.close().then(() => 'closed'),
-    (error: NodeJS.ErrnoException) => String(error.code)
-  );
+  const exclusively = () =>
+    open(join(second, 'large.bin'), constants.O_RDONLY | EXCLUSIVE).then(
+      (file) => file.close().then(() => 'closed'),
+      (error: NodeJS.ErrnoException) => String(error.code)
+    );
+  // A file a defect keeps open is never closed: the test's limit ends the wait.
+  while ((await exclusively()) !== 'closed') await pause(50);
+  left.snapshot = 'closed';
 
   // The same towards an outside host: `/never` gets no answer, `/held` gets one when the test says so.
   const held: ServerResponse[] = [];
@@ -466,10 +465,15 @@ async function run() {
     { viewport: { width: 800, height: 600 }, capture: () => false }
   );
   await bothHeld;
-  await inspectPageOffscreen(
+  const secondHeld = new Promise<void>((resolve) => (holds = () => held.length === 2 && resolve()));
+  await actPageOffscreen(
     pageB,
     true,
-    `fetch('${host}/held').catch(() => {}), new Promise((done) => setTimeout(done, 500))`
+    async (exec) => {
+      await exec(`fetch('${host}/held').catch(() => {}), 0`);
+      await secondHeld;
+    },
+    { viewport: { width: 800, height: 600 }, capture: () => false }
   );
   const heldRequests = held.length;
   for (const response of held) response.end('answered');
@@ -482,9 +486,7 @@ async function run() {
      <iframe sandbox="allow-scripts" srcdoc="<script>${ask}</script>"></iframe>`
   );
   for (let i = 1; i <= 4; i++) await inspectPageOffscreen(pageA.replace(/page\.html$/, 'outside.html'), true, '1');
-  left.outside = await inspectPageOffscreen(pageA, true, `fetch('${host}/ok').then((r) => r.text())`, {
-    signal: AbortSignal.timeout(10_000),
-  }).then(
+  left.outside = await inspectPageOffscreen(pageA, true, `fetch('${host}/ok').then((r) => r.text())`).then(
     ({ data }) => String(data),
     (error: Error) => error.message
   );

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { VirtualConsole } from 'jsdom';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 
 const FAILURE = {
   message: 'core is not ready: the core ended before serving (exited with code 2): mixdogd: no manifest',
@@ -143,8 +144,8 @@ test('a launch main stopped after the window opened is the failure card; Try aga
   let redial;
   await act(async () => {
     redial = dial();
-    await new Promise((resolve) => realSetTimeout(resolve, 20));
   });
+  await waitFor(card);
   assert.ok(card(), 'the failure card is shown over the opened window');
   assert.equal(card().querySelector('h2').textContent, 'Could not start');
   assert.match(card().querySelector('pre').textContent, /exited with code 2\): mixdogd: no manifest/);

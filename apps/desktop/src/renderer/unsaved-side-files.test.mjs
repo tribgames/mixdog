@@ -110,7 +110,12 @@ async function launch() {
     discard: () => run(() => app.close.discardAndClosePendingTab()),
     cancel: () => run(() => app.close.cancelPendingTabClose()),
     tabs: () => app.workspace.leaves.map((leaf) => leaf.tabs.map(navigationKey)),
-    quit: () => act(async () => root.unmount()),
+    // As an app's exit: the page is hidden, which writes the layout still held back, and goes.
+    quit: () =>
+      act(async () => {
+        window.dispatchEvent(new window.Event('pagehide'));
+        root.unmount();
+      }),
   };
 }
 
@@ -216,7 +221,6 @@ test('a restart keeps the tabs of unsaved side files behind another session, bef
   await first.open('a.ts');
   await first.show(session('s2'));
   await first.open('b.ts', false);
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
   await first.quit();
 
   const second = await launch();
@@ -234,7 +238,6 @@ test('after a restart, archiving a session whose unsaved side file no editor has
   await first.show(session('s1'));
   await first.open('a.ts');
   await first.show(session('s2'));
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
   await first.quit();
 
   const { app, run, show, asked, quit } = await launch();
@@ -252,7 +255,6 @@ test('side files stored by v1.5.9, which wrote down none as unsaved, are not tak
   const first = await launch();
   await first.show(session('s1'));
   await first.open('a.ts', false);
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
   await first.quit();
   window.localStorage.removeItem('mixdog.desktop.pane-side-dock-unsaved.v1');
 
@@ -282,7 +284,6 @@ test('what v1.5.9 stored without an owner goes to the session it showed beside',
   const first = await launch();
   await first.show(session('s1'));
   await first.open('a.ts', false);
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
   await first.quit();
   const key = 'mixdog.desktop.pane-side-dock.v1';
   const stored = JSON.parse(window.localStorage.getItem(key));

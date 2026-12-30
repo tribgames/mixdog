@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitFor } from '../test-support/wait-for.mjs';
 
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -202,7 +203,7 @@ test('the catalog OAuth row goes 연결 → browser sign-in → 연결됨, and a
 
   // A failed sign-in says so, with its reason, and offers 다시 시도.
   flowState = 'failed';
-  await new Promise((resolve) => setTimeout(resolve, 700));
+  await waitFor(() => connectorLoginState('notion-2').phase === 'failed');
   assert.equal(connectorLoginState('notion-2').phase, 'failed');
   await act(async () => {});
   const failed = pane.host.querySelector('[data-connector-row="notion"]');
@@ -219,7 +220,7 @@ test('the catalog OAuth row goes 연결 → browser sign-in → 연결됨, and a
   await connectCatalogConnector(notion);
   assert.ok(!calls.some(([capability]) => capability === 'addConnectorAccount'));
   assert.deepEqual(calls.find(([capability]) => capability === 'beginMcpOAuthLogin')[1], ['notion-2']);
-  await new Promise((resolve) => setTimeout(resolve, 700));
+  await waitFor(() => connectorLoginState('notion-2').phase === 'connected');
   assert.equal(connectorLoginState('notion-2').phase, 'connected');
   assert.ok(calls.filter(([capability]) => capability === 'mcpStatus').length >= 2, 'the host status confirmed it');
   cancelConnectorLogin('notion-2');

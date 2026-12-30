@@ -219,6 +219,7 @@ test('main mints choice gestures only from real input that lands in a pane', asy
     assert.equal(await service.consumeChoiceGesture(target), false);
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });

@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { waitFor } from './test-support/wait-for.mjs';
 import { JSDOM } from 'jsdom';
 import { buildSync } from 'esbuild';
 import { fileURLToPath } from 'node:url';
@@ -186,9 +187,9 @@ test('the real pre-React pairing screen uses early catalogs and treats translati
       Object.defineProperty(h.dom.window, 'crypto', { value: globalThis.crypto });
       h.dom.window.fetch = () => new Promise(() => undefined);
       h.dom.window.eval(remoteSource);
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      const heading = h.document.querySelector('.mxp-title');
       const key = 'Allow it on your PC';
+      await waitFor(() => h.document.querySelector('.mxp-title')?.textContent === (catalog[key] || key));
+      const heading = h.document.querySelector('.mxp-title');
       assert.equal(heading?.textContent, catalog[key] || key, language);
       assert.equal(h.document.querySelector('.mxp-step'), null, language);
     } finally {
@@ -201,7 +202,7 @@ test('the real pre-React pairing screen uses early catalogs and treats translati
     Object.defineProperty(h.dom.window, 'crypto', { value: globalThis.crypto });
     h.dom.window.fetch = () => new Promise(() => undefined);
     h.dom.window.eval(remoteSource);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await waitFor(() => h.document.querySelector('.mxp-title')?.textContent.startsWith('<img'));
     assert.equal(h.document.querySelector('.mxp-title').textContent, '<img src=x onerror="throw 1">');
     assert.equal(h.document.querySelector('img[onerror]'), null);
   } finally {

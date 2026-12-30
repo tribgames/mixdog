@@ -85,8 +85,9 @@ function setup(overrides = {}) {
     run,
     reveals,
     shown,
-    cleanup() {
+    async cleanup() {
       service.dispose();
+      await service.settled();
       rmSync(cwd, { recursive: true, force: true });
     },
   };
@@ -126,7 +127,7 @@ test('several opens during a turn publish nothing visible; the turn end reveals 
     assert.equal(state.active, 'v2');
     assert.equal(t.hostEvents.filter((event) => event.reveal).length, 1);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -233,7 +234,7 @@ test('marks made after the last load outlive the turn, a park and late events; a
     await t.service.settled();
     assert.deepEqual(shown(), reloaded, 'and only once');
   } finally {
-    t.cleanup();
+    await t.cleanup();
     await t.service.settled();
     rmSync(kept, { recursive: true, force: true });
   }
@@ -278,7 +279,7 @@ test('a write that lands while a tab opens, reloads or returns from a park reloa
     await t.service.setShownSessions([SESSION]);
     assert.deepEqual(await loaded(), ['returned', 2]);
   } finally {
-    t.cleanup();
+    await t.cleanup();
   }
 });
 
@@ -433,6 +434,6 @@ test('an open followed by a pending question is shown before the answer; work af
   } finally {
     resyncVisualizeStates([]);
     mock.timers.reset();
-    t.cleanup();
+    await t.cleanup();
   }
 });

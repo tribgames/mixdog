@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitFor } from './test-support/wait-for.mjs';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
 
@@ -115,8 +116,7 @@ async function mountOverlay(t, { api = {}, query = '' } = {}) {
 
 test('the overlay window claims the pointer over the bot only; a system focus hands the keys to the bot', async (t) => {
   const { dom, calls, page, $ } = await mountOverlay(t);
-  for (let wait = 0; wait < 200 && (!$('.skin-companion-pet') || !page.readied); wait += 1)
-    await new Promise((r) => setTimeout(r, 10));
+  await waitFor(() => $('.skin-companion-pet') && page.readied);
   const bot = $('.skin-companion-pet');
   assert.ok(bot && page.readied, 'the overlay drew the bot and attached its listeners');
   const move = (target) =>

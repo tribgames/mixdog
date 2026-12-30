@@ -3,6 +3,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { dialogTitled, rowTitled } from './test-support/parts.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 
 const { restore } = installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
@@ -35,7 +36,6 @@ function Harness({ onChooseFolder, onCreateProject }) {
   );
 }
 
-const settle = () => act(async () => new Promise((resolve) => window.setTimeout(resolve, 20)));
 const button = (name) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === name);
 
 async function addFlow(t, connection) {
@@ -71,14 +71,14 @@ async function addFlow(t, connection) {
     )
   );
   await act(async () => document.querySelector('.projects-add').click());
-  await settle();
+  await waitFor(() => button('Browse…'));
   return { chosen, created, listed };
 }
 
 test('Add project in a server window picks the folder on the server, not with the native chooser', async (t) => {
   const { chosen, created, listed } = await addFlow(t, { id: 'vps', kind: 'ssh', name: 'My VPS' });
   await act(async () => button('Browse…').click());
-  await settle();
+  await waitFor(() => document.querySelector('.conn-list .conn-row'));
   assert.deepEqual(chosen, [], 'the native chooser is never opened');
   assert.deepEqual(listed, ['']);
   assert.equal(
@@ -87,11 +87,11 @@ test('Add project in a server window picks the folder on the server, not with th
   );
   const demo = [...document.querySelectorAll('.conn-list .conn-row')].find((row) => row.textContent.startsWith('demo'));
   await act(async () => demo.click());
-  await settle();
+  await waitFor(() => listed.length === 2 && button('Choose') && !button('Choose').disabled);
   await act(async () => button('Choose').click());
   assert.equal(dialogTitled('Choose a Mixdog project folder'), null, 'the server dialog closes once chosen');
   assert.equal(rowTitled('Folder', dialogTitled('Add project')).querySelector('input').value, '/root/demo');
   await act(async () => button('Add').click());
-  await settle();
+  await waitFor(() => created.length > 0);
   assert.deepEqual(created, [['/root/demo', 'demo']]);
 });

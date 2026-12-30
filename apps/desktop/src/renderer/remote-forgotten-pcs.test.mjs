@@ -2,6 +2,7 @@
 // `forgetSaved`), and the next relay page, the real phone shim here, clears that PC before it uses the storage.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitUntil } from '../main/bounded-wait.mjs';
 
 import { forgottenPcCookie } from '../../../mobile/src/hosts.ts';
 import { remotePairingKeys } from './remote-pairing-recovery.ts';
@@ -23,9 +24,7 @@ const pairing = (id) => ({
   server: ORIGIN,
 });
 
-const settle = async (done) => {
-  for (let i = 0; i < 200 && !done(); i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
-};
+const settle = (done) => waitUntil(done, `${done}`, { pollMs: 5 });
 
 /** A relay page of the phone app: Home and Office are paired on this relay (page storage and durable copy). */
 async function openPage(t, { deviceId, hash = '', forgotten = [], usedAt = LAST_USED, appKeepsCookies = false }) {

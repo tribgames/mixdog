@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { setImmediate as waitForTurn, setTimeout as waitForDelay } from 'node:timers/promises';
 import { test } from 'node:test';
+import { waitUntil } from '../main/bounded-wait.mjs';
 
 import { createGitRefreshScheduler, watchGitRefreshEvidence } from './git-refresh-scheduler.ts';
 
@@ -28,8 +29,7 @@ test('git refresh scheduler stays single-flight and keeps one trailing activity 
 
   releases.shift()();
   // The trailing run waits out the first run's own duration, which a loaded CI host stretches.
-  const deadline = Date.now() + 2_000;
-  while (runs < 2 && Date.now() < deadline) await waitForDelay(5);
+  await waitUntil(() => runs === 2, 'the trailing run');
   assert.equal(runs, 2);
 
   releases.shift()();
@@ -92,7 +92,7 @@ test('a watcher re-reads only on evidence that names its own project', async () 
         { activityMinGapMs: 0 }
       )
     );
-    await waitForDelay(5);
+    await waitUntil(() => reads === 1 && watches.length === 1, 'the first read and its watch');
     assert.equal(reads, 1, 'the first read');
     assert.equal(watches.length, 1, 'the project folder is watched');
 
@@ -106,8 +106,10 @@ test('a watcher re-reads only on evidence that names its own project', async () 
     assert.equal(reads, 1, 'nothing about this project: no read (was 10)');
 
     await push('gitStatus', 'C:/work/repo');
+    await waitUntil(() => reads === 2, "the project's own repository status");
     assert.equal(reads, 2, "the project's own repository status");
     await fsChange(watches[0].watchId);
+    await waitUntil(() => reads === 3, 'a change under the project folder');
     assert.equal(reads, 3, 'a change under the project folder');
 
     // Coming back into view reads only when evidence arrived meanwhile.
@@ -123,7 +125,7 @@ test('a watcher re-reads only on evidence that names its own project', async () 
     assert.equal(reads, 3, 'paused while hidden');
     documentTarget.visibilityState = 'visible';
     documentTarget.dispatchEvent(new Event('visibilitychange'));
-    await waitForDelay(5);
+    await waitUntil(() => reads === 4, 'the read on return');
     assert.equal(reads, 4, 'the change seen while hidden is read on return');
 
     // What changed while the connection was lost was never told, and the reads it cut have failed.
@@ -134,6 +136,7 @@ test('a watcher re-reads only on evidence that names its own project', async () 
     await link('reconnecting');
     assert.equal(reads, 4, 'nothing to read from yet');
     await link('ready');
+    await waitUntil(() => reads === 5, 'the read on reconnect');
     assert.equal(reads, 5, 'the lost connection is back');
     await link('ready');
     assert.equal(reads, 5, 'it was never lost again');
@@ -155,11 +158,13 @@ test('a watcher re-reads only on evidence that names its own project', async () 
           { activityMinGapMs: 0 }
         )
       );
-      await waitForDelay(5);
+      await waitUntil(() => started === 1, 'the late watcher reading');
       assert.equal(started, 1);
       await link('ready');
       opened.resolve();
-      await waitForDelay(5);
+      // A read that waited is not repeated: only time shows that nothing more follows.
+      if (waits) await waitForDelay(5);
+      else await waitUntil(() => started === 2, 'the repeat');
       assert.equal(started, waits ? 1 : 2, waits ? 'the waiting read answers' : 'the failed first read is repeated');
       stopLate();
     }

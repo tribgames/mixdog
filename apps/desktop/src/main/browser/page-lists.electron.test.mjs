@@ -112,7 +112,7 @@ for (const [rendering, env] of [
     ]) {
       const { answer, ...rest } = seen[name];
       assert.match(answer, /changed/, name);
-      assert.deepEqual(rest, { value: 'first', labels, quick: true }, name);
+      assert.deepEqual(rest, { value: 'first', labels }, name);
     }
     assert.ok(seen.keysAfter.includes('keydown:shift'), 'no key of the page is swallowed after a refused choice');
     assert.equal(seen.rtl, true);

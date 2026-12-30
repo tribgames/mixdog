@@ -115,10 +115,7 @@ test('a window parked on a confirmed failure attaches when main observes the cor
     await tick();
     assert.equal(reports.confirmed(), null, 'main observed the core serving and superseded the failure');
     assert.equal(watchers, 0, 'and stopped watching');
-    await Promise.race([
-      opening,
-      new Promise((_, reject) => setTimeout(() => reject(new Error('window A never attached')), 500)),
-    ]);
+    await opening;
     assert.ok(writer, 'A asked again, got a port and attached');
   } finally {
     globalThis.window = savedWindow;

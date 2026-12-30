@@ -258,7 +258,9 @@ test('a finger finds the star and Archive on the selected session alone: a tap a
   const shown = async (id) => (await buttons(id)).map((button) => button.shown);
   /** Apart, as two at once are a double tap. */
   const tap = async (id, index) => {
+    const count = (await opened()).length;
     await page.touchscreen.tap(...(await buttons(id))[index].spot);
+    await page.waitForFunction((before) => window.opened.length > before, {}, count);
     await delay(400);
     return (await opened()).at(-1);
   };

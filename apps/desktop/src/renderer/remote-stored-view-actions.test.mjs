@@ -2,6 +2,7 @@
 // once the PC has answered.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitFor } from './test-support/wait-for.mjs';
 
 import { markStoredViewShown, setRemoteConnectionState } from './remote-connection-state.ts';
 import { createPhoneApi } from './remote-shim-phone.ts';
@@ -191,7 +192,7 @@ test('a file link tapped over a stored view opens nothing later', async (t) => {
   assert.deepEqual(opened, []);
   setLinkOpenPlace('inside');
   await act(async () => document.querySelector('a').click());
-  await act(async () => settle());
+  await waitFor(() => opened.length === 1);
   assert.equal(opened.length, 1, 'tapped again, it opens');
   await act(async () => root.unmount());
 });

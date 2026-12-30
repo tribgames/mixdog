@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 import { SessionDiffPane } from './SessionDiffPane.tsx';
 import { requestSessionDiffFile } from './session-diff-focus.ts';
 const h = React.createElement;
@@ -39,9 +40,8 @@ async function mountPane(t, sessionId, paths) {
     },
   };
   await act(async () => root.render(h(SessionDiffPane, { sessionId, active: true, onClose() {} })));
-  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-  await settle();
-  return { dom, document, reads, settle, q: (selector) => document.querySelector(selector) };
+  await waitFor(() => document.querySelectorAll('.session-diff-section').length === paths.length);
+  return { dom, document, reads, q: (selector) => document.querySelector(selector) };
 }
 
 test('a file request opens that one file in its own file-diff tab; ⋯ Changes list shows every file', async (t) => {
@@ -50,7 +50,7 @@ test('a file request opens that one file in its own file-diff tab; ⋯ Changes l
   assert.equal(view.q('[data-session-diff-tab]'), null);
   const readsBefore = view.reads.length;
   await act(async () => requestSessionDiffFile('sd-focus', 'src/b.ts'));
-  await view.settle();
+  await waitFor(() => view.q('.session-diff-section .inline-diff') && view.q('[data-session-diff-tab="src/b.ts"]'));
   // No change signal moved: the open adopts the settled result, no re-read.
   assert.equal(view.reads.length, readsBefore);
   const tab = view.q('[data-session-diff-tab="src/b.ts"]');
@@ -61,7 +61,7 @@ test('a file request opens that one file in its own file-diff tab; ⋯ Changes l
   assert.equal(view.q('.session-diff-notice'), null);
   // A second file adds a second tab; the first stays.
   await act(async () => requestSessionDiffFile('sd-focus', 'src/c.ts'));
-  await view.settle();
+  await waitFor(() => view.q('[data-session-diff-tab="src/c.ts"]') && sectionPaths(view).join() === 'src/c.ts');
   assert.deepEqual(
     [...view.document.querySelectorAll('[data-session-diff-tab]')].map((entry) => entry.dataset.sessionDiffTab),
     ['src/b.ts', 'src/c.ts']
@@ -123,7 +123,9 @@ test('a complete runtime set is final: transcript edits never resurrect an undon
     },
   });
   await act(async () => root.render(h(SessionDiffPane, { sessionId: 'sd-final', active: true, onClose() {} })));
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 30)));
+  await waitFor(
+    () => document.querySelector('.session-diff-summary-line .session-diff-scope')?.title === '1 file changed'
+  );
   const rows = [...document.querySelectorAll('.session-diff-section')];
   assert.equal(rows.length, 1);
   assert.match(rows[0].querySelector('.diff-stats').textContent, /\+1/);
@@ -132,7 +134,7 @@ test('a complete runtime set is final: transcript edits never resurrect an undon
 test('a request with its root opens the matching file when two roots both hold x.txt', async (t) => {
   const view = await mountPane(t, 'sd-roots', ['C:/r1/x.txt', 'C:/r2/x.txt']);
   await act(async () => requestSessionDiffFile('sd-roots', 'x.txt', 'C:\\r2'));
-  await view.settle();
+  await waitFor(() => sectionPaths(view).join() === 'C:/r2/x.txt');
   assert.equal(view.q('.session-diff-notice'), null);
   assert.deepEqual(sectionPaths(view), ['C:/r2/x.txt']);
 });

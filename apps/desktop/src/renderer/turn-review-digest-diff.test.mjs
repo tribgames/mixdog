@@ -4,6 +4,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 
 installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
@@ -60,6 +61,10 @@ async function mount(props) {
   await render(props);
   return { host, render, unmount: () => act(async () => root.unmount()) };
 }
+/** The diff view loaded and every part drawn by it. */
+const drawn = (view, parts) =>
+  waitFor(() => view.host.children.length === parts && !/Loading|Diff detail unavailable/u.test(view.host.textContent));
+// For what must not happen: no timer is on that path.
 const settle = () => act(async () => new Promise((resolve) => window.setTimeout(resolve, 20)));
 const hostOf = (list) => async (_sessionId, rowId) => remoteToolOutput({ items: list }, rowId);
 
@@ -75,7 +80,7 @@ test('opening a digest-derived review file loads its diff through readTranscript
   };
   for (const name of ['src/a.ts', 'src/b.ts']) {
     const view = await mount({ sessionId: 's1', entry: phoneReview.files.get(name), name, cwd: '', mode: 'unified' });
-    await settle();
+    await drawn(view, desktopReview.files.get(name).parts.length);
     assert.doesNotMatch(view.host.textContent, /Diff detail unavailable/u, name);
     assert.equal(view.host.children.length, desktopReview.files.get(name).parts.length, name);
     await view.unmount();
@@ -105,7 +110,7 @@ test('file names match exactly: opening src/A.ts never draws src/a.ts', async ()
   window.mixdogDesktop = { readTranscriptItem: hostOf(mixed) };
   for (const name of ['src/A.ts', 'src/a.ts']) {
     const view = await mount({ sessionId: 's1', entry: review.files.get(name), name, cwd: '', mode: 'unified' });
-    await settle();
+    await drawn(view, desktop.files.get(name).parts.length);
     assert.equal(view.host.children.length, desktop.files.get(name).parts.length, name);
     await view.unmount();
   }
@@ -124,7 +129,7 @@ test('file names match exactly: opening src/A.ts never draws src/a.ts', async ()
       cwd: '/repo',
       mode: 'unified',
     });
-    await settle();
+    await drawn(view, rootedDesktop.files.get(name).parts.length);
     assert.equal(view.host.children.length, rootedDesktop.files.get(name).parts.length, name);
     await view.unmount();
   }
@@ -154,7 +159,7 @@ test('a row that changed is read again, and a late answer for the old revision i
   const view = await mount({ sessionId: 's1', entry: old, name: 'src/a.ts', cwd: '', mode: 'unified' });
   assert.match(view.host.textContent, /Loading/u);
   await view.render({ sessionId: 's1', entry: next, name: 'src/a.ts', cwd: '', mode: 'unified' });
-  await settle();
+  await drawn(view, 2);
   assert.equal(reads.length, 2, 'the new revision asks the host again');
   assert.equal(view.host.children.length, 2, 'drawn from the new revision (two parts)');
   await act(async () => release());
@@ -175,12 +180,12 @@ test('a failed read says so, offers Retry, and Retry shows the diff', async () =
   };
   const entry = phoneReview.files.get('src/b.ts');
   const view = await mount({ sessionId: 's1', entry, name: 'src/b.ts', cwd: '', mode: 'unified' });
-  await settle();
+  await waitFor(() => view.host.querySelector('button'));
   assert.match(view.host.textContent, /Diff detail unavailable/u);
   const retry = view.host.querySelector('button');
   assert.equal(retry.textContent, 'Retry');
   await act(async () => retry.dispatchEvent(new window.MouseEvent('click', { bubbles: true })));
-  await settle();
+  await drawn(view, desktopReview.files.get('src/b.ts').parts.length);
   assert.doesNotMatch(view.host.textContent, /Diff detail unavailable/u);
   assert.equal(view.host.children.length, desktopReview.files.get('src/b.ts').parts.length);
   await view.unmount();

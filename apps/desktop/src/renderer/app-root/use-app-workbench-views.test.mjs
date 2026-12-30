@@ -1,5 +1,6 @@
 import { renderCount, resetRenderCount } from '../test-support/react-render-count.mjs';
 import test from 'node:test';
+import { waitFor } from '../test-support/wait-for.mjs';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -150,11 +151,13 @@ test('the Changes view of a session with its own folder renders for that folder,
     leafId: 'leaf-1',
     projectPath: '',
   });
+  resetRenderCount();
   await act(async () => root.render(view));
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 40)));
+  await waitFor(() => document.querySelector('[class*="session-diff"]'));
   resetRenderCount();
   await publish('C:/work/one', 'Hello world');
   assert.equal(renderCount().names.SessionDiffPane, undefined, 'a streamed word');
   await publish('C:/work/two', 'Hello world');
+  await waitFor(() => renderCount().names.SessionDiffPane > 0);
   assert.ok(renderCount().names.SessionDiffPane > 0, 'the session moved to another folder');
 });

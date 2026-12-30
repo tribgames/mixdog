@@ -125,7 +125,7 @@ test('a pending question with a pick keeps the conversation', async (t) => {
 test('a pending question with a typed answer keeps the conversation', async (t) => {
   const c = await conversation(t);
   await c.deliver(asking);
-  await c.setValue(c.doc.querySelector('.question-other input'), 'Green');
+  await c.setValue(c.doc.querySelector('.question-other textarea'), 'Green');
   assert.equal(c.gate.mayRelease(), false);
 });
 
@@ -146,7 +146,7 @@ test('a partly filled secret field keeps the conversation', async (t) => {
       secret: { requestId: 'secret_secret-10123456789', surface: 'browser', target: 'bank', field: 'Password' },
     },
   });
-  const field = c.doc.querySelector('input.approval-secret');
+  const field = c.doc.querySelector('.approval-controls input');
   assert.ok(field, 'the secret field is shown');
   assert.equal(c.gate.mayRelease(), true, 'an empty field holds nothing');
   field.value = 'hunter2';

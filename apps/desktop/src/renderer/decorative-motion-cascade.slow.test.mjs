@@ -133,13 +133,11 @@ test('running loops take no main-thread frame, though a React root listens for e
   const recalcs = async () =>
     (await cdp.send('Performance.getMetrics')).metrics.find(({ name }) => name === 'RecalcStyleCount').value;
   // Every loop passes the end of an iteration meanwhile.
-  const whileLooping = async () => {
-    const before = await recalcs();
-    await sleep(Math.max(...loops) + 200);
-    return (await recalcs()) - before;
-  };
-  // A loop's own frame comes back with every iteration; one the page still owed at the start of the count comes once.
-  const taken = (await whileLooping()) && (await whileLooping());
-  assert.equal(taken, 0, 'style recalculations while only loops ran');
+  const before = await recalcs();
+  await sleep(Math.max(...loops) + 200);
+  const taken = (await recalcs()) - before;
+  // A loop taking frames takes them at every refresh near each iteration's end, over a hundred here; a frame the page
+  // still owed when the count started is no loop's.
+  assert.ok(taken < 10, `${taken} style recalculations while only loops ran`);
 });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

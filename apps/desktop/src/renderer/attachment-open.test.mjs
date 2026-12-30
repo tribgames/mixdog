@@ -4,12 +4,11 @@ import React, { act } from 'react';
 
 import { setLinkOpenPlace } from './link-open-place-preference.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 
 const stored = { sessionId: 's1', id: 'b'.repeat(64) };
 const spec = { kind: 'pdf', name: 'spec.pdf', stored };
 const bytes = (name, mimeType) => ({ name, mimeType, size: 3, dataUrl: `data:${mimeType};base64,AAAA` });
-
-const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
 
 /** One pressable chip of `source`, on this PC or (`remote`) on a paired device. */
 async function setup(t, source, { remote = false, api = {}, opener } = {}) {
@@ -59,21 +58,15 @@ async function setup(t, source, { remote = false, api = {}, opener } = {}) {
   }
   await act(async () => root.render(React.createElement(Chip)));
   t.after(() => act(async () => root.unmount()));
-  const fire = async (type, init) => {
-    const event = new window.MouseEvent(type, { bubbles: true, cancelable: true, ...init });
-    await act(async () => document.getElementById('chip').dispatchEvent(event));
-    await settle();
-  };
   return {
     calls,
     opened,
     names: () => calls.map(([name]) => name),
-    press: (init) => fire('click', init),
-    rightClick: () => fire('contextmenu'),
-    items: () => [...document.querySelectorAll('[role="menu"] [data-action-id]')].map((item) => item.dataset.actionId),
-    choose: async (id) => {
-      await act(async () => document.querySelector(`[data-action-id="${id}"]`).click());
-      await settle();
+    /** Presses the chip and waits until `done`. */
+    async press(done) {
+      const event = new window.MouseEvent('click', { bubbles: true, cancelable: true });
+      await act(async () => document.getElementById('chip').dispatchEvent(event));
+      await waitFor(done);
     },
     dialog: () => document.querySelector('.file-launch-dialog'),
     desktopAttachmentActions,
@@ -94,13 +87,13 @@ test('a file that could run asks before a press hands it over; refusing opens no
     }
   );
   setLinkOpenPlace('default-app');
-  await f.press();
+  await f.press(() => f.dialog());
   await act(async () => f.dialog().querySelector('footer .is-quiet').click());
-  await settle();
+  await waitFor(() => !f.dialog());
   assert.equal(f.names().filter((name) => name === 'openAttachmentFile').length, 1);
-  await f.press();
+  await f.press(() => f.dialog());
   await act(async () => f.dialog().querySelector('footer .is-primary').click());
-  await settle();
+  await waitFor(() => !f.dialog() && f.calls.at(-1).includes(path));
   assert.deepEqual(f.calls.at(-1).slice(2), ['old.xls', path, 'link']);
   assert.equal(f.dialog(), null);
 });
@@ -113,7 +106,7 @@ test('remote: the file opens through the session-scoped preview grant, not bytes
     },
   });
   setLinkOpenPlace('inside');
-  await f.press();
+  await f.press(() => f.opened.length > 0);
   assert.deepEqual(f.opened, [['/tmp/mixdog-attachments', 'x-spec.pdf', undefined, 'grant-1']]);
   assert.deepEqual(f.calls, [['openSessionAttachment', 's1', stored.id]]);
 });
@@ -132,7 +125,7 @@ test('remote: the default app gets the file through the download grant, never th
         abort: async () => true,
       };
       setLinkOpenPlace('default-app');
-      await f.press();
+      await f.press(() => asked.length > 0);
       assert.deepEqual(asked, [{ kind: 'attachment', sessionId: 's1', attachmentId: stored.id }]);
       assert.deepEqual(f.calls, []);
       for (const close of document.querySelectorAll('.file-downloads button[aria-label^="Dismiss"]'))

@@ -3,6 +3,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 import { SessionDiffPane } from './SessionDiffPane.tsx';
 import { defaultSessionLaneStore } from './session-lane-store.ts';
 const { overrideConfirmAction } = await import('./app-confirm.tsx');
@@ -67,7 +68,7 @@ test('the pane stacks every changed file with its diff in one scroll, with no li
     };
   });
   try {
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    await waitFor(() => view.container.querySelectorAll('.session-diff-section .inline-diff').length === 2);
     const q = (selector) => view.container.querySelector(selector);
     const sections = [...view.container.querySelectorAll('.session-diff-section')];
     assert.equal(sections.length, 2);
@@ -111,12 +112,11 @@ test('revert sends the turn checkpoint and is disabled while the session is busy
     };
   });
   try {
-    const wait = () => act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-    await wait();
     const revert = () => view.container.querySelector('[aria-label="Revert src/cart.js"]');
+    await waitFor(() => revert()?.disabled === false);
     assert.equal(revert().disabled, false);
     await view.click(revert());
-    await wait();
+    await waitFor(() => calls.some((call) => call.capability === 'revertTurnReviewFile'));
     const sent = calls.find((call) => call.capability === 'revertTurnReviewFile');
     assert.deepEqual(sent.args, ['src/cart.js', 'cp-1']);
     assert.equal(sent.sessionId, sessionId);
@@ -128,7 +128,7 @@ test('revert sends the turn checkpoint and is disabled while the session is busy
         snapshot: { sessionId, items: [], busy: true, contentRevision: 1 },
       });
     });
-    await wait();
+    await waitFor(() => revert()?.disabled === true);
     assert.equal(revert().disabled, true);
     await view.click(revert());
     assert.equal(calls.filter((call) => call.capability === 'revertTurnReviewFile').length, before);
@@ -176,10 +176,9 @@ test('a revert the core left untouched shows its reason instead of passing as do
     };
   });
   try {
-    const wait = () => act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-    await wait();
+    await waitFor(() => view.container.querySelector('[aria-label="Revert src/cart.js"]')?.disabled === false);
     await view.click(view.container.querySelector('[aria-label="Revert src/cart.js"]'));
-    await wait();
+    await waitFor(() => view.container.querySelector('.session-diff-notice'));
     const notice = view.container.querySelector('.session-diff-notice');
     assert.ok(notice, 'the left-alone file is reported');
     assert.match(notice.textContent, /src\/cart\.js/);

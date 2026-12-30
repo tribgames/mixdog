@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 
 const { restore } = installTestDom(null, {
   html: '<!doctype html><html><body><main></main></body></html>',
@@ -104,16 +105,15 @@ test('a media-session change refreshes an SVG preview URL without touching its u
   t.after(async () => {
     await act(async () => root.unmount());
   });
-  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
   await act(async () => root.render(React.createElement(Probe)));
-  await settle();
+  await waitFor(() => previewState?.url === 'https://host.test/m?sid=1');
   assert.equal(previewState.url, 'https://host.test/m?sid=1');
   model.value = '<svg>unsaved</svg>';
   dirty = true;
   const readsBefore = reads;
   session = 2;
   await act(async () => notifyMediaSessionChanged());
-  await settle();
+  await waitFor(() => previewState.url === 'https://host.test/m?sid=2');
   assert.equal(previewState.url, 'https://host.test/m?sid=2');
   assert.equal(model.value, '<svg>unsaved</svg>');
   assert.equal(dirty, true);
@@ -204,9 +204,8 @@ test('reloading a clean buffer after a disk change applies an undoable edit and 
   t.after(async () => {
     await act(async () => root.unmount());
   });
-  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
   await act(async () => root.render(React.createElement(Probe)));
-  await settle();
+  await waitFor(() => model.getValue() === disk);
   assert.equal(model.getValue(), disk);
 
   // Seed prior undo history before the external disk edit arrives.
@@ -218,7 +217,7 @@ test('reloading a clean buffer after a disk change applies an undoable edit and 
   disk = 'short1\nhi';
   mtime = 2;
   await act(async () => reloadFn());
-  await settle();
+  await waitFor(() => model.getValue() === 'short1\nhi');
 
   assert.equal(model.getValue(), 'short1\nhi');
   assert.equal(setValueCalls, setValueAfterInitial, 'clean-buffer reload must not call setValue');

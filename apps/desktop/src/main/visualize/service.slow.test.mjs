@@ -177,6 +177,7 @@ test("a sub-agent's or room member's open lands in its owner conversation's pane
     assert.equal(own.ownerSessionId, undefined);
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -267,6 +268,7 @@ test('open reuses tabs, splits panes, reloads on change, and closes', async () =
     assert.deepEqual(events.at(-1).state.tabs, []);
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -319,6 +321,7 @@ test('web URLs go to the browser panel alone; failures are errors', async () => 
     assert.equal(service.snapshot().length, 0);
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -359,6 +362,7 @@ test('a parent folder swapped for a link outside its recorded root stops serving
     assert.equal(watched.size, 0);
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -398,6 +402,7 @@ test('a restore after the page folder was swapped for a link to another folder w
     assert.equal(readFileSync(join(`${design}-old`, 'pic.png'), 'utf8'), 'two');
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -461,6 +466,7 @@ test('a two-folder tab confirms each style.css by its own folder: one never auth
     assert.equal(statSync(css('b')).mtimeMs, bStamp, "b's stylesheet was not written");
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -523,6 +529,7 @@ test('rapid writes settle into one reload and one version, updated in place with
     assert.equal(published.filter((event) => event.updated === 'v1').length, 1);
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -570,6 +577,7 @@ test('a tab whose folder is deleted and recreated shows a removed state, then re
     assert.equal(latest().problems, undefined);
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -699,6 +707,7 @@ test('version history: kept on change, shown read-only, compared, restored, path
     assert.match(result.text, /Its 4 kept versions were discarded/);
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -771,6 +780,7 @@ test('restore also writes the kept page assets that changed, once the confirm li
     );
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -795,6 +805,7 @@ test('a restore writes nothing once a folder became a link outside cwd after val
     assert.equal(latest().version, 1);
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -847,6 +858,7 @@ test('an absolute-path open puts no host path anywhere in the remote state', asy
     assert.equal(service.hostSnapshot()[0].tabs[0].panes[0].path, realpathSync(page));
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -1050,6 +1062,7 @@ test('outside network is refused for visualize pages only, filed as problems, an
     );
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -1115,6 +1128,7 @@ test('a pane frame stays blocked and owned after it navigates itself, and the ap
     assert.equal(cancelled({ frame: paneFrame('blob:http://127.0.0.1:1/9f8e'), ...evil }), true, 'reclaimed');
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -1181,6 +1195,7 @@ test('remote state carries page problems without host paths or page-server URLs'
     assert.deepEqual([client.message, client.source, 'path' in client], ['x a.css', 'a.css', false]);
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });
@@ -1239,6 +1254,7 @@ test('the visualize bridge publishes its discovery file and answers flat results
   } finally {
     await server.stop();
     service.dispose();
+    await service.settled();
     cleanup();
   }
   assert.equal(existsSync(discoveryPath), false);
@@ -1273,6 +1289,7 @@ test('a deleted session releases its tabs, watchers, kept versions and remembere
     );
   } finally {
     service.dispose();
+    await service.settled();
     cleanup();
   }
 });

@@ -1,16 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitUntil } from '../main/bounded-wait.mjs';
 
 import { sealRelayE2EEPairingMaterial } from '../shared/remote-e2ee.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
 
-const until = async (check, ms = 6000) => {
-  const end = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > end) throw new Error('timed out');
-    await new Promise((done) => setTimeout(done, 20));
-  }
-};
+const until = (check) => waitUntil(check, `${check}`, { pollMs: 20 });
 
 const MATERIAL = {
   version: 1,

@@ -2,13 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 import { SessionDiffPane } from './SessionDiffPane.tsx';
 
 const h = React.createElement;
 const patchFor = (path, body) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n${body}`;
-// Landed file patches are announced in one batch per 100ms.
-const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
-
 /** A session whose reply listed `big.txt` (and the 12,000-line `huge.txt`)
  *  without their patches; the file-patch capability answers them. */
 async function mount(t, sessionId, reply) {
@@ -31,8 +29,7 @@ async function mount(t, sessionId, reply) {
     },
   };
   await act(async () => root.render(h(SessionDiffPane, { sessionId, active: true, onClose() {} })));
-  await settle();
-  await settle();
+  await waitFor(() => /too large to display/.test(document.querySelector('.session-diff-section')?.textContent ?? ''));
   const section = (path) =>
     [...document.querySelectorAll('.session-diff-section')].find((s) => s.dataset.sessionDiffPath === path);
   return { document, section, reads };

@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 
 const wait = () => new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -43,7 +44,7 @@ test('a bot rename saves only the trimmed name over the stored definition', asyn
       (entry) => entry.id === 'agent-rename'
     );
   item().onSelect();
-  await wait();
+  await waitFor(() => calls.length === 2);
   assert.equal(asked[0].value, 'Watcher');
   assert.equal(asked[0].maxLength, 64);
   assert.deepEqual(calls, [

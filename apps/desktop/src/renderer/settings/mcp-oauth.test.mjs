@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
+import { waitFor } from '../test-support/wait-for.mjs';
 
 import React, { act } from 'react';
 import { installTestDom } from '../test-support/test-dom.mjs';
@@ -66,12 +67,6 @@ window.mixdogDesktop = { setTitleBarDimmed() {}, rendererDiagnostic() {}, sectio
 // react-dom reads the DOM capabilities once at load (text input events), so it loads after the test DOM exists.
 const { createRoot } = await import('react-dom/client');
 const { CategoryPanel } = await import('./capability-panels.tsx');
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-// Wait on the condition instead of a fixed delay (debounce and poll timers are real).
-async function waitFor(condition, limitMs = 5000) {
-  for (let waited = 0; !condition() && waited < limitMs; waited += 20) await act(async () => sleep(20));
-}
 
 function server(overrides = {}) {
   return {

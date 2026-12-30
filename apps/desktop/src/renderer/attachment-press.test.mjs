@@ -10,6 +10,7 @@ import { setLinkOpenPlace } from './link-open-place-preference.ts';
 import { MarkdownOpenFileContext, MarkdownSessionContext } from './MarkdownLink.tsx';
 import { pressedLinkAsks } from '../main/file-launch.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 import { TranscriptRow } from './transcript-row.tsx';
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -39,7 +40,6 @@ async function mount(t, element, { stored, remote = false, api = {} } = {}) {
     openAttachmentFile: record('default app', api.openAttachmentFile),
     saveFileAs: record('save', true),
   };
-  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
   await act(async () =>
     root.render(
       React.createElement(
@@ -49,28 +49,28 @@ async function mount(t, element, { stored, remote = false, api = {} } = {}) {
       )
     )
   );
-  await settle();
   const card = () => document.querySelector('.attachment-card');
+  await waitFor(card);
   const rows = () => [...document.querySelectorAll('[role="menu"] [data-action-id]')];
   return {
     document,
     window,
     card,
     calls,
-    async choose(selector) {
+    async choose(selector, done) {
       await act(async () => document.querySelector(selector).click());
-      await settle();
+      await waitFor(done);
     },
     /** What was opened, and where: the file's name and the type it was handed over under. */
     opened: () =>
       calls.splice(0).flatMap(([place, url, name]) => (place === 'read' ? [] : [[place, name, url.split(';')[0]]])),
-    async press() {
+    async press(done) {
       const button = card().querySelector(
         'button:is(.attachment-card-file, .attachment-card-body, .attachment-card-open)'
       );
       assert.ok(button, 'the card is pressed');
       await act(async () => button.click());
-      await settle();
+      await waitFor(done);
     },
     async menu() {
       await act(async () =>
@@ -138,22 +138,23 @@ test('a pressed file that can carry a macro asks first wherever its card stands;
             },
           },
         });
+        const dialog = () => f.document.querySelector('.file-launch-dialog');
         setLinkOpenPlace('default-app');
-        await f.press();
-        assert.equal(Boolean(f.document.querySelector('.file-launch-dialog')), asks);
+        await f.press(() => (asks ? dialog() : launched.length > 0));
+        assert.equal(Boolean(dialog()), asks);
         if (asks) {
           assert.deepEqual(launched, []);
-          await f.choose('.file-launch-dialog .is-quiet');
+          await f.choose('.file-launch-dialog .is-quiet', () => !dialog());
           assert.deepEqual(launched, [], 'refusing opens nothing');
-          await f.press();
-          await f.choose('.file-launch-dialog .is-primary');
+          await f.press(dialog);
+          await f.choose('.file-launch-dialog .is-primary', () => launched.length > 0);
         }
         assert.deepEqual(launched, [name]);
 
         await act(async () =>
           f.card().dispatchEvent(new f.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
         );
-        await f.choose('[data-action-id="open-default"]');
+        await f.choose('[data-action-id="open-default"]', () => launched.length > 1);
         assert.equal(f.document.querySelector('.file-launch-dialog'), null);
         assert.deepEqual(launched, [name, name]);
       });
@@ -166,7 +167,7 @@ test('on a paired device a pressed file with macros is saved there, and nothing 
     await t.test(place, async (sub) => {
       const f = await mount(sub, PLACES[place]('old.xls', 'application/vnd.ms-excel'), { remote: true });
       setLinkOpenPlace('default-app');
-      await f.press();
+      await f.press(() => f.calls.some(([name]) => name === 'save'));
       assert.deepEqual(f.opened(), [['save', 'old.xls', 'data:application/vnd.ms-excel']]);
       assert.equal(f.document.querySelector('.file-launch-dialog'), null);
     });

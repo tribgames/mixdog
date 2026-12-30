@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { waitUntil } from '../main/bounded-wait.mjs';
 
 import { connect, sessionReducer } from '../../../../packages/protocol-client/src/index.ts';
 import { MockNetwork } from '../../../../packages/protocol-client/src/mock.ts';
@@ -18,13 +19,7 @@ const protocolOptions = JSON.parse(
 // The router arms a per-call deadline on the page's window timers: this window never fires one.
 globalThis.window = { setTimeout: () => 0, clearTimeout() {} };
 
-const until = async (what, reached) => {
-  for (let i = 0; i < 300; i += 1) {
-    if (reached()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail(`timed out waiting for ${what}`);
-};
+const until = (what, reached) => waitUntil(reached, what, { pollMs: 10 });
 const row = (id) => ({
   id,
   preview: '',

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { waitUntil } from '../bounded-wait.mjs';
 
 import { beginDaemonSpawnCapture } from '../../../../../packages/protocol-client/src/launch/crash-capture/spawn-capture.mjs';
 import { launchCore } from '../../../../../packages/protocol-client/src/launch/ensure-core.mjs';
@@ -504,7 +505,7 @@ test('a teardown timeout firing after the root core exits still awaits the in-fl
 
   // Root PID exits while taskkill is still walking/terminating descendants; then teardownTimeoutMs fires.
   core.exitCode = 1;
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await waitUntil(() => events.includes('timeout:forceEnd'), 'the teardown timeout');
 
   assert.equal(kills.length, 1, 'onTeardownTimeout reuses the in-flight taskkill instead of spawning a second one');
   assert.deepEqual(events, ['teardown:forceEnd', 'spawn:taskkill:/PID 4321 /T /F', 'timeout:forceEnd']);

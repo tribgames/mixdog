@@ -36,8 +36,9 @@ function makeHarness(overrides = {}) {
     ...overrides,
   });
 
-  const cleanup = () => {
+  const cleanup = async () => {
     service.dispose();
+    await service.settled();
     rmSync(root, { recursive: true, force: true });
   };
 
@@ -74,7 +75,7 @@ test('expired live HTML lease 404 auto-refreshes to a fresh lease URL with zero 
     assert.equal(afterTab.versions?.length ?? 0, versionsBefore, 'lease refresh does not record a duplicate version');
     assert.equal(events.at(-1)?.state.tabs[0].panes[0].url, afterTab.panes[0].url);
   } finally {
-    cleanup();
+    await cleanup();
   }
 });
 
@@ -102,6 +103,6 @@ test('broken subpage 404 on a freshly refreshed lease does not loop and records 
     assert.equal(afterTab.problems?.length, 1);
     assert.match(afterTab.problems[0].message, /HTTP 404/);
   } finally {
-    cleanup();
+    await cleanup();
   }
 });

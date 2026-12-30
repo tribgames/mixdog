@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitFor } from './test-support/wait-for.mjs';
 
 test('HostFolderBrowser lists through listHostDirectories with no project and selects the canonical host path', async () => {
   const { installTestDom } = await import('./test-support/test-dom.mjs');
@@ -30,13 +31,17 @@ test('HostFolderBrowser lists through listHostDirectories with no project and se
       React.createElement(HostFolderBrowser, { startPath: '', onSelect: (p) => picked.push(p), onCancel() {} })
     );
   });
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+  await waitFor(() => dom.window.document.querySelector('.host-folder-list button'));
   assert.deepEqual(asked, ['']);
   assert.equal(dom.window.document.querySelector('[role="alert"]'), null);
   const folder = [...dom.window.document.querySelectorAll('.host-folder-list button')][0];
   assert.match(folder.textContent, /code/);
   await act(async () => folder.click());
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+  await waitFor(() =>
+    [...dom.window.document.querySelectorAll('button')].some(
+      (b) => b.textContent === 'Select this folder' && !b.disabled
+    )
+  );
   assert.deepEqual(asked, ['', '/home/me/code']);
   const select = [...dom.window.document.querySelectorAll('button')].find(
     (b) => b.textContent === 'Select this folder'

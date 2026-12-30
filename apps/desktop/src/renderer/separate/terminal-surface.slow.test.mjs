@@ -174,6 +174,10 @@ test('a printing terminal moves out and back with its scrollback, place, selecti
     count += 1;
     core.print(`\x1b[3${count % 8}mline ${count};\x1b[0m\r\n`);
   };
+  // By count, not by a timer: a slow machine would print past what the core keeps for a window that comes back.
+  const printMore = () => {
+    for (let index = 0; index < 10; index += 1) print();
+  };
   const main = await pc.open('main', { width: 900, height: 500 });
   await main.page.evaluate(() => {
     window.twoTabs();
@@ -195,11 +199,10 @@ test('a printing terminal moves out and back with its scrollback, place, selecti
   const read = await main.page.evaluate(() => window.rows()[0]);
   assert.match(read, /^line \d+;$/);
 
-  const program = setInterval(print, 4);
-  t.after(() => clearInterval(program));
   const separate = await pc.open('separate', { width: 520, height: 300 });
   const handover = await main.page.evaluate((part) => window.collect(part), PART);
   await separate.page.bringToFront();
+  printMore();
   await separate.page.evaluate((part, given) => window.showSeparate(part, given), PART, handover);
   await until(separate.page, (top) => window.rows()[0] === top, read);
   await until(separate.page, () => document.querySelector('.xterm-selection > div'));
@@ -209,12 +212,10 @@ test('a printing terminal moves out and back with its scrollback, place, selecti
 
   // The terminal has the focus without a click: typing goes to the shell, and brings the view to its end.
   await until(separate.page, () => document.activeElement?.classList.contains('xterm-helper-textarea'));
+  printMore();
   await separate.page.keyboard.type('x');
-  await until(
-    separate.page,
-    (last) => window.rows().some((row) => Number(row.match(/line (\d+);/)?.[1]) > last),
-    count
-  );
+  await until(separate.page, (last) => window.rows().includes(`line ${last};`), count);
+  await waitFor(() => core.inputs.length > 0);
   assert.deepEqual(core.inputs, [['separate', 'x']]);
   const [who, cols, rows] = core.sizes.at(-1);
   assert.equal(who, 'separate');
@@ -232,6 +233,7 @@ test('a printing terminal moves out and back with its scrollback, place, selecti
   const back = await separate.page.evaluate((part) => window.collect(part), PART);
   assert.deepEqual(core.sizes.at(-1), [who, cols, rows]);
   await main.page.bringToFront();
+  printMore();
   await main.page.evaluate((part, given) => window.restore(part, given), PART, back);
   await separate.page.close();
   await until(
@@ -239,7 +241,6 @@ test('a printing terminal moves out and back with its scrollback, place, selecti
     (ids) => window.strip().join() === ids && document.querySelector('.xterm-rows'),
     `${FIRST},${second}`
   );
-  clearInterval(program);
   print();
   await until(main.page, (last) => window.rows().includes(`line ${last};`), count);
   await waitFor(() => core.sizes.at(-1)[0] === 'main');

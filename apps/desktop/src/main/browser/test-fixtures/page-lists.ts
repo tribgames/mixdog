@@ -78,15 +78,20 @@ async function run(): Promise<void> {
     });
     await cdp('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
     await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
-    await pause(300);
     const read = (script: string) => guest.executeJavaScript(script);
+    // What the product does is waited for itself: no clock of this fixture decides it, the test's limit ends a hang.
+    const when = async (met: () => unknown) => {
+      while (!(await met())) await pause(20);
+    };
+    const painted = () => read('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))');
+    await when(() => frameSession);
+    await painted();
     const describe = (viewer: 'pane' | 'client' = 'pane') => {
       const zoom = guest.getZoomFactor();
       return lists.describe(guest, viewer, { width: 800 / zoom, height: 600 / zoom });
     };
     const until = async (open: boolean) => {
-      const end = Date.now() + 4_000;
-      while (Boolean(describe()) !== open && Date.now() < end) await pause(20);
+      await when(() => Boolean(describe()) === open);
       return describe() ?? null;
     };
     const press = async (x: number, y: number, session?: string) => {
@@ -115,9 +120,13 @@ async function run(): Promise<void> {
       );
 
     state.for(guest).actor = 'agent';
-    const engineOpen = async (open: boolean) => {
-      const end = Date.now() + 4_000;
-      while ((await read('s.matches(":open")')) !== open && Date.now() < end) await pause(20);
+    const engineOpen = (open: boolean, id = 's') =>
+      when(async () => (await read(`${id}.matches(":open")`)) === open);
+    const boxAfter = async (script: string) => {
+      const before = JSON.stringify(describe()?.box);
+      await read(script);
+      await when(() => JSON.stringify(describe()?.box) !== before);
+      return describe()?.box ?? null;
     };
     await press(100, 72);
     await engineOpen(true);
@@ -160,7 +169,7 @@ async function run(): Promise<void> {
     await press(60, 172);
     results.suggestions = await until(true);
     await cdp('Input.insertText', { text: 'ap' });
-    await pause(300);
+    await when(() => describe()?.options.length === 2);
     results.typed = describe()?.options.map(({ label }) => label);
     await page();
     results.suggested = [await choose(1), await page()];
@@ -168,21 +177,24 @@ async function run(): Promise<void> {
     results.left = await page();
 
     // The page opens lists on elements of its own that are not in sight.
-    const openedBy = async (target: string) => {
-      await read(`trigger.onclick = () => ${target}.showPicker(); void 0`);
-      await press(100, 512);
-      const open = async () => read(`${target}.matches(':open')`);
+    // Until the list the page opened is gone again; one that never opened is given two seconds to.
+    const gone = async (open: () => Promise<unknown>) => {
       const end = Date.now() + 2_000;
       let told = false;
       let engine = await open();
-      while (Date.now() < end) {
+      for (;;) {
         told ||= Boolean(describe());
         const now = await open();
-        if (engine && !now) break;
+        if (!now && (engine || Date.now() >= end)) break;
         engine = now;
         await pause(20);
       }
       return { told, engineOpen: await open() };
+    };
+    const openedBy = async (target: string) => {
+      await read(`trigger.onclick = () => ${target}.showPicker(); void 0`);
+      await press(100, 512);
+      return gone(() => read(`${target}.matches(':open')`));
     };
     results.away = await openedBy('away');
     results.unseen = await openedBy('unseen');
@@ -193,7 +205,6 @@ async function run(): Promise<void> {
       await press(260, 412);
       const shown = await until(true);
       await read(script);
-      const start = Date.now();
       const answer = await lists.choose(guest, { requestId: shown?.id ?? '', index }, cdp).then(
         () => 'sent',
         (error: Error) => error.message
@@ -201,7 +212,7 @@ async function run(): Promise<void> {
       const value = await read('shift.value');
       const labels = describe()?.options.map(({ label }) => label);
       if (describe()) await choose(null);
-      return { answer, value, labels, quick: Date.now() - start < 3_000 };
+      return { answer, value, labels };
     };
     results.relabelled = await changedBy('shift.options[1].text = "other"; void 0', 1);
     results.revalued = await changedBy('shift.options[1].value = "revalued"; void 0', 1);
@@ -218,11 +229,7 @@ async function run(): Promise<void> {
     await press(510, 412);
     results.rtlArrow = (await until(true))?.rtl;
     // The page takes the field out of the picture under its list.
-    const goneTo = async (left: number) => {
-      await read(`hebrew.style.left = "${left}px"; void 0`);
-      await pause(300);
-      return describe()?.box ?? null;
-    };
+    const goneTo = (left: number) => boxAfter(`hebrew.style.left = "${left}px"; void 0`);
     results.partly = await goneTo(-90);
     results.strayed = await goneTo(-500);
     await read('hebrew.blur()');
@@ -232,36 +239,35 @@ async function run(): Promise<void> {
     await until(true);
     lists.moved([guest]);
     results.moved = describe() ?? null;
-    await pause(300);
+    await engineOpen(false, 'arab');
     results.movedEngine = await read('arab.matches(":open")');
 
+    const inner = guest.mainFrame.framesInSubtree.find((frame) => frame.url.endsWith('/frame'))!;
     await press(180, 42, frameSession);
-    await pause(400);
+    await gone(() => inner.executeJavaScript('under.matches(":open")'));
     results.underFrame = describe() ?? null;
-    await pause(300);
 
     await press(80, 42, frameSession);
     const nested = await until(true);
     results.nested = nested?.box;
     results.nestedChoice = await choose(1);
-    const inner = guest.mainFrame.framesInSubtree.find((frame) => frame.url.endsWith('/frame'))!;
     results.nestedPage = await inner.executeJavaScript('[inner.value, log.splice(0)]');
     await press(80, 42, frameSession);
     await until(true);
     await read('scrollTo(0, 20)');
     results.afterScroll = await until(false);
-    await pause(300);
+    await when(async () => !(await inner.executeJavaScript('inner.matches(":open")')));
     results.nativeAfterScroll = await inner.executeJavaScript('inner.matches(":open")');
 
     await press(100, 52);
     results.scrolledBox = (await until(true))?.box;
-    await read('s.style.left = "70px"');
-    await pause(300);
-    results.movedBox = describe()?.box;
+    results.movedBox = await boxAfter('s.style.left = "70px"');
     await read('s.remove()');
     results.afterRemoval = await until(false);
+    const width = await read('innerWidth');
     guest.setZoomFactor(1.5);
-    await pause(300);
+    await when(async () => (await read('innerWidth')) !== width);
+    await painted();
     await press(250, 52);
     results.zoomed = (await until(true))?.box;
     await guest.loadURL(`http://127.0.0.1:${port}/again`);

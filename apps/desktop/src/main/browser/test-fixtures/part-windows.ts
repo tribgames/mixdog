@@ -26,6 +26,8 @@ if (process.platform === 'win32') app.commandLine.appendSwitch('disable-features
 app.on('window-all-closed', () => undefined);
 
 const loads: Record<string, number> = {};
+/** Takes the answer to the request a hung page waits on. */
+let hung: (release: () => void) => void = () => undefined;
 const server = createServer((request, response) => {
   const { pathname } = new URL(request.url ?? '/', 'http://localhost');
   if (pathname.startsWith('/pane.')) {
@@ -33,6 +35,7 @@ const server = createServer((request, response) => {
     response.end(readFileSync(join(directory, pathname)));
     return;
   }
+  if (pathname === '/hang') return void hung(() => response.end());
   response.setHeader('content-type', 'text/html; charset=utf-8');
   if (pathname === '/shell') {
     response.end(`<!doctype html><link rel="stylesheet" href="/pane.css">
@@ -58,6 +61,15 @@ async function until<T>(what: string, read: () => Promise<T> | T): Promise<T> {
     if (Date.now() > deadline) throw new Error(`never: ${what}`, { cause: failure });
     await pause(30);
   }
+}
+
+/** Keeps the page's thread busy until the returned call lets it go. */
+async function hang(page: WebContents): Promise<() => void> {
+  const taken = new Promise<() => void>((resolve) => (hung = resolve));
+  await page.executeJavaScript(
+    `setTimeout(() => { const ask = new XMLHttpRequest(); ask.open('GET', '/hang', false); ask.send(); }); void 0`
+  );
+  return taken;
 }
 
 async function run(): Promise<unknown> {
@@ -294,8 +306,6 @@ async function run(): Promise<unknown> {
   /** What the page's own view must not lose: the app's keys and approvals, a syllable, and the way back to a picture. */
   async function keeps(): Promise<Record<string, unknown>> {
     const shell = main.webContents;
-    const hold = (ms: number) =>
-      inPage(page, `setTimeout(() => { for (const end = Date.now() + ${ms}; Date.now() < end; ); }, 20); void 0`);
     const clear = async () => {
       await inPage(shell, `document.getElementById('asks')?.remove()`);
       await until('the page back', async () => (await drawn(main, page)) === 'moves' && fits(main, page));
@@ -303,8 +313,7 @@ async function run(): Promise<unknown> {
 
     // An approval over a page that hangs, and so gives no picture.
     await inPage(page, `globalThis.pressed = 0; addEventListener('mousedown', () => { pressed += 1; }, true); void 0`);
-    await hold(1500);
-    await pause(100);
+    const release = await hang(page);
     const place = await inPage(
       shell,
       `(() => {
@@ -317,12 +326,12 @@ async function run(): Promise<unknown> {
         return new Promise((painted) => requestAnimationFrame(() => painted({ x: Math.round(face.x + 140), y: Math.round(face.y + 80) })));
       })()`
     );
-    const asked = Date.now();
     await until('the page away for the approval', async () => (await drawn(main, page)) === null);
-    const approval = { ms: Date.now() - asked, allowed: 0, pressed: 0 };
+    const approval = { allowed: 0, pressed: 0 };
     for (const type of ['mouseDown', 'mouseUp'] as const)
       shell.sendInputEvent({ type, ...place, button: 'left', clickCount: 1 });
     approval.allowed = await until('the approval clicked', () => inPage(shell, 'allowed'));
+    release();
     approval.pressed = await inPage(page, 'pressed');
     await clear();
 
@@ -412,7 +421,6 @@ async function run(): Promise<unknown> {
     );
   };
   const filled = await fill();
-  let escaped = 0;
   // A page that takes no part in it gives the window back all the same.
   if (native) {
     await inPage(page, 'document.exitFullscreen = () => new Promise(() => {}); void 0');
@@ -427,12 +435,10 @@ async function run(): Promise<unknown> {
     await until('its own fullscreen over', () => inPage(page, '!document.fullscreenElement'));
     await fill();
     // Escape in a page that hangs.
-    await inPage(page, 'setTimeout(() => { for (const end = Date.now() + 2000; Date.now() < end; ); }, 20); void 0');
-    await pause(100);
-    const pressed = Date.now();
+    const release = await hang(page);
     for (const type of ['keyDown', 'keyUp'] as const) page.sendInputEvent({ type, keyCode: 'Escape' });
     await until('the window back after Escape', () => !main.isFullScreen());
-    escaped = Date.now() - pressed;
+    release();
   } else await inPage(page, 'document.exitFullscreen()');
   await pause(300);
   const ownShown = !native && browserPageWindow(page)?.isVisible() === true;
@@ -606,7 +612,6 @@ async function run(): Promise<unknown> {
     ...{ before, out, blanks, reloaded, withPopup, mainTabs, back, left, loads: loaded, counted, conversationShows },
     ownShown,
     filled,
-    escaped,
     drags,
     worked: answers.length > 1 && answers.every((answer) => answer.includes('moves')),
     answered: answered.text,

@@ -3,6 +3,7 @@
 // cancel, and the message every refusal shows.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitFor } from './test-support/wait-for.mjs';
 
 import { FileDownloadError, fileDownloadErrorCode, folderTooLargeMessage } from '../shared/file-downloads.ts';
 import {
@@ -201,7 +202,7 @@ test('cancelling mid-transfer aborts the native file and the host lease, and nev
   });
   const { env } = environment(host, { kind: 'native', call: native.call });
   await assert.rejects(run(env, { signal: controller.signal }), FileDownloadCancelledError);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await waitFor(() => native.calls.some(([method]) => method === 'fileSaveAbort'));
   assert.deepEqual(
     native.calls.find(([method]) => method === 'fileSaveAbort'),
     ['fileSaveAbort', { handle: 'h1' }]

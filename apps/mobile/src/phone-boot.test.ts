@@ -26,7 +26,7 @@ const until = async (ready: () => boolean): Promise<void> => {
   while (!ready()) await new Promise((resolve) => setTimeout(resolve, 5));
 };
 
-test('before the first connection the boot hands out the link being dialed, and its wake cuts the redial wait', async () => {
+test('before the first connection the boot hands out the link being dialed, and its wake cuts the redial wait', async (t) => {
   resetPage();
   const { bootPhone } = await import('./phone-boot.ts');
   const identity = await generateRelayE2EEServerIdentity();
@@ -48,14 +48,19 @@ test('before the first connection the boot hands out the link being dialed, and 
     random: () => 0.5,
     updateRequired() {},
   });
+  // The backoff runs on a clock only the test moves, so it cannot run out before the wake.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   void boot.start().catch(() => undefined);
   const data = doc.documentElement.dataset;
   try {
     // The first redial of an outage leaves at once; the one after it waits out a backoff of hundreds of ms.
-    await dial(2);
+    while (dials < 2) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (dials < 2) t.mock.timers.tick(1);
+    }
     assert.ok(boot.link, 'the link of the dial in progress');
     // The page's connection line counts down to that redial.
-    await until(() => Number(data.mixdogRemoteRedialAt) > Date.now());
+    while (!(Number(data.mixdogRemoteRedialAt) > Date.now())) await new Promise((resolve) => setImmediate(resolve));
     boot.link.wake();
     await dial(3);
     assert.equal(data.mixdogRemoteRedialAt, undefined, 'a dial under way has no countdown');
@@ -203,7 +208,7 @@ test('an installed app sent to the background suspends once the work the rendere
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(far.closes, [], 'the socket stays open for the take');
     release();
-    await new Promise((r) => setTimeout(r, 15));
+    await until(() => far.closes.length > 0);
     assert.equal(ctx.backgroundSuspended, true);
     assert.deepEqual(far.closes, [[1000, 'background']]);
   } finally {

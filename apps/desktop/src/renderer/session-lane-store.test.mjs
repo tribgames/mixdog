@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { waitUntil } from '../main/bounded-wait.mjs';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { createSessionLaneStore, laneUpdateIsUrgent } from './session-lane-store.ts';
@@ -46,8 +47,6 @@ test("only a creating operation's answer seeds a lane, and never over its stream
   assert.equal(store.get('never-shown'), null, 'a session gone before its first frame is not seeded either');
 });
 
-const nextFrame = () => new Promise((resolve) => setTimeout(resolve, 30));
-
 test("a pane leaving before its state's notification does not strand that state's position", async () => {
   const store = createSessionLaneStore({ decorator });
   const rows = [{ id: 'q1', role: 'user', text: 'hi' }];
@@ -58,7 +57,7 @@ test("a pane leaving before its state's notification does not strand that state'
     snapshot: { sessionId: 's', items: rows, title: 'A' },
     streamPosition: { epoch: 'e', seq: 39, order: 1 },
   });
-  await nextFrame();
+  await waitUntil(() => store.streamReached('s', { epoch: 'e', seq: 39, order: 1 }), 'the first state told');
   // Accepted at 40 with its (non-urgent) notification scheduled; the last pane unsubscribes before it runs.
   const snapshot = { sessionId: 's', items: rows, title: 'B' };
   store.apply({ sessionId: 's', frameSource: 'live', snapshot, streamPosition: { epoch: 'e', seq: 40, order: 1 } });
@@ -70,7 +69,7 @@ test("a pane leaving before its state's notification does not strand that state'
   leave();
   // A trailing note that changes nothing hands the same state on at 41; the feed then goes quiet.
   store.apply({ sessionId: 's', frameSource: 'live', snapshot, streamPosition: { epoch: 'e', seq: 41, order: 1 } });
-  await nextFrame();
+  await waitUntil(() => store.streamReached('s', { epoch: 'e', seq: 41, order: 1 }), 'the position reached');
   const back = store.subscribe('s', () => {});
   assert.ok(store.get('s'), 'the returning pane reads the cached state');
   assert.equal(store.streamReached('s', { epoch: 'e', seq: 41, order: 1 }), true);
@@ -385,7 +384,7 @@ test('live streamingTail/spinner transitions notify synchronously while tool arr
   const tickSnap = { ...base, spinner: { active: true, mode: 'thinking', outputTokens: 42 } };
   store.apply({ sessionId: 'urgent-live', frameSource: 'live', snapshot: tickSnap });
   assert.equal(notifications, 1, 'token tick batches');
-  await nextFrame();
+  await waitUntil(() => notifications === 2, 'the batched notification');
   assert.equal(notifications, 2);
 
   // Spinner mode change is urgent.
@@ -401,7 +400,7 @@ test('live streamingTail/spinner transitions notify synchronously while tool arr
   const toolDoneSnap = { ...toolArrivedSnap, items: [toolArrivedSnap.items[0], toolDone] };
   store.apply({ sessionId: 'urgent-live', frameSource: 'live', snapshot: toolDoneSnap });
   assert.equal(notifications, 3, 'tool arrival and completion batch');
-  await nextFrame();
+  await waitUntil(() => notifications === 4, 'the batched notification');
   assert.equal(notifications, 4);
 
   // Live streamingTail start is urgent.
@@ -413,7 +412,7 @@ test('live streamingTail/spinner transitions notify synchronously while tool arr
   const tailGrow = { ...tailStart, streamingTail: { id: 'a1', kind: 'assistant', streaming: true, text: 'Hello' } };
   store.apply({ sessionId: 'urgent-live', frameSource: 'live', snapshot: tailGrow });
   assert.equal(notifications, 5, 'same-id streaming text delta batches');
-  await nextFrame();
+  await waitUntil(() => notifications === 6, 'the batched notification');
   assert.equal(notifications, 6);
 
   off();

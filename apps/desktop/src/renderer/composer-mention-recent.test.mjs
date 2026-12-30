@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { waitFor } from './test-support/wait-for.mjs';
 
 const { restore } = installTestDom(null, {
   html: '<!doctype html><body><main></main></body>',
@@ -118,7 +119,8 @@ async function mountComposer(t, { projectScope = PROJECT, userMessages = [], api
     hits: (selector) => all(`${selector} b`).map((node) => node.textContent),
     selected: () => all('[aria-selected="true"]').map((node) => node.title),
     active: () => input.getAttribute('aria-activedescendant'),
-    settle: () => act(async () => new Promise((resolve) => window.setTimeout(resolve, 150))),
+    searched: (project, query) => waitFor(() => pending.has(`${project}|${query}`)),
+    gitAsked: (cwd) => waitFor(() => gitResolvers.has(cwd)),
     answer: (project, query, paths) => act(async () => pending.get(`${project}|${query}`)(paths)),
     git: (cwd, status) => act(async () => gitResolvers.get(cwd)(status)),
     type: async (value) => {
@@ -145,13 +147,13 @@ const gitStatusOf = (root, ...paths) => ({
 test('@ palette: search rows from another project never show or click while the new project searches', async (t) => {
   const view = await mountComposer(t);
   await view.type('@a');
-  await view.settle();
+  await view.searched(PROJECT, 'a');
   await view.answer(PROJECT, 'a', ['apps/', 'a.ts']);
   assert.deepEqual(view.rows(), ['apps/', 'a.ts']);
 
   const submitted = [];
   await view.render({ projectScope: OTHER, submit: async (content) => submitted.push(content) });
-  await view.settle();
+  await view.searched(OTHER, 'a');
   assert.deepEqual(view.rows(), [], 'the first project rows are gone');
   assert.equal(view.palette().querySelector('p[role="status"]').textContent, 'Searching project files…');
   assert.equal(view.palette().querySelector('[role="option"]'), null, 'nothing left to click');
@@ -165,7 +167,7 @@ test('@ palette: search rows from another project never show or click while the 
   await view.answer(OTHER, 'a', ['b-app/']);
   assert.deepEqual(view.rows(), ['b-app/']);
   await view.type('@ap');
-  await view.settle();
+  await view.searched(OTHER, 'ap');
   assert.deepEqual(view.rows(), ['b-app/']);
 });
 
@@ -174,21 +176,24 @@ test('@ palette: Changed rows read for another project never show while the new 
     api: { gitStatus: (cwd) => new Promise((resolve) => view.gitResolvers.set(cwd, resolve)) },
   });
   await view.type('@');
-  await view.settle();
+  await view.searched(PROJECT, '');
+  await view.gitAsked(PROJECT);
   await view.answer(PROJECT, '', ['apps/']);
   await view.git(PROJECT, gitStatusOf('C:/project', 'app/c1.ts', 'app/c2.ts'));
   assert.deepEqual(view.rows(), ['c1.ts', 'c2.ts', 'apps/']);
 
   await view.render({ projectScope: OTHER });
-  await view.settle();
+  await view.searched(OTHER, '');
   await view.answer(OTHER, '', ['apps/']);
   assert.deepEqual(view.rows(), ['apps/'], 'the first project Changed rows are gone while the other one is read');
   assert.deepEqual(view.chips(), []);
   await view.key('Enter');
   assert.equal(view.input.value, '@apps/ ', 'only the other project rows can be picked');
 
+  view.pending.delete(`${OTHER}|`);
   await view.type('@');
-  await view.settle();
+  await view.searched(OTHER, '');
+  await view.gitAsked(OTHER);
   await view.answer(OTHER, '', ['apps/']);
   await view.git(OTHER, gitStatusOf('C:/other', 'b1.ts'));
   assert.deepEqual(view.rows(), ['b1.ts', 'apps/']);
