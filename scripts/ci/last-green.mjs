@@ -21,7 +21,7 @@ import { api, jobsOf, provesFull } from './gate-proof.mjs';
 export const GREEN_STEP = 'Everything since the last green commit is selected';
 
 /** Whether `run` proves its commit for every check a push runs. */
-export function provesPush(run, jobs) {
+function provesPush(run, jobs) {
   if (provesFull(run, jobs)) return true;
   return (
     run.event === 'push' &&

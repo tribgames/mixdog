@@ -53,11 +53,6 @@ async function open(t, { page, later = 0, loading = false, phone = false, width 
   return { host, opened, toasts, document, window, all, texts, click, goTo, close, text };
 }
 
-/** Waits until `read` says `wanted`, and fails with what it says instead. */
-async function becomes(read, wanted) {
-  await waitFor(() => read() === wanted);
-}
-
 const pickOf = (all, name) => {
   const section = all('.pubstats-picks section').find((one) => one.querySelector('h3').textContent === name);
   return [...section.querySelectorAll('.pubstats-act')].map(({ textContent }) => textContent);
@@ -71,13 +66,13 @@ test('Recommended models: one press sets the model for its agent alone, through 
   assert.deepEqual(pickOf(all, 'Worker'), ['Apply']);
   await click(pickButton(all, 'Worker GPT-6.3 Astra Apply'));
   assert.deepEqual(host.calls, [['setAgentRoute', 'worker', { ...ASTRA, effortAuto: false }]]);
-  await becomes(() => pickOf(all, 'Worker')[0], 'In use');
+  await waitFor(() => pickOf(all, 'Worker')[0] === 'In use');
   assert.deepEqual(pickOf(all, 'Lead'), ['Apply', 'Apply', 'Connect']);
   await click(pickButton(all, 'Lead Claude Opus 5.6 Apply'));
   assert.equal(host.calls.length, 2);
   assert.equal(host.calls[1][0], 'setRoute');
   assert.equal(host.calls[1][1].model, 'claude-opus-5-6');
-  await becomes(() => pickOf(all, 'Lead')[0], 'In use');
+  await waitFor(() => pickOf(all, 'Lead')[0] === 'In use');
   await click(pickButton(all, 'Lead Gemini 4 Neon Connect'));
   assert.deepEqual(opened, ['closed', 'providers']);
 });

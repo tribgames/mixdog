@@ -499,66 +499,6 @@ html[data-mixdog-mobile-tabs] .visualize-pane:has(> .browser-zoom-pill) > .visua
   color: var(--mx-text-muted);
 }
 
-/* "All visuals": every target the session opened, newest first. */
-.visualize-history {
-  flex: 0 0 auto;
-  max-height: 45%;
-  margin: 0;
-  padding: 4px 0;
-  list-style: none;
-  overflow-y: auto;
-  font-size: 12px;
-  line-height: 18px;
-  border-bottom: 1px solid var(--mx-border);
-  background: var(--mx-bg-base);
-}
-.visualize-history-item {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  width: 100%;
-  padding: 3px 10px;
-  border: 0;
-  font: inherit;
-  text-align: left;
-  color: inherit;
-  background: transparent;
-  cursor: pointer;
-}
-.visualize-history-item:hover {
-  background: color-mix(in srgb, currentColor 8%, transparent);
-}
-.visualize-history-item:not(.is-open) .visualize-history-label {
-  color: var(--mx-text-muted);
-}
-.visualize-history-kind {
-  /* Wide enough for the longest kind (MARKDOWN), so every label starts in one column. */
-  flex: 0 0 auto;
-  min-width: 6.5em;
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--mx-text-muted);
-}
-.visualize-history-label {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.visualize-history-versions,
-.visualize-history-time,
-.visualize-history-state {
-  flex: 0 0 auto;
-  font-size: 11px;
-  color: var(--mx-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-.visualize-history-item.is-open .visualize-history-state {
-  color: var(--mx-text-strong, inherit);
-}
-
 /* Source view: read-only, line-numbered, highlighted. */
 .visualize-source {
   flex: 1;

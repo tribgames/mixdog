@@ -13,7 +13,7 @@ import {
 } from '../shared/contract-session';
 import { blankSnapshot, remoteSessionIdOf, startFolder, withRemoteSession } from '../shared/blank-snapshot.ts';
 import type { StartCall } from '../shared/blank-snapshot.ts';
-import { MAX_SECRET_LENGTH, SECRET_REQUEST_ID } from '../shared/secret-slots.ts';
+import { takesSecret } from '../shared/secret-slots.ts';
 import { viewIsStale } from '../main/remote-view-staleness.ts';
 import { remoteToolOutput, remoteTranscriptRow, remoteTranscriptSnapshot } from '../main/remote-transcript.ts';
 import { historyPositionOf, rowsOf } from '../../../../packages/protocol-client/src/rows.ts';
@@ -439,10 +439,8 @@ export function createChatHostApi(client: ChatClient, shared: ChatHostShared, ba
     },
     provideSecretInput: async (requestId: string, value: string): Promise<boolean> => {
       const id = requiredString(requestId, 'secret request id', 120);
-      const secret = typeof value === 'string' ? value : '';
-      // secret-requests.ts provide(): the card's value for an id the runtime minted; anything else is not taken.
-      if (!SECRET_REQUEST_ID.test(id) || !secret || secret.length > MAX_SECRET_LENGTH) return false;
-      await send('approval/provideSecret', { requestId: id, secret });
+      if (!takesSecret(id, value)) return false;
+      await send('approval/provideSecret', { requestId: id, secret: value });
       return true;
     },
     agentRoomAction: async (action: string, args: unknown[]): Promise<unknown> => {

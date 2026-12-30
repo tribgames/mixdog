@@ -57,6 +57,7 @@ import {
   safeApprovalImageUrl,
   shortAddress,
   spelled,
+  useNow,
 } from './approval-prompt';
 import { noteApprovalDecision } from './approval-focus';
 import { carriedLatest } from './list-carry';
@@ -88,7 +89,6 @@ import {
 import { useRemoteHostImageUrl } from './local-image-preview';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { useSidebarReferences } from './sidebar-reference-cache';
-import { useSurfaceActive } from './surface-activity';
 import { useConversationReleaseHold } from './conversation-release';
 import { useSessionTitle } from './session-glance-store';
 import { approvalAllowIsPointerOnly, permissionChoices } from '../shared/approval-enter-rule';
@@ -97,16 +97,11 @@ export {
   actionLabel,
   actionQuestion,
   alwaysAllowScope,
-  alwaysAllowSiteScope,
-  alwaysAllowUploadSiteScope,
   approvalCardModel,
   approvalCardRows,
   approvalChainLabel,
   approvalReasonText,
   connectorToolLabel,
-  sessionAllowScope,
-  sessionAllowSiteScope,
-  sessionAllowUploadSiteScope,
 } from './approval-card-model';
 
 function localPreviewUrl(path: unknown): string {
@@ -342,7 +337,6 @@ type SignInStep = 'away' | 'asked' | 'open' | 'refused' | 'accounts' | 'form' | 
 function SignInCard({
   approval,
   resolve,
-  agentMode = false,
   settled = null,
   queue,
   hostSessionId = '',
@@ -502,7 +496,6 @@ function SignInCard({
       error={error}
       busy={resolving || entry.sending}
       kind="sign-in"
-      agentMode={agentMode}
       data={{ 'data-step': step }}
     >
       {(pageOpens || !named) && (
@@ -1441,7 +1434,6 @@ function ToolApprovalCard({
       error={error}
       busy={busy}
       kind={model.kind}
-      agentMode={agentMode}
     >
       {command && (
         <ApprovalWords form="mono">
@@ -1614,21 +1606,13 @@ export function HeldRequestCard({ held, sessionId }: { held: Record<string, unkn
     () => ''
   );
   const expiresAt = Number(held.expiresAt || 0);
-  const [now, setNow] = useState(() => Date.now());
   // Settled while this card was showing: it stays a moment, disabled, saying who answered.
   const [shownSettled, setShownSettled] = useState<{ approved: boolean; device: string } | null>(null);
   const wasPending = useRef(!settledKey);
   const decidedHere = useRef(false);
-  const pending = !settledKey && held.status === 'pending' && (!expiresAt || expiresAt > now);
-  // An off-screen card (retained or parked conversation) does not tick; shown
-  // again, it catches up at once.
-  const surfaceActive = useSurfaceActive();
-  useEffect(() => {
-    if (!pending || !expiresAt || !surfaceActive) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
-  }, [pending, expiresAt, surfaceActive]);
+  const waiting = !settledKey && held.status === 'pending';
+  const now = useNow(waiting && expiresAt > 0, expiresAt);
+  const pending = waiting && (!expiresAt || expiresAt > now);
   useLayoutEffect(() => {
     if (!settledKey || !wasPending.current) return;
     wasPending.current = false;

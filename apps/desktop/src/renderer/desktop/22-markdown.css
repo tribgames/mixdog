@@ -367,11 +367,6 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
     width: auto;
   }
 }
-@media (max-width: 480px) {
-  .workspace-tabs-shell {
-    width: auto;
-  }
-}
 
 /* Final surface pass: list, markdown, control, and
    settings-dialog idioms applied to Mixdog-only capability surfaces. */
@@ -748,10 +743,6 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
 @container (max-width: 419px) {
   .markdown table {
     --markdown-cell-pad-block: 6px;
-  }
-  .markdown th,
-  .markdown td {
-    padding: var(--markdown-cell-pad-block) 6px;
   }
   .markdown table[data-wide] tr :is(th, td) {
     padding: var(--markdown-cell-pad-block) 3px;

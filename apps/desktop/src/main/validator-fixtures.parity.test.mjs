@@ -228,7 +228,7 @@ function typeScriptVerdict(method, rawParams) {
 // ---- the divergences ----------------------------------------------------------------------------------------------------
 
 /**
- * `file:method|case` -> kind. `open`: the fixture accepts what the desktop's call refused, because a protocol client has
+ * `file:method|case` of the rows whose fixture accepts what the desktop's call refused, because a protocol client has
  * no way to leave an argument out of a positional list (it sends `{}` or `null`, see clients-accepted.json) and the
  * owner's direction is that nothing a client sends today is refused. A row the desktop accepted and the Rust validator
  * refuses is never listed. The verdict is compared, not the wording of a refusal.

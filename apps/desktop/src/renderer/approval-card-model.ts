@@ -10,6 +10,7 @@ import {
   approveClickDecision,
   permissionAllowDecision,
   permissionChoices,
+  permissionScopesOf,
 } from '../shared/approval-enter-rule';
 import { sentFacts } from './approval-facts';
 import type { ApprovalFact } from './approval-prompt';
@@ -195,7 +196,6 @@ export function toolActionNoun(name: string): string {
   return nouns[toolKind(name)];
 }
 
-/** Mixdog's own setup call by its name; '' for any other tool, an external agent's of that name among them. */
 /** The app's own tool a call goes to; '' for an external agent's, whose names are its own. */
 const ownTool = (approval: Approval): string => (approval.agent ? '' : String(approval.name || ''));
 
@@ -295,37 +295,6 @@ export function actionQuestion(action: string): string {
 /** What the scope line says "Always allow" changes. */
 export function alwaysAllowScope(agent: string, action: string): string {
   return t("With Always allow, {{agent}}'s {{action}} won't ask again", { agent, action });
-}
-
-/** What the scope line says "Always allow on this site" changes on a browser submit/post card. */
-export function alwaysAllowSiteScope(agent: string, site: string): string {
-  return t("With Always allow on this site, {{agent}}'s form submits and posts on {{site}} won't ask again", {
-    agent,
-    site,
-  });
-}
-
-/** What the scope line says "Always allow on this site" changes on a browser upload card. */
-export function alwaysAllowUploadSiteScope(agent: string, site: string): string {
-  return t("With Always allow on this site, {{agent}}'s file uploads to {{site}} won't ask again", {
-    agent,
-    site,
-  });
-}
-
-/** What the scope line says "Allow for this conversation" changes on a browser card. */
-export function sessionAllowScope(agent: string, action: string): string {
-  return t("In this conversation, {{agent}}'s {{action}} won't ask again, on any site", { agent, action });
-}
-
-/** What the scope line says "Allow for this conversation" changes on a per-site browser submit/post card. */
-export function sessionAllowSiteScope(agent: string, site: string): string {
-  return t("In this conversation, {{agent}}'s form submits and posts on {{site}} won't ask again", { agent, site });
-}
-
-/** What the scope line says "Allow for this conversation" changes on a per-site browser upload card. */
-export function sessionAllowUploadSiteScope(agent: string, site: string): string {
-  return t("In this conversation, {{agent}}'s file uploads to {{site}} won't ask again", { agent, site });
 }
 
 function sessionAllowToolScope(tool: string): string {
@@ -489,7 +458,6 @@ export function approvalCardModel(approval: Approval) {
     ['commit', 'rollback', 'discard'].includes(String(args?.action || '').toLowerCase());
   const takeover = asRecord(approval.takeover);
   const secret = asRecord(approval.secret);
-  const scopes = asRecord(approval.permission)?.scopes;
   // An external agent's call (mixdog-acp): its own title is the reason, and an untitled one is worded here.
   const agentLabel = kind === 'approval' ? String(asRecord(approval.agent)?.label || '').trim() : '';
   const untitledAgentCall =
@@ -609,9 +577,7 @@ export function approvalCardModel(approval: Approval) {
       .map((account) => ({ id: String(account.id), label: String(account.label) })),
     /** The page those logins may go into, bound when the takeover was made. */
     fillId: String(takeover?.fillId || ''),
-    scopes: (Array.isArray(scopes) ? scopes : [])
-      .map(asRecord)
-      .filter((scope): scope is Record<string, unknown> => Boolean(scope?.id)),
+    scopes: permissionScopesOf(approval),
     /** A bot's widening of one connector tool (requests.mjs kind `connector`):
      *  the tool, its level now, the level asked for and the levels offered. */
     connector,

@@ -1344,9 +1344,6 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
   color: var(--mx-danger);
   opacity: 1;
 }
-.session-row-action.session-row-archive:hover {
-  color: var(--mx-danger);
-}
 /* Favorite star: same 24px hit area, 14px glyph and reveal as the archive
    button, in the full icon ink on row hover/focus. It is hidden at rest even
    for a favorite (the Favorites section is the indicator); a favorite's star

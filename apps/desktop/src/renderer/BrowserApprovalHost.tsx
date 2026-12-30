@@ -229,7 +229,7 @@ function stepFact(step: BrowserApprovalStepSummary, hasMarkedSpot: boolean): App
   return { value: formatApprovalStep(step, { hasMarkedSpot }) };
 }
 
-/** The steps as facts, low-risk ones capped with `and {{n}} more` (formatApprovalSteps' rule). */
+/** The steps as facts, low-risk ones capped with `and {{n}} more`. */
 function stepFacts(steps: BrowserApprovalStepSummary[], hasMarkedSpot: boolean): ApprovalFact[] {
   const markedIdx = markedStepIndex(steps, hasMarkedSpot);
   let lowRiskShown = 0;
@@ -319,10 +319,8 @@ function BrowserApprovalFiles({ prompt }: { prompt: BrowserApprovalPrompt }) {
   );
 }
 
-/** A Browser Use submit, post or upload as the approval card: allow once,
- *  allow for this conversation on this site, always allow on this site
- *  (this bot, registrable origin; undone in the bot's profile), or deny.
- *  Operator-confirmed actions and real payments only ever ask once. */
+/** A Browser Use submit, post or upload as the approval card: deny, allow just once, or, where the request can be
+ *  remembered, always allow. Operator-confirmed actions and real payments only ever ask once. */
 export function BrowserApprovalCard({
   prompt,
   queueLabel,

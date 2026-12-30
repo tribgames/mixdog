@@ -1530,5 +1530,6 @@ export function transcriptDayDividerAt(
     return rowShowsItem(before) && !hidden?.(back) ? messageDatedAt(before, loop) : 0;
   };
   const opens = opensLocalDay(at, index, datedAt, historyStart);
-  return opens === undefined ? undefined : opens ? at : 0;
+  if (opens === undefined) return undefined;
+  return opens ? at : 0;
 }

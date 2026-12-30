@@ -77,13 +77,11 @@ export function ShellPromptCard({
   prompt,
   output,
   queue,
-  agentMode = false,
   hostSessionId,
 }: {
   prompt: ShellPrompt;
   output: readonly string[];
   queue?: string;
-  agentMode?: boolean;
   hostSessionId: string;
 }) {
   const { promptId, kind, interactive } = prompt;
@@ -154,7 +152,6 @@ export function ShellPromptCard({
       error={error}
       busy={resolving}
       kind="terminal"
-      agentMode={agentMode}
     >
       <p className={prompt.description ? 'approval-text' : 'approval-quiet'}>{spelled(purpose(prompt))}</p>
       <ApprovalWords form="mono" className="shell-prompt-question">

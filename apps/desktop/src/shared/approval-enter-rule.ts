@@ -27,7 +27,7 @@ const recordOf = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 
 /** A permission request's options, as the card's model reads them (each with an id). */
-function permissionScopesOf(approval: unknown): Record<string, unknown>[] {
+export function permissionScopesOf(approval: unknown): Record<string, unknown>[] {
   const scopes = recordOf(recordOf(approval)?.permission)?.scopes;
   return (Array.isArray(scopes) ? scopes : [])
     .map(recordOf)

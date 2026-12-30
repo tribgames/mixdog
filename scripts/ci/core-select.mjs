@@ -498,7 +498,7 @@ const NAMED_SYSTEMS = {
 const SYSTEM_AREA = /(^|[/_])(process|terminal|pty|paths?|install(er)?)([/_.]|$)/;
 
 /** The systems beside Linux whose build of `text` a `cfg` in it changes. */
-export function cfgSystems(text) {
+function cfgSystems(text) {
   const systems = new Set();
   for (const { index, 0: head } of text.matchAll(/\bcfg(?:_attr\b|\b!?)\s*\(/g)) {
     let end = index + head.length;

@@ -305,7 +305,6 @@ export function useConversationApprovals(
         prompt={shellPrompt}
         output={shellOutput}
         queue={waiting > 1 || forOther ? `1/${waiting}` : undefined}
-        agentMode={agentMode}
         hostSessionId={decidedSessionId}
       />
     );

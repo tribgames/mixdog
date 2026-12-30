@@ -55,7 +55,7 @@ export async function uploadRuntime({ manifest, runtimeDir, repository, tag, upl
  * Downloads every archive of `manifest` from its public URL (`urlOf`) and requires its bytes and layout. Publication reaches
  * the download hosts a little after the release turns public, so a failed attempt is tried again after 5, 10, 20 and 40 s.
  */
-export async function verifyPublic({
+async function verifyPublic({
   manifest,
   fetchArchive = download,
   urlOf = assetUrl,

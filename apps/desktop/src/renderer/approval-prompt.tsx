@@ -209,10 +209,9 @@ export interface ApprovalPromptProps {
   onClose?: () => void;
   /** "1/2" when more requests wait (the dock: "1/N" for another session's too). */
   queue?: string;
-  /** The timer's end ("0:28 남음"), or a fixed corner text. */
-  expiresAt?: number;
   /** When the request lapses: "15분 안에" (in place of the queue). */
   deadline?: number;
+  /** A fixed corner text. */
   corner?: string;
   /** Left to right, the primary last. */
   buttons: ApprovalButton[];
@@ -231,7 +230,6 @@ export interface ApprovalPromptProps {
   error?: ScreenNotice;
   busy?: boolean;
   kind?: string;
-  agentMode?: boolean;
   data?: Record<`data-${string}`, string | undefined>;
   /** The body: what the request is about and the exact words of it. */
   children?: ReactNode;
@@ -246,16 +244,17 @@ export function deadlineText(ms: number): string {
   return t('Within {{time}}', { time: formatElapsedOrZero(shown * 1000) });
 }
 
-function useNow(enabled: boolean): number {
+export function useNow(enabled: boolean, until?: number): number {
   const [now, setNow] = useState(() => Date.now());
   // An off-screen card does not tick; shown again, it catches up at once.
   const surfaceActive = useSurfaceActive();
+  const running = enabled && !(until && now >= until);
   useEffect(() => {
-    if (!enabled || !surfaceActive) return;
+    if (!running || !surfaceActive) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
-  }, [enabled, surfaceActive]);
+  }, [running, surfaceActive]);
   return now;
 }
 
@@ -374,7 +373,6 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
     sessionLink,
     onClose,
     queue,
-    expiresAt,
     deadline,
     corner,
     buttons: answers,
@@ -386,7 +384,6 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
     error,
     busy = false,
     kind,
-    agentMode = false,
     data,
     children,
   } = props;
@@ -398,7 +395,7 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
   useLayoutEffect(() => {
     if (interactive) mountedAt.current = Date.now();
   }, [interactive]);
-  const now = useNow(Boolean(expiresAt || deadline) && !status);
+  const now = useNow(Boolean(deadline) && !status);
   const openSession = useOpenSession();
   const decided = Boolean(status);
   const phone = usePhoneSurfaceMarked();
@@ -456,8 +453,6 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
   live.current = state;
   useApprovalKeys(ref, decided, interactive, settling, live, hold);
 
-  const left = expiresAt && !status ? t('{{left}} left', { left: clock(expiresAt - now) }) : '';
-  const cornerText = corner ?? left;
   const pageIcon = safeApprovalImageUrl(favicon, MAX_FAVICON_URL_CHARS);
   return (
     <section
@@ -469,7 +464,6 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
       aria-describedby={describedBy}
       data-tone={decided ? 'done' : 'need'}
       data-approval={kind}
-      data-agent-mode={agentMode || undefined}
       data-settled={decided || undefined}
       aria-busy={busy || undefined}
       {...data}
@@ -508,7 +502,7 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
               {sessionLink.label}
             </button>
           )}
-          {cornerText && <span className="approval-corner">{cornerText}</span>}
+          {corner && <span className="approval-corner">{corner}</span>}
           <b className="approval-queue">{queue || (deadline && !status ? deadlineText(deadline - now) : '')}</b>
         </span>
         {closeButton && !status && (

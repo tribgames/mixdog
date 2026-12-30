@@ -148,7 +148,7 @@ export function staleExceptions(exceptions, { tracked, changed, names }) {
 }
 
 /** The crates whose folder holds a changed file. */
-export function changedCrates(changed, crates) {
+function changedCrates(changed, crates) {
   const names = new Set();
   for (const file of changed) {
     const owner = crates
@@ -373,7 +373,7 @@ export function notChecked(flags, core, own, jobs) {
 }
 
 /** What failed, by name, from a check's output. */
-export function failureNames(output) {
+function failureNames(output) {
   const text = stripVTControlCharacters(output);
   const names = new Set();
   const lines = text.split(/\r?\n/);

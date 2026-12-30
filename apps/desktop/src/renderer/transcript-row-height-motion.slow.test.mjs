@@ -35,9 +35,9 @@ const HARNESS = `
   const steer = { actions: { sendNow() {}, cancel() {}, retry() {} }, draft: { current: null }, canSendNow: true };
   const noop = () => {};
   let state = { items: [], busy: false };
-  const listeners = new Set();
+  // A state comes in only by a mount: there is nobody to tell of a later one.
   const store = {
-    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    subscribe: () => () => {},
     get: () => state,
   };
   const root = createRoot(document.getElementById('root'));

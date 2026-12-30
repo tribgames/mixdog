@@ -174,7 +174,7 @@ function SweetLine({
   );
 }
 
-/** Around the rows, between their parts and between the efforts (stats.css), in px. */
+/** Around the rows and between their parts (stats.css), in px. */
 const EDGES = { phone: 24, desktop: 32 };
 const GAP = 10;
 /** The least that a name with its mark needs beside what an effort takes, in px at the usual size of text. */
