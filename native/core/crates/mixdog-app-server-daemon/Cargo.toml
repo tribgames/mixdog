@@ -73,14 +73,12 @@ mixdog-migrate = { workspace = true }
 mixdog-secrets = { workspace = true }
 mixdog-spawn = { workspace = true, features = ["core"] }
 mixdog-store = { workspace = true }
-mixdog-fonts = { workspace = true }
 mixdog-statefile = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true, features = ["alloc"] }
 mixdog-protocol = { workspace = true }
 mixdog-core-api = { workspace = true }
 mixdog-rt = { workspace = true }
-arc-swap = { workspace = true }
 base64 = { workspace = true }
 rand = { workspace = true }
 ring = { workspace = true }

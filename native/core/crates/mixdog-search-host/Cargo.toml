@@ -13,7 +13,6 @@ futures = { workspace = true, features = ["alloc"] }
 mixdog-core-api = { workspace = true }
 # The frames and the path codec of the code graph helper's wire, and its supervisor's clock.
 mixdog-graph-host = { workspace = true }
-mixdog-rt = { workspace = true }
 mixdog-spawn = { workspace = true, features = ["core"] }
 # The engine the helper runs (`localfs::served_walk`, `served_search`), and the seam the core's file service hands its
 # walks and searches to (`localfs::Searches`).

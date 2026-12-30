@@ -15,7 +15,6 @@ test-support = []
 
 [dependencies]
 mixdog-ai = { workspace = true }
-mixdog-sandboxing = { workspace = true }
 mixdog-js = { workspace = true }
 mixdog-jssyntax = { workspace = true }
 mixdog-browser-policy = { workspace = true }
@@ -45,7 +44,6 @@ uuid = { workspace = true, features = ["v4"] }
 reqwest = { workspace = true, features = ["gzip", "brotli", "deflate"] }
 url = { workspace = true }
 regex = { workspace = true }
-regress = { workspace = true }
 unicode-normalization = { workspace = true }
 unicode-width = { workspace = true }
 encoding_rs = { workspace = true }
@@ -67,7 +65,6 @@ hashbrown = { workspace = true }
 # under [dev-dependencies] only: named here it reached the shipped binary.
 mixdog-spawn = { workspace = true, features = ["core"] }
 rayon = { workspace = true }
-shlex = { workspace = true }
 # fs tools (WP-TOOLS-FS)
 globset = { workspace = true }
 nucleo-matcher = { workspace = true }

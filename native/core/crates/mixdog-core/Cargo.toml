@@ -24,7 +24,6 @@ mixdog-js = { workspace = true }
 mixdog-imaging = { workspace = true }
 mixdog-image-egress = { workspace = true }
 mixdog-image-vault = { workspace = true }
-mixdog-ooxml-text = { workspace = true }
 mixdog-ledger = { workspace = true }
 mixdog-mcp = { workspace = true }
 mixdog-protocol = { workspace = true }

@@ -4693,7 +4693,6 @@ dependencies = [
  "mixdog-workspace-hack",
  "schemars 0.8.22",
  "serde",
- "serde_json",
  "ts-rs",
 ]
 
@@ -4776,7 +4775,6 @@ dependencies = [
 name = "mixdog-app-server-daemon"
 version = "0.0.0"
 dependencies = [
- "arc-swap",
  "async-trait",
  "base64 0.22.1",
  "bytes",
@@ -4811,7 +4809,6 @@ dependencies = [
  "mixdog-daemon-domain-hosts",
  "mixdog-daemon-lifecycle",
  "mixdog-exthost",
- "mixdog-fonts",
  "mixdog-fsio",
  "mixdog-graph-host",
  "mixdog-image-egress",
@@ -5119,7 +5116,6 @@ dependencies = [
  "mixdog-ledger",
  "mixdog-mcp",
  "mixdog-migrate",
- "mixdog-ooxml-text",
  "mixdog-protocol",
  "mixdog-rt",
  "mixdog-scm",
@@ -5584,7 +5580,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tracing",
 ]
 
 [[package]]
@@ -6587,7 +6582,6 @@ dependencies = [
  "mixdog-image-egress",
  "mixdog-imaging",
  "mixdog-js",
- "mixdog-ledger",
  "mixdog-mcp",
  "mixdog-migrate",
  "mixdog-protocol",
@@ -6674,7 +6668,6 @@ dependencies = [
  "mixdog-testkit",
  "mixdog-workspace-hack",
  "serde_json",
- "tempfile",
  "tokio",
  "tokio-tungstenite",
  "url",
@@ -7135,15 +7128,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mixdog-sandboxing"
-version = "0.0.0"
-dependencies = [
- "mixdog-js",
- "mixdog-protocol",
- "mixdog-workspace-hack",
-]
-
-[[package]]
 name = "mixdog-scm"
 version = "0.0.0"
 dependencies = [
@@ -7443,7 +7427,6 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
- "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -7467,7 +7450,6 @@ dependencies = [
  "mixdog-testkit",
  "mixdog-workspace-hack",
  "rand 0.9.5",
- "regex",
  "regress",
  "rusqlite",
  "serde",
@@ -7493,8 +7475,6 @@ dependencies = [
  "mixdog-termtext",
  "mixdog-tui-style",
  "portable-pty",
- "serde",
- "serde_json",
  "signal-hook",
  "tempfile",
  "vte",
@@ -7559,7 +7539,6 @@ dependencies = [
  "mixdog-patch",
  "mixdog-protocol",
  "mixdog-rt",
- "mixdog-sandboxing",
  "mixdog-scm",
  "mixdog-secrets",
  "mixdog-secure-desktop",
@@ -7572,12 +7551,10 @@ dependencies = [
  "nucleo-matcher",
  "rayon",
  "regex",
- "regress",
  "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "shlex 1.3.0",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
@@ -7668,7 +7645,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "tracing",
  "unicode-segmentation",
  "vte",
 ]
@@ -7694,7 +7670,6 @@ dependencies = [
  "mixdog-termtext",
  "mixdog-tui-style",
  "mixdog-view-model",
- "serde",
  "serde_json",
 ]
 
@@ -7708,7 +7683,6 @@ dependencies = [
  "mixdog-testkit",
  "mixdog-tui-style",
  "mixdog-workspace-hack",
- "serde",
  "serde_json",
 ]
 

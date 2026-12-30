@@ -34,7 +34,6 @@ members = [
     "crates/mixdog-ledger",
     "crates/mixdog-migrate",
     "crates/mixdog-ai",
-    "crates/mixdog-sandboxing",
     "crates/mixdog-tools",
     "crates/mixdog-agent",
     "crates/mixdog-mcp",
@@ -285,7 +284,6 @@ mixdog-store = { path = "crates/mixdog-store" }
 mixdog-ledger = { path = "crates/mixdog-ledger" }
 mixdog-migrate = { path = "crates/mixdog-migrate" }
 mixdog-ai = { path = "crates/mixdog-ai" }
-mixdog-sandboxing = { path = "crates/mixdog-sandboxing" }
 mixdog-tools = { path = "crates/mixdog-tools" }
 mixdog-agent = { path = "crates/mixdog-agent" }
 mixdog-mcp = { path = "crates/mixdog-mcp" }
@@ -329,7 +327,6 @@ mixdog-office-design = { path = "crates/mixdog-office-design" }
 mixdog-office-quality = { path = "crates/mixdog-office-quality" }
 mixdog-ooxml = { path = "crates/mixdog-ooxml" }
 mixdog-raster = { path = "crates/mixdog-raster" }
-mixdog-entry = { path = "crates/mixdog-entry" }
 mixdog-repl = { path = "crates/mixdog-repl" }
 mixdog-tui-widgets = { path = "crates/mixdog-tui-widgets" }
 mixdog-tui = { path = "crates/mixdog-tui" }
@@ -357,13 +354,11 @@ mixdog-term = { path = "crates/mixdog-term" }
 mixdog-termtext = { path = "crates/mixdog-termtext" }
 mixdog-tui-style = { path = "crates/mixdog-tui-style" }
 mixdog-view-model = { path = "crates/mixdog-view-model" }
-mixdog-askpass = { path = "crates/mixdog-askpass" }
 mixdog-relay = { path = "crates/mixdog-relay" }
 
 # External crates. Versions match codex-rs/Cargo.toml wherever Codex uses the same crate;
 # the few not in Codex are marked. Declared once here, referenced with `workspace = true`.
 aes-gcm = "0.10.3" # not in Codex (WP-REMOTE: relay E2EE, media frames, RFC 8291 payloads)
-anyhow = "1"
 arc-swap = "1.9.0"
 async-trait = "0.1.92" # not in Codex
 base64 = "0.22.1"
@@ -404,10 +399,8 @@ ignore = "0.4.23"
 grep = "0.3.2" # not in Codex: ripgrep's library crates, as Node's resident search server uses them (WP-WS FileService::search_text)
 hashbrown = "0.17" # not in Codex: id-keyed lookup tables of the code graph (already in the tree through indexmap)
 indexmap = "2.12.0"
-insta = "1.46.3"
 libc = "0.2.182"
 notify = "8.2.0"
-once_cell = "1.20.2"
 p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "std"] } # not in Codex (WP-REMOTE)
 pretty_assertions = "1.4.1"
 rand = "0.9"
@@ -433,26 +426,17 @@ semver = "1.0"
 serde = { version = "1", features = ["rc", "derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] } # Node keeps key insertion order: config file writes and provider request bytes depend on it; numbers parse correctly rounded so stored bodies keep Node's values bit for bit
 serde_yaml = "0.9.34"
-serial_test = "3.2.0"
 sha1 = "0.10" # not in Codex (1.4.5 message-id seeds and dev log standing are SHA-1)
 sha2 = "0.10"
 icu_collator = "2" # ICU collation for `localeCompare` parity (tools/toolsStatus ordering, WP-TOOLS-ORCH)
 icu_locale_core = "2"
-sys-locale = "0.3" # the process's default locale, as Node's ICU resolves it
-shlex = "1.3.0"
 socket2 = { version = "0.6", features = ["all"] } # not in Codex's pins list; already in the tokio/hyper graph
 h2 = "0.4.21" # error types of reqwest's HTTP/2 failures (transport fault mapping); 0.4.21 allows Google HTTPServer2's interleaved padded empty DATA frames (#1014)
-similar = "2.7.0"
-strum = "0.27.2"
-strum_macros = "0.28.0"
 tempfile = "3.23.0"
 thiserror = "2.0.17"
 tiktoken = { version = "5.7.3", default-features = false, features = ["vocab-o200k_base"] } # not in Codex (the Context view counts GPT text with the published vocabulary)
-time = "0.3.47"
 tokio = "1"
 tokio-rustls = { version = "0.26.4", default-features = false }
-tokio-stream = "0.1.18"
-tokio-test = "0.4"
 # Codex pins openai-oss-forks git revisions of tokio-tungstenite/tungstenite, which add a
 # `proxy` feature; the crates.io releases used here have none, so it is not requested.
 # Each crate names the features it uses (client connect, server handshake, TLS).
@@ -464,13 +448,11 @@ toml = "1.2"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.22"
 ts-rs = "11"
-tungstenite = { version = "0.27.0", features = ["deflate"] }
 same-file = "1" # WP-SVC-MISC: import opens the file it verified
 url = "2"
 uuid = "1"
 webpki-roots = "1.0.11"
 walkdir = "2.5.0"
-which = "8"
 windows-sys = "0.61.2"
 wiremock = "0.6"
 zstd = "0.13"

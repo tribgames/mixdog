@@ -19,8 +19,6 @@ mixdog-protocol = { workspace = true }
 mixdog-termtext = { workspace = true }
 mixdog-tui-style = { workspace = true }
 base64 = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 # The VT test grid (testing.rs) replays frames for the tests of this crate and of the crates above it, so it is a
 # regular dependency.
 vte = { workspace = true }
