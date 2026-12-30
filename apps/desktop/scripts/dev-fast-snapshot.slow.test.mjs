@@ -10,6 +10,8 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -137,6 +139,71 @@ function fixture(t) {
     existsSync(join(repo, 'packages', 'local', 'index.js'));
   return { root, repo, modules, snapshot, run, realTreeIntact, cleanups };
 }
+
+/** The fixture as a checkout a deploy runs from: `tsc` is the node type check, the deploy script a stand-in. */
+function deployable(t, { tsc, deploy, manifest = true }) {
+  const f = fixture(t);
+  const desktop = join(f.repo, 'apps', 'desktop');
+  writeFileSync(join(f.repo, '.gitignore'), 'node_modules\n');
+  if (manifest) writeFileSync(join(desktop, 'package.json'), '{\n  "name": "fixture"\n}\n');
+  writeFileSync(join(desktop, 'scripts', 'dev-update-windows.ps1'), deploy);
+  mkdirSync(join(desktop, 'node_modules', '.bin'), { recursive: true });
+  writeFileSync(join(desktop, 'node_modules', '.bin', 'tsc.cmd'), tsc);
+  const temp = mkdtempSync(join(f.root, 'deploy-temp-'));
+  const install = join(f.root, 'install');
+  f.temp = temp;
+  f.installClaim = `${install}.deploy-lock.json`;
+  f.deploy = () =>
+    spawnSync(
+      'powershell.exe',
+      [
+        ...['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File'],
+        join(desktop, 'scripts', 'dev-fast-snapshot.ps1'),
+        ...['-StopBeforeSwap', '-SkipEarlyCoreBuild', '-InstallDir', install],
+        ...['-ReceiptPath', join(f.root, 'receipt.json')],
+      ],
+      {
+        cwd: f.repo,
+        env: { ...process.env, TEMP: temp, TMP: temp, MX_STATE: f.root },
+        windowsHide: true,
+        encoding: 'utf8',
+      }
+    );
+  return f;
+}
+const windowsOnly = process.platform !== 'win32' && 'PowerShell deploy script (Windows only)';
+
+test('a deploy that fails while preparing its snapshot leaves no file, snapshot or claim', {
+  skip: windowsOnly,
+}, (t) => {
+  const f = deployable(t, { tsc: '@exit /b 0\r\n', deploy: 'exit 0\n', manifest: false });
+  const result = f.deploy();
+  assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+  assert.deepEqual(
+    readdirSync(f.temp).filter((name) => name.startsWith('mx')),
+    []
+  );
+  assert.equal(existsSync(f.installClaim), false);
+  assert.equal(registered(f.repo).length, 1);
+});
+
+test('no deploy runs, and none succeeds, on a snapshot that failed its type check', { skip: windowsOnly }, (t) => {
+  // Fails slowly once, then passes.
+  const f = deployable(t, {
+    tsc: [
+      '@echo off',
+      'if exist "%MX_STATE%\\failed" (echo passed>"%MX_STATE%\\check" & exit /b 0)',
+      'echo x>"%MX_STATE%\\failed"',
+      'ping -n 4 127.0.0.1 >nul',
+      'exit /b 2',
+      '',
+    ].join('\r\n'),
+    deploy: 'Add-Content "$env:MX_STATE\\deploys" "check:$(Get-Content "$env:MX_STATE\\check" -ErrorAction SilentlyContinue)"\nexit 0\n',
+  });
+  const result = f.deploy();
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.deepEqual(readFileSync(join(f.root, 'deploys'), 'utf8').trim().split(/\r?\n/), ['check:passed']);
+});
 
 for (const { exe, missing } of SHELLS) {
   test(`${exe}: the cleanup sweeps snapshots outside this TEMP, unlinking live and dangling junctions first`, {

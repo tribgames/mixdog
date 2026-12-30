@@ -367,6 +367,29 @@ function Resume-DeploySwap {
     return $phase
 }
 
+# Throws unless -Commit holds all that the upstream of the branch checked out in -Root has, fetched now. Work branches
+# are never pushed, so one without an upstream has no release commits to be behind.
+function Assert-UpstreamIncluded {
+    param([string]$Root, [string]$Commit)
+    $git = {
+        $output = & git -C $Root @args
+        if ($LASTEXITCODE -ne 0) { throw "git $($args[0]) failed (exit $LASTEXITCODE) in $Root; cannot confirm the deploy includes the latest release commits." }
+        $output
+    }
+    # Fails on a detached HEAD, which has no upstream to ask about.
+    $branch = & $git symbolic-ref -q HEAD
+    $upstream = & $git for-each-ref '--format=%(upstream)' $branch
+    if (-not $upstream) {
+        Write-Host 'the current branch has no upstream; skipping the check for newer release commits'
+        return
+    }
+    & $git fetch --quiet
+    $behind = [int](& $git rev-list --count "$Commit..$upstream")
+    if ($behind -gt 0) {
+        throw "The deploy is $behind commit(s) behind its upstream. Pull them first: release commits carry the version and runtime manifest updates."
+    }
+}
+
 # The tree of -Paths as the working tree holds them, staged into the index at $env:GIT_INDEX_FILE, and the instant it
 # stands for. A deploy that is not elevated has no filesystem snapshot (VSS needs an administrator), so a capture is a
 # series of file reads, and an edit landing between two of them would join two halves of a multi-file edit. After the

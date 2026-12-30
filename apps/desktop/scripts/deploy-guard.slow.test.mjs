@@ -70,6 +70,35 @@ test('one deploy at a time per install: the claim names its holder, its worker k
   );
 });
 
+test('a deploy is refused unless the commit it was frozen from holds what the upstream has', async (t) => {
+  const root = await base(t, 'mixdog-deploy-upstream-');
+  const git = (cwd, ...args) =>
+    execFileSync('git', ['-C', cwd, '-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    }).trim();
+  const origin = join(root, 'origin');
+  const clone = join(root, 'clone');
+  git(root, 'init', '-q', '-b', 'main', origin);
+  git(origin, 'commit', '-q', '--allow-empty', '-m', 'one');
+  git(root, 'clone', '-q', origin, clone);
+  const frozen = git(clone, 'rev-parse', 'HEAD');
+  const check = () => ps(`Assert-UpstreamIncluded -Root ${quote(clone)} -Commit ${frozen}`);
+  check();
+  // Pulled while the deploy builds: the checkout is up to date again, what was frozen is not.
+  git(origin, 'commit', '-q', '--allow-empty', '-m', 'two');
+  git(clone, 'pull', '-q');
+  assert.throws(check, /1 commit\(s\) behind/);
+  git(clone, 'checkout', '-q', '--detach');
+  assert.throws(check, /git symbolic-ref/);
+  git(clone, 'checkout', '-q', 'main');
+  git(clone, 'remote', 'set-url', 'origin', join(root, 'gone'));
+  assert.throws(check, /git fetch/);
+  git(clone, 'checkout', '-q', '-b', 'work', '--no-track');
+  check();
+});
+
 test('a swap cut off after Mixdog.exe was moved aside, or after the new one was copied, is put back from its journal', async (t) => {
   const root = await base(t, 'mixdog-deploy-journal-');
   const install = join(root, 'Mixdog');

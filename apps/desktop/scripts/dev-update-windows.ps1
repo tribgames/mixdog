@@ -2177,22 +2177,11 @@ if ($ViaUpdater) { Assert-InstalledUpdaterNamesBuild }
 if (-not $FastDirectWorker -and -not $SkipUpstreamCheck) {
     $upstreamSw = [Diagnostics.Stopwatch]::StartNew()
     $upstreamCheckRoot = if ($env:MIXDOG_FASTDIRECT_SOURCE_ROOT) { $env:MIXDOG_FASTDIRECT_SOURCE_ROOT } else { $repoRoot }
-    # Work branches are never pushed, so one has no upstream and no release commits to be behind.
-    # --quiet: no stderr text, which a native command under ErrorActionPreference=Stop would raise as an error.
-    & git -C $upstreamCheckRoot rev-parse --verify --quiet '@{upstream}' | Out-Null
-    $hasUpstream = $LASTEXITCODE -eq 0
-    if (-not $hasUpstream) {
-        Write-Host 'the current branch has no upstream; skipping the check for newer release commits'
-    }
-    else {
-        Write-Step 'checking the working tree includes the latest upstream commits'
-        & git -C $upstreamCheckRoot fetch --quiet
-        if ($LASTEXITCODE -ne 0) { throw 'git fetch failed; cannot confirm the working tree includes the latest release commits.' }
-        $behind = & git -C $upstreamCheckRoot rev-list --count 'HEAD..@{upstream}'
-    }
-    if ($hasUpstream -and [int]$behind -gt 0) {
-        throw "The working tree is $behind commit(s) behind its upstream. Pull them first: release commits carry the version and runtime manifest updates."
-    }
+    Write-Step 'checking the deploy includes the latest upstream commits'
+    # A snapshot's HEAD is its frozen commit: a pull during the deploy does not pass for it.
+    $frozenCommit = & git -C $repoRoot rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed (exit $LASTEXITCODE) in $repoRoot" }
+    Assert-UpstreamIncluded -Root $upstreamCheckRoot -Commit $frozenCommit
     Save-LocalStepTiming 'upstreamCheckMs' $upstreamSw
 }
 

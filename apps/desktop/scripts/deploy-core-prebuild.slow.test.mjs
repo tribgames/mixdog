@@ -71,10 +71,16 @@ function fixture(t) {
     MIXDOG_DEPLOY_BUILD_ROOT: deploy,
     CARGO_HOME: join(root, 'no-cargo-home'),
   };
+  // The machine's own builds and load would hold the prebuild back: the fixture alone says when it is busy.
+  writeFileSync(
+    join(tools, 'activity.ps1'),
+    "Add-Content (Join-Path $PSScriptRoot 'asked') x\nif (Test-Path (Join-Path $PSScriptRoot 'busy')) { 'busy' }\n"
+  );
   let last;
   const run = (script, ...args) => {
+    const exe = args.at(-1) === 'powershell' ? (args.pop(), 'powershell') : 'pwsh';
     const child = spawn(
-      'pwsh',
+      exe,
       ['-NoProfile', '-NonInteractive', '-File', join(scripts, script), '-Repo', repo, ...args],
       {
         env,
@@ -100,11 +106,23 @@ function fixture(t) {
     hold: join(tools, 'hold'),
     release: join(tools, 'release'),
     quiet: join(tools, 'quiet'),
+    busy: join(tools, 'busy'),
     gate: env.MIXDOG_CARGO_GATE,
     buildLog: join(deploy, 'core-prebuild-build.log'),
     leftovers: () => readdirSync(deploy).filter((name) => /^core-prebuild\.\d/.test(name)),
     killLast: () => last.kill(),
-    prebuild: (quiet = 0) => run('deploy-core-prebuild.ps1', '-QuietMinutes', String(quiet)),
+    asked: join(tools, 'asked'),
+    prebuild: (quiet = 0, { idle = 0, shell = [] } = {}) =>
+      run(
+        'deploy-core-prebuild.ps1',
+        '-QuietMinutes',
+        String(quiet),
+        '-IdleMinutes',
+        String(idle),
+        '-ActivityProbe',
+        join(tools, 'activity.ps1'),
+        ...shell
+      ),
     deployBuild: async (id) => {
       const path = join(root, 'result.json');
       const ended = await run(
@@ -142,6 +160,46 @@ test('a deploy asked for during the build ahead gets the worktree at once and bu
     f.builds().map(([kind]) => kind),
     ['ahead', 'deploy']
   );
+});
+
+test('a build ahead gives way while the PC is busy and builds once it is idle again', { skip }, async (t) => {
+  const f = fixture(t);
+  const id = f.commit('native/core/main.rs', 'fn main() {}\n');
+  writeFileSync(f.hold, '');
+  const ahead = f.prebuild();
+  await f.started(1);
+  writeFileSync(f.busy, '');
+  await ended(Number(f.builds()[0][3]));
+  rmSync(f.hold);
+  rmSync(f.busy);
+  assert.equal((await ahead).code, 0);
+  assert.deepEqual(f.outcomes(), [
+    [id, 'gave way: busy'],
+    [id, 'built'],
+  ]);
+});
+
+test('a commit during the idle wait is followed by a whole idle wait of its own', { skip }, async (t) => {
+  const f = fixture(t);
+  f.commit('native/core/main.rs', 'fn main() {}\n');
+  const ahead = f.prebuild(0.2, { idle: 0.25 });
+  while (!existsSync(f.asked)) await delay(100);
+  const committed = Date.now();
+  f.commit('native/core/main.rs', 'fn main() { }\n');
+  await f.started(1);
+  const waited = Number(f.builds()[0][2]) - committed;
+  // 12 s of standing still and then 15 s of idleness; the idleness begun before the commit would end after about 15 s.
+  assert.ok(waited >= 25_000, `built ${waited} ms after the commit`);
+  assert.equal((await ahead).code, 0);
+});
+
+test('Windows PowerShell, which cannot tell its own cargo from another, is refused', { skip }, async (t) => {
+  const f = fixture(t);
+  f.commit('native/core/main.rs', 'fn main() {}\n');
+  const { code, output } = await f.prebuild(0, { shell: ['powershell'] });
+  assert.notEqual(code, 0, output);
+  assert.match(output, /PowerShell 7/);
+  assert.deepEqual(f.builds(), []);
 });
 
 // Resolves once no process has this id.
