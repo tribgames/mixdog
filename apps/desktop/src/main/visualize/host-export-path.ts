@@ -2,9 +2,11 @@ import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { BrowserWindow } from 'electron';
 
+import { fileExtension } from '../../shared/file-extension';
 import { filePreviewTypeForPath } from '../../shared/file-preview';
 import type { VisualizePaneView, VisualizeTabView } from '../../shared/visualize';
 import { coreLocalPages } from '../core-local-pages';
+import { createDialogFolderMemory } from '../dialog-folder-memory';
 import {
   bundledMermaidSource,
   type ExportDocument,
@@ -20,6 +22,7 @@ import {
   renderPageThumbnail,
 } from './export-render';
 import { CONTENT_WAIT_MS, PAGE_SETTLE_LIMIT_MS } from './page-content';
+import type { VisualizeServiceDeps } from './service';
 
 /** What an export draws with: a hidden window per page, and the pane files. */
 export interface ExportRenderers {
@@ -237,20 +240,25 @@ export async function exportTabBytes(
   return capture();
 }
 
-/** The OS save dialog for an export: the chosen file path, null on cancel.
- *  `directory` is preferred when it exists, else `fallback`. */
+const paneFileFolder = createDialogFolderMemory();
+
+/** The OS save dialog for an export (see `VisualizeServiceDeps.chooseExportPath`), keeping the type `name` has. */
 export async function chooseExportPath(
   requireWindow: () => BrowserWindow,
-  { directory, fallback, name, format }: { directory: string; fallback: string; name: string; format: 'png' | 'pdf' }
+  { name, startIn }: Parameters<NonNullable<VisualizeServiceDeps['chooseExportPath']>>[0]
 ): Promise<string | null> {
   const { dialog } = await import('electron');
-  const folder = await stat(directory).then(
-    (info) => (info.isDirectory() ? directory : fallback),
-    () => fallback
-  );
+  const folder =
+    startIn &&
+    (await stat(startIn.directory).then(
+      (info) => (info.isDirectory() ? startIn.directory : startIn.fallback),
+      () => startIn.fallback
+    ));
+  const extension = fileExtension(name);
   const result = await dialog.showSaveDialog(requireWindow(), {
-    defaultPath: join(folder, name),
-    filters: [{ name: format === 'png' ? 'PNG' : 'PDF', extensions: [format] }],
+    ...(folder ? { defaultPath: join(folder, name) } : paneFileFolder.startIn(name)),
+    filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
   });
-  return result.canceled || !result.filePath ? null : result.filePath;
+  if (result.canceled || !result.filePath) return null;
+  return startIn ? result.filePath : paneFileFolder.remember(result.filePath);
 }

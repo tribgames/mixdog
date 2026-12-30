@@ -125,6 +125,7 @@ test("pane reads and commands are the core's visualize/command with the fields i
   await c.visualizePaneAssets(['s1', 't1', 1, [{ rel: 'a.css', most: 9 }], 64], host);
   await c.visualizePaneRange(['s1', 't1', 'a.css', 0, 100], host);
   await c.visualizePaneRange(['s1', 't1', 'a.css', 5, 100, 1], host);
+  await c.visualizePaneRange(['s1', 't1', 'a.docx', 5, 100, 1, true], host);
   await c.visualizePanePages(['s1', 't1', 2, { pages: [1], maxWidth: 800, extra: 1 }], host);
   assert.deepEqual(
     await c.visualizeCommand([{ sessionId: 's1', tabId: 't1', action: 'thumbnail', version: 1 }], host),
@@ -156,6 +157,13 @@ test("pane reads and commands are the core's visualize/command with the fields i
     [
       'visualize/command',
       { action: 'paneRange', input: { sessionId: 's1', tabId: 't1', rel: 'a.css', offset: 5, length: 100, pane: 1 } },
+    ],
+    [
+      'visualize/command',
+      {
+        action: 'paneRange',
+        input: { sessionId: 's1', tabId: 't1', rel: 'a.docx', offset: 5, length: 100, pane: 1, original: true },
+      },
     ],
     [
       'visualize/command',

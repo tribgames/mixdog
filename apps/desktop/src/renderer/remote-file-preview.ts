@@ -252,7 +252,8 @@ async function readPane(
       if (method !== 'previewProjectFileRange') return Promise.reject(new Error(`Unsupported pane call ${method}.`));
       // The pane index scopes `rel` to that pane's root (a kept version's
       // snapshot or the live files).
-      return over<T>('visualizePaneRange', [sessionId, tabId, params[1], params[3], params[4], index], signal);
+      const range = [sessionId, tabId, params[1], params[3], params[4], index];
+      return over<T>('visualizePaneRange', download?.asFile ? [...range, true] : range, signal);
     };
   const paneCall = paneCallOver(call);
   const pane = [sessionId, tabId, index].join('\0');
@@ -269,7 +270,7 @@ async function readPane(
   );
   const fit = askPicture(pages, pane);
   // The host authorizes every load here (containment re-checked), cached or not.
-  const meta = await panePage.open(download?.asFile ? undefined : fit);
+  const meta = await panePage.open(download?.asFile ? { original: true } : { fit });
   if (meta.kind === 'html' && meta.assets) return life.loaded(panePage.load(meta));
   if (meta.kind === 'html') {
     // A revision bump with the same content (a reopen, a reload racing an

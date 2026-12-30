@@ -11,12 +11,14 @@ import {
   anchoredScroll,
   clampZoom,
   clickZoomTarget,
+  pictureZoomLimits,
   stepSnapped,
+  tallPicture,
   wheelZoomScale,
+  type ZoomRange,
 } from './zoom-range';
 import { dispatchZoomAt, dispatchZoomKey, registerZoomTarget, type ZoomPoint } from './zoom-target';
 
-export const VISUALIZE_ZOOM_RANGE = PREVIEW_ZOOM_RANGE;
 /** 1x is the fit itself (the pill's lead entry), never a second entry. */
 export const VISUALIZE_ZOOM_PRESETS = PREVIEW_ZOOM_PRESETS.filter((preset) => preset !== 1);
 
@@ -47,9 +49,9 @@ export function framePointInWindow(frame: HTMLIFrameElement, point: ZoomPoint): 
 export function visualizeZoomStyle(scale: number, kind: string): CSSProperties | undefined {
   if (scale === 1) return undefined;
   if (kind === 'image') {
+    // The height is the style sheet's: a tall picture takes its own.
     return {
       width: `${scale * 100}%`,
-      height: `${scale * 100}%`,
       margin: 'auto',
       '--visualize-zoom': scale,
     } as CSSProperties;
@@ -141,6 +143,32 @@ export function pruneVisualizeZoom(sessionId: string, tabs: readonly { id: strin
     if (key.startsWith(visualizeZoomKey(sessionId, '')) && !open.has(key)) leftScales.delete(key);
 }
 
+/** How far the zoom goes now, and whether what it zooms opened at the pane's width. */
+interface ZoomReach {
+  range: ZoomRange;
+  byWidth: boolean;
+}
+
+const SHOWN_PICTURES =
+  '[data-visualize-body] > .visualize-pane-cell:not([data-unseen]) > .visualize-pane-content > .visualize-zoom-layer > img';
+
+/** The reach of `panel` as its shown pictures are laid out. `scale` is always in it: a kept zoom stands, though its pane or
+ *  its picture has another size by now. */
+function zoomReach(panel: HTMLElement | null, scale: number): ZoomReach {
+  let { min, max } = PREVIEW_ZOOM_RANGE;
+  let byWidth = false;
+  for (const [index, image] of [...(panel?.querySelectorAll<HTMLImageElement>(SHOWN_PICTURES) ?? [])].entries()) {
+    const natural = naturalSize(image);
+    const pane = image.closest<HTMLElement>('.visualize-pane-content');
+    if (!pane) continue;
+    const limits = pictureZoomLimits({ width: pane.clientWidth, height: pane.clientHeight }, natural);
+    min = Math.min(min, limits.min);
+    max = Math.max(max, limits.max);
+    byWidth = tallPicture(natural) && (index === 0 || byWidth);
+  }
+  return { range: { ...PREVIEW_ZOOM_RANGE, min: Math.min(min, scale), max: Math.max(max, scale) }, byWidth };
+}
+
 export function useVisualizeZoom({
   panel,
   scopeKey,
@@ -160,13 +188,14 @@ export function useVisualizeZoom({
   const live = useRef({ scale, scopeKey });
   live.current = { scale, scopeKey };
   const anchors = useRef<ScrollAnchor[]>([]);
+  const reach = useCallback(() => zoomReach(panel, live.current.scale), [panel]);
 
   /** Sets the scale keeping the content point under `at` (window CSS px; the
    *  centre of each pane when omitted) fixed. Synchronous, so a burst of wheel
    *  events chains from the scale the previous one produced. */
   const setScale = useCallback(
     (value: number, at?: ZoomPoint) => {
-      const next = clampZoom(value, VISUALIZE_ZOOM_RANGE);
+      const next = clampZoom(value, reach().range);
       const ratio = next / live.current.scale;
       anchors.current =
         panel && Math.abs(ratio - 1) > 1e-9
@@ -193,20 +222,20 @@ export function useVisualizeZoom({
       leaveScale(live.current.scopeKey, next);
       flushSync(redraw);
     },
-    [panel]
+    [panel, reach]
   );
 
   const exact = useRef(1);
   /** Multiplies the scale by a pinch step's `ratio` about `at`. */
   const pinchBy = useCallback(
     (ratio: number, at?: ZoomPoint) => {
-      const from =
-        clampZoom(exact.current, VISUALIZE_ZOOM_RANGE) === live.current.scale ? exact.current : live.current.scale;
-      const next = Math.min(VISUALIZE_ZOOM_RANGE.max, Math.max(VISUALIZE_ZOOM_RANGE.min, from * ratio));
+      const { range } = reach();
+      const from = clampZoom(exact.current, range) === live.current.scale ? exact.current : live.current.scale;
+      const next = Math.min(range.max, Math.max(range.min, from * ratio));
       setScale(next, at);
       exact.current = next;
     },
-    [setScale]
+    [setScale, reach]
   );
 
   // Once the new scale has laid out, put the anchored point back under the pointer.
@@ -230,10 +259,33 @@ export function useVisualizeZoom({
 
   useEffect(() => {
     if (!panel || !enabled) return undefined;
-    return watchPanelZoom(panel, { scale: () => live.current.scale, setScale, pinchBy });
-  }, [panel, enabled, setScale, pinchBy]);
+    return watchPanelZoom(panel, { scale: () => live.current.scale, reach, setScale, pinchBy });
+  }, [panel, enabled, reach, setScale, pinchBy]);
 
-  return { scale, setScale, pinchBy };
+  return { scale, setScale, pinchBy, reach };
+}
+
+/** `reach` as the zoom pill shows it: read again as the panel draws anew and as a picture in it loads. */
+export function useZoomReach(panel: HTMLElement | null, reach: () => ZoomReach): ZoomReach {
+  const [shown, setShown] = useState(reach);
+  const refresh = useCallback(
+    () =>
+      setShown((current) => {
+        const next = reach();
+        const same =
+          next.byWidth === current.byWidth &&
+          next.range.min === current.range.min &&
+          next.range.max === current.range.max;
+        return same ? current : next;
+      }),
+    [reach]
+  );
+  useLayoutEffect(refresh);
+  useEffect(() => {
+    panel?.addEventListener('load', refresh, true);
+    return () => panel?.removeEventListener('load', refresh, true);
+  }, [panel, refresh]);
+  return shown;
 }
 
 /** Routes the panel's zoom input (commands, Ctrl+wheel, pinch) to the zoom;
@@ -242,6 +294,7 @@ function watchPanelZoom(
   panel: HTMLElement,
   zoom: {
     scale(): number;
+    reach(): ZoomReach;
     setScale(value: number, at?: ZoomPoint): void;
     pinchBy(ratio: number, at?: ZoomPoint): void;
   }
@@ -256,7 +309,7 @@ function watchPanelZoom(
       if (input === 'reset') setScale(1, point);
       else if (pinch) pinchBy(pinch, point);
       else if (wheel) setScale(wheelZoomScale(zoom.scale(), wheel.deltaY, wheel.deltaMode, panel.clientHeight), point);
-      else setScale(stepSnapped(zoom.scale(), input === 'in' ? 1 : -1, VISUALIZE_ZOOM_RANGE), point);
+      else setScale(stepSnapped(zoom.scale(), input === 'in' ? 1 : -1, zoom.reach().range), point);
     },
   });
   const onWheel = (event: WheelEvent) => {
@@ -329,6 +382,33 @@ export function useViewerZoomOwner(content: HTMLElement | null, enabled: boolean
       unregister();
       document.removeEventListener('pointerover', enter, true);
       content.removeEventListener('pointerleave', leave);
+    };
+  }, [content, enabled]);
+}
+
+/** Marks a picture pane (`content`) while there is something to move in it, and tells the Comment layer how large the
+ *  picture is drawn then, for it to cover all of it. */
+export function useImagePaneExtent(content: HTMLElement | null, enabled: boolean): void {
+  useEffect(() => {
+    const layer = content?.querySelector<HTMLElement>(':scope > .visualize-zoom-layer');
+    if (!content || !layer || !enabled) return undefined;
+    const set = (box: { width: number; height: number } | null) => {
+      content.toggleAttribute('data-pannable', box !== null);
+      for (const side of ['width', 'height'] as const) {
+        if (box) content.style.setProperty(`--visualize-picture-${side}`, `${box[side]}px`);
+        else content.style.removeProperty(`--visualize-picture-${side}`);
+      }
+    };
+    const observer = new ResizeObserver(() => {
+      const box = layer.getBoundingClientRect();
+      const larger = box.width > content.clientWidth + 1 || box.height > content.clientHeight + 1;
+      set(larger ? box : null);
+    });
+    observer.observe(content);
+    observer.observe(layer);
+    return () => {
+      observer.disconnect();
+      set(null);
     };
   }, [content, enabled]);
 }

@@ -249,6 +249,14 @@ html[data-mixdog-mobile-tabs] .visualize-pane-enlarge > svg {
 .visualize-pane-content[data-touch-zoom] {
   touch-action: none;
 }
+/* A picture larger than its pane is moved with the mouse (useDragScroll). */
+.visualize-pane-content[data-pannable] {
+  cursor: grab;
+  user-select: none;
+}
+.visualize-pane-content[data-pannable]:active {
+  cursor: grabbing;
+}
 /* Phone: the zoom pill floats over the bottom of the panel (zoom-pill.css:
    36px tall, 12px above the edge). The panes end above it, so a fitted
    picture's bottom and the end of a zoomed one's scroll are never under it. */
@@ -261,11 +269,16 @@ html[data-mixdog-mobile-tabs] .visualize-pane:has(> .browser-zoom-pill) > .visua
 .visualize-zoom-layer {
   flex: none;
   width: 100%;
-  height: 100%;
+  height: calc(100% * var(--visualize-zoom, 1));
   display: flex;
   align-items: center;
   justify-content: center;
   transform-origin: 0 0;
+}
+/* A tall picture (tallPicture, zoom-range.ts) opens at the pane's width, as high as that makes it. */
+.visualize-zoom-layer:has(> img[data-tall]) {
+  height: auto;
+  margin: auto;
 }
 /* A pane frame and, while a reload loads, the hidden frame over it that
    replaces it once loaded (BufferedFrame): same box, so the page lays out as

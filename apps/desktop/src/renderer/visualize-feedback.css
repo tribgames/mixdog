@@ -25,6 +25,9 @@
 .visualize-region-layer {
   position: absolute;
   inset: 0;
+  /* All of a picture larger than its pane, wherever it is scrolled to (useImagePaneExtent). */
+  min-width: var(--visualize-picture-width, 0);
+  min-height: var(--visualize-picture-height, 0);
   z-index: 2;
   pointer-events: none;
 }
@@ -237,11 +240,11 @@
   cursor: pointer;
 }
 .visualize-region-notice {
-  position: absolute;
-  left: 50%;
-  top: 8px;
+  position: sticky;
+  inset: 8px 8px auto;
+  width: fit-content;
   max-width: calc(100% - 16px);
-  transform: translateX(-50%);
+  margin: 8px auto 0;
   padding: 4px 10px;
   border-radius: 6px;
   background: var(--mx-bg-base);

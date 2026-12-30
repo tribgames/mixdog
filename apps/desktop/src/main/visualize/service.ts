@@ -213,14 +213,13 @@ export interface VisualizeServiceDeps {
    *  chat card when this run never saw the session. */
   sessionCwd?(sessionId: string): Promise<string | null>;
   /** The OS save dialog for an export: the chosen file path, null when the
-   *  user cancels. `directory` is the preferred folder (it may not exist;
-   *  `fallback` then). Absent = exports to files are unavailable. */
+   *  user cancels. `startIn.directory` is the preferred folder (it may not
+   *  exist; `fallback` then); without `startIn`, the folder the user last
+   *  saved a pane's file in. Absent = exports to files are unavailable. */
   chooseExportPath?(request: {
     sessionId: string;
-    directory: string;
-    fallback: string;
     name: string;
-    format: 'png' | 'pdf';
+    startIn?: { directory: string; fallback: string };
   }): Promise<string | null>;
   /** Render one HTML page (a lease URL) whole in a hidden window for an agent
    *  export, with the problems the page showed meanwhile. */
@@ -330,7 +329,8 @@ async function exportTabForDevice(
   exports: ReturnType<typeof createExportActions>,
   command: DesktopVisualizeTabCommand
 ): Promise<{ path: string; pages?: { included: number; total: number } }> {
-  if (command.action !== 'export' || command.format === 'project') throw new TypeError('export format is invalid.');
+  if (command.action !== 'export' || (command.format !== 'png' && command.format !== 'pdf'))
+    throw new TypeError('export format is invalid.');
   const tab = sessions
     .get(command.sessionId)
     ?.tabs.find((candidate) => candidate.id === command.tabId && !candidate.url);
@@ -492,7 +492,7 @@ export function createVisualizeService(deps: VisualizeServiceDeps) {
       sessionParking.withSessionOp(sessionId, () => reads.paneText(sessionId, tabId, pane)),
     /** The live file a displayed pane shows (the panel's open in the default app). */
     paneFile: (sessionId: string, tabId: string, pane: number) =>
-      sessionParking.withSessionOp(sessionId, async () => reads.paneFile(sessionId, tabId, pane)),
+      sessionParking.withSessionOp(sessionId, () => reads.paneFile(sessionId, tabId, pane)),
     /** The side panel's content size the renderer last measured (CSS px). */
     setPanelSize(size: { width: number; height: number }): void {
       ctx.panelSize.current = { width: size.width, height: size.height };

@@ -25,6 +25,7 @@ const { setVisualizeSoloPane } = await import('./visualize-solo-pane.ts');
 const { addVisualizePin, requestVisualizePinOpen, resetVisualizeFeedback } = await import(
   './visualize-feedback-store.ts'
 );
+const { ZoomFrame } = await import('./ZoomFrame.tsx');
 const { IDLE_RELEASE_MS } = await import('../main/browser/tab-policy.ts');
 const { PDF_VIEWER_ORIGIN } = await import('../shared/viewer-place.ts');
 
@@ -146,6 +147,140 @@ test('a kept tab keeps its zoom and its place, whatever the shown one is zoomed 
   await pane.publish('q1');
   assert.deepEqual([layer('q1').style.transform, content.scrollLeft], [left, 90]);
 });
+
+/** A tab of pictures of these natural sizes, loaded, each in a pane of 360 × 700. `zoomed` is its scale after a pinch by `ratio`. */
+async function pictureTab(t, id, sizes) {
+  const file = (index) => ({ label: `${index}.png`, target: `${id}/${index}.png` });
+  const panes = sizes.map((_, index) => ({
+    kind: 'image',
+    ...file(index),
+    url: `mixdog-media://preview/${id}/${index}`,
+  }));
+  putTab({ id, label: id, revision: 0, panes });
+  const root = await mount();
+  t.after(() => act(async () => root.unmount()));
+  const contents = [...document.querySelectorAll('.visualize-pane-content')];
+  const measured = (node, sides) => {
+    for (const [side, value] of Object.entries(sides)) Object.defineProperty(node, side, { configurable: true, value });
+  };
+  for (const [index, [naturalWidth, naturalHeight]] of sizes.entries()) {
+    const image = contents[index].querySelector('img');
+    measured(contents[index], { clientWidth: 360, clientHeight: 700 });
+    measured(image, { naturalWidth, naturalHeight });
+    await act(async () => image.dispatchEvent(new window.Event('load')));
+  }
+  document.elementFromPoint = () => document.querySelector('.visualize-pane');
+  t.after(() => delete document.elementFromPoint);
+  const scale = () =>
+    Number(contents[0].querySelector('.visualize-zoom-layer').style.getPropertyValue('--visualize-zoom') || 1);
+  const zoomed = async (ratio) => {
+    await act(async () => dispatchZoomAt(ratio > 1 ? 'in' : 'out', { x: 1, y: 1 }, undefined, ratio));
+    return scale();
+  };
+  return { contents, measured, scale, zoomed };
+}
+
+/** Sends `node` the mouse's `types` at one place, all in one turn, as the browser does with a release and its click. */
+const mouse = (node, types, clientX, clientY) =>
+  act(async () => {
+    for (const type of types) {
+      const event = new window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY });
+      Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+      node.dispatchEvent(event);
+    }
+  });
+
+test('the mouse drags a picture larger than its pane; a click still shows a pane alone', async (t) => {
+  const { contents, measured } = await pictureTab(t, 'drag', [
+    [4000, 500],
+    [200, 100],
+  ]);
+  t.after(() => act(async () => setVisualizeSoloPane('s1', 'drag', null)));
+  measured(contents[0], { scrollWidth: 1440, scrollHeight: 2800 });
+  const [large, small] = contents;
+  const drag = async (content, from, to) => {
+    const image = content.querySelector('img');
+    await mouse(image, ['pointerdown'], ...from);
+    await mouse(image, ['pointermove'], ...to);
+    await mouse(image, ['pointerup', 'click'], ...to);
+  };
+  const alone = () => document.querySelector('.visualize-pane-cell.is-solo')?.getAttribute('data-visualize-pane');
+  await drag(large, [200, 300], [150, 220]);
+  assert.deepEqual([large.scrollLeft, large.scrollTop, alone()], [50, 80, undefined]);
+  await drag(large, [200, 300], [201, 301]);
+  assert.deepEqual([large.scrollLeft, large.scrollTop, alone()], [50, 80, '0']);
+  await act(async () => setVisualizeSoloPane('s1', 'drag', null));
+  await drag(small, [20, 20], [40, 20]);
+  assert.deepEqual([small.scrollLeft, alone()], [0, '1'], 'nothing to move there');
+});
+
+for (const [ending, events] of [
+  ['its click', ['pointerup', 'click']],
+  ['a release no click follows', ['pointerup']],
+  ['a cancelled pointer', ['pointercancel']],
+]) {
+  /** Drags `node` in the scroller around it, and ends that by `events`, a turn before what comes next. */
+  const dragged = async (node) => {
+    await mouse(node, ['pointerdown'], 200, 300);
+    await mouse(node, ['pointermove'], 150, 220);
+    await mouse(node, events, 150, 220);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  };
+
+  test(`a drag of a picture that ended in ${ending} leaves a comment card's button to the keyboard`, async (t) => {
+    t.after(resetVisualizeFeedback);
+    const { contents, measured } = await pictureTab(t, 'q1', [[4000, 500]]);
+    measured(contents[0], { scrollWidth: 1440 });
+    await dragged(contents[0].querySelector('img'));
+    assert.equal(contents[0].scrollLeft, 50);
+    const pin = regionPin(0, 'wider');
+    await act(async () => requestVisualizePinOpen('s1', pin.id));
+    assert.deepEqual(openNotes(), ['wider']);
+    const cancel = [...document.querySelectorAll('.visualize-region-note button')].find(
+      ({ textContent }) => textContent === 'Cancel'
+    );
+    await act(async () => cancel.click());
+    assert.deepEqual(openNotes(), []);
+  });
+
+  test(`a drag in the editor's preview that ended in ${ending} leaves a button in it to the keyboard`, async (t) => {
+    const root = createRoot(document.getElementById('root'));
+    t.after(() => act(async () => root.unmount()));
+    let pressed = 0;
+    const content = () => [
+      React.createElement('p', { key: 'text' }, 'page'),
+      React.createElement('button', { key: 'button', type: 'button', onClick: () => (pressed += 1) }, 'Retry'),
+    ];
+    await act(async () =>
+      root.render(React.createElement(ZoomFrame, { ready: true, scrollerClassName: 'scroller' }, content))
+    );
+    const scroller = document.querySelector('.scroller');
+    Object.defineProperty(scroller, 'scrollWidth', { value: 900 });
+    await dragged(scroller.querySelector('p'));
+    assert.equal(scroller.scrollLeft, 50);
+    await act(async () => scroller.querySelector('button').click());
+    assert.equal(pressed, 1);
+  });
+}
+
+for (const [name, natural, tall, largest, smallest] of [
+  ['tall', [1596, 9077], true, 4.44, 0.25],
+  ['endless', [1000, 60_000], true, 4, 0.03],
+  ['wide', [4000, 500], false, 11.12, 0.25],
+  ['small', [200, 100], false, 4, 0.25],
+]) {
+  test(`a ${name} picture opens ${tall ? 'at the width of its pane' : 'whole'} and zooms to its real pixels at least`, async (t) => {
+    const { contents, measured, scale, zoomed } = await pictureTab(t, name, [natural]);
+    assert.equal(contents[0].querySelector('img').hasAttribute('data-tall'), tall);
+    assert.equal(scale(), 1);
+    assert.equal(await zoomed(0.001), smallest);
+    assert.equal(await zoomed(10_000), largest);
+    assert.equal(document.querySelector('[aria-label="Zoom in"]').disabled, true);
+    // The panel grew: the picture's real pixels are nearer, and the zoom it was left at stands.
+    measured(contents[0], { clientWidth: 3600, clientHeight: 7000 });
+    assert.equal(await zoomed(1.0001), largest);
+  });
+}
 
 /** Two page tabs, `q1` and `q2`, the first shown, on a mocked clock. `kept` and `load` are of the first unless told. */
 async function keptPage(t) {

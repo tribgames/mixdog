@@ -3,6 +3,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import {
   type DesktopVisualizeEvent,
   type VisualizeCommandResult,
+  type VisualizeExportFormat,
   type VisualizeInlineContent,
   type VisualizeSessionState,
   type VisualizeTabView,
@@ -1876,7 +1877,7 @@ export function reopenVisualizeContent(
 export async function exportVisualizeTab(
   sessionId: string,
   tabId: string,
-  format: 'png' | 'pdf' | 'project',
+  format: VisualizeExportFormat,
   pane: number
 ): Promise<VisualizeCommandResult | undefined> {
   return (

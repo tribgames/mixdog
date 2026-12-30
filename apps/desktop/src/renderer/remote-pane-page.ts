@@ -60,7 +60,8 @@ const lateId = (file: string): number => {
 type LateMedia = LateFile & { width?: number; height?: number };
 
 /** What is asked of the page: none of its text when the host has the page of the identity `known`, its start (`first` bytes
- *  from its body on), or pieces of its file. `fit`: a pane that is a picture instead, as this screen fits it. */
+ *  from its body on), or pieces of its file. `fit`: a pane that is a picture instead, as this screen fits it. `original`: an
+ *  Office document itself, not its PDF conversion (an older host answers that all the same). */
 export type PageAsk = {
   known?: string;
   /** A page of more than 64 MiB may be answered: its large inline data is read in pieces. */
@@ -68,6 +69,7 @@ export type PageAsk = {
   first?: number;
   ranges?: Array<[offset: number, length: number]>;
   fit?: PictureAsk;
+  original?: true;
 };
 
 /** A page's text as far as it came, and the rest of it, on its way. */
@@ -462,12 +464,12 @@ export function createPanePage(
   }
   return {
     /** The page's file and its text, less what the phone holds of it, and its files again beside it. */
-    open(fit?: PictureAsk): Promise<VisualizeRemotePaneFile> {
+    open(more: Pick<PageAsk, 'fit' | 'original'> = {}): Promise<VisualizeRemotePaneFile> {
       const answer = ask({
         first: PAGE_START_CHARS,
         large: true,
         ...(kept ? { known: kept.contentId } : {}),
-        ...(fit ? { fit } : {}),
+        ...more,
       });
       if (kept) keptFiles.again(kept.files, kept.fetched);
       return answer;

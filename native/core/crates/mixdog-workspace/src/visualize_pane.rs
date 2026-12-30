@@ -96,9 +96,13 @@ fn served(scope: &PaneScope, rel: &str) -> WsResult<Served> {
     let roots = [comparable(&scope.root), comparable(&root)];
     let group: Vec<&TabPane> = scope.panes.iter().filter(|pane| !pane.inline && roots.contains(&comparable(&pane.root))).collect();
     let own = group.iter().find(|pane| comparable(&resolve(&pane.path)) == comparable(&absolute));
+    // A pane is the file it was opened as: one that a link now stands for, even inside the root, is another.
+    if own.is_some() && canonical(&absolute).is_ok_and(|real| comparable(&real) != comparable(&absolute)) {
+        return Err(WsError::plain(NOT_IN_TAB));
+    }
     let mime = match own {
-        // The converted PDF lives in the document cache outside the root; a phone reads a document's pages instead.
-        Some(pane) if pane.kind == "document" => return Err(WsError::plain("The document preview is unavailable.")),
+        // The document itself, as it is saved: what shows it is its converted PDF, read under a scope of its own.
+        Some(pane) if pane.kind == "document" => Some(crate::fsops::mime_type(&absolute)),
         Some(pane) if pane.kind == "html" => page_asset_type(&root, &absolute, absolute.parent()),
         Some(_) => file_preview_type(&absolute).map(|(_, mime)| mime),
         None => {
@@ -598,11 +602,39 @@ mod tests {
         let images = PaneScope { root: root.clone(), panes: vec![pane("image", &root.join("pic.png"), &root)] };
         assert_eq!(range(&images, "site/app.css", 0, 10).unwrap_err().message, NOT_IN_TAB);
         assert!(range(&images, "pic.png", 0, 10).is_ok());
+        // An Office document is read as the file it is, and named by its own type.
+        std::fs::write(root.join("deck.pptx"), "PK").unwrap();
+        let office = PaneScope { root: root.clone(), panes: vec![pane("document", &root.join("deck.pptx"), &root)] };
+        let deck = file(&office, 0, None).unwrap();
+        assert_eq!((deck["rel"].clone(), deck["mime"].clone(), deck["size"].clone()), (json!("deck.pptx"), json!("application/octet-stream"), json!(2)));
+        assert_eq!(data_of(&range(&office, "deck.pptx", 0, 10).unwrap()), b"PK");
+        assert!(range(&office, "notes.txt", 0, 10).is_err());
         // An inline pane has no file to serve.
         let mut inline = pane("html", &root.join("site/index.html"), &root);
         inline.inline = true;
         let inline = PaneScope { root: root.clone(), panes: vec![inline] };
         assert_eq!(range(&inline, "site/index.html", 0, 10).unwrap_err().message, NOT_IN_TAB);
+    }
+
+    /// A pane whose folder became a link to another folder of the same root is not read through it.
+    #[test]
+    fn a_pane_is_not_read_through_a_link_that_came_to_stand_in_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonical(dir.path()).unwrap();
+        for folder in ["media", "private"] {
+            std::fs::create_dir(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("clip.mp4"), folder).unwrap();
+        }
+        let scope = PaneScope { root: root.clone(), panes: vec![pane("video", &root.join("media/clip.mp4"), &root)] };
+        assert_eq!(data_of(&range(&scope, "media/clip.mp4", 0, 10).unwrap()), b"media");
+        std::fs::remove_dir_all(root.join("media")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("private"), root.join("media")).unwrap();
+        #[cfg(windows)]
+        std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(root.join("media")).arg(root.join("private")).output().unwrap();
+        assert!(root.join("media/clip.mp4").exists());
+        assert_eq!(range(&scope, "media/clip.mp4", 0, 10).unwrap_err().message, NOT_IN_TAB);
+        assert_eq!(file(&scope, 0, None).unwrap_err().message, NOT_IN_TAB);
     }
 
     fn png_of(width: u32, height: u32, filler: usize) -> Vec<u8> {

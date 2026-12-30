@@ -1,11 +1,12 @@
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
-import type { VisualizeCommandResult, VisualizePaneView } from '../../shared/visualize';
+import type { VisualizeCommandResult, VisualizeExportFormat, VisualizePaneView } from '../../shared/visualize';
 import { EXPORT_DEADLINE_MS, exportedText, runWithExportDeadline } from './agent-export';
 import type { VisualizeServiceContext } from './context';
 import type { VisualizeServiceDeps } from './service';
 import { MOCKUPS_DIRECTORY, mockupSlug, resolveExportOutput, saveInlineToProject, writeExportFile } from './export';
+import { copyPaneFile } from './pane-source';
 import {
   displayedPanes,
   exportSummary,
@@ -18,7 +19,7 @@ import {
   withProblems,
 } from './tab-state';
 import { noVersion } from './tab-versions';
-import type { VisualizeRequest } from './targets';
+import { TargetNotFoundError, type VisualizeRequest } from './targets';
 import { offscreen, offscreenTabPng } from './turn-hold';
 import { keptTargets } from './versions';
 
@@ -115,6 +116,24 @@ export function createExportActions(
     };
   }
 
+  /** The file displayed pane `paneIndex` of `tab` shows (a kept version's as it was kept), copied to where the user
+   *  chooses in the OS save dialog. */
+  async function saveFile(
+    sessionId: string,
+    tab: TabState,
+    pane: VisualizePaneView,
+    paneIndex: number
+  ): Promise<VisualizeCommandResult> {
+    if (!deps.chooseExportPath) throw new Error('exporting to a file is unavailable');
+    const file = shownLayout(tab, tab.shown?.targets ?? [], tab.targets)[paneIndex];
+    if (tab.verify || !file) throw new Error(`tab ${tab.id} has no file in pane ${paneIndex}`);
+    if (!file.path || (tab.missing && pane.version === undefined)) throw new TargetNotFoundError(file.target);
+    const target = await deps.chooseExportPath({ sessionId, name: basename(file.path) });
+    if (!target) return { canceled: true };
+    await copyPaneFile(file, target);
+    return { path: target };
+  }
+
   return {
     /** The agent's `export`: tab (or one kept version of it) → PNG / PDF file
      *  inside the project. A single HTML page (file, inline html/chart) is
@@ -130,12 +149,13 @@ export function createExportActions(
     },
 
     /** The panel's Export menu: `project` saves inline content under
-     *  design/mockups/ in the working directory; `png` / `pdf` go through the
-     *  OS save dialog (desktop window only; the remote path refuses them). */
+     *  design/mockups/ in the working directory; `png` / `pdf` and the pane's
+     *  own `file` go through the OS save dialog (desktop window only; the
+     *  remote path refuses them). */
     async exportTab(
       sessionId: string,
       tab: TabState,
-      format: 'png' | 'pdf' | 'project',
+      format: VisualizeExportFormat,
       paneIndex: number,
       /** Where a PNG/PDF goes instead of the save dialog (a paired device's
        *  download: a fresh temp file). */
@@ -152,16 +172,15 @@ export function createExportActions(
         const saved = await saveInlineToProject(tab.cwd, pane.inline, tab.label);
         return { path: saved.rel, openable: saved.openable };
       }
+      if (format === 'file') return saveFile(sessionId, tab, pane, paneIndex);
       if (!choosePath || !deps.exportBytes) throw new Error('exporting to a file is unavailable');
       if (format === 'pdf' && pane.kind !== 'html' && pane.kind !== 'pdf')
         throw new Error('Save as PDF is for HTML pages');
       const name = `${mockupSlug(pane.inline?.title ?? tab.label, pane.inline?.kind ?? 'visual')}.${format}`;
       const target = await choosePath({
         sessionId,
-        directory: join(tab.cwd, ...MOCKUPS_DIRECTORY.split('/')),
-        fallback: tab.cwd,
         name,
-        format,
+        startIn: { directory: join(tab.cwd, ...MOCKUPS_DIRECTORY.split('/')), fallback: tab.cwd },
       });
       if (!target) return { canceled: true };
       const files = offscreen

@@ -355,6 +355,8 @@ export interface DesktopVisualizeEvent {
   point?: { x: number; y: number };
 }
 
+export type VisualizeExportFormat = 'png' | 'pdf' | 'project' | 'file';
+
 /** Renderer → main: the user picked or closed a visualize tab, or stepped
  *  through its versions: `version` shows kept version `version` (null = back
  *  to live), beside the live files when `compare`; `restore` writes kept
@@ -368,10 +370,11 @@ export type DesktopVisualizeTabCommand =
   /** "All visuals": select the open tab of history entry `entry`, or open it
    *  again when closed (like `reopen`, validated in main). `tabId` is unused. */
   | { sessionId: string; tabId: string; action: 'history'; entry: string }
-  /** Export the tab's displayed pane `pane`: `png` / `pdf` through the OS save
-   *  dialog (desktop window only), `project` = inline content saved to
-   *  `design/mockups/<slug>/` in the working directory (never overwrites). */
-  | { sessionId: string; tabId: string; action: 'export'; format: 'png' | 'pdf' | 'project'; pane?: number }
+  /** Export the tab's displayed pane `pane`: `png` / `pdf`, or `file` = the
+   *  file it shows, unchanged, through the OS save dialog (desktop window
+   *  only), `project` = inline content saved to `design/mockups/<slug>/` in
+   *  the working directory (never overwrites). */
+  | { sessionId: string; tabId: string; action: 'export'; format: VisualizeExportFormat; pane?: number }
   /** An inline pane (displayed index `pane`) finished rendering; `error` when
    *  it failed, carrying the pane's issued `renderId` (the desktop window's
    *  or, on the remote command path, the remote one). */

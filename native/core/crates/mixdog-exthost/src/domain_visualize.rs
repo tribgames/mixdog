@@ -276,6 +276,8 @@ impl VisualizeService {
         let index = |value: Option<&Value>| -> Result<usize, CoreError> {
             value.and_then(integer).and_then(|n| usize::try_from(n).ok()).filter(|n| *n < MAX_PANES).ok_or_else(|| invalid("pane index is invalid."))
         };
+        // The Office document itself, to be saved on the phone, instead of the PDF it is shown as.
+        let original = fields.get("original") == Some(&Value::Bool(true));
         let value = match action {
             "paneInline" => {
                 let index = index(fields.get("pane"))?;
@@ -293,7 +295,7 @@ impl VisualizeService {
                 let with_page = fields.get("page") == Some(&Value::Bool(true));
                 match scope.panes.get(index).filter(|pane| !pane.inline).cloned() {
                     // An Office pane is read as its converted PDF (`remote-visualize.ts:156-165`), still named as the pane it is.
-                    Some(pane) if pane.kind == "document" => {
+                    Some(pane) if pane.kind == "document" && !original => {
                         let rel = pane
                             .path
                             .strip_prefix(&pane.root)
@@ -341,7 +343,7 @@ impl VisualizeService {
                 let offset = fields.get("offset").and_then(Value::as_u64).ok_or_else(|| invalid("offset is invalid."))?;
                 let length = fields.get("length").and_then(Value::as_u64).ok_or_else(|| invalid("length is invalid."))?;
                 let rel = rel.replace('\\', "/");
-                match VisualizePanes::document_pane(&scope, &rel) {
+                match VisualizePanes::document_pane(&scope, &rel).filter(|_| !original) {
                     Some(pane) => {
                         let (converted, name) = converted_scope(panes.pages().ok_or_else(unavailable)?, req, &scope.root, &rel, pane.version).await?;
                         files.range(req, converted, name, offset, length).await?
@@ -1062,6 +1064,14 @@ mod tests {
             assert_eq!((scope.panes[0].kind.as_str(), scope.panes[0].path.clone()), ("pdf", std::path::PathBuf::from("/cache/converted.pdf")));
         }
         assert_eq!(seen[1].1, "converted.pdf", "the range is of the converted file");
+        drop(seen);
+
+        let saved = json!({ "sessionId": "s1", "tabId": "t1", "pane": 0, "rel": "deck.pptx", "offset": 0, "length": 10, "original": true });
+        service.call(phone("paneFile", saved.clone())).await.unwrap();
+        service.call(phone("paneRange", saved)).await.unwrap();
+        for (scope, _) in &recorder.seen.lock().unwrap()[2..] {
+            assert_eq!((&*scope.panes[0].kind, &*scope.panes[0].path), ("document", Path::new("/work/proj/deck.pptx")), "the document itself");
+        }
     }
 
     #[test]

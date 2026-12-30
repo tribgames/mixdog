@@ -34,7 +34,15 @@ import {
   VisualizeCommentMediaBar,
 } from './visualize-comment-media';
 import { keepCommentDraft, keptCommentDraft } from './visualize-page-memory';
-import { fractionStyle, layerBox, liveRegion, paneFrame, paneVideo, regionUnder } from './visualize-comment-pane';
+import {
+  fractionStyle,
+  layerBox,
+  liveRegion,
+  paneFrame,
+  paneVideo,
+  regionUnder,
+  showRegion,
+} from './visualize-comment-pane';
 import { useVisualizePickAnswers, type VisualizePickReason } from './visualize-comment-picks';
 import {
   beginVisualizeCapture,
@@ -277,7 +285,9 @@ export function VisualizeCommentLayer({
       seekTo.pause();
       seekTo.currentTime = pin.target.time;
     }
-    setDraft({ mode: 'edit', pinId: pin.id, rect: placeRegion(pin.target) });
+    const rect = placeRegion(pin.target);
+    if (cropsMedia) showRegion(layer.current, rect);
+    setDraft({ mode: 'edit', pinId: pin.id, rect });
     setNote(pin.note);
   }, [comment, pinOpenPending]);
 

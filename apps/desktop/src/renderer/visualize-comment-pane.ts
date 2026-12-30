@@ -1,7 +1,13 @@
 // Where things are in a pane the Comment layer lies over: its page frame,
 // picture and video, the picture as it is drawn now, the layer's own box,
 // and the region pins on screen.
-import { intersectRect, rectOfBox, rectToFractions, type VisualizeFeedbackRect } from '../shared/visualize-feedback';
+import {
+  intersectRect,
+  rectFromFractions,
+  rectOfBox,
+  rectToFractions,
+  type VisualizeFeedbackRect,
+} from '../shared/visualize-feedback';
 import { naturalSize } from './fitted-picture';
 import type { VisualizePin, VisualizeRegionTarget } from './visualize-feedback-store';
 
@@ -97,6 +103,19 @@ export function liveRegion(
   const element = cropsMedia && target.image ? paneMedia(layer) : null;
   const box = layerBox(layer);
   return element && box && target.image ? mediaRegionRect(element, target.image, box) : null;
+}
+
+/** Scrolls a picture larger than its pane until all of `rect` (fractions of the layer over it) is in sight. */
+export function showRegion(layer: HTMLElement | null, rect: VisualizeFeedbackRect): void {
+  const box = layerBox(layer);
+  const pane = layer?.parentElement;
+  if (!box || !pane) return;
+  const at = rectFromFractions(rect, box);
+  const seen = rectOfBox(pane.getBoundingClientRect());
+  const past = (start: number, size: number, from: number, room: number): number =>
+    start < from || start + size > from + room ? start + size / 2 - from - room / 2 : 0;
+  pane.scrollLeft += past(at.x, at.width, seen.x, seen.width);
+  pane.scrollTop += past(at.y, at.height, seen.y, seen.height);
 }
 
 export const fractionStyle = (rect: VisualizeFeedbackRect) => ({

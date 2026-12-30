@@ -1,17 +1,45 @@
 /**
- * The source view's read of a pane file: contained in its root, capped.
+ * A pane file read for the source view, opened in its app, or copied where the user saves it: the very file its tab opened.
  */
-import { open as openFileHandle, realpath } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { constants } from 'node:fs';
+import { copyFile, open as openFileHandle, realpath, rename, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 import { MAX_VISUALIZE_SOURCE_BYTES, type VisualizePaneText } from '../../shared/visualize';
+import { leadsToItself } from '../file-preview';
 import type { FileTarget } from './tab-state';
-import { insidePath } from './targets';
+import { isFileMissing, TargetNotFoundError } from './targets';
 
-/** The text of `target` as read now, when it still resolves inside its root. */
-export async function readPaneSource(target: Pick<FileTarget, 'path' | 'root' | 'target'>): Promise<VisualizePaneText> {
-  // Re-resolved on every read: a link swapped in must not leave the root.
-  const [file, realRoot] = await Promise.all([realpath(target.path), realpath(target.root)]);
-  if (!insidePath(realRoot, file)) throw new Error(`target is outside its folder: ${target.target}`);
+type PaneFile = Pick<FileTarget, 'path' | 'target'>;
+
+/** The file of `target`, whose path was resolved inside its root when the tab opened it; refused once a link stands in that path. */
+export async function openedFile(target: PaneFile): Promise<string> {
+  const same = await leadsToItself(target.path).catch((error) => {
+    throw isFileMissing(error) ? new TargetNotFoundError(target.target) : error;
+  });
+  if (!same) throw new Error(`target now leads to another file: ${target.target}`);
+  return target.path;
+}
+
+/** Copies the file of `target` to `destination` on disk. What stands there is replaced once the copy is whole. */
+export async function copyPaneFile(target: PaneFile, destination: string): Promise<void> {
+  const file = await openedFile(target);
+  if ((await realpath(destination).catch(() => '')) === file) return;
+  // A short name (a long one could pass the file system's limit) with no leading dot, which Windows cloud folders refuse.
+  const copy = join(dirname(destination), `mixdog-tmp-${randomBytes(8).toString('hex')}`);
+  try {
+    await copyFile(file, copy, constants.COPYFILE_EXCL);
+    await rename(copy, destination);
+  } catch (error) {
+    await rm(copy, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/** The text of `target` as read now (capped). */
+export async function readPaneSource(target: PaneFile): Promise<VisualizePaneText> {
+  const file = await openedFile(target);
   const handle = await openFileHandle(file, 'r');
   try {
     const size = (await handle.stat()).size;

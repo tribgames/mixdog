@@ -38,6 +38,24 @@ export function fitContainScale(
   return Math.min(1, viewportWidth / intrinsicWidth, viewportHeight / intrinsicHeight);
 }
 
+/** Longer than any screen, as a whole page's screenshot is: fitted to the height, nothing in it can be read. */
+export const tallPicture = ({ width, height }: { width: number; height: number }): boolean => height > width * 3;
+
+/** How far a picture zooms in the Visualize panel, in multiples of how it opens there (a tall one at the pane's width, any
+ *  other whole): in to its real pixels at least, out until all of it shows. */
+export function pictureZoomLimits(
+  pane: { width: number; height: number },
+  natural: { width: number; height: number }
+): Pick<ZoomRange, 'min' | 'max'> {
+  const { min, max } = PREVIEW_ZOOM_RANGE;
+  const whole = fitContainScale(pane.width, pane.height, natural.width, natural.height);
+  const opened = tallPicture(natural) ? fitWidthScale(pane.width, natural.width) : whole;
+  return {
+    min: Math.min(min, Math.max(1, Math.floor((whole / opened) * 100 + 1e-6)) / 100),
+    max: Math.max(max, Math.ceil(100 / opened - 1e-6) / 100),
+  };
+}
+
 /** Pixel size of `intrinsic` at `scale`, floored (with a float-error margin)
  *  so a fitted size never overflows its panel by a rounding pixel. */
 export function scaledSize(intrinsic: number, scale: number): number {

@@ -79,9 +79,8 @@ export async function panePreviewUrl(
     return preview.url;
   }
   const info = await stat(target.path);
-  // Rooted: every request re-resolves the file and refuses it once it no
-  // longer lies inside its root.
-  const preview = registerFilePreview(target.path, `${info.mtimeMs}:${info.size}`, { root });
+  // Every request re-resolves the file and refuses it once its path leads to another.
+  const preview = registerFilePreview(target.path, `${info.mtimeMs}:${info.size}`, { resolved: true });
   if (!preview) throw new Error(`no in-app preview for ${target.target}`);
   return preview.url;
 }

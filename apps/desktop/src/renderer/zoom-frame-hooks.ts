@@ -1,7 +1,8 @@
 // Input behavior of ZoomFrame, one hook per concern: hover scope for the zoom
-// keys, how the scroller's viewport is tracked, wheel/key zoom, and mouse
-// drag-pan / click-toggle. ZoomFrame owns the zoom state they act on.
-import { useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
+// keys, how the scroller's viewport is tracked, wheel/key zoom, the mouse drag
+// (Visualize's picture panes take it too) and click-toggle. ZoomFrame owns the
+// zoom state they act on.
+import { type DragEvent, type MouseEvent, type PointerEvent, type RefObject, useEffect, useRef, useState } from 'react';
 import { clickZoomTarget, stepSnapped, wheelZoomScale, type ZoomMode, type ZoomRange } from './zoom-range';
 import { registerZoomTarget } from './zoom-target';
 
@@ -149,8 +150,90 @@ export function useZoomWheelAndKeys({
   }, [frameRef, hover, live, range, scroller, setFit, setFixed]);
 }
 
-/** A mouse can drag-pan overflow, and (clickToggle) a click on an image toggles
- *  fit ↔ 100%. Returns the scroller's pointer handlers. */
+interface Press {
+  x: number;
+  y: number;
+  left: number;
+  top: number;
+  /** Something overflowed as it began: it moves that. */
+  pan: boolean;
+  moved: boolean;
+  target: HTMLElement;
+}
+
+/** A mouse drag moves what overflows the scroller these handlers are on. `onPress` hears of each press that moved nothing;
+ *  one that did is no click to anything around. */
+export function useDragScroll(
+  enabled: boolean,
+  onPress?: (event: PointerEvent<HTMLDivElement>, target: HTMLElement) => void
+) {
+  const press = useRef<Press | null>(null);
+  /** The press that moved something, until the click it ends in. */
+  const panned = useRef<Press | null>(null);
+  return {
+    onPointerDown(event: PointerEvent<HTMLDivElement>) {
+      panned.current = null;
+      const node = event.currentTarget;
+      const target = event.target as HTMLElement;
+      if (!enabled || event.button !== 0 || event.pointerType !== 'mouse') return;
+      // Capture would retarget the click away from buttons and links.
+      if (target.closest?.(INTERACTIVE)) return;
+      if (target === node) {
+        const box = node.getBoundingClientRect();
+        const x = event.clientX - box.left - node.clientLeft;
+        const y = event.clientY - box.top - node.clientTop;
+        // Its own scroll bars.
+        if (x < 0 || x >= node.clientWidth || y >= node.clientHeight) return;
+      }
+      const pan = node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight;
+      press.current = {
+        x: event.clientX,
+        y: event.clientY,
+        left: node.scrollLeft,
+        top: node.scrollTop,
+        pan,
+        moved: false,
+        target,
+      };
+      if (pan) node.setPointerCapture?.(event.pointerId);
+    },
+    onPointerMove(event: PointerEvent<HTMLDivElement>) {
+      const drag = press.current;
+      if (!drag) return;
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) > DRAG_SLOP_PX) drag.moved = true;
+      if (drag.moved && drag.pan) {
+        panned.current = drag;
+        event.currentTarget.scrollLeft = drag.left - dx;
+        event.currentTarget.scrollTop = drag.top - dy;
+      }
+    },
+    onPointerUp(event: PointerEvent<HTMLDivElement>) {
+      const ended = press.current;
+      press.current = null;
+      if (ended && !ended.moved) onPress?.(event, ended.target);
+      // Its click, if it has one, comes in this same turn; a later one is another's.
+      setTimeout(() => {
+        if (panned.current === ended) panned.current = null;
+      });
+    },
+    onPointerCancel() {
+      press.current = null;
+      panned.current = null;
+    },
+    onDragStart(event: DragEvent<HTMLDivElement>) {
+      // The browser's own drag of a picture would end the press.
+      if (press.current?.pan) event.preventDefault();
+    },
+    onClickCapture(event: MouseEvent<HTMLDivElement>) {
+      if (panned.current) event.stopPropagation();
+      panned.current = null;
+    },
+  };
+}
+
+/** (clickToggle) A click on an image toggles fit ↔ 100%, beside the drag. Returns the scroller's pointer handlers. */
 export function useZoomPointerGesture({
   clickToggle,
   live,
@@ -162,60 +245,16 @@ export function useZoomPointerGesture({
   setFixed(value: number, px?: number, py?: number): void;
   setFit(px?: number, py?: number): void;
 }) {
-  const gesture = useRef<{
-    x: number;
-    y: number;
-    left: number;
-    top: number;
-    moved: boolean;
-    pan: boolean;
-    onImage: boolean;
-  } | null>(null);
-  return {
-    onPointerDown(event: PointerEvent<HTMLDivElement>) {
-      const node = event.currentTarget;
-      if (event.button !== 0 || event.pointerType !== 'mouse') return;
-      // Capture would retarget the click away from buttons and links.
-      if ((event.target as HTMLElement).closest?.(INTERACTIVE)) return;
-      const pan = node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight;
-      gesture.current = {
-        x: event.clientX,
-        y: event.clientY,
-        left: node.scrollLeft,
-        top: node.scrollTop,
-        moved: false,
-        pan,
-        onImage: (event.target as HTMLElement).tagName === 'IMG',
-      };
-      if (pan) node.setPointerCapture?.(event.pointerId);
-    },
-    onPointerMove(event: PointerEvent<HTMLDivElement>) {
-      const drag = gesture.current;
-      if (!drag) return;
-      const dx = event.clientX - drag.x;
-      const dy = event.clientY - drag.y;
-      if (!drag.moved && Math.hypot(dx, dy) > DRAG_SLOP_PX) drag.moved = true;
-      if (drag.moved && drag.pan) {
-        event.currentTarget.scrollLeft = drag.left - dx;
-        event.currentTarget.scrollTop = drag.top - dy;
-      }
-    },
-    onPointerUp(event: PointerEvent<HTMLDivElement>) {
-      const drag = gesture.current;
-      gesture.current = null;
-      if (!drag || drag.moved || !drag.onImage || !clickToggle || !live.current.ready) return;
-      const box = event.currentTarget.getBoundingClientRect();
-      const target = clickZoomTarget(
-        live.current.mode === 'fit' || Math.abs(live.current.scale - live.current.fit) < SAME_SCALE,
-        live.current.fit
-      );
-      const px = event.clientX - box.left - event.currentTarget.clientLeft;
-      const py = event.clientY - box.top - event.currentTarget.clientTop;
-      if (target.mode === 'fit') setFit(px, py);
-      else setFixed(target.scale, px, py);
-    },
-    onPointerCancel() {
-      gesture.current = null;
-    },
-  };
+  return useDragScroll(true, (event, pressed) => {
+    if (pressed.tagName !== 'IMG' || !clickToggle || !live.current.ready) return;
+    const box = event.currentTarget.getBoundingClientRect();
+    const target = clickZoomTarget(
+      live.current.mode === 'fit' || Math.abs(live.current.scale - live.current.fit) < SAME_SCALE,
+      live.current.fit
+    );
+    const px = event.clientX - box.left - event.currentTarget.clientLeft;
+    const py = event.clientY - box.top - event.currentTarget.clientTop;
+    if (target.mode === 'fit') setFit(px, py);
+    else setFixed(target.scale, px, py);
+  });
 }

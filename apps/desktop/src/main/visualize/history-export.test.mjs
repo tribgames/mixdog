@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -23,6 +24,8 @@ import { saveInlineToProject } from './export.ts';
 import { createVisualizeService } from './service.ts';
 import { parseVisualizeRequest } from './targets.ts';
 import { writeExportFile } from './export.ts';
+import { panePreviewUrl } from './host-pane-preview.ts';
+import { filePreviewServable, resolveFilePreview } from '../file-preview.ts';
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'mixdog-history-')));
 test.after(() => rmSync(root, { recursive: true, force: true }));
@@ -179,6 +182,96 @@ test('a failed render rejects the export with its reason and writes no file', as
   );
   assert.equal(existsSync(join(cwd, 'broken.png')), false);
 });
+
+/** Presses "Save file as…" on a tab's pane; the save dialog answers `chosen`. */
+const saving = (cwd, chosen) => {
+  const asked = [];
+  const harness = setup(cwd, {
+    chooseExportPath: async (request) => {
+      asked.push(request);
+      return typeof chosen === 'function' ? chosen() : chosen;
+    },
+  });
+  const save = (pane = 0) =>
+    harness.service.command({ sessionId: 's1', tabId: 'v1', action: 'export', format: 'file', pane });
+  return { ...harness, asked, save };
+};
+
+test('a video is saved as the same bytes under its own name, in place of what the user chose to replace', async () => {
+  const cwd = project();
+  const out = project();
+  const bytes = randomBytes(3 * 1024 * 1024 + 7);
+  writeFileSync(join(cwd, 'clip.mp4'), bytes);
+  const target = join(out, 'kept.mp4');
+  writeFileSync(target, 'an older file');
+  const { open, save, asked } = saving(cwd, target);
+  await open({ targets: ['clip.mp4'] });
+  assert.deepEqual(await save(), { path: target });
+  assert.deepEqual(asked, [{ sessionId: 's1', name: 'clip.mp4' }]);
+  assert.ok(readFileSync(target).equals(bytes));
+  assert.deepEqual(readdirSync(out), ['kept.mp4']);
+});
+
+test('a cancelled or failed save leaves no part of a file, and a chosen file that is the video itself stays', async () => {
+  const cwd = project();
+  const out = project();
+  writeFileSync(join(cwd, 'clip.mp4'), 'video');
+  let chosen = null;
+  const { open, save } = saving(cwd, () => chosen);
+  await open({ targets: ['clip.mp4'] });
+  assert.deepEqual(await save(), { canceled: true });
+  // A folder stands where the file should go: the copy is made, and cannot be put there.
+  chosen = join(out, 'taken');
+  mkdirSync(join(chosen, 'inside'), { recursive: true });
+  await assert.rejects(save());
+  assert.deepEqual(readdirSync(out), ['taken']);
+  chosen = join(cwd, 'clip.mp4');
+  await save();
+  assert.equal(readFileSync(chosen, 'utf8'), 'video');
+  rmSync(chosen);
+  chosen = join(out, 'gone.mp4');
+  await assert.rejects(save(), { message: 'target not found: clip.mp4' });
+  assert.deepEqual(readdirSync(out), ['taken']);
+});
+
+for (const [where, folders] of [
+  ['a folder of the project now a link out of it', (cwd, other) => [join(cwd, 'media'), other]],
+  ['a folder of the project now a link to another in it', (cwd) => [join(cwd, 'media'), join(cwd, 'private')]],
+  [
+    'a folder outside the project now a link elsewhere',
+    (_cwd, other) => [join(other, 'media'), join(other, 'private')],
+  ],
+]) {
+  test(`${where}: its panes are not saved, opened, served or read`, async (t) => {
+    const cwd = project();
+    const out = project();
+    const [media, elsewhere] = folders(cwd, project());
+    for (const folder of [media, elsewhere]) {
+      mkdirSync(folder, { recursive: true });
+      for (const name of ['clip.mp4', 'page.html']) writeFileSync(join(folder, name), folder);
+    }
+    const { service, open, save } = saving(cwd, join(out, 'clip.mp4'));
+    await open({ targets: [join(media, 'clip.mp4'), join(media, 'page.html')] });
+    const clip = service.hostSnapshot()[0].tabs[0].panes[0];
+    const url = await panePreviewUrl({ ...clip, label: 'clip.mp4' }, {});
+    const served = () => filePreviewServable(resolveFilePreview(new URL(url).pathname.split('/')[1]));
+    assert.equal(await service.paneFile('s1', 'v1', 0), join(media, 'clip.mp4'));
+    assert.equal(await served(), true);
+    rmSync(media, { recursive: true });
+    try {
+      symlinkSync(elsewhere, media, 'junction');
+    } catch {
+      t.skip('symlinks are unavailable here');
+      return;
+    }
+    const refused = /leads to another file/;
+    await assert.rejects(save(), refused);
+    assert.deepEqual(readdirSync(out), []);
+    await assert.rejects(service.paneFile('s1', 'v1', 0), refused);
+    await assert.rejects(service.paneText('s1', 'v1', 1), refused);
+    assert.equal(await served(), false);
+  });
+}
 
 test('export page requests stay on the page lease unless the tab allowed network', () => {
   const lease = 'http://127.0.0.1:5555/token/';

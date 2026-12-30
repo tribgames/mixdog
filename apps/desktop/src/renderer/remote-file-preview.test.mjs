@@ -240,6 +240,25 @@ test('a remote visualize page carries a fetch for its own files only, read throu
   await assert.rejects(source.fetch('/site/other.bin'), /not part of the visualize tab/);
 });
 
+test('a pane read to be saved is asked for as the file itself, its ranges too; one read to be shown is not', async () => {
+  const { readRemoteVisualizePane } = await import('./remote-file-preview.ts');
+  const calls = [];
+  const call = async (method, params) => {
+    calls.push([method, params]);
+    if (method === 'visualizePaneFile')
+      return { kind: 'document', mime: 'application/octet-stream', size: 2, mtimeMs: 1, rel: 'a.docx', version: '1' };
+    return { data: 'UEs=', mime: 'application/octet-stream', offset: 0, size: 2, mtimeMs: 1, version: '1' };
+  };
+  const { file } = await readRemoteVisualizePane(call, 's1', 'v1', 0, undefined, undefined, { asFile: true });
+  await file.range(0, 2);
+  assert.equal(calls[0][1][3].original, true);
+  assert.deepEqual(calls[1], ['visualizePaneRange', ['s1', 'v1', 'a.docx', 0, 2, 0, true]]);
+  calls.length = 0;
+  URL.revokeObjectURL((await readRemoteVisualizePane(call, 's1', 'v1', 0)).url);
+  assert.equal(calls[0][1][3].original, undefined);
+  assert.equal(calls[1][1].length, 6);
+});
+
 test('the viewer frame is sandboxed to scripts only, hands the document over on ready, and closes', async () => {
   const close = openSandboxedPagePreview('<p>x</p>', 'index.html');
   const frame = document.querySelector('iframe');

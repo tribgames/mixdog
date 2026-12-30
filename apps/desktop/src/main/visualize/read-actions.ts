@@ -4,7 +4,7 @@ import { type ActStepOutcome, actOutcomeLines, actScriptStillRunning } from './a
 import type { VisualizePaneText } from '../../shared/visualize';
 import { visualizePageInspection } from '../../shared/visualize-inspect';
 import type { VisualizeServiceContext } from './context';
-import { readPaneSource } from './pane-source';
+import { openedFile, readPaneSource } from './pane-source';
 import { PROBLEM_SETTLE_ROUNDS } from './problem-tracker';
 import { annotationLines, inspectionFindingsBlock, inspectionSections } from './result-text';
 import { applyVisualizeAnnotationOp, visualizePaneMarks } from '../../shared/visualize-annotations';
@@ -440,7 +440,7 @@ export function createReadActions(ctx: ReadContext) {
         if ((shown.missing && pane.version === undefined) || !pane.path) {
           throw new Error(`tab ${shown.id}'s file is missing`);
         }
-        return readPaneSource({ path: pane.path, root: pane.root ?? shown.cwd, target: pane.target });
+        return readPaneSource({ path: pane.path, target: pane.target });
       }
       const tab = ctx.tabs.findTab(sessionId, tabId);
       const pane = displayedPanes(tab)[index];
@@ -456,11 +456,11 @@ export function createReadActions(ctx: ReadContext) {
 
     /** The live file behind displayed pane `index`, for the OS to open: a
      *  kept version's pane names the file it was kept from. */
-    paneFile(sessionId: string, tabId: string, index: number): string {
+    async paneFile(sessionId: string, tabId: string, index: number): Promise<string> {
       const shown = ctx.holds.get(sessionId)?.shown.host.tabs.find((candidate) => candidate.id === tabId);
       const shownPane = shown?.panes[index];
       if (shown && (!shownPane?.path || shownPane.inline)) throw new Error(`tab ${tabId} has no file in pane ${index}`);
-      if (shownPane && shownPane.version === undefined) return shownPane.path;
+      if (shownPane && shownPane.version === undefined) return openedFile(shownPane);
       const tab = ctx.tabs.findTab(sessionId, tabId);
       if (tab.verify) throw new Error(`tab ${tab.id} is not shown`);
       const live = shownPane
@@ -471,7 +471,7 @@ export function createReadActions(ctx: ReadContext) {
             tab.targets
           )[index];
       if (tab.url || tab.inline || !live?.path) throw new Error(`tab ${tab.id} has no file in pane ${index}`);
-      return live.path;
+      return openedFile(live);
     },
   };
 }

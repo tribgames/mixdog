@@ -15,6 +15,8 @@ interface FilePreviewRecord {
   /** When set, the file is served only while it still resolves inside this
    *  folder: a parent swapped for a link to elsewhere must not leak bytes. */
   root?: string;
+  /** `path` was resolved when it was registered: it is served only while it still leads to that very file. */
+  resolved?: boolean;
   /** Set when `path` is a cache product (a converted document): converts the
    *  original again, so an evicted file is regenerated under the same token. */
   regenerate?: () => Promise<{ path: string; mtimeMs: number; size: number }>;
@@ -34,7 +36,7 @@ const filePreviewTokensByKey = new Map<string, string>();
 export function registerFilePreview(
   path: string,
   cacheVersion: string | number = '',
-  options: { root?: string; regenerate?: () => Promise<{ path: string; mtimeMs: number; size: number }> } = {}
+  options: Pick<FilePreviewRecord, 'root' | 'resolved' | 'regenerate'> = {}
 ): {
   url: string;
   kind: DesktopFilePreviewKind;
@@ -48,7 +50,7 @@ export function registerFilePreview(
   const root = options.root === undefined ? undefined : resolve(options.root);
   const comparable = (value: string) => (process.platform === 'win32' ? value.toLowerCase() : value);
   const comparablePath = comparable(absolute);
-  const cacheKey = `${comparablePath}\0${String(cacheVersion)}\0${root ? comparable(root) : ''}`;
+  const cacheKey = `${comparablePath}\0${String(cacheVersion)}\0${root ? comparable(root) : ''}\0${options.resolved ? 1 : ''}`;
   const existingToken = filePreviewTokensByKey.get(cacheKey);
   const existing = existingToken ? filePreviews.get(existingToken) : null;
   if (existingToken && existing) {
@@ -69,6 +71,7 @@ export function registerFilePreview(
     version: String(cacheVersion),
     generation: 0,
     ...(root ? { root } : {}),
+    ...(options.resolved ? { resolved: true } : {}),
     ...(options.regenerate ? { regenerate: options.regenerate } : {}),
     ...type,
   });
@@ -129,9 +132,15 @@ export async function ensureFilePreviewFile(preview: FilePreviewRecord): Promise
   await preview.regenerating.catch(() => undefined);
 }
 
+/** Whether `path`, resolved earlier, still leads to that very file: it or a folder on its way may have become a link since. */
+export const leadsToItself = async (path: string): Promise<boolean> => relative(path, await realpath(path)) === '';
+
 /** Whether a preview may be served now: a rooted preview must still resolve
- *  (symlinks and junctions included) inside its root. Fails closed. */
-export async function filePreviewServable(preview: Pick<FilePreviewRecord, 'path' | 'root'>): Promise<boolean> {
+ *  (symlinks and junctions included) inside its root, a resolved one to itself. Fails closed. */
+export async function filePreviewServable(
+  preview: Pick<FilePreviewRecord, 'path' | 'root' | 'resolved'>
+): Promise<boolean> {
+  if (preview.resolved) return leadsToItself(preview.path).catch(() => false);
   if (!preview.root) return true;
   try {
     const [root, file] = await Promise.all([realpath(preview.root), realpath(preview.path)]);

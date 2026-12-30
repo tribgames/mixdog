@@ -82,7 +82,7 @@ const calls: Record<string, NodeCall> = {
     read(host, 'paneFile', { sessionId, tabId, pane: index, ...record(options) }),
   visualizePaneAssets: ([sessionId, tabId, index, assets, room], host) =>
     read(host, 'paneAssets', { sessionId, tabId, pane: index, assets, room }),
-  visualizePaneRange: ([sessionId, tabId, rel, offset, length, index], host) =>
+  visualizePaneRange: ([sessionId, tabId, rel, offset, length, index, original], host) =>
     read(host, 'paneRange', {
       sessionId,
       tabId,
@@ -90,6 +90,7 @@ const calls: Record<string, NodeCall> = {
       offset,
       length,
       ...(index === undefined || index === null ? {} : { pane: index }),
+      ...(original === true ? { original } : {}),
     }),
   visualizePanePages: ([sessionId, tabId, index, options], host) =>
     read(host, 'panePages', { sessionId, tabId, pane: index, options: record(options) }),

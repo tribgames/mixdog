@@ -77,19 +77,22 @@ import {
 } from './visualize-store';
 import {
   VISUALIZE_ZOOM_PRESETS,
-  VISUALIZE_ZOOM_RANGE,
   visualizeViewerFrame,
   visualizeZoomStyle,
+  useImagePaneExtent,
   useImagePaneTouch,
   useViewerZoomOwner,
   useVisualizeZoom,
+  useZoomReach,
   visualizeZoomKey,
   visualizeZoomLeft,
 } from './visualize-zoom';
 import { setVisualizeSoloPane, useVisualizeSoloPane, visualizeSoloStep } from './visualize-solo-pane';
 import { useZoomBarVisible, zoomBarAction } from './zoom-bar-pref';
 import { ZoomPill } from './ZoomPill';
-import { stepSnapped } from './zoom-range';
+import { useDragScroll } from './zoom-frame-hooks';
+import { stepSnapped, tallPicture } from './zoom-range';
+import { naturalSize } from './fitted-picture';
 import { emptyStateHost } from './empty-state-host';
 import { PaneContent } from './visualize-frame-buffer';
 import { isBlankFrame, onceSized } from './visualize-frame-size';
@@ -411,8 +414,8 @@ function VisualizePaneCell({
   // take clicks); the hover name chip works for every pane.
   const split = shown.panes.length > 1 && solo === null;
   const clickToSolo = split && !commenting && !showSource && pane.kind !== 'audio' && pane.kind !== 'video';
-  // A shown image takes its own touches (pinch, pan, double tap); while
-  // commenting the comment layer has them.
+  // A shown image takes its own touches (pinch, pan, double tap) and the
+  // mouse's drag; while commenting the comment layer has them.
   const [paneContent, setPaneContent] = useState<HTMLDivElement | null>(null);
   const cell = useRef<HTMLDivElement>(null);
   const watched = useWatched(cell);
@@ -441,8 +444,11 @@ function VisualizePaneCell({
     const frame = pane.kind === 'html' && live && !commenting ? paneContent?.querySelector('iframe') : null;
     if (frame && paneContent) void keepVisualizePagePicture(pageKey, frame, paneContent);
   };
-  const touchZoom = live && !commenting && !showSource && pane.kind === 'image';
+  const picture = live && !showSource && pane.kind === 'image';
+  const touchZoom = picture && !commenting;
   useImagePaneTouch(paneContent, touchZoom, zoom);
+  useImagePaneExtent(paneContent, picture);
+  const drag = useDragScroll(touchZoom);
   useViewerZoomOwner(
     paneContent,
     live && panelActive && !showSource && (solo === null || solo === index) && viewerFrame
@@ -478,8 +484,12 @@ function VisualizePaneCell({
       <div
         ref={setPaneContent}
         className="visualize-pane-content"
+        {...drag}
         onLoadCapture={(event) => {
-          if ((event.target as Element).tagName !== 'IMG') return;
+          const image = event.target as HTMLImageElement;
+          if (image.tagName !== 'IMG') return;
+          // Set at once, not on the next render: the place below is in the layout it gives.
+          image.toggleAttribute('data-tall', tallPicture(naturalSize(image)));
           placeScroll(event.currentTarget);
           putBack.current = undefined;
         }}
@@ -643,20 +653,21 @@ function VisualizeProblemList({ tab }: { tab: VisualizeTab }) {
 function VisualizeZoomPill({
   tab,
   solo,
-  zoom,
-  setZoom,
+  panel,
+  zoom: { scale, setScale, reach },
   zoomable,
   showSolo,
 }: {
   tab: VisualizeTab | null;
   solo: number | null;
-  zoom: number;
-  setZoom(scale: number): void;
+  panel: HTMLElement | null;
+  zoom: VisualizeZoom;
   /** A shown pane takes the zoom; else only the view switch shows. */
   zoomable: boolean;
   showSolo(index: number | null): void;
 }) {
   const panes = tab && tab.panes.length > 1 ? tab.panes : [];
+  const { range, byWidth } = useZoomReach(panel, reach);
   return (
     <ZoomPill
       before={
@@ -697,12 +708,16 @@ function VisualizeZoomPill({
         ) : undefined
       }
       steps={zoomable}
-      level={zoom}
-      range={VISUALIZE_ZOOM_RANGE}
+      level={scale}
+      range={range}
       presets={VISUALIZE_ZOOM_PRESETS}
-      step={(current, direction) => stepSnapped(current, direction, VISUALIZE_ZOOM_RANGE)}
-      onChange={setZoom}
-      lead={{ label: t('Fit to window'), checked: zoom === 1, onSelect: () => setZoom(1) }}
+      step={(current, direction) => stepSnapped(current, direction, reach().range)}
+      onChange={setScale}
+      lead={{
+        label: byWidth ? t('Fit width') : t('Fit to window'),
+        checked: scale === 1,
+        onSelect: () => setScale(1),
+      }}
     />
   );
 }
@@ -1596,7 +1611,6 @@ function VisualizePanel({ sessionId, active, onClose }: VisualizePaneProps) {
     enabled: onScreen && scaledPanes.length > 0,
     initial: arrived && { key: visualizeZoomKey(sessionId, arrived.tabId), scale: arrived.zoom },
   });
-  const { scale: zoom, setScale: setZoom } = zoomControl;
 
   const { commenting, setComment, commentAction } = useVisualizeCommentMode(sessionId, chromeTab, body, onScreen);
 
@@ -1619,7 +1633,7 @@ function VisualizePanel({ sessionId, active, onClose }: VisualizePaneProps) {
 
   useStandingPanel(sessionId, tab, body, {
     tabId,
-    zoom,
+    zoom: zoomControl.scale,
     comment: commenting,
     elements: elementsOpen,
     tweaks: tweaksOpen,
@@ -1709,8 +1723,8 @@ function VisualizePanel({ sessionId, active, onClose }: VisualizePaneProps) {
           <VisualizeZoomPill
             tab={chromeTab}
             solo={solo}
-            zoom={zoom}
-            setZoom={setZoom}
+            panel={panel}
+            zoom={zoomControl}
             zoomable={zoomable}
             showSolo={showSolo}
           />
