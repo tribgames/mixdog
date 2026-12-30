@@ -40,6 +40,8 @@ This update opens large files and videos right away on your phone, lets you view
 - Fixed Antigravity replies failing when you sent a message while it was working.
 - Fixed a conversation's terminal opening in a folder other than its working folder.
 - Fixed the PC browser view on your phone switching from video to still images or showing the previous page.
+- Fixed dropdown and menu buttons on your phone opening when you start scrolling on them; they now open only on a tap (#717).
+- Fixed tapping a session in the list on your phone pressing the hidden favorite or Archive button instead of opening the session.
 - Fixed some plans missing from Statistics and some work being counted twice.
 - Fixed the model field and its menus stretching across the whole window when choosing an agent's model.
 - Fixed the model not being shown or selectable in Fork session.

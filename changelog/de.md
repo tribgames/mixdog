@@ -38,6 +38,8 @@ Dieses Update öffnet große Dateien und Videos sofort auf dem Smartphone, zeigt
 - Antworten von Antigravity schlugen fehl, wenn während seiner Arbeit eine Nachricht gesendet wurde.
 - Das Terminal einer Unterhaltung öffnete sich in einem anderen Ordner als ihrem Arbeitsordner.
 - Die Ansicht des PC-Browsers auf dem Smartphone wechselte von Video zu Standbildern oder zeigte die vorherige Seite an.
+- Auf dem Smartphone öffneten sich Dropdown- und Menüschaltflächen, sobald man auf ihnen zu scrollen begann; jetzt öffnen sie sich nur noch per Tippen (#717).
+- Auf dem Smartphone konnte beim Tippen auf eine Sitzung in der Liste statt des Öffnens die ausgeblendete Schaltfläche „Favoriten“ oder „Archivieren“ ausgelöst werden.
 - Einige Pläne fehlten in den Statistiken und manche Arbeiten wurden doppelt gezählt.
 - Beim Auswählen eines Agenten-Modells dehnten sich das Modellfeld und die geöffneten Menüs über das gesamte Fenster aus.
 - In „Sitzung abzweigen“ ließ sich das Modell weder sehen noch auswählen.

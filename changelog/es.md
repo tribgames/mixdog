@@ -39,6 +39,8 @@ Esta actualización abre al instante archivos grandes y vídeos en el teléfono,
 - Se corrigió que las respuestas de Antigravity fallaran al enviar un mensaje mientras estaba trabajando.
 - Se corrigió que la terminal de una conversación se abriera en una carpeta distinta de su carpeta de trabajo.
 - Se corrigió que la vista del navegador del PC en el teléfono cambiara de vídeo a imágenes fijas o mostrara la página anterior.
+- Se corrigió que en el teléfono los desplegables y botones de menú se abrieran al empezar a desplazarse; ahora solo se abren al pulsar (#717).
+- Se corrigió que pulsar una sesión de la lista en el teléfono pudiera activar el botón oculto de favoritos o Archivar en vez de abrirla.
 - Se corrigió que faltaran algunos planes en Estadísticas y que algunos trabajos se contaran dos veces.
 - Se corrigió que, al elegir el modelo de un agente, el campo del modelo y los menús que abre se estiraran por toda la ventana.
 - Se corrigió que no se pudiera ver ni elegir el modelo en Bifurcar sesión.

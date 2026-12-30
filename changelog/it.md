@@ -38,6 +38,8 @@ Questo aggiornamento apre subito file di grandi dimensioni e video sul telefono,
 - Risolto l’errore delle risposte di Antigravity quando veniva inviato un messaggio mentre stava lavorando.
 - Risolto il problema del terminale di una conversazione che si apriva in una cartella diversa dalla cartella di lavoro.
 - Risolto il problema della vista del browser del PC sul telefono che passava da video a immagini fisse o mostrava la pagina precedente.
+- Risolto il problema di menu a discesa e pulsanti di menu sul telefono aperti scorrendo; ora si aprono solo con un tocco (#717).
+- Risolto il problema per cui toccare una sessione nell’elenco sul telefono poteva premere il pulsante nascosto Preferiti o Archivia invece di aprirla.
 - Risolto il problema di alcuni piani mancanti in Statistiche e di alcune attività conteggiate due volte.
 - Risolto il problema del campo del modello e dei menu che apre che si allargavano per tutta la finestra quando si sceglieva il modello di un agente.
 - Risolto il problema del modello non visibile né selezionabile in Dirama sessione.

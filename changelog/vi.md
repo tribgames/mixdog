@@ -38,6 +38,8 @@ Bản cập nhật này giúp mở ngay các tệp và video lớn trên điện
 - Sửa lỗi câu trả lời của Antigravity bị thất bại khi bạn gửi tin nhắn trong lúc mô hình đang làm việc.
 - Sửa lỗi terminal của một cuộc trò chuyện mở ở thư mục khác thay vì thư mục làm việc của nó.
 - Sửa lỗi màn hình trình duyệt máy tính trên điện thoại chuyển từ video sang ảnh tĩnh hoặc hiển thị lại trang trước đó.
+- Sửa lỗi trên điện thoại, nút thả xuống hoặc nút menu tự mở khi bạn bắt đầu cuộn trên đó; nay chúng chỉ mở khi chạm (#717).
+- Sửa lỗi trên điện thoại, chạm vào một phiên trong danh sách có thể nhấn nhầm nút Yêu thích hoặc Lưu trữ đang ẩn thay vì mở phiên.
 - Sửa lỗi một số gói bị thiếu trong Thống kê và một số công việc bị tính hai lần.
 - Sửa lỗi khi chọn mô hình cho agent, ô chọn mô hình và các menu mở ra bị kéo giãn ra toàn bộ cửa sổ.
 - Sửa lỗi không thể xem hoặc chọn mô hình trong Tách phiên.

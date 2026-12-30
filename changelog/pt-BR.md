@@ -38,6 +38,8 @@ Esta atualização abre arquivos grandes e vídeos na hora no celular, permite v
 - Corrigidas as falhas nas respostas do Antigravity quando uma mensagem era enviada enquanto ele trabalhava.
 - Corrigido o terminal de uma conversa abrindo em uma pasta diferente da sua pasta de trabalho.
 - Corrigida a visualização do navegador do PC no celular trocando de vídeo para imagens estáticas ou mostrando a página anterior.
+- Corrigidos menus suspensos e botões de menu no celular abrindo ao começar a rolar sobre eles; agora eles só abrem com um toque (#717).
+- Corrigido tocar em uma sessão na lista no celular podendo acionar o botão oculto de favoritos ou Arquivar em vez de abri-la.
 - Corrigidos alguns planos ausentes em Estatísticas e alguns trabalhos contados duas vezes.
 - Corrigido o problema em que, ao escolher o modelo de um agente, o campo de modelo e os menus que ele abre se esticavam por toda a janela.
 - Corrigido o problema em que não era possível ver nem escolher o modelo em Ramificar sessão.

@@ -39,6 +39,8 @@ Cette mise à jour ouvre aussitôt les fichiers volumineux et les vidéos sur vo
 - Correction des réponses d’Antigravity qui échouaient lorsqu’un message était envoyé pendant son travail.
 - Correction du terminal d’une conversation qui s’ouvrait dans un autre dossier que son dossier de travail.
 - Correction de la vue du navigateur du PC sur votre téléphone qui passait de la vidéo à des images fixes ou affichait la page précédente.
+- Correction des menus déroulants et boutons de menu sur téléphone qui s’ouvraient en commençant à défiler dessus ; ils ne s’ouvrent désormais qu’au toucher (#717).
+- Correction d’un appui sur une session de la liste sur téléphone pouvant activer le bouton caché Favoris ou Archiver au lieu d’ouvrir la session.
 - Correction de certains forfaits manquants dans Statistiques et de certains travaux comptés deux fois.
 - Correction du champ de modèle et des menus qu’il ouvre qui s’étiraient sur toute la fenêtre lors du choix du modèle d’un agent.
 - Correction du modèle qui ne s’affichait pas et ne pouvait pas être choisi dans Bifurquer la session.
