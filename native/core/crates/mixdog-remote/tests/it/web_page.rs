@@ -104,13 +104,20 @@ impl SessionEnv for Env {
     }
 }
 
-/// Admits every listener while it says so.
-struct Guard(AtomicBool);
+/// Admits every listener while the flag says so. It answers nobody while a test holds the lock: an opening stays without its answer.
+struct Guard(AtomicBool, tokio::sync::Mutex<()>);
+
+impl Guard {
+    fn admitting() -> Arc<Self> {
+        Arc::new(Self(AtomicBool::new(true), tokio::sync::Mutex::default()))
+    }
+}
 
 #[async_trait]
 impl PageGuard for Guard {
     async fn admits(&self, theirs: SocketAddr, ours: SocketAddr) -> bool {
         assert!(theirs.ip().is_loopback() && ours.ip().is_loopback());
+        let _answers = self.1.lock().await;
         self.0.load(Ordering::SeqCst)
     }
 }
@@ -143,7 +150,7 @@ struct Phone {
 
 impl Phone {
     async fn new() -> Self {
-        let guard = Arc::new(Guard(AtomicBool::new(true)));
+        let guard = Guard::admitting();
         let pages = Arc::new(WebPages::default());
         pages.set_guard(guard.clone());
         Self::with(pages, guard, true).await
@@ -817,6 +824,8 @@ async fn one_page_at_a_time_and_every_order_of_opening_and_closing() {
     .await;
     let address = format!("http://localhost:{port}");
     let mut phone = Phone::new().await;
+    let guard = phone.guard.clone();
+    let unanswered = guard.1.lock().await;
     phone.opens("p", &address);
     phone.says(json!({ "op": "close", "page": "p" }));
     assert_eq!(phone.said().await, json!({ "type": "web-page", "op": "closed", "page": "p" }), "no opened, and no word");
@@ -825,8 +834,14 @@ async fn one_page_at_a_time_and_every_order_of_opening_and_closing() {
 
     phone.opens("p1", &address);
     phone.opens("p", &address);
-    assert_eq!(phone.said().await, json!({ "type": "web-page", "op": "closed", "page": "p1", "word": "replaced" }));
-    assert_eq!(phone.said().await["op"], "opened");
+    assert_eq!(phone.said().await, json!({ "type": "web-page", "op": "closed", "page": "p1", "word": "replaced" }), "never opened");
+    drop(unanswered);
+    assert_eq!(phone.said().await, json!({ "type": "web-page", "op": "opened", "page": "p" }));
+    for (page, before) in [("p1", "p"), ("p", "p1")] {
+        phone.opens(page, &address);
+        assert_eq!(phone.said().await, json!({ "type": "web-page", "op": "closed", "page": before, "word": "replaced" }), "opened before");
+        assert_eq!(phone.said().await, json!({ "type": "web-page", "op": "opened", "page": page }));
+    }
     phone.gets("w1", "/events");
     let Got::Said(head, bytes) = phone.next().await else { panic!() };
     assert_eq!((head["end"].as_bool(), bytes.as_slice()), (Some(false), &b"data: 1\n\n"[..]), "an event goes at once");
@@ -1258,7 +1273,7 @@ async fn an_older_phone_page_is_as_it_was() {
     };
     assert_eq!(members(&flags), members(&old));
 
-    let guard = Arc::new(Guard(AtomicBool::new(true)));
+    let guard = Guard::admitting();
     let mut phone = Phone::with(Arc::default(), guard, false).await;
     let text = json!({ "type": "web-page", "op": "close", "page": "p" }).to_string();
     let Sealed::Binary(sealed) = phone.channel.seal(text.as_bytes(), true).unwrap() else { panic!() };
