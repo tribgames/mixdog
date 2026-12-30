@@ -23,6 +23,7 @@ Questo aggiornamento apre subito file di grandi dimensioni e video sul telefono,
 - Pagine, video e Visualizza che non sono visibili vanno ora a riposo e usano meno memoria. Chiamate, audio in riproduzione e picture-in-picture continuano.
 - Le immagini allegate vengono ora inviate alla dimensione massima che il modello può leggere.
 - La pulizia dei Worktree rimuove ora quelli le cui modifiche sono già nel branch principale e mantiene quelli con file che non esistono altrove.
+- L’icona dell’app non ha più il bordo argentato ed è ora più nitida alle dimensioni ridotte.
 
 ### Correzioni di bug
 

@@ -23,6 +23,7 @@ Dieses Update öffnet große Dateien und Videos sofort auf dem Smartphone, zeigt
 - Nicht sichtbare Seiten, Videos und Visualisieren ruhen jetzt und verbrauchen weniger Arbeitsspeicher. Anrufe, laufendes Audio und Bild-in-Bild laufen weiter.
 - Angehängte Bilder werden jetzt in der größten Auflösung gesendet, die das Modell lesen kann.
 - Die Bereinigung von Worktrees entfernt jetzt Worktrees, deren Änderungen bereits im Hauptbranch sind, und behält alle mit Dateien, die sonst nirgends vorkommen.
+- Das App-Symbol kommt jetzt ohne silbernen Rand aus und wirkt in kleinen Größen klarer.
 
 ### Fehlerbehebungen
 

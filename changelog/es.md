@@ -24,6 +24,7 @@ Esta actualización abre al instante archivos grandes y vídeos en el teléfono,
 - Las páginas, vídeos y Visualizar que no están visibles ahora reposan y consumen menos memoria. Las llamadas, el audio que estás escuchando y la imagen en imagen siguen funcionando.
 - Las imágenes adjuntas ahora se envían al mayor tamaño que el modelo puede leer.
 - La limpieza de Worktrees ahora elimina los que ya tienen sus cambios en la rama principal y conserva cualquiera con archivos que no existen en otro lugar.
+- Se ajustó el icono de la aplicación para quitar el borde plateado y que se vea más nítido en tamaños pequeños.
 
 ### Correcciones de errores
 

@@ -23,6 +23,7 @@ Esta atualização abre arquivos grandes e vídeos na hora no celular, permite v
 - Páginas, vídeos e Visualizar que não estão visíveis agora descansam e usam menos memória. Chamadas, áudio em reprodução e picture-in-picture continuam normalmente.
 - Imagens anexadas agora são enviadas no maior tamanho que o modelo consegue ler.
 - A limpeza de Worktrees agora remove as que já têm suas alterações na branch principal e mantém qualquer uma com arquivos que não existem em outro lugar.
+- O ícone do aplicativo foi ajustado para remover a borda prateada e ficar mais nítido em tamanhos pequenos.
 
 ### Correções de bugs
 

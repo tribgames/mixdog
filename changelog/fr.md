@@ -24,6 +24,7 @@ Cette mise à jour ouvre aussitôt les fichiers volumineux et les vidéos sur vo
 - Les pages, vidéos et Visualiser qui ne sont pas visibles se mettent désormais en veille et consomment moins de mémoire. Les appels, l’audio en cours d’écoute et l’image dans l’image continuent.
 - Les images jointes sont désormais envoyées dans la plus grande taille que le modèle peut lire.
 - Le nettoyage des Worktrees supprime désormais ceux dont les modifications sont déjà dans la branche principale, et conserve tous ceux qui contiennent des fichiers introuvables ailleurs.
+- L’icône de l’application n’a plus de bordure argentée et reste désormais plus nette en petite taille.
 
 ### Corrections de bugs
 

@@ -23,6 +23,7 @@ Bản cập nhật này giúp mở ngay các tệp và video lớn trên điện
 - Các trang, video và Trực quan hóa đang không hiển thị nay tự nghỉ để dùng ít bộ nhớ hơn. Cuộc gọi, âm thanh bạn đang nghe và chế độ hình trong hình vẫn chạy bình thường.
 - Ảnh đính kèm nay được gửi ở kích thước lớn nhất mà mô hình có thể đọc.
 - Việc dọn dẹp worktree nay xóa các worktree có thay đổi đã nằm trong nhánh chính, và giữ lại những worktree có tệp không tồn tại ở nơi nào khác.
+- Biểu tượng ứng dụng nay bỏ viền bạc và hiển thị rõ nét hơn ở kích thước nhỏ.
 
 ### Sửa lỗi
 

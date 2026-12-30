@@ -25,6 +25,7 @@ This update opens large files and videos right away on your phone, lets you view
 - Changed pages, videos and Visualize you cannot see to rest and use less memory. Calls, audio you are listening to and picture-in-picture go on.
 - Changed attached images to be sent at the largest size the model can read.
 - Changed worktree cleanup to remove worktrees whose changes are already in the main branch, and to keep any with files found nowhere else.
+- Adjusted the app icon to drop the silver rim and look clearer at small sizes.
 
 ### Bug fixes
 
