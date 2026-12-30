@@ -409,9 +409,9 @@ async fn asked(stream: &mut TcpStream) -> Option<Asked> {
     Some(Asked { line, headers, early: read[end + 4..].to_vec() })
 }
 
-/// A server on `address` that answers each connection's one request with `answer`, `/ok` by itself. A connection that asks nothing
-/// is only counted.
-async fn serve_on<F, Fut>(address: &str, answer: F) -> (u16, Arc<AtomicUsize>)
+/// A server on `address` that answers each connection's one request with `answer`, `/ok` by itself. It counts the connections and
+/// reports the request line each one sent, `None` for one that closed without a request.
+async fn serve_on<F, Fut>(address: &str, answer: F) -> (u16, Arc<AtomicUsize>, mpsc::UnboundedReceiver<Option<String>>)
 where
     F: Fn(Asked, TcpStream) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
@@ -420,12 +420,15 @@ where
     let port = listener.local_addr().unwrap().port();
     let (connections, answer) = (Arc::new(AtomicUsize::new(0)), Arc::new(answer));
     let counted = connections.clone();
+    let (report, requests) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             counted.fetch_add(1, Ordering::SeqCst);
-            let answer = answer.clone();
+            let (answer, report) = (answer.clone(), report.clone());
             tokio::spawn(async move {
-                let Some(asked) = asked(&mut stream).await else { return };
+                let asked = asked(&mut stream).await;
+                let _ = report.send(asked.as_ref().map(|asked| asked.line.clone()));
+                let Some(asked) = asked else { return };
                 if asked.path() == "/ok" {
                     stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").await.unwrap();
                 } else {
@@ -434,7 +437,7 @@ where
             });
         }
     });
-    (port, connections)
+    (port, connections, requests)
 }
 
 async fn serve<F, Fut>(answer: F) -> u16
@@ -742,16 +745,18 @@ async fn an_answer_that_is_over_before_the_body_ends_the_body() {
 /// is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_opening_reaches_the_named_port_or_says_why_not() {
-    let (proxy, proxied) = serve_on("127.0.0.1:0", nothing).await;
+    let (proxy, proxied, _) = serve_on("127.0.0.1:0", nothing).await;
     for name in ["http_proxy", "HTTP_PROXY", "https_proxy", "all_proxy", "ALL_PROXY"] {
         // SAFETY: nextest runs each test in a process of its own, and nothing reads the environment yet.
         unsafe { std::env::set_var(name, format!("http://127.0.0.1:{proxy}")) };
     }
-    let (v6, on_v6) = serve_on("[::1]:0", nothing).await;
+    let (v6, on_v6, mut v6_requests) = serve_on("[::1]:0", nothing).await;
     let mut phone = Phone::new().await;
     phone.opens("p", &format!("http://localhost:{v6}"));
     assert_eq!(phone.said().await["op"], "opened", "a server on ::1 alone");
-    assert_eq!(on_v6.load(Ordering::SeqCst), 1, "one connection, and no request");
+    // `opened` can be told before the server has accepted the connection.
+    assert_eq!(timeout(LONG, v6_requests.recv()).await.expect("the connection is accepted"), Some(None), "no request");
+    assert_eq!(on_v6.load(Ordering::SeqCst), 1, "one connection");
     phone.still_serves("w1").await;
     assert_eq!(on_v6.load(Ordering::SeqCst), 2);
 

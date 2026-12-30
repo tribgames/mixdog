@@ -324,17 +324,24 @@ pub async fn driven_relay_with(clients: Value, revoke_ok: bool) -> Relay {
             // A refused upgrade ends this dial; the desktop backs off and dials again.
             let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(stream, upgrade).await else { continue };
             let caps = json!({ "type": "relay-capabilities", "textFrames": 1, "maxFrameBytes": 1_048_576, "nativePush": 1, "nativePushPlatforms": ["fcm"], "webPush": 1 });
-            ws.send(Message::Text(caps.to_string().into())).await.unwrap();
+            // The desktop may end a leg at any moment: a send that fails ends only that leg.
+            if ws.send(Message::Text(caps.to_string().into())).await.is_err() {
+                continue;
+            }
             loop {
                 tokio::select! {
                     message = ws.next() => match message {
                         Some(Ok(Message::Text(text))) => {
                             let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else { continue };
-                            if let Some(answer) = relay_answer(&frame, &clients, revoke_ok) {
-                                ws.send(Message::Text(answer.to_string().into())).await.unwrap();
-                            }
+                            let answered = match relay_answer(&frame, &clients, revoke_ok) {
+                                Some(answer) => ws.send(Message::Text(answer.to_string().into())).await,
+                                None => Ok(()),
+                            };
                             if frame["type"] != "list-clients" {
                                 let _ = seen_tx.send(frame);
+                            }
+                            if answered.is_err() {
+                                break;
                             }
                         }
                         Some(Ok(Message::Binary(raw))) => {
@@ -345,20 +352,24 @@ pub async fn driven_relay_with(clients: Value, revoke_ok: bool) -> Relay {
                         // The desktop ended this leg: the next one is accepted.
                         _ => break,
                     },
-                    send = out_rx.recv() => match send {
-                        Some(frame) if frame["type"] == "binary" => {
-                            let data: Vec<u8> = serde_json::from_value(frame["data"].clone()).unwrap();
-                            let raw = encode_binary_frame(frame["clientId"].as_str().unwrap(), &data, false, false).unwrap();
-                            ws.send(Message::Binary(raw.into())).await.unwrap();
+                    send = out_rx.recv() => {
+                        let message = match send {
+                            Some(frame) if frame["type"] == "binary" => {
+                                let data: Vec<u8> = serde_json::from_value(frame["data"].clone()).unwrap();
+                                Message::Binary(encode_binary_frame(frame["clientId"].as_str().unwrap(), &data, false, false).unwrap().into())
+                            }
+                            Some(frame) => Message::Text(frame.to_string().into()),
+                            None => return,
+                        };
+                        if ws.send(message).await.is_err() {
+                            break;
                         }
-                        Some(frame) => ws.send(Message::Text(frame.to_string().into())).await.unwrap(),
-                        None => return,
                     },
                     end = end_rx.recv() => match end {
                         Some(LegEnd::Drop) => break,
                         Some(LegEnd::Close(code)) => {
                             let frame = CloseFrame { code: code.into(), reason: "".into() };
-                            ws.close(Some(frame)).await.unwrap();
+                            let _ = ws.close(Some(frame)).await;
                             // The close handshake completes before the socket is dropped, as a conforming relay does (`ws` waits for the peer's
                             // close frame): dropping it under the desktop's unread writes resets the connection, which discards the frame.
                             while ws.next().await.is_some_and(|message| message.is_ok()) {}
