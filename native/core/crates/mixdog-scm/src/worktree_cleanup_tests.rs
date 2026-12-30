@@ -1010,10 +1010,12 @@ async fn a_full_volume_gives_no_more_than_it_takes() {
     assert_eq!((world.trash(), there()), (0, 1), "one was enough");
 }
 
-/// Whatever job of the pass finds no place in the lane, and whatever check runs out of time, the pass does not say that there is
-/// nothing to free; a lane that is only full is waited for.
-#[tokio::test]
-async fn a_lane_that_takes_no_job_is_never_told_as_nothing_to_free() {
+/// How many tests share the refused jobs, so that each stays well inside the time one test has on a busy machine.
+const SHARES: usize = 4;
+
+/// Whatever job of the pass finds no place in the lane, the pass does not say that there is nothing to free. Each pass takes most
+/// of a second: every seventh job stands for the steps they are part of, and each share takes every `SHARES`th of those.
+async fn refused_jobs_are_never_told_as_nothing_to_free(share: usize) {
     let (world, [first, second]) = world([FIRST, SECOND]).await;
     world.volume(true);
     world.ignore("out/\n");
@@ -1022,22 +1024,50 @@ async fn a_lane_that_takes_no_job_is_never_told_as_nothing_to_free() {
         tag_as_cache(&Path::new(&record.path).join("out"));
     }
     std::fs::write(Path::new(&second.path).join("draft.txt"), "mine").unwrap();
-    let reclaim = async |options: CleanupOptions| world.worktrees.reclaim_idle_worktrees(&world.sessions(), &options, &world.cancel).await;
-    let hurried = CleanupOptions { final_check_timeout: Some(std::time::Duration::ZERO), ..world.at(25 * HOUR) };
-    assert!(reclaim(hurried).await.is_err(), "a check did not end");
-    let mut refused = 0;
+    let mut refused = 7 * share;
     let freed = loop {
         let _refuses = mixdog_rt::testing::refuse_nth_job_on_this_thread(refused);
-        match reclaim(world.at(25 * HOUR)).await {
+        match world.worktrees.reclaim_idle_worktrees(&world.sessions(), &world.at(25 * HOUR), &world.cancel).await {
             Ok(freed) => break freed,
-            // Each pass takes most of a second: every seventh stands for the steps they are part of.
-            Err(_) => refused += 7,
+            Err(_) => refused += 7 * SHARES,
         }
     };
     assert!(freed >= LARGE && refused > 20, "{freed} once job {refused} was refused");
     assert!(!Path::new(&first.path).exists() && Path::new(&second.path).join("out/app").exists());
+}
 
-    std::fs::remove_file(Path::new(&second.path).join("draft.txt")).unwrap();
+#[tokio::test]
+async fn a_lane_that_takes_no_job_is_never_told_as_nothing_to_free_1() {
+    refused_jobs_are_never_told_as_nothing_to_free(0).await;
+}
+
+#[tokio::test]
+async fn a_lane_that_takes_no_job_is_never_told_as_nothing_to_free_2() {
+    refused_jobs_are_never_told_as_nothing_to_free(1).await;
+}
+
+#[tokio::test]
+async fn a_lane_that_takes_no_job_is_never_told_as_nothing_to_free_3() {
+    refused_jobs_are_never_told_as_nothing_to_free(2).await;
+}
+
+#[tokio::test]
+async fn a_lane_that_takes_no_job_is_never_told_as_nothing_to_free_4() {
+    refused_jobs_are_never_told_as_nothing_to_free(3).await;
+}
+
+/// A check that runs out of time is not told as nothing to free either, and a lane that is only full is waited for.
+#[tokio::test]
+async fn a_check_out_of_time_is_told_and_a_full_lane_is_waited_for() {
+    let (world, [second]) = world([SECOND]).await;
+    world.volume(true);
+    world.ignore("out/\n");
+    sized(&Path::new(&second.path).join("out/app"), LARGE);
+    tag_as_cache(&Path::new(&second.path).join("out"));
+    let reclaim = async |options: CleanupOptions| world.worktrees.reclaim_idle_worktrees(&world.sessions(), &options, &world.cancel).await;
+    let hurried = CleanupOptions { final_check_timeout: Some(std::time::Duration::ZERO), ..world.at(25 * HOUR) };
+    assert!(reclaim(hurried).await.is_err(), "a check did not end");
+
     let left = world.left(&second, 10);
     let full = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::MaintenanceIo);
     let frees = async {
@@ -1528,39 +1558,15 @@ async fn a_chosen_worktree_the_user_keeps_or_worked_in_stays() {
 /// commits stay in git.
 #[tokio::test]
 async fn a_chosen_worktree_goes_with_what_the_user_agreed_to_lose_and_no_more() {
-    let (world, [first, second]) = world([FIRST, SECOND]).await;
-    world.ignore("*.sqlite\n");
-    world.know(|known| known.stored.clear());
-    for record in [&first, &second] {
-        world.worktrees.remove_owner_lease(record, &world.cancel).await.unwrap();
-    }
-    let live: Arc<dyn Fn() -> HashSet<String> + Send + Sync> = Arc::new(HashSet::new);
-    let ours: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| true);
-    let remove = async |record: &WorktreeRecord, agreed: Option<String>| {
-        world.worktrees.remove_chosen(&record.id, agreed, &world.sessions(), &live, &ours, &world.cancel).await
-    };
-    let told = async |record: &WorktreeRecord| {
-        let row = world.worktrees.inspected(Some(&record.id), true, &world.sessions(), &HashSet::new(), &world.cancel).await.unwrap().remove(0);
-        (Some(row["work"].as_str().unwrap().to_owned()), [row["dirty"].as_u64(), row["unmerged"].as_u64()])
-    };
-    let path = PathBuf::from(&first.path);
-    let stays = async |agreed: &Option<String>, code: &str, why: &str| {
-        let kept = remove(&first, agreed.clone()).await;
-        assert_eq!(kept.expect_err(why).code(), Some(code), "{why}");
-        assert!(path.join("draft.txt").exists() && world.record(&first.id).await.unwrap().state == "ready", "{why}");
-    };
-    std::fs::write(path.join("done.txt"), "done").unwrap();
-    commit(&path, "mine");
-    std::fs::write(path.join("draft.txt"), "mine").unwrap();
-    std::fs::write(path.join("app.sqlite"), "mine").unwrap();
-    stays(&None, errors::WORKTREE_DIRTY, "nothing was agreed to").await;
-    let (agreed, counts) = told(&first).await;
+    let (world, first, path) = chosen_with_work().await;
+    stays(&world, &first, &None, errors::WORKTREE_DIRTY, "nothing was agreed to").await;
+    let (agreed, counts) = told(&world, &first).await;
     assert_eq!(counts, [Some(2), Some(1)]);
-    assert_eq!(told(&first).await.0, agreed, "nothing changed");
+    assert_eq!(told(&world, &first).await.0, agreed, "nothing changed");
     let changed = async |why: &str| {
-        let (_, now) = told(&first).await;
+        let (_, now) = told(&world, &first).await;
         assert_eq!(now, counts, "{why}: as many as before");
-        stays(&agreed, errors::WORKTREE_BUSY_JOBS, why).await;
+        stays(&world, &first, &agreed, errors::WORKTREE_BUSY_JOBS, why).await;
     };
     let written = std::fs::metadata(path.join("draft.txt")).unwrap().modified().unwrap();
     let write = |name: &str, text: &str| {
@@ -1576,49 +1582,99 @@ async fn a_chosen_worktree_goes_with_what_the_user_agreed_to_lose_and_no_more() 
     changed("one file is there for another").await;
     git(&path, &["commit", "-q", "--amend", "-m", "mine, said better"]);
     changed("the commit is another one").await;
+}
 
-    let head = rev(&path, "HEAD");
-    let (agreed, _) = told(&first).await;
+#[tokio::test]
+async fn a_chosen_worktree_stays_when_work_comes_as_it_is_removed() {
+    let (world, first, path) = chosen_with_work().await;
+    let (agreed, _) = told(&world, &first).await;
     *world.users.entered.lock().unwrap() = Some(Box::new(|folder| std::fs::write(folder.join("draft.txt"), "edited").unwrap()));
-    stays(&agreed, errors::WORKTREE_BUSY_JOBS, "a changed file was edited as the folder was taken").await;
-    let (agreed, _) = told(&first).await;
+    stays(&world, &first, &agreed, errors::WORKTREE_BUSY_JOBS, "a changed file was edited as the folder was taken").await;
+    let (agreed, _) = told(&world, &first).await;
     *world.users.entered.lock().unwrap() = Some(Box::new(|folder| std::fs::write(folder.join("later.txt"), "mine").unwrap()));
-    stays(&agreed, errors::WORKTREE_BUSY_JOBS, "a file came as the folder was taken").await;
+    stays(&world, &first, &agreed, errors::WORKTREE_BUSY_JOBS, "a file came as the folder was taken").await;
     std::fs::remove_file(path.join("later.txt")).unwrap();
-    let (agreed, _) = told(&first).await;
+    let (agreed, _) = told(&world, &first).await;
     *world.users.closing.lock().unwrap() = Some(Box::new(|folder| std::fs::write(folder.join("later.txt"), "mine").unwrap()));
-    stays(&agreed, errors::WORKTREE_BUSY_JOBS, "a file came from its terminal as it was closed").await;
-    std::fs::remove_file(path.join("later.txt")).unwrap();
+    stays(&world, &first, &agreed, errors::WORKTREE_BUSY_JOBS, "a file came from its terminal as it was closed").await;
+}
+
+#[tokio::test]
+async fn a_chosen_worktree_stays_while_blocked_and_goes_with_its_work_once_it_is_not() {
+    let (world, first, path) = chosen_with_work().await;
+    let head = rev(&path, "HEAD");
+    let (agreed, _) = told(&world, &first).await;
 
     std::fs::create_dir_all(path.join("own")).unwrap();
     git(&path.join("own"), &["init", "-q"]);
     std::fs::write(path.join("own/kept.txt"), "mine").unwrap();
-    stays(&told(&first).await.0, errors::WORKTREE_DIRTY, "a repository of its own").await;
+    stays(&world, &first, &told(&world, &first).await.0, errors::WORKTREE_DIRTY, "a repository of its own").await;
     std::fs::remove_dir_all(path.join("own")).unwrap();
 
     let merging = PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"])).join("MERGE_HEAD");
     std::fs::write(&merging, format!("{head}\n")).unwrap();
-    stays(&agreed, errors::WORKTREE_DIRTY, "a merge under way").await;
+    stays(&world, &first, &agreed, errors::WORKTREE_DIRTY, "a merge under way").await;
     std::fs::remove_file(&merging).unwrap();
 
     world.users.busy.store(true, Ordering::SeqCst);
-    stays(&agreed, errors::WORKTREE_BUSY_JOBS, "somebody at work").await;
+    stays(&world, &first, &agreed, errors::WORKTREE_BUSY_JOBS, "somebody at work").await;
     world.users.busy.store(false, Ordering::SeqCst);
 
-    let gone = remove(&first, agreed).await.unwrap();
+    let gone = remove_chosen(&world, &first, agreed).await.unwrap();
     assert!(gone["removed"] == true && !path.exists(), "{gone}");
     assert_eq!(rev(&world.repo, &format!("refs/heads/{}", first.branch.as_deref().unwrap())), head);
+}
 
-    // Its folder is gone, its commit is not merged.
+/// Its folder is gone, its commit is not merged.
+#[tokio::test]
+async fn a_chosen_worktree_whose_folder_is_gone_goes_once_its_commits_were_agreed_to() {
+    let (world, second) = chosen(SECOND).await;
     let path = PathBuf::from(&second.path);
     std::fs::write(path.join("done.txt"), "done").unwrap();
     commit(&path, "mine");
     let head = rev(&path, "HEAD");
     std::fs::remove_dir_all(&path).unwrap();
-    assert_eq!(remove(&second, None).await.unwrap_err().code(), Some(errors::WORKTREE_UNMERGED));
-    let (agreed, _) = told(&second).await;
-    assert_eq!(remove(&second, agreed).await.unwrap()["removed"], true);
+    assert_eq!(remove_chosen(&world, &second, None).await.unwrap_err().code(), Some(errors::WORKTREE_UNMERGED));
+    let (agreed, _) = told(&world, &second).await;
+    assert_eq!(remove_chosen(&world, &second, agreed).await.unwrap()["removed"], true);
     assert_eq!(rev(&world.repo, &format!("refs/heads/{}", second.branch.as_deref().unwrap())), head);
+}
+
+/// A worktree nobody's conversation holds, for the user to choose; `*.sqlite` is ignored.
+async fn chosen(owner: (&str, &str)) -> (World, WorktreeRecord) {
+    let (world, [record]) = world([owner]).await;
+    world.ignore("*.sqlite\n");
+    orphan(&world, &record).await;
+    (world, record)
+}
+
+/// [`chosen`] with a commit, an untracked file and an ignored one.
+async fn chosen_with_work() -> (World, WorktreeRecord, PathBuf) {
+    let (world, record) = chosen(FIRST).await;
+    let path = PathBuf::from(&record.path);
+    std::fs::write(path.join("done.txt"), "done").unwrap();
+    commit(&path, "mine");
+    std::fs::write(path.join("draft.txt"), "mine").unwrap();
+    std::fs::write(path.join("app.sqlite"), "mine").unwrap();
+    (world, record, path)
+}
+
+async fn remove_chosen(world: &World, record: &WorktreeRecord, agreed: Option<String>) -> Result<Value, ScmFailure> {
+    let live: Arc<dyn Fn() -> HashSet<String> + Send + Sync> = Arc::new(HashSet::new);
+    let ours: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| true);
+    world.worktrees.remove_chosen(&record.id, agreed, &world.sessions(), &live, &ours, &world.cancel).await
+}
+
+/// The work the user is shown of `record`, and how many changed files and unmerged commits.
+async fn told(world: &World, record: &WorktreeRecord) -> (Option<String>, [Option<u64>; 2]) {
+    let row = world.worktrees.inspected(Some(&record.id), true, &world.sessions(), &HashSet::new(), &world.cancel).await.unwrap().remove(0);
+    (Some(row["work"].as_str().unwrap().to_owned()), [row["dirty"].as_u64(), row["unmerged"].as_u64()])
+}
+
+async fn stays(world: &World, record: &WorktreeRecord, agreed: &Option<String>, code: &str, why: &str) {
+    let kept = remove_chosen(world, record, agreed.clone()).await;
+    assert_eq!(kept.expect_err(why).code(), Some(code), "{why}");
+    assert!(Path::new(&record.path).join("draft.txt").exists() && world.record(&record.id).await.unwrap().state == "ready", "{why}");
 }
 
 /// Nothing goes before a day has passed over the notice of how many worktrees it is about: neither on a full volume, nor while no app
