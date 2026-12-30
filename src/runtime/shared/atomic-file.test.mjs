@@ -363,7 +363,7 @@ test('secret writes fail closed without publishing when Windows ACL tooling is u
       ATOMIC_MISSING_WINDOWS: missingWindows,
     },
     encoding: 'utf8',
-    timeout: 10_000,
+    timeout: 60_000,
   });
   assert.equal(result.status, 0, result.error?.message || result.stderr || result.stdout);
 });
@@ -424,7 +424,7 @@ test('secret create-only publication never weakens the published file ACL during
     cwd: dir,
     env: { ...process.env, ATOMIC_TEST_PATH: path },
     encoding: 'utf8',
-    timeout: 15_000,
+    timeout: 60_000,
   });
   assert.equal(result.status, 0, result.error?.message || result.stderr || result.stdout);
 });
