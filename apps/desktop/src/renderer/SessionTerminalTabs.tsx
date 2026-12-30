@@ -351,7 +351,8 @@ export function SessionTerminalTabs({
   const hasUnboundTab = state.tabs.some((tab) => !tab.cwd);
   // biome-ignore lint/correctness/useExhaustiveDependencies: hasTabs/hasUnboundTab bind newly opened tabs to the session execution root without reselecting.
   useEffect(() => {
-    if (onClose) return;
+    // A window of its own opens no tab as the root moves: only a tab without a folder takes it.
+    if (onClose && !hasUnboundTab) return;
     followSessionTerminalRoot(sessionId, cwd, followedRoot.current !== null && followedRoot.current !== cwd);
     followedRoot.current = cwd;
   }, [sessionId, cwd, hasTabs, hasUnboundTab]);

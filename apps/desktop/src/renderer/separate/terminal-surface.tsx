@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { type SeparateHandover, type SeparatePart, separateKey } from '../../shared/separate-window';
+import { useSessionCatalog } from '../app-session-catalog';
 import { showErrorToast } from '../desktop-toasts';
 import { t } from '../i18n';
 import { terminalPaneModule } from '../lazy-widgets';
@@ -11,6 +12,7 @@ import {
   holdsTerminalTabs,
   openSessionTerminalTab,
   returnTerminalTabs,
+  sessionTerminalCwd,
   subscribeSessionTerminalTabs,
   takeTerminalTabs,
 } from '../session-terminal-tabs';
@@ -23,6 +25,8 @@ import { useCoverHeld } from './cover';
 import type { SeparateReturn, SeparateSurface, SeparateSurfaceProps } from './surface';
 
 type TerminalPart = SeparatePart & { kind: 'terminal' };
+
+const noop = (): void => undefined;
 
 /** Each terminal shown as it stood, by tab id; a tab behind another has nothing the core does not replay. */
 type TerminalHandover = {
@@ -104,6 +108,18 @@ function openPath(sessionId: string, { path, line, column }: TerminalPathRequest
     .catch((error: unknown) => showErrorToast(t('Unable to open file'), error));
 }
 
+/** The folder of the session's terminals, '' while no row tells it; `read` once the list was. */
+function useSessionFolder(sessionId: string): { folder: string; read: boolean } {
+  const { sessions, refreshSessions } = useSessionCatalog(noop, undefined, undefined, false);
+  const [read, setRead] = useState(false);
+  useEffect(() => {
+    void refreshSessions()
+      .catch(noop)
+      .then(() => setRead(true));
+  }, [refreshSessions]);
+  return { folder: sessionTerminalCwd(sessions.find(({ id }) => id === sessionId)), read };
+}
+
 function Surface({ part, handover, onClose, onToggleMaximize, maximized }: SeparateSurfaceProps<TerminalPart>) {
   const { sessionId } = part;
   const [taken, setTaken] = useState(false);
@@ -119,9 +135,13 @@ function Surface({ part, handover, onClose, onToggleMaximize, maximized }: Separ
   const { tabs, activeId } = useSyncExternalStore(subscribeSessionTerminalTabs, () =>
     getSessionTerminalTabs(sessionId)
   );
-  useCoverHeld(!taken);
-  if (!taken) return null;
-  const cwd = tabs.find((tab) => tab.id === activeId)?.cwd ?? null;
+  const { folder, read } = useSessionFolder(sessionId);
+  // A shell keeps the folder it starts in: none starts before the session's is known.
+  const waits = !taken || (!read && tabs.some((tab) => !tab.cwd));
+  useCoverHeld(waits);
+  if (waits) return null;
+  // While no row tells it, a new tab starts where the one shown did.
+  const cwd = folder || tabs.find((tab) => tab.id === activeId)?.cwd || null;
   return (
     <SessionTerminalTabs
       sessionId={sessionId}
