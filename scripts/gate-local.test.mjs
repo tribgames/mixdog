@@ -17,7 +17,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'mixdog-gate-local-test-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  // Windows holds the folder a process ran in for a moment after it ends.
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10 }));
   await mkdir(join(root, 'scripts', 'lib'), { recursive: true });
   await mkdir(join(root, 'scripts', 'ci'), { recursive: true });
   await copyFile(
