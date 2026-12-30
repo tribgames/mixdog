@@ -116,6 +116,36 @@ pub struct StatsPreviewStatsReportParams {
     pub thread_id: Option<ThreadId>,
 }
 
+/// Params of `stats/getCreditedPeople`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct StatsGetCreditedPeopleParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+}
+
+/// The GitHub logins of the published list, in its order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct CreditedNames {
+    pub sponsors: Vec<String>,
+    pub contributors: Vec<String>,
+}
+
+/// Result of `stats/getCreditedPeople`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct CreditedPeople {
+    /// Absent while the list was never read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<CreditedNames>,
+}
+
 /// The next report to the statistics server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]

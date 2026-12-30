@@ -4047,6 +4047,45 @@
         }
       ]
     },
+    "CreditedNames": {
+      "description": "The GitHub logins of the published list, in its order.",
+      "properties": {
+        "contributors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sponsors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "contributors",
+        "sponsors"
+      ],
+      "type": "object"
+    },
+    "CreditedPeople": {
+      "description": "Result of `stats/getCreditedPeople`.",
+      "properties": {
+        "people": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CreditedNames"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent while the list was never read."
+        }
+      },
+      "type": "object"
+    },
     "DefaultsSeparation": {
       "description": "How this core start's one-time `desktop` defaults separation ended (Node's app-ready `separateDefaults`). A failure never stops the core; the desktop records it in its own diagnostics log as `defaults-separation-failed` with `{ message }`, and the next start tries again.",
       "properties": {
@@ -19713,6 +19752,19 @@
       ],
       "type": "string"
     },
+    "StatsGetCreditedPeopleParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/getCreditedPeople`.",
+      "properties": {
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "StatsGetSharedStatsParams": {
       "additionalProperties": false,
       "description": "Params of `stats/getSharedStats`.",
@@ -31406,6 +31458,14 @@
         "$ref": "#/definitions/SkillsSkillsStatusParams"
       },
       "result": true
+    },
+    "stats/getCreditedPeople": {
+      "params": {
+        "$ref": "#/definitions/StatsGetCreditedPeopleParams"
+      },
+      "result": {
+        "$ref": "#/definitions/CreditedPeople"
+      }
     },
     "stats/getSharedStats": {
       "params": {

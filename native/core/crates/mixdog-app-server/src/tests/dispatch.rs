@@ -203,24 +203,17 @@ async fn only_a_window_of_this_pc_says_where_a_file_was_picked() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn handoff_secrets_accept_local_and_ssh_desktops_but_refuse_relay() {
+async fn handoff_values_reach_the_service_from_a_desktop_and_a_paired_phone() {
     let rig = Rig::new();
     let method = "approval/provideSecret";
     let params = |op_id| json!({ "opId": op_id, "requestId": "secret_0123456789ab", "secret": "fixture-only" });
-    let phone = rig.connect(1, Origin::Relay);
-    phone.initialize(super::VERSION, json!({}));
-    let initialized = phone.response(0).await;
-    assert_eq!(initialized["result"]["capabilities"]["remote"]["secretInput"], false);
-    phone.request(1, method, params("secret-test-relay"));
-    let denied = phone.response(1).await;
-    assert_eq!(denied["error"]["data"], json!({ "reason": "permissionDenied", "method": method, "origin": "relay" }));
-
-    for (id, origin, op_id) in [(2, Origin::Local, "secret-test-local"), (3, Origin::Ssh, "secret-test-ssh")] {
-        let desktop = rig.connect(id, origin);
-        desktop.initialize(super::VERSION, json!({}));
-        desktop.response(0).await;
-        desktop.request(1, method, params(op_id));
-        let response = desktop.response(1).await;
+    for (id, origin, op_id) in [(1, Origin::Relay, "secret-test-relay"), (2, Origin::Local, "secret-test-local"), (3, Origin::Ssh, "secret-test-ssh")] {
+        let client = rig.connect(id, origin);
+        client.initialize(super::VERSION, json!({}));
+        let initialized = client.response(0).await;
+        assert_eq!(initialized["result"]["capabilities"]["remote"]["secretInput"], true);
+        client.request(1, method, params(op_id));
+        let response = client.response(1).await;
         assert_eq!(response["result"]["method"], method, "{origin:?}: {response}");
     }
 }

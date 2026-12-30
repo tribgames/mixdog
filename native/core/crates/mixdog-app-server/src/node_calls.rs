@@ -192,7 +192,7 @@ const CONFIGURE_ACTIONS: [&str; 186] = [
     "stats/setStatsSharing",
 ];
 
-const READ_ACTIONS: [&str; 99] = [
+const READ_ACTIONS: [&str; 100] = [
     "config/getSettingsSnapshot",
     "thread/contextStatus",
     "thread/getSessionUsage",
@@ -290,6 +290,7 @@ const READ_ACTIONS: [&str; 99] = [
     "storage/getStorageSummary",
     "storage/listStorageItems",
     "storage/previewStorageClean",
+    "stats/getCreditedPeople",
     "stats/getSharedStats",
     "stats/previewStatsReport",
 ];

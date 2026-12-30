@@ -247,6 +247,16 @@ test('the page binding of a card goes with the card, except where its value is s
   ask('l1', signIn({}, { fillId: 'secret_3' }));
   settle('l1', DONE);
   assert.deepEqual(closed, ['secret_1', 'secret_3']);
+  const value = { fillId: 'secret_5', value: { requestId: 'secret_step-1', name: 'token' } };
+  ask('l2', signIn({}, value));
+  settle('l2', DONE);
+  assert.deepEqual(closed.splice(2), ['secret_5'], 'the value a finished takeover ended in is still to be filled');
+  const instead = { kind: 'decided', decision: { approved: false, response: 'instead', reply: 'no' } };
+  for (const answer of [CANCELLED, instead]) {
+    ask('l3', signIn({}, value));
+    settle('l3', answer);
+    assert.deepEqual(closed.splice(2), ['secret_5', 'secret_step-1']);
+  }
   ask('s4', { kind: 'secret', threadId: 'T', secret: { requestId: 'secret_4' } });
   feed.reconcile(feed.following(), [], []);
   assert.deepEqual(closed.at(-1), 'secret_4', 'settled while the core was away');

@@ -128,6 +128,18 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+/* On a phone a row that waits for an answer is answered as a card is: across it, at a finger's height. */
+html[data-mixdog-mobile-tabs] .extensions-item[data-asks] {
+  row-gap: 8px;
+}
+html[data-mixdog-mobile-tabs] .extensions-item[data-asks] > .extensions-item-trailing {
+  grid-column: 1 / -1;
+}
+html[data-mixdog-mobile-tabs] .extensions-item[data-asks] .mx-button:not(#_) {
+  --b-height: var(--mx-touch);
+  flex: 1 1 0;
+  min-width: max-content;
+}
 /* The studio's model picker (studio-model-select.tsx) keeps a readable width. */
 .extensions-select.mx-select-root {
   min-width: 150px;

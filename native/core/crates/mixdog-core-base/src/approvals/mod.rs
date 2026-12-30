@@ -145,8 +145,8 @@ fn responses_of(kind: &str) -> &'static [HumanGateResponse] {
     use HumanGateResponse::*;
     match kind {
         "outbound" => &[Approve, EditAndApprove, Deny],
-        "secret" => &[ProvideSecret, Skip],
-        "takeover" => &[Done, Deny],
+        "secret" => &[ProvideSecret, Instead, Skip],
+        "takeover" => &[Done, Instead, Deny],
         _ => &[Approve, Deny],
     }
 }
@@ -671,14 +671,18 @@ impl ApprovalBook {
 
     /// The resolution record of `aid` is durable: the request is forgotten and its run resumes.
     pub fn resolved(&mut self, aid: ApprovalId, resolution: &ApprovalResolution) {
-        if let Some(open) = self.open.remove(&aid) {
-            if let Some(deadline) = open.deadline {
-                self.deadlines.remove(&(deadline, aid));
-            }
-            if let Some(waiter) = open.waiter {
-                let _ = waiter.send(resolution.clone());
-            }
+        if let Some(waiter) = self.close(aid) {
+            let _ = waiter.send(resolution.clone());
         }
+    }
+
+    /// [`Self::resolved`] for a caller that has more to settle before the run resumes: the run's waiter, still to be told.
+    pub fn close(&mut self, aid: ApprovalId) -> Option<oneshot::Sender<ApprovalResolution>> {
+        let open = self.open.remove(&aid)?;
+        if let Some(deadline) = open.deadline {
+            self.deadlines.remove(&(deadline, aid));
+        }
+        open.waiter
     }
 
     /// Hands `resolution` to the waiting run now, ahead of its durable record. For a run that is

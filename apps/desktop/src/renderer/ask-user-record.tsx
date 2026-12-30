@@ -1,6 +1,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { isQuestionToolName } from '../../../../packages/protocol-client/src/rows/index.mjs';
 import { askUserResultText } from '../../../../packages/protocol-client/src/session-state.ts';
+import { insteadWordsOf } from '../shared/handoff-answer';
 import { loginSiteLabel } from '../shared/login-site';
 import type { TranscriptItem } from './desktop-types';
 import { carriedLast } from './list-carry';
@@ -153,14 +154,30 @@ function handoffEnd(result: string): string {
   return result === 'expired' ? 'expired' : 'failed';
 }
 
-/** A finished hand-over: "완료 · <site>" (or how else it ended), one head line. One stopped, or whose result a restart lost,
- *  claims nothing. */
-function HandoffRecord({ url, result, interrupted }: { url: string; result: string; interrupted: boolean }) {
-  const site = url && loginSiteLabel(url);
+/** What a hand-over asked for, as its card said it. */
+function handoffAsk(handoff: Record<string, unknown>, site: string): string {
+  if (handoff.kind === 'secret') return t('Please enter the secret value');
+  return handoff.purpose === 'login' && site ? t('Sign in to {{site}}', { site }) : t('Please do this step yourself');
+}
+
+/** A finished hand-over: "완료 · <site>" (or how else it ended), one head line; answered in the person's own words, what was
+ *  asked and those words. One stopped, or whose result a restart lost, claims nothing. */
+function HandoffRecord({
+  handoff,
+  result,
+  interrupted,
+}: {
+  handoff: Record<string, unknown>;
+  result: string;
+  interrupted: boolean;
+}) {
+  const site = handoff.url ? loginSiteLabel(String(handoff.url)) : '';
+  const words = interrupted ? null : insteadWordsOf(result);
   const end = handoffEnd(result);
-  const done = !interrupted && end === 'done';
+  const done = !interrupted && (end === 'done' || words !== null);
   let title = t('Failed');
   if (interrupted) title = t('Interrupted');
+  else if (words !== null) title = handoffAsk(handoff, site);
   else if (done) title = t('Done');
   else if (end === 'cancelled') title = t('Cancelled');
   else if (end === 'expired') title = t('Expired');
@@ -172,9 +189,14 @@ function HandoffRecord({ url, result, interrupted }: { url: string; result: stri
         </span>
         <span className="question-title">
           <strong>{title}</strong>
-          {site && <span className="question-meta">{site}</span>}
+          {site && !title.includes(site) && <span className="question-meta">{site}</span>}
         </span>
       </div>
+      {words !== null && (
+        <div className="ask-user-record-question">
+          <span className="ask-user-record-typed">{words}</span>
+        </div>
+      )}
     </article>
   );
 }
@@ -191,7 +213,7 @@ export function AskUserRecord({ item }: { item: TranscriptItem }) {
   const unknown = state === 'unknown';
   if (handoff) {
     const interrupted = unknown || state === 'stopped';
-    return <HandoffRecord url={String(handoff.url ?? '')} result={result} interrupted={interrupted} />;
+    return <HandoffRecord handoff={handoff} result={result} interrupted={interrupted} />;
   }
   const questions = (Array.isArray(args?.questions) ? (args.questions as unknown[]) : [])
     .map((entry) => asRecord(entry))

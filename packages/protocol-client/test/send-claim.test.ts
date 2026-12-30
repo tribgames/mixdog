@@ -174,6 +174,35 @@ test('a call asked while the connection is down writes nothing then, and hands i
   assert.equal(mine.got.length, 1);
 });
 
+test('a secret is written at once or rejected, whoever calls: never kept for a connection, a retry or a reconciliation', async () => {
+  const { client, frames, lose, reconnect, next, reply, answerNext } = await rig();
+  const secret = { requestId: 'secret_step-12345678', secret: 'only once' };
+  const provide = () => client.call('approval/provideSecret', secret as never);
+  const kindOf = (call: Promise<unknown>) =>
+    call.then(
+      () => 'answered',
+      (error: { detail?: { kind?: string } }) => error.detail?.kind
+    );
+  const carrying = () => frames.filter((frame) => JSON.stringify(frame.body).includes('only once')).length;
+
+  const busy = kindOf(provide());
+  reply({
+    id: (await next()).id,
+    error: { code: -32001, message: 'busy', data: { reason: 'inflightLimit', class: 'C2' } },
+  });
+  assert.equal(await busy, 'rpc');
+  const cut = kindOf(provide());
+  await next();
+  await lose();
+  assert.equal(await cut, 'connectionLost', 'its outcome is unknown and nothing asks for it');
+  assert.equal(await kindOf(provide()), 'connectionLost', 'none waits for the link');
+  assert.equal(carrying(), 2);
+  await reconnect();
+  void client.call(CALL, {} as never).catch(() => undefined);
+  assert.equal((await answerNext()).method, CALL, 'the next frame is the next call, not an op/status');
+  assert.equal(carrying(), 2);
+});
+
 test('thread/resume passes its claim to its own frame', async () => {
   const { client, answerNext } = await rig();
   const mine = recorder();

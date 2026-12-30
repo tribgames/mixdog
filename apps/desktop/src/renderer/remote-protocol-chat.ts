@@ -55,6 +55,7 @@ import { createThreadRowSummaries } from '../main/protocol/thread-rows';
 import { findToolRecord, remoteToolOutput, remoteTranscriptSnapshot } from '../main/remote-transcript';
 import { approvalAllowIsPointerOnly } from '../shared/approval-enter-rule';
 import { normalizedProviderModels } from '../shared/desktop-transcript-limits';
+import { takesSecret } from '../shared/secret-slots';
 import { outputCutByCore, readWholeToolOutput, type WholeOutputReader } from './remote-item-output';
 import { unscoped } from '../../../mobile/src/phone-send-scope';
 import { record } from './record-utils';
@@ -415,6 +416,14 @@ export function createChatApi(client: ChatClient, shared: ChatShared) {
       });
       return true;
     },
+    // Past `send`: a value never takes the lane of large fields; the client writes it once or not at all.
+    provideHandoffValue: async (requestId: string, value: string): Promise<boolean> => {
+      if (!takesSecret(requestId, value)) return false;
+      await client.call('approval/provideSecret', { requestId, secret: value }).catch((error: unknown) => {
+        throw shared.coreErrorForWindow(error);
+      });
+      return true;
+    },
     inheritSession: async (
       sourceSessionId: string,
       selection?: DesktopModelSelection | null,
@@ -474,6 +483,7 @@ const CHAT_CALLS = [
   'moveTranscriptWindow',
   'openAgentHome',
   'prefetchSession',
+  'provideHandoffValue',
   'provideSecretInput',
   'readCapabilities',
   'readShellJobOutput',

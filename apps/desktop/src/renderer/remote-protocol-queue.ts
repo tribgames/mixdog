@@ -201,6 +201,7 @@ const TURN_ANSWERS: ReadonlySet<string> = new Set([
   'resolveToolApprovalForSession',
   'answerApprovalNotification',
   'provideSecretInput',
+  'provideHandoffValue',
   'answerShellPrompt',
   'actOnShellPrompt',
 ]);

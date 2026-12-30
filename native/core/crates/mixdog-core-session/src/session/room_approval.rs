@@ -383,10 +383,20 @@ fn add_takeover_fields(input: &Obj, fields: &mut Obj) {
     }
     if surface == "browser" {
         add_page_card_fields(&takeover, &mut shown);
+        if takeover.get("signedOut") == Some(&Value::Bool(true)) {
+            shown.insert("signedOut".into(), json!(true));
+        }
     }
     if !accounts.is_empty() && fill_ok {
         shown.insert("accounts".into(), Value::Array(accounts));
         shown.insert("fillId".into(), json!(fill));
+    }
+    if let Some(value) = takeover.get("value") {
+        let (id, name) = (text(value.get("requestId"), 100), text(value.get("name"), 80));
+        if super::secret_input::is_request_id(&id) && !name.is_empty() {
+            let destination = text(value.get("destination"), 2_048);
+            shown.insert("value".into(), json!({ "requestId": id, "name": name, "destination": destination }));
+        }
     }
     fields.insert("takeover".into(), Value::Object(shown));
 }

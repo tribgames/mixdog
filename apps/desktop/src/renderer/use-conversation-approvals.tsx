@@ -196,8 +196,8 @@ export function useConversationApprovals(
         releaseApprovalCardState(approvalId);
         // An acceptance that lands after the pane moved on to another approval holds nothing: it would replace that one's hold.
         if (draftsApprovalId.current === approvalId) setAnsweredHere({ id: approvalId, decision });
-        // A sign-in taken over goes on as the next card: nothing was denied.
-        if (sameSession && pendingApproval.kind !== 'question' && !handsOver) {
+        // A sign-in taken over goes on as the next card, and words in place of done are an answer: nothing was denied.
+        if (sameSession && pendingApproval.kind !== 'question' && !handsOver && decision.response !== 'instead') {
           setLocalDecided({
             sessionId: decidedSessionId,
             approval: pendingApproval,

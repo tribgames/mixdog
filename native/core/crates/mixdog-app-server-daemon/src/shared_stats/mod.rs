@@ -8,6 +8,7 @@ pub mod catalogue;
 pub mod code;
 pub mod host;
 pub mod house;
+pub mod people;
 mod published;
 pub mod report;
 mod server;

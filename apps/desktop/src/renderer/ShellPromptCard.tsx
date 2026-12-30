@@ -1,16 +1,27 @@
-import { Lock, LockOpen, SquareTerminal } from 'lucide-react';
+import { SquareTerminal } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ShellPrompt, ShellPromptAction } from '../../../../packages/protocol/src/index.ts';
 import { useApprovalDecision } from './ApprovalCard';
-import { type ApprovalButton, ApprovalPrompt, ApprovalRaw, ApprovalWords, spelled } from './approval-prompt';
+import {
+  type ApprovalButton,
+  ApprovalOwnWords,
+  ApprovalPrompt,
+  ApprovalRaw,
+  ApprovalWayButton,
+  ApprovalWords,
+  spelled,
+} from './approval-prompt';
+import { nextComposerSubmissionId } from './composer-draft';
 import { ComposerNotice, ComposerNoticeButton } from './ComposerNotice';
 import { useConversationReleaseHold } from './conversation-release';
 import { t } from './i18n';
 import { usePhoneSurfaceMarked } from './mobile-surface';
+import { useOwnWords } from './own-words';
 import { ownedFocus } from './own-scroll-writes';
 import { useSessionTitle } from './session-glance-store';
 import { replyToShellPrompt, type ShellPromptReply } from './shell-prompts';
 import { useSurfaceActive } from './surface-activity';
+import { PrivateField } from './ui/fields';
 
 /** What is typed for the command. A value is never React state: the field holds it until `send` reads it once, and a private
  *  one is cleared as it is sent, as the conversation is left and as the card goes. */
@@ -84,9 +95,16 @@ export function ShellPromptCard({
   const [locked, setLocked] = useState(false);
   const hidden = secret || locked;
   const field = useAnswerField(hidden);
-  const reply = async (given: ShellPromptReply): Promise<unknown> => {
+  const own = useOwnWords(hostSessionId, promptId);
+  const reply = async (given: ShellPromptReply | { words: string }): Promise<unknown> => {
     try {
-      return await replyToShellPrompt(promptId, given);
+      if (!('words' in given)) return await replyToShellPrompt(promptId, given);
+      // Words that answer no question go to the agent as any message does, and the question is put away.
+      const { mixdogDesktop } = window;
+      const sent = await mixdogDesktop.submitToSession(hostSessionId, given.words, { id: nextComposerSubmissionId() });
+      if (!sent) throw new Error('The message was not taken.');
+      own.set('');
+      return await replyToShellPrompt(promptId, { act: 'dismiss' });
     } catch (error) {
       if ('act' in given) throw error;
       decision.setError({ summary: t('Input was not sent.'), error });
@@ -104,23 +122,14 @@ export function ShellPromptCard({
     void decide({ secret: value });
   };
 
-  const stop: ApprovalButton = { label: t('Stop command'), aside: true, onClick: act('stop') };
-  const close: ApprovalButton = { label: t('Close'), deny: true, onClick: act('dismiss') };
   const asksField = interactive && !elsewhere && (secret || kind === 'text');
-  let buttons: ApprovalButton[] = [stop, close];
+  const buttons: ApprovalButton[] = [];
   if (!interactive) {
     if (prompt.canRunInteractively)
       buttons.push({ label: t('Run again'), tone: 'primary', onClick: act('runInteractively') });
   } else if (kind === 'yesNo') {
     const [yes, no] = yesNoWords(prompt.question);
-    // One that may not be asking can be put away unanswered.
-    const unsure = prompt.certainty === 'maybe';
-    buttons = [
-      stop,
-      ...(unsure ? [close] : []),
-      { label: t('No'), deny: !unsure, onClick: answer(no) },
-      { label: t('Yes'), tone: 'primary', onClick: answer(yes) },
-    ];
+    buttons.push({ label: t('No'), onClick: answer(no) }, { label: t('Yes'), tone: 'primary', onClick: answer(yes) });
   } else if (kind === 'key') buttons.push({ label: t('Continue'), tone: 'primary', onClick: answer('') });
   else if (asksField) buttons.push({ label: t('Enter'), tone: 'primary', onClick: send });
 
@@ -128,7 +137,6 @@ export function ShellPromptCard({
   const requester = useSessionTitle(other, t('Session'));
   const answers = listedAnswers(output);
   const name = fieldName(kind, hidden);
-  const LockMark = hidden ? Lock : LockOpen;
   return (
     <ApprovalPrompt
       title={promptTitle(prompt, elsewhere)}
@@ -137,7 +145,10 @@ export function ShellPromptCard({
       requester={other ? requester : undefined}
       sessionLink={other ? { sessionId: other, label: t('Open session') } : null}
       queue={queue}
+      onClose={act('dismiss')}
       buttons={buttons}
+      own={own}
+      onSend={(words) => void decide({ words })}
       focus={interactive && (kind === 'yesNo' || kind === 'key') ? 'primary' : 'card'}
       enterAllows
       error={error}
@@ -158,40 +169,30 @@ export function ShellPromptCard({
         </p>
       )}
       {asksField && (
-        <div className="approval-controls">
-          <span className="approval-control" data-code={kind === 'code' || undefined}>
-            <input
-              ref={field.ref}
-              className="approval-secret"
-              // A phone's keyboard waits for a tap.
-              data-initial={phone ? undefined : ''}
-              type={hidden ? 'password' : 'text'}
-              inputMode={kind === 'code' ? 'numeric' : undefined}
-              autoComplete={kind === 'code' ? 'one-time-code' : 'off'}
-              // Not disabled: it keeps the keyboard for another try.
-              readOnly={resolving}
-              placeholder={name}
-              aria-label={name}
-              aria-describedby={questionId}
-              spellCheck={false}
-            />
-            {lockable && (
-              <button
-                type="button"
-                className="approval-lock"
-                aria-label={t('Private')}
-                aria-pressed={hidden}
-                title={`${t('Private')} · ${t('Goes to this command only')}`}
-                disabled={secret}
-                onClick={() => {
-                  setLocked(!locked);
-                  ownedFocus(field.ref.current);
-                }}
-              >
-                <LockMark aria-hidden="true" />
-              </button>
-            )}
-          </span>
+        <div className="approval-controls" data-code={kind === 'code' || undefined}>
+          <PrivateField
+            ref={field.ref}
+            // A phone's keyboard waits for a tap.
+            data-initial={phone ? undefined : ''}
+            inputMode={kind === 'code' ? 'numeric' : undefined}
+            autoComplete={kind === 'code' ? 'one-time-code' : 'off'}
+            // Not disabled: it keeps the keyboard for another try.
+            readOnly={resolving}
+            label={name}
+            placeholder={name}
+            spellCheck={false}
+            hidden={hidden}
+            lockHint={`${t('Private')} · ${t('Goes to this command only')}`}
+            locked={secret}
+            onLock={
+              lockable
+                ? () => {
+                    setLocked(!locked);
+                    ownedFocus(field.ref.current);
+                  }
+                : undefined
+            }
+          />
         </div>
       )}
       {asksField && hidden && (
@@ -200,7 +201,9 @@ export function ShellPromptCard({
       <ApprovalRaw
         label={t('Command and recent output')}
         text={[prompt.cwd, prompt.command, ...(output.length > 0 ? ['', ...output] : [])].join('\n')}
+        beside={<ApprovalWayButton label={t('Stop command')} disabled={resolving} onClick={act('stop')} />}
       />
+      <ApprovalOwnWords besideValue={asksField} />
     </ApprovalPrompt>
   );
 }

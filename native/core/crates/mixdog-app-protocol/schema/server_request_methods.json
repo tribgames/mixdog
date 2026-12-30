@@ -4561,15 +4561,26 @@
       "type": "object"
     },
     "HumanGateResponse": {
-      "enum": [
-        "approve",
-        "deny",
-        "edit-and-approve",
-        "provide-secret",
-        "skip",
-        "done"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "approve",
+            "deny",
+            "edit-and-approve",
+            "provide-secret",
+            "skip",
+            "done"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A secret or takeover card answered with the person's own instruction, in `reply`.",
+          "enum": [
+            "instead"
+          ],
+          "type": "string"
+        }
+      ]
     },
     "InputStep": {
       "description": "One step of `host/browser/input/batch`, by `op`.",
@@ -7593,7 +7604,7 @@
           ]
         },
         "reply": {
-          "description": "`ask_user`: the composer message that answered the question.",
+          "description": "`ask_user`: the composer message that answered the question; `instead`: the person's words.",
           "type": [
             "string",
             "null"

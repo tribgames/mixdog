@@ -29,7 +29,8 @@ import MarkdownBody from './MarkdownBody';
 import { ReplyMoreMenu } from './message-more-menu';
 import { CopyControl } from './transcript-primitives';
 import { oneLine } from './text-format';
-import { ChromeReimportButton, routineLoginRequiredSite, signInAgainOn } from './browser-login-recovery';
+import { ApprovalWayButton } from './approval-prompt';
+import { ChromeImportWay, routineLoginRequiredSite, signInAgainOn } from './browser-login-recovery';
 import { routineFailureLine, routineHumanNeededLine } from './routine-notice';
 import './agent-chat.css';
 
@@ -212,6 +213,7 @@ export function AgentRoutineCard({ runs, sessionId }: { runs: readonly Transcrip
   const routine = latest ? chatRoutineOf(latest) : null;
   if (!latest || !routine) return null;
   const { status, site } = routineStatus(latest);
+  const signInSite = status === 'login' && sessionId ? site : null;
   const runAgain = () =>
     invokeRoutineCapability(routine.kind === 'webhook' ? 'runWebhookNow' : 'runScheduleNow', [routine.name]);
   // Re-sends the finished run's result without running it again.
@@ -296,29 +298,26 @@ export function AgentRoutineCard({ runs, sessionId }: { runs: readonly Transcrip
         </ul>
       )}
       {renderBody()}
-      <div className="question-foot mx-routine-foot" hidden={status === 'running' || undefined}>
-        {status === 'failed' && (
+      {status !== 'running' && (
+        <div className="approval-ways mx-routine-ways">
+          {signInSite && <ChromeImportWay sessionId={sessionId} />}
+          <ApprovalWayButton label={t('Run history')} onClick={() => openRunHistory(routine.runSessionId, sessionId)} />
+        </div>
+      )}
+      {status === 'failed' && (
+        <div className="question-foot mx-routine-foot">
           <button type="button" className="mx-routine-action" onClick={runAgain}>
             {t('Run again')}
           </button>
-        )}
-        {status === 'login' && site && sessionId && (
-          <>
-            <button type="button" className="mx-routine-action" onClick={() => signInAgainOn(site, sessionId)}>
-              {t('Sign in again')}
-            </button>
-            <ChromeReimportButton sessionId={sessionId} className="mx-routine-action" />
-          </>
-        )}
-        <button
-          type="button"
-          className="mx-routine-action"
-          data-quiet="true"
-          onClick={() => openRunHistory(routine.runSessionId, sessionId)}
-        >
-          {t('Run history')}
-        </button>
-      </div>
+        </div>
+      )}
+      {signInSite && (
+        <div className="question-foot mx-routine-foot">
+          <button type="button" className="mx-routine-action" onClick={() => signInAgainOn(signInSite, sessionId)}>
+            {t('Sign in again')}
+          </button>
+        </div>
+      )}
     </article>
   );
 }

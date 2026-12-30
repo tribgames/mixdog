@@ -33,7 +33,7 @@ const MODEL_SELECTION_KEYS: [&str; 12] = [
 const ROUTE_WRITE_OPTION_KEYS: [&str; 4] = ["applyToCurrentSession", "keepMainModel", "sessionOnly", "validateOnly"];
 const MODEL_CATALOG_OPTION_KEYS: [&str; 4] = ["force", "refresh", "quick", "withCatalogState"];
 const TOOL_APPROVAL_KEYS: [&str; 8] = ["approved", "reason", "answers", "reply", "response", "editedArgs", "remember", "scope"];
-const TOOL_APPROVAL_RESPONSES: [&str; 6] = ["approve", "deny", "edit-and-approve", "provide-secret", "skip", "done"];
+const TOOL_APPROVAL_RESPONSES: [&str; 7] = ["approve", "deny", "edit-and-approve", "provide-secret", "skip", "done", "instead"];
 const TOOL_APPROVAL_REMEMBER: [&str; 4] = ["once", "session", "agent", "always"];
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 

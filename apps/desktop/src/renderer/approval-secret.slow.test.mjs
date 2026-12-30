@@ -14,6 +14,10 @@ import {
   settle,
 } from './test-support/approval-card-env.mjs';
 
+const inputs = (ui) => [...ui.doc.querySelectorAll('.approval-controls .mx-field input')];
+/** The page opens by a press on its address. */
+const pageLink = (ui) => ui.doc.querySelector('button.approval-where');
+
 /** A PC that takes the card's values into its one-shot slots. */
 function secretDesktop(settings = {}) {
   const provided = [];
@@ -74,14 +78,14 @@ test('a failed desktop secret submission keeps the card open and sends no decisi
   const c = card(request);
   const ui = await mount(c.element);
   try {
-    const field = ui.doc.querySelector('.approval-secret');
+    const [field] = inputs(ui);
     await ui.type(field, 'pw-123');
     await ui.click(ui.button('Log in'));
     assert.deepEqual(attempts, [[request.secret.requestId, 'pw-123']]);
     assert.deepEqual(c.decisions, [], 'the agent is not told a value was provided');
     assert.match(
       ui.doc.querySelector('.error-notice, [role="alert"]')?.textContent || '',
-      /This PC could not take the value\. Please try again\./
+      /The PC could not take the value\. Please try again\./
     );
     assert.equal(field.value, '', 'the value is not kept in the field');
   } finally {
@@ -103,25 +107,21 @@ test('a sign-in secret asks 아이디 + 비밀번호 with the save box from save
     const ui = await mount(c.element);
     try {
       assert.equal(ui.title(), 'Sign in to fss.or.kr');
-      assert.equal(
-        ui.doc.querySelector('.approval-site-line').textContent,
-        'www.dart.fss.or.kr',
-        'the page’s own host'
-      );
+      assert.equal(ui.doc.querySelector('.approval-where').textContent, 'www.dart.fss.or.kr', 'the page’s own host');
       assert.equal(ui.doc.querySelector('.approval-asker'), null, 'its own conversation: nobody named');
-      assert.equal(ui.doc.querySelector('.approval-where'), null, 'nothing repeats the site');
-      // Two fields, each named once by its placeholder: no caption above it, no note under them.
+      // Two fields, each named once by its placeholder, and one line that the agent sees neither.
       assert.deepEqual(
-        [...ui.doc.querySelectorAll('.approval-control input')].map((field) => field.placeholder),
+        inputs(ui).map((field) => field.placeholder),
         ['Username or email', 'Password']
       );
-      assert.equal(ui.doc.querySelector('.approval-field-label, .approval-lock-line'), null);
+      assert.equal(ui.doc.querySelector('.approval-note').textContent, 'The agent never sees the password.');
       // This core names no page to go on with: nothing offers to open one.
+      assert.equal(pageLink(ui), null);
       assert.deepEqual(ui.rows(), ['Cancel', 'Log in']);
       assert.equal(ui.button('Log in').dataset.tone, 'primary');
       const box = ui.doc.querySelector('.approval-check input');
       assert.equal(box.checked, saves, 'the save default follows the setting (on when unset)');
-      const [user, password] = ui.doc.querySelectorAll('.approval-secret');
+      const [user, password] = inputs(ui);
       await ui.type(user, 'data-team');
       await ui.type(password, 'pw-123');
       await ui.click(ui.button('Log in'));
@@ -154,7 +154,7 @@ async function submitLoginWith(readSettings, beforeSubmit = async () => {}) {
   const c = card(request);
   const ui = await mount(c.element);
   try {
-    const [user, password] = ui.doc.querySelectorAll('.approval-secret');
+    const [user, password] = inputs(ui);
     await ui.type(user, 'data-team');
     await ui.type(password, 'pw-123');
     await ui.click(ui.button('Log in'));
@@ -236,10 +236,8 @@ test('a six-digit one-time code: one field, a paste fills it and enters it', asy
   try {
     assert.equal(ui.title(), 'Enter the example.com verification code');
     assert.deepEqual(ui.rows(), ['Cancel', 'Enter']);
-    const fields = [...ui.doc.querySelectorAll('.approval-control input')];
-    assert.equal(fields.length, 1, 'one field');
-    const input = ui.doc.querySelector('.approval-otp-input');
-    assert.equal(fields[0], input);
+    assert.equal(inputs(ui).length, 1, 'one field');
+    const [input] = inputs(ui);
     assert.equal(input.getAttribute('autocomplete'), 'one-time-code');
     assert.equal(input.placeholder, 'Verification code');
     await ui.type(input, '48');
@@ -260,8 +258,8 @@ test('a code whose page is not known keeps the plain secret card; 직접 하기 
   const ui8 = await mount(eight.element);
   try {
     assert.equal(ui8.title(), 'Enter the 8-digit verification code');
-    assert.equal(ui8.doc.querySelectorAll('.approval-control input').length, 1);
-    await ui8.click(ui8.button('Do it yourself'));
+    assert.equal(inputs(ui8).length, 1);
+    await ui8.click(ui8.doc.querySelector('.approval-way'));
     assert.deepEqual(eight.decisions, [{ approved: false, response: 'skip', reason: 'self' }]);
   } finally {
     dom.window.mixdogDesktop = previous;
@@ -307,7 +305,7 @@ test('a typed secret or code is never React state, props or markup; submit reads
     [
       { origin: 'https://bank.example', form: 'login' },
       async (ui) => {
-        const [user, password] = ui.doc.querySelectorAll('.approval-secret');
+        const [user, password] = inputs(ui);
         await ui.type(user, USER);
         await ui.type(password, PASSWORD);
         return [user, password];
@@ -318,12 +316,12 @@ test('a typed secret or code is never React state, props or markup; submit reads
       // Six of eight typed: still being typed when React is looked at.
       { origin: 'https://bank.example', form: 'otp', length: 8 },
       async (ui) => {
-        const input = ui.doc.querySelector('.approval-otp-input');
+        const [input] = inputs(ui);
         await ui.type(input, CODE);
         return [input];
       },
       // A paste completes it: read from the field and entered at once.
-      (ui) => ui.type(ui.doc.querySelector('.approval-otp-input'), `${CODE}45`),
+      (ui) => ui.type(inputs(ui)[0], `${CODE}45`),
     ],
   ]) {
     const desktop = secretDesktop();
@@ -428,7 +426,7 @@ test('saved logins without the page they may go into, or without this PC to fill
   }
 });
 
-test('saved logins for the page: masked radio rows, 취소 / 페이지 열기 / 로그인 fills with the asking session’s own id and settles', async () => {
+test('saved logins for the page: masked radio rows, 취소 / 로그인 fills with the asking session’s own id and settles', async () => {
   const previous = dom.window.mixdogDesktop;
   const desktop = loginDesktop();
   const fills = [];
@@ -448,9 +446,9 @@ test('saved logins for the page: masked radio rows, 취소 / 페이지 열기 / 
       [...ui.doc.querySelectorAll('.approval-account-label')].map((n) => n.textContent),
       ['d•••m', 'o•••s@example.com', 'Use another account']
     );
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open page', 'Log in']);
+    assert.deepEqual(ui.rows(), ['Cancel', 'Log in']);
     assert.equal(ui.button('Log in').dataset.tone, 'primary');
-    assert.equal(ui.button('Open page').dataset.tone, undefined);
+    assert.ok(pageLink(ui), 'the page is one press away');
     // A refused fill (the page is elsewhere) says so and keeps the card.
     fillResult = { usernameFilled: false, passwordFilled: false, reason: 'no-password-field' };
     await ui.click(ui.button('Log in'));
@@ -497,7 +495,7 @@ test('a two-step sign-in that took only the username goes on in its page', async
   try {
     await ui.click(ui.button('Log in'));
     assert.deepEqual(desktop.calls, [['sess-login', 'a3']]);
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done']);
+    assert.deepEqual(ui.rows(), ['Cancel', 'Done']);
     assert.deepEqual(c.decisions, []);
   } finally {
     desktop.close();
@@ -532,7 +530,7 @@ const signInSecret = (id, form, extra = {}, request = {}) =>
     request
   );
 
-test('each browser sign-in form: its title, fields and buttons; 페이지 열기 answers the hand-over and nothing else', async () => {
+test('each browser sign-in form: its title, fields and buttons; its address answers the hand-over and nothing else', async () => {
   const previous = dom.window.mixdogDesktop;
   const desktop = loginDesktop();
   const secrets = secretDesktop();
@@ -549,20 +547,20 @@ test('each browser sign-in form: its title, fields and buttons; 페이지 열기
       try {
         assert.equal(ui.title(), title);
         assert.deepEqual(
-          [...ui.doc.querySelectorAll('.approval-control input')].map((field) => field.placeholder),
+          inputs(ui).map((field) => field.placeholder),
           fields
         );
-        assert.deepEqual(ui.rows(), ['Cancel', 'Open page', submit]);
+        assert.deepEqual(ui.rows(), ['Cancel', submit]);
         assert.deepEqual(
-          [0, 1, 2].map((index) => ui.row(index).dataset.tone),
-          [undefined, undefined, 'primary'],
+          [0, 1].map((index) => ui.row(index).dataset.tone),
+          [undefined, 'primary'],
           'one filled button, the last'
         );
-        await ui.click(ui.button('Open page'));
+        await ui.click(pageLink(ui));
         assert.deepEqual(c.decisions, [{ approved: false, response: 'skip', reason: 'self' }]);
         assert.deepEqual(desktop.calls, [], 'the takeover that follows opens the page');
         assert.ok(
-          [0, 1, 2].every((index) => ui.row(index).disabled),
+          [0, 1].every((index) => ui.row(index).disabled),
           'answered: the card takes nothing more'
         );
       } finally {
@@ -576,20 +574,20 @@ test('each browser sign-in form: its title, fields and buttons; 페이지 열기
   }
 });
 
-test('a computer secret and a generic one keep the plain card and never offer a page', async () => {
+test('a computer secret and a generic one keep the plain card; only a page is there to open', async () => {
   const previous = dom.window.mixdogDesktop;
   const desktop = loginDesktop();
   dom.window.mixdogDesktop = { ...desktop.api, ...secretDesktop().api };
   try {
-    for (const [secret, rows] of [
-      [{ surface: 'computer', form: 'login' }, ['Skip', 'Enter']],
-      [{ surface: 'computer', form: 'otp', length: 6 }, ['Cancel', 'Do it yourself', 'Enter']],
-      [{ origin: 'https://www.example.com', url: 'https://www.example.com/keys', tab: 'p3' }, ['Skip', 'Enter']],
+    for (const [secret, linked] of [
+      [{ surface: 'computer', form: 'login' }, false],
+      [{ surface: 'computer', form: 'otp', length: 6 }, false],
+      [{ origin: 'https://www.example.com', url: 'https://www.example.com/keys', tab: 'p3' }, true],
     ]) {
-      const ui = await mount(card(secretRequest(`g-${rows.length}-${secret.surface}`, secret)).element);
+      const ui = await mount(card(secretRequest(`g-${secret.form}-${secret.surface}`, secret)).element);
       try {
-        assert.deepEqual(ui.rows(), rows);
-        assert.equal(ui.doc.querySelector('.approval-site-line'), null);
+        assert.deepEqual(ui.rows(), ['Cancel', 'Enter']);
+        assert.equal(Boolean(pageLink(ui)), linked);
       } finally {
         await ui.done();
       }
@@ -600,7 +598,7 @@ test('a computer secret and a generic one keep the plain card and never offer a 
   }
 });
 
-test('a paired phone’s browser sign-in secret: no field, 취소 / 페이지 열기', async () => {
+test('a paired phone’s browser sign-in secret: no field, 취소 / 로그인하기', async () => {
   const previous = dom.window.mixdogDesktop;
   const phone = loginPhone();
   dom.window.mixdogDesktop = phone.api;
@@ -609,9 +607,9 @@ test('a paired phone’s browser sign-in secret: no field, 취소 / 페이지 �
   try {
     assert.equal(ui.title(), 'Sign in to example.com');
     assert.equal(ui.doc.querySelector('input'), null);
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open page']);
-    assert.equal(ui.button('Open page').dataset.tone, 'primary');
-    await ui.click(ui.button('Open page'));
+    assert.deepEqual(ui.rows(), ['Cancel', 'Open sign-in']);
+    assert.equal(ui.button('Open sign-in').dataset.tone, 'primary');
+    await ui.click(ui.button('Open sign-in'));
     assert.deepEqual(c.decisions, [{ approved: false, response: 'skip', reason: 'self' }]);
   } finally {
     phone.close();
@@ -620,7 +618,7 @@ test('a paired phone’s browser sign-in secret: no field, 취소 / 페이지 �
   }
 });
 
-test('Enter in a field submits and Esc cancels; a composing or repeating key does neither, and no button takes focus', async () => {
+test('Enter in a field submits, Esc leaves it and then cancels; a composing or repeating key does neither, and no button takes focus', async () => {
   const previous = dom.window.mixdogDesktop;
   const secrets = secretDesktop();
   dom.window.mixdogDesktop = secrets.api;
@@ -633,7 +631,7 @@ test('Enter in a field submits and Esc cancels; a composing or repeating key doe
     await settle();
     await ui.key('Enter', {}, ui.doc.activeElement);
     assert.deepEqual(secrets.provided, [], 'Enter on the card presses nothing');
-    const [user, password] = ui.doc.querySelectorAll('.approval-secret');
+    const [user, password] = inputs(ui);
     await ui.type(user, 'data-team');
     await ui.key('Enter', {}, user);
     assert.equal(ui.doc.activeElement, password, 'the empty field is next');
@@ -655,7 +653,11 @@ test('Enter in a field submits and Esc cancels; a composing or repeating key doe
   const again = await mount(cancelled.element);
   try {
     await settle();
-    await again.key('Escape', {}, again.doc.querySelector('.approval-otp-input'));
+    inputs(again)[0].focus();
+    await again.key('Escape');
+    assert.deepEqual(cancelled.decisions, []);
+    await settle();
+    await again.key('Escape');
     assert.deepEqual(cancelled.decisions, [{ approved: false, response: 'skip' }]);
   } finally {
     dom.window.mixdogDesktop = previous;
@@ -679,7 +681,7 @@ test('the site is named by its page only where the title says so; its host stand
       const ui = await mount(card(signInSecret('n1', 'login', { pageTitle, origin, url: `${origin}/login` })).element);
       try {
         assert.equal(ui.title(), `Sign in to ${name}`, pageTitle);
-        assert.equal(ui.doc.querySelector('.approval-site-line').textContent, new URL(origin).host);
+        assert.equal(ui.doc.querySelector('.approval-where').textContent, new URL(origin).host);
       } finally {
         await ui.done();
       }

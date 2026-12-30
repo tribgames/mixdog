@@ -12352,6 +12352,19 @@
       ],
       "type": "object"
     },
+    "StatsGetCreditedPeopleParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/getCreditedPeople`.",
+      "properties": {
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "StatsGetSharedStatsParams": {
       "additionalProperties": false,
       "description": "Params of `stats/getSharedStats`.",
@@ -16709,7 +16722,7 @@
       "type": "object"
     },
     {
-      "description": "Secret answer of a `provide-secret` human gate, from a local or SSH desktop, never a paired relay.",
+      "description": "The secret of a `provide-secret` human gate, from a local or SSH desktop, or the value an open takeover ends in, from a paired phone too: for any other request id a relay connection is refused `permissionDenied`.",
       "properties": {
         "id": {
           "$ref": "#/definitions/RequestId"
@@ -24404,6 +24417,29 @@
         },
         "params": {
           "$ref": "#/definitions/StatsGetSharedStatsParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session read action `getCreditedPeople`: the sponsors and contributors the home page publishes.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "stats/getCreditedPeople"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StatsGetCreditedPeopleParams"
         }
       },
       "required": [

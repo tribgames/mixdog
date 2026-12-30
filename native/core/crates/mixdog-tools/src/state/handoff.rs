@@ -1,6 +1,8 @@
 //! `handoff_user`: a page or app step only the user can supply. `secret`: the user types a
-//! value into a bound field on the desktop (the value never passes through the core; only the
-//! fill outcome travels). `takeover`: the user does a step and says done.
+//! value into a bound field on the desktop (only the fill outcome travels). `takeover`: the user
+//! does a step and says done, with the value the step ends in when the agent named one: it is
+//! bound before the card and filled as a secret is. Either card may be answered with the user's
+//! own instruction instead.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,6 +38,14 @@ pub const SECRET_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 pub const SIGN_IN_FORMS: [&str; 4] = ["login", "password", "new-password", "otp"];
 /// The reason of a secret card's answer that takes its page over instead.
 const SELF_REASON: &str = "self";
+/// The longest words that answer a card in place of done or cancel (`shared/handoff-answer.ts` `MAX_INSTEAD_LENGTH`).
+pub const MAX_INSTEAD_LENGTH: usize = 4_000;
+/// What the user's own words follow in the result: whether the step was done is not theirs to have said. Clients read a
+/// finished hand-over's words after it (`shared/handoff-answer.ts` `INSTEAD_LEAD`).
+const INSTEAD_LEAD: &str = "The user answered this step with an instruction of their own; whether the step was done is not said. Follow it:\n";
+/// How the request id of a takeover's value begins, which tells it from a secret card's: a paired phone may hand over this one
+/// alone, and its binding outlives the takeover's longer wait.
+pub const STEP_VALUE_ID: &str = "secret_step-";
 const HANDOFF_OUTCOMES: [&str; 6] = ["entered", "user_skipped", "no_field", "page_changed", "blocked", "expired"];
 /// A takeover nobody finishes ends on its own after this long (`TAKEOVER_EXPIRY_MS`, `takeover-gate.ts`).
 pub const TAKEOVER_EXPIRY: Duration = Duration::from_secs(15 * 60);
@@ -89,10 +99,55 @@ pub struct Handoff {
     pub identity: Identity,
     pub need: String,
     pub login: Option<LoginPage>,
+    /// The value a takeover ends in, as the secret it is bound and filled as; `target` is what the card calls it.
+    pub value: Option<Box<Handoff>>,
 }
 
 fn is_token(value: &str) -> bool {
     !value.is_empty() && value.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '#' | '@' | '-'))
+}
+
+type Fields = serde_json::Map<String, Value>;
+
+fn short_text(fields: &Fields, key: &str, limit: usize) -> String {
+    fields.get(key).and_then(Value::as_str).map(|s| mixdog_js::slice_utf16(s.js_trim(), limit)).unwrap_or_default()
+}
+
+fn token(fields: &Fields, key: &str, limit: usize) -> String {
+    let v = fields.get(key).and_then(Value::as_str).map(mixdog_js::js_trim).unwrap_or_default();
+    if !v.is_empty() && v.js_len() <= limit && is_token(v) { v.to_owned() } else { String::new() }
+}
+
+/// The value a takeover ends in: an app field when it names a `ref`, or when the takeover is an app's and it names no tab;
+/// else a page's. Its window or tab is the takeover's unless it names its own.
+fn step_value(value: &Fields, surface: &str, identity: &Identity) -> Result<Handoff, String> {
+    let name = short_text(value, "name", 80);
+    if name.is_empty() {
+        return Err("handoff_user value needs a name".to_owned());
+    }
+    let own = |key: &str, limit: usize, takeovers: &str| Some(token(value, key, limit)).filter(|t| !t.is_empty()).unwrap_or_else(|| takeovers.to_owned());
+    let (reference, tab) = (token(value, "ref", 64), token(value, "tab", 64));
+    let (surface, identity) = if !reference.is_empty() || (surface == "computer" && tab.is_empty()) {
+        let window_id = own("window_id", 128, &identity.window_id);
+        if window_id.is_empty() || reference.is_empty() {
+            return Err("handoff_user value in an app needs a valid window_id and ref".to_owned());
+        }
+        ("computer", Identity { window_id, reference, ..Identity::default() })
+    } else {
+        ("browser", Identity { tab: own("tab", 64, &identity.tab), ..Identity::default() })
+    };
+    let field = Some(short_text(value, "field", 80)).filter(|field| !field.is_empty()).unwrap_or_else(|| name.clone());
+    Ok(Handoff {
+        secret: true,
+        surface: surface.to_owned(),
+        target: name,
+        field,
+        instructions: String::new(),
+        identity,
+        need: "action".to_owned(),
+        login: None,
+        value: None,
+    })
 }
 
 /// The handoff of a `handoff_user` call, validated with the existing wordings.
@@ -112,9 +167,7 @@ pub fn validate(args: &Value) -> Result<Handoff, String> {
         Some(s @ ("browser" | "computer")) => s.to_owned(),
         _ => return Err("handoff_user handoff surface is browser or computer".to_owned()),
     };
-    let text = |key: &str, limit: usize| -> String {
-        handoff.get(key).and_then(Value::as_str).map(|s| mixdog_js::slice_utf16(s.js_trim(), limit)).unwrap_or_default()
-    };
+    let text = |key: &str, limit: usize| short_text(handoff, key, limit);
     if !secret && text("instructions", 2000).is_empty() {
         return Err("handoff_user takeover needs instructions".to_owned());
     }
@@ -133,10 +186,7 @@ pub fn validate(args: &Value) -> Result<Handoff, String> {
         _ if login.is_some() => "sign_in".to_owned(),
         _ => "action".to_owned(),
     };
-    let token = |key: &str, limit: usize| -> String {
-        let v = handoff.get(key).and_then(Value::as_str).map(mixdog_js::js_trim).unwrap_or_default();
-        if !v.is_empty() && v.js_len() <= limit && is_token(v) { v.to_owned() } else { String::new() }
-    };
+    let token = |key: &str, limit: usize| token(handoff, key, limit);
     let identity = if surface == "browser" {
         Identity { tab: token("tab", 64), ..Identity::default() }
     } else {
@@ -146,7 +196,27 @@ pub fn validate(args: &Value) -> Result<Handoff, String> {
     if secret && surface == "computer" && (identity.window_id.is_empty() || identity.reference.is_empty()) {
         return Err("handoff_user computer secret needs a valid window_id and ref".to_owned());
     }
-    Ok(Handoff { secret, surface, target: text("target", 200), field: text("field", 80), instructions: text("instructions", 2000), identity, need, login })
+    let value = match handoff.get("value") {
+        None | Some(Value::Null) => None,
+        // The sign-in's own card has no field for it.
+        Some(Value::Object(_)) if login.is_some() => {
+            return Err("handoff_user login takes no value: hand over the sign-in alone, then ask for the value in a second takeover without purpose, once its field is open"
+                .to_owned());
+        }
+        Some(Value::Object(value)) if !secret => Some(Box::new(step_value(value, &surface, &identity)?)),
+        Some(_) => return Err("handoff_user value is an object of a takeover".to_owned()),
+    };
+    Ok(Handoff {
+        secret,
+        surface,
+        target: text("target", 200),
+        field: text("field", 80),
+        instructions: text("instructions", 2000),
+        identity,
+        need,
+        login,
+        value,
+    })
 }
 
 /// The site a takeover is about: the first host its target (or instructions) names, else the
@@ -174,6 +244,14 @@ fn fact_url(value: &str) -> String {
     }
 }
 
+/// Where a value bound to a page goes, as its card shows it: the page's address when it is of the origin the fill is held to, else
+/// that origin alone.
+fn page_destination(bound: &Value) -> String {
+    let text = |key: &str| bound.get(key).and_then(Value::as_str).unwrap_or_default();
+    let same_origin = Url::parse(text("url")).is_ok_and(|url| url.origin().ascii_serialization() == text("origin"));
+    if same_origin { fact_url(text("url")) } else { text("origin").to_owned() }
+}
+
 fn expired(resolution: &ApprovalResolution) -> bool {
     match resolution {
         ApprovalResolution::TimedOut { .. } => true,
@@ -184,8 +262,25 @@ fn expired(resolution: &ApprovalResolution) -> bool {
 
 fn decided(resolution: &ApprovalResolution) -> Option<&mixdog_protocol::ToolApprovalDecision> {
     match resolution {
-        ApprovalResolution::Decided { decision, .. } if decision.approved => Some(decision),
+        ApprovalResolution::Decided { decision, .. } if decision.approved && decision.response != Some(HumanGateResponse::Instead) => Some(decision),
         _ => None,
+    }
+}
+
+/// What the agent is told when the user answered with words of their own; `None` for any other answer.
+fn instead_answer(resolution: &ApprovalResolution) -> Option<String> {
+    let ApprovalResolution::Decided { decision, .. } = resolution else { return None };
+    let words = decision.reply.as_deref().filter(|_| decision.response == Some(HumanGateResponse::Instead))?.js_trim();
+    (!words.is_empty()).then(|| format!("{INSTEAD_LEAD}{}", mixdog_js::slice_utf16(words, MAX_INSTEAD_LENGTH)))
+}
+
+/// What the agent is told of the value a finished takeover ended in, by its fill's `outcome`; never the value.
+fn value_answer(name: &str, outcome: &str) -> String {
+    match outcome {
+        "entered" => format!("the user gave the {name} and it was filled in; the form was not submitted"),
+        // Nothing was handed over: the card's older clients have no field for it.
+        "expired" => format!("the user gave no {name}"),
+        other => format!("the user gave the {name}, but it was not filled in ({other})"),
     }
 }
 
@@ -451,6 +546,8 @@ pub trait HandoffEnv: Send + Sync {
     async fn record_decision(&self, thread: &ThreadId, gate: &GateRecord, response: &str, device: &str) -> Result<(), String>;
     /// Computer Use secret: bound to the exact window and field ref. `bound` on success.
     async fn computer_bind(&self, thread: &ThreadId, request_id: &str, window_id: &str, reference: &str) -> String;
+    /// The app that owns `window_id` as the desktop names it; empty when it names none.
+    async fn computer_app(&self, thread: &ThreadId, window_id: &str) -> String;
     /// Fill the secret the user handed the desktop for `request_id`; a handoff outcome.
     async fn computer_input(&self, thread: &ThreadId, request_id: &str, window_id: &str, reference: &str) -> String;
     /// Drop what is held for secret request `request_id`: its value slots and its binding.
@@ -576,6 +673,10 @@ impl HandoffUserTool {
         if matches!(resolution, ApprovalResolution::Cancelled { .. } | ApprovalResolution::Interrupted { .. }) {
             return Err(cancelled());
         }
+        if let Some(answer) = instead_answer(&resolution) {
+            self.record(thread, gate, "instead", device_of(&resolution)).await?;
+            return Ok(SecretEnd::Outcome(answer));
+        }
         if becomes_takeover(&payload, &resolution) {
             return Ok(SecretEnd::TakeOver(takeover_of_secret(h, &payload["secret"])));
         }
@@ -602,6 +703,26 @@ impl HandoffUserTool {
     #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
     async fn takeover(&self, ctx: &ToolContext, h: &Handoff, gate: &GateRecord) -> Result<String, ToolError> {
         let thread = &ctx.thread_id;
+        let value = match h.value.as_deref() {
+            None => None,
+            Some(value) => {
+                let id = (self.ids)();
+                let request = SecretRequest { env: &*self.env, id: format!("{STEP_VALUE_ID}{}", id.strip_prefix("secret_").unwrap_or(&id)) };
+                let destination = match self.bind_secret(ctx, value, &request.id).await {
+                    Ok(bound) if value.surface == "browser" => Ok(page_destination(&bound)),
+                    Ok(_) => Ok(self.env.computer_app(thread, &value.identity.window_id).await),
+                    Err(outcome) => Err(outcome),
+                };
+                // Nobody is asked for a value whose place cannot be shown.
+                match destination.and_then(|place| if place.is_empty() { Err("blocked") } else { Ok(place) }) {
+                    Ok(destination) => Some((value, request, destination)),
+                    Err(outcome) => {
+                        self.record(thread, gate, outcome, "").await?;
+                        return Ok(outcome.to_owned());
+                    }
+                }
+            }
+        };
         let fill_id = h.login.as_ref().map(|_| (self.ids)()).unwrap_or_default();
         let login_reply = match &h.login {
             Some(login) => {
@@ -631,6 +752,9 @@ impl HandoffUserTool {
                     map.insert(key.to_owned(), json!(value));
                 }
             }
+            if let Some((value, request, destination)) = &value {
+                map.insert("value".into(), json!({"requestId": request.id, "name": value.target, "destination": destination}));
+            }
             if let Some(login) = &h.login {
                 map.insert("purpose".into(), json!("login"));
                 map.insert("url".into(), json!(login.url));
@@ -654,31 +778,45 @@ impl HandoffUserTool {
                 }
                 if let Some(page_card) = self.page(thread, "page_card", req, &ctx.cancel).await {
                     copy_page_card_fields(&page_card, map, h.login.is_none());
+                    // A step that is itself the sign-in expects the page to ask for one.
+                    if h.need != "sign_in" && page_card.get("signedOut") == Some(&json!(true)) {
+                        map.insert("signedOut".into(), json!(true));
+                    }
                 }
             }
         }
-        self.hand_over(ctx, takeover, &h.identity.tab, gate).await
+        let value = value.as_ref().map(|(value, request, _)| (*value, request.id.as_str()));
+        self.hand_over(ctx, takeover, &h.identity.tab, value, gate).await
     }
 
-    /// Asks for `takeover` and answers how it ended; `tab` is the page whose address the answer names.
+    /// Asks for `takeover` and answers how it ended; `tab` is the page whose address the answer names, `value` what the step
+    /// ends in and the request it is bound by.
     #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
-    async fn hand_over(&self, ctx: &ToolContext, takeover: Value, tab: &str, gate: &GateRecord) -> Result<String, ToolError> {
+    async fn hand_over(&self, ctx: &ToolContext, takeover: Value, tab: &str, value: Option<(&Handoff, &str)>, gate: &GateRecord) -> Result<String, ToolError> {
         let thread = &ctx.thread_id;
         let browser = takeover.get("surface").and_then(Value::as_str) == Some("browser");
         let resolution = ctx.approvals.request(takeover_ask(Some(ctx.call_id.clone()), takeover)).await;
         if matches!(resolution, ApprovalResolution::Cancelled { .. } | ApprovalResolution::Interrupted { .. }) {
             return Err(cancelled());
         }
-        let page_url = if !expired(&resolution) && decided(&resolution).is_some() && browser {
+        if let Some(answer) = instead_answer(&resolution) {
+            self.record(thread, gate, "instead", device_of(&resolution)).await?;
+            return Ok(answer);
+        }
+        let done = decided(&resolution).is_some() && !expired(&resolution);
+        let page_url = if done && browser {
             let input = if tab.is_empty() { json!({}) } else { json!({"tab": tab}) };
             self.page(thread, "page_url", input, &ctx.cancel).await.and_then(|v| v.get("url").and_then(Value::as_str).map(str::to_owned)).unwrap_or_default()
         } else {
             String::new()
         };
         let answer = takeover_outcome(&resolution, &page_url);
-        let response = if decided(&resolution).is_some() && !expired(&resolution) { "done" } else { answer.as_str() };
-        self.record(thread, gate, response, device_of(&resolution)).await?;
-        Ok(answer)
+        self.record(thread, gate, if done { "done" } else { answer.as_str() }, device_of(&resolution)).await?;
+        let Some((value, request_id)) = value.filter(|_| done) else { return Ok(answer) };
+        let (outcome, _) = self.fill_secret(ctx, value, request_id).await;
+        let gate = GateRecord { kind: "secret", tool: format!("handoff_user:{}", value.surface), target: value.target.clone() };
+        self.record(thread, &gate, &outcome, device_of(&resolution)).await?;
+        Ok(format!("{answer}; {}", value_answer(&value.target, &outcome)))
     }
 }
 
@@ -718,7 +856,7 @@ impl Tool for HandoffUserTool {
                 SecretEnd::Outcome(outcome) => outcome,
                 SecretEnd::TakeOver(takeover) => {
                     let tab = takeover.get("tab").and_then(Value::as_str).unwrap_or(&h.identity.tab).to_owned();
-                    self.hand_over(ctx, takeover, &tab, &GateRecord { kind: "takeover", ..gate }).await?
+                    self.hand_over(ctx, takeover, &tab, None, &GateRecord { kind: "takeover", ..gate }).await?
                 }
             }
         } else {
@@ -843,6 +981,9 @@ mod tests {
         }
         async fn computer_bind(&self, _: &ThreadId, _: &str, _: &str, _: &str) -> String {
             self.bind.to_owned()
+        }
+        async fn computer_app(&self, _: &ThreadId, window_id: &str) -> String {
+            if window_id == "w1" { "notepad".to_owned() } else { String::new() }
         }
         async fn computer_input(&self, _: &ThreadId, _: &str, _: &str, _: &str) -> String {
             self.input.to_owned()
@@ -990,6 +1131,94 @@ mod tests {
         assert_eq!(run.asks[0].expires_after, Some(SECRET_REQUEST_TIMEOUT));
         let run = handoff(secret_args("computer"), &[], "bound", "", vec![decision(false, None, None)]).await;
         assert_eq!(run.asks[0].expires_after, Some(SECRET_REQUEST_TIMEOUT));
+    }
+
+    fn instead(words: &str) -> ApprovalResolution {
+        let mut resolution = decision(false, Some("denied by user"), Some(HumanGateResponse::Instead));
+        if let ApprovalResolution::Decided { decision, .. } = &mut resolution {
+            decision.reply = Some(words.to_owned());
+        }
+        resolution
+    }
+
+    fn step(value: Value) -> Value {
+        json!({"handoff": {"kind": "takeover", "surface": "browser", "instructions": "make a token", "value": value}})
+    }
+
+    #[tokio::test]
+    async fn the_users_own_words_end_a_step_of_either_kind_as_their_instruction() {
+        let page = [("secret_bind", bound_page()), ("secret_input", json!({"text": "entered"}))];
+        // The words clients read back by (`shared/handoff-answer.ts`).
+        let lead = "The user answered this step with an instruction of their own; whether the step was done is not said. Follow it:\n";
+        let want = format!("{lead}keep the price");
+        for args in [secret_args("browser"), secret_args("computer"), step(json!({"name": "token"})), step(Value::Null)] {
+            let run = handoff(args.clone(), &page, "bound", "entered", vec![instead("  keep the price ")]).await;
+            assert_eq!((run.answer.as_str(), run.recorded, run.asks.len()), (want.as_str(), vec!["instead".to_owned()], 1), "{args}");
+        }
+        let long = handoff(step(Value::Null), &[], "", "", vec![instead(&"가".repeat(4_100))]).await;
+        assert_eq!(long.answer.chars().count(), INSTEAD_LEAD.len() + MAX_INSTEAD_LENGTH);
+        let silent = handoff(step(Value::Null), &[], "", "", vec![instead(" ")]).await;
+        assert_eq!(silent.answer, "user_skipped");
+    }
+
+    #[tokio::test]
+    async fn a_takeover_binds_the_value_it_ends_in_before_its_card_and_fills_it_when_done() {
+        let filled =
+            |outcome: &str| [("secret_bind", bound_page()), ("page_url", json!({"url": "https://a.com/x"})), ("secret_input", json!({"text": outcome}))];
+        let done = || vec![decision(true, None, Some(HumanGateResponse::Done))];
+        for (outcome, want) in [
+            ("entered", "the user gave the GitHub token and it was filled in; the form was not submitted"),
+            ("expired", "the user gave no GitHub token"),
+            ("page_changed", "the user gave the GitHub token, but it was not filled in (page_changed)"),
+        ] {
+            let run = handoff(step(json!({"name": "GitHub token", "field": "Token"})), &filled(outcome), "", "", done()).await;
+            assert_eq!(run.answer, format!("User pressed Done; page now at https://a.com/x; {want}"));
+            assert_eq!(run.recorded, vec!["done".to_owned(), outcome.to_owned()]);
+            assert_eq!(
+                run.asks[0].payload["takeover"]["value"],
+                json!({"requestId": "secret_step-req_1", "name": "GitHub token", "destination": "https://a.com/in"})
+            );
+            assert_eq!(run.discarded, vec![("secret_step-req_1".to_owned(), 1)]);
+        }
+        let app = step(json!({"name": "token", "window_id": "w1", "ref": "r1"}));
+        let run = handoff(app, &[], "bound", "entered", done()).await;
+        assert_eq!(run.asks[0].payload["takeover"]["value"]["destination"], "notepad");
+        assert_eq!(run.answer, "User pressed Done; the user gave the token and it was filled in; the form was not submitted");
+
+        let unnamed = handoff(step(json!({"name": "token", "window_id": "w2", "ref": "r1"})), &[], "bound", "entered", vec![]).await;
+        assert_eq!((unnamed.answer.as_str(), unnamed.asks.len()), ("blocked", 0), "a place nobody can name is not asked for");
+        assert_eq!(page_destination(&json!({"origin": "https://b.com", "url": "https://a.com/in"})), "https://b.com");
+
+        let cancelled = handoff(step(json!({"name": "token"})), &filled("entered"), "", "", vec![decision(false, None, None)]).await;
+        assert_eq!((cancelled.answer.as_str(), cancelled.recorded), ("user_skipped", vec!["user_skipped".to_owned()]));
+        assert_eq!(cancelled.discarded.len(), 1);
+        let unbound = handoff(step(json!({"name": "token"})), &[("secret_bind", json!({"origin": "https://a.com"}))], "", "", vec![]).await;
+        assert_eq!((unbound.answer.as_str(), unbound.asks.len()), ("no_field", 0), "nobody is asked for a value with nowhere to go");
+    }
+
+    #[test]
+    fn a_value_goes_into_the_field_it_names_or_the_takeovers_own_place() {
+        let of = |args: Value| validate(&json!({"handoff": args})).map(|h| h.value.map(|v| (v.surface, v.field, v.identity)));
+        let page = of(json!({"kind": "takeover", "surface": "browser", "instructions": "x", "tab": "p1", "value": {"name": "token"}}));
+        assert_eq!(page.unwrap().unwrap(), ("browser".into(), "token".into(), Identity { tab: "p1".into(), ..Identity::default() }));
+        let app = of(json!({"kind": "takeover", "surface": "computer", "instructions": "x", "window_id": "w1", "value": {"name": "t", "ref": "r2"}}));
+        let in_app = Identity { window_id: "w1".into(), reference: "r2".into(), ..Identity::default() };
+        assert_eq!(app.unwrap().unwrap(), ("computer".into(), "t".into(), in_app));
+        assert!(of(json!({"kind": "takeover", "surface": "computer", "instructions": "x", "window_id": "w1", "value": {"name": "t"}})).is_err());
+        assert!(of(json!({"kind": "takeover", "surface": "browser", "instructions": "x", "value": {}})).is_err());
+        assert!(of(json!({"kind": "secret", "surface": "browser", "value": {"name": "t"}})).is_err());
+        let sign_in =
+            json!({"kind": "takeover", "surface": "browser", "instructions": "x", "purpose": "login", "url": "https://a.com/in", "value": {"name": "t"}});
+        assert!(of(sign_in).unwrap_err().contains("without purpose"), "a sign-in's card has no field for a value");
+    }
+
+    #[tokio::test]
+    async fn a_page_that_asks_for_a_sign_in_is_signed_out_unless_the_step_is_that_sign_in() {
+        for (need, asks, want) in [("action", true, Some(&json!(true))), ("action", false, None), ("sign_in", true, None)] {
+            let args = json!({"handoff": {"kind": "takeover", "surface": "browser", "instructions": "x", "need": need}});
+            let run = handoff(args, &[("page_card", json!({"signedOut": asks}))], "", "", vec![decision(false, None, None)]).await;
+            assert_eq!(run.asks[0].payload["takeover"].get("signedOut"), want, "{need} {asks}");
+        }
     }
 
     /// Shows the card and waits for good.

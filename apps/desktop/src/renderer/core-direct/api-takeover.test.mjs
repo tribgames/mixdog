@@ -24,6 +24,15 @@ test('provideSecretInput sends approval/provideSecret with the trimmed request i
   ]);
 });
 
+test('the value a takeover ends in goes to the same slot, by its own request id', async () => {
+  const { calls, api } = setup();
+  assert.equal(await api.provideHandoffValue('secret_step-abcdefgh1234', 'token'), true);
+  assert.equal(await api.provideHandoffValue('secret_step-abcdefgh1234', ''), false);
+  assert.deepEqual(calls, [
+    { method: 'approval/provideSecret', params: { requestId: 'secret_step-abcdefgh1234', secret: 'token' } },
+  ]);
+});
+
 test('provideSecretInput takes the sign-in card suffix slots', async () => {
   const { calls, api } = setup();
   assert.equal(await api.provideSecretInput('secret_abcdefgh1234-username', 'me'), true);

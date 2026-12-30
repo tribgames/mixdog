@@ -1,17 +1,11 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type MutableRefObject,
-} from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { ErrorNotice } from './ErrorNotice';
 import { HeightSeat } from './transcript-height-motion';
 import { t } from './i18n';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import { bindQuestionKeys } from './approval-focus';
-import { focusCardWhenIdle, isImeKey, isTypingTarget } from './question-card-keys';
+import { OwnWordsField } from './own-words';
+import { focusCardWhenIdle, isTypingTarget } from './question-card-keys';
 import { getQuestionConfirm } from './question-confirm-preference';
 import { readerKeyFocus } from './own-scroll-writes';
 import { useSurfaceActive } from './surface-activity';
@@ -42,7 +36,7 @@ interface CardKeyContext {
   }>;
   stateRef: MutableRefObject<QuestionState>;
   rowRefs: MutableRefObject<Array<HTMLElement | null>>;
-  inputRef: MutableRefObject<HTMLInputElement | null>;
+  inputRef: MutableRefObject<HTMLTextAreaElement | null>;
   apply(action: QuestionAction): void;
 }
 
@@ -146,10 +140,9 @@ export function QuestionCard({
   const [resolving, setResolving] = useState(false);
   const [error, setError] = useState('');
   const resolvingRef = useRef(false);
-  const composingRef = useRef(false);
   const cardRef = useRef<HTMLElement | null>(null);
   const rowRefs = useRef<Array<HTMLElement | null>>([]);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const question = questions[index];
   const draft = drafts[index] ?? emptyDraft();
   const multi = question.multi_select === true;
@@ -221,23 +214,6 @@ export function QuestionCard({
     );
   }, [apply, surfaceActive]);
 
-  const moveFromInput = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (composingRef.current || isImeKey(event.nativeEvent)) return;
-    const optionCount = question.options.length;
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      advance();
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      void close();
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      focusRow(optionCount - 1);
-    }
-  };
-
-  const typed = draft.text.trim().length > 0;
   const primary = primaryAction(drafts, index);
   const primaryLabel = {
     skip: t('Skip'),
@@ -316,33 +292,20 @@ export function QuestionCard({
             );
           })}
         </div>
-        <label className="question-other" data-typed={typed || undefined}>
-          <input
+        <div className="question-other">
+          <OwnWordsField
             ref={(node) => {
               inputRef.current = node;
               rowRefs.current[question.options.length] = node;
             }}
-            type="text"
             value={draft.text}
-            maxLength={4000}
             disabled={resolving}
-            placeholder={t('Type your own answer')}
-            aria-label={t('Type your own answer')}
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(event) => apply({ type: 'text', value: event.target.value })}
-            onCompositionStart={() => {
-              composingRef.current = true;
-            }}
-            onCompositionEnd={() => {
-              composingRef.current = false;
-            }}
-            onBlur={() => {
-              composingRef.current = false;
-            }}
-            onKeyDown={moveFromInput}
+            onChange={(value) => apply({ type: 'text', value })}
+            onEnter={advance}
+            onEscape={() => void close()}
+            onArrowUp={() => focusRow(question.options.length - 1)}
           />
-        </label>
+        </div>
         {error && <ErrorNotice summary={error} />}
       </HeightSeat>
       <div className="question-foot">

@@ -189,8 +189,8 @@ const isVisualizePaneIndex = (pane: unknown): pane is number =>
 
 function visualizeExportCommand(base: VisualizeTabBase, command: VisualizeCommandInput): DesktopVisualizeTabCommand {
   const { format, pane } = command;
-  if (format !== 'png' && format !== 'pdf' && format !== 'project') {
-    throw new TypeError('visualize export format must be png, pdf, or project.');
+  if (format !== 'png' && format !== 'pdf' && format !== 'project' && format !== 'file') {
+    throw new TypeError('visualize export format must be png, pdf, project, or file.');
   }
   if (pane !== undefined && !isVisualizePaneIndex(pane)) {
     throw new TypeError('visualize pane index is invalid.');
@@ -401,7 +401,7 @@ const MODEL_SELECTION_KEYS = new Set([
 const MODEL_CATALOG_OPTION_KEYS = new Set(['force', 'refresh', 'quick', 'withCatalogState']);
 const PROVIDER_SETUP_OPTION_KEYS = new Set(['force', 'refresh', 'unlockKeychain', 'recheckKeychain']);
 const SKILLS_STATUS_OPTION_KEYS = new Set(['projectPath', 'scoped']);
-// A secret value has no key here: it travels only through provideSecretInput.
+// A secret value has no key here: it travels only through provideSecretInput and provideHandoffValue.
 const TOOL_APPROVAL_KEYS = new Set([
   'approved',
   'reason',
@@ -419,6 +419,7 @@ const TOOL_APPROVAL_RESPONSES = new Set<string>([
   'provide-secret',
   'skip',
   'done',
+  'instead',
 ]);
 const TOGGLEABLE_BUILTIN_TOOLS = new Set([
   'git',
@@ -639,6 +640,7 @@ export const CAPABILITY_ARITY = {
   getUsageRequests: [0, 1],
   getQuotaHistory: [0, 1],
   getSharedStats: [0, 1],
+  getCreditedPeople: [0, 0],
   setStatsSharing: [1, 1],
   getSessionUsage: [0, 1],
   consumeCodexRateLimitResetCredit: [1, 1],

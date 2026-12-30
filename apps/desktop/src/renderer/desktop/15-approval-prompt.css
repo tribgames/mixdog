@@ -173,6 +173,37 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
 .approval-link:hover {
   color: var(--mx-text);
 }
+/* Closes a card that may stay unanswered. */
+.approval-close {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  margin-inline-end: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  background: none;
+  color: var(--mx-text-muted);
+  cursor: pointer;
+}
+.approval-who + .approval-close {
+  margin-inline-start: 8px;
+}
+.approval-close:hover {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.approval-close > svg {
+  width: 14px;
+  height: 14px;
+}
+html[data-mixdog-mobile-tabs] .approval-close {
+  width: var(--mx-touch);
+  height: var(--mx-touch);
+  margin: -4px calc(-1 * var(--island-panel-inset)) -4px 0;
+}
 
 /* ── body: everything to read; it scrolls only in a pane too short for the card ── */
 .approval-body,
@@ -247,10 +278,24 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
 .approval-visual {
   min-width: 0;
 }
+/* The box for the person's own words: across the card, or under the text beside the picture, level with its end. */
+.approval-own {
+  min-width: 0;
+}
 @container approval-prompt (min-width: 560px) {
-  .approval-top:has(> .approval-visual) {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 24px;
+  .approval-top[data-visual] {
+    grid-template: "about visual" auto "own visual" 1fr / minmax(0, 1fr) auto;
+    column-gap: 24px;
+  }
+  .approval-top[data-visual] > .approval-about {
+    grid-area: about;
+  }
+  .approval-top[data-visual] > .approval-visual {
+    grid-area: visual;
+  }
+  .approval-top[data-visual] > .approval-own {
+    grid-area: own;
+    align-self: end;
   }
   .approval-visual > .approval-page-snapshot {
     width: 216px;
@@ -264,7 +309,15 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
 .approval-detail {
   white-space: pre-wrap;
 }
-.approval-site-line,
+.approval-step {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.approval-step + .approval-step {
+  margin-top: 6px;
+}
 .approval-where,
 .approval-quiet {
   font-size: var(--mx-font-meta);
@@ -294,9 +347,93 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.approval-prompt[data-step="refused"] .approval-site-line {
+/* The way to the page: its words are the button. */
+button.approval-where {
+  justify-self: start;
+  align-self: flex-start;
+  max-width: 100%;
+  margin-block: -3px;
+  padding: 3px 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.approval-where-end {
+  white-space: nowrap;
+}
+.approval-where-end > svg {
+  width: 13px;
+  height: 13px;
+  display: inline-block;
+  margin-inline-start: 5px;
+  vertical-align: -2px;
+}
+button.approval-where:hover:not(:disabled) > * {
+  color: var(--mx-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+button:is(.approval-where, .approval-page-row):disabled {
+  cursor: default;
+}
+/* On a phone the page is a row, with a small picture of it. */
+.approval-page-row {
+  min-width: 0;
+  width: 100%;
+  min-height: var(--mx-touch);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--mx-radius-lg);
+  background: var(--mx-hover);
+  color: var(--mx-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.approval-page-row:active:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-text) 14%, transparent);
+}
+.approval-page-row > img {
+  width: 56px;
+  height: 35px;
+  flex: none;
+  margin-inline-start: -4px;
+  border-radius: 5px;
+  object-fit: cover;
+  background: #fff;
+}
+.approval-page-row > span {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+}
+.approval-page-row .approval-where-address {
+  font-size: var(--mx-font-meta);
+  line-height: 18px;
+}
+/* Two lines of a page's name are enough to tell it. */
+.approval-page-row .approval-where-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+.approval-page-row .approval-where-address:only-child {
   font-size: inherit;
   line-height: inherit;
+}
+.approval-page-row > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--mx-text-muted);
 }
 .approval-where-address,
 .approval-quiet,
@@ -304,6 +441,9 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
 .approval-lines > [data-quiet],
 .approval-file > :is(span:not(.approval-tag), small) {
   color: var(--mx-text-muted);
+}
+.approval-where-address:only-child {
+  color: var(--mx-text);
 }
 .approval-target > b {
   font-weight: var(--mx-weight-medium);
@@ -402,6 +542,29 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
   background: #fff;
   box-shadow: 0 0 0 1px var(--mx-border-muted);
   cursor: zoom-in;
+}
+.approval-page-snapshot[data-opens] {
+  cursor: pointer;
+}
+.approval-picture-open {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--mx-radius-md);
+  background: #18181be6;
+  color: #fff;
+  opacity: 0;
+}
+.approval-page-snapshot:is(:hover, :focus-visible) > .approval-picture-open {
+  opacity: 1;
+}
+.approval-picture-open > svg {
+  width: 14px;
+  height: 14px;
 }
 .approval-page-snapshot:focus-visible {
   outline: 2px solid var(--mx-focus, #5bb0ff);
@@ -548,57 +711,64 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
 .approval-more[aria-expanded="true"] > svg {
   transform: rotate(180deg);
 }
+/* Ways that answer nothing stand in the text, underlined. */
+.approval-ways {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 16px;
+  margin-top: -4px;
+}
+.approval-ways > .approval-more {
+  align-self: auto;
+  margin-top: 0;
+}
+.approval-way-line {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: 18px;
+}
+.approval-way {
+  margin-block: -3px;
+  padding: 3px 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--mx-text-soft);
+  font: inherit;
+  font-size: var(--mx-font-meta);
+  text-align: start;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.approval-way:hover:not(:disabled) {
+  color: var(--mx-text);
+  text-decoration-color: currentColor;
+}
+:is(.approval-way, .approval-close, .approval-page-row, button.approval-where):focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: 2px;
+}
 
 /* what is typed or picked: each field named once, by its placeholder */
 .approval-controls {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 @container approval-prompt (min-width: 560px) {
-  .approval-controls {
-    grid-template-columns: minmax(0, 320px);
-  }
-  .approval-controls:has(> .approval-control + .approval-control) {
+  .approval-controls[data-two] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .approval-controls > :is(.approval-note, .approval-check) {
+    grid-column: 1 / -1;
+  }
 }
-.approval-control {
-  height: 36px;
-  display: flex;
-  align-items: center;
-  padding: 0 12px;
-  border-radius: 10px;
-  background: var(--mx-bg-base);
-  box-shadow: inset 0 0 0 1px var(--mx-border);
-}
-.approval-control:focus-within {
-  box-shadow: inset 0 0 0 1.5px var(--mx-accent);
-}
-.approval-control input {
-  min-width: 0;
-  height: 100%;
-  flex: 1;
-  padding: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--mx-text);
-  font: inherit;
-}
-.approval-control input[type="password"] {
-  letter-spacing: 0.08em;
-}
-.approval-control[data-code] input {
+.approval-controls[data-code] .mx-field:not(#_) > input:not(:placeholder-shown) {
   letter-spacing: 0.3em;
   font-variant-numeric: tabular-nums;
-}
-.approval-control input::placeholder {
-  color: var(--mx-text-muted);
-  letter-spacing: 0;
-  opacity: 1;
-}
-.approval-control input:disabled {
-  color: var(--mx-text-muted);
 }
 /* A command's question (ShellPromptCard.tsx): the program's own words in a plate, one field as wide as the card. */
 .approval-words.shell-prompt-question {
@@ -613,44 +783,6 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-@container approval-prompt (min-width: 560px) {
-  .approval-prompt[data-approval="terminal"] .approval-controls {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-/* Whether what is typed stays the user's own. */
-.approval-lock {
-  width: 28px;
-  height: 28px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  margin-inline: 4px -8px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--mx-text-muted);
-  cursor: pointer;
-}
-.approval-lock:hover:not(:disabled),
-.approval-lock[aria-pressed="true"] {
-  color: var(--mx-text);
-}
-.approval-lock[aria-pressed="true"]:not(:disabled) {
-  background: var(--mx-bg-layer-1);
-}
-.approval-lock:focus-visible {
-  outline: 2px solid var(--mx-focus, #5bb0ff);
-  outline-offset: -2px;
-}
-.approval-lock:disabled {
-  cursor: default;
-}
-.approval-lock > svg {
-  width: 14px;
-  height: 14px;
 }
 .approval-accounts {
   display: grid;
@@ -683,9 +815,19 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
   color: var(--mx-danger);
 }
 
-/* ── foot: every answer at its right end, the main one last ── */
+/* ── foot: every answer at its right end, the main one last; the keys of the box being written in at its left ── */
 .approval-prompt > .composer-island-panel-foot {
   justify-content: flex-end;
+}
+.approval-keys {
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: 28px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .approval-status {
   color: var(--mx-text-muted);
@@ -704,19 +846,6 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
   min-height: 28px;
   justify-content: center;
 }
-.approval-prompt .approval-buttons:has(> [data-aside]) {
-  flex: 1 1 auto;
-}
-.approval-prompt .approval-button[data-aside] {
-  margin-inline-end: auto;
-  padding-inline: 0;
-  color: var(--mx-text-muted);
-  box-shadow: none;
-}
-.approval-prompt .approval-button[data-aside]:hover:not(:disabled) {
-  color: var(--mx-text);
-  background: none;
-}
 .approval-prompt .approval-button:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--mx-accent) 55%, transparent);
@@ -727,15 +856,15 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
 }
 /* Narrow, the answers fill the row, one under the other only where they do not fit beside each other. */
 @container approval-prompt (max-width: 420px) {
+  .approval-keys {
+    display: none;
+  }
   .approval-prompt .approval-buttons {
     flex: 1 1 auto;
   }
   .approval-prompt .approval-button {
     flex: 1 1 0;
     min-width: max-content;
-  }
-  .approval-prompt .approval-button[data-aside] {
-    flex: none;
   }
 }
 html[data-mixdog-mobile-tabs] .approval-prompt .approval-button {
@@ -744,15 +873,28 @@ html[data-mixdog-mobile-tabs] .approval-prompt .approval-button {
   font-size: var(--mx-font-ui);
   line-height: 18px;
 }
+/* A finger's height for what is picked or pressed in a card; the words of a way keep the lines around them. */
+html[data-mixdog-mobile-tabs] :is(.approval-account, .approval-check, .approval-more, .approval-way) {
+  min-height: var(--mx-touch);
+}
 html[data-mixdog-mobile-tabs] .approval-more {
-  min-height: 32px;
+  margin-block: -8px;
 }
-html[data-mixdog-mobile-tabs] .approval-control {
-  height: 44px;
+html[data-mixdog-mobile-tabs] .approval-ways > * {
+  margin-block: -8px;
 }
-/* A finger's height for what is picked in a card. */
-html[data-mixdog-mobile-tabs] :is(.approval-account, .approval-check) {
-  min-height: var(--mx-touch-min, 40px);
+html[data-mixdog-mobile-tabs] .approval-way-line {
+  min-height: 24px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 4px;
+}
+html[data-mixdog-mobile-tabs] .approval-way {
+  margin-block: -13px;
+}
+html[data-mixdog-mobile-tabs] .approval-body > .approval-scroll {
+  padding-bottom: 16px;
 }
 
 /* ── short of room ── */

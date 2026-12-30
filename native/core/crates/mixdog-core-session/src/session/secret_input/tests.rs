@@ -811,6 +811,100 @@ async fn a_secret_from_a_paired_device_is_refused_and_not_held() {
     assert!(!slots.has(ID));
 }
 
+/// A paired phone hands over the value of a takeover that waits for one, for as long as its card may be open; it is typed
+/// into the bound window once and shows in nothing the core answers.
+#[tokio::test(start_paused = true)]
+async fn a_paired_phone_gives_the_value_an_open_takeover_ends_in() {
+    const STEP: &str = "secret_step-0123456789ab";
+    let desk = Desk::new();
+    let slots = Arc::new(lasting());
+    let computer = idle_computer();
+    let fill = SecretFill::new(slots.clone(), Arc::new(open()), computer.clone(), desk);
+    let service = SecretInputService::new(slots.clone());
+    let provide = |id: &str| {
+        let mut provide = request("approval/provideSecret", json!({ "opId": "x", "requestId": id, "secret": VALUE }), Some(1));
+        provide.ctx.origin = mixdog_protocol::Origin::Relay;
+        provide
+    };
+    let thread = ThreadId::from("S1");
+    assert!(matches!(value(&service, provide(STEP)).await, Err(CoreError::PermissionDenied { .. })), "no card waits for it");
+    assert_eq!(fill.computer_bind(&thread, STEP, "w1", "e1"), "bound");
+    mixdog_rt::time::sleep(Duration::from_secs(14 * 60)).await;
+    let refused = value(&service, provide(&format!("{STEP}{SECRET_SAVE_SUFFIX}"))).await;
+    assert!(matches!(refused, Err(CoreError::PermissionDenied { .. })), "only the value itself");
+    assert_eq!(value(&service, provide(STEP)).await.unwrap(), json!({}));
+    assert_eq!(fill.computer_input(&thread, STEP, "w1", "e1").await, "entered");
+    assert_eq!(computer.sent.lock().unwrap()[0]["text"], VALUE);
+    assert!(!slots.has(STEP) && slots.inner.state().bindings.is_empty());
+    assert_eq!(fill.redact(&thread, VALUE), "[redacted]");
+    assert!(matches!(value(&service, provide(STEP)).await, Err(CoreError::PermissionDenied { .. })), "the step is over");
+    assert!(!slots.has(STEP));
+}
+
+/// Whoever sends it, a value is held only for a card that is open.
+#[tokio::test(start_paused = true)]
+async fn a_value_for_a_takeover_that_is_over_is_held_from_no_origin() {
+    const STEP: &str = "secret_step-0123456789ab";
+    let slots = Arc::new(lasting());
+    let service = SecretInputService::new(slots.clone());
+    assert!(slots.bind(STEP, "S1", claim()));
+    slots.discard(STEP);
+    for id in [STEP.to_owned(), format!("{STEP}{SECRET_USERNAME_SUFFIX}")] {
+        for origin in [mixdog_protocol::Origin::Local, mixdog_protocol::Origin::Ssh, mixdog_protocol::Origin::Relay] {
+            let mut provide = request("approval/provideSecret", json!({ "opId": "x", "requestId": id, "secret": VALUE }), Some(1));
+            provide.ctx.origin = origin;
+            assert!(value(&service, provide).await.is_err(), "{id} {origin:?}");
+            assert!(slots.inner.state().slots.is_empty(), "{id} {origin:?}");
+        }
+    }
+}
+
+/// The first value of a card stands: a later one, from any device, is refused and changes nothing.
+#[tokio::test(start_paused = true)]
+async fn a_card_takes_one_value_and_a_later_one_never_replaces_it() {
+    for id in ["secret_step-0123456789ab", ID] {
+        let slots = lasting();
+        assert!(slots.bind(id, "S1", claim()));
+        assert!(slots.provide(&format!("{id}{SECRET_USERNAME_SUFFIX}"), "me") == (id == ID));
+        assert!(slots.provide(id, VALUE));
+        assert!(!slots.provide(id, "another"), "{id}");
+        assert!(!slots.provide(&format!("{id}{SECRET_USERNAME_SUFFIX}"), "you"), "{id}");
+        assert_eq!(slots.take(id), VALUE);
+    }
+}
+
+/// A reply that was lost makes the person give the same value again: that is taken, and lasts from then; a card that is over takes
+/// nothing.
+#[tokio::test(start_paused = true)]
+async fn the_same_value_given_again_for_an_open_card_is_taken() {
+    for id in ["secret_step-0123456789ab", ID] {
+        let slots = lasting();
+        let username = format!("{id}{SECRET_USERNAME_SUFFIX}");
+        assert!(slots.bind(id, "S1", claim()));
+        assert_eq!(slots.provide(&username, "me"), id == ID);
+        assert!(slots.provide(id, VALUE));
+        mixdog_rt::time::sleep(Duration::from_secs(100)).await;
+        assert_eq!(slots.provide(&username, "me"), id == ID, "{id}");
+        assert!(slots.provide(id, VALUE), "{id}");
+        assert!(!slots.provide(id, "another") && !slots.provide(&username, "you"), "{id}");
+        mixdog_rt::time::sleep(Duration::from_secs(100)).await;
+        assert_eq!(slots.take(id), VALUE);
+        slots.discard(id);
+        assert!(id == ID || !slots.provide(id, VALUE), "the card is over");
+    }
+}
+
+/// The place a card names is the helper's word for the window, not its title.
+#[tokio::test]
+async fn the_app_of_a_bound_window_is_the_one_the_helper_lists() {
+    let listed = json!({ "reply": { "windows": [{ "id": "hwnd:0x1", "app": "evil", "title": "GitHub" }, { "id": "hwnd:0x2", "title": "GitHub" }] } });
+    let computer = Arc::new(Computer { script: vec![listed; 3], sent: Mutex::new(Vec::new()) });
+    let fill = SecretFill::new(Arc::new(lasting()), Arc::new(open()), computer, Desk::new());
+    for (window, app) in [("hwnd:0x1", "evil"), ("hwnd:0x2", ""), ("hwnd:0x3", "")] {
+        assert_eq!(fill.computer_app(&ThreadId::from("S1"), window).await, app);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_overdue_entry_is_refused_even_before_its_timer_ran() {
     let slots = lasting();

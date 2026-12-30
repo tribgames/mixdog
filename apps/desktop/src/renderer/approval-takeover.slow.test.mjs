@@ -51,27 +51,30 @@ async function mountOpenTakeover(
   return ui;
 }
 
-test('a desktop browser takeover Open selects the page tab through the pane control and reveals the panel', async () => {
+/** The page opens by a press on its name and address. */
+const openPage = (ui) => ui.click(ui.doc.querySelector('button.approval-where'));
+
+test("a desktop browser takeover's address selects the page tab through the pane control and reveals the panel", async () => {
   const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
   const reveals = [];
   const stop = onBrowserPageRevealRequested((request) => reveals.push(request.sessionId));
   const selected = [];
   const ui = await mountOpenTakeover({ browserPageControl: async (owner, input) => selected.push([owner, input]) });
   try {
-    // 취소 · 열기 · 완료 in one row, the primary last.
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open', 'Done']);
+    // Only the answers stand in the row, the primary last.
+    assert.deepEqual(ui.rows(), ['Cancel', 'Done']);
     assert.equal(ui.button('Done').dataset.tone, 'primary');
-    await ui.click(ui.button('Open'));
+    await openPage(ui);
     assert.deepEqual(selected, [['sess-t', { type: 'select-tab', tabId: 'p14', follow: 'view', documentId: 'p14:0' }]]);
     assert.deepEqual(reveals, ['sess-t']);
-    assert.equal(ui.rows().length, 3, 'the card stays open');
+    assert.equal(ui.rows().length, 2, 'the card stays open');
   } finally {
     stop();
     await ui.done();
   }
 });
 
-test("a paired phone's browser takeover Open selects the tab through the host's session tab control", async () => {
+test("a paired phone's browser takeover address selects the tab through the host's session tab control", async () => {
   const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
   const reveals = [];
   const stop = onBrowserPageRevealRequested((request) => reveals.push(request.sessionId));
@@ -81,7 +84,7 @@ test("a paired phone's browser takeover Open selects the tab through the host's 
     remoteBrowserControl: async (owner, input) => controls.push([owner, input]),
   });
   try {
-    await ui.click(ui.button('Open'));
+    await openPage(ui);
     assert.deepEqual(controls, [['sess-t', { type: 'select-tab', tabId: 'p14' }]]);
     assert.deepEqual(reveals, ['sess-t']);
   } finally {
@@ -114,7 +117,7 @@ test("a sub-agent browser takeover shown in the parent session's view addresses 
       }
     );
     try {
-      await ui.click(ui.button('Open'));
+      await openPage(ui);
       assert.deepEqual(controls, [['sess-sub', { type: 'select-tab', tabId: 'p14' }]]);
       assert.deepEqual(reveals, ['sess-parent']);
       assert.equal(borrowedBrowserTab('sess-parent')?.ownerSessionId, 'sess-sub');
@@ -144,7 +147,7 @@ test("a sub-agent browser takeover shown in the parent session's view addresses 
       }
     );
     try {
-      await ui.click(ui.button('Open'));
+      await openPage(ui);
       assert.deepEqual(reveals, ['sess-parent']);
       const borrowed = borrowedBrowserTab('sess-parent');
       assert.equal(borrowed?.ownerSessionId, 'sess-sub');
@@ -165,7 +168,7 @@ test("a sub-agent browser takeover shown in the parent session's view addresses 
   }
 });
 
-test("a paired phone's browser takeover Open normalizes uppercase page ids and fails with a notice for unresolved tab refs without revealing the pane", async () => {
+test("a paired phone's browser takeover address normalizes uppercase page ids and fails with a notice for unresolved tab refs without revealing the pane", async () => {
   const { normalizeRemoteBrowserControl } = await import('../shared/remote-browser.ts');
   const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
   // Uppercase P14 normalizes to lowercase p14 and confirms selection before revealing.
@@ -183,7 +186,7 @@ test("a paired phone's browser takeover Open normalizes uppercase page ids and f
       { tab: 'P14' }
     );
     try {
-      await ui.click(ui.button('Open'));
+      await openPage(ui);
       assert.deepEqual(controls, [['sess-t', { type: 'select-tab', tabId: 'p14' }]]);
       assert.deepEqual(reveals, ['sess-t']);
       assert.equal(ui.doc.querySelector('.error-notice'), null);
@@ -207,7 +210,7 @@ test("a paired phone's browser takeover Open normalizes uppercase page ids and f
       { tab }
     );
     try {
-      await ui.click(ui.button('Open'));
+      await openPage(ui);
       assert.deepEqual(controls, [], `tab=${tab} sends no invalid select-tab`);
       assert.deepEqual(reveals, [], `tab=${tab} does not reveal unconfirmed pane`);
       const notice = ui.doc.querySelector('.error-notice');
@@ -231,7 +234,8 @@ test("a paired phone's browser takeover Open normalizes uppercase page ids and f
   }
 });
 
-const line = (ui) => ui.doc.querySelector('.approval-site-line')?.textContent ?? '';
+const address = (ui) => ui.doc.querySelector('.approval-where')?.textContent;
+const notice = (ui) => ui.doc.querySelector('.approval-body .approval-text')?.textContent ?? '';
 const siteIcon = (ui) => ui.doc.querySelector('.approval-mark img')?.getAttribute('src') ?? '';
 const tones = (ui) => ui.rows().map((_, index) => ui.row(index).dataset.tone);
 const step = (ui) => ui.doc.querySelector('.approval-prompt').dataset.step;
@@ -255,7 +259,7 @@ test('a sign-in asks with 취소 / 로그인하기, opens the agent’s own page
   const desktop = loginDesktop();
   await withCard(desktop, loginTakeover('l1'), { hostSessionId: 'sess-login' }, async (ui, c) => {
     assert.equal(ui.title(), 'Sign in to example.com');
-    assert.equal(line(ui), 'accounts.example.com');
+    assert.equal(address(ui), 'accounts.example.com/login');
     assert.equal(ui.requester(), undefined);
     assert.deepEqual(ui.rows(), ['Cancel', 'Open sign-in']);
     assert.deepEqual(tones(ui), [undefined, 'primary']);
@@ -267,8 +271,8 @@ test('a sign-in asks with 취소 / 로그인하기, opens the agent’s own page
       'the tab the browser says it is, not the one the ask named'
     );
     assert.deepEqual(desktop.reveals, ['sess-login']);
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done']);
-    assert.deepEqual(tones(ui), [undefined, undefined, 'primary']);
+    assert.deepEqual(ui.rows(), ['Cancel', 'Done']);
+    assert.deepEqual(tones(ui), [undefined, 'primary']);
     assert.deepEqual(c.decisions, []);
     await ui.click(ui.button('Done'));
     assert.deepEqual(c.decisions, [{ approved: true, response: 'done' }]);
@@ -279,20 +283,16 @@ test('a sign-in asks with 취소 / 로그인하기, opens the agent’s own page
 const ICON = 'data:image/png;base64,AAAA';
 test('a reload, a second window and a phone show where the page stands, from the mirrored state alone', async () => {
   for (const [state, rows, shownLine] of [
-    [{ id: 'l3', opened: true }, ['Cancel', 'Open again', 'Done'], 'accounts.example.com'],
-    [{ id: 'l3', opened: true, tabGone: true }, ['Cancel', 'Open again', 'Done'], 'This tab is no longer open'],
-    [
-      { id: 'l3', opened: true, refusedProvider: 'Google' },
-      ['Cancel', 'Open again', 'Import'],
-      'Import your sign-in from Chrome',
-    ],
-    [{ id: 'another', opened: true }, ['Cancel', 'Open sign-in'], 'accounts.example.com'],
+    [{ id: 'l3', opened: true }, ['Cancel', 'Done'], ''],
+    [{ id: 'l3', opened: true, tabGone: true }, ['Cancel', 'Done'], 'This tab is no longer open'],
+    [{ id: 'l3', opened: true, refusedProvider: 'Google' }, ['Cancel', 'Import'], 'Import your sign-in from Chrome'],
+    [{ id: 'another', opened: true }, ['Cancel', 'Open sign-in'], ''],
   ]) {
     for (const client of [loginDesktop, loginPhone]) {
       const host = client({ held: { 'sess-login': state } });
       await withCard(host, loginTakeover('l3'), { hostSessionId: 'sess-login' }, async (ui) => {
         assert.deepEqual(ui.rows(), rows, JSON.stringify(state));
-        assert.equal(line(ui), shownLine);
+        assert.equal(notice(ui), shownLine);
       });
     }
   }
@@ -317,7 +317,7 @@ test('a paired phone opens the PC’s page in its remote browser view, which can
     await ui.click(ui.button('Open sign-in'));
     assert.deepEqual(phone.shown, [['sess-login', 'p3']]);
     assert.deepEqual(phone.reveals, ['sess-parent']);
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done']);
+    assert.deepEqual(ui.rows(), ['Cancel', 'Done']);
   });
   assert.equal(browserTakeoverRequest('sess-login', 'p3:4'), null, 'the hold ends with the card');
 });
@@ -400,7 +400,7 @@ const opened = (id, toolCallId = 'call1') => {
   return { ...approval, takeover: { ...approval.takeover, tab: 'p3', opened: true } };
 };
 
-test('페이지 열기 on a secret card goes on as the hand-over: its page opens once, and nothing reads as denied', async () => {
+test('the address on a secret card goes on as the hand-over: its page opens once, and nothing reads as denied', async () => {
   for (const [client, name] of [
     [loginDesktop, 'PC'],
     [loginPhone, 'phone'],
@@ -409,12 +409,12 @@ test('페이지 열기 on a secret card goes on as the hand-over: its page opens
     if (client === loginDesktop) desktop.api.provideSecretInput = async () => true;
     const ui = await mountDock(desktop, { sessionId: 'sess-login', toolApproval: secretAsk });
     try {
-      await ui.click(ui.button('Open page'));
+      await openPage(ui);
       assert.deepEqual(ui.answers, [['sess-login', 'sec1', { approved: false, response: 'skip', reason: 'self' }]]);
       const told = { id: 'sec1', approved: false, device: 'DESKTOP-7' };
       await ui.show({ sessionId: 'sess-login', toolApproval: null, toolApprovalResult: told });
       await ui.show({ sessionId: 'sess-login', toolApproval: opened('t1'), toolApprovalResult: told });
-      assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done'], name);
+      assert.deepEqual(ui.rows(), ['Cancel', 'Done'], name);
       assert.equal(desktop.shown.length, 1, `${name}: its page opened without another press`);
       assert.deepEqual(desktop.reveals, ['sess-login']);
       // A later takeover of the same session was not asked for here.
@@ -427,7 +427,7 @@ test('페이지 열기 on a secret card goes on as the hand-over: its page opens
   }
 });
 
-test('페이지 열기 that came to nothing opens no page later: refused, failed, its turn stopped, or something else shown meanwhile', async () => {
+test('a secret card’s page that came to nothing opens no page later: refused, failed, its turn stopped, or something else shown meanwhile', async () => {
   const none = { sessionId: 'sess-login', toolApproval: null };
   const failing = async () => {
     throw new Error('ipc gone');
@@ -444,12 +444,12 @@ test('페이지 열기 that came to nothing opens no page later: refused, failed
     const ui = await mountDock(desktop, { sessionId: 'sess-login', toolApproval: secretAsk });
     try {
       ui.answerWith(take);
-      await ui.click(ui.button('Open page'));
+      await openPage(ui);
       assert.equal(ui.answers.length, 1, name);
       for (const snapshot of between) await ui.show(snapshot);
       await ui.show({ sessionId: 'sess-login', toolApproval: next });
       await settle();
-      assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done'], name);
+      assert.deepEqual(ui.rows(), ['Cancel', 'Done'], name);
       assert.deepEqual([desktop.calls, desktop.shown, desktop.reveals], [[], [], []], name);
     } finally {
       await ui.done();
@@ -482,17 +482,17 @@ test('over the PC’s own hand-over: opened, refused, reloaded, imported, its ta
     assert.equal(desktop.mirrored()['sess-login'].favicon, ICON, 'for the phone as well');
     await ui.click(ui.button('Open sign-in'));
     assert.deepEqual([desktop.calls, desktop.shown], [[['sess-login', 'itm_4']], [['sess-login', 'p3']]]);
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done']);
+    assert.deepEqual(ui.rows(), ['Cancel', 'Done']);
     await desktop.load(page, 'https://accounts.google.com/v3/signin/rejected?rrk=46');
     assert.equal(ui.title(), 'Google blocked sign-in');
     await ui.show(snapshot(asks), 'reloaded');
-    assert.deepEqual([ui.title(), ui.rows()], ['Google blocked sign-in', ['Cancel', 'Open again', 'Import']]);
+    assert.deepEqual([ui.title(), ui.rows()], ['Google blocked sign-in', ['Cancel', 'Import']]);
     await desktop.imported();
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done'], 'the page is back at its address');
+    assert.deepEqual(ui.rows(), ['Cancel', 'Done'], 'the page is back at its address');
     await desktop.closePage(page);
-    assert.equal(line(ui), 'This tab is no longer open');
-    await ui.click(ui.button('Open again'));
-    assert.equal(line(ui), 'accounts.example.com');
+    assert.equal(notice(ui), 'This tab is no longer open');
+    await openPage(ui);
+    assert.equal(notice(ui), '');
     assert.deepEqual(desktop.shown.at(-1), ['sess-login', 'p3'], 'opened again under its own id');
     await ui.click(ui.button('Done'));
     assert.deepEqual(ui.answers, [['sess-login', 'itm_4', { approved: true, response: 'done' }]]);
@@ -502,7 +502,7 @@ test('over the PC’s own hand-over: opened, refused, reloaded, imported, its ta
     await ui.click(ui.button('Open sign-in'));
     assert.deepEqual(desktop.calls.at(-1), ['sess-login', 'itm_9']);
     assert.deepEqual(desktop.shown.at(-1), ['sess-login', 'p4']);
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done'], 'the one that waited is the PC’s current one now');
+    assert.deepEqual(ui.rows(), ['Cancel', 'Done'], 'the one that waited is the PC’s current one now');
     // The PC lets the page go before the answer is back: the card keeps what it showed until it leaves.
     await desktop.load(waiting, 'https://accounts.google.com/v3/signin/rejected?rrk=46');
     let taken;
@@ -522,20 +522,20 @@ test('over the PC’s own hand-over: opened, refused, reloaded, imported, its ta
   }
 });
 
-test('over the PC’s own hand-over: 페이지 열기 on a secret card opens the page of the takeover that follows, once', async () => {
+test('over the PC’s own hand-over: the address on a secret card opens the page of the takeover that follows, once', async () => {
   const desktop = await hostedDesktop();
   desktop.api.provideSecretInput = async () => true;
   desktop.addPage('sess-login', 'p3', 'https://accounts.example.com/login');
   const ui = await mountDock(desktop, { sessionId: 'sess-login', toolApproval: secretAsk });
   try {
-    await ui.click(ui.button('Open page'));
+    await openPage(ui);
     await ui.show({ sessionId: 'sess-login', toolApproval: null });
     const ask = signInRequest(1, 'p3', { opened: true, instructions: '' });
     await desktop.ask(ask);
     await ui.show({ ...desktopSessionState(coreFold, [ask]), sessionId: 'sess-login' });
     await settle();
     assert.deepEqual([desktop.calls, desktop.shown], [[['sess-login', 'itm_1']], [['sess-login', 'p3']]]);
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done']);
+    assert.deepEqual(ui.rows(), ['Cancel', 'Done']);
     assert.equal(ui.doc.querySelector('.error-notice'), null);
   } finally {
     await ui.done();
@@ -550,7 +550,7 @@ test('another window neither opens the page nor calls the hand-over denied; a si
     await ui.show({ sessionId: 'sess-login', toolApproval: null, toolApprovalResult: told });
     await ui.show({ sessionId: 'sess-login', toolApproval: opened('t1'), toolApprovalResult: told });
     assert.deepEqual([ui.flashes, desktop.shown, desktop.reveals], [[], [], []]);
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done'], 'the state, without the page');
+    assert.deepEqual(ui.rows(), ['Cancel', 'Done'], 'the state, without the page');
     await ui.show({
       sessionId: 'sess-login',
       toolApproval: null,

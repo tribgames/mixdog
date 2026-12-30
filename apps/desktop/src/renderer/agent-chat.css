@@ -714,6 +714,10 @@ html[data-mixdog-mobile-tabs] .mx-handoff-line > button {
   font-size: var(--mx-font-micro);
   cursor: pointer;
 }
+.approval-ways.mx-routine-ways {
+  margin-top: 0;
+  padding: 0 12px 10px;
+}
 .mx-routine-foot {
   display: flex;
   flex-wrap: wrap;
@@ -721,9 +725,6 @@ html[data-mixdog-mobile-tabs] .mx-handoff-line > button {
   justify-content: flex-end;
   gap: 4px;
   padding: 6px 8px;
-}
-.mx-routine-foot[hidden] {
-  display: none;
 }
 .mx-routine-action {
   min-height: 28px;
@@ -736,9 +737,9 @@ html[data-mixdog-mobile-tabs] .mx-handoff-line > button {
   font-size: var(--mx-font-meta);
   cursor: pointer;
 }
-.mx-routine-action[data-quiet] {
-  color: var(--mx-text-soft);
-  background: none;
+html[data-mixdog-mobile-tabs] .mx-routine-foot > .mx-routine-action {
+  min-height: var(--mx-touch);
+  flex: 1;
 }
 .mx-routine-action:hover,
 .mx-routine-action:focus-visible {

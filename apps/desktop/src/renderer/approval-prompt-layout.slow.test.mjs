@@ -17,6 +17,7 @@ const STYLES = [
   css('./desktop/02-base.css'),
   css('./desktop/07-mobile-chrome.css'),
   css('./ui/tokens.css'),
+  css('./ui/field.css'),
   css('./desktop/15-composer.css'),
   css('./desktop/15-approval-prompt.css'),
 ].join('\n');
@@ -99,7 +100,6 @@ const PAGE = `
       })),
       focus: s.danger || s.risky ? 'deny' : 'primary',
       enterAllows: !(s.danger || s.risky),
-      onDeny: (reason) => (window.__pressed ??= []).push('deny:' + reason),
     });
   };
   const root = createRoot(document.getElementById('root'));
@@ -128,7 +128,6 @@ const PAGE = `
     ],
     focus: 'primary',
     enterAllows: true,
-    onDeny: () => {},
   });
   const paymentCard = () => h(ApprovalPrompt, {
     title: 'Make this payment?',
@@ -141,7 +140,6 @@ const PAGE = `
     ],
     focus: 'deny',
     enterAllows: false,
-    onDeny: () => {},
   });
   window.__renderPhone = (kind = 'email') => flushSync(() => root.render(h(React.Fragment, null,
     h('div', { className: 'transcript-shell', style: { flex: '1 1 0', minHeight: 0 } }),
@@ -162,13 +160,12 @@ const PAGE = `
         service: 'Shell',
         children: words(Array.from({ length: 12 }, (_, i) => 'step_' + i + ' --flag value-' + i + ' && echo "running long shell command part ' + i + '"').join(' && ')),
         buttons: [
-          { label: 'Deny', deny: true },
+          { label: 'Deny', deny: true, onClick: () => (window.__pressed ??= []).push('deny') },
           { label: 'Always allow', always: true, onClick: () => (window.__pressed ??= []).push('always') },
           { label: 'Allow just once', tone: 'primary', onClick: () => (window.__pressed ??= []).push('once') },
         ],
         focus: 'primary',
         enterAllows: true,
-        onDeny: (reason) => (window.__pressed ??= []).push('deny:' + reason),
       }),
       children: [
         h('form', { key: 'f', className: 'composer' }, h('div', { className: 'composer-input-row' }, h('textarea', { 'aria-label': 'Message', defaultValue: Array.from({ length: 6 }, (_, i) => 'draft line ' + i).join('\\n') })), h('div', { style: { height: '44px' } })),
@@ -190,7 +187,6 @@ const PAGE = `
       ],
       focus: 'primary',
       enterAllows: true,
-      onDeny: () => {},
     }, h(ApprovalTop, { visual: h('button', { className: 'approval-page-snapshot', style: { aspectRatio: '16 / 10' } }) },
       h(ApprovalWhere, { name: 'Shop · Sign up', address: 'shop.example.com/join' }),
       h(ApprovalFacts, { facts: Array.from({ length: 18 }, (_, i) => ({ label: 'Field ' + i, value: 'Value ' + i })) }))),
@@ -329,7 +325,6 @@ const PAGE = `
     const shown = [...prompt.querySelectorAll('*')].filter((node) => !node.closest('[role="status"], svg') && node.getClientRects().length > 0);
     const name = (node) => node.className + ': ' + node.textContent;
     const primary = prompt.querySelector('.approval-button[data-tone="primary"]');
-    const field = prompt.querySelector('.approval-control');
     return {
       step: prompt.dataset.step,
       card,
@@ -339,7 +334,7 @@ const PAGE = `
       head: box(prompt.querySelector('.approval-head')),
       above: Math.max(...[...prompt.querySelectorAll('.approval-head, .approval-body')].map((node) => box(node).bottom)),
       buttons: [...prompt.querySelectorAll('.approval-buttons > .approval-button')].map((node) => ({ ...box(node), tone: node.dataset.tone ?? '', label: node.textContent })),
-      rows: [...prompt.querySelectorAll('.approval-account, .approval-check, .approval-control')].map(box),
+      rows: [...prompt.querySelectorAll('.approval-account, .approval-check, .mx-field')].map(box),
       outside: shown.filter((node) => box(node).left < card.left - 0.5 || box(node).right > card.right + 0.5).map(name),
       clipped: shown
         .filter((node) => node.tagName !== 'INPUT' && node.clientWidth > 0)
@@ -674,7 +669,7 @@ test('a click-only allow (payment, delete, unconfirmed receiver, outside file) i
     });
     await keysOpen(tab);
     await tab.keyboard.press('Enter');
-    assert.deepEqual(await tab.evaluate(() => window.__pressed), ['deny:'], `${scenario}: Deny by key`);
+    assert.deepEqual(await tab.evaluate(() => window.__pressed), ['Deny'], `${scenario}: Deny by key`);
     assert.equal(
       await tab.evaluate(() => document.querySelector('.approval-deny, textarea[aria-label="What to do instead"]')),
       null,
@@ -801,7 +796,7 @@ test('a card that docks while the user types takes none of their keys; it answer
     'Tab reaches the card'
   );
   await tab.keyboard.press('Escape');
-  assert.deepEqual(await tab.evaluate(() => window.__pressed), ['deny:'], 'Esc on the card denies');
+  assert.deepEqual(await tab.evaluate(() => window.__pressed), ['deny'], 'Esc on the card denies');
   // Answered: the composer is back, its draft intact.
   await tab.evaluate(() => window.__renderDesktopShell(false));
   await idle(tab);
@@ -936,7 +931,7 @@ const pageRequest = (pageTitle, origin) => ({
 });
 const ADDRESS = 'secure-checkout.payments-bank.example';
 
-test('the page address stands whole and in view under any title: a long title gives way, to one line', async (t) => {
+test('the page address stands whole and in view under any title: a long title gives way, to one line, two in a phone’s row', async (t) => {
   const title = 'Exclusive Limited-Time Checkout Confirmation Offer With Extra Banner Text. '.repeat(6);
   for (const pane of [...PANES, { phone: true, width: 340, height: 360 }]) {
     const { show } = await inPane(t, pane);
@@ -944,9 +939,12 @@ test('the page address stands whole and in view under any title: a long title gi
       const m = await show(pageRequest(title, `https://${host}`));
       const at = `${pane.width}×${pane.height} ${JSON.stringify(m)}`;
       assert.ok(m.address.seen && !m.address.cut, `${at}: the address, whole`);
-      assert.ok(m.where.cut && m.where.height < 30, `${at}: the title is what is cut`);
+      if (pane.phone) assert.ok(m.where.height < 45, `${at}: the title is what is cut`);
+      else assert.ok(m.where.cut && m.where.height < 30, `${at}: the title is what is cut`);
       assert.ok(m.address.left >= 0 && m.address.right <= pane.width, `${at}: inside the pane`);
     }
+    // On a phone the row that opens the page has the title over the address.
+    if (pane.phone) continue;
     const short = await show(pageRequest('Shop', `https://${ADDRESS}`));
     assert.ok(near(short.where.top, short.address.top) && !short.where.cut, 'a short title shares the line');
   }

@@ -69,9 +69,8 @@ function Pane({ id, front, card, field, answered }) {
               children: field && h('input', { className: 'code' }),
               focus: field ? 'card' : 'primary',
               enterAllows: true,
-              onDeny: () => answered.push('deny'),
               buttons: [
-                { label: 'Deny', deny: true },
+                { label: 'Deny', deny: true, onClick: () => answered.push('deny') },
                 { label: 'Allow', tone: 'primary', onClick: () => answered.push('allow') },
               ],
             })

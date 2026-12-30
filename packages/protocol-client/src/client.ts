@@ -344,6 +344,10 @@ const FEED_GONE: ReadonlySet<string> = new Set([
   'methodNotFound',
   'invalidParams',
 ]);
+/** Methods whose params may not be kept (a secret): written at once on the connection that is ready, or rejected. The call never
+ *  waits for a connection, is not sent again after `-32001`, and is not held to be reconciled: a lost link rejects it as
+ *  `connectionLost`, its outcome unknown. */
+const WRITTEN_ONCE: ReadonlySet<string> = new Set(['approval/provideSecret']);
 /** What one call's time limit knows of the call (`Engine.bounded`). */
 interface CallLimit {
   readonly method: string;
@@ -351,6 +355,8 @@ interface CallLimit {
   expired: boolean;
   /** Its request is out (written, not refused). */
   sent: boolean;
+  /** Its method is one of `WRITTEN_ONCE`. */
+  once?: boolean;
   /** Rejects when the work the request belongs to ended: `run` then leaves whatever it waits in (readiness, backpressure). */
   readonly ended?: Promise<never>;
   /** Set while the request is pending: takes it out of the pending ones, failing its wait, so its late answer is consumed
@@ -2541,9 +2547,10 @@ class Engine implements ProtocolClient<Json> {
     }
     const opId = info.mutation ? (p as { opId: string }).opId : null;
     const sync = this.callSyncHook(method, p);
-    return this.bounded(method, options?.timeoutMs, opId, (limit) =>
-      this.run(method, p, info, sync, false, options?.sent, limit)
-    ) as Promise<never>;
+    return this.bounded(method, options?.timeoutMs, opId, (limit) => {
+      limit.once = WRITTEN_ONCE.has(method);
+      return this.run(method, p, info, sync, false, options?.sent, limit);
+    }) as Promise<never>;
   }
 
   private bounded<T>(
@@ -2650,7 +2657,7 @@ class Engine implements ProtocolClient<Json> {
     // Work that ended leaves the wait it is in at once; it is never written after that.
     const unlessEnded = <T>(wait: Promise<T>): Promise<T> => (limit?.ended ? Promise.race([wait, limit.ended]) : wait);
     for (;;) {
-      if (stay) {
+      if (stay || limit?.once) {
         if (this.status.state !== 'ready' || generation !== this.generation) throw fail({ kind: 'connectionLost' });
       } else {
         await unlessEnded(this.whenReady(limit?.ended));
@@ -2673,6 +2680,7 @@ class Engine implements ProtocolClient<Json> {
         if (limit) limit.sent = true;
         return await this.rpc(method, params, info.class, sync, onSent, limit);
       } catch (e) {
+        if (limit?.once) throw e;
         const d = detailOf(e);
         if (d.kind === 'rpc' && d.code === -32001) {
           // Refused before it ran: it has not been out.

@@ -7,6 +7,7 @@ import {
   type ApprovalButton,
   type ApprovalFact,
   ApprovalFacts,
+  ApprovalOwnWords,
   ApprovalPageSnapshot,
   ApprovalPrompt,
   ApprovalRaw,
@@ -30,6 +31,7 @@ import { setBrowserApprovalSessionIds, setHostBrowserApprovalSessionIds } from '
 import { showDesktopToast } from './desktop-toasts';
 import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
+import { useOwnWords } from './own-words';
 
 /** The store action a kind of gated step is mapped to for its card title. */
 const KIND_ACTION: Record<string, string> = {
@@ -343,9 +345,11 @@ export function BrowserApprovalCard({
   const hint = (...parts: string[]) => parts.filter(Boolean).join(' ') || undefined;
   const [error, setError] = useState<ScreenNotice>('');
   const page = useHandoverPage(prompt, hostSessionId, setError);
+  const own = useOwnWords(hostSessionId, prompt.id);
+  const openPage = page.available ? () => void page.show('') : undefined;
   // A request that cannot be remembered offers no 항상 허용.
   const buttons: ApprovalButton[] = [
-    { label: t('Approval: Deny'), deny: true },
+    { label: t('Approval: Deny'), deny: true, onClick: () => answer(prompt, 'deny') },
     ...(prompt.remember
       ? [
           {
@@ -367,6 +371,8 @@ export function BrowserApprovalCard({
   const elsewhere = Boolean(prompt.sessionId && prompt.sessionId !== surface && prompt.sessionId !== hostSessionId);
   const snapshot = parseApprovalPageSnapshot(prompt.snapshot);
   const pageName = prompt.pageTitle?.trim() || grantSite || t('Browser');
+  // The box for the person's words ends the card: beside the picture only where nothing comes after it.
+  const beside = Boolean(snapshot) && !prompt.details;
   return (
     <ApprovalPrompt
       title={title}
@@ -374,22 +380,26 @@ export function BrowserApprovalCard({
       icon={<Globe />}
       requester={elsewhere ? requester : undefined}
       sessionLink={elsewhere ? { sessionId: prompt.sessionId, label: t('Open session') } : null}
-      onOpenPage={page.available ? () => void page.show('') : undefined}
       queue={queueLabel}
       buttons={buttons}
       focus={pointerOnly ? 'deny' : 'primary'}
       enterAllows={!pointerOnly}
       error={error}
-      onDeny={(reason) => answer(prompt, 'deny', reason)}
+      own={own}
+      onSend={(words) => answer(prompt, 'deny', words)}
       kind="browser"
     >
-      <ApprovalTop visual={snapshot && <ApprovalPageSnapshot snapshot={snapshot} label={pageName} />}>
-        <ApprovalWhere name={pageName} address={addressOf(prompt.url)} />
+      <ApprovalTop
+        visual={snapshot && <ApprovalPageSnapshot snapshot={snapshot} label={pageName} onOpen={openPage} />}
+        below={beside && <ApprovalOwnWords />}
+      >
+        <ApprovalWhere name={pageName} address={addressOf(prompt.url)} onOpen={openPage} />
         <BrowserApprovalTarget prompt={prompt} />
         <BrowserApprovalSteps prompt={prompt} hasMarkedSpot={Boolean(snapshot?.targetBox)} />
         <BrowserApprovalFiles prompt={prompt} />
       </ApprovalTop>
       {prompt.details && <ApprovalRaw text={prompt.details} />}
+      {!beside && <ApprovalOwnWords />}
     </ApprovalPrompt>
   );
 }

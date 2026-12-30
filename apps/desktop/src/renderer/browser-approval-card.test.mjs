@@ -725,7 +725,7 @@ test('a browser card offers 거부 · 항상 허용 · 이번만 허용; one ask
   }
 });
 
-test('a control is named without the marks that only keep its name in order, and Open page shows the asking browser', async () => {
+test('a control is named without the marks that only keep its name in order; the address and the picture open the asking page', async () => {
   const api = desktop();
   const opened = [];
   const stop = onBrowserPageRevealRequested((request) => opened.push(request.sessionId));
@@ -737,15 +737,18 @@ test('a control is named without the marks that only keep its name in order, and
     const docked = doc.getElementById('chat');
     const clicks = (label) => ({ verb: 'click', label, fallback: 'button' });
     const steps = [clicks('Send \u202a(Ctrl-Enter)\u202c'), clicks('Pay \u202emoc.knab\u202c')];
-    await api.send(prompt({ id: 'm1', steps }));
+    const snapshot = { dataUrl: 'data:image/jpeg;base64,/9j/4AAQ', width: 640, height: 360 };
+    await api.send(prompt({ id: 'm1', steps, snapshot }));
     assert.deepEqual(
       [...docked.querySelectorAll('.approval-fields > div')].map((row) => row.textContent),
       ['Click "Send (Ctrl-Enter)"', 'Click "Pay \\u{202E}moc.knab\\u{202C}"'],
       'one that turns the words is spelled out'
     );
     assert.deepEqual(labels(docked), ['Deny', 'Always allow', 'Allow just once'], 'none of the answers');
-    await click(button(docked, 'Open page'));
-    assert.deepEqual(opened, ['sess_home_marketer']);
+    await click(docked.querySelector('button.approval-where'));
+    await click(docked.querySelector('.approval-page-snapshot'));
+    assert.deepEqual(opened, ['sess_home_marketer', 'sess_home_marketer']);
+    assert.equal(doc.querySelector('dialog.image-lightbox'), null);
     assert.deepEqual(api.decisions, [], 'and answers nothing');
     await api.send({ id: 'm1', closed: true });
   } finally {

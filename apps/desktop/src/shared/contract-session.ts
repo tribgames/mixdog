@@ -602,11 +602,13 @@ export interface ToolApprovalDecision {
   reason?: string;
   /** ask_user answers, aligned by index with the questions; null = unanswered. */
   answers?: Array<{ selected: string[]; text?: string } | null>;
-  /** ask_user: the composer message that answered the question. */
+  /** ask_user: the composer message that answered the question; `instead`: the person's words. */
   reply?: string;
   /** Human-in-the-loop response (human-gate/requests.mjs); never carries a
-   *  secret value — that goes through provideSecretInput only. */
-  response?: 'approve' | 'deny' | 'edit-and-approve' | 'provide-secret' | 'skip' | 'done';
+   *  secret value — that goes through provideSecretInput or
+   *  provideHandoffValue only. `instead` (secret, takeover) is made by
+   *  handoff-answer.ts `insteadDecision`. */
+  response?: 'approve' | 'deny' | 'edit-and-approve' | 'provide-secret' | 'skip' | 'done' | 'instead';
   /** edit-and-approve: the card's edited text for the request's editable fields. */
   editedArgs?: Record<string, string>;
   /** `session`: allow this action kind for the rest of this session only. */

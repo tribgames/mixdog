@@ -145,6 +145,7 @@ export function GitPanel({ api }: { api?: Partial<DesktopApi> } = {}) {
           description={status?.installed ? `gh ${status.version || ''}`.trim() : undefined}
           status={cli.label}
           tone={cli.tone}
+          dataAttributes={flowLive ? { 'data-asks': '' } : undefined}
           control={
             <>
               {!loading && !status?.installed && (
@@ -183,15 +184,6 @@ export function GitPanel({ api }: { api?: Partial<DesktopApi> } = {}) {
                   {t('Connect')}
                 </Button>
               )}
-              {flowLive && deviceCode.active && (
-                <Button
-                  size="sm"
-                  disabled={busyAny}
-                  onClick={deviceCode.opened ? deviceCode.reopen : deviceCode.openGithub}
-                >
-                  {deviceCode.opened ? t('Open GitHub again ↗') : t('Copy & open GitHub ↗')}
-                </Button>
-              )}
               {flowLive && (
                 <Button
                   variant="quiet"
@@ -206,6 +198,15 @@ export function GitPanel({ api }: { api?: Partial<DesktopApi> } = {}) {
                   }
                 >
                   {t('Cancel')}
+                </Button>
+              )}
+              {flowLive && deviceCode.active && (
+                <Button
+                  size="sm"
+                  disabled={busyAny}
+                  onClick={deviceCode.opened ? deviceCode.reopen : deviceCode.openGithub}
+                >
+                  {deviceCode.opened ? t('Open GitHub again ↗') : t('Copy & open GitHub ↗')}
                 </Button>
               )}
               {status?.authenticated && (

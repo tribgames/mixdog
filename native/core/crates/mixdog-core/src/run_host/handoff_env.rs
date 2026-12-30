@@ -113,6 +113,10 @@ impl HandoffEnv for SessionHandoffEnv {
         self.fill.computer_bind(thread, request_id, window_id, reference)
     }
 
+    async fn computer_app(&self, thread: &ThreadId, window_id: &str) -> String {
+        self.fill.computer_app(thread, window_id).await
+    }
+
     async fn computer_input(&self, thread: &ThreadId, request_id: &str, window_id: &str, reference: &str) -> String {
         if self.no_secret_host(thread, request_id) {
             return "blocked".to_owned();

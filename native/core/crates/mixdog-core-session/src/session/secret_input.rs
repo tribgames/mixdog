@@ -1,6 +1,7 @@
 //! Secret input (Node's `apps/desktop/src/main/secret-input.ts` over `secret-requests.ts`): the
-//! value the card or a paired phone hands `approval/provideSecret` for a human-gate `secret`
-//! request is held in a one-shot slot under the request id the runtime minted, and the request
+//! value the card hands `approval/provideSecret` for a human-gate `secret` request, or for the
+//! value a takeover ends in (the one a paired phone may hand over too), is held in a one-shot slot under
+//! the request id the runtime minted, never replaced by a different one, and the request
 //! is bound to the session and target it was made for. The fill that consumes the slot
 //! (`fill`) takes the value once, after the binding is checked, and hands it to the host
 //! command for that one fill. The value is never logged, echoed, recorded in an op record (an
@@ -45,6 +46,7 @@ use mixdog_core_api::service::Admit;
 use mixdog_core_base::support::decode;
 use mixdog_core_base::support::failed;
 use mixdog_core_base::support::wrong_method;
+use mixdog_tools::state::handoff::STEP_VALUE_ID;
 use serde_json::Value;
 use serde_json::json;
 
@@ -113,7 +115,7 @@ pub const PROVIDE_SECRET: &str = "approval/provideSecret";
 pub const SECRET_INPUT_TIMEOUT: Duration = Duration::from_millis(120_000);
 /// `BINDING_TIMEOUT_MS`: a computer binding outlives its card's own wait (the runtime's 120 s) a little.
 pub const SECRET_BINDING_TIMEOUT: Duration = Duration::from_millis(180_000);
-/// A browser binding outlives its sign-in card's 15-minute wait a little. It holds no value.
+/// A browser binding, and the binding of a takeover's value, outlives its card's 15-minute wait a little. It holds no value.
 pub const BROWSER_BINDING_TIMEOUT: Duration = Duration::from_secs(16 * 60);
 const MAX_SECRET_LENGTH: usize = 4_096;
 /// `shared/secret-slots.ts`.
@@ -121,7 +123,7 @@ pub const SECRET_USERNAME_SUFFIX: &str = "-username";
 pub const SECRET_SAVE_SUFFIX: &str = "-save";
 
 /// `/^secret_[A-Za-z0-9-]{8,80}$/`.
-fn is_request_id(id: &str) -> bool {
+pub(super) fn is_request_id(id: &str) -> bool {
     let Some(rest) = id.strip_prefix("secret_") else { return false };
     (8..=80).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
@@ -201,6 +203,16 @@ struct State {
     bindings: HashMap<String, Held<Bound>>,
 }
 
+impl State {
+    fn has_value(&self, id: &str) -> bool {
+        self.slots.get(id).is_some_and(|held| Instant::now() < held.deadline)
+    }
+
+    fn is_bound(&self, id: &str) -> bool {
+        self.bindings.get(id).is_some_and(|held| Instant::now() < held.deadline)
+    }
+}
+
 struct Inner {
     timeout: Duration,
     binding_timeout: Duration,
@@ -267,21 +279,13 @@ impl SecretSlots {
         }))
     }
 
-    fn hold_slot(&self, id: &str, value: String) {
-        let mut state = self.inner.state();
-        state.generation += 1;
-        let generation = state.generation;
-        let deadline = Instant::now() + self.inner.timeout;
-        let timer = self.timer(Which::Slot, id, generation, deadline);
-        state.slots.insert(id.to_owned(), Held { value, generation, deadline, _timer: timer });
-    }
-
     fn hold_binding(&self, id: &str, bound: Bound) {
         let mut state = self.inner.state();
         state.generation += 1;
         let generation = state.generation;
         let lasts = match bound.target {
             Target::Browser { .. } => self.inner.browser_binding_timeout,
+            Target::Computer { .. } if id.starts_with(STEP_VALUE_ID) => self.inner.browser_binding_timeout,
             Target::Computer { .. } => self.inner.binding_timeout,
         };
         let deadline = Instant::now() + lasts;
@@ -336,20 +340,36 @@ impl SecretSlots {
         }
     }
 
-    /// `provide`: false (nothing held) when the id is not a runtime-minted one or the value is
-    /// empty or over 4096 UTF-16 units. Any caller that names the id may provide: the session
-    /// and target binding is checked where the value is consumed.
+    /// `provide`: false (nothing held) when the id is not a runtime-minted one, the value is empty or over 4096 UTF-16 units,
+    /// the card already has another one, or the takeover the value is for is over. The same value again is the same act (its reply
+    /// was lost): it is taken and lasts from now. Any caller that names the id may provide: the session and target binding is
+    /// checked where the value is consumed.
     pub fn provide(&self, request_id: &str, value: &str) -> bool {
         if !is_request_id(request_id) || value.is_empty() || mixdog_js::utf16_len(value) > MAX_SECRET_LENGTH {
             return false;
         }
-        self.hold_slot(request_id, value.to_owned());
+        let card = [SECRET_USERNAME_SUFFIX, SECRET_SAVE_SUFFIX].iter().find_map(|suffix| request_id.strip_suffix(suffix)).unwrap_or(request_id);
+        let mut state = self.inner.state();
+        let again = state.has_value(request_id) && state.slots.get(request_id).is_some_and(|held| held.value == value);
+        if (state.has_value(card) && !again) || (request_id.starts_with(STEP_VALUE_ID) && !state.is_bound(request_id)) {
+            return false;
+        }
+        state.generation += 1;
+        let generation = state.generation;
+        let deadline = Instant::now() + self.inner.timeout;
+        let timer = self.timer(Which::Slot, request_id, generation, deadline);
+        state.slots.insert(request_id.to_owned(), Held { value: value.to_owned(), generation, deadline, _timer: timer });
         true
+    }
+
+    /// Whether `request_id` is the value of a takeover whose card may still be open.
+    fn awaits_step_value(&self, request_id: &str) -> bool {
+        request_id.starts_with(STEP_VALUE_ID) && self.inner.state().is_bound(request_id)
     }
 
     /// `has`: a value was handed for the request (it is not taken).
     pub fn has(&self, request_id: &str) -> bool {
-        self.inner.state().slots.get(request_id).is_some_and(|held| Instant::now() < held.deadline)
+        self.inner.state().has_value(request_id)
     }
 
     /// `take`: one-shot; the slot is empty afterwards, and an absent one reads as `""`.
@@ -375,7 +395,8 @@ impl SecretSlots {
     }
 }
 
-/// `approval/provideSecret`: a Local or SSH desktop card's value into the slot of a request.
+/// `approval/provideSecret`: a card's value into the slot of a request. A secret card is answered on a Local or SSH desktop; a
+/// paired phone, whose every request reaches the core end-to-end encrypted, hands over the value of an open takeover alone.
 pub struct SecretInputService {
     slots: Arc<SecretSlots>,
 }
@@ -395,13 +416,13 @@ impl DomainService for SecretInputService {
     async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
         match req.method.as_str() {
             PROVIDE_SECRET => {
-                if req.ctx.origin == mixdog_protocol::Origin::Relay {
-                    return Err(CoreError::PermissionDenied { method: PROVIDE_SECRET.into(), origin: req.ctx.origin });
-                }
                 // The op record would hold the request: it is refused before the value is read.
                 req.op.as_ref().ok_or(CoreError::OpIdRequired)?;
                 let params: ApprovalProvideSecretParams = decode(&req)?;
                 let id = required_request_id(&params.request_id).map_err(thrown)?;
+                if req.ctx.origin == mixdog_protocol::Origin::Relay && !self.slots.awaits_step_value(id) {
+                    return Err(CoreError::PermissionDenied { method: PROVIDE_SECRET.into(), origin: req.ctx.origin });
+                }
                 // The IPC handler answers `false` for a refusal; the wire result is empty, so a
                 // refusal is an error (decisions.md, "wu-secret-input").
                 if !self.slots.provide(id, &params.secret) {

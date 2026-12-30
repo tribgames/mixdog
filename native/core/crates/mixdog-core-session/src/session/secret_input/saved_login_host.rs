@@ -138,17 +138,23 @@ impl HelperWindowPids {
     }
 }
 
+/// The window `window_id` as the session's helper lists it now.
+pub(super) async fn listed_window(commands: &dyn ComputerCommands, thread: &ThreadId, window_id: &str) -> Result<Option<Value>, String> {
+    let reply = commands.execute(thread, json!({ "action": "list_windows", "session_id": thread.as_str() })).await?;
+    let wanted = window_id.to_lowercase();
+    let windows = reply.get("windows").and_then(Value::as_array);
+    Ok(windows
+        .and_then(|windows| windows.iter().find(|window| mixdog_js::value_to_string(window.get("id").unwrap_or(&Value::Null)).to_lowercase() == wanted))
+        .cloned())
+}
+
 #[async_trait]
 impl WindowPids for HelperWindowPids {
     async fn window_pid(&self, window_id: &str) -> Result<Option<String>, String> {
-        let reply = self.commands.execute(&self.thread, json!({ "action": "list_windows", "session_id": self.thread.as_str() })).await?;
-        let wanted = window_id.to_lowercase();
-        let owner = reply
-            .get("windows")
-            .and_then(Value::as_array)
-            .and_then(|windows| windows.iter().find(|window| mixdog_js::value_to_string(window.get("id").unwrap_or(&Value::Null)).to_lowercase() == wanted));
+        let owner = listed_window(&*self.commands, &self.thread, window_id).await?;
         // `owner?.pid ? String(owner.pid) : undefined`
         Ok(owner
+            .as_ref()
             .and_then(|window| window.get("pid"))
             .filter(|pid| !matches!(pid, Value::Null | Value::Bool(false)) && pid.as_f64() != Some(0.0) && pid.as_str() != Some(""))
             .map(mixdog_js::value_to_string))

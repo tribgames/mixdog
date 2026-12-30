@@ -2095,33 +2095,9 @@ ul.composer-island-jobs > .composer-island-row {
   font-size: 12px;
   font-weight: 400;
 }
+/* The box every asking card ends with (own-words.tsx), under the options. */
 .question-other {
-  min-height: 36px;
-  display: flex;
-  align-items: center;
-  padding: 6px 12px 6px 38px;
-  cursor: text;
-}
-.question-other:hover,
-.question-other:focus-within {
-  background: var(--mx-hover);
-}
-.question-other input {
-  width: 100%;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--mx-text);
-  font: inherit;
-  font-weight: 400;
-}
-.question-card .question-other input:focus-visible {
-  outline: none;
-}
-.question-other input::placeholder {
-  color: var(--mx-text-muted);
+  padding: 6px 12px 12px;
 }
 .question-foot {
   min-height: 44px;
@@ -2168,6 +2144,7 @@ ul.composer-island-jobs > .composer-island-row {
 }
 .ask-user-record-typed {
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 .ask-user-record-none {
   color: var(--mx-text-muted);
@@ -2197,9 +2174,13 @@ ul.composer-island-jobs > .composer-island-row {
 html[data-mixdog-mobile-tabs] .question-card[data-agent-mode] {
   width: min(var(--mx-agent-bubble-max, 100%), 86%);
 }
-html[data-mixdog-mobile-tabs] .question-option,
-html[data-mixdog-mobile-tabs] .question-other {
-  min-height: var(--mx-touch-min);
+html[data-mixdog-mobile-tabs] .question-option {
+  min-height: var(--mx-touch);
+}
+html[data-mixdog-mobile-tabs] .question-close {
+  width: var(--mx-touch);
+  height: var(--mx-touch);
+  margin: -6px -8px -6px 0;
 }
 /* A narrow card stacks the meta under the title instead of cutting the title. */
 html[data-mixdog-mobile-tabs] .question-title {

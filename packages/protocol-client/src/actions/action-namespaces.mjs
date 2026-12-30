@@ -340,5 +340,5 @@ export const ACTION_NAMESPACES = Object.freeze({
   memory: ['memoryControl', 'recall'],
   diagnostics: ['runDoctor'],
   storage: ['getStorageSummary', 'listStorageItems', 'previewStorageClean', 'cleanStorage', 'cancelStorageClean'],
-  stats: ['getSharedStats', 'previewStatsReport', 'setStatsSharing'],
+  stats: ['getCreditedPeople', 'getSharedStats', 'previewStatsReport', 'setStatsSharing'],
 });

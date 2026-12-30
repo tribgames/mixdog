@@ -3,6 +3,7 @@ import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -16,6 +17,7 @@ import {
 } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import type { ToolApprovalDecision } from '../shared/contract';
 import { BROWSER_SECRET_SELF_DECISION } from '../shared/contract-browser';
+import { insteadDecision } from '../shared/handoff-answer';
 import { loginSiteLabel } from '../shared/login-site';
 import { SECRET_SAVE_SUFFIX, SECRET_USERNAME_SUFFIX } from '../shared/secret-slots';
 import { agentHomeTitle } from './agent-contacts-model';
@@ -38,26 +40,33 @@ import {
   type ApprovalButton,
   type ApprovalFact,
   ApprovalFacts,
+  ApprovalOwnWords,
   ApprovalPageSnapshot,
   ApprovalPicture,
   ApprovalPrompt,
   ApprovalRaw,
   ApprovalTarget,
+  ApprovalText,
   ApprovalTop,
+  ApprovalWay,
   ApprovalWhere,
   ApprovalWords,
   addressOf,
   clock,
   parseApprovalPageSnapshot,
   safeApprovalImageUrl,
+  shortAddress,
   spelled,
 } from './approval-prompt';
 import { noteApprovalDecision } from './approval-focus';
 import { carriedLatest } from './list-carry';
 import { asRecord, textOf } from './text-format';
+import { PasswordField, TextField } from './ui/fields';
 import { HeightSeat } from './transcript-height-motion';
 import { ownedFocus } from './own-scroll-writes';
+import { useOwnWords } from './own-words';
 import { isImeKey } from './question-card-keys';
+import { usePhoneSurfaceMarked } from './mobile-surface';
 import {
   type CardRow,
   actionLabel,
@@ -352,6 +361,7 @@ function SignInCard({
   // The PC forgets the page as the answer lands, a moment before the card goes: the card keeps what it showed.
   const host = useLoginTakeover(page.owner, id, waiting && !resolving);
   const entry = useSecretEntry(model, decision);
+  const own = useOwnWords(hostSessionId, id, !settled);
   const owner = useOwnerChip(approval, hostSessionId, approvalChainLabel(approval.chain));
   const [shown, setShown] = useState(false);
   const [busyWith, setBusyWith] = useState<'page' | 'account' | ''>('');
@@ -436,34 +446,27 @@ function SignInCard({
   const newPassword = model.secretForm === 'new-password';
   // Until the agent has stopped, nothing that opens, fills or hands back the page can be chosen.
   const blocked = !controlReady || busyWith !== '';
-  const toPage = (label: string): ApprovalButton | null =>
-    canOpen ? { label, disabled: blocked, onClick: () => void openPage() } : null;
+  const pageOpens = secret ? handsOver : canOpen;
+  /** From the card of a secret its page goes on as the takeover of it. */
+  const toPage = () => void (secret ? decide(BROWSER_SECRET_SELF_DECISION) : openPage());
+  const signInThere: ApprovalButton = { label: t('Open sign-in'), disabled: !secret && blocked, onClick: toPage };
   const done: ApprovalButton = {
     label: t('Done'),
     disabled: blocked,
     onClick: () => void decide({ approved: true, response: 'done' }),
   };
-  const handOver: ApprovalButton | null = handsOver
-    ? { label: t('Open page'), onClick: () => void decide(BROWSER_SECRET_SELF_DECISION) }
-    : null;
-  const forward: Record<SignInStep, (ApprovalButton | null)[]> = {
+  const importChrome = () => requestBrowserImport(page.importSession);
+  const logIn: ApprovalButton = { label: t('Log in'), disabled: blocked, onClick: () => void fillAccount() };
+  const forward: Record<SignInStep, ApprovalButton[]> = {
     away: [],
-    asked: [secret ? handOver : toPage(t('Open sign-in'))],
-    open: [toPage(t('Open again')), done],
-    refused: [
-      toPage(t('Open again')),
-      canImport ? { label: t('Import'), onClick: () => requestBrowserImport(page.importSession) } : null,
-    ],
-    accounts: picked
-      ? [
-          host?.inView ? done : toPage(t('Open page')),
-          { label: t('Log in'), disabled: blocked, onClick: () => void fillAccount() },
-        ]
-      : [host?.inView ? done : toPage(t('Open sign-in'))],
-    form: [handOver, { label: newPassword ? t('Enter') : t('Log in'), onClick: entry.submit }],
-    code: [handOver, { label: t('Enter'), onClick: entry.submit }],
+    asked: [signInThere],
+    open: [done],
+    refused: [canImport ? { label: t('Import'), onClick: importChrome } : done],
+    accounts: [...(host?.inView ? [done] : []), ...(picked ? [logIn] : [])],
+    form: [{ label: newPassword ? t('Enter') : t('Log in'), onClick: entry.submit }],
+    code: [{ label: t('Enter'), onClick: entry.submit }],
   };
-  const steps = forward[step].filter((button) => button !== null);
+  const steps = step === 'accounts' && !forward.accounts.length ? [signInThere] : forward[step];
   const buttons: ApprovalButton[] = [
     {
       label: t('Cancel'),
@@ -474,17 +477,14 @@ function SignInCard({
   ];
 
   let title = signIn.title;
-  // Under a title that names the site by its host, the host is said already.
-  let line = signIn.host.replace(/^www\./, '') === signIn.site ? '' : signIn.host;
-  if (step === 'away') {
-    title = secret ? t('Enter it on your PC') : t('Sign in on your PC');
-    line = signIn.host;
-  } else if (step === 'refused') {
+  let line = '';
+  if (step === 'away') title = secret ? t('Enter it on your PC') : t('Sign in on your PC');
+  else if (step === 'refused') {
     title = t('{{provider}} blocked sign-in', { provider: host?.refusedProvider ?? '' });
-    line = canImport ? t('Import your sign-in from Chrome') : signIn.host;
-  } else if (step === 'open' && host?.tabGone) {
-    line = t('This tab is no longer open');
-  }
+    if (canImport) line = t('Import your sign-in from Chrome');
+  } else if (step === 'open' && host?.tabGone) line = t('This tab is no longer open');
+  // Under a title that names the site by its host, the host is said already, unless it is the way to the page.
+  const named = step !== 'away' && step !== 'refused' && signIn.host.replace(/^www\./, '') === signIn.site;
   return (
     <ApprovalPrompt
       title={title}
@@ -496,19 +496,29 @@ function SignInCard({
       buttons={buttons}
       focus="card"
       enterAllows
+      own={own}
+      onSend={(words) => void answerInstead(words, decide)}
       status={approvalSettledStatus('takeover', settled)}
       error={error}
-      busy={resolving}
+      busy={resolving || entry.sending}
       kind="sign-in"
       agentMode={agentMode}
       data={{ 'data-step': step }}
     >
-      {line && <p className="approval-site-line">{line}</p>}
+      {(pageOpens || !named) && (
+        <ApprovalWhere
+          address={pageOpens ? addressOf(signIn.url) : signIn.host}
+          onOpen={pageOpens && !settled ? toPage : undefined}
+          disabled={resolving || entry.sending || (!secret && blocked)}
+        />
+      )}
+      {line && <p className="approval-text">{line}</p>}
       {(step === 'form' || step === 'code') && (
         <SecretFields
           form={model.secretForm}
           length={model.secretLength}
-          passwordLabel={newPassword ? t('New password') : t('Password')}
+          label={newPassword ? t('New password') : t('Password')}
+          note={step === 'form' ? t('The agent never sees the password.') : t('The agent never sees this.')}
           disabled={resolving || Boolean(settled)}
           entry={entry}
         />
@@ -522,8 +532,18 @@ function SignInCard({
           onPick={setChosen}
         />
       )}
+      {(step === 'asked' || step === 'open') && !secret && canImport && (
+        <ApprovalWay label={t('Import from Chrome')} disabled={resolving} onClick={importChrome} />
+      )}
+      <ApprovalOwnWords besideValue={step === 'form' || step === 'code'} />
     </ApprovalPrompt>
   );
+}
+
+/** The person's own words in place of done or cancel (shared/handoff-answer.ts). */
+function answerInstead(words: string, decide: (decision: ToolApprovalDecision) => Promise<void>): Promise<void> | null {
+  const decision = insteadDecision(words);
+  return decision && decide(decision);
 }
 
 /** The page's saved logins (masked), and another account by hand. */
@@ -581,6 +601,14 @@ function cardIcon(model: ApprovalModel): ReactNode {
 function cardService(approval: Approval, model: ApprovalModel): string {
   const here = ['command', 'edit'].includes(toolKind(model.callName)) && !model.agentLabel;
   return here && workFolder(approval) ? '' : model.service;
+}
+
+/** The line under a value's field: where the core puts it (a page's address or an app's name), and that the agent does not
+ *  see it. */
+function valueNote(destination = ''): string {
+  if (!destination) return t('The agent never sees this.');
+  const place = /^https?:\/\//i.test(destination) ? shortAddress(addressOf(destination)) : destination;
+  return t('Goes into {{place}}. The agent never sees it.', { place: spelled(place) });
 }
 
 /** Where a secret or a hand-over happens: the page and its whole address, or the window. */
@@ -910,11 +938,12 @@ function unbrokenOptions(command: string): ReactNode {
   );
 }
 
-/** What a secret card's fields hold, and its hand-over to this PC. A value is never React state: the inputs hold it until
- *  submit reads them once, for the local IPC only, and clears them. */
+/** What the fields of a secret, or of the value a hand-over ends in, hold, and its hand-over to the PC. A value is never React
+ *  state: the inputs hold it. A secret is read once, for the local IPC only, and leaves them at once; a hand-over's value may
+ *  travel from a phone, so it leaves them once the PC has it or the card is answered another way. */
 function useSecretEntry(
   model: ApprovalModel,
-  { decide, resolvingRef, setError }: ReturnType<typeof useApprovalDecision<ToolApprovalDecision>>
+  { decide, ended, resolvingRef, setError }: ReturnType<typeof useApprovalDecision<ToolApprovalDecision>>
 ) {
   const secretRef = useRef<HTMLInputElement | null>(null);
   const usernameRef = useRef<HTMLInputElement | null>(null);
@@ -923,19 +952,54 @@ function useSecretEntry(
   const saveDefault = useSaveChatLogins(model.secretForm === 'login');
   const [saveLogin, setSaveLogin] = useState<boolean | null>(null);
   const save = saveLogin ?? saveDefault;
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  /** The card still waits for its answer. */
+  const openRef = useRef(false);
+  const clear = useCallback(() => {
+    for (const { current: field } of [secretRef, usernameRef]) if (field) field.value = '';
+    setCodeFilled(0);
+  }, []);
+  useLayoutEffect(() => {
+    openRef.current = !ended;
+    if (ended) clear();
+    return () => {
+      openRef.current = false;
+    };
+  }, [ended, clear]);
+  const send = async (give: () => Promise<boolean | undefined>, decision: ToolApprovalDecision) => {
+    sendingRef.current = true;
+    setSending(true);
+    setError('');
+    let failed: ScreenNotice = '';
+    try {
+      if ((await give()) !== true) failed = t('The PC could not take the value. Please try again.');
+    } catch {
+      failed = { summary: t('Connection lost'), recovery: t('Try again.'), error: '' };
+    }
+    sendingRef.current = false;
+    setSending(false);
+    if (!openRef.current) return;
+    if (failed) return setError(failed);
+    clear();
+    void decide(decision);
+  };
   const submit = () => {
-    if (resolvingRef.current) return;
+    if (resolvingRef.current || sendingRef.current) return;
     const field = secretRef.current;
     const value = field?.value ?? '';
     const otpShort = model.secretForm === 'otp' && value.length < model.secretLength;
     if (!field || !value || otpShort) return void ownedFocus(field);
+    const { stepValue } = model;
+    if (stepValue) {
+      const give = async () => window.mixdogDesktop?.provideHandoffValue?.(stepValue.requestId, value);
+      return void send(give, { approved: true, response: 'done' });
+    }
     const name = model.secretForm === 'login' ? (usernameRef.current?.value ?? '').trim() : '';
-    field.value = '';
-    if (usernameRef.current) usernameRef.current.value = '';
-    setCodeFilled(0);
-    void provideSecret(model.secretId, value, name, name !== '' && save === true).then((held) => {
-      if (held) return void decide({ approved: true, response: 'provide-secret' });
-      setError(t('This PC could not take the value. Please try again.'));
+    clear();
+    void send(() => provideSecret(model.secretId, value, name, name !== '' && save === true), {
+      approved: true,
+      response: 'provide-secret',
     });
   };
   return {
@@ -946,6 +1010,9 @@ function useSecretEntry(
     setSaveLogin,
     setCodeFilled,
     submit,
+    clear,
+    /** The value is on its way to the PC. */
+    sending,
     typed: () => codeFilled > 0 || Boolean(secretRef.current?.value || usernameRef.current?.value),
   };
 }
@@ -955,16 +1022,21 @@ function useSecretEntry(
 function SecretFields({
   form,
   length,
-  passwordLabel,
+  label,
+  note,
   disabled,
-  entry: { secretRef, usernameRef, save, setSaveLogin, setCodeFilled, submit },
+  entry: { secretRef, usernameRef, save, setSaveLogin, setCodeFilled, submit, clear },
 }: {
   form: string;
   length: number;
-  passwordLabel: string;
+  label: string;
+  /** That the agent does not see it. */
+  note: string;
   disabled: boolean;
   entry: ReturnType<typeof useSecretEntry>;
 }) {
+  // As the layout is taken down the inputs are still there to be emptied.
+  useLayoutEffect(() => clear, [clear]);
   const submitOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Enter' || event.repeat || isImeKey(event.nativeEvent)) return;
     event.preventDefault();
@@ -980,58 +1052,46 @@ function SecretFields({
       if (code.length === length) submit();
     };
     return (
-      <div className="approval-controls">
-        <span className="approval-control" data-code>
-          <input
-            ref={secretRef}
-            className="approval-otp-input"
-            type="text"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            maxLength={length * 2}
-            disabled={disabled}
-            placeholder={t('Verification code')}
-            aria-label={t('Verification code')}
-            spellCheck={false}
-            onInput={(event) => accept(event.currentTarget)}
-            onKeyDown={submitOnEnter}
-          />
-        </span>
+      <div className="approval-controls" data-code>
+        <TextField
+          ref={secretRef}
+          label={t('Verification code')}
+          placeholder={t('Verification code')}
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={length * 2}
+          disabled={disabled}
+          spellCheck={false}
+          onInput={(event) => accept(event.currentTarget)}
+          onKeyDown={submitOnEnter}
+        />
+        <p className="approval-note">{note}</p>
       </div>
     );
   }
   return (
-    <div className="approval-controls">
+    <div className="approval-controls" data-two={form === 'login' || undefined}>
       {form === 'login' && (
-        <span className="approval-control">
-          <input
-            ref={usernameRef}
-            className="approval-secret"
-            type="text"
-            maxLength={4_096}
-            disabled={disabled}
-            placeholder={t('Username or email')}
-            aria-label={t('Username or email')}
-            autoComplete="off"
-            spellCheck={false}
-            onKeyDown={submitOnEnter}
-          />
-        </span>
-      )}
-      <span className="approval-control">
-        <input
-          ref={secretRef}
-          className="approval-secret"
-          type="password"
+        <TextField
+          ref={usernameRef}
+          label={t('Username or email')}
+          placeholder={t('Username or email')}
           maxLength={4_096}
           disabled={disabled}
-          placeholder={passwordLabel}
-          aria-label={passwordLabel}
           autoComplete="off"
           spellCheck={false}
           onKeyDown={submitOnEnter}
         />
-      </span>
+      )}
+      <PasswordField
+        ref={secretRef}
+        label={label}
+        placeholder={label}
+        maxLength={4_096}
+        disabled={disabled}
+        onKeyDown={submitOnEnter}
+      />
+      <p className="approval-note">{note}</p>
       {form === 'login' && save !== null && (
         <label className="approval-check">
           <input
@@ -1050,9 +1110,8 @@ function SecretFields({
 // The one lasting choice 항상 허용 stands for, widest first.
 const LASTING_ORDER = ['always', 'agent', 'session'];
 
-/** The card's buttons in reading order: deny, then the lesser choices (the
- *  page, an import, a lasting allow), then the primary. A choice the request
- *  does not offer is not there. */
+/** The card's buttons in reading order: deny, then a lasting allow, then the primary. A choice the request does not
+ *  offer is not there. */
 function cardButtons(
   rows: CardRow[],
   {
@@ -1067,12 +1126,7 @@ function cardButtons(
     activate: (row: CardRow) => void;
   }
 ): { buttons: ApprovalButton[]; denyDecision: CardRow['decision'] | undefined } {
-  const denyRow = rows.find(
-    (row) =>
-      typeof row.decision === 'object' &&
-      row.decision.approved === false &&
-      (!row.decision.response || (row.decision.response === 'skip' && !row.decision.reason))
-  );
+  const denyRow = rows.find((row) => typeof row.decision === 'object' && row.decision.approved === false);
   const [primary, ...others] = rows;
   const isAlways = (row: CardRow) => {
     const decision = typeof row.decision === 'object' ? row.decision : null;
@@ -1099,7 +1153,7 @@ function cardButtons(
   });
   const clickHint = (button: ApprovalButton): ApprovalButton =>
     clickOnly ? { ...button, hint: t('Allowing takes a click; Enter does not allow.') } : button;
-  const denyButton = denyRow && (threeChoices || denyRow !== primary) ? [{ ...toButton(denyRow), deny: true }] : [];
+  const denyButton = denyRow ? [{ ...toButton(denyRow), deny: true }] : [];
   if (threeChoices) {
     const once = rows.find(
       (row) => typeof row.decision === 'object' && row.decision.approved === true && !isAlways(row)
@@ -1120,14 +1174,9 @@ function cardButtons(
       denyDecision: denyRow?.decision,
     };
   }
-  const primaryButton = clickHint(toButton(primary, 'primary'));
-  const ownRow = (row: CardRow) => row.decision === 'open' || row.decision === 'reimport';
-  const rowButtons = ['open', 'reimport'].flatMap((decision) =>
-    others.filter((row) => row.decision === decision).map((row) => toButton(row))
-  );
-  const choices = others.filter((row) => row !== denyRow && !ownRow(row)).map((row) => toButton(row));
-  const buttons: ApprovalButton[] = [...denyButton, ...rowButtons, ...choices, primaryButton];
-  return { buttons, denyDecision: denyRow?.decision };
+  const choices = others.filter((row) => row !== denyRow).map((row) => toButton(row));
+  const main = primary === denyRow ? [] : [clickHint(toButton(primary, 'primary'))];
+  return { buttons: [...denyButton, ...choices, ...main], denyDecision: denyRow?.decision };
 }
 
 /** The card's one decision path: a decision in flight blocks the next, an
@@ -1139,7 +1188,9 @@ export function useApprovalDecision<Decision>(
 ) {
   const [resolving, setResolving] = useState(false);
   const [decided, setDecided] = useState(false);
-  useApprovalCardEnd(id, Boolean(settled) || decided);
+  /** Answered, here or elsewhere. */
+  const ended = Boolean(settled) || decided;
+  useApprovalCardEnd(id, ended);
   const [error, setError] = useState<ScreenNotice>('');
   const resolvingRef = useRef(false);
   const decide = async (decision: Decision) => {
@@ -1174,7 +1225,7 @@ export function useApprovalDecision<Decision>(
     resolvingRef.current = false;
     setResolving(false);
   };
-  return { decide, decided, resolving, resolvingRef, error, setError };
+  return { decide, decided, ended, resolving, resolvingRef, error, setError };
 }
 
 async function provideSecret(secretId: string, value: string, username: string, save: boolean): Promise<boolean> {
@@ -1188,7 +1239,7 @@ async function provideSecret(secretId: string, value: string, username: string, 
   }
 }
 
-/** One-line cause when a takeover's Open fails, with a PC fallback on remote surfaces and the raw error behind details. */
+/** One-line cause when a takeover's page fails to open, with a PC fallback on remote surfaces and the raw error behind details. */
 function takeoverPageOpenNotice(message: string, remote: boolean): ScreenNotice {
   const lower = message.toLowerCase();
   let summary: string;
@@ -1260,40 +1311,43 @@ function ToolApprovalCard({
   const openScreen = remoteScreenAvailable(desktopApi(), isMobileRemoteSurface());
   const [text, setText] = useState(() => takeHandedOver<string>(hostSessionId, `approval:${id}`) ?? model.payload);
   const entry = useSecretEntry(model, decision);
+  const own = useOwnWords(hostSessionId, id, !settled);
+  const phone = usePhoneSurfaceMarked();
   const edited = model.editable.length > 0 && text !== model.payload;
   useHandedOver(hostSessionId, `approval:${id}`, () => (!settled && edited ? text : undefined));
   // Changed text or a partly filled sign-in form not sent yet keeps the
   // conversation; a field's value is only tested for emptiness, never kept.
   useConversationReleaseHold(() => !settled && (edited || entry.typed()));
-  // The desktop API supplies this method locally and over SSH; the paired API omits it.
-  const secretEntry = typeof window !== 'undefined' && typeof window.mixdogDesktop?.provideSecretInput === 'function';
+  // The desktop API supplies both; a paired phone's takes no secret, and a hand-over's value from a PC that says so.
+  const api = desktopApi();
+  const secretEntry = typeof (model.stepValue ? api?.provideHandoffValue : api?.provideSecretInput) === 'function';
   const chain = approvalChainLabel(approval.chain);
   const owner = useOwnerChip(approval, hostSessionId, chain);
   const handsOver = model.kind === 'secret' || model.kind === 'takeover';
   const rows = approvalCardRows(model, {
     agentName,
     officeLabel: officeChoice(args).label,
-    reimport: Boolean(page.importSession && window.mixdogDesktop?.browserProfileImportSources),
     controlReady,
     secretEntry,
-    openPage: page.available,
-    openScreen,
   });
   const disabled = resolving || Boolean(settled);
+  const busy = disabled || entry.sending;
 
-  const openTakeoverPage = () => {
-    if (model.surface !== 'computer') return void page.show(takeoverTab);
-    setError('');
-    openRemoteScreen();
-  };
+  // The page it is about, or on a phone the PC's whole screen for a step in a window.
+  const secret = asRecord(approval.secret);
+  const inWindow = (secret ? secret.surface : model.surface) === 'computer';
+  let openPlace: (() => void) | undefined;
+  if (!settled && !inWindow && page.available) {
+    openPlace = () => void page.show(takeoverTab || String(secret?.tab || ''));
+  } else if (!settled && model.surface === 'computer' && openScreen) {
+    openPlace = () => {
+      setError('');
+      openRemoteScreen();
+    };
+  }
 
   const activate = (row: CardRow) => {
     if (row.disabled) return;
-    if (row.decision === 'reimport') {
-      requestBrowserImport(page.importSession);
-      return;
-    }
-    if (row.decision === 'open') return openTakeoverPage();
     if (row.decision === 'secret') return entry.submit();
     const decision = row.decision;
     void decide(
@@ -1310,10 +1364,10 @@ function ToolApprovalCard({
     (model.kind === 'approval' && !model.office) ||
     (model.kind === 'outbound' && model.action !== 'payment' && model.action !== 'delete');
   const { buttons, denyDecision } = cardButtons(rows, { clickOnly, permission, threeChoices, activate });
-  let onDeny: ((reason: string) => void) | undefined;
-  if (denyDecision && typeof denyDecision === 'object') {
-    onDeny = (reason) => void decide(reason ? { ...denyDecision, reason } : denyDecision);
-  }
+  const sendWords = (words: string) => {
+    if (handsOver) return void answerInstead(words, decide);
+    if (typeof denyDecision === 'object') void decide({ ...denyDecision, reason: words });
+  };
   const status = approvalSettledStatus(model.kind, settled);
   const ownSession = String(approval.sessionId || '');
   const surface = String(approval.surfaceSessionId || '');
@@ -1355,11 +1409,16 @@ function ToolApprovalCard({
         ? parseApprovalPageSnapshot(asRecord(approval.takeover)?.snapshot)
         : undefined;
   const officePages = model.office ? officePreviewImages(args) : [];
+  // On a phone the row that opens the page carries its picture.
+  const rowPicture = phone && openPlace ? pageSnapshot?.dataUrl : undefined;
   let visual: ReactNode;
   if (officePages.length) visual = <OfficeApprovalPages images={officePages} />;
-  else if (pageSnapshot) visual = <ApprovalPageSnapshot snapshot={pageSnapshot} label={model.title} />;
+  else if (pageSnapshot && !rowPicture)
+    visual = <ApprovalPageSnapshot snapshot={pageSnapshot} label={model.title} onOpen={openPlace} />;
   let title = model.kind === 'outbound' ? actionQuestion(model.action) : model.title;
   if (model.kind === 'secret' && !secretEntry) title = t('Enter it on your PC');
+  const takesValue = model.kind === 'secret' || model.stepValue !== null;
+  const ownWords = <ApprovalOwnWords besideValue={takesValue && secretEntry} />;
   return (
     <ApprovalPrompt
       title={title}
@@ -1374,12 +1433,13 @@ function ToolApprovalCard({
       queue={queue}
       corner={meta}
       buttons={buttons}
-      focus={clickOnly ? 'deny' : 'primary'}
+      focus={handsOver ? 'card' : clickOnly ? 'deny' : 'primary'}
       enterAllows={!clickOnly}
-      onDeny={onDeny}
+      own={own}
+      onSend={sendWords}
       status={status}
       error={error}
-      busy={disabled}
+      busy={busy}
       kind={model.kind}
       agentMode={agentMode}
     >
@@ -1388,8 +1448,8 @@ function ToolApprovalCard({
           <pre className="approval-detail">{unbrokenOptions(spelled(model.detail))}</pre>
         </ApprovalWords>
       )}
-      <ApprovalTop visual={visual}>
-        {where && <ApprovalWhere {...where} />}
+      <ApprovalTop visual={visual} below={handsOver && ownWords}>
+        {where && <ApprovalWhere {...where} picture={rowPicture} onOpen={openPlace} />}
         {quiet.length > 0 && (
           <p className="approval-quiet">
             {quiet.map((part, index) => (
@@ -1400,10 +1460,36 @@ function ToolApprovalCard({
             ))}
           </p>
         )}
-        {sentence && <p className="approval-text">{spelled(sentence)}</p>}
+        {sentence && <ApprovalText>{sentence}</ApprovalText>}
         {outboundTarget(model)}
         {facts.length > 0 && <ApprovalFacts facts={facts} />}
         {edits?.length === 1 && <EditFileName file={edits[0]} />}
+        {takesValue && secretEntry && (
+          <SecretFields
+            form={model.secretForm}
+            length={model.secretLength}
+            label={model.stepValue?.name || (model.secretForm === 'login' ? t('Password') : t('Secret value'))}
+            note={valueNote(model.stepValue?.destination)}
+            disabled={disabled}
+            entry={entry}
+          />
+        )}
+        {model.stepValue && !secretEntry && <p className="approval-note">{t('Enter it on your PC')}</p>}
+        {model.kind === 'secret' && model.secretForm === 'otp' && secretEntry && (
+          <ApprovalWay
+            label={t('Do it yourself')}
+            disabled={busy}
+            onClick={() => void decide(BROWSER_SECRET_SELF_DECISION)}
+          />
+        )}
+        {model.signedOut && page.importSession && api?.browserProfileImportSources && (
+          <ApprovalWay
+            lead={t('Signed out?')}
+            label={t('Import from Chrome')}
+            disabled={disabled}
+            onClick={() => requestBrowserImport(page.importSession)}
+          />
+        )}
       </ApprovalTop>
       {model.facts && <ApprovalRaw text={model.detail} />}
       {edits && <EditDiff files={edits} />}
@@ -1416,21 +1502,13 @@ function ToolApprovalCard({
           onChange={setText}
         />
       )}
-      {model.kind === 'secret' && secretEntry && (
-        <SecretFields
-          form={model.secretForm}
-          length={model.secretLength}
-          passwordLabel={model.secretForm === 'login' ? t('Password') : t('Secret value')}
-          disabled={disabled}
-          entry={entry}
-        />
-      )}
       {note && <p className="approval-note">{spelled(note)}</p>}
       {model.action === 'delete' && !model.unverified && (
         <p className="approval-note" data-danger="">
           {t('Skips the trash and cannot be undone')}
         </p>
       )}
+      {!handsOver && ownWords}
     </ApprovalPrompt>
   );
 }

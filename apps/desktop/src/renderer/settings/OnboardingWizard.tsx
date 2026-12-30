@@ -734,11 +734,6 @@ function GitStep({ api, gitReady }: { api: DesktopApi; gitReady: boolean }) {
               {t('Sign in with GitHub')}
             </Button>
           )}
-          {flowLive && deviceCode.active && (
-            <Button disabled={busyAny} onClick={deviceCode.opened ? deviceCode.reopen : deviceCode.openGithub}>
-              {deviceCode.opened ? t('Open GitHub again ↗') : t('Copy & open GitHub ↗')}
-            </Button>
-          )}
           {flowLive && (
             <Button
               variant="quiet"
@@ -750,6 +745,11 @@ function GitStep({ api, gitReady }: { api: DesktopApi; gitReady: boolean }) {
               }}
             >
               {t('Cancel')}
+            </Button>
+          )}
+          {flowLive && deviceCode.active && (
+            <Button disabled={busyAny} onClick={deviceCode.opened ? deviceCode.reopen : deviceCode.openGithub}>
+              {deviceCode.opened ? t('Open GitHub again ↗') : t('Copy & open GitHub ↗')}
             </Button>
           )}
         </div>

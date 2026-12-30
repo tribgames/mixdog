@@ -1,19 +1,24 @@
 {
-  "sponsors": ["asunonuri", "jisoq", "zetpack", "hanuriel"],
+  "sponsors": ["jisoq", "asunonuri", "monomorphism", "zetpack", "hanuriel"],
   "contributors": [
     "22nsuk",
     "oh1701",
+    "moooohung",
+    "Lahai-Roi",
     "sukjong2002",
     "anupamme",
-    "moooohung",
-    "victorwon2001",
     "grapefruit0205",
-    "134634623",
-    "xhabit",
-    "Lahai-Roi",
-    "cronoboris",
-    "jiisq",
+    "victorwon2001",
+    "wudys",
     "oneulddu",
-    "wudys"
+    "jiisq",
+    "cronoboris",
+    "aerosmissive-design",
+    "Clyde0909",
+    "134634623",
+    "115dkk",
+    "Deno2026",
+    "moveju112",
+    "xhabit"
   ]
 }

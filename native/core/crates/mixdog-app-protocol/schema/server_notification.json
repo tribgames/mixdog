@@ -959,15 +959,26 @@
       "type": "object"
     },
     "HumanGateResponse": {
-      "enum": [
-        "approve",
-        "deny",
-        "edit-and-approve",
-        "provide-secret",
-        "skip",
-        "done"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "approve",
+            "deny",
+            "edit-and-approve",
+            "provide-secret",
+            "skip",
+            "done"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A secret or takeover card answered with the person's own instruction, in `reply`.",
+          "enum": [
+            "instead"
+          ],
+          "type": "string"
+        }
+      ]
     },
     "ImageChip": {
       "description": "Byte-free image metadata of a user row (`images`): its chip.",
@@ -7351,7 +7362,7 @@
           ]
         },
         "reply": {
-          "description": "`ask_user`: the composer message that answered the question.",
+          "description": "`ask_user`: the composer message that answered the question; `instead`: the person's words.",
           "type": [
             "string",
             "null"

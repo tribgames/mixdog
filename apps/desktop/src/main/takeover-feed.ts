@@ -24,11 +24,23 @@ interface OpenTakeover {
 const recordOf = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
 
-/** The page binding a card fills by (browser/host-agent.ts handoffPageFacts). */
-function cardOf(params: Record<string, unknown>): { bindingId: string; secret: boolean } | undefined {
-  const secret = params.kind === 'secret';
-  const id = secret ? recordOf(params.secret)?.requestId : recordOf(params.takeover)?.fillId;
-  return typeof id === 'string' && id ? { bindingId: id, secret } : undefined;
+/** A page binding a card fills by (browser/host-agent.ts handoffPageFacts). `afterDone`: its value is filled once the card was
+ *  answered, and that fill drops the binding. */
+interface CardBinding {
+  bindingId: string;
+  afterDone: boolean;
+}
+
+function bindingsOf(params: Record<string, unknown>): CardBinding[] {
+  const takeover = recordOf(params.takeover);
+  const ids =
+    params.kind === 'secret'
+      ? [{ id: recordOf(params.secret)?.requestId, afterDone: true }]
+      : [
+          { id: takeover?.fillId, afterDone: false },
+          { id: recordOf(takeover?.value)?.requestId, afterDone: true },
+        ];
+  return ids.flatMap(({ id, afterDone }) => (typeof id === 'string' && id ? [{ bindingId: id, afterDone }] : []));
 }
 
 export function createTakeoverFeed(
@@ -39,7 +51,7 @@ export function createTakeoverFeed(
   /** By request id, in the order they were asked. */
   const open = new Map<string, OpenTakeover>();
   /** By request id: the open cards that fill a page. */
-  const cards = new Map<string, { bindingId: string; secret: boolean }>();
+  const cards = new Map<string, CardBinding[]>();
   /** session -> the request whose takeover it has now. */
   const current = new Map<string, string>();
   let asked = 0;
@@ -67,10 +79,9 @@ export function createTakeoverFeed(
   }
 
   function end(requestId: string, done: boolean): void {
-    const card = cards.get(requestId);
+    const bindings = cards.get(requestId) ?? [];
     cards.delete(requestId);
-    // The value of an answered secret card is still to be filled, and that fill drops the binding.
-    if (card && !(card.secret && done)) cardClosed(card.bindingId);
+    for (const { bindingId, afterDone } of bindings) if (!(afterDone && done)) cardClosed(bindingId);
     const entry = open.get(requestId);
     if (!entry) return;
     open.delete(requestId);
@@ -85,8 +96,8 @@ export function createTakeoverFeed(
         const sessionId = String(params.threadId ?? '');
         const requestId = String(request.id);
         // A reconnected core offers what is still open again.
-        const card = cardOf(params);
-        if (card) cards.set(requestId, card);
+        const bindings = bindingsOf(params);
+        if (bindings.length) cards.set(requestId, bindings);
         if (params.kind !== 'takeover' || !sessionId || open.has(requestId)) return;
         const cardId = recordOf(params.card)?.id;
         asked += 1;

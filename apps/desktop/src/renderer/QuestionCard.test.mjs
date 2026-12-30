@@ -67,7 +67,7 @@ async function mount(render) {
     click: (node) => act(async () => node.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))),
     type: (input, value) =>
       act(async () => {
-        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(input, value);
+        Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(input, value);
         input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
       }),
     done: () => act(async () => root.unmount()),
@@ -121,7 +121,7 @@ test('step buttons: a multi-select advances by click, Previous goes back, the la
     assert.equal(ui.doc.querySelector('.question-text').textContent, 'Which?');
     assert.equal(options()[0].getAttribute('aria-checked'), 'true', 'picks survive going back');
     await ui.click(ui.button('next'));
-    await ui.type(ui.doc.querySelector('.question-other input'), 'mine');
+    await ui.type(ui.doc.querySelector('.question-other textarea'), 'mine');
     assert.equal(ui.button('send').textContent, 'Send');
     await ui.click(ui.button('send'));
     assert.deepEqual(decisions, [

@@ -276,7 +276,11 @@ test('a shell gh write shows its whole command read-only, with no editor; Allow 
       try {
         const detail = ui.doc.querySelector('.approval-body pre.approval-detail');
         assert.equal(detail?.textContent, ghCommand, `${category}: the whole command, every line`);
-        assert.equal(ui.doc.querySelector('.approval-edit, textarea, input'), null, `${category}: nothing to edit`);
+        assert.equal(
+          ui.doc.querySelector('.approval-edit, .approval-body input'),
+          null,
+          `${category}: nothing to edit`
+        );
         await ui.click(ui.button(press));
         assert.deepEqual(c.decisions, [press === 'Deny' ? { approved: false } : approved], `${category} ${press}`);
       } finally {
@@ -319,7 +323,7 @@ test("a room run's held shell gh write shows its command read-only and answers t
   const ui = await mount(React.createElement(HeldRequestCard, { held, sessionId: 'sess_home_github-watcher' }));
   try {
     assert.equal(ui.doc.querySelector('.approval-body pre.approval-detail')?.textContent, 'gh pr comment 7 -b LGTM');
-    assert.equal(ui.doc.querySelector('.approval-edit, textarea'), null);
+    assert.equal(ui.doc.querySelector('.approval-edit'), null);
     await ui.click(ui.button('Allow just once'));
     assert.deepEqual(answers, [['sess_home_github-watcher', 'held_sh', { approved: true }]]);
   } finally {
@@ -345,7 +349,7 @@ test("a paired phone shows a shell gh write's command read-only from the core's 
   const ui = await mount(c.element);
   try {
     assert.equal(ui.doc.querySelector('.approval-body pre.approval-detail')?.textContent, ghCommand);
-    assert.equal(ui.doc.querySelector('.approval-edit, textarea'), null);
+    assert.equal(ui.doc.querySelector('.approval-edit'), null);
     await ui.click(ui.button('Deny'));
     assert.deepEqual(c.decisions, [{ approved: false }]);
   } finally {
@@ -381,7 +385,7 @@ test('a trash card lists sender and subject, "외 N통" for the rest, and never 
   }
 });
 
-test('one click on Deny ends the request: a single denial with no reason, and no reason screen', async () => {
+test('one click on Deny ends the request: a single denial with no reason', async () => {
   const c = card({ id: 'g1', name: 'shell', kind: 'approval', args: { command: 'npm ci' }, reason: 'Hook asks' });
   const ui = await mount(c.element);
   try {
@@ -390,14 +394,12 @@ test('one click on Deny ends the request: a single denial with no reason, and no
     assert.equal(ui.doc.querySelector('.approval-service').textContent, 'Terminal');
     const body = [...ui.doc.querySelector('.approval-body > .approval-scroll').children];
     assert.deepEqual(
-      body.map((part) => part.textContent),
-      ['npm ci', 'Hook asks']
+      body.map((part) => part.querySelector('textarea')?.placeholder ?? part.textContent),
+      ['npm ci', 'Hook asks', 'Type your own answer']
     );
     assert.equal(ui.doc.querySelector('.approval-visual'), null, 'no page: words alone');
     assert.deepEqual(ui.rows(), ['Deny', 'Allow just once']);
     await ui.click(ui.button('Deny'));
-    assert.equal(ui.doc.querySelector('.approval-deny'), null);
-    assert.equal(ui.doc.querySelector('textarea[aria-label="What to do instead"]'), null);
     assert.deepEqual(c.decisions, [{ approved: false }], 'one denial, no reason');
   } finally {
     await ui.done();

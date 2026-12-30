@@ -9,3 +9,11 @@ export const SECRET_SAVE_SUFFIX = '-save';
 export const SECRET_REQUEST_ID = /^secret_[A-Za-z0-9-]{8,80}$/;
 /** The longest value a secret slot takes (UTF-16 units). */
 export const MAX_SECRET_LENGTH = 4_096;
+
+/** Whether the core's slot takes `value` for request `id`: anything else is not sent. */
+export const takesSecret = (id: unknown, value: unknown): boolean =>
+  typeof id === 'string' &&
+  SECRET_REQUEST_ID.test(id) &&
+  typeof value === 'string' &&
+  value !== '' &&
+  value.length <= MAX_SECRET_LENGTH;

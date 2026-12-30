@@ -38,9 +38,8 @@ const promptElement = (handlers = {}) =>
     requester: 'Worker',
     focus: 'primary',
     enterAllows: true,
-    onDeny: handlers.onDeny,
     buttons: [
-      { label: 'Deny', deny: true },
+      { label: 'Deny', deny: true, onClick: handlers.onDeny },
       { label: 'Allow', tone: 'primary', onClick: handlers.onAllow },
     ],
   });

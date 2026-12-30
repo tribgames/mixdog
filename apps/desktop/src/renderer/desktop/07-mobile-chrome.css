@@ -1657,7 +1657,7 @@ html[data-mixdog-mobile-tabs] :is(.turn-changes-action, .turn-changes-view):not(
 /* The question card borrows these classes for text buttons (Skip, Previous,
    Send): they keep their words and only take the touch height. */
 html[data-mixdog-mobile-tabs] .question-btn {
-  min-height: var(--mx-touch-fixed-main);
+  min-height: var(--mx-touch);
 }
 html[data-mixdog-mobile-tabs] .turn-changes-label {
   display: none;
@@ -2048,18 +2048,29 @@ html[data-mixdog-android-webview]
   gap: 8px;
   margin-top: 8px;
 }
-:is(.app-update-actions, .app-update-banner.is-row) > .mx-button {
-  min-height: 36px;
+/* The buttons take the whole width, under the close. */
+.app-update-copy > b {
+  padding-inline-end: 32px;
 }
-/* Phone-only banner: the close keeps its 16px mark in the row-tier box,
-   pulled back into the toast's padding beside a text of several lines. */
+:is(.app-update-actions, .app-update-banner.is-row) > .mx-button {
+  min-height: var(--mx-touch);
+}
+.app-update-actions > .mx-button {
+  flex: 1 1 0;
+  min-width: max-content;
+}
+/* Phone-only banner: the close keeps its 16px mark in a finger's box, in the
+   corner of a text of several lines. */
 .app-update-close {
+  position: absolute;
+  top: 0;
+  right: 0;
   flex: none;
-  width: var(--mx-touch-row, 36px);
-  height: var(--mx-touch-row, 36px);
+  width: var(--mx-touch);
+  height: var(--mx-touch);
   display: grid;
   place-items: center;
-  margin: -8px -8px 0 0;
+  margin: 0;
   padding: 0;
   border: 0;
   border-radius: var(--mx-radius-md);
@@ -2068,7 +2079,7 @@ html[data-mixdog-android-webview]
   cursor: pointer;
 }
 .is-row > .app-update-close {
-  margin: 0;
+  position: static;
 }
 
 /* Download / save controls share ONE phone spec with the header icon buttons:

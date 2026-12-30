@@ -101,14 +101,15 @@ crate::client_request_definitions! {
         mutation: op(Feedback),
         origins: [Local, Ssh, Relay],
     },
-    /// Secret answer of a `provide-secret` human gate, from a local or SSH desktop, never a paired relay.
+    /// The secret of a `provide-secret` human gate, from a local or SSH desktop, or the value an open takeover ends in, from a
+    /// paired phone too: for any other request id a relay connection is refused `permissionDenied`.
     ApprovalProvideSecret => "approval/provideSecret" {
         params: v2::approval::ApprovalProvideSecretParams,
         result: v2::feed::EmptyResult,
         scope: none,
         class: C2,
         mutation: op(Approval),
-        origins: [Local, Ssh],
+        origins: [Local, Ssh, Relay],
     },
     /// The answer to a command's question that is no secret (section `shellPrompts`); the first one for a prompt takes it. Like an
     /// approval's answer it is not an op.
@@ -3122,6 +3123,15 @@ crate::client_request_definitions! {
     StatsGetSharedStats => "stats/getSharedStats" {
         params: v2::stats::StatsGetSharedStatsParams,
         result: v2::stats::SharedStats,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session read action `getCreditedPeople`: the sponsors and contributors the home page publishes.
+    StatsGetCreditedPeople => "stats/getCreditedPeople" {
+        params: v2::stats::StatsGetCreditedPeopleParams,
+        result: v2::stats::CreditedPeople,
         scope: none,
         class: C1,
         mutation: none,

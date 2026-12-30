@@ -242,6 +242,7 @@ fn response_name(response: HumanGateResponse) -> &'static str {
         HumanGateResponse::ProvideSecret => "provide-secret",
         HumanGateResponse::Skip => "skip",
         HumanGateResponse::Done => "done",
+        HumanGateResponse::Instead => "instead",
     }
 }
 

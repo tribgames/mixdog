@@ -3,6 +3,7 @@
 // (ApprovalCard.tsx renders them).
 import type { ToolApprovalDecision } from '../shared/contract';
 import { connectorById } from '../shared/core-src/runtime/shared/connector-catalog.mjs';
+import { handoffValueOf } from '../shared/handoff-answer';
 import { loginSiteLabel } from '../shared/login-site';
 import {
   approvalEffectUnverified,
@@ -410,9 +411,8 @@ export function sizeText(value: string): string {
 export type CardRow = {
   label: string;
   desc?: string;
-  /** What the row sends; `secret` hands the typed value over,
-   *  `reimport` opens the Chrome import and leaves the card open. */
-  decision: ToolApprovalDecision | 'secret' | 'reimport' | 'open';
+  /** What the row sends; `secret` hands the typed value over first. */
+  decision: ToolApprovalDecision | 'secret';
   /** The card's edited text rides this decision (edit-and-approve). */
   edits?: boolean;
   /** Shown but not choosable yet (a takeover's Done until the agent has stopped). */
@@ -465,6 +465,7 @@ function signInRequest(kind: string, request: Record<string, unknown> | null) {
   return {
     /** The page's own host, whatever its title calls the site. */
     host,
+    url,
     site,
     title,
     tab: text('tab'),
@@ -593,6 +594,10 @@ export function approvalCardModel(approval: Approval) {
     /** What every remembered choice covers: an action category or `tool:<identity>`. */
     grantAction: typeof approval.grantAction === 'string' ? approval.grantAction : '',
     secretId: String(secret?.requestId || ''),
+    /** The value a hand-over ends in, typed on its card. */
+    stepValue: handoffValueOf(takeover),
+    /** The page a hand-over is about needs a sign-in it does not have. */
+    signedOut: takeover?.signedOut === true,
     /** The bound field (requests.mjs SECRET_FORMS): 아이디 + 비밀번호 for a
      *  sign-in, the code boxes for a one-time code ('' = one password box). */
     secretForm: kind === 'secret' ? String(secret?.form || '') : '',
@@ -654,21 +659,13 @@ export function approvalCardRows(
   {
     agentName,
     officeLabel,
-    reimport = false,
     controlReady = true,
     secretEntry = true,
-    openPage = false,
-    openScreen = false,
   }: {
     agentName: string;
     officeLabel: string;
-    reimport?: boolean;
     controlReady?: boolean;
     secretEntry?: boolean;
-    /** A browser panel can show the takeover's page ("Open"). */
-    openPage?: boolean;
-    /** This phone can show the PC's whole screen: a computer takeover's "Open". */
-    openScreen?: boolean;
   }
 ): CardRow[] {
   const cancel: CardRow = { label: t('Cancel'), decision: { approved: false } };
@@ -676,33 +673,15 @@ export function approvalCardRows(
   if (model.kind === 'takeover') {
     // The agent is stopped as the card appears; until that has finished
     // (commands refused, in-flight work drained) Done cannot be chosen.
-    return [
-      { label: t('Done'), decision: { approved: true, response: 'done' }, disabled: !controlReady },
-      // The page the takeover is about, in this device's browser panel.
-      ...(openPage && model.surface === 'browser' ? [{ label: t('Open'), decision: 'open' as const }] : []),
-      // The PC's whole screen, full-screen on a paired phone.
-      ...(openScreen && model.surface === 'computer' ? [{ label: t('Open'), decision: 'open' as const }] : []),
-      // An expired sign-in can also come back from Chrome (the existing importer).
-      ...(reimport && model.surface === 'browser'
-        ? [{ label: t('Import again from Chrome'), decision: 'reimport' as const }]
-        : []),
-      cancel,
-    ];
+    const decision: CardRow['decision'] = model.stepValue ? 'secret' : { approved: true, response: 'done' };
+    const done: CardRow = { label: t('Done'), decision, disabled: !controlReady };
+    return [...(model.stepValue && !secretEntry ? [] : [done]), cancel];
   }
   if (model.kind === 'secret') {
-    // A client that cannot hand a value to this PC (a paired phone) never
-    // takes one: the value is typed on the PC, and Cancel answers here.
-    if (!secretEntry) return [{ label: t('Cancel'), decision: { approved: false, response: 'skip' } }];
-    if (model.secretForm === 'otp') {
-      return [
-        { label: t('Enter'), decision: 'secret' },
-        { label: t('Do it yourself'), decision: { approved: false, response: 'skip', reason: 'self' } },
-        { label: t('Cancel'), decision: { approved: false, response: 'skip' } },
-      ];
-    }
+    // A client that cannot hand a value to this PC never takes one: it is typed there, and Cancel answers here.
     return [
-      { label: t('Enter'), decision: 'secret' },
-      { label: t('Skip'), decision: { approved: false, response: 'skip' } },
+      ...(secretEntry ? [{ label: t('Enter'), decision: 'secret' as const }] : []),
+      { ...cancel, decision: { approved: false, response: 'skip' } },
     ];
   }
   if (model.kind === 'connector') {

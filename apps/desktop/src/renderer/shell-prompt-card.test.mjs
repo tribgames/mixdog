@@ -85,7 +85,9 @@ async function open(options, snapshot) {
   return Object.assign(ui, {
     core,
     field: () => doc.querySelector('.approval-prompt input'),
-    lock: () => doc.querySelector('.approval-lock'),
+    lock: () => doc.querySelector('.approval-prompt [aria-label="Private"]'),
+    stop: () => doc.querySelector('.approval-way'),
+    words: () => doc.querySelector('.approval-prompt textarea'),
     queue: () => doc.querySelector('.approval-queue')?.textContent,
     lines: () => [...doc.querySelectorAll('.approval-detail')].at(-1).textContent,
     more: () => ui.click(doc.querySelector('.approval-more')),
@@ -109,7 +111,7 @@ test('a yes-or-no question shows its own words and what the command is for, and 
     assert.equal(ui.title(), 'Answer yes or no');
     assert.equal(ui.asks(), 'Remove 3 files? [y/N]', "the program's own words, whole");
     assert.equal(doc.querySelector('.approval-text').textContent, 'Clears old logs');
-    assert.deepEqual(ui.rows(), ['Stop command', 'No', 'Yes']);
+    assert.deepEqual(ui.rows(), ['No', 'Yes']);
     assert.equal(doc.activeElement, ui.button('Yes'));
     assert.equal(ui.queue(), '', 'alone it counts nothing');
     await settle();
@@ -129,8 +131,8 @@ test('a yes-or-no question shows its own words and what the command is for, and 
       const refused = prompt({ kind: 'yesNo', question });
       await ui.core.publish([refused]);
       await settle();
-      await ui.key('Escape');
-      assert.deepEqual(ui.core.calls.at(-1), ['answer', refused.promptId, no], 'Esc is the no');
+      await ui.click(ui.button('No'));
+      assert.deepEqual(ui.core.calls.at(-1), ['answer', refused.promptId, no]);
       const accepted = prompt({ kind: 'yesNo', question });
       await ui.core.publish([accepted]);
       await settle();
@@ -188,7 +190,7 @@ test('a command that may be asking leaves the composer alone until it surely ask
     assert.equal(notice(), null, 'it leaves with the prompt');
     await ui.core.publish([unsure]);
     await openNotice();
-    assert.deepEqual(ui.rows(), ['Stop command', 'Close', 'No', 'Yes']);
+    assert.deepEqual(ui.rows(), ['No', 'Yes']);
     await settle();
     await ui.key('Escape');
     assert.deepEqual(ui.core.calls, [['act', unsure.promptId, 'dismiss']], 'put away, nothing is typed');
@@ -202,7 +204,7 @@ test('a key press is one button', async () => {
   try {
     const key = prompt({ kind: 'key', question: 'Press any key to continue' });
     await ui.core.publish([key]);
-    assert.deepEqual(ui.rows(), ['Stop command', 'Close', 'Continue']);
+    assert.deepEqual(ui.rows(), ['Continue']);
     assert.equal(doc.activeElement, ui.button('Continue'), 'Enter presses it');
     await settle();
     await ui.click(ui.button('Continue'), 0);
@@ -218,10 +220,9 @@ test('any other question has a field: what is typed goes on Enter, an empty line
     const first = prompt();
     await ui.core.publish([first]);
     assert.equal(ui.title(), "Answer the command's question");
-    assert.deepEqual(ui.rows(), ['Stop command', 'Close', 'Enter']);
+    assert.deepEqual(ui.rows(), ['Enter']);
     assert.equal(doc.activeElement, ui.field(), 'the field has the keyboard');
     assert.equal(ui.field().type, 'text');
-    assert.equal(ui.field().getAttribute('aria-describedby'), doc.querySelector('.approval-detail').id);
     await settle();
     await ui.type(ui.field(), 'my-app');
     await ui.key('Enter');
@@ -237,13 +238,22 @@ test('any other question has a field: what is typed goes on Enter, an empty line
     await ui.core.publish([third]);
     await settle();
     await ui.key('Escape');
+    assert.equal(doc.activeElement, doc.querySelector('.approval-prompt'), 'Esc leaves the field first');
+    await ui.key('Escape');
     assert.deepEqual(ui.core.calls.at(-1), ['act', third.promptId, 'dismiss']);
     await ui.end(third.promptId, 'dismissed');
     assert.equal(ui.flash(), '', 'closing it says nothing');
     const fourth = prompt();
     await ui.core.publish([fourth]);
+    const answered = ui.core.calls.length;
+    const pressStop = async () => {
+      await act(async () => ui.stop().dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true })));
+      await ui.click(ui.stop());
+    };
+    await pressStop();
+    assert.equal(ui.core.calls.length, answered, 'a press meant for the card before stops nothing');
     await settle();
-    await ui.click(ui.button('Stop command'));
+    await pressStop();
     assert.deepEqual(ui.core.calls.at(-1), ['act', fourth.promptId, 'stop']);
     await ui.end(fourth.promptId, 'stopped');
     assert.equal(ui.flash(), 'Terminal input · Stopped');
@@ -323,7 +333,7 @@ test('where no private answer can go, a secret is left to the PC and ordinary an
     await ui.core.publish([prompt({ kind: 'password', question: 'Password:' })]);
     assert.equal(ui.title(), 'Enter it on your PC');
     assert.equal(ui.field(), null);
-    assert.deepEqual(ui.rows(), ['Stop command', 'Close']);
+    assert.deepEqual(ui.rows(), []);
     const plain = prompt();
     await ui.core.publish([plain]);
     assert.equal(ui.lock(), null);
@@ -350,13 +360,41 @@ test('an ordinary command found waiting is stopped, or run again so that it can 
       doc.querySelector('.approval-note').textContent,
       "It can't take an answer as it runs now. Run again, and it asks here."
     );
-    assert.deepEqual(ui.rows(), ['Stop command', 'Close', 'Run again']);
+    assert.deepEqual(ui.rows(), ['Run again']);
     await settle();
     await ui.click(ui.button('Run again'));
     assert.deepEqual(ui.core.calls, [['act', first.promptId, 'runInteractively']]);
     await ui.core.publish([prompt(waiting)]);
-    assert.deepEqual(ui.rows(), ['Stop command', 'Close']);
+    assert.deepEqual(ui.rows(), []);
     assert.equal(doc.querySelector('.approval-note').textContent, "It can't take an answer as it runs now.");
+  } finally {
+    await ui.done();
+  }
+});
+
+test("the person's own words go to the agent as a message and put the question away; unsent, both stay", async () => {
+  const ui = await open();
+  try {
+    const asking = prompt({ kind: 'yesNo', question: 'Continue? [y/n]' });
+    const sent = [];
+    let taken = false;
+    dom.window.mixdogDesktop.submitToSession = async (sessionId, words) => {
+      sent.push([sessionId, words]);
+      return taken;
+    };
+    await ui.core.publish([asking]);
+    await settle();
+    await ui.type(ui.words(), 'try the other template');
+    assert.deepEqual(ui.rows(), ['Send'], 'no answer to the command is pressed by mistake');
+    await ui.click(ui.button('Send'));
+    assert.match(doc.querySelector('.approval-body').textContent, /Input was not sent\./);
+    assert.equal(ui.words().value, 'try the other template');
+    assert.deepEqual(ui.core.calls, []);
+    taken = true;
+    await settle();
+    await ui.click(ui.button('Send'));
+    assert.deepEqual(sent.at(-1), [HOME, 'try the other template']);
+    assert.deepEqual(ui.core.calls, [['act', asking.promptId, 'dismiss']]);
   } finally {
     await ui.done();
   }

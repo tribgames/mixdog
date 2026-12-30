@@ -129,8 +129,19 @@ html[data-mixdog-mobile-tabs] {
 .mx-field.is-area[data-off]:not(#_) > textarea {
   resize: none;
 }
+/* One line of it stands as high as a field of one line; past six lines it scrolls. */
+.mx-field.is-growing:not(#_) > textarea {
+  min-height: var(--mx-field-height);
+  max-height: calc(6 * var(--mx-line-ui) + 12px);
+  padding-block: calc((var(--mx-control-md) - var(--mx-line-ui)) / 2);
+  resize: none;
+  field-sizing: content;
+}
 html[data-mixdog-mobile-tabs] .mx-field.is-area:not(#_) > textarea {
   padding-block: 12px;
+}
+html[data-mixdog-mobile-tabs] .mx-field.is-growing:not(#_) > textarea {
+  max-height: calc(6 * var(--mx-line-ui) + 24px);
 }
 
 /* Inside a field: a unit, a button (clear, reveal, pick), a number's steps. */
@@ -178,6 +189,9 @@ html[data-mixdog-mobile-tabs] .mx-field.is-area:not(#_) > textarea {
 .mx-field-steps:not(#_) > button:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   color: var(--mx-text);
   background: var(--mx-hover);
+}
+.mx-field-button[aria-pressed="true"]:not(#_) {
+  color: var(--mx-text);
 }
 .mx-field-button:not(#_):focus-visible {
   outline: var(--mx-key-ring);

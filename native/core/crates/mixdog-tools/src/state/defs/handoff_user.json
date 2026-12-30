@@ -1,7 +1,7 @@
 {
   "name": "handoff_user",
   "title": "Hand Off To User",
-  "description": "Human-only input (unsaved password, payment credentials, SMS/2FA/passkey, ID check, CAPTCHA) goes here, never plain chat. Never for authorization: with user go-ahead in chat, click submit/upgrade/accept/confirm yourself. Try existing session/saved login first; one card per step, never takeover then secret for same login; after skip/denial don't re-raise, explain in chat.",
+  "description": "Human-only input (unsaved password, payment credentials, SMS/2FA/passkey, ID check, CAPTCHA) goes here, never plain chat. Never for authorization: with user go-ahead in chat, click submit/upgrade/accept/confirm yourself. Try existing session/saved login first; one card per step, never takeover then secret for same login: a step that ends in a value (a new token) asks for it in the same takeover (value); after skip/denial don't re-raise, explain in chat.",
   "annotations": {
     "title": "Hand Off To User",
     "readOnlyHint": true,
@@ -15,7 +15,7 @@
     "properties": {
       "handoff": {
         "type": "object",
-        "description": "secret = the user types into the field without exposing the value; the reply says what was filled and you submit (otherwise entered/user_skipped/no_field/page_changed/blocked/expired). An e-mailed code readable from a connected mailbox for a flow you started is yours to type. takeover requires instructions and reports Done or saved-login fill, not verification of success; user_skipped, expired and blocked are not completion.",
+        "description": "secret = the user types into the field without exposing the value; the reply says what was filled and you submit (otherwise entered/user_skipped/no_field/page_changed/blocked/expired). An e-mailed code readable from a connected mailbox for a flow you started is yours to type. takeover requires instructions and reports Done or saved-login fill, not verification of success; user_skipped, expired and blocked are not completion. The user may answer with an instruction instead: follow it.",
         "properties": {
           "kind": {
             "type": "string",
@@ -86,6 +86,41 @@
             "type": "string",
             "maxLength": 120,
             "description": "computer takeover: app name."
+          },
+          "value": {
+            "type": "object",
+            "description": "takeover: a value the step ends in, given with Done and filled into this already open field; you never see it. Not with purpose login.",
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 80,
+                "description": "What the user sees: GitHub token."
+              },
+              "field": {
+                "type": "string",
+                "maxLength": 80,
+                "description": "page field label; default name."
+              },
+              "tab": {
+                "type": "string",
+                "maxLength": 64,
+                "description": "page field's tab; default tab."
+              },
+              "window_id": {
+                "type": "string",
+                "maxLength": 128,
+                "description": "app field's window; default window_id."
+              },
+              "ref": {
+                "type": "string",
+                "maxLength": 64,
+                "description": "app field ref (required for an app)."
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [

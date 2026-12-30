@@ -31,6 +31,7 @@ use super::SECRET_SAVE_SUFFIX;
 use super::SECRET_USERNAME_SUFFIX;
 use super::SecretSlots;
 use super::redact::SessionSecrets;
+use super::saved_login_host::listed_window;
 
 /// What became of the account name a sign-in's card can take beside its password.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -308,6 +309,13 @@ impl SecretFill {
     pub fn computer_bind(&self, thread: &ThreadId, request_id: &str, window_id: &str, reference: &str) -> String {
         let bound = self.slots.bind_computer(request_id, thread.as_str(), window_id, reference);
         if bound { "bound" } else { "no_field" }.to_owned()
+    }
+
+    /// The app that owns `window_id`, as the session's helper names it; empty when it lists no such window. A window's title is
+    /// its content's to choose, so it is never the answer.
+    pub async fn computer_app(&self, thread: &ThreadId, window_id: &str) -> String {
+        let window = listed_window(&*self.computer, thread, window_id).await.ok().flatten();
+        window.as_ref().and_then(|window| window.get("app")).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_owned()
     }
 
     /// Re-reads the window with the bound ref named: the host marks the element that ref pointed

@@ -246,6 +246,8 @@ export const DESKTOP_CAPABILITIES = [
   'getQuotaHistory',
   // getSharedStats({ period? }): taking part in the shared statistics; with a period also their figures.
   'getSharedStats',
+  // getCreditedPeople(): `{ people? }`, the published sponsors and contributors.
+  'getCreditedPeople',
   'setStatsSharing',
   'getSessionUsage',
   'consumeCodexRateLimitResetCredit',
@@ -393,6 +395,7 @@ export const DESKTOP_READ_CAPABILITIES = [
   'getUsageRequests',
   'getQuotaHistory',
   'getSharedStats',
+  'getCreditedPeople',
   'getSessionUsage',
   'getProviderAccounts',
   'getOnboardingStatus',

@@ -217,7 +217,8 @@
       },
       "origins": [
         "local",
-        "ssh"
+        "ssh",
+        "relay"
       ],
       "params": "v2::approval::ApprovalProvideSecretParams",
       "result": "v2::feed::EmptyResult",
@@ -7757,6 +7758,26 @@
       ],
       "params": "v2::stats::StatsGetSharedStatsParams",
       "result": "v2::stats::SharedStats",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
+      "method": "stats/getCreditedPeople",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::stats::StatsGetCreditedPeopleParams",
+      "result": "v2::stats::CreditedPeople",
       "scope": {
         "kind": "none"
       }

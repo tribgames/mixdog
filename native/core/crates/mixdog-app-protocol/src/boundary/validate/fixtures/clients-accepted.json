@@ -5631,6 +5631,7 @@
     "method": "projectFs/previewFile",
     "params": {
       "accessToken": "accessToken-1",
+      "fit": {},
       "page": {},
       "rel": "rel-1",
       "root": "root-1"
@@ -11424,6 +11425,15 @@
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:cancelStorageClean",
     "case": "session action cancelStorageClean"
+  },
+  {
+    "client": "protocol-client",
+    "method": "stats/getCreditedPeople",
+    "params": {
+      "threadId": "thread-1"
+    },
+    "source": "packages/protocol-client/src/actions/action-namespaces.mjs:getCreditedPeople",
+    "case": "session action getCreditedPeople"
   },
   {
     "client": "protocol-client",

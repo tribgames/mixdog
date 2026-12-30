@@ -442,7 +442,7 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
         InventoryList::Remote,
         "provideSecretInput",
         Target::ByDesign(
-            "a handoff secret is entered on a local or SSH desktop (`approval/provideSecret`), never from a paired relay (`remote.secretInput` false)",
+            "a secret card is answered on a local or SSH desktop (`approval/provideSecret`); a paired phone hands over only the value a takeover ends in (`remote.secretInput`)",
         ),
     ),
     (InventoryList::Remote, "readHostDisplayPreferences", Target::Section("hostState")),
@@ -557,6 +557,7 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "cleanStorage", Target::Method("storage/cleanStorage")),
     (InventoryList::Actions, "cancelStorageClean", Target::Method("storage/cancelStorageClean")),
     (InventoryList::Actions, "getSharedStats", Target::Method("stats/getSharedStats")),
+    (InventoryList::Actions, "getCreditedPeople", Target::Method("stats/getCreditedPeople")),
     (InventoryList::Actions, "previewStatsReport", Target::Method("stats/previewStatsReport")),
     (InventoryList::Actions, "setStatsSharing", Target::Method("stats/setStatsSharing")),
     (InventoryList::Actions, "getToolModuleSettings", Target::Method("config/getToolModuleSettings")),

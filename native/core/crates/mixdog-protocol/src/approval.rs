@@ -15,6 +15,8 @@ pub enum HumanGateResponse {
     ProvideSecret,
     Skip,
     Done,
+    /// A secret or takeover card answered with the person's own instruction, in `reply`.
+    Instead,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,7 +54,7 @@ pub struct ToolApprovalDecision {
     /// `ask_user` answers aligned with the questions; `null` = unanswered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers: Option<Vec<Option<QuestionAnswer>>>,
-    /// `ask_user`: the composer message that answered the question.
+    /// `ask_user`: the composer message that answered the question; `instead`: the person's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<String>,
     /// Human-in-the-loop response; a secret value never travels here (`approval/provideSecret`).

@@ -286,6 +286,46 @@ fn a_paired_device_may_take_a_sign_in_over_finish_it_and_cancel_it() {
     assert!(!refused(sign_in_takeover(), json!({ "approved": false })));
 }
 
+/// The card names the value a takeover ends in; the call that hears the answer finds the session's browser free and the card
+/// already told closed, so it may fill the value at once. The person's own words reach it whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_takeover_answered_from_the_phone_is_over_everywhere_before_its_call_goes_on() {
+    for answer in [json!({ "approved": true, "response": "done" }), json!({ "approved": false, "response": "instead", "reply": "keep the price" })] {
+        let rig = Rig::new();
+        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+        let heard: Arc<Mutex<Option<(ApprovalResolution, bool, usize)>>> = Arc::default();
+        let (seen, sessions, sink) = (heard.clone(), directory.clone(), rig.sink.clone());
+        rig.set_script(Arc::new(move |run| {
+            let (seen, sessions, sink) = (seen.clone(), sessions.clone(), sink.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                let mut ask = sign_in_takeover();
+                ask.payload["takeover"]["value"] =
+                    json!({ "requestId": "secret_step-0123456789ab", "name": "token", "destination": "https://a.com/x", "secret": "x" });
+                ask.payload["takeover"]["signedOut"] = json!(true);
+                let resolution = run.port.request(ask).await;
+                let held = sessions.loaded_ids().iter().any(|id| sessions.handle(id).is_some_and(|handle| handle.cell.takeover.load().held));
+                let closed = sink.events().iter().filter(|event| matches!(event, mixdog_core_api::mock::ServerRequestEvent::Resolved(..))).count();
+                *seen.lock().unwrap() = Some((resolution, held, closed));
+                RunOutcome::Interrupted
+            })
+        }));
+        let handle = start_thread(&directory).await;
+        turn(&handle, "make a token", "op-1").await;
+        let shown = eventually_on!(&[&handle.cell.stepped], || directory.member_approval(&handle.id)).await;
+        assert_eq!(shown["takeover"]["value"], json!({ "requestId": "secret_step-0123456789ab", "name": "token", "destination": "https://a.com/x" }));
+        assert_eq!(shown["takeover"]["signedOut"], json!(true));
+        let id = shown["id"].as_str().unwrap();
+        let relay = mixdog_protocol::Origin::Relay;
+        let taken = directory.answer_member_approval(&handle.id, id, ConnectionId(1), "phone".into(), ConnectionKind::Phone, relay, answer.clone()).await;
+        assert!(taken.expect("answered"));
+        let (resolution, held, closed) = eventually_on!(&[&handle.cell.stepped], || heard.lock().unwrap().clone()).await;
+        let ApprovalResolution::Decided { decision, .. } = resolution else { panic!("decided") };
+        assert_eq!(decision.reply.as_deref(), answer["reply"].as_str());
+        assert_eq!((held, closed), (false, 1), "{answer}");
+    }
+}
+
 fn take_over(request: &mixdog_core_api::ids::ServerRequestId) -> mixdog_core_api::thread::Decision {
     mixdog_core_api::thread::Decision {
         request: request.clone(),

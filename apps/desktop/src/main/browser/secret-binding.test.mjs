@@ -140,6 +140,15 @@ function browserPage(url, html) {
   };
 }
 
+test('a page card says the page asks for a sign-in; one that does not, or cannot be read, says nothing', async () => {
+  const page = browserPage(LOGIN, LOGIN_FORM);
+  const host = { ...page.facts(), pageCard: async () => ({ pageTitle: 'Bank' }) };
+  const card = (asksForSignIn) => handoffPageFacts({ ...host, asksForSignIn }, 's1', 'page_card', {});
+  assert.deepEqual(await card(async () => true), { signedOut: true, pageTitle: 'Bank' });
+  assert.deepEqual(await card(async () => false), { pageTitle: 'Bank' });
+  assert.deepEqual(await card(() => Promise.reject(new Error('gone'))), { pageTitle: 'Bank' });
+});
+
 /** Bind `requestId` for `sessionId` at request time, then hand it the card's value. */
 async function bindAndProvide(
   page,

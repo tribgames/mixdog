@@ -55,6 +55,7 @@ const UNGATED_CALLS = new Set([
   'resolveToolApprovalForSession',
   'answerApprovalNotification',
   'provideSecretInput',
+  'provideHandoffValue',
   'answerShellPrompt',
   'actOnShellPrompt',
 ]);

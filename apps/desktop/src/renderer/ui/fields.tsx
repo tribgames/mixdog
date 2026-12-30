@@ -1,4 +1,17 @@
-import { Calendar, ChevronDown, ChevronUp, Clock, Eye, EyeOff, File, Folder, Search, X } from 'lucide-react';
+import {
+  Calendar,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Eye,
+  EyeOff,
+  File,
+  Folder,
+  Lock,
+  LockOpen,
+  Search,
+  X,
+} from 'lucide-react';
 import {
   type ChangeEvent,
   type CSSProperties,
@@ -80,11 +93,13 @@ function Plate({
   invalid,
   disabled,
   area,
+  grows,
   children,
 }: Pick<FieldLook, 'size' | 'mono' | 'width'> & {
   invalid?: boolean;
   disabled?: boolean;
   area?: boolean;
+  grows?: boolean;
   children: ReactNode;
 }) {
   const press = usePressTrigger<HTMLElement>(focusField);
@@ -95,6 +110,7 @@ function Plate({
         size === 'sm' && 'is-sm',
         mono && 'is-mono',
         area && 'is-area',
+        grows && 'is-growing',
         Boolean(width) && 'is-own'
       )}
       style={width ? ({ '--own': `${width}px` } as CSSProperties) : undefined}
@@ -264,7 +280,8 @@ export function NumberField({
 
 /** A secret, with a button that shows it while it is pressed in. */
 export function PasswordField({ ref, ...props }: TextFieldProps) {
-  const [shown, setShown] = useState(false);
+  const [reveal, setShown] = useState(false);
+  const shown = reveal && !props.disabled;
   const Glyph = shown ? EyeOff : Eye;
   return (
     <FieldInput
@@ -290,7 +307,47 @@ export function PasswordField({ ref, ...props }: TextFieldProps) {
   );
 }
 
-/** Text of several lines, as high as `rows` and pulled higher by its corner. */
+/** An answer that may be private: hidden as it is typed while `hidden`, which the lock at its end turns (`onLock`), unless
+ *  what is asked is private by itself (`locked`). */
+export function PrivateField({
+  ref,
+  hidden,
+  locked,
+  lockHint,
+  onLock,
+  ...props
+}: Omit<TextFieldProps, 'hidden'> & {
+  hidden: boolean;
+  locked?: boolean;
+  lockHint?: string;
+  onLock?(): void;
+}) {
+  const Glyph = hidden ? Lock : LockOpen;
+  return (
+    <FieldInput
+      {...props}
+      ref={ref}
+      type={hidden ? 'password' : 'text'}
+      trailing={
+        onLock && (
+          <button
+            type="button"
+            className="mx-field-button"
+            aria-label={t('Private')}
+            aria-pressed={hidden}
+            title={lockHint}
+            disabled={locked}
+            onClick={onLock}
+          >
+            <Glyph size={14} aria-hidden="true" />
+          </button>
+        )
+      }
+    />
+  );
+}
+
+/** Text of several lines, as high as `rows` and pulled higher by its corner. `grows`: one line that grows with its text. */
 export function TextArea({
   size,
   mono,
@@ -298,19 +355,29 @@ export function TextArea({
   label,
   invalid,
   id,
-  rows = 3,
+  grows,
+  rows = grows ? 1 : 3,
   onChange,
   ...props
 }: FieldLook &
   Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, Decided | keyof FieldLook> & {
     value?: string;
     defaultValue?: string;
+    grows?: boolean;
     onChange?(value: string, event: ChangeEvent<HTMLTextAreaElement>): void;
     ref?: Ref<HTMLTextAreaElement>;
   }) {
   const name = useControlName({ label, invalid, id });
   return (
-    <Plate area size={size} mono={mono} width={width} invalid={name['aria-invalid']} disabled={props.disabled}>
+    <Plate
+      area
+      grows={grows}
+      size={size}
+      mono={mono}
+      width={width}
+      invalid={name['aria-invalid']}
+      disabled={props.disabled}
+    >
       <textarea
         {...props}
         {...name}

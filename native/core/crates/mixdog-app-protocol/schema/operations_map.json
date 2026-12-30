@@ -3140,7 +3140,7 @@
       "name": "provideSecretInput",
       "target": {
         "kind": "byDesign",
-        "target": "a handoff secret is entered on a local or SSH desktop (`approval/provideSecret`), never from a paired relay (`remote.secretInput` false)"
+        "target": "a secret card is answered on a local or SSH desktop (`approval/provideSecret`); a paired phone hands over only the value a takeover ends in (`remote.secretInput`)"
       }
     },
     {
@@ -4040,6 +4040,14 @@
       "target": {
         "kind": "method",
         "target": "stats/getSharedStats"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "getCreditedPeople",
+      "target": {
+        "kind": "method",
+        "target": "stats/getCreditedPeople"
       }
     },
     {

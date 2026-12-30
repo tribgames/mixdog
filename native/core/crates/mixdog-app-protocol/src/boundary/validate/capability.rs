@@ -240,6 +240,7 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
     ("skills/setSkillEnabled", "setSkillEnabled", &["key", "enabled"]),
     ("skills/skillContent", "skillContent", &["name"]),
     ("skills/skillsStatus", "skillsStatus", &[]),
+    ("stats/getCreditedPeople", "getCreditedPeople", &[]),
     ("stats/getSharedStats", "getSharedStats", &["input"]),
     ("stats/previewStatsReport", "previewStatsReport", &[]),
     ("stats/setStatsSharing", "setStatsSharing", &["enabled"]),

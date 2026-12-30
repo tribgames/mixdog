@@ -105,8 +105,8 @@ export function appUpdateView(
         title: t("Couldn't download the update"),
         sub,
         actions: [
-          { id: 'retry', label: t('Try again'), primary: true },
           { id: 'browser', label: t('Get in browser') },
+          { id: 'retry', label: t('Try again'), primary: true },
         ],
         closable: true,
       };

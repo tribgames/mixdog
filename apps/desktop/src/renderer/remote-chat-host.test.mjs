@@ -255,6 +255,23 @@ test('only a valid, filled secret request is sent, with its trimmed id', async (
   ]);
 });
 
+test('only a usable value a takeover ends in is sent, and a refusal does not repeat it', async () => {
+  const { api, sent } = adapter({ replies: { 'approval/provideSecret': {} } });
+  assert.equal(await api.provideHandoffValue(secretRequest, ''), false);
+  assert.equal(await api.provideHandoffValue('not-a-request', secretInput), false);
+  assert.deepEqual(sent, []);
+  assert.equal(await api.provideHandoffValue(secretRequest, secretInput), true);
+  assert.deepEqual(sent, [
+    { method: 'approval/provideSecret', params: { requestId: secretRequest, secret: secretInput } },
+  ]);
+  const over = adapter({ replies: { 'approval/provideSecret': rpcError('permissionDenied') } });
+  await assert.rejects(over.api.provideHandoffValue(secretRequest, secretInput), (error) => {
+    assert.ok(!`${error.stack}${JSON.stringify(error)}`.includes(secretInput));
+    return true;
+  });
+  assert.equal(over.sent.length, 1);
+});
+
 test('an invalid or unknown room action refuses locally', async () => {
   const { api, sent } = adapter({});
   await assert.rejects(api.agentRoomAction(null, []), { name: 'TypeError', message: 'action must be a string.' });

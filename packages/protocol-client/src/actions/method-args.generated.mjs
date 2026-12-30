@@ -230,6 +230,7 @@ export const METHOD_ARGS = Object.freeze({
   'skills/setSkillEnabled': { thread: true, args: ["key","enabled"] },
   'skills/skillContent': { thread: true, args: ["name"] },
   'skills/skillsStatus': { thread: true, args: ["options"] },
+  'stats/getCreditedPeople': { thread: true, args: [] },
   'stats/getSharedStats': { thread: true, args: ["input"] },
   'stats/previewStatsReport': { thread: true, args: [] },
   'stats/setStatsSharing': { thread: true, args: ["enabled"] },

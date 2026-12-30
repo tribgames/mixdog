@@ -1100,9 +1100,14 @@ export interface DesktopApi {
   resolveToolApprovalForSession(sessionId: string, id: string, decision: ToolApprovalDecision): Promise<boolean>;
   /** Secret input card: hands the value to this PC's main process for the
    *  request id; it is filled into the target field and never leaves this
-   *  PC. On a paired remote client it is present only over an encrypted
-   *  channel to a host that advertised `secretInput`. */
+   *  PC. Absent on a paired remote client. */
   provideSecretInput?(requestId: string, value: string): Promise<boolean>;
+  /** The value a takeover ends in (handoff-answer.ts HandoffValue), handed over
+   *  before the card answers done; false when it was not taken. A paired remote
+   *  client has it while its host advertises `secretInput`: the value crosses
+   *  the end-to-end encrypted channel once and is never queued or sent again,
+   *  so a lost link rejects and the person enters it anew. */
+  provideHandoffValue?(requestId: string, value: string): Promise<boolean>;
   /** Resolves true once the agent is stopped for takeover `id` (its commands
    *  refused, in-flight work drained), false when it ends first. Desktop only. */
   takeoverReady?(sessionId: string, id: string): Promise<boolean>;

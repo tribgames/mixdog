@@ -367,7 +367,7 @@ pub const ACTION_NAMESPACES: &[(&str, &[&str])] = &[
     ("memory", &["memoryControl", "recall"]),
     ("diagnostics", &["runDoctor"]),
     ("storage", &["getStorageSummary", "listStorageItems", "previewStorageClean", "cleanStorage", "cancelStorageClean"]),
-    ("stats", &["getSharedStats", "previewStatsReport", "setStatsSharing"]),
+    ("stats", &["getCreditedPeople", "getSharedStats", "previewStatsReport", "setStatsSharing"]),
 ];
 
 /// The positional argument order of a method whose declared order differs from the alphabetical order of the schema.

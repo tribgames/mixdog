@@ -4969,6 +4969,7 @@
     "request skills/skillContent /threadId",
     "request skills/skillsStatus /threadId",
     "request statusline/read /sessionId",
+    "request stats/getCreditedPeople /threadId",
     "request stats/getSharedStats /threadId",
     "request stats/previewStatsReport /threadId",
     "request stats/setStatsSharing /opId",

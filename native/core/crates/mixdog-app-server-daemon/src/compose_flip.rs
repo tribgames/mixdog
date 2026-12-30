@@ -6163,7 +6163,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         shared_stats.clone().register(&maintenance_schedule);
     }
     let stats_ops = domain_inputs.scopes.scopes("stats").map_err(ComposeError::ComposeDomains)?;
-    builder.register(Arc::new(crate::shared_stats::service::StatsService::new(shared_stats, config.clone(), stats_ops)))?;
+    let people = crate::shared_stats::people::People::new(http_send.clone(), now_ms.clone());
+    builder.register(Arc::new(crate::shared_stats::service::StatsService::new(shared_stats, people, config.clone(), stats_ops)))?;
     // The ledger opens here, at startup, rather than at its first record or statistics question: opening starts the feeds, which publish both
     // `usage` entries at once, so a client that subscribes later is handed them. An open that fails is logged and tried again at the next ask.
     boot.boot_mark("before-ledger-source");

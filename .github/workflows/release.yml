@@ -400,6 +400,10 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      # Before the cache key, which hashes the file: a list newer than the gate's build makes this job build anew.
+      - name: Refresh the built-in sponsor list
+        run: node apps/desktop/scripts/update-credits.mjs
+
       # The manifests cannot enter this key through hashFiles: Deploy rewrites
       # their version field one job earlier, which missed the cache on every
       # single release. The manifest digest below ignores that field, so the

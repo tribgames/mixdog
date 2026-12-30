@@ -476,6 +476,8 @@ export async function handoffPageFacts(
       options: { expectedUrl?: string; targetRect?: ApprovalBox; viewport?: ApprovalViewport },
       signal?: AbortSignal
     ) => Promise<BoundPageCardContext>;
+    /** Whether the page asks for a sign-in now (imported-sign-in.ts pageAsksForSignIn). */
+    asksForSignIn?: (guest: WebContents, signal?: AbortSignal) => Promise<boolean>;
     /** Settles once the page the user just gave back is the one the agent goes on from. */
     settled?: (sessionId: string) => Promise<void>;
   },
@@ -490,8 +492,13 @@ export async function handoffPageFacts(
   if (action === 'page_card') {
     if (!guest || guest.isDestroyed() || !host.pageCard) return {};
     const expectedUrl = text('url') || undefined;
-    const card = await host.pageCard(guest, { expectedUrl }, signal).catch((): BoundPageCardContext => ({}));
+    const [card, signedOut] = await Promise.all([
+      host.pageCard(guest, { expectedUrl }, signal).catch((): BoundPageCardContext => ({})),
+      // A page that cannot be read is not said to be signed out.
+      host.asksForSignIn?.(guest, signal).catch(() => false),
+    ]);
     return {
+      ...(signedOut ? { signedOut } : {}),
       ...(card.url ? { url: card.url } : {}),
       ...(card.pageTitle ? { pageTitle: card.pageTitle } : {}),
       ...(card.favicon ? { favicon: card.favicon } : {}),
@@ -842,6 +849,7 @@ export function createBrowserHostAgent(options: {
               signal: cardSignal,
             });
           },
+          asksForSignIn,
           settled: options.pageSettled,
         },
         sessionId,
@@ -853,6 +861,8 @@ export function createBrowserHostAgent(options: {
     lifecycle,
     onDiagnostic: options.onDiagnostic,
   });
+  const asksForSignIn = (guest: WebContents, signal?: AbortSignal) =>
+    pageAsksForSignIn(guest, (target, expression) => base.documents.collect(target, expression, signal));
   /** The login card's saved-login fill into its takeover's bound page. */
   const loginFill = (sessionId: string, fillId: string, credentialId: string) =>
     fillBoundLogin(
@@ -862,8 +872,7 @@ export function createBrowserHostAgent(options: {
         useCredential: (url, id, use, signal) => base.profileImporter.useCredential(url, id, use, signal),
         fill: tools.credentialFill.fillSecretField,
         inspect: tools.credentialFill.inspectSecretField,
-        asksForSignIn: (guest, signal) =>
-          pageAsksForSignIn(guest, (target, expression) => base.documents.collect(target, expression, signal)),
+        asksForSignIn,
       },
       browserSessionId(sessionId),
       fillId,

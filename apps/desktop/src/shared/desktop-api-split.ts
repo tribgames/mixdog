@@ -184,10 +184,10 @@ export const DIRECT_KEYS = {
     'subscribeTermActivity',
     'onTerminalRunRequested',
   ] as const,
-  // The secret card's value goes to the core's one secret slot (`approval/provideSecret`), a private answer to the command that
+  // The value of a secret card or a takeover goes to the core's one secret slot (`approval/provideSecret`), a private answer to the command that
   // asks (`shell/prompt/provideSecret`), and a takeover card asks the core (`takeover/ready`) whether the person may act:
   // core-direct/api-takeover.ts.
-  secrets: ['provideSecretInput', 'provideShellPromptSecret', 'takeoverReady'] as const,
+  secrets: ['provideSecretInput', 'provideHandoffValue', 'provideShellPromptSecret', 'takeoverReady'] as const,
   settings: [
     'readSettings',
     'updateSetting',

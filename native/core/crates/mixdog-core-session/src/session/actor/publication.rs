@@ -284,8 +284,14 @@ impl SessionActor {
             Effect::Resolved(aid, resolution) => {
                 self.hold_handover(aid, &resolution);
                 self.settle_question(aid, &resolution);
-                self.book.resolved(aid, &resolution);
+                let waiter = self.book.close(aid);
+                // The call fills a takeover's value as soon as it is told: the takeover's hold is let go before that, here and
+                // on the desktop, which hears of the end ahead of the fill.
+                self.publish_takeover();
                 self.deps.server_requests.resolved(&aid.request_id(), resolved_frame(&self.id, aid, &resolution));
+                if let Some(waiter) = waiter {
+                    let _ = waiter.send(resolution);
+                }
             }
             Effect::RecomputePrompts { publish } => self.recompute_prompts(publish),
             // The failed end is in the acked window, where the settlement reads it; the Goal settles after.

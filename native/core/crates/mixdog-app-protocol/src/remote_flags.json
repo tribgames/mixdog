@@ -74,7 +74,7 @@
         "fileDownloadAbort": { "method": "transfer/endRead" }
       }
     },
-    "secretInput": { "calls": {}, "unserved": "Handoff secrets must be entered on the PC." },
+    "secretInput": { "calls": { "provideHandoffValue": { "method": "approval/provideSecret" } } },
     "browserWebrtc": {
       "version": 1,
       "calls": {
