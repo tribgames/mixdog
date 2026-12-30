@@ -5,10 +5,10 @@
 //! process that ran a worker's turn still exists. `id <= 0 || id === process.pid` (alive) is
 //! `Liveness`'s, in front of the probe.
 //!
-//! It answers what `kill(pid, 0)` answers on each OS, not what the process table lists (the table
-//! drops a zombie, `kill` does not). A pid Node's `process.kill` refuses (not an `int`) throws
-//! `ERR_INVALID_ARG_TYPE`, not `EPERM`: not alive.
-//! - Unix: `kill(pid, 0)`; success or `EPERM` is alive, `ESRCH` and anything else is not.
+//! It answers what `kill(pid, 0)` answers on each OS, but for a Unix process that has ended and whose parent has not reaped it (a
+//! container's first process may never): `kill` still finds that one, and it runs nothing any more. A pid Node's `process.kill`
+//! refuses (not an `int`) throws `ERR_INVALID_ARG_TYPE`, not `EPERM`: not alive.
+//! - Unix: `kill(pid, 0)`; success, unless the process table says it ended, or `EPERM` is alive, `ESRCH` and anything else is not.
 //! - Windows: libuv `uv_kill(pid, 0)` (`src/win/process.c`): `OpenProcess(PROCESS_TERMINATE |
 //!   PROCESS_QUERY_INFORMATION | SYNCHRONIZE, FALSE, pid)`; a null handle is `ESRCH` for
 //!   `ERROR_INVALID_PARAMETER`, else the translated error; then the health check
@@ -34,10 +34,13 @@ impl ProcessProbe for OsProbe {
 
 #[cfg(unix)]
 mod sys {
+    use mixdog_launch::process::OsProcessTable;
+    use mixdog_launch::process::pid_alive;
+
     pub(super) fn alive(pid: i32) -> bool {
         // SAFETY: plain FFI call; signal 0 only checks that the process can be signalled.
         if unsafe { libc::kill(pid, 0) } == 0 {
-            return true;
+            return u32::try_from(pid).map_or(true, |pid| pid_alive(&OsProcessTable, pid));
         }
         std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
