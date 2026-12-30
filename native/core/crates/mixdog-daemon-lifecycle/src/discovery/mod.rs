@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::verdict::OsProcessTable;
+use crate::verdict::ProcessIdentity;
 use crate::verdict::ProcessTable;
 
 pub const DISCOVERY_FILE: &str = "daemon.json";
@@ -162,13 +163,20 @@ fn destination_is_read_only(to: &Path) -> bool {
     std::fs::metadata(to).is_ok_and(|meta| meta.is_file() && sys::read_only(&meta))
 }
 
-/// Whether the core a discovery file names still runs: `pid` names a running process whose start time is the file's `processStartTime`, or one
-/// whose start time the OS does not tell (0). The file of a core that died without withdrawing it (killed, or ended by `terminate`) names nobody,
-/// as Node's `readSessionDiscovery` (`session-client.mjs`) drops a file whose pid is not alive.
-pub fn names_running_core(pid: u32, process_start_time: &str) -> io::Result<bool> {
-    let running = OsProcessTable.query(u64::from(pid))?;
-    let recorded: Option<u64> = process_start_time.parse().ok();
-    Ok(running.is_some_and(|info| info.identity.start_ms == 0 || recorded == Some(info.identity.start_ms)))
+/// The core a discovery file names, while it still runs, by the identity to wait on or end it by: `pid` names a running process whose start
+/// time is the file's `processStartTime`, or one whose start time the OS does not tell (0; it stays the recorded one, so a process of another
+/// user that got the pid is not waited on). On Linux also one that listens on the file's control port, which a core holds as long as its
+/// process lives: a start time is counted from the boot there, and the boot's time moves when the system's clock is set. The file of a core
+/// that died without withdrawing it (killed, or ended by `terminate`) names nobody, as Node's `readSessionDiscovery` (`session-client.mjs`)
+/// drops a file whose pid is not alive.
+pub fn running_core(pid: u32, process_start_time: &str, control_port: u16) -> io::Result<Option<ProcessIdentity>> {
+    let Some(running) = OsProcessTable.query(u64::from(pid))?.map(|info| info.identity) else { return Ok(None) };
+    let recorded = process_start_time.parse().ok().filter(|start_ms| running.start_ms == 0 || running.start_ms == *start_ms);
+    if let Some(start_ms) = recorded {
+        return Ok(Some(ProcessIdentity { pid, start_ms }));
+    }
+    let clock_was_set = cfg!(target_os = "linux") && OsProcessTable.listens(pid, control_port)?;
+    Ok(clock_was_set.then_some(running))
 }
 
 /// Removes the discovery file when it names `instance_id` (LR §5.3 step 5).
@@ -488,7 +496,7 @@ fn publish_with(root: &Path, discovery: &Discovery, replace: &dyn Fn(&Path, &Pat
 /// no file names one: the lock's holder has not published yet, or the file is a dead core's.
 pub fn running_core_pid() -> Option<u32> {
     let core = mixdog_app_server_client::discovery::Discovery::read(&path(&runtime_root())).ok()?;
-    names_running_core(core.pid, &core.core.process_start_time).unwrap_or(true).then_some(core.pid)
+    running_core(core.pid, &core.core.process_start_time, core.core.control.port).map_or(true, |found| found.is_some()).then_some(core.pid)
 }
 
 /// Node watched-file-cache.mjs uses a 50 ms reload debounce, not a polling clock.

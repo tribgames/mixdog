@@ -24,7 +24,8 @@ const ROUNDS: usize = 10;
 const SCRIPT_RUNNERS: [&str; 6] = ["sh", "bash", "dash", "zsh", "node", "cmd"];
 
 /// A folder of its own name, gone once this is dropped, also while a failed test unwinds. A core outlives the program that
-/// started it, and Windows does not delete the file of a running program, so what runs from the folder is ended first.
+/// started it, and Windows does not delete the file of a running program, so what runs from the folder is ended first, and with
+/// it what it started from elsewhere: a `git` of the core would go on writing into the folder while it is removed.
 ///
 /// Drop it after the program that starts others from it has ended: nothing else can start one between the last look at the
 /// process table and the removal.
@@ -54,8 +55,8 @@ impl ProgramFolder {
         placed
     }
 
-    /// Ends every process that runs a file of the folder ([`programs_in`]), and returns once the system has confirmed each exit and
-    /// the process table holds none; an error names what still runs after [`ROUNDS`] rounds.
+    /// Ends every process that runs a file of the folder and those it started ([`programs_in`]), and returns once the system has
+    /// confirmed each exit and the process table holds none; an error names what still runs after [`ROUNDS`] rounds.
     pub fn end_programs(&self) -> io::Result<()> {
         end_all(|| programs_in(self.path()), |program| terminate(program.identity, Duration::ZERO))
     }
@@ -73,7 +74,7 @@ impl Drop for ProgramFolder {
     }
 }
 
-/// A process, and the file of the folder it runs.
+/// A process that runs a file of the folder or was started by one that does, and the file it runs.
 struct Program {
     identity: ProcessIdentity,
     file: PathBuf,
@@ -104,23 +105,40 @@ fn end_all(mut look: impl FnMut() -> io::Result<Vec<Program>>, mut end: impl FnM
     Ok(())
 }
 
-/// The processes that run a file inside `folder`: their own executable or, for a script runner, the script they were started with.
-/// Never this process or one it descends from.
+/// The processes that run a file inside `folder`: their own executable or, for a script runner, the script they were started with;
+/// and those that descend from them. Never this process or one it descends from.
 fn programs_in(folder: &Path) -> io::Result<Vec<Program>> {
     // The folder as the tests name it, and with its links and Windows short names resolved, as the system may.
     let names = [folder.to_path_buf(), std::fs::canonicalize(folder)?];
     let processes = processes()?;
     let own = own_line(&processes, std::process::id(), |pid| Ok(OsProcessTable.query(u64::from(pid))?.map(|info| info.identity.start_ms)))?;
-    let mut programs = Vec::new();
-    for (pid, _) in processes {
-        if own.contains(&pid) {
-            continue;
-        }
+    let mut programs: Vec<Program> = Vec::new();
+    for &(pid, _) in processes.iter().filter(|(pid, _)| !own.contains(pid)) {
         // The identity is read before the files: a pid given out again in between is no longer it, and `terminate` ends nothing.
         let Some(info) = OsProcessTable.query(u64::from(pid))? else { continue };
         let Some((executable, script)) = started(&info) else { continue };
         let file = files_run(executable, script).into_iter().find(|file| names.iter().any(|name| is_inside(file, name)));
         programs.extend(file.map(|file| Program { identity: info.identity, file }));
+    }
+    let mut at = 0;
+    let mut children = Vec::new();
+    while let Some(parent) = programs.get(at).map(|program| program.identity) {
+        at += 1;
+        for &(pid, _) in processes.iter().filter(|(_, started_by)| *started_by == parent.pid) {
+            if own.contains(&pid) || programs.iter().any(|program| program.identity.pid == pid) {
+                continue;
+            }
+            // One older than the process its parent's pid names now was started by an earlier holder of that pid.
+            let Some(info) = OsProcessTable.query(u64::from(pid))?.filter(|info| info.identity.start_ms >= parent.start_ms) else { continue };
+            programs.push(Program { identity: info.identity, file: info.image.unwrap_or_default() });
+            children.push((pid, parent.pid));
+        }
+    }
+    // Windows gives a pid out again at once: what was asked about is the listed child only while the pid is still listed as one.
+    if cfg!(windows) && !children.is_empty() {
+        let now = self::processes()?;
+        children.retain(|child| !now.contains(child));
+        programs.retain(|program| !children.iter().any(|(pid, _)| *pid == program.identity.pid));
     }
     Ok(programs)
 }
@@ -311,6 +329,24 @@ mod tests {
         drop(folder);
         assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 0, "the folder is gone");
         assert!(program.was_ended(), "the program was ended, not left to end by itself");
+    }
+
+    /// Regression: a `git` the core had started wrote into the folder while it was removed, which failed the test that dropped it.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_program_of_the_folder_started_from_elsewhere_is_ended_with_it() {
+        let parent = tempfile::tempdir().unwrap();
+        let folder = ProgramFolder::new(parent.path(), "programs-");
+        let script = folder.path().join("starts.sh");
+        std::fs::write(&script, "sleep 120 &\necho $!\nread line\n").unwrap();
+        let mut program = Waiting(Command::new("sh").arg(&script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+        let mut started = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(program.0.stdout.as_mut().unwrap()), &mut started).unwrap();
+        let started = started.trim().parse().unwrap();
+        assert!(OsProcessTable.query(started).unwrap().is_some());
+        drop(folder);
+        assert!(program.was_ended());
+        assert!(OsProcessTable.query(started).unwrap().is_none(), "what it started still runs");
     }
 
     #[test]

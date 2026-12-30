@@ -364,20 +364,18 @@ export interface CoreUpdateGateDeps {
   /** Default: `coreLaunches`. */
   launches?: CoreLaunchLock;
   /** Resolves once the OS reports the core process (pid + start time) gone. */
-  waitExit: (core: { pid: number; processStartTime: string }) => Promise<void>;
+  waitExit: (core: { pid: number; processStartTime: string; controlPort?: number }) => Promise<void>;
 }
 
 /** `mixdogd ctl wait-exit`: the OS reports the exit through a process handle opened on the pid and its start
- *  time, so a reused pid is never waited on. */
+ *  time, so a reused pid is never waited on. Its control port tells the core where the clock was set since it started. */
 export function ctlWaitExit(mixdogd: string): CoreUpdateGateDeps['waitExit'] {
-  return ({ pid, processStartTime }) =>
+  return ({ pid, processStartTime, controlPort }) =>
     new Promise((resolve, reject) => {
-      execFile(
-        mixdogd,
-        ['ctl', 'wait-exit', '--pid', String(pid), '--start-time', processStartTime],
-        { windowsHide: true },
-        (error, _out, stderr) =>
-          error ? reject(new Error(`mixdogd ctl wait-exit failed: ${stderr.trim() || error.message}`)) : resolve()
+      const args = ['ctl', 'wait-exit', '--pid', String(pid), '--start-time', processStartTime];
+      if (controlPort) args.push('--control-port', String(controlPort));
+      execFile(mixdogd, args, { windowsHide: true }, (error, _out, stderr) =>
+        error ? reject(new Error(`mixdogd ctl wait-exit failed: ${stderr.trim() || error.message}`)) : resolve()
       );
     });
 }

@@ -7,13 +7,25 @@ use std::fs;
 use std::io;
 use std::net::IpAddr;
 use std::net::SocketAddr;
+use std::sync::OnceLock;
 
 use super::Holders;
 use super::ProcessIdentity;
 use super::ProcessInfo;
 use super::TcpRow;
 
+/// When the system booted, in Unix ms, by the clock as this process first read it: every later step of the clock moves `btime`, and
+/// the start times one process compares have to stay the same for one that runs on.
 fn boot_ms() -> io::Result<u64> {
+    static BOOT_MS: OnceLock<u64> = OnceLock::new();
+    if let Some(ms) = BOOT_MS.get() {
+        return Ok(*ms);
+    }
+    let ms = read_boot_ms()?;
+    Ok(*BOOT_MS.get_or_init(|| ms))
+}
+
+fn read_boot_ms() -> io::Result<u64> {
     let stat = fs::read_to_string("/proc/stat")?;
     stat.lines()
         .find_map(|line| line.strip_prefix("btime "))
@@ -37,10 +49,11 @@ pub(super) fn query(pid: u32) -> io::Result<Option<ProcessInfo>> {
         Err(error) => return Err(error),
     };
     // Fields after the parenthesised command name start at field 3 (state);
-    // field 22 is the start time in clock ticks since boot.
+    // field 20 is the number of threads, field 22 the start time in clock ticks since boot.
     let rest = stat.rfind(')').map(|close| &stat[close + 1..]).unwrap_or_default();
     let fields: Vec<&str> = rest.split_whitespace().collect();
-    if matches!(fields.first(), Some(&("Z" | "X" | "x"))) {
+    // The state is the first thread's: the process has ended, and closed its files, once no other thread is left either.
+    if matches!(fields.first(), Some(&("Z" | "X" | "x"))) && fields.get(17).is_none_or(|threads| matches!(*threads, "0" | "1")) {
         return Ok(None);
     }
     let ticks = fields.get(19).and_then(|value| value.parse::<u64>().ok()).ok_or_else(|| io::Error::other(format!("unparseable /proc/{pid}/stat")))?;
@@ -151,6 +164,46 @@ pub(super) fn holders(theirs: SocketAddr, ours: SocketAddr, likely: Option<u32>)
 
 #[cfg(test)]
 mod tests {
+    /// A process that exits loses its first thread before the others, and its files stay open until the last is gone.
+    #[test]
+    fn a_process_whose_first_thread_ended_runs_until_its_last_one_has() {
+        use std::io::Read;
+        let (mut told, tell) = std::io::pipe().unwrap();
+        let (mut held, release) = std::io::pipe().unwrap();
+        // SAFETY: the child only starts a thread, writes, reads and exits by the system calls for that.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "{}", std::io::Error::last_os_error());
+        if child == 0 {
+            drop(release);
+            std::thread::spawn(move || {
+                let first = std::process::id();
+                while !std::fs::read_to_string(format!("/proc/{first}/stat")).is_ok_and(|stat| stat.contains(") Z ")) {
+                    std::thread::yield_now();
+                }
+                drop(tell);
+                let _ = held.read(&mut [0]);
+                // SAFETY: ends the process at once.
+                unsafe { libc::_exit(0) }
+            });
+            // SAFETY: ends this thread alone.
+            unsafe { libc::syscall(libc::SYS_exit, 0) };
+            unreachable!("the thread has ended");
+        }
+        drop(tell);
+        let pid = child as u32;
+        told.read_to_end(&mut Vec::new()).unwrap();
+        let while_a_thread_runs = super::query(pid).unwrap();
+        drop(release);
+        // SAFETY: zeroed `siginfo_t` is a valid out-parameter; the child stays unreaped.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) }, 0);
+        let ended = super::query(pid).unwrap();
+        // SAFETY: reaps this test's own child.
+        assert_eq!(unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) }, child);
+        assert!(while_a_thread_runs.is_some());
+        assert_eq!(ended, None);
+    }
+
     #[test]
     fn the_socket_tables_are_read_in_both_families() {
         let v4 = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:1435 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 11 1\n   1: 0100007F:1435 0100007F:C350 01 00000000:00000000 00:00000000 00000000     0        0 0 1\n";

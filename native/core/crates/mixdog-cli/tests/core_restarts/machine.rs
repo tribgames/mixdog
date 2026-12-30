@@ -207,18 +207,24 @@ impl Machine {
         Err(drain["confirmToken"].as_str().expect("a token").to_owned())
     }
 
-    /// Another program has the process ids the last core and its commands had: every record of one names this test's own process.
+    /// Another program has the process ids the last core and its commands had: every record of one names a process started now, as a
+    /// process that got such an id was started after its former holder ended. This test's own may have started within the same tick of
+    /// the system's clock as the core, which no process with a reused id can have. It waits for this test to end, or ends with the folder.
     pub fn reuse_process_ids(&self) {
+        let test = mixdog_daemon_lifecycle::verdict::current_identity().expect("this process");
+        let mut command = self.program("one");
+        command.args(["ctl", "wait-exit", "--pid", &test.pid.to_string(), "--start-time", &test.start_ms.to_string()]);
+        let other = command.spawn().expect("the other program starts").id();
         let (mut commands, mut agents) = (0, 0);
         for path in files(&self.paths.data_dir) {
             let Ok(mut bytes) = std::fs::read(&path) else { continue };
             if path.to_string_lossy().ends_with(".owner.json") {
                 let mut record: Value = serde_json::from_slice(&bytes).expect("a command's record");
                 assert!(record["pidStart"].is_string(), "the record names no start of its process: {record}");
-                record["pid"] = json!(std::process::id());
+                record["pid"] = json!(other);
                 std::fs::write(&path, record.to_string()).expect("a command's record");
                 commands += 1;
-            } else if rename_worker(&mut bytes) {
+            } else if rename_worker(&mut bytes, other) {
                 std::fs::write(&path, bytes).expect("a session's log");
                 agents += 1;
             }
@@ -261,14 +267,14 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     entries.flat_map(|entry| if entry.file_type().expect("its type").is_dir() { files(&entry.path()) } else { vec![entry.path()] }).collect()
 }
 
-/// Appends to a session's log that its agent's row names this test's process, when the log holds such a row; whether it does.
-fn rename_worker(log: &mut Vec<u8>) -> bool {
+/// Appends to a session's log that its agent's row names the process `pid`, when the log holds such a row; whether it does.
+fn rename_worker(log: &mut Vec<u8>, pid: u32) -> bool {
     let first = log.get(..ORDINAL_DIGITS).and_then(|digits| u64::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok());
     let Some(first) = first else { return false };
     let frames = framing::scan(log, 0, 0, first).frames;
     let holds = |frame: &framing::Committed| String::from_utf8_lossy(frame.payload(log)).contains("\"runtimeStart\":\"");
     let Some(last) = frames.last().filter(|_| frames.iter().any(holds)).map(|frame| frame.ordinal) else { return false };
-    let change = json!({ "set": {}, "unset": [], "patch": { "worker": { "set": { "runtimePid": std::process::id() }, "unset": [] } } });
+    let change = json!({ "set": {}, "unset": [], "patch": { "worker": { "set": { "runtimePid": pid }, "unset": [] } } });
     log.truncate(framing::written_end(log));
     framing::encode_into(log, last + 1, json!({ "k": "meta", "change": { "inline": change } }).to_string().as_bytes());
     true

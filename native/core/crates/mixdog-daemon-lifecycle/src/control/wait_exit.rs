@@ -1,14 +1,19 @@
-//! `mixdogd ctl wait-exit --pid <pid> --start-time <t>`: returns when that process exits.
+//! `mixdogd ctl wait-exit --pid <pid> --start-time <t> [--control-port <port>]`: returns when that process exits.
 //!
 //! The updater and fast deploy wait for the old core with this instead of polling
 //! `kill(pid, 0)`: the OS reports the exit through a process handle opened on the identity
-//! (pid and the discovery `processStartTime`), so a reused pid is never waited on.
+//! (pid and the discovery `processStartTime`, or its control port where the clock was set since,
+//! `discovery::running_core`), so a reused pid is never waited on.
 
 use crate::verdict::ProcessIdentity;
 
 /// Returns once the process is gone (at once when it already is).
-pub fn wait_exit(pid: u32, start_time: u64) -> std::io::Result<()> {
-    crate::verdict::wait_for_exit(ProcessIdentity { pid, start_ms: start_time })
+pub fn wait_exit(pid: u32, start_time: u64, control_port: Option<u16>) -> std::io::Result<()> {
+    let identity = match control_port {
+        Some(port) => crate::discovery::running_core(pid, &start_time.to_string(), port)?,
+        None => Some(ProcessIdentity { pid, start_ms: start_time }),
+    };
+    identity.map_or(Ok(()), crate::verdict::wait_for_exit)
 }
 
 #[cfg(test)]
@@ -65,17 +70,17 @@ pub(crate) mod tests {
         let stdin = child.stdin.take().unwrap();
         let identity = OsProcessTable.query(u64::from(child.id())).unwrap().unwrap().identity;
         // A start time that is not this process's: the pid names someone else.
-        wait_exit(identity.pid, identity.start_ms + 1).unwrap();
+        wait_exit(identity.pid, identity.start_ms + 1, None).unwrap();
         assert!(child.try_wait().unwrap().is_none(), "a different identity is not waited on");
         let (started_tx, started_rx) = mpsc::channel();
         let waiter = std::thread::spawn(move || {
             let _ = started_tx.send(());
-            wait_exit(identity.pid, identity.start_ms)
+            wait_exit(identity.pid, identity.start_ms, None)
         });
         started_rx.recv().unwrap();
         drop(stdin);
         guard.0.take().unwrap().wait().unwrap();
         waiter.join().unwrap().unwrap();
-        wait_exit(identity.pid, identity.start_ms).unwrap();
+        wait_exit(identity.pid, identity.start_ms, None).unwrap();
     }
 }

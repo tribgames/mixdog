@@ -236,9 +236,8 @@ impl CoreAccess for OsAccess {
             return Ok(None);
         };
         // The file of a core that died without withdrawing it names nobody.
-        if !discovery::names_running_core(pid, &start).map_err(|e| EnsureError::Core(format!("reading the process table: {e}")))? {
-            return Ok(None);
-        }
+        let running = discovery::running_core(pid, &start, port).map_err(|e| EnsureError::Core(format!("reading the process table: {e}")))?;
+        let Some(identity) = running else { return Ok(None) };
         let build = text(core.and_then(|c| c.get("build"))).unwrap_or_default();
         Ok(Some(ServerCore {
             pid,
@@ -246,7 +245,7 @@ impl CoreAccess for OsAccess {
             build,
             instance_id: text(core.and_then(|c| c.get("instanceId"))).unwrap_or_default(),
             state,
-            process_start_time: start,
+            process_start_time: identity.start_ms.to_string(),
             control_port: port,
             model_proxy: value.pointer("/endpoints/modelProxy").is_some_and(|v| !v.is_null()),
             token,

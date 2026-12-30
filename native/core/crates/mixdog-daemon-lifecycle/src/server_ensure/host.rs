@@ -65,6 +65,7 @@ pub struct ServerCore {
     pub build: String,
     pub instance_id: String,
     pub state: DiscoveryPhase,
+    /// As this process reads it: what the file records may be by another clock (`discovery::running_core`).
     pub process_start_time: String,
     pub control_port: u16,
     /// The core runs models through the desktop's model proxy (discovery ndpoints.modelProxy).

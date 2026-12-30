@@ -129,6 +129,9 @@ enum CtlAction {
         /// The discovery `core.processStartTime`.
         #[arg(long)]
         start_time: u64,
+        /// The discovery `core.control.port`: tells the core when the system's clock was set after it started.
+        #[arg(long)]
+        control_port: Option<u16>,
     },
 }
 
@@ -293,8 +296,8 @@ fn exec_command(args: exec::ExecArgs) -> ExitCode {
 }
 
 fn ctl(args: CtlArgs) -> ExitCode {
-    if let CtlAction::WaitExit { pid, start_time } = args.action {
-        return match mixdog_app_server_daemon::control::wait_exit::wait_exit(pid, start_time) {
+    if let CtlAction::WaitExit { pid, start_time, control_port } = args.action {
+        return match mixdog_app_server_daemon::control::wait_exit::wait_exit(pid, start_time, control_port) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("mixdogd: waiting for process {pid}: {err}");
@@ -340,8 +343,10 @@ async fn ctl_request(action: CtlAction) -> Result<mixdog_app_server_client::ctl:
     use mixdog_app_server_client::ctl::{StopMode, StopReason};
 
     // A process table that cannot answer proves nothing: the call goes to the listener.
-    let client =
-        CtlClient::local(|core| mixdog_app_server_daemon::discovery::names_running_core(core.pid, &core.core.process_start_time).unwrap_or(true)).await?;
+    let client = CtlClient::local(|core| {
+        mixdog_app_server_daemon::discovery::running_core(core.pid, &core.core.process_start_time, core.core.control.port).map_or(true, |found| found.is_some())
+    })
+    .await?;
     match action {
         CtlAction::Status => client.status().await,
         CtlAction::Hold { off } => client.hold(!off).await,

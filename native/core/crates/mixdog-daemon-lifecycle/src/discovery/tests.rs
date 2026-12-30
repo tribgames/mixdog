@@ -75,13 +75,20 @@ fn discovery_is_owner_only() {
 }
 
 /// `readSessionDiscovery` drops a file whose pid is not alive: a file names a running core while its pid runs with the recorded
-/// start time, and names nobody once the pid names no process or another one (a reused pid).
+/// start time, and names nobody once the pid names no process or another one (a reused pid). The recorded time is another than the
+/// one read now once a Linux system's clock was set in between: the control port the process holds then tells it is the core.
 #[test]
 fn a_file_names_a_running_core_only_while_its_process_runs() {
     let me = crate::verdict::current_identity().unwrap();
-    assert!(names_running_core(me.pid, &me.start_ms.to_string()).unwrap());
-    assert!(!names_running_core(me.pid, &(me.start_ms + 1).to_string()).unwrap(), "a reused pid");
-    assert!(!names_running_core(0, "0").unwrap(), "no process");
+    let control = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = control.local_addr().unwrap().port();
+    let before_the_clock_was_set = (me.start_ms + 3000).to_string();
+    assert_eq!(running_core(me.pid, &me.start_ms.to_string(), 0).unwrap(), Some(me));
+    let where_it_moves = cfg!(target_os = "linux").then_some(me);
+    assert_eq!(running_core(me.pid, &before_the_clock_was_set, port).unwrap(), where_it_moves);
+    drop(control);
+    assert_eq!(running_core(me.pid, &before_the_clock_was_set, port).unwrap(), None, "a reused pid");
+    assert_eq!(running_core(0, "0", port).unwrap(), None, "no process");
 }
 
 fn running_discovery(instance_id: &str, state: CoreState) -> Discovery {
@@ -166,7 +173,7 @@ fn a_serving_core_publishes_a_deleted_discovery_file_again_and_a_second_client_a
         let back = mixdog_app_server_client::discovery::Discovery::read(&path(root.path())).unwrap();
         assert_eq!(back.pid, document.pid, "a second client attaches to the serving core");
         assert_eq!(back.core.instance_id, "inst-1");
-        assert!(names_running_core(back.pid, &back.core.process_start_time).unwrap());
+        assert!(running_core(back.pid, &back.core.process_start_time, back.core.control.port).unwrap().is_some());
     }
 }
 // Acknowledged only after the watcher installed/rebound watches and completed its actual recheck.
