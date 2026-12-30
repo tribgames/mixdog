@@ -16,6 +16,7 @@ Cette mise à jour vous permet de répondre avec vos propres mots sur n’import
 
 ### Modifications
 
+- Les bots affichent désormais toute la publication, le commentaire ou l’e-mail dans la carte pour que vous puissiez le modifier avant l’envoi ; joindre des fichiers, se connecter et les formulaires simples ne demandent plus de confirmation.
 - Les fichiers sur votre téléphone s’ouvrent désormais quelle que soit leur taille ; les vidéos se lisent en streaming avec saut à tout moment, et les fichiers Office se téléchargent en version originale.
 - Le panneau latéral enregistre désormais les fichiers en version originale, permet de faire glisser les images zoomées pour les déplacer et ouvre les images hautes à la largeur du panneau.
 - La vue du navigateur du PC sur votre téléphone est désormais plus nette et plus fluide.

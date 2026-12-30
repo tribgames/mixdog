@@ -15,6 +15,7 @@ Esta atualização permite responder a qualquer cartão de solicitação com sua
 
 ### Alterações
 
+- Bots agora mostram a publicação, o comentário ou o e-mail inteiro no cartão para que você possa editar antes de enviar; anexar arquivos, fazer login e formulários simples não pedem mais confirmação.
 - Arquivos no celular agora abrem em qualquer tamanho, vídeos reproduzem enquanto carregam com avanço livre e arquivos do Office são baixados no formato original.
 - O painel lateral agora salva arquivos no formato original, permite arrastar imagens ampliadas para mover e abre imagens altas na largura do painel.
 - A visualização do navegador do PC no celular foi ajustada para ficar mais nítida e se mover com mais suavidade.

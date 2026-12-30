@@ -17,6 +17,7 @@ This update lets you answer any prompt card in your own words, keeps your readin
 
 ### Changes
 
+- Changed bots to show the whole post, comment or email on the card so you can edit it before sending; attaching files, signing in and plain forms no longer ask.
 - Changed files on your phone to open at any size, stream and seek videos, and download Office files as originals.
 - Changed the side panel to save files as originals, drag zoomed pictures to pan, and open tall pictures at panel width.
 - Adjusted the PC browser view on your phone to look sharper and move more smoothly.

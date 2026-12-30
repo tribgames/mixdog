@@ -15,6 +15,7 @@ Questo aggiornamento ti permette di rispondere con parole tue a qualsiasi scheda
 
 ### Modifiche
 
+- I bot mostrano ora l’intero post, commento o messaggio e-mail nella scheda così puoi modificarlo prima dell’invio; allegare file, accedere e inviare moduli semplici non chiedono più conferma.
 - I file sul telefono si aprono ora di qualsiasi dimensione siano, i video si avviano in streaming con ricerca immediata e i file di Office si scaricano nel formato originale.
 - Nel pannello laterale è ora possibile salvare i file nel formato originale, trascinare le immagini ingrandite per spostarsi e aprire le immagini molto alte alla larghezza del pannello.
 - La vista del browser del PC sul telefono è ora più nitida e si muove in modo più fluido.

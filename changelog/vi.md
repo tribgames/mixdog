@@ -15,6 +15,7 @@ Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi
 
 ### Thay đổi
 
+- Bot nay hiển thị toàn bộ bài đăng, bình luận hoặc email trên thẻ để bạn chỉnh sửa trước khi gửi; việc đính kèm tệp, đăng nhập và gửi biểu mẫu đơn giản không còn hỏi xác nhận nữa.
 - Tệp trên điện thoại nay mở được ở mọi dung lượng, video phát trực tuyến và tua tự do, còn tệp Office được tải xuống đúng bản gốc.
 - Bảng bên nay lưu tệp đúng bản gốc, cho phép kéo ảnh đã phóng to để di chuyển và mở các ảnh cao vừa khít chiều rộng bảng.
 - Điều chỉnh màn hình trình duyệt máy tính trên điện thoại để hiển thị sắc nét hơn và chuyển động mượt hơn.

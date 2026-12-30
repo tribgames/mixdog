@@ -15,6 +15,7 @@ Mit diesem Update beantworten Sie jede Abfragekarte in eigenen Worten, behalten 
 
 ### Änderungen
 
+- Bots zeigen Beiträge, Kommentare und E-Mails vor dem Senden jetzt vollständig auf der Karte an, sodass Sie sie dort bearbeiten können; Dateianhänge, Anmeldungen und einfache Formulare fragen nicht mehr nach.
 - Dateien auf dem Smartphone öffnen sich jetzt unabhängig von ihrer Größe, Videos werden gestreamt und lassen sich an jede Stelle spulen, und Office-Dateien werden als Original heruntergeladen.
 - Im Seitenbereich werden Dateien jetzt als Original gespeichert, vergrößerte Bilder lassen sich per Ziehen verschieben und hohe Bilder öffnen in Bereichsbreite.
 - Die Ansicht des PC-Browsers auf dem Smartphone wirkt jetzt schärfer und bewegt sich flüssiger.

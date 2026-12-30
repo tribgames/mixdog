@@ -16,6 +16,7 @@ Esta actualización te permite responder con tus propias palabras a cualquier ta
 
 ### Cambios
 
+- Los bots ahora muestran la publicación, el comentario o el correo completos en la tarjeta para que puedas editarlos antes de enviarlos; adjuntar archivos, iniciar sesión y los formularios sencillos ya no piden confirmación.
 - Los archivos en el teléfono ahora se abren sin importar su tamaño, los vídeos se reproducen en streaming con salto a cualquier punto y los archivos de Office se descargan en su formato original.
 - En el panel lateral ahora puedes guardar archivos en su formato original, arrastrar imágenes ampliadas para desplazarte por ellas y abrir imágenes altas ajustadas al ancho del panel.
 - Se ajustó la vista del navegador del PC en el teléfono para verse más nítida y moverse con mayor fluidez.
