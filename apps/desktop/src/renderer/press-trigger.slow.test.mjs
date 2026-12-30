@@ -52,11 +52,15 @@ async function openTriggers(t, { phone }) {
     page,
     middle,
     tap: async (selector) => tap(...(await middle(selector))),
-    /** A swipe up that starts on `selector` and comes to rest before the finger lifts; how far the page went. */
+    /** A swipe up that starts on `selector`, no faster than the page draws it, and comes to rest before the finger lifts;
+     *  how far the page went. */
     async scrollFrom(selector) {
       const [x, y] = await middle(selector);
       await touch('touchStart', [[x, y]]);
-      for (const by of [10, 30, 60, 90, 120, 120, 120, 120, 120, 120]) await touch('touchMove', [[x, y - by]]);
+      for (const by of [10, 30, 60, 90, 120, 120, 120, 120, 120, 120]) {
+        await touch('touchMove', [[x, y - by]]);
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+      }
       await touch('touchEnd', []);
       await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
       return page.evaluate(() => document.getElementById('page').scrollTop);

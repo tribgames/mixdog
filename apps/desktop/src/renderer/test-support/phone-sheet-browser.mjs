@@ -24,8 +24,11 @@ export async function launchIsolatingFrames(options) {
   return launchPuppeteerBrowser(puppeteer, { ...options, ignoreDefaultArgs: disabled });
 }
 
-/** `relay`: the shell is served from a relay origin that answers /preview-frame. `isolateFrames` holds for the whole test file. */
-export async function openPhone(t, harness, name, { relay = false, isolateFrames = false } = {}) {
+const PHONE = { width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true };
+
+/** `relay`: the shell is served from a relay origin that answers /preview-frame. `isolateFrames` holds for the whole test file.
+ *  `viewport`: another screen than the phone's; on one without `hasTouch` the page has a mouse, and `tap` a finger beside it. */
+export async function openPhone(t, harness, name, { relay = false, isolateFrames = false, viewport = PHONE } = {}) {
   const resolveDir = fileURLToPath(new URL('..', import.meta.url));
   const assets = { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl', '.png': 'dataurl' };
   const [bundle, styles] = await Promise.all([
@@ -58,11 +61,12 @@ export async function openPhone(t, harness, name, { relay = false, isolateFrames
   const css = [styles, bundle].flatMap((result) => result.outputFiles.filter((file) => file.path.endsWith('.css')));
   const launch = isolateFrames ? launchIsolatingFrames : (options) => launchPuppeteerBrowser(puppeteer, options);
   const page = await freshPage(t, { launch });
-  await page.emulate({
-    userAgent:
-      'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
-    viewport: { width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true },
-  });
+  if (viewport.isMobile)
+    await page.setUserAgent({
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+    });
+  await page.setViewport(viewport);
   const messages = [];
   page.on('pageerror', (error) => messages.push(error.message));
   page.on('console', (message) => messages.push(message.text()));
@@ -88,13 +92,15 @@ export async function openPhone(t, harness, name, { relay = false, isolateFrames
   } else await page.setContent(shell);
   await page.addScriptTag({ content: bundle.outputFiles.find((file) => file.path.endsWith('.js')).text });
   const cdp = await page.target().createCDPSession();
-  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-  let time = Date.now() / 1000;
+  if (viewport.hasTouch) await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  let last = 0;
+  // At a finger's pace and with the browser's own time stamps: Chrome moves a scroll by the stamps of the touches against
+  // the time of its frames, and with others a swipe that is over leaves the page partway.
   const touch = async (type, points) => {
-    time += 0.016;
+    await wait(last + 16 - Date.now());
+    last = Date.now();
     await cdp.send('Input.dispatchTouchEvent', {
       type,
-      timestamp: time,
       touchPoints: points.map(([x, y], id) => ({ x, y, id: id + 1 })),
     });
   };
