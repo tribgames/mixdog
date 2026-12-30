@@ -1020,10 +1020,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   display: block;
   height: 0;
 }
-[data-lined] > .pubstats-list-head {
-  align-content: center;
-}
-[data-lined] :is(.pubstats-list-head > :first-child, .pubstats-who) {
+[data-lined] .pubstats-who {
   grid-column: 1 / -1;
 }
 /* The difference stands between what an effort takes and the line. */

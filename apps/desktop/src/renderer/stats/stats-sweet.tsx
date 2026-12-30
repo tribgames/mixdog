@@ -21,7 +21,7 @@ import {
   type SweetRow,
   sweetsOf,
 } from './stats-figures';
-import { byPercent, duration, limitPercent, onOneLine, tokens, whole } from './stats-format';
+import { byPercent, duration, limitPercent, tokens, whole } from './stats-format';
 import { nothing, type StatsView } from './stats-pages';
 import { inked, ModelMark, modelEffort, penned, told, useStatsLayout, Word } from './stats-parts';
 
@@ -210,12 +210,6 @@ export function SweetPage({ view }: { view: StatsView }) {
     <div className="pubstats-page">
       <div ref={page} className="pubstats-sweet" style={{ '--n': marks.length } as CSSProperties}>
         <div className="pubstats-list-head" style={{ gridRow: `1 / ${rows.length + 2}` }}>
-          <p>
-            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: it says more once it is reached */}
-            <span tabIndex={0} {...told(t('Lines still there 24 hours after they were written'))}>
-              {onOneLine(t('Code kept'))}
-            </span>
-          </p>
           <p className="pubstats-costs">
             {costs().map((one) => (
               <span
