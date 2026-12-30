@@ -156,12 +156,13 @@ interface RowPlace {
   text: { element: Element; top: number } | null;
 }
 
-/** The body of a reply, or what any other row of a chat has under its head (`AgentChatRow`), or the first of its blocks
- *  that begins in the view where the body begins over it, and the same within a block that reaches into the view alone.
- *  What changes over that (the chat's day and name, a picture that is gone) moves the row's top and nothing that is seen.
+/** The body of a message, or all of one without words, or what any other row of a chat has under its head (`AgentChatRow`);
+ *  or the first of its blocks that begins in the view where that begins over it, and the same within a block that reaches
+ *  into the view alone. What changes over that (the day over a message, a chat's name, a picture that is gone) moves the
+ *  row's top and nothing that is seen.
  *  Read from the end, where the view is: a long reply costs what shows of it. */
-function textInView(row: HTMLElement, reply: boolean, from: number): RowPlace['text'] {
-  const body = (reply && row.querySelector('.message-body')) || row.querySelector('.mx-chat-line');
+function textInView(row: HTMLElement, message: boolean, from: number): RowPlace['text'] {
+  const body = (message && row.querySelector('.message-body')) || row.querySelector('.mx-chat-line, .message');
   if (!body) return null;
   let text = { element: body, top: body.getBoundingClientRect().top - from };
   while (text.top < 0 && !text.element.matches(RUNS_ON)) {
@@ -203,7 +204,7 @@ function placeOf(row: HTMLElement, viewTop: number): RowPlace | null {
     band: tag === 'Thinking' || tag === 'BandRest',
     gap: tag === 'TurnGap',
     item: element && call && call.height > 0 ? { element, top: call.top - from } : null,
-    text: textInView(row, tag === 'AssistantPart', from),
+    text: textInView(row, tag === 'AssistantPart' || tag === 'UserMessage', from),
   };
 }
 

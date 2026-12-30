@@ -36,6 +36,9 @@ function installWatch() {
         bottom: Math.min(bottom, box.bottom - cut) - port.top,
         foot: bottom - port.top,
         shows: (inner?.getBoundingClientRect().top ?? top) - port.top,
+        dated: row.querySelector('.transcript-day-divider') !== null,
+        // What a message has under its date: its sender's name, its attachments, its words.
+        parts: [...row.querySelectorAll('.message > *')].map((part) => part.getBoundingClientRect().top - port.top),
         lower: lowered(row) + within,
         styled: Boolean(row.style.clipPath) || [row, content].some((node) => node.getAnimations().length > 0),
       };
@@ -536,3 +539,62 @@ test('the words an answer comes in place of go line for line as it is written: n
   }
   assert.ok(!answered.at(-1).order.includes('A:tx2'), 'the words before it are gone');
 });
+
+const said = (text) => [{ type: 'text', text }];
+const FIRST = {
+  prompt: { content: said('Go on') },
+  'prompt of a picture alone': { content: said('[Image #1]') },
+  'message of another session': {
+    content: said('It is ready.'),
+    details: { sender: 'lead', fromSession: 'B', fromName: 'Site' },
+  },
+};
+for (const [where, size] of Object.entries({ PC: {}, phone: { width: 390, height: 780, phone: true } }))
+  test(`the first message of a coding page stands still as the rows before it come and it takes its date (${where})`, async (t) => {
+    const p = await openSwitchPage(browser, { virtualTime: true, ...size });
+    t.after(p.close);
+    await p.run(installWatch);
+    const viewport = p.page.viewport();
+    for (const [kind, message] of Object.entries(FIRST)) {
+      await p.page.setViewport(viewport);
+      await p.act(
+        async (id, first) => {
+          const { core, ws } = window.rig;
+          const at = Date.now();
+          for (let n = 0; n < 6; n += 1) {
+            core.prompt(id, { text: 'Go on', at: at - 86_400_000 });
+            core.reply(id);
+            core.end(id, { at: at - 86_400_000 });
+          }
+          // The newest rows, 32 items, are this turn and none before it.
+          core.wake(id);
+          core.record(id, `${id}-first`, [{ type: 'userMessage', id: `${id}-first`, ...first, meta: { at } }]);
+          for (let n = 0; n < 29; n += 1) core.tool(id, `${id}-call${n}`);
+          core.reply(id, { body: 'One more line.\n\n'.repeat(16) });
+          core.end(id, { at });
+          core.hold();
+          ws.open(ws.session(id));
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          core.release();
+          core.hold();
+        },
+        kind,
+        message
+      );
+      // The rows fill the view, or it would not be shown yet, and the message stands at its top.
+      const over = await p.run(() => {
+        const view = document.querySelector('.persistent-pane-surface:not([data-retained]) .transcript');
+        return view.scrollHeight - view.clientHeight;
+      });
+      await p.page.setViewport({ ...viewport, height: viewport.height + over - 10 });
+      await p.act(() => {});
+      const frames = await watch(p, 900, [[100, (core) => core.release()]]);
+      const [stood, ...later] = frames.map(({ rows }) => rows[`${kind}:${kind}-first`]);
+      assert.ok(stood.parts[0] > 0 && !stood.dated, `${kind}: it is in view, with no date yet`);
+      assert.ok(later.at(-1).dated, `${kind}: its date comes`);
+      for (const [at, { parts }] of later.entries())
+        for (const [part, top] of parts.entries())
+          assert.ok(Math.abs(top - stood.parts[part]) <= 0.5, `${kind}, frame ${at}: ${top} for ${stood.parts[part]}`);
+    }
+    assert.deepEqual(p.errors, []);
+  });
