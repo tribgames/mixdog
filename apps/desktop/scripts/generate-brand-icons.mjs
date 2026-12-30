@@ -10,8 +10,26 @@ const force = cliArgs.has('--force');
 
 const iconSizes = [16, 24, 32, 48, 64, 128, 256];
 const supersample = 4;
-// 23-B OS mark: near-black tile, three titanium arcs, and a silver star core.
+// 23-B OS mark: near-black tile, three titanium arcs, and a silver star core, on a 256 grid.
 const tile = [7, 8, 11];
+const ringRadius = 68;
+const ringHalfWidth = 14;
+// Degrees a round line end reaches past the end of its arc.
+const capAngle = ((ringHalfWidth / ringRadius) * 180) / Math.PI;
+// Below 64 px the hole and dot in the star blur its centre to grey, so it is filled there; up to 32 px it is a dot
+// whatever its shape, so a bright one, and the gaps of the ring are wider. `arcEnd`: degrees from an arc's end to the
+// middle of the gap beyond it. `star`: reach of its points and of the corners between them.
+const drawings = {
+  large: { arcEnd: 20, star: [16, 5], hole: true },
+  middle: { arcEnd: 20, star: [16, 7], hole: false },
+  small: { arcEnd: 11.5 + capAngle, star: [17, 12], hole: false },
+};
+
+function drawingFor(size) {
+  if (size >= 64) return drawings.large;
+  return size > 32 ? drawings.middle : drawings.small;
+}
+
 const titanium = [
   [
     [255, 255, 255],
@@ -85,31 +103,22 @@ function insideRoundedSquare(x, y, size) {
   return dx * dx + dy * dy <= radius * radius;
 }
 
-function insideRoundedSquareInset(x, y, size, inset) {
-  const radius = Math.max(0, size * (60 / 256) - inset);
-  const half = size / 2 - inset;
-  const straight = Math.max(0, half - radius);
-  const dx = Math.max(Math.abs(x - size / 2) - straight, 0);
-  const dy = Math.max(Math.abs(y - size / 2) - straight, 0);
-  return dx * dx + dy * dy <= radius * radius;
-}
-
 function rotatePoint(x, y, angle) {
   const cosine = Math.cos(angle);
   const sine = Math.sin(angle);
   return [128 + (x - 128) * cosine + (y - 128) * sine, 128 - (x - 128) * sine + (y - 128) * cosine];
 }
 
-function arcSample(x, y, size, rotation) {
+function arcSample(x, y, size, rotation, arcEnd) {
   const scale = size / 256;
   const [localX, localY] = rotatePoint(x / scale, y / scale, -rotation);
   const dx = localX - 128;
   const dy = localY - 128;
   const angle = Math.atan2(dy, dx);
-  const start = (-100 * Math.PI) / 180;
-  const end = (-20 * Math.PI) / 180;
-  const radius = 68;
-  const halfWidth = 14;
+  const start = ((arcEnd - 120) * Math.PI) / 180;
+  const end = (-arcEnd * Math.PI) / 180;
+  const radius = ringRadius;
+  const halfWidth = ringHalfWidth;
   const startX = 128 + radius * Math.cos(start);
   const startY = 128 + radius * Math.sin(start);
   const endX = 128 + radius * Math.cos(end);
@@ -138,21 +147,32 @@ function insidePolygon(x, y, points) {
   return inside;
 }
 
-// shape: 'rounded' (desktop tile, with silver rim), 'rounded-flat' / 'circle' /
-// 'full' (no rim; the OS masks mobile icons), or 'none' (mark only, transparent).
-// markScale scales the mark about the tile centre.
+function starPoints([tip, corner]) {
+  return [
+    [0, -tip],
+    [corner, -corner],
+    [tip, 0],
+    [corner, corner],
+    [0, tip],
+    [-corner, corner],
+    [-tip, 0],
+    [-corner, -corner],
+  ].map(([x, y]) => [128 + x, 128 + y]);
+}
+
+// shape: 'rounded' (tile), 'circle' / 'full' (the OS masks mobile icons), or
+// 'none' (mark only, transparent). markScale scales the mark about the tile centre.
 const shapeTests = {
   rounded: insideRoundedSquare,
-  'rounded-flat': insideRoundedSquare,
   circle: (x, y, size) => Math.hypot(x - size / 2, y - size / 2) <= size / 2,
   full: () => true,
   none: () => true,
 };
 
-function renderIcon(size, { shape = 'rounded', markScale = 1 } = {}) {
+function renderIcon(size, { shape = 'rounded', markScale = 1, drawing = drawingFor(size) } = {}) {
   const highSize = size * supersample;
   const highPixels = new Uint8Array(highSize * highSize * 4);
-  const transparentEdges = shape !== 'rounded';
+  const star = starPoints(drawing.star);
 
   for (let y = 0; y < highSize; y += 1) {
     for (let x = 0; x < highSize; x += 1) {
@@ -166,28 +186,16 @@ function renderIcon(size, { shape = 'rounded', markScale = 1 } = {}) {
         const scale = size / 256;
         const pointX = iconX / scale;
         const pointY = iconY / scale;
-        let color = null;
-        if (shape !== 'none') {
-          color =
-            shape !== 'rounded' || insideRoundedSquareInset(tileX, tileY, size, 2.5 * scale) ? tile : [148, 163, 184];
-        }
+        let color = shape === 'none' ? null : tile;
         for (let arc = 0; arc < 3; arc += 1) {
-          const sample = arcSample(iconX, iconY, size, (arc * 120 * Math.PI) / 180);
+          const sample = arcSample(iconX, iconY, size, (arc * 120 * Math.PI) / 180, drawing.arcEnd);
           if (sample !== null) color = gradientColor(titanium[arc], sample);
         }
-        const star = [
-          [128, 112],
-          [133, 123],
-          [144, 128],
-          [133, 133],
-          [128, 144],
-          [123, 133],
-          [112, 128],
-          [123, 123],
-        ];
         if (insidePolygon(pointX, pointY, star)) color = [241, 245, 249];
-        if (Math.hypot(pointX - 128, pointY - 128) <= 3.5) color = tile;
-        if (Math.hypot(pointX - 128, pointY - 128) <= 1.5) color = [255, 255, 255];
+        if (drawing.hole) {
+          if (Math.hypot(pointX - 128, pointY - 128) <= 3.5) color = tile;
+          if (Math.hypot(pointX - 128, pointY - 128) <= 1.5) color = [255, 255, 255];
+        }
         if (color) highPixels.set([...color, 255], offset);
       }
     }
@@ -211,9 +219,8 @@ function renderIcon(size, { shape = 'rounded', markScale = 1 } = {}) {
         }
       }
       const offset = (y * size + x) * 4;
-      // Desktop keeps its original averaging; transparent-edge outputs weight
-      // colour by coverage so antialiased edges carry no dark fringe.
-      const covered = transparentEdges ? alpha / 255 || 1 : samples;
+      // Colour is weighted by coverage so antialiased edges carry no dark fringe.
+      const covered = alpha / 255 || 1;
       rgba[offset] = Math.round(red / covered);
       rgba[offset + 1] = Math.round(green / covered);
       rgba[offset + 2] = Math.round(blue / covered);
@@ -338,7 +345,15 @@ icnsHeader.write('icns', 0, 'ascii');
 icnsHeader.writeUInt32BE(icnsBody.length + 8, 4);
 
 await writeFile(`${buildDir}/icon.icns`, Buffer.concat([icnsHeader, icnsBody]));
-// Mobile / PWA outputs: same drawing, no rim, shape left to the OS where possible.
+
+// Linux: the hicolor sizes of the packages, and the tray's icon with its @2x form. Electron gives a status area the
+// largest form, and that draws it at about 24 px whatever the display's scale, so both carry the small drawing.
+await mkdir(`${buildDir}icons`, { recursive: true });
+for (const { size, png } of pngEntries) await writeFile(`${buildDir}icons/${size}x${size}.png`, png);
+await writeFile(`${buildDir}tray.png`, encodePng(24, renderIcon(24, { drawing: drawings.small })));
+await writeFile(`${buildDir}tray@2x.png`, encodePng(48, renderIcon(48, { drawing: drawings.small })));
+
+// Mobile / PWA outputs: same drawing, shape left to the OS where possible.
 const mobileRoot = fileURLToPath(new URL('../../mobile/', import.meta.url));
 const androidRes = `${mobileRoot}android/app/src/main/res`;
 const publicDir = fileURLToPath(new URL('../src/renderer/public/', import.meta.url));
@@ -357,11 +372,15 @@ const androidDensities = [
 const hasMobile = existsSync(mobileRoot);
 for (const [density, legacySize, foregroundSize] of hasMobile ? androidDensities : []) {
   const dir = `${androidRes}/mipmap-${density}`;
-  await writeFile(`${dir}/ic_launcher.png`, encodePng(legacySize, renderIcon(legacySize, { shape: 'rounded-flat' })));
+  await writeFile(`${dir}/ic_launcher.png`, encodePng(legacySize, renderIcon(legacySize)));
   await writeFile(`${dir}/ic_launcher_round.png`, encodePng(legacySize, renderIcon(legacySize, { shape: 'circle' })));
   await writeFile(
     `${dir}/ic_launcher_foreground.png`,
-    encodePng(foregroundSize, renderIcon(foregroundSize, { shape: 'none', markScale: adaptiveMarkScale }))
+    // The launcher shows this layer at the size of the legacy icon, which decides the drawing.
+    encodePng(
+      foregroundSize,
+      renderIcon(foregroundSize, { shape: 'none', markScale: adaptiveMarkScale, drawing: drawingFor(legacySize) })
+    )
   );
 }
 if (hasMobile) {

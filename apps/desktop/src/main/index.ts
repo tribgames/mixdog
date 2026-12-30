@@ -1103,7 +1103,7 @@ function installBrowserApprovalHooks(mod: BrowserSubsystem): void {
           title: name ? `${name} · ${nativeT('Browser Use approval')}` : nativeT('Browser Use approval'),
           body: nativeT('A tool is waiting for your approval.'),
         }),
-        ...(process.platform === 'win32' ? {} : { icon: trayIconPath() ?? undefined }),
+        ...(process.platform === 'win32' ? {} : { icon: shippedIconPath('mixdog.png') ?? undefined }),
         silent: process.platform === 'win32',
       });
       retainNotification(liveNotifications, notification);
@@ -1344,7 +1344,7 @@ const hostRole = createLocalHostRole({
     createNotification: (content) =>
       new Notification({
         ...localizeServerNotice(content, nativeT),
-        ...(process.platform === 'win32' ? {} : { icon: trayIconPath() ?? undefined }),
+        ...(process.platform === 'win32' ? {} : { icon: shippedIconPath('mixdog.png') ?? undefined }),
         silent: process.platform === 'win32',
       }),
     ...(process.platform === 'win32' ? { playSound: () => playNotificationSound() } : {}),
@@ -1604,8 +1604,7 @@ const backgroundWindow = createBackgroundWindow({
   quitting: appQuitting,
 });
 
-function trayIconPath(): string | null {
-  const name = process.platform === 'win32' ? 'mixdog.ico' : 'mixdog.png';
+function shippedIconPath(name: string): string | null {
   return (
     [...(app.isPackaged ? [join(process.resourcesPath, name)] : []), join(app.getAppPath(), 'build', name)].find(
       (candidate) => existsSync(candidate)
@@ -1623,7 +1622,7 @@ function syncDesktopTray(): void {
     return;
   }
   if (desktopTray) return;
-  const iconPath = trayIconPath();
+  const iconPath = shippedIconPath(process.platform === 'win32' ? 'mixdog.ico' : 'tray.png');
   if (!iconPath) return;
   desktopTray = createDesktopTray({
     iconPath,

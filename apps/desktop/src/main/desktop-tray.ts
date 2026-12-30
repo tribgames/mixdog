@@ -6,7 +6,7 @@ import { Menu, nativeImage, Tray } from 'electron';
 import { nativeT } from './native-i18n';
 
 export interface DesktopTrayOptions {
-  /** mixdog.ico on Windows (multi-size; the shell picks per DPI), mixdog.png elsewhere. */
+  /** mixdog.ico on Windows (multi-size; the shell picks per DPI), tray.png on Linux (Electron reads its @2x beside it). */
   iconPath: string;
   open(): void;
   /** Load the window's interface again: the way out of a window that shows nothing while the app runs. */
@@ -21,16 +21,8 @@ export interface DesktopTray {
   dispose(): void;
 }
 
-// Linux status areas draw icons at about this size and do not scale a large
-// bitmap down for every desktop environment.
-const LINUX_TRAY_ICON_SIZE = 24;
-
 export function createDesktopTray(options: DesktopTrayOptions): DesktopTray {
-  let image = nativeImage.createFromPath(options.iconPath);
-  if (process.platform === 'linux') {
-    image = image.resize({ width: LINUX_TRAY_ICON_SIZE, height: LINUX_TRAY_ICON_SIZE, quality: 'best' });
-  }
-  const tray = new Tray(image);
+  const tray = new Tray(nativeImage.createFromPath(options.iconPath));
   tray.on('click', () => options.open());
   const relabel = () => {
     tray.setToolTip('Mixdog');

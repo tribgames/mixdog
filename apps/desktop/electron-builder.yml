@@ -52,7 +52,7 @@ extraResources:
   # Windows taskbar rendering never depends on Explorer's embedded-icon cache.
   - from: build/mixdog.ico
     to: mixdog.ico
-  # Linux tray icon: Electron reads ICO only on Windows.
+  # Notification icon on macOS and Linux: Electron reads ICO only on Windows.
   - from: build/mixdog.png
     to: mixdog.png
   # The Rust core's resource root (scripts/core-layout.mjs): the mixdog package
@@ -143,12 +143,17 @@ dmg:
   writeUpdateInfo: false
 linux:
   category: Development
-  # hicolor sizes (16-256) generated from build/mixdog.png; the icon name is the
+  # hicolor sizes (16-256), made by scripts/generate-brand-icons.mjs; the icon name is the
   # executable name, which matches the desktop entry's Icon= key.
   icon: build/icons
-  # GNOME Shell extension, copied for per-user install by the app (the .deb also
-  # installs it system-wide, see deb.fpm).
   extraResources:
+    # Tray icon; Electron finds the @2x form beside it.
+    - from: build/tray.png
+      to: tray.png
+    - from: build/tray@2x.png
+      to: tray@2x.png
+    # GNOME Shell extension, copied for per-user install by the app (the .deb also
+    # installs it system-wide, see deb.fpm).
     - from: ../../native/gnome-extension/mixdog-windows@mixdog.io
       to: gnome-extension/mixdog-windows@mixdog.io
   synopsis: Mixdog desktop host
