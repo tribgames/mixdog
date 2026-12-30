@@ -390,7 +390,7 @@ impl FeedView for ClockView {
 }
 
 fn first_snapshot(conn: &MockConnection) -> String {
-    for _ in 0..5_000 {
+    loop {
         for written in conn.drain() {
             if written.frame.starts_with(b"s ") {
                 return String::from_utf8(written.frame.to_vec()).unwrap();
@@ -398,7 +398,6 @@ fn first_snapshot(conn: &MockConnection) -> String {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    panic!("no snapshot reached the connection");
 }
 
 /// A view that lags its frames (`publish_deferred`, a burst of streaming deltas) still serves a fresh attach: the snapshot is

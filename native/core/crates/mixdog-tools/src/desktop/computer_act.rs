@@ -659,14 +659,8 @@ Elements: total=0", "window_id": "hwnd:0x2", "total_elements": 0, "elements": []
     async fn a_key_step_into_the_desktops_own_window_goes_through_its_renderer() {
         let desk = Arc::new(Desk::default());
         let own = json!({"windows": [{"windowId": "hwnd:0x777", "kind": "main", "title": "Mixdog", "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}, "scaleFactor": 1.0, "displayId": "1", "focused": true}]});
-        // The list is the process's, read again only when it is stale: wait out a read another test made.
-        for _ in 0..30 {
-            APP_OWNED.refresh_with(|| async { Ok(own.clone()) }).await;
-            if APP_OWNED.window("hwnd:0x777").is_some() {
-                break;
-            }
-            mixdog_rt::time::sleep(Duration::from_millis(100)).await;
-        }
+        // The list is the process's, and nextest runs each test in a process of its own: this is its first read.
+        APP_OWNED.refresh_with(|| async { Ok(own.clone()) }).await;
         let manager = helper(|_| None);
         let with_desk = backend(&manager).with_desktop(desk.clone());
         let step = object(json!({"action": "key", "keys": "^a", "delivery": "background"}));

@@ -464,7 +464,7 @@ mod tests {
         assert_eq!(Deadline::command("click").ceiling, COMMAND_TIMEOUT);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_ceiling_stops_at_its_limit_and_stands_still_while_the_person_is_asked() {
         let queue = CommandQueue::default();
         let key = lane("foreground", None);

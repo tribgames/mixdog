@@ -241,7 +241,6 @@ impl Lane {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::time::Duration;
 
     use super::*;
 
@@ -276,7 +275,7 @@ mod tests {
     }
 
     async fn wait_queued(lane: &Lane, expected: u32) {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             while lane.section().map(|section| section.queued) != Some(expected) {
                 tokio::task::yield_now().await;
             }

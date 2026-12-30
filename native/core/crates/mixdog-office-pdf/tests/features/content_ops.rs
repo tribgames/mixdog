@@ -15,8 +15,7 @@ fn content() -> ContentOperations {
 }
 
 fn three_pages(name: &str) -> PathBuf {
-    let directory = std::env::temp_dir().join(format!("mixdog-office-pdf-ops-{}-{name}", std::process::id()));
-    mixdog_testkit::create_dir_all(&directory);
+    let directory = tempfile::Builder::new().prefix(&format!("mixdog-office-pdf-ops-{name}-")).tempdir().expect("a folder of its own").keep();
     let path = directory.join("doc.pdf");
     let blocks = json!([
         { "type": "paragraph", "text": "Section 1 opens the report." },

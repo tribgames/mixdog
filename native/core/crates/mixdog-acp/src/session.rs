@@ -2207,7 +2207,7 @@ mod tests {
                 params: json!({ "sessionId": session.session_id, "path": target_path }),
             })
             .unwrap();
-        let reply = mixdog_rt::time::timeout(std::time::Duration::from_secs(2), written_rx.recv()).await.expect("router reply").expect("json-rpc response");
+        let reply = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, written_rx.recv()).await.expect("router reply").expect("json-rpc response");
         assert_eq!(reply["id"], 42);
         assert_eq!(reply["error"]["code"], -32601, "fs/read_text_file must be rejected as not offered: {reply}");
         assert!(!read_called.load(Ordering::SeqCst), "TextFiles::read must never be called when fs_read_text_file is false");

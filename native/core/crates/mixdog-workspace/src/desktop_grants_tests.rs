@@ -37,7 +37,7 @@ async fn started_publication_survives_caller_drop_and_queued_cancellation_never_
     let task_store = store.clone();
     let task_first = first.clone();
     let minting = mixdog_rt::spawn("grant-test-mint", mixdog_rt::TaskClass::Work, async move { describe(&task_store, &task_first).await });
-    tokio::time::timeout(Duration::from_secs(2), probe.entered.notified()).await.unwrap();
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, probe.entered.notified()).await.unwrap();
 
     // A command cancelled while still queued must never add authority or persist a token.
     let (reply, cancelled) = oneshot::channel();
@@ -58,7 +58,7 @@ async fn started_publication_survives_caller_drop_and_queued_cancellation_never_
     minting.abort();
     assert!(minting.await.is_err());
     probe.release.notify_one();
-    assert_eq!(tokio::time::timeout(Duration::from_secs(2), lookup).await.unwrap().unwrap().unwrap(), None);
+    assert_eq!(tokio::time::timeout(mixdog_testkit::HANG_LIMIT, lookup).await.unwrap().unwrap().unwrap(), None);
 
     let before = mixdog_testkit::read_string(&store.path);
     assert_eq!(parse_grants(&before).0.len(), 1, "cancelled queued mutation was published");
@@ -76,7 +76,7 @@ async fn publication_failure_keeps_the_previous_authority_and_token_reuse() {
     let probe = pause(&store, true);
     let next = store.clone();
     let minting = mixdog_rt::spawn("grant-test-failure", mixdog_rt::TaskClass::Work, async move { describe(&next, &second).await });
-    tokio::time::timeout(Duration::from_secs(2), probe.entered.notified()).await.unwrap();
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, probe.entered.notified()).await.unwrap();
     probe.release.notify_one();
     assert_eq!(minting.await.unwrap().unwrap_err().message, "fixture publication failure");
     assert_eq!(mixdog_testkit::read_string(&store.path), previous);

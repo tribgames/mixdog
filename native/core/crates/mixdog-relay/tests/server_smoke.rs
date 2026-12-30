@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -10,7 +9,6 @@ use mixdog_relay::config::Config;
 use mixdog_relay::logline;
 use mixdog_relay::server::{RunningRelay, spawn};
 use mixdog_rt::LaneTokens;
-use mixdog_rt::time::timeout;
 use mixdog_testkit as testkit;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -45,12 +43,12 @@ async fn started(dir: &TempDir) -> RunningRelay {
     spawn(&config(dir.path()), tokens()).await.expect("the relay starts")
 }
 
-/// What the relay wrote back to `request` until it closed the connection (or said nothing for five seconds).
+/// What the relay wrote back to `request` until it closed the connection.
 async fn exchange(port: u16, request: &str) -> String {
     let mut stream = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut out = Vec::new();
-    let _ = timeout(Duration::from_secs(5), stream.read_to_end(&mut out)).await;
+    let _ = stream.read_to_end(&mut out).await;
     String::from_utf8_lossy(&out).into_owned()
 }
 
@@ -126,15 +124,15 @@ async fn a_new_device_is_registered_by_its_first_dial_and_the_relay_closes_with_
     let mut head = Vec::new();
     let mut chunk = [0u8; 1024];
     while !head.windows(4).any(|window| window == b"\r\n\r\n") {
-        match timeout(Duration::from_secs(5), stream.read(&mut chunk)).await {
-            Ok(Ok(read)) if read > 0 => head.extend_from_slice(&chunk[..read]),
+        match stream.read(&mut chunk).await {
+            Ok(read) if read > 0 => head.extend_from_slice(&chunk[..read]),
             other => panic!("the upgrade was not answered: {other:?}"),
         }
     }
     assert_eq!(status_of(&String::from_utf8_lossy(&head)), "HTTP/1.1 101 Switching Protocols");
     assert!(relay.store().is_known(&device), "trust on first use bound the id");
     // The leg is still open: close() terminates it and returns.
-    assert!(timeout(Duration::from_secs(10), relay.close()).await.is_ok(), "close() resolved");
+    relay.close().await;
 }
 
 /// systemd stops the relay of a deploy with SIGTERM. A phone that connected within the hour of its stored time is only in memory then.
@@ -170,7 +168,7 @@ async fn a_sigterm_saves_when_a_phone_was_last_seen_and_ends_the_process_in_orde
         .expect("the relay starts");
     let mut lines = BufReader::new(relay.stdout.take().unwrap()).lines();
     let port: u16 = loop {
-        let line = timeout(Duration::from_secs(30), lines.next_line()).await.expect("the relay listens").unwrap().expect("the relay is running");
+        let line = lines.next_line().await.unwrap().expect("the relay is running");
         if let Some((_, rest)) = line.split_once("listening on :") {
             break rest.split(' ').next().unwrap().parse().unwrap();
         }
@@ -179,12 +177,12 @@ async fn a_sigterm_saves_when_a_phone_was_last_seen_and_ends_the_process_in_orde
     let mut stream = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
     stream.write_all(phone.as_bytes()).await.unwrap();
     let mut head = [0u8; 12];
-    timeout(Duration::from_secs(5), stream.read_exact(&mut head)).await.expect("the upgrade is answered").unwrap();
+    stream.read_exact(&mut head).await.expect("the upgrade is answered");
     assert_eq!(&head, b"HTTP/1.1 101");
 
     // SAFETY: a signal to the child this test started and has not reaped.
     assert_eq!(unsafe { libc::kill(relay.id().unwrap() as libc::pid_t, libc::SIGTERM) }, 0);
-    let status = timeout(Duration::from_secs(10), relay.wait()).await.expect("the relay ends with a phone attached").unwrap();
+    let status = relay.wait().await.expect("the relay ends with a phone attached");
     assert!(status.success(), "{status}");
     let saved: serde_json::Value = serde_json::from_str(&testkit::read_string(&devices)).unwrap();
     let seen = saved[device.as_str()]["clients"][PHONE]["lastSeenAt"].as_i64().unwrap();

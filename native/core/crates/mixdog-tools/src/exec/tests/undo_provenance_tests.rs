@@ -248,7 +248,7 @@ async fn undo_promoted_shell_job_carries_provenance_and_stops_cleanly() {
     });
 
     // Wait on process start event, then trigger foreground-to-background promotion via user input wake.
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         loop {
             if processes.senders.lock().unwrap().contains_key(&ProcessHandle("task-prom1".into())) {
                 break;
@@ -260,7 +260,7 @@ async fn undo_promoted_shell_job_carries_provenance_and_stops_cleanly() {
     .expect("foreground process started");
     wake.user_input(&ThreadId::from("lead"));
 
-    let out = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), run).await.expect("promoted call finished").unwrap().unwrap();
+    let out = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, run).await.expect("promoted call finished").unwrap().unwrap();
     assert!(out.parts.iter().any(|p| matches!(p, ToolPart::Text(t) if t.contains("task-prom1"))));
 
     let rec = prov.get("task-prom1").expect("promoted provenance persisted");
@@ -344,7 +344,7 @@ async fn undo_shell_survivors_blocks_until_process_tree_confirmed_terminated() {
     }
     initial_job.settled().await;
     // Wait until survivor tracking job replaces the exited shell job under the same task id.
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         loop {
             if runtime.get_by_id("task-surv1").is_some_and(|j| j.survivors) {
                 break;
@@ -434,7 +434,7 @@ async fn shell_survivors_hold_the_launchers_loop_past_the_shells_report_until_th
         send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
     }
     initial_job.settled().await;
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         while !runtime.get_by_id("task-surv2").is_some_and(|j| j.survivors) {
             tokio::task::yield_now().await;
         }
@@ -445,7 +445,7 @@ async fn shell_survivors_hold_the_launchers_loop_past_the_shells_report_until_th
 
     survivors.kill_succeeds.store(true, Ordering::SeqCst);
     assert_eq!(control.stop_task_scoped("task-surv2", &ThreadId::from("lead"), false).await, StopOutcome::ConfirmedStopped);
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         while !held().is_empty() {
             tokio::task::yield_now().await;
         }
@@ -487,7 +487,7 @@ async fn undo_shell_late_completion_suppressed_while_unrelated_shell_notifies() 
     cut_job.settled().await;
     keep_job.settled().await;
 
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         loop {
             let n = notifier.notified.notified();
             tokio::pin!(n);
@@ -568,14 +568,14 @@ async fn finish_job_marks_provenance_settled_when_survivors_exit_before_tracking
     }
 
     // Wait until `finish_job` has checked `has_live_survivors == true` and paused in `report_finished`.
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.expect("finish_job reached notifier");
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, entered.notified()).await.expect("finish_job reached notifier");
     // Surviving children exit before anything watches them.
     survivors.alive.store(false, Ordering::SeqCst);
     release.notify_waiters();
 
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), initial_job.settled()).await.expect("job settles");
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, initial_job.settled()).await.expect("job settles");
     let tracked = runtime.get_by_id("task-survrace").expect("the task that watches them");
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), tracked.settled()).await.expect("their task settles");
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, tracked.settled()).await.expect("their task settles");
     let rec = prov.get("task-survrace").expect("provenance record");
     assert!(rec.state.is_terminal(), "provenance must be marked settled even if survivors exit before they are watched: {rec:?}");
     assert!(rec.settled_at_ms.is_some());

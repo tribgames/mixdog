@@ -179,7 +179,6 @@ impl Transport for FakeTransport {
 
 fn session_with(transport: &Arc<FakeTransport>, change: impl FnOnce(&mut RemoteSessionConfig)) -> RemoteSession {
     let mut config = RemoteSessionConfig::new(parse_ssh_target("me@server").unwrap());
-    config.tunnel_ready_timeout = Some(Duration::from_millis(200));
     change(&mut config);
     RemoteSession::new(config, transport.clone())
 }

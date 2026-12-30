@@ -1092,14 +1092,14 @@ async fn a_removal_on_a_full_volume_waits_for_the_deletions_under_way() {
     let left = world.left(&first, 10);
     let trash = left.parent().unwrap().to_path_buf();
     let entries = |trash: &Path| std::fs::read_dir(trash).map_or(0, Iterator::count);
-    let (asked, moved) = (Arc::new(AtomicBool::new(false)), trash.clone());
+    let (asked, moved, checkout) = (Arc::new(AtomicBool::new(false)), trash.clone(), PathBuf::from(&second.path));
     let first_ask = asked.clone();
     mixdog_statefile::own(
         world.data.path(),
         Arc::new(move || {
             if !first_ask.swap(true, Ordering::SeqCst) {
                 // The deletion of what was left goes on once the other checkout was moved away and deleted.
-                while entries(&moved) < 2 {
+                while checkout.exists() {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
                 while entries(&moved) > 1 {

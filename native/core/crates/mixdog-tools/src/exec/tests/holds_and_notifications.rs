@@ -53,7 +53,7 @@ async fn shell_hold_ends_on_user_input_and_keeps_process_running() {
         }
         assert_eq!(hub.user_input(&t), 1);
     };
-    let (res, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(shell_call, message) })
+    let (res, ()) = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async { tokio::join!(shell_call, message) })
         .await
         .expect("new user input must end the foreground shell hold immediately");
     let out = body(res);
@@ -94,12 +94,12 @@ async fn shell_task_read_during_finish_job_notification_keeps_final_output() {
         send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
     }
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.expect("finish_job must reach notifier");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, entered.notified()).await.expect("finish_job must reach notifier");
     assert_eq!(job.status(), JobStatus::Completed);
     assert!(!job.is_settled(), "job is in the post-finished, pre-settled window");
 
     let read = body(
-        tokio::time::timeout(std::time::Duration::from_secs(5), r.task.call(&ctx(&r, "w1"), serde_json::json!({"action": "read", "task_id": "task-fin1"})))
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, r.task.call(&ctx(&r, "w1"), serde_json::json!({"action": "read", "task_id": "task-fin1"})))
             .await
             .expect("a read of a finished job returns at once"),
     );
@@ -108,7 +108,7 @@ async fn shell_task_read_during_finish_job_notification_keeps_final_output() {
     assert!(!read.contains("(no new output)"), "{read}");
 
     release.notify_waiters();
-    tokio::time::timeout(std::time::Duration::from_secs(5), job.settled()).await.expect("job must finish settling after notifier releases");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, job.settled()).await.expect("job must finish settling after notifier releases");
 }
 
 #[tokio::test]
@@ -141,14 +141,14 @@ async fn finished_shell_job_reports_delivered_on_notice_and_ack() {
         let (tx, seq) = senders.get_mut(&ProcessHandle("task-del1".into())).unwrap();
         send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
     }
-    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.expect("finish_job reaches notifier");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, entered.notified()).await.expect("finish_job reaches notifier");
     assert_eq!(job.status(), JobStatus::Completed);
     assert!(!control.is_delivered("task-del1"), "finished job before notice completes is undelivered");
 
     release.notify_waiters();
-    tokio::time::timeout(std::time::Duration::from_secs(5), updates.changed()).await.expect("notice delivery signals strip update").unwrap();
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, updates.changed()).await.expect("notice delivery signals strip update").unwrap();
     assert!(control.is_delivered("task-del1"), "finished job after notice is delivered");
-    tokio::time::timeout(std::time::Duration::from_secs(5), job.settled()).await.expect("job settles");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, job.settled()).await.expect("job settles");
 
     // 2. Notice refused (returns false): stays undelivered until acknowledged by `task read`.
     let entered_ref = Arc::new(tokio::sync::Notify::new());
@@ -163,13 +163,13 @@ async fn finished_shell_job_reports_delivered_on_notice_and_ack() {
         let (tx, seq) = senders.get_mut(&ProcessHandle("task-del2".into())).unwrap();
         send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
     }
-    tokio::time::timeout(std::time::Duration::from_secs(5), entered_ref.notified()).await.expect("finish_job reaches refusing notifier");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, entered_ref.notified()).await.expect("finish_job reaches refusing notifier");
     release_ref.notify_waiters();
-    tokio::time::timeout(std::time::Duration::from_secs(5), job2.settled()).await.expect("job2 settles");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, job2.settled()).await.expect("job2 settles");
     assert!(!control2.is_delivered("task-del2"), "refused notice leaves finished job undelivered");
 
     r2.task.call(&ctx(&r2, "rd2"), serde_json::json!({"action": "read", "task_id": "task-del2"})).await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), updates2.changed()).await.expect("ack signals strip update").unwrap();
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, updates2.changed()).await.expect("ack signals strip update").unwrap();
     assert!(control2.is_delivered("task-del2"), "finished job after ack is delivered");
 }
 
@@ -332,13 +332,13 @@ async fn finished_shell_job_without_hook_or_notifier_is_undeliverable() {
         let (tx, seq) = senders.get_mut(&ProcessHandle("task-no_not".into())).unwrap();
         send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
     }
-    tokio::time::timeout(std::time::Duration::from_secs(5), updates.changed()).await.expect("undeliverable signals strip update").unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), job.settled()).await.expect("job settles");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, updates.changed()).await.expect("undeliverable signals strip update").unwrap();
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, job.settled()).await.expect("job settles");
     assert!(!control.is_delivered("task-no_not"), "job with no hook or notifier is not delivered");
     assert!(control.is_undeliverable("task-no_not"), "job with no hook or notifier is undeliverable");
 
     r.task.call(&ctx(&r, "rd_no_not"), serde_json::json!({"action": "read", "task_id": "task-no_not"})).await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), updates.changed()).await.expect("ack signals strip update").unwrap();
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, updates.changed()).await.expect("ack signals strip update").unwrap();
     assert!(control.is_delivered("task-no_not"));
     assert!(!control.is_undeliverable("task-no_not"));
 }

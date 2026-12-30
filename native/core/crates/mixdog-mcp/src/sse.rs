@@ -402,7 +402,7 @@ mod tests {
             said = streaming => said.expect("the stream's request was answered"),
         }
         drop(open);
-        tokio::time::timeout(std::time::Duration::from_secs(5), closes).await.expect("the stream is closed once its open is dropped").unwrap();
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, closes).await.expect("the stream is closed once its open is dropped").unwrap();
     }
 
     #[test]

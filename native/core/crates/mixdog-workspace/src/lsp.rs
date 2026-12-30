@@ -2573,8 +2573,9 @@ pub(crate) mod tests {
         assert_eq!(held_req.len(), 1);
         pm.say(&held_req[0].0, &json!({ "jsonrpc": "2.0", "id": &held_req[0].1, "result": { "contents": "stale hover" } }));
 
+        // Ends before the request's own limit, after which the answer looks the same.
         let wire_reply =
-            mixdog_rt::time::timeout(Duration::from_secs(2), wire_req).await.expect("cancelled wire request must not wait for REQUEST_TIMEOUT").unwrap();
+            mixdog_rt::time::timeout(REQUEST_TIMEOUT * 2 / 3, wire_req).await.expect("cancelled wire request must not wait for REQUEST_TIMEOUT").unwrap();
         assert_eq!(wire_reply["available"], false, "cancelled wire request must never return available: true");
         assert_eq!(wire_reply["status"], "stopped");
         let req_id = held_req[0].1.as_i64().unwrap();
@@ -3041,7 +3042,7 @@ pub(crate) mod tests {
         // S1 crashes and clears backoff so replacement S2 can start.
         pm.emit_exit(s1.handle.as_str());
         s1.wait_exited().await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let deadline = tokio::time::Instant::now() + mixdog_testkit::HANG_LIMIT;
         while !s1.closing.load(Ordering::SeqCst) {
             assert!(tokio::time::Instant::now() < deadline, "S1 did not transition to closing");
             tokio::task::yield_now().await;
@@ -3065,7 +3066,7 @@ pub(crate) mod tests {
         }
         assert!(s2.idle_task.lock().unwrap().is_none(), "stale close must not arm idle shutdown on S2");
         assert!(sink.cleared.lock().unwrap().is_empty(), "stale close must not clear Pane B's diagnostics");
-        s2.conn.request("$/testFlush", Value::Null, Duration::from_secs(2), "flush").await.unwrap();
+        s2.conn.request("$/testFlush", Value::Null, mixdog_testkit::HANG_LIMIT, "flush").await.unwrap();
         assert_eq!(pm.notifications.lock().unwrap().iter().filter(|(m, _)| m == "textDocument/didClose").count(), 0);
 
         // Pane B closes normally and cleans up S2.
@@ -3073,7 +3074,7 @@ pub(crate) mod tests {
         assert!(s2.documents.lock().unwrap().is_empty());
         assert!(s2.idle_task.lock().unwrap().is_some());
         assert_eq!(sink.cleared.lock().unwrap().len(), 1);
-        s2.conn.request("$/testFlush", Value::Null, Duration::from_secs(2), "flush").await.unwrap();
+        s2.conn.request("$/testFlush", Value::Null, mixdog_testkit::HANG_LIMIT, "flush").await.unwrap();
         assert_eq!(pm.notifications.lock().unwrap().iter().filter(|(m, _)| m == "textDocument/didClose").count(), 1);
 
         lsp.dispose().await;

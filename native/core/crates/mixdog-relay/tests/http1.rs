@@ -8,12 +8,12 @@ use std::time::Duration;
 
 use mixdog_relay::http1::{Handler, HandlerFuture, HeaderValue, Headers, Limits, Request, ResponseWriter, UpgradeRequest};
 use mixdog_relay::net::{Server, tls};
-use mixdog_rt::time::{sleep, timeout};
+use mixdog_rt::time::sleep;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 mod support;
-use support::nothing_listens_on;
+use support::{eventually, nothing_listens_on};
 
 // ---- the handler of node-http-echo.mjs ----
 
@@ -374,8 +374,7 @@ async fn a_panic_after_the_head_has_gone_closes_the_connection() {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(GET).await.unwrap();
     let mut out = Vec::new();
-    let read = timeout(Duration::from_secs(5), stream.read_to_end(&mut out)).await;
-    assert!(matches!(read, Ok(Ok(_))), "the server closed the connection");
+    stream.read_to_end(&mut out).await.expect("the server closed the connection");
     assert!(latin1_text(&out).starts_with("HTTP/1.1 200 OK\r\n"));
     assert!(!latin1_text(&out).ends_with("0\r\n\r\n"), "the response was cut, not ended");
     server.terminate_connections();
@@ -392,7 +391,7 @@ async fn a_response_dropped_without_end_closes_the_connection() {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(GET).await.unwrap();
     let mut out = Vec::new();
-    assert!(matches!(timeout(Duration::from_secs(5), stream.read_to_end(&mut out)).await, Ok(Ok(0) | Err(_))));
+    assert!(matches!(stream.read_to_end(&mut out).await, Ok(0) | Err(_)));
     assert!(out.is_empty());
     server.terminate_connections();
 }
@@ -420,11 +419,10 @@ async fn a_slow_reader_is_told_to_wait_and_the_buffer_drains_when_it_reads() {
     .await;
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(b"GET /flood HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").await.unwrap();
-    sleep(Duration::from_millis(300)).await;
+    eventually("the full buffer", || saw_false.load(Ordering::SeqCst)).await;
     let mut out = Vec::new();
-    assert!(matches!(timeout(Duration::from_secs(20), stream.read_to_end(&mut out)).await, Ok(Ok(_))));
+    stream.read_to_end(&mut out).await.expect("the whole answer");
     assert!(out.len() > 32 * 64 * 1024 && out.ends_with(b"0\r\n\r\n"));
-    assert!(saw_false.load(Ordering::SeqCst), "write said the buffer was full");
     assert!(drained_empty.load(Ordering::SeqCst), "drain resolved with the buffer empty");
     server.terminate_connections();
 }
@@ -440,9 +438,9 @@ async fn closing_the_server_closes_idle_connections_and_stops_listening() {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(GET).await.unwrap();
     let mut chunk = [0u8; 1024];
-    let (head, body) = timeout(Duration::from_secs(5), read_framed_response(&mut stream)).await.expect("one whole response within 5 s");
+    let (head, body) = read_framed_response(&mut stream).await;
     assert_eq!(latin1_text(&body), "ok", "{head}");
-    assert!(timeout(Duration::from_secs(5), server.close()).await.is_ok(), "close() resolved");
+    server.close().await;
     assert_eq!(stream.read(&mut chunk).await.unwrap_or(0), 0, "the idle connection was closed");
     assert!(nothing_listens_on(addr.port()).await, "nothing listens any more");
 }
@@ -461,13 +459,13 @@ async fn idle_client(told: Duration, buffer: Duration) -> (Server, TcpStream) {
 async fn a_request_that_crosses_the_idle_close_meets_an_end_and_not_a_reset() {
     let (server, mut stream) = idle_client(Duration::from_millis(50), Duration::ZERO).await;
     let mut chunk = [0u8; 64];
-    assert_eq!(timeout(Duration::from_secs(5), stream.read(&mut chunk)).await.expect("the idle close").unwrap(), 0);
+    assert_eq!(stream.read(&mut chunk).await.unwrap(), 0, "the idle close");
     // The request was on its way when the relay closed.
     stream.write_all(GET).await.unwrap();
-    assert_eq!(timeout(Duration::from_secs(5), stream.read(&mut chunk)).await.expect("no answer comes").unwrap(), 0);
+    assert_eq!(stream.read(&mut chunk).await.unwrap(), 0, "no answer comes");
     // The connection does not outlive the moment it lingers for.
     drop(stream);
-    assert!(timeout(Duration::from_secs(5), server.close()).await.is_ok(), "close() resolved");
+    server.close().await;
 }
 
 // ---- TLS ----
@@ -500,7 +498,7 @@ async fn tls_is_served_with_no_alpn_and_an_upgrade_hands_over_the_decrypted_stre
     assert_eq!(stream.get_ref().1.alpn_protocol(), None, "h2 is never offered");
     stream.write_all(b"GET /hello HTTP/1.1\r\nHost: relay.test\r\nConnection: close\r\n\r\n").await.unwrap();
     let mut out = Vec::new();
-    let _ = timeout(Duration::from_secs(5), stream.read_to_end(&mut out)).await;
+    let _ = stream.read_to_end(&mut out).await;
     let text = latin1_text(&out);
     assert!(text.starts_with("HTTP/1.1 200 OK\r\n") && text.ends_with("hello"), "{text:?}");
 
@@ -508,7 +506,7 @@ async fn tls_is_served_with_no_alpn_and_an_upgrade_hands_over_the_decrypted_stre
     let mut stream = connector.connect(name, tcp).await.unwrap();
     stream.write_all(b"GET /ws HTTP/1.1\r\nHost: relay.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n\x81\x80abcd").await.unwrap();
     let mut out = Vec::new();
-    let _ = timeout(Duration::from_secs(5), stream.read_to_end(&mut out)).await;
+    let _ = stream.read_to_end(&mut out).await;
     assert!(latin1_text(&out).ends_with("head=818061626364"), "the leftover is the decrypted bytes: {:?}", latin1_text(&out));
     let seen = upgrades.lock().unwrap().clone();
     assert!(matches!(seen.as_slice(), [(true, _)]), "the request knew it was encrypted");

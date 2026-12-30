@@ -47,9 +47,6 @@ use super::liveview::LiveViewEvent;
 use super::sources::frame_feed;
 use super::track::Vp8Track;
 
-/// A test bound, not a protocol timer.
-const BOUND: Duration = Duration::from_secs(20);
-
 fn loopback() -> PeerConfig {
     let mut config = PeerConfig::new(vec![]);
     config.udp_bind = vec!["127.0.0.1:0".to_owned()];
@@ -163,7 +160,7 @@ async fn a_carrier_connects_on_a_machine_that_refuses_the_mdns_socket() {
     config.hooks.mdns_socket = Some(refused_mdns_join);
     let builds = Arc::clone(&config.hooks.builds);
     let (carrier, mut events) = CarrierConnection::spawn(config);
-    let path = mixdog_rt::time::timeout(BOUND, async {
+    let path = async {
         let mut phone = Phone::new(false).await;
         carrier.offer(false);
         loop {
@@ -184,9 +181,8 @@ async fn a_carrier_connects_on_a_machine_that_refuses_the_mdns_socket() {
                 }
             }
         }
-    })
-    .await
-    .expect("the phone is built and the carrier opens within the test bound");
+    }
+    .await;
     assert_eq!(*builds.lock().unwrap(), vec![MulticastDnsMode::Disabled], "one build, without mDNS");
     assert_eq!(path, Some(CandidatePath::Direct));
 }
@@ -205,7 +201,7 @@ async fn carrier_connects_orders_events_and_moves_binary_both_ways() {
     let mut log: Vec<&'static str> = Vec::new();
     let mut messages_on_carrier: Vec<(CarrierChannel, Bytes)> = Vec::new();
     let mut offered = false;
-    let result = mixdog_rt::time::timeout(BOUND, async {
+    let result = async {
         let mut opened = false;
         let mut written = false;
         loop {
@@ -280,9 +276,8 @@ async fn carrier_connects_orders_events_and_moves_binary_both_ways() {
             received.push(message_rx.recv().await.unwrap());
         }
         received
-    })
-    .await
-    .expect("carrier scenario within bound");
+    }
+    .await;
     assert!(offered);
     let position = |what| log.iter().position(|entry| *entry == what);
     assert!(position("connected") < position("open"), "connected precedes open");
@@ -328,114 +323,98 @@ async fn live_view_streams_vp8_that_decodes_answers_picture_loss_and_carries_inp
     let mut desktop_input = Vec::new();
     let (mut decoded_frames, mut undecodable) = (0u32, 0u32);
 
-    let outcome = mixdog_rt::time::timeout(BOUND, async {
-        loop {
-            tokio::select! {
-                Some(event) = events.recv() => match event {
-                    LiveViewEvent::Offer { sdp } => {
-                        assert!(sdp.contains("VP8"), "the offer carries VP8");
-                        assert!(!sdp.contains("H264"), "and only VP8");
-                        let answer = phone.answer(sdp).await;
-                        live.answer(answer);
+    loop {
+        tokio::select! {
+            Some(event) = events.recv() => match event {
+                LiveViewEvent::Offer { sdp } => {
+                    assert!(sdp.contains("VP8"), "the offer carries VP8");
+                    assert!(!sdp.contains("H264"), "and only VP8");
+                    let answer = phone.answer(sdp).await;
+                    live.answer(answer);
+                }
+                LiveViewEvent::Candidate { candidate } => {
+                    if let Some(candidate) = candidate {
+                        let _ = phone.pc.add_ice_candidate(candidate.into_init()).await;
                     }
-                    LiveViewEvent::Candidate { candidate } => {
-                        if let Some(candidate) = candidate {
-                            let _ = phone.pc.add_ice_candidate(candidate.into_init()).await;
-                        }
-                    }
-                    LiveViewEvent::Connected { remote_certificate } => assert!(remote_certificate.is_some()),
-                    LiveViewEvent::ChannelOpen => {
-                        live.channel_send("hello phone".to_owned());
-                    }
-                    LiveViewEvent::Channel { text, received_at_ms } => {
-                        assert!(received_at_ms > 0);
-                        desktop_input.push(text);
-                    }
-                    LiveViewEvent::PhoneClosed => panic!("the phone closed nothing"),
-                    LiveViewEvent::Failed(fault) => panic!("live view failed: {fault}"),
-                },
-                Some(event) = phone.events.recv() => match event {
-                    PhoneEvent::Candidate(init) => live.candidate(Some(to_candidate(init))),
-                    PhoneEvent::Channel(channel) => {
-                        assert_eq!(channel.label().await.unwrap(), "mixdog-input");
-                        phone_input = Some(Arc::clone(&channel));
-                        let tx = input_tx.clone();
-                        tokio::spawn(async move {
-                            while let Some(event) = channel.poll().await {
-                                if let DataChannelEvent::OnMessage(m) = event {
-                                    let _ = tx.send(String::from_utf8(m.data.to_vec()).unwrap());
-                                }
+                }
+                LiveViewEvent::Connected { remote_certificate } => assert!(remote_certificate.is_some()),
+                LiveViewEvent::ChannelOpen => {
+                    live.channel_send("hello phone".to_owned());
+                }
+                LiveViewEvent::Channel { text, received_at_ms } => {
+                    assert!(received_at_ms > 0);
+                    desktop_input.push(text);
+                }
+                LiveViewEvent::PhoneClosed => panic!("the phone closed nothing"),
+                LiveViewEvent::Failed(fault) => panic!("live view failed: {fault}"),
+            },
+            Some(event) = phone.events.recv() => match event {
+                PhoneEvent::Candidate(init) => live.candidate(Some(to_candidate(init))),
+                PhoneEvent::Channel(channel) => {
+                    assert_eq!(channel.label().await.unwrap(), "mixdog-input");
+                    phone_input = Some(Arc::clone(&channel));
+                    let tx = input_tx.clone();
+                    tokio::spawn(async move {
+                        while let Some(event) = channel.poll().await {
+                            if let DataChannelEvent::OnMessage(m) = event {
+                                let _ = tx.send(String::from_utf8(m.data.to_vec()).unwrap());
                             }
-                        });
-                    }
-                    PhoneEvent::Track(remote) => {
-                        let tx = frames_tx.clone();
-                        tokio::spawn(async move { collect_frames(remote, tx).await });
-                    }
-                },
-                Some(text) = input_rx.recv() => {
-                    // The desktop's push reached the phone; the phone answers with input.
-                    assert_eq!(text, "hello phone");
-                    phone_input.as_ref().unwrap().send_text("{\"type\":\"input\"}").await.unwrap();
-                },
-                Some(frame) = frames_rx.recv() => {
-                    // The stack here drops media it reads in one batch with the handshake's last flight, so the first keyframe can
-                    // be lost: a viewer asks for one whenever a picture does not decode.
-                    let Some((w, h, key)) = frame else {
-                        undecodable += 1;
-                        request_picture_loss(&phone).await;
-                        continue;
-                    };
-                    assert_eq!((w, h), (64, 48), "decoded at the source's size");
-                    decoded_frames += 1;
-                    if decoded_frames == 1 {
-                        assert!(key, "a viewer starts on a keyframe");
-                    }
-                    // A request brings at most one keyframe, and those of the undecodable pictures may still be on their way: only one
-                    // more than they can bring answers the loss.
-                    if key && let Some(since) = &mut keyframes_since_loss {
-                        *since += 1;
-                        loss_answered |= *since > undecodable;
-                    }
-                    // The feedback goes over UDP, which may drop it: a viewer asks again until its keyframe comes.
-                    if decoded_frames % 5 == 0 && !loss_answered {
-                        keyframes_since_loss.get_or_insert(0);
-                        request_picture_loss(&phone).await;
-                    }
-                    // The keyframe and the phone's input come in either order.
-                    if loss_answered && !desktop_input.is_empty() {
-                        break;
-                    }
-                },
-            }
+                        }
+                    });
+                }
+                PhoneEvent::Track(remote) => {
+                    let tx = frames_tx.clone();
+                    tokio::spawn(async move { collect_frames(remote, tx).await });
+                }
+            },
+            Some(text) = input_rx.recv() => {
+                // The desktop's push reached the phone; the phone answers with input.
+                assert_eq!(text, "hello phone");
+                phone_input.as_ref().unwrap().send_text("{\"type\":\"input\"}").await.unwrap();
+            },
+            Some(frame) = frames_rx.recv() => {
+                // The stack here drops media it reads in one batch with the handshake's last flight, so the first keyframe can
+                // be lost: a viewer asks for one whenever a picture does not decode.
+                let Some((w, h, key)) = frame else {
+                    undecodable += 1;
+                    request_picture_loss(&phone).await;
+                    continue;
+                };
+                assert_eq!((w, h), (64, 48), "decoded at the source's size");
+                decoded_frames += 1;
+                if decoded_frames == 1 {
+                    assert!(key, "a viewer starts on a keyframe");
+                }
+                // A request brings at most one keyframe, and those of the undecodable pictures may still be on their way: only one
+                // more than they can bring answers the loss.
+                if key && let Some(since) = &mut keyframes_since_loss {
+                    *since += 1;
+                    loss_answered |= *since > undecodable;
+                }
+                // The feedback goes over UDP, which may drop it: a viewer asks again until its keyframe comes.
+                if decoded_frames % 5 == 0 && !loss_answered {
+                    keyframes_since_loss.get_or_insert(0);
+                    request_picture_loss(&phone).await;
+                }
+                // The keyframe and the phone's input come in either order.
+                if loss_answered && !desktop_input.is_empty() {
+                    break;
+                }
+            },
         }
-    })
-    .await;
-    assert!(
-        outcome.is_ok(),
-        "live view scenario within bound: decoded {decoded_frames}, undecodable {undecodable}, keyframes since the loss {keyframes_since_loss:?}, \
-         loss answered {loss_answered}, phone channel {}, desktop input {desktop_input:?}, encoder {:?}",
-        phone_input.is_some(),
-        live.track_stats()
-    );
+    }
     assert!(decoded_frames > 5);
     assert_eq!(desktop_input, vec!["{\"type\":\"input\"}".to_owned()]);
     let after = live.track_stats();
     assert_eq!((after.width, after.height), (64, 48));
     // The selected candidate pair is reported by the stack a moment after media flows.
-    let last = std::sync::Mutex::new(String::new());
-    let stats = mixdog_rt::time::timeout(BOUND, async {
-        loop {
-            let stats = live.stats().await.unwrap();
-            if stats.candidate_pair.is_some() && stats.bytes_sent > 0 {
-                return stats;
-            }
-            *last.lock().unwrap() = format!("{stats:?}");
-            mixdog_rt::time::sleep(Duration::from_millis(20)).await;
+    let stats = loop {
+        let stats = live.stats().await.unwrap();
+        if stats.candidate_pair.is_some() && stats.bytes_sent > 0 {
+            break stats;
         }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("sender stats report a candidate pair: {}", last.lock().unwrap()));
+        mixdog_rt::time::sleep(Duration::from_millis(20)).await;
+    };
     assert_eq!(stats.codec, "video/VP8");
     assert!(stats.frames_encoded > 0);
     assert_eq!(stats.candidate_pair.map(|p| p.path()), Some(CandidatePath::Direct));
@@ -485,35 +464,31 @@ async fn a_phone_that_closes_the_channel_is_told_apart_from_a_failure() {
     let mut phone = Phone::new(true).await;
     let mut channel: Option<Arc<dyn DataChannel>> = None;
     let mut open = false;
-    mixdog_rt::time::timeout(BOUND, async {
-        loop {
-            tokio::select! {
-                Some(event) = events.recv() => match event {
-                    LiveViewEvent::Offer { sdp } => live.answer(phone.answer(sdp).await),
-                    LiveViewEvent::Candidate { candidate: Some(candidate) } => {
-                        let _ = phone.pc.add_ice_candidate(candidate.into_init()).await;
-                    }
-                    LiveViewEvent::ChannelOpen => open = true,
-                    LiveViewEvent::PhoneClosed => {
-                        assert!(open && channel.is_none(), "only after the phone closed it");
-                        break;
-                    }
-                    LiveViewEvent::Failed(fault) => panic!("live view failed: {fault}"),
-                    _ => {}
-                },
-                Some(event) = phone.events.recv() => match event {
-                    PhoneEvent::Candidate(init) => live.candidate(Some(to_candidate(init))),
-                    PhoneEvent::Channel(arrived) => channel = Some(arrived),
-                    PhoneEvent::Track(_) => {}
-                },
-            }
-            if open && let Some(channel) = channel.take() {
-                channel.close().await.unwrap();
-            }
+    loop {
+        tokio::select! {
+            Some(event) = events.recv() => match event {
+                LiveViewEvent::Offer { sdp } => live.answer(phone.answer(sdp).await),
+                LiveViewEvent::Candidate { candidate: Some(candidate) } => {
+                    let _ = phone.pc.add_ice_candidate(candidate.into_init()).await;
+                }
+                LiveViewEvent::ChannelOpen => open = true,
+                LiveViewEvent::PhoneClosed => {
+                    assert!(open && channel.is_none(), "only after the phone closed it");
+                    break;
+                }
+                LiveViewEvent::Failed(fault) => panic!("live view failed: {fault}"),
+                _ => {}
+            },
+            Some(event) = phone.events.recv() => match event {
+                PhoneEvent::Candidate(init) => live.candidate(Some(to_candidate(init))),
+                PhoneEvent::Channel(arrived) => channel = Some(arrived),
+                PhoneEvent::Track(_) => {}
+            },
         }
-    })
-    .await
-    .expect("the phone's close reaches the desktop");
+        if open && let Some(channel) = channel.take() {
+            channel.close().await.unwrap();
+        }
+    }
     shared.stop();
 }
 
@@ -550,19 +525,15 @@ async fn a_viewer_that_never_reads_does_not_slow_the_other() {
     let _never_read = stalled.subscribe();
     let mut reader = healthy.subscribe();
     let mut delivered = 0u64;
-    mixdog_rt::time::timeout(BOUND, async {
-        let mut n = 0u32;
-        while healthy.stats().frames_encoded < 20 || stalled.stats().frames_encoded < 20 {
-            let v = (n as u8).wrapping_mul(7);
-            n = n.wrapping_add(1);
-            sink.push(PixelFormat::Bgrx, 64, 48, 256, Bytes::from(vec![v; 64 * 48 * 4])).unwrap();
-            assert!(reader.next().await.is_some(), "healthy viewer receives each frame");
-            delivered += 1;
-        }
-    })
-    .await
-    .expect("both encoders keep running while one viewer never reads");
-    let healthy_stats = mixdog_rt::time::timeout(BOUND, healthy.wait_settled()).await.expect("the healthy encoder settles");
+    let mut n = 0u32;
+    while healthy.stats().frames_encoded < 20 || stalled.stats().frames_encoded < 20 {
+        let v = (n as u8).wrapping_mul(7);
+        n = n.wrapping_add(1);
+        sink.push(PixelFormat::Bgrx, 64, 48, 256, Bytes::from(vec![v; 64 * 48 * 4])).unwrap();
+        assert!(reader.next().await.is_some(), "healthy viewer receives each frame");
+        delivered += 1;
+    }
+    let healthy_stats = healthy.wait_settled().await;
     assert!(healthy_stats.frames_encoded >= 20, "{healthy_stats:?}");
     assert!(stalled.stats().frames_encoded >= 20, "its own encoder keeps running too");
     assert!(delivered >= healthy_stats.frames_encoded.saturating_sub(4), "the healthy viewer got its pictures ({delivered})");

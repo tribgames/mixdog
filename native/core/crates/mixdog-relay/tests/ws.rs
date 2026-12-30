@@ -9,10 +9,13 @@ use bytes::Bytes;
 use mixdog_relay::ws::codec::{Receiver, ReceiverEvent};
 use mixdog_relay::ws::handshake::{self, HandshakeRequest};
 use mixdog_relay::ws::{Gate, Holder, RawTap, ReadyState, Refused, ServerOptions, WebSocket, WebSocketServer, WsEvent, WsEvents};
-use mixdog_rt::time::{Instant, sleep, timeout};
+use mixdog_rt::time::sleep;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
+mod support;
+use support::{eventually, hold_clock};
 
 const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 const SAMPLE_ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
@@ -225,11 +228,10 @@ impl Target {
                 }
             }
         }
-        let deadline = Instant::now() + Duration::from_secs(8);
         let events = loop {
             let events = snapshot(&self.log)[from..].to_vec();
             let finished = !scenario.closes || events.iter().any(|event| event["ev"] == "close");
-            if finished || Instant::now() > deadline {
+            if finished {
                 break events;
             }
             sleep(Duration::from_millis(20)).await;
@@ -252,7 +254,6 @@ fn tungstenite_session(port: u16) -> Vec<String> {
     use tokio_tungstenite::tungstenite::{self, Message};
 
     let stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    stream.set_read_timeout(Some(Duration::from_secs(5))).expect("read timeout");
     let (mut socket, _) = match tungstenite::client(format!("ws://127.0.0.1:{port}/ws"), stream) {
         Ok(pair) => pair,
         Err(_) => panic!("the WebSocket handshake failed"),
@@ -331,11 +332,7 @@ async fn counted_messages(events: WsEvents) -> Arc<AtomicUsize> {
 }
 
 async fn wait_for_count(count: &AtomicUsize, wanted: usize) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while count.load(Ordering::SeqCst) < wanted {
-        assert!(Instant::now() < deadline, "the message did not arrive");
-        sleep(Duration::from_millis(20)).await;
-    }
+    eventually("the messages", || count.load(Ordering::SeqCst) >= wanted).await;
 }
 
 const BIG_FRAME_BYTES: usize = 48 * 1024 * 1024;
@@ -373,7 +370,7 @@ async fn stalled_until_released(prepare: impl FnOnce(&WebSocket), partial: impl 
     assert_eq!(taken.load(Ordering::SeqCst), 0, "one holder letting go is not enough");
     assert!(!writer.is_finished(), "one holder letting go is not enough");
     release(&ws);
-    let _write = timeout(Duration::from_secs(30), writer).await.expect("the writes complete once reading resumes").expect("writer");
+    let _write = writer.await.expect("the writes complete once reading resumes");
     wait_for_count(&count, 1).await;
 }
 
@@ -436,6 +433,7 @@ impl RawTap for Tap {
 
 #[tokio::test]
 async fn a_hold_standing_when_the_close_frame_is_parsed_does_not_stop_the_close() {
+    let _clock = hold_clock();
     let session = open_session(ServerOptions::new(1024), joined(&[upgrade(), close_frame(1000, "bye")]), |_| {}).await;
     let Session { mut client, ws, mut events, server: _server, .. } = session;
     let chunks: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
@@ -447,11 +445,11 @@ async fn a_hold_standing_when_the_close_frame_is_parsed_does_not_stop_the_close(
         echoed
     });
     // As ws resumes the socket after the close frame, the end of the stream is read with the hold still standing: the
-    // close event comes now, not after the 30 s close timeout.
-    let event = timeout(Duration::from_secs(5), events.next()).await.expect("the close event").expect("an event");
+    // close event comes now, not after the 30 s close timeout, which the held clock never brings.
+    let event = events.next().await.expect("the close event");
     assert_eq!(event, WsEvent::Close { code: 1000, reason: Bytes::from_static(b"bye") });
     assert!(ws.gate().is_held(Holder::Ingress), "the tap's own hold is left as it was");
-    let echoed = timeout(Duration::from_secs(5), peer).await.expect("the peer finished").expect("peer");
+    let echoed = peer.await.expect("peer");
     assert_eq!(echoed, vec![0x88, 5, 0x03, 0xe8, b'b', b'y', b'e']);
 }
 
@@ -467,20 +465,16 @@ async fn a_malformed_frame_on_a_closing_socket_ends_the_connection_and_frees_its
     client.read_exact(&mut sent).await.expect("the close frame");
     assert_eq!(&sent[..4], &[0x88, 25, 0x0f, 0xa5]);
     client.write_all(&frame(0x81, b"junk", false)).await.expect("write");
-    let error = timeout(Duration::from_secs(5), events.next()).await.expect("an event").expect("not closed");
+    let error = events.next().await.expect("not closed");
     let WsEvent::Error(error) = error else { panic!("an error event first, got {error:?}") };
     assert_eq!(error.code, "WS_ERR_EXPECTED_MASK");
     assert_eq!(error.status_code, 1002);
     drop(client);
-    let closed = timeout(Duration::from_secs(5), events.next()).await.expect("an event").expect("not closed");
+    let closed = events.next().await.expect("not closed");
     assert_eq!(closed, WsEvent::Close { code: 1006, reason: Bytes::new() });
     assert!(events.next().await.is_none());
     assert_eq!(ws.ready_state(), ReadyState::Closed);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !server.clients().is_empty() {
-        assert!(Instant::now() < deadline, "the closed socket is still listed");
-        sleep(Duration::from_millis(10)).await;
-    }
+    eventually("the closed socket to leave the list", || server.clients().is_empty()).await;
 }
 
 #[tokio::test]
@@ -509,7 +503,7 @@ async fn the_server_close_refuses_new_upgrades_with_503_and_waits_for_its_client
     );
     ws.terminate();
     let _count = counted_messages(events).await;
-    timeout(Duration::from_secs(5), closing).await.expect("close finished once the socket closed").expect("task");
+    closing.await.expect("close finished once the socket closed");
 }
 
 // ---- codec and handshake units ----

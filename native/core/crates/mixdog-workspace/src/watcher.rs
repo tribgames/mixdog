@@ -1314,7 +1314,7 @@ mod tests {
         assert_eq!(resumed, ["late", "skills"]);
         std::fs::write(root.join("skills").join("new.txt"), "x").unwrap();
         loop {
-            let (id, paths, _) = rx.recv_timeout(Duration::from_secs(5)).expect("the reopened watch reports the new folder");
+            let (id, paths, _) = rx.recv_timeout(mixdog_testkit::HANG_LIMIT).expect("the reopened watch reports the new folder");
             if id == "skills" && paths.iter().any(|p| p.ends_with("new.txt")) {
                 break;
             }
@@ -1405,7 +1405,7 @@ mod tests {
     fn git_events_until(rx: &mpsc::Receiver<(String, Vec<String>, ChangeKind)>, wanted: &[&str]) -> Vec<String> {
         let mut git_paths: Vec<String> = Vec::new();
         while !wanted.iter().all(|name| git_paths.iter().any(|p| p.ends_with(name))) {
-            let (_, paths, kind) = rx.recv_timeout(Duration::from_secs(5)).expect("a git event");
+            let (_, paths, kind) = rx.recv_timeout(mixdog_testkit::HANG_LIMIT).expect("a git event");
             if kind == ChangeKind::Git {
                 git_paths.extend(paths);
             }

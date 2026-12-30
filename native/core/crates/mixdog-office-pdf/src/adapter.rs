@@ -681,14 +681,8 @@ mod tests {
 
     #[test]
     fn snapshot_pages_extracts_only_requested_pages_and_reports_omitted_pages() {
-        let path = std::env::temp_dir().join(format!("mixdog-office-pdf-pages-{}.pdf", std::process::id()));
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(path.clone());
+        let folder = tempfile::tempdir().expect("a folder of its own");
+        let path = folder.path().join("pages.pdf");
         let filler = "Wide filler text line ".repeat(120);
         let spec = json!({
             "blocks": [

@@ -321,7 +321,7 @@ async fn concurrent_import_waiters_share_failure_without_retry_and_later_call_re
         }
         trace.release.notify_one();
     };
-    let (a, b, ()) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+    let (a, b, ()) = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         tokio::join!(importer.ensure(&rig.ledger.writer, NOW), importer.ensure(&rig.ledger.writer, NOW), release)
     })
     .await

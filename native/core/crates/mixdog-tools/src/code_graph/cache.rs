@@ -1981,7 +1981,7 @@ impl GraphCache {
     #[cfg(test)]
     pub(super) fn wait_root_flight(&self, root: &Path, expected_waiters: usize) {
         let flight = self.root_flight(&identity_key(root).unwrap());
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + mixdog_testkit::HANG_LIMIT;
         let mut state = flight.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         while !state.in_flight || state.waiters < expected_waiters {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {

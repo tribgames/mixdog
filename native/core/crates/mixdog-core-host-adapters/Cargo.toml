@@ -47,6 +47,7 @@ windows-sys = { workspace = true, features = ["Wdk_System_SystemServices", "Win3
 
 [dev-dependencies]
 tempfile = { workspace = true }
+mixdog-testkit = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
 # whatever packages are selected (<build-tools>\unify-test-features.py).

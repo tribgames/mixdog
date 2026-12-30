@@ -27,7 +27,7 @@ fn an_older_snapshot_waits_for_the_atomic_update_and_cannot_replace_a_newer_one(
             let answer = runtime.block_on(write_snapshot(lane, &directory, &rows, Some(1), &reserved));
             let _ = done_tx.send(answer.map_err(|error| error.to_string()));
         }));
-        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        started_rx.recv_timeout(mixdog_testkit::HANG_LIMIT).unwrap();
         let premature = done_rx.recv_timeout(Duration::from_millis(200));
         // Reentrant on this holder thread, but mutually exclusive with the older writer.
         mixdog_statefile::update_json(
@@ -46,7 +46,7 @@ fn an_older_snapshot_waits_for_the_atomic_update_and_cannot_replace_a_newer_one(
     })
     .unwrap();
     let answer = match &premature {
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Some(done_rx.recv_timeout(Duration::from_secs(5)).unwrap()),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Some(done_rx.recv_timeout(mixdog_testkit::HANG_LIMIT).unwrap()),
         _ => None,
     };
     writer.unwrap().join().unwrap();

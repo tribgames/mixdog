@@ -566,10 +566,10 @@ mod tests {
 
         let leader_cancel = CancellationToken::new();
         let leader = launch("lead", leader_cancel.clone());
-        mixdog_rt::time::timeout(Duration::from_secs(5), spawn_rx.wait_for(|&n| n >= 1)).await.expect("leader spawned").unwrap();
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, spawn_rx.wait_for(|&n| n >= 1)).await.expect("leader spawned").unwrap();
 
         let follower = launch("waiter", CancellationToken::new());
-        mixdog_rt::time::timeout(Duration::from_secs(5), async {
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             loop {
                 let mut entered = std::pin::pin!(snapshots.wait_entered.notified());
                 entered.as_mut().enable();
@@ -584,7 +584,7 @@ mod tests {
 
         leader_cancel.cancel();
         assert!(leader.await.unwrap().is_none(), "cancelled leader returns None");
-        mixdog_rt::time::timeout(Duration::from_secs(5), spawn_rx.wait_for(|&n| n >= 2)).await.expect("follower retried as new leader").unwrap();
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, spawn_rx.wait_for(|&n| n >= 2)).await.expect("follower retried as new leader").unwrap();
         release_tx.send(true).unwrap();
         assert!(follower.await.unwrap().is_some(), "follower must retry and succeed after leader cancellation");
         assert_eq!(mock.spawns.load(Ordering::SeqCst), 2);

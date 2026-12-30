@@ -132,7 +132,7 @@ async fn a_slow_cleanup_of_one_key_does_not_hold_up_a_key_in_the_same_shard() {
             }),
         );
     });
-    let b_ran = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), finished_b).await.is_ok();
+    let b_ran = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, finished_b).await.is_ok();
     unblock.send(()).unwrap();
     enqueue_b.join().unwrap();
     assert!(b_ran, "key b waited for the cleanup of key a");

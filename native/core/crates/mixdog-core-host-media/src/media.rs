@@ -1681,7 +1681,7 @@ mod tests {
         let part = reference("old", "application/msword", Some("old.doc"));
         let (a, b) = (legacy_lowering(docs.clone(), "a", true), legacy_lowering(docs.clone(), "b", true));
         let both = async { tokio::join!(lowered(&a, part.clone()), lowered(&b, part.clone())) };
-        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(5), both).await.expect("both conversions in flight together");
+        let (first, second) = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, both).await.expect("both conversions in flight together");
         assert_eq!(first, second);
         assert_eq!(docs.asked.lock().unwrap().len(), 2);
     }

@@ -834,7 +834,6 @@ mod tests {
     #[tokio::test]
     async fn expand_run_keeps_result_with_warning_when_marker_remains_and_saves_painted_results_cleanly() {
         use std::sync::Arc;
-        use std::time::Duration;
 
         use async_trait::async_trait;
         use sha2::Digest as _;
@@ -910,7 +909,7 @@ mod tests {
             });
             let started = jobs.start(&input).await.unwrap();
             let id = started["id"].as_str().unwrap().to_owned();
-            tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
                 loop {
                     let snapshot = jobs.get(&id).unwrap();
                     if snapshot["status"] != "running" && snapshot["status"] != "queued" {

@@ -4,7 +4,6 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -185,7 +184,6 @@ fn session(transport: &Arc<FakeTransport>) -> (Arc<RemoteSession>, Phases) {
     let phases: Phases = Arc::default();
     let record = phases.clone();
     let mut config = RemoteSessionConfig::new(parse_ssh_target("me@server").unwrap());
-    config.tunnel_ready_timeout = Some(Duration::from_millis(500));
     config.progress = Some(Arc::new(move |phase| record.lock().unwrap_or_else(PoisonError::into_inner).push(phase)));
     (Arc::new(RemoteSession::new(config, transport.clone())), phases)
 }

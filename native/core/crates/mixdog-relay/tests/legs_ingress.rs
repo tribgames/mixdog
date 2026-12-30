@@ -439,6 +439,7 @@ async fn the_sweep_cuts_a_stalled_holder_and_a_long_waiter_and_never_pings_a_par
     let waiter = harness.desktop(limits).await;
     let idle = harness.desktop(limits).await;
     let wire = text(&"h".repeat(512 * 1024));
+    let before = Instant::now();
     holder.send(wire[..64 * 1024].to_vec());
     eventually("the reservation", || holder.leg.is_holding()).await;
     // Only the start of its frame: parked at the header, and once admitted it holds and stalls like the first.
@@ -448,9 +449,9 @@ async fn the_sweep_cuts_a_stalled_holder_and_a_long_waiter_and_never_pings_a_par
     let now = Instant::now();
     assert_eq!(idle.leg.sweep(now + Duration::from_secs(120)), Sweep::Clear);
     // Inside both timeouts nothing is cut, and a parked leg is left out of the ping sweep.
-    assert_eq!(holder.leg.sweep(now + Duration::from_secs(25)), Sweep::Clear);
-    assert_eq!(waiter.leg.sweep(now + Duration::from_secs(25)), Sweep::Parked);
-    assert_eq!(waiter.leg.sweep(now + Duration::from_secs(50)), Sweep::Parked);
+    assert_eq!(holder.leg.sweep(before + Duration::from_secs(25)), Sweep::Clear);
+    assert_eq!(waiter.leg.sweep(before + Duration::from_secs(25)), Sweep::Parked);
+    assert_eq!(waiter.leg.sweep(before + Duration::from_secs(50)), Sweep::Parked);
     // Past 30 s without progress the holder is cut, 4008 "slow producer": its reservation goes to the waiter.
     assert_eq!(holder.leg.sweep(now + Duration::from_secs(35)), Sweep::Closed);
     eventually("the holder's close frame", || holder.close_frame().is_some()).await;

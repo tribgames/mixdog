@@ -1306,7 +1306,7 @@ async fn cancel_during_acp_fallback_probe_interrupts_and_reclaims_prompt() {
         .request(request("turn/start", json!({ "threadId": id, "opId": "op-cancel-probe", "input": { "prompt": "hello" } }), "op-cancel-probe"))
         .await
         .expect("turn/start");
-    tokio::time::timeout(std::time::Duration::from_secs(5), probe_wait).await.expect("fallback probe entered");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, probe_wait).await.expect("fallback probe entered");
 
     let ctx = CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
     handle.stop(mixdog_core_api::thread::Stop { turn: None, restore_prompt: Some(true), submission_id: None, ctx }).await.expect("stop");
@@ -1436,7 +1436,7 @@ async fn cancel_after_fallback_route_write_unsets_acp_session_and_interrupts() {
         .request(request("turn/start", json!({ "threadId": id, "opId": "op-cancel-post-write", "input": { "prompt": "hello" } }), "op-cancel-post-write"))
         .await
         .expect("turn/start");
-    tokio::time::timeout(std::time::Duration::from_secs(5), post_write_wait).await.expect("post-write refresh_has_fallbacks probe entered");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, post_write_wait).await.expect("post-write refresh_has_fallbacks probe entered");
     // Confirm the fallback route write has already landed while `acpSession` is still attached before Stop.
     let mid_header = handle.live_header().header();
     assert_eq!(mid_header["provider"], "scripted");
@@ -2171,7 +2171,7 @@ async fn stop_after_hidden_skill_preload_reclaims_unanswered_prompt() {
         ))
         .await
         .expect("turn/start");
-    tokio::time::timeout(std::time::Duration::from_secs(5), entered_wait).await.expect("ACP run entered after hidden skill preload");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, entered_wait).await.expect("ACP run entered after hidden skill preload");
 
     let ctx = CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
     handle.stop(mixdog_core_api::thread::Stop { turn: None, restore_prompt: Some(true), submission_id: None, ctx }).await.expect("stop");

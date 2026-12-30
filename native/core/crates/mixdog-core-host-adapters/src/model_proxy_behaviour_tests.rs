@@ -216,7 +216,7 @@ async fn a_burst_of_runs_all_answer_with_no_rate_or_concurrency_refusal_and_none
         assert_eq!(answered["result"], "sent", "run {i}");
         assert_eq!(text_of(&notes.events(&format!("r{i}"))), "ok", "run {i} streamed its own answer");
     }
-    tokio::time::timeout(std::time::Duration::from_secs(5), service.close()).await.expect("no run is left running");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, service.close()).await.expect("no run is left running");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

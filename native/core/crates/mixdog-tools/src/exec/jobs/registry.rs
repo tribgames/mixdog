@@ -20,8 +20,8 @@ const OUTCOME_LOST: &str = "daemon restarted while this shell task was running; 
 /// The error of one that still waited for its execution slot then.
 const NEVER_RAN: &str = "daemon restarted while this shell task waited for an execution slot; its command never ran. Run it again if it is still needed.";
 
-/// The error of one that ran when the app closed.
-const ENDED_WITH_APP: &str = "the app closed while this shell task was running, which ended it. Run the command again if it is still needed.";
+/// The error of one that ran when the app closed, as an update closes it too.
+const ENDED_WITH_APP: &str = "Mixdog closed or was updated while this shell task was running, which ended it. Run the command again if it is still needed.";
 
 /// Of the record of a job that waits for its execution slot.
 const QUEUED: &str = "queued";

@@ -379,7 +379,7 @@ mod tests {
 
         // First cold take warms a single standby up to POOL_CAPACITY (1).
         assert!(standby.take(&processes, "pwsh.exe", &env_alpha).is_none());
-        let first_parked = mixdog_rt::time::timeout(Duration::from_secs(5), standby.wait_parked()).await.expect("standby warmed");
+        let first_parked = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, standby.wait_parked()).await.expect("standby warmed");
         assert_eq!(mock.spawned.lock().unwrap().len(), 1, "only one standby is parked at rest");
 
         // Sequential callers across different MIXDOG_SESSION_CWD values each get a warm hit once
@@ -393,7 +393,7 @@ mod tests {
         assert!(standby.take(&processes, "pwsh.exe", &env_beta).is_none());
 
         for env in [&env_beta, &env_quote] {
-            let _ = mixdog_rt::time::timeout(Duration::from_secs(5), standby.wait_parked()).await.expect("standby refilled");
+            let _ = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, standby.wait_parked()).await.expect("standby refilled");
             let hit = standby.take(&processes, "pwsh.exe", env).expect("warm hit after refill");
             assert!(handles.insert(hit), "each pooled standby handle is distinct");
         }
@@ -407,7 +407,7 @@ mod tests {
         assert!(prelude_cleared.contains("Remove-Item -LiteralPath 'Env:MIXDOG_SCRATCH'"), "{prelude_cleared}");
 
         // Wait for the refilled standby and verify end() kills it.
-        let _ = mixdog_rt::time::timeout(Duration::from_secs(5), standby.wait_parked()).await.expect("pool refilled");
+        let _ = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, standby.wait_parked()).await.expect("pool refilled");
         standby.end();
         assert!(standby.parked().is_none());
         assert!(!mock.killed.lock().unwrap().is_empty());

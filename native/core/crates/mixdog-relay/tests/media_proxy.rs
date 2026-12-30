@@ -18,6 +18,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+mod support;
+use support::hold_clock;
+
 const DEVICE: &str = "6f1d3c2e-8a4b-4c5d-9e7f-0a1b2c3d4e5f";
 const SECRET: &str = "0123456789abcdef";
 const ASSET: &str = "0123456789abcdef";
@@ -181,26 +184,24 @@ impl Rig {
 
     /// The `n`th `media-request` the relay sent the desktop, once it has.
     async fn request_frame(&self, n: usize) -> Value {
-        for _ in 0..500 {
+        loop {
             let frames = self.fake.frames_of("media-request");
             if frames.len() > n {
                 return frames[n].clone();
             }
             mixdog_rt::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("the relay never sent media-request number {n}");
     }
 
     /// Waits until the desktop has been sent `count` frames of a type.
     async fn frames(&self, kind: &str, count: usize) -> Vec<Value> {
-        for _ in 0..500 {
+        loop {
             let frames = self.fake.frames_of(kind);
             if frames.len() >= count {
                 return frames;
             }
             mixdog_rt::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("the relay never sent {count} {kind} frame(s)");
     }
 
     fn path(&self, query: &str) -> String {
@@ -456,16 +457,36 @@ async fn a_desktop_that_never_answers_times_out_with_504_and_is_told_to_stop() {
 }
 #[tokio::test]
 async fn a_desktop_that_goes_quiet_mid_clip_ends_the_response_and_is_told_to_stop() {
-    let rig = rig(MediaOptions { stall_timeout: Duration::from_millis(200), ..media_options() }, true, 60).await;
-    let phone = pending_call(rig.addr, "GET", rig.path(""), Vec::new());
+    let stall = Duration::from_millis(200);
+    let rig = rig(MediaOptions { stall_timeout: stall, ..media_options() }, true, 60).await;
+    let mut phone = TcpStream::connect(rig.addr).await.expect("connect");
+    phone.write_all(&request_bytes("GET", &rig.path(""), &[])).await.expect("write the request");
     let frame = rig.request_frame(0).await;
     let id = frame["id"].as_str().expect("an id").to_owned();
+    // The clip goes quiet only once the phone has what was sent of it.
+    let clock = hold_clock();
     rig.head(&id, 206, json!({ "Content-Range": "bytes 0-9/100" })).await;
     rig.chunk(&id, b"0123456789").await;
-    let reply = phone.await.expect("the phone");
-    assert_eq!(reply.status, 206);
-    assert_eq!(reply.header("Content-Range").as_deref(), Some("bytes 0-9/100"));
-    assert_eq!(reply.body, b"0123456789");
+    let (mut seen, mut part) = (Vec::new(), [0u8; 1024]);
+    while !seen.windows(10).any(|bytes| bytes == b"0123456789") {
+        let count = phone.read(&mut part).await.expect("the clip's start");
+        assert!(count > 0, "cut before what was sent arrived: {}", String::from_utf8_lossy(&seen));
+        seen.extend_from_slice(&part[..count]);
+    }
+    loop {
+        tokio::select! {
+            biased;
+            read = phone.read(&mut part) => match read {
+                Ok(0) | Err(_) => break,
+                Ok(count) => seen.extend_from_slice(&part[..count]),
+            },
+            () = tokio::time::advance(stall) => {}
+        }
+    }
+    drop(clock);
+    tokio::time::resume();
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(seen.starts_with("HTTP/1.1 206 ") && seen.contains("Content-Range: bytes 0-9/100\r\n"), "{seen}");
     assert_eq!(rig.frames("media-abort", 1).await[0]["id"], frame["id"]);
 }
 #[tokio::test]
@@ -481,10 +502,7 @@ async fn a_phone_that_goes_away_mid_clip_tells_the_desktop_to_stop() {
     assert!(stream.read(&mut seen).await.expect("the head") > 0);
     drop(stream);
     // The http1 layer learns a phone is gone when a write to it fails, so the desktop keeps sending until the relay notices.
-    for _ in 0..200 {
-        if !rig.fake.frames_of("media-abort").is_empty() {
-            break;
-        }
+    while rig.fake.frames_of("media-abort").is_empty() {
         rig.chunk(&id, &[1u8; 16 * 1024]).await;
         mixdog_rt::time::sleep(Duration::from_millis(10)).await;
     }

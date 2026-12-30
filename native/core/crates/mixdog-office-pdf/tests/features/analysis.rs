@@ -15,9 +15,7 @@ use mixdog_raster::svg::SvgFonts;
 use serde_json::{Value, json};
 
 fn scratch(name: &str) -> PathBuf {
-    let directory = std::env::temp_dir().join(format!("mixdog-office-pdf-analysis-{}-{name}", std::process::id()));
-    mixdog_testkit::create_dir_all(&directory);
-    directory
+    tempfile::Builder::new().prefix(&format!("mixdog-office-pdf-analysis-{name}-")).tempdir().expect("a folder of its own").keep()
 }
 
 fn document(name: &str, blocks: Vec<Value>) -> PathBuf {

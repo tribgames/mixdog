@@ -1413,7 +1413,7 @@ mod tests {
         // Drain stdin and verify `session/cancel` for `sess-target` is sent while the sibling keeps server alive.
         // A kept permit: the gate's one waiter may not have begun waiting yet.
         drain_gate.notify_one();
-        mixdog_rt::time::timeout(Duration::from_secs(2), async {
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             loop {
                 let wait = delivered_notify.notified();
                 tokio::pin!(wait);
@@ -1649,7 +1649,7 @@ mod tests {
             })
             .await;
 
-        let reply: Value = mixdog_rt::time::timeout(Duration::from_secs(2), async {
+        let reply: Value = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             loop {
                 let wait = delivered_notify.notified();
                 tokio::pin!(wait);

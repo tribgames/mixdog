@@ -1422,12 +1422,15 @@ async fn per_session_server_back_to_back_search_and_image_serialize_stopping_tre
 /// remaining after the grace period, and must remove the unpack folder afterward.
 #[tokio::test]
 async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_root() {
-    // 1. Helper outlives root briefly (300 ms, within grace) while holding an unpacked file: stop awaits the helper
-    // and then removes the temp dir cleanly.
+    // 1. Helper outlives root (within grace) while holding an unpacked file: stop awaits the helper and then removes the
+    // temp dir cleanly.
     {
         let pid_dir = tempfile::tempdir().expect("delay pid dir");
         let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
-        let world = World::official(&[("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str), ("FAKE_AGENT_ORPHAN_HELPER", "delay:300")]);
+        let helper_ends = pid_dir.path().join("helper-ends");
+        let until = format!("until:{}", helper_ends.display());
+        let world = World::official(&[("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str), ("FAKE_AGENT_ORPHAN_HELPER", &until)]);
+        world.agents.set_server_grace(BUDGET);
         let a = ThreadId::from("sess_orphan_delay");
         assert!(world.answer_in(&a, &world.folder("delay"), "whoami").await.starts_with("session=sess-1 "));
         let conn = world.agents.running(&a).expect("session").connection.clone();
@@ -1444,9 +1447,10 @@ async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_roo
             }
         })
         .await;
-        if process_alive(helper_pid) {
-            assert!(!conn.exited().is_cancelled(), "stop must not report finished while helper outlives root");
-        }
+        assert!(process_alive(helper_pid), "the helper outlived root");
+        assert!(!conn.exited().is_cancelled(), "stop must not report finished while helper outlives root");
+        #[allow(clippy::disallowed_methods, reason = "the test ends the fake's helper")]
+        std::fs::write(&helper_ends, "").expect("the helper's end");
         within("graceful stop finishes after delayed helper exits", conn.exited().cancelled()).await;
         assert!(!process_alive(helper_pid), "helper must be gone when stop reports finished");
         assert!(!world.processes.tree_alive(conn.handle()), "job/containment must be empty");

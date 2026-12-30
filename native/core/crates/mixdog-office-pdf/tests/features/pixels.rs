@@ -42,8 +42,7 @@ fn page_pdf(content: &str) -> Vec<u8> {
 
 /// The page drawn 200 pixels wide (a scale of 2 over its 100 points) and read back from the PNG written beside it.
 fn raster_of(name: &str, content: &str) -> Image {
-    let directory = std::env::temp_dir().join(format!("mixdog-office-pdf-pixels-{}-{name}", std::process::id()));
-    mixdog_testkit::create_dir_all(&directory);
+    let directory = tempfile::Builder::new().prefix(&format!("mixdog-office-pdf-pixels-{name}-")).tempdir().expect("a folder of its own").keep();
     let path = directory.join("page.pdf");
     std::fs::write(&path, page_pdf(content)).expect("written");
     let note: Arc<dyn WriteNote> = Arc::new(Noted(Mutex::new(Vec::new())));
@@ -73,8 +72,7 @@ fn at(image: &Image, x: f64, y: f64) -> [u8; 3] {
 #[test]
 fn a_preview_render_writes_nothing_beside_the_users_pdf() {
     use mixdog_office_pdf::preview::{PageRenderer, RasterPages};
-    let directory = std::env::temp_dir().join(format!("mixdog-office-pdf-preview-beside-{}", std::process::id()));
-    mixdog_testkit::create_dir_all(&directory);
+    let directory = tempfile::Builder::new().prefix("mixdog-office-pdf-preview-beside-").tempdir().expect("a folder of its own").keep();
     let path = directory.join("price.pdf");
     std::fs::write(&path, page_pdf("1 0 0 rg 20 30 40 20 re f")).expect("written");
     // The user's own file under the name a page image beside the PDF would take.

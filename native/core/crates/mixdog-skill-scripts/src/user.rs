@@ -86,16 +86,17 @@ fn run_interpreter(program: &Path, entry: &Path, electron: bool, script: &Path, 
     }
 }
 
-/// The code a shell reports: the exit code, or 128 plus the signal that ended the process.
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = status.signal() {
-            return 128 + signal;
-        }
-    }
-    status.code().unwrap_or(1)
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    let signal = None;
+    shell_code(status.code(), signal)
+}
+
+/// The code a shell reports: the exit code, or 128 plus the signal that ended the process.
+fn shell_code(code: Option<i32>, signal: Option<i32>) -> i32 {
+    signal.map_or(code.unwrap_or(1), |signal| 128 + signal)
 }
 
 /// SIGINT and SIGTERM sent to this process reach the interpreter too (on Windows the console control event
@@ -116,14 +117,21 @@ fn forward_signals(pid: u32) -> Option<(signal_hook::iterator::Handle, std::thre
     Some((handle, thread))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use super::exit_code;
+    use super::shell_code;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_status_of_an_ended_process_is_told_as_a_shell_tells_it() {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(super::exit_code(std::process::ExitStatus::from_raw(15)), 143);
+        assert_eq!(super::exit_code(std::process::ExitStatus::from_raw(42 << 8)), 42);
+    }
 
     #[test]
     fn a_signal_death_is_128_plus_the_signal() {
-        use std::os::unix::process::ExitStatusExt;
-        assert_eq!(exit_code(std::process::ExitStatus::from_raw(15)), 143);
-        assert_eq!(exit_code(std::process::ExitStatus::from_raw(42 << 8)), 42);
+        assert_eq!(shell_code(None, Some(15)), 143);
+        assert_eq!(shell_code(Some(42), None), 42);
     }
 }

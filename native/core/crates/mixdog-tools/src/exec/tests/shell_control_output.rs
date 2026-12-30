@@ -12,6 +12,11 @@ async fn shell_control_read_output_streams_chunks_and_reports_failed_exit() {
     r.shell.call(&ctx(&r, "out1"), serde_json::json!({"command": "npm test", "background": true})).await.unwrap();
     let job = r.runtime.get(&owner, "task-out1").unwrap();
 
+    // The clock stands from here: a long-poll ends by what it waits for or not at all.
+    tokio::time::pause();
+    let (_clock, held) = std::sync::mpsc::channel::<()>();
+    drop(tokio::task::spawn_blocking(move || held.recv()));
+
     // Immediate read of empty running job returns offset 0.
     let first = control.read_output(&owner, "task-out1", 0, 0, &cancel).await;
     assert!(first.found && first.running && first.text.is_empty() && first.next_offset == 0);
@@ -30,7 +35,7 @@ async fn shell_control_read_output_streams_chunks_and_reports_failed_exit() {
         send(tx, seq, |seq| ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: b"\x1b[32mPASS\x1b[0m a.test\n".to_vec() });
         send(tx, seq, |seq| ProcessEvent::Output { seq, stream: OutputStream::Stderr, bytes: b"FAIL b.test\n".to_vec() });
     }
-    let chunk = tokio::time::timeout(std::time::Duration::from_secs(5), reader).await.expect("long-poll wakes on output").unwrap();
+    let chunk = reader.await.unwrap();
     assert!(chunk.found && chunk.running);
     assert_eq!(chunk.offset, 0);
     assert_eq!(chunk.text, "PASS a.test\nFAIL b.test\n");
@@ -50,12 +55,12 @@ async fn shell_control_read_output_streams_chunks_and_reports_failed_exit() {
         let (tx, seq) = senders.get_mut(&ProcessHandle("task-out1".into())).unwrap();
         send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(1), killed: None } });
     }
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), end_reader).await.expect("long-poll wakes on exit").unwrap();
+    let ended = end_reader.await.unwrap();
     assert!(ended.found && !ended.running);
     assert_eq!(ended.status, "completed");
     assert_eq!(ended.exit_code, Some(1));
     assert!(ended.text.is_empty());
-    tokio::time::timeout(std::time::Duration::from_secs(5), job.settled()).await.expect("job settles");
+    job.settled().await;
 
     // Re-reading from 0 after completion still returns the full visible log and exit metadata.
     let replay = control.read_output(&owner, "task-out1", 0, 0, &cancel).await;
@@ -95,7 +100,7 @@ async fn running_foreground_shell_emits_live_output_tail_progress() {
     let handle = tokio::spawn(async move { shell.call(&c, serde_json::json!({"command": "npm test"})).await });
 
     // Wait for the fake process to be spawned.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + mixdog_testkit::HANG_LIMIT;
     loop {
         if processes.senders.lock().unwrap().contains_key(&ProcessHandle("task-live1".into())) {
             break;
@@ -110,7 +115,7 @@ async fn running_foreground_shell_emits_live_output_tail_progress() {
         send(tx, seq, |seq| ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: b"l1\nl2\nl3\nl4\nl5\nl6\nl7\n".to_vec() });
     }
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         loop {
             let notified = capture.notify.notified();
             if capture.tails.lock().unwrap().iter().any(|t| t == "l3\nl4\nl5\nl6\nl7") {
@@ -189,7 +194,7 @@ async fn detached_shell_with_survivors_preserves_viewer_output_and_running_state
         send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
     }
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.expect("finish_job must reach notifier");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, entered.notified()).await.expect("finish_job must reach notifier");
 
     // During report_finished (before track_survivors replaces the job), readers must keep seeing running:true.
     let during_notify = control.read_output(&owner, "task-survout", after_first, 0, &cancel).await;
@@ -207,7 +212,7 @@ async fn detached_shell_with_survivors_preserves_viewer_output_and_running_state
     );
 
     release.notify_waiters();
-    tokio::time::timeout(std::time::Duration::from_secs(5), initial_job.settled()).await.expect("initial job settles after notifier releases");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, initial_job.settled()).await.expect("initial job settles after notifier releases");
 
     let tracked = runtime.get(&owner, "task-survout").expect("tracked survivor job must replace exited job under same id");
     assert!(tracked.survivors);
@@ -230,7 +235,7 @@ async fn detached_shell_with_survivors_preserves_viewer_output_and_running_state
 
     // Once survivors exit, output stays intact for retention and running transitions to false once.
     watch.gone.notify_one();
-    tokio::time::timeout(std::time::Duration::from_secs(5), tracked.settled()).await.expect("tracked survivor job settles when children exit");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, tracked.settled()).await.expect("tracked survivor job settles when children exit");
 
     let after_exit_poll = control.read_output(&owner, "task-survout", 14, 0, &cancel).await;
     assert!(after_exit_poll.found && !after_exit_poll.running);

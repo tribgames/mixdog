@@ -71,7 +71,7 @@ async fn a_cancelled_delete_waiting_on_a_row_lock_does_not_commit() {
     let caller = MemoryCaller::host();
     let delete = delete_cancellable(&db, id, None, None, &caller, Some(&cancel), Some(&settlement));
     let (result, ()) = tokio::join!(delete, async {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             loop {
                 let waiting: bool =
                     db.query("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))", &[&pid]).await.unwrap()[0].get(0);

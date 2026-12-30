@@ -670,7 +670,7 @@ async fn bridged(runtime: &RemoteRuntime, leg: &str) {
             mixdog_rt::time::sleep(Duration::from_millis(5)).await;
         }
     };
-    mixdog_rt::time::timeout(Duration::from_secs(5), established).await.expect("the phone was bridged to its core");
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, established).await.expect("the phone was bridged to its core");
 }
 
 /// A phone whose relay leg ended takes its session up on its next leg with one proof and one answer: no hello, no new E2EE
@@ -789,12 +789,12 @@ async fn a_resume_waiting_for_room_leaves_the_legs_events_flowing() {
             mixdog_rt::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    assert!(mixdog_rt::time::timeout(Duration::from_secs(5), read_on).await.is_ok(), "the frames behind the waiting resume were read");
+    assert!(mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, read_on).await.is_ok(), "the frames behind the waiting resume were read");
 
     for permit in held {
         permit.send(Outgoing::Text(json!({ "type": "ping" }).to_string()));
     }
-    let answer = mixdog_rt::time::timeout(Duration::from_secs(5), relay.to_client("p2")).await.expect("the answer went out").expect("not a close");
+    let answer = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, relay.to_client("p2")).await.expect("the answer went out").expect("not a close");
     let answer: Value = serde_json::from_str(&answer).unwrap();
     assert!(verify_resumed(phone.resume_key().unwrap(), &session, challenge.challenge(), &answer), "the PC proved the session: {answer}");
     assert_eq!(carried(&runtime, "p2").map(|(key, ..)| key).as_deref(), Some("p1"), "the new leg carries the kept session");
@@ -829,19 +829,19 @@ async fn a_handshake_answer_waiting_for_room_leaves_the_legs_events_flowing() {
             mixdog_rt::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    assert!(mixdog_rt::time::timeout(Duration::from_secs(5), read_on).await.is_ok(), "the frames behind the waiting answer were read");
+    assert!(mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, read_on).await.is_ok(), "the frames behind the waiting answer were read");
 
     for permit in held {
         permit.send(Outgoing::Text(json!({ "type": "ping" }).to_string()));
     }
-    let answer = mixdog_rt::time::timeout(Duration::from_secs(5), relay.to_client("p1")).await.expect("the answer went out").expect("not a close");
+    let answer = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, relay.to_client("p1")).await.expect("the answer went out").expect("not a close");
     let ready: Value = serde_json::from_slice(&channel.open(Wire::Text(&answer)).unwrap()).unwrap();
     assert_eq!(ready["type"], "e2ee-ready");
     channel.confirm_handshake(&ready).unwrap();
     let request = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
     let Sealed::Text(sealed) = channel.seal(request.as_bytes(), false).unwrap() else { panic!("a text carrier") };
     relay.send(&device, json!({ "type": "frame", "clientId": "p1", "data": sealed }));
-    let reached = mixdog_rt::time::timeout(Duration::from_secs(5), core.recv()).await.expect("the phone's frame reached the core");
+    let reached = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, core.recv()).await.expect("the phone's frame reached the core");
     assert_eq!(reached, Some(Frame::Text(request.to_owned())), "byte for byte");
     runtime.close().await;
 }
@@ -872,12 +872,12 @@ async fn a_refusal_notice_waiting_for_room_leaves_the_legs_events_flowing() {
             mixdog_rt::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    assert!(mixdog_rt::time::timeout(Duration::from_secs(5), read_on).await.is_ok(), "the frames behind the waiting notice were read");
+    assert!(mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, read_on).await.is_ok(), "the frames behind the waiting notice were read");
 
     for permit in held {
         permit.send(Outgoing::Text(json!({ "type": "ping" }).to_string()));
     }
-    let notice = mixdog_rt::time::timeout(Duration::from_secs(5), relay.to_client("p1")).await.expect("the notice went out").expect("not a close");
+    let notice = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, relay.to_client("p1")).await.expect("the notice went out").expect("not a close");
     let notice: Value = serde_json::from_slice(&channel.open(Wire::Text(&notice)).unwrap()).unwrap();
     assert_eq!(notice["event"], "relayPayloadRejected");
     runtime.close().await;
@@ -1035,7 +1035,7 @@ async fn a_relay_that_keeps_sending_while_the_queue_is_full_makes_bounded_work()
             mixdog_rt::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    assert!(mixdog_rt::time::timeout(Duration::from_secs(5), read_on).await.is_ok(), "every frame was read");
+    assert!(mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, read_on).await.is_ok(), "every frame was read");
     let grown = alive_tasks().saturating_sub(before);
     assert!(grown < FLOOD / 4, "{grown} tasks for {FLOOD} resumes and {FLOOD} notices");
 
@@ -1071,7 +1071,7 @@ async fn an_id_opened_again_after_a_resume_reaches_only_its_new_open() {
         let (.., resumed) = carried(&runtime, next).expect("resumed");
 
         let hello = relay.hello(&device, &pairing, reopened, credential, ClientHandshakeOptions::default());
-        mixdog_rt::time::timeout(Duration::from_secs(5), hello).await.expect("the new open answered its own hello").expect("taken");
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, hello).await.expect("the new open answered its own hello").expect("taken");
         assert!(resumed.is_closed(), "{reopened}: the session the id reached ended");
         let state = runtime.inner.state();
         if reopened == next {
@@ -1116,7 +1116,7 @@ async fn a_kept_session_whose_core_connection_ends_is_closed_at_once_and_resumes
         let pairing = runtime.inner.live().unwrap().identity.pairing();
         let (phone, session) = relay.pair_transport(&device, &pairing, "p1", CRED, true).await;
         bridged(&runtime, "p1").await;
-        let core = mixdog_rt::time::timeout(Duration::from_secs(5), connections.recv()).await.expect("the phone was bridged").unwrap();
+        let core = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, connections.recv()).await.expect("the phone was bridged").unwrap();
         relay.leave(&device, "p1");
         // Ordered behind the leave: the session is kept once the challenge arrives.
         let challenge = relay.open(&device, "p2", CRED).await;
@@ -1208,7 +1208,7 @@ async fn a_session_whose_core_dial_is_pending_is_neither_resumed_nor_kept() {
             mixdog_rt::time::sleep(Duration::from_millis(5)).await;
         }
     };
-    mixdog_rt::time::timeout(Duration::from_secs(5), attached).await.expect("the handshake was taken and its dial started");
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, attached).await.expect("the handshake was taken and its dial started");
     let challenge = relay.open(&device, "p2", CRED).await;
     let answer = relay.ask(&device, "p2", &resume_message(phone.resume_key().unwrap(), &session, challenge.challenge())).await;
     assert_eq!(answer["type"], RESUME_REFUSED_TYPE, "no core connection yet, nothing to take up: {answer}");
@@ -1284,7 +1284,7 @@ async fn a_frame_handed_over_between_the_keep_and_the_sessions_detach_is_kept() 
             mixdog_rt::time::sleep(Duration::from_millis(5)).await;
         }
     };
-    mixdog_rt::time::timeout(Duration::from_secs(5), queued).await.expect("admitted as kept, it waits in the queue");
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, queued).await.expect("admitted as kept, it waits in the queue");
     assert_eq!(session.backlog().0, 1, "admitted as kept, it waits in the queue");
     assert!(!session.relay_parked(), "still admitted before the session heard of the keep");
 

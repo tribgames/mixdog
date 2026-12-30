@@ -2562,7 +2562,7 @@ async fn orphan_scratch_folders_are_swept_on_startup_and_drop_cleans_aborted_run
 
     task.abort();
     let _ = task.await;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         while active_dirs[0].path().exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -2965,9 +2965,9 @@ async fn sign_in_wait_uses_ten_minute_timeout_while_operation_wait_uses_short_wi
     let dreamina = stationary(cli.clone(), dir.path(), mixdog_rt::testing::tokens().durability_io);
 
     dreamina.set(&json!({ "connected": true })).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), auth_wait_seen.notified()).await.expect("auth wait called");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, auth_wait_seen.notified()).await.expect("auth wait called");
     // Wait briefly until `mark_connected` finishes so we can run a generation on the same connector.
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         while !dreamina.connected().await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -3962,7 +3962,7 @@ async fn models_survives_non_auth_voice_list_failure_and_rejects_login_required(
     // and restores `legacy_tts` with its voices and clears the warning.
     cli.voice_exit.store(0, Ordering::SeqCst);
     let _ = dreamina.models_with_warning().await.unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + mixdog_testkit::HANG_LIMIT;
     let loaded = loop {
         let (rows, warning) = dreamina.models_with_warning().await.unwrap();
         if warning.is_none() && rows.iter().any(|row| row["model"] == "legacy_tts") {
@@ -4096,7 +4096,7 @@ async fn price_deduplicates_concurrent_identical_quotes() {
         let options = options.clone();
         tokio::spawn(async move { dreamina.price(("image", "seedream_4.5", ""), &options, Vec::new(), &[]).await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached_quote.notified()).await.expect("first quote started");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, reached_quote.notified()).await.expect("first quote started");
     let second = dreamina.price(("image", "seedream_4.5", ""), &options, Vec::new(), &[]);
     futures::pin_mut!(second);
     assert!(futures::poll!(&mut second).is_pending(), "second caller should join the in-flight quote");
@@ -4148,7 +4148,7 @@ async fn price_times_out_promptly_and_cancels_in_flight_cli_call() {
     dreamina.set_price_budget(Duration::from_millis(50));
 
     let options = json!({ "aspectRatio": "16:9", "resolution": "2K" });
-    let failure = tokio::time::timeout(Duration::from_secs(5), dreamina.price(("image", "seedream_4.5", ""), &options, Vec::new(), &[]))
+    let failure = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, dreamina.price(("image", "seedream_4.5", ""), &options, Vec::new(), &[]))
         .await
         .expect("price should time out promptly without blocking on discard")
         .unwrap_err();
@@ -4161,7 +4161,7 @@ async fn price_times_out_promptly_and_cancels_in_flight_cli_call() {
     inner.refuse_saves.store(true, Ordering::SeqCst);
     dreamina.set_price_budget(Duration::from_secs(5));
     let save_failure = tokio::time::timeout(
-        Duration::from_secs(2),
+        mixdog_testkit::HANG_LIMIT,
         dreamina.price(("image", "seedream_4.5", ""), &json!({ "aspectRatio": "1:1", "resolution": "2K" }), Vec::new(), &[]),
     )
     .await
@@ -4217,7 +4217,7 @@ async fn price_timeout_does_not_cancel_shared_canvas_creation_for_generation() {
         let options = options.clone();
         tokio::spawn(async move { dreamina.price(("image", "seedream_4.5", ""), &options, Vec::new(), &[]).await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached_canvas.notified()).await.expect("price started canvas create");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, reached_canvas.notified()).await.expect("price started canvas create");
 
     // A real generation joins the same in-flight canvas creation.
     let gen_task = {
@@ -4226,13 +4226,13 @@ async fn price_timeout_does_not_cancel_shared_canvas_creation_for_generation() {
     };
 
     // Preview price times out promptly without cancelling the shared canvas creation.
-    let price_err = tokio::time::timeout(Duration::from_secs(5), price_task).await.expect("price timed out").unwrap().unwrap_err();
+    let price_err = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, price_task).await.expect("price timed out").unwrap().unwrap_err();
     assert_eq!(price_err.code.as_deref(), Some(MEDIA_PRICE_TIMEOUT));
     assert!(cli.canvas_cancel.lock().unwrap().is_none(), "shared canvas create must not bind a preview cancel token");
 
     // Once canvas creation finishes, the real generation succeeds cleanly.
     release_canvas.notify_one();
-    let media = tokio::time::timeout(Duration::from_secs(5), gen_task).await.expect("generation finished").unwrap().unwrap();
+    let media = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, gen_task).await.expect("generation finished").unwrap().unwrap();
     assert_eq!(media.credits, Some(6));
     assert_eq!(inner.steps().iter().filter(|step| *step == "canvas create").count(), 1);
 }
@@ -4276,7 +4276,7 @@ async fn price_timeout_during_node_create_cancels_cli_and_schedules_background_d
     dreamina.set_price_budget(Duration::from_millis(50));
 
     let failure = tokio::time::timeout(
-        Duration::from_secs(5),
+        mixdog_testkit::HANG_LIMIT,
         dreamina.price(("image", "seedream_4.5", ""), &json!({ "aspectRatio": "16:9", "resolution": "2K" }), Vec::new(), &[]),
     )
     .await
@@ -4289,7 +4289,7 @@ async fn price_timeout_during_node_create_cancels_cli_and_schedules_background_d
     let node_id = cli.seen_node.lock().unwrap().clone().expect("node create should have a node id");
 
     let mut deleted = inner.deleted.subscribe();
-    tokio::time::timeout(Duration::from_secs(5), deleted.wait_for(|nodes| nodes.contains(&node_id)))
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, deleted.wait_for(|nodes| nodes.contains(&node_id)))
         .await
         .expect("background discard must delete a preview node that timed out during node create")
         .unwrap();
@@ -4366,7 +4366,7 @@ async fn stale_canvas_creation_does_not_overwrite_switched_account_canvas() {
     let err = dreamina.price(("image", "seedream_4.5", ""), &options, Vec::new(), &[]).await.unwrap_err();
     assert_eq!(err.code.as_deref(), Some(MEDIA_PRICE_TIMEOUT));
     // Wait until Account A's canvas create is actually in flight (already notified before timeout or right after).
-    let _ = tokio::time::timeout(Duration::from_secs(2), reached_first.notified()).await;
+    let _ = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, reached_first.notified()).await;
 
     // Switch to Account B, connect it, and create B's canvas via a normal price check.
     *cli.account.lock().unwrap() = "user-b".to_owned();
@@ -4435,7 +4435,7 @@ async fn reconnect_with_expired_cli_session_clears_stale_credentials_and_starts_
     let reconnecting = dreamina.set(&json!({ "connected": true })).await.unwrap();
     assert_eq!(reconnecting["connected"], false, "expired session must not be marked connected before sign-in completes: {reconnecting}");
     assert_eq!(reconnecting["signIn"]["code"], "ABCD-1234", "Reconnect must surface the device sign-in challenge: {reconnecting}");
-    tokio::time::timeout(Duration::from_secs(5), wait_started.notified()).await.expect("auth wait started");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, wait_started.notified()).await.expect("auth wait started");
 
     let reconnect_steps: Vec<String> = inner.calls()[before..].iter().map(|c| c.iter().take(2).cloned().collect::<Vec<_>>().join(" ")).collect();
     let logout_pos = reconnect_steps.iter().position(|s| s == "auth logout").expect("auth logout must clear stale CLI session");
@@ -4444,7 +4444,7 @@ async fn reconnect_with_expired_cli_session_clears_stale_credentials_and_starts_
 
     // Completing OAuth finishes sign-in, restores live status and catalog, and persists across restart.
     release_wait.notify_one();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + mixdog_testkit::HANG_LIMIT;
     loop {
         let s = dreamina.status().await;
         if s["connected"] == true && s["signedIn"] == true && s["needsReconnect"] == false {
@@ -4829,7 +4829,7 @@ async fn an_upscale_specification_that_failed_is_asked_again() {
     assert_eq!(named(&rows), None);
 
     cli.failing.store(false, Ordering::SeqCst);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + mixdog_testkit::HANG_LIMIT;
     loop {
         let (rows, warning) = dreamina.models_with_warning().await.unwrap();
         if warning.is_none() && named(&rows) == Some(json!(["image_upscale_paz"])) {

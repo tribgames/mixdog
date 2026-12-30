@@ -108,7 +108,7 @@ async fn hanging_spawn_honours_user_cancel_and_leaves_no_process_behind() {
     }
     cancel.cancel();
 
-    let err = tokio::time::timeout(std::time::Duration::from_secs(3), call)
+    let err = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, call)
         .await
         .expect("hanging spawn must honour user cancellation instead of blocking indefinitely")
         .expect("shell task joined")
@@ -118,12 +118,12 @@ async fn hanging_spawn_honours_user_cancel_and_leaves_no_process_behind() {
 
     // Release the spawn worker; the already-started child must be killed and reaped.
     drop(guard);
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + mixdog_testkit::HANG_LIMIT;
     while local_pm.live() > 0 {
         assert!(tokio::time::Instant::now() < deadline, "started child was left alive after spawn cancellation");
         mixdog_rt::time::sleep(std::time::Duration::from_millis(15)).await;
     }
-    let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), local_pm.shutdown()).await.expect("shutdown settled");
+    let outcome = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, local_pm.shutdown()).await.expect("shutdown settled");
     if cfg!(windows) {
         assert_eq!(outcome, mixdog_spawn::ShutdownOutcome::Clean);
     }

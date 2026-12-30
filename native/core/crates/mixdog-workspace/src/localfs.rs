@@ -3595,7 +3595,7 @@ mod tests {
     }
 
     /// Opens through [`as_is`], the open of [`first_parallel`] held until two files after it are opened on other threads
-    /// (at most 2 s, well within [`within`]'s wait): `overlapped` tells whether they were.
+    /// (at most `HANG_LIMIT`, as [`within`]): `overlapped` tells whether they were.
     fn overlapping(overlapped: Arc<AtomicBool>) -> SharedOpener {
         let opened = Arc::new((Mutex::new(Vec::<String>::new()), Condvar::new()));
         let held = first_parallel();
@@ -3608,7 +3608,7 @@ mod tests {
             if name == held {
                 let names = names.lock().unwrap();
                 let later = |names: &mut Vec<String>| names.iter().filter(|n| **n > held).count() < 2;
-                let (_names, waited) = changed.wait_timeout_while(names, Duration::from_secs(2), later).unwrap();
+                let (_names, waited) = changed.wait_timeout_while(names, mixdog_testkit::HANG_LIMIT, later).unwrap();
                 overlapped.store(!waited.timed_out(), Ordering::SeqCst);
             }
             open(path)
@@ -4193,9 +4193,9 @@ mod tests {
             panic!("{what} within 10 s: {:?}", producers.counts());
         }
     }
-    /// `wait`'s outcome, at most 10 s.
+    /// `wait`'s outcome, at most `HANG_LIMIT`.
     async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
-        tokio::time::timeout(Duration::from_secs(10), wait).await.unwrap_or_else(|_| panic!("{what} within 10 s"))
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, wait).await.unwrap_or_else(|_| panic!("waited in vain for {what}"))
     }
     /// A grace no test lives to see the end of: a close that waits it out never returns.
     const ENDLESS_GRACE: Duration = Duration::from_secs(86_400);

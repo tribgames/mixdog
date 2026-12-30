@@ -1022,7 +1022,7 @@ mod tests {
             let tool = tool.clone();
             running.push(tokio::spawn(async move { tool.call(&crate::orch::tests::ctx(), json!({ "action": "list_tabs" })).await }));
         }
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             while host.reached.load(Ordering::SeqCst) < MAX_CONCURRENT {
                 tokio::task::yield_now().await;
             }
@@ -1039,7 +1039,7 @@ mod tests {
             let tool = tool.clone();
             async move { tool.call(&other, json!({ "action": "list_tabs" })).await }
         });
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             while host.reached.load(Ordering::SeqCst) <= MAX_CONCURRENT {
                 tokio::task::yield_now().await;
             }
@@ -1056,7 +1056,7 @@ mod tests {
             let tool = tool.clone();
             async move { tool.call(&crate::orch::tests::ctx(), json!({ "action": "list_tabs" })).await }
         });
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             while host.reached.load(Ordering::SeqCst) <= MAX_CONCURRENT + 1 {
                 tokio::task::yield_now().await;
             }
@@ -1073,7 +1073,7 @@ mod tests {
         let mut tool = BrowserTool::browser(host.clone());
         tool.running = &COUNT;
         let task = tokio::spawn(async move { tool.call(&crate::orch::tests::ctx(), json!({ "action": "list_tabs" })).await });
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             while host.reached.load(Ordering::SeqCst) == 0 {
                 tokio::task::yield_now().await;
             }

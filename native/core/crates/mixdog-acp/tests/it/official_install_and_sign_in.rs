@@ -424,8 +424,8 @@ async fn an_official_sign_in_runs_in_a_staging_home_and_its_success_replaces_the
         ("FAKE_AGENT_LINGERS", "1"),
         ("FAKE_AGENT_MODELS", &models),
     ]);
-    // How long the lingering servers are left to end.
-    let grace = Duration::from_secs(5);
+    // How long the lingering servers are left to end: only `pass` below brings it to its end.
+    let grace = BUDGET;
     world.agents.set_server_grace(grace);
     world.answer_in(&thread(), &world.cwd(), "whoami").await;
     let server = world.agents.running(&thread()).expect("the session's agent").connection.clone();

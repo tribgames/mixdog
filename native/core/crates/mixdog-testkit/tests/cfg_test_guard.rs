@@ -416,7 +416,7 @@ fn scan(dir: &Path, crates: &Path, found: &mut Vec<String>) {
         let lines: Vec<&str> = text.lines().collect();
         for (at, site) in bare_sites(&text) {
             let item = item_after(&lines, at);
-            if site == "#[cfg(test)]" && is_test_module(&item) {
+            if (site == "#[cfg(test)]" || site.starts_with("#[cfg(all(test, ")) && is_test_module(&item) {
                 continue;
             }
             if ALLOWED.iter().any(|(file, allowed, _)| *file == rel && item.starts_with(allowed)) {

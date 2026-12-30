@@ -1655,10 +1655,10 @@ async fn aborted_batch_returns_at_once_while_in_flight_tools_tracks_open_write()
     );
     let run_task = tokio::spawn(run.run());
 
-    tokio::time::timeout(Duration::from_secs(5), started.notified()).await.expect("write tool started");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, started.notified()).await.expect("write tool started");
     signal.abort("user-cancel");
 
-    let failure = tokio::time::timeout(Duration::from_secs(5), run_task)
+    let failure = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, run_task)
         .await
         .expect("aborted batch must return at once without waiting for tools that ignore cancel")
         .expect("run task joined")
@@ -1674,7 +1674,7 @@ async fn aborted_batch_returns_at_once_while_in_flight_tools_tracks_open_write()
     );
 
     release.notify_waiters();
-    tokio::time::timeout(Duration::from_secs(5), in_flight.settled()).await.expect("settled() wakes as soon as the open tool write ends");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, in_flight.settled()).await.expect("settled() wakes as soon as the open tool write ends");
     assert!(in_flight.is_empty());
 }
 

@@ -270,7 +270,7 @@ mod tests {
     const ACQUIRE: &str = r#"{"op":"acquire","action":7,"seq":3,"hold_ms":200,"answer_by":5.5}"#;
 
     async fn next<T>(channel: &mut mpsc::UnboundedReceiver<T>) -> T {
-        mixdog_rt::time::timeout(Duration::from_secs(5), channel.recv()).await.expect("in time").expect("sent")
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, channel.recv()).await.expect("in time").expect("sent")
     }
     #[tokio::test]
     async fn an_acquire_is_forwarded_and_answered_on_stdin_in_the_helpers_format() {
@@ -361,7 +361,7 @@ mod tests {
 
         let mut silent = rig(true, Vec::new());
         silent.relay = None;
-        assert!(mixdog_rt::time::timeout(Duration::from_secs(5), silent.asked.recv()).await.expect("relay task exits").is_none());
+        assert!(mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, silent.asked.recv()).await.expect("relay task exits").is_none());
     }
 }
 

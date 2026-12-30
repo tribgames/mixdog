@@ -627,13 +627,7 @@ async fn background_end(notify: Option<ToolNotify>, owner: &Arc<OwnerNotices>) {
     start.options.notify = notify;
     rig.shell.call(&start, serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
     rig.task.call(&ctx(&rig, "c2"), serde_json::json!({"action": "cancel", "task_id": "task-c1"})).await.unwrap();
-    for _ in 0..200 {
-        if rig.runtime.get(&ThreadId::from("t"), "task-c1").is_some_and(|j| j.status() != JobStatus::Running) {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    mixdog_rt::time::sleep(std::time::Duration::from_millis(50)).await;
+    rig.runtime.get(&ThreadId::from("t"), "task-c1").unwrap().settled().await;
 }
 
 // ---- real processes through `mixdog_spawn::LocalProcessManager` ----

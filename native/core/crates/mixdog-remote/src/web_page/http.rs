@@ -103,7 +103,7 @@ impl Address {
 
 /// Windows sends a refused SYN twice again, half a second apart; on loopback the first refusal is the answer (as libuv does).
 #[cfg(windows)]
-fn refuse_at_once(socket: &TcpSocket) {
+fn refuse_at_once(socket: &TcpSocket) -> std::io::Result<()> {
     use std::os::windows::io::AsRawSocket;
     use windows_sys::Win32::Networking::WinSock;
     let once = WinSock::TCP_INITIAL_RTO_PARAMETERS {
@@ -111,9 +111,8 @@ fn refuse_at_once(socket: &TcpSocket) {
         MaxSynRetransmissions: WinSock::TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS as u8,
     };
     let mut returned = 0;
-    // SAFETY: a socket this call borrows, an in-buffer of the size given and an out-pointer for the byte count. A failure leaves the
-    // system's own timing.
-    unsafe {
+    // SAFETY: a socket this call borrows, an in-buffer of the size given and an out-pointer for the byte count.
+    let answer = unsafe {
         WinSock::WSAIoctl(
             socket.as_raw_socket() as WinSock::SOCKET,
             WinSock::SIO_TCP_INITIAL_RTO,
@@ -124,14 +123,17 @@ fn refuse_at_once(socket: &TcpSocket) {
             &mut returned,
             std::ptr::null_mut(),
             None,
-        );
-    }
+        )
+    };
+    // SAFETY: reads the error of this thread's last socket call.
+    if answer == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(unsafe { WinSock::WSAGetLastError() })) }
 }
 
 async fn connect(to: SocketAddr) -> std::io::Result<TcpStream> {
     let socket = if to.is_ipv4() { TcpSocket::new_v4() } else { TcpSocket::new_v6() }?;
+    // A failure leaves the system's own timing.
     #[cfg(windows)]
-    refuse_at_once(&socket);
+    let _ = refuse_at_once(&socket);
     let stream = socket.connect(to).await?;
     stream.set_nodelay(true)?;
     Ok(stream)
@@ -402,6 +404,14 @@ async fn exchange(request: wire::Request, upload: &Arc<Upload>, credit: &Credit,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_system_takes_the_first_refusal_as_the_answer_on_both_families() {
+        for socket in [TcpSocket::new_v4(), TcpSocket::new_v6()] {
+            refuse_at_once(&socket.unwrap()).expect("the socket takes it");
+        }
+    }
 
     #[test]
     fn only_the_three_names_of_loopback_over_http_are_an_address() {

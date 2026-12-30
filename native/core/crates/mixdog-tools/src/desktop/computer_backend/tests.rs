@@ -293,7 +293,7 @@ if [ "$1" = "--abort-cleanup" ]; then echo cleaned > "$(dirname "$0")/cleanup"; 
 while read -r line; do
   id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
-    *hang*) sleep 30;;
+    *hang*) : > "$(dirname "$0")/hanging"; sleep 30;;
     *) esc=$(printf '%s' "$line" | sed 's/\\/\\\\/g; s/"/\\"/g')
        printf '%s\n' "@@MIXCU@@{\"id\":$id,\"ok\":true,\"result\":{\"text\":\"ok $esc\"}}";;
   esac
@@ -371,8 +371,11 @@ done
 
         let cancel = CancellationToken::new();
         let trip = cancel.clone();
+        let hanging = dir.path().join("hanging");
         tokio::spawn(async move {
-            mixdog_rt::time::sleep(Duration::from_millis(200)).await;
+            while written(hanging.clone()).is_none() {
+                mixdog_rt::time::sleep(Duration::from_millis(5)).await;
+            }
             trip.cancel();
         });
         let hung = backend.run(ComputerRequest { action: ComputerAction::Clipboard, input: json!({"operation":"write","text":"hang"}) }, cancel).await;
@@ -654,7 +657,7 @@ async fn the_fifth_concurrent_command_of_a_session_is_refused() {
             tokio::spawn(async move { backend.run(read(), token).await })
         })
         .collect();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         while shared.budget.pending_of("s1") < 4 {
             tokio::task::yield_now().await;
         }

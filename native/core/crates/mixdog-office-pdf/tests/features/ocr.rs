@@ -62,8 +62,7 @@ impl EngineStarter for ScriptedStarter {
 }
 
 fn scanned(name: &str) -> PathBuf {
-    let directory = std::env::temp_dir().join(format!("mixdog-office-pdf-ocr-{name}-{}", std::process::id()));
-    mixdog_testkit::create_dir_all(&directory);
+    let directory = tempfile::Builder::new().prefix(&format!("mixdog-office-pdf-ocr-{name}-")).tempdir().expect("a folder of its own").keep();
     let path = directory.join("scan.pdf");
     // The page has no text of its own, as a scan has none.
     create_pdf(&Unlaned, &FontEnv::default(), &SvgFonts::none(), &path.to_string_lossy(), &json!({ "blocks": [{ "type": "rule" }] })).expect("written");
@@ -98,7 +97,7 @@ fn an_ocr_edit_creates_and_removes_nothing_beside_the_pdf() {
         names
     };
     let before = names();
-    run_ocr(&scripted_context(std::env::temp_dir().join(format!("mixdog-office-pdf-ocr-data-{}", std::process::id()))), &path);
+    run_ocr(&scripted_context(tempfile::Builder::new().prefix("mixdog-office-pdf-ocr-data-").tempdir().expect("a folder of its own").keep()), &path);
     assert_eq!(mixdog_testkit::read(&mine), b"mine", "the user's file beside the PDF is left alone");
     assert_eq!(names(), before, "nothing is created or removed beside the PDF");
     mixdog_testkit::remove_dir_all(&directory);

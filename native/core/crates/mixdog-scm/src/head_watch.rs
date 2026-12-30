@@ -397,7 +397,6 @@ impl Drop for HeadFollow {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup")]
 mod tests {
-    use std::time::Duration;
 
     use super::*;
 
@@ -468,7 +467,7 @@ mod tests {
     }
 
     async fn heard(follow: &mut HeadFollow) -> bool {
-        mixdog_rt::time::timeout(Duration::from_secs(5), follow.moved()).await.unwrap_or(false)
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, follow.moved()).await.unwrap_or(false)
     }
 
     fn woken(follow: &HeadFollow) -> bool {

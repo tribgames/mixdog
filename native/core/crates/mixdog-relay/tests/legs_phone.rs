@@ -20,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use url::Url;
 
 mod support;
-use support::eventually;
+use support::{eventually, hold_clock};
 
 const DEVICE: &str = "6f1d3c2e-8a4b-4c5d-9e7f-0a1b2c3d4e5f";
 const SECRET: &str = "0123456789abcdef";
@@ -572,13 +572,25 @@ async fn a_malformed_frame_on_an_answered_closing_socket_cannot_crash_and_frees_
 }
 #[tokio::test]
 async fn a_peer_that_never_replies_to_the_close_is_cut_after_the_grace_and_its_slot_returns() {
-    let rig = build(PhoneLimits { answered_close_grace: Duration::from_millis(100), ..PhoneLimits::default() }).await;
+    let grace = Duration::from_millis(100);
+    let _clock = hold_clock();
+    let rig = build(PhoneLimits { answered_close_grace: grace, ..PhoneLimits::default() }).await;
     let mut peer = dial(&rig, "/ws?token=legacy", true);
     assert_eq!(peer.start().await, 101);
     assert_eq!(peer.close_frame().await, Some((4005, "pairing rescan required".to_owned())));
     assert_eq!(rig.hub.legs().len(), 1, "an upgraded socket is listed for the sweep");
-    assert!(peer.ended().await, "cut after the grace");
-    eventually("the socket left the sweep's table", || rig.hub.legs().is_empty()).await;
+    let mut ended = std::pin::pin!(peer.ended());
+    let cut = loop {
+        tokio::select! {
+            biased;
+            cut = &mut ended => break cut,
+            () = tokio::time::advance(grace) => {}
+        }
+    };
+    assert!(cut, "cut after the grace");
+    while !rig.hub.legs().is_empty() {
+        tokio::task::yield_now().await;
+    }
 }
 #[tokio::test]
 async fn a_phone_leg_answers_its_probe_locally_and_tells_its_pc_when_it_leaves() {

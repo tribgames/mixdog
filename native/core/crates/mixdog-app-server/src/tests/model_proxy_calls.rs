@@ -192,7 +192,7 @@ async fn a_call_that_would_take_the_data_held_past_the_bound_is_refused_as_busy(
     let rig = self::rig(provider.clone(), Some(3000)).await;
     let client = rig.ready(1, json!({}));
     run_frame(&client, 1, big());
-    tokio::time::timeout(std::time::Duration::from_secs(5), provider.entered.notified()).await.expect("the first call to reach its provider");
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, provider.entered.notified()).await.expect("the first call to reach its provider");
     run_frame(&client, 2, big());
     let (refused, _) = answers(&client, &[2]).await;
     let failure = &refused[&2]["failure"];

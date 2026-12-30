@@ -18,8 +18,7 @@ fn load(bytes: Vec<u8>) -> PdfDocument {
 }
 
 fn form_bytes() -> Vec<u8> {
-    let directory = std::env::temp_dir().join(format!("mixdog-office-pdf-forms-{}", std::process::id()));
-    mixdog_testkit::create_dir_all(&directory);
+    let directory = tempfile::Builder::new().prefix("mixdog-office-pdf-forms-").tempdir().expect("a folder of its own").keep();
     let path = directory.join("form.pdf");
     let spec = json!({
         "blocks": [

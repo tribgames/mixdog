@@ -179,8 +179,7 @@ async fn progress_resets_the_idle_timeout_and_silence_cancels_the_request() {
 async fn the_total_cap_ends_a_progressing_call_with_the_timeout_text() {
     let dir = tempfile::tempdir().unwrap();
     let server = ready(json!({"timeoutMs": 300, "maxTotalTimeoutMs": 400, "env": {"MOCK_TOOLS": "[\"progress\"]"}}), dir.path()).await;
-    let outcome =
-        mixdog_rt::time::timeout(Duration::from_secs(5), call(&server, "progress", json!({}))).await.expect("maxTotalTimeoutMs ends the progressing call");
+    let outcome = call(&server, "progress", json!({})).await;
     match outcome {
         Err(CallError::TimedOut(text)) => assert_eq!(text, "MCP tool call timed out after 300ms without progress (server=\"mock\", tool=\"progress\")"),
         other => panic!("{other:?}"),
@@ -365,8 +364,7 @@ async fn a_hung_or_missing_server_never_blocks_another() {
         tokio::spawn(async move { busy.call_tool("t", "hang", json!({}), &cancel, None).await })
     };
     let good = hub.server("good").unwrap();
-    let echoed = mixdog_rt::time::timeout(Duration::from_secs(5), call(&good, "echo", json!({"text": "fast"}))).await;
-    assert_eq!(echoed.expect("not blocked by the hung server").unwrap(), "fast");
+    assert_eq!(call(&good, "echo", json!({"text": "fast"})).await.unwrap(), "fast", "not blocked by the hung server");
     cancel.cancel();
     assert!(matches!(hanging.await.unwrap(), Err(CallError::Rpc(RpcError::Cancelled))));
     hub.close_all().await;

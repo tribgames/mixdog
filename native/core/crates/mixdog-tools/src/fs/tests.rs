@@ -1265,7 +1265,6 @@ async fn the_advisory_lock_waits_for_a_live_holder_reclaims_a_dead_one_and_relea
 /// `edit` and `apply_patch` wait for another process holding the file's advisory lock.
 #[tokio::test]
 async fn edit_and_apply_patch_wait_for_the_advisory_lock_of_their_file() {
-    use std::time::Duration;
     let (_dir, root) = small_dir();
     std::fs::write(root.as_path().join("a.txt"), "one\n").unwrap();
     std::fs::write(root.as_path().join("b.txt"), "two\n").unwrap();
@@ -1288,7 +1287,7 @@ async fn edit_and_apply_patch_wait_for_the_advisory_lock_of_their_file() {
                 text_of(if is_edit { EditTool::new().call(&ctx, args).await } else { ApplyPatchTool::new().call(&ctx, args).await })
             })
         };
-        tokio::time::timeout(Duration::from_secs(5), contended).await.expect("waiting on advisory lock");
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, contended).await.expect("waiting on advisory lock");
         assert!(!task.is_finished(), "{name} was written under another holder's advisory lock");
         std::fs::remove_file(&lock_file).unwrap();
         let (is_error, text) = task.await.unwrap();

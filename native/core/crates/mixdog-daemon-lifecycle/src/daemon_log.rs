@@ -539,7 +539,7 @@ mod tests {
         let worker = std::thread::spawn(move || emitting(Daemon, Stderr, "mixdog scheduler: stuck"));
         started.recv().expect("the topic write started");
         log.log("daemon line");
-        let flushed = mixdog_rt::time::timeout(Duration::from_secs(5), log.flush()).await;
+        let flushed = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, log.flush()).await;
         drop(release);
         worker.join().unwrap();
         assert!(flushed.is_ok(), "the flush waited for the stuck topic write");

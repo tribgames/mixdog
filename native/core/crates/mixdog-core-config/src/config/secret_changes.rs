@@ -214,7 +214,7 @@ mod tests {
         assert!(changes.tokens().is_empty());
 
         store.set("agent.openai.apiKey", "k1").await.unwrap();
-        assert!(mixdog_rt::time::timeout(Duration::from_secs(5), signal.changed()).await.is_ok());
+        assert!(mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, signal.changed()).await.is_ok());
         let first = changes.tokens()["agent.openai.apiKey"].clone();
 
         store.set("agent.openai.apiKey", "k2").await.unwrap();

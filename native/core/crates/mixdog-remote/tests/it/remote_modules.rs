@@ -908,7 +908,10 @@ async fn the_paired_device_list_shows_what_the_book_holds_whatever_the_relay_lis
     });
 }
 async fn next_event<T>(what: &str, rx: &mut mpsc::UnboundedReceiver<T>) -> T {
-    mixdog_rt::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap_or_else(|_| panic!("{what}")).unwrap_or_else(|| panic!("{what}: channel closed"))
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, rx.recv())
+        .await
+        .unwrap_or_else(|_| panic!("{what}"))
+        .unwrap_or_else(|| panic!("{what}: channel closed"))
 }
 #[tokio::test(start_paused = true)]
 async fn bridge_is_byte_transparent_and_forwards_core_close() {

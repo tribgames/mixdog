@@ -105,7 +105,7 @@ async fn a_handed_tools_approval_is_asked_on_the_sessions_card_and_a_refusal_rea
 /// as that tool's call, with its result, and the session's `task` tool gives that result.
 #[tokio::test]
 async fn a_call_still_running_near_the_agents_deadline_goes_on_as_a_task_whose_end_is_delivered_and_whose_result_the_task_tool_gives() {
-    let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
+    let (world, tools) = handing_in(with_a_call_deadline());
     let surface = Surface::default();
     let call = format!(r#"tool {SLOW} {{"step":1}}"#);
     let end = tools.prompt_past_the_deadline(&world, &surface, &call).await;
@@ -149,7 +149,7 @@ async fn a_call_still_running_near_the_agents_deadline_goes_on_as_a_task_whose_e
 #[tokio::test]
 async fn a_generation_past_the_agents_deadline_is_one_task_with_one_notice_and_its_cancel_stops_it() {
     for cancels in [false, true] {
-        let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
+        let (world, tools) = handing_in(with_a_call_deadline());
         let call = r#"tool media {"action":"generate","kind":"image","prompt":"a red fox"}"#;
         let end = tools.prompt_past_the_deadline(&world, &Surface::default(), call).await;
         let told = completed_text(&end);
@@ -185,6 +185,12 @@ async fn a_generation_past_the_agents_deadline_is_one_task_with_one_notice_and_i
     }
 }
 
+/// A world whose agent gives a call up at a deadline as long as a step of the test may take in real time, so only
+/// [`Tools::prompt_past_the_deadline`] brings a call to it.
+fn with_a_call_deadline() -> World {
+    World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(BUDGET))
+}
+
 /// The one task of the session's table, by its own id.
 fn only_task(tools: &Tools) -> String {
     let listed = AgentTasks::list(&tools.board, &thread());
@@ -203,7 +209,7 @@ fn read_as(kept: &str, task: &str) -> String {
 /// the card stays open until the user answers.
 #[tokio::test]
 async fn backgrounded_ask_user_blocks_same_turn_followup_tools_and_cross_turn_task_cancel() {
-    let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
+    let (world, tools) = handing_in(with_a_call_deadline());
     let surface = Surface::default();
     let turn = r#"calls ask_user {"question":"Push now?"} ;; read {"path":"a.txt"} ;; task {"action":"cancel","task_id":"$TASK"}"#;
     let end = tools.prompt_past_the_deadline(&world, &surface, turn).await;
@@ -240,7 +246,7 @@ async fn backgrounded_ask_user_blocks_same_turn_followup_tools_and_cross_turn_ta
 /// what it still asks the person.
 #[tokio::test]
 async fn a_call_gone_on_as_a_task_leaves_the_turns_later_calls_free_and_a_cancel_of_it_ends_it() {
-    let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
+    let (world, tools) = handing_in(with_a_call_deadline());
     let surface = Surface::default();
     let turn = format!(r#"calls {SLOW} {{}} ;; read {{"path":"a.txt"}} ;; task {{"action":"cancel","task_id":"$TASK"}}"#);
     let end = tools.prompt_past_the_deadline(&world, &surface, &turn).await;

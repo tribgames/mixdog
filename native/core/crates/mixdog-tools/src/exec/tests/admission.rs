@@ -25,10 +25,10 @@ async fn shell_waits_for_slot_when_concurrent_limit_is_reached() {
     // A 3rd shell waits for a slot instead of failing with "too many running processes".
     let (s3, c3) = (ShellTool::new(rig.runtime.clone()), ctx(&rig, "fg3"));
     let h3 = tokio::spawn(async move {
-        let env = |k: &str| (k == "MIXDOG_SHELL_ADMISSION_WAIT_MS").then(|| "5000".to_owned());
+        let env = |k: &str| (k == "MIXDOG_SHELL_ADMISSION_WAIT_MS").then(|| mixdog_testkit::HANG_LIMIT.as_millis().to_string());
         s3.run(&c3, serde_json::json!({"command": "echo waited-ok"}), false, &env).await
     });
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), pool.wait_counts(2, 1)).await.expect("3rd shell queues");
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, pool.wait_counts(2, 1)).await.expect("3rd shell queues");
 
     // Releasing one foreground slot lets the 3rd call run and return its output.
     finish(&rig.processes, "fg1");
@@ -38,7 +38,7 @@ async fn shell_waits_for_slot_when_concurrent_limit_is_reached() {
 
     finish(&rig.processes, "fg2");
     let _ = h2.await.unwrap().unwrap();
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), pool.wait_counts(0, 0)).await.expect("all foreground slots released");
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, pool.wait_counts(0, 0)).await.expect("all foreground slots released");
 }
 
 #[tokio::test]
@@ -67,7 +67,7 @@ async fn saturated_shell_queues_as_background_task_and_runs_when_slot_frees() {
 
     let queued2_text = body(rig.shell.run(&ctx(&rig, "q2"), serde_json::json!({"command": "echo never-runs"}), false, &short_wait).await);
     assert!(queued2_text.contains("task_id: task-q2"), "{queued2_text}");
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), pool.wait_counts(1, 2)).await.expect("both queued tasks wait on pool");
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, pool.wait_counts(1, 2)).await.expect("both queued tasks wait on pool");
     assert_eq!(rig.processes.seen.lock().unwrap().len(), 1, "queued tasks wait before spawning");
 
     // Cancelling a queued task settles it cleanly without ever spawning it and without naming an uncreated output file.
@@ -97,7 +97,7 @@ async fn saturated_shell_queues_as_background_task_and_runs_when_slot_frees() {
     assert!(waited.contains("queued-ok"), "{waited}");
     assert_eq!(rig.processes.seen.lock().unwrap().len(), 2, "only hold1 and q1 spawned");
     // Observe the queued task's lease release instead of assuming it already ran before q1.settled() returned here.
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), pool.wait_counts(0, 0)).await.expect("queued task releases slot after settling");
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, pool.wait_counts(0, 0)).await.expect("queued task releases slot after settling");
 }
 
 #[tokio::test]
@@ -115,7 +115,7 @@ async fn queued_powershell_stdin_write_failure_reports_input_failure_not_cancell
     let short_wait = |k: &str| (k == "MIXDOG_SHELL_ADMISSION_WAIT_MS").then(|| "20".to_owned());
     let queued = body(rig.shell.run(&ctx(&rig, "ps-q1"), serde_json::json!({"command": "echo hi"}), false, &short_wait).await);
     assert!(queued.contains("task_id: task-ps-q1"), "{queued}");
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), pool.wait_counts(1, 1)).await.expect("queued powershell task waits");
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, pool.wait_counts(1, 1)).await.expect("queued powershell task waits");
 
     // Break stdin writes before releasing the slot so the queued PowerShell job fails to receive its script.
     rig.processes.refuse_write.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -139,7 +139,7 @@ async fn queued_powershell_stdin_write_failure_reports_input_failure_not_cancell
         assert!(notice.contains("[stdin write failed]"), "{notice}");
         assert!(!notice.contains("was cancelled"), "{notice}");
     }
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), pool.wait_counts(0, 0)).await.expect("slot released after stdin failure");
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, pool.wait_counts(0, 0)).await.expect("slot released after stdin failure");
 }
 
 #[tokio::test]

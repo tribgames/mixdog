@@ -351,7 +351,7 @@ async fn callback_a_clean_ssh_exit_still_delivers_the_whole_answer() {
     spawner.probe(0).finish(0, "").await;
     socket.shutdown().await.unwrap();
     let mut answer = Vec::new();
-    timeout(Duration::from_secs(5), socket.read_to_end(&mut answer)).await.expect("the answer did not end").unwrap();
+    timeout(mixdog_testkit::HANG_LIMIT, socket.read_to_end(&mut answer)).await.expect("the answer did not end").unwrap();
     assert_eq!(answer, b"server:GET /done");
     forward.close().await;
 }
@@ -367,7 +367,7 @@ async fn callback_a_failed_ssh_drops_the_browser_connection_at_once() {
     until(|| spawner.count() == 1).await;
     spawner.probe(0).finish(255, "channel 0: open failed: connect failed: Connection refused\n").await;
     let mut answer = [0_u8; 16];
-    let outcome = timeout(Duration::from_secs(5), socket.read(&mut answer)).await.expect("the connection was kept");
+    let outcome = timeout(mixdog_testkit::HANG_LIMIT, socket.read(&mut answer)).await.expect("the connection was kept");
     assert!(matches!(outcome, Ok(0) | Err(_)));
     assert!(spawner.probe(0).killed());
     forward.close().await;

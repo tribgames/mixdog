@@ -1818,7 +1818,7 @@ mod mcp_startup {
     }
 
     async fn wait_server_ready(hub: &McpHub, scope: &str, name: &str) {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             let server = loop {
                 if let Some(server) = hub.server_in(scope, name) {
                     break server;
@@ -1902,7 +1902,7 @@ mod mcp_startup {
         let h = harness(vec![http_server_config("zeta", &zeta_url), http_server_config("alpha", &alpha_url)]);
 
         let thread = start_thread(&h.directory, "op-late", json!({ "opId": "op-late", "kind": "control" })).await;
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             zeta_arrived.wait().await;
             alpha_arrived.wait().await;
         })

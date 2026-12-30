@@ -2060,7 +2060,6 @@ fn unchanged_full_walk_adopts_fresh_snapshot_after_ignored_file_removal_and_giti
 fn cooperative_cancel_aborts_engine_and_cache_promptly_without_corrupting_cache() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
 
     use mixdog_graph_host::wire;
     use mixdog_graph_host::worker::{Handler, Rejection};
@@ -2106,7 +2105,7 @@ fn cooperative_cancel_aborts_engine_and_cache_promptly_without_corrupting_cache(
 
     waiter_cancel.store(true, Ordering::Release);
     Handler::on_cancel(worker.as_ref(), 1);
-    let waiter_res = waiter_rx.recv_timeout(Duration::from_secs(5)).expect("cancelled waiter must wake promptly while leader is still blocked");
+    let waiter_res = waiter_rx.recv_timeout(mixdog_testkit::HANG_LIMIT).expect("cancelled waiter must wake promptly while leader is still blocked");
     assert!(matches!(waiter_res, Err(Rejection::Failed(_))), "{waiter_res:?}");
 
     drop(guard);

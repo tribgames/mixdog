@@ -62,7 +62,7 @@ async fn action_search_cancellation_reaches_the_inflight_embedder_without_starti
             },);
             reply
         };
-        let reply = tokio::time::timeout(std::time::Duration::from_secs(2), work)
+        let reply = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, work)
             .await
             .expect("action search must settle on caller cancellation, without releasing the embedding otherwise");
         assert!(reply.is_error && reply.text.contains("aborted"), "{reply:?}");

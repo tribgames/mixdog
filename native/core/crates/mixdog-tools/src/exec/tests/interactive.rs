@@ -452,7 +452,7 @@ async fn an_ordinary_command_found_waiting_is_run_again_interactively_by_a_perso
     let command = "choice /m Proceed; \"code $LASTEXITCODE\"";
     result(on.run("o1", serde_json::json!({ "command": command, "background": true }))).await;
     on.wrote("task-o1", "Proceed").await;
-    for _ in 0..4 {
+    while on.runtime.prompts().0.is_empty() {
         on.clock.fetch_add(20_000, std::sync::atomic::Ordering::SeqCst);
         on.runtime.look_for_prompt(&ThreadId::from("t")).await;
         tokio::time::sleep(Duration::from_millis(300)).await;

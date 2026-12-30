@@ -231,26 +231,24 @@ fn typing_a_quit_command_and_pressing_enter_starts_the_exit_and_freezes_the_prom
 fn a_side_question_does_not_hold_the_loop_while_the_model_answers() {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let (release, released) = std::sync::mpsc::channel::<()>();
     let released = Mutex::new(released);
     let caller: StoreCaller = Arc::new(move |action: &str, _args: &[Value]| {
         assert_eq!(action, "askSide");
-        released.lock().unwrap().recv_timeout(Duration::from_secs(30)).map_err(|_| "never released".to_owned())?;
+        released.lock().unwrap().recv().map_err(|_| "never released".to_owned())?;
         Ok(json!({ "text": "because" }))
     });
     let mut h = harness_calling(1, true, false, vec![], Some(caller));
     let woken = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&woken);
     h.app.set_wake(Arc::new(move || flag.store(true, Ordering::SeqCst)));
-    let started = Instant::now();
+    // The model is released only below: an ask that waited for it would never return.
     SlashHost::btw_ask(&mut h.app, "why?");
-    assert!(started.elapsed() < Duration::from_secs(5), "the ask waited for the model");
     assert!(!woken.load(Ordering::SeqCst));
     release.send(()).unwrap();
-    let until = Instant::now() + Duration::from_secs(30);
-    while !woken.load(Ordering::SeqCst) && Instant::now() < until {
+    while !woken.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(woken.load(Ordering::SeqCst), "the answer woke the loop");

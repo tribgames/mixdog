@@ -289,7 +289,7 @@ mod tests {
     }
 
     async fn next(seen: &mut mpsc::UnboundedReceiver<String>) -> String {
-        mixdog_rt::time::timeout(Duration::from_secs(5), seen.recv()).await.expect("in time").expect("sent")
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, seen.recv()).await.expect("in time").expect("sent")
     }
 
     async fn quiet(seen: &mut mpsc::UnboundedReceiver<String>) -> bool {

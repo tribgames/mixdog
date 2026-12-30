@@ -99,7 +99,6 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering;
     use std::sync::mpsc;
-    use std::time::Duration;
 
     use super::*;
     use crate::lifecycle::ActivityInfo;
@@ -182,7 +181,7 @@ mod tests {
 
         work_held.store(false, Ordering::Release);
         drop(work);
-        let started_while_held = write_started.recv_timeout(Duration::from_secs(5)).expect("the final barrier never started");
+        let started_while_held = write_started.recv_timeout(mixdog_testkit::HANG_LIMIT).expect("the final barrier never started");
         assert!(!started_while_held, "the final barrier started before the running work finished");
         // The durable write is in flight: the process is still there.
         assert!(!recorder.has_exited());

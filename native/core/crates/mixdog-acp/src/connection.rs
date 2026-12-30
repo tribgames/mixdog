@@ -1164,7 +1164,6 @@ async fn tree_gone_by(processes: &Arc<dyn ProcessManager>, handle: &ProcessHandl
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
 
     use async_trait::async_trait;
     use mixdog_core_api::domain::process::ProcessInfo;
@@ -1423,7 +1422,7 @@ mod tests {
             let _ = event_tx.send(ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: chunk.clone() });
         }
 
-        mixdog_rt::time::timeout(Duration::from_secs(5), connection.exited().cancelled())
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, connection.exited().cancelled())
             .await
             .expect("connection must fail fast on unterminated oversized stdout frame");
         assert!(killed.load(Ordering::SeqCst), "oversized stdout frame must break off the connection");

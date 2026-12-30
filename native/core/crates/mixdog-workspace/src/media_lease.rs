@@ -794,7 +794,7 @@ mod tests {
 
         async fn settled(&self, target: u64, ended: &CancellationToken) {
             let mut seen = self.observed.subscribe();
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
                 loop {
                     if ended.is_cancelled() || *seen.borrow_and_update() >= target {
                         return;
@@ -834,7 +834,7 @@ mod tests {
     }
 
     async fn ended_within(token: &CancellationToken) -> bool {
-        tokio::time::timeout(std::time::Duration::from_secs(5), token.cancelled()).await.is_ok()
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, token.cancelled()).await.is_ok()
     }
 
     /// A delivery that waits for the table's lock across the lease's expiry is judged at the time it holds the lock: the time is

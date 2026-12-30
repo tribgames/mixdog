@@ -29,6 +29,7 @@ mixdog-workspace-hack = { version = "0.1", path = "../mixdog-workspace-hack" }
 mixdog-rt = { workspace = true, features = ["test-support", "virtual-clock"] }
 tokio = { workspace = true, features = ["rt", "macros", "sync"] }
 tempfile = { workspace = true }
+mixdog-testkit = { workspace = true }
 # The golden twin holds shortest-round-trip doubles; serde_json's default parser can be 1 ulp off.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 # Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set

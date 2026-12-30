@@ -406,10 +406,7 @@ impl Rig {
     }
 
     async fn notices(&self, count: usize) -> Vec<(String, Value)> {
-        for _ in 0..200 {
-            if self.live.notices.lock().unwrap().len() >= count {
-                break;
-            }
+        while self.live.notices.lock().unwrap().len() < count {
             mixdog_rt::time::sleep(Duration::from_millis(10)).await;
         }
         self.live.notices.lock().unwrap().clone()

@@ -340,7 +340,7 @@ mod tests {
             let (admission, cancel) = (Arc::clone(&admission), cancel.clone());
             std::thread::spawn(move || admission.acquire(1024, &cancel).err())
         };
-        std::thread::sleep(Duration::from_millis(50));
+        wait_until(|| admission.lock().queue.len() == 1);
         cancel.cancel();
         assert_eq!(waiter.join().unwrap(), Some(AdmitError::Cancelled));
         drop(held);

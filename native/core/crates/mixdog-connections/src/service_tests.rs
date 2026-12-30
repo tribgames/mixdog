@@ -668,7 +668,7 @@ fn sweep() -> Vec<(&'static str, Value, CallContext)> {
 }
 
 async fn within<T>(work: impl Future<Output = T>) -> T {
-    mixdog_rt::time::timeout(Duration::from_secs(5), work).await.expect("timed out")
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, work).await.expect("timed out")
 }
 async fn advance(duration: Duration) {
     mixdog_rt::time::sleep(duration).await;

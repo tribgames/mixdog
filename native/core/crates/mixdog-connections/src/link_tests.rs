@@ -319,7 +319,7 @@ fn count(counter: &AtomicUsize) -> usize {
 // the user's reconnect
 
 pub(crate) async fn within<T>(work: impl Future<Output = T>) -> T {
-    mixdog_rt::time::timeout(Duration::from_secs(5), work).await.expect("timed out")
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, work).await.expect("timed out")
 }
 fn io_lane() -> DurabilityIo {
     mixdog_rt::testing::tokens().durability_io

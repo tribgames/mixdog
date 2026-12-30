@@ -65,12 +65,12 @@ async fn a_summary_call_runs_on_a_task_of_its_own_and_ends_with_its_caller() {
     let call = SummaryCall { model: "m".into(), max_output_tokens: None, max_output_tokens_at_most: None, fast: false, shape: CallShape::compaction() };
     let caller = tokio::spawn(async move { one.send("sys", "prompt", &call).await });
     let caller_task = caller.id();
-    let reached = tokio::time::timeout(Duration::from_secs(5), async {
+    let reached = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         while h.provider.requests().len() < 2 && !caller.is_finished() {
             tokio::task::yield_now().await;
         }
     });
-    assert!(reached.await.is_ok(), "no second request within 5 s");
+    assert!(reached.await.is_ok(), "no second request");
     if caller.is_finished() {
         match caller.await {
             Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
@@ -82,7 +82,7 @@ async fn a_summary_call_runs_on_a_task_of_its_own_and_ends_with_its_caller() {
     assert!(waited_on[0].is_some_and(|task| task != caller_task), "the call ran on its caller's task {caller_task}: {waited_on:?}");
     caller.abort();
     assert!(caller.await.is_err_and(|error| error.is_cancelled()));
-    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+    let ended = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         while Arc::strong_count(&h.provider) > before {
             tokio::task::yield_now().await;
         }

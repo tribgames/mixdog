@@ -2206,7 +2206,7 @@ mod tests {
         /// Returns once `n` waits have begun in all.
         pub(super) async fn asleep(&self, n: usize) {
             let mut rx = self.sleeps.subscribe();
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
                 loop {
                     if *rx.borrow_and_update() >= n {
                         return;
@@ -2222,7 +2222,7 @@ mod tests {
         pub(super) async fn settled(&self, ended: &tokio_util::sync::CancellationToken) {
             let target = *self.elapsed_ms.borrow();
             let mut seen = self.observed.subscribe();
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
                 loop {
                     if ended.is_cancelled() || *seen.borrow_and_update() >= target {
                         return;
@@ -2463,7 +2463,7 @@ mod tests {
     }
 
     async fn ends_within_seconds(lease: &MediaLease) -> bool {
-        tokio::time::timeout(std::time::Duration::from_secs(5), lease.ended.cancelled()).await.is_ok()
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, lease.ended.cancelled()).await.is_ok()
     }
 
     #[tokio::test(flavor = "multi_thread")]

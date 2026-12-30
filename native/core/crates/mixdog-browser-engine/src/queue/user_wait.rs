@@ -119,7 +119,7 @@ mod tests {
         assert_eq!(error, Err(QueueError::TimedOut { label: "browser wait".into(), millis: 30 }));
         assert_eq!(error.unwrap_err().to_string(), "browser wait timed out after 30ms");
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_wait_on_the_person_stops_the_ceiling() {
         let source = CancelSource::new();
         let wait = UserWait::new();

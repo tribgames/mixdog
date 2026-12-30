@@ -26,8 +26,9 @@ fn scratch() -> tempfile::TempDir {
 
 // stand-in engines
 
-/// An engine that never answers a page, and notes that it was ended.
+/// An engine that never answers a page, and notes that it was asked one and that it was ended.
 struct Stub {
+    asked: CancellationToken,
     terminated: Arc<AtomicBool>,
     ended: CancellationToken,
 }
@@ -35,6 +36,7 @@ struct Stub {
 impl EngineProcess for Stub {
     fn recognize<'a>(&'a self, _image: Image, _with_words: bool, cancel: &'a CancellationToken) -> BoxFuture<'a, Result<Recognition, String>> {
         Box::pin(async move {
+            self.asked.cancel();
             tokio::select! {
                 () = cancel.cancelled() => Err("the page was cancelled".to_owned()),
                 () = self.ended.cancelled() => Err("OCR engine ended".to_owned()),
@@ -62,12 +64,13 @@ struct StubStarter {
     ready_after: Option<Duration>,
     starts: Arc<AtomicUsize>,
     dropped: Arc<AtomicUsize>,
+    asked: CancellationToken,
     terminated: Arc<AtomicBool>,
 }
 
 impl StubStarter {
     fn new(ready_after: Option<Duration>) -> Arc<Self> {
-        Arc::new(StubStarter { ready_after, starts: Arc::default(), dropped: Arc::default(), terminated: Arc::default() })
+        Arc::new(StubStarter { ready_after, starts: Arc::default(), dropped: Arc::default(), asked: CancellationToken::new(), terminated: Arc::default() })
     }
 }
 
@@ -184,13 +187,14 @@ fn lanes() -> LaneTokens {
 impl EngineStarter for StubStarter {
     fn start(&self, _config: EngineConfig) -> BoxFuture<'static, Result<Arc<dyn EngineProcess>, String>> {
         self.starts.fetch_add(1, Ordering::SeqCst);
-        let (ready_after, terminated, guard) = (self.ready_after, Arc::clone(&self.terminated), Dropped(Arc::clone(&self.dropped)));
+        let (ready_after, asked, terminated) = (self.ready_after, self.asked.clone(), Arc::clone(&self.terminated));
+        let guard = Dropped(Arc::clone(&self.dropped));
         Box::pin(async move {
             let _guard = guard;
             match ready_after {
                 Some(delay) => {
                     time::sleep(delay).await;
-                    let process: Arc<dyn EngineProcess> = Arc::new(Stub { terminated, ended: CancellationToken::new() });
+                    let process: Arc<dyn EngineProcess> = Arc::new(Stub { asked, terminated, ended: CancellationToken::new() });
                     Ok(process)
                 }
                 None => std::future::pending().await,
@@ -212,8 +216,10 @@ fn a_start_that_never_finishes_times_out_and_is_ended_leaving_nothing_running() 
         assert_eq!(error.code, Some(UNAVAILABLE));
         assert!(error.message.contains("did not load in time"), "{}", error.message);
         assert_eq!(starter.starts.load(Ordering::SeqCst), 1);
-        time::sleep(Duration::from_millis(20)).await;
-        assert_eq!(starter.dropped.load(Ordering::SeqCst), 1, "the start was dropped with what it held");
+        // The start is dropped with what it held.
+        while starter.dropped.load(Ordering::SeqCst) != 1 {
+            time::sleep(Duration::from_millis(5)).await;
+        }
         assert_eq!(engines.live(), 0);
     });
 }
@@ -226,16 +232,19 @@ fn cancelling_while_the_engine_starts_ends_the_start_at_once() {
         let dir = scratch();
         let mut asked = options(dir.path());
         asked.cancel = Some(cancel.clone());
-        let stop = cancel.clone();
+        let (stop, starts) = (cancel.clone(), Arc::clone(&starter.starts));
         let later = tokio::spawn(async move {
-            time::sleep(Duration::from_millis(50)).await;
+            while starts.load(Ordering::SeqCst) == 0 {
+                time::sleep(Duration::from_millis(5)).await;
+            }
             stop.cancel();
         });
         let error = engines.acquire(asked).await.err().expect("cancelled");
-        later.await.expect("timer");
+        later.await.expect("the canceller");
         assert_eq!(error.message, "PDF OCR was cancelled");
-        time::sleep(Duration::from_millis(20)).await;
-        assert_eq!(starter.dropped.load(Ordering::SeqCst), 1);
+        while starter.dropped.load(Ordering::SeqCst) != 1 {
+            time::sleep(Duration::from_millis(5)).await;
+        }
         assert_eq!(engines.live(), 0);
     });
 }
@@ -247,13 +256,13 @@ fn cancelling_a_page_in_recognition_ends_the_engine() {
         let dir = scratch();
         let engine = engines.acquire(options(dir.path())).await.expect("ready");
         let cancel = CancellationToken::new();
-        let stop = cancel.clone();
+        let (stop, page_asked) = (cancel.clone(), starter.asked.clone());
         let later = tokio::spawn(async move {
-            time::sleep(Duration::from_millis(50)).await;
+            page_asked.cancelled().await;
             stop.cancel();
         });
         let error = engine.recognize(Image::Bytes(b"png".to_vec()), false, Some(&cancel)).await.err().expect("cancelled");
-        later.await.expect("timer");
+        later.await.expect("the canceller");
         assert_eq!(error.message, "PDF OCR was cancelled");
         assert!(starter.terminated.load(Ordering::SeqCst), "the engine was ended");
         assert_eq!(engines.live(), 0);
@@ -270,7 +279,8 @@ impl EngineStarter for LanguagesOnly {
         let (lanes, lang_path) = (self.lanes, self.lang_path.clone());
         Box::pin(async move {
             install::ensure_languages(&lanes, &config.languages, &config.cache_path, Some(&lang_path), &CancellationToken::new()).await?;
-            let process: Arc<dyn EngineProcess> = Arc::new(Stub { terminated: Arc::default(), ended: CancellationToken::new() });
+            let process: Arc<dyn EngineProcess> =
+                Arc::new(Stub { asked: CancellationToken::new(), terminated: Arc::default(), ended: CancellationToken::new() });
             Ok(process)
         })
     }
@@ -306,7 +316,7 @@ fn cancelling_a_stalled_first_use_download_closes_the_download() {
         cancel.cancel();
         let error = pending.await.expect("task").expect_err("cancelled");
         assert_eq!(error.message, "PDF OCR was cancelled");
-        time::timeout(Duration::from_secs(5), socket_closed).await.expect("the download's socket closed in time").expect("closed");
+        time::timeout(mixdog_testkit::HANG_LIMIT, socket_closed).await.expect("the download's socket closed in time").expect("closed");
         assert_eq!(engines.live(), 0);
     });
 }

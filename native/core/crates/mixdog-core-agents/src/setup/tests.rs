@@ -210,7 +210,7 @@ async fn the_quota_switch_going_off_through_the_config_drops_pending_resumes() {
         })
         .await
         .unwrap();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + mixdog_testkit::HANG_LIMIT;
     while !store.list().is_empty() {
         assert!(tokio::time::Instant::now() < deadline, "the pending resume was not dropped");
         mixdog_rt::time::sleep(std::time::Duration::from_millis(10)).await;

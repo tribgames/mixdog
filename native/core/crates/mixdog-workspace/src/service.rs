@@ -1315,7 +1315,7 @@ mod serverdownload_calls {
         discarded.as_mut().enable();
         assert_eq!(call(&service, "transfer/serverDownload/abort", json!({ "downloadId": id })).await.unwrap(), json!(true));
         assert_eq!(call(&service, "transfer/serverDownload/abort", json!({ "downloadId": id })).await.unwrap(), json!(false));
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             loop {
                 if parts(&downloads) == 0 {
                     return;

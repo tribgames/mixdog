@@ -1560,7 +1560,7 @@ mod tests {
                     let _ = runtime.is_delivered(&id);
                     let _ = done_tx.send(());
                 });
-                if done_rx.recv_timeout(Duration::from_secs(2)).is_err() {
+                if done_rx.recv_timeout(mixdog_testkit::HANG_LIMIT).is_err() {
                     self.blocked.store(true, std::sync::atomic::Ordering::SeqCst);
                     // Let the caller return and drop any held Job.state so the probe thread cannot hang the test process.
                     std::mem::drop(handle);
@@ -1862,18 +1862,19 @@ mod tests {
             );
             let _ = done_tx.send(());
         });
-        entered_rx.recv_timeout(Duration::from_secs(2)).expect("purge_expired reached j1.state()");
+        entered_rx.recv_timeout(mixdog_testkit::HANG_LIMIT).expect("purge_expired reached j1.state()");
         let rt_probe = runtime.clone();
         let (probe_tx, probe_rx) = std::sync::mpsc::channel();
         let probe = std::thread::spawn(move || {
             let found = rt_probe.get_by_id("j2");
             let _ = probe_tx.send(found.is_some());
         });
-        let found_j2 = probe_rx.recv_timeout(Duration::from_secs(2)).expect("ExecRuntime.jobs lookup must not block while purge_expired waits on Job.state");
+        let found_j2 =
+            probe_rx.recv_timeout(mixdog_testkit::HANG_LIMIT).expect("ExecRuntime.jobs lookup must not block while purge_expired waits on Job.state");
         assert!(found_j2);
         probe.join().unwrap();
         drop(held_state);
-        done_rx.recv_timeout(Duration::from_secs(2)).expect("purge_expired completed after Job.state release");
+        done_rx.recv_timeout(mixdog_testkit::HANG_LIMIT).expect("purge_expired completed after Job.state release");
         worker.join().unwrap();
     }
 

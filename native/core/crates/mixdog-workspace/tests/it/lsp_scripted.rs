@@ -74,7 +74,7 @@ impl Scripted {
 
     /// A notification is written to the server by a task of its own, so it arrives after the call that queued it returns.
     async fn sent(&self, method: &str) -> Value {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             loop {
                 let arrived = self.received_notify.notified();
                 tokio::pin!(arrived);
@@ -244,7 +244,7 @@ async fn started_server() -> Started {
 }
 
 async fn first_diagnostics(sink: &Sink) -> Value {
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         loop {
             let arrived = sink.diagnostics_notify.notified();
             tokio::pin!(arrived);

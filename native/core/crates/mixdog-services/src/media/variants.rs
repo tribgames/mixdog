@@ -404,10 +404,7 @@ mod tests {
         let id = save(&rig, "image").await;
         prewarm(rig.store.clone(), rig.renditions.clone(), id.clone(), false);
         let tile = rig.store.renditions_dir().join("thumb").join(format!("{id}.webp"));
-        for _ in 0..1000 {
-            if tile.exists() {
-                break;
-            }
+        while !tile.exists() {
             mixdog_rt::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(std::fs::read(&tile).unwrap(), [1, 2, 3]);

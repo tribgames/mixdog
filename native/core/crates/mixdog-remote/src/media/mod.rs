@@ -928,7 +928,7 @@ mod tests {
 
         /// The pump has ended on its own, with no room returned: the serving future returned and its registration is gone.
         async fn ended_without_room(&self, running: tokio::task::JoinHandle<()>) {
-            tokio::time::timeout(Duration::from_secs(5), running).await.expect("the pump ended with no room returned").unwrap();
+            tokio::time::timeout(mixdog_testkit::HANG_LIMIT, running).await.expect("the pump ended with no room returned").unwrap();
         }
 
         async fn resume(&self, running: tokio::task::JoinHandle<()>) {

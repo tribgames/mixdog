@@ -143,7 +143,10 @@ async fn rig(stream: bool) -> Rig {
 }
 
 async fn next<T>(what: &str, rx: &mut mpsc::UnboundedReceiver<T>) -> T {
-    mixdog_rt::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap_or_else(|_| panic!("{what}")).unwrap_or_else(|| panic!("{what}: channel closed"))
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, rx.recv())
+        .await
+        .unwrap_or_else(|_| panic!("{what}"))
+        .unwrap_or_else(|| panic!("{what}: channel closed"))
 }
 
 /// Lets every task run until all of them wait (the clock is paused, so it moves only once nothing can run).

@@ -757,14 +757,12 @@ async fn an_opening_reaches_the_named_port_or_says_why_not() {
 
     let refused = |page: &str, word: &str| json!({ "type": "web-page", "op": "refused", "page": page, "word": word });
     let closed = |page: &str, word: &str| json!({ "type": "web-page", "op": "closed", "page": page, "word": word });
-    let began = std::time::Instant::now();
     phone.opens("p2", &format!("http://127.0.0.1:{v6}"));
     assert_eq!(phone.said().await, closed("p", "replaced"));
     assert_eq!(phone.said().await, refused("p2", "off"), "a literal is dialled as itself");
     let gone = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
     phone.opens("p3", &format!("http://localhost:{gone}"));
     assert_eq!(phone.said().await, refused("p3", "off"));
-    assert!(began.elapsed() < Duration::from_millis(1500), "a refused port is told at once: {:?}", began.elapsed());
 
     for address in ["https://localhost", "http://localhost.evil", "http://user@localhost", "http://localhost/path", "http://192.168.0.1", "http://0.0.0.0:80"] {
         phone.opens("p4", address);

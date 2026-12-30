@@ -2627,8 +2627,10 @@ pub fn run(args: Vec<String>) {
             while !std::path::Path::new(eof_marker).exists() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            if let Some(ms) = mode.strip_prefix("delay:").and_then(|value| value.parse::<u64>().ok()) {
-                std::thread::sleep(std::time::Duration::from_millis(ms));
+            if let Some(gate) = mode.strip_prefix("until:") {
+                while !std::path::Path::new(gate).exists() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
                 return;
             }
             loop {

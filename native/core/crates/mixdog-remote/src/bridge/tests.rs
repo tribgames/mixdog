@@ -434,7 +434,7 @@ async fn phone_sees(away: bool) -> Vec<Value> {
     let bridge = Bridge::new(Arc::new(ScriptedCore { dialed, read: read.clone() }), sink);
     const OPEN: u64 = 7;
     bridge.client_open_as("p1", OPEN);
-    let core = tokio::time::timeout(Duration::from_secs(5), connections.recv()).await.expect("dialed").unwrap();
+    let core = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, connections.recv()).await.expect("dialed").unwrap();
 
     let mut phone = Phone { channel, receiver: Receiver::new(), taken: 0, seen: Vec::new() };
     until(&mut changes, || parts_of(&written, 1).0.len() == 1).await;

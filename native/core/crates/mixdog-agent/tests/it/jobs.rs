@@ -141,6 +141,10 @@ fn a_superseded_job_does_not_speak_for_its_tag() {
     assert!(board.result_delivered("s2", "w", "lead", &scope));
 }
 
+/// Under the 10 s after which a cancelled job is reported without its run settling. On a paused clock it passes only once
+/// nothing is left to run.
+const BEFORE_THE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 struct ControlledNotices(tokio::sync::mpsc::UnboundedSender<(String, tokio::sync::oneshot::Sender<bool>)>);
 
 #[async_trait]
@@ -167,7 +171,7 @@ fn change_counter() -> (Arc<std::sync::atomic::AtomicUsize>, Arc<tokio::sync::No
 }
 
 async fn wait_change_past(count: &std::sync::atomic::AtomicUsize, notify: &tokio::sync::Notify, before: usize) {
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         loop {
             let woken = notify.notified();
             tokio::pin!(woken);
@@ -243,7 +247,7 @@ async fn agent_declined_handoff_with_no_retry_is_undeliverable() {
         .unwrap();
     board.complete("t_decline", Completion { result: Some(TaskResult::Content("done".into())), ..Completion::new("completed") });
 
-    let (tid, reply) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("handoff reaches notifier").unwrap();
+    let (tid, reply) = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, rx.recv()).await.expect("handoff reaches notifier").unwrap();
     assert_eq!(tid, "t_decline");
     assert!(!board.session_delivered("s_decline", Some("t_decline")));
     assert!(!board.session_undeliverable("s_decline", Some("t_decline")), "in-flight hand-off must not be flagged undeliverable");
@@ -255,7 +259,7 @@ async fn agent_declined_handoff_with_no_retry_is_undeliverable() {
     assert!(board.session_undeliverable("s_decline", Some("t_decline")));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn agent_declined_cancel_report_while_delivering_is_undeliverable() {
     backend();
     let clock = Arc::new(TestClock(AtomicI64::new(1_000)));
@@ -278,7 +282,7 @@ async fn agent_declined_cancel_report_while_delivering_is_undeliverable() {
     assert!(!board.session_undeliverable("s_cancel", Some("t_cancel")), "cancel inside grace must not be flagged");
 
     board.settle_cancelled("t_cancel", Some(TaskResult::Content("partial".into())));
-    let (tid, reply) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("cancel report reaches notifier").unwrap();
+    let (tid, reply) = mixdog_rt::time::timeout(BEFORE_THE_GRACE, rx.recv()).await.expect("cancel report reaches notifier").unwrap();
     assert_eq!(tid, "t_cancel");
     assert!(!board.session_delivered("s_cancel", Some("t_cancel")));
     assert!(!board.session_undeliverable("s_cancel", Some("t_cancel")), "cancel report in Delivering must not be flagged");
@@ -292,7 +296,7 @@ async fn agent_declined_cancel_report_while_delivering_is_undeliverable() {
 
 /// A read of a cancelled job stands for its report only once the run has left what it left: until then the report is still to
 /// come, whichever tool read the job, and it is only ever the owner's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_read_before_a_cancelled_jobs_report_does_not_stand_for_it() {
     use mixdog_agent::agent_tool::host::Tasks;
     use mixdog_tools::exec::AgentTasks;
@@ -313,7 +317,7 @@ async fn a_read_before_a_cancelled_jobs_report_does_not_stand_for_it() {
     assert!(AgentTasks::reports_later(&board, "t1"));
     assert_eq!(board.report_read("t1", "lead"), None);
     board.settle_cancelled("t1", Some(TaskResult::Content("partial".into())));
-    let (id, _reply) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("the report goes out").unwrap();
+    let (id, _reply) = mixdog_rt::time::timeout(BEFORE_THE_GRACE, rx.recv()).await.expect("the report goes out").unwrap();
     assert_eq!(id, "t1");
     assert_eq!((board.report_read("t1", "lead").as_deref(), board.report_read("t1", "other")), (Some("Todo steps left open:\n- tests"), None));
     let view = AgentTasks::view(&board, &ThreadId::from("lead"), "t1").expect("the owner's row");
@@ -367,10 +371,10 @@ async fn agent_declined_handoff_retryable_by_reconcile_waits_until_run_ends() {
         )
         .unwrap();
 
-    let (tid, reply1) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("first handoff").unwrap();
+    let (tid, reply1) = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, rx.recv()).await.expect("first handoff").unwrap();
     assert_eq!(tid, "t_retry_ok");
     reply1.send(false).unwrap();
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         while board.get("t_retry_ok", &Scope::default()).is_some_and(|job| job.notified) {
             tokio::task::yield_now().await;
         }
@@ -381,7 +385,7 @@ async fn agent_declined_handoff_retryable_by_reconcile_waits_until_run_ends() {
     assert!(!board.session_undeliverable("s_retry_ok", Some("t_retry_ok")), "declined hand-off still retryable by reconcile must not be undeliverable");
 
     let _ = release_tx1.send(());
-    let (tid, reply2) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("reconcile retry").unwrap();
+    let (tid, reply2) = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, rx.recv()).await.expect("reconcile retry").unwrap();
     assert_eq!(tid, "t_retry_ok");
     let before = changes.load(Ordering::SeqCst);
     reply2.send(true).unwrap();
@@ -409,10 +413,10 @@ async fn agent_declined_handoff_retryable_by_reconcile_waits_until_run_ends() {
         )
         .unwrap();
 
-    let (tid, reply3) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("failed job handoff").unwrap();
+    let (tid, reply3) = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, rx.recv()).await.expect("failed job handoff").unwrap();
     assert_eq!(tid, "t_retry_exhausted");
     reply3.send(false).unwrap();
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+    mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
         while board.get("t_retry_exhausted", &Scope::default()).is_some_and(|job| job.notified) {
             tokio::task::yield_now().await;
         }
@@ -449,7 +453,7 @@ async fn failed_agent_without_result_is_delivered_once_notice_lands() {
         )
         .unwrap();
 
-    let (tid, reply) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("failure notice reaches notifier").unwrap();
+    let (tid, reply) = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, rx.recv()).await.expect("failure notice reaches notifier").unwrap();
     assert_eq!(tid, "t_fail_nobody");
     assert!(!board.session_delivered("s_fail_nobody", Some("t_fail_nobody")));
     assert!(!board.session_undeliverable("s_fail_nobody", Some("t_fail_nobody")));

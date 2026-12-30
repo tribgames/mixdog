@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,10 +12,11 @@ use mixdog_relay::mail::{self, MailCode, MailConfig, MailError, Message};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio_rustls::TlsAcceptor;
 
 mod support;
-use support::eventually;
+use support::{eventually, hold_clock};
 
 // ---- the scripted server ----
 
@@ -48,11 +50,13 @@ struct Script {
     steps: HashMap<&'static str, Step>,
     /// Reads MAIL FROM, RCPT TO and DATA before answering any of them, as a pipelining client sends them.
     batch: bool,
+    /// Told once the server has reached the phase it stays silent at.
+    silent: Arc<Notify>,
 }
 
 impl Script {
     fn new(tls: TlsMode) -> Self {
-        Self { tls, advertise_starttls: true, ehlo: Vec::new(), steps: HashMap::new(), batch: false }
+        Self { tls, advertise_starttls: true, ehlo: Vec::new(), steps: HashMap::new(), batch: false, silent: Arc::default() }
     }
 
     fn ehlo(mut self, lines: &[&str]) -> Self {
@@ -63,6 +67,11 @@ impl Script {
     fn step(mut self, phase: &'static str, step: Step) -> Self {
         self.steps.insert(phase, step);
         self
+    }
+
+    async fn fall_silent<T>(&self) -> T {
+        self.silent.notify_one();
+        std::future::pending().await
     }
 
     fn reply(self, phase: &'static str, text: &str) -> Self {
@@ -150,7 +159,7 @@ impl Conn {
 /// Sends the scripted reply of a phase or the default; `None` when the script closes the connection.
 async fn answer(conn: &mut Conn, script: &Script, phase: &str, default: &str) -> Option<String> {
     match script.steps.get(phase) {
-        Some(Step::Silent) => std::future::pending::<Option<String>>().await,
+        Some(Step::Silent) => script.fall_silent().await,
         Some(Step::Reply(text)) => {
             conn.say(text).await;
             Some(text.clone())
@@ -177,7 +186,8 @@ async fn session(tcp: TcpStream, acceptor: TlsAcceptor, script: Script, seen: Ar
     let mut secured = false;
     let mut conn = if script.tls == TlsMode::Implicit {
         if matches!(script.steps.get("tls"), Some(Step::Silent)) {
-            std::future::pending::<()>().await;
+            tcp.readable().await.expect("the client begins its handshake");
+            script.fall_silent::<()>().await;
         }
         match acceptor.accept(tcp).await {
             Ok(stream) => {
@@ -222,7 +232,8 @@ async fn session(tcp: TcpStream, acceptor: TlsAcceptor, script: Script, seen: Ar
                     continue;
                 }
                 if matches!(script.steps.get("tls"), Some(Step::Silent)) {
-                    std::future::pending::<()>().await;
+                    conn.fill().await;
+                    script.fall_silent::<()>().await;
                 }
                 conn = match conn.upgrade(&acceptor).await {
                     Some(upgraded) => upgraded,
@@ -410,7 +421,7 @@ async fn data_is_dot_stuffed_and_ends_with_a_lone_dot() {
 
 // ---- a silent server at each phase ----
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn a_silent_server_ends_every_phase_with_etimedout() {
     // (script, the message of the timeout)
     let cases: Vec<(&str, Script, &str)> = vec![
@@ -427,20 +438,41 @@ async fn a_silent_server_ends_every_phase_with_etimedout() {
         ("body", Script::new(TlsMode::StartTls).step("body", Step::Silent), "Timeout"),
         ("implicit tls handshake", Script::new(TlsMode::Implicit).step("tls", Step::Silent), "Connection timeout"),
     ];
-    // Each case has its own server and client: they wait out their timeouts together.
-    let sends: Vec<_> = cases
-        .into_iter()
-        .map(|(name, script, message)| {
-            tokio::spawn(async move {
-                let fixture = start(script).await;
-                let mut config = fixture.config();
-                config.timeout = Duration::from_millis(400);
-                (name, message, fixture.send_with(&config, &sample()).await)
-            })
-        })
-        .collect();
-    for send in sends {
-        let (name, message, sent) = send.await.expect("the case runs");
+    // The clock stands while the client gets to the phase, and passes the timeout only once the server is silent there.
+    let _clock = hold_clock();
+    for (name, script, message) in cases {
+        let silent = script.silent.clone();
+        let fixture = start(script).await;
+        let config = fixture.config();
+        let timeout = config.timeout;
+        let polls = Arc::new(AtomicUsize::new(0));
+        let mut send = tokio::spawn({
+            let polls = polls.clone();
+            async move {
+                let message = sample();
+                let mut send = std::pin::pin!(fixture.send_with(&config, &message));
+                std::future::poll_fn(|cx| {
+                    polls.fetch_add(1, Ordering::SeqCst);
+                    send.as_mut().poll(cx)
+                })
+                .await
+            }
+        });
+        tokio::select! {
+            sent = &mut send => panic!("{name}: ended before the server fell silent: {sent:?}"),
+            () = silent.notified() => {}
+        }
+        // The server may accept before the client has heard that it is connected, which is what first wakes its task.
+        while polls.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+        let sent = loop {
+            tokio::select! {
+                biased;
+                sent = &mut send => break sent.expect("the client's task"),
+                () = tokio::time::advance(timeout) => {}
+            }
+        };
         let error = sent.expect_err(name);
         assert_eq!((error.code, error.message.as_str()), (MailCode::Timeout, message), "{name}");
         assert_eq!(error.code.as_str(), "ETIMEDOUT", "{name}");
@@ -469,8 +501,7 @@ async fn the_password_is_not_in_the_debug_text_of_the_config_or_of_an_error() {
 
 impl Fixture {
     fn config(&self) -> MailConfig {
-        // The address, not `localhost`: on Windows that name resolves to ::1 first, where nothing listens, and the dead attempt
-        // takes a quarter second of the timeout the silent-phase cases measure.
+        // The address, not `localhost`: on Windows that name resolves to ::1 first, where nothing listens.
         let mut config = MailConfig::new("127.0.0.1", self.addr.port(), "bot@example.com", "s3cret");
         config.secure = self.secure;
         config.timeout = Duration::from_secs(10);

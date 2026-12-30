@@ -2433,7 +2433,7 @@ mod tests {
         drop(search_fut);
         assert_eq!(agents.opening_count(), 0, "dropping search future must clear Agents::opening");
 
-        mixdog_rt::time::timeout(Duration::from_secs(2), async {
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             loop {
                 let removed_wait = files.remove_notify.notified();
                 tokio::pin!(removed_wait);
@@ -2639,7 +2639,7 @@ mod tests {
 
         drop(open_fut);
 
-        mixdog_rt::time::timeout(Duration::from_secs(2), async {
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             loop {
                 let exited_wait = router_exited_notify.notified();
                 tokio::pin!(exited_wait);
@@ -2777,7 +2777,7 @@ mod tests {
         let err = search_fut.await.expect_err("cancelled search must return Cancelled");
         assert_eq!(err.kind, AcpSearchErrorKind::Cancelled);
 
-        mixdog_rt::time::timeout(Duration::from_secs(2), async {
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             loop {
                 let close_wait = close_notify.notified();
                 tokio::pin!(close_wait);
@@ -2893,7 +2893,7 @@ mod tests {
         assert!(tx.send(Ok::<_, Fault>(owned)).is_ok(), "oneshot send succeeds before receiver drop");
         drop(rx);
 
-        mixdog_rt::time::timeout(Duration::from_secs(2), async {
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             loop {
                 let exited_wait = router_exited_notify.notified();
                 tokio::pin!(exited_wait);
@@ -3425,7 +3425,7 @@ mod tests {
         drop(guard);
         drop(reg);
 
-        mixdog_rt::time::timeout(Duration::from_secs(2), async {
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             loop {
                 let wait = replies_notify.notified();
                 tokio::pin!(wait);
@@ -3563,11 +3563,14 @@ mod tests {
         emitted_wait.as_mut().enable();
         send_perm.notify_waiters();
         emitted_wait.await;
+        // On the held clock the sleep ends once no task has work left: the request is queued.
+        tokio::time::pause();
         tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::resume();
 
         drop(search_fut);
 
-        mixdog_rt::time::timeout(Duration::from_secs(2), async {
+        mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, async {
             loop {
                 let reply_wait = replies_notify.notified();
                 tokio::pin!(reply_wait);

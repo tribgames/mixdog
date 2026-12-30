@@ -1457,7 +1457,7 @@ async fn a_cancel_closes_a_held_record_without_holding_the_job_table() {
         let (jobs, id) = (jobs.clone(), id.clone());
         move || read.send((jobs.get(&id), jobs.list().len())).unwrap()
     });
-    let (snapshot, listed) = reads.recv_timeout(Duration::from_secs(5)).expect("reading the jobs waits for the record's write");
+    let (snapshot, listed) = reads.recv_timeout(mixdog_testkit::HANG_LIMIT).expect("reading the jobs waits for the record's write");
     assert_eq!((snapshot.unwrap()["waitingFor"].as_str(), listed), (Some("providerLimit"), 1));
     assert!(record.exists() && !canceling.is_finished(), "the cancel answers only once the record is gone");
 

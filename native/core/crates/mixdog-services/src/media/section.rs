@@ -295,15 +295,9 @@ mod tests {
         // A job started after subscribing arrives live on the same media:jobs feed.
         let second = jobs.start(&json!({ "lane": "test", "kind": "image", "model": "m", "prompt": "second" })).await.unwrap();
         let second_id = second["id"].as_str().unwrap().to_owned();
-        let mut saw_second = false;
-        for _ in 0..40 {
-            if drain_frames(&conn).iter().any(|f| f["method"] == "media/job/updated" && f["params"]["key"] == second_id) {
-                saw_second = true;
-                break;
-            }
+        while !drain_frames(&conn).iter().any(|f| f["method"] == "media/job/updated" && f["params"]["key"] == second_id) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(saw_second, "new job arrives live on media:jobs");
 
         // Legacy per-job `media:<jobId>` feeds remain open alongside `media:jobs` for older renderers.
         let per_job_feed = feeds.find(&FeedId::from(format!("media:{second_id}"))).expect("per-job media:<jobId> feed stays open for backward compatibility");

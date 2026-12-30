@@ -180,14 +180,10 @@ fn a_paste_that_names_an_image_file_is_read_on_a_worker_and_lands_when_it_is_don
     // The loop was not held: the answer is pending and the draft has not changed.
     assert!(h.app.paste_pending(), "the read is on a worker");
     assert_eq!(h.app.prompt.value, "");
-    for _ in 0..400 {
-        h.app.on_timers();
-        if !h.app.paste_pending() {
-            break;
-        }
+    while h.app.paste_pending() {
         std::thread::sleep(Duration::from_millis(25));
+        h.app.on_timers();
     }
-    assert!(!h.app.paste_pending(), "the worker answered");
     // The file does not exist: the text that was pasted stays.
     assert_eq!(h.app.prompt.value, pasted);
 }

@@ -1598,7 +1598,7 @@ mod tests {
         status.wait_for(|s| matches!(s, ConnectionStatus::Reconnecting { .. })).await.unwrap();
         assert_eq!(net.opened(), 1, "the stalled ladder has not dialled");
         client.attacher().attach_now();
-        let next = tokio::time::timeout(std::time::Duration::from_secs(5), net.accept()).await.expect("the client dials at once");
+        let next = tokio::time::timeout(mixdog_testkit::HANG_LIMIT, net.accept()).await.expect("the client dials at once");
         let init: Json = serde_json::from_str(&next.next_sent().await).unwrap();
         assert_eq!(init["method"], "initialize");
     }

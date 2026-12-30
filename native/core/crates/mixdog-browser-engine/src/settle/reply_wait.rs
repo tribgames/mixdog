@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(host.count("read"), 10, "the parts are bounded");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_postcondition_that_never_holds_ends_at_its_budget_and_says_so() {
         let (probe, host) = rig("Still loading");
         let wait = await_reply_ready(
@@ -278,7 +278,7 @@ mod tests {
         assert!(host.called().is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cancellation_ends_the_poll_with_the_callers_reason() {
         let (probe, host) = rig("never");
         let source = CancelSource::new();

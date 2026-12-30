@@ -96,7 +96,7 @@ struct BarrierSource {
 impl EventSource<Result<SearchMatch, FsError>> for BarrierSource {
     async fn next(&mut self) -> Option<Result<SearchMatch, FsError>> {
         if let Some(barrier) = self.barrier.take() {
-            tokio::time::timeout(Duration::from_secs(3), barrier.wait()).await.expect("concurrent sections must reach the barrier together");
+            tokio::time::timeout(mixdog_testkit::HANG_LIMIT, barrier.wait()).await.expect("concurrent sections must reach the barrier together");
         }
         let item = self.inner.next().await?;
         if matches!(item, Ok(SearchMatch { line, count, .. }) if line > 0 || count > 0) {

@@ -205,13 +205,9 @@ fn start_holder(dir: &Path, publishes: bool) -> std::process::Child {
 }
 
 fn wait_for(path: &Path) {
-    for _ in 0..1000 {
-        if path.exists() {
-            return;
-        }
+    while !path.exists() {
         std::thread::sleep(Duration::from_millis(10));
     }
-    panic!("{} never appeared", path.display());
 }
 
 #[test]

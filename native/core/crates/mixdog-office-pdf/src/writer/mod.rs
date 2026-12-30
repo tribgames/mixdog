@@ -454,10 +454,7 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let directory = std::env::temp_dir().join(format!("mixdog-office-writer-{}-{name}", std::process::id()));
-        let _ = mixdog_fsio::remove_dir_all(&Unlaned, &directory);
-        mixdog_testkit::create_dir_all(&directory);
-        directory
+        tempfile::Builder::new().prefix(&format!("mixdog-office-writer-{name}-")).tempdir().expect("a folder of its own").keep()
     }
     #[test]
     fn a_report_flows_onto_pages_with_footers_and_reads_back() {

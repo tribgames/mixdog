@@ -572,7 +572,7 @@ mod tests {
             let store = store.clone();
             tokio::spawn(async move { store.mode_for("bot", &comment(), false).await })
         };
-        tokio::time::timeout(std::time::Duration::from_secs(5), waiting).await.expect("reader reached writer order");
+        tokio::time::timeout(mixdog_testkit::HANG_LIMIT, waiting).await.expect("reader reached writer order");
         assert!(!reader.is_finished(), "the reader waits for the writer order");
         let mut repaired = GrantTable::default();
         repaired.grant("bot", &comment(), ApprovalRemember::Agent, "", 1);

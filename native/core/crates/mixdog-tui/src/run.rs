@@ -615,7 +615,7 @@ mod tests {
                 assert_eq!(unsub["method"], "thread/unsubscribe");
                 conn.server_send(&json!({ "id": unsub["id"], "result": {} }));
             });
-            let event = rx.recv_timeout(Duration::from_secs(5)).expect("background dispose sent Disposed");
+            let event = rx.recv_timeout(mixdog_testkit::HANG_LIMIT).expect("background dispose sent Disposed");
             assert!(matches!(event, LoopEvent::Disposed));
             dispose.settled();
             // A sentinel event left in rx proves finish returned without re-entering the receive loop.
@@ -640,7 +640,7 @@ mod tests {
             let dispose_ref = &mut dispose;
             let rx = std::thread::scope(|scope| {
                 let finish = scope.spawn(move || {
-                    dispose_ref.finish(&rx, Duration::from_secs(5));
+                    dispose_ref.finish(&rx, mixdog_testkit::HANG_LIMIT);
                     rx
                 });
                 conn.server_send(&json!({ "id": unsub["id"], "result": {} }));
@@ -666,8 +666,8 @@ mod tests {
                 let _ = seen_tx.send(method);
                 conn
             });
-            dispose.finish(&rx, Duration::from_secs(5));
-            assert_eq!(seen_rx.recv_timeout(Duration::from_secs(5)).expect("unsubscribe sent"), "thread/unsubscribe");
+            dispose.finish(&rx, mixdog_testkit::HANG_LIMIT);
+            assert_eq!(seen_rx.recv_timeout(mixdog_testkit::HANG_LIMIT).expect("unsubscribe sent"), "thread/unsubscribe");
             let conn = runtime.block_on(server).expect("server task");
             assert_eq!(dispose.state, DisposeState::Done);
             assert_eq!(conn.client_close(), Some(1000));
