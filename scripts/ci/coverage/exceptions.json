@@ -4,6 +4,57 @@
     {
       "id": [
         "node",
+        "apps/desktop/scripts/dev-isolated-hidden.test.mjs",
+        "a program on the hidden desktop gets its arguments and environment, and its message box is answered as cancelled"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows only",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/2of2#windows-only"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/scripts/dev-isolated-hidden.test.mjs",
+        "a program nothing would end with its instance never runs"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows only",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/2of2#windows-only"]
+      }
+    },
+    {
+      "id": [
+        "node",
+        "apps/desktop/src/main/window-priority.test.mjs",
+        "only what is on screen is raised, and no child of a raised process is"
+      ],
+      "platform": "linux",
+      "kind": "skip",
+      "reasonCode": "uncoded",
+      "reasonText": "Windows only",
+      "owner": "release-engineering",
+      "reason": "Windows-only behaviour (skips on Linux and macOS)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["windows/desktop-computer/2of2#windows-only"]
+      }
+    },
+    {
+      "id": [
+        "node",
         "apps/desktop/scripts/computer-native-package.test.mjs",
         "a prepared Windows runtime ships the helper for its architecture, which answers --version"
       ],

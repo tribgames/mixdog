@@ -1167,7 +1167,9 @@
       "owner": "release-engineering",
       "include": [
         "apps/desktop/scripts/direct-e2e-isolation.test.mjs",
-        "apps/desktop/src/main/browser/profile-import-own-cookies.test.mjs"
+        "apps/desktop/scripts/dev-isolated-hidden.test.mjs",
+        "apps/desktop/src/main/browser/profile-import-own-cookies.test.mjs",
+        "apps/desktop/src/main/window-priority.test.mjs"
       ],
       "requires": [
         {

@@ -13,7 +13,9 @@ const windowOf = (pid, visible) => ({
   webContents: { getOSProcessId: () => pid },
 });
 
-test('only what is on screen is raised, and no child of a raised process is', { skip: process.platform !== 'win32' }, () => {
+test('only what is on screen is raised, and no child of a raised process is', {
+  skip: process.platform !== 'win32' && 'Windows only',
+}, () => {
   const classes = new Map([
     [1, PRIORITY_NORMAL],
     [2, PRIORITY_LOW],
