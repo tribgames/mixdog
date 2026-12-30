@@ -20,7 +20,7 @@ async function open(t, page, files = { 7: sharedFigures(7), 30: sharedFigures(30
   t.after(() => act(async () => statistics.hide()));
   const { document, window } = installTestDom(t, {
     html: '<!doctype html><html><body><div id="tools"></div><div id="room"></div></body></html>',
-    expose: ['HTMLElement', 'Node', 'Element', 'CustomEvent', 'history'],
+    expose: ['HTMLElement', 'Node', 'Element', 'CustomEvent', 'MutationObserver', 'history'],
   });
   window.matchMedia = () => ({ matches: false, addEventListener: () => {} });
   for (const [name, value] of [

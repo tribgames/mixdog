@@ -883,172 +883,155 @@ button.pubstats-title,
 }
 
 /* ── which effort is recommended ── */
+/* One grid, so that each cost is as wide in every row as its longest figure. The head has the place of all the rows (its
+   `grid-row`): it stays in sight as far as that goes. */
 .pubstats-sweet {
-  --cols: 164px minmax(0, 1fr) 258px;
-  --four: 72px 62px 76px 48px;
+  --high: calc(40px * var(--mx-content-scale, 1));
+  --name-line: var(--mx-line-micro);
+  --name-lines: 3;
+  display: grid;
+  grid-template: var(--high) / var(--cols) repeat(3, max-content);
+  column-gap: 10px;
   margin-bottom: 32px;
   padding: 1px 16px 4px;
 }
 .pubstats-sweet > * {
-  column-gap: 8px;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+.pubstats-sweet > .pubstats-list-head {
+  height: var(--high);
+}
+.pubstats-sweet > .pubstats-list-head > :first-child {
+  grid-column: 2;
+  padding-inline-start: 8px;
 }
 .pubstats-sweet > section {
-  display: grid;
-  grid-template-columns: var(--cols);
-  align-items: center;
+  min-height: calc(56px * var(--mx-content-scale, 1));
   box-shadow: 0 1px var(--stats-line);
 }
 .pubstats-sweet > section:last-child {
   box-shadow: none;
 }
-.pubstats-marks,
 .pubstats-rungs {
-  grid-column: 2;
   display: grid;
-  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
-}
-.pubstats-marks > span {
-  justify-self: center;
-}
-.pubstats-four-names,
-.pubstats-four {
-  grid-column: 3;
-  display: grid;
-  grid-template-columns: var(--four);
-}
-.pubstats-four-names > * {
-  justify-self: end;
-}
-.pubstats-sweet .pubstats-name > span {
-  color: var(--mx-text-soft);
-}
-/* In the free room of the row: with it and without, the name stands in the same place. */
-.pubstats-sweet .pubstats-who {
-  position: relative;
-}
-.pubstats-verdict {
-  position: absolute;
-  top: 100%;
-  inset-inline: 40px 0;
-}
-.pubstats-rungs {
-  position: relative;
-}
-.pubstats-rungs > svg {
-  position: absolute;
-  inset: 0;
-  overflow: visible;
-  pointer-events: none;
-}
-.pubstats-rungs line {
-  stroke: var(--ink);
-  stroke-width: 2;
-  stroke-linecap: round;
+  grid-template-columns: var(--rungs);
+  column-gap: 2px;
 }
 .pubstats-rungs > button {
-  position: relative;
   grid-row: 1;
-}
-.pubstats-rungs > button > i {
-  position: absolute;
-  top: var(--y);
-  left: 50%;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  background: var(--ink);
-  translate: -50% -50%;
-}
-.pubstats-rungs > button > span {
-  position: absolute;
-  top: calc(var(--y) - 34px);
-  left: 50%;
+  height: calc(44px * var(--mx-content-scale, 1));
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  border-radius: 8px;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
-  line-height: 20px;
-  translate: -50%;
+  line-height: var(--mx-line-minor);
+  white-space: nowrap;
 }
-.pubstats-rungs > button > [data-under] {
-  top: calc(var(--y) + 14px);
+.pubstats-window .pubstats-rungs small {
+  color: inherit;
 }
-.pubstats-rungs > [aria-checked="true"] > span {
+.pubstats-rungs > :is(:hover, [data-picked]) {
+  background: var(--mx-hover);
+}
+/* The figures that stand there unasked, of no recommended effort, have no more than this: a field would recommend it. */
+.pubstats-rungs > :is([aria-checked="true"], [data-spot]) {
   color: var(--mx-text);
+}
+.pubstats-rungs > [data-spot] {
+  background: color-mix(in srgb, var(--ink) 30%, transparent);
+}
+.pubstats-rungs > [data-spot] > span {
   font-weight: var(--mx-weight-semibold);
 }
-.pubstats-rungs i::after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  box-sizing: border-box;
-  width: 24px;
-  height: 24px;
-  border: 1.5px solid transparent;
-  border-radius: 50%;
-  translate: -50% -50%;
+.pubstats-rungs > [data-picked] {
+  box-shadow: inset 0 0 0 1px var(--mx-text-muted);
 }
-.pubstats-rungs > [data-spot] > i::after {
-  border-color: var(--ink);
-}
-.pubstats-rungs > :hover > i::after {
-  border-color: var(--mx-border-strong);
-}
-/* The figures that stand there unasked, of no recommended effort, have none: a ring would recommend it. */
-.pubstats-rungs > [aria-checked="true"]:is([data-spot], [data-picked]) > i::after {
-  border-color: var(--mx-text);
-}
-.pubstats-window .pubstats-rungs > :focus-visible {
-  outline: 0;
-}
-html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
-  outline: var(--mx-key-ring);
-  outline-offset: 1px;
-}
-.pubstats-four > p {
-  height: 40px;
+.pubstats-costs {
+  grid-column: -4 / -1;
   display: grid;
-  grid-template-rows: 20px 20px;
+  grid-template-columns: subgrid;
   text-align: end;
   white-space: nowrap;
 }
-.pubstats-window .pubstats-four b {
+.pubstats-costs > span {
+  min-width: calc(var(--own) * var(--mx-content-scale, 1));
+}
+.pubstats-costs > p {
+  position: relative;
+}
+.pubstats-window .pubstats-costs b {
   font-weight: var(--mx-weight-regular);
 }
-.pubstats-window .pubstats-four > p:first-of-type > b {
-  font-weight: var(--mx-weight-semibold);
+/* In the free room of the row: with it and without, the figure stands in the same place. */
+.pubstats-costs small {
+  display: block;
+  height: 0;
 }
-.pubstats-window .pubstats-four small {
-  line-height: 20px;
-}
-/* The efforts and the figures each have the whole width, under the name. */
+/* The efforts have the whole width, under the name and what they take. */
 .pubstats-sweet[data-stacked] {
-  --cols: minmax(0, 1fr);
-  --four: 1fr 1fr 1.2fr auto;
+  grid-template-columns: minmax(0, 1fr) repeat(3, max-content);
+}
+[data-stacked] > .pubstats-list-head > :first-child {
+  grid-column: 1;
+  padding: 0;
 }
 .pubstats-sweet[data-stacked] > section {
-  padding: 14px 0 18px;
+  grid-template-rows: minmax(calc(44px * var(--mx-content-scale, 1)), auto);
+  row-gap: calc(6px * var(--mx-content-scale, 1));
+  padding: 4px 0 8px;
 }
-[data-stacked] .pubstats-verdict {
-  position: static;
-  flex: none;
+[data-stacked] .pubstats-rungs {
+  order: 1;
+  grid-column: 1 / -1;
 }
-[data-stacked] :is(.pubstats-marks, .pubstats-rungs, .pubstats-four) {
-  grid-column: 1;
+[data-lined] > .pubstats-list-head {
+  align-content: center;
 }
-/* What is between it and the recommended effort stands in the room under the row. */
-[data-stacked] .pubstats-four > p {
-  height: 36px;
-  grid-template-rows: 16px 20px 16px;
-  text-align: start;
+[data-lined] :is(.pubstats-list-head > :first-child, .pubstats-who) {
+  grid-column: 1 / -1;
 }
-.pubstats-window [data-stacked] .pubstats-four small {
-  line-height: 16px;
+[data-lined] .pubstats-rungs {
+  margin-top: calc(12px * var(--mx-content-scale, 1));
 }
-[data-stacked] .pubstats-four > :last-child {
-  min-width: 40px;
+[data-wrapped] .pubstats-rungs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+[data-wrapped] .pubstats-rungs > button {
+  min-width: calc(44px * var(--mx-content-scale, 1));
+  padding-inline: 6px;
 }
 [data-phone] .pubstats-sweet {
   padding-inline: 12px;
+}
+/* All three are too wide for the row: they stand under one another. */
+.pubstats-sweet[data-piled] {
+  --high: calc(72px * var(--mx-content-scale, 1));
+}
+[data-piled] .pubstats-costs {
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr);
+  white-space: normal;
+}
+[data-piled] .pubstats-costs > span {
+  min-width: 0;
+}
+[data-piled] .pubstats-costs > p {
+  display: flex;
+  flex-wrap: wrap-reverse;
+  align-items: baseline;
+  justify-content: end;
+  column-gap: 6px;
+}
+[data-piled] .pubstats-costs small {
+  order: -1;
+  height: auto;
 }
 
 /* ── plan value: a tile for each provider, its best plan as a column, its plans beneath ── */
@@ -1927,8 +1910,9 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
     display: none;
   }
 }
-/* A long name takes two lines within its row, which is as high with one. */
+/* A long name takes two lines (`--name-lines`) within its row, which is as high with one. */
 :is(
+    .pubstats-sweet,
     [data-tight] :is(.pubstats-picks, .pubstats-shares, .pubstats-addons),
     :is([data-slim], [data-tight]) .pubstats-speed:not(.is-lined)
   )
@@ -1936,10 +1920,10 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   > b {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  max-height: 32px;
+  -webkit-line-clamp: var(--name-lines, 2);
+  max-height: calc(var(--name-lines, 2) * var(--name-line, 16px));
   hyphens: auto;
-  line-height: 16px;
+  line-height: var(--name-line, 16px);
   white-space: normal;
 }
 :is([data-tight] .pubstats-picks, :is([data-slim], [data-tight]) .pubstats-speed:not(.is-lined))
@@ -2085,8 +2069,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
     .pubstats-tile > *,
     .pubstats-dot,
     .pubstats-tie,
-    .pubstats-swatch,
-    .pubstats-rungs > button
+    .pubstats-swatch
   ) {
   visibility: hidden;
 }
@@ -2096,7 +2079,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 [data-loading] .pubstats-flow path {
   --ink: color-mix(in srgb, var(--mx-text) 34%, var(--mx-popup-bg));
 }
-[data-loading] :is(.pubstats-whole, .pubstats-tile) {
+[data-loading] :is(.pubstats-whole, .pubstats-tile, .pubstats-rungs > [data-spot]) {
   background: var(--mx-hover);
 }
 [data-loading] :is(.pubstats-rod > i, .pubstats-curve-names i:not([class])) {

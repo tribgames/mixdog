@@ -1,7 +1,16 @@
-import { type CSSProperties, Fragment, type KeyboardEvent, useState } from 'react';
+import {
+  type CSSProperties,
+  Fragment,
+  type KeyboardEvent,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 
+import { onTypeChange } from '../appearance/type-changes';
 import { t } from '../i18n';
-import { cut } from './stats-charts';
 import {
   type EffortFact,
   type EffortRow,
@@ -11,140 +20,114 @@ import {
   type SweetRow,
   sweetsOf,
 } from './stats-figures';
-import { byPercent, duration, limitPercent, onOneLine, points, tokens, whole } from './stats-format';
+import { byPercent, duration, limitPercent, onOneLine, tokens, whole } from './stats-format';
 import { nothing, type StatsView } from './stats-pages';
-import { inked, ModelMark, modelEffort, told, useStatsLayout, Word } from './stats-parts';
+import { inked, ModelMark, modelEffort, penned, told, useStatsLayout, Word } from './stats-parts';
 
-/** What an effort is told by. */
-const facts = (): ReadonlyArray<{ key: EffortFact; name: string; tip: string; say(value: number): string }> => [
+/** What an effort takes; `least`: the room of its longest usual figure, in px at the usual size of text. */
+const costs = (): ReadonlyArray<{
+  key: Exclude<EffortFact, 'kept'>;
+  name: string;
+  least: number;
+  say(value: number): string;
+}> => [
+  { key: 'limit', name: t('Statistics: Limit'), least: 48, say: limitPercent },
   {
-    key: 'kept',
-    name: onOneLine(t('Code kept')),
-    tip: t('Lines still there 24 hours after they were written'),
-    say: whole,
+    key: 'ms',
+    name: t('Statistics: Time'),
+    least: Math.ceil((penned(duration(1_220_000), 400) * 14) / 12),
+    say: duration,
   },
-  { key: 'limit', name: t('Statistics: Limit'), tip: t('For 100 lines that are kept'), say: limitPercent },
-  { key: 'ms', name: t('Statistics: Time'), tip: t('For 100 lines that are kept'), say: duration },
-  { key: 'tokens', name: t('Tokens'), tip: t('For 100 lines that are kept'), say: tokens },
+  { key: 'tokens', name: t('Tokens'), least: 44, say: tokens },
 ];
 
-/** What another effort brings, in points, and what it costs, in per cent. */
-function apart(key: EffortFact, from: EffortRow, to: EffortRow): string {
-  const [was, now] = [from[key], to[key]];
-  if (was === undefined || now === undefined) return '';
-  return key === 'kept' ? points(now - was) : byPercent(now, was);
-}
+type Rung = Partial<EffortRow> & Pick<EffortRow, 'effort'>;
+/** A model's efforts, lowest first; the recommended one is among them without figures in these days, too. */
+const rungsOf = ({ efforts, sweet }: SweetRow, marks: readonly string[]): Rung[] =>
+  marks.flatMap(
+    (effort): Rung | Rung[] => efforts.find((one) => one.effort === effort) ?? (effort === sweet ? { effort } : [])
+  );
 
-const range = ({ efforts }: SweetRow) => {
-  const kept = efforts.map((one) => one.kept);
-  return { low: Math.min(...kept), top: Math.max(...kept) };
-};
-
-/** Over and under the points of a line: a figure, and what is between it and its point. */
-const LABELS = 84;
-/** Its figure stands under a point the line comes down to, where it runs above it. */
-const isLow = (efforts: readonly EffortRow[], at: number) => {
-  const kept = efforts[at]?.kept ?? 0;
-  const beside = [efforts[at - 1], efforts[at + 1]].flatMap((one) => one?.kept ?? []);
-  return beside.every((one) => one >= kept) && beside.some((one) => one > kept);
-};
-
-/** A model's efforts as the points of a line, each at the place it has in every row; the recommended one has a ring, and one
- *  that is pressed. The figures are those of the one its name says: the recommended one, or without any the one that keeps
- *  the most, until another is pressed. One that is recommended and has no figures in these days stands there by its name
- *  alone. */
+/** A model's efforts beside each other, each with the code it keeps, the recommended one filled; then what that one takes,
+ *  or without any the one that keeps the most, until another is pressed: that one is told against the recommended one. */
 function SweetLine({
   row,
   marks,
-  stacked,
-  high,
-  point,
+  place,
+  onPick,
 }: {
   row: SweetRow;
   marks: readonly string[];
-  stacked: boolean;
-  high: number;
-  point: number;
+  place: number;
+  onPick(): void;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
-  const pointOf = (wanted: string | null | undefined) => row.efforts.find(({ effort }) => effort === wanted);
-  const spot = pointOf(row.sweet);
-  const best = row.efforts.reduce((top, one) => (one.kept > top.kept ? one : top));
-  const named = pointOf(picked)?.effort ?? row.sweet ?? best.effort;
-  const now = pointOf(named);
-  /** Where the keys begin. */
-  const reached = now ?? best;
-  const { low, top } = range(row);
-  const x = ({ effort }: EffortRow) => `${cut(((marks.indexOf(effort) + 0.5) / marks.length) * 100)}%`;
-  const y = ({ kept }: EffortRow) => cut(high / 2 + ((low + top) / 2 - kept) * point);
+  const pick = (effort: string) => {
+    setPicked(effort);
+    onPick();
+  };
+  const rungs = rungsOf(row, marks);
+  const spot = rungs.find(({ effort }) => effort === row.sweet);
+  const now: Rung =
+    rungs.find(({ effort }) => effort === picked) ??
+    spot ??
+    row.efforts.reduce((top, one) => (one.kept > top.kept ? one : top));
   const step = (event: KeyboardEvent<HTMLElement>) => {
     const way = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[event.key];
     if (!way) return;
     event.preventDefault();
-    const next = row.efforts[row.efforts.indexOf(reached) + way];
+    const next = rungs[rungs.indexOf(now) + way];
     if (!next) return;
-    setPicked(next.effort);
+    pick(next.effort);
     event.currentTarget.querySelector<HTMLElement>(`[data-effort="${next.effort}"]`)?.focus({ preventScroll: true });
   };
   return (
-    <section style={inked(statsInk(row.maker))}>
+    <section style={inked(statsInk(row.maker), { gridRow: place })}>
       <div className="pubstats-who">
         <ModelMark maker={row.maker} model={row.model} />
         <span className="pubstats-name">
           <b>
             <Word>{statsModelName(row.model)}</Word>
           </b>
-          <span>
-            <Word>{modelEffort(named)}</Word>
-          </span>
         </span>
-        {row.sweet && !spot && (
-          <small className="pubstats-verdict">
-            <Word>{named === row.sweet ? t('Recommended') : `${t('Recommended')} ${modelEffort(row.sweet)}`}</Word>
-          </small>
-        )}
       </div>
-      <div
-        className="pubstats-rungs"
-        role="radiogroup"
-        aria-label={statsModelName(row.model)}
-        style={{ height: high }}
-        onKeyDown={step}
-      >
-        <svg width="100%" height={high} aria-hidden="true">
-          {row.efforts.slice(1).map((one, at) => {
-            const before = row.efforts[at] ?? one;
-            return <line key={one.effort} x1={x(before)} y1={y(before)} x2={x(one)} y2={y(one)} />;
-          })}
-        </svg>
-        {row.efforts.map((one, at) => (
-          // biome-ignore lint/a11y/useSemanticElements: a point one can press
-          <button
-            key={one.effort}
-            type="button"
-            role="radio"
-            aria-checked={one === now}
-            aria-label={`${modelEffort(one.effort)} ${whole(one.kept)}`}
-            tabIndex={one === reached ? 0 : -1}
-            data-effort={one.effort}
-            data-spot={one === spot ? '' : undefined}
-            data-picked={one.effort === picked ? '' : undefined}
-            style={{ gridColumn: marks.indexOf(one.effort) + 1, '--y': `${y(one)}px` } as CSSProperties}
-            onClick={() => setPicked(one.effort)}
-          >
-            <i />
-            <span data-under={isLow(row.efforts, at) ? '' : undefined}>{whole(one.kept)}</span>
-          </button>
-        ))}
+      <div className="pubstats-rungs" role="radiogroup" aria-label={statsModelName(row.model)} onKeyDown={step}>
+        {rungs.map((one) => {
+          const name = modelEffort(one.effort);
+          const kept = one.kept === undefined ? '—' : whole(one.kept);
+          return (
+            // biome-ignore lint/a11y/useSemanticElements: an effort one can press
+            <button
+              key={one.effort}
+              type="button"
+              role="radio"
+              aria-checked={one === now}
+              aria-label={one === spot ? `${name} ${kept}, ${t('Recommended')}` : `${name} ${kept}`}
+              tabIndex={one === now ? 0 : -1}
+              data-effort={one.effort}
+              data-spot={one === spot ? '' : undefined}
+              data-picked={one.effort === picked ? '' : undefined}
+              style={{ gridColumn: marks.indexOf(one.effort) + 1 }}
+              onClick={() => pick(one.effort)}
+            >
+              <span>
+                <Word>{name}</Word>
+              </span>
+              <small>
+                <Word>{kept}</Word>
+              </small>
+            </button>
+          );
+        })}
       </div>
-      <div className="pubstats-four">
-        {facts().map(({ key, name, tip, say }) => {
-          const value = now?.[key];
+      <div className="pubstats-costs">
+        {costs().map(({ key, name, say }) => {
+          const [value, was] = [now[key], spot?.[key]];
           return (
             <p key={key}>
-              {stacked && <small {...told(tip)}>{name}</small>}
+              <span className="sr-only">{name} </span>
               <b>{value === undefined ? '—' : <Word>{say(value)}</Word>}</b>
-              {spot && now && now !== spot && <small>{apart(key, spot, now)}</small>}
+              {now !== spot && value !== undefined && was !== undefined && <small>{byPercent(value, was)}</small>}
             </p>
           );
         })}
@@ -153,50 +136,77 @@ function SweetLine({
   );
 }
 
-/** What of the page is no efforts where all stand beside each other (stats.css), and the least that the name of one needs. */
-const BESIDE = 470;
-const LEAST_MARK = 40;
+/** Around the rows, between their parts and between the efforts (stats.css), in px. */
+const EDGES = { phone: 24, desktop: 32 };
+const GAP = 10;
+const RUNG_GAP = 2;
+/** The least that a name with its mark needs beside its efforts, and with them under it, in px at the usual size of text. */
+const NAME = 152;
+const NAME_ABOVE = 108;
+/** So many px at the usual size of text, as the text is sized. */
+const sized = (px: number) => `calc(${px}px * var(--mx-content-scale, 1))`;
 
 /** 추천 강도: which effort of a model the server recommends. */
 export function SweetPage({ view }: { view: StatsView }) {
   const { figures, filter } = view;
-  const { tight, width } = useStatsLayout();
+  const { phone, width } = useStatsLayout();
   const rows = sweetsOf(figures, filter);
-  if (!rows.length) return nothing(sweetsOf(figures).length > 0);
   const marks = effortsOf(figures);
-  const stacked = tight || width - BESIDE < marks.length * LEAST_MARK;
-  const high = stacked ? 128 : 140;
-  // A point of kept code is as high in every row, whichever models are chosen.
-  const most = Math.max(...sweetsOf(figures).map((row) => range(row).top - range(row).low));
-  const point = most ? (high - LABELS) / most : 0;
+  const wide = marks.map((effort) => Math.max(40, Math.ceil((penned(modelEffort(effort), 600) * 13) / 12) + 8));
+  const least = wide.reduce((sum, one) => sum + one + RUNG_GAP, -RUNG_GAP);
+  const across = width - EDGES[phone ? 'phone' : 'desktop'];
+  const page = useRef<HTMLDivElement>(null);
+  const [, refit] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => onTypeChange(refit), []);
+  // The costs are as wide as the figures in them: only what is drawn tells what they leave of a row.
+  useLayoutEffect(() => {
+    const box = page.current;
+    const drawn = box?.querySelector<HTMLElement>('.pubstats-costs');
+    if (!box || !drawn) return;
+    // They are measured beside one another; as high as it stands, the page is not scrolled by that.
+    box.style.minHeight = `${box.offsetHeight}px`;
+    box.removeAttribute('data-piled');
+    const size = Number.parseFloat(window.getComputedStyle(box).fontSize) / 14;
+    const room = across - GAP - drawn.offsetWidth;
+    box.toggleAttribute('data-stacked', room < GAP + (NAME + least) * size);
+    box.toggleAttribute('data-lined', room < NAME_ABOVE * size);
+    box.toggleAttribute('data-wrapped', across < least * size);
+    box.toggleAttribute('data-piled', room < 0);
+    box.style.minHeight = '';
+  });
+  if (!rows.length) return nothing(sweetsOf(figures).length > 0);
+  const style = {
+    '--rungs': wide.map((one) => `minmax(${sized(one)},1fr)`).join(' '),
+    '--cols': `minmax(${sized(NAME)},1fr) minmax(${sized(least)},${sized(Math.max(least, marks.length * 60))})`,
+  } as CSSProperties;
   return (
     <div className="pubstats-page">
-      <div
-        className="pubstats-sweet"
-        data-stacked={stacked ? '' : undefined}
-        style={{ '--n': marks.length } as CSSProperties}
-      >
-        <div className="pubstats-list-head">
-          <p className="pubstats-marks" aria-hidden="true">
-            {marks.map((effort) => (
-              <span key={effort}>{modelEffort(effort)}</span>
+      <div ref={page} className="pubstats-sweet" style={style}>
+        <div className="pubstats-list-head" style={{ gridRow: `1 / ${rows.length + 2}` }}>
+          <p>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: it says more once it is reached */}
+            <span tabIndex={0} {...told(t('Lines still there 24 hours after they were written'))}>
+              {onOneLine(t('Code kept'))}
+            </span>
+          </p>
+          <p className="pubstats-costs">
+            {costs().map((one) => (
+              <span
+                key={one.key}
+                // biome-ignore lint/a11y/noNoninteractiveTabindex: it says more once it is reached
+                tabIndex={0}
+                style={{ '--own': `${Math.max(one.least, penned(one.name, 400))}px` } as CSSProperties}
+                {...told(t('For 100 lines that are kept'))}
+              >
+                {one.name}
+              </span>
             ))}
           </p>
-          {!stacked && (
-            <p className="pubstats-four-names">
-              {facts().map(({ key, name, tip }) => (
-                // biome-ignore lint/a11y/noNoninteractiveTabindex: it says more once it is reached
-                <span key={key} tabIndex={0} {...told(tip)}>
-                  {name}
-                </span>
-              ))}
-            </p>
-          )}
         </div>
         {rows.map((row, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: a row is its place in the ranking
           <Fragment key={index}>
-            <SweetLine key={row.model} row={row} marks={marks} stacked={stacked} high={high} point={point} />
+            <SweetLine key={row.model} row={row} marks={marks} place={index + 2} onPick={refit} />
           </Fragment>
         ))}
       </div>

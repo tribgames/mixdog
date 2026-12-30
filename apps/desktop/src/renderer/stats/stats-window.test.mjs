@@ -12,7 +12,7 @@ import StatsWindow from './StatsWindow.tsx';
 /** Opens the window at the size it has on a desktop, on the page of that name; `later` for the second one called so. */
 async function open(t, { page, later = 0, loading = false, phone = false, width = 790, ...options } = {}) {
   const { root, document, window } = installTestDom(t, {
-    expose: ['HTMLElement', 'Node', 'Element', 'CustomEvent', 'history'],
+    expose: ['HTMLElement', 'Node', 'Element', 'CustomEvent', 'MutationObserver', 'history'],
     rootId: 'root',
   });
   if (phone) {
@@ -55,9 +55,7 @@ async function open(t, { page, later = 0, loading = false, phone = false, width 
 
 /** Waits until `read` says `wanted`, and fails with what it says instead. */
 async function becomes(read, wanted) {
-  const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
-  for (let turn = 0; turn < 50 && read() !== wanted; turn++) await act(tick);
-  assert.equal(read(), wanted);
+  await waitFor(() => read() === wanted);
 }
 
 const pickOf = (all, name) => {
@@ -636,34 +634,28 @@ test('a field of the dashboard opens its page on the same period, of all agents 
   assert.equal(pickNamed(all, 'Period').textContent, 'Last 30 days');
 });
 
-test('the line under a model of the sweet spots names the effort whose figures stand there, chosen or not', async (t) => {
-  const efforts = ['low', 'medium'].map((effort, at) => ({ effort, kept: 80 + at }));
+test('of a model stand the figures of its recommended effort, or of the one that keeps most, until another is pressed', async (t) => {
+  const efforts = ['low', 'medium'].map((effort, at) => ({ effort, kept: 80 + at, limit: 1 + at }));
   const sweet = ['low', null, undefined].map((spot, at) => ({ model: `m-${at}`, maker: 'x', sweet: spot, efforts }));
   const answers = { 7: { figures: sharedFigures(7, { sweet }) } };
   const { all, texts, click } = await open(t, { page: 'Recommended effort', answers });
   const told = () => [
-    texts('.pubstats-sweet .pubstats-name > :last-child'),
-    texts('.pubstats-four > p:first-child > b'),
     all('.pubstats-rungs [aria-checked="true"]').map(({ dataset }) => dataset.effort),
+    texts('.pubstats-sweet p:first-child > b'),
+    texts('.pubstats-costs small'),
   ];
-  assert.deepEqual(told(), [
-    ['Low', 'Medium', 'Medium'],
-    ['80%', '81%', '81%'],
-    ['low', 'medium', 'medium'],
-  ]);
+  assert.deepEqual(told(), [['low', 'medium', 'medium'], ['1.0%', '2.0%', '2.0%'], []]);
   assert.equal(all('.pubstats-rungs [data-spot]').length, 1, 'only one that is chosen is marked as such');
   await click(all('.pubstats-rungs')[1].querySelector('[data-effort="low"]'));
-  assert.deepEqual(told(), [
-    ['Low', 'Low', 'Medium'],
-    ['80%', '80%', '81%'],
-    ['low', 'low', 'medium'],
-  ]);
+  assert.deepEqual(told(), [['low', 'low', 'medium'], ['1.0%', '1.0%', '2.0%'], []]);
+  await click(all('.pubstats-rungs')[0].querySelector('[data-effort="medium"]'));
+  assert.deepEqual(told(), [['medium', 'low', 'medium'], ['2.0%', '1.0%', '2.0%'], ['+100%']]);
   await click(pickNamed(all, 'Model'));
   await click(all('[role="option"]').find(({ textContent }) => textContent === 'OpenAI'));
   assert.deepEqual(texts('.pubstats-empty'), ['No models'], 'a filter that leaves none');
 });
 
-test('a recommended effort without figures stands by its name, and what nobody recommended or pressed is not marked', async (t) => {
+test('a recommended effort without figures stands among the others, and what nobody recommended or pressed is not marked', async (t) => {
   const efforts = ['low', 'medium'].map((effort, at) => ({ effort, kept: 80 + at, limit: 1 }));
   const sweet = ['low', null, undefined, 'max'].map((spot, at) => ({
     ...{ model: `m-${at}`, maker: 'x', sweet: spot, efforts },
@@ -674,21 +666,20 @@ test('a recommended effort without figures stands by its name, and what nobody r
   });
   const rows = () =>
     all('.pubstats-sweet > section').map((row) => [
-      row.querySelector('.pubstats-name > :last-child').textContent,
-      row.querySelector('.pubstats-verdict')?.textContent.trim(),
-      row.querySelector('[data-spot], [data-picked]')?.dataset.effort,
-      [...row.querySelectorAll('.pubstats-four b')].map(({ textContent }) => textContent).join(' '),
-      row.querySelectorAll('[role="radio"][tabindex="0"]').length,
+      ...['[tabindex="0"]', '[data-spot]', '[data-picked]'].map((one) =>
+        [...row.querySelectorAll(`[role="radio"]${one}`)].map(({ textContent }) => textContent).join(' ')
+      ),
+      [...row.querySelectorAll('.pubstats-costs b')].map(({ textContent }) => textContent).join(' '),
     ]);
   const others = [
-    ['Low', undefined, 'low', '80% 1.0% — —', 1],
-    ['Medium', undefined, undefined, '81% 1.0% — —', 1],
-    ['Medium', undefined, undefined, '81% 1.0% — —', 1],
+    ['Low80%', 'Low80%', '', '1.0% — —'],
+    ['Medium81%', '', '', '1.0% — —'],
+    ['Medium81%', '', '', '1.0% — —'],
   ];
-  assert.deepEqual(rows(), [...others, ['Max', 'Recommended', undefined, '— — — —', 1]]);
+  assert.deepEqual(rows(), [...others, ['Max—', 'Max—', '', '— — —']]);
   await click(all('.pubstats-rungs')[3].querySelector('[data-effort="low"]'));
-  assert.deepEqual(rows(), [...others, ['Low', 'Recommended Max', 'low', '80% 1.0% — —', 1]]);
-  assert.equal(texts('.pubstats-four small').length, 0, 'nothing is compared with what has no figures');
+  assert.deepEqual(rows(), [...others, ['Low80%', 'Max—', 'Low80%', '1.0% — —']]);
+  assert.equal(texts('.pubstats-costs small').length, 0, 'nothing is compared with what has no figures');
 });
 
 test('days one chooses recommend what the 30-day file says, and have their figures without it', async (t) => {

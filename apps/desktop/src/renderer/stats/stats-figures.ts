@@ -457,7 +457,10 @@ export const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'ma
 const USUAL_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 /** The efforts that stand beside each other, lowest first. */
 export function effortsOf({ sweet }: StatsFigures): string[] {
-  const found = new Set([...USUAL_EFFORTS, ...sweet.flatMap(({ efforts }) => efforts.map(({ effort }) => effort))]);
+  const found = new Set([
+    ...USUAL_EFFORTS,
+    ...sweet.flatMap((row) => [row.sweet, ...row.efforts.map(({ effort }) => effort)]),
+  ]);
   return EFFORTS.filter((effort) => found.has(effort));
 }
 
