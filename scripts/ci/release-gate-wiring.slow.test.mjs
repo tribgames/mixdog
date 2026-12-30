@@ -567,6 +567,12 @@ test('release-gate.yml: a partial selection built on the own Linux machine is li
   );
   assert.equal(tests.if, inPlace);
   assert.equal(list.if, inPlace);
+  // the upload runs beside the tests, from its own name of the archive (GitHub refuses an `if` on a wait step)
+  assert.equal(upload.background, true);
+  assert.match(build[keep].run, /ln -f "\$RUNNER_TEMP\/core-tests-\$\{GATE_KEY\}-linux\.tar\.zst" core-tests\.tar\.zst/);
+  const uploaded = build.find((step) => step.wait === 'archive');
+  assert.ok(build.indexOf(uploaded) > build.indexOf(profiles[1]));
+  assert.equal(uploaded.if, undefined);
   // the same commands as the separate legs
   assert.equal(tests.run, stepsOf(gate.jobs['core-tests-linux']).find((s) => /^Run partition/.test(s.name ?? '')).run);
   assert.equal(list.run, stepsOf(gate.jobs['core-list-linux']).find((s) => s.id === 'ignored-audit').run);
@@ -1091,6 +1097,17 @@ test('release-gate.yml: desktop-computer builds the Computer Use helper once, be
   assert.doesNotMatch(JSON.stringify(helper), /MIXDOGD_BIN/);
 });
 
+test('release-gate.yml: a desktop-computer suite that fails keeps none of its shard from running', () => {
+  const { suite } = computerSteps();
+  const suites = suite.run.split('\n').filter((line) => /MIXDOG_SLOT=/.test(line));
+  assert.equal(suites.length, 7);
+  for (const line of suites) assert.match(line, / \|\| status=1$/);
+  assert.match(suite.run, /\n\s*exit "\$status"\s*$/);
+  // the visualize suite is left out of one shard's Electron lane and run by the other
+  assert.match(suite.run, /SLOT=computer-electron .* --exclude-path src\/main\/visualize\/ /);
+  assert.match(suite.run, /SLOT=visualize-electron .* npm run test:electron .* -- src\/main\/visualize\/ /);
+});
+
 test("release-gate.yml: desktop-computer-boot takes this run's Windows daemon and the desktop bundle, and the shards wait for neither", () => {
   const { desktop, suite } = computerSteps();
   assert.deepEqual(desktop.needs, ['changes']);
@@ -1511,7 +1528,14 @@ test('release-gate.yml: release calls take the shipped relay and use version-neu
       const save = steps.find(
         (step) =>
           step.uses?.startsWith('actions/cache/save@') &&
-          step.with.key === `\${{ steps.${restore.id}.outputs.cache-primary-key }}`
+          (step.with.key === `\${{ steps.${restore.id}.outputs.cache-primary-key }}` ||
+            // core-lint's key, whose last word says how the check ended
+            (jobName === 'core-lint' &&
+              step.with.key ===
+                restore.with.key.replace(
+                  /-checked$/,
+                  "-${{ steps.compile.outputs.checked == 'true' && 'checked' || 'ended' }}"
+                )))
       );
       assert.ok(save, `${jobName} saves ${prefix}`);
       assert.match(
@@ -3248,7 +3272,7 @@ exit 0`
       'node',
       `if [ "$1" = scripts/ci/clippy-graph.mjs ]; then printf "%s\\n" "crate-a,crate-b"; exit 0; fi\nexec "${slash(realNode)}" "$@"`
     );
-    const runCleanStep = () => {
+    const runCleanStep = (daemon = 'true') => {
       rmSync(cleanLog, { force: true });
       writeFileSync(ghEnv, '');
       writeFileSync(ghOutput, '');
@@ -3257,7 +3281,7 @@ exit 0`
         PATH: `${binDir}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`,
         GITHUB_ENV: slash(ghEnv),
         GITHUB_OUTPUT: slash(ghOutput),
-        CORE_DAEMON: 'true',
+        CORE_DAEMON: daemon,
       };
       const stamped = spawnSync(bashPath(), [slash(stampScriptPath)], { cwd: lintDir, encoding: 'utf8', env });
       assert.equal(stamped.status, 0, `stamp step failed: ${stamped.stderr}`);
@@ -3308,7 +3332,8 @@ exit 0`
     assert.notEqual(runPlainWithStamp(first.stamp, { FAKE_CLIPPY_WARN: '1', FAKE_CLEAN_EXIT: '1' }).status, 0);
     assert.equal(existsSync(passed), false, 'a warned crate left in the folder must not be vouched for');
     assert.equal(runCleanStep().cleaned, true, 'the next run cleans every workspace crate');
-    // The entry of a key is never written again: only a check without an error may write it, whatever ends the job.
+    // The entry of a key is never written again: a check with an error writes one of its own, once, and only one without an
+    // error the entry a later run takes as an exact hit.
     assert.equal(plain.id, 'compile');
     for (const name of [
       'Keep only the third-party dependencies in the cache',
@@ -3316,7 +3341,7 @@ exit 0`
     ])
       assert.match(
         stepsOf(lint).find((step) => step.name === name).if,
-        /^always\(\) && !cancelled\(\) && .* && steps\.compile\.outputs\.checked == 'true'$/,
+        /^always\(\) && !cancelled\(\) && .* && steps\.compile\.outputs\.ended == 'true' && \(steps\.compile\.outputs\.checked == 'true' \|\| !endsWith\(steps\.deps\.outputs\.cache-matched-key, format\('\{0\}-ended', steps\.cargo-key\.outputs\.key\)\)\)$/,
         name
       );
     // 3. A finding fails the step and keeps the crates without one: after a warning its crate alone is cleaned.
@@ -3334,6 +3359,14 @@ exit 0`
     // 4. Clean zero-warning pass writes .lint-passed.
     assert.equal(runPlainWithStamp(afterWarn.stamp).status, 0);
     assert.equal(readFileSync(join(targetDir, '.lint-passed'), 'utf8'), afterWarn.stamp);
+    // A check without the daemon compiles units of its own (no wrapper): it neither cleans, nor voids, nor writes the stamp.
+    for (const exit of ['', '101', '143']) {
+      const partial = runCleanStep('false');
+      assert.equal(partial.cleaned, false);
+      const ended = runPlainWithStamp(partial.stamp, { CORE_DAEMON: 'false', FAKE_CARGO_EXIT: exit });
+      assert.equal(ended.status, Number(exit), ended.stderr);
+      assert.equal(readFileSync(passed, 'utf8'), afterWarn.stamp);
+    }
     // 5. Next run with unchanged inputs skips cargo clean (and removes .lint-passed before cargo check).
     const second = runCleanStep();
     assert.equal(second.cleaned, false, 'matching .lint-passed must skip cargo clean');

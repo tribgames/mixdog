@@ -1482,9 +1482,9 @@ jobs:
         with:
           name: linux-desktop-fast-${{ matrix.shard }}of4
 
-  # The Windows computer leg in two shards that wait for no producer, balanced by measured time: shard 1 the Computer Use fast
-  # suites and the Electron lane, shard 2 the Computer Use slow suites, the small Windows slow suites in one invocation, and the
-  # Windows-only fast and root suites. The boot of the built app is desktop-computer-boot.
+  # The Windows computer leg in two shards that wait for no producer, balanced by measured time: shard 1 the Electron
+  # lane but for the visualize suite, shard 2 that suite, the Computer Use fast and slow suites, the small Windows slow suites in one
+  # invocation, and the Windows-only fast and root suites. The boot of the built app is desktop-computer-boot.
   desktop-computer:
     needs: [changes]
     if: needs.changes.outputs.desktop_windows == 'true' || needs.changes.outputs.desktop_computer == 'true'
@@ -1631,22 +1631,26 @@ jobs:
           RECEIPTS: ${{ runner.temp }}/receipts
           MIXDOG_COMPUTER_BIN: ${{ github.workspace }}/native/mixdog-computer/target/debug/mixdog-computer.exe
         # One receipt per invocation (scripts/ci/receipt.mjs): each command leaves its own, and the check below names them all.
+        # A suite that fails does not keep the ones after it from running.
         run: |
+          status=0
           if [[ "$SHARD" == 1 ]]; then
-            MIXDOG_SLOT=computer-fast MIXDOG_RECEIPT="$RECEIPTS/computer-fast.json" npm test --prefix apps/desktop -- src/main/computer/
-            # Every *.electron.test.mjs (the default lane excludes them), not only the Computer Use ones: the
-            # browser and visualize ones run here too. The app boot is desktop-computer-boot's.
-            MIXDOG_SLOT=computer-electron MIXDOG_RECEIPT="$RECEIPTS/computer-electron.json" npm run test:electron --prefix apps/desktop -- --exclude-path src/main/app-start.electron.test.mjs
+            # Every *.electron.test.mjs (the default lane excludes them), not only the Computer Use ones: the browser ones run
+            # here too. The visualize one is shard 2's, the app boot desktop-computer-boot's.
+            MIXDOG_SLOT=computer-electron MIXDOG_RECEIPT="$RECEIPTS/computer-electron.json" npm run test:electron --prefix apps/desktop -- --exclude-path src/main/app-start.electron.test.mjs --exclude-path src/main/visualize/ || status=1
           else
-            MIXDOG_SLOT=computer-slow MIXDOG_RECEIPT="$RECEIPTS/computer-slow.json" npm run test:slow --prefix apps/desktop -- src/main/computer/
+            MIXDOG_SLOT=computer-fast MIXDOG_RECEIPT="$RECEIPTS/computer-fast.json" npm test --prefix apps/desktop -- src/main/computer/ || status=1
+            MIXDOG_SLOT=visualize-electron MIXDOG_RECEIPT="$RECEIPTS/visualize-electron.json" npm run test:electron --prefix apps/desktop -- src/main/visualize/ || status=1
+            MIXDOG_SLOT=computer-slow MIXDOG_RECEIPT="$RECEIPTS/computer-slow.json" npm run test:slow --prefix apps/desktop -- src/main/computer/ || status=1
             # The files that skip cases off Windows, found by their own text: a new one needs no entry here.
             slow=$(node scripts/ci/coverage/windows-only.mjs "$MIXDOG_LEG#windows-slow" apps/desktop)
             fast=$(node scripts/ci/coverage/windows-only.mjs "$MIXDOG_LEG#windows-only" apps/desktop)
             root=$(node scripts/ci/coverage/windows-only.mjs "$MIXDOG_LEG#windows-only-root")
-            MIXDOG_SLOT=windows-slow MIXDOG_RECEIPT="$RECEIPTS/windows-slow.json" npm run test:slow --prefix apps/desktop -- $slow
-            MIXDOG_SLOT=windows-only MIXDOG_RECEIPT="$RECEIPTS/windows-only.json" npm test --prefix apps/desktop -- $fast
-            MIXDOG_SLOT=windows-only-root MIXDOG_RECEIPT="$RECEIPTS/windows-only-root.json" node scripts/test.mjs $root
+            MIXDOG_SLOT=windows-slow MIXDOG_RECEIPT="$RECEIPTS/windows-slow.json" npm run test:slow --prefix apps/desktop -- $slow || status=1
+            MIXDOG_SLOT=windows-only MIXDOG_RECEIPT="$RECEIPTS/windows-only.json" npm test --prefix apps/desktop -- $fast || status=1
+            MIXDOG_SLOT=windows-only-root MIXDOG_RECEIPT="$RECEIPTS/windows-only-root.json" node scripts/test.mjs $root || status=1
           fi
+          exit "$status"
       # A skipped or todo test outside scripts/ci/coverage/exceptions.json fails the job, and so does a receipt that is missing,
       # incomplete or empty (check-skips.mjs).
       - name: Check that no test of the Windows Computer Use suites skipped outside the reviewed list
@@ -1656,9 +1660,10 @@ jobs:
           RECEIPTS: ${{ runner.temp }}/receipts
         run: |
           if [[ "$SHARD" == 1 ]]; then
-            node scripts/ci/check-skips.mjs receipts "$RECEIPTS/computer-fast.json" "$RECEIPTS/computer-electron.json"
+            node scripts/ci/check-skips.mjs receipts "$RECEIPTS/computer-electron.json"
           else
-            node scripts/ci/check-skips.mjs receipts "$RECEIPTS/computer-slow.json" "$RECEIPTS/windows-slow.json" \
+            node scripts/ci/check-skips.mjs receipts "$RECEIPTS/computer-fast.json" "$RECEIPTS/visualize-electron.json" \
+              "$RECEIPTS/computer-slow.json" "$RECEIPTS/windows-slow.json" \
               "$RECEIPTS/windows-only.json" "$RECEIPTS/windows-only-root.json"
           fi
       - name: Save the Electron download
@@ -2770,8 +2775,10 @@ jobs:
           retention-days: ${{ github.event.inputs.rehearsal == 'true' && 1 || 14 }}
           if-no-files-found: error
       # Only a consumer on another runner reads the upload: core-entry, and the legs when this job does not test in place.
+      # In place it goes out beside the tests, which need none of it (it took 109 s of run 52713470923).
       - name: Upload the test archive
         id: archive
+        background: true
         if: needs.changes.outputs.core_linux_in_place != 'true' || needs.changes.outputs.core_entry == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -2785,7 +2792,8 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           rm -f core-tests.run
-          mv "$RUNNER_TEMP/core-tests-${GATE_KEY}-linux.tar.zst" core-tests.tar.zst
+          # A second name of the same file: the upload still reads it under the first.
+          ln -f "$RUNNER_TEMP/core-tests-${GATE_KEY}-linux.tar.zst" core-tests.tar.zst
           printf '%s' "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GATE_KEY" > core-tests.run
       # cargo leaves the test programs of every earlier build in the kept folder: 104 GB, 8 of them this version's. The archive holds
       # its build's listing, with the paths of this folder, ahead of the programs. Only a build of every crate: a push's selection
@@ -2963,6 +2971,8 @@ jobs:
         uses: ./.github/actions/upload-evidence
         with:
           name: linux-core-tests-1of1
+      - name: Wait for the archive's upload
+        wait: archive
       # Only a build of every crate writes the entry: a push's selection compiles the dependencies of its crates alone, and an
       # entry of those would be an exact hit that every later build compiles the rest after.
       - name: Keep only the third-party dependencies in the cache
@@ -4534,7 +4544,8 @@ jobs:
             ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/registry
             ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/git
             native/core/target
-          # `-checked`: the entries without it may be of a check that did not end; they still serve as a start (restore-keys).
+          # `-checked`: the entries without it are of a check that found an error (`-ended`) or did not end; they still serve as a
+          # start (restore-keys).
           key: core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-checked
           restore-keys: |
             core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
@@ -4613,8 +4624,13 @@ jobs:
       # third-party dependencies.
       - name: Keep only the third-party dependencies in the kept build folder (the project's own machine)
         if: runner.environment == 'self-hosted'
+        env:
+          CORE_DAEMON: ${{ needs.changes.outputs.core_daemon }}
         run: |
           set -euo pipefail
+          # A check without the daemon runs without the clippy wrapper, which cargo hashes into every workspace unit: its units
+          # are files of their own, so it neither finds the clippy ones fresh nor puts any in their place.
+          if [[ "$CORE_DAEMON" != true ]]; then exit 0; fi
           prev_stamp="$(cat "$CARGO_TARGET_DIR/.lint-passed" 2>/dev/null || true)"
           rm -f "$CARGO_TARGET_DIR/.lint-passed"
           if [[ "$prev_stamp" == "$MIXDOG_LINT_STAMP" ]]; then
@@ -4717,8 +4733,8 @@ jobs:
           if [[ "$status" == 0 ]]; then echo "checked=true" >> "$GITHUB_OUTPUT"; fi
           echo "ended=true" >> "$GITHUB_OUTPUT"
           # A crate with an error has no result cargo would find fresh; one with a warning has, and it goes.
-          if [[ -n "${CARGO_TARGET_DIR:-}" && -n "${MIXDOG_LINT_STAMP:-}" ]]; then
-            if [[ "$CORE_DAEMON" == true && -s "$MIXDOG_CLIPPY_WARNINGS_FILE" ]]; then
+          if [[ "$CORE_DAEMON" == true && -n "${CARGO_TARGET_DIR:-}" && -n "${MIXDOG_LINT_STAMP:-}" ]]; then
+            if [[ -s "$MIXDOG_CLIPPY_WARNINGS_FILE" ]]; then
               warned=$(sed 's/ (.*//; s/^/-p /' "$MIXDOG_CLIPPY_WARNINGS_FILE" | sort -u | tr '\n' ' ')
               # shellcheck disable=SC2086
               cargo clean --locked $warned
@@ -4747,20 +4763,21 @@ jobs:
           path: ${{ runner.temp }}/core-lint-units
           key: ${{ steps.units.outputs.cache-primary-key }}
       # Also after a warning: the compile that found it is what the entry saves, so a failing clippy does not leave every
-      # later run to compile the dependencies again. Only a check without an error: an entry of its key is never written twice, and
-      # one saved by a job that failed before the check (run 52004242861) left 222 packages for every later run to check.
+      # later run to compile the dependencies again. An entry of a key is never written twice, and one saved by a job that failed before
+      # the check (run 52004242861) left 222 packages for every later run to check: a check that ended with an error in a crate
+      # writes `-ended`, once per lockfile, and leaves `-checked` to the first check without one.
       - name: Keep only the third-party dependencies in the cache
-        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all' && steps.compile.outputs.checked == 'true'
+        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all' && steps.compile.outputs.ended == 'true' && (steps.compile.outputs.checked == 'true' || !endsWith(steps.deps.outputs.cache-matched-key, format('{0}-ended', steps.cargo-key.outputs.key)))
         run: node scripts/ci/prune-core-target.mjs --target native/core/target --profile debug --manifest-path native/core/Cargo.toml
       - name: Save the checked dependencies
-        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all' && steps.compile.outputs.checked == 'true'
+        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all' && steps.compile.outputs.ended == 'true' && (steps.compile.outputs.checked == 'true' || !endsWith(steps.deps.outputs.cache-matched-key, format('{0}-ended', steps.cargo-key.outputs.key)))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/registry
             ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/git
             native/core/target
-          key: ${{ steps.deps.outputs.cache-primary-key }}
+          key: core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-${{ steps.compile.outputs.checked == 'true' && 'checked' || 'ended' }}
 
   # What only a built mixdogd and the process-tree helper can show, from scripts/rust-core: the daemon boots
   # in the shipped profile (the build users run; its boot times are printed, not judged) and answers a first call,
