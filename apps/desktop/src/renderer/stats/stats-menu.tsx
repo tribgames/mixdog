@@ -100,16 +100,16 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
       },
       {
         id: 'speedTrend',
-        label: t('Performance over time'),
-        title: t('Performance over time'),
+        label: t('Daily trends'),
+        title: t('Daily trends'),
         icon: Activity,
         choices: ['models'],
         has: (figures) => trendFacts(figures).length > 0,
       },
       {
         id: 'sweet',
-        label: t('Sweet spot'),
-        title: t('Sweet spot'),
+        label: t('Recommended effort'),
+        title: t('Recommended effort'),
         hint: t('The effort that keeps the same code for the least of the limit, over the last 30 days'),
         icon: Target,
         choices: ['models'],
@@ -127,6 +127,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         hint: t('Of all connected subscriptions'),
         icon: LayoutPanelLeft,
         choices: [],
+        opensOn: 30,
         has: ({ plans }) => plans.length > 0,
       },
       {
@@ -135,6 +136,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         title: t('Plan combinations'),
         icon: Layers,
         choices: [],
+        opensOn: 30,
         has: ({ mix }) => mix.length > 0,
       },
       {
@@ -144,6 +146,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         hint: VALUE,
         icon: Coins,
         choices: [],
+        opensOn: 30,
         has: ({ value }) => value.length > 0,
       },
       {

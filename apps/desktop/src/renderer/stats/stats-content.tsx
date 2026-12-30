@@ -297,7 +297,7 @@ export function useStatsContent({
     setSpeed(null);
     onPage?.(next);
   };
-  /** From a field of the dashboard: its page says the same, of those days and of all. */
+  /** From a field of the dashboard: its page is of all agents and models too. */
   const goOn = (next: PageId) => {
     setAgent('all');
     setModels('all');

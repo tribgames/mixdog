@@ -157,7 +157,7 @@ function SweetLine({
 const BESIDE = 470;
 const LEAST_MARK = 40;
 
-/** 스윗스팟: which effort of a model the server recommends. */
+/** 추천 강도: which effort of a model the server recommends. */
 export function SweetPage({ view }: { view: StatsView }) {
   const { figures, filter } = view;
   const { tight, width } = useStatsLayout();

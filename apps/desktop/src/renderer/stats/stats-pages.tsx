@@ -389,7 +389,7 @@ const TREND_SCALES: Record<TrendFact, TrendScale> = {
   tokS: { least: 20, broad: 188, isMany: true },
 };
 
-/** 성능 추이: one figure of the best models over the days, by the best row model performance has of each, those without a
+/** 날짜별 추이: one figure of the best models over the days, by the best row model performance has of each, those without a
  *  curve last; the one that was pressed comes first with its effort in front, and is there whatever its place. */
 export function SpeedTrendPage({
   view,

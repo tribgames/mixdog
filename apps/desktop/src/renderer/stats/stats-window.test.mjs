@@ -235,7 +235,10 @@ test('every page offers the same periods after its other choices, opens on 7 day
     await click(button);
     if (pick().textContent !== periods[0]) opensOn.push([button.textContent, pick().textContent]);
   }
-  assert.deepEqual(opensOn, [['Value over time', 'Last 30 days']]);
+  assert.deepEqual(
+    opensOn,
+    ['Share', 'Combinations', 'Value', 'Value over time'].map((name) => [name, 'Last 30 days'])
+  );
   for (const period of periods.slice(0, 2)) {
     for (const [at, page] of texts('.pubstats-menu button').entries()) {
       await click(all('.pubstats-menu button')[at]);
@@ -293,7 +296,7 @@ test('days one chooses are read once each, and drawn when all of them are there'
   assert.equal(all('.pubstats-moved').length, 0);
 
   await chooseDays({ all, click: press }, '2026-12-23', '2026-12-23');
-  await goTo('Performance over time');
+  await goTo('Daily trends');
   assert.equal(all('.pubstats-line').length, 0);
   assert.match(texts('.pubstats-frame')[0], /70%LowDec 23$/, 'one day has its figure, and no curve');
 });
@@ -429,7 +432,7 @@ test('a model and a plan have one figure, place and rounding on every page and c
   assert.equal(wordsOf('.pubstats-picks li', MODEL), `2 ${MODEL} High 39.0% Apply`);
   await goTo('Performance');
   assert.equal(wordsOf('.pubstats-row', MODEL), `1 ${MODEL} High 91% — 6m 40s — —`);
-  await goTo('Performance over time');
+  await goTo('Daily trends');
   assert.match(wordsOf('.pubstats-frame', MODEL), /^GPT-6.3 Astra No. 1 91% High /);
   assert.equal(placeOf('.pubstats-frame', MODEL), 0);
   await goTo('Value');
@@ -459,7 +462,7 @@ test('what is told of one day alone has its figure in a card like the others, wi
     speed: { all: models.map(([model, kept]) => ({ model, maker: 'openai', kept })) },
     trend: models.map(([model, , count]) => ({ model, maker: 'openai', kept: known(count) })),
   });
-  const { all, texts, click, goTo } = await open(t, { page: 'Performance over time', answers: { 7: { figures } } });
+  const { all, texts, click, goTo } = await open(t, { page: 'Daily trends', answers: { 7: { figures } } });
   await choose7Days({ all, click });
   const drawn = (selector) => all('.pubstats-frame').map((one) => Boolean(one.querySelector(selector)));
   assert.deepEqual(drawn('.pubstats-line'), [true, false], 'the ones without a curve come last');
@@ -508,7 +511,7 @@ test('no choice changes its width or its place, whatever is chosen', async (t) =
     [790, 'Extensions', 'Period', ['Last 30 days']],
     [790, 'Performance', 'Agent', ['Lead', 'Worker']],
     [540, 'Performance', 'Agent', ['Lead', 'Worker']],
-    [540, 'Performance over time', 'Model', ['Usable models', 'Anthropic']],
+    [540, 'Daily trends', 'Model', ['Usable models', 'Anthropic']],
     [700, 'Performance', 'Model', ['Usable models', 'Anthropic']],
   ]) {
     await t.test(`${page}, ${label} at ${width} px`, async (t) => {
@@ -561,7 +564,7 @@ test('the line under a model of the sweet spots names the effort whose figures s
   const efforts = ['low', 'medium'].map((effort, at) => ({ effort, kept: 80 + at }));
   const sweet = ['low', null, undefined].map((spot, at) => ({ model: `m-${at}`, maker: 'x', sweet: spot, efforts }));
   const answers = { 7: { figures: sharedFigures(7, { sweet }) } };
-  const { all, texts, click } = await open(t, { page: 'Sweet spot', answers });
+  const { all, texts, click } = await open(t, { page: 'Recommended effort', answers });
   const told = () => [
     texts('.pubstats-sweet .pubstats-name > :last-child'),
     texts('.pubstats-four > p:first-child > b'),
@@ -590,7 +593,7 @@ test('a recommended effort without figures stands by its name, and what nobody r
     ...{ model: `m-${at}`, maker: 'x', sweet: spot, efforts },
   }));
   const { all, texts, click } = await open(t, {
-    page: 'Sweet spot',
+    page: 'Recommended effort',
     answers: { 7: { figures: sharedFigures(7, { sweet }) } },
   });
   const rows = () =>
@@ -631,7 +634,7 @@ test('days one chooses recommend what the 30-day file says, and have their figur
       const { host, all, goTo } = window;
       await chooseDays(window, day, day);
       assert.ok(!host.asked.some(([, span]) => span === 30), 'no other page needs it');
-      await goTo('Sweet spot');
+      await goTo('Recommended effort');
       assert.ok(host.asked.some(([, span]) => span === 30));
       const shown = () =>
         ['.pubstats-rungs [role="radio"]', '.pubstats-rungs [data-spot]'].map((one) =>
@@ -640,7 +643,7 @@ test('days one chooses recommend what the 30-day file says, and have their figur
       assert.deepEqual(shown(), [['low', 'medium'], spots]);
       given[30] = answers[30];
       await goTo('Performance');
-      await goTo('Sweet spot');
+      await goTo('Recommended effort');
       assert.deepEqual(shown(), [['low', 'medium'], ['low']], 'it comes to the figures that stand there already');
     });
 });
@@ -764,7 +767,7 @@ test('a page the last figures have nothing for waits for its own, and does not s
   await waitFor(() => !all('[aria-busy="true"]').length);
   await click(pickNamed(all, 'Period'));
   await click(all('[role="option"]')[1]);
-  for (const name of ['Performance over time', 'Sweet spot', 'Value over time']) {
+  for (const name of ['Daily trends', 'Recommended effort', 'Value over time']) {
     await goTo(name);
     assert.deepEqual([all('.pubstats-page').length, texts('.pubstats-empty')], [1, []], name);
   }
@@ -788,7 +791,7 @@ for (const [what, known, rows] of [
         { provider: 'anthropic', share: 40, tiers: known },
       ],
     };
-    const answers = { 7: { figures: sharedFigures(7, { plans }) } };
+    const answers = { 30: { figures: sharedFigures(30, { plans }) } };
     const { all, texts, document } = await open(t, { page: 'Share', later: 1, answers });
     assert.deepEqual([texts('.pubstats-flow ul > li').length, texts('.pubstats-flow ol > li')], [2, rows]);
     assert.equal(all('.pubstats-flow > svg path').length, 2 + rows.length);
