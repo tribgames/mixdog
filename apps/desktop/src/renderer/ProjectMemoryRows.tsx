@@ -231,7 +231,7 @@ export function memoryEditRow({
       />
       <div className="projects-memory-actions">
         <Button
-          variant="quiet-danger"
+          variant={confirmDeleteMemory === entry.id ? 'danger' : 'quiet-danger'}
           size="sm"
           disabled={memoryBusy}
           onClick={() => {

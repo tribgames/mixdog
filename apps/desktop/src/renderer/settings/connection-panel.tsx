@@ -349,7 +349,7 @@ function ConnectedDevicesGroup({
                       </Button>
                     )}
                     <Button
-                      variant="quiet-danger"
+                      variant={confirmClient === client.id ? 'danger' : 'quiet-danger'}
                       size="sm"
                       disabled={Boolean(revokingClient) || Boolean(client.pendingRemoval)}
                       onClick={() =>
