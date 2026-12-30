@@ -16,7 +16,7 @@ rather than imposing stricter standards, all in the first review, most severe
 first, marked P1 (wrong result, lost data, broken contract, or security), P2
 (reachable failure in a rarer case), or P3 (minor). A deliberate design choice
 is not a finding; style and naming are findings only when they break a
-documented project rule. Describe each in a few sentences: path/symbol, the real-use
+documented project rule. Describe each in one or two sentences: path/symbol, the real-use
 input or sequence reaching it, and what the user sees; cite any broken
 project rule. Put cases no real use reaches (hypothetical input or ordering
 ruled out by design) on one line under "Not blocking", unless they lose data,

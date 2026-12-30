@@ -197,7 +197,7 @@ pub fn produced_file_lines(files: &[Value], omitted: f64) -> Vec<String> {
         return Vec::new();
     }
     let mut lines = vec!["Files produced:".to_string()];
-    lines.extend(list.iter().map(|file| format!("- {} — {}", one_line(file.get("name")), one_line(file.get("path")))));
+    lines.extend(list.iter().map(|file| format!("- {}", one_line(file.get("path")))));
     if omitted > 0.0 {
         lines.push(format!("- …and {} more", number_to_string(omitted)));
     }

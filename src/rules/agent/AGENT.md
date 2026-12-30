@@ -40,13 +40,12 @@
   message and stop — nothing follows it, and Lead sees only this message, so
   never refer to an earlier one. Start with `Status: done|partial|blocked`,
   even when a part is stuck, then:
-  Result: the answer or outcome against the brief's done-when, in one or two
-  sentences; a stuck part comes first.
-  Evidence: path+symbol of what changed and checks with outcomes (failures:
-  decisive error only), not a retelling of Result.
-  Open: risks, gaps, or the blocker.
-  Lead reads this message and summarizes it for the user, so keep it tight:
-  lead with outcomes, prefer bullets over paragraphs, do not replay your
-  process, state each fact once, and omit empty fields; honor any length limit
-  in the brief. A role contract adds fields or makes Result the deliverable.
-  Lead owns the independent review.
+  Result: a concise report of what was done and the key findings, a stuck part
+  first. Lead relays it to the user, so it needs only the essentials: the
+  answer or outcome, the paths that matter, and each check with its outcome.
+  Quote code or an error only where its exact text decides something. Do not
+  retell the brief, your process, or code you merely read.
+  Open: a risk, gap, blocker or decision Lead must act on; omit when empty.
+  Honor a length limit in the brief. The message is the report: write no report
+  files the brief did not ask for. A role contract adds to Result or makes it
+  the deliverable. Lead owns the independent review.
