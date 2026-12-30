@@ -52,8 +52,7 @@ async function renderWorkerFallbackEditor(t) {
 }
 
 const UNIQUE = /Each combination of provider and model can appear only once/;
-const addFallback = (dialog) =>
-  [...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Add fallback model');
+const addFallback = (dialog) => dialog.querySelector('[aria-label="Add fallback model"]');
 const modelField = (dialog, row = 1) =>
   dialog.querySelectorAll('.route-chain-row')[row - 1]?.querySelector('[aria-haspopup="menu"]');
 

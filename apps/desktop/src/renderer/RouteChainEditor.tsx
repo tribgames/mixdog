@@ -13,7 +13,7 @@ import { usePointerReorder } from './pointer-reorder';
 import { classes } from './ui/classes';
 import { type ControlSize, FieldNote } from './ui/field';
 import { Row } from './ui/group';
-import { Button, IconButton } from './ui/primitives';
+import { IconButton } from './ui/primitives';
 import './route-chain-editor.css';
 
 // The shared route helpers are untyped (.mjs): a model option or selection is read as the route record they take.
@@ -95,15 +95,13 @@ export function RouteChainEditor({
   const small = size === 'sm';
   const ordered = rows.length > 1;
   const add = allowFallbacks && (
-    <Button
-      variant={small ? 'plain' : 'quiet'}
-      size={size}
+    <IconButton
+      size="sm"
       icon="plus"
+      label={t('Add fallback model')}
       disabled={disabled || !canAdd}
       onClick={() => save([...rows, {}])}
-    >
-      {t('Add fallback model')}
-    </Button>
+    />
   );
   return (
     <Row size={size} title={t('Model')} layout="wide" side={add}>

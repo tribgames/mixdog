@@ -218,6 +218,10 @@ html[data-mixdog-mobile-tabs] .mx-fold > summary {
 .mx-row.is-sm > .mx-row-side:has(> .mx-button.is-plain) {
   margin-inline-end: calc(-1 * var(--mx-space-2));
 }
+/* So does the sign of an icon button. */
+.mx-row.is-sm > .mx-row-side:has(> .mx-icon-button) {
+  margin-inline-end: -7px;
+}
 .mx-row.is-sm.is-wide > .mx-row-control {
   flex: none;
 }

@@ -12,24 +12,30 @@
   align-items: center;
   gap: 8px;
 }
-/* A route as a field (ModelRouteEditor.tsx): as wide as the room it is given. */
+/* A route as a field (ModelRouteEditor.tsx): one width whatever its model is called, less only where there is less room:
+   the composer menu's, or in a chain, which names each sign-in too, a longer one. A phone's takes the room it is given. */
 .route-field {
+  --route-field-width: 224px;
   min-width: 0;
+  width: calc(var(--route-field-width) * var(--mx-content-scale, 1));
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+/* The × stands at the row's end. */
+.route-chain-row > .route-field {
+  --route-field-width: 340px;
+  margin-inline-end: auto;
+}
+html[data-mixdog-mobile-tabs] .route-field {
   width: 100%;
   flex: 1 1 0;
-}
-/* One width in every row whatever its model is called, less only where the row has less, with the × at the row's end.
-   A phone's field runs up to its ×. */
-html:not([data-mixdog-mobile-tabs]) .route-chain-row > .route-field {
-  flex: 0 1 calc(340px * var(--mx-content-scale, 1));
-  margin-inline-end: auto;
 }
 /* The field names its sign-in beside the model (#340); a long model name
    ellipsizes so the sign-in name and the effort always stay visible. */
 .route-field .route-trigger-copy > .model-route-label {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 6px;
 }
 .route-field .model-route-label > * {
   flex: none;

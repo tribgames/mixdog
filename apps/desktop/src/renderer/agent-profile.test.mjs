@@ -188,7 +188,7 @@ test('a bot profile shows and saves its fallback models; a route without any sta
   );
   await settle();
   assert.equal(document.querySelectorAll('.agent-profile .route-chain-row').length, 2);
-  assert.ok(button('Add fallback model'));
+  assert.ok(document.querySelector('.agent-profile [aria-label="Add fallback model"]'));
   assert.equal(document.querySelector('.agent-profile-footer'), null, 'loading the chain is not a change');
   await act(async () => document.querySelector('.agent-profile [aria-label="Remove model 2"]').click());
   await act(async () =>

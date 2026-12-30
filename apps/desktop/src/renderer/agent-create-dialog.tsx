@@ -214,7 +214,7 @@ export function AgentCreateForm({
             onChange={setName}
           />
         </Row>
-        <Row title={t('Model')} layout="wide">
+        <Row title={t('Model')}>
           <ModelRouteEditor
             models={models}
             providerNames={providerNames}
