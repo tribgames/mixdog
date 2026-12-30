@@ -512,6 +512,8 @@ async fn previews_go_after_a_week_or_the_oldest_over_their_limit() {
     let rig = Rig::new();
     let preview = |session: &str| write(&rig.data().join("previews").join(session).join("deck.pptx.mixdog-preview.pdf"), 100);
     let (first, second) = (preview("office_a"), preview("office_b"));
+    // Files written one after the other may bear the same time.
+    std::fs::File::options().write(true).open(&second).unwrap().set_modified(SystemTime::now() + Duration::from_secs(60)).unwrap();
     assert_eq!(rig.sweep_after(STANDING, 6 * DAY).await, 0, "within the limit they stay for a week");
     let tight = Limits { previews_bytes: 100, ..STANDING };
     assert_eq!(rig.sweep_after(tight, HOUR).await, 0, "a render under way keeps its files");
