@@ -32,6 +32,10 @@ export const NOT_READS = {
   'apps/desktop/scripts/dev-isolated-lifecycle.slow.test.mjs': 'builds a fake repository under a temporary root',
   'scripts/check-machine-paths.mjs':
     'names the corpus files it exempts; its scan of every tracked file runs in `changes` on every event',
+  'scripts/ci/core-inputs.mjs':
+    'names the core sources whose reads it lists; `changes` holds the list to them on every push',
+  'scripts/ci/core-select.mjs':
+    'reads the crates in `changes` and in the local gate; the root tests that import it pass their own',
   'scripts/ci/gate-proof.mjs': 'reads its files at the two commits under proof through git; its tests pass their own',
 };
 

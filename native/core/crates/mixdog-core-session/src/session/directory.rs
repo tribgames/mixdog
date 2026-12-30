@@ -721,6 +721,8 @@ impl DeleteHold {
     }
 }
 
+/// Told a task whose report is stored, or never will be.
+type ReportStored = Arc<dyn Fn(&str) + Send + Sync>;
 type ListedKey = (ThreadId, Option<&'static [&'static str]>);
 /// A record read under way, for as long as a caller awaits it.
 type ListedRead = futures::future::WeakShared<futures::future::BoxFuture<'static, Result<Option<Header>, CoreError>>>;
@@ -780,7 +782,7 @@ pub(crate) struct DirState {
     /// The row writes drained before the threads stop (`RowWrites`).
     row_writes: std::sync::OnceLock<Arc<dyn RowWrites>>,
     /// Told the task of each agent's report its owner has stored, or never will.
-    report_stored: std::sync::OnceLock<Arc<dyn Fn(&str) + Send + Sync>>,
+    report_stored: std::sync::OnceLock<ReportStored>,
     /// The threads that are listed before they are there (`ArrivingThreads`).
     arriving: std::sync::OnceLock<Arc<dyn ArrivingThreads>>,
     /// Where a thread's moved live facts republish its roster row (every cell holds it).
@@ -1204,7 +1206,7 @@ impl SessionDirectory {
     ) -> Told {
         let (durable, stored) = oneshot::channel();
         let taken = self.send_notice(owner, surface, task_id, status, text, card, None, Some(durable), hop, wakes_opened).await;
-        let told: Arc<dyn Fn(&str) + Send + Sync> = match (surface, self.inner.report_stored.get()) {
+        let told: ReportStored = match (surface, self.inner.report_stored.get()) {
             ("shell", _) => {
                 let wakes = self.inner.deps.wakes.clone();
                 Arc::new(move |task| wakes.end_stored(task))

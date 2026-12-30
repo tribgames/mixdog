@@ -54,7 +54,7 @@ export const CORE_INPUTS = [
 export const isCoreInput = (path) => CORE_INPUTS.some((re) => re.test(path) || re.test(`${path}/`));
 
 // The crates whose tests start the Node runtime (NODE_RUNTIME in REVIEWED).
-const NODE_RUNTIME_TESTS = ['mixdog-entry', 'mixdog-office', 'mixdog-tui'];
+const NODE_RUNTIME_TESTS = ['mixdog-cli', 'mixdog-entry', 'mixdog-office', 'mixdog-tui'];
 
 /**
  * The crates that read an input outside the crates; every entry that matches a path adds its crates. `product`: the crate's
@@ -72,13 +72,12 @@ export const INPUT_READERS = [
   // The launcher the daemon-lifecycle test imports, with the modules it imports.
   { inputs: /^packages\/protocol-client\/src\//, tests: ['mixdog-daemon-lifecycle'] },
   { inputs: /^bin\//, tests: NODE_RUNTIME_TESTS },
-  { inputs: /^package\.json$/, tests: ['mixdog-app-server-daemon', 'mixdog-cli', ...NODE_RUNTIME_TESTS] },
+  { inputs: /^package\.json$/, tests: ['mixdog-app-server-daemon', ...NODE_RUNTIME_TESTS] },
   { inputs: /^package-lock\.json$/, tests: NODE_RUNTIME_TESTS },
   {
     inputs: /^src\//,
     tests: [
       'mixdog-app-server-daemon',
-      'mixdog-cli',
       'mixdog-core',
       'mixdog-core-agents',
       'mixdog-core-config',
