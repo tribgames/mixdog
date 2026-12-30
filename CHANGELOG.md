@@ -21,6 +21,7 @@ This update opens large files and videos right away on your phone, lets you view
 - Changed every page of Statistics to show the last 7 days, the last 30 days or the days you pick, and Performance to list models by reasoning effort.
 - Changed the value of Claude plans in Statistics to leave out Fable and show Fable's own figure beside it.
 - Changed commands that keep running, such as servers, so they no longer leave a conversation shown as working. Only a command the agent waits for does.
+- Changed the app on Windows to slow down less while builds or tests take up the whole processor.
 - Changed very long replies and conversations to open faster, starting from the end (#709).
 - Changed pages, videos and Visualize you cannot see to rest and use less memory. Calls, audio you are listening to and picture-in-picture go on.
 - Changed attached images to be sent at the largest size the model can read.
@@ -37,6 +38,7 @@ This update opens large files and videos right away on your phone, lets you view
 - Fixed a conversation's terminal opening in a folder other than its working folder.
 - Fixed the PC browser view on your phone switching from video to still images or showing the previous page.
 - Fixed some plans missing from Statistics and some work being counted twice.
+- Fixed the model field and its menus stretching across the whole window when choosing an agent's model.
 
 ## v1.5.10 - 2026-12-28
 

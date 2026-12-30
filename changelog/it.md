@@ -19,6 +19,7 @@ Questo aggiornamento apre subito file di grandi dimensioni e video sul telefono,
 - Ogni pagina di Statistiche mostra ora gli ultimi 7 giorni, gli ultimi 30 giorni o i giorni scelti da te, e Prestazioni elenca i modelli per livello di ragionamento.
 - Il Valore dei piani Claude in Statistiche esclude ora Fable e mostra accanto il dato proprio di Fable.
 - I comandi che restano in esecuzione, come i server, non lasciano più una conversazione indicata come in corso. Lo fa solo un comando atteso dall’agente.
+- Su Windows l’app rallenta ora di meno quando build o test impegnano l’intero processore.
 - Risposte e conversazioni molto lunghe si aprono ora più velocemente, partendo dalla fine (#709).
 - Pagine, video e Visualizza che non sono visibili vanno ora a riposo e usano meno memoria. Chiamate, audio in riproduzione e picture-in-picture continuano.
 - Le immagini allegate vengono ora inviate alla dimensione massima che il modello può leggere.
@@ -35,6 +36,7 @@ Questo aggiornamento apre subito file di grandi dimensioni e video sul telefono,
 - Risolto il problema del terminale di una conversazione che si apriva in una cartella diversa dalla cartella di lavoro.
 - Risolto il problema della vista del browser del PC sul telefono che passava da video a immagini fisse o mostrava la pagina precedente.
 - Risolto il problema di alcuni piani mancanti in Statistiche e di alcune attività conteggiate due volte.
+- Risolto il problema del campo del modello e dei menu che apre che si allargavano per tutta la finestra quando si sceglieva il modello di un agente.
 
 ## v1.5.10 - 2026-12-28
 

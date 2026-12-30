@@ -19,6 +19,7 @@ Esta atualização abre arquivos grandes e vídeos na hora no celular, permite v
 - Todas as páginas de Estatísticas agora exibem os últimos 7 dias, os últimos 30 dias ou os dias que você escolher, e Desempenho lista os modelos por nível de raciocínio.
 - O Valor dos planos Claude em Estatísticas agora exclui o Fable e mostra o número próprio do Fable ao lado.
 - Comandos que continuam rodando, como servidores, não deixam mais uma conversa marcada como em andamento. Apenas um comando que o agente está aguardando faz isso.
+- No Windows, o aplicativo agora fica menos lento enquanto builds ou testes usam todo o processador.
 - Respostas e conversas muito longas agora abrem mais rápido, começando pelo final (#709).
 - Páginas, vídeos e Visualizar que não estão visíveis agora descansam e usam menos memória. Chamadas, áudio em reprodução e picture-in-picture continuam normalmente.
 - Imagens anexadas agora são enviadas no maior tamanho que o modelo consegue ler.
@@ -35,6 +36,7 @@ Esta atualização abre arquivos grandes e vídeos na hora no celular, permite v
 - Corrigido o terminal de uma conversa abrindo em uma pasta diferente da sua pasta de trabalho.
 - Corrigida a visualização do navegador do PC no celular trocando de vídeo para imagens estáticas ou mostrando a página anterior.
 - Corrigidos alguns planos ausentes em Estatísticas e alguns trabalhos contados duas vezes.
+- Corrigido o problema em que, ao escolher o modelo de um agente, o campo de modelo e os menus que ele abre se esticavam por toda a janela.
 
 ## v1.5.10 - 2026-12-28
 

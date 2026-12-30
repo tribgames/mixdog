@@ -19,6 +19,7 @@ Bản cập nhật này giúp mở ngay các tệp và video lớn trên điện
 - Mọi trang trong Thống kê nay đều hiển thị được 7 ngày qua, 30 ngày qua hoặc khoảng ngày bạn chọn, và mục Hiệu năng nay liệt kê các mô hình theo mức độ suy luận.
 - Trang Giá trị trong Thống kê nay tính giá trị các gói Claude tách riêng Fable và hiển thị số liệu riêng của Fable ngay bên cạnh.
 - Các lệnh vẫn tiếp tục chạy (như máy chủ) nay không còn khiến cuộc trò chuyện hiển thị là đang làm việc. Chỉ lệnh mà agent đang chờ mới hiển thị như vậy.
+- Trên Windows, ứng dụng nay ít bị chậm hơn khi các tác vụ dựng hoặc kiểm thử dùng hết bộ xử lý.
 - Các câu trả lời và cuộc trò chuyện rất dài nay mở nhanh hơn, bắt đầu từ phần cuối (#709).
 - Các trang, video và Trực quan hóa đang không hiển thị nay tự nghỉ để dùng ít bộ nhớ hơn. Cuộc gọi, âm thanh bạn đang nghe và chế độ hình trong hình vẫn chạy bình thường.
 - Ảnh đính kèm nay được gửi ở kích thước lớn nhất mà mô hình có thể đọc.
@@ -35,6 +36,7 @@ Bản cập nhật này giúp mở ngay các tệp và video lớn trên điện
 - Sửa lỗi terminal của một cuộc trò chuyện mở ở thư mục khác thay vì thư mục làm việc của nó.
 - Sửa lỗi màn hình trình duyệt máy tính trên điện thoại chuyển từ video sang ảnh tĩnh hoặc hiển thị lại trang trước đó.
 - Sửa lỗi một số gói bị thiếu trong Thống kê và một số công việc bị tính hai lần.
+- Sửa lỗi khi chọn mô hình cho agent, ô chọn mô hình và các menu mở ra bị kéo giãn ra toàn bộ cửa sổ.
 
 ## v1.5.10 - 2026-12-28
 

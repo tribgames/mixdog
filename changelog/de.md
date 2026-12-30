@@ -19,6 +19,7 @@ Dieses Update öffnet große Dateien und Videos sofort auf dem Smartphone, zeigt
 - Alle Seiten unter Statistiken zeigen jetzt die letzten 7 Tage, die letzten 30 Tage oder einen frei gewählten Zeitraum an, und Leistung listet Modelle nach Reasoning-Aufwand auf.
 - Unter Statistiken schließt der Wert von Claude-Plänen jetzt Fable aus und zeigt den eigenen Wert von Fable daneben an.
 - Durchlaufende Befehle wie Server lassen eine Unterhaltung nicht mehr als aktiv arbeitend erscheinen. Nur ein Befehl, auf den der Agent wartet, tut das.
+- Unter Windows wird die App jetzt weniger langsam, wenn Builds oder Tests den gesamten Prozessor auslasten.
 - Sehr lange Antworten und Unterhaltungen öffnen sich jetzt schneller, beginnend am Ende (#709).
 - Nicht sichtbare Seiten, Videos und Visualisieren ruhen jetzt und verbrauchen weniger Arbeitsspeicher. Anrufe, laufendes Audio und Bild-in-Bild laufen weiter.
 - Angehängte Bilder werden jetzt in der größten Auflösung gesendet, die das Modell lesen kann.
@@ -35,6 +36,7 @@ Dieses Update öffnet große Dateien und Videos sofort auf dem Smartphone, zeigt
 - Das Terminal einer Unterhaltung öffnete sich in einem anderen Ordner als ihrem Arbeitsordner.
 - Die Ansicht des PC-Browsers auf dem Smartphone wechselte von Video zu Standbildern oder zeigte die vorherige Seite an.
 - Einige Pläne fehlten in den Statistiken und manche Arbeiten wurden doppelt gezählt.
+- Beim Auswählen eines Agenten-Modells dehnten sich das Modellfeld und die geöffneten Menüs über das gesamte Fenster aus.
 
 ## v1.5.10 - 2026-12-28
 
