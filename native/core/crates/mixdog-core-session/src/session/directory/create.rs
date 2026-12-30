@@ -90,7 +90,7 @@ impl DirInner {
             let mut shard = self.lock_shard(&id);
             self.admitting(&id)?;
             match (shard.get(&id), &spec.starting) {
-                (None, None) if !lock(&self.teardowns).contains_key(&id) => {}
+                (None, None) if !self.is_occupied(&id) => {}
                 (Some(Slot_::Starting(mark)), Some(starting)) if Arc::ptr_eq(mark, &starting.mark) => {}
                 // The start's hold was let go (shutdown drains every slot).
                 (None, Some(_)) => return Err(CoreError::ThreadClosing { thread_id: id.clone() }),

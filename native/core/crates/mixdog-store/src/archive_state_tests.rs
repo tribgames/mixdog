@@ -244,10 +244,7 @@ async fn the_background_projection_settles_the_debt_and_ends_with_the_stop() {
         }
         states.start_projection();
         if !stopped_first {
-            for _ in 0..200 {
-                if !index.archive_owed() {
-                    break;
-                }
+            while index.archive_owed() {
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
         }

@@ -4469,7 +4469,7 @@ async fn sweep_session_ids_matches_sweep_sessions_and_fails_closed() {
 
     // The ids are read alone: whatever else of a row is damaged, its session stays on the list.
     let conn = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
-    conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    conn.busy_timeout(mixdog_testkit::HANG_LIMIT).unwrap();
     let original_l2: String = conn.query_row("SELECT summary FROM sessions WHERE id = 'l2'", [], |r| r.get(0)).unwrap();
     for raw in [r#"{"id":"summary_override","updatedAt":150}"#, r#"{"updatedAt":150}"#] {
         conn.execute("UPDATE sessions SET summary = ?1 WHERE id = 'l2'", [raw]).unwrap();

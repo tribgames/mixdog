@@ -423,6 +423,98 @@ fn fold_opened(lane: &InLane<CpuInteractive>, deps: &SessionDeps, log: OpenedLog
 }
 
 #[cfg(test)]
+mod while_closed_tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    async fn closed(directory: &SessionDirectory, id: &ThreadId) -> u64 {
+        directory.create_with_id(id.clone(), Default::default(), json!({})).await.unwrap();
+        directory.release(id).await;
+        directory.unload_settled(id).await;
+        assert!(directory.handle(id).is_none(), "{id} is closed");
+        mixdog_store::log_epoch::settled(id.as_str()).unwrap()
+    }
+
+    /// While work runs on one closed session, another session whose slot lies under the same lock opens; the one worked on opens
+    /// after the work, is not created anew and not worked on twice at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn work_on_a_closed_session_holds_up_that_session_alone() {
+        let rig = crate::session::testing::Rig::new();
+        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+        let worked = ThreadId::from("held-closed");
+        let beside = (0..).map(|n| ThreadId::from(format!("beside-{n}"))).find(|id| DirInner::shard_index(id) == DirInner::shard_index(&worked)).unwrap();
+        closed(&directory, &beside).await;
+        let version = closed(&directory, &worked).await;
+        let open = |id: &ThreadId| {
+            let (directory, id) = (directory.clone(), id.clone());
+            tokio::spawn(async move { directory.open_handle(&id, &CallContext::internal("test")).await.is_ok() })
+        };
+        let mut waiting = None;
+        let runtime = tokio::runtime::Handle::current();
+        let ran = tokio::task::block_in_place(|| {
+            directory.while_closed(&worked, version, &mut || {
+                assert!(!directory.while_closed(&worked, version, &mut || panic!("it is worked on")));
+                let again = directory.create_with_id(worked.clone(), Default::default(), json!({}));
+                assert!(runtime.block_on(again).is_err(), "it is there");
+                let opening = open(&worked);
+                let other = runtime.block_on(tokio::time::timeout(Duration::from_secs(30), open(&beside)));
+                assert!(other.expect("the other session does not wait").unwrap());
+                std::thread::sleep(Duration::from_millis(100));
+                assert!(!opening.is_finished(), "its own open waits");
+                waiting = Some(opening);
+            })
+        });
+        assert!(ran && waiting.unwrap().await.unwrap(), "it opens after the work");
+        assert!(!directory.while_closed(&worked, version, &mut || panic!("it is open")));
+    }
+
+    /// An open that waits for work the shutdown did not outlast loads nothing once the work ends; the shutdown waits for the work
+    /// as long as it waits for any close work, and none begins after it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_open_that_waited_past_the_shutdown_loads_nothing() {
+        let rig = crate::session::testing::Rig::new();
+        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+        let id = ThreadId::from("held-past-shutdown");
+        let version = closed(&directory, &id).await;
+        let loads = directory.inner.loads.load(std::sync::atomic::Ordering::SeqCst);
+        let (began, begun) = oneshot::channel();
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let work = {
+            let (directory, id, mut began) = (directory.clone(), id.clone(), Some(began));
+            std::thread::spawn(move || {
+                directory.while_closed(&id, version, &mut || {
+                    let _ = began.take().unwrap().send(());
+                    let _ = ended.recv();
+                })
+            })
+        };
+        begun.await.unwrap();
+        let opening = {
+            let (directory, id) = (directory.clone(), id.clone());
+            tokio::spawn(async move { directory.open_handle(&id, &CallContext::internal("test")).await.is_ok() })
+        };
+        while directory.held_ids().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let stopping = {
+            let directory = directory.clone();
+            tokio::spawn(async move { directory.shutdown().await })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let waited = !stopping.is_finished();
+        stopping.await.unwrap();
+        end.send(()).unwrap();
+        assert!(work.join().unwrap());
+        assert!(!opening.await.unwrap(), "the open is refused");
+        assert_eq!(directory.inner.loads.load(std::sync::atomic::Ordering::SeqCst), loads, "nothing was loaded");
+        assert!(waited, "the shutdown waited for the work");
+        let version = mixdog_store::log_epoch::settled(id.as_str()).unwrap();
+        assert!(!directory.while_closed(&id, version, &mut || panic!("the directory is shut down")));
+    }
+}
+
+#[cfg(test)]
 mod shutdown_ingest_tests {
     use std::time::Duration;
 
@@ -698,6 +790,9 @@ pub(crate) struct DirState {
     sealed: std::sync::atomic::AtomicBool,
     /// The close work of each unloaded runtime still running, by thread: the next open of the thread waits for it.
     teardowns: Mutex<HashMap<ThreadId, watch::Receiver<()>>>,
+    /// The closed threads something runs on that no open may overlap ([`SessionDirectory::while_closed`]): the next open waits for
+    /// it. Registered under the thread's shard lock, like a slot, and only where there is no slot.
+    held_closed: Mutex<HashMap<ThreadId, watch::Receiver<()>>>,
     /// The journal writer of each loaded runtime, by thread ([`Journal`]). Locked after the thread's shard.
     journals: Mutex<HashMap<ThreadId, Journal>>,
     /// The retirement of each unloaded runtime's journal writer still under way, by thread: closed once it has settled. The
@@ -1186,7 +1281,8 @@ impl DirInner {
     }
 
     /// Whether a slot may still be taken for `id`: not once the shutdown drains the slots. Asked under the shard lock
-    /// the drain takes after it set the seal, so whoever takes a slot either finds the seal or has the slot drained.
+    /// the drain takes after it set the seal, so whoever takes a slot either finds the seal or has the slot drained. An open asks
+    /// again once it has waited: its slot may have been drained meanwhile.
     fn admitting(&self, id: &ThreadId) -> Result<(), CoreError> {
         if self.sealed.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(CoreError::ThreadClosing { thread_id: id.clone() });
@@ -1227,11 +1323,16 @@ impl DirInner {
         }
     }
 
+    /// Whether the thread `id`, which has no slot, still closes down or is held closed. Asked under the shard lock.
+    fn is_occupied(&self, id: &ThreadId) -> bool {
+        lock(&self.teardowns).contains_key(id) || lock(&self.held_closed).contains_key(id)
+    }
+
     /// Holds the minted `id` of a control start ([`Starting`]).
     fn start(&self, id: &ThreadId) -> Result<Starting, CoreError> {
         let mut shard = self.lock_shard(id);
         self.admitting(id)?;
-        if shard.contains_key(id) || lock(&self.teardowns).contains_key(id) {
+        if shard.contains_key(id) || self.is_occupied(id) {
             return Err(exists());
         }
         let mark = Arc::new(Liveness::default());
@@ -1398,6 +1499,14 @@ impl DirInner {
     async fn settle_teardowns(&self, id: &ThreadId) {
         let pending = lock(&self.teardowns).get(id).cloned();
         if let Some(mut finished) = pending {
+            let _ = finished.changed().await;
+        }
+    }
+
+    /// Waits for what holds the thread closed. The caller has the thread's slot, so nothing holds it closed again after.
+    async fn settle_held_closed(&self, id: &ThreadId) {
+        let held = lock(&self.held_closed).get(id).cloned();
+        if let Some(mut finished) = held {
             let _ = finished.changed().await;
         }
     }
@@ -1724,6 +1833,7 @@ impl SessionDirectory {
             closed: Default::default(),
             sealed: Default::default(),
             teardowns: Default::default(),
+            held_closed: Default::default(),
             journals: Default::default(),
             unloading: Default::default(),
             agent_idle_due: Default::default(),
@@ -2393,15 +2503,37 @@ impl SessionDirectory {
         None
     }
 
-    /// Runs `work` while session `id` is closed and its log at `version`, under the lock an open takes its slot by: no turn of it
-    /// can begin meanwhile. `false`, without running it, when the session is open, being opened or created, or was written to.
+    /// Runs `work` while session `id` is closed and its log at `version`: an open of it waits until `work` ended, so no turn of it
+    /// can begin meanwhile. `false`, without running it, when the session is open, being opened or created, was written to, or is
+    /// held closed already, or the shutdown drains the slots. The shard's lock is not held over `work`: other sessions share it.
     pub fn while_closed(&self, id: &ThreadId, version: u64, work: &mut dyn FnMut()) -> bool {
-        let shard = self.inner.lock_shard(id);
-        let closed = !shard.contains_key(id) && mixdog_store::log_epoch::settled(id.as_str()) == Some(version);
-        if closed {
-            work();
+        struct Held<'a> {
+            directory: &'a DirInner,
+            id: &'a ThreadId,
+            // Dropped after the registration went: it wakes the open that waits.
+            _done: watch::Sender<()>,
         }
-        closed
+        impl Drop for Held<'_> {
+            fn drop(&mut self) {
+                lock(&self.directory.held_closed).remove(self.id);
+            }
+        }
+        let _held = {
+            let shard = self.inner.lock_shard(id);
+            let mut held_closed = lock(&self.inner.held_closed);
+            if self.inner.admitting(id).is_err()
+                || shard.contains_key(id)
+                || held_closed.contains_key(id)
+                || mixdog_store::log_epoch::settled(id.as_str()) != Some(version)
+            {
+                return false;
+            }
+            let (done, finished) = watch::channel(());
+            held_closed.insert(id.clone(), finished);
+            Held { directory: &self.inner, id, _done: done }
+        };
+        work();
+        true
     }
 
     /// Deletes of `candidates`, old tool results of session `own`, those no stored conversation references
@@ -2837,7 +2969,7 @@ impl SessionDirectory {
     }
 
     /// Stops every drained thread (a live run is cancelled) and waits, up to [`SHUTDOWN_INGEST_DEADLINE`], for the memory ingest of
-    /// each and for the teardowns of the unloaded. Returns the wait for the retirement of the stopped threads' journal writers,
+    /// each, for the teardowns of the unloaded and for the work on those held closed. Returns the wait for the retirement of the stopped threads' journal writers,
     /// which has no bound of its own.
     async fn stop_loaded(&self, handles: Vec<Arc<SessionHandle>>) -> impl std::future::Future<Output = ()> + Send + 'static + use<> {
         // Every runtime still loaded is about to stop: its writer is retired once its actor has ended, while the index and
@@ -2874,7 +3006,8 @@ impl SessionDirectory {
             }));
             futures::join!(loaded, unloaded);
         });
-        let pending: Vec<_> = lock(&self.inner.teardowns).values().cloned().collect();
+        let mut pending: Vec<_> = lock(&self.inner.teardowns).values().cloned().collect();
+        pending.extend(lock(&self.inner.held_closed).values().cloned());
         wait_without_cancelling(SHUTDOWN_INGEST_DEADLINE, async move {
             let loaded = futures::future::join_all(ingests.into_iter().map(|ingest| async move {
                 if let Ok(ingest) = ingest.await {
