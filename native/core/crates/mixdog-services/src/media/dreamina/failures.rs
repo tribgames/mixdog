@@ -2,8 +2,8 @@
 //! picture kept its background, and the failures a cancel, a restart or Dreamina's retention leave.
 
 use super::{
-    BatchItem, CutoutSubmission, DreaminaSubmission, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED, MEDIA_PRICE_TIMEOUT, MEDIA_TIMEOUT, RUN_RETENTION,
-    bound_message, redact_cli_text,
+    BatchItem, CutoutSubmission, DreaminaSubmission, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED, MEDIA_PRICE_TIMEOUT, MEDIA_REFUSED, MEDIA_TIMEOUT,
+    RUN_RETENTION, bound_message, redact_cli_text,
 };
 use crate::media::jobs::MediaFailure;
 
@@ -92,6 +92,7 @@ pub(super) const CUTOUT_STOPPED_HERE: &str = "the job was canceled while its rem
 pub(super) const CUTOUT_CANCELED_BEFORE: &str = "the job was canceled before its removal started";
 pub(super) const CUTOUT_CANCELED_THERE: &str = "Dreamina reports its removal canceled";
 pub(super) const CUTOUT_EMPTY: &str = "Dreamina handed over no cutout";
+pub(super) const CUTOUT_LIMIT_USED: &str = "the credit limit per generation was used up before its removal";
 
 /// One sentence naming each of `total` pictures asked for without their background that comes with it, and why
 /// Dreamina did not remove it: each reason once, with the pictures it applies to, so none is taken for a transparent result.
@@ -196,6 +197,18 @@ pub(in crate::media) fn timed_out() -> MediaFailure {
     MediaFailure::new(
         "The generation timed out: Dreamina gave no result in time. Mixdog still asks Dreamina about it from time to time and saves the result in Studio if it comes.",
         MEDIA_TIMEOUT,
+    )
+}
+
+/// A submission Dreamina refused, with the reason it gave (`said`): nothing was made.
+pub(super) fn refused_by_dreamina(said: Option<&str>) -> MediaFailure {
+    let reason = mixdog_js::slice_utf16(said.unwrap_or_default(), MAX_SAID_CHARS);
+    MediaFailure::new(
+        format!(
+            "Dreamina refused this generation: {}. Nothing was made. Mixdog does not work around the refusal or send it again by itself: wait a while, then start it again.",
+            reason.trim_end_matches('.')
+        ),
+        MEDIA_REFUSED,
     )
 }
 

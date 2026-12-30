@@ -5,9 +5,11 @@ import {
   type DesktopReadCapability,
 } from '../shared/contract';
 import { readGlobalCapabilities } from './global-capability-reads';
-import { t } from './i18n';
+import { localizeWaitReason } from './error-notice-copy';
+import { t, uiFormatLocale } from './i18n';
 import { formatCompactElapsed } from './text-format';
 import { isRemoteHostRenderer } from './remote-ui-projection';
+import { clockText } from './time-format-preference';
 
 export type MediaKind = 'image' | 'video' | 'audio';
 export const MEDIA_KINDS: MediaKind[] = ['image', 'video', 'audio'];
@@ -245,6 +247,9 @@ export interface MediaJob {
   error: string | null;
   /** Structured failure code from the media runtime (e.g. `MEDIA_CREDIT_LIMIT`). */
   errorCode?: string | null;
+  /** Why a queued run waits for its provider, and until when (ISO time, null while unknown). */
+  waitReason?: string;
+  waitUntil?: string | null;
   /** `error` is the app's own sentence, not the runtime's failure text. */
   errorWorded?: boolean;
   /** Non-fatal caveat attached to a kept result (e.g. a doubtful expand border). */
@@ -532,6 +537,15 @@ export async function callCapability(
   if (!api?.invokeCapability) return undefined;
   const result = await api.invokeCapability({ capability, args });
   return result?.value;
+}
+
+/** A queued run's state, and why its provider takes no more for now ('' while it only waits for a slot). */
+export function studioQueueText(job: Pick<MediaJob, 'waitReason' | 'waitUntil'>): { state: string; reason: string } {
+  const until = job.waitReason && job.waitUntil ? new Date(job.waitUntil) : null;
+  return {
+    state: until ? t('Paused until {{time}}', { time: clockText(until, uiFormatLocale()) }) : t('Queued'),
+    reason: job.waitReason ? localizeWaitReason(job.waitReason) : '',
+  };
 }
 
 /** A length as a clock reads it: 72 seconds is 1:12. */

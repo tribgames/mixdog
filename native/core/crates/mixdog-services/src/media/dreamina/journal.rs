@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::{Dreamina, RUNS_FILE, bound_message, held, on_disk, redact_cli_text};
+use crate::media::hold::LaneWait;
 use crate::media::jobs::MediaFailure;
 
 /// Persisted identity of a paid background-cutout rework run for one output of a transparent image generation.
@@ -28,6 +29,11 @@ pub(in crate::media) struct CutoutSubmission {
     pub credits: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
+    /// See [`DreaminaSubmission::said`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<i64>,
 }
 
 /// What a job's cutout stage handed over once any picture kept its background: final for the job, so a restart
@@ -81,6 +87,9 @@ pub(in crate::media) struct DreaminaSubmission {
     /// The error the submission was answered with, where that left open whether it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
+    /// When it was answered so (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<i64>,
     /// Each run of a `"batch"`: a source reworked, or a language a video is translated into.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<BatchItem>,
@@ -241,6 +250,18 @@ pub(in crate::media) trait SubmissionHook: Send + Sync {
     }
     /// Says on the job why it waits for the user to sign in to Dreamina, or, with `None`, that it no longer does.
     fn waits_for_sign_in(&self, _reason: Option<&str>) {}
+    /// Dreamina's risk control refused the submission the job just made: its lane sends nothing more for a while.
+    fn refused(&self, _reason: &str) {}
+    /// [`refused`](Self::refused) for a submission made before this start, found out now.
+    fn refused_before(&self, _reason: &str) {}
+    /// The submission the job just made was answered with an error that is no such refusal and may have run.
+    fn unclear(&self) {}
+    /// Dreamina took the job's submission.
+    fn taken(&self) {}
+    /// What the job waits for before it may submit; `None` once it may, which is then its turn.
+    fn lane_wait(&self) -> Option<LaneWait> {
+        None
+    }
 }
 
 pub(super) static SUBMITTED_HOOKS: LazyLock<Mutex<HashMap<String, Arc<dyn SubmissionHook>>>> = LazyLock::new(Mutex::default);
@@ -274,6 +295,14 @@ pub(super) fn clear_submitted(key: &str) {
     let hook = held(&SUBMITTED_HOOKS).get(key).cloned();
     if let Some(hook) = hook {
         hook.clear_submitted();
+    }
+}
+
+/// Tells the job of `key`, when one is known, how its submission was answered.
+pub(super) fn tell_job(key: &str, tell: impl FnOnce(&dyn SubmissionHook)) {
+    let hook = held(&SUBMITTED_HOOKS).get(key).cloned();
+    if let Some(hook) = hook {
+        tell(&*hook);
     }
 }
 

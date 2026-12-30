@@ -1994,10 +1994,12 @@ impl MediaToolService {
                 continue;
             }
             let poll = next_action("poll", &text(&started.job, "id"), &started.requested_path);
-            let behind = waiting
-                .get("waitingBehind")
-                .and_then(Value::as_array)
-                .map_or(String::new(), |held| format!(" behind {} job(s) holding the lane's slots (waitingBehind)", held.len()));
+            let behind = match (waiting["waitReason"].as_str(), waiting["waitUntil"].as_str(), waiting["waitingBehind"].as_array()) {
+                (Some(reason), Some(until), _) => format!(" until {until} ({reason})"),
+                (Some(reason), None, _) => format!(" ({reason})"),
+                (None, _, Some(held)) => format!(" behind {} job(s) holding the lane's slots (waitingBehind)", held.len()),
+                _ => String::new(),
+            };
             out.insert("nextAction".into(), json!(format!("Still {}{behind} after {timeout_s}s; {poll}", text(&waiting, "status"))));
             return Ok(Value::Object(out));
         };

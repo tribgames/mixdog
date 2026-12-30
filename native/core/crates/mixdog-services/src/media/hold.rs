@@ -66,6 +66,18 @@ pub(super) fn gate_key(lane: &str, account: &str) -> String {
     format!("{lane}\n{account}")
 }
 
+/// The key of a [`LanePauses`] pause for a job `payer` (an account, with the space of it that pays on a line of its own)
+/// pays for: the account's, whatever space pays. Dreamina does not say what it judges by, and choosing another space of a
+/// refused account must not be a way around its refusal.
+pub(super) fn pause_key(lane: &str, payer: &str) -> String {
+    gate_key(lane, payer.split('\n').next().unwrap_or_default())
+}
+
+/// The lane a key of [`gate_key`] or [`pause_key`] names.
+pub(super) fn key_lane(key: &str) -> &str {
+    key.split('\n').next().unwrap_or_default()
+}
+
 /// One gate per lane and account while it holds something: the accounts are any a request names, so a gate that holds
 /// nothing is dropped. A paced one stays until the send after its wait has its answer.
 #[derive(Default)]
@@ -139,6 +151,199 @@ impl Gates {
         gate.until = Some(gate.until.map_or(until, |held| held.max(until)));
         gate.paced = true;
         gate.refusal = gate.refusal.take().or(refusal);
+    }
+}
+
+/// How long a lane sends nothing after its provider refused a submission, then after each refusal in a row of the one
+/// job sent to ask; the last for every further one.
+const PAUSES: [Duration; 4] = [Duration::from_secs(5 * 60), Duration::from_secs(15 * 60), Duration::from_secs(30 * 60), Duration::from_secs(60 * 60)];
+/// How long the next job waits to ask when the answer to the one before left open whether it runs: a query half a minute
+/// after the submission settles that.
+const UNCLEAR_WAIT: Duration = Duration::from_secs(60);
+/// How long after a pause ended a refusal still belongs to its episode. Dreamina refused for 44 minutes in the one
+/// episode seen (2026-12-30): an hour without a refusal is longer than that.
+const EPISODE_GAP: Duration = Duration::from_secs(60 * 60);
+const PAUSES_FILE: &str = "lane-pauses.json";
+
+/// A lane whose provider refused a submission of an account: nothing of that account goes until `until`, then one job at a time until one is taken.
+struct Pause {
+    until: Instant,
+    /// `until` in epoch ms.
+    until_ms: i64,
+    /// Its place in [`PAUSES`].
+    step: usize,
+    /// What the provider said.
+    reason: String,
+    /// The job sent after the pause, until its answer.
+    asking: Option<String>,
+    /// The job whose answer the lane waits out now. Its run may still turn out to be taken.
+    answered: Option<String>,
+}
+
+impl Pause {
+    /// Job `id` was answered: nothing goes for `wait`; `now` is the epoch ms.
+    fn wait(&mut self, id: &str, wait: Duration, now: i64) {
+        self.until = Instant::now() + wait;
+        self.until_ms = now + i64::try_from(wait.as_millis()).unwrap_or(i64::MAX / 2);
+        self.asking = None;
+        self.answered = Some(id.to_owned());
+    }
+
+    /// Whether a refusal at `now` (epoch ms) is of another episode.
+    fn past(&self, now: i64) -> bool {
+        now.saturating_sub(self.until_ms) >= i64::try_from(EPISODE_GAP.as_millis()).unwrap_or(i64::MAX)
+    }
+}
+
+/// A [`Pause`] as written down, so a restart does not cut it short.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PauseRecord {
+    until: i64,
+    step: usize,
+    reason: String,
+}
+
+/// How many of its queued jobs a lane's free slots may take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Admits {
+    All,
+    One,
+    None,
+}
+
+/// What a submission waits for: the end of its lane's pause, or without one the answer to the job sent before it.
+pub(in crate::media) struct LaneWait {
+    pub until: Option<Instant>,
+    pub changed: watch::Receiver<()>,
+}
+
+/// The lanes paused after a refusal that names no time it clears at, unlike the limits [`Gates`] waits out. Each `lane` its
+/// functions take is a [`pause_key`].
+pub(super) struct LanePauses {
+    lanes: Mutex<HashMap<String, Pause>>,
+    changed: watch::Sender<()>,
+}
+
+impl LanePauses {
+    /// The pauses an earlier start wrote down.
+    pub(super) fn read(media_dir: &Path, now: i64) -> Self {
+        let kept = super::store::read_state(&media_dir.join(PAUSES_FILE), Value::is_object).ok().flatten();
+        let records: HashMap<String, PauseRecord> = kept.and_then(|kept| serde_json::from_value(kept).ok()).unwrap_or_default();
+        let lanes = records.into_iter().map(|(lane, record)| {
+            let pause = Pause {
+                until: instant_of(record.until, now),
+                until_ms: record.until,
+                step: record.step.min(PAUSES.len() - 1),
+                reason: record.reason,
+                asking: None,
+                answered: None,
+            };
+            (lane, pause)
+        });
+        Self { lanes: Mutex::new(lanes.collect()), changed: watch::channel(()).0 }
+    }
+
+    /// Writes the pauses still on, for [`read`](Self::read).
+    pub(super) fn write(&self, media_dir: &Path) -> std::io::Result<()> {
+        let records: HashMap<String, PauseRecord> = self
+            .lanes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(lane, pause)| (lane.clone(), PauseRecord { until: pause.until_ms, step: pause.step, reason: pause.reason.clone() }))
+            .collect();
+        super::store::write_atomic(&media_dir.join(PAUSES_FILE), &serde_json::to_vec(&records).map_err(std::io::Error::other)?, false)
+    }
+
+    /// When each pause ends, by lane.
+    pub(super) fn ends(&self) -> Vec<(String, Instant)> {
+        self.lanes.lock().unwrap().iter().map(|(lane, pause)| (lane.clone(), pause.until)).collect()
+    }
+
+    /// Job `id`'s submission of `ago` was refused for `reason`; `now` is the epoch ms. Answers when the pause this starts
+    /// ends: the first of an episode, or the next longer one when the job that asked was refused within [`EPISODE_GAP`] of
+    /// the last pause. A refusal of any other
+    /// job sent before the pause belongs to it and changes nothing.
+    pub(super) fn refused(&self, lane: &str, id: &str, reason: &str, ago: Duration, now: i64) -> Option<Instant> {
+        let mut lanes = self.lanes.lock().unwrap();
+        let step = match lanes.get(lane) {
+            None => 0,
+            Some(pause) if pause.past(now) => 0,
+            Some(pause) if pause.asking.as_deref() == Some(id) => (pause.step + 1).min(PAUSES.len() - 1),
+            Some(_) => return None,
+        };
+        let left = PAUSES[step].saturating_sub(ago);
+        let mut pause = Pause { until: Instant::now(), until_ms: now, step, reason: reason.to_owned(), asking: None, answered: None };
+        pause.wait(id, left, now);
+        let until = pause.until;
+        lanes.insert(lane.to_owned(), pause);
+        drop(lanes);
+        self.changed.send_replace(());
+        Some(until)
+    }
+
+    /// The job that asked, `id`, was answered with an error that leaves open whether it runs: the next one asks after
+    /// [`UNCLEAR_WAIT`], the pause no longer than before. Answers when that is; none for a job the lane does not wait on.
+    pub(super) fn unclear(&self, lane: &str, id: &str, now: i64) -> Option<Instant> {
+        let mut lanes = self.lanes.lock().unwrap();
+        let pause = lanes.get_mut(lane).filter(|pause| pause.asking.as_deref() == Some(id))?;
+        pause.wait(id, UNCLEAR_WAIT, now);
+        let until = pause.until;
+        drop(lanes);
+        self.changed.send_replace(());
+        Some(until)
+    }
+
+    /// Job `id`'s submission was taken. Whether that ends the pause: only the job that asks, or the one whose answer the
+    /// lane waits out, decides that.
+    pub(super) fn taken(&self, lane: &str, id: &str) -> bool {
+        let mut lanes = self.lanes.lock().unwrap();
+        let decides = |pause: &Pause| [&pause.asking, &pause.answered].into_iter().any(|job| job.as_deref() == Some(id));
+        if !lanes.get(lane).is_some_and(decides) {
+            return false;
+        }
+        lanes.remove(lane);
+        drop(lanes);
+        self.changed.send_replace(());
+        true
+    }
+
+    /// Job `id` has ended: the lane no longer waits on it.
+    pub(super) fn ended(&self, lane: &str, id: &str) {
+        let mut lanes = self.lanes.lock().unwrap();
+        let Some(pause) = lanes.get_mut(lane).filter(|pause| pause.asking.as_deref() == Some(id)) else { return };
+        pause.asking = None;
+        drop(lanes);
+        self.changed.send_replace(());
+    }
+
+    /// Gives job `id` the lane's turn to submit, or names what it waits for.
+    pub(super) fn claim(&self, lane: &str, id: &str) -> Option<LaneWait> {
+        let mut lanes = self.lanes.lock().unwrap();
+        let pause = lanes.get_mut(lane)?;
+        let until = (Instant::now() < pause.until).then_some(pause.until);
+        if until.is_none() && pause.asking.as_deref().is_none_or(|asking| asking == id) {
+            pause.asking = Some(id.to_owned());
+            return None;
+        }
+        Some(LaneWait { until, changed: self.changed.subscribe() })
+    }
+
+    pub(super) fn admits(&self, lane: &str) -> Admits {
+        match self.lanes.lock().unwrap().get(lane) {
+            None => Admits::All,
+            Some(pause) if Instant::now() < pause.until || pause.asking.is_some() => Admits::None,
+            Some(_) => Admits::One,
+        }
+    }
+
+    /// Until when the lane sends nothing (epoch ms; none once it only waits on one job's answer), and what its provider
+    /// said; `None` for a lane that sends as usual.
+    pub(super) fn why(&self, lane: &str) -> Option<(Option<i64>, String)> {
+        let lanes = self.lanes.lock().unwrap();
+        let pause = lanes.get(lane)?;
+        Some(((Instant::now() < pause.until).then_some(pause.until_ms), pause.reason.clone()))
     }
 }
 
@@ -293,6 +498,76 @@ pub(super) fn instant_of(at: i64, now: i64) -> Instant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The minutes a pause that ends at `until` still runs.
+    fn minutes(until: Instant) -> u64 {
+        (until - Instant::now()).as_secs() / 60
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lane_pauses_longer_each_time_the_job_sent_after_its_pause_is_refused_too() {
+        let pauses = LanePauses::read(Path::new("nowhere"), 0);
+        let refused = |id: &str| pauses.refused("lane", id, "no", Duration::ZERO, 0).map(minutes);
+        assert!(pauses.claim("lane", "a").is_none() && pauses.admits("lane") == Admits::All);
+        assert_eq!(refused("a"), Some(5));
+        for longer in [15, 30, 60, 60] {
+            assert_eq!(refused("b"), None, "one sent before the pause belongs to it");
+            assert!(pauses.claim("lane", "a").is_some_and(|wait| wait.until.is_some()) && pauses.admits("lane") == Admits::None);
+            mixdog_rt::time::sleep_until(pauses.ends()[0].1).await;
+            assert!(pauses.admits("lane") == Admits::One);
+            assert!(pauses.claim("lane", "a").is_none(), "one job goes");
+            assert!(pauses.claim("lane", "b").is_some_and(|wait| wait.until.is_none()), "the others wait for its answer");
+            assert!(!pauses.taken("lane", "b") && refused("b").is_none(), "only its answer counts");
+            assert_eq!(refused("a"), Some(longer));
+        }
+        mixdog_rt::time::sleep_until(pauses.ends()[0].1).await;
+        assert!(pauses.claim("lane", "a").is_none() && pauses.taken("lane", "a"));
+        assert!(pauses.claim("lane", "b").is_none() && pauses.why("lane").is_none() && pauses.admits("lane") == Admits::All);
+        assert_eq!(refused("c"), Some(5), "a job taken starts the steps again");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unclear_answer_to_the_job_that_asks_adds_no_step() {
+        let pauses = LanePauses::read(Path::new("nowhere"), 0);
+        assert!(pauses.unclear("lane", "a", 0).is_none() && pauses.why("lane").is_none(), "it starts no pause");
+        pauses.refused("lane", "a", "no", Duration::ZERO, 0);
+        assert!(pauses.unclear("lane", "b", 0).is_none());
+        mixdog_rt::time::sleep_until(pauses.ends()[0].1).await;
+        assert!(pauses.claim("lane", "b").is_none());
+        let until = pauses.unclear("lane", "b", 0).unwrap();
+        assert_eq!(until - Instant::now(), UNCLEAR_WAIT);
+        mixdog_rt::time::sleep_until(until).await;
+        assert!(pauses.claim("lane", "c").is_none());
+        assert_eq!(pauses.refused("lane", "c", "no", Duration::ZERO, 0).map(minutes), Some(15));
+    }
+
+    /// A refusal within an hour of the last pause makes the next one longer, across a restart too; a later one starts again.
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_long_after_the_last_pause_starts_again_at_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let minute = 60_000;
+        for (at, steps) in [(5 * minute + 59 * minute, 15), (5 * minute + 60 * minute, 5)] {
+            let pauses = LanePauses::read(Path::new("nowhere"), 0);
+            pauses.refused("lane", "a", "no", Duration::ZERO, 0);
+            pauses.write(dir.path()).unwrap();
+            for pauses in [pauses, LanePauses::read(dir.path(), at)] {
+                mixdog_rt::time::sleep_until(pauses.ends()[0].1).await;
+                assert!(pauses.claim("lane", "b").is_none());
+                assert_eq!(pauses.refused("lane", "b", "no", Duration::ZERO, at).map(minutes), Some(steps));
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_outlives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let pauses = LanePauses::read(dir.path(), 0);
+        pauses.refused("lane", "a", "no", Duration::ZERO, 1_000);
+        pauses.write(dir.path()).unwrap();
+        let next = LanePauses::read(dir.path(), 1_000);
+        assert_eq!(next.why("lane"), Some((Some(301_000), "no".to_owned())));
+        assert!(next.admits("lane") == Admits::None);
+    }
 
     #[test]
     fn a_gate_is_dropped_once_it_holds_nothing() {

@@ -7,7 +7,7 @@ import { emptyStateHost } from './empty-state-host';
 import { t } from './i18n';
 import {
   localizeDiskCriticalError,
-  localizeDreaminaCreditLimitError,
+  localizeDreaminaRefusal,
   localizeErrorCopy,
   localizeErrorRecovery,
   localizeToolSurfaceError,
@@ -87,12 +87,12 @@ export function errorWording(reason: unknown): string {
   const coded = localizeCodedError(reason);
   if (coded) return coded;
   const { kind, summary, details } = describeError(withoutErrorTrailer(reason));
-  const creditLimit = localizeDreaminaCreditLimitError(details);
+  const dreaminaRefusal = localizeDreaminaRefusal(details);
   const localized =
     localizeDiskCriticalError(details) ??
     localizeToolSurfaceError(details)?.summary ??
     localizeOAuthFailure(details)?.summary ??
-    (creditLimit ? `${creditLimit.summary} ${creditLimit.recovery}` : undefined);
+    (dreaminaRefusal ? `${dreaminaRefusal.summary} ${dreaminaRefusal.recovery}` : undefined);
   if (localized) return localized;
   if (kind !== 'unknown') return localizeErrorCopy(summary);
   return classifyGeneralError(reason);
@@ -314,8 +314,8 @@ function presentReasons(
   const toolSurface = localizeToolSurfaceError(latest.details);
   // A coded provider sign-in failure states its cause and remedy in the UI language.
   const oauthFailure = localizeOAuthFailure(latest.details);
-  // A Dreamina per-run credit limit refusal states its limit and remedy in the UI language.
-  const dreaminaCreditLimit = localizeDreaminaCreditLimitError(latest.details);
+  // A Dreamina refusal (its own, or over the per-run credit limit) states its cause and remedy in the UI language.
+  const dreaminaRefusal = localizeDreaminaRefusal(latest.details);
   // A coded refusal from the app's own host (room, schedule, file, MCP…) is localized by its code.
   const refusal = localizeCodedError(latestReason) || localizeDiskCriticalError(latest.details);
   const headline = summaryOverride || refusal || undefined;
@@ -328,7 +328,7 @@ function presentReasons(
   const named = provider && !presented ? PROVIDER_NAMED_SUMMARY[latest.kind]?.(provider) : '';
   const chosen =
     headline ||
-    (presented ? '' : toolSurface?.summary || oauthFailure?.summary || dreaminaCreditLimit?.summary) ||
+    (presented ? '' : toolSurface?.summary || oauthFailure?.summary || dreaminaRefusal?.summary) ||
     general ||
     failedAction ||
     named;
@@ -340,10 +340,7 @@ function presentReasons(
       ? recoveryOverride
       : headline || general
         ? ''
-        : toolSurface?.recovery ||
-          oauthFailure?.recovery ||
-          dreaminaCreditLimit?.recovery ||
-          localizeErrorRecovery(latest);
+        : toolSurface?.recovery || oauthFailure?.recovery || dreaminaRefusal?.recovery || localizeErrorRecovery(latest);
   const raw = reasons
     .slice(-50)
     .map((reason) => {
@@ -362,7 +359,7 @@ function presentReasons(
       toolSurface ||
       oauthFailure ||
       failedAction ||
-      (!dreaminaCreditLimit && latest.showDetails)
+      (!dreaminaRefusal && latest.showDetails)
   );
   const sentence = chosen || localizeErrorCopy(latest.summary);
   const details =
@@ -371,7 +368,7 @@ function presentReasons(
   const severity =
     headline || presented
       ? undefined
-      : dreaminaCreditLimit
+      : dreaminaRefusal
         ? 'action'
         : latest.kind === 'unknown'
           ? undefined

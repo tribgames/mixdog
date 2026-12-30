@@ -31,6 +31,9 @@ pub(super) struct PersistedJob {
     pub(super) board_id: String,
     #[serde(default)]
     pub(super) account: String,
+    /// Who pays for it, bound at its submission; empty in a record written before it was kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) payer: String,
     #[serde(default)]
     pub(super) session_id: String,
     #[serde(default)]

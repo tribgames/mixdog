@@ -168,10 +168,26 @@ function dreaminaCreditLimitSummary(text: string): string | null {
   return null;
 }
 
-/** Dreamina's per-run credit-limit refusal (check_credit_limit / credit_limit_failure) in the UI language;
- *  null for any other failure. */
-export function localizeDreaminaCreditLimitError(details: string): { summary: string; recovery: string } | null {
+const DREAMINA_REFUSED_RE = /^Dreamina refused this generation: (.+?\.) Nothing was made\. /;
+const DREAMINA_PAUSED_RE = /^Dreamina refused a generation: (.+?\.) Mixdog sends no more meanwhile\. /;
+
+/** Why a queued job waits (`waitReason`), a Dreamina pause in the UI language. */
+export function localizeWaitReason(text: string): string {
+  const reason = DREAMINA_PAUSED_RE.exec(text)?.[1];
+  return reason ? t('Dreamina refused a generation: {{reason}}', { reason }) : localizeErrorCopy(text);
+}
+
+/** Dreamina's per-run credit-limit refusal (check_credit_limit / credit_limit_failure), or its own refusal of a run
+ *  (refused_by_dreamina), in the UI language; null for any other failure. */
+export function localizeDreaminaRefusal(details: string): { summary: string; recovery: string } | null {
   const text = details.replace(/^(?:Error invoking remote method ['"][^'"]+['"]:\s*)?(?:Error:\s*)?/i, '').trim();
+  const reason = DREAMINA_REFUSED_RE.exec(text)?.[1];
+  if (reason) {
+    return {
+      summary: t('Dreamina refused it: {{reason}} Nothing was made.', { reason }),
+      recovery: t('Wait a while, then start it again.'),
+    };
+  }
   const summary = dreaminaCreditLimitSummary(text);
   return summary === null ? null : { summary, recovery: t('Raise the limit in Extensions → Connectors → Dreamina.') };
 }

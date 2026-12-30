@@ -99,6 +99,25 @@ async function open(t, runs, { answer = async () => null, self = null, ...props 
   };
 }
 
+test('a run queued behind a refusal says why and until when, and no longer once its lane goes on', async (t) => {
+  const waitUntil = new Date(2026, 11, 30, 14, 5).toISOString();
+  const waitReason =
+    'Dreamina refused a generation: Risk control rejected the request. Mixdog sends no more meanwhile. After the wait it sends one job to see whether that has cleared; the others follow once Dreamina takes it.';
+  const panel = await open(t, [run('a', 'queued', { waitingFor: 'providerLimit', waitUntil, waitReason })]);
+  const reason = () => panel.row('a').querySelector('.studio-run-reason')?.textContent;
+  assert.equal(panel.state('a'), 'Paused until 14:05');
+  assert.equal(reason(), 'Dreamina refused a generation: Risk control rejected the request.');
+  await panel.push(run('a', 'queued'));
+  assert.deepEqual([panel.state('a'), reason()], ['Queued', undefined]);
+  const error =
+    'Dreamina refused this generation: Risk control rejected the request. Nothing was made. Mixdog does not work around the refusal or send it again by itself: wait a while, then start it again.';
+  await panel.push(run('a', 'failed', { error, errorCode: 'MEDIA_REFUSED', endedAt: Date.now() }));
+  assert.equal(
+    reason(),
+    'Dreamina refused it: Risk control rejected the request. Nothing was made. Wait a while, then start it again.'
+  );
+});
+
 test('cancel asks the core once, and tells of a run it could no longer stop', async (t) => {
   let answer;
   const panel = await open(t, [run('a', 'running'), run('b', 'queued')], {

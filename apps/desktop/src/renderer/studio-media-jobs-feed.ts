@@ -19,7 +19,10 @@ function sectionJobValue(raw: unknown): StudioMediaJob | null {
   const value = raw as StudioMediaJob;
   if (typeof value.id !== 'string') return null;
   const errorCode = typeof value.errorCode === 'string' && value.errorCode.trim() ? value.errorCode.trim() : null;
-  return value.errorCode === errorCode ? value : { ...value, errorCode };
+  const known = value.errorCode === errorCode ? value : { ...value, errorCode };
+  // A push is laid over the tile's job: a wait that is over must not stay on it.
+  if (value.status !== 'queued' || value.waitReason) return known;
+  return { ...known, waitReason: undefined, waitUntil: undefined };
 }
 
 export function subscribeMediaJobsFeed({

@@ -2084,6 +2084,7 @@ fn charged_before(store: &MediaStore, id: &str, ago: Duration) {
         options: json!({}),
         board_id: String::new(),
         account: String::new(),
+        payer: String::new(),
         session_id: String::new(),
         source_type: String::new(),
         edit_meta: Map::new(),

@@ -44,13 +44,14 @@ pub use contract::{
     EDIT_CUTOUT, EDIT_DEPTH, EDIT_INTERPOLATE, EDIT_PROMOTE, EDIT_TRANSLATE, EDIT_UPSCALE, EDIT_VIDEO_EDIT, edit_kind, edit_offers, is_edit, upscale_edit,
 };
 use failures::{
-    CUTOUT_CANCELED_BEFORE, CUTOUT_CANCELED_THERE, CUTOUT_EMPTY, CUTOUT_STOPPED_HERE, CUTOUT_UNFINISHED, CUTOUT_UNKNOWN, canceled, ending_with, failed_items,
-    kept_background, left_on_canvas, lost_submission_failure, price_timeout, submission_location, uncut, unfinished_in_retention, unknown_to_dreamina,
+    CUTOUT_CANCELED_BEFORE, CUTOUT_CANCELED_THERE, CUTOUT_EMPTY, CUTOUT_LIMIT_USED, CUTOUT_STOPPED_HERE, CUTOUT_UNFINISHED, CUTOUT_UNKNOWN, canceled,
+    ending_with, failed_items, kept_background, left_on_canvas, lost_submission_failure, price_timeout, refused_by_dreamina, submission_location, uncut,
+    unfinished_in_retention, unknown_to_dreamina,
 };
 pub(super) use failures::{already_submitted, already_submitted_at, append_submission_location, post_submit_failure, timed_out};
 use journal::{
     BatchItem, CutoutSubmission, HandedPicture, Handover, JOURNAL_CHANGED, PENDING_CLEANUPS, SUBMITTED_HOOKS, cleanup_nodes_for, clear_submitted,
-    register_cleanup_keeping, settled_nodes, try_mark_submitted,
+    register_cleanup_keeping, settled_nodes, tell_job, try_mark_submitted,
 };
 pub(super) use journal::{
     DreaminaSubmission, SubmissionHook, discard_saved, drop_pending_cleanup, finalize_saved, mutate_submissions, read_journal, register_submitted_hook,
@@ -71,6 +72,8 @@ pub(super) const MEDIA_PRICE_DEFERRED: &str = "MEDIA_PRICE_DEFERRED";
 pub(super) const MEDIA_PRICE_TIMEOUT: &str = "MEDIA_PRICE_TIMEOUT";
 /// Failure code of a run that gave no result in the time its job had.
 pub(super) const MEDIA_TIMEOUT: &str = "MEDIA_TIMEOUT";
+/// Failure code of a submission Dreamina refused: nothing was made.
+pub(super) const MEDIA_REFUSED: &str = "MEDIA_REFUSED";
 /// Internal option carrying the `MediaJobs` id so a submitted run can be persisted for restart recovery.
 pub(super) const JOB_ID_OPTION: &str = "__mixdogJobId";
 /// Internal option carrying a persisted [`DreaminaSubmission`] to resume after an app restart.
@@ -136,11 +139,10 @@ pub(super) enum AutoUpdate {
     Failed(String, (&'static str, &'static str)),
 }
 
-/// The CLI's exits for a failure of no other kind, for a missing sign-in, for an operation whose outcome is not known
-/// yet, and for the refusals that ran nothing (an invalid request, a missing approval, a policy block).
+/// The CLI's exits for a failure of no other kind, for a missing sign-in, and for the refusals that ran nothing (an
+/// invalid request, a missing approval, a policy block).
 const EXIT_FAILED: i32 = 1;
 pub(super) const EXIT_LOGIN_REQUIRED: i32 = 11;
-const EXIT_INCOMPLETE: i32 = 20;
 const EXITS_NOT_RUN: [i32; 3] = [2, 10, 13];
 /// The service's code for a canvas deleted on the Dreamina site.
 const CANVAS_GONE: i64 = 20009;
@@ -159,16 +161,19 @@ pub(super) const RUN_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60)
 /// Device sign-in wait (`auth wait --timeout`) and its process budget: one non-looping wait while the user completes OAuth.
 const SIGN_IN_WAIT_WINDOW: &str = "10m";
 const SIGN_IN_WAIT_PROCESS_TIMEOUT: Duration = Duration::from_secs(11 * 60);
-/// One `operation wait` window (the CLI's `--timeout`) and the process budget around it; a generation
-/// still running when the window closes is waited for again so provider progress updates surface.
-const OBSERVE_WAIT_WINDOW: &str = "15s";
-const OBSERVE_WAIT_PROCESS_TIMEOUT: Duration = Duration::from_secs(90);
-/// The window of a single query (`--timeout 0` queries once).
+/// The process budget of one query for a run (`operation wait --timeout=0` queries once).
+const QUERY_PROCESS_TIMEOUT: Duration = Duration::from_secs(90);
 const QUERY_ONCE: &str = "0";
-/// A run whose job holds no lane slot is queried once, then again after a pause that doubles from the first to the
-/// most: a query every ten minutes where the CLI's own wait polls every five seconds.
+/// A run whose job holds a lane slot is queried after each such pause, a picture by [`picture_pause`]. One without a slot,
+/// or whose query brought no answer, is queried after a pause that doubles from this to the most.
 const FOLLOW_PAUSE_FIRST: Duration = Duration::from_secs(30);
 pub(super) const FOLLOW_PAUSE_MOST: Duration = Duration::from_secs(10 * 60);
+/// When pictures finish after their submission. 740 picture jobs of this lane without a cutout took 30 s at the least, half
+/// of them 51 s, all but 6 less than 100 s; about 10 s of that go to the steps around the run.
+const PICTURES_FROM: Duration = Duration::from_secs(20);
+const PICTURES_UNTIL: Duration = Duration::from_secs(90);
+/// The pause between two queries of a picture run in that time.
+const PICTURE_PAUSE: Duration = Duration::from_secs(7);
 /// How long a job gives a charged run before it ends as timed out, the run then asked about late every
 /// [`FOLLOW_PAUSE_MOST`]. 350 picture jobs of this lane ended within 216 s, the longest batch of 20 upscales within 30
 /// minutes of its first result, and a finished file may take [`DOWNLOAD_RETRY`] more.
@@ -179,8 +184,18 @@ const CLIP_RUN_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
 /// How long a result whose fetch fails in passing is fetched again. Dreamina answered HTTP 504 for finished files it handed
 /// over on the next fetch, the soonest of those half an hour later; when the file is ready sooner is not known.
 const DOWNLOAD_RETRY: Duration = Duration::from_secs(30 * 60);
-/// How many runs without a lane slot query Dreamina at once; the others wait their turn.
+/// How many runs query Dreamina at once; the others wait their turn.
 const FOLLOWERS: usize = 2;
+/// What Dreamina's risk control answers a submission with. Seen on 40 submissions, none of which ran.
+const RISK_REJECTED: &str = "Risk control rejected the request";
+/// The service's code for an operation whose outcome it cannot confirm, and the cause it names when it has no record.
+const OUTCOME_UNCONFIRMED: i64 = 40012;
+const NO_RECORD: &str = "no current record of this submission";
+/// The states of a run that has not ended.
+const STATES_GOING_ON: [&str; 3] = ["submitted", "running", "unknown"];
+/// The nodes one `node ls` page holds, and the furthest it can start.
+const NODE_PAGE: usize = 50;
+const NODE_OFFSET_MOST: usize = 1000;
 
 const NOT_INSTALLED: &str = "The Dreamina CLI (dreamina-canvas) is not installed.";
 const NOT_CONNECTED: &str = "Dreamina is not connected. Connect it in Extensions → Connectors.";
@@ -592,8 +607,12 @@ pub struct Dreamina {
     /// Held shared by every run from its payer check to its end, and alone by a space switch, a stopped recovery or the
     /// automatic CLI update.
     runs: tokio::sync::Semaphore,
-    /// One turn to query Dreamina for a run whose job holds no lane slot.
+    /// One turn to query Dreamina for a run.
     followers: tokio::sync::Semaphore,
+    /// A run is asked about as soon as it is submitted; off outside tests.
+    asks_at_once: std::sync::atomic::AtomicBool,
+    /// The empty nodes last listed on each canvas, and when: read once for all the runs that ask at a time.
+    empty_nodes: tokio::sync::Mutex<HashMap<String, (mixdog_rt::time::Instant, HashSet<String>)>>,
 }
 
 /// One generation as the lane hands it over.
@@ -624,7 +643,7 @@ impl DreaminaRequest<'_> {
 enum Accepted {
     Node(NodeRun),
     Single(SingleRun),
-    Batch { submission: DreaminaSubmission, persist_key: String },
+    Batch { submission: DreaminaSubmission, persist_key: String, taken: bool },
 }
 
 /// A generation's node run.
@@ -635,6 +654,7 @@ struct NodeRun {
     cut_out: bool,
     limit: i64,
     total: i64,
+    taken: bool,
 }
 
 /// A rework or a promotion: one run whose result is downloaded, charged on `charge_node` when it names one.
@@ -644,6 +664,7 @@ struct SingleRun {
     managed: bool,
     credits: Option<i64>,
     charge_node: Option<String>,
+    taken: bool,
 }
 
 /// What a generation's price depends on for one account: everything but its wording and the content of its
@@ -683,6 +704,8 @@ fn catalog_unavailable(failure: CatalogFailure, fallback: &str) -> MediaFailure 
 enum Unfollowed {
     /// Canceled here: the run itself goes on.
     Canceled,
+    /// Dreamina refused the submission: nothing was made.
+    Refused,
     /// Dreamina holds no record of it and says it could be submitted again.
     Unknown,
     /// Not known to have finished when asked about for the last time (why that question went unanswered).
@@ -698,6 +721,7 @@ impl Unfollowed {
     fn failure(self, said: Option<&str>) -> MediaFailure {
         match self {
             Self::Canceled => already_submitted(),
+            Self::Refused => refused_by_dreamina(said),
             Self::Unknown => unknown_to_dreamina(said),
             Self::Unfinished(unanswered) => unfinished_in_retention(unanswered),
             Self::TimedOut => timed_out(),
@@ -730,11 +754,58 @@ impl Drop for SignInWait {
     }
 }
 
-/// When the reply says Dreamina holds no record of the submission (`submission.state` absent), whether it says the run
-/// could be submitted again (`submission.resubmittable`). Its recovery guide reads a missing `submission` as accepted.
+/// Whether the job ends because Dreamina refused its submission, so that nothing was made.
+fn is_refused(failure: &MediaFailure) -> bool {
+    failure.code.as_deref() == Some(MEDIA_REFUSED)
+}
+
+/// A submission to follow to its end.
+struct Followed<'a> {
+    /// The key its job is known by.
+    key: &'a str,
+    submit: &'a str,
+    project: &'a str,
+    /// The generation's own node, which stays empty while nothing was made; none for a run on a finished work.
+    node: Option<&'a str>,
+    /// The error its submission was answered with, and when (epoch ms).
+    said: Option<&'a str>,
+    said_at: Option<i64>,
+    /// Dreamina answered the submission, made just now, as taken.
+    taken: bool,
+    /// It makes pictures, which end in the time [`picture_pause`] goes by.
+    picture: bool,
+}
+
+impl<'a> Followed<'a> {
+    fn of(key: &'a str, sub: &'a DreaminaSubmission) -> Self {
+        let node = (sub.kind == "node").then_some(sub.node_id.as_str());
+        Self { key, submit: &sub.submit_id, project: &sub.project_id, node, said: sub.said.as_deref(), said_at: sub.said_at, taken: false, picture: false }
+    }
+
+    fn cutout(key: &'a str, cutout: &'a CutoutSubmission) -> Self {
+        Self {
+            key,
+            submit: &cutout.submit_id,
+            project: &cutout.project_id,
+            node: None,
+            said: cutout.said.as_deref(),
+            said_at: cutout.said_at,
+            taken: false,
+            picture: false,
+        }
+    }
+}
+
+/// When the reply says Dreamina holds no record of the submission, whether it says the run could be submitted again
+/// (`submission.resubmittable`). The CLI says it in `submission.state`, or as an unconfirmed outcome without data. Its
+/// recovery guide reads a missing `submission` as accepted.
 fn absent(reply: &CliReply) -> Option<bool> {
     let submission = &reply.data()["submission"];
-    (submission["state"] == "absent").then(|| submission["resubmittable"] == true)
+    if submission["state"] == "absent" {
+        return Some(submission["resubmittable"] == true);
+    }
+    let mut causes = reply.body["error"]["diagnostics"].as_array().into_iter().flatten().filter_map(|cause| cause["detail"].as_str());
+    (reply.code() == Some(OUTCOME_UNCONFIRMED) && causes.any(|cause| cause.contains(NO_RECORD))).then_some(false)
 }
 
 fn bound_message(text: String) -> String {
@@ -868,9 +939,15 @@ pub(super) fn run_limit(kind: &str) -> Duration {
     if kind == "image" { IMAGE_RUN_LIMIT } else { CLIP_RUN_LIMIT }
 }
 
-/// A pause of the series that doubles from [`FOLLOW_PAUSE_FIRST`] to [`FOLLOW_PAUSE_MOST`], after `pause` (zero before the first).
+/// A pause of the series that doubles from [`FOLLOW_PAUSE_FIRST`] to [`FOLLOW_PAUSE_MOST`], after `pause`.
 fn next_pause(pause: Duration) -> Duration {
-    if pause.is_zero() { FOLLOW_PAUSE_FIRST } else { (pause * 2).min(FOLLOW_PAUSE_MOST) }
+    (pause * 2).clamp(FOLLOW_PAUSE_FIRST, FOLLOW_PAUSE_MOST)
+}
+
+/// The pause before the next query of a picture run submitted `ago`: none is made before [`PICTURES_FROM`], then one each
+/// [`PICTURE_PAUSE`] until [`PICTURES_UNTIL`], after which it is one of the longer pauses.
+fn picture_pause(ago: Duration) -> Option<Duration> {
+    (ago < PICTURES_UNTIL).then(|| PICTURE_PAUSE.max(PICTURES_FROM.saturating_sub(ago)))
 }
 
 /// The network causes CLI 1.5.2 names for a failed transfer. Its contract (`schema resource download`) publishes no code
@@ -1087,29 +1164,62 @@ fn reported_credit_cost(run: &CliReply, item: &Value, limit: i64) -> Option<i64>
 
 /// Why a submission that answered at once ran nothing: the item's own error, or a CLI exit that stops
 /// before anything runs. Any other end leaves the outcome open: it is followed by its submission id.
-fn refusal(run: &CliReply, item: &Value, what: &str, limit: i64) -> Option<MediaFailure> {
-    if run.ok() {
+fn refusal(key: &str, run: &CliReply, item: &Value, what: &str, limit: i64) -> Option<MediaFailure> {
+    let failure = if run.ok() {
         let message = item["error"]["message"].as_str().filter(|_| item["state"] != "unknown")?;
-        if is_credit_ceiling_refusal(run, item) {
-            return Some(credit_limit_failure(what, reported_credit_cost(run, item, limit), limit));
+        if message.contains(RISK_REJECTED) {
+            refused_by_dreamina(Some(&redact_cli_text(message)))
+        } else if is_credit_ceiling_refusal(run, item) {
+            credit_limit_failure(what, reported_credit_cost(run, item, limit), limit)
+        } else {
+            MediaFailure::new(bound_message(format!("Dreamina refused {what}: {}", redact_cli_text(message))), "MEDIA_UPSTREAM_FAILED")
         }
-        Some(MediaFailure::new(bound_message(format!("Dreamina refused {what}: {}", redact_cli_text(message))), "MEDIA_UPSTREAM_FAILED"))
     } else if run.exit == EXIT_LOGIN_REQUIRED {
-        Some(step_failure(&format!("start {what}"), run))
+        step_failure(&format!("start {what}"), run)
     } else if EXITS_NOT_RUN.contains(&run.exit) {
-        if is_credit_ceiling_refusal(run, item) {
-            return Some(credit_limit_failure(what, reported_credit_cost(run, item, limit), limit));
+        if run.error_text().contains(RISK_REJECTED) {
+            refused_by_dreamina(Some(&run.error_text()))
+        } else if is_credit_ceiling_refusal(run, item) {
+            credit_limit_failure(what, reported_credit_cost(run, item, limit), limit)
+        } else {
+            step_failure(&format!("start {what}"), run)
         }
-        Some(step_failure(&format!("start {what}"), run))
     } else {
-        None
+        return None;
+    };
+    if is_refused(&failure) {
+        tell_job(key, |job| job.refused(&format!("{RISK_REJECTED}.")));
     }
+    Some(failure)
 }
 
-/// The error a submission was answered with that [`refusal`] leaves open, kept for when Dreamina turns out not to know
-/// the run.
-fn unclear_answer(run: &CliReply) -> Option<String> {
-    (!run.ok() && run.body["error"].is_object()).then(|| run.error_text()).filter(|said| !said.is_empty())
+/// How Dreamina answered a submission that [`refusal`] leaves open.
+struct Answer {
+    /// A run of it was accepted without an error.
+    taken: bool,
+    /// The error, kept to settle whether it ran, and when it came (epoch ms).
+    said: Option<String>,
+    said_at: Option<i64>,
+}
+
+/// Reads that answer and tells the job.
+fn unclear_answer(key: &str, run: &CliReply) -> Answer {
+    if run.ok() {
+        // A promotion answers with its one run instead of `items`.
+        let accepted = |item: &Value| item["error"].is_null() && item["state"] != "unknown";
+        let taken = run.data()["items"].as_array().map_or_else(|| accepted(run.data()), |items| items.iter().any(accepted));
+        if taken {
+            tell_job(key, |job| job.taken());
+        }
+        return Answer { taken, said: None, said_at: None };
+    }
+    let said = run.body["error"].is_object().then(|| run.error_text()).filter(|said| !said.is_empty());
+    match &said {
+        Some(said) if said.contains(RISK_REJECTED) => tell_job(key, |job| job.refused(said)),
+        _ => tell_job(key, |job| job.unclear()),
+    }
+    let said_at = said.is_some().then(super::store::now_ms);
+    Answer { taken: false, said, said_at }
 }
 
 impl Dreamina {
@@ -1145,6 +1255,8 @@ impl Dreamina {
             swept: OnceCell::new(),
             runs: tokio::sync::Semaphore::new(GATE_PERMITS as usize),
             followers: tokio::sync::Semaphore::new(FOLLOWERS),
+            asks_at_once: std::sync::atomic::AtomicBool::new(false),
+            empty_nodes: tokio::sync::Mutex::default(),
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let this = dreamina.clone();
@@ -1210,6 +1322,11 @@ impl Dreamina {
     #[cfg(test)]
     pub(super) fn set_price_budget(&self, budget: Duration) {
         self.price_budget_ms.store(budget.as_millis().max(1) as u64, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_asks_at_once(&self, at_once: bool) {
+        self.asks_at_once.store(at_once, Ordering::Relaxed);
     }
 
     fn catalog_retry_cooldown(&self) -> Duration {
@@ -1777,6 +1894,26 @@ impl Dreamina {
         }
     }
 
+    /// The most credits a run may spend now, once who pays for it is the one its job was submitted for (`options`' bound
+    /// payer) both in Mixdog and in the CLI: read again before every spending step that a wait came before, as either may
+    /// have been changed meanwhile.
+    async fn spending_limit(&self, options: &Value) -> Result<i64, MediaFailure> {
+        let bound = options.get(PAYER_OPTION).and_then(Value::as_str);
+        let allowed = |saved: &Saved| {
+            if !saved.connected {
+                return Err(MediaFailure::new(NOT_CONNECTED, "MEDIA_LANE_UNAUTHENTICATED"));
+            }
+            if bound.is_some_and(|bound| bound != payer_key(saved)) {
+                return Err(MediaFailure::new(PAYER_SWITCHED, "MEDIA_PAYER_CHANGED"));
+            }
+            Ok(saved.credit_limit)
+        };
+        allowed(&self.saved().await)?;
+        self.check_payer().await?;
+        // The connection may have been changed together with the CLI while that was checked.
+        allowed(&self.saved().await)
+    }
+
     async fn mark_connected(&self) -> Result<(), String> {
         let account_key = {
             let reply = self.call(&["auth", "account"]).await;
@@ -2119,27 +2256,17 @@ impl Dreamina {
     /// result stays on the Dreamina canvas.
     pub async fn generate(self: &Arc<Self>, mut request: DreaminaRequest<'_>) -> Result<GeneratedMedia, MediaFailure> {
         self.ensure_scratch_swept().await;
-        let saved = self.saved().await;
         let work = ScratchGuard::new(&self.scratch, self.io);
         // A space switch waits for no run: it is refused while this one holds the gate.
         let _running = Released::new(self.runs.acquire().await.expect("dreamina run gate never closes"), &self.cli.released);
-        let switched = match request.options.get(PAYER_OPTION).and_then(Value::as_str) {
-            Some(bound) => bound != payer_key(&self.saved().await),
-            None => false,
-        };
+        let saved = self.saved().await;
         let outcome = if let Some(submission) = request.options.get(RESUME_OPTION).and_then(|v| serde_json::from_value::<DreaminaSubmission>(v.clone()).ok()) {
             self.resume_submission(&request, submission, &saved, work.path()).await
         } else {
-            let accepted = if !saved.connected {
-                Err(MediaFailure::new(NOT_CONNECTED, "MEDIA_LANE_UNAUTHENTICATED"))
-            } else if switched {
-                Err(MediaFailure::new(PAYER_SWITCHED, "MEDIA_PAYER_CHANGED"))
-            } else if let Err(failure) = self.check_payer().await {
-                Err(failure)
-            } else if is_edit(request.model) {
-                self.run_edit(&request, saved.credit_limit, work.path()).await
-            } else {
-                self.run_node(&request, &saved.account_key, saved.credit_limit, work.path()).await
+            let accepted = match self.spending_limit(request.options).await {
+                Err(failure) => Err(failure),
+                Ok(limit) if is_edit(request.model) => self.run_edit(&request, limit, work.path()).await,
+                Ok(limit) => self.run_node(&request, &saved.account_key, limit, work.path()).await,
             };
             match accepted {
                 Ok(accepted) => {
@@ -2160,7 +2287,7 @@ impl Dreamina {
         match accepted {
             Accepted::Node(run) => self.follow_node(run, request, work).await,
             Accepted::Single(run) => self.follow_single(run, request, work).await,
-            Accepted::Batch { mut submission, persist_key } => self.follow_batch(&mut submission, request, work, &persist_key).await,
+            Accepted::Batch { mut submission, persist_key, taken } => self.follow_batch(&mut submission, request, work, &persist_key, taken).await,
         }
     }
 
@@ -2183,7 +2310,7 @@ impl Dreamina {
             return Err(if late { post_submit_failure(&sub, timed_out()) } else { lost_submission_failure(&sub) });
         }
         if sub.kind == "batch" {
-            return self.follow_batch(&mut sub, request, work, &persist_key).await;
+            return self.follow_batch(&mut sub, request, work, &persist_key, false).await;
         }
         // Its cutout stage handed over pictures with their background before the restart, which is final for the job:
         // the same pictures are handed over again and no cutout is taken up.
@@ -2204,14 +2331,17 @@ impl Dreamina {
         // Its cutout is asked about first: until that ends, the picture it is cut out from is not fetched again each time.
         if late
             && let Some(cutout) = sub.cutouts.iter().rev().find(|cutout| !cutout.failed)
-            && let Err(failure) = self.observe(&persist_key, &cutout.submit_id, &cutout.project_id, None, request.cancel, request.progress).await
+            && let Err(failure) = self.observe(Followed::cutout(&persist_key, cutout), request.cancel, request.progress).await
             && matches!(failure.code.as_deref(), Some(MEDIA_TIMEOUT | "MEDIA_LANE_UNAUTHENTICATED"))
         {
             return Err(uncut(&sub, &failure));
         }
-        let said = sub.said.as_deref();
-        let operation = match self.observe(&persist_key, &sub.submit_id, &sub.project_id, said, request.cancel, request.progress).await {
+        let operation = match self.observe(Followed::of(&persist_key, &sub), request.cancel, request.progress).await {
             Ok(operation) => operation,
+            Err(failure) if is_refused(&failure) => {
+                self.drop_refused(&persist_key, &sub).await;
+                return Err(failure);
+            }
             Err(_) if request.cancel.is_cancelled() => return Err(already_submitted_at(&sub)),
             // Unfinished at its last query, or unknown to Dreamina: said as it is, with where to look.
             Err(failure) => return Err(post_submit_failure(&sub, failure)),
@@ -2425,7 +2555,15 @@ impl Dreamina {
             handover: None,
             background_made: false,
             said: None,
+            said_at: None,
             items: Vec::new(),
+        };
+        let limit = match self.lane_turn(persist_key, request.options, cancel).await {
+            Ok(now) => now.unwrap_or(limit),
+            Err(failure) => {
+                self.discard(&project, &node).await;
+                return Err(failure);
+            }
         };
         if let Err(failure) = self.record_submission(persist_key, &submission).await {
             self.discard(&project, &node).await;
@@ -2446,7 +2584,7 @@ impl Dreamina {
         let run = self.cli.run(args, DEFAULT_PROCESS_TIMEOUT, None).await;
         let item = &run.data()["items"][0];
         let output = item["nodeId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
-        if let Some(refused) = refusal(&run, item, "the rework", limit) {
+        if let Some(refused) = refusal(persist_key, &run, item, "the rework", limit) {
             self.forget_submission(persist_key).await;
             clear_submitted(persist_key);
             self.discard(&project, &node).await;
@@ -2455,20 +2593,25 @@ impl Dreamina {
         let credits = item["authorizedCredits"].as_i64().or_else(|| run.data()["totalMaxCredits"].as_i64());
         submission.output_node_id = output.clone();
         submission.credits = credits;
-        submission.said = unclear_answer(&run);
+        let answer = unclear_answer(persist_key, &run);
+        (submission.said, submission.said_at) = (answer.said, answer.said_at);
         let _ = self.record_submission(persist_key, &submission).await;
-        Ok(Accepted::Single(SingleRun { submission, persist_key: persist_key.to_owned(), managed, credits, charge_node: output }))
+        Ok(Accepted::Single(SingleRun { submission, persist_key: persist_key.to_owned(), managed, credits, charge_node: output, taken: answer.taken }))
     }
 
     /// Follows a rework or a promotion to its end and downloads what it made; both its nodes come off the canvas once
     /// its job has saved it.
     async fn follow_single(self: &Arc<Self>, run: SingleRun, request: &DreaminaRequest<'_>, work: &Path) -> Result<GeneratedMedia, MediaFailure> {
-        let SingleRun { submission, persist_key, managed, credits, charge_node } = run;
+        let SingleRun { submission, persist_key, managed, credits, charge_node, taken } = run;
         let persist_key = persist_key.as_str();
-        let (submit, project) = (submission.submit_id.as_str(), submission.project_id.as_str());
-        let said = submission.said.as_deref();
-        let finished = match self.observe(persist_key, submit, project, said, request.cancel, request.progress).await {
+        let project = submission.project_id.as_str();
+        let followed = Followed { taken, ..Followed::of(persist_key, &submission) };
+        let finished = match self.observe(followed, request.cancel, request.progress).await {
             Ok(finished) => finished,
+            Err(failure) if is_refused(&failure) => {
+                self.drop_refused(persist_key, &submission).await;
+                return Err(failure);
+            }
             Err(failure) => {
                 if !managed {
                     self.forget_submission(persist_key).await;
@@ -2591,7 +2734,15 @@ impl Dreamina {
             handover: None,
             background_made: false,
             said: None,
+            said_at: None,
             items,
+        };
+        let limit = match self.lane_turn(&persist_key, request.options, cancel).await {
+            Ok(now) => now.unwrap_or(limit),
+            Err(failure) => {
+                self.discard_all(&project, &nodes).await;
+                return Err(failure);
+            }
         };
         if let Err(failure) = self.record_submission(&persist_key, &submission).await {
             self.discard_all(&project, &nodes).await;
@@ -2611,12 +2762,12 @@ impl Dreamina {
         args.push(format!("--credit-ceiling={limit}"));
         let run = self.cli.run(args, DEFAULT_PROCESS_TIMEOUT, None).await;
         // Refused as a whole, the batch ran nothing; any other end may have run every item, each followed by its id.
-        let mut refused = if run.ok() { Vec::new() } else { refusal(&run, &Value::Null, "the rework", limit).into_iter().collect() };
+        let mut refused = if run.ok() { Vec::new() } else { refusal(&persist_key, &run, &Value::Null, "the rework", limit).into_iter().collect() };
         if refused.is_empty() && run.ok() {
             let replies = run.data()["items"].as_array().map(Vec::as_slice).unwrap_or_default();
             for item in &mut submission.items {
                 let Some(reply) = replies.iter().find(|reply| reply["submitId"] == item.submit_id.as_str()) else { continue };
-                if let Some(failure) = refusal(&run, reply, "the rework", limit) {
+                if let Some(failure) = refusal(&persist_key, &run, reply, "the rework", limit) {
                     item.failed = Some(failure.message.clone());
                     refused.push(failure);
                     continue;
@@ -2635,9 +2786,10 @@ impl Dreamina {
             }
             return Err(MediaFailure { message: bound_message(format!("Dreamina refused every item: {}", failed_items(&submission.items))), ..first });
         }
-        submission.said = unclear_answer(&run);
+        let answer = unclear_answer(&persist_key, &run);
+        (submission.said, submission.said_at) = (answer.said, answer.said_at);
         let _ = self.record_submission(&persist_key, &submission).await;
-        Ok(Accepted::Batch { submission, persist_key })
+        Ok(Accepted::Batch { submission, persist_key, taken: answer.taken })
     }
 
     /// Follows every run of a batch not yet collected, each on its own, and hands back what each made marked with
@@ -2645,13 +2797,14 @@ impl Dreamina {
     /// run not collected now (its result could not be downloaded, it was still unfinished at its last query, or Dreamina
     /// left it to the user) stays journaled under its id beside what the others made, so a recovery collects it instead
     /// of submitting it twice; when no run was collected the batch fails as such a single run does, with its code. A batch
-    /// that handed over results before fails with what the warning would say.
+    /// that handed over results before fails with what the warning would say. `taken`: Dreamina took it just now.
     async fn follow_batch(
         self: &Arc<Self>,
         sub: &mut DreaminaSubmission,
         request: &DreaminaRequest<'_>,
         work: &Path,
         persist_key: &str,
+        mut taken: bool,
     ) -> Result<GeneratedMedia, MediaFailure> {
         let managed = job_id(request.options).is_some();
         let subtitles = request.options["subtitles"] == true;
@@ -2669,9 +2822,14 @@ impl Dreamina {
             if item.failed.is_some() || item.collected {
                 continue;
             }
-            let said = sub.said.as_deref();
-            let finished = match self.observe(persist_key, &item.submit_id, &sub.project_id, said, request.cancel, request.progress).await {
+            let followed = Followed { submit: &item.submit_id, taken: std::mem::take(&mut taken), ..Followed::of(persist_key, sub) };
+            let finished = match self.observe(followed, request.cancel, request.progress).await {
                 Ok(finished) => finished,
+                Err(failure) if is_refused(&failure) => {
+                    sub.items[position].failed = sub.said.clone();
+                    let _ = self.record_submission(persist_key, sub).await;
+                    continue;
+                }
                 Err(_) if request.cancel.is_cancelled() => return Err(already_submitted_at(sub)),
                 Err(failure) => {
                     timed_out |= failure.code.as_deref() == Some(MEDIA_TIMEOUT);
@@ -2744,6 +2902,10 @@ impl Dreamina {
                     self.discard(&project, &node).await;
                 }
                 self.forget_submission(persist_key).await;
+                if !handed_over && sub.said.is_some() && sub.items.iter().all(|item| item.failed == sub.said) {
+                    clear_submitted(persist_key);
+                    return Err(refused_by_dreamina(sub.said.as_deref()));
+                }
                 let message = if handed_over { warnings.join(" ") } else { format!("Dreamina made nothing: {}", failed_items(&sub.items)) };
                 return Err(MediaFailure::new(bound_message(message), "MEDIA_UPSTREAM_FAILED"));
             }
@@ -2943,8 +3105,10 @@ impl Dreamina {
             handover: None,
             background_made: false,
             said: None,
+            said_at: None,
             items: Vec::new(),
         };
+        let limit = self.lane_turn(persist_key, request.options, request.cancel).await?.unwrap_or(limit);
         self.record_submission(persist_key, &submission).await?;
         if !try_mark_submitted(persist_key, request.cancel) {
             self.forget_submission(persist_key).await;
@@ -2967,7 +3131,7 @@ impl Dreamina {
             clear_submitted(persist_key);
             return Err(MediaFailure::new("The draft is no longer on the Dreamina canvas.", "MEDIA_UPSTREAM_FAILED"));
         }
-        if let Some(refused) = refusal(&run, data, "the promotion", limit) {
+        if let Some(refused) = refusal(persist_key, &run, data, "the promotion", limit) {
             self.forget_submission(persist_key).await;
             clear_submitted(persist_key);
             return Err(refused);
@@ -2976,9 +3140,10 @@ impl Dreamina {
         let output = data["nodeId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
         submission.output_node_id = output;
         submission.credits = credits;
-        submission.said = unclear_answer(&run);
+        let answer = unclear_answer(persist_key, &run);
+        (submission.said, submission.said_at) = (answer.said, answer.said_at);
         let _ = self.record_submission(persist_key, &submission).await;
-        Ok(Accepted::Single(SingleRun { submission, persist_key: persist_key.to_owned(), managed, credits, charge_node: None }))
+        Ok(Accepted::Single(SingleRun { submission, persist_key: persist_key.to_owned(), managed, credits, charge_node: None, taken: answer.taken }))
     }
 
     /// Credits one generation of the request would cost: the price Dreamina last named for the same
@@ -3292,54 +3457,73 @@ impl Dreamina {
         reply.data()["totalMaxCredits"].as_i64().ok_or_else(|| MediaFailure::new("Dreamina gave no price for the generation.", "MEDIA_UPSTREAM_FAILED"))
     }
 
-    async fn run_node(self: &Arc<Self>, request: &DreaminaRequest<'_>, account_key: &str, limit: i64, work: &Path) -> Result<Accepted, MediaFailure> {
+    async fn run_node(self: &Arc<Self>, request: &DreaminaRequest<'_>, account_key: &str, mut limit: i64, work: &Path) -> Result<Accepted, MediaFailure> {
         let counts = request.counts();
         let (mode, flags) = self.plan(request.kind, request.model, counts, request.options).await?;
         let key = price_key(account_key, request.kind, request.model, &mode, &flags, counts, request.prompt);
         let node = node_id();
         let project = self.placed_with(&node, request, &mode, &flags, work, PlaceOptions::generation(), None).await?;
-        let total = match self.quote(&project, &node, request.cancel, DEFAULT_PROCESS_TIMEOUT).await {
-            Ok(total) => total,
-            Err(failure) => {
+        let lane_key = job_id(request.options);
+        let at = [format!("--project-id={project}"), format!("--node-id={node}")];
+        let (total, cut_out, token) = loop {
+            match self.lane_turn(lane_key.unwrap_or_default(), request.options, request.cancel).await {
+                Ok(now) => limit = now.unwrap_or(limit),
+                Err(failure) => {
+                    self.discard(&project, &node).await;
+                    return Err(failure);
+                }
+            }
+            let total = match self.quote(&project, &node, request.cancel, DEFAULT_PROCESS_TIMEOUT).await {
+                Ok(total) => total,
+                Err(failure) => {
+                    self.discard(&project, &node).await;
+                    return Err(failure);
+                }
+            };
+            held(&self.prices).insert(key.clone(), (total, Instant::now()));
+            let cut_out = cuts_out(request.kind, request.options, &flags);
+            let stopped = if let Err(over) = check_credit_limit(cut_out, total, limit) {
+                Some(over)
+            } else if request.cancel.is_cancelled() {
+                Some(canceled())
+            } else {
+                None
+            };
+            if let Some(stopped) = stopped {
                 self.discard(&project, &node).await;
-                return Err(failure);
+                return Err(stopped);
+            }
+            let confirm = self
+                .cli
+                .run(
+                    [vec![arg("node"), arg("confirm")], at.to_vec(), vec![format!("--credit-ceiling={total}")]].concat(),
+                    DEFAULT_PROCESS_TIMEOUT,
+                    Some(request.cancel.clone()),
+                )
+                .await;
+            if request.cancel.is_cancelled() {
+                self.discard(&project, &node).await;
+                return Err(canceled());
+            }
+            let token = confirm.data()["creditConfirmationToken"].as_str().unwrap_or_default().to_owned();
+            if !confirm.ok() || token.is_empty() {
+                self.discard(&project, &node).await;
+                return Err(step_failure("approve the price", &confirm));
+            }
+            // Another job may have been refused since: a price approved before that pause is asked for again after it.
+            match self.lane_turn(lane_key.unwrap_or_default(), request.options, request.cancel).await {
+                Ok(None) => break (total, cut_out, token),
+                Ok(Some(now)) => limit = now,
+                Err(failure) => {
+                    self.discard(&project, &node).await;
+                    return Err(failure);
+                }
             }
         };
-        held(&self.prices).insert(key, (total, Instant::now()));
-        let cut_out = cuts_out(request.kind, request.options, &flags);
-        let stopped = if let Err(over) = check_credit_limit(cut_out, total, limit) {
-            Some(over)
-        } else if request.cancel.is_cancelled() {
-            Some(canceled())
-        } else {
-            None
-        };
-        if let Some(stopped) = stopped {
-            self.discard(&project, &node).await;
-            return Err(stopped);
-        }
-        let at = [format!("--project-id={project}"), format!("--node-id={node}")];
-        let confirm = self
-            .cli
-            .run(
-                [vec![arg("node"), arg("confirm")], at.to_vec(), vec![format!("--credit-ceiling={total}")]].concat(),
-                DEFAULT_PROCESS_TIMEOUT,
-                Some(request.cancel.clone()),
-            )
-            .await;
-        if request.cancel.is_cancelled() {
-            self.discard(&project, &node).await;
-            return Err(canceled());
-        }
-        let token = confirm.data()["creditConfirmationToken"].as_str().unwrap_or_default().to_owned();
-        if !confirm.ok() || token.is_empty() {
-            self.discard(&project, &node).await;
-            return Err(step_failure("approve the price", &confirm));
-        }
         let submit = uuid::Uuid::new_v4().to_string();
         let duration_seconds = (request.kind != "image").then(|| request.options["duration"].as_f64()).flatten();
         let managed = job_id(request.options).is_some();
-        let persist_key = job_id(request.options).unwrap_or(&submit);
+        let persist_key = lane_key.unwrap_or(&submit);
         let background_made = request.kind == "image" && request.options["background"] == "transparent" && !cut_out;
         // Releases that do not know `backgroundMade` read a stopped first cutout as none owed, and submit none on recovery.
         let stopped_cutout = CutoutSubmission {
@@ -3350,6 +3534,8 @@ impl Dreamina {
             output_node_id: None,
             credits: None,
             failed: true,
+            said: None,
+            said_at: None,
         };
         let mut submission = DreaminaSubmission {
             kind: "node".to_owned(),
@@ -3364,6 +3550,7 @@ impl Dreamina {
             handover: None,
             background_made,
             said: None,
+            said_at: None,
             items: Vec::new(),
         };
         if let Err(failure) = self.record_submission(persist_key, &submission).await {
@@ -3384,28 +3571,33 @@ impl Dreamina {
             )
             .await;
         let item = &run.data()["items"][0];
-        if let Some(refused) = refusal(&run, item, "the generation", limit) {
+        if let Some(refused) = refusal(persist_key, &run, item, "the generation", limit) {
             self.forget_submission(persist_key).await;
             clear_submitted(persist_key);
             self.discard(&project, &node).await;
             return Err(refused);
         }
-        submission.said = unclear_answer(&run);
+        let answer = unclear_answer(persist_key, &run);
+        (submission.said, submission.said_at) = (answer.said, answer.said_at);
         if submission.said.is_some() {
             let _ = self.record_submission(persist_key, &submission).await;
         }
-        Ok(Accepted::Node(NodeRun { submission, persist_key: persist_key.to_owned(), managed, cut_out, limit, total }))
+        Ok(Accepted::Node(NodeRun { submission, persist_key: persist_key.to_owned(), managed, cut_out, limit, total, taken: answer.taken }))
     }
 
     /// Follows a generation's node run to its end, downloads what it made and cuts out the pictures it owes a cutout.
     async fn follow_node(self: &Arc<Self>, run: NodeRun, request: &DreaminaRequest<'_>, work: &Path) -> Result<GeneratedMedia, MediaFailure> {
-        let NodeRun { mut submission, persist_key, managed, cut_out, limit, total } = run;
+        let NodeRun { mut submission, persist_key, managed, cut_out, limit, total, taken } = run;
         let persist_key = persist_key.as_str();
-        let (submit, project, node) = (submission.submit_id.clone(), submission.project_id.clone(), submission.node_id.clone());
+        let (project, node) = (submission.project_id.clone(), submission.node_id.clone());
         let duration_seconds = submission.duration_seconds;
-        let said = submission.said.as_deref();
-        let operation = match self.observe(persist_key, &submit, &project, said, request.cancel, request.progress).await {
+        let followed = Followed { taken, picture: request.kind == "image", ..Followed::of(persist_key, &submission) };
+        let operation = match self.observe(followed, request.cancel, request.progress).await {
             Ok(operation) => operation,
+            Err(failure) if is_refused(&failure) => {
+                self.drop_refused(persist_key, &submission).await;
+                return Err(failure);
+            }
             Err(failure) => {
                 if !managed {
                     self.forget_submission(persist_key).await;
@@ -3493,15 +3685,22 @@ impl Dreamina {
         'pictures: for (index, (mut picture, resource)) in pictures.into_iter().enumerate() {
             let cutout_work = work.join(format!("cutout-{index}"));
             let why = 'uncut: {
-                let mut said = None;
+                let mut taken = false;
                 let position = match submission.cutouts.iter().position(|c| c.index == index) {
                     Some(position) if submission.cutouts[position].failed => {
                         break 'uncut "Dreamina's removal of it failed on an earlier try".to_owned();
                     }
                     Some(position) => position,
                     None => {
+                        // The picture may have taken long, or been collected after a restart.
+                        if stopped.is_none() && !request.cancel.is_cancelled() {
+                            match self.spending_limit(request.options).await {
+                                Ok(now) => remaining = now.saturating_sub(base.unwrap_or(0)).saturating_sub(spent),
+                                Err(failure) => break 'uncut failure.message,
+                            }
+                        }
                         if remaining <= 0 {
-                            break 'uncut "the credit limit per generation was used up before its removal".to_owned();
+                            break 'uncut CUTOUT_LIMIT_USED.to_owned();
                         }
                         if let Some(first) = stopped {
                             break 'uncut format!("its removal stopped after picture {first}");
@@ -3524,6 +3723,18 @@ impl Dreamina {
                             Err(_) if request.cancel.is_cancelled() => break 'uncut CUTOUT_CANCELED_BEFORE.to_owned(),
                             Err(failure) => break 'uncut failure.message,
                         };
+                        match self.lane_turn(persist_key, request.options, request.cancel).await {
+                            Ok(None) => {}
+                            Ok(Some(now)) => remaining = now.saturating_sub(base.unwrap_or(0)).saturating_sub(spent),
+                            Err(failure) => {
+                                self.discard(&cutout_project, &cutout_node).await;
+                                break 'uncut if request.cancel.is_cancelled() { CUTOUT_CANCELED_BEFORE.to_owned() } else { failure.message };
+                            }
+                        }
+                        if remaining <= 0 {
+                            self.discard(&cutout_project, &cutout_node).await;
+                            break 'uncut CUTOUT_LIMIT_USED.to_owned();
+                        }
                         if request.cancel.is_cancelled() {
                             self.discard(&cutout_project, &cutout_node).await;
                             break 'uncut CUTOUT_CANCELED_BEFORE.to_owned();
@@ -3537,6 +3748,8 @@ impl Dreamina {
                             output_node_id: None,
                             credits: None,
                             failed: false,
+                            said: None,
+                            said_at: None,
                         });
                         if let Err(failure) = self.record_submission(persist_key, submission).await {
                             submission.cutouts.pop();
@@ -3561,26 +3774,33 @@ impl Dreamina {
                         .concat();
                         let run = self.cli.run(args, DEFAULT_PROCESS_TIMEOUT, None).await;
                         let item = &run.data()["items"][0];
-                        if let Some(refused) = refusal(&run, item, "the rework", remaining) {
+                        if let Some(refused) = refusal(persist_key, &run, item, "the rework", remaining) {
                             submission.cutouts.pop();
                             let _ = self.record_submission(persist_key, submission).await;
                             self.discard(&cutout_project, &cutout_node).await;
                             break 'uncut refused.message;
                         }
-                        said = unclear_answer(&run);
+                        let answer = unclear_answer(persist_key, &run);
                         if let Some(entry) = submission.cutouts.last_mut() {
                             entry.output_node_id = item["nodeId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
                             entry.credits = item["authorizedCredits"].as_i64().or_else(|| run.data()["totalMaxCredits"].as_i64());
+                            (entry.said, entry.said_at) = (answer.said, answer.said_at);
                         }
                         let _ = self.record_submission(persist_key, submission).await;
+                        taken = answer.taken;
                         submission.cutouts.len() - 1
                     }
                 };
                 let entry = submission.cutouts[position].clone();
-                let finished = match self.follow(persist_key, &entry.submit_id, &entry.project_id, request.cancel, request.progress).await {
+                let followed = Followed { taken, ..Followed::cutout(persist_key, &entry) };
+                let finished = match self.follow(followed, request.cancel, request.progress).await {
                     Ok(finished) => finished,
                     Err(unfollowed) => {
-                        let why = match (unfollowed, said) {
+                        let why = match (unfollowed, entry.said.as_deref()) {
+                            (Unfollowed::Refused, said) => {
+                                self.drop_cutout(persist_key, submission, position).await;
+                                break 'uncut format!("Dreamina refused its removal: {}", said.unwrap_or_default());
+                            }
                             (Unfollowed::Canceled, _) => CUTOUT_STOPPED_HERE.to_owned(),
                             (Unfollowed::Unknown, Some(said)) => format!("{CUTOUT_UNKNOWN}, which it answered with an error: {said}"),
                             (Unfollowed::Unknown, None) => CUTOUT_UNKNOWN.to_owned(),
@@ -3766,62 +3986,61 @@ impl Dreamina {
     }
 
     /// Waits for a paid submission to end, forwarding any progress reported by the provider; see [`Self::follow`].
-    async fn observe(
-        &self,
-        key: &str,
-        submit: &str,
-        project: &str,
-        said: Option<&str>,
-        cancel: &CancellationToken,
-        progress: &(dyn Fn(f64) + Send + Sync),
-    ) -> Result<Value, MediaFailure> {
-        self.follow(key, submit, project, cancel, progress).await.map_err(|why| why.failure(said))
+    async fn observe(&self, run: Followed<'_>, cancel: &CancellationToken, progress: &(dyn Fn(f64) + Send + Sync)) -> Result<Value, MediaFailure> {
+        let said = run.said;
+        self.follow(run, cancel, progress).await.map_err(|why| why.failure(said))
     }
 
-    /// Follows a paid submission to its end: window after window while its job holds a lane slot, else one query at a
-    /// time, each after a longer pause and in its turn among the runs followed so. A query that goes unanswered is asked
-    /// again on that pacing; while Dreamina asks for a sign-in, the job says it waits for one. From its job's
-    /// [`SubmissionHook::overdue_at`] a query without a result ends the following as timed out, unless its progress moved
-    /// or Dreamina waits for the user to sign in; a run asked about late ends with its first query. At its job's
-    /// [`SubmissionHook::follow_until`] it is asked about once more and then no longer followed. Canceling here stops
-    /// waiting without claiming the paid run itself was canceled.
-    async fn follow(
-        &self,
-        key: &str,
-        submit: &str,
-        project: &str,
-        cancel: &CancellationToken,
-        progress: &(dyn Fn(f64) + Send + Sync),
-    ) -> Result<Value, Unfollowed> {
+    /// Follows a paid submission to its end, one query at a time and each in its turn among all the runs followed: every
+    /// [`FOLLOW_PAUSE_FIRST`] while its job holds a lane slot, a picture by [`picture_pause`], else after ever longer pauses.
+    /// A run Dreamina just took is first asked about after such a pause, one it did not say so of at once. A query that goes unanswered,
+    /// or a run Dreamina holds no record of, is asked about again on those longer pauses too; while Dreamina asks for a
+    /// sign-in, the job says it waits for one. A submission answered with an error that left no record and an untouched
+    /// node never ran, which ends the following. From its job's [`SubmissionHook::overdue_at`] a query without a result
+    /// ends the following as timed out, unless its progress moved or Dreamina waits for the user to sign in; a run asked
+    /// about late ends with its first query. At its job's [`SubmissionHook::follow_until`] it is asked about once more and
+    /// then no longer followed. Canceling here stops waiting without claiming the paid run itself was canceled.
+    async fn follow(&self, run: Followed<'_>, cancel: &CancellationToken, progress: &(dyn Fn(f64) + Send + Sync)) -> Result<Value, Unfollowed> {
+        let Followed { key, submit, project, .. } = run;
+        let began = mixdog_rt::time::Instant::now();
         let job = held(&SUBMITTED_HOOKS).get(key).cloned();
         let until = job.as_ref().and_then(|job| job.follow_until());
         let late = job.as_ref().is_some_and(|job| job.asked_late());
         let mut signing_in = SignInWait { job: job.clone(), said: false };
-        let mut pause = Duration::ZERO;
-        let mut asked_again = false;
+        let mut pause = match run.said_at.filter(|_| run.said.is_some()) {
+            // A run submitted a moment ago may not be on record yet: an error it was answered with is judged only later.
+            Some(at) => FOLLOW_PAUSE_FIRST.saturating_sub(Duration::from_millis(u64::try_from(super::store::now_ms() - at).unwrap_or(0))),
+            // A query now would only repeat that it was taken.
+            None if run.taken && !self.asks_at_once.load(Ordering::Relaxed) => {
+                if run.picture {
+                    PICTURES_FROM
+                } else {
+                    FOLLOW_PAUSE_FIRST
+                }
+            }
+            None => Duration::ZERO,
+        };
+        let mut recorded = false;
         // The progress last reported, once a query was answered.
         let mut seen: Option<Option<f64>> = None;
         loop {
-            let released = job.as_ref().is_some_and(|job| job.released());
             let overdue_at = job.as_ref().and_then(|job| job.overdue_at());
-            let mut turn = None;
-            if released || asked_again {
-                let left = overdue_at.map(|at| at.saturating_duration_since(mixdog_rt::time::Instant::now())).filter(|left| !left.is_zero());
+            let left = overdue_at.map(|at| at.saturating_duration_since(mixdog_rt::time::Instant::now())).filter(|left| !left.is_zero());
+            if !pause.is_zero() {
                 tokio::select! {
                     () = cancel.cancelled() => return Err(Unfollowed::Canceled),
                     () = mixdog_rt::time::sleep(left.map_or(pause, |left| pause.min(left))) => {}
                 }
-                turn = tokio::select! {
-                    () = cancel.cancelled() => return Err(Unfollowed::Canceled),
-                    permit = self.followers.acquire() => permit.ok(),
-                };
             }
+            let turn = tokio::select! {
+                () = cancel.cancelled() => return Err(Unfollowed::Canceled),
+                permit = self.followers.acquire() => permit.ok(),
+            };
             let now = mixdog_rt::time::Instant::now();
             let last = until.is_some_and(|until| now >= until);
             let overdue = late || overdue_at.is_some_and(|at| now >= at);
-            let window = if released || last || overdue { QUERY_ONCE } else { OBSERVE_WAIT_WINDOW };
-            let args = vec![arg("operation"), arg("wait"), arg(submit), format!("--project-id={project}"), format!("--timeout={window}")];
-            let reply = self.cli.run(args, OBSERVE_WAIT_PROCESS_TIMEOUT, Some(cancel.clone())).await;
+            let args = vec![arg("operation"), arg("wait"), arg(submit), format!("--project-id={project}"), format!("--timeout={QUERY_ONCE}")];
+            let reply = self.cli.run(args, QUERY_PROCESS_TIMEOUT, Some(cancel.clone())).await;
             drop(turn);
             if cancel.is_cancelled() {
                 return Err(Unfollowed::Canceled);
@@ -3838,20 +4057,42 @@ impl Dreamina {
             if let Some(job) = job.as_ref().filter(|_| moved) {
                 job.moved();
             }
+            let unknown = absent(&reply);
+            let answered = reply.data().is_object();
+            if answered && unknown.is_none() && !recorded {
+                recorded = true;
+                if let Some(job) = &job {
+                    job.taken();
+                }
+            }
+            if unknown.is_some()
+                && let Some(said) = run.said
+            {
+                if self.never_ran(&run, said, began, cancel).await {
+                    if let Some(job) = job.as_ref().filter(|_| said.contains(RISK_REJECTED)) {
+                        job.refused_before(said);
+                    }
+                    return Err(Unfollowed::Refused);
+                }
+                if cancel.is_cancelled() {
+                    return Err(Unfollowed::Canceled);
+                }
+            }
             // Dreamina's recovery guide: a submission it holds no record of still counts as accepted, unless it says the run
             // could be submitted again, which is for the user to settle.
-            let unknown = absent(&reply);
             if unknown == Some(true) {
                 return Err(Unfollowed::Unknown);
             }
-            if reply.ok() && unknown.is_none() {
+            // It answers a run that goes on without an error too.
+            let goes_on = reply.data()["state"].as_str().is_some_and(|state| STATES_GOING_ON.contains(&state));
+            if reply.ok() && unknown.is_none() && !goes_on {
                 // A job of several runs is given its time again with each that ends within it.
                 if let Some(job) = job.as_ref().filter(|_| !overdue) {
                     job.moved();
                 }
                 return Ok(reply.data().clone());
             }
-            let unanswered = unknown.is_none() && reply.exit != EXIT_INCOMPLETE && !reply.timed_out;
+            let unanswered = unknown.is_none() && !answered;
             if last {
                 return Err(Unfollowed::Unfinished(unanswered.then(|| reply.error_text())));
             }
@@ -3864,11 +4105,91 @@ impl Dreamina {
                 }
                 return Err(Unfollowed::TimedOut);
             }
-            asked_again = unanswered || unknown.is_some();
-            if released || asked_again {
-                pause = next_pause(pause);
+            let released = job.as_ref().is_some_and(|job| job.released());
+            pause = if released || unanswered || unknown.is_some() {
+                next_pause(pause)
+            } else if run.picture {
+                picture_pause(began.elapsed()).unwrap_or_else(|| next_pause(pause))
+            } else {
+                FOLLOW_PAUSE_FIRST
+            };
+        }
+    }
+
+    /// Whether the submission Dreamina answered with the error `said` and holds no record of made nothing. No record alone
+    /// may be an expired one, so a generation's own node must still be empty. The other runs work on a node that is never
+    /// empty: theirs is taken as refused only for the error known to run nothing.
+    async fn never_ran(&self, run: &Followed<'_>, said: &str, began: mixdog_rt::time::Instant, cancel: &CancellationToken) -> bool {
+        match run.node {
+            Some(node) => self.is_empty_node(run.project, node, began, cancel).await,
+            None => said.contains(RISK_REJECTED),
+        }
+    }
+
+    /// Whether `node` is listed as empty on its canvas. One listing taken after `began` answers for every run asked about
+    /// within [`FOLLOW_PAUSE_FIRST`] of it; one that cannot be read, or misses the node, answers no.
+    async fn is_empty_node(&self, project: &str, node: &str, began: mixdog_rt::time::Instant, cancel: &CancellationToken) -> bool {
+        let mut listings = self.empty_nodes.lock().await;
+        if let Some((read_at, nodes)) = listings.get(project)
+            && *read_at >= began
+            && read_at.elapsed() < FOLLOW_PAUSE_FIRST
+        {
+            return nodes.contains(node);
+        }
+        let read_at = mixdog_rt::time::Instant::now();
+        let mut nodes: HashSet<String> = HashSet::new();
+        let mut offset = 0;
+        while offset <= NODE_OFFSET_MOST {
+            let args = vec![
+                arg("node"),
+                arg("ls"),
+                format!("--project-id={project}"),
+                arg("--status=empty"),
+                format!("--limit={NODE_PAGE}"),
+                format!("--offset={offset}"),
+            ];
+            let reply = self.cli.run(args, DEFAULT_PROCESS_TIMEOUT, Some(cancel.clone())).await;
+            let Some(items) = reply.data()["items"].as_array().filter(|_| reply.ok()) else { return false };
+            nodes.extend(items.iter().filter(|item| item["status"] == "empty").filter_map(|item| item["nodeId"].as_str()).map(str::to_owned));
+            if items.is_empty() || reply.data()["hasMore"] != true {
+                break;
+            }
+            offset += items.len();
+        }
+        let empty = nodes.contains(node);
+        listings.insert(project.to_owned(), (read_at, nodes));
+        empty
+    }
+
+    /// Lets go of a run Dreamina refused: its record goes, and its nodes, which hold nothing, come off the canvas.
+    async fn drop_refused(&self, persist_key: &str, sub: &DreaminaSubmission) {
+        self.forget_submission(persist_key).await;
+        clear_submitted(persist_key);
+        for (project, node) in cleanup_nodes_for(sub, false) {
+            self.discard(&project, &node).await;
+        }
+    }
+
+    /// Waits while the job's lane sends nothing after a refusal, until this submission may go. Answers, when it waited, what
+    /// it may spend now ([`Self::spending_limit`]).
+    async fn lane_turn(&self, key: &str, options: &Value, cancel: &CancellationToken) -> Result<Option<i64>, MediaFailure> {
+        let Some(job) = held(&SUBMITTED_HOOKS).get(key).cloned() else { return Ok(None) };
+        let mut waited = false;
+        while let Some(mut wait) = job.lane_wait() {
+            waited = true;
+            let over = async {
+                match wait.until {
+                    Some(until) => mixdog_rt::time::sleep_until(until).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = cancel.cancelled() => return Err(canceled()),
+                _ = wait.changed.changed() => {}
+                () = over => {}
             }
         }
+        if waited { self.spending_limit(options).await.map(Some) } else { Ok(None) }
     }
 
     /// Fetches a finished result, again after ever longer pauses while that fails in passing, until `retry_until`:

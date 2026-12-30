@@ -23,6 +23,7 @@ import {
   mediaJobInFlight,
   mediaKindLabel,
   studioClock,
+  studioQueueText,
   studioReworkLabel,
 } from '../studio-support';
 import { useSurfaceActive } from '../surface-activity';
@@ -40,6 +41,7 @@ const nameOf = (run: Run): string => run.prompt || studioReworkLabel(run.model) 
 /** The share its provider reports; 0 while it reports none. */
 const progressOf = (run: Run): number => Math.max(0, Math.min(100, Math.round(Number(run.progress) || 0)));
 const reasonOf = (run: Run): string => {
+  if (run.status === 'queued') return studioQueueText(run).reason;
   if (run.status !== 'failed' || !run.error) return '';
   if (run.errorCode === 'MEDIA_TIMEOUT') return t('Timed out');
   return run.errorWorded ? run.error : errorSummary(run.error);
@@ -96,7 +98,7 @@ const state = (text: string, tone?: 'running' | 'failed') => (
 
 /** The end of a run's line: how far it is and for how long, or what it left and when. */
 function RunState({ run, thumbnail }: { run: Run; thumbnail: ReactNode }) {
-  if (run.status === 'queued') return state(t('Queued'));
+  if (run.status === 'queued') return state(studioQueueText(run).state);
   if (run.status === 'running') {
     const progress = progressOf(run);
     return (
