@@ -17,8 +17,8 @@ Cette mise à jour ouvre aussitôt les fichiers volumineux et les vidéos sur vo
 
 - Les fichiers sur votre téléphone s’ouvrent désormais quelle que soit leur taille. Les vidéos se lancent pendant le téléchargement et permettent de sauter à n’importe quel moment.
 - La vue du navigateur du PC sur votre téléphone est désormais plus nette et plus fluide.
-- Chaque page de Statistiques affiche désormais les 7 derniers jours, les 30 derniers jours ou les jours de votre choix, et Performances liste les modèles par niveau de raisonnement.
-- Dans Statistiques, le niveau recommandé de Meilleur compromis se base désormais toujours sur les 30 derniers jours quelle que soit la période, et ne s’affiche qu’en cas d’économie nette.
+- Chaque page de Statistiques propose désormais 7 jours, 30 jours ou des dates choisies (30 jours pour les abonnements, 7 pour les autres), et Performances liste les modèles par niveau de raisonnement.
+- Dans Statistiques, le niveau recommandé se base désormais toujours sur les 30 derniers jours quelle que soit la période, et ne s’affiche qu’en cas d’économie nette.
 - La Valeur des forfaits Claude dans Statistiques exclut désormais Fable et affiche le chiffre propre à Fable juste à côté.
 - Les commandes qui continuent de tourner, comme les serveurs, ne laissent plus une conversation affichée comme en cours. Seule une commande attendue par l’agent le fait.
 - Sous Windows, l’application ralentit désormais moins lorsque les builds ou les tests occupent tout le processeur.

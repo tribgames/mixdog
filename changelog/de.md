@@ -16,8 +16,8 @@ Dieses Update öffnet große Dateien und Videos sofort auf dem Smartphone, zeigt
 
 - Dateien auf dem Smartphone öffnen sich jetzt unabhängig von ihrer Größe. Videos laufen bereits beim Herunterladen, und Sie können an jede Stelle springen.
 - Die Ansicht des PC-Browsers auf dem Smartphone wirkt jetzt schärfer und bewegt sich flüssiger.
-- Alle Seiten unter Statistiken zeigen jetzt die letzten 7 Tage, die letzten 30 Tage oder einen frei gewählten Zeitraum an, und Leistung listet Modelle nach Reasoning-Aufwand auf.
-- Unter Statistiken richtet sich der empfohlene Aufwand im Sweet Spot unabhängig vom Zeitraum immer nach den letzten 30 Tagen und erscheint nur bei klarer Einsparung.
+- Alle Seiten unter Statistiken bieten jetzt 7 Tage, 30 Tage oder einen eigenen Zeitraum (Aboseiten öffnen mit 30 Tagen, andere mit 7), und Leistung listet Modelle nach Reasoning-Aufwand auf.
+- Unter Statistiken richtet sich der empfohlene Aufwand unabhängig vom Zeitraum immer nach den letzten 30 Tagen und erscheint nur bei klarer Einsparung.
 - Unter Statistiken schließt der Wert von Claude-Plänen jetzt Fable aus und zeigt den eigenen Wert von Fable daneben an.
 - Durchlaufende Befehle wie Server lassen eine Unterhaltung nicht mehr als aktiv arbeitend erscheinen. Nur ein Befehl, auf den der Agent wartet, tut das.
 - Unter Windows wird die App jetzt weniger langsam, wenn Builds oder Tests den gesamten Prozessor auslasten.

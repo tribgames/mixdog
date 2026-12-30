@@ -18,8 +18,8 @@ This update opens large files and videos right away on your phone, lets you view
 
 - Changed files on your phone to open whatever their size. Videos play while they download and let you skip to any point.
 - Adjusted the PC browser view on your phone to look sharper and move more smoothly.
-- Changed every page of Statistics to show the last 7 days, the last 30 days or the days you pick, and Performance to list models by reasoning effort.
-- Changed Sweet spot in Statistics to base its recommended effort on the last 30 days regardless of period, shown only when an effort clearly saves limit.
+- Changed Statistics to offer 7-day, 30-day, or custom periods (30 days for subscriptions, 7 for others) and Performance to list models by reasoning effort.
+- Changed recommended effort in Statistics to always use the last 30 days regardless of period, shown only when an effort clearly saves limit.
 - Changed the value of Claude plans in Statistics to leave out Fable and show Fable's own figure beside it.
 - Changed commands that keep running, such as servers, so they no longer leave a conversation shown as working. Only a command the agent waits for does.
 - Changed the app on Windows to slow down less while builds or tests take up the whole processor.

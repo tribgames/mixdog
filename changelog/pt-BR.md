@@ -16,8 +16,8 @@ Esta atualização abre arquivos grandes e vídeos na hora no celular, permite v
 
 - Arquivos no celular agora abrem independentemente do tamanho. Vídeos reproduzem enquanto baixam e permitem pular para qualquer ponto.
 - A visualização do navegador do PC no celular foi ajustada para ficar mais nítida e se mover com mais suavidade.
-- Todas as páginas de Estatísticas agora exibem os últimos 7 dias, os últimos 30 dias ou os dias que você escolher, e Desempenho lista os modelos por nível de raciocínio.
-- Em Estatísticas, o nível recomendado em Ponto ideal agora usa sempre os últimos 30 dias qualquer que seja o período e só aparece quando economiza claramente o limite.
+- Todas as páginas de Estatísticas agora oferecem 7 dias, 30 dias ou datas escolhidas (30 dias em assinaturas, 7 nas demais), e Desempenho lista os modelos por nível de raciocínio.
+- Em Estatísticas, o nível recomendado agora usa sempre os últimos 30 dias qualquer que seja o período e só aparece quando economiza claramente o limite.
 - O Valor dos planos Claude em Estatísticas agora exclui o Fable e mostra o número próprio do Fable ao lado.
 - Comandos que continuam rodando, como servidores, não deixam mais uma conversa marcada como em andamento. Apenas um comando que o agente está aguardando faz isso.
 - No Windows, o aplicativo agora fica menos lento enquanto builds ou testes usam todo o processador.

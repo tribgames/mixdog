@@ -16,8 +16,8 @@ Bản cập nhật này giúp mở ngay các tệp và video lớn trên điện
 
 - Tệp trên điện thoại nay mở được bất kể dung lượng. Video phát ngay trong lúc đang tải và cho phép bạn tua tới bất kỳ đoạn nào.
 - Điều chỉnh màn hình trình duyệt máy tính trên điện thoại để hiển thị sắc nét hơn và chuyển động mượt hơn.
-- Mọi trang trong Thống kê nay đều hiển thị được 7 ngày qua, 30 ngày qua hoặc khoảng ngày bạn chọn, và mục Hiệu năng nay liệt kê các mô hình theo mức độ suy luận.
-- Trong Thống kê, mức đề xuất ở Điểm tối ưu nay luôn tính theo 30 ngày qua bất kể khoảng thời gian nào đang xem và chỉ hiện khi tiết kiệm hạn mức rõ rệt.
+- Mọi trang trong Thống kê nay đều chọn được 7 ngày, 30 ngày hoặc khoảng ngày tùy chọn (trang gói đăng ký mở ở 30 ngày, các trang khác ở 7 ngày), và Hiệu năng liệt kê mô hình theo mức độ suy luận.
+- Trong Thống kê, mức đề xuất nay luôn tính theo 30 ngày qua bất kể khoảng thời gian nào đang xem và chỉ hiện khi tiết kiệm hạn mức rõ rệt.
 - Trang Giá trị trong Thống kê nay tính giá trị các gói Claude tách riêng Fable và hiển thị số liệu riêng của Fable ngay bên cạnh.
 - Các lệnh vẫn tiếp tục chạy (như máy chủ) nay không còn khiến cuộc trò chuyện hiển thị là đang làm việc. Chỉ lệnh mà agent đang chờ mới hiển thị như vậy.
 - Trên Windows, ứng dụng nay ít bị chậm hơn khi các tác vụ dựng hoặc kiểm thử dùng hết bộ xử lý.

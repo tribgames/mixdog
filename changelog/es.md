@@ -17,8 +17,8 @@ Esta actualización abre al instante archivos grandes y vídeos en el teléfono,
 
 - Los archivos en el teléfono ahora se abren sin importar su tamaño. Los vídeos se reproducen mientras se descargan y permiten saltar a cualquier punto.
 - Se ajustó la vista del navegador del PC en el teléfono para verse más nítida y moverse con mayor fluidez.
-- Todas las páginas de Estadísticas ahora muestran los últimos 7 días, los últimos 30 días o los días que elijas, y Rendimiento lista los modelos por nivel de razonamiento.
-- En Estadísticas, el nivel recomendado en Punto óptimo ahora se basa siempre en los últimos 30 días sin importar el periodo y solo aparece si ahorra cuota claramente.
+- Todas las páginas de Estadísticas ofrecen ahora 7 días, 30 días o un periodo elegido (30 días en suscripciones, 7 en el resto), y Rendimiento lista los modelos por nivel de razonamiento.
+- En Estadísticas, el nivel recomendado ahora se basa siempre en los últimos 30 días sin importar el periodo y solo aparece si ahorra cuota claramente.
 - El Valor de los planes de Claude en Estadísticas ahora excluye a Fable y muestra la cifra propia de Fable al lado.
 - Los comandos que siguen ejecutándose, como los servidores, ya no dejan una conversación marcada como en curso. Solo lo hace un comando al que el agente está esperando.
 - En Windows, la aplicación ahora se ralentiza menos cuando las compilaciones o pruebas ocupan todo el procesador.

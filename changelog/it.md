@@ -16,8 +16,8 @@ Questo aggiornamento apre subito file di grandi dimensioni e video sul telefono,
 
 - I file sul telefono si aprono ora di qualsiasi dimensione siano. I video partono mentre si scaricano e permettono di saltare a qualsiasi punto.
 - La vista del browser del PC sul telefono è ora più nitida e si muove in modo più fluido.
-- Ogni pagina di Statistiche mostra ora gli ultimi 7 giorni, gli ultimi 30 giorni o i giorni scelti da te, e Prestazioni elenca i modelli per livello di ragionamento.
-- In Statistiche, il livello consigliato di Punto ideale si basa ora sempre sugli ultimi 30 giorni a prescindere dal periodo e compare solo quando risparmia chiaramente il limite.
+- Ogni pagina di Statistiche offre ora 7 giorni, 30 giorni o date scelte (30 giorni per gli abbonamenti, 7 per le altre), e Prestazioni elenca i modelli per livello di ragionamento.
+- In Statistiche, il livello consigliato si basa ora sempre sugli ultimi 30 giorni a prescindere dal periodo e compare solo quando risparmia chiaramente il limite.
 - Il Valore dei piani Claude in Statistiche esclude ora Fable e mostra accanto il dato proprio di Fable.
 - I comandi che restano in esecuzione, come i server, non lasciano più una conversazione indicata come in corso. Lo fa solo un comando atteso dall’agente.
 - Su Windows l’app rallenta ora di meno quando build o test impegnano l’intero processore.
