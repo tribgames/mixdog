@@ -181,6 +181,16 @@ test('a kind lists its largest first, disposable ones checked; what is in use sa
   assert.equal(button(page.row('Worktrees')).textContent, 'Cancel', 'the run shows on the row it was started from');
 });
 
+test('a Shift press gives the whole range the state the pressed row got', async (t) => {
+  const page = await open(t, fakeStorageCore(disk()));
+  await page.click(button(page.row('Worktrees')));
+  const box = (name) => page.item(name).querySelector('input');
+  await page.click(box('Select all'));
+  await page.click(box('w1'));
+  await page.click(box('w3'), { shiftKey: true });
+  assert.deepEqual([box('w1').checked, box('w3').checked], [false, false]);
+});
+
 test('irreplaceable items are never checked by the app, and a press on them asks once more', async (t) => {
   const core = fakeStorageCore(disk());
   core.shownIn.set('m1', ['a', 'b', 'c']).set('m2', ['c', 'd']);

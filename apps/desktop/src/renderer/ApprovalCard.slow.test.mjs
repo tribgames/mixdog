@@ -136,7 +136,7 @@ test('email shows account, to, cc, subject and the body', async () => {
       account: 'me@example.com',
       payload: 'Hello',
       editable: ['body', 'subject'],
-      details: { to: 'kim@example.com', cc: 'park@example.com', subject: 'Release' },
+      details: { to: 'kim@example.com', cc: 'park@example.com', bcc: 'lee@example.com', subject: 'Release' },
     },
   });
   const ui = await mount(mail.element);
@@ -144,7 +144,7 @@ test('email shows account, to, cc, subject and the body', async () => {
     assert.equal(ui.title(), 'Send this email?');
     assert.equal(
       ui.doc.querySelector('.approval-fields').textContent,
-      'Tokim@example.comCcpark@example.comSubjectReleaseAccountme@example.com'
+      'Tokim@example.comCcpark@example.comBcclee@example.comSubjectReleaseAccountme@example.com'
     );
     assert.equal(ui.doc.querySelector('.approval-edit textarea').value, 'Hello');
   } finally {

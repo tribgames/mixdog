@@ -41,8 +41,8 @@ fn a_shell_cards_command_reaches_the_row_whole() {
     assert_eq!(row(card(&command))["outbound"]["details"], json!({ "command": command, "effect": "unverified" }));
     let long = "z".repeat(40_005);
     assert_eq!(row(card(&long))["outbound"]["details"]["command"], json!("z".repeat(40_000)));
-    let mail = json!({ "category": "email", "target": "t", "account": "a", "payload": "", "editable": [], "details": { "to": format!(" a\n{} ", "b".repeat(250)), "note": "x" } });
-    assert_eq!(row(mail)["outbound"]["details"], json!({ "to": format!("a\n{}", "b".repeat(198)) }));
+    let mail = json!({ "category": "email", "target": "t", "account": "a", "payload": "", "editable": [], "details": { "to": format!(" a\n{} ", "b".repeat(250)), "bcc": "c@d.e", "note": "x" } });
+    assert_eq!(row(mail)["outbound"]["details"], json!({ "to": format!("a\n{}", "b".repeat(198)), "bcc": "c@d.e" }));
 }
 
 #[test]

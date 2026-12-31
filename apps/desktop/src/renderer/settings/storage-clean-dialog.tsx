@@ -224,7 +224,7 @@ export function StorageCleanDialog({
       const between = rows
         .slice(Math.min(from, to), Math.max(from, to) + 1)
         .flatMap((row) => ('item' in row ? [row.item] : []));
-      setChosen((held) => new Map([...held, ...setAll(between, true)]));
+      setChosen((held) => new Map([...held, ...setAll(between, checked)]));
     },
     [rows]
   );

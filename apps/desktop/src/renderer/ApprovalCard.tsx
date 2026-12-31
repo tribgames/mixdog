@@ -678,10 +678,11 @@ function outboundTarget(model: ApprovalModel): ReactNode {
 function outboundFacts(model: ApprovalModel): ApprovalFact[] {
   if (model.kind !== 'outbound') return [];
   const email = model.action === 'email';
-  const { to, cc, subject } = model.details;
+  const { to, cc, bcc, subject } = model.details;
   return [
     { label: t('To'), value: email ? to || model.target : '' },
     { label: t('Cc'), value: email ? cc : '' },
+    { label: t('Bcc'), value: email ? bcc : '' },
     { label: t('Subject'), value: email ? subject : '' },
     { label: t('Account'), value: email || model.detail ? model.account : '' },
   ].filter((fact) => fact.value);

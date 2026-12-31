@@ -51,7 +51,8 @@ type Obj = Map<String, Value>;
 const HUMAN_REQUEST_KINDS: [&str; 6] = ["approval", "outbound", "secret", "takeover", "permission", "connector"];
 const CONNECTOR_WIDEN_LEVELS: [&str; 2] = ["needs_approval", "auto"];
 const CONNECTOR_LEVELS: [&str; 3] = ["disabled", "needs_approval", "auto"];
-const DETAIL_FIELDS: [&str; 12] = [EFFECT_DETAIL, "to", "cc", "subject", "merchant", "amount", "currency", "recurrence", "count", "size", "messages", "more"];
+const DETAIL_FIELDS: [&str; 13] =
+    [EFFECT_DETAIL, "to", "cc", "bcc", "subject", "merchant", "amount", "currency", "recurrence", "count", "size", "messages", "more"];
 const TEXT_LIMIT: usize = 200;
 const PAYLOAD_LIMIT: usize = 40_000;
 const FAVICON_DATA_URL_LIMIT: usize = 16 * 1024;
