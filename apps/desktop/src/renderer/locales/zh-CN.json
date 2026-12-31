@@ -1996,6 +1996,7 @@
   "Couldn't check the price": "无法查询价格",
   "Couldn't check the price. {{reason}}": "无法查询价格。{{reason}}",
   "Couldn't check this PC's GPU.": "无法检查此电脑的 GPU。",
+  "Couldn't check which conversations use them.": "无法检查哪些对话使用了它们。",
   "Couldn't clear checkpoints.": "无法清除检查点。",
   "Couldn't confirm which changes were saved.": "无法确认哪些更改已保存。",
   "Couldn't connect": "无法连接",

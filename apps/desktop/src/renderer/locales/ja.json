@@ -1996,6 +1996,7 @@
   "Couldn't check the price": "価格を確認できませんでした",
   "Couldn't check the price. {{reason}}": "価格を確認できませんでした。{{reason}}",
   "Couldn't check this PC's GPU.": "この PC の GPU を確認できませんでした。",
+  "Couldn't check which conversations use them.": "どの会話で使われているか確認できませんでした。",
   "Couldn't clear checkpoints.": "チェックポイントをクリアできませんでした。",
   "Couldn't confirm which changes were saved.": "どの変更が保存されたか確認できませんでした。",
   "Couldn't connect": "接続できませんでした",

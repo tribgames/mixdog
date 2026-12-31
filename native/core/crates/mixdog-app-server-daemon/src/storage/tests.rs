@@ -980,6 +980,71 @@ async fn an_attachment_a_fork_at_work_goes_on_with_stays() {
     assert!(log.exists() && handed.exists() && later.exists());
 }
 
+/// Conversations moved elsewhere behind links are read like any others; where a link is not gone through, who names something
+/// is not told for certain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn conversations_behind_a_link_are_read() {
+    let rig = Rig::new();
+    let held = ["sess_a", "sess_b"].map(|id| {
+        let (copy, said) = rig.attachment(&format!("{id}.pdf"), 100);
+        rig.log(id, None, &[(0, said)]);
+        (id, copy.parent().unwrap().file_name().unwrap().to_str().unwrap().to_owned())
+    });
+    let (sessions, outside) = (rig.data.join("sessions"), rig.data.parent().unwrap().join("outside"));
+    let (moved, moved_b, away) = (outside.join("sessions"), outside.join("sess_b"), outside.join("away"));
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::rename(&sessions, &moved).unwrap();
+    link_dir(&moved, &sessions);
+    std::fs::rename(moved.join("sess_b"), &moved_b).unwrap();
+    link_dir(&moved_b, &moved.join("sess_b"));
+
+    let (mut logs, stop) = (crate::storage::refs::Logs::unread(), CancellationToken::new());
+    let mut read = async |only: Option<&str>| {
+        logs.refresh(tokens().maintenance_io, &rig.data, only.map(|id| vec![id.to_owned()]), &stop).await.unwrap();
+        let refs = logs.together();
+        let named = held.iter().all(|(id, reference)| refs.attachment_holders(reference).eq([*id]));
+        (refs.is_whole(), named)
+    };
+    assert_eq!(read(None).await, (true, true));
+
+    for (target, only) in [(&moved_b, None), (&moved, None), (&moved, Some("sess_a"))] {
+        std::fs::rename(target, &away).unwrap();
+        assert!(!read(only).await.0, "{target:?} {only:?}");
+        std::fs::rename(&away, target).unwrap();
+        assert_eq!(read(None).await, (true, true));
+    }
+
+    // A log that is a link itself, where this Windows account may make one.
+    let (log, elsewhere) = (moved.join("sess_a").join(mixdog_store::log::log_name(0)), outside.join("log"));
+    std::fs::rename(&log, &elsewhere).unwrap();
+    #[cfg(windows)]
+    let linked = match std::os::windows::fs::symlink_file(&elsewhere, &log) {
+        Err(error) if error.raw_os_error() == Some(1314) => false,
+        made => made.map(|()| true).unwrap(),
+    };
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&elsewhere, &log).map(|()| true).unwrap();
+    if linked {
+        assert_eq!(read(None).await, (true, true));
+        std::fs::rename(&elsewhere, &away).unwrap();
+        assert!(!read(None).await.0, "a log that leads nowhere");
+        std::fs::rename(&away, &elsewhere).unwrap();
+    } else {
+        eprintln!("SKIPPED: creating a file symlink is not permitted on this host");
+        std::fs::rename(&elsewhere, &log).unwrap();
+    }
+    assert_eq!(read(None).await, (true, true));
+
+    // Beside `sessions`, a link where no conversation is laid out is passed over.
+    std::fs::create_dir_all(rig.data.join("quarantine")).unwrap();
+    link_dir(&outside, &rig.data.join("quarantine").join("kept"));
+    assert_eq!(read(None).await, (true, true));
+
+    // Below `sessions` it is not gone through either, and that is told.
+    link_dir(&outside, &moved.join("sess_a").join("elsewhere"));
+    assert_eq!(read(None).await, (false, true));
+}
+
 /// Another core took the data folder over in the middle of a run: the item at work ends, and nothing after it goes or is written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_goes_once_another_core_owns_the_data_folder() {

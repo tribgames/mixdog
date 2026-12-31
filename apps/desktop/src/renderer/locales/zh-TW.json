@@ -1996,6 +1996,7 @@
   "Couldn't check the price": "無法查詢價格",
   "Couldn't check the price. {{reason}}": "無法查詢價格。{{reason}}",
   "Couldn't check this PC's GPU.": "無法檢查此電腦的 GPU。",
+  "Couldn't check which conversations use them.": "無法檢查哪些對話使用了它們。",
   "Couldn't clear checkpoints.": "無法清除檢查點。",
   "Couldn't confirm which changes were saved.": "無法確認哪些變更已儲存。",
   "Couldn't connect": "無法連線",

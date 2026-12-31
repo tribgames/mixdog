@@ -2200,6 +2200,7 @@
   "Couldn't check the price": "Не удалось проверить цену",
   "Couldn't check the price. {{reason}}": "Не удалось проверить цену. {{reason}}",
   "Couldn't check this PC's GPU.": "Не удалось проверить GPU этого ПК.",
+  "Couldn't check which conversations use them.": "Не удалось проверить, в каких беседах они используются.",
   "Couldn't clear checkpoints.": "Не удалось очистить контрольные точки.",
   "Couldn't confirm which changes were saved.": "Не удалось подтвердить, какие изменения сохранены.",
   "Couldn't connect": "Не удалось подключить",

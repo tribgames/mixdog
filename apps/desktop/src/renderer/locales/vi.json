@@ -1996,6 +1996,7 @@
   "Couldn't check the price": "Không kiểm tra được giá",
   "Couldn't check the price. {{reason}}": "Không kiểm tra được giá. {{reason}}",
   "Couldn't check this PC's GPU.": "Không thể kiểm tra GPU của PC này.",
+  "Couldn't check which conversations use them.": "Không thể kiểm tra cuộc trò chuyện nào đang dùng chúng.",
   "Couldn't clear checkpoints.": "Không thể xóa điểm kiểm tra.",
   "Couldn't confirm which changes were saved.": "Không thể xác nhận những thay đổi nào đã được lưu.",
   "Couldn't connect": "Không thể kết nối",

@@ -214,6 +214,27 @@ test('irreplaceable items are never checked by the app, and a press on them asks
   assert.equal(page.questions[1].split('\n').at(-1), 'No longer shown in 4 conversations', 'each conversation once');
 });
 
+test('media whose use is unknown is not asked about as if no conversation showed it', async (t) => {
+  const core = fakeStorageCore([
+    storageItem('m1', 'media', 30 * MB, { detail: { conversations: 3 } }),
+    storageItem('m2', 'media', 20 * MB),
+  ]);
+  // One log that cannot be read: the core tells no count for the whole choice.
+  const look = core.answers['storage/previewStorageClean'];
+  core.answers['storage/previewStorageClean'] = (params) => ({ ...look(params), conversations: undefined });
+  const page = await open(t, core);
+  await page.click(button(page.row('Images and video')));
+  await page.click(page.item('Select all').querySelector('input'));
+  page.refuse();
+  await page.click(page.submit());
+  assert.deepEqual(page.questions[0].split('\n'), [
+    'Delete 2 items · 50 MB',
+    "Items that can't be restored",
+    'Images and video: 2',
+    "Couldn't check which conversations use them.",
+  ]);
+});
+
 test('what a worktree alone holds is looked at as he presses, told, and agreed to for that very work', async (t) => {
   const core = fakeStorageCore(disk());
   const named = { files: ['notes.md'], copies: ['.env', 'api/.env'] };

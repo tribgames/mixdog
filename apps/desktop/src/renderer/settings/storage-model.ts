@@ -147,6 +147,8 @@ const NAMED = 5;
 export function lossQuestion(items: readonly StorageItem[], shown?: StorageCleanPreview): string {
   const kinds = new Map<StorageKind, number>();
   for (const { kind } of items) if (isLostKind(kind)) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+  // The core counts conversations only where it can tell of all of them.
+  const untold = kinds.has('media') && shown?.conversations == null;
   const conversations = kinds.has('media') ? (shown?.conversations ?? 0) : 0;
   const attached = kinds.get('attachments') ?? 0;
   kinds.delete('attachments');
@@ -182,5 +184,6 @@ export function lossQuestion(items: readonly StorageItem[], shown?: StorageClean
     ...back,
     ...(gone.length ? [t("Items that can't be restored"), ...gone] : []),
     ...(conversations ? [t('No longer shown in {{count}} conversations', { count: conversations })] : []),
+    ...(untold ? [t("Couldn't check which conversations use them.")] : []),
   ].join('\n');
 }

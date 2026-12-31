@@ -2132,6 +2132,7 @@
   "Couldn't check the price": "Não foi possível verificar o preço",
   "Couldn't check the price. {{reason}}": "Não foi possível verificar o preço. {{reason}}",
   "Couldn't check this PC's GPU.": "Não foi possível verificar a GPU deste PC.",
+  "Couldn't check which conversations use them.": "Não foi possível verificar quais conversas os usam.",
   "Couldn't clear checkpoints.": "Não foi possível limpar os pontos de verificação.",
   "Couldn't confirm which changes were saved.": "Não foi possível confirmar quais alterações foram salvas.",
   "Couldn't connect": "Não foi possível conectar",

@@ -1996,6 +1996,7 @@
   "Couldn't check the price": "가격을 확인하지 못했습니다",
   "Couldn't check the price. {{reason}}": "가격을 확인하지 못했습니다. {{reason}}",
   "Couldn't check this PC's GPU.": "이 PC의 GPU를 확인할 수 없습니다.",
+  "Couldn't check which conversations use them.": "어느 대화에 쓰였는지 확인하지 못했습니다.",
   "Couldn't clear checkpoints.": "체크포인트를 지우지 못했습니다.",
   "Couldn't confirm which changes were saved.": "어느 변경이 저장됐는지 확인하지 못했습니다.",
   "Couldn't connect": "연결할 수 없습니다",
