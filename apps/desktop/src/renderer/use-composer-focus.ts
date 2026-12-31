@@ -2,9 +2,9 @@ import { useEffect, useRef, type RefObject } from 'react';
 import { approvalInPlaceOf, focusApprovalCard, questionSettling } from './approval-focus';
 import { isMobileRemoteSurface } from './mobile-surface';
 import {
+  holdsUserFocus,
   modalDialogPresented,
   shouldFocusComposerFromWindowKey,
-  surfaceOwnsKeyboard,
   touchPrimaryPointer,
 } from './surface-input-focus';
 
@@ -37,7 +37,8 @@ function scheduleComposerAutoFocus(
     ) {
       return;
     }
-    if (preserveTyping && (surfaceOwnsKeyboard(active) || active?.closest('.question-card[data-asking]'))) return;
+    // As a page in a frame takes the place of another the window has the focus in between.
+    if (preserveTyping && holdsUserFocus(active)) return;
     target.focus({ preventScroll: true });
   }, 0);
   return () => window.clearTimeout(timer);

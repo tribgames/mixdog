@@ -160,6 +160,7 @@ import type { ComputerHost } from './computer';
 import type { ComputerCommand } from './computer/shared/types';
 import { bridgeDiscoveryDirectory } from './bridge/discovery-file';
 import { defaultBrowserPermissionPolicy } from '../shared/browser-permission-policy';
+import { FRAME_FOCUS_FEATURE } from '../shared/frame-focus';
 import type { VisualizeBridgeServer } from './visualize/bridge-server';
 import type { DesktopVisualize } from './visualize/host';
 import { coreLocalPages, createCoreLocalPages, setCoreLocalPages } from './core-local-pages';
@@ -439,6 +440,8 @@ if (softwareRenderingThisLaunch) {
 if (process.platform === 'win32') {
   app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 }
+// For the pages in the side panel's frames. Not by a window's own preferences: windows share the processes of a site.
+app.commandLine.appendSwitch('enable-blink-features', FRAME_FOCUS_FEATURE);
 
 const configuredRendererHeapMb = Number(process.env.MIXDOG_RENDERER_HEAP_MB);
 const rendererHeapMb =

@@ -56,7 +56,7 @@ test('an address of the PC opens as a page; the switch goes to the picture at th
   assert.deepEqual(frame, {
     sandbox: 'allow-scripts allow-same-origin allow-forms allow-modals allow-downloads',
     policy: 'no-referrer',
-    allow: 'autoplay; fullscreen; clipboard-write',
+    allow: "autoplay; fullscreen; clipboard-write; focus-without-user-activation 'none'",
     title: 'Shop/a',
     listed: 1,
   });

@@ -1,5 +1,6 @@
 // The page host's two frames in the phone page and all that is said to them (docs/remote-web-page.md §5): the relay's offer, the lock
 // that lets one tab at a time have the page host, the boot frame, the page frame and its tickets.
+import { FRAME_TAKES_NO_FOCUS } from '../shared/frame-focus';
 import type { WebPageCookie } from '../shared/remote-web-page';
 import { currentDeviceId } from './remote-saved-pcs';
 import type { WebPageClient, WebPageWorkerLink } from './remote-web-page-client';
@@ -11,7 +12,7 @@ const COOKIES_KEY = 'mixdog.web-page-cookies';
 /** Chrome keeps no more of one site. */
 const MAX_PLACED_COOKIES = 180;
 const PAGE_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals allow-downloads';
-const PAGE_ALLOW = 'autoplay; fullscreen; clipboard-write';
+const PAGE_ALLOW = `autoplay; fullscreen; clipboard-write; ${FRAME_TAKES_NO_FOCUS}`;
 const MAX_DEPTH = 64;
 
 interface Offer {

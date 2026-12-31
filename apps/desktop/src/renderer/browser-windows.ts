@@ -13,7 +13,9 @@ export type BrowserStand = BrowserPart | { kind: 'conversation'; sessionId: stri
 
 /** What a pane is asked from outside it: an address to open, its import dialog, the agent's page again. */
 export type BrowserPaneAsk =
-  { type: 'page'; url: string; newTab: boolean; requestId?: string } | { type: 'import' } | { type: 'reveal' };
+  | { type: 'page'; url: string; newTab: boolean; requestId?: string; agent?: boolean }
+  | { type: 'import' }
+  | { type: 'reveal' };
 
 type BrowserNote =
   | { type: 'who' }

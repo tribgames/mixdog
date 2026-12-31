@@ -1,5 +1,6 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopApi, DesktopDocumentPreviewPages } from '../shared/contract';
+import { FRAME_TAKES_NO_FOCUS } from '../shared/frame-focus';
 import type { VisualizePaneSource, VisualizePaneView, VisualizeResourceFailure } from '../shared/visualize';
 import { withVisualizeFeedbackScript } from '../shared/visualize-feedback';
 import { withVisualizeSoundScript } from '../shared/visualize-sound';
@@ -395,7 +396,7 @@ function RemotePageFrame({
       data-visualize-page=""
       sandbox="allow-scripts allow-forms allow-modals"
       referrerPolicy="no-referrer"
-      allow="fullscreen"
+      allow={`fullscreen; ${FRAME_TAKES_NO_FOCUS}`}
       className={pending ? 'visualize-frame-pending' : undefined}
       aria-hidden={pending || undefined}
       tabIndex={pending ? -1 : undefined}

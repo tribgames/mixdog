@@ -116,6 +116,12 @@ export function surfaceOwnsKeyboard(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(SURFACE_KEYBOARD_OWNER_SELECTOR));
 }
 
+/** `active` has the focus by the user's own doing, and nothing that comes up by itself takes it. A page in a frame has it no
+ *  other way (shared/frame-focus.ts). */
+export function holdsUserFocus(active: Element | null): boolean {
+  return surfaceOwnsKeyboard(active) || Boolean(active?.closest('iframe, .question-card[data-asking]'));
+}
+
 export function isTextNavigationTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable || target instanceof HTMLTextAreaElement) return true;

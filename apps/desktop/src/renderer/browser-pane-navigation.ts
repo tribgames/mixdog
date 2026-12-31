@@ -6,7 +6,8 @@ import type { BrowserPageElement } from './browser-page-client';
 
 /** Address navigation for the pane's page: `navigate` loads a typed address
  *  into the shown tab (true once handled, false while there is no view yet);
- *  `navigateRequested` may open it in a new tab first. */
+ *  `navigateRequested` may open it in a new tab first. The page gets the
+ *  keyboard with it, unless an agent asked (`agent`). */
 export function useBrowserNavigation(
   webviewRef: RefObject<BrowserPageElement | null>,
   setAddress: (address: string) => void,
@@ -14,7 +15,7 @@ export function useBrowserNavigation(
   setPageFailure: (failure: null) => void
 ) {
   const navigate = useCallback(
-    (rawInput: string) => {
+    (rawInput: string, agent = false) => {
       const url = normalizeAddressInput(rawInput);
       const view = webviewRef.current;
       // An empty address has nothing to wait for; a missing view does.
@@ -29,7 +30,7 @@ export function useBrowserNavigation(
       // rejects on user-aborted navigations; only other rejections are failures.
       try {
         void view.loadURL(url).catch(reportBrowserLoadFailure);
-        view.focus();
+        if (!agent) view.focus();
       } catch {
         view.src = url;
       }
@@ -39,15 +40,15 @@ export function useBrowserNavigation(
   );
 
   const navigateRequested = useCallback(
-    (url: string, newTab?: boolean, requestId?: string) => {
+    (url: string, newTab?: boolean, requestId?: string, agent?: boolean) => {
       const view = webviewRef.current;
-      if (!newTab) return navigate(url);
+      if (!newTab) return navigate(url, agent);
       if (!view) return false;
       // The new tab becomes the shown page; load the address into it once created.
       view
         .createTab(requestId)
         .then(() => {
-          navigate(url);
+          navigate(url, agent);
         })
         .catch(reportBrowserLoadFailure);
       return true;

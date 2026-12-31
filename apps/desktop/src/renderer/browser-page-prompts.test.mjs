@@ -11,7 +11,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 function render(context) {
   const { dom } = installTestDom(null, {
     html: '<!doctype html><html><body><main></main></body></html>',
-    expose: ['HTMLElement', 'Node'],
+    expose: ['Element', 'HTMLElement', 'Node'],
     actEnvironment: false,
   });
   const root = createRoot(document.querySelector('main'));

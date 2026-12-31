@@ -96,7 +96,10 @@ export const IsolatedBrowserView = forwardRef<
   );
   useImperativeHandle(ref, () => {
     const node = element.current as BrowserPageElement;
-    client.bind(node, () => keyboard.current?.focus({ preventScroll: true }));
+    client.bind(node, () => {
+      keyboard.current?.focus({ preventScroll: true });
+      giveKeyboard.current();
+    });
     return node;
   }, [client]);
   useEffect(() => {
@@ -190,6 +193,8 @@ export const IsolatedBrowserView = forwardRef<
   // The app's own notices over the page are drawn over its picture.
   const notice = Boolean(failure || metadataFailure || actionFailure || unconfirmedText);
   const nativeAllowed = active && native && !notice;
+  const activeNow = useRef(active);
+  activeNow.current = active;
   useEffect(() => {
     const present = window.mixdogDesktop?.browserPresentNative;
     const face = surface.current;
@@ -213,8 +218,7 @@ export const IsolatedBrowserView = forwardRef<
     return () => {
       recheckNative.current = () => {};
       giveKeyboard.current = () => {};
-      presentation.stop();
-      void present(sessionId, null).catch(() => {});
+      void presentation.end(() => activeNow.current).catch(() => {});
       shown(false);
     };
   }, [nativeAllowed, client, sessionId]);

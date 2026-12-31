@@ -1,6 +1,7 @@
 import type { BrowserWindow, WebContents } from 'electron';
 import { browserEditingKey } from '../../shared/browser-input-policy';
 import { agentInputInFlight } from './agent-input';
+import { guestClosing } from './guest-teardown';
 import { browserPageDrawnWithin } from './page-hosts';
 import { browserPageView, browserPageWindow, holdBrowserPage } from './page-window';
 import { placeOverPage } from './over-page-view';
@@ -100,17 +101,19 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
    *  app it then drew once a second, stalling the agent and the pixel
    *  display. So a page window is never hidden: from creation on it is shown,
    *  unfocusable, far outside the desktop, and as a tool window never listed
-   *  in Alt+Tab or the taskbar. True when the page had the keyboard. */
-  function park(guest: WebContents): boolean {
+   *  in Alt+Tab or the taskbar. True when the page had the keyboard, which the
+   *  shell has now. `handedOn`: another page was given it, though this one may
+   *  still say it has it (macOS moves the focus after the call). */
+  function park(guest: WebContents, handedOn = false): boolean {
     const owner = guest.isDestroyed() ? null : browserPageWindow(guest);
     const view = owner && browserPageView(guest);
     if (!owner || !view) return false;
     const shell = adopter(guest);
-    const focused = !!shell && guest.isFocused();
+    const focused = !!shell && !handedOn && guest.isFocused();
     if (shell) {
       // Keyboard focus must not stay with a page nobody can see.
       if (focused) shell.webContents.focus();
-      else if (typedIn.get(shell) === guest) owed.set(shell, guest);
+      else if (!handedOn && typedIn.get(shell) === guest) owed.set(shell, guest);
       const { width, height } = view.getBounds();
       shell.contentView.removeChildView(view);
       owner.contentView.addChildView(view);
@@ -167,32 +170,38 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       waitedFor = guest;
       for (const [viewer, entry] of presented) {
         if (entry.guest !== guest) continue;
-        const shown = settle(viewer, entry);
-        letGo(viewer);
-        if (shown) giveKeyboard(entry);
+        letGo(viewer, settle(viewer, entry) && succeed(viewer, entry));
       }
       waitedFor = null;
     });
     return true;
   }
 
-  function giveKeyboard(entry: Presented): void {
-    if (entry.focus && entry.shell.isFocused()) entry.guest.focus();
+  /** The page that takes the place of the one typed in is typed in next: it is given the keys before that one goes. True
+   *  when it was given them. */
+  function succeed(viewer: string, entry: Presented): boolean {
+    const { guest, shell } = entry;
+    const before = leaving.get(viewer)?.guest;
+    const gives = shell.isFocused() && (entry.focus || (!!before && typedIn.get(shell) === before));
     entry.focus = false;
+    if (!gives) return false;
+    guest.focus();
+    typedIn.set(shell, guest);
+    return true;
   }
 
-  /** What the viewer showed before goes; true when it had the keyboard. */
-  function letGo(viewer: string): boolean {
+  /** What the viewer showed before goes (see park). */
+  function letGo(viewer: string, handedOn = false): boolean {
     const entry = leaving.get(viewer);
     leaving.delete(viewer);
-    return !!entry && leave(entry.guest, entry.shell);
+    return !!entry && leave(entry.guest, entry.shell, handedOn);
   }
 
   /** `shell` shows the page no more; one that another window took from it stays there. */
-  function leave(guest: WebContents, shell: BrowserWindow): boolean {
+  function leave(guest: WebContents, shell: BrowserWindow, handedOn = false): boolean {
     if (guest.isDestroyed()) return false;
     const holder = adopter(guest);
-    return (!holder || holder === shell) && park(guest);
+    return (!holder || holder === shell) && park(guest, handedOn);
   }
 
   /** The page where its viewer wants it; false, and not in this window, while it stands in another. */
@@ -220,9 +229,19 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       if (isMainFrame && !isInPlace) parkAll(shell);
     });
     shell.webContents.on('render-process-gone', () => parkAll(shell));
-    shell.webContents.on('focus', () => typedIn.delete(shell));
+    // A page that closes itself can leave the keyboard to the shell: it goes on to the page under it (succeed), unless the
+    // shell is used first.
+    const closed = () => {
+      const last = typedIn.get(shell);
+      return !!last && guestClosing(last);
+    };
+    shell.webContents.on('focus', () => {
+      if (!closed()) typedIn.delete(shell);
+    });
     shell.webContents.on('input-event', (_event, { type }) => {
-      if (TAKEOVER_INPUT.has(type)) owed.delete(shell);
+      if (!TAKEOVER_INPUT.has(type)) return;
+      owed.delete(shell);
+      if (closed()) typedIn.delete(shell);
     });
     // An adopted page moves and resizes with the shell. A hidden or minimized
     // shell would stop drawing it, so it is parked meanwhile and adopted again
@@ -243,7 +262,7 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
   return {
     /** Show the viewer's current page at `rect` (its window's CSS pixels), or
      *  park it. `shown`: the page is now presented natively; `focused`: the
-     *  page that left had the keyboard. */
+     *  page that left had the keyboard, and the shell has it now. */
     present(
       viewer: string,
       rect: BrowserNativeRect | null,
@@ -278,11 +297,10 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       if (!browserPageWindow(guest) || !browserPageView(guest)) return parked();
       presented.set(viewer, entry);
       const comes = host.has?.(viewer, guest) !== false && arrives(guest);
-      const focused = !comes && letGo(viewer);
       const shown = settle(viewer, entry);
       placeOverPage(shell, over);
-      if (shown && !comes) giveKeyboard(entry);
-      return { shown, focused };
+      if (comes) return { shown, focused: false };
+      return { shown, focused: letGo(viewer, shown && succeed(viewer, entry)) };
     },
     /** Pages went to another window, or came back from it. */
     moved(): void {
@@ -299,7 +317,12 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
         if (shell) typedIn.set(shell, guest);
       });
       guest.once('destroyed', () => {
-        for (const [viewer, entry] of presented) if (entry.guest === guest) presented.delete(viewer);
+        for (const [viewer, entry] of presented) {
+          if (entry.guest !== guest) continue;
+          presented.delete(viewer);
+          // A pop-up that closes itself: the page under it takes its place. One that never arrived has shown nothing.
+          if (!leaving.has(viewer)) leaving.set(viewer, entry);
+        }
         const view = browserPageView(guest);
         if (view) adopter(guest)?.contentView.removeChildView(view);
       });
@@ -346,6 +369,7 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       presented.clear();
       leaving.clear();
       for (const [, { guest }] of pages) {
+        if (guest.isDestroyed()) continue;
         const view = browserPageView(guest);
         const owner = browserPageWindow(guest);
         if (view && owner && !adopter(guest) && !owner.contentView.children.includes(view)) {

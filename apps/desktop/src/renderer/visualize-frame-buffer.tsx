@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { FRAME_TAKES_NO_FOCUS } from '../shared/frame-focus';
 import type { ViewerPlace } from '../shared/viewer-place';
 import type { VisualizePaneView } from '../shared/visualize';
 import { postToPage, visualizeFeedbackPageMessage } from '../shared/visualize-feedback';
@@ -26,7 +27,7 @@ import {
 } from './visualize-page-memory';
 
 /** How long a reloaded page may take to run its page script before it is
- *  shown without its scroll position restored. */
+ *  shown without its scroll position, or the field typed in, restored. */
 const SCROLL_RESTORE_WAIT_MS = 1_500;
 /** Lets the restored scroll reach the page and paint before the swap. */
 const SCROLL_RESTORE_SETTLE_MS = 60;
@@ -69,6 +70,10 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
   const pageReady = useRef(false);
   const swapping = useRef(false);
   const onReady = useRef<(() => void) | null>(null);
+  /** The element with the focus in the shown page, as its page script tells. */
+  const focused = useRef('');
+  /** The same of a page that had the user's focus as another took its place; null: it had none. */
+  const handedOn = useRef<string | null>(null);
   /** What the pending page announced (`ready`, `tweaks`) before it was shown. */
   const announced = useRef<unknown[]>([]);
   const timers = useRef<number[]>([]);
@@ -183,7 +188,9 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
         else if (key && !putBack.current && message.type === 'scrolled')
           rememberVisualizePage(key, { x: message.x, y: message.y });
       }
-      if (message.type === 'scrolled' && fromFront) {
+      if (message.type === 'focused') {
+        if (fromFront) focused.current = message.selector;
+      } else if (message.type === 'scrolled' && fromFront) {
         scroll.current = { x: message.x, y: message.y };
       } else if (swapOnPageReady && message.type === 'ready' && event.source === frontFrame.current?.contentWindow) {
         setLoadedId(frontIdRef.current);
@@ -221,6 +228,14 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
   useLayoutEffect(() => {
     const queued = announced.current;
     announced.current = [];
+    const selector = handedOn.current;
+    handedOn.current = null;
+    focused.current = '';
+    // Taken out, a frame leaves the focus to the document. This one cannot take it by itself (FRAME_TAKES_NO_FOCUS).
+    if (selector !== null && frontFrame.current && document.activeElement === document.body) {
+      frontFrame.current.focus({ preventScroll: true });
+      if (selector) postToPage(frontFrame.current, { type: 'focus', selector });
+    }
     const source = frontFrame.current?.contentWindow;
     if (!source) return;
     for (const data of queued) window.dispatchEvent(new window.MessageEvent('message', { data, source }));
@@ -229,6 +244,7 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
   const swap = (shown: Spec) => {
     clearTimers();
     swapping.current = false;
+    handedOn.current = frontFrame.current && document.activeElement === frontFrame.current ? focused.current : null;
     if (shown.doc !== front.doc) scroll.current = null;
     putBack.current = undefined;
     setPlaced(true);
@@ -247,7 +263,8 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
     if (!pending || swapping.current) return;
     swapping.current = true;
     const restore = scroll.current;
-    if (!page || !frame || !restore || pending.doc !== front.doc) {
+    const typedIn = document.activeElement === frontFrame.current && focused.current;
+    if (!page || !frame || !(restore || typedIn) || pending.doc !== front.doc) {
       swap(pending);
       return;
     }
@@ -255,6 +272,10 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
     // document back where it was, give that a moment, then show the page.
     const place = () => {
       onReady.current = null;
+      if (!restore) {
+        swap(pending);
+        return;
+      }
       fillAgain(pending, frame);
       postToPage(frame, { type: 'scroll-to', x: restore.x, y: restore.y });
       timers.current.push(window.setTimeout(() => swap(pending), SCROLL_RESTORE_SETTLE_MS));
@@ -402,7 +423,7 @@ function BufferedFrame({
     className,
     sandbox,
     referrerPolicy,
-    allow: 'fullscreen',
+    allow: `fullscreen; ${FRAME_TAKES_NO_FOCUS}`,
     'data-visualize-page': page ? '' : undefined,
   };
   return (

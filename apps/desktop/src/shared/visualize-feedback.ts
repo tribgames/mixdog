@@ -127,6 +127,8 @@ export type VisualizeFeedbackPageMessage =
   | { type: 'scrolled'; x: number; y: number; height: number }
   /** The user did more in the page than scroll it. `fields`: what he filled in that it can be given back. */
   | { type: 'used'; fields: VisualizePageField[] }
+  /** The element of the page that has its focus ('': none), for a reload to give it back. */
+  | { type: 'focused'; selector: string }
   /** From the sound script (visualize-sound.ts), as it starts: it waits to hear whether the page is `seen`. */
   | { type: 'sounds' }
   /** From the same, out of sight: a frame inside the page may go on sounding out of its reach. */
@@ -183,6 +185,8 @@ export type VisualizeFeedbackParentMessage =
   | { type: 'scroll-to'; x: number; y: number }
   /** Fill in what the user had filled in a page that was let go. */
   | { type: 'fill'; fields: VisualizePageField[] }
+  /** The page has the focus of the one it replaced: on this element of it. */
+  | { type: 'focus'; selector: string }
   /** Whether the page can be seen. Out of sight its sound script lets it make no sound. */
   | { type: 'seen'; on: boolean }
   /** To the same: that frame does sound; it is unloaded until the page is seen. */
@@ -266,6 +270,7 @@ export function visualizeFeedbackPageMessage(value: unknown): VisualizeFeedbackP
     const raw = Array.isArray(data.fields) ? data.fields.slice(0, MAX_VISUALIZE_FIELDS) : [];
     return { type: 'used', fields: raw.flatMap(pageField) };
   }
+  if (data.type === 'focused') return { type: 'focused', selector: clip(data.selector, MAX_SELECTOR) };
   if (data.type === 'media') {
     const raw = Array.isArray(data.places) ? data.places.slice(0, MAX_VISUALIZE_PLACES) : [];
     return {
@@ -1123,6 +1128,15 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     }
   }
 
+  // As an element loses the focus to another the document has it for a moment; as the frame does, the element keeps it.
+  function tellFocus() {
+    var node = document.activeElement;
+    var held = node && node !== document.body && node !== document.documentElement;
+    post({ type: 'focused', selector: held ? selectorFor(node) : '' });
+  }
+  addEventListener('focusin', tellFocus, true);
+  addEventListener('focusout', tellFocus, true);
+
   // A picture of the page is kept only when nothing in it is secret: no
   // secret-looking field in view, and no other page inside, which this one cannot read.
   function picturable(scope) {
@@ -1262,6 +1276,11 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
       if (Array.isArray(message.fields)) fill(message.fields);
       return;
     }
+    if (message.type === 'focus') {
+      var field = typeof message.selector === 'string' ? find(message.selector) : null;
+      if (field) field.focus({ preventScroll: true });
+      return;
+    }
     if (message.type === 'picture') {
       if (typeof message.id === 'string') post({ type: 'pictured', id: message.id, ok: picturable(document) });
       return;
@@ -1309,6 +1328,7 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     post({ type: 'ready' });
     post({ type: 'tweaks', raw: readTweaks() });
     noteUsed();
+    if (document.hasFocus()) tellFocus();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install);
   else install();

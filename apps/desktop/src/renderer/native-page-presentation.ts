@@ -33,7 +33,13 @@ export function presentPageNatively(options: {
   /** Settles with the page's picture drawn in the pane. */
   picture(): Promise<unknown>;
   shown(shown: boolean): void;
-}): { recheck(): void; giveKeyboard(): void; stop(): void } {
+}): {
+  recheck(): void;
+  giveKeyboard(): void;
+  stop(): void;
+  /** Stops and takes the page out; `pictured`, asked once it is: the pane goes on showing its picture. */
+  end(pictured: () => boolean): Promise<void>;
+} {
   const { face } = options;
   let stopped = false;
   let clear = false;
@@ -100,6 +106,13 @@ export function presentPageNatively(options: {
     lent = asker;
     giveKeysTo(asker);
   };
+  /** Typing goes on in the picture, unless what opened took the focus. */
+  const typeOn = () => {
+    const prompt = face.parentElement?.querySelector<HTMLElement>('.browser-page-prompt');
+    if (asker) lendKeys();
+    else if (prompt) giveKeysTo(prompt);
+    else if (!document.activeElement?.closest(TAKES_FOCUS)) options.keyboard()?.focus({ preventScroll: true });
+  };
   const park = async (asked: boolean) => {
     if (shown && !asked && document.visibilityState !== 'hidden') {
       await Promise.race([
@@ -114,10 +127,7 @@ export function presentPageNatively(options: {
     const { focused } = await options.present(null);
     if (stopped) return;
     report(false);
-    if (!focused) return;
-    // Typing goes on in the picture, unless what opened took the focus.
-    if (asker) lendKeys();
-    else if (!document.activeElement?.closest(TAKES_FOCUS)) options.keyboard()?.focus({ preventScroll: true });
+    if (focused) typeOn();
   };
   const place = async (rect: Rect, over: OverPagePlace[], gives: boolean) => {
     const active = document.activeElement;
@@ -243,5 +253,10 @@ export function presentPageNatively(options: {
       schedule();
     },
     stop,
+    async end(pictured) {
+      stop();
+      const { focused } = await options.present(null);
+      if (focused && pictured()) typeOn();
+    },
   };
 }

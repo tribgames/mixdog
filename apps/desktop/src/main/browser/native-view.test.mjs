@@ -241,6 +241,33 @@ test('a tab that rested is shown once it is drawn, and has the keyboard then; un
   assert.equal(pages[1].isFocused(), true);
 });
 
+test('the page that takes the place of the one typed in has the keyboard next, also where the focus moves later', async () => {
+  const main = new Window();
+  main.visible = true;
+  const pages = [0, 1].map(() => createBrowserPageWindow({}, true).guest);
+  let current = pages[0];
+  const views = createBrowserNativeViews({ shell: main, currentGuest: () => current, humanInput() {} });
+  for (const page of pages) views.watch(page);
+  views.present('main', RECT);
+  pages[0].focus();
+  // macOS moves the focus after the call: until then the page that goes still says it has it.
+  const asked = [];
+  const all = [main.webContents, ...pages];
+  for (const contents of all) contents.focus = () => asked.push(contents);
+  current = pages[1];
+  assert.deepEqual(views.present('main', RECT), { shown: true, focused: false });
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0], pages[1], 'the shell is not asked to take it');
+  for (const contents of all) delete contents.focus;
+  pages[1].focus();
+  // The user turns to the shell: the page that went is owed nothing as it comes back.
+  main.webContents.focus();
+  current = pages[0];
+  views.present('main', RECT);
+  await new Promise(setImmediate);
+  assert.equal(main.webContents.isFocused(), true);
+});
+
 test('a tab that rested and hangs is shown all the same', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const main = new Window();

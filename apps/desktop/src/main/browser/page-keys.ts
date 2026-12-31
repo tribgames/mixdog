@@ -39,7 +39,10 @@ export function watchPageKeys(
   }
 ): void {
   guest.on('before-input-event', (event, input) => {
-    if (input.type !== 'keyDown' || input.isComposing || agentInputInFlight(guest)) return;
+    const sent = agentInputInFlight(guest);
+    // A key the page leaves goes on to the app's menu, whose Undo or Select All is for whatever the person types in.
+    guest.setIgnoreMenuShortcuts(sent);
+    if (input.type !== 'keyDown' || input.isComposing || sent) return;
     const taken = takenFromPage(input, host.appKeys());
     if (!taken) return;
     event.preventDefault();
