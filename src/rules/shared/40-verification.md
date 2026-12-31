@@ -6,10 +6,10 @@
   edits. A passed check, whoever ran it, stands until what it covers changes.
 - Then use the real result for what tests do not show, by text and measurements
   before captures. Say what you could not check.
-- For a change to what a screen shows, capture the real screen before the first
-  edit, and after the last one capture it again at desktop and phone width and
-  compare. Use what changed. Fix what is cut off, overlapping or out of place
-  and look again. Say so when a screen could not be opened.
+- When you edit the code or styles of a screen, capture the real screen before
+  the first edit, and after the last one capture it again at desktop and phone
+  width and compare. Use what changed. Fix what your change cut off, overlapped
+  or put out of place and look again. Say so when a screen could not be opened.
 - Before calling work done, check the result against the request; supplied
   commands run unchanged except inputs.
 - Fix a failure the user asked you to fix or your change caused, at its
