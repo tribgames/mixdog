@@ -84,10 +84,10 @@ pub trait PromptRebuild: Send + Sync + 'static {
 }
 
 /// `buildSkillManifest(collectPromptSkillsCached(cwd, config))`: the manifest of the skills a session working in `cwd` may see.
-/// `agent`: the policy of a sub-agent session, which is not offered what it cannot use.
+/// `owner`: the session's tool policy, so it is not offered what it cannot use.
 #[async_trait]
 pub trait PromptSkills: Send + Sync + 'static {
-    async fn manifest(&self, cwd: &str, agent: Option<&SessionSurface>) -> Result<String, String>;
+    async fn manifest(&self, cwd: &str, owner: Option<&SessionSurface>) -> Result<String, String>;
 }
 
 /// [`PromptSkills`] over the skill catalog: the skills not switched off, with their feature available
@@ -97,11 +97,36 @@ pub struct CatalogPromptSkills(pub Arc<SkillCatalog>);
 
 #[async_trait]
 impl PromptSkills for CatalogPromptSkills {
-    async fn manifest(&self, cwd: &str, agent: Option<&SessionSurface>) -> Result<String, String> {
+    async fn manifest(&self, cwd: &str, owner: Option<&SessionSurface>) -> Result<String, String> {
         let visible = self.0.model_skills(Path::new(cwd)).await.map_err(|error| error.to_string())?;
-        let listed: Vec<&Skill> = visible.iter().map(Arc::as_ref).filter(|skill| agent.is_none_or(|agent| !denied_every_tool(skill, agent))).collect();
+        let listed: Vec<&Skill> = visible.iter().map(Arc::as_ref).filter(|skill| owner.is_none_or(|owner| !denied_every_tool(skill, owner))).collect();
         Ok(build_manifest(&listed))
     }
+}
+
+/// The session's tool policy as `request` has it. The header's denials and allowlist are those of the prompt being
+/// replaced, and an empty thread is composed without the old workflow overlay.
+///
+/// A read-only session's refusal of tools outside its list and catalog is left out: a thread that has only just begun has
+/// neither yet, and a skill is left out only for a tool known to be denied.
+fn surface_now(request: &RebuildRequest) -> SessionSurface {
+    let mut header = request.header.clone();
+    header.insert("disallowedTools".to_owned(), serde_json::json!(request.denied));
+    match &request.allow {
+        Some(allow) => {
+            header.insert("schemaAllowedTools".to_owned(), serde_json::json!(allow));
+        }
+        None => {
+            header.shift_remove("schemaAllowedTools");
+        }
+    }
+    header.shift_remove("harnessDisabledTools");
+    if request.empty {
+        header.shift_remove("workflowOverlay");
+    }
+    let mut surface = SessionSurface::from_header(&header, Vec::new());
+    surface.readonly = false;
+    surface
 }
 
 /// A shipped skill that declares only tools, every one of them refused to `session`. A user's own skill is always listed.
@@ -258,12 +283,8 @@ impl ComposedPrompt {
                 Ok(cwd.clone())
             }
         };
-        let agent_surface = owner_is_agent.then(|| {
-            let mut surface = SessionSurface::from_header(header, Vec::new());
-            surface.disallowed.extend(request.denied.iter().cloned());
-            surface
-        });
-        let skill_manifest_fut = async { if no_tools { Ok(String::new()) } else { self.skills.manifest(&cwd, agent_surface.as_ref()).await } };
+        let owner_surface = surface_now(&request);
+        let skill_manifest_fut = async { if no_tools { Ok(String::new()) } else { self.skills.manifest(&cwd, Some(&owner_surface)).await } };
         let (core_memory, prompt_cwd, skill_manifest) = tokio::join!(core_memory_fut, prompt_cwd_fut, skill_manifest_fut);
         let prompt_cwd = prompt_cwd?;
         let skill_manifest = skill_manifest?;
@@ -365,6 +386,10 @@ impl PromptRebuild for ComposedPrompt {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use mixdog_app_protocol::v2::thread::SessionToolMode;
+    use mixdog_app_protocol::v2::thread::ThreadSessionOptions;
+    use mixdog_app_protocol::v2::thread::ToolProfile;
+    use mixdog_core_session::session::session_options::write_header;
 
     struct NoSkills;
     #[async_trait]
@@ -493,7 +518,7 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[allow(clippy::disallowed_methods, reason = "the test writes its skills on the test thread")]
-    async fn a_sub_agent_is_not_offered_a_shipped_skill_whose_every_tool_it_is_denied() {
+    async fn no_owner_is_offered_a_shipped_skill_whose_every_tool_it_is_denied_now() {
         let data = tempfile::tempdir().unwrap();
         let roots: Vec<_> = [("builtin", SkillSource::Builtin), ("own", SkillSource::Global)]
             .into_iter()
@@ -520,22 +545,34 @@ pub(crate) mod tests {
         );
         let mut composer = composer(data.path());
         composer.skills = Arc::new(CatalogPromptSkills(catalog));
-        let listed = async |header: Header| {
-            let mut request = request(header, None);
-            request.denied = vec!["office".to_owned()];
+        let listed = async |header: Header, denied: &[&str], allow: Option<Vec<String>>| {
+            let mut request = request(header, allow);
+            request.denied = denied.iter().map(|name| (*name).to_owned()).collect();
             let prompt = composer.rebuild(request).await.unwrap();
             let sent = format!("{:?}", prompt.blocks);
             ["browsing", "gated", "mine", "plain", "settings"].into_iter().filter(|name| sent.contains(&format!("- {name}: "))).collect::<Vec<_>>()
         };
         let worker = worker_header(data.path(), Value::Null);
-        assert_eq!(listed(worker.clone()).await, ["browsing", "mine", "plain"]);
-        assert_eq!(listed(worker.clone()).await, listed(worker).await);
-        for mode in [Value::Null, serde_json::json!("agent")] {
-            let mut lead = worker_header(data.path(), Value::Null);
-            lead.shift_remove("owner");
-            lead.insert("sessionMode".to_owned(), mode);
-            assert_eq!(listed(lead).await, ["browsing", "gated", "mine", "plain", "settings"]);
-        }
+        assert_eq!(listed(worker.clone(), &["office"], None).await, ["browsing", "mine", "plain"]);
+        // Office was denied when the header was written and is allowed again.
+        let was_denied = serde_json::json!({ "disallowedTools": ["office"], "harnessDisabledTools": ["office"] });
+        assert_eq!(listed(worker_header(data.path(), was_denied), &[], None).await, ["browsing", "gated", "mine", "plain"]);
+        let mut lead = worker;
+        lead.shift_remove("owner");
+        assert_eq!(listed(lead.clone(), &[], None).await, ["browsing", "gated", "mine", "plain", "settings"]);
+        assert_eq!(listed(lead.clone(), &["office"], None).await, ["browsing", "mine", "plain", "settings"]);
+        // A thread that has only just begun has no tool list or catalog yet.
+        let begun = |options: ThreadSessionOptions| {
+            let mut header = lead.clone();
+            write_header(&options, &mut header);
+            let allow = header.get("schemaAllowedTools").map(|names| serde_json::from_value(names.clone()).unwrap());
+            (header, allow)
+        };
+        let (header, allow) = begun(ThreadSessionOptions { tool_mode: Some(SessionToolMode::Readonly), ..Default::default() });
+        assert_eq!(listed(header, &[], allow).await, ["browsing", "gated", "mine", "plain", "settings"]);
+        // The headless allowlist holds office and not setup.
+        let (header, allow) = begun(ThreadSessionOptions { tool_profile: Some(ToolProfile::Headless), ..Default::default() });
+        assert_eq!(listed(header, &[], allow).await, ["browsing", "gated", "mine", "plain"]);
     }
 
     /// A delegated worker's prompt carries the project's Core Memory as the Lead's does; a tool-free role still carries none.

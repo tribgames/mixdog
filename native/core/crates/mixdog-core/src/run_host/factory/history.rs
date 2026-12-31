@@ -112,24 +112,31 @@ static EDIT_RULE: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| shared_rule_body(include_str!("../../../../../../../src/rules/shared/62-edit-authoring.md")));
 static PATCH_RULE: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| shared_rule_body(include_str!("../../../../../../../src/rules/shared/64-patch-authoring.md")));
+// The skills rule's sentence in prompts stored by earlier builds; today's names both loaders.
 const SKILL_LOAD: &str = "schema is missing, load it with `load_tool` instead of reloading the skill.";
 const SKILL_LOAD_UNNAMED: &str = "schema is missing, load it instead of reloading the skill.";
 
-/// Names the shipped text of a prompt composed for the other model family as the header's route declares the tools: a
-/// hop inside a turn, or a thread whose prompt is never composed again, sends the stored one. Nothing is stored, so the
-/// route it was composed for reads its own bytes.
+/// Names the shipped text of a stored prompt as the header's route declares the tools: a hop inside a turn, or a thread
+/// whose prompt is never composed again, sends the stored one. Nothing is stored, so the route it was composed for reads
+/// its own bytes.
 fn name_for_route(header: &mixdog_store::schema::record::Header, messages: &mut [AgentMessage]) {
     let text = |key: &str| header.get(key).and_then(Value::as_str).unwrap_or_default();
     let (model, provider, base) = (text("model"), text("provider"), text(BASE_KEY));
     let (own, other) = if offers_apply_patch(model) { (&*PATCH_RULE, &*EDIT_RULE) } else { (&*EDIT_RULE, &*PATCH_RULE) };
-    // A base that holds both quotes one of them in the user's own rules.
-    if model.is_empty() || !base.contains(other) || base.contains(own) {
-        return;
-    }
     let (from, to) = if loader_unnamed(provider) { (SKILL_LOAD, SKILL_LOAD_UNNAMED) } else { (SKILL_LOAD_UNNAMED, SKILL_LOAD) };
-    messages[0].message.content = Content::Text(base.replacen(other, own, 1).replacen(from, to, 1).into());
-    if let Some(stable) = header.get(STABLE_KEY).and_then(Value::as_str) {
-        messages[1].message.content = Content::Text(name_loader(provider, stable).into());
+    let mut named = base.replacen(from, to, 1);
+    // A base that holds both quotes one of them in the user's own rules.
+    if !model.is_empty() && base.contains(other) && !base.contains(own) {
+        named = named.replacen(other, own, 1);
+    }
+    let stable = header.get(STABLE_KEY).and_then(Value::as_str);
+    for message in messages {
+        let sent = message.text();
+        if sent == base && named != base {
+            message.message.content = Content::Text(named.as_str().into());
+        } else if Some(sent.as_str()) == stable {
+            message.message.content = Content::Text(name_loader(provider, &sent).into());
+        }
     }
 }
 
