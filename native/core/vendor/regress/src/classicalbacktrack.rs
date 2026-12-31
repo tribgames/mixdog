@@ -58,7 +58,8 @@ enum BacktrackInsn<Input: InputIndexer> {
     NonGreedyLoop1Char {
         continuation: IP,
         min: Input::Position,
-        max: Input::Position,
+        // mixdog: how many more iterations are allowed, in place of the furthest position they reach.
+        remaining: usize,
     },
 }
 
@@ -395,24 +396,10 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         ip: IP,
         greedy: bool,
     ) -> Option<IP> {
-        // For non-greedy loops, we can avoid computing the maximum match eagerly.
-        // We'll only compute it when we need to set up backtracking.
-        let (min_pos, max_pos) = if greedy {
-            // For greedy loops, compute both min and max positions
-            Self::with_scm_loop_impl(self.re, input, *pos, min, max, dir, ip)?
-        } else {
-            // For non-greedy loops, initially only compute the minimum position
-            let (min_pos, _) = Self::with_scm_loop_impl(self.re, input, *pos, min, min, dir, ip)?;
-
-            // For non-greedy loops, we only compute the max position if we need to set up backtracking
-            let max_pos = if min < max {
-                // We need to compute the max for backtracking purposes
-                Self::with_scm_compute_max(self.re, input, min_pos, max - min, dir, ip)?
-            } else {
-                min_pos
-            };
-            (min_pos, max_pos)
-        };
+        // mixdog: a non-greedy loop drives only its minimum here and takes one more iteration each time it is
+        // backtracked into. Finding its maximum first cost the rest of the text at every match of `[\s\S]*?`.
+        let upto = if greedy { max } else { min };
+        let (min_pos, max_pos) = Self::with_scm_loop_impl(self.re, input, *pos, min, upto, dir, ip)?;
 
         debug_assert!(
             if Dir::FORWARD {
@@ -426,22 +413,21 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         // Oh no where is the continuation? It's one past the loop body, which is one
         // past the loop. Strap in!
         let continuation = ip + 2;
-        if min_pos != max_pos {
-            // Backtracking is possible.
-            let bti = if greedy {
-                BacktrackInsn::GreedyLoop1Char {
+        // Backtracking is possible.
+        if greedy {
+            if min_pos != max_pos {
+                self.bts.push(BacktrackInsn::GreedyLoop1Char {
                     continuation,
                     min: min_pos,
                     max: max_pos,
-                }
-            } else {
-                BacktrackInsn::NonGreedyLoop1Char {
-                    continuation,
-                    min: min_pos,
-                    max: max_pos,
-                }
-            };
-            self.bts.push(bti);
+                });
+            }
+        } else if min < max {
+            self.bts.push(BacktrackInsn::NonGreedyLoop1Char {
+                continuation,
+                min: min_pos,
+                remaining: max - min,
+            });
         }
 
         // Start at the max (min) if greedy (nongreedy).
@@ -505,7 +491,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         input: &Input,
         ip: &mut IP,
         pos: &mut Input::Position,
-        _dir: Dir,
+        dir: Dir,
     ) -> bool {
         loop {
             // We always have a single Exhausted instruction backstopping our stack,
@@ -601,30 +587,24 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 BacktrackInsn::NonGreedyLoop1Char {
                     continuation,
                     min,
-                    max,
+                    remaining,
                 } => {
-                    // The match failed at the min location.
-                    debug_assert!(
-                        if Dir::FORWARD { max >= min } else { max <= min },
-                        "max should be >= min (or <= if tracking backwards)"
-                    );
-                    if *max == *min {
+                    // The match failed at the min location: take one more iteration, in the direction of the
+                    // cursor. The loop body is the instruction before the continuation.
+                    let newmin = if *remaining == 0 {
+                        None
+                    } else {
+                        Self::with_scm_compute_max(self.re, input, *min, 1, dir, *continuation - 2)
+                            .filter(|next| *next != *min)
+                    };
+                    let Some(newmin) = newmin else {
                         // We have backtracked this loop as far as possible.
                         self.bts.pop();
                         continue;
-                    }
-                    // Move in the direction of the cursor.
-                    let newmin = if Dir::FORWARD {
-                        input.next_right_pos(*min)
-                    } else {
-                        input.next_left_pos(*min)
                     };
-                    if let Some(newmin) = newmin {
-                        *pos = newmin;
-                        *min = newmin;
-                    } else {
-                        rs_unreachable!("Should always be able to advance since min != max")
-                    }
+                    *pos = newmin;
+                    *min = newmin;
+                    *remaining -= 1;
                     *ip = *continuation;
                     return true;
                 }

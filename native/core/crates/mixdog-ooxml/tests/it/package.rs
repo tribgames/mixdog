@@ -93,19 +93,3 @@ fn a_replacement_never_crosses_a_paragraph_or_a_string_item() {
     assert_eq!(replaced.count, 1);
     assert!(replaced.xml.contains("<w:t>Bye</w:t>") && replaced.xml.contains("<w:t>box</w:t>"), "{}", replaced.xml);
 }
-
-#[test]
-#[ignore = "tmp"]
-fn tmp_bench() {
-    let word = |i: usize| if i % 1000 == 0 { "needle".to_owned() } else { format!("value {i}") };
-    for size in [2_000, 20_000] {
-        let shared: String = (0..size).map(|i| format!("<si><t>{}</t></si>", word(i))).collect();
-        let sheet: String = (0..size).map(|i| format!("<row r=\"{i}\"><c r=\"A{i}\" t=\"inlineStr\"><is><t>{}</t></is></c></row>", word(i))).collect();
-        for (label, xml) in [("shared", format!("<sst>{shared}</sst>")), ("sheet", format!("<worksheet><sheetData>{sheet}</sheetData></worksheet>"))] {
-            let at = std::time::Instant::now();
-            let done = replace_across_runs(&xml, "t", "needle", "pin").expect("replaced");
-            let hash = done.xml.bytes().fold(0u64, |hash, byte| hash.wrapping_mul(1_099_511_628_211) ^ u64::from(byte));
-            println!("BENCH {label} {size}: {:?} count {} hash {hash:x}", at.elapsed(), done.count);
-        }
-    }
-}

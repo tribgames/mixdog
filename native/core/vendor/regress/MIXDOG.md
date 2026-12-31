@@ -15,3 +15,8 @@ stays as it is, so it neither matches nor is matched by its ASCII counterpart: `
 `add_icase_code_points_canonicalized` instead of under simple case folding (the Kelvin sign is not `k` in `[a-z]`). The
 Unicode modes (`u`, `v`) keep simple case folding. The node-recorded rows are in `mixdog-js`
 (`a_case_insensitive_match_without_u_does_not_fold_non_ascii_to_ascii`).
+
+A third change, in `src/classicalbacktrack.rs`: a non-greedy loop over one character (`[\s\S]*?`, `.*?`) drove its
+body to the loop's maximum before trying what follows, so every match cost the rest of the text and a global match over
+a large XML part took quadratic time. It now takes one iteration each time it is backtracked into. The test is in
+`mixdog-js` (`a_lazy_loop_takes_one_character_at_a_time_up_to_its_bound`).

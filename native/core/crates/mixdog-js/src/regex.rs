@@ -698,6 +698,21 @@ mod tests {
         }
     }
 
+    /// The vendored engine drives a lazy loop as it backtracks into it (vendor/regress/MIXDOG.md).
+    #[test]
+    fn a_lazy_loop_takes_one_character_at_a_time_up_to_its_bound() {
+        for (pattern, text, node) in [
+            (r"<t>([\s\S]*?)</t>", "<t>가</t><t></t>", Some("<t>가</t>")),
+            (r"a.{1,2}?b", "axxxb ayyb", Some("ayyb")),
+            (r"a.*?b", "a\nb", None),
+            (r"é*?x", "éééx", Some("éééx")),
+            (r"(?<=a[\s\S]*?)z", "a--z", Some("z")),
+        ] {
+            let found = JsRegex::new_static(pattern, "").find(text).map(|range| &text[range]);
+            assert_eq!(found, node, "/{pattern}/ on {text:?}");
+        }
+    }
+
     fn needles(pattern: &str, flags: &str) -> Option<Vec<String>> {
         Needles::of(pattern, flags).map(|n| n.strings)
     }
