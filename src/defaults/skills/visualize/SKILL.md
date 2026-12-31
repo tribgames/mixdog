@@ -44,8 +44,9 @@ Read `references/craft.md` before the first mockup of a session.
 
 1. **Ground in the product.** Read the tokens, theme and components of the
    touched surface before drawing, until you can name the component and
-   values the change touches. For an existing screen prefer a capture of the
-   running app with only the changed parts drawn over it.
+   values the change touches. For a change to an existing screen, capture the
+   real app or site and look at it before drawing, and draw only the changed
+   parts over it; say so when it cannot be captured.
 2. **One frame per state** the user will meet (default, interaction, result,
    failure or empty where they exist), each captioned in one sentence.
 3. **Write** `design/mockups/<topic>/index.html`, self-contained (inline CSS
@@ -61,8 +62,9 @@ Read `references/craft.md` before the first mockup of a session.
    interaction. After the last edit `annotate` each changed element with a
    short label: any reload drops the marks.
 6. **Report** in chat: path, states shown, what to confirm; stop until approved.
-7. **Iterate in place.** Edit the same file (panel versions each save; never
-   copy), then `open` it once after the turn's last edit, check, and annotate. Answer `<visualize_feedback>` with `references/feedback.md`.
+7. **Iterate in place.** First compare the mockup with the real screen and find
+   what is off; when it is unclear what the user means, ask one question. Then
+   edit the same file (panel versions each save; never copy), and `open` it once after the turn's last edit, check, and annotate. Answer `<visualize_feedback>` with `references/feedback.md`.
 8. **After approval** mockup values are the spec. `export` beside the page if
    needed, delete staging files, and say so.
 
