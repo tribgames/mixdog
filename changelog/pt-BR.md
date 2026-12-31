@@ -4,6 +4,26 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+<!-- release banner
+title: Qual modelo cada papel deve usar?
+text: Veja a orquestração usada pelo mantenedor do Mixdog e uma opção para quem tem uma única assinatura.
+picture: drawn:roles
+alt: Lead distribuindo tarefas para Worker, Reviewer e Web Search, cada papel com um modelo diferente
+open: blog:orchestration-models
+
+title: O Mixdog deixa sua IA mais burra?
+text: Como o Mixdog evita reler as mesmas instruções e logs sem reduzir o esforço de raciocínio.
+picture: drawn:reading
+alt: Duas barras para a mesma tarefa: chat e arquivos lidos várias vezes versus lidos apenas uma vez
+open: blog:does-mixdog-make-ai-dumber
+
+title: Estatísticas do Mixdog agora abertas
+text: Graças a quem compartilha dados anônimos, publicamos estatísticas reais de programação com IA para o bem público.
+picture: drawn:stats
+alt: Pequenas peças de várias pessoas se juntando para formar um único gráfico
+open: site:stats
+-->
+
 Esta atualização permite responder a qualquer cartão de solicitação com suas próprias palavras, mantém a leitura estável enquanto os chats abrem ou atualizam e abre arquivos grandes e páginas `localhost` no celular.
 
 ### Novos recursos
@@ -12,6 +32,7 @@ Esta atualização permite responder a qualquer cartão de solicitação com sua
 - **Largura da conversa** — Adicionada a opção de escolher Padrão, Ampla ou Largura total para as conversas em Configurações → Tema (#711).
 - **`localhost` no celular** — Adicionada a abertura de links `localhost` do PC no painel de navegador do celular; páginas que o celular não consegue exibir abrem como visualização do navegador do PC.
 - **Fórmulas em frases e tabelas** — Adicionada a exibição de `$...$` como fórmulas matemáticas dentro de frases e tabelas, enquanto preços como `$10` e variáveis como `$PATH` continuam como texto (#712).
+- **Reparar conversas danificadas** — Adicionado um aviso acima do campo de mensagem com “Reparar” para manter tudo até o ponto do dano, ou “Continuar em nova sessão” quando não for possível reparar (#702).
 
 ### Alterações
 
@@ -30,6 +51,10 @@ Esta atualização permite responder a qualquer cartão de solicitação com sua
 - Os botões foram ajustados para que os da parte inferior no celular dividam a largura, os de adicionar em listas usem um ícone de mais e Excluir/Remover confirmem em vermelho sólido.
 - Em tablets e PCs com tela sensível ao toque, botões que só apareciam com o mouse agora surgem ao tocar — como remover anexos ou abrir e descartar arquivos alterados — com um menu `⋯` para branches.
 - Mensagens de outra sessão ou de um bot agora mostram remetente e horário em um balão contornado; toque no nome para abrir essa sessão.
+- Imagens e vídeos iniciados juntos por um agente agora reportam uma única vez quando todos terminam, economizando tokens; cada um continua aparecendo assim que fica pronto.
+- A compactação de conversas ficou mais eficiente.
+- As instruções padrão e as descrições de ferramentas ficaram mais curtas, economizando tokens em todas as conversas.
+- No Visualizar no celular, tocar em uma opção agora a seleciona e tocar novamente desfaz a seleção.
 
 ### Correções de bugs
 
@@ -45,6 +70,14 @@ Esta atualização permite responder a qualquer cartão de solicitação com sua
 - Corrigidos alguns planos ausentes em Estatísticas e alguns trabalhos contados duas vezes.
 - Corrigido o seletor de modelos que não exibia nem selecionava modelos em Ramificar sessão e se esticava por toda a janela ao escolher o modelo de um agente.
 - Corrigido o problema em que imagens recusadas pelo Dreamina continuavam em andamento e bloqueavam as seguintes; agora falham com o motivo do Dreamina e pausam brevemente novas solicitações.
+- Corrigidas falhas em atualizações porque a versão anterior ainda estava fechando, inclusive no Linux após uma mudança no relógio do sistema e em servidores remotos ocupados.
+- Corrigidos avisos acima do campo de mensagem no celular, como o de limite de uso, flutuando com um espaço em vez de ficarem encostados nele.
+- Corrigido o problema em que mensagens enviadas durante o trabalho não eram salvas na memória ou ficavam ausentes na busca de conversas.
+- Corrigido o problema em que instruções editadas no meio de uma conversa não entravam em vigor naquela conversa.
+- Corrigido o problema em que páginas no painel lateral roubavam o foco do campo de mensagem.
+- Corrigido o problema em que substituir texto em documentos ou planilhas grandes levava vários minutos.
+- Corrigidos os cartões de confirmação de e-mail que não exibiam Cópia oculta (Cco) e o Shift+clique para desmarcar um intervalo na limpeza de Armazenamento que acabava selecionando tudo (#722).
+- Corrigido o problema em que excluir páginas de PDF, substituir texto no Word ou Excel e exportar PDFs com o LibreOffice podiam alterar outros conteúdos ou arquivos (#722).
 
 ## v1.5.10 - 2026-12-28
 

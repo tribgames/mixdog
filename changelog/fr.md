@@ -5,6 +5,26 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+<!-- release banner
+title: Quel modèle pour chaque rôle ?
+text: Découvrez la configuration d’orchestration du mainteneur de Mixdog, ainsi qu’une variante pour un seul abonnement.
+picture: drawn:roles
+alt: Lead confiant du travail à Worker, Reviewer et Recherche web, chaque rôle utilisant un modèle différent
+open: blog:orchestration-models
+
+title: Mixdog rend-il votre IA moins futée ?
+text: Comment Mixdog évite de relire les mêmes instructions et journaux sans réduire l’effort de raisonnement.
+picture: drawn:reading
+alt: Deux barres pour une même tâche : discussion et fichiers relus sans cesse, et les mêmes lus une seule fois
+open: blog:does-mixdog-make-ai-dumber
+
+title: Les stats Mixdog sont publiques
+text: Grâce aux partages anonymes, nous publions désormais de vraies statistiques de codage IA pour le bien commun.
+picture: drawn:stats
+alt: De petites pièces venues de plusieurs personnes s’assemblant pour former un même graphique
+open: site:stats
+-->
+
 Cette mise à jour vous permet de répondre avec vos propres mots sur n’importe quelle carte d’invite, garde votre position de lecture stable à l’ouverture ou à la mise à jour d’une discussion, et ouvre les fichiers volumineux ainsi que les pages `localhost` sur votre téléphone.
 
 ### Nouvelles fonctionnalités
@@ -13,6 +33,7 @@ Cette mise à jour vous permet de répondre avec vos propres mots sur n’import
 - **Largeur de la conversation** — Ajout du choix entre Par défaut, Large ou Pleine largeur pour les conversations dans Réglages → Thème (#711).
 - **`localhost` sur votre téléphone** — Ajout de l’ouverture des liens `localhost` de votre PC dans le panneau navigateur du téléphone. Les pages que le téléphone ne peut pas afficher s’ouvrent sous forme de vue du navigateur du PC.
 - **Formules dans les phrases et tableaux** — Ajout de l’affichage de `$...$` sous forme de formules mathématiques dans les phrases et les tableaux. Les prix comme `$10` et les variables comme `$PATH` restent du texte (#712).
+- **Réparer les conversations endommagées** — Ajout d’un bandeau au-dessus de la zone de saisie avec « Réparer » pour conserver tout ce qui précède le problème, ou « Continuer dans une nouvelle session » lorsque la réparation est impossible (#702).
 
 ### Modifications
 
@@ -31,6 +52,10 @@ Cette mise à jour vous permet de répondre avec vos propres mots sur n’import
 - Les boutons ont été ajustés : en bas sur téléphone ils partagent la largeur, les boutons d’ajout des listes utilisent une icône plus, et Supprimer/Retirer confirment en rouge plein.
 - Sur tablette et PC à écran tactile, les boutons visibles uniquement au survol apparaissent désormais au toucher, comme retirer une pièce jointe ou ouvrir et annuler un fichier modifié ; les branches disposent d’un menu `⋯`.
 - Les messages d’une autre session ou d’un bot affichent désormais l’expéditeur et l’heure dans une bulle encadrée ; appuyez sur le nom pour ouvrir cette session.
+- Les images et vidéos qu’un agent lance ensemble ne renvoient désormais un compte rendu qu’une seule fois lorsque tout est terminé, ce qui économise des jetons ; chacune continue d’apparaître dès qu’elle est prête.
+- La compaction des conversations est désormais plus efficace.
+- Les instructions par défaut et les descriptions d’outils sont désormais plus courtes, ce qui économise des jetons dans chaque conversation.
+- Dans Visualiser sur téléphone, appuyer sur une option la sélectionne désormais et appuyer à nouveau la désélectionne.
 
 ### Corrections de bugs
 
@@ -46,6 +71,14 @@ Cette mise à jour vous permet de répondre avec vos propres mots sur n’import
 - Correction de certains forfaits manquants dans Statistiques et de certains travaux comptés deux fois.
 - Correction du sélecteur de modèle qui n’affichait ou ne sélectionnait aucun modèle dans Bifurquer la session, et s’étirait sur toute la fenêtre lors du choix du modèle d’un agent.
 - Correction des images refusées par Dreamina qui restaient en cours et bloquaient les suivantes ; elles échouent désormais avec le motif de Dreamina et les nouvelles requêtes patientent brièvement.
+- Correction des mises à jour qui échouaient parce que l’ancienne version était encore en train de se fermer, notamment sous Linux après un changement d’heure système et sur les serveurs distants chargés.
+- Correction des bandeaux au-dessus de la zone de saisie sur téléphone, comme la limite d’utilisation, qui flottaient avec un écart au lieu d’y être collés.
+- Correction des messages envoyés en cours de travail qui n’étaient pas enregistrés en mémoire ou manquaient dans la recherche de conversations.
+- Correction des instructions modifiées en cours de conversation qui ne prenaient pas effet dans cette conversation.
+- Correction des pages du panneau latéral qui volaient le focus à la zone de saisie.
+- Correction du remplacement de texte dans les gros documents ou feuilles de calcul qui prenait plusieurs minutes.
+- Correction des cartes de confirmation d’e-mail qui n’affichaient pas Copie cachée (Cci), et de Maj+clic pour désélectionner une plage dans le nettoyage du stockage qui sélectionnait tout à la place (#722).
+- Correction de la suppression de pages PDF, du remplacement de texte dans Word ou Excel et de l’exportation PDF avec LibreOffice qui pouvaient altérer d’autres contenus ou fichiers (#722).
 
 ## v1.5.10 - 2026-12-28
 

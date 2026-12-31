@@ -6,6 +6,26 @@ How to write it, the update banner included: `docs/release-notes.md`.
 
 ## Unreleased
 
+<!-- release banner
+title: Which model should each role use?
+text: See the orchestration setup Mixdog's maintainer actually uses, plus one for a single subscription.
+picture: drawn:roles
+alt: Lead handing work to Worker, Reviewer and Web Search, each role with a different model
+open: blog:orchestration-models
+
+title: Does Mixdog make your AI dumber?
+text: How Mixdog avoids rereading the same instructions and logs without lowering reasoning effort.
+picture: drawn:reading
+alt: Two bars for the same task: a chat and files read again and again, and the same read only once
+open: blog:does-mixdog-make-ai-dumber
+
+title: Mixdog stats are now open
+text: Thanks to people who share data anonymously, we can now publish real AI coding stats for the public good.
+picture: drawn:stats
+alt: Small pieces from several people coming together to form one chart
+open: site:stats
+-->
+
 This update lets you answer any prompt card in your own words, keeps your reading place still while chats open or update, and opens large files and `localhost` pages on your phone.
 
 ### New features
@@ -14,6 +34,7 @@ This update lets you answer any prompt card in your own words, keeps your readin
 - **Conversation width** — Added a choice of Default, Wide or Full width for conversations in Settings → Theme (#711).
 - **`localhost` on your phone** — Added opening your PC's `localhost` links in the phone's browser panel; pages the phone cannot show open as a PC browser view.
 - **Math in sentences and tables** — Added showing `$...$` as math inside sentences and tables, while prices like `$10` and variables like `$PATH` stay text (#712).
+- **Repair damaged conversations** — Added a notice above the input with Repair to keep everything up to the damage, or Continue in new session when unrepairable (#702).
 
 ### Changes
 
@@ -32,6 +53,10 @@ This update lets you answer any prompt card in your own words, keeps your readin
 - Adjusted buttons so phone bottom buttons share width, list add buttons use a plus icon, and Delete/Remove confirm in solid red.
 - Changed mouse-only buttons on tablets and touch-screen PCs to show on touch—removing attachments, opening or discarding changed files—with a `⋯` menu for branches.
 - Changed messages from another session or bot to show sender and time in an outlined bubble; tap the name to open that session.
+- Changed pictures and videos an agent starts together to report back once when all finish, saving tokens; each still appears as soon as it is ready.
+- Changed conversation compaction to be more efficient.
+- Changed default instructions and tool descriptions to be shorter, saving tokens in every conversation.
+- Changed Visualize on your phone so tapping an option selects it and tapping again deselects it.
 
 ### Bug fixes
 
@@ -47,6 +72,14 @@ This update lets you answer any prompt card in your own words, keeps your readin
 - Fixed some plans missing from Statistics and some work being counted twice.
 - Fixed the model picker not showing or selecting models in Fork session, and stretching across the window when choosing an agent's model.
 - Fixed refused Dreamina pictures staying running and blocking later ones; they now fail with Dreamina's reason and pause new requests briefly.
+- Fixed updates failing because the old version was still closing, including on Linux after a system clock change and on busy remote servers.
+- Fixed notices above the input on your phone, such as the usage limit, floating with a gap instead of sitting right on it.
+- Fixed messages sent mid-work not being saved to memory or missing from conversation search.
+- Fixed instructions edited mid-conversation not taking effect in that conversation.
+- Fixed pages in the side panel stealing focus from the input.
+- Fixed replacing text in large documents or spreadsheets taking several minutes.
+- Fixed email confirmation cards not showing Bcc, and Shift-clicking to deselect a range in Storage Cleanup selecting everything instead (#722).
+- Fixed deleting PDF pages, replacing text in Word or Excel, and exporting PDFs with LibreOffice potentially altering other content or files (#722).
 
 ## v1.5.10 - 2026-12-28
 

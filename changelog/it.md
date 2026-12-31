@@ -4,6 +4,26 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+<!-- release banner
+title: Quale modello per ciascun ruolo?
+text: Scopri la configurazione di orchestrazione usata dal maintainer di Mixdog e una per un solo abbonamento.
+picture: drawn:roles
+alt: Lead che affida il lavoro a Worker, Reviewer e Web Search, ciascun ruolo con un modello diverso
+open: blog:orchestration-models
+
+title: Mixdog rende la tua IA più stupida?
+text: Come Mixdog evita di rileggere le stesse istruzioni e log senza ridurre lo sforzo di ragionamento.
+picture: drawn:reading
+alt: Due barre per la stessa attività: chat e file riletti più volte rispetto a letti una sola volta
+open: blog:does-mixdog-make-ai-dumber
+
+title: Le statistiche di Mixdog sono aperte
+text: Grazie a chi condivide dati in modo anonimo, pubblichiamo statistiche reali sul coding con IA per il bene comune.
+picture: drawn:stats
+alt: Piccoli tasselli di più persone che si uniscono per formare un unico grafico
+open: site:stats
+-->
+
 Questo aggiornamento ti permette di rispondere con parole tue a qualsiasi scheda di richiesta, mantiene fermo il punto di lettura mentre le chat si aprono o si aggiornano e apre sul telefono file di grandi dimensioni e pagine `localhost`.
 
 ### Nuove funzionalità
@@ -12,6 +32,7 @@ Questo aggiornamento ti permette di rispondere con parole tue a qualsiasi scheda
 - **Larghezza della conversazione** — Aggiunta la possibilità di scegliere Predefinito, Ampia o Larghezza piena per le conversazioni in Impostazioni → Tema (#711).
 - **`localhost` sul telefono** — Aggiunta l’apertura dei link `localhost` del PC nel pannello browser del telefono. Le pagine che il telefono non può mostrare si aprono come vista del browser del PC.
 - **Formule in frasi e tabelle** — Aggiunta la visualizzazione di `$...$` come formule matematiche dentro frasi e tabelle. Prezzi come `$10` e variabili come `$PATH` restano testo normale (#712).
+- **Ripara conversazioni danneggiate** — Aggiunto un avviso sopra il campo di input con «Ripara» per conservare tutto fino al punto danneggiato, o «Continua in una nuova sessione» quando non è riparabile (#702).
 
 ### Modifiche
 
@@ -30,6 +51,10 @@ Questo aggiornamento ti permette di rispondere con parole tue a qualsiasi scheda
 - I pulsanti sono stati rivisti: quelli in basso sul telefono condividono la larghezza, quelli di aggiunta negli elenchi usano un’icona più ed Elimina/Rimuovi confermano in rosso pieno.
 - Su tablet e PC con schermo touch, i pulsanti visibili solo col mouse ora compaiono al tocco, come rimuovere un allegato o aprire e scartare file modificati; i branch hanno un menu `⋯`.
 - I messaggi provenienti da un’altra sessione o da un bot mostrano ora mittente e orario in un fumetto contornato; tocca il nome per aprire quella sessione.
+- Immagini e video avviati insieme da un agente ora inviano un unico report quando sono tutti pronti, risparmiando token; ciascuno compare comunque appena pronto.
+- La compattazione delle conversazioni è ora più efficiente.
+- Le istruzioni predefinite e le descrizioni degli strumenti sono ora più brevi, per risparmiare token in ogni conversazione.
+- In Visualizza sul telefono, toccare un’opzione ora la seleziona e toccarla di nuovo la deseleziona.
 
 ### Correzioni di bug
 
@@ -45,6 +70,14 @@ Questo aggiornamento ti permette di rispondere con parole tue a qualsiasi scheda
 - Risolto il problema di alcuni piani mancanti in Statistiche e di alcune attività conteggiate due volte.
 - Risolto il problema del selettore dei modelli che non mostrava né lasciava scegliere i modelli in Dirama sessione e si allargava per tutta la finestra scegliendo il modello di un agente.
 - Risolto il problema delle immagini rifiutate da Dreamina che restavano in corso bloccando le successive; ora falliscono con il motivo di Dreamina e mettono brevemente in pausa le nuove richieste.
+- Risolto il fallimento degli aggiornamenti quando la versione precedente si stava ancora chiudendo, incluso su Linux dopo un cambio dell’orologio di sistema e su server remoti occupati.
+- Risolto il problema degli avvisi sopra il campo di input sul telefono, come il limite di utilizzo, che restavano staccati anziché appoggiati subito sopra.
+- Risolto il problema dei messaggi inviati durante il lavoro che non venivano salvati in memoria o mancavano nella ricerca delle conversazioni.
+- Risolto il problema delle istruzioni modificate a conversazione avviata che non avevano effetto in quella conversazione.
+- Risolto il problema delle pagine nel pannello laterale che sottraevano il focus al campo di input.
+- Risolto il problema della sostituzione di testo in documenti o fogli di calcolo di grandi dimensioni che richiedeva diversi minuti.
+- Risolto il problema delle schede di conferma e-mail che non mostravano Copia nascosta (Ccn) e di Maiusc+clic per deselezionare un intervallo nella pulizia di Archiviazione che invece selezionava tutto (#722).
+- Risolto il problema per cui eliminare pagine PDF, sostituire testo in Word o Excel ed esportare PDF con LibreOffice poteva alterare altri contenuti o file (#722).
 
 ## v1.5.10 - 2026-12-28
 

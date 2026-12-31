@@ -4,6 +4,26 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+<!-- release banner
+title: Mỗi vai trò nên dùng mô hình nào?
+text: Xem cấu hình điều phối mà người duy trì Mixdog thực sự dùng, cùng một cấu hình cho gói đăng ký đơn.
+picture: drawn:roles
+alt: Lead giao việc cho Worker, Reviewer và Web Search, mỗi vai trò dùng một mô hình khác nhau
+open: blog:orchestration-models
+
+title: Mixdog có làm AI kém thông minh hơn?
+text: Cách Mixdog tránh đọc lại cùng một chỉ dẫn và nhật ký mà không hạ mức suy luận.
+picture: drawn:reading
+alt: Hai cột cho cùng một tác vụ: đọc đi đọc lại cuộc trò chuyện và tệp, so với chỉ đọc một lần
+open: blog:does-mixdog-make-ai-dumber
+
+title: Thống kê Mixdog đã mở công khai
+text: Nhờ những người chia sẻ dữ liệu ẩn danh, nay chúng tôi công bố thống kê lập trình AI thực tế vì lợi ích cộng đồng.
+picture: drawn:stats
+alt: Những mảnh nhỏ từ nhiều người ghép lại thành một biểu đồ
+open: site:stats
+-->
+
 Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi thẻ yêu cầu, giữ nguyên vị trí đang đọc khi cuộc trò chuyện mở hoặc cập nhật, đồng thời mở tệp lớn và trang `localhost` trên điện thoại.
 
 ### Tính năng mới
@@ -12,6 +32,7 @@ Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi
 - **Độ rộng cuộc trò chuyện** — Thêm tùy chọn Mặc định, Rộng hoặc Toàn bộ chiều rộng cho cuộc trò chuyện trong Cài đặt → Giao diện (#711).
 - **`localhost` trên điện thoại** — Thêm khả năng mở các liên kết `localhost` của máy tính trong bảng trình duyệt trên điện thoại; những trang điện thoại không hiển thị được sẽ mở dưới dạng màn hình trình duyệt của máy tính.
 - **Công thức toán trong câu và bảng** — Thêm hiển thị `$...$` dưới dạng công thức toán trong câu và bảng, trong khi các mức giá như `$10` và biến như `$PATH` vẫn giữ nguyên là văn bản (#712).
+- **Sửa chữa cuộc trò chuyện bị hỏng** — Thêm thông báo phía trên ô nhập với nút Sửa chữa để giữ lại toàn bộ nội dung trước chỗ hỏng, hoặc Tiếp tục ở phiên mới khi không thể sửa chữa (#702).
 
 ### Thay đổi
 
@@ -30,6 +51,10 @@ Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi
 - Điều chỉnh các nút để nút ở cạnh dưới trên điện thoại chia đều chiều rộng, nút thêm trong danh sách dùng biểu tượng dấu cộng, còn Xóa/Gỡ xác nhận bằng nút đỏ đặc.
 - Trên máy tính bảng và máy tính màn hình cảm ứng, các nút vốn chỉ hiện khi di chuột (như gỡ tệp đính kèm, mở hoặc hủy tệp đã đổi) nay hiện khi chạm, kèm menu `⋯` cho các nhánh.
 - Tin nhắn từ phiên khác hoặc bot nay hiển thị người gửi và thời gian trong khung bong bóng có viền; nhấn vào tên để mở phiên đó.
+- Ảnh và video do agent khởi chạy cùng lúc nay chỉ báo cáo một lần khi tất cả hoàn tất để tiết kiệm token; từng kết quả vẫn hiện ngay khi sẵn sàng.
+- Cải thiện hiệu quả nén cuộc trò chuyện.
+- Rút gọn chỉ dẫn mặc định và mô tả công cụ để tiết kiệm token trong mỗi cuộc trò chuyện.
+- Thay đổi Trực quan hóa trên điện thoại sao cho chạm một lần để chọn tùy chọn và chạm lại để bỏ chọn.
 
 ### Sửa lỗi
 
@@ -45,6 +70,14 @@ Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi
 - Sửa lỗi một số gói bị thiếu trong Thống kê và một số công việc bị tính hai lần.
 - Sửa lỗi bộ chọn mô hình không hiển thị hoặc không chọn được mô hình trong Tách phiên, và bị kéo giãn khắp cửa sổ khi chọn mô hình cho agent.
 - Sửa lỗi ảnh bị Dreamina từ chối vẫn ở trạng thái đang chạy và chặn các yêu cầu sau; nay chúng báo lỗi kèm lý do từ Dreamina và tạm dừng ngắn các yêu cầu mới.
+- Sửa lỗi cập nhật thất bại do phiên bản cũ vẫn đang đóng, bao gồm trên Linux sau khi đổi đồng hồ hệ thống và trên các máy chủ từ xa đang bận.
+- Sửa lỗi các thông báo phía trên ô nhập trên điện thoại, như giới hạn sử dụng, bị nổi cách một khoảng thay vì nằm sát ngay trên ô nhập.
+- Sửa lỗi tin nhắn gửi giữa lúc đang làm việc không được lưu vào bộ nhớ hoặc bị thiếu trong tìm kiếm cuộc trò chuyện.
+- Sửa lỗi chỉ dẫn được chỉnh sửa giữa cuộc trò chuyện không có hiệu lực trong chính cuộc trò chuyện đó.
+- Sửa lỗi các trang trong bảng bên chiếm mất tiêu điểm của ô nhập.
+- Sửa lỗi thay thế văn bản trong tài liệu hoặc bảng tính lớn mất nhiều phút.
+- Sửa lỗi thẻ xác nhận email không hiển thị Bcc, và thao tác Shift+nhấp để bỏ chọn một vùng trong Dọn dẹp bộ nhớ lại chọn tất cả (#722).
+- Sửa lỗi xóa trang PDF, thay thế văn bản trong Word hoặc Excel và xuất PDF bằng LibreOffice có thể làm thay đổi nội dung hoặc tệp khác (#722).
 
 ## v1.5.10 - 2026-12-28
 
