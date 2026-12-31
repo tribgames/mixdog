@@ -42,7 +42,7 @@ shows.
 | Line      | Needed         | What it is                                                                                           |
 | --------- | -------------- | ---------------------------------------------------------------------------------------------------- |
 | `title`   | yes            | What is new, at most 40 characters. Starts the next item.                                            |
-| `text`    | yes            | One sentence on what it gives the user, not on how to operate it, at most 100 characters.            |
+| `text`    | yes            | One sentence on what it gives the user, not on how to operate it, at most 119 characters.            |
 | `picture` | no             | A drawing of the app or a file; see below. An item without one shows the file `release-default.png`. |
 | `alt`     | with a picture | What the picture shows, for who cannot see it.                                                       |
 | `open`    | no             | The place its button opens; see below. On a device that lacks the place the item shows no button.    |
@@ -62,13 +62,18 @@ comment there.
   post under `/ko/`, any other the English one, so publish both first: the check
   does not look them up. It opens in the default browser, on a phone in a new
   tab, and the button says “Read the post” in place of “Go there”.
+- `site:stats`: the public statistics of the website,
+  `https://mixdog.ai/stats/`. It opens as a post does, under `/ko/` for an app
+  in Korean. Another page of the website has to be added to `SITE_PAGES` first
+  (`apps/desktop/src/renderer/settings/changelog.ts`).
 
 ### Pictures
 
 `drawn:<name>` is a small scene the app draws itself, in the reader's language
 and theme; it plays once as its page comes. There are `drawn:composer`,
-`drawn:panels`, `drawn:windows`, `drawn:roles` (a team, each with its model) and
-`drawn:reading` (the same files read again and again, and once)
+`drawn:panels`, `drawn:windows`, `drawn:roles` (a team, each with its model),
+`drawn:reading` (the same files read again and again, and once) and
+`drawn:stats` (what several people give becomes one chart)
 (`apps/desktop/src/renderer/settings/release-scenes.tsx`).
 
 A file name is a file of `changelog/pictures/`. Files are 4:3, 1024 × 768, as

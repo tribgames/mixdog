@@ -4158,6 +4158,7 @@
   "mixdog-config.json is not a valid JSON object": "mixdog-config.json n’est pas un objet JSON valide",
   "mixdog-config.json is valid": "mixdog-config.json est valide",
   "mixdog-config.json not created yet · defaults in use": "mixdog-config.json pas encore créé · valeurs par défaut utilisées",
+  "mixdog.ai/stats": "mixdog.ai/stats",
   "Mixdog's graphics process has crashed repeatedly.": "Le processus graphique a planté à plusieurs reprises.",
   "Mixy": "Mixy",
   "Mixy group": "Groupe Mixy",

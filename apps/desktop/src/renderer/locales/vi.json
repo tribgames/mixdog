@@ -3982,6 +3982,7 @@
   "mixdog-config.json is not a valid JSON object": "mixdog-config.json không phải là đối tượng JSON hợp lệ",
   "mixdog-config.json is valid": "mixdog-config.json hợp lệ",
   "mixdog-config.json not created yet · defaults in use": "chưa tạo mixdog-config.json · đang dùng giá trị mặc định",
+  "mixdog.ai/stats": "mixdog.ai/stats",
   "Mixdog's graphics process has crashed repeatedly.": "Tiến trình đồ họa của Mixdog liên tục bị lỗi.",
   "Mixy": "Mixy",
   "Mixy group": "Nhóm Mixy",

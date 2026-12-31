@@ -3982,6 +3982,7 @@
   "mixdog-config.json is not a valid JSON object": "mixdog-config.json 不是有效的 JSON 对象",
   "mixdog-config.json is valid": "mixdog-config.json 有效",
   "mixdog-config.json not created yet · defaults in use": "mixdog-config.json 尚未创建 · 正在使用默认值",
+  "mixdog.ai/stats": "mixdog.ai/stats",
   "Mixdog's graphics process has crashed repeatedly.": "图形进程多次崩溃。",
   "Mixy": "Mixy",
   "Mixy group": "Mixy 组",

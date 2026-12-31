@@ -9,12 +9,13 @@ import {
   FileText,
   Folder,
   FolderTree,
+  Globe,
   Layers,
   MessageCircle,
   Plus,
   SquareTerminal,
 } from 'lucide-react';
-import type { ComponentProps, ReactNode } from 'react';
+import type { ComponentProps, CSSProperties, ReactNode } from 'react';
 
 import { MIXY_AVATAR } from '../../shared/core-src/runtime/shared/agent-avatar.mjs';
 import { MascotAvatar } from '../agent-avatar';
@@ -119,8 +120,47 @@ const Request = ({ files, fresh }: { files: number; fresh: number }) => {
   );
 };
 
-// One act in a window of the app each: something held goes to its place, work goes out to a team, and what was read again
-// and again is read once.
+/** A colour for each who gives, and what each gave to the chart's columns, from the foot up. */
+const GIVERS = ['blue', 'teal', 'gold', 'pink', 'purple'];
+const GIVEN = ['32402', '43320', '34032', '43423', '30532', '24443', '43304', '35433', '53043', '44534', '35442'];
+const tone = (name: string) => `var(--mx-chart-${name})`;
+
+/** A column of the chart: its pieces lie on each other, and each comes from the one who gave it. */
+const Column = ({ pieces, turn }: { pieces: string; turn: number }) => {
+  let up = 0;
+  return (
+    <p>
+      {GIVERS.map((name, giver) => {
+        const tall = Number(pieces[giver]) * 4;
+        if (!tall) return null;
+        const style = {
+          '--tall': `${tall}px`,
+          '--tone': tone(name),
+          '--turn': turn,
+          '--from': giver * 2 + 1 - turn,
+          '--up': `${up}px`,
+        };
+        up += tall + 2;
+        return <i key={name} style={style as CSSProperties} />;
+      })}
+    </p>
+  );
+};
+
+/** Everybody before the chart, from one edge of the picture to the other. */
+const Crowd = () => (
+  <div className="art-crowd">
+    {[-4, -2, 0, 2, 4, 6, 8, 10, 12, 14].map((at) => (
+      <i key={at} style={{ '--at': at } as CSSProperties} />
+    ))}
+    {GIVERS.map((name, giver) => (
+      <i key={name} className="is-giver" style={{ '--at': giver * 2 + 1, '--tone': tone(name) } as CSSProperties} />
+    ))}
+  </div>
+);
+
+// One act in a window of the app each: something held goes to its place, work goes out to a team, what was read again and
+// again is read once, and what several people give becomes one chart.
 const SCENES: Record<DrawnPicture, () => ReactNode> = {
   composer: () => (
     <AppWindow>
@@ -245,6 +285,22 @@ const SCENES: Record<DrawnPicture, () => ReactNode> = {
         </p>
       </div>
     </AppWindow>
+  ),
+  stats: () => (
+    <>
+      <AppWindow rail={false}>
+        <div className="art-chart">
+          {GIVEN.map((pieces, turn) => (
+            <Column key={pieces} pieces={pieces} turn={turn} />
+          ))}
+        </div>
+      </AppWindow>
+      <span className="art-address">
+        <Globe size={11} />
+        mixdog.ai/stats
+      </span>
+      <Crowd />
+    </>
   ),
 };
 

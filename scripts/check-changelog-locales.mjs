@@ -10,6 +10,7 @@ import {
   postSlug,
   RELEASE_PLACES,
   readBanner,
+  SITE_PAGES,
 } from '../apps/desktop/src/renderer/settings/changelog.ts';
 import { settingsCategoriesForSurface } from '../apps/desktop/src/renderer/settings/settings-items.ts';
 
@@ -160,11 +161,15 @@ const PICTURE_SIZE = '1024 x 768';
 const PICTURE_NAME = /^[a-z0-9][a-z0-9.-]*\.(?:png|jpg|webp)$/;
 const BANNER_ITEMS_MAX = 4;
 /** Widths in the banner's narrow panel: a Hangul, Han or kana character takes two. */
-const BANNER_WIDTHS = { title: 40, text: 100 };
+const BANNER_WIDTHS = { title: 40, text: 119 };
 const WIDE = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
 const widthOf = (text) => [...text].length + (text.match(WIDE)?.length ?? 0);
-/** What an item's `open` can name besides a post: the pages Settings lists on the PC, a panel, a window. */
-const PLACES = [...settingsCategoriesForSurface(false).map(({ value }) => `settings:${value}`), ...RELEASE_PLACES];
+/** What an item's `open` can name besides a post: the pages Settings lists on the PC, a panel, a window, a page of the website. */
+const PLACES = [
+  ...settingsCategoriesForSurface(false).map(({ value }) => `settings:${value}`),
+  ...RELEASE_PLACES,
+  ...SITE_PAGES.map((page) => `site:${page}`),
+];
 
 /** The banner's own rules, alike in every language. */
 function checkBannerWords(label, { notes, items, unread }, problems) {

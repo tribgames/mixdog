@@ -3,6 +3,7 @@
     "--argument": "CLI flag",
     "> npm run dev": "command in a drawn picture (release-scenes.tsx)",
     "localhost:5173": "address in a drawn picture (release-scenes.tsx)",
+    "mixdog.ai/stats": "address in a drawn picture (release-scenes.tsx)",
     "docs": "folder name in a drawn picture (release-scenes.tsx)",
     "src": "folder name in a drawn picture (release-scenes.tsx)",
     "Claude Opus 5.6": "model name in a drawn picture (release-scenes.tsx)",

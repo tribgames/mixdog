@@ -532,6 +532,94 @@ html[data-mixdog-mobile-tabs] .art-read {
   }
 }
 
+/* A few give a piece each time, and the pieces are one chart before everybody. The columns and the people share one step. */
+.release-art.is-stats {
+  --pitch: 32px;
+  --column: 22px;
+}
+html[data-mixdog-mobile-tabs] .release-art.is-stats {
+  --pitch: 28px;
+  --column: 20px;
+}
+.is-stats .art-sheet {
+  left: 0;
+  border-radius: 0 0 10px 10px;
+}
+.art-address {
+  position: absolute;
+  top: 3px;
+  left: 11px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--mx-text-muted);
+  font-size: 11px;
+}
+.art-chart {
+  position: absolute;
+  top: 10px;
+  left: calc(50% - 5 * var(--pitch) - var(--column) / 2);
+  height: 98px;
+  display: flex;
+  align-items: flex-end;
+  gap: calc(var(--pitch) - var(--column));
+}
+.art-chart::before {
+  content: "";
+  position: absolute;
+  inset: 0 -8px -1px;
+  background: repeating-linear-gradient(0deg, var(--mx-border) 0 1px, transparent 1px 28px);
+}
+.art-chart > p {
+  position: relative;
+  width: var(--column);
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2px;
+  margin: 0;
+}
+.art-chart i {
+  height: var(--tall);
+  border-radius: 3px;
+  background: var(--tone);
+}
+/* Who gave stands in front, in the colour of the pieces; behind, everybody else. */
+.art-crowd > i {
+  --head: 18px;
+  position: absolute;
+  top: 162px;
+  left: calc(50% + (var(--at) - 5) * var(--pitch));
+  width: calc(var(--head) * 2);
+  height: 60px;
+  margin-left: calc(var(--head) * -1);
+  border-radius: var(--head) var(--head) 0 0;
+  background: var(--tone, color-mix(in srgb, var(--mx-chart-grey) 58%, var(--field-foot)));
+}
+.art-crowd > i::before {
+  content: "";
+  position: absolute;
+  bottom: calc(100% + 2px);
+  left: 25%;
+  width: var(--head);
+  height: var(--head);
+  border-radius: 50%;
+  background: inherit;
+}
+.art-crowd > .is-giver {
+  --head: 24px;
+  z-index: 1;
+  top: 166px;
+  filter: drop-shadow(0 0 5px rgb(var(--cast) / 26%));
+}
+[data-play] .art-chart i {
+  animation: art-given 700ms calc(500ms + var(--turn) * 70ms) cubic-bezier(0.3, 0, 0.12, 1) backwards;
+}
+@keyframes art-given {
+  from {
+    transform: translate(calc(var(--from) * var(--pitch)), var(--up));
+  }
+}
+
 /* Without motion the picture shows what is held on its way: that says what the act does. The others stand done. */
 @media (prefers-reduced-motion: reduce) {
   [data-play] .art-held:not(#_) {
@@ -543,7 +631,7 @@ html[data-mixdog-mobile-tabs] .art-read {
     opacity: 1;
     animation: none;
   }
-  [data-play] :is(.art-ways, .art-role, .is-once i):not(#_) {
+  [data-play] :is(.art-ways, .art-role, .is-once i, .art-chart i):not(#_) {
     animation: none;
   }
 }

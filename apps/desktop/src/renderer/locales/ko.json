@@ -3982,6 +3982,7 @@
   "mixdog-config.json is not a valid JSON object": "mixdog-config.json이 올바른 JSON 객체가 아님",
   "mixdog-config.json is valid": "mixdog-config.json 정상",
   "mixdog-config.json not created yet · defaults in use": "mixdog-config.json 아직 없음 · 기본값 사용 중",
+  "mixdog.ai/stats": "mixdog.ai/stats",
   "Mixdog's graphics process has crashed repeatedly.": "그래픽 프로세스가 반복적으로 중단되었습니다.",
   "Mixy": "Mixy",
   "Mixy group": "Mixy 그룹",

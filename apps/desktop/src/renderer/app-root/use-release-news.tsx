@@ -5,7 +5,7 @@ import { deferredModule } from '../deferred-module';
 import { subscribeDrawerDismiss } from '../drawer-intent';
 import { registerElements } from '../element-registry';
 import { t } from '../i18n';
-import { type ChangelogRelease, postSlug } from '../settings/changelog';
+import { type ChangelogRelease, websitePage } from '../settings/changelog';
 import { hasOpenModal, subscribeModals } from '../settings/dialog-modality';
 import type { SettingsCategory } from '../settings/settings-items';
 import { useReleaseBanner } from '../settings/use-release-banner';
@@ -180,7 +180,7 @@ export function useReleaseNews({
     return () => {
       if (over?.kind === 'popup' && over.leaving) return;
       // Browsers open a page only within the click; elsewhere the popup gives the page and the keyboard back first.
-      if (postSlug(open)) follow();
+      if (websitePage(open)) follow();
       else setTimeout(follow);
       leave();
     };

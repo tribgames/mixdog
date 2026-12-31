@@ -3982,6 +3982,7 @@
   "mixdog-config.json is not a valid JSON object": "mixdog-config.json は有効な JSON オブジェクトではありません",
   "mixdog-config.json is valid": "mixdog-config.json は有効です",
   "mixdog-config.json not created yet · defaults in use": "mixdog-config.json は未作成 · 既定値を使用中",
+  "mixdog.ai/stats": "mixdog.ai/stats",
   "Mixdog's graphics process has crashed repeatedly.": "グラフィックスプロセスが繰り返しクラッシュしました。",
   "Mixy": "Mixy",
   "Mixy group": "Mixy グループ",

@@ -8,7 +8,17 @@ const { window, document } = installTestDom(null, {
   globals: { getComputedStyle: (...asked) => window.getComputedStyle(...asked) },
 });
 window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-const NOTES = `## v7.1.0 - 2026-10-12
+const NOTES = `## v7.2.0 - 2026-10-19
+
+<!-- release banner
+title: The statistics
+text: What they are about.
+open: site:stats
+-->
+
+- Notes.
+
+## v7.1.0 - 2026-10-12
 
 <!-- release banner
 title: A post
@@ -30,7 +40,6 @@ const { useReleaseNews } = await import('./use-release-news.tsx');
 
 test.after(() => window.close());
 
-const ADDRESS = 'https://mixdog.ai/blog/orchestration-models/';
 const inPopup = (label) =>
   [...document.querySelectorAll('button')].find(
     (button) => button.textContent === label || button.getAttribute('aria-label') === label
@@ -41,8 +50,8 @@ const state = () => [
   Boolean(document.querySelector('.release-news')) && !document.querySelector('[data-leaving]'),
 ];
 
-/** The popup of `version`, after the update from 7.0.0. */
-async function launch(t, version, openExternal) {
+/** The popup of `version`, after the update from 7.0.0, whose button says `label`. */
+async function launch(t, version, label, openExternal) {
   page.version = version;
   window.localStorage.setItem(SEEN_VERSION_KEY, '7.0.0');
   const noted = [];
@@ -63,20 +72,24 @@ async function launch(t, version, openExternal) {
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   t.after(() => act(async () => root.unmount()));
   await act(async () => root.render(React.createElement(Probe)));
-  const up = () => inPopup('Read the post');
+  const up = () => inPopup(label);
   for (let i = 0; i < 400 && !up(); i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
   return noted;
 }
 
-test('a post opens within the click, once, and the popup leaves as seen', async (t) => {
-  const opened = [];
-  const noted = await launch(t, '7.1.0', async (url) => void opened.push(url));
-  let within;
-  await act(async () => {
-    inPopup('Read the post').click();
-    within = [...opened];
+for (const [what, version, label, address] of [
+  ['a post', '7.1.0', 'Read the post', 'https://mixdog.ai/blog/orchestration-models/'],
+  ['the statistics page', '7.2.0', 'Go there', 'https://mixdog.ai/stats/'],
+])
+  test(`${what} opens within the click, once, and the popup leaves as seen`, async (t) => {
+    const opened = [];
+    const noted = await launch(t, version, label, async (url) => void opened.push(url));
+    let within;
+    await act(async () => {
+      inPopup(label).click();
+      within = [...opened];
+    });
+    await act(async () => inPopup(label)?.click());
+    assert.deepEqual([within, opened, state()], [[address], [address], [version, false]]);
+    assert.deepEqual(noted, [['releaseSeen', version]]);
   });
-  await act(async () => inPopup('Read the post')?.click());
-  assert.deepEqual([within, opened, state()], [[ADDRESS], [ADDRESS], ['7.1.0', false]]);
-  assert.deepEqual(noted, [['releaseSeen', '7.1.0']]);
-});
