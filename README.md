@@ -19,7 +19,7 @@
   &nbsp;
   <a href="https://github.com/tribgames/mixdog/releases/latest/download/mixdog-desktop-linux-x86_64.AppImage"><img src="https://raw.githubusercontent.com/tribgames/mixdog/main/docs/assets/download-linux.svg" alt="Download for Linux" height="48"></a>
   <br>
-  <sub>Open source · Native Rust harness · Bring Claude, ChatGPT, Grok, Muse Code, Gemini, API keys, or a local GPU. <a href="#installation">Intel Mac, .deb &amp; ARM64 builds</a>.</sub>
+  <sub>Free &amp; open source · Native Rust harness · Sign in with Claude, ChatGPT, or Grok—or connect API keys or a local GPU. <a href="#installation">Intel Mac, .deb, ARM64 &amp; CLI</a>.</sub>
 </p>
 
 <p align="center">
@@ -31,37 +31,40 @@
 
 <p align="center">
   <a href="https://mixdog.ai/"><b>Website</b></a> ·
+  <a href="https://mixdog.ai/docs/"><b>Docs</b></a> ·
+  <a href="https://mixdog.ai/blog/"><b>Blog</b></a> ·
+  <a href="https://mixdog.ai/stats/"><b>Live Stats</b></a> ·
   <a href="benchmarks/terminal-bench-2.1/"><b>Benchmarks</b></a> ·
-  <a href="#documentation"><b>Docs</b></a>
+  <a href="https://x.com/mixdog_ai"><b>X</b></a>
 </p>
 
 https://github.com/user-attachments/assets/af515dc9-b0fb-4b6a-aaa1-1d82db792ed0
 
-## Features
+## Key workflows
 
 <table>
 <tr>
 <td width="45%" valign="middle">
 
-### Multi-model orchestration
+### Parallel agents
 
-Give one prompt. A strong lead plans while faster workers search, edit, and verify in parallel — alongside a built-in editor, terminals, Git, browser, and desktop control in one window.
+Run multiple workers in parallel from one prompt and track every step live. A strong lead plans and verifies while specialized sub-agents search, edit, review, and test—with optional Git worktree isolation.
 
-[Orchestration docs →](docs/orchestration.md) · [Overview](https://mixdog.ai/multi-agent-orchestrator/)
+[Agent guide →](https://mixdog.ai/docs/agents/) · [Role setup blog](https://mixdog.ai/blog/orchestration-models/) · [Architecture](docs/orchestration.md)
 
 </td>
 <td width="55%">
-  <img src="docs/assets/readme-team.webp" alt="Parallel sub-agents running in Mixdog" width="100%" />
+  <img src="docs/assets/readme-team.webp" alt="Mixdog splitting one request across three parallel workers" width="100%" />
 </td>
 </tr>
 <tr>
 <td width="45%" valign="middle">
 
-### Built-in Rust harness
+### Models &amp; harness
 
-No external CLIs or config files. Sign in with Claude, ChatGPT, Grok, or Muse Code (or connect Gemini, API keys, or a local GPU), set models and fallbacks per role, and edit prompts, rules, and tools in-app.
+Assign different models, reasoning levels, and rules to every role on a native Rust harness—with automatic fallback when a provider stalls or hits a weekly limit. No external CLIs or config files required.
 
-[Harness docs →](docs/harness.md) · [Auto reasoning effort](docs/auto-reasoning-effort.md)
+[Harness guide →](https://mixdog.ai/docs/harness/) · [Auto reasoning effort](docs/auto-reasoning-effort.md)
 
 </td>
 <td width="55%">
@@ -71,34 +74,34 @@ No external CLIs or config files. Sign in with Claude, ChatGPT, Grok, or Muse Co
 <tr>
 <td width="45%" valign="middle">
 
-### Always-on bots &amp; routines
+### Split panes &amp; windows
 
-Create role-based bots with their own models and permissions, group rooms where they collaborate, plus Goals, cron schedules, and webhooks that keep work moving even with the window closed.
+Open independent sessions side by side, rearrange panels freely, or detach chats, terminals, and previews into separate windows across monitors to handle multiple tasks at once.
 
-[Bots &amp; routines docs →](docs/bots.md) · [Overview](https://mixdog.ai/automation-bots/)
+[Multi-agent overview →](https://mixdog.ai/multi-agent-orchestrator/)
 
 </td>
 <td width="55%">
-  <img src="docs/assets/readme-bots.webp" alt="Resident bots and scheduled routines" width="100%" />
+  <img src="docs/assets/readme-panes.webp" alt="Three independent sessions working side by side in split panes" width="100%" />
 </td>
 </tr>
 <tr>
 <td width="45%" valign="middle">
 
-### Remote SSH &amp; phone handoff
+### Usage, cost &amp; live stats
 
-Connect directly to SSH servers from the desktop app, or scan a QR code to pick up any session from your phone, end-to-end encrypted.
+Track tokens, estimated cost, cache hit rates, and subscription quota reset times across every provider in real time—plus anonymized opt-in community stats on how developers split models and plans.
 
-[SSH servers →](docs/ssh-remote.md) · [Remote &amp; mobile](https://mixdog.ai/remote-workspace/)
+[Live Stats →](https://mixdog.ai/stats/) · [Connect accounts](https://mixdog.ai/docs/accounts/)
 
 </td>
 <td width="55%">
-  <img src="docs/assets/readme-remote.webp" alt="QR phone pairing and remote connection" width="100%" />
+  <img src="docs/assets/readme-usage.webp" alt="Real-time token usage, estimated cost, and cache hit rate dashboard" width="100%" />
 </td>
 </tr>
 </table>
 
-## Benchmarks
+## Same score, 63% fewer tokens
 
 <p align="center">
   <picture>
@@ -118,10 +121,10 @@ Connect directly to SSH servers from the desktop app, or scan a QR code to pick 
 </p>
 
 <p align="center">
-  <i>All 89 Terminal-Bench 2.1 tasks × 5 trials on GPT-5.6 Sol xhigh, scored by the official Harbor verifier.</i>
+  <i>Terminal-Bench 2.1 · All 89 tasks × 5 trials on GPT-5.6 Sol xhigh vs Codex CLI, scored by the official Harbor verifier.</i>
 </p>
 
-Mixdog used fewer tokens on 87 of 89 tasks, backed by [context efficiency](docs/context-efficiency.md) and local 0.1 s [Auto reasoning effort](docs/auto-reasoning-effort.md). With Claude Opus 5, it solved 2 more tasks than Claude Code at 19% lower cost. Every verdict, log, and script is published in [`benchmarks/terminal-bench-2.1/`](benchmarks/terminal-bench-2.1/).
+Mixdog matched Codex CLI's pass rate (**86.5%** vs **86.1%**) while cutting total tokens by **63%** (`156.5M` vs `421.4M`) and cost per trial by **39%**—using fewer tokens on 87 of 89 tasks via [context efficiency](docs/context-efficiency.md) and a local 0.1 s [Auto reasoning effort](docs/auto-reasoning-effort.md) judge. Read [how it cuts tokens without lowering reasoning quality](https://mixdog.ai/blog/does-mixdog-make-ai-dumber/), or inspect every verdict, log, and script in [`benchmarks/terminal-bench-2.1/`](benchmarks/terminal-bench-2.1/).
 
 <details>
 <summary><b>Benchmark history</b></summary>
@@ -141,15 +144,64 @@ the reference.
 
 </details>
 
+## Remote work, bots, and workspace
+
+Your agents keep moving even when you step away or switch devices.
+
+<table>
+<tr>
+<td width="45%" valign="middle">
+
+### Remote SSH &amp; phone handoff
+
+Connect directly to SSH servers from the desktop app, or scan a QR code once to pick up any session from your iPhone or Android phone—end-to-end encrypted, including `localhost` previews.
+
+[Phone handoff →](https://mixdog.ai/docs/phone/) · [SSH servers](https://mixdog.ai/docs/ssh/) · [Overview](https://mixdog.ai/remote-workspace/)
+
+</td>
+<td width="55%">
+  <img src="docs/assets/readme-remote.webp" alt="QR code phone pairing and remote connection" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="45%" valign="middle">
+
+### Resident bots &amp; 24/7 routines
+
+Create role-based bots with their own models and permissions, group rooms where they collaborate, plus Goals, cron schedules, and webhooks that keep working even after you close the window.
+
+[Bots guide →](https://mixdog.ai/docs/bots/) · [Overview](https://mixdog.ai/automation-bots/)
+
+</td>
+<td width="55%">
+  <img src="docs/assets/readme-bots.webp" alt="Resident bots and scheduled routines" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="45%" valign="middle">
+
+### Editor, terminal, and Git
+
+Review diffs, edit code with LSP, run tests, and commit right beside your agents—plus built-in browser and desktop control, PDF/Office/HWP editing, and MCP, skills, and plugins in one window.
+
+[Extensions →](https://mixdog.ai/docs/extensions/) · [Git &amp; GitHub](docs/git-github-integration.md) · [Code Tidy](docs/code-tidy.md)
+
+</td>
+<td width="55%">
+  <img src="docs/assets/readme-terminal.webp" alt="Passing tests in a built-in terminal beside the agent chat and editor" width="100%" />
+</td>
+</tr>
+</table>
+
 ## Installation
 
-Download the desktop app with the buttons above, or install the CLI:
+Start right away, no config files. Download the desktop app with the buttons above, or install the CLI (requires Node.js 22.19+ or 24+):
 
 ```bash
 npm install -g mixdog
 ```
 
-Then sign in with a ChatGPT, Claude, Grok, or Muse Code account, or paste an API key. A five-step tutorial walks you through the rest.
+Sign in with your Claude, ChatGPT, or Grok account—or connect an API key or local GPU. A short in-app tutorial walks you through the rest.
 
 > [!NOTE]
 > The Windows installer and app are code-signed, and the Mac app is signed and
@@ -173,48 +225,42 @@ Then sign in with a ChatGPT, Claude, Grok, or Muse Code account, or paste an API
 <details>
 <summary>Supported providers</summary>
 
-- Anthropic API keys and Claude account OAuth
-- OpenAI API keys and ChatGPT/Codex account OAuth
-- Google Gemini API keys
-- xAI API keys and Grok account OAuth
-- Muse Code (Meta) account OAuth
-- OpenRouter, DeepSeek, and OpenCode Go
-- Built-in **Local Provider** — download and run models in the app
-  (Windows x64 with an NVIDIA GPU)
+- **Subscriptions (OAuth):** OpenAI (ChatGPT / Codex), Anthropic (Claude), Grok, Muse Code, Command Code, OpenCode Go, and Antigravity ACP
+- **API keys:** Anthropic, OpenAI, Google Gemini, Vertex AI, xAI, OpenRouter, DeepSeek, and StepFun
+- **Custom &amp; local servers:** Any OpenAI- or Anthropic-compatible API endpoint or local model server
+- **Local Provider:** Download and run GGUF models directly in the app (Windows x64 with an NVIDIA GPU)
 
-Cursor, Antigravity (Gemini), and MiMo OAuth are off by default under
-**Settings → Developer**; using them through OAuth risks account restrictions.
+Antigravity, Cursor, Devin, and MiMo OAuth stay off by default under
+**Settings → Developer options**; signing in through OAuth risks account restrictions.
 
 </details>
 
 <details>
-<summary>Headless <code>mixdogd exec</code></summary>
+<summary>Headless <code>mixdog exec</code></summary>
 
-`mixdogd exec` runs one non-interactive, single-model session without personal
+`mixdog exec` runs one non-interactive, single-model request without personal
 memory, prior sessions, skills, MCP servers, or plugins:
 
 ```bash
-mixdogd exec --provider openai-oauth --model gpt-5.6-sol --effort xhigh "fix the failing test"
+mixdog exec --provider openai-oauth --model gpt-6.1-sol --effort high "fix the failing test"
 ```
 
 Web search is off by default (`--web-search` enables it). This does not block
-shell networking — headless exec is not an offline sandbox. Run
-`mixdogd exec --help` for the full reference.
+shell networking—headless exec is not an offline sandbox. See the
+[CLI reference](https://mixdog.ai/docs/cli/) or run `mixdog exec --help`.
 
 </details>
 
 ## Documentation
 
-- [Multi-model orchestration](docs/orchestration.md)
-- [Built-in Rust harness](docs/harness.md)
-- [Always-on bots & routines](docs/bots.md)
-- [SSH servers](docs/ssh-remote.md) (Korean, with an English summary)
-- [Context efficiency](docs/context-efficiency.md)
-- [Auto reasoning effort](docs/auto-reasoning-effort.md)
-- [Benchmarks](benchmarks/terminal-bench-2.1/)
-- [Code Tidy](docs/code-tidy.md)
-- [Git & GitHub](docs/git-github-integration.md)
-- [Language servers](docs/language-servers.md)
+- [User guide](https://mixdog.ai/docs/) — Setup, accounts, workflows, bots, SSH, phone handoff, and CLI
+- [Blog](https://mixdog.ai/blog/) — Maintainer notes on [role-based model orchestration](https://mixdog.ai/blog/orchestration-models/) and [how Mixdog saves tokens](https://mixdog.ai/blog/does-mixdog-make-ai-dumber/)
+- [Live Stats](https://mixdog.ai/stats/) — Opt-in community data on models, roles, and subscriptions
+- [Multi-model orchestration](docs/orchestration.md) &amp; [Built-in Rust harness](docs/harness.md)
+- [Always-on bots &amp; routines](docs/bots.md)
+- [Context efficiency](docs/context-efficiency.md) &amp; [Auto reasoning effort](docs/auto-reasoning-effort.md)
+- [Terminal-Bench 2.1 benchmarks](benchmarks/terminal-bench-2.1/)
+- [Code Tidy](docs/code-tidy.md), [Git &amp; GitHub](docs/git-github-integration.md), &amp; [Language servers](docs/language-servers.md)
 - [Development, configuration, and testing](docs/development.md)
 
 ## Feedback
@@ -230,6 +276,9 @@ model tokens used for testing:
 [github.com/sponsors/JYP8877](https://github.com/sponsors/JYP8877).
 
 ### Supporters
+
+<!-- supporters:start (written by .github/workflows/readme-supporters.yml) -->
+<!-- supporters:end -->
 
 Your name here — [become a sponsor](https://github.com/sponsors/JYP8877).
 
