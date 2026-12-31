@@ -431,9 +431,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* One fixed width, so every row's dropdown lines up whatever the label length. */
 .connector-tool-select {
   flex: none;
+}
+html[data-mixdog-mobile-tabs] .connector-tool-select {
   width: 120px;
 }
 .connector-tool-select .mx-select-trigger {

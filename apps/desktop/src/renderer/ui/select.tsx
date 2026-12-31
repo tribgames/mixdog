@@ -3,7 +3,7 @@ import type { ButtonHTMLAttributes, CSSProperties, Ref } from 'react';
 import { MxIcon } from '../MxIcon';
 import { OpenSelect, type OpenSelectOption, type OpenSelectProps } from '../OpenSelect';
 import { classes } from './classes';
-import { type ControlNameProps, type ControlSize, useControlName, useOwned } from './field';
+import { type ControlNameProps, type ControlSize, useAtEnd, useControlName } from './field';
 import './select.css';
 
 const pickClass = (size?: ControlSize) => classes('mx-field mx-pick', size === 'sm' && 'is-sm');
@@ -47,13 +47,14 @@ export function Select<T extends string = string>({
     value?: T;
     onChange?(value: T): void;
     size?: ControlSize;
-    /** In px, more for a choice that needs it; the room it is given when left out. */
+    /** In px, the least it is wide: under the 144 of every picker for two side by side. A phone's has the room it is given
+     *  when left out, and stands at this width where a row does not stretch it. */
     width?: number;
     /** What its width is made for, whichever is chosen: a longer choice is cut. */
     words?: readonly string[];
   }) {
   const name = useControlName({ label, invalid, id });
-  const owned = useOwned();
+  const atEnd = useAtEnd();
   const style = { ...(width && { '--own': `${width}px` }), ...(words && { '--words': cssLines(words) }) };
   return (
     <span
@@ -63,8 +64,8 @@ export function Select<T extends string = string>({
     >
       <OpenSelect
         {...props}
-        // A row's select ends at the row's edge, so a wider list grows to the left.
-        align={align ?? (owned ? 'end' : 'start')}
+        // At the row's edge a wider list grows to the left.
+        align={align ?? (atEnd ? 'end' : 'start')}
         className={pickClass(size)}
         id={name.id}
         ariaLabel={name['aria-label']}

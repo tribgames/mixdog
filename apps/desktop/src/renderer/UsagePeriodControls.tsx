@@ -166,7 +166,7 @@ export function UsagePeriodControls({
         </span>
       )}
       <OpenSelect
-        className="stats-period-select"
+        className={merged ? 'stats-period-select' : 'mx-select-field stats-period-select'}
         ariaLabel={t('Period')}
         value={activeView}
         options={views.map((option) => ({ value: option.key, label: option.label }))}

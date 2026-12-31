@@ -776,7 +776,7 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
     <div className="quota-selectors">
       {subscriptionOptions.length > 0 && (
         <OpenSelect
-          className="quota-subscription"
+          className="mx-select-field quota-subscription"
           ariaLabel={t('OAuth')}
           options={subscriptionOptions}
           value={provider}

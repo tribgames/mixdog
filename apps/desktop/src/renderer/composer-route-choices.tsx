@@ -27,7 +27,7 @@ export function ComposerRouteChoices({
   onClose,
   side = 'above',
   align = 'end',
-  width = ROUTE_PANEL_WIDTH,
+  grows,
 }: {
   anchor: RefObject<HTMLElement | null>;
   choices: RouteSessionChoice[];
@@ -35,12 +35,12 @@ export function ComposerRouteChoices({
   /** Where it opens from its anchor: the session panel's rows open it below, from their start. */
   side?: 'above' | 'below';
   align?: 'start' | 'end';
-  /** Its width: the route panel's under the composer, its row's own ('anchor') in the session panel. */
-  width?: number | 'anchor';
+  /** Wider than the route panel where an option or its anchor is: the session panel's rows. */
+  grows?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const close = useCallback(() => onClose(false), [onClose]);
-  const { style, placement } = useAnchoredPlacement({ anchor, panel, width, side, align });
+  const { style, placement } = useAnchoredPlacement({ anchor, panel, width: ROUTE_PANEL_WIDTH, grows, side, align });
 
   useLayoutEffect(() => {
     const node = panel.current;

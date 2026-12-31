@@ -91,7 +91,7 @@ export function ConnectorToolPermissions({
             {row.tool}
           </span>
           <OpenSelect
-            className="connector-tool-select"
+            className="mx-select-field connector-tool-select"
             ariaLabel={row.tool}
             value={row.permission}
             disabled={!enabled || busy}

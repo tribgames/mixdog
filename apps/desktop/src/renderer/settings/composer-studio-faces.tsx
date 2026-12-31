@@ -152,6 +152,7 @@ function PartSelect({
   return (
     <Select
       width={222}
+      align="end"
       label={PART_NAMES[part]}
       tiles={part === 'graph' ? 3 : undefined}
       value={value ?? NONE}
@@ -194,6 +195,7 @@ function LimitsRow({
       <span className="composer-studio-part-name">{t('Limits')}</span>
       <Select
         width={222}
+        align="end"
         label={t('Limits')}
         multiple
         value={own[0] ?? mode}

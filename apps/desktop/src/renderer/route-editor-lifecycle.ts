@@ -17,7 +17,7 @@ type RouteSheetRefs = {
  *  sheet and flyout occupy, and the refs the panes share. */
 export function useRouteSheet({
   field = false,
-  rowWide = false,
+  panelRow = false,
   placement,
   align,
   sheetHeight,
@@ -26,8 +26,8 @@ export function useRouteSheet({
 }: {
   /** The trigger is a form's field (useRouteLayout). */
   field?: boolean;
-  /** The trigger is a session panel row: the sheet stands on its edges (useRouteLayout). */
-  rowWide?: boolean;
+  /** The trigger is a session panel row (useRouteLayout). */
+  panelRow?: boolean;
   placement: 'above' | 'below';
   align: 'start' | 'end';
   sheetHeight: number;
@@ -110,7 +110,7 @@ export function useRouteSheet({
     setFlyoutBox,
     setDrill,
     field,
-    rowWide,
+    panelRow,
     bottomSheet: phoneSheet,
   });
   const paneRow = () => (pane ? rowButtons.current[pane] : null);

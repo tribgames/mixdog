@@ -69,7 +69,7 @@ export function AccountUsage({
         <div className="provider-account-cap">
           <small>{t('Usage cap')}</small>
           <OpenSelect
-            className="provider-account-cap-select"
+            className="mx-select-field provider-account-cap-select"
             ariaLabel={t('{{name}} usage cap', { name })}
             value={String(shownCap)}
             options={CAP_STEPS.map((step) => ({ value: String(step), label: capText(step) }))}

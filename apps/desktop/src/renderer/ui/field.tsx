@@ -80,8 +80,14 @@ export function useControlName(
   };
 }
 
-/** Whether a `Field` or a `Row` holds this control. */
-export const useOwned = () => useContext(FieldOwnerContext) !== null;
+const AtEndContext = createContext(false);
+
+/** Whether this control ends its line, beside a title: what it opens grows to the left. */
+export const useAtEnd = () => useContext(AtEndContext);
+
+export function AtEnd({ value = true, children }: { value?: boolean; children: ReactNode }) {
+  return <AtEndContext value={value}>{children}</AtEndContext>;
+}
 
 /** Names the first control inside it; `note` is the id of the line that describes it. */
 export function FieldOwnerProvider({

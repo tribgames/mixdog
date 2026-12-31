@@ -135,6 +135,10 @@ html[data-mixdog-mobile-tabs] .mx-fold > summary {
 .mx-row.is-wide:not(#_) > .mx-row-control:empty {
   display: none;
 }
+/* A picker has what the title leaves of the line, so a longer choice is whole where it can be and moves no word. */
+.mx-row.is-value:not(#_, .is-sm):has(> .mx-row-control .mx-pick-room) {
+  grid-template-columns: minmax(0, auto) minmax(min(220px, 45%), 1fr);
+}
 .mx-row-side {
   display: flex;
   align-items: center;
@@ -198,6 +202,14 @@ html[data-mixdog-mobile-tabs] .mx-fold > summary {
 }
 .mx-row.is-sm:has(> .mx-row-control > .mx-slider) > .mx-row-control {
   flex-basis: 200px;
+}
+html:not([data-mixdog-mobile-tabs])
+  .mx-row.is-sm.is-value:has(> .mx-row-control .mx-pick-room)
+  > :is(.mx-row-led, .mx-row-copy) {
+  flex: 0 999 auto;
+}
+html:not([data-mixdog-mobile-tabs]) .mx-row.is-sm.is-value:has(> .mx-row-control .mx-pick-room) > .mx-row-control {
+  flex: 1 1 152px;
 }
 /* What stands at the end of the title's line goes under it where the two do not fit. */
 .mx-row.is-sm.is-wide:not(#_) {
@@ -293,8 +305,8 @@ html[data-mixdog-mobile-tabs]
 html[data-mixdog-mobile-tabs]
   .mx-row.is-auto:not(#_)
   > .mx-row-control
-  > :is(.mx-pick-room.is-own, .mx-field.is-own:not(:has(> .mx-field-steps))) {
-  flex: 1 1 calc(var(--own) * var(--mx-content-scale, 1));
+  > :is(.mx-pick-room, .mx-field.is-own:not(:has(> .mx-field-steps))) {
+  flex: 1 1 calc(var(--own, 144px) * var(--mx-content-scale, 1));
   min-width: 0;
 }
 html[data-mixdog-mobile-tabs] .mx-row.is-sm {

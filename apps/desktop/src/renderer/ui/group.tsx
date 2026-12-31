@@ -3,7 +3,7 @@ import { type ReactNode, type Ref, useId } from 'react';
 
 import type { ScreenNotice } from '../ErrorNotice';
 import { classes } from './classes';
-import { type ControlSize, FieldError, FieldOwnerProvider } from './field';
+import { AtEnd, type ControlSize, FieldError, FieldOwnerProvider } from './field';
 import './group.css';
 
 /** A titled card of rows, as on a page of settings. */
@@ -113,7 +113,7 @@ export function Row({
   leading?: ReactNode;
   /** `wide` only: at the end of the title's line. */
   side?: ReactNode;
-  /** `value`: the control fills the column every row shares. `auto`: buttons, a switch, several controls, at their own
+  /** `value`: the control fills the column every row shares; a picker is as wide as its words. `auto`: buttons, a switch, several controls, at their own
    *  widths. `wide`: a long field across the card, under its title. */
   layout?: 'value' | 'auto' | 'wide';
   /** The title only names the control: the group's title above it already says it. */
@@ -159,7 +159,7 @@ export function Row({
           note={error || (description && !titleHidden) ? note : undefined}
           invalid={Boolean(error)}
         >
-          {children}
+          <AtEnd value={!wide}>{children}</AtEnd>
         </FieldOwnerProvider>
         {wide && refusal}
       </div>

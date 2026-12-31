@@ -5,6 +5,7 @@ import { t } from './i18n';
 import { ErrorNotice } from './ErrorNotice';
 import { customProviderDisplayNames, filterConfiguredModels } from './model-catalog';
 import { ModelRouteEditor } from './ModelRouteEditor';
+import { AtEnd } from './ui/field';
 import { normalizeModelOptions } from './provider-display';
 import { record } from './record-utils';
 import { inheritancePreflight, sessionModelSelection, type InheritanceFit } from './session-inheritance';
@@ -139,18 +140,20 @@ export function InheritBody({
             <dt>{t('Model')}</dt>
             <dd className="command-surface-facts-control">
               {route ? (
-                <ModelRouteEditor
-                  models={models}
-                  providerNames={providerNames}
-                  value={route}
-                  disabled={running}
-                  ariaLabel={t('Fork model')}
-                  catalogLoaded={models.length > 0}
-                  onChange={(selection) => {
-                    setFailure('');
-                    setPicked({ sessionId, route: selection });
-                  }}
-                />
+                <AtEnd>
+                  <ModelRouteEditor
+                    models={models}
+                    providerNames={providerNames}
+                    value={route}
+                    disabled={running}
+                    ariaLabel={t('Fork model')}
+                    catalogLoaded={models.length > 0}
+                    onChange={(selection) => {
+                      setFailure('');
+                      setPicked({ sessionId, route: selection });
+                    }}
+                  />
+                </AtEnd>
               ) : (
                 t('Unknown')
               )}

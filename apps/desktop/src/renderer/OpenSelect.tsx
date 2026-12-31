@@ -1,5 +1,14 @@
-import { anchoredPanelGeometry, anchoredPanelStyle, onAnchorEdges, paneBounds } from './anchored-panel';
-import React, { type CSSProperties, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { anchoredPanelGeometry, anchoredPanelStyle, contentWidth, paneBounds } from './anchored-panel';
+import React, {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { t } from './i18n';
 import { commitImmediateOverlay, usePressTrigger } from './immediate-overlay';
@@ -51,12 +60,9 @@ export interface OpenSelectProps {
    *  the menu stays open; `onChange` still receives the toggled option's value. */
   multiple?: boolean;
   values?: ReadonlyArray<string>;
-  /** Menu floor in px for icon-only triggers whose options are wider than
-   *  the trigger (the browser viewport picker: a 44px button listing
-   *  "iPhone 14 Pro Max · 430×932"). Default follows the trigger width. */
+  /** Menu floor in px, for what stands in it besides its options; it is as wide as those need and never narrower
+   *  than the trigger. */
   menuMinWidth?: number;
-  /** 'anchor': the menu stands on the trigger's own edges at its width (the session panel's rows). */
-  menuWidth?: 'anchor';
   /** Lays the options out as a grid of this many columns, each its `leading` above its label (the
    *  shapes of the aspect ratios); the arrows move along its rows and columns. */
   tiles?: number;
@@ -99,7 +105,6 @@ export function OpenSelect({
   leading,
   trailing,
   menuMinWidth = 160,
-  menuWidth,
   tiles,
   multiple = false,
   values = [],
@@ -165,19 +170,22 @@ export function OpenSelect({
     const estimatedHeight = tiles
       ? Math.ceil(options.length / tiles) * TILE_ROW_HEIGHT + 8
       : Math.min(listCap, listHeight);
-    const rowWide = menuWidth === 'anchor';
     const geometry = anchoredPanelGeometry({
       trigger: anchorRect,
       bounds: paneBounds(trigger.current),
-      preferredWidth: rowWide ? anchorRect.width : Math.max(menuMinWidth, Math.min(368, anchorRect.width)),
+      preferredWidth: Math.max(menuMinWidth, anchorRect.width, menu.current ? contentWidth(menu.current) : 0),
       naturalHeight: estimatedHeight,
       align,
       placement: contextPillStyle ? 'above' : 'below',
     });
     const style = anchoredPanelStyle(geometry, anchorRect);
-    const placed = { ...style, width: geometry.width, maxHeight: Math.min(tiles ? 320 : listCap, style.maxHeight) };
-    return rowWide ? onAnchorEdges(placed, anchorRect) : placed;
-  }, [align, contextPillStyle, menuMinWidth, menuWidth, options, tiles]);
+    return {
+      ...style,
+      width: geometry.width,
+      maxWidth: geometry.width,
+      maxHeight: Math.min(tiles ? 320 : listCap, style.maxHeight),
+    };
+  }, [align, contextPillStyle, menuMinWidth, options, tiles]);
   const rememberPosition = useCallback(() => {
     const next = readPosition();
     if (next) preparedPosition.current = next;
@@ -226,6 +234,10 @@ export function OpenSelect({
     });
   };
 
+  // What the options need is known once they are drawn: placed again before the menu shows.
+  useLayoutEffect(() => {
+    if (menuOpen && !phoneSheet) updatePosition();
+  }, [menuOpen, phoneSheet, updatePosition]);
   useEffect(() => {
     if (!menuOpen) return;
     queueMicrotask(() => {

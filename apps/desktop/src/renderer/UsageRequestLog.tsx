@@ -288,7 +288,7 @@ export function UsageRequestLog({ api }: { api: QuotaApi }) {
   const filters = (
     <div className="request-log-filters">
       <OpenSelect
-        className="request-log-filter"
+        className="mx-select-field request-log-filter"
         ariaLabel={t('Status')}
         displayValue={`${t('Status')}: ${statusLabel(question.status)}`}
         value={question.status}
@@ -304,7 +304,7 @@ export function UsageRequestLog({ api }: { api: QuotaApi }) {
         onChange={(status) => change({ status })}
       />
       <OpenSelect
-        className="request-log-filter"
+        className="mx-select-field request-log-filter"
         ariaLabel={t('Model')}
         displayValue={`${t('Model')}: ${question.model || t('All')}`}
         value={question.model}

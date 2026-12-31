@@ -22,7 +22,7 @@ import { RouteEditor } from './RouteEditor';
 import type { RouteSessionChoice } from './route-editor-panes';
 import { accountStatusLine, pinnedAccount, pinnedAccountProblemText } from './route-account';
 import { expandableAccounts, useUsageAccountPools } from './usage-account-pools';
-import type { ControlSize } from './ui/field';
+import { type ControlSize, useAtEnd } from './ui/field';
 import { usageAccountName } from './usage-pin-entries';
 
 /** A route's model as a field of a form. */
@@ -76,6 +76,7 @@ export function ModelRouteEditor({
   onChange(selection: DesktopModelSelection): unknown;
   onOpenProviders?: () => void;
 }) {
+  const atEnd = useAtEnd();
   const provider = String(value.provider || '');
   const model = String(value.model || '');
   const exact = models.findLast((option) => option.provider === provider && option.model === model);
@@ -284,6 +285,7 @@ export function ModelRouteEditor({
       onOpenSheet={autoEffortRoute.onOpenSheet}
       // A dialog/settings field: the sheet opens below it like every popup.
       placement="below"
+      align={atEnd ? 'end' : 'start'}
       accountChoice={accountChoice}
     />
   );

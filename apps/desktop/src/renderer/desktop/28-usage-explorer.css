@@ -190,7 +190,6 @@
 }
 .stats-period-select {
   flex: none;
-  min-width: 0;
 }
 .stats-period-select .mx-select-trigger {
   height: auto;
@@ -1151,7 +1150,7 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
    subscription with several accounts, wear the period dropdown's secondary
    plate at its height. The shared trigger sets line-height 1, which clipped
    descenders under its overflow. */
-.quota-subscription.mx-select-root {
+:where(html[data-mixdog-mobile-tabs]) .quota-subscription.mx-select-root {
   min-width: 150px;
 }
 .quota-account.mx-select-root {

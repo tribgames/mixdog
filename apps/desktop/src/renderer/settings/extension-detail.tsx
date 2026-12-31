@@ -9,6 +9,7 @@ import { record } from '../record-utils';
 import { useSidebarReferences } from '../sidebar-reference-cache';
 import { SidebarResourceTitle, type SidebarResourceTagTone } from '../sidebar-resource-row';
 import { Chip } from '../ui/chip';
+import { AtEnd } from '../ui/field';
 import { Row } from '../ui/group';
 import { Button } from '../ui/primitives';
 import { Select } from '../ui/select';
@@ -204,7 +205,11 @@ export function ExtensionItemRow({
           </small>
         ) : null}
       </span>
-      {control ? <span className="extensions-item-trailing">{control}</span> : null}
+      {control ? (
+        <span className="extensions-item-trailing">
+          <AtEnd>{control}</AtEnd>
+        </span>
+      ) : null}
     </div>
   );
 }

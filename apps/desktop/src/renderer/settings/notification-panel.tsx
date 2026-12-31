@@ -86,7 +86,6 @@ function DevicePicker({
         }
       >
         <Select
-          width={300}
           value={selected.id}
           leading={<KindIcon kind={ICON_KIND[selected.kind]} />}
           options={listed.map((device) => {

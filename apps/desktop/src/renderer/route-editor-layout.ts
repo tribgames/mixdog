@@ -1,5 +1,4 @@
 import { type Dispatch, type RefObject, type SetStateAction, useCallback, useLayoutEffect, useRef } from 'react';
-import { onAnchorEdges } from './anchored-panel';
 import {
   ROUTE_PANEL_WIDTH,
   routeContentFit,
@@ -111,7 +110,7 @@ export function useRouteLayout({
   setFlyoutBox,
   setDrill,
   field = false,
-  rowWide = false,
+  panelRow = false,
   bottomSheet = false,
 }: {
   /** The sheet is a phone's bottom sheet across the screen: every pane drills into it. */
@@ -119,9 +118,9 @@ export function useRouteLayout({
   /** The trigger is a form's field: the sheet is the composer panel's own
    *  width whatever the field's, and nothing leaves the side panel around it. */
   field?: boolean;
-  /** The trigger is a session panel row: the sheet stands on the row's own edges (onAnchorEdges); its panes still
-   *  open beside it, or over it where no side has the room. */
-  rowWide?: boolean;
+  /** The trigger is a session panel row: the sheet stays in the panel, the composer panel's width or the trigger's own;
+   *  its panes still open beside it, or over it where no side has the room. */
+  panelRow?: boolean;
   trigger: RefObject<HTMLButtonElement | null>;
   rowButtons: RefObject<Partial<Record<RouteSheetPane, HTMLButtonElement | null>>>;
   labelWidth: RefObject<number | null>;
@@ -138,7 +137,7 @@ export function useRouteLayout({
 }) {
   const fieldViewport = useCallback(
     (viewport: RouteViewportBox): RouteViewportBox => {
-      const panel = trigger.current?.closest('.workbench-side-panel')?.getBoundingClientRect();
+      const panel = trigger.current?.closest('.workbench-side-panel, .session-rail')?.getBoundingClientRect();
       if (!panel || panel.width <= 0 || panel.height <= 0) return viewport;
       const left = Math.max(viewport.left, panel.left);
       const top = Math.max(viewport.top, panel.top);
@@ -174,20 +173,16 @@ export function useRouteLayout({
 
   const measureSheet = useCallback(
     (triggerRect: RouteTriggerRect, viewport: RouteViewportBox, remeasure = false): RoutePanelBox => {
-      if (rowWide) {
-        const row = { left: triggerRect.left, width: triggerRect.right - triggerRect.left };
-        return onAnchorEdges(routeSheetBox(triggerRect, sheetHeight, viewport, row.width, placement, 'start'), row);
-      }
-      if (field) {
-        const bounds = fieldViewport(viewport);
-        return routeSheetBox(triggerRect, sheetHeight, bounds, ROUTE_PANEL_WIDTH, placement, align);
+      if (field || panelRow) {
+        const width = panelRow ? triggerRect.right - triggerRect.left : ROUTE_PANEL_WIDTH;
+        return routeSheetBox(triggerRect, sheetHeight, fieldViewport(viewport), width, placement, align);
       }
       if (remeasure || labelWidth.current === null) {
         labelWidth.current = trigger.current ? naturalTriggerWidth(trigger.current) : ROUTE_PANEL_WIDTH;
       }
       return routeSheetBox(triggerRect, sheetHeight, viewport, labelWidth.current, placement, align);
     },
-    [field, fieldViewport, rowWide, sheetHeight, labelWidth, trigger, placement, align]
+    [field, fieldViewport, panelRow, sheetHeight, labelWidth, trigger, placement, align]
   );
 
   /** Place the sheet and, when a pane is open, its flyout or drilled box. */

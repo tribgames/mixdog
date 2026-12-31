@@ -3986,6 +3986,14 @@ button.attachment-card-file {
 .mx-select-trigger[aria-expanded="true"] svg {
   transform: rotate(180deg);
 }
+/* Drawn as a field it is as wide as a picker (ui/select.css): its words, 144px at least. A phone's keeps its own. */
+:where(html:not([data-mixdog-mobile-tabs])) .mx-select-field {
+  min-width: calc(144px * var(--mx-content-scale, 1));
+  max-width: 100%;
+}
+:where(html:not([data-mixdog-mobile-tabs])) .mx-select-field > .mx-select-trigger {
+  gap: 6px;
+}
 
 /* /btw side-question tray: a rail inset one card radius on each side of the
    prompt card, with rounded top corners, whose lower edge tucks one card

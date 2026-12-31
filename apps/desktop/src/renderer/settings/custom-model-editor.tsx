@@ -300,7 +300,6 @@ export function CustomModelEditor({
           {reset(() => setR('levels', null), overrides(reasoning, ovReasoning, 'levels'), t('Reasoning levels'))}
           {/* A checklist menu: the app's select menu in multi-select mode. */}
           <Select
-            width={220}
             multiple
             values={levels}
             displayValue={levelsSummary}

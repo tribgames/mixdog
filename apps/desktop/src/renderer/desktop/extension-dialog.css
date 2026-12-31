@@ -140,8 +140,8 @@ html[data-mixdog-mobile-tabs] .extensions-item[data-asks] .mx-button:not(#_) {
   flex: 1 1 0;
   min-width: max-content;
 }
-/* The studio's model picker (studio-model-select.tsx) keeps a readable width. */
-.extensions-select.mx-select-root {
+/* The studio's model picker (studio-model-select.tsx) keeps a readable width on a phone too. */
+html[data-mixdog-mobile-tabs] .extensions-select.mx-select-root {
   min-width: 150px;
 }
 /* The Auto reasoning judge. */

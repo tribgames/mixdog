@@ -181,9 +181,19 @@ export function anchoredPanelStyle(
   return { ...horizontal, top: geometry.top, maxHeight: geometry.maxHeight, transformOrigin: `top ${side}` };
 }
 
-/** The session panel's row menus (project, branch, model, workflow, delegation): a panel standing on its anchor
- *  row's own edges, as wide as the row from its left whatever its content or its menu class's cap asks; above or
- *  below as placed. */
+/** The width a drawn panel's content needs, whatever width it has now. */
+export function contentWidth(panel: HTMLElement): number {
+  const { width, minWidth, maxWidth } = panel.style;
+  Object.assign(panel.style, { width: 'max-content', minWidth: '0', maxWidth: 'none' });
+  // A list that scrolls has its scrollbar beside the content; offsetWidth drops the fraction of a pixel.
+  const scrollbar = panel.offsetWidth - panel.clientWidth - 2 * panel.clientLeft;
+  const needed = panel.offsetWidth + scrollbar + 1;
+  Object.assign(panel.style, { width, minWidth, maxWidth });
+  return needed;
+}
+
+/** A panel standing on a line's own edges (a session panel's), as wide as the line from its left whatever its content
+ *  or its menu class's cap asks; above or below as placed. */
 export function onAnchorEdges<T extends object>(
   box: T,
   anchor: { left: number; width: number }

@@ -435,10 +435,17 @@ html[data-mx-input="keyboard"] button.session-rail-row:focus-visible {
   flex: none;
   margin-left: auto;
   color: var(--mx-text-muted);
-  visibility: hidden;
 }
-.session-rail-row:is(:hover, :focus-visible, [aria-expanded="true"]) .session-rail-pk {
-  visibility: visible;
+/* What opens a picker is as wide as its words, its mark right after them; a phone's takes the whole line and shows the
+   mark while it is open. */
+html:not([data-mixdog-mobile-tabs]) :is(.session-rail-pick, .session-rail-select) {
+  width: fit-content;
+  max-width: calc(100% + 16px);
+}
+html[data-mixdog-mobile-tabs]
+  :is(.session-rail-pick, .session-rail-select > .mx-select-trigger):not(:hover, :focus-visible, [aria-expanded="true"])
+  > svg:last-child {
+  visibility: hidden;
 }
 .session-rail-cut {
   min-width: 0;
@@ -605,8 +612,8 @@ html[data-mx-input="keyboard"] button.session-rail-row:focus-visible {
   font-weight: var(--mx-weight-regular);
 }
 
-/* Info: the composer's pickers, each trigger a row of the panel's width with
-   its picker a popup under it. */
+/* Info: the composer's pickers, each trigger a line of the panel with its
+   picker a popup under it. */
 .session-rail-project {
   display: flex;
   align-items: center;
@@ -616,7 +623,7 @@ html[data-mx-input="keyboard"] button.session-rail-row:focus-visible {
 .session-rail-select {
   margin: 0 -8px;
 }
-.session-rail-project > .session-rail-select {
+html[data-mixdog-mobile-tabs] .session-rail-project > .session-rail-select {
   flex: 1 1 auto;
 }
 .session-rail-project > .session-rail-select:not(:last-child) {
@@ -663,10 +670,6 @@ html[data-mx-input="keyboard"] button.session-rail-row:focus-visible {
   height: 12px;
   margin-left: auto;
   color: var(--mx-text-muted);
-  visibility: hidden;
-}
-.session-rail .session-rail-select > .mx-select-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) > svg {
-  visibility: visible;
 }
 .session-rail-model {
   position: relative;
@@ -720,8 +723,8 @@ html[data-mx-input="keyboard"] button.session-rail-row:focus-visible {
   align-items: center;
   gap: 4px;
 }
-/* The route controls hug their trigger elsewhere; here the trigger is a row
-   of the panel's width, pressed anywhere along it like every other row. */
+/* The route controls hug their trigger elsewhere; here they are a line of the
+   panel, whose room the trigger may take. */
 .session-rail-model > .route-controls {
   flex: 1 1 auto;
   min-width: 0;

@@ -390,7 +390,7 @@ export async function readPhoneSettingsAssertions(window: BrowserWindow): Promis
     ${VISIBLE_HELPER}
     const overflowFree = (element) => element.scrollWidth <= element.clientWidth + 1;
     const buttons = Array.from(rail.querySelectorAll('button'));
-    const controlLefts = [];
+    const axisLefts = [];
     let rowCount = 0;
     let filledValueControlCount = 0;
     let controlsContained = true;
@@ -426,7 +426,8 @@ export async function readPhoneSettingsAssertions(window: BrowserWindow): Promis
         const rowRect = rect(row);
         const controlRect = rect(control);
         const first = row.firstElementChild;
-        controlLefts.push(controlRect.left);
+        // A picker's column starts where its title ends; an auto or wide row has none.
+        if (!row.matches('.is-auto, .is-wide') && !row.querySelector('.mx-pick-room')) axisLefts.push(controlRect.left);
         categoryControlsContained = categoryControlsContained
           && controlRect.left >= rowRect.left - 1 && controlRect.right <= rowRect.right + 1;
         categoryControlsRightAligned = categoryControlsRightAligned
@@ -434,8 +435,7 @@ export async function readPhoneSettingsAssertions(window: BrowserWindow): Promis
         categoryLabelsSeparated = categoryLabelsSeparated
           && (!(first instanceof HTMLElement) || rect(first).right <= controlRect.left + 1);
         const fillTargets = Array.from(control.querySelectorAll(
-          '.mx-row.is-value > .mx-row-control > .mx-field:not(.is-own), '
-          + '.mx-row.is-value > .mx-row-control > .mx-pick-room:not(.is-own) > .mx-field',
+          '.mx-row.is-value > .mx-row-control > .mx-field:not(.is-own)',
         )).filter((element) => element instanceof HTMLElement && visible(element));
         for (const target of fillTargets) {
           const targetRect = rect(target);
@@ -484,8 +484,8 @@ export async function readPhoneSettingsAssertions(window: BrowserWindow): Promis
       closeTouchTarget: rect(close).width >= 40 && rect(close).height >= 40,
       rowCount,
       filledValueControlCount,
-      sharedValueAxis: controlLefts.length > 0
-        && Math.max(...controlLefts) - Math.min(...controlLefts) <= tolerance,
+      sharedValueAxis: axisLefts.length > 0
+        && Math.max(...axisLefts) - Math.min(...axisLefts) <= tolerance,
       controlsContained,
       controlsRightAligned,
       labelsSeparated,

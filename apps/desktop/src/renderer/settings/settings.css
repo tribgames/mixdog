@@ -1558,6 +1558,10 @@ html[data-mixdog-mobile-tabs] .mx-row-control > .notification-volume {
   justify-content: flex-end;
   gap: 8px;
 }
+/* The choice gives way to the button beside it. */
+.browser-permission-sites > li .settings-row-control > .mx-pick-room {
+  min-width: 0;
+}
 @media (max-width: 640px) {
   .browser-permission-sites > li {
     grid-template-columns: minmax(0, 1fr);

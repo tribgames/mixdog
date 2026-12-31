@@ -51,6 +51,7 @@ import { OpenSelect } from './OpenSelect';
 import { projectIdentity } from './project-catalog-cache';
 import { record } from './record-utils';
 import { RendererLruCache } from './renderer-lru-cache';
+import { ROUTE_PANEL_WIDTH } from './route-editor-logic';
 import type { RouteSessionChoice } from './route-editor-panes';
 import { isSessionRailSectionShown } from './session-rail-folds';
 import { isSessionRailOpen } from './session-rail-layout';
@@ -114,7 +115,7 @@ function RailProjectSelect({
   return (
     <OpenSelect
       className="session-rail-select"
-      menuWidth="anchor"
+      menuMinWidth={ROUTE_PANEL_WIDTH}
       ariaLabel={t('Project')}
       tooltip={t('Select project')}
       leading={<Folder size={14} aria-hidden="true" />}
@@ -248,7 +249,7 @@ function ChoiceRow({ choice }: { choice: RouteSessionChoice }) {
           choices={[choice]}
           side="below"
           align="start"
-          width="anchor"
+          grows
           onClose={(restoreFocus) => {
             setOpen(false);
             if (restoreFocus) row.current?.focus({ preventScroll: true });

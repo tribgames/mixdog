@@ -12,19 +12,20 @@
   align-items: center;
   gap: 8px;
 }
-/* A route as a field (ModelRouteEditor.tsx): one width whatever its model is called, less only where there is less room:
-   the composer menu's, or in a chain, which names each sign-in too, a longer one. A phone's takes the room it is given. */
+/* A route as a field (ModelRouteEditor.tsx), as wide as its words (ui/select.css). A phone's takes the room it is given. */
 .route-field {
-  --route-field-width: 224px;
   min-width: 0;
-  width: calc(var(--route-field-width) * var(--mx-content-scale, 1));
   max-width: 100%;
-  flex: 0 1 auto;
 }
-/* The × stands at the row's end. */
+/* The fields of a chain are as wide as the longest of them, each with its × beside it. */
+html:not([data-mixdog-mobile-tabs]) .route-chain-list {
+  grid-template-columns: fit-content(100%);
+}
 .route-chain-row > .route-field {
-  --route-field-width: 340px;
-  margin-inline-end: auto;
+  flex: 1 1 auto;
+}
+.route-chain-row .mx-pick-room {
+  width: 100%;
 }
 html[data-mixdog-mobile-tabs] .route-field {
   width: 100%;
@@ -80,4 +81,13 @@ html[data-mixdog-mobile-tabs] .route-field {
 }
 .route-chain-row.is-sm .model-route-label > .model-route-label-model {
   flex: 1 1 100%;
+}
+/* The two lines are the words that set the field's width, so each is measured as one. */
+html:not([data-mixdog-mobile-tabs]) .route-chain-row.is-sm .model-route-label,
+html:not([data-mixdog-mobile-tabs]) .route-chain-row.is-sm .model-route-label > .model-route-label-model {
+  display: block;
+  white-space: normal;
+}
+html:not([data-mixdog-mobile-tabs]) .route-chain-row.is-sm .model-route-label > :not(.model-route-label-model) {
+  margin-inline-end: 3px;
 }

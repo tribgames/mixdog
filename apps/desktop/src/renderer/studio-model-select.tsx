@@ -209,7 +209,10 @@ export function StudioModelSelect({
     );
   }
   return (
-    <div className="mx-select-root extensions-select studio-settings-model" data-trigger-style="default">
+    <div
+      className="mx-select-root mx-select-field extensions-select studio-settings-model"
+      data-trigger-style="default"
+    >
       <button {...press} {...name} type="button" className="mx-select-trigger">
         <span className="mx-select-leading">
           <Sparkles size={14} aria-hidden="true" />

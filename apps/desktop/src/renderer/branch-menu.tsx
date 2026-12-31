@@ -1326,7 +1326,7 @@ export function startNewBranch({
 const CHIP_TAB_WIDTH = 320;
 
 /** The branch tab hosted outside the island as a popup in a body portal: under
- *  the session panel's Branch row and as wide as it, or over a composer chip at
+ *  the session panel's Branch row and as wide as its line, or over a composer chip at
  *  its own width; placed again as the window or the anchor changes. A press or a
  *  user scroll outside it (its anchor aside), or Escape, closes it. "Inside" is
  *  its React tree, body-portalled row menus included (they mark the press on its
@@ -1353,7 +1353,7 @@ export function BranchTabHost({
   const { style } = useAnchoredPlacement({
     anchor,
     panel: host,
-    width: chip ? CHIP_TAB_WIDTH : 'anchor',
+    width: chip ? CHIP_TAB_WIDTH : 'line',
     side: chip ? 'above' : 'below',
     align: 'start',
   });
