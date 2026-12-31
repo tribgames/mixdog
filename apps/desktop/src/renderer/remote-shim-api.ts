@@ -339,6 +339,7 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     previewUndo: (sessionId, position) => call('previewUndo', [sessionId, position]),
     undoToPoint: (sessionId, request) => call('undoToPoint', [sessionId, request]),
     abandonUndo: (sessionId, opId) => call('abandonUndo', [sessionId, opId]),
+    repairSession: (sessionId) => call('repairSession', [sessionId]),
     // What this page paints, apart from the delivery subscription below: the
     // desktop holds a notification back only for a session named here.
     reportScreenSessions: (sessionIds) => {

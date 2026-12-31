@@ -128,6 +128,13 @@ pub(super) const PURGE_TABLES: [(&str, &str); 21] = [
     ("submissions", "session, submission_id"),
 ];
 
+/// What is left of a deleted session on disk, gone: what its repairs set aside, then its folder ([`remove_session_dir`]). The
+/// folder goes last, so a removal cut short is taken up again whole.
+pub(super) fn remove_session_files(lane: &InLane<MaintenanceIo>, data: &Path, session: &str) -> Result<(), DbError> {
+    crate::log::remove_set_aside(lane, data, session).map_err(|e| DbError::Write(e.to_string()))?;
+    remove_session_dir(lane, &data.join("sessions").join(session))
+}
+
 /// The folder of a deleted session, gone: the first log file first, so a rebuild never
 /// indexes a half-removed folder. Already-removed parts are skipped.
 #[allow(clippy::disallowed_methods, reason = "runs on the maintenance lane job (lane proof argument)")]
@@ -1330,7 +1337,7 @@ impl Writer {
             let damage = project_session(&mut self.conn, &dir, &crate::blobs::BlobStore::new(data), &mut fold, None)?
                 .err()
                 .map(|(error, at)| damage_text(&dir, at, &error));
-            let head = fold.as_ref().map_or_else(|| unreadable_head(session), CatalogHead::of);
+            let head = read_head(&dir, &crate::blobs::BlobStore::new(data), session, fold.as_ref(), damage.is_some());
             let archive = bound_archive(&self.archive);
             let tx = self.conn.transaction().map_err(|e| e.to_string())?;
             upsert(&tx, &head, dirty, archive.as_deref()).map_err(|e| e.to_string())?;
@@ -1443,7 +1450,7 @@ impl Writer {
                 skipped.insert(session);
                 continue;
             }
-            remove_session_dir(lane, &data.join("sessions").join(&session))?;
+            remove_session_files(lane, &data, &session)?;
             while !self.purge_rows(&session, false)? {}
             forget_keys(&self.conn, &session)?;
             crate::blob_gc::note_reclaimable();

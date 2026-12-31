@@ -278,6 +278,8 @@ pub(crate) struct SessionState {
     /// The streamed texts of the running turns that a stored record took and shows no row of ([`texts_unshown`]).
     pub taken_texts: Vec<ItemId>,
     pub sections: ThreadState,
+    /// `sections.damage` tells of a log that takes writes: older damage took rows of the model context, so no turn runs on it.
+    pub context_damaged: bool,
     pub view_items: usize,
     /// Prompt history (`prompt_history`): session part, persisted part, published list.
     pub prompt_session: prompt_history::Prompts,
@@ -1026,10 +1028,46 @@ impl SessionState {
             Section::PromptRestore(value) => s.prompt_restore = value,
             Section::PendingUndo(value) => s.pending_undo = value,
             Section::UndoScope(value) => s.undo_scope = Some(value),
+            Section::Damage(value) => s.damage = value,
             Section::ProviderAccount(value) => s.provider_account_change = Some(value),
             Section::Remote(value) => s.remote_enabled = Some(value),
             Section::SetupUiRequest(value) => s.setup_ui_request = value,
             Section::RoomView(value) => s.room_view = value,
+        }
+    }
+
+    /// When the newest message among the rows in view stored below `before` was written (epoch ms).
+    pub fn newest_message_at(&self, before: Option<u64>) -> Option<i64> {
+        self.window
+            .iter()
+            .rev()
+            .filter(|row| before.is_none_or(|before| row.ordinal.is_some_and(|ordinal| ordinal < before)))
+            .filter(|row| matches!(&*row.item, ThreadItem::UserMessage { .. } | ThreadItem::AgentMessage { .. }))
+            .find_map(|row| super::view::meta(&row.item).at)
+    }
+
+    /// Whether the log is damaged so that no write lands in it.
+    pub fn takes_no_write(&self) -> bool {
+        self.sections.damage.is_some() && !self.context_damaged
+    }
+
+    /// What the clients are told of a model context that cannot be read whole: cutting the log would take the rows after it.
+    pub fn context_damage_told(&self) -> mixdog_app_protocol::v2::thread::ThreadDamage {
+        mixdog_app_protocol::v2::thread::ThreadDamage { repairable: false, kept_until: self.newest_message_at(None) }
+    }
+
+    /// What the clients of thread `id` are told of a log that takes no write. Only an ordinary conversation is offered a
+    /// repair: a sub-agent's, a bot's and a room's log each go with records kept elsewhere, which a cut would leave behind.
+    pub fn damage_told(&self, id: &mixdog_core_api::ids::ThreadId, damage: super::seams::LogDamage) -> mixdog_app_protocol::v2::thread::ThreadDamage {
+        use mixdog_core_base::rooms::ids;
+        let ordinary = mixdog_store::summary::session_visibility(&*self.header) == "ordinary"
+            && mixdog_store::agent_mode::session_mode_of(&*self.header) != "agent"
+            && ids::agent_id_of_home_session(id.as_str()).is_none()
+            && !ids::is_room_thread_session_id(id.as_str())
+            && self.header.get(mixdog_store::archived_agent::WORKER_ROW_ONLY_KEY).is_none();
+        mixdog_app_protocol::v2::thread::ThreadDamage {
+            repairable: ordinary && damage == super::seams::LogDamage::Frames,
+            kept_until: self.newest_message_at(None),
         }
     }
 

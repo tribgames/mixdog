@@ -5105,6 +5105,7 @@
     "request thread/reapplyTurnChanges /threadId",
     "request thread/rememberPromptHistory /opId",
     "request thread/rememberPromptHistory /threadId",
+    "request thread/repair /threadId",
     "request thread/requestWorktree /input/txId",
     "request thread/requestWorktree /opId",
     "request thread/requestWorktree /threadId",

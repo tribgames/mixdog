@@ -263,7 +263,7 @@ test('Esc Esc over a draft opens the picker and keeps the draft; a pick opens th
   assert.equal(input().value, 'a draft in progress');
 });
 
-test('while an undo holds the conversation, no key recalls history into the draft or clears it', async (t) => {
+test('while an undo holds the conversation, no key recalls history into the draft, edits or clears it', async (t) => {
   const { MessageUndoProvider } = await import('./message-undo.tsx');
   const now = Date.now;
   Date.now = () => 5_000;
@@ -292,6 +292,8 @@ test('while an undo holds the conversation, no key recalls history into the draf
   await press({ key: 'Escape' });
   await press({ key: 'Escape' });
   assert.equal(input().value, 'a draft in progress', 'Esc Esc does not clear it');
+  await press({ key: 'u', ctrlKey: true });
+  assert.equal(input().value, 'a draft in progress', 'Ctrl+U does not cut it');
 });
 
 test('an Enter the IME takes (Windows: key Process, code Enter) commits without a line break', async (t) => {

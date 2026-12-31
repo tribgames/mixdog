@@ -412,6 +412,11 @@ html[data-mixdog-mobile-tabs] .composer-island-slot:not([data-presence="closed"]
   min-height: 0;
   margin-bottom: 0;
 }
+/* A notice stands on the card, over no empty line. */
+html[data-mixdog-mobile-tabs] .composer-tray:has(.composer-notice) ~ .composer-context-line:empty {
+  min-height: 0;
+  margin-bottom: 0;
+}
 html[data-mixdog-mobile-tabs]
   .composer-island-slot[data-presence]:not([data-presence="closed"], [data-overdrawn]):has(
     ~ .composer-context-line:empty

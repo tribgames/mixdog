@@ -808,7 +808,8 @@ type MessageUndo = {
   /** Fork a new session: before a prompt (`restore`: it goes to the new session's composer), or through a reply. Absent
    *  where the host cannot. */
   fork?(at: ForkPoint, restore?: boolean): void;
-  /** Quote a reply into this pane's composer, as its selection menu quotes a passage. Absent where the pane has none. */
+  /** Quote a reply into this pane's composer, as its selection menu quotes a passage. Absent where the pane has none, and
+   *  while its input is locked. */
   quote?(text: string): void;
   retry(): void;
   /** Give up the pending undo before the conversation is cut (`thread/undo/abandon`). */
@@ -852,12 +853,15 @@ export function MessageUndoProvider({
   steer,
   sessionId,
   pendingUndo,
+  damaged = false,
   enabled,
   children,
 }: {
   steer: SteerContextValue | null;
   sessionId: string;
   pendingUndo?: DesktopPendingUndoState | null;
+  /** The conversation takes no message: nothing is quoted into its composer. */
+  damaged?: boolean;
   /** A pane that may change its session (not a read-only view or a new task's draft). */
   enabled: boolean;
   children: ReactNode;
@@ -908,7 +912,7 @@ export function MessageUndoProvider({
     },
     [sessionId]
   );
-  const quotable = enabled && Boolean(sessionId);
+  const quotable = enabled && Boolean(sessionId) && !locked && !damaged;
   const quote = useCallback(
     (text: string) => {
       void markdownPlainText(text).then((words) => {

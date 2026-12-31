@@ -325,6 +325,7 @@ export function SkillMentionPalette({
 
 export function AttachmentChips({
   attachments,
+  locked,
   onRemove,
   onEdit,
   onError,
@@ -333,6 +334,8 @@ export function AttachmentChips({
   /** Same editor-pane opener the transcript's file links use. */
   onOpenFile?: AttachmentOpenFile;
   attachments: ComposerAttachment[];
+  /** The draft is locked: its chips open, and none goes. */
+  locked: boolean;
   onRemove: (attachment: ComposerAttachment) => void;
   /** Opens the editor for a folded paste chip. */
   onEdit: (attachment: ComposerAttachment) => void;
@@ -393,6 +396,7 @@ export function AttachmentChips({
             onOpen={opens ? open : undefined}
             onEdit={editable ? () => onEdit(attachment) : undefined}
             onRemove={() => onRemove(attachment)}
+            removeDisabled={locked}
           />
         );
       })}

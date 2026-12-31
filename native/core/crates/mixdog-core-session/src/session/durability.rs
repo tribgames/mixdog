@@ -31,6 +31,7 @@ use tokio::sync::oneshot;
 use super::seams::AppendPosition;
 use super::seams::BarrierError;
 use super::seams::CommitRecord;
+use super::seams::RepairRefused;
 use super::seams::SessionLog;
 use super::seams::ThreadStore;
 
@@ -42,6 +43,9 @@ pub(crate) enum ToDurability {
     /// A mark reached the thread with no record to commit (a mark carried from a session whose text it holds): the log
     /// is rewritten now, as a commit would rewrite it first ([`SessionLog::redact`]).
     Redact,
+    /// The user's repair of a damaged log no writer has open ([`ThreadStore::repair_log`]). `kept_end`: the ordinal after the
+    /// last record the actor holds.
+    Repair { kept_end: u64 },
 }
 
 pub(crate) enum FromDurability {
@@ -59,6 +63,8 @@ pub(crate) enum FromDurability {
     Retried(Result<(), BarrierError>),
     /// A [`ToDurability::Redact`] job ended (what it rewrote is on disk; a failure is tried again at the next barrier).
     Redacted,
+    /// A repair ended: the ordinal the log was cut at, `None` when it took writes already.
+    Repaired(Result<Option<u64>, RepairRefused>),
 }
 
 /// How a retirement ended ([`Retirer::retire`]).
@@ -169,6 +175,7 @@ pub(crate) struct DurabilityTask {
     dropped_generation: Option<u64>,
     retry: bool,
     redact: bool,
+    repair: Option<u64>,
     pending: bool,
     /// No record is admitted any more: the actor's channel closed, or a retirement closed it, and what it held was taken.
     sealed: bool,
@@ -206,6 +213,7 @@ impl DurabilityTask {
             dropped_generation: None,
             retry: false,
             redact: false,
+            repair: None,
             pending: false,
             sealed: false,
             retiring: None,
@@ -257,6 +265,7 @@ impl DurabilityTask {
                     }
                     Some(ToDurability::Retry) => self.retry = true,
                     Some(ToDurability::Redact) => self.redact = true,
+                    Some(ToDurability::Repair { kept_end }) => self.repair = Some(kept_end),
                 },
                 asked = requested(&mut self.retiring), if self.retiring.is_some() => {
                     self.retiring = None;
@@ -296,6 +305,13 @@ impl DurabilityTask {
     /// Starts the next job when none is in flight; it waits out a full io-durability queue.
     fn start(&mut self, in_flight: &mut Option<InFlight>) {
         if in_flight.is_some() {
+            return;
+        }
+        // Ahead of the batches queued: none of them can be written before it.
+        if let Some(kept_end) = self.repair.take() {
+            let (store, thread, slot) = (self.store.clone(), self.thread.clone(), self.log.clone());
+            let job = queued(self.lane, move |lane| repair(lane, &*store, &thread, &lock(&slot), kept_end));
+            *in_flight = Some(Box::pin(async move { Done::Repair(job.await.unwrap_or(Err(RepairRefused::Failed))) }));
             return;
         }
         if self.retry {
@@ -362,6 +378,7 @@ impl DurabilityTask {
                     }
                 }
             }
+            Done::Repair(result) => FromDurability::Repaired(result),
             Done::Retry(result) => FromDurability::Retried(result.and_then(|done| done)),
             // An unrun rewrite left the log as it was; the mark's journal entry stays and the next start redoes it.
             Done::Redact(result) => {
@@ -390,6 +407,7 @@ enum Done {
     Commit { result: Result<CommitDone, BarrierError>, generation: u64, units: Vec<Unit> },
     Retry(Result<RetryDone, BarrierError>),
     Redact(Result<(), BarrierError>),
+    Repair(Result<Option<u64>, RepairRefused>),
 }
 
 async fn wait(in_flight: &mut Option<InFlight>) -> Done {
@@ -398,6 +416,25 @@ async fn wait(in_flight: &mut Option<InFlight>) -> Done {
 
 async fn requested(retiring: &mut Option<oneshot::Receiver<oneshot::Sender<Retired>>>) -> Result<oneshot::Sender<Retired>, oneshot::error::RecvError> {
     retiring.as_mut().expect("guarded by is_some").await
+}
+
+/// One io-durability job: the repair of a log no write has opened. One a write opened takes writes: there is nothing to repair.
+fn repair(lane: &mixdog_rt::InLane<DurabilityIo>, store: &dyn ThreadStore, thread: &ThreadId, log: &Log, kept_end: u64) -> Result<Option<u64>, RepairRefused> {
+    match log {
+        Log::Ready(_) | Log::Init(LogInit::Create) => Ok(None),
+        Log::Lost => Err(RepairRefused::Failed),
+        Log::Init(LogInit::Open(at)) => store.repair_log(lane, thread, at, kept_end).map(Some),
+    }
+}
+
+/// Whether `batch` marks its thread deleted, the one write a damaged log takes ([`ThreadStore::open_log_to_delete`]).
+fn deletes(batch: &[CommitRecord]) -> bool {
+    use mixdog_store::schema::blob::Slot;
+    use mixdog_store::schema::record::Record;
+    batch.iter().any(|commit| {
+        matches!(&*commit.record, Record::Meta(meta)
+            if matches!(&meta.change, Slot::Inline(change) if change.set.get(mixdog_store::summary::DELETED) == Some(&serde_json::Value::Bool(true))))
+    })
 }
 
 /// One io-durability job: the log's owed rewrite with nothing to append; a log not opened yet is opened for it (as at a
@@ -432,7 +469,8 @@ fn commit(lane: &mixdog_rt::InLane<DurabilityIo>, store: &dyn ThreadStore, threa
     match std::mem::replace(log, Log::Lost) {
         Log::Lost | Log::Ready(_) => Err(lost()),
         Log::Init(LogInit::Open(at)) => {
-            let mut writer = match store.open_log(lane, thread, at.clone()) {
+            let opened = if deletes(batch) { store.open_log_to_delete(lane, thread, at.clone()) } else { store.open_log(lane, thread, at.clone()) };
+            let mut writer = match opened {
                 Ok(writer) => writer,
                 Err(error) => {
                     *log = Log::Init(LogInit::Open(at));

@@ -98,6 +98,8 @@ pub struct Committed {
     pub start: usize,
     /// Payload length.
     pub len: usize,
+    /// The place of the in-place group it is a member of: its marker's offset and ordinal.
+    pub group: Option<(usize, u64)>,
 }
 
 impl Committed {
@@ -148,7 +150,7 @@ pub fn scan(buf: &[u8], base: u64, start: usize, expected: u64) -> Scan {
         match parse_group_marker(&buf[p + HEADER_LEN..p + HEADER_LEN + len]) {
             Err(cause) => return Scan { frames, end: corrupt(cause, expected) },
             Ok(None) => {
-                frames.push(Committed { ordinal: expected, start: p, len });
+                frames.push(Committed { ordinal: expected, start: p, len, group: None });
                 p = next;
                 expected += 1;
             }
@@ -160,8 +162,9 @@ pub fn scan(buf: &[u8], base: u64, start: usize, expected: u64) -> Scan {
                 };
                 match group_members(buf, next, end, &marker, expected) {
                     Ok(members) => {
+                        let group = Some((p, expected));
                         expected += members.len() as u64;
-                        frames.extend(members);
+                        frames.extend(members.into_iter().map(|member| Committed { group, ..member }));
                         p = end;
                     }
                     Err(cause) => return Scan { frames, end: corrupt(cause, expected) },
@@ -288,7 +291,7 @@ impl GroupCheck {
                 return Err(CorruptCause::Framing);
             }
             if let Some(members) = &mut self.members {
-                members.push(Committed { ordinal: self.ordinal, start: self.parsed, len });
+                members.push(Committed { ordinal: self.ordinal, start: self.parsed, len, group: None });
             }
             on_member(self.ordinal, self.parsed, payload);
             self.parsed += frame_len;

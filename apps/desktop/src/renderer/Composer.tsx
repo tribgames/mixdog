@@ -246,6 +246,8 @@ export type ComposerProps = {
   paneActive?: boolean;
   /** Replaces the rotating placeholder (a pending question: sending answers it). */
   placeholderOverride?: string;
+  /** The conversation takes no message (a damaged one): the input is locked as an undo locks it, and says why. */
+  lockedPlaceholder?: string;
   /** Agent mode: a one-line messenger bar with the agent's route shown
    *  read-only under it; `/` and `$` are plain text, and `@` tags the room
    *  member who answers. */
@@ -314,6 +316,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     dropTargetRef,
     paneActive = true,
     placeholderOverride,
+    lockedPlaceholder,
     agentMode = false,
   } = props;
   // A page reloaded or relaunched while a prompt was half-typed opens with it.
@@ -363,10 +366,11 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const transitioningRef = useRef(transitioning);
   transitioningRef.current = transitioning;
   const undo = useMessageUndo();
-  const undoLocked = undo?.locked === true;
-  // What the reader adds to the draft (a take, a file, a paste) waits out a switch and an undo alike.
+  const inputLocked = undo?.locked === true || lockedPlaceholder !== undefined;
+  // What the reader adds to the draft (a take, a file, a paste) waits out a switch and a lock alike.
+  const inputHeld = transitioning || inputLocked;
   const inputHeldRef = useRef(false);
-  inputHeldRef.current = transitioning || undoLocked;
+  inputHeldRef.current = inputHeld;
   // Voice → send in one press: the take's words, joined to the draft, are sent in the commit that ends the take. The
   // editor shows them only when the send cannot go out (no model, a chip still loading, a lane not landed yet).
   const voiceSubmitRef = useRef<(text: string, take: Omit<SubmittedDraft, 'draft'>) => void>(() => {});
@@ -385,11 +389,11 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       []
     ),
   });
-  // A take still recording or transcribing when an undo starts would land in the draft the undo holds.
+  // A take still recording or transcribing when the input locks would land in the draft the lock holds.
   const { cancelDictation } = dictation;
   useEffect(() => {
-    if (undoLocked) cancelDictation();
-  }, [undoLocked, cancelDictation]);
+    if (inputLocked) cancelDictation();
+  }, [inputLocked, cancelDictation]);
   const history = useComposerHistory({
     historyScope,
     promptHistoryList,
@@ -432,7 +436,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     setDraft,
     textarea,
     historyNavigation: history.navigation,
-    transitioningRef: inputHeldRef,
+    transitioningRef,
+    heldRef: inputHeldRef,
     projectScope,
     recoveryScope: recoveryDrainScope,
     submissionRecoveryVersion,
@@ -484,7 +489,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     historyNavigation: history.navigation,
     attachmentsRef,
     attachFiles,
-    shareActive: paneActive && !transitioning && !undoLocked,
+    shareActive: paneActive && !inputHeld,
   });
   const { invokeCapabilityResult } = useComposerCapability({
     invokeResult,
@@ -519,7 +524,9 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   // A group room's members: /ask and the + menu address one of them.
   const roomMembers = useComposerRoomMembers(sessionId);
   const askTargets = roomAskTargets(draft, roomMembers);
-  const askCandidates = composerFocused && paneActive && !agentMode ? roomAskCandidates(draft, roomMembers) : [];
+  // Every list that opens at the caret writes its pick into the draft.
+  const listsOpen = composerFocused && !inputLocked;
+  const askCandidates = listsOpen && paneActive && !agentMode ? roomAskCandidates(draft, roomMembers) : [];
   const askMember = (agentId: string) => {
     const next = draftAskingMore(draftRef.current, agentId);
     draftRef.current = next;
@@ -532,7 +539,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     projectScope,
     paneActive,
     transitioning,
-    composerFocused,
+    composerFocused: listsOpen,
     selectorOpen: selector.open,
     skills: skillCatalog.selectable,
     userMessages,
@@ -551,7 +558,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     textarea,
     setCaretOffset,
     mention,
-    composerFocused,
+    composerFocused: listsOpen,
     paneActive,
     submit,
   });
@@ -624,19 +631,16 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   useLayoutEffect(() => setRecoveryDrainScope(recoveryScope), [recoveryScope]);
   // A relay surface whose link is down (the connection line above says so) keeps the draft but sends nothing.
   const remoteSendBlocked = useRemoteSendBlocked();
-  // An undo in flight holds the conversation read-only: nothing is sent into it.
-  const sendBlocked = remoteSendBlocked || undoLocked;
+  // An undo in flight or a damaged record holds the conversation read-only: nothing is sent into it.
+  const sendBlocked = remoteSendBlocked || inputLocked;
   const sendBlockedRef = useRef(sendBlocked);
   sendBlockedRef.current = sendBlocked;
-  const placeholder = undoLocked
-    ? t('The conversation is read-only until the undo finishes.')
-    : remoteSendBlocked
-      ? t('You can send once connected')
-      : placeholderOverride ||
-        composerPlaceholder({
-          hasConversation,
-          fallback: COMPOSER_PLACEHOLDERS[0],
-        });
+  let placeholder = lockedPlaceholder;
+  if (placeholder === undefined && inputLocked) {
+    placeholder = t('The conversation is read-only until the undo finishes.');
+  }
+  if (placeholder === undefined && remoteSendBlocked) placeholder = t('You can send once connected');
+  placeholder ??= placeholderOverride || composerPlaceholder({ hasConversation, fallback: COMPOSER_PLACEHOLDERS[0] });
   // biome-ignore lint/correctness/useExhaustiveDependencies: setDraggingFiles identity is not guaranteed stable here; the effect must run only when transitioning changes
   useEffect(() => {
     if (!transitioning) return;
@@ -872,7 +876,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       submissionRetryRef.current = retry;
     },
     unlanded,
-    held: transitioning || undoLocked,
+    held: inputHeld,
     attachFiles,
     attachLocalPaths,
   });
@@ -980,7 +984,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       attachments,
       escapeClearAt: escapeClearAtRef,
       showNotice: showComposerNotice,
-      draftLocked: undoLocked,
+      draftLocked: inputLocked,
     },
     ime: {
       composing: composingRef,
@@ -1020,6 +1024,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     setComposerFocused(false);
   };
   const onTextareaKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (inputLocked) return onKeyDown(event);
     const composing = composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229;
     const removeSkill = shouldRemoveSelectedSkill({
       selected: skillSelection.name,
@@ -1040,7 +1045,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     onKeyDown(event);
   };
   const onTextareaPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    if (undoLocked) {
+    if (inputLocked) {
       event.preventDefault();
       return;
     }
@@ -1073,7 +1078,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     },
     [afterLanding]
   );
-  useNativeImagePaste(surfaceActive, attachFiles);
+  useNativeImagePaste(surfaceActive && !inputLocked, attachFiles);
   // After the commit the last load landed in: a fresh press on the draft and chips as rendered, through every gate
   // of `send`. An attachment error, a switch, the composer leaving view, or an edit of the draft or its chips (by the
   // user or by history) drops it.
@@ -1280,19 +1285,21 @@ export const Composer = memo(function Composer(props: ComposerProps) {
           {attachments.length > 0 && (
             <AttachmentChips
               attachments={attachments}
+              locked={inputLocked}
               onRemove={removeAttachment}
               onEdit={(attachment) => setEditingPasteId(attachment.id)}
               onError={setAttachmentError}
               onOpenFile={onOpenFile}
             />
           )}
-          <ReplyQuoteBlocks sessionId={draftMode ? undefined : sessionId} />
-          <VisualizeFeedbackCards sessionId={sessionId} />
+          <ReplyQuoteBlocks sessionId={draftMode ? undefined : sessionId} locked={inputLocked} />
+          <VisualizeFeedbackCards sessionId={sessionId} locked={inputLocked} />
         </ComposerTray>
         {editingPaste && !attachmentUnread(editingPaste) && (
           <ComposerPastedTextDialog
             anchor={textarea}
             text={editingPaste.data}
+            locked={inputLocked}
             onSave={(text) => updatePastedText(editingPaste, text)}
             onClose={() => setEditingPasteId(null)}
             returnFocus={() => textarea.current?.focus()}
@@ -1301,7 +1308,12 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         <div className="composer-input-row">
           {askTargets.length > 0 && <RoomAskChip members={askTargets} />}
           {tags.members.map((member) => (
-            <RoomMentionChip key={member.id} member={member} onRemove={() => tags.remove(member.id)} />
+            <RoomMentionChip
+              key={member.id}
+              member={member}
+              locked={inputLocked}
+              onRemove={() => tags.remove(member.id)}
+            />
           ))}
           {skillSelection.name && (
             <span className="composer-selected-skill">
@@ -1340,7 +1352,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               rows={1}
               placeholder={suggestion.text ? '' : placeholder}
               disabled={transitioning}
-              readOnly={undoLocked}
+              readOnly={inputLocked}
               data-text-kept=""
               aria-controls={palettes.paletteId}
               aria-expanded={slash.open || mention.open || skillMention.open}
@@ -1359,7 +1371,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         <ComposerFooter
           fileInput={fileInput}
           onFilesChosen={(files) => {
-            if (!undoLocked) void attachFiles(files);
+            if (!inputLocked) void attachFiles(files);
           }}
           textarea={textarea}
           paletteAnchor={paletteAnchor}
@@ -1375,6 +1387,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
           executeSlash={executeSlash}
           startGoal={startGoal}
           transitioning={transitioning}
+          locked={inputLocked}
           paneActive={paneActive}
           hasConversation={hasConversation}
           submitting={submitting}

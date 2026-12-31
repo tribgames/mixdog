@@ -1,6 +1,23 @@
 //! Storage failure handling: failing entries, holding or exiting the actor, and telling retained work.
 
+use super::super::seams::RepairRefused;
 use super::*;
+
+/// What the person is told when their repair was not made; the damage stays told.
+fn repair_refused(refused: RepairRefused) -> CoreError {
+    let (code, message) = match refused {
+        RepairRefused::ContentsLost => {
+            ("REPAIR_NOT_POSSIBLE", "This conversation cannot be repaired. You can still read it, or continue it in a new conversation.")
+        }
+        RepairRefused::Continued => (
+            "REPAIR_CONTINUED",
+            "Another conversation continues this one from after the damaged part, so it cannot be repaired. You can continue it in a new conversation.",
+        ),
+        RepairRefused::Changed => ("REPAIR_CHANGED", "The conversation changed on disk since it was opened. Restart Mixdog, then repair it."),
+        RepairRefused::Failed => ("REPAIR_FAILED", "The conversation could not be repaired: its file could not be read or written. Try again."),
+    };
+    coded("session", code, message)
+}
 
 impl SessionActor {
     pub(super) fn fail_entry(&mut self, entry: Entry, error: &CoreError) {
@@ -271,6 +288,130 @@ impl SessionActor {
         tracing::error!("session {}: it ends with {unwritten} records not written ({error:?})", self.id.as_str());
         self.exit_failed = Some(error.clone());
         self.fail_all(error);
+    }
+
+    /// What the clients are told of the log's damage; `None` once it takes writes.
+    pub(super) fn tell_damage(&mut self, damage: Option<mixdog_app_protocol::v2::thread::ThreadDamage>) {
+        self.acked.sections.damage = damage;
+        self.projected.sections.damage = damage;
+        let note = self.section_note(&Section::Damage(damage));
+        self.publish(vec![note]);
+    }
+
+    /// A read of the model context met damage of the log, which takes writes all the same. Every open for use reads the context
+    /// whole (`image_gate_run`), so nothing is kept for the next one.
+    pub(super) fn context_unreadable(&mut self) {
+        if self.acked.sections.damage.is_some() || self.deleting || self.tombstoned || self.cell.closed.load(SeqCst) {
+            return;
+        }
+        self.acked.context_damaged = true;
+        let told = self.acked.context_damage_told();
+        self.tell_damage(Some(told));
+        // The read may be of a context a compaction or a rewind has replaced since.
+        self.check_context();
+    }
+
+    /// A stored compaction or rewind may leave a context that reads again.
+    pub(super) fn context_moved(&mut self, change: &Change) {
+        if self.acked.context_damaged && matches!(change, Change::Record { record, .. } if matches!(&**record, Record::Compacted(_) | Record::Rewind(_))) {
+            self.check_context();
+        }
+    }
+
+    /// Reads the context of a thread whose log was found damaged; no other thread is read for it. One that meets damage tells
+    /// it itself ([`Self::context_unreadable`]).
+    fn check_context(&mut self) {
+        self.context_checks += 1;
+        let (check, jobs, store, lanes, id) = (self.context_checks, self.jobs_tx.clone(), self.deps.store.clone(), self.deps.lanes, self.id.clone());
+        tokio::spawn(async move {
+            let read = super::super::run::fold_context(&store, &lanes, &id, 0, |(): &mut (), _| {}).await;
+            let _ = jobs.send(JobDone::ContextChecked { check, reads: read.is_ok() });
+        });
+    }
+
+    pub(super) fn context_checked(&mut self, check: u64, reads: bool) {
+        if check != self.context_checks || !reads || self.tombstoned || self.cell.closed.load(SeqCst) {
+            return;
+        }
+        if std::mem::take(&mut self.acked.context_damaged) {
+            self.tell_damage(None);
+        }
+    }
+
+    /// The user's repair of the damaged log. A thread that takes writes answers as one repaired; one whose repair is under way
+    /// answers with it.
+    pub(super) fn repair_requested(&mut self, tx: Waiter) {
+        if self.deleting || self.tombstoned || self.shutting_down || self.cell.closed.load(SeqCst) {
+            let _ = tx.send(Err(CoreError::ThreadClosing { thread_id: self.id.clone() }));
+            return;
+        }
+        let Some(damage) = self.acked.sections.damage else {
+            let _ = tx.send(Ok(Reply::Value(self.repaired_reply())));
+            return;
+        };
+        if !damage.repairable {
+            let _ = tx.send(Err(repair_refused(RepairRefused::ContentsLost)));
+            return;
+        }
+        if self.repairs.is_empty() && self.ch.dur_tx.try_send(ToDurability::Repair { kept_end: self.acked_end }).is_err() {
+            let _ = tx.send(Err(repair_refused(RepairRefused::Failed)));
+            return;
+        }
+        self.repairs.push(tx);
+    }
+
+    /// The repair ended. Repaired, the thread goes on in place: what it holds is what the log holds up to the cut. The header
+    /// says when and where the log was cut, and the transcript keeps a line there, behind what the open's recovery could not
+    /// store while the log took no write.
+    pub(super) fn repair_ended(&mut self, result: Result<Option<u64>, RepairRefused>) {
+        let waiting = std::mem::take(&mut self.repairs);
+        let cut = match result {
+            Ok(cut) => cut,
+            Err(refused) => {
+                for tx in waiting {
+                    let _ = tx.send(Err(repair_refused(refused)));
+                }
+                return;
+            }
+        };
+        self.tell_damage(None);
+        self.retry_due |= self.outbox.has_unsaved() || self.outbox.awaits_retry();
+        // Older damage of the context, which the damage at the log's end hid.
+        self.check_context();
+        let Some(cut) = cut else {
+            for tx in waiting {
+                let _ = tx.send(Ok(Reply::Value(self.repaired_reply())));
+            }
+            return;
+        };
+        let at = self.deps.clock.now_ms();
+        let mut set = serde_json::Map::new();
+        set.insert("repairedAt".into(), json!(at));
+        set.insert("repairCutOrdinal".into(), json!(cut));
+        self.outbox.begin_unit(false);
+        self.accept_record(
+            Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, ..Default::default() }) }),
+            Class::Control,
+            Display::None,
+            Vec::new(),
+            Vec::new(),
+        );
+        let value = self.repaired_reply();
+        let id = new_id();
+        let row = json!({ "kind": "repaired", "id": id, "label": "Conversation repaired", "at": at });
+        let told = waiting.into_iter().map(|tx| Effect::Kept { tx: Some(tx), value: value.clone() }).collect();
+        if let Err(told) = self.show_stored_then(None, &id, row, told) {
+            for effect in told {
+                self.effect_done(effect);
+            }
+        }
+        self.outbox.end_unit();
+    }
+
+    /// The answer of a repair: the newest message from before the last cut.
+    fn repaired_reply(&self) -> Value {
+        let cut = self.projected.header.get("repairCutOrdinal").and_then(Value::as_u64);
+        json!({ "repaired": true, "keptUntil": self.acked.newest_message_at(cut) })
     }
 
     /// The requests of the kept units hear the failure now, once.

@@ -795,7 +795,13 @@ export const replacesAttach = (method: string, params: readonly unknown[]): bool
 const SHOWN_STATE_CALL = 'refreshSessionState';
 
 /** The calls that make another history of a session, by method or by capability. */
-const HISTORY_REWRITES: ReadonlySet<unknown> = new Set(['undoToPoint', 'abandonUndo', 'rewindToItem', 'clear']);
+const HISTORY_REWRITES: ReadonlySet<unknown> = new Set([
+  'undoToPoint',
+  'abandonUndo',
+  'repairSession',
+  'rewindToItem',
+  'clear',
+]);
 
 /** The session whose history `method` rewrites ('': the call names none), or undefined for any other call. */
 function rewrittenSession(method: string, params: readonly unknown[]): unknown {

@@ -43,7 +43,13 @@ import {
 } from './markdown-worker-client';
 import { CopyControl } from './transcript-primitives';
 import { useTranscriptTextReveal } from './use-transcript-text-reveal';
-import { CompletionStatus, ModelSwitchDivider, RunningCommands, useTurnEndWaiting } from './transcript-status';
+import {
+  CompletionStatus,
+  ModelSwitchDivider,
+  RepairDivider,
+  RunningCommands,
+  useTurnEndWaiting,
+} from './transcript-status';
 import { replyEndedAt, useTurnLoopEnd } from './turn-loop';
 import { SteerStatus } from './transcript-steer-status';
 import { AppliedSkills, SkillMentionText, appliedSkillsOf } from './composer-skill-mentions';
@@ -238,6 +244,7 @@ function readsVisible(item: TranscriptItem): boolean {
     return !isTranscriptUndrawnToolRow(item) && !hiddenAggregate;
   }
   if (item.kind === 'statusdone' || item.kind === 'turndone' || item.kind === 'notice') return true;
+  if (item.kind === 'repaired') return true;
   // A thought whose words its provider keeps to itself still says how long it took.
   if (item.kind === 'thought' && item.redacted === true) return true;
   // A reply of only whitespace has no row after a reload either.
@@ -638,6 +645,7 @@ export const TranscriptRow = memo(
       return <CompletionStatus item={item} alone />;
     }
     if (item.kind === 'notice') return <NoticeRow item={item} sessionId={sessionScope} />;
+    if (item.kind === 'repaired') return <RepairDivider />;
     if (item.kind !== 'user' && item.kind !== 'assistant') return null;
     const user = item.kind === 'user';
     const sender = messageSenderOf(item);

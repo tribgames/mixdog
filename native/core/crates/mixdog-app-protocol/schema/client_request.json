@@ -13929,6 +13929,19 @@
       ],
       "type": "object"
     },
+    "ThreadRepairParams": {
+      "additionalProperties": false,
+      "description": "Params of `thread/repair`.",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
     "ThreadRequestWorktreeParams": {
       "description": "Params of `thread/requestWorktree`.",
       "properties": {
@@ -17471,6 +17484,29 @@
         },
         "params": {
           "$ref": "#/definitions/ThreadUndoAbandonParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The user's own request to repair a thread whose stored log is damaged (`ThreadState.damage`): everything from the damage on is moved aside and the thread goes on from before it. A thread that is not damaged answers the same success.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "thread/repair"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadRepairParams"
         }
       },
       "required": [

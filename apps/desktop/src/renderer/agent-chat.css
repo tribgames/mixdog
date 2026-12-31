@@ -1073,6 +1073,9 @@ html:not([data-mixdog-mobile-tabs]) .composer .composer-primary-actions {
   line-height: 22px;
   cursor: pointer;
 }
+.mx-chat-tag:disabled {
+  cursor: default;
+}
 /* The phone's 44px touch discs (07-mobile-chrome.css) sit 6px in a 56px pill. */
 html[data-mixdog-mobile-tabs] .composer.composer {
   --mx-chat-bar-inset: 6px;

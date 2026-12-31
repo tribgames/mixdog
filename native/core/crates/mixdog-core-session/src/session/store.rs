@@ -79,6 +79,9 @@ const WINDOW_ROWS: usize = 200;
 /// Fork depth followed for the lineage; a deeper chain is a damaged catalog.
 pub(super) const MAX_LINEAGE: usize = 64;
 
+/// The cause of a `storeDamaged` barrier failure whose log lost contents its state needs.
+pub(super) const BODIES_LOST: &str = "bodiesLost";
+
 /// [`RecordCodec`] = `encode_record` (FORMAT.md §5.1 with the §4.2 body-slot rule).
 pub struct StoreCodec;
 
@@ -638,6 +641,8 @@ struct ContextState {
     generation: u64,
     /// The context's first rows the read leaves out (a restart leaves out as many).
     skip: usize,
+    /// Rows the log's damage took read as stand-ins ([`ThreadStore::context_past_damage_io`]).
+    past_damage: bool,
 }
 
 enum ContextAt {
@@ -1988,6 +1993,9 @@ pub struct StoreThreads {
     retention: Arc<std::sync::atomic::AtomicU64>,
     /// Per-thread read caches (`shapes`, `picked`) and the lifecycles (`retained`, `open_logs`) that keep them populated.
     read_cache: Arc<std::sync::Mutex<ReadCache>>,
+    /// Whom a context read that meets damage of a log tells ([`ThreadStore::watch_context_damage`]).
+    context_damage: std::sync::Mutex<Option<Arc<dyn Fn(&ThreadId) + Send + Sync>>>,
+    unrebuilt: Arc<Unrebuilt>,
     /// The length of each thread's model context, followed in memory through the thread's own commits.
     context_lens: Arc<super::context_lens::ContextLens>,
     /// A test's pause between a marks read's snapshot and its check.
@@ -2025,6 +2033,8 @@ impl StoreThreads {
             search_debt: tokio::sync::Notify::new(),
             retention: Arc::default(),
             read_cache: Arc::default(),
+            context_damage: std::sync::Mutex::default(),
+            unrebuilt: Arc::default(),
             context_lens: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             after_snapshot: std::sync::Mutex::default(),
@@ -2111,17 +2121,26 @@ impl StoreThreads {
     /// thread that still owes a sensitive rewrite from an earlier process is refused here ([`Self::owes_nothing`]).
     fn read_gate(&self, id: &ThreadId) -> Result<std::sync::RwLockReadGuard<'_, u64>, CoreError> {
         self.owes_nothing(id.as_str())?;
-        Ok(self.gate.read().unwrap_or_else(std::sync::PoisonError::into_inner))
+        let gate = self.gate.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.holds_rows(id.as_str())?;
+        Ok(gate)
+    }
+
+    /// Fails for a session whose index rows went with a repair and are not made again ([`Unrebuilt`]): read, it would seem empty.
+    fn holds_rows(&self, session: &str) -> Result<(), CoreError> {
+        if self.unrebuilt.holds(session) { Err(internal("index", &"the rows of the repaired log are not made again yet")) } else { Ok(()) }
     }
 
     /// [`read_gate`](Self::read_gate) for a job that waits for nothing: `None` while a rewrite holds the logs.
     fn try_read_gate(&self, id: &ThreadId) -> Result<Option<std::sync::RwLockReadGuard<'_, u64>>, CoreError> {
         self.owes_nothing(id.as_str())?;
-        Ok(match self.gate.try_read() {
-            Ok(gate) => Some(gate),
-            Err(std::sync::TryLockError::Poisoned(gate)) => Some(gate.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        })
+        let gate = match self.gate.try_read() {
+            Ok(gate) => gate,
+            Err(std::sync::TryLockError::Poisoned(gate)) => gate.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+        };
+        self.holds_rows(id.as_str())?;
+        Ok(Some(gate))
     }
 
     /// `coreMigrating` while `session` owes the rewrite [`Self::owe_marks`] found: nothing of its log is read before the
@@ -2691,7 +2710,7 @@ impl StoreThreads {
         let mut logs = held.map_or_else(|| vec![id.as_str().to_owned()], |held| held.logs.clone());
         loop {
             let (before, shaped) = (versions(&logs), shapes(&logs));
-            let read = self.open(lane, id).and_then(|opened| Ok((self.lineage(lane, &opened.fold)?, opened.fold.base_cut, opened.fold.history_rev)));
+            let read = self.open(lane, id).and_then(|opened| Ok((self.lineage(lane, &opened)?, opened.fold.base_cut, opened.fold.history_rev)));
             let (lineage, base_cut, history_rev) = match read {
                 Ok(read) => read,
                 Err(error) => {
@@ -2756,6 +2775,29 @@ impl StoreThreads {
         }
     }
 
+    /// [`resolve`](Self::resolve); `None` when the blob is missing or corrupt (FORMAT.md §4.5).
+    fn resolve_found<T: DeserializeOwned + Clone, L: IoLane>(&self, lane: &InLane<L>, slot: &Slot<T>) -> Result<Option<Slot<T>>, CoreError> {
+        use mixdog_store::blobs::BlobError;
+        let Slot::Blob(blob) = slot else { return Ok(Some(slot.clone())) };
+        match self.blobs.read(lane, &blob.descriptor().digest) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map(|value| Some(Slot::Inline(value))).map_err(|e| internal("blob", &e)),
+            Err(BlobError::Missing { .. } | BlobError::Corrupt { .. }) => Ok(None),
+            Err(error) => Err(internal("blob", &error)),
+        }
+    }
+
+    /// The body of `item`'s row in `slot`; one that is gone reads as the stand-in that says so.
+    fn resolve_body(&self, lane: &InLane<InteractiveIo>, item: &ItemRecord, slot: &Slot<Value>) -> Result<Slot<Value>, CoreError> {
+        use mixdog_store::context::LOST_BODY;
+        use mixdog_store::context::lost_body;
+        Ok(self.resolve_found(lane, slot)?.unwrap_or_else(|| {
+            Slot::Inline(match &item.role {
+                Some(role) => lost_body(role.as_str()),
+                None => serde_json::json!({ "kind": "notice", "id": item.iid.as_str(), "text": LOST_BODY, "tone": "warn" }),
+            })
+        }))
+    }
+
     /// An out-of-line slot read back from the blob store.
     fn resolve<T: DeserializeOwned + Clone, L: IoLane>(&self, lane: &InLane<L>, slot: &Slot<T>) -> Result<Slot<T>, CoreError> {
         match slot {
@@ -2768,8 +2810,11 @@ impl StoreThreads {
     }
 
     /// `[session, base, base's base, …]` with each base's fork point (FORMAT.md §5.3).
-    fn lineage(&self, lane: &InLane<InteractiveIo>, fold: &Fold) -> Result<Vec<LineageLevel>, CoreError> {
-        let mut levels = vec![LineageLevel { session: fold.session.clone(), end: None }];
+    /// A log damaged after its newest anchor is read up to the damage: the index may hold rows from after it.
+    fn lineage(&self, lane: &InLane<InteractiveIo>, opened: &log::OpenedLog) -> Result<Vec<LineageLevel>, CoreError> {
+        let fold = &opened.fold;
+        let end = matches!(opened.status, log::LogStatus::Damaged(_)).then_some(fold.next_ordinal);
+        let mut levels = vec![LineageLevel { session: fold.session.clone(), end }];
         let mut base = fold.base.clone();
         let mut bound = u64::MAX;
         while let Some(level) = base {
@@ -2778,6 +2823,7 @@ impl StoreThreads {
             }
             // A fork reads its base's log: a base that owes its sensitive rewrite is not read through the fork either.
             self.owes_nothing(level.session.as_str())?;
+            self.holds_rows(level.session.as_str())?;
             let dir = self.dir(level.session.as_str());
             let head = log::read_head(lane, &dir).map_err(|e| internal("lineage", &e))?;
             let tail = log::read_tail(lane, head, &self.blobs, &self.index).map_err(|e| internal("lineage", &e))?;
@@ -2800,7 +2846,8 @@ impl StoreThreads {
             for (record, _, _) in &read.frames {
                 match record {
                     Record::Draft(record) if record.rid.as_str() == rid => {
-                        if let Slot::Inline(body) = self.resolve(lane, &record.body)? {
+                        // A part whose contents are gone leaves the draft what the others hold.
+                        if let Some(Slot::Inline(body)) = self.resolve_found(lane, &record.body)? {
                             draft.apply(&body);
                         }
                     }
@@ -2822,19 +2869,21 @@ impl StoreThreads {
             match read.next {
                 log::ForwardEnd::More(next) => from = next,
                 log::ForwardEnd::Done { .. } => break,
-                log::ForwardEnd::Damaged(damage) => return Err(internal("drafts", &format!("{damage:?}"))),
+                // What reads before the damage is the draft that is left.
+                log::ForwardEnd::Damaged(_) => break,
             }
         }
         let bodies = mixdog_store::draft_file::read(lane, dir, rid).map_err(|e| internal("drafts", &e))?;
         // The calls the draft holds a result of, and those of them a row of the run answers in the log: a tool row's body
-        // (which may be out of line) is read only for a draft that holds results.
+        // (which may be out of line) is read only for a draft that holds results. A row whose contents are gone answers none:
+        // the draft may hold the result it lost.
         let call_of = |row: &Value| row.get("toolCallId").and_then(Value::as_str).map(str::to_owned);
         let drafted: std::collections::HashSet<String> =
             bodies.iter().filter_map(|body| body.get("results").and_then(Value::as_array)).flatten().filter_map(call_of).collect();
         let mut answered = std::collections::HashSet::new();
         if !drafted.is_empty() {
             for body in &tool_rows {
-                if let Slot::Inline(row) = self.resolve(lane, body)?
+                if let Some(Slot::Inline(row)) = self.resolve_found(lane, body)?
                     && let Some(call) = call_of(&row).filter(|call| drafted.contains(call))
                 {
                     answered.insert(call);
@@ -3029,7 +3078,7 @@ impl StoreThreads {
         self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
         let _gate = self.read_gate(id)?;
         let opened = self.open(lane, id)?;
-        let lineage = self.lineage(lane, &opened.fold)?;
+        let lineage = self.lineage(lane, &opened)?;
         if lineage.len() > 1 {
             let ancestors: Vec<&str> = lineage[1..].iter().map(|level| level.session.as_str()).collect();
             self.wait(lane, self.projector.caught_up_all(&ancestors))?;
@@ -3193,7 +3242,7 @@ impl StoreThreads {
             let Record::Amend(amend) = reader.read(lane, &dir, pos, len).map_err(|e| Self::read_error(id, e))? else {
                 return Err(unexpected("amend"));
             };
-            match self.resolve(lane, &amend.body)? {
+            match self.resolve_body(lane, &item, &amend.body)? {
                 Slot::Inline(body) if super::transcript::is_extension(&body) => extensions.push(body),
                 body => {
                     replaced = Some(body);
@@ -3204,14 +3253,17 @@ impl StoreThreads {
         if let Some(body) = replaced {
             item.body = body;
         }
-        item.body = self.resolve(lane, &item.body)?;
+        item.body = self.resolve_body(lane, &item, &item.body)?;
         if !extensions.is_empty()
             && let Slot::Inline(body) = &mut item.body
         {
             extensions.reverse();
             *body = super::transcript::amended_body(item.iid.as_str(), std::mem::take(body), &extensions);
         }
-        item.prompt = item.prompt.map(|prompt| self.resolve(lane, &prompt)).transpose()?;
+        item.prompt = match &item.prompt {
+            Some(prompt) => self.resolve_found(lane, prompt)?,
+            None => None,
+        };
         super::transcript::fold_model_switches(&mut item, &row.model_switches);
         Ok(item)
     }
@@ -3242,7 +3294,7 @@ impl StoreThreads {
             if is_model_user && matches!(amend.body, Slot::Blob(_)) {
                 return Ok(true);
             }
-            match self.resolve(lane, &amend.body)? {
+            match self.resolve_body(lane, &item, &amend.body)? {
                 Slot::Inline(body) if super::transcript::is_extension(&body) => extensions.push(body),
                 body => {
                     replaced = Some(body);
@@ -3250,11 +3302,11 @@ impl StoreThreads {
                 }
             }
         }
-        let slot = replaced.unwrap_or(item.body);
+        let slot = replaced.unwrap_or_else(|| item.body.clone());
         if is_model_user && matches!(slot, Slot::Blob(_)) {
             return Ok(true);
         }
-        let body = match self.resolve(lane, &slot)? {
+        let body = match self.resolve_body(lane, &item, &slot)? {
             Slot::Inline(body) => body,
             Slot::Blob(_) => return Err(unexpected("item body")),
         };
@@ -3312,17 +3364,53 @@ impl StoreThreads {
 }
 impl StoreThreads {
     /// The first page of the read, over the lineage as of now; the caller holds the read gate at `generation`.
-    fn context_start(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, generation: u64, skip: usize) -> Result<ContextState, CoreError> {
+    fn context_start(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, generation: u64, skip: usize, past_damage: bool) -> Result<ContextState, CoreError> {
         let shape = self.shape(lane, id)?;
         let lineage = shape.lineage.as_ref().clone();
         let cut = shape.base_cut;
         let page = if skip == 0 {
-            self.index.context_page_on_lane(lane, &self.sessions, &lineage, cut, None, CONTEXT_PAGE_ROWS)
+            self.context_page(lane, &lineage, cut, None, past_damage)
         } else {
             self.index.context_page_from_on_lane(lane, &self.sessions, &lineage, cut, skip)
         }
-        .map_err(|e| internal("context", &e))?;
-        Ok(ContextState { lineage, cut, first: true, at: ContextAt::Page(page), generation, skip })
+        .map_err(|e| self.context_error(id, e))?;
+        Ok(ContextState { lineage, cut, first: true, at: ContextAt::Page(page), generation, skip, past_damage })
+    }
+
+    fn context_page(
+        &self,
+        lane: &InLane<InteractiveIo>,
+        lineage: &[LineageLevel],
+        cut: Option<u64>,
+        cursor: Option<ContextCursor>,
+        past_damage: bool,
+    ) -> Result<ContextPage, ContextError> {
+        if !past_damage {
+            return self.index.context_page_on_lane(lane, &self.sessions, lineage, cut, cursor, CONTEXT_PAGE_ROWS);
+        }
+        let page = self.index.context_page_past_damage_on_lane(lane, &self.sessions, lineage, cut, cursor, CONTEXT_PAGE_ROWS)?;
+        if page.is_damaged() {
+            self.tell_context_damage(&ThreadId::from(lineage[0].session.clone()));
+        }
+        Ok(page)
+    }
+
+    /// The failure of a context read of `id`; one for damage is told to whoever watches ([`ThreadStore::watch_context_damage`]).
+    fn context_error(&self, id: &ThreadId, error: ContextError) -> CoreError {
+        match error {
+            ContextError::Read(error @ ReadError::Damaged(_)) => {
+                self.tell_context_damage(id);
+                Self::read_error(id, error)
+            }
+            error => internal("context", &error),
+        }
+    }
+
+    fn tell_context_damage(&self, id: &ThreadId) {
+        let watch = self.context_damage.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let Some(watch) = watch {
+            watch(id);
+        }
     }
 
     /// The cpu end of a page: its messages, then the next page or the whole context.
@@ -3525,6 +3613,96 @@ impl StoreThreads {
     }
 }
 
+/// The sessions whose log a repair cut while the index did not take its rows again: it holds none of them until they are made,
+/// by whatever comes to the session next, or by the next start.
+#[derive(Default)]
+struct Unrebuilt {
+    sessions: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// One rebuild at a time.
+    rebuilding: tokio::sync::Mutex<()>,
+    /// Where each repair not yet answered as done cuts its log, kept past the rebuild for the next repair to answer with.
+    cuts: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+}
+
+impl Unrebuilt {
+    fn sessions(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<String>> {
+        self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn cuts(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, u64>> {
+        self.cuts.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn holds(&self, session: &str) -> bool {
+        self.sessions().contains(session)
+    }
+
+    fn owe(&self, session: &str) {
+        self.sessions().insert(session.to_owned());
+    }
+
+    async fn finish(&self, index: &SqliteStore, data: &Path, session: &str) -> Result<(), DbError> {
+        if !self.holds(session) {
+            return Ok(());
+        }
+        let _one = self.rebuilding.lock().await;
+        if self.holds(session) {
+            index.rebuild_repaired(data.to_path_buf(), session).await?;
+            self.sessions().remove(session);
+        }
+        Ok(())
+    }
+}
+
+impl StoreThreads {
+    /// The opened log `at` holds, taken: the next write then reads the log again.
+    fn held_position(at: &AppendPosition) -> Option<log::OpenedLog> {
+        at.0.downcast_ref::<std::sync::Mutex<Option<log::OpenedLog>>>().expect("StoreThreads position").lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    /// Every rebuild owed, a base's of the session read next included. One that fails again fails that read ([`Self::holds_rows`]).
+    fn rebuild_owed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let (unrebuilt, index, data) = (self.unrebuilt.clone(), self.index.clone(), self.data.clone());
+        async move {
+            let owed: Vec<String> = unrebuilt.sessions().iter().cloned().collect();
+            for session in owed {
+                let _ = unrebuilt.finish(&index, &data, &session).await;
+            }
+        }
+    }
+
+    /// [`ThreadStore::open_log`], with how its writer is opened.
+    fn open_log_with(
+        &self,
+        lane: &InLane<DurabilityIo>,
+        id: &ThreadId,
+        at: AppendPosition,
+        open: fn(&InLane<DurabilityIo>, log::OpenedLog, WriterDeps) -> Result<LogWriter, OpenAppendError>,
+    ) -> Result<Box<dyn SessionLog>, BarrierError> {
+        // Its rewrite runs on the log without a writer: none is opened before it is done (a head was read before, so this is
+        // only ever a thread whose head no read refused).
+        if self.owed.holds(id.as_str()) {
+            return Err(BarrierError::failed("sensitiveRewriteOwed"));
+        }
+        self.wait(lane, self.unrebuilt.finish(&self.index, &self.data, id.as_str())).map_err(|e| BarrierError::failed(&format!("index:{e}")))?;
+        // A failed open leaves the position empty: the next attempt reads the log again.
+        let opened = match Self::held_position(&at) {
+            Some(opened) => opened,
+            None => log::open_log(lane, &self.dir(id.as_str()), &self.blobs, &self.index).map_err(|e| BarrierError::failed(&format!("reopen:{e}")))?,
+        };
+        // Admission: no writer is opened over a row the mark did not reach.
+        let activation = mixdog_store::sqlite::new_activation();
+        self.wait(lane, self.index.mark_dirty(id.as_str(), &opened.fold.log_id, activation)).map_err(|e| BarrierError::failed(&format!("index:{e}")))?;
+        let writer = open(lane, opened, self.writer.clone()).map_err(|e| match e {
+            OpenAppendError::StoreDamaged(_) => BarrierError::failed("storeDamaged"),
+            // A fold that lost state with its blobs (mixdog-store FORMAT.md §4.5): read-only as a damaged log is.
+            OpenAppendError::BodiesLost(_) => BarrierError::Failed { io_kind: "storeDamaged".into(), cause: BODIES_LOST.into() },
+            OpenAppendError::Io(e) => BarrierError::Failed { io_kind: e.op.to_string().into(), cause: e.source.to_string().into() },
+        })?;
+        Ok(self.store_log(id, writer, activation))
+    }
+}
+
 impl ThreadStore for StoreThreads {
     #[allow(clippy::disallowed_methods, reason = "runs inside an interactive-io lane job (lane proof argument)")]
     fn read_head(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<HeadRead, CoreError> {
@@ -3605,6 +3783,10 @@ impl ThreadStore for StoreThreads {
         let fold = &opened.fold;
         let lineage = {
             let mut cache = self.read_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A shape kept from before the damage was found reads past it.
+            if matches!(opened.status, log::LogStatus::Damaged(_)) {
+                cache.clear_entries(id.as_str());
+            }
             let held = cache.shapes.get(id.as_str()).cloned();
             match held {
                 Some(held) if !held.logs.is_empty() && held.is_current() && held.base_cut == fold.base_cut && held.history_rev == fold.history_rev => {
@@ -3613,22 +3795,34 @@ impl ThreadStore for StoreThreads {
                 }
                 _ => {
                     drop(cache);
-                    self.lineage(lane, fold)?
+                    self.lineage(lane, opened)?
                 }
             }
         };
         let (mut rows, cursor) = self.index.history_page_on_lane(lane, &lineage, fold.base_cut, None, WINDOW_ROWS + 1).map_err(|e| internal("window", &e))?;
-        let has_older = rows.len() > WINDOW_ROWS || cursor.is_some();
+        let mut has_older = rows.len() > WINDOW_ROWS || cursor.is_some();
         rows.truncate(WINDOW_ROWS);
         let mut window = Vec::with_capacity(rows.len());
         let mut ends = std::collections::HashMap::new();
         let mut reader = log::FrameReader::default();
-        for row in rows.iter().rev() {
+        for (at, row) in rows.iter().enumerate() {
+            let item = match self.history_item_with(lane, id, row, &mut reader) {
+                Ok(item) => item,
+                // Damage before the newest anchor leaves a thread that takes writes: it opens with the rows after the damage,
+                // and a read of older ones is told of it.
+                Err(CoreError::StoreDamaged { .. }) => {
+                    has_older = true;
+                    rows.truncate(at);
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
             if let Some(end) = row.end {
                 ends.insert(row.iid.clone(), end);
             }
-            window.push((row.ordinal, self.history_item_with(lane, id, row, &mut reader)?));
+            window.push((row.ordinal, item));
         }
+        window.reverse();
         let archived = if !has_older { archived_ordinals(&rows) } else { self.archived_among(lane, &lineage, fold.base_cut, &rows)? };
         let dividers = self.window_dividers(lane, &lineage, fold.base_cut, &rows, has_older, true)?;
         let prompts = self.index.prompts_on_lane(lane, &lineage, fold.base_cut).map_err(|e| internal("prompts", &e))?;
@@ -3640,7 +3834,7 @@ impl ThreadStore for StoreThreads {
                 return Err(unexpected("run"));
             };
             if let Some(detail) = &record.detail {
-                record.detail = Some(self.resolve(lane, detail)?);
+                record.detail = self.resolve_found(lane, detail)?;
             }
             let mut draft = self.run_draft(lane, dir, &run.rid, run.started)?;
             // The run's input row is the row just before its start; past the window (a turn of many rows) it is read here.
@@ -3658,7 +3852,7 @@ impl ThreadStore for StoreThreads {
                 return Err(unexpected("approval"));
             };
             if let Some(body) = &record.body {
-                record.body = Some(self.resolve(lane, body)?);
+                record.body = self.resolve_found(lane, body)?;
             }
             approvals.push((approval.requested.ordinal, record));
         }
@@ -3670,7 +3864,9 @@ impl ThreadStore for StoreThreads {
             // The window holds the entry as it stands, queued once at its place.
             record.action = mixdog_store::schema::record::QueueAction::Enqueue;
             if let Some(slot) = &record.entry {
-                record.entry = Some(self.resolve(lane, slot)?);
+                // A queued message whose content is gone cannot be sent.
+                let Some(entry) = self.resolve_found(lane, slot)? else { continue };
+                record.entry = Some(entry);
             }
             queue.push((entry.enqueued.ordinal, record));
         }
@@ -3700,6 +3896,10 @@ impl ThreadStore for StoreThreads {
             next_ordinal: fold.next_ordinal,
             tail: Vec::new(),
             drafts: read.drafts,
+            damage: match opened.status {
+                log::LogStatus::Damaged(_) => Some(super::seams::LogDamage::Frames),
+                _ => opened.lost.is_some().then_some(super::seams::LogDamage::Contents),
+            },
             append: AppendPosition(std::sync::Arc::new(std::sync::Mutex::new(Some(opened)))),
         })
     }
@@ -3710,7 +3910,7 @@ impl ThreadStore for StoreThreads {
         self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
         let _gate = self.read_gate(id)?;
         let opened = self.open(lane, id)?;
-        let lineage = self.lineage(lane, &opened.fold)?;
+        let lineage = self.lineage(lane, &opened)?;
         let prompts = self.index.prompts_on_lane(lane, &lineage, opened.fold.base_cut).map_err(|e| internal("prompts", &e))?;
         // Oldest first, as the seam returns rows; only `prompt` is read by the caller.
         Ok(prompts.into_iter().rev().map(prompt_row).collect())
@@ -3728,7 +3928,7 @@ impl ThreadStore for StoreThreads {
         let _gate = self.read_gate(id)?;
         'read: loop {
             let opened = self.open(lane, id)?;
-            let lineage = self.lineage(lane, &opened.fold)?;
+            let lineage = self.lineage(lane, &opened)?;
             let mut cursor = None;
             let mut step = 0usize;
             loop {
@@ -3923,7 +4123,7 @@ impl ThreadStore for StoreThreads {
         self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
         let _gate = self.read_gate(id)?;
         let opened = self.open(lane, id)?;
-        let lineage = self.lineage(lane, &opened.fold)?;
+        let lineage = self.lineage(lane, &opened)?;
         // The rows `read_window` reads, and its verdict of them.
         let (rows, _) = self.index.history_page_on_lane(lane, &lineage, opened.fold.base_cut, None, WINDOW_ROWS).map_err(|e| internal("window", &e))?;
         Ok(archived_ordinals(&rows))
@@ -4055,10 +4255,12 @@ impl ThreadStore for StoreThreads {
 
     fn page_ready(&self, id: &ThreadId) -> futures::future::BoxFuture<'static, Result<(), CoreError>> {
         let (rewrites, projector, index, session) = (self.rewrites.clone(), self.projector.clone(), self.index.clone(), id.as_str().to_owned());
+        let rebuilt = self.rebuild_owed();
         Box::pin(async move {
             use super::read_trace::WaitPart;
             use super::read_trace::wait_part;
             wait_part(WaitPart::Rewrite, rewrites.idle(super::thread_list::FENCE_BOUND)).await;
+            wait_part(WaitPart::Repair, rebuilt).await;
             wait_part(WaitPart::Projector, projector.taken_of(&session)).await?;
             // An index read of a session under repair blocks its thread until the repair ends: asked here, it waits as a task.
             if index.repairs().pending > 0 {
@@ -4158,7 +4360,7 @@ impl ThreadStore for StoreThreads {
         self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
         let _gate = self.read_gate(id)?;
         let opened = self.open(lane, id)?;
-        let lineage = self.lineage(lane, &opened.fold)?;
+        let lineage = self.lineage(lane, &opened)?;
         self.index.rewind_targets_on_lane(lane, &lineage, opened.fold.base_cut, before, limit).map_err(|e| internal("rewind", &e))
     }
 
@@ -4166,7 +4368,7 @@ impl ThreadStore for StoreThreads {
         self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
         let _gate = self.read_gate(id)?;
         let opened = self.open(lane, id)?;
-        let lineage = self.lineage(lane, &opened.fold)?;
+        let lineage = self.lineage(lane, &opened)?;
         let cut = opened.fold.base_cut;
         let (ids, alias) = match super::reads::history_cursor_iid(shown) {
             Some(iid) => (vec![iid.to_owned()], ""),
@@ -4192,7 +4394,7 @@ impl ThreadStore for StoreThreads {
         let _gate = self.read_gate(id)?;
         'read: loop {
             let opened = self.open(lane, id)?;
-            let lineage = self.lineage(lane, &opened.fold)?;
+            let lineage = self.lineage(lane, &opened)?;
             let mut cursor = None;
             loop {
                 let (page, next) = match self.index.history_page_on_lane(lane, &lineage, opened.fold.base_cut, cursor, WINDOW_ROWS) {
@@ -4215,7 +4417,7 @@ impl ThreadStore for StoreThreads {
         self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
         let _gate = self.read_gate(id)?;
         let opened = self.open(lane, id)?;
-        let lineage = self.lineage(lane, &opened.fold)?;
+        let lineage = self.lineage(lane, &opened)?;
         self.index.compaction_entry_on_lane(lane, &lineage, opened.fold.base_cut, iid).map_err(|e| internal("history", &e))
     }
 
@@ -4259,9 +4461,11 @@ impl ThreadStore for StoreThreads {
 
     fn unheld_all(&self, ids: &[ThreadId]) -> futures::future::BoxFuture<'static, ()> {
         let (rewrites, projector) = (self.rewrites.clone(), self.projector.clone());
+        let rebuilt = self.rebuild_owed();
         let sessions: Vec<String> = ids.iter().map(|id| id.as_str().to_owned()).collect();
         Box::pin(async move {
             rewrites.idle(super::thread_list::FENCE_BOUND).await;
+            rebuilt.await;
             // The read's job waits for the index again (on the lane, where it must hold); waited here first, that wait is
             // already over when the job takes its thread. A failure is the job's to report.
             let _ = projector.caught_up_all(&sessions).await;
@@ -4311,24 +4515,22 @@ impl ThreadStore for StoreThreads {
             // The read must see every row acked so far.
             self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
             let gate = self.read_gate(id)?;
-            return Ok(ContextRead(Box::new(self.context_start(lane, id, *gate, 0)?)));
+            return Ok(ContextRead(Box::new(self.context_start(lane, id, *gate, 0, false)?)));
         };
         let gate = self.read_gate(id)?;
         let mut state = *read.0.downcast::<ContextState>().expect("StoreThreads context");
         // A log rewritten since the read's earlier jobs: their positions and blobs are of the old log, so it starts again.
         if state.generation != *gate {
-            return Ok(ContextRead(Box::new(self.context_start(lane, id, *gate, state.skip)?)));
+            return Ok(ContextRead(Box::new(self.context_start(lane, id, *gate, state.skip, state.past_damage)?)));
         }
         state.at = match state.at {
-            ContextAt::Next(cursor) => {
-                match self.index.context_page_on_lane(lane, &self.sessions, &state.lineage, state.cut, Some(cursor), CONTEXT_PAGE_ROWS) {
-                    Ok(page) => ContextAt::Page(page),
-                    Err(ContextError::Db(DbError::CursorStale)) => {
-                        return Ok(ContextRead(Box::new(self.context_start(lane, id, *gate, state.skip)?)));
-                    }
-                    Err(e) => return Err(internal("context", &e)),
+            ContextAt::Next(cursor) => match self.context_page(lane, &state.lineage, state.cut, Some(cursor), state.past_damage) {
+                Ok(page) => ContextAt::Page(page),
+                Err(ContextError::Db(DbError::CursorStale)) => {
+                    return Ok(ContextRead(Box::new(self.context_start(lane, id, *gate, state.skip, state.past_damage)?)));
                 }
-            }
+                Err(e) => return Err(self.context_error(id, e)),
+            },
             ContextAt::Decoded(decoded) => {
                 let blobs = read_context_blobs(lane, &self.blobs, &decoded).map_err(|e| internal("context", &e))?;
                 ContextAt::Finish(decoded, blobs)
@@ -4342,11 +4544,12 @@ impl ThreadStore for StoreThreads {
 
     fn context_cpu(&self, lane: &InLane<CpuInteractive>, read: ContextRead) -> Result<ContextStep, CoreError> {
         let state = *read.0.downcast::<ContextState>().expect("StoreThreads context");
-        let ContextState { lineage, cut, first, at, generation, skip } = state;
-        let rest = |at| ContextState { lineage, cut, first, at, generation, skip };
+        let ContextState { lineage, cut, first, at, generation, skip, past_damage } = state;
+        let id = ThreadId::from(lineage[0].session.clone());
+        let rest = |at| ContextState { lineage, cut, first, at, generation, skip, past_damage };
         match at {
             ContextAt::Page(page) => {
-                let decoded = decode_context(lane, page).map_err(|e| internal("context", &e))?;
+                let decoded = decode_context(lane, page).map_err(|e| self.context_error(&id, e))?;
                 if decoded.needs_blobs() {
                     let state = rest(ContextAt::Decoded(decoded));
                     return Ok(ContextStep::More(ContextRead(Box::new(state))));
@@ -4389,32 +4592,106 @@ impl ThreadStore for StoreThreads {
     fn context_from_io(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, skip: usize) -> Result<ContextRead, CoreError> {
         self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
         let gate = self.read_gate(id)?;
-        Ok(ContextRead(Box::new(self.context_start(lane, id, *gate, skip)?)))
+        Ok(ContextRead(Box::new(self.context_start(lane, id, *gate, skip, false)?)))
+    }
+
+    fn context_past_damage_io(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<ContextRead, CoreError> {
+        self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
+        let gate = self.read_gate(id)?;
+        Ok(ContextRead(Box::new(self.context_start(lane, id, *gate, 0, true)?)))
+    }
+
+    fn watch_context_damage(&self, told: Arc<dyn Fn(&ThreadId) + Send + Sync>) {
+        *self.context_damage.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(told);
     }
 
     /// RL §9.2 rule 1: the session is marked dirty before the activation's first append.
     fn open_log(&self, lane: &InLane<DurabilityIo>, id: &ThreadId, at: AppendPosition) -> Result<Box<dyn SessionLog>, BarrierError> {
-        // Its rewrite runs on the log without a writer: none is opened before it is done (a head was read before, so this is
-        // only ever a thread whose head no read refused).
-        if self.owed.holds(id.as_str()) {
-            return Err(BarrierError::failed("sensitiveRewriteOwed"));
-        }
-        // A failed open leaves the position empty: the next attempt reads the log again.
-        let held =
-            at.0.downcast_ref::<std::sync::Mutex<Option<log::OpenedLog>>>().expect("StoreThreads position").lock().unwrap_or_else(|p| p.into_inner()).take();
-        let opened = match held {
-            Some(opened) => opened,
-            None => log::open_log(lane, &self.dir(id.as_str()), &self.blobs, &self.index).map_err(|e| BarrierError::failed(&format!("reopen:{e}")))?,
+        self.open_log_with(lane, id, at, LogWriter::open)
+    }
+
+    fn open_log_to_delete(&self, lane: &InLane<DurabilityIo>, id: &ThreadId, at: AppendPosition) -> Result<Box<dyn SessionLog>, BarrierError> {
+        self.open_log_with(lane, id, at, LogWriter::open_past_damage)
+    }
+
+    fn repair_log(&self, lane: &InLane<DurabilityIo>, id: &ThreadId, at: &AppendPosition, kept_end: u64) -> Result<u64, super::seams::RepairRefused> {
+        use super::seams::RepairRefused;
+        let failed = |stage: &str, error: &dyn std::fmt::Display| {
+            tracing::warn!(thread = id.as_str(), stage, "the damaged log was not repaired: {error}");
+            RepairRefused::Failed
         };
-        // Admission: no writer is opened over a row the mark did not reach.
-        let activation = mixdog_store::sqlite::new_activation();
-        self.wait(lane, self.index.mark_dirty(id.as_str(), &opened.fold.log_id, activation)).map_err(|e| BarrierError::failed(&format!("index:{e}")))?;
-        let writer = LogWriter::open(lane, opened, self.writer.clone()).map_err(|e| match e {
-            // A fold that lost state with its blobs (mixdog-store FORMAT.md §4.5): read-only as a damaged log is.
-            OpenAppendError::StoreDamaged(_) | OpenAppendError::BodiesLost(_) => BarrierError::failed("storeDamaged"),
-            OpenAppendError::Io(e) => BarrierError::Failed { io_kind: e.op.to_string().into(), cause: e.source.to_string().into() },
-        })?;
-        Ok(self.store_log(id, writer, activation))
+        if self.owed.holds(id.as_str()) {
+            return Err(failed("start", &"its sensitive rewrite is owed"));
+        }
+        self.wait(lane, self.unrebuilt.finish(&self.index, &self.data, id.as_str())).map_err(|error| failed("index", &error))?;
+        // As a sensitive rewrite holds its log (`Redaction::settle`): no projection of it is taken and no read of it runs.
+        let _rewriting = self.rewrites.start();
+        let (reached, release) = self.projector.hold(Some(id.as_str()));
+        self.wait(lane, reached).map_err(|error| failed("projections", &error))?;
+        let mut generation = self.gate.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *generation += 1;
+        // The log as it was read before the cut is no place to write at.
+        drop(Self::held_position(at));
+        let opened = log::open_log(lane, &self.dir(id.as_str()), &self.blobs, &self.index).map_err(|error| failed("open", &error))?;
+        if opened.lost.is_some() {
+            return Err(RepairRefused::ContentsLost);
+        }
+        let log::LogStatus::Damaged(damage) = opened.status else {
+            // Cut by a repair that failed after its cut.
+            let end = opened.fold.next_ordinal;
+            return self.unrebuilt.cuts().remove(id.as_str()).filter(|cut| *cut == end).ok_or(RepairRefused::Changed);
+        };
+        if opened.fold.next_ordinal != kept_end {
+            return Err(RepairRefused::Changed);
+        }
+        for fork in self.wait(lane, self.index.forks_of(id.as_str())).map_err(|error| failed("forks", &error))? {
+            let base = log::read_head(lane, &self.dir(&fork))
+                .and_then(|head| log::read_tail(lane, head, &self.blobs, &self.index))
+                .map(|tail| tail.anchor_fold().base.clone())
+                .map_err(|error| failed("fork", &error))?;
+            if base.is_some_and(|base| base.session.as_str() == id.as_str() && base.end_ordinal_exclusive > kept_end) {
+                return Err(RepairRefused::Continued);
+            }
+        }
+        let mut owed = false;
+        let mut before_cut = || {
+            // The search copy and the index hold rows of the cut: both owe a new one before those rows are gone.
+            if let Some(journal) = self.journal.get() {
+                journal.owe_search(id.as_str())?;
+            }
+            self.wait(lane, self.index.owe_repaired(id.as_str())).map_err(|error| error.to_string())?;
+            owed = true;
+            Ok(())
+        };
+        self.unrebuilt.cuts().insert(id.as_str().to_owned(), damage.ordinal);
+        let repaired = log::repair_damage(lane, &self.data, id.as_str(), &self.writer, &mut before_cut);
+        // A store another process took over is that one's to make the rows in: its start owes them.
+        owed &= !matches!(repaired, Err(log::RepairError::Fenced(_)));
+        let rebuilt = if owed { self.wait(lane, self.index.rebuild_repaired(self.data.clone(), id.as_str())) } else { Ok(()) };
+        if rebuilt.is_err() {
+            self.unrebuilt.owe(id.as_str());
+        }
+        self.read_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear_entries(id.as_str());
+        self.context_lens.forget(id.as_str());
+        self.retention.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        drop(generation);
+        drop(release);
+        self.search_debt.notify_waiters();
+        match repaired {
+            Ok(done) => {
+                tracing::warn!(
+                    thread = id.as_str(),
+                    quarantine = %done.quarantine.display(),
+                    cut_ordinal = done.damage.ordinal,
+                    cut_bytes = done.cut_bytes,
+                    "the damaged log was cut"
+                );
+                rebuilt.map_err(|error| failed("index", &error))?;
+                self.unrebuilt.cuts().remove(id.as_str());
+                Ok(done.damage.ordinal)
+            }
+            Err(error) => Err(failed("cut", &error)),
+        }
     }
 
     /// RL §9.2 rule 4: the catalog row (dirty) is committed before `log.000000` is published.

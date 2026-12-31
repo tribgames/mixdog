@@ -118,7 +118,7 @@ interface ComposerKeyboardOptions {
     attachments: ComposerAttachment[];
     escapeClearAt: RefObject<number>;
     showNotice(message: string): void;
-    /** An undo holds the draft: no key fills, recalls or clears it. */
+    /** The input is locked (an undo, a damaged conversation): no key changes the draft. */
     draftLocked?: boolean;
   };
   ime: {
@@ -361,7 +361,6 @@ export function useComposerKeyboard({
 
   const navigateHistory = useCallback(
     (event: TextareaKeyEvent) => {
-      if (runtime.draftLocked) return false;
       const historyIntent = shouldNavigatePromptHistory({
         key: event.key,
         value: draft.value,
@@ -399,7 +398,7 @@ export function useComposerKeyboard({
       }
       return false;
     },
-    [applyHistoryEntry, draft, history, runtime.draftLocked]
+    [applyHistoryEntry, draft, history]
   );
 
   const handleEscape = useCallback(
@@ -462,6 +461,11 @@ export function useComposerKeyboard({
   const onKeyDown = useCallback(
     (event: TextareaKeyEvent) => {
       if (event.key !== 'Escape') runtime.escapeClearAt.current = 0;
+      // A read-only field's own keys move and copy. Escape still stops the turn, and the prompt picker keeps its keys.
+      if (runtime.draftLocked && event.key !== 'Escape') {
+        navigateMessageSelector(event);
+        return;
+      }
       // Touch keyboards (phones, tablets, unfolded foldables) have no
       // Shift+Enter, so Enter keeps its native line break there and the send
       // button submits.

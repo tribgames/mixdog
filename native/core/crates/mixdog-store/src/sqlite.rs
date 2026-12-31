@@ -714,7 +714,42 @@ impl SqliteStore {
         // (the session is not ready before this and its release are done). The log is decoded in this lane job, and the
         // writer applies what it reads a transaction at a time, behind the serving core's writes.
         let (pool, sender) = self.shared.gate.private();
-        pool.run_in_lane(move |_, _| replay_rewritten(&sender, &rewrite).map_err(DbError::Write)).await
+        pool.run_in_lane(move |_, _| replay_rewritten(&sender, &rewrite, false).map_err(DbError::Write)).await
+    }
+
+    /// Before a repair cuts the log of `session`: its rows go, and the index owes them from the log as it is then. A process
+    /// that ends before [`Self::rebuild_repaired`] leaves the debt to the next start, which never goes on from a cursor past
+    /// the cut.
+    pub async fn owe_repaired(&self, session: &str) -> Result<(), DbError> {
+        let (pool, sender) = self.shared.gate.private();
+        let session = session.to_owned();
+        pool.run_in_lane(move |_, _| {
+            let to = ToWriter { sender: &sender, session: &session, unwritable: None };
+            to.send(RepairWork::Purge { session: session.clone(), started: false }).map_err(DbError::Write)
+        })
+        .await
+    }
+
+    /// The rows and the row of `session` (under `data`) from its repaired log, its damage gone from the row unless the log
+    /// holds more; the lists are told of the row.
+    pub async fn rebuild_repaired(&self, data: PathBuf, session: &str) -> Result<(), DbError> {
+        #[cfg(feature = "test-support")]
+        if self.shared.refuse_reproject.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(DbError::Write("the test's injected rewrite projection failure".into()));
+        }
+        let (pool, sender) = self.shared.gate.private();
+        let rewrite = Rewritten { data, session: session.to_owned(), dirty: DirtyMark::Clear };
+        pool.run_in_lane(move |_, _| replay_rewritten(&sender, &rewrite, true).map_err(DbError::Write)).await
+    }
+
+    /// The sessions that continue `session`'s log, deleted ones whose files are still held included.
+    pub async fn forks_of(&self, session: &str) -> Result<Vec<String>, DbError> {
+        let id = session.to_owned();
+        self.read(Need::All, move |c| {
+            let mut stmt = c.prepare_cached("SELECT child FROM fork_edges WHERE base = ?1 ORDER BY child")?;
+            Ok(stmt.query_map([&id], |r| r.get(0))?.collect::<Result<_, _>>()?)
+        })
+        .await
     }
 
     /// Brings the rows of `session` up to its log again after the index refused projections of it on a disk that took no writes
@@ -803,26 +838,30 @@ impl SqliteStore {
 
     /// The session's prompt history (`OpenedLog.prompts`): the newest 50 distinct prompts
     /// of its lineage, newest first: its own (`prompt_history`), then each base's below
-    /// the fork point and `cut`, live as of the fork (as history pages). Inside the open's
+    /// the fork point and `cut`, live as of the fork (as history pages). A session's log read up
+    /// to its damage has an end too, and its own prompts are those below it. Inside the open's
     /// J2 job on the read lane.
     pub fn prompts_on_lane(&self, _lane: &InLane<InteractiveIo>, lineage: &[LineageLevel], cut: Option<u64>) -> Result<Vec<String>, DbError> {
         self.with_of(&levels(lineage), |c| {
             let mut seen = std::collections::HashSet::new();
             let mut out = Vec::new();
-            let mut own = c.prepare_cached(PROMPTS_SQL)?;
-            let mut rows = own.query(params![lineage[0].session, PROMPT_HISTORY_LIMIT as i64])?;
-            while let Some(r) = rows.next()? {
-                let (key, text): (String, String) = (r.get(0)?, r.get(1)?);
-                if seen.insert(key) {
-                    out.push(text);
+            let own_whole = lineage[0].end.is_none();
+            if own_whole {
+                let mut own = c.prepare_cached(PROMPTS_SQL)?;
+                let mut rows = own.query(params![lineage[0].session, PROMPT_HISTORY_LIMIT as i64])?;
+                while let Some(r) = rows.next()? {
+                    let (key, text): (String, String) = (r.get(0)?, r.get(1)?);
+                    if seen.insert(key) {
+                        out.push(text);
+                    }
                 }
             }
-            for level in &lineage[1..] {
+            for (depth, level) in lineage.iter().enumerate().skip(usize::from(own_whole)) {
                 if out.len() >= PROMPT_HISTORY_LIMIT {
                     break;
                 }
                 let end = level.end.unwrap_or(u64::MAX);
-                let before = cut.map_or(end, |c| c.min(end));
+                let before = cut.filter(|_| depth > 0).map_or(end, |c| c.min(end));
                 let mut stmt = c.prepare_cached(BASE_PROMPTS_SQL)?;
                 let mut rows = stmt.query(params![level.session, clamp_i64(before), clamp_i64(end)])?;
                 while out.len() < PROMPT_HISTORY_LIMIT
@@ -1137,7 +1176,6 @@ impl SqliteStore {
                     None => Ok(purged),
                 };
             };
-            let dir = data.join("sessions").join(&session);
             let marker_data = data.clone();
             let marker_session = session.clone();
             let outcome = lane
@@ -1152,7 +1190,7 @@ impl SqliteStore {
                     }
                     crate::deleted_conversations::hand_off(lane, &marker_data, &marker_session)
                         .map_err(|e| PurgeIoError::Marker(DbError::Write(e.to_string())))?;
-                    remove_session_dir(lane, &dir).map_err(PurgeIoError::Remove)
+                    remove_session_files(lane, &marker_data, &marker_session).map_err(PurgeIoError::Remove)
                 })
                 .await
                 .map_err(lane_unrun)?

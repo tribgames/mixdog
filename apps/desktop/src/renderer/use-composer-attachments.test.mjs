@@ -76,6 +76,7 @@ function ComposerHarness({ initialDraft = '', hidden = false, submit, showNotice
     textarea,
     historyNavigation,
     transitioningRef,
+    heldRef: transitioningRef,
     projectScope: 'C:/Project/demo',
     recoveryScope: 'attachment-fallback',
     submissionRecoveryVersion: 0,

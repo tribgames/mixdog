@@ -4,6 +4,7 @@ import { ArrowUp, MessageSquare, Quote } from 'lucide-react';
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from './i18n';
+import { useMessageUndo } from './message-undo';
 import { useMobileBack } from './mobile-back';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import {
@@ -52,6 +53,7 @@ export function ReplySelectionMenu({
   const askingRef = useRef(asking);
   askingRef.current = asking;
   const quotesFull = useReplyQuotesFull(sessionId);
+  const quotable = Boolean(useMessageUndo()?.quote);
 
   const close = useCallback(() => {
     setPicked(null);
@@ -206,7 +208,7 @@ export function ReplySelectionMenu({
         </form>
       ) : (
         <>
-          <button type="button" disabled={quotesFull} onClick={quote}>
+          <button type="button" disabled={quotesFull || !quotable} onClick={quote}>
             <Quote size={14} aria-hidden="true" />
             {t('Quote')}
           </button>

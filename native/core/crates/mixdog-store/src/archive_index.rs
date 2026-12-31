@@ -65,7 +65,7 @@ pub(crate) const BATCH_DROPPED_SQL: &str = "SELECT id, ordinal FROM compaction_d
 
 /// The ordinal bound of rows of lineage level `i` for a reader with `cut`.
 pub(crate) fn level_bound(lineage: &[LineageLevel], cut: Option<u64>, i: usize) -> i64 {
-    if i > 0 { lineage[i].end.into_iter().chain(cut).min().map_or(i64::MAX, clamp_i64) } else { i64::MAX }
+    lineage[i].end.into_iter().chain(cut.filter(|_| i > 0)).min().map_or(i64::MAX, clamp_i64)
 }
 
 /// Where the divider of the compaction at `ordinal` of lineage level `home` sits: at the

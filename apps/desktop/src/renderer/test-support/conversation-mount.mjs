@@ -112,8 +112,9 @@ export async function mountConversation(t, { rows = false, mobile = false, capab
   const { Conversation } = await import('../Conversation.tsx');
   const submits = [];
   const host = { submit: async () => true };
-  /** `shown`: the session the pane still presents; `selected`: the one it was pointed at; `lane`: the shown lane. */
-  const pane = ({ shown, selected, lane = {}, unavailable = false }) => {
+  /** `shown`: the session the pane still presents; `selected`: the one it was pointed at; `lane`: the shown lane;
+   *  `props`: what else the pane is given. */
+  const pane = ({ shown, selected, lane = {}, unavailable = false, props }) => {
     const snapshot = {
       sessionId: shown,
       items: [{ kind: 'user', id: `u-${shown}`, text: `question ${shown}` }],
@@ -150,6 +151,7 @@ export async function mountConversation(t, { rows = false, mobile = false, capab
       activeProjectLabel: 'app',
       onSelectProject: noop,
       reviewActive: true,
+      ...props,
     });
     return onCommit
       ? React.createElement(React.Profiler, { id: 'pane', onRender: onCommit }, conversation)
@@ -171,9 +173,11 @@ export async function mountConversation(t, { rows = false, mobile = false, capab
         .querySelector('form.composer')
         .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     });
-  const key = (name) =>
+  const key = (name, init) =>
     act(async () => {
-      input().dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+      input().dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...init })
+      );
     });
   const click = (element) =>
     act(async () => {

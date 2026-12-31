@@ -159,9 +159,10 @@ const SESSION_CHANGE_STATUSES = new Set([
   'orchestration-mode-switched',
 ]);
 
-/** A row that draws a divider across the thread: a compaction's, or a session-level change's (fork, model,
+/** A row that draws a divider across the thread: a compaction's, a repair's, or a session-level change's (fork, model,
  *  workflow or delegation switch). */
 export function isThreadDivider(item: TranscriptItem | undefined): boolean {
+  if (item?.kind === 'repaired') return true;
   if (item?.kind !== 'statusdone') return false;
   return SESSION_CHANGE_STATUSES.has(String(item.status || '')) || completionTone(item) === 'compaction';
 }

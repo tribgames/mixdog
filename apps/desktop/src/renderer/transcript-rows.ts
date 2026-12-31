@@ -1435,7 +1435,7 @@ function openTailToolActivity(rows: TranscriptRowModel[]): number {
   return tail;
 }
 
-const TURN_CHROME_KINDS = new Set(['user', 'turndone', 'statusdone', 'notice', 'thought']);
+const TURN_CHROME_KINDS = new Set(['user', 'turndone', 'statusdone', 'repaired', 'notice', 'thought']);
 
 /** Whether the turn produced assistant or tool output before it ended — a
  *  retry then continues from that output instead of resubmitting the prompt.

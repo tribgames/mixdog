@@ -674,7 +674,11 @@ async fn client_delete(directory: &super::directory::DirInner, id: &str) -> Resu
     let threads = super::thread_state::SessionThreads::new(Arc::new(outer));
     match super::close::write_detach(&threads, &thread, DELETE_REASON, false, directory.deps().clock.now_ms(), None).await {
         Ok(super::close::Detached::Stamped) => {}
-        Ok(_) | Err(_) => return Ok(false),
+        Ok(_) => return Ok(false),
+        // The stamp keeps an older copy of the session from being saved over it; a log that takes no write takes none, and the
+        // delete mark all the same.
+        Err(_) if directory.takes_no_write(&thread).await => {}
+        Err(_) => return Ok(false),
     }
     delete_session(directory, trimmed, None).await
 }

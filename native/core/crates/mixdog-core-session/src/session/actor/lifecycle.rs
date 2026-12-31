@@ -134,6 +134,10 @@ impl SessionActor {
             self.retry_due |= self.outbox.awaits_retry();
             return;
         };
+        // A log that takes no write takes the delete mark alone: what waited for it is never written.
+        if self.acked.takes_no_write() && set.get(mixdog_store::summary::DELETED) == Some(&Value::Bool(true)) {
+            self.fail_all(CoreError::BarrierFailed { scope: "thread".into(), io_kind: "storeDamaged".into() });
+        }
         let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, ..Default::default() }) });
         self.accept_record(meta, Class::Control, Display::None, Vec::new(), vec![Effect::MarkAck(marked)]);
     }
@@ -261,6 +265,7 @@ impl SessionActor {
             || self.settling
             || self.quota.settling > 0
             || !self.settling_retries.is_empty()
+            || !self.repairs.is_empty()
             || self.starting
             || self.goal_checking
             || self.cell.attached() != 0

@@ -633,6 +633,7 @@ const SECTIONS: Readonly<Record<string, SectionDef>> = {
   'thread/promptRestore': { stateKey: 'promptRestore', field: 'promptRestore' },
   'thread/pendingUndo/updated': { stateKey: 'pendingUndo', field: 'pendingUndo' },
   'thread/undoScope/updated': { stateKey: 'undoScope', field: 'undoScope' },
+  'thread/damage/updated': { stateKey: 'damage', field: 'damage' },
   'thread/providerAccount/changed': { stateKey: 'providerAccountChange', field: 'providerAccountChange' },
   'thread/remote/updated': { stateKey: 'remoteEnabled', field: 'remoteEnabled' },
   'thread/setupUiRequest/updated': { stateKey: 'setupUiRequest', field: 'setupUiRequest' },

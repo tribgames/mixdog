@@ -206,7 +206,12 @@ pub(super) fn release_held_entry(entry: &mut Value) -> bool {
 impl SessionActor {
     /// Answers `tx` once everything accepted so far is on disk (`Ok`; a write a failed save held goes again with it), or
     /// once that write fails (`Err`).
+    /// A log that takes no write never takes them: nothing is waited for.
     pub(super) fn when_writes_landed(&mut self, tx: oneshot::Sender<Result<(), RunError>>) {
+        if self.acked.takes_no_write() {
+            let _ = tx.send(Ok(()));
+            return;
+        }
         match self.outbox.last_id().filter(|through| self.outbox.unwritten_through(*through)) {
             None => {
                 let _ = tx.send(Ok(()));

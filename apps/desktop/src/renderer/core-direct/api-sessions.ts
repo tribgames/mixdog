@@ -226,6 +226,7 @@ export function createSessionsApi(ctx: DirectContext): SessionsApi {
     previewUndo: (sessionId, position) => withDirectErrors(session.previewUndo(trimmed(sessionId), position)),
     undoToPoint: (sessionId, request) => withDirectErrors(session.undoToPoint(trimmed(sessionId), request)),
     abandonUndo: (sessionId, opId) => withDirectErrors(session.abandonUndo(trimmed(sessionId), opId)),
+    repairSession: (sessionId) => withDirectErrors(session.repairSession(trimmed(sessionId))),
     setVisibleSessions: (sessionIds) => states.setVisible(sessionIds),
 
     // ── the states ──

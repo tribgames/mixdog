@@ -98,6 +98,10 @@ pub(crate) enum Ctl {
         outcome: RunOutcome,
         changes: Option<mixdog_protocol::TurnEndChanges>,
     },
+    /// A read of the thread's model context met damage of its log.
+    ContextUnreadable,
+    /// The user's repair of the thread's damaged log (`thread/repair`), answered once the thread takes writes again.
+    Repair(tokio::sync::oneshot::Sender<Result<mixdog_core_api::Reply, CoreError>>),
     /// The user's "Retry storage" (SM §8 `PendingRollback`).
     RetryStorage,
     /// [`Self::RetryStorage`] for a caller that waits for it: answered at once while the log holds no write of unknown

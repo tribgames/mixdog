@@ -352,6 +352,9 @@ async fn a_session_that_lost_state_opens_read_only_until_the_blob_is_back() {
     let deps = env.deps();
     let refused = on_lane(move |l| LogWriter::open(l, opened, deps).err()).await;
     assert!(matches!(refused, Some(OpenAppendError::BodiesLost(_))), "{refused:?}");
+    let (data, deps) = (env.data.clone(), env.deps());
+    let repaired = on_lane(move |l| repair_damage(l, &data, "s1", &deps, &mut || Ok(())).err()).await;
+    assert!(matches!(repaired, Some(RepairError::BodiesLost(_))), "a cut brings no blob back: {repaired:?}");
     let path = blobs.path(&lost.digest);
     std::fs::write(&path, &lost.bytes).unwrap();
     let opened = env.reopen("s1").await.unwrap();

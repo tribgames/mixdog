@@ -22,9 +22,7 @@
   background: color-mix(in srgb, var(--mx-text) 6%, var(--mx-bg-base));
   color: var(--mx-text-muted);
   box-shadow: var(--mx-floating);
-  transition:
-    color var(--mx-motion-chrome),
-    opacity var(--mx-motion-chrome);
+  transition: color var(--mx-motion-chrome);
 }
 .browser-zoom-percent-wrap {
   position: relative;
@@ -114,17 +112,12 @@
   opacity: var(--mx-op-disabled);
   cursor: default;
 }
-/* Touch tier: a 44dp pill holding 44dp steps; no hover rest state. */
+/* Touch tier: a 44dp pill holding 44dp steps; no hover rest state. Solid, as
+   on the PC: at opacity .85 an Android phone painted its shadow alone. */
 html[data-mixdog-mobile-tabs] .browser-zoom-pill {
   height: var(--mx-touch);
   bottom: 12px;
   padding: 0 6px 0 2px;
-  opacity: var(--mx-op-soft);
-}
-/* The open menu lives inside the pill: the pill is solid while it is open,
-   so the page does not show through the menu. */
-html[data-mixdog-mobile-tabs] .browser-zoom-pill:has(> .browser-zoom-percent-wrap > .browser-zoom-menu) {
-  opacity: 1;
 }
 html[data-mixdog-mobile-tabs] .browser-zoom-step {
   width: var(--mx-touch);

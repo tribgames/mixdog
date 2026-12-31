@@ -192,6 +192,7 @@ const COMPOSER_ROUTE_FIELDS = [
   'workspace',
   'promptRestore',
   'pendingUndo',
+  'damage',
   'promptHistoryList',
   'provider',
   'model',

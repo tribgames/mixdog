@@ -5251,6 +5251,28 @@
       },
       "type": "object"
     },
+    "ThreadDamage": {
+      "description": "What a client says of a thread whose stored log takes no write (`ThreadState.damage`).",
+      "properties": {
+        "keptUntil": {
+          "default": null,
+          "description": "When the newest message that stays was written (epoch ms); `null` when none tells its time.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "repairable": {
+          "description": "`thread/repair` can make the thread take writes again. `false`: contents the thread's state needs are missing, which a cut brings none of back; the thread can still be read, forked and deleted.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "repairable"
+      ],
+      "type": "object"
+    },
     "ThreadFrameParams": {
       "description": "One publication of the session's state as Node's frame publisher made it (`frame-batched-store.mjs`): the changes since the previous `thread/frame` are one state, and `structureRevision` goes up by one when they changed the rows' structure. Only a reader that shows Node's frames (the phone) reads it; the other notifications are unchanged.",
       "properties": {
@@ -6268,6 +6290,28 @@
       ],
       "type": "object"
     },
+    "ThreadSectionParams_for_Nullable_ThreadDamage": {
+      "description": "Params of the `thread/<section>/updated` notifications: one typed section of the projection.",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ThreadDamage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
     "ThreadSectionParams_for_Nullable_ThreadRoomView": {
       "description": "Params of the `thread/<section>/updated` notifications: one typed section of the projection.",
       "properties": {
@@ -6515,6 +6559,17 @@
               "type": "null"
             }
           ]
+        },
+        "damage": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ThreadDamage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread's stored log is damaged: it takes no write, or the model context cannot be read whole (`thread/damage/updated`); absent on a thread whose damage keeps nothing from it."
         },
         "goal": true,
         "pendingUndo": {
@@ -9705,6 +9760,25 @@
         },
         "params": {
           "$ref": "#/definitions/ThreadSectionParams_for_String"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Section `damage`: the thread's stored log takes no write, or takes writes again (`null`).",
+      "properties": {
+        "method": {
+          "enum": [
+            "thread/damage/updated"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadSectionParams_for_Nullable_ThreadDamage"
         }
       },
       "required": [

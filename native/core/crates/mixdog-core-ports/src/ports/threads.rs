@@ -261,6 +261,8 @@ pub enum Section {
     PendingUndo(Option<mixdog_app_protocol_params::v2::thread::PendingUndoState>),
     /// What an undo preview's token covers on the thread, as one opaque value (`thread/undoScope/updated`).
     UndoScope(String),
+    /// The thread's stored log takes no write (`thread/damage/updated`); `None` once it takes writes again.
+    Damage(Option<mixdog_app_protocol_params::v2::thread::ThreadDamage>),
     ProviderAccount(ProviderAccountChange),
     Remote(bool),
     /// The setup tool's desktop request waiting for a claim; `None` once it is claimed or its

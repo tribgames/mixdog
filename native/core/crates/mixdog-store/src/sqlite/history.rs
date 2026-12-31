@@ -147,8 +147,39 @@ impl SqliteStore {
         cursor: Option<crate::context::ContextCursor>,
         limit: usize,
     ) -> Result<crate::context::ContextPage, crate::context::ContextError> {
-        let (rows, next) = self.with_of(&levels(lineage), |c| crate::context::rows_on(c, lineage, cut, cursor, limit))?;
-        crate::context::read_frames(lane, sessions, rows, next)
+        let (rows, next, missing) = self.with_of(&levels(lineage), |c| crate::context::rows_on(c, lineage, cut, cursor, limit))?;
+        match missing {
+            Some(damage) => Err(crate::log::ReadError::Damaged(damage).into()),
+            None => crate::context::read_frames(lane, sessions, rows, next),
+        }
+    }
+
+    /// [`Self::context_page_on_lane`] for a reader that takes what is readable: a row the log's damage took reads as
+    /// [`crate::context::lost_body`].
+    pub fn context_page_past_damage_on_lane(
+        &self,
+        lane: &InLane<InteractiveIo>,
+        sessions: &Path,
+        lineage: &[LineageLevel],
+        cut: Option<u64>,
+        cursor: Option<crate::context::ContextCursor>,
+        limit: usize,
+    ) -> Result<crate::context::ContextPage, crate::context::ContextError> {
+        let read = self.with_of(&levels(lineage), |c| crate::context::rows_on(c, lineage, cut, cursor, limit))?;
+        crate::context::read_frames_past(lane, sessions, &lineage[0].session, read, |rows| {
+            self.with_of(&levels(lineage), |c| {
+                let mut facets = c.prepare_cached("SELECT facets FROM history WHERE session = ?1 AND ordinal = ?2")?;
+                let mut roles = std::collections::HashMap::new();
+                for (session, ordinal) in rows {
+                    let held: Option<Option<String>> = facets.query_row(params![session, *ordinal as i64], |r| r.get(0)).optional()?;
+                    let held: Option<serde_json::Value> = held.flatten().and_then(|facets| serde_json::from_str(&facets).ok());
+                    if let Some(role) = held.as_ref().and_then(|facets| facets.get("role")).and_then(serde_json::Value::as_str) {
+                        roles.insert((session.clone(), *ordinal), role.to_owned());
+                    }
+                }
+                Ok(roles)
+            })
+        })
     }
 
     /// How many messages the model context of `lineage` holds: the rows of [`Self::context_page_on_lane`], counted
@@ -201,7 +232,7 @@ impl SqliteStore {
             let (mut cursor, mut scanned) = (None, start());
             loop {
                 match self.with_of(&levels(lineage), |c| crate::context::rows_on(c, lineage, cut, cursor, PAGE_ROWS)) {
-                    Ok((rows, next)) => {
+                    Ok((rows, next, _)) => {
                         page(&mut scanned, rows);
                         match next {
                             Some(next) => cursor = Some(next),

@@ -39,7 +39,7 @@ R2, R26–R35, §4.11. Where this file differs from them, §11 lists the decisio
   A gap comes from a group file and from nothing else: a rotation and the segment after a group
   file take `current + 1`; every new file appears whole under its name by one rename, so a
   crash leaves the name or does not; no log file is ever deleted or renumbered except by
-  `session.repair` (§3.4), which removes the newest files down to the damage, so it leaves no
+  `thread/repair` (§3.4), which removes only a damaged group file that is the newest one, so it leaves no
   gap before a file it keeps; a number never wraps (a name has 6 digits; a 7-digit name is not
   a log name and the listing fails on it, §6.3). A file whose name says one kind and whose
   bytes are the other is never read as either: a file after a gap that does not start with a
@@ -193,16 +193,38 @@ journal entries use `ItemKey` = `Text<4096>` and fit as well.
   `damaged{file_no, offset, ordinal}` (catalog `sessions.damage`, JSON as in §8.2); rows before it stay
   pageable; writes answer `storeDamaged`. A positioned read that fails the CRC check in an
   older file marks the session damaged the same way.
-- The only repair is the user-confirmed `session.repair{confirm}`: move the bytes from the
-  damage point to the end of that file, and every newer log file, to
-  `quarantine/session_damage/<escaped "damage/<id>/<file_no>/<offset>">/`, truncate at the
-  damage point, `sync_file`, then append `meta{set:{repairedAt, repairCutOrdinal}}`.
+- The only repair is the user's own request (`thread/repair`; no tool, schedule, webhook or
+  hook asks for it), on the damage an open reports at that moment: damage after the newest
+  usable anchor (§3.5), which alone refuses writes. Older damage leaves the log writable and is
+  never cut, so no row after a usable anchor is lost to it. The steps, under the writer claim,
+  which is checked before the first of them and again right before the truncation:
+  copy the bytes from the damage point to the end of that file, which is the newest one, to
+  `quarantine/session_damage/<escaped "damage/<id>/<file_no>/<offset>">/` and sync them; write
+  `reason.json`; truncate at the damage point; `sync_file`; then
+  append `meta{set:{repairedAt, repairCutOrdinal}}` and a `display` row of kind `repaired`. A
+  kill before the cut leaves the damaged log as it was; one after it leaves a healthy log. A
+  damaged log another log continues past the damage point is refused. The session's index rows
+  go before the truncation and are made again from the log after it; while they are not, the
+  repair has failed, no read answers for the session, and its next open, write, repair or start
+  makes them.
   A place repaired before (the folder holds a `reason.json`) is repaired into
   `damage/<id>/<file_no>/<offset>/<n>`, n = 2, 3, …: no repair replaces another's files. A
   folder without `reason.json` is the same repair, interrupted, and is finished.
   A damaged group file (§3.6) is moved whole, wherever in it the damage was found: it is used
   whole or not at all, and the file before it becomes the newest
   (`store_tests::repairing_a_damaged_group_file_moves_it_whole`).
+- A damaged log is deleted without a repair: its delete mark is written to a new segment past
+  the damage, whose anchor makes the log read as deleted, and the ordinary purge removes the
+  folder.
+- The purge of a deleted session removes everything repairs of it set aside
+  (`quarantine/session_damage/damage%2F<id>%2F*`) before its folder, so a removal that fails is
+  taken up again whole.
+- Older damage that takes a row of the model context (§6.4) leaves the log writable and every
+  turn's read of the context failing. The read tells it, until the context reads again after a
+  compaction or a rewind; a fork and a clear's copy read the context past it, a stand-in
+  (`context::LOST_BODY`) for each row taken. An index
+  rebuilt from such a log holds no row from the damage on: `sessions.damage.ordinal` says where,
+  a context that begins before it reads as damaged, and a fork has one stand-in for those rows.
 
 ### 3.5 Reverse scan
 
@@ -260,7 +282,9 @@ member:
   whole frame by §3.2 inside them with the next ordinal, none a marker, a `checkpoint` or a
   `session`, and exactly `count` of them; any failure is corruption at the marker (§3.4: the
   session opens read-only from there, nothing after it is truncated or returned, the only repair
-  is `session.repair`) — the same policy as a damaged frame, wherever the group is in the log.
+  is `thread/repair`) — the same policy as a damaged frame, wherever the group is in the log. A
+  member that checks and is no valid record (§3.2) is such a failure too: none of the group is
+  used, and a repair cuts from the marker.
   A payload starting `#group ` that is not a marker is `framing` damage.
 
 A group of more than `GROUP_IN_PLACE_MAX` member bytes is not appended: it is a _group file_
@@ -280,7 +304,7 @@ the head's plus `bytes`. It is used whole or not at all:
   the whole file: `damaged{file_no, offset: 0, ordinal: the head's}`. The session opens
   read-only holding exactly the state before the group (the head's checkpoint); a forward read
   returns nothing of the file, the head's checkpoint included. There is no torn tail in a group
-  file and nothing in it is ever truncated; `session.repair` moves it whole (§3.4).
+  file and nothing in it is ever truncated; `thread/repair` moves it whole (§3.4).
   A reader folds the members as it checks them, in bounded memory, into a fold of that open that
   is returned only once the whole group has checked; until then nothing outside the open sees a
   member, and when the check fails the open returns the fold of the head's state
@@ -471,7 +495,9 @@ and fails the read as before) never stops a read of the log:
   may be stale (a lost Stop or tool receipt leaves queue entries that were settled), so the
   log is read-only: `LogWriter::open` refuses (`OpenAppendError::BodiesLost`, answered as
   `storeDamaged`), so nothing executes, checkpoints or is rewritten from it, until the
-  missing blobs are restored and an open reads the log whole. It fails
+  missing blobs are restored and an open reads the log whole. A repair (§3.4) brings no blob
+  back and is refused; a fork and a deletion work. A session read shows a message whose body is
+  lost as a stand-in text (`context::LOST_BODY`), which a fork carries. It fails
   `BlobError::Missing{digest}` when the session's own header is lost and no later
   checkpoint holds it: no session opens without its header.
 - **Index** (rebuild, reconcile, adoption): a record whose body the projection cannot read

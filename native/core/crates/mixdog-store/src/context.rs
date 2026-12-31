@@ -26,6 +26,7 @@ use serde_json::Value;
 
 use crate::blobs::BlobError;
 use crate::blobs::BlobStore;
+use crate::log::Damage;
 use crate::log::ReadError;
 use crate::log::parse_frame_payload;
 use crate::log::read_frame_payload;
@@ -64,7 +65,17 @@ pub struct ContextRow {
 pub struct ContextPage {
     pub rows: Vec<ContextRow>,
     frames: HashMap<(String, u64), Vec<u8>>,
+    /// The frames that are damaged, of a read that goes on past them ([`read_frames_past`]), and the roles of their rows.
+    damaged: std::collections::HashSet<(String, u64)>,
+    roles: HashMap<(String, u64), String>,
     pub next: Option<ContextCursor>,
+}
+
+impl ContextPage {
+    /// Whether some of its rows are read as [`lost_body`] for damage of the log.
+    pub fn is_damaged(&self) -> bool {
+        !self.damaged.is_empty()
+    }
 }
 
 /// A message of the context: the 1.4.5 message object (`role`, `content`, …).
@@ -125,11 +136,12 @@ pub(crate) const CONTEXT_BASE_ROW_SQL: &str = "SELECT ordinal, idx, ver, iid, fi
 fn plan(c: &Connection, lineage: &[LineageLevel], cut: Option<u64>) -> Result<Vec<Span>, DbError> {
     let mut spans = Vec::new();
     for (level, l) in lineage.iter().enumerate() {
-        let (start, as_of) = if level == 0 {
+        // A level 0 with an end is a log read up to its damage: its rows as they stood there, like a base's at its fork point.
+        let (start, as_of) = if level == 0 && l.end.is_none() {
             let start: Option<i64> = c.prepare_cached(CONTEXT_START_SQL)?.query_row([&l.session], |r| r.get(0)).optional()?;
             (start, None)
         } else {
-            let bound = l.end.unwrap_or(u64::MAX).min(cut.unwrap_or(u64::MAX));
+            let bound = l.end.unwrap_or(u64::MAX).min(cut.filter(|_| level > 0).unwrap_or(u64::MAX));
             let start: Option<i64> = c.prepare_cached(CONTEXT_BASE_START_SQL)?.query_row(params![l.session, sql_ordinal(bound)], |r| r.get(0)).optional()?;
             (start, Some(bound))
         };
@@ -179,18 +191,31 @@ fn fetch_span(tx: &Connection, session: &str, as_of: Option<u64>, from: (u64, u3
     Ok((latest, more))
 }
 
+/// Where `sessions.damage` says the log of the session stopped reading when its rows were rebuilt: the index holds no row
+/// from there to the end the log had then.
+fn unprojected_from(damage: Option<&str>) -> Option<Damage> {
+    let damage: Value = serde_json::from_str(damage?).ok()?;
+    let of = |key: &str| damage.get(key).and_then(Value::as_u64);
+    Some(Damage { file_no: u32::try_from(of("file_no")?).ok()?, offset: of("offset")?, ordinal: of("ordinal")? })
+}
+
+/// The rows of one page, the next cursor, and the damage a rebuilt index left this context's rows out from, unless a page
+/// before this one went past it.
+pub(crate) type RowsRead = (Vec<ContextRow>, Option<ContextCursor>, Option<Damage>);
+
 /// Step 1's index part: the rows of one page and the next cursor, in one read snapshot.
-pub(crate) fn rows_on(
-    c: &Connection,
-    lineage: &[LineageLevel],
-    cut: Option<u64>,
-    cursor: Option<ContextCursor>,
-    limit: usize,
-) -> Result<(Vec<ContextRow>, Option<ContextCursor>), DbError> {
+pub(crate) fn rows_on(c: &Connection, lineage: &[LineageLevel], cut: Option<u64>, cursor: Option<ContextCursor>, limit: usize) -> Result<RowsRead, DbError> {
     let own = crate::sqlite::read_snapshot(c)?;
     let tx: &Connection = own.as_deref().unwrap_or(c);
-    let rev: i64 = tx.prepare_cached("SELECT history_rev FROM sessions WHERE id = ?1")?.query_row([&lineage[0].session], |r| r.get(0)).optional()?.unwrap_or(0);
+    let (rev, damage): (i64, Option<String>) = tx
+        .prepare_cached("SELECT history_rev, damage FROM sessions WHERE id = ?1")?
+        .query_row([&lineage[0].session], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?
+        .unwrap_or_default();
     let spans = plan(tx, lineage, cut)?;
+    // A log read up to its damage (a level 0 with an end) has every row before it.
+    let own_from = spans.last().filter(|span| span.level == 0 && lineage[0].end.is_none()).map(|span| span.from);
+    let missing = unprojected_from(damage.as_deref()).filter(|damage| own_from.is_some_and(|from| damage.ordinal >= from));
     let first = &spans[0];
     let start = (first.level, first.from);
     let mut cur = match cursor {
@@ -199,6 +224,7 @@ pub(crate) fn rows_on(
         None => ContextCursor { history_rev: rev as u64, start, span: 0, from: (first.from, 0) },
     };
     let limit = limit.max(1);
+    let missing = missing.filter(|damage| cur.span + 1 < spans.len() || cur.from.0 <= damage.ordinal);
     let mut out: Vec<ContextRow> = Vec::new();
     let mut bytes = 0u64;
     let mut seen: std::collections::HashSet<(usize, i64)> = std::collections::HashSet::new();
@@ -234,7 +260,7 @@ pub(crate) fn rows_on(
         }
     }
     let next = (cur.span < spans.len()).then_some(cur);
-    Ok((out, next))
+    Ok((out, next, missing))
 }
 
 /// Step 1's frame part: each distinct frame of `rows` read and checked.
@@ -253,13 +279,52 @@ pub(crate) fn read_frames(
         let payload = read_frame_payload(lane, &sessions.join(&row.session), row.body, row.frame_len)?;
         frames.insert(key, payload);
     }
-    Ok(ContextPage { rows, frames, next })
+    Ok(ContextPage { rows, frames, damaged: Default::default(), roles: Default::default(), next })
+}
+
+/// [`read_frames`] of a read that goes on past damage: a row whose frame is damaged is kept without it, and rows the index
+/// was rebuilt without (`missing`) are told by one row where they were.
+pub(crate) fn read_frames_past(
+    lane: &InLane<InteractiveIo>,
+    sessions: &Path,
+    own: &str,
+    (mut rows, next, missing): RowsRead,
+    roles: impl FnOnce(&[(String, u64)]) -> Result<HashMap<(String, u64), String>, DbError>,
+) -> Result<ContextPage, ContextError> {
+    let mut damaged = std::collections::HashSet::new();
+    if let Some(at) = missing {
+        let after = |row: &ContextRow| row.session == own && row.ordinal > at.ordinal;
+        if next.is_none() || rows.iter().any(after) {
+            let place = rows.iter().position(after).unwrap_or(rows.len());
+            let body = FramePos { ordinal: at.ordinal, file_no: at.file_no, offset: at.offset };
+            let iid = format!("damaged-{}", at.ordinal);
+            rows.insert(place, ContextRow { session: own.to_owned(), ordinal: at.ordinal, idx: 0, iid, body, frame_len: 0 });
+            damaged.insert((own.to_owned(), at.ordinal));
+        }
+    }
+    let mut frames = HashMap::new();
+    for row in &rows {
+        let key = (row.session.clone(), row.body.ordinal);
+        if frames.contains_key(&key) || damaged.contains(&key) {
+            continue;
+        }
+        match read_frame_payload(lane, &sessions.join(&row.session), row.body, row.frame_len) {
+            Ok(payload) => drop(frames.insert(key, payload)),
+            Err(ReadError::Damaged(_)) => drop(damaged.insert(key)),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let unread: Vec<(String, u64)> =
+        rows.iter().filter(|row| damaged.contains(&(row.session.clone(), row.body.ordinal))).map(|row| (row.session.clone(), row.ordinal)).collect();
+    let roles = if unread.is_empty() { HashMap::new() } else { roles(&unread)? };
+    Ok(ContextPage { rows, frames, damaged, roles, next })
 }
 
 /// A page after step 2: the bodies, some waiting for their out-of-line bytes.
 #[derive(Debug)]
 pub struct DecodedContext {
-    messages: Vec<(String, FramePos, Pending)>,
+    /// Each row's id, frame and body, with the role its record names (none for an amend's or a replacement's).
+    messages: Vec<(String, FramePos, Pending, Option<String>)>,
     pub next: Option<ContextCursor>,
 }
 
@@ -275,11 +340,11 @@ enum Pending {
 impl DecodedContext {
     /// Whether step 3 is needed.
     pub fn needs_blobs(&self) -> bool {
-        self.messages.iter().any(|(_, _, p)| !matches!(p, Pending::Body(_)))
+        self.messages.iter().any(|(_, _, p, _)| !matches!(p, Pending::Body(_)))
     }
 
     fn blobs(&self) -> impl Iterator<Item = &BodyBlob> {
-        self.messages.iter().filter_map(|(_, _, p)| match p {
+        self.messages.iter().filter_map(|(_, _, p, _)| match p {
             Pending::Body(_) => None,
             Pending::Blob(b) | Pending::Entry(b, _) => Some(b),
         })
@@ -288,7 +353,24 @@ impl DecodedContext {
 
 /// The out-of-line bodies of a decoded page, by digest.
 #[derive(Debug, Default)]
-pub struct ContextBlobs(HashMap<String, Vec<u8>>);
+pub struct ContextBlobs {
+    read: HashMap<String, Vec<u8>>,
+    /// Those missing or corrupt (FORMAT.md §4.5): their messages read as [`lost_body`].
+    lost: std::collections::HashSet<String>,
+}
+
+/// What a message says whose stored content is gone.
+pub const LOST_BODY: &str = "[This message could not be read: its stored content is missing.]";
+
+/// The body a message of `role` reads as when its stored one is gone (FORMAT.md §4.5), marked so a reader can tell it.
+pub fn lost_body(role: &str) -> Value {
+    serde_json::json!({ "role": role, "content": LOST_BODY, "meta": { "bodyLost": true } })
+}
+
+/// Whether `body` stands for one that is gone.
+pub fn is_lost_body(body: &Value) -> bool {
+    body.pointer("/meta/bodyLost") == Some(&Value::Bool(true))
+}
 
 /// Step 2 (interactive CPU): parses the page's records and takes each row's body.
 pub fn decode_context(lane: &InLane<CpuInteractive>, page: ContextPage) -> Result<DecodedContext, ContextError> {
@@ -296,6 +378,14 @@ pub fn decode_context(lane: &InLane<CpuInteractive>, page: ContextPage) -> Resul
     let mut messages = Vec::with_capacity(page.rows.len());
     for row in page.rows {
         let key = (row.session.clone(), row.body.ordinal);
+        if page.damaged.contains(&key) {
+            // One stand-in for a whole replacement.
+            if row.idx == 0 || row.body.ordinal != row.ordinal {
+                let role = page.roles.get(&(row.session, row.ordinal)).map_or("user", String::as_str);
+                messages.push((row.iid, row.body, Pending::Body(lost_body(role)), None));
+            }
+            continue;
+        }
         if !records.contains_key(&key) {
             let record = parse_frame_payload(lane, row.body, &page.frames[&key])?;
             records.insert(key.clone(), record);
@@ -313,7 +403,11 @@ pub fn decode_context(lane: &InLane<CpuInteractive>, page: ContextPage) -> Resul
             },
             _ => return Err(mismatch("not the row's item, amend or compaction")),
         };
-        messages.push((row.iid, row.body, pending));
+        let role = match &records[&key] {
+            Record::Item(r) => r.role.as_ref().map(|role| role.as_str().to_owned()),
+            _ => None,
+        };
+        messages.push((row.iid, row.body, pending, role));
     }
     Ok(DecodedContext { messages, next: page.next })
 }
@@ -330,8 +424,13 @@ pub fn read_context_blobs(lane: &InLane<InteractiveIo>, blobs: &BlobStore, page:
     let mut out = ContextBlobs::default();
     for b in page.blobs() {
         let digest = &b.descriptor().digest;
-        if !out.0.contains_key(digest.as_str()) {
-            out.0.insert(digest.as_str().to_owned(), blobs.read(lane, digest)?);
+        if out.read.contains_key(digest.as_str()) || out.lost.contains(digest.as_str()) {
+            continue;
+        }
+        match blobs.read(lane, digest) {
+            Ok(bytes) => drop(out.read.insert(digest.as_str().to_owned(), bytes)),
+            Err(BlobError::Missing { .. } | BlobError::Corrupt { .. }) => drop(out.lost.insert(digest.as_str().to_owned())),
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(out)
@@ -341,14 +440,25 @@ pub fn read_context_blobs(lane: &InLane<InteractiveIo>, blobs: &BlobStore, page:
 pub fn finish_context(_lane: &InLane<CpuInteractive>, page: DecodedContext, blobs: ContextBlobs) -> Result<Vec<ContextMessage>, ContextError> {
     let mut entries: HashMap<String, Vec<crate::schema::record::ReplacementEntry>> = HashMap::new();
     let mut out = Vec::with_capacity(page.messages.len());
-    for (iid, pos, pending) in page.messages {
+    for (iid, pos, pending, role) in page.messages {
         let bad = |reason: String| ContextError::Mismatch { iid: iid.clone(), pos, reason };
         let bytes = |b: &BodyBlob| {
             let d = b.descriptor().digest.as_str();
-            blobs.0.get(d).ok_or_else(|| bad(format!("blob {d} not read")))
+            blobs.read.get(d).ok_or_else(|| bad(format!("blob {d} not read")))
         };
+        let lost = |b: &BodyBlob| blobs.lost.contains(b.descriptor().digest.as_str());
         let body = match pending {
             Pending::Body(v) => v,
+            Pending::Blob(b) if lost(&b) => match role {
+                Some(role) => lost_body(&role),
+                // An amend names no role: nothing says whose message it was.
+                None => continue,
+            },
+            // One stand-in for the whole replacement.
+            Pending::Entry(b, idx) if lost(&b) => match idx {
+                0 => lost_body("user"),
+                _ => continue,
+            },
             Pending::Blob(b) => serde_json::from_slice(bytes(&b)?).map_err(|e| bad(e.to_string()))?,
             Pending::Entry(b, idx) => {
                 let d = b.descriptor().digest.as_str().to_owned();

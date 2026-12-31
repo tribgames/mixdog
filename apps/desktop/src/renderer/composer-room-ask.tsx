@@ -156,12 +156,21 @@ export function contentAsking(content: DesktopPromptContent, agentIds: readonly 
 }
 
 /** The tag chip in front of the input: who answers this message. */
-export function RoomMentionChip({ member, onRemove }: { member: RoomMemberLabel; onRemove(): void }) {
+export function RoomMentionChip({
+  member,
+  locked,
+  onRemove,
+}: {
+  member: RoomMemberLabel;
+  locked: boolean;
+  onRemove(): void;
+}) {
   return (
     <button
       type="button"
       className="mx-chat-tag"
       aria-label={t('Remove {{name}}', { name: member.name })}
+      disabled={locked}
       onClick={onRemove}
     >
       {`@${member.name}`}

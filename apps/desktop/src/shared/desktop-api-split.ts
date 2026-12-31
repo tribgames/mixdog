@@ -49,6 +49,7 @@ export const DIRECT_KEYS = {
     'previewUndo',
     'undoToPoint',
     'abandonUndo',
+    'repairSession',
     'setVisibleSessions',
     'getSnapshot',
     'subscribeState',

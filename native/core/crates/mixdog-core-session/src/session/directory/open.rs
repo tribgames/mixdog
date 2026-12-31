@@ -345,8 +345,8 @@ impl DirInner {
             }
         };
         let seed_tail = has_window_ends && log.tail.is_empty();
-        let fold_deps = deps.clone();
-        let opened = on_lane_wait(deps.lanes.cpu, &token, move |lane| fold_opened(lane, &fold_deps, log, &ends, seed_tail)).await?;
+        let (fold_deps, thread) = (deps.clone(), id.clone());
+        let opened = on_lane_wait(deps.lanes.cpu, &token, move |lane| fold_opened(lane, &fold_deps, thread, log, &ends, seed_tail)).await?;
         let folded = std::time::Instant::now();
         deps.store.unheld(id).await;
         let (store, thread) = (deps.store.clone(), id.clone());

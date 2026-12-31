@@ -25,6 +25,7 @@ use mixdog_core_api::domain::ownership::Ownership;
 use mixdog_fsio::space::is_disk_full;
 use mixdog_rt::DurabilityIo;
 use mixdog_rt::InLane;
+use mixdog_rt::MaintenanceIo;
 
 use crate::blobs::BlobError;
 use crate::blobs::BlobStore;
@@ -522,9 +523,29 @@ fn fold_members(
     }
 }
 
+/// The records of the committed `frames` of `buf` up to the first that is no valid record, and where that is damage of the
+/// record layer (FORMAT.md §3.2): its offset and ordinal, or those of the group it is a member of, which is used whole or
+/// not at all (§3.6).
+fn parse_committed<'a>(frames: &'a [framing::Committed], buf: &[u8]) -> (Vec<(Record, &'a framing::Committed)>, Option<(usize, u64)>) {
+    let mut records = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let Ok(record) = parse_record(frame.payload(buf)) else {
+            let (start, ordinal) = frame.group.unwrap_or((frame.start, frame.ordinal));
+            records.retain(|(_, before): &(Record, &framing::Committed)| before.ordinal < ordinal);
+            return (records, Some((start, ordinal)));
+        };
+        records.push((record, frame));
+    }
+    (records, None)
+}
+
 /// J2's tail part: parses the anchor and the tail, reads the anchor state's blob, and runs
 /// the fold's index lookups (a tail rewind below the checkpoint).
 pub fn read_tail<L: IoLane>(_lane: &InLane<L>, head: HeadRead, blobs: &BlobStore, index: &dyn LineageIndex) -> Result<TailRead, OpenError> {
+    read_tail_unlaned(head, blobs, index)
+}
+
+fn read_tail_unlaned(head: HeadRead, blobs: &BlobStore, index: &dyn LineageIndex) -> Result<TailRead, OpenError> {
     if head.group_file {
         return read_group_file(head, blobs, index);
     }
@@ -545,23 +566,15 @@ pub fn read_tail<L: IoLane>(_lane: &InLane<L>, head: HeadRead, blobs: &BlobStore
     let mut resolve = counting(blobs, &gone, &mut bytes_read);
     let anchor_record = parse_record(anchor.payload(buf)).map_err(OpenError::Format)?;
 
-    // Fold the tail; a committed frame that is not a valid record is damage of the record
-    // layer at that frame (FORMAT.md §3.2).
     let mut status = match scan.end {
         ScanEnd::Clean => LogStatus::Clean,
         ScanEnd::Torn { offset } => LogStatus::Torn { offset },
         ScanEnd::Corrupt { offset, ordinal, .. } => damaged(offset, ordinal),
     };
     let mut committed_end = window_start + anchor.end() as u64;
-    let mut records = Vec::with_capacity(tail.len());
-    for frame in tail {
-        match parse_record(frame.payload(buf)) {
-            Ok(record) => records.push((record, frame)),
-            Err(_) => {
-                status = damaged(window_start + frame.start as u64, frame.ordinal);
-                break;
-            }
-        }
+    let (records, unread) = parse_committed(tail, buf);
+    if let Some((start, ordinal)) = unread {
+        status = damaged(window_start + start as u64, ordinal);
     }
     let folded = fold_at_anchor(anchor_record, anchor_pos, &session_name, &mut resolve).and_then(|fold| {
         let effects = fold.prepare(records.iter().map(|(r, _)| r), index, &mut resolve)?;
@@ -622,6 +635,24 @@ fn decode_tail_unlaned(tail: TailRead) -> OpenedLog {
         last_is_anchor,
         group_file: head.group_file,
     }
+}
+
+/// The fold of a session deleted past its damage ([`LogWriter::open_past_damage`]): a forward read stops at the damage and
+/// never meets the delete mark, which the bounded open does. `None` for a log its newest file does not mark deleted.
+pub(crate) fn deleted_past_damage_unlaned(dir: &Path, blobs: &BlobStore) -> Option<Fold> {
+    struct NoRows;
+    impl LineageIndex for NoRows {
+        fn live_rows(&self, _session: &str, _from: u64, to: u64) -> Result<(u64, u64), crate::fold::LookupError> {
+            Err(crate::fold::LookupError::Behind { projected: 0, needed: to })
+        }
+
+        fn live_compaction_before(&self, _session: &str, before: u64) -> Result<Option<FramePos>, crate::fold::LookupError> {
+            Err(crate::fold::LookupError::Behind { projected: 0, needed: before })
+        }
+    }
+    let head = read_head_of(dir, list_logs(dir).ok()?).ok()?;
+    let opened = decode_tail_unlaned(read_tail_unlaned(head, blobs, &NoRows).ok()?);
+    (opened.fold.header.get(crate::summary::DELETED) == Some(&serde_json::Value::Bool(true))).then_some(opened.fold)
 }
 
 /// J2: a window or open-set frame read and checked, left unparsed (decode parses it).
@@ -814,21 +845,14 @@ pub(crate) fn read_forward_unlaned(dir: &Path, from: FramePos, max_bytes: u64) -
         let buf = read_range(&mut file, &path, from.offset, len as usize)?;
         let final_window = from.offset + len == size;
         let scan = framing::scan(&buf, from.offset, 0, from.ordinal);
-        let mut frames = Vec::with_capacity(scan.frames.len());
-        let mut damage = None;
-        for f in &scan.frames {
-            let pos = FramePos { ordinal: f.ordinal, file_no: from.file_no, offset: from.offset + f.start as u64 };
-            match parse_record(f.payload(&buf)) {
-                Ok(r) => frames.push((r, pos, f.frame_len() as u64)),
-                Err(_) => {
-                    damage = Some(Damage { file_no: from.file_no, offset: pos.offset, ordinal: pos.ordinal });
-                    break;
-                }
-            }
-        }
+        let (records, unread) = parse_committed(&scan.frames, &buf);
+        let frames: Vec<(Record, FramePos, u64)> = records
+            .into_iter()
+            .map(|(r, f)| (r, FramePos { ordinal: f.ordinal, file_no: from.file_no, offset: from.offset + f.start as u64 }, f.frame_len() as u64))
+            .collect();
         let after = frames.last().map_or(from, |(_, p, l)| FramePos { ordinal: p.ordinal + 1, file_no: p.file_no, offset: p.offset + l });
-        let next = if let Some(d) = damage {
-            ForwardEnd::Damaged(d)
+        let next = if let Some((start, ordinal)) = unread {
+            ForwardEnd::Damaged(Damage { file_no: from.file_no, offset: from.offset + start as u64, ordinal })
         } else {
             match scan.end {
                 ScanEnd::Corrupt { offset, ordinal, .. } => ForwardEnd::Damaged(Damage { file_no: from.file_no, offset, ordinal }),
@@ -1227,6 +1251,29 @@ impl LogWriter {
             since_anchor: opened.committed_end - opened.anchor_offset,
             sealed: opened.group_file,
             last_is_anchor: opened.last_is_anchor,
+            rotate_at: ROTATE_AT,
+        })
+    }
+
+    /// [`Self::open`] for the delete mark alone: a log that takes no write (damaged, or its state lost with its blobs) takes
+    /// it all the same, in a new file that starts with a checkpoint of the state the open read. Nothing of the damaged file
+    /// is changed. Any other write goes by [`Self::open`]: a log written on past its damage could not be repaired any more.
+    pub fn open_past_damage(lane: &InLane<DurabilityIo>, opened: OpenedLog, deps: WriterDeps) -> Result<LogWriter, OpenAppendError> {
+        if !matches!(opened.status, LogStatus::Damaged(_)) && opened.lost.is_none() {
+            return Self::open(lane, opened, deps);
+        }
+        let _writing = crate::log_epoch::writing_dir(&opened.dir);
+        fsio::sweep_tmp_unlaned(&opened.dir)?;
+        Ok(LogWriter {
+            dir: opened.dir,
+            deps,
+            file_no: opened.newest_file_no,
+            file: None,
+            state: WriterState::Clean { end: opened.file_len },
+            fold: opened.fold,
+            since_anchor: 0,
+            sealed: true,
+            last_is_anchor: false,
             rotate_at: ROTATE_AT,
         })
     }
@@ -1698,59 +1745,144 @@ fn free_quarantine_key(data_dir: &Path, session: &str, damage: Damage) -> (Strin
         .expect("a place has a free quarantine key")
 }
 
-/// The user-confirmed `session.repair` (FORMAT.md §3.4): moves the bytes from the damage
-/// point to the end of that file, and every newer log file, into quarantine, truncates at
-/// the damage point and syncs. A damaged group file (§3.6) is used whole or not at all: it is
-/// moved whole, wherever in it the damage was found, and the file before it becomes the newest.
-/// The caller then opens the log and appends `meta{set:{repairedAt, repairCutOrdinal}}`.
-pub fn repair_damage(_lane: &InLane<DurabilityIo>, data_dir: &Path, session: &str, damage: Damage) -> Result<PathBuf, IoError> {
+/// Removes everything the repairs of `session` set aside, of whichever place in its log.
+#[allow(clippy::disallowed_methods, reason = "runs on the maintenance lane job (lane proof argument)")]
+pub(crate) fn remove_set_aside(_lane: &InLane<MaintenanceIo>, data_dir: &Path, session: &str) -> Result<(), IoError> {
+    let quarantined = data_dir.join(crate::schema::migration::QUARANTINE_DIR).join("session_damage");
+    // The separator after the id is part of it: an id that begins another one names none of the other's.
+    let of_session = escape_key(&format!("damage/{session}/"));
+    let entries = match std::fs::read_dir(&quarantined) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries.map_err(err(IoOp::List, &quarantined))?,
+    };
+    let mut removed = false;
+    for entry in entries {
+        let entry = entry.map_err(err(IoOp::List, &quarantined))?;
+        if entry.file_name().to_str().is_some_and(|name| name.starts_with(&of_session)) {
+            let path = entry.path();
+            std::fs::remove_dir_all(&path).map_err(err(IoOp::Remove, &path))?;
+            removed = true;
+        }
+    }
+    if removed { fsio::sync_dir(&quarantined) } else { Ok(()) }
+}
+
+/// What a repair did ([`repair_damage`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repaired {
+    /// Where the bytes cut off are kept.
+    pub quarantine: PathBuf,
+    pub damage: Damage,
+    pub cut_bytes: u64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RepairError {
+    /// The open finds nothing that keeps the log from being written: it is healthy, has a torn tail, or is damaged only
+    /// before its newest anchor, where a cut would take the newer frames of a log that works.
+    #[error("the session log takes writes")]
+    NotDamaged,
+    /// The log's state is lost with its blobs ([`OpenedLog::lost`]): a cut brings none of them back.
+    #[error("session state lost with its blobs: {0}")]
+    BodiesLost(String),
+    #[error("the session log is no longer this process's: {0:?}")]
+    Fenced(FenceReason),
+    /// The caller's step before the cut failed; nothing was cut.
+    #[error("{0}")]
+    Refused(String),
+    #[error(transparent)]
+    Open(#[from] OpenError),
+    #[error(transparent)]
+    Io(#[from] IoError),
+}
+
+/// The boundaries of a repair, each reported before it is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepairStep {
+    /// The bytes to cut copied into quarantine.
+    Copy,
+    /// `reason.json` published.
+    Reason,
+    /// The caller's step, then the cut.
+    Cut,
+    /// The cut synced.
+    Sync,
+}
+
+/// The repair a user asks for with `thread/repair` (FORMAT.md §3.4) of the damage the open finds now, never one named by
+/// the caller. The open reads from the newest usable anchor, so that damage is in the newest file, after every anchor used,
+/// and no newer frame is known to be good. The bytes from there to the end of the file are copied to quarantine with their
+/// reason, `before_cut` runs, and only then is the file truncated at the damage and synced; a damaged group file (§3.6),
+/// used whole or not at all, is copied whole and removed, and the file before it becomes the newest. A kill before the cut
+/// leaves the damaged log as it was; after it, the repaired one. A process that no longer owns the store writes nothing.
+/// No writer has the log open meanwhile (the caller's to hold). The caller then opens the log and appends
+/// `meta{set:{repairedAt, repairCutOrdinal}}`.
+pub fn repair_damage(
+    lane: &InLane<DurabilityIo>,
+    data_dir: &Path,
+    session: &str,
+    deps: &WriterDeps,
+    before_cut: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<Repaired, RepairError> {
+    repair_damage_with(lane, data_dir, session, deps, before_cut, &mut |_| Ok(()))
+}
+
+pub(crate) fn repair_damage_with(
+    lane: &InLane<DurabilityIo>,
+    data_dir: &Path,
+    session: &str,
+    deps: &WriterDeps,
+    before_cut: &mut dyn FnMut() -> Result<(), String>,
+    hook: &mut dyn FnMut(RepairStep) -> Result<(), RepairError>,
+) -> Result<Repaired, RepairError> {
     use crate::schema::migration::*;
     let dir = data_dir.join("sessions").join(session);
+    let opened = open_log(lane, &dir, &deps.blobs, &*deps.index)?;
+    if let Some(lost) = opened.lost {
+        return Err(RepairError::BodiesLost(lost));
+    }
+    let LogStatus::Damaged(damage) = opened.status else {
+        return Err(RepairError::NotDamaged);
+    };
     let _writing = crate::log_epoch::writing(session);
     let _layout = crate::blob_gc::layout_mutation();
-    let (key, qdir) = free_quarantine_key(data_dir, session, damage);
-    let files = list_logs(&dir).map_err(|e| match e {
-        OpenError::Io(e) => e,
-        other => IoError { op: IoOp::List, path: dir.clone(), source: io::Error::other(other.to_string()) },
-    })?;
+    deps.ownership.revalidate().map_err(RepairError::Fenced)?;
     let path = dir.join(log_name(damage.file_no));
-    let whole = is_group_file(&files, damage.file_no);
-    let mut sources = Vec::new();
-    let source = |file_no: u32, bytes: &[u8]| QuarantinedSource {
-        root: Root::Data,
-        path: format!("sessions/{session}/{}", log_name(file_no)),
-        sha256: crate::blobs::hex(&crate::blobs::digest_of(bytes)).to_owned(),
-    };
-    let mut cut_file = None;
-    if !whole {
-        let mut file = OpenOptions::new().read(true).write(true).open(&path).map_err(err(IoOp::Open, &path))?;
-        let size = file.metadata().map_err(err(IoOp::Read, &path))?.len();
-        let cut = read_range(&mut file, &path, damage.offset, (size - damage.offset.min(size)) as usize)?;
-        sources.push(source(damage.file_no, &cut));
-        fsio::publish_file_unlaned(&qdir.join(log_name(damage.file_no)), &cut)?;
-        cut_file = Some(file);
-    }
-    for &n in files.iter().filter(|&&n| n > damage.file_no || (whole && n == damage.file_no)) {
-        let from = dir.join(log_name(n));
-        let bytes = std::fs::read(&from).map_err(err(IoOp::Read, &from))?;
-        sources.push(source(n, &bytes));
-        fsio::create_dir_durable(&qdir)?;
-        fsio::durable_rename(&from, &qdir.join(log_name(n)))?;
-    }
+    let whole = opened.group_file;
+    let mut file = OpenOptions::new().read(true).write(true).open(&path).map_err(err(IoOp::Open, &path))?;
+    let size = file.metadata().map_err(err(IoOp::Read, &path))?.len();
+    let cut = read_range(&mut file, &path, damage.offset, (size - damage.offset.min(size)) as usize)?;
+    let (key, quarantine) = free_quarantine_key(data_dir, session, damage);
+    hook(RepairStep::Copy)?;
+    fsio::publish_file_unlaned(&quarantine.join(log_name(damage.file_no)), &cut)?;
     let reason = QuarantineReason {
         format: REASON_FORMAT,
         key,
         code: QuarantineCode::SessionDamage,
         expected: QuarantineCode::SessionDamage.expected(),
         detail: format!("damaged frame at ordinal {}", damage.ordinal),
-        sources,
+        sources: vec![QuarantinedSource {
+            root: Root::Data,
+            path: format!("sessions/{session}/{}", log_name(damage.file_no)),
+            sha256: crate::blobs::hex(&crate::blobs::digest_of(&cut)).to_owned(),
+        }],
     };
     let reason = serde_json::to_vec(&reason).expect("reason encodes");
-    fsio::publish_file_unlaned(&qdir.join(REASON_FILE), &reason)?;
-    if let Some(file) = cut_file {
+    hook(RepairStep::Reason)?;
+    fsio::publish_file_unlaned(&quarantine.join(REASON_FILE), &reason)?;
+    before_cut().map_err(RepairError::Refused)?;
+    hook(RepairStep::Cut)?;
+    deps.ownership.revalidate().map_err(RepairError::Fenced)?;
+    if whole {
+        drop(file);
+        std::fs::remove_file(&path).map_err(err(IoOp::Remove, &path))?;
+        hook(RepairStep::Sync)?;
+        fsio::sync_dir(&dir)?;
+    } else {
         file.set_len(damage.offset).map_err(err(IoOp::Truncate, &path))?;
+        hook(RepairStep::Sync)?;
         fsio::sync_file(&file, &path)?;
     }
     crate::blob_gc::note_reclaimable();
-    Ok(qdir)
+    Ok(Repaired { quarantine, damage, cut_bytes: cut.len() as u64 })
 }

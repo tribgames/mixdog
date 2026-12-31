@@ -210,9 +210,9 @@ function dueItemTransitioned(previous: Snapshot['items'], next: Snapshot['items'
   return false;
 }
 
-/** Whether a frame is shown at once: what the user acts on or waits for (an approval, a question, a turn that starts,
- *  changes phase or ends). Anything else, a call that starts or finishes included, waits for the next frame, with all that
- *  comes until then. */
+/** Whether a frame is shown at once: what the user acts on or waits for (an approval, a question, a damaged record, a
+ *  turn that starts, changes phase or ends). Anything else, a call that starts or finishes included, waits for the next
+ *  frame, with all that comes until then. */
 export function laneUpdateIsUrgent(previous: Snapshot | null, next: Snapshot | null): boolean {
   if (!previous || !next) return true;
   // Asked of every frame, whatever else it changed: they are carried on from the list before (list-carry.ts).
@@ -227,6 +227,7 @@ export function laneUpdateIsUrgent(previous: Snapshot | null, next: Snapshot | n
     previous.commandBusy !== next.commandBusy ||
     previous.commandStatus !== next.commandStatus ||
     previous.toolApproval !== next.toolApproval ||
+    previous.damage !== next.damage ||
     queuedIdentity(previous) !== queuedIdentity(next) ||
     streamingTailTransitioned(previous.streamingTail, next.streamingTail) ||
     spinnerTransitioned(previous.spinner, next.spinner)

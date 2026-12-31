@@ -20,6 +20,7 @@ import { ProjectContextSelector } from './composer-support';
 import { ComposerDock, preloadTurnReview } from './ComposerDock';
 import type { ConversationProps } from './conversation-pane-props';
 import { useComposerUserMessages } from './conversation-pane-user-messages';
+import { ConversationDamageNotice, damagePlaceholder, useRepairSettled } from './conversation-damage';
 import { syncTranscriptWidths } from './transcript-list-resize-patch';
 import type { ConversationView } from './desktop-snapshot-store';
 import type { RecordValue, TranscriptItem } from './desktop-types';
@@ -347,6 +348,10 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
     routeSessionId,
     actions.composerQueuedRestored
   );
+  const damage = draftMode || held ? null : (routeSnapshot.damage ?? null);
+  useRepairSettled(routeSessionId, Boolean(routeSnapshot.damage));
+  // A bot's chat and a sub-agent's in the side dock cannot be forked.
+  const openFork = !agentMode && props.paneLeafId ? () => actions.composerOnOpenCommandSurface('inherit') : undefined;
   const reviewSessionId = draftMode ? '' : String(sessionAddress || routeSnapshot.sessionId || '');
   const railSessionId = draftMode ? '' : reviewSessionId || String(snapshot.sessionId || '');
   const commandBusy = Boolean(routeSnapshot.commandBusy);
@@ -558,6 +563,7 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
         question={island.question}
         islandFlash={island.islandFlash}
         quotaCard={island.quotaCard}
+        damage={damage && <ConversationDamageNotice sessionId={routeSessionId} damage={damage} onFork={openFork} />}
         quotaResume={island.quotaResume}
         onOpenSessionDiff={onOpenSessionDiff}
         onOpenAgentSession={onOpenAgentSession}
@@ -611,6 +617,7 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
           userMessages={held ? NOTHING_LOADED : userMessages}
           submit={held ? actions.composerSubmit : submit}
           placeholderOverride={held ? undefined : island.answerHint}
+          lockedPlaceholder={damage ? damagePlaceholder(damage, Boolean(openFork)) : undefined}
           abort={actions.composerAbort}
           invokeResult={actions.composerInvokeResult}
           applySnapshot={actions.composerApplySnapshot}

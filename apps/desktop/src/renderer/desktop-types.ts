@@ -2,6 +2,7 @@ import type {
   DesktopPendingUndoState,
   DesktopQuotaResume,
   DesktopSessionWorkspace,
+  DesktopThreadDamage,
   ToolApprovalResult,
 } from '../shared/contract';
 
@@ -255,6 +256,8 @@ export type Snapshot = RecordValue & {
   pendingUndo?: DesktopPendingUndoState | null;
   /** What an undo preview's token covers on the thread (`thread/undoScope/updated`). */
   undoScope?: string;
+  /** The stored conversation is damaged and takes no message (`thread/damage/updated`); absent on a healthy one. */
+  damage?: DesktopThreadDamage | null;
   cwd?: string;
   /** The Lead's live workspace (execution root, worktree binding, revision). */
   workspace?: DesktopSessionWorkspace | null;

@@ -21758,6 +21758,28 @@
       ],
       "type": "object"
     },
+    "ThreadDamage": {
+      "description": "What a client says of a thread whose stored log takes no write (`ThreadState.damage`).",
+      "properties": {
+        "keptUntil": {
+          "default": null,
+          "description": "When the newest message that stays was written (epoch ms); `null` when none tells its time.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "repairable": {
+          "description": "`thread/repair` can make the thread take writes again. `false`: contents the thread's state needs are missing, which a cut brings none of back; the thread can still be read, forked and deleted.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "repairable"
+      ],
+      "type": "object"
+    },
     "ThreadDeleteParams": {
       "properties": {
         "ifIdle": {
@@ -23035,6 +23057,40 @@
       ],
       "type": "object"
     },
+    "ThreadRepairParams": {
+      "additionalProperties": false,
+      "description": "Params of `thread/repair`.",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadRepairResponse": {
+      "properties": {
+        "keptUntil": {
+          "default": null,
+          "description": "When the newest message the thread holds before the cut was written (epoch ms); `null` when none tells its time.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "repaired": {
+          "description": "Always `true`: the thread takes writes, repaired now or found with nothing to repair. Any other end is an error.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "repaired"
+      ],
+      "type": "object"
+    },
     "ThreadRequestWorktreeParams": {
       "description": "Params of `thread/requestWorktree`.",
       "properties": {
@@ -23986,6 +24042,17 @@
               "type": "null"
             }
           ]
+        },
+        "damage": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ThreadDamage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread's stored log is damaged: it takes no write, or the model context cannot be read whole (`thread/damage/updated`); absent on a thread whose damage keeps nothing from it."
         },
         "goal": true,
         "pendingUndo": {
@@ -31912,6 +31979,14 @@
         "$ref": "#/definitions/ThreadRememberPromptHistoryParams"
       },
       "result": true
+    },
+    "thread/repair": {
+      "params": {
+        "$ref": "#/definitions/ThreadRepairParams"
+      },
+      "result": {
+        "$ref": "#/definitions/ThreadRepairResponse"
+      }
     },
     "thread/requestWorktree": {
       "params": {

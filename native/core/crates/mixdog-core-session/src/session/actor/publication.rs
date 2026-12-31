@@ -206,6 +206,7 @@ impl SessionActor {
             Section::PromptRestore(v) => note("thread/promptRestore", t, v),
             Section::PendingUndo(v) => note("thread/pendingUndo/updated", t, v),
             Section::UndoScope(v) => note("thread/undoScope/updated", t, v),
+            Section::Damage(v) => note("thread/damage/updated", t, v),
             Section::ProviderAccount(v) => note("thread/providerAccount/changed", t, v),
             Section::Remote(v) => note("thread/remote/updated", t, v),
             Section::SetupUiRequest(v) => note("thread/setupUiRequest/updated", t, v),

@@ -258,10 +258,10 @@ html[data-mixdog-mobile-tabs] .visualize-pane-enlarge > svg {
   cursor: grabbing;
 }
 /* Phone: the zoom pill floats over the bottom of the panel (zoom-pill.css:
-   36px tall, 12px above the edge). The panes end above it, so a fitted
+   --mx-touch tall, 12px above the edge). The panes end above it, so a fitted
    picture's bottom and the end of a zoomed one's scroll are never under it. */
 html[data-mixdog-mobile-tabs] .visualize-pane:has(> .browser-zoom-pill) > .visualize-bodies {
-  margin-bottom: calc(36px + 2 * 12px);
+  margin-bottom: calc(var(--mx-touch) + 2 * 12px);
 }
 /* Holds a pane's content; the zoom bar scales it (transform + 1/scale size),
    so it always fills the pane. It takes the pane's height by stretching, not

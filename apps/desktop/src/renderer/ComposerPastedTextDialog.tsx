@@ -8,6 +8,7 @@ import { DialogCloseGlyphs } from './ui/primitives';
 export function ComposerPastedTextDialog({
   anchor,
   text,
+  locked,
   onSave,
   onClose,
   returnFocus,
@@ -15,6 +16,8 @@ export function ComposerPastedTextDialog({
   /** The composer control the card centers against (its pane). */
   anchor: RefObject<HTMLElement | null>;
   text: string;
+  /** The draft is locked: the text is there to read and copy. */
+  locked: boolean;
   /** Returns the reason the edit was refused, or '' once the chip took it. */
   onSave(text: string): string;
   onClose(): void;
@@ -27,6 +30,7 @@ export function ComposerPastedTextDialog({
   focusReturn.current = returnFocus;
   useEffect(() => () => focusReturn.current(), []);
   const save = () => {
+    if (locked) return;
     const refusal = onSave(value);
     if (refusal) setError(refusal);
     else onClose();
@@ -64,6 +68,7 @@ export function ComposerPastedTextDialog({
             rows={16}
             spellCheck={false}
             value={value}
+            readOnly={locked}
             onChange={(event) => setValue(event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
@@ -71,7 +76,7 @@ export function ComposerPastedTextDialog({
               save();
             }}
           />
-          <EditorDialogFooter error={error} busy={false} onCancel={onClose} />
+          <EditorDialogFooter error={error} busy={false} disabled={locked} onCancel={onClose} />
         </form>
       </section>
     </PaneDialogLayer>

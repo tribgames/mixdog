@@ -2,6 +2,8 @@
 import type {
   PendingUndoPhase,
   PendingUndoState,
+  ThreadDamage,
+  ThreadRepairResponse,
   ThreadUndoPreviewResponse,
   ThreadUndoResponse,
   TurnReviewErrorCode,
@@ -190,6 +192,8 @@ export type DesktopInheritResult = {
 export type DesktopUndoResult = ThreadUndoResponse;
 export type DesktopPendingUndoPhase = PendingUndoPhase;
 export type DesktopPendingUndoState = PendingUndoState;
+export type DesktopThreadDamage = ThreadDamage;
+export type DesktopThreadRepairResult = ThreadRepairResponse;
 
 /** Files changed by hand after their turn that an undo restores anyway, each named: one changed later is never taken. */
 export type DesktopUndoForce = { forcePaths?: string[] };
@@ -467,6 +471,8 @@ export interface DesktopSessionState extends Readonly<Record<string, unknown>> {
   /** What an undo preview's token covers on the thread, as one opaque value (`thread/undoScope/updated`): a preview taken
    *  under another value is stale. */
   undoScope?: string;
+  /** The stored conversation is damaged and takes no message (`thread/damage/updated`); absent on a healthy one. */
+  damage?: DesktopThreadDamage | null;
   providerAccountChange?: { provider: string; accountId: string; at: number };
   /** The Lead's live workspace: execution root (`cwd`), worktree binding and
    *  revision. Null while the session never left its project folder. */

@@ -1616,7 +1616,7 @@ ul.composer-island-jobs > .composer-island-row {
   color: var(--mx-warning);
   flex: none;
 }
-/* A notice (ComposerNotice.tsx: the quota's, a command's that may be asking):
+/* A notice (ComposerNotice.tsx: the quota's, a damaged conversation's, a command's that may be asking):
    one pill line in the island's material at the composer's width, between the
    island and the prompt input. Only the icon carries the warning hue. A radius
    of half the one-line height draws the same pill, and a notice that wraps
@@ -1650,7 +1650,7 @@ ul.composer-island-jobs > .composer-island-row {
 /* No part wraps inside itself; the parts wrap between them. What gives way,
    in order: the quiet line (it takes only the room left on its line; when
    that runs out the quota's guidance is hidden, keeping its box so the
-   overflow measurement stays stable, and a command's words are cut); the
+   overflow measurement stays stable, and the others' words are cut); the
    quota's title, to its short form (useCompactQuota); the button, to a line
    of its own; the reset, under the title; and last the title, cut. The icon
    and the title are one part, so the icon never stands on a line of its own.
@@ -1689,7 +1689,7 @@ ul.composer-island-jobs > .composer-island-row {
   overflow: hidden;
   contain: inline-size;
 }
-.composer-command-card .composer-notice-guide {
+:is(.composer-command-card, .composer-damage-card) .composer-notice-guide {
   text-overflow: ellipsis;
 }
 .composer-notice-title {
@@ -4232,6 +4232,9 @@ html[data-mixdog-mobile-tabs] .composer-paste-dialog textarea {
   color: var(--mx-text);
   background: var(--mx-hover);
   outline: 0;
+}
+.composer-quote-remove:disabled {
+  visibility: hidden;
 }
 .message.user .message-body .message-quote {
   margin-bottom: 6px;

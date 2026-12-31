@@ -463,6 +463,7 @@ export function useComposerAttachments({
   textarea,
   historyNavigation,
   transitioningRef,
+  heldRef,
   projectScope,
   recoveryScope,
   submissionRecoveryVersion,
@@ -472,7 +473,10 @@ export function useComposerAttachments({
   setDraft: Dispatch<SetStateAction<string>>;
   textarea: RefObject<HTMLTextAreaElement | null>;
   historyNavigation: RefObject<PromptHistoryNavigation>;
+  /** The conversation is being switched: a load still running is dropped. */
   transitioningRef: RefObject<boolean>;
+  /** The composer takes no input: a drop is refused, a load that runs lands. */
+  heldRef: RefObject<boolean>;
   projectScope: string;
   recoveryScope: string;
   submissionRecoveryVersion: number;
@@ -929,7 +933,7 @@ export function useComposerAttachments({
 
   const { draggingFiles, setDraggingFiles } = useComposerFileDrop({
     dropTargetRef,
-    transitioningRef,
+    transitioningRef: heldRef,
     projectScope,
     attachFiles,
     attachLocalPaths,

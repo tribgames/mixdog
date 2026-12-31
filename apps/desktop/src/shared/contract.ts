@@ -42,6 +42,7 @@ import type {
   DesktopUpdaterState,
   SessionSnapshot,
   DesktopStreamPosition,
+  DesktopThreadRepairResult,
   ToolApprovalDecision,
 } from './contract-session';
 import type {
@@ -825,6 +826,8 @@ export interface DesktopApi {
   undoToPoint?(sessionId: string, request: DesktopUndoRequest): Promise<DesktopUndoResult>;
   /** `thread/undo/abandon`: give up a pending undo before the conversation is cut. */
   abandonUndo?(sessionId: string, opId: string): Promise<DesktopUndoResult>;
+  /** `thread/repair`: a damaged conversation goes on from before its damage, which is kept aside. */
+  repairSession?(sessionId: string): Promise<DesktopThreadRepairResult>;
   /** Replay a visible lane after its renderer baseline was lost. `cachedOnly` only redelivers an already published live frame. */
   resyncSessionState?(sessionId: string, options?: { fresh?: boolean; cachedOnly?: boolean }): void | Promise<boolean>;
   /** Register every visible session for owner-pipe mirroring. */

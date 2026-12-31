@@ -912,7 +912,8 @@ impl SessionActor {
                 precondition: mixdog_core_api::error::Precondition::Revision { expected: "idle".into(), actual: "running".into() },
             });
         }
-        if self.has_unsaved_history() {
+        // Of a log that takes no write, what is stored is all there will be.
+        if !self.acked.takes_no_write() && self.has_unsaved_history() {
             return Err(history_conflict());
         }
         Ok(HistoryRevision { log_id: self.log_id.clone(), end: self.acked_end, revision: self.acked.history_rev })

@@ -11,6 +11,7 @@ import type {
   DesktopSessionRecord,
   DesktopSessionStateUpdate,
   DesktopSessionSummary,
+  DesktopThreadRepairResult,
   DesktopTranscriptMove,
   DesktopUndoPreview,
   DesktopUndoRequest,
@@ -77,6 +78,8 @@ export interface SessionLane {
   undoToPoint(sessionId: string, request: DesktopUndoRequest): Promise<DesktopUndoResult>;
   /** `thread/undo/abandon`: give up a pending undo before the conversation is cut. */
   abandonUndo(sessionId: string, opId: string): Promise<DesktopUndoResult>;
+  /** `thread/repair`: a damaged conversation goes on from before its damage. */
+  repairSession(sessionId: string): Promise<DesktopThreadRepairResult>;
   /** Whether an attach still owes a usable transcript; held projections must not be delivered meanwhile. */
   transcriptPending(sessionId: string): boolean;
   /** The threads whose changes this lane's listeners use (a window's shown sessions and its reads): a change of any other
@@ -396,6 +399,9 @@ export function createSessionLane({
     },
     async abandonUndo(sessionId, opId) {
       return (await call('thread/undo/abandon', { threadId: sessionId, opId })) as DesktopUndoResult;
+    },
+    async repairSession(sessionId) {
+      return (await call('thread/repair', { threadId: sessionId })) as DesktopThreadRepairResult;
     },
     transcriptPending,
     setInterest(next) {

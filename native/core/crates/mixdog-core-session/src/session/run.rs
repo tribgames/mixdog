@@ -96,6 +96,20 @@ impl ModelContext {
         Ok(rows)
     }
 
+    /// [`read`](Self::read) for a copy of the conversation: a row the log's damage took reads as the stand-in for a message
+    /// whose content is gone, where a turn's read fails.
+    pub(crate) async fn read_past_damage(&self) -> Result<Vec<(ItemId, Value)>, CoreError> {
+        let mut rows = fold_context_at(&self.store, &self.lanes, &self.thread, ContextFrom::PastDamage, |out: &mut Vec<_>, rows| {
+            out.extend(rows);
+            false
+        })
+        .await?;
+        pair_lost_bodies(&mut rows);
+        rows.retain(|(iid, _)| *iid != self.input);
+        self.sensitive.held(&self.thread, &mut rows);
+        Ok(rows)
+    }
+
     /// The bodies of the context's newest rows, widened until one satisfies `wanted` or the whole context is held: what a
     /// caller that looks for the newest such row reads, as the whole context holds no newer one.
     pub async fn read_tail_until(&self, wanted: impl Fn(&Value) -> bool) -> Result<Vec<Value>, CoreError> {
@@ -178,7 +192,47 @@ pub(crate) async fn read_context(store: &Arc<dyn ThreadStore>, lanes: &SessionLa
 
 /// [`read_context`] without the first `skip` rows.
 async fn read_context_from(store: &Arc<dyn ThreadStore>, lanes: &SessionLanes, thread: &ThreadId, skip: usize) -> Result<Vec<(ItemId, Value)>, CoreError> {
-    fold_context(store, lanes, thread, skip, |out: &mut Vec<_>, rows| out.extend(rows)).await
+    let mut rows = fold_context(store, lanes, thread, skip, |out: &mut Vec<_>, rows| out.extend(rows)).await?;
+    pair_lost_bodies(&mut rows);
+    Ok(rows)
+}
+
+/// The calls and results around a message whose stored content is gone, paired again: a lost result is told as the result of
+/// the call before it that has none, and a result whose call was in a lost message goes with it. Rows with no such message
+/// are left as they are.
+fn pair_lost_bodies(rows: &mut Vec<(ItemId, Value)>) {
+    use std::collections::HashSet;
+
+    use mixdog_store::context::is_lost_body;
+    if !rows.iter().any(|(_, body)| is_lost_body(body)) {
+        return;
+    }
+    let role = |body: &Value| body.get("role").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let answers = |body: &Value| body.get("toolCallId").and_then(Value::as_str).map(str::to_owned);
+    let answered: HashSet<String> = rows.iter().filter(|(_, body)| role(body) == "tool").filter_map(|(_, body)| answers(body)).collect();
+    let mut called: HashSet<String> = HashSet::new();
+    let mut open: std::collections::VecDeque<String> = Default::default();
+    rows.retain_mut(|(_, body)| {
+        match role(body).as_str() {
+            "assistant" => {
+                for call in body.get("toolCalls").and_then(Value::as_array).into_iter().flatten() {
+                    if let Some(id) = call.get("id").and_then(Value::as_str) {
+                        called.insert(id.to_owned());
+                        if !answered.contains(id) {
+                            open.push_back(id.to_owned());
+                        }
+                    }
+                }
+            }
+            "tool" if is_lost_body(body) => {
+                let Some(call) = open.pop_front() else { return false };
+                body["toolCallId"] = Value::String(call);
+            }
+            "tool" => return answers(body).is_none_or(|call| called.contains(&call)),
+            _ => {}
+        }
+        true
+    });
 }
 
 /// A consumer that needs only part of each row can discard the rest before the next page is read.
@@ -204,6 +258,25 @@ pub(super) async fn fold_context_until<T: Default + Send + 'static>(
     skip: usize,
     visit: impl Fn(&mut T, Vec<(ItemId, Value)>) -> bool + Send + 'static,
 ) -> Result<T, CoreError> {
+    fold_context_at(store, lanes, thread, ContextFrom::Row(skip), visit).await
+}
+
+/// How a context read begins.
+#[derive(Clone, Copy)]
+enum ContextFrom {
+    /// At this row; damage fails it.
+    Row(usize),
+    /// At the first row, going on past damage.
+    PastDamage,
+}
+
+async fn fold_context_at<T: Default + Send + 'static>(
+    store: &Arc<dyn ThreadStore>,
+    lanes: &SessionLanes,
+    thread: &ThreadId,
+    from: ContextFrom,
+    visit: impl Fn(&mut T, Vec<(ItemId, Value)>) -> bool + Send + 'static,
+) -> Result<T, CoreError> {
     let token = CancellationToken::new();
     let mut read = None;
     let (mut acc, mut visit) = (T::default(), visit);
@@ -212,9 +285,10 @@ pub(super) async fn fold_context_until<T: Default + Send + 'static>(
         let (store_io, thread) = (store.clone(), thread.clone());
         let page = lanes
             .io
-            .submit_wait(&token, move |lane| match read {
-                None if skip > 0 => store_io.context_from_io(lane, &thread, skip),
-                read => store_io.context_io(lane, &thread, read),
+            .submit_wait(&token, move |lane| match (read, from) {
+                (None, ContextFrom::Row(skip)) if skip > 0 => store_io.context_from_io(lane, &thread, skip),
+                (None, ContextFrom::PastDamage) => store_io.context_past_damage_io(lane, &thread),
+                (read, _) => store_io.context_io(lane, &thread, read),
             })
             .await
             .map_err(context_refused)?

@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 import { t } from './i18n';
 import { quoteCardText, removeReplyQuote, useReplyQuotes } from './reply-quotes';
 
-export function ReplyQuoteBlocks({ sessionId }: { sessionId?: string }) {
+export function ReplyQuoteBlocks({ sessionId, locked }: { sessionId?: string; locked: boolean }) {
   const quotes = useReplyQuotes(sessionId);
   if (!sessionId || !quotes.length) return null;
   return (
@@ -16,6 +16,7 @@ export function ReplyQuoteBlocks({ sessionId }: { sessionId?: string }) {
             className="composer-quote-remove"
             aria-label={t('Remove quote')}
             data-tooltip={t('Remove quote')}
+            disabled={locked}
             onClick={() => removeReplyQuote(sessionId, index)}
           >
             <X size={14} aria-hidden="true" />

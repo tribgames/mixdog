@@ -335,6 +335,30 @@ pub struct OpenedLog {
     /// holds every record of the open runs.
     pub drafts: Vec<(String, super::turn_draft::RunDraft)>,
     pub append: AppendPosition,
+    /// Why the log takes no write, when it takes none.
+    pub damage: Option<LogDamage>,
+}
+
+/// Why a stored log takes no write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogDamage {
+    /// Frames after its newest anchor do not read: [`ThreadStore::repair_log`] cuts them off.
+    Frames,
+    /// Contents its state needs are gone: no cut brings them back.
+    Contents,
+}
+
+/// Why [`ThreadStore::repair_log`] left a log as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepairRefused {
+    /// [`LogDamage::Contents`].
+    ContentsLost,
+    /// Another thread continues this one from after the damage: rows written after the repair would be that thread's too.
+    Continued,
+    /// The log does not end where the caller's thread was read to.
+    Changed,
+    /// A read or a write failed; it is in the log.
+    Failed,
 }
 
 /// What a history page shows of one record beyond its rows, as the restored window shows it: whether a compaction took
@@ -891,6 +915,15 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// without its first `skip`, with no frame of those read.
     fn context_from_io(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, skip: usize) -> Result<ContextRead, CoreError>;
 
+    /// [`context_io`](Self::context_io)'s first step for a reader that takes what is readable: a row the log's damage took is
+    /// read as a stand-in (`mixdog_store::context::lost_body`) where another read fails.
+    fn context_past_damage_io(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<ContextRead, CoreError> {
+        self.context_io(lane, id, None)
+    }
+
+    /// `told` hears of every thread one of whose context reads met damage of its log. The newest watcher is the one told.
+    fn watch_context_damage(&self, _told: Arc<dyn Fn(&ThreadId) + Send + Sync>) {}
+
     /// One index read of a session's metadata; `None` when the catalog does not list it.
     fn session_meta(&self, id: &ThreadId) -> futures::future::BoxFuture<'static, Result<Option<SessionMeta>, CoreError>>;
 
@@ -954,6 +987,19 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// Open for append under the writer claim (tmp sweep, torn-tail truncation, SM §8
     /// `Opening`), at the thread's first write.
     fn open_log(&self, lane: &InLane<DurabilityIo>, id: &ThreadId, at: AppendPosition) -> Result<Box<dyn SessionLog>, BarrierError>;
+
+    /// [`open_log`](Self::open_log) for the delete mark alone, which a log that takes no other write takes past its damage.
+    fn open_log_to_delete(&self, lane: &InLane<DurabilityIo>, id: &ThreadId, at: AppendPosition) -> Result<Box<dyn SessionLog>, BarrierError> {
+        self.open_log(lane, id, at)
+    }
+
+    /// The user's repair of the thread's damaged log (FORMAT.md §3.4), with no writer of it open: what the log and the index
+    /// hold from the damage on is gone after it, kept aside, and the next write at `at` opens the log anew. `kept_end`: the
+    /// ordinal after the last record the loaded thread holds. The damage is the one found now; a log cut by a repair that
+    /// failed after it is finished. Answers the ordinal the log was cut at.
+    fn repair_log(&self, _lane: &InLane<DurabilityIo>, _id: &ThreadId, _at: &AppendPosition, _kept_end: u64) -> Result<u64, RepairRefused> {
+        Err(RepairRefused::Failed)
+    }
 
     /// A new session: publishes `log.000000` whose first frame is `session` (`publish_file`).
     /// Returns the writer and the session frame's ordinal.

@@ -102,7 +102,7 @@ pub(super) fn project_sessions(
                     let mut fold = None;
                     let Ok(read) = project_session(&mut to, &dir, &blobs, &mut fold, None) else { return };
                     let damage = read.err().map(|(error, at)| damage_text(&dir, at, &error));
-                    let head = fold.as_ref().map_or_else(|| unreadable_head(id), CatalogHead::of);
+                    let head = read_head(&dir, &blobs, id, fold.as_ref(), damage.is_some());
                     if to.send(Projected::Read(head, damage)).is_err() {
                         return;
                     }
@@ -490,16 +490,17 @@ pub(super) fn catch_up(c: &Connection, sender: &mpsc::Sender<Command>, data: &Pa
 }
 
 /// The rows of a rewritten session rebuilt from its log ([`SqliteStore::reproject`]): its rows purged, its hole recorded
-/// with the first of them, its log read here and replayed by the writer, then its row, with which the hole goes.
+/// with the first of them, its log read here and replayed by the writer, then its row, with which the hole goes. `recovery`:
+/// the log is another one than its rows were of, so a listing is told of the new row ([`Finish::recovery`]).
 #[allow(clippy::disallowed_methods, reason = "blocking by contract: runs inside a read lane job")]
-pub(super) fn replay_rewritten(sender: &mpsc::Sender<Command>, rewrite: &Rewritten) -> Result<(), String> {
+pub(super) fn replay_rewritten(sender: &mpsc::Sender<Command>, rewrite: &Rewritten, recovery: bool) -> Result<(), String> {
     let Rewritten { data, session, dirty } = rewrite;
     let to = ToWriter { sender, session, unwritable: None };
     let dir = data.join("sessions").join(session);
     let mut fold = None;
     let damage = replay_whole_log(to, data, &crate::blobs::BlobStore::new(data), &mut fold)?.err().map(|(error, at)| damage_text(&dir, at, &error));
-    let head = fold.as_ref().map_or_else(|| unreadable_head(session), CatalogHead::of);
-    to.send(RepairWork::Finish(Box::new(Finish { session: session.clone(), head, damage, dirty: *dirty, recovery: false, replaced: true, viewing: false })))
+    let head = read_head(&dir, &crate::blobs::BlobStore::new(data), session, fold.as_ref(), damage.is_some());
+    to.send(RepairWork::Finish(Box::new(Finish { session: session.clone(), head, damage, dirty: *dirty, recovery, replaced: true, viewing: false })))
 }
 
 /// The repairs a start owes (RL §9.2 rule 5), on their own thread: one session at a time, in the order the gate gives
@@ -585,7 +586,7 @@ pub(super) fn repair_session(
     if reconcile_seam::ends_here(data) {
         return Ok(None);
     }
-    let head = fold.as_ref().map_or_else(|| unreadable_head(session), CatalogHead::of);
+    let head = read_head(&dir, blobs, session, fold.as_ref(), damage.is_some());
     let finish = |head, damage| Finish { session: session.to_owned(), head, damage, dirty: DirtyMark::Clear, recovery: true, replaced: holed, viewing: false };
     if let Some(mut collected) = collecting {
         // A fork's row waits for its base's view: it goes the way below, which computes the view once the base is in.
@@ -802,6 +803,15 @@ pub(super) fn damage_text(dir: &Path, at: Option<crate::log::Damage>, error: &st
         damage["ordinal"] = d.ordinal.into();
     }
     damage.to_string()
+}
+
+/// The head of a session whose log was read into `fold` as far as it goes. One deleted past its damage has its delete mark
+/// where that read does not come: the row is a deleted session's all the same.
+pub(super) fn read_head(dir: &Path, blobs: &crate::blobs::BlobStore, id: &str, fold: Option<&crate::fold::Fold>, damaged: bool) -> CatalogHead {
+    if damaged && let Some(deleted) = crate::log::deleted_past_damage_unlaned(dir, blobs) {
+        return CatalogHead::of(&deleted);
+    }
+    fold.map_or_else(|| unreadable_head(id), CatalogHead::of)
 }
 
 /// The row of a session whose log has no readable `session` frame: no header, no

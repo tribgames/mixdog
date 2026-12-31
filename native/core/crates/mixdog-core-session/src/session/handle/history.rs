@@ -18,7 +18,7 @@ impl SessionHandle {
     }
 
     pub(in crate::session) async fn completed_history(&self, source: &ForkSource) -> Result<Vec<Value>, CoreError> {
-        let mut rows = self.history_context().read().await?;
+        let mut rows = self.history_context().read_past_damage().await?;
         self.require_fork_source(source, false).await?;
         if let Some(input) = &source.active_input {
             let at = rows.iter().position(|(item, _)| item == input).ok_or_else(super::super::actor::history_conflict)?;

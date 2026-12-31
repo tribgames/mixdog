@@ -192,6 +192,7 @@ impl SessionActor {
     pub(super) fn saved(&mut self, entry: &Entry, ordinal: Option<u64>) {
         let Some(ordinal) = ordinal else { return };
         self.acked_end = self.acked_end.max(ordinal + 1);
+        self.context_moved(&entry.change);
         if let Change::Record { display, .. } = &entry.change {
             for item in display.iter_shown().filter_map(ShownRef::into_item) {
                 for state in [&mut self.acked, &mut self.projected] {
@@ -301,6 +302,7 @@ impl SessionActor {
         }
         if let Some(ordinal) = ordinal {
             self.acked_end = self.acked_end.max(ordinal + 1);
+            self.context_moved(&entry.change);
         }
         if let Change::EarlyResult { row, update } = &entry.change {
             self.early_result(row, update.clone(), notes);
@@ -371,6 +373,7 @@ impl SessionActor {
             FromDurability::Pending(pending) => self.pending = pending,
             FromDurability::Retried(result) => self.durability_retried(result),
             FromDurability::Redacted => {}
+            FromDurability::Repaired(result) => self.repair_ended(result),
         }
     }
 
@@ -436,6 +439,9 @@ impl SessionActor {
             "a commit failed"
         );
         let retain = matches!(error, super::super::seams::BarrierError::Failed { .. });
+        let damaged = (&*stage == "storeDamaged").then(|| {
+            if &*said == super::super::store::BODIES_LOST { super::super::seams::LogDamage::Contents } else { super::super::seams::LogDamage::Frames }
+        });
         if !retain {
             self.save_risk.unknown.extend(self.outbox.attempted_conversation(&entries));
         }
@@ -461,6 +467,12 @@ impl SessionActor {
         let full = &*stage == mixdog_store::log::DISK_FULL;
         self.disk_full.store(full, SeqCst);
         self.hold_failed(&error, cause, retain);
+        // Found by this write: the open did not meet it.
+        if let Some(damaged) = damaged.filter(|_| !self.acked.takes_no_write()) {
+            self.acked.context_damaged = false;
+            let told = self.acked.damage_told(&self.id, damaged);
+            self.tell_damage(Some(told));
+        }
         self.save_risk.retained.extend(self.outbox.unsaved_conversation());
         let waits = full && self.outbox.has_failed_writes();
         self.disk_full.store(waits, SeqCst);
@@ -472,7 +484,8 @@ impl SessionActor {
             unknown = self.save_risk.unknown.len(),
             "records left unsaved by the failed commit"
         );
-        if self.save_risk.outstanding() {
+        // A damaged log is told by the conversation's own `damage`, where it can be acted on.
+        if damaged.is_none() && self.save_risk.outstanding() {
             self.deps.notices.save_failed(self.id.as_str());
         }
     }

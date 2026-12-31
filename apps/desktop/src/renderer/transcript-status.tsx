@@ -1491,6 +1491,15 @@ export function ModelSwitchDivider({ label, detail }: { label: string; detail?: 
   );
 }
 
+/** Where a damaged conversation was cut: what follows it was written after the repair. */
+export function RepairDivider() {
+  return (
+    <div className="compaction-divider" role="status">
+      <span>{t('Damaged content was set aside')}</span>
+    </div>
+  );
+}
+
 /** The divider a session-level change (fork, model, workflow or delegation
  *  switch) draws in the transcript, or null for any other status. */
 function sessionChangeDivider(item: TranscriptItem): ReactNode {

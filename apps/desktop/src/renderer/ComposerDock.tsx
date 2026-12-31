@@ -61,6 +61,8 @@ interface ComposerDockProps {
   islandFlash?: ComposerIslandFlash | null;
   /** The quota card, over that notice. */
   quotaCard?: ComposerQuotaCardModel | null;
+  /** The notice of a damaged conversation, in the quota card's place: no resume can go on in it. */
+  damage?: ReactNode;
   quotaResume?: ComposerIslandQuotaResume | null;
   showProjectSelector: boolean;
   /** Agent mode: the island carries no branch, files or PR segment. */
@@ -155,6 +157,7 @@ export function ComposerDock({
   question = '',
   islandFlash,
   quotaCard,
+  damage,
   quotaResume,
   showProjectSelector,
   agentMode = false,
@@ -345,7 +348,7 @@ export function ComposerDock({
       )}
       {!showProjectSelector && (
         <ComposerTray scope={reviewSessionId}>
-          {quotaCard ? <ComposerQuotaCard card={quotaCard} /> : null}
+          {damage ?? (quotaCard ? <ComposerQuotaCard card={quotaCard} /> : null)}
           {commandInput}
         </ComposerTray>
       )}

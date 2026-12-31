@@ -1650,6 +1650,11 @@ pub(in crate::session) enum JobDone {
     /// The context status the load's status pass read (`read_context_display`), `null` for none.
     /// `pass` numbers the status pass that read it ([`SessionActor::next_status_pass`]).
     ContextStatus(u64, Value),
+    /// Whether the context of a thread held to be damaged there reads whole now ([`SessionActor::check_context`]).
+    ContextChecked {
+        check: u64,
+        reads: bool,
+    },
     /// The new route's context status a pending route move `seq` read ([`SessionActor::start_route_move`]); `None` when the
     /// read failed or missed its deadline.
     RouteStatus {
@@ -2008,6 +2013,10 @@ pub(crate) struct SessionActor {
     outbox: Outbox,
     /// Records released unsaved (a failed barrier) are handed again with the next records (`retry_due`).
     retry_due: bool,
+    /// The callers of the repair under way ([`Ctl::Repair`]); empty while none is.
+    repairs: Vec<Waiter>,
+    /// The checks of a damaged context started so far: only the newest one's answer counts.
+    context_checks: u64,
     /// [`Inbox::WritesLanded`] waiters, each with the last entry accepted before it: answered once every record up to that
     /// entry is stored, or with the next failed barrier.
     writes_landed: Vec<(u64, oneshot::Sender<Result<(), RunError>>)>,
@@ -2624,6 +2633,8 @@ impl SessionActor {
             projected: state.clone(),
             acked: state,
             retry_due: false,
+            repairs: Vec::new(),
+            context_checks: 0,
             writes_landed: Vec::new(),
             unit_jobs: std::collections::VecDeque::from([units::UnitJob::Tail]),
             unit_reading: false,
@@ -3851,6 +3862,7 @@ impl SessionActor {
                 );
             }
             JobDone::AgentStatus { agents, listener } => self.agent_status(agents, listener),
+            JobDone::ContextChecked { check, reads } => self.context_checked(check, reads),
             JobDone::ContextStatus(pass, status) => self.context_display(pass, &status),
             JobDone::RouteStatus { seq, status } => self.route_status_read(seq, status),
             JobDone::LiveWorkspace(read, workspace) => {
@@ -4215,6 +4227,8 @@ impl SessionActor {
             }
             Ctl::Decide(decision, arbitrated) => self.decided(decision, arbitrated),
             Ctl::RunEnded { turn, outcome, changes } => self.run_ended(turn, outcome, changes),
+            Ctl::ContextUnreadable => self.context_unreadable(),
+            Ctl::Repair(tx) => self.repair_requested(tx),
             Ctl::RetryStorage => {
                 let _ = self.ch.dur_tx.try_send(ToDurability::Retry);
             }

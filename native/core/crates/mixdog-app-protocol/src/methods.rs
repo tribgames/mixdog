@@ -403,6 +403,16 @@ crate::client_request_definitions! {
         mutation: op(Thread),
         origins: [Local, Ssh, Relay],
     },
+    /// The user's own request to repair a thread whose stored log is damaged (`ThreadState.damage`): everything from the damage
+    /// on is moved aside and the thread goes on from before it. A thread that is not damaged answers the same success.
+    ThreadRepair => "thread/repair" {
+        params: v2::thread::ThreadRepairParams,
+        result: v2::thread::ThreadRepairResponse,
+        scope: thread(thread_id),
+        class: C2,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
     /// Clear history.
     ThreadClear => "thread/clear" {
         params: v2::thread::ThreadClearParams,

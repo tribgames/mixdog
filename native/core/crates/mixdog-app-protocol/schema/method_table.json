@@ -910,6 +910,27 @@
     },
     {
       "class": "C2",
+      "method": "thread/repair",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::thread::ThreadRepairParams",
+      "result": "v2::thread::ThreadRepairResponse",
+      "scope": {
+        "field": "threadId",
+        "kind": "thread"
+      }
+    },
+    {
+      "class": "C2",
       "method": "thread/clear",
       "mutation": {
         "domain": "thread",
@@ -13742,6 +13763,11 @@
       "delivery": "thread",
       "method": "thread/undoScope/updated",
       "params": "ThreadSectionParams<String>"
+    },
+    {
+      "delivery": "thread",
+      "method": "thread/damage/updated",
+      "params": "ThreadSectionParams<Option<ThreadDamage>>"
     },
     {
       "delivery": "thread",

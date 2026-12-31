@@ -249,6 +249,7 @@ export const Conversation = memo(function Conversation(props: ConversationProps)
       steer={readOnly ? null : steer.context}
       sessionId={draftMode ? '' : routeSessionId}
       pendingUndo={routeSnapshot.pendingUndo}
+      damaged={Boolean(routeSnapshot.damage)}
       enabled={!readOnly && !draftMode}
     >
       <section

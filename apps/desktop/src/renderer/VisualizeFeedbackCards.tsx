@@ -95,16 +95,16 @@ const ICONS: Record<VisualizeCommentIcon, ComponentType<{ size?: number; 'aria-h
   film: Film,
 };
 
-function RemoveButton({ label, onClick }: { label: string; onClick(): void }) {
+function RemoveButton({ label, disabled, onClick }: { label: string; disabled: boolean; onClick(): void }) {
   return (
-    <button type="button" className="attachment-card-remove" aria-label={label} onClick={onClick}>
+    <button type="button" className="attachment-card-remove" aria-label={label} disabled={disabled} onClick={onClick}>
       <X size={12} aria-hidden={true} />
     </button>
   );
 }
 
-/** The composer's cards for the session's queued pins, picks and tweaks. */
-export function VisualizeFeedbackCards({ sessionId }: { sessionId?: string }) {
+/** The composer's cards for the session's queued pins, picks and tweaks. `locked`: none is taken out. */
+export function VisualizeFeedbackCards({ sessionId, locked }: { sessionId?: string; locked: boolean }) {
   const value = useVisualizeFeedback(sessionId);
   if (!sessionId || !visualizeFeedbackPending(value)) return null;
   const open = (card: Extract<VisualizeFeedbackCard, { type: 'pin' }>) => {
@@ -148,6 +148,7 @@ export function VisualizeFeedbackCards({ sessionId }: { sessionId?: string }) {
               </button>
               <RemoveButton
                 label={t('Remove pin {{number}}', { number: String(card.n) })}
+                disabled={locked}
                 onClick={() => removeVisualizePin(sessionId, card.id)}
               />
             </div>
@@ -181,6 +182,7 @@ export function VisualizeFeedbackCards({ sessionId }: { sessionId?: string }) {
               </div>
               <RemoveButton
                 label={t('Remove chosen design')}
+                disabled={locked}
                 onClick={() => setVisualizeChoice(sessionId, card.choice, false)}
               />
             </div>
@@ -208,7 +210,11 @@ export function VisualizeFeedbackCards({ sessionId }: { sessionId?: string }) {
                 <span className="attachment-card-name">{card.bar}</span>
               </span>
             </div>
-            <RemoveButton label={t('Remove tweaks')} onClick={() => clearVisualizeTweaks(sessionId)} />
+            <RemoveButton
+              label={t('Remove tweaks')}
+              disabled={locked}
+              onClick={() => clearVisualizeTweaks(sessionId)}
+            />
           </div>
         );
       })}

@@ -156,6 +156,7 @@ export function ComposerFooter({
   executeSlash,
   startGoal,
   transitioning,
+  locked,
   paneActive,
   hasConversation,
   submitting,
@@ -205,6 +206,8 @@ export function ComposerFooter({
   /** The goal dialog's Start: the `/goal` command, run once the session's lane has landed. */
   startGoal: (command: string) => Promise<boolean>;
   transitioning: boolean;
+  /** The draft takes nothing: neither the + menu nor the mic opens. */
+  locked: boolean;
   paneActive: boolean;
   hasConversation: boolean;
   submitting: boolean;
@@ -278,7 +281,7 @@ export function ComposerFooter({
         anchor={paletteAnchor}
         sessionId={sessionId}
         projectPath={projectScope}
-        disabled={transitioning || !paneActive}
+        disabled={transitioning || locked || !paneActive}
         goalDisabled={goalDisabled}
         openRequest={addMenuRequest}
         roomMembers={roomMembers}
@@ -298,7 +301,7 @@ export function ComposerFooter({
           <DictationButton
             state={dictation.dictationState}
             error={dictation.dictationError}
-            disabled={transitioning || dictation.dictationState === 'transcribing'}
+            disabled={transitioning || locked || dictation.dictationState === 'transcribing'}
             onToggle={() => void dictation.toggleDictation()}
             onTouchDown={dictation.touchDictation}
             onTouchCancel={dictation.releaseTouch}

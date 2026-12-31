@@ -304,7 +304,14 @@ fn keep_fields(header: &mixdog_store::schema::record::Header, fields: Option<&[&
 
 /// The opened log folded into the state the actor starts from (cpu-interactive). `ends`: where the turn of each window
 /// row stores its end, by the row's record id; a row of a run the log carries the start of takes that record's mark.
-fn fold_opened(lane: &InLane<CpuInteractive>, deps: &SessionDeps, log: OpenedLog, ends: &HashMap<String, TurnEndForm>, seed_tail: bool) -> Opened {
+fn fold_opened(
+    lane: &InLane<CpuInteractive>,
+    deps: &SessionDeps,
+    id: ThreadId,
+    log: OpenedLog,
+    ends: &HashMap<String, TurnEndForm>,
+    seed_tail: bool,
+) -> Opened {
     let mut state = SessionState::new(deps.limits.view_items);
     state.header = Arc::new(log.header);
     state.sections.title = super::state::title_of(&state.header);
@@ -312,6 +319,7 @@ fn fold_opened(lane: &InLane<CpuInteractive>, deps: &SessionDeps, log: OpenedLog
     state.lineage_start = log.lineage_start;
     state.has_older = log.has_older;
     state.prompt_session = super::prompt_history::shared(log.prompts);
+    let damage = log.damage;
     let mut next_ordinal = log.next_ordinal;
     let apply = |state: &mut SessionState, next_ordinal: &mut u64, ordinal: u64, record: Record| {
         let display = match &record {
@@ -418,6 +426,7 @@ fn fold_opened(lane: &InLane<CpuInteractive>, deps: &SessionDeps, log: OpenedLog
         }
     }
     state.prompt_history = Arc::new(super::prompt_history::merge(&state.prompt_session, &state.prompt_persisted));
+    state.sections.damage = damage.map(|damage| state.damage_told(&id, damage));
     let seeded_tail = seed_tail.then(|| {
         let mut older = log.has_older;
         let cap = deps.limits.view_items.max(super::window::TAIL_RECORDS);
@@ -1706,6 +1715,16 @@ impl DirInner {
         }
     }
 
+    /// Whether the thread's stored log is damaged so that no write lands in it (`ThreadState.damage`).
+    pub(crate) async fn takes_no_write(&self, id: &ThreadId) -> bool {
+        let Ok(Some((handle, opened_cold))) = self.delete_target(id).await else { return false };
+        let damaged = handle.cell.view.load_full().state.damage.is_some();
+        if opened_cold && !damaged {
+            self.release_cold_handle(&handle).await;
+        }
+        damaged
+    }
+
     /// The thread an op record is written through: loaded, else opened for it;
     /// `threadNotFound` when there is none.
     pub(crate) async fn op_target(&self, id: &ThreadId) -> Result<Arc<SessionHandle>, CoreError> {
@@ -1962,6 +1981,13 @@ impl SessionDirectory {
             }
         });
         *lock(&inner.quota_events) = Some(subscription);
+        let me = Arc::downgrade(inner);
+        inner.deps.store.watch_context_damage(Arc::new(move |thread| {
+            // A lane too full to take it leaves it to the next read, which meets the same damage.
+            if let Some(handle) = me.upgrade().and_then(|directory| directory.loaded(thread)) {
+                let _ = handle.cell.ctl_tx.try_send(Ctl::ContextUnreadable);
+            }
+        }));
         let me = Arc::downgrade(inner);
         inner.deps.sensitive.on_carried(Box::new(move |thread| {
             let Some(directory) = me.upgrade() else { return };

@@ -16,6 +16,7 @@ import type {
   DesktopShellStopResult,
   DesktopSubmitOptions,
   DesktopRewindTarget,
+  DesktopThreadRepairResult,
   DesktopUndoPreview,
   DesktopUndoRequest,
   DesktopUndoResult,
@@ -250,6 +251,8 @@ export function createChatApi(client: ChatClient, shared: ChatShared) {
       (await send({ method: 'thread/undo', params: undoParams(sessionId, request) })) as DesktopUndoResult,
     abandonUndo: async (sessionId: string, opId: string): Promise<DesktopUndoResult> =>
       (await send({ method: 'thread/undo/abandon', params: { threadId: sessionId, opId } })) as DesktopUndoResult,
+    repairSession: async (sessionId: string): Promise<DesktopThreadRepairResult> =>
+      (await send({ method: 'thread/repair', params: { threadId: sessionId } })) as DesktopThreadRepairResult,
     renameSession: (sessionId: string, title: string): Promise<void> => lane.renameSession(sessionId, title),
     // The core answers the switch it made (`{ modelSwitch }`) and refuses with an error, as the desktop's call resolves or throws.
     continueSessionInModel: async (sessionId: string, route: DesktopModelSelection): Promise<boolean> => {
@@ -479,6 +482,7 @@ const CHAT_CALLS = [
   'previewUndo',
   'undoToPoint',
   'abandonUndo',
+  'repairSession',
   'markSessionRead',
   'moveTranscriptWindow',
   'openAgentHome',
