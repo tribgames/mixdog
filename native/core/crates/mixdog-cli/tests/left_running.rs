@@ -330,8 +330,9 @@ fn a_server_left_running_answers_and_writes_on_after_the_exec_has_exited() {
         assert!(readers.iter().all(|env| env.trim_matches('\0').is_empty()), "{readers:?}");
     }
 
-    // Neither system lets a program file be written while a process runs it; other tests start the same file.
-    wait_until("nothing runs the exec's program", || std::fs::OpenOptions::new().write(true).open(&program).is_ok());
+    // The program's file is every test's, under other names: opened for writing it is refused while any of them runs it, and on macOS
+    // the system kills them all for it.
+    wait_until("nothing runs the exec's program", || !first.runs_any().unwrap());
     std::fs::remove_file(&program).unwrap();
     std::fs::write(&program, "another build").unwrap();
 

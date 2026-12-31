@@ -56,6 +56,12 @@ impl ProgramFolder {
         placed
     }
 
+    /// Whether a process runs a file of the folder, by the folder's path: what others run from another name of the same file does not
+    /// count.
+    pub fn runs_any(&self) -> io::Result<bool> {
+        Ok(!programs_in(self.path())?.is_empty())
+    }
+
     /// Ends every process that runs a file of the folder and those it started ([`programs_in`]), and returns once the system has
     /// confirmed each exit and the process table holds none; an error names what still runs after [`ROUNDS`] rounds, or refused its kill.
     /// The end of a killed program is waited for however long the machine takes: one that never ends is the test's time limit, and what

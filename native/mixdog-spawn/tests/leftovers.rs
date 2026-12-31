@@ -41,8 +41,12 @@ impl Drop for Ends {
     }
 }
 
-/// The folder the test takes for this program's own, holding a copy of the sleeper.
+/// The folder the test takes for this program's own, and a sleeper that runs from it: a copy. macOS kills a copy of a system
+/// program as it starts, so there the folder is one of the system's that holds neither the shell nor `sleep`.
 fn own_sleeper() -> (PathBuf, String) {
+    if cfg!(target_os = "macos") {
+        return ("/usr/bin".into(), "/usr/bin/tail -f /dev/null".to_owned());
+    }
     let folder = scratch_dir("own");
     let (from, name) = if cfg!(windows) {
         (PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32\\PING.EXE"), "own-ping.exe")
@@ -53,23 +57,24 @@ fn own_sleeper() -> (PathBuf, String) {
     if !program.exists() {
         std::fs::copy(from, &program).unwrap();
     }
-    (folder, program.display().to_string())
+    let run = if cfg!(windows) { program.display().to_string() } else { format!("'{}' 90", program.display()) };
+    (folder, run)
 }
 
-/// Starts each of `programs` as a long sleeper, prints their pids as `CHILD=<pid>`, then runs `then`.
+/// Starts each of `programs`, on Windows a `ping` and elsewhere a command line, as a long sleeper, prints their pids as `CHILD=<pid>`, then runs `then`.
 fn starting(programs: &[&str], then: &str) -> CommandSpec {
     let mut script = String::new();
     for program in programs {
         script += &if cfg!(windows) {
             format!("$p = Start-Process '{program}' -ArgumentList '-n','90','127.0.0.1' -PassThru -WindowStyle Hidden; Write-Output \"CHILD=$($p.Id)\"; ")
         } else {
-            format!("'{program}' 90 >/dev/null 2>&1 & echo CHILD=$!; ")
+            format!("{program} >/dev/null 2>&1 & echo CHILD=$!; ")
         };
     }
     CommandSpec::Shell { script: script + then, shell: cfg!(windows).then(|| "powershell".to_owned()) }
 }
 
-const SLEEPER: &str = if cfg!(windows) { "ping" } else { "sleep" };
+const SLEEPER: &str = if cfg!(windows) { "ping" } else { "sleep 90" };
 const RUNS_ON: &str = if cfg!(windows) { "Start-Sleep 90" } else { "sleep 90; :" };
 
 fn of_tool(handle: &ProcessHandle, command: CommandSpec) -> SpawnRequest {
@@ -117,6 +122,7 @@ async fn leave_all(m: &LocalProcessManager, own: &str) -> Left {
     }
     let (pids, h) = run("left-own", &[SLEEPER, own], "exit 0", true).await;
     mixdog_rt::time::timeout(WAIT, collect(m, &h)).await.unwrap();
+    assert_eq!(alive(&pids), [true; 2], "the own program was left running");
     left.kept.push(pids[0]);
     left.ended.push(pids[1]);
     let (pids, h) = run("left-internal", &[SLEEPER], "exit 0", false).await;
