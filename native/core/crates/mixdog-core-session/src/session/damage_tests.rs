@@ -61,6 +61,30 @@ fn answers(compact: Arc<tokio::sync::Notify>) -> Script {
     })
 }
 
+/// Holds the next open once its thread is loaded and before the directory has it, until told.
+#[derive(Clone, Default)]
+struct HeldOpen(Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>>);
+
+#[async_trait::async_trait]
+impl super::NewThreadRoute for HeldOpen {
+    async fn adopt(&self, _: &ThreadId, _: Option<&serde_json::Map<String, Value>>) -> Result<serde_json::Map<String, Value>, String> {
+        Ok(Default::default())
+    }
+    async fn adopt_control(&self, _: &ThreadId) -> Result<serde_json::Map<String, Value>, String> {
+        Ok(Default::default())
+    }
+    async fn seat(&self, _: &ThreadId) -> Result<(), String> {
+        Ok(())
+    }
+    fn boot(&self, _: &ThreadId, _: &mixdog_store::schema::record::Header) {
+        let held = self.0.lock().unwrap().take();
+        if let Some(held) = held {
+            // Hands the worker's other tasks on: the read this waits for may be one of them.
+            tokio::task::block_in_place(|| held.recv()).expect("the test lets the open go on");
+        }
+    }
+}
+
 struct World {
     data: DataDir,
     index: SqliteStore,
@@ -68,6 +92,7 @@ struct World {
     rig: Rig,
     directory: SessionDirectory,
     compact: Arc<tokio::sync::Notify>,
+    held_open: HeldOpen,
 }
 
 impl World {
@@ -106,8 +131,10 @@ impl World {
         rig.set_script(answers(compact.clone()));
         let mut deps = rig.deps_parts(threads.clone());
         deps.transcript = Arc::new(super::testing::RecordTranscript::new());
+        let held_open = HeldOpen::default();
+        deps.new_route = Arc::new(held_open.clone());
         let directory = SessionDirectory::new(Arc::new(deps));
-        Self { data, index, threads, rig, directory, compact }
+        Self { data, index, threads, rig, directory, compact, held_open }
     }
 
     fn dir(&self, id: &ThreadId) -> PathBuf {
@@ -458,6 +485,50 @@ async fn a_context_that_cannot_be_read_is_told_and_forked() {
     handle.request(request("thread/clear", json!({ "threadId": id, "opId": "op-clear" }), "op-clear")).await.expect("cleared");
     eventually_on!(&[&handle.cell.stepped], || (damage_of(&handle).is_none() && settled_idle(&handle)).then_some(())).await;
     world.says(&handle, "after").await;
+}
+
+/// The open's own read of the context may meet the damage before the directory has the thread; no read follows it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn damage_met_before_the_open_ends_is_told() {
+    let world = World::new().await;
+    let id = world.conversation().await;
+    world.damage(&id, "two", false);
+    let watch = world.threads.context_damage.lock().unwrap().clone().expect("the directory watches");
+    let (met, held) = std::sync::mpsc::channel();
+    *world.held_open.0.lock().unwrap() = Some(held);
+    world.threads.watch_context_damage(Arc::new(move |thread| {
+        watch(thread);
+        let _ = met.send(());
+    }));
+    let handle = world.open(&id).await;
+    let told = told_unreadable(&handle).await;
+    assert_eq!(world.damages(&id), [told], "told once");
+}
+
+/// Damage met while the thread's control lane is full is told all the same. The runtime's one worker is held, so the actor
+/// takes nothing off the lane while the damage is met.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn damage_met_with_a_full_control_lane_is_told() {
+    let world = World::new().await;
+    let id = world.conversation().await;
+    let handle = world.open(&id).await;
+    handle.image_gate.settled().await;
+    world.damage(&id, "two", false);
+    let watch = world.threads.context_damage.lock().unwrap().clone().expect("the directory watches");
+    let (holds, held) = tokio::sync::oneshot::channel();
+    let (go, stop) = std::sync::mpsc::channel::<()>();
+    let worker = tokio::spawn(async move {
+        let _ = holds.send(());
+        let _ = stop.recv();
+    });
+    held.await.expect("the worker is held");
+    while handle.cell.ctl_tx.try_send(super::control::Ctl::Unsubscribed).is_ok() {}
+    watch(&id);
+    watch(&id);
+    go.send(()).expect("the worker waits");
+    worker.await.expect("the worker is let go");
+    let told = told_unreadable(&handle).await;
+    assert_eq!(world.damages(&id), [told], "told once");
 }
 
 /// A compaction that leaves the damaged row out ends the state, in the same run and for the next open.

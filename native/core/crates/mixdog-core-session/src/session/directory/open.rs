@@ -39,7 +39,7 @@ impl DirInner {
                     }
                     return Ok(handle);
                 }
-                Some(Slot_::Loading(rx, loading_for_use)) => {
+                Some(Slot_::Loading(rx, loading_for_use, _)) => {
                     if for_use {
                         loading_for_use.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
@@ -52,7 +52,7 @@ impl DirInner {
                     self.opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let opening = Arc::new(rx.clone());
                     let loading_for_use = Arc::new(std::sync::atomic::AtomicBool::new(for_use));
-                    shard.insert(id.clone(), Slot_::Loading(opening.clone(), loading_for_use.clone()));
+                    shard.insert(id.clone(), Slot_::Loading(opening.clone(), loading_for_use.clone(), false));
                     let me = self.me.upgrade().expect("the directory is alive while used");
                     let thread = id.clone();
                     let cause = match &ctx.caller {
@@ -583,6 +583,7 @@ impl DirInner {
             routine_starts: Default::default(),
             grants: Arc::new(mixdog_tools::policy::SessionGrants::of(deps.session_grants.clone(), id.as_str())),
             ctl_tx,
+            context_unreadable: Default::default(),
             steer_cap: deps.limits.steer_queue,
             subscribers: Default::default(),
             closed: Default::default(),

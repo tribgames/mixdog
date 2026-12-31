@@ -301,7 +301,7 @@ impl SessionActor {
     /// A read of the model context met damage of the log, which takes writes all the same. Every open for use reads the context
     /// whole (`image_gate_run`), so nothing is kept for the next one.
     pub(super) fn context_unreadable(&mut self) {
-        if self.acked.sections.damage.is_some() || self.deleting || self.tombstoned || self.cell.closed.load(SeqCst) {
+        if self.acked.sections.damage.is_some() {
             return;
         }
         self.acked.context_damaged = true;

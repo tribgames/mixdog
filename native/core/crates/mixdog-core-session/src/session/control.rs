@@ -98,8 +98,6 @@ pub(crate) enum Ctl {
         outcome: RunOutcome,
         changes: Option<mixdog_protocol::TurnEndChanges>,
     },
-    /// A read of the thread's model context met damage of its log.
-    ContextUnreadable,
     /// The user's repair of the thread's damaged log (`thread/repair`), answered once the thread takes writes again.
     Repair(tokio::sync::oneshot::Sender<Result<mixdog_core_api::Reply, CoreError>>),
     /// The user's "Retry storage" (SM §8 `PendingRollback`).
@@ -385,6 +383,9 @@ pub(crate) struct ControlCell {
     /// The session's "Allow for this session" grants: in memory, one set per loaded session.
     pub grants: Arc<mixdog_tools::policy::SessionGrants>,
     pub ctl_tx: mpsc::Sender<Ctl>,
+    /// Told when a read of the thread's model context met damage of its log. No lane: the read may be the last one, so a full
+    /// lane must not lose it.
+    pub context_unreadable: tokio::sync::Notify,
     pub steer_cap: usize,
     /// The admission word: the feed subscribers attached now (the low bits), [`ATTACHED`] once an
     /// attach was ever admitted, and [`CLOSING`] once the thread is closed to attaches. Attach

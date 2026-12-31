@@ -567,8 +567,9 @@ const NEW_TASK_SHUTDOWN_BOUND: std::time::Duration = std::time::Duration::from_m
 enum Slot_ {
     Loaded(Arc<SessionHandle>),
     /// An open in flight; only that open publishes or drops it. The bool records whether any
-    /// caller joining this open asked for `for_use = true`.
-    Loading(Arc<watch::Receiver<Option<Loaded>>>, Arc<std::sync::atomic::AtomicBool>),
+    /// caller joining this open asked for `for_use = true`; the last, whether a read of the thread's context met damage
+    /// meanwhile, which the thread is told when it is published.
+    Loading(Arc<watch::Receiver<Option<Loaded>>>, Arc<std::sync::atomic::AtomicBool>, bool),
     /// A control `thread/start` before its create ([`Starting`]); its liveness is the identity, and the created thread's.
     Starting(Arc<Liveness>),
 }
@@ -1455,6 +1456,15 @@ impl DirInner {
         Ok(Starting { directory: self.me.clone(), id: id.clone(), mark })
     }
 
+    /// A read of the context of `id` met damage of its log: the thread is told, one still being opened once it is published.
+    fn context_unreadable(&self, id: &ThreadId) {
+        match self.lock_shard(id).get_mut(id) {
+            Some(Slot_::Loaded(handle)) => handle.cell.context_unreadable.notify_one(),
+            Some(Slot_::Loading(_, _, damage_met)) => *damage_met = true,
+            Some(Slot_::Starting(_)) | None => {}
+        }
+    }
+
     /// What an open loaded enters the directory through the open's own `Loading` slot, and only with an actor that still
     /// runs. A handle that is not published (its actor ended while it opened, or the slot was let go at shutdown) takes no work.
     fn publish_opened(
@@ -1465,7 +1475,10 @@ impl DirInner {
         result: Loaded,
     ) -> Loaded {
         let mut shard = self.lock_shard(id);
-        let ours = matches!(shard.get(id), Some(Slot_::Loading(slot, _)) if Arc::ptr_eq(slot, opening));
+        let (ours, damage_met) = match shard.get(id) {
+            Some(Slot_::Loading(slot, _, damage_met)) if Arc::ptr_eq(slot, opening) => (true, *damage_met),
+            _ => (false, false),
+        };
         match result {
             Ok(handle) if ours && !handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst) => {
                 if loading_for_use.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1475,6 +1488,9 @@ impl DirInner {
                 self.deps.store.retain(id);
                 // Work let go of while it loaded told nobody: the loop it opened with is checked again now it can be told.
                 tell_loop(&handle, None);
+                if damage_met {
+                    handle.cell.context_unreadable.notify_one();
+                }
                 Ok(handle)
             }
             result => {
@@ -1983,9 +1999,8 @@ impl SessionDirectory {
         *lock(&inner.quota_events) = Some(subscription);
         let me = Arc::downgrade(inner);
         inner.deps.store.watch_context_damage(Arc::new(move |thread| {
-            // A lane too full to take it leaves it to the next read, which meets the same damage.
-            if let Some(handle) = me.upgrade().and_then(|directory| directory.loaded(thread)) {
-                let _ = handle.cell.ctl_tx.try_send(Ctl::ContextUnreadable);
+            if let Some(directory) = me.upgrade() {
+                directory.context_unreadable(thread);
             }
         }));
         let me = Arc::downgrade(inner);
@@ -2477,7 +2492,7 @@ impl SessionDirectory {
                         Slot_::Loaded(handle) if handle.control && !handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst) => {
                             Some((id.clone(), handle.cell.liveness.clone()))
                         }
-                        Slot_::Loaded(_) | Slot_::Loading(_, _) => None,
+                        Slot_::Loaded(_) | Slot_::Loading(..) => None,
                     })
                     .collect::<Vec<_>>()
             })
@@ -3081,7 +3096,7 @@ impl SessionDirectory {
                             *mark.ending() = true;
                             None
                         }
-                        Slot_::Loading(_, _) => None,
+                        Slot_::Loading(..) => None,
                     })
                     .collect::<Vec<_>>()
             })

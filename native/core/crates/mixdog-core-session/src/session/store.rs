@@ -1995,7 +1995,7 @@ pub struct StoreThreads {
     /// Per-thread read caches (`shapes`, `picked`) and the lifecycles (`retained`, `open_logs`) that keep them populated.
     read_cache: Arc<std::sync::Mutex<ReadCache>>,
     /// Whom a context read that meets damage of a log tells ([`ThreadStore::watch_context_damage`]).
-    context_damage: std::sync::Mutex<Option<DamageWatch>>,
+    pub(super) context_damage: std::sync::Mutex<Option<DamageWatch>>,
     unrebuilt: Arc<Unrebuilt>,
     /// The length of each thread's model context, followed in memory through the thread's own commits.
     context_lens: Arc<super::context_lens::ContextLens>,

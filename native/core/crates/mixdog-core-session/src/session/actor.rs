@@ -2870,6 +2870,12 @@ impl SessionActor {
                 // First: a write announces before it answers, so a read sent after the answer sees the change counted.
                 Some(announced) = settings_changed(&mut settings) => { self.stepping(); self.on_settings_changed(announced) }
                 Some(ctl) = self.ch.ctl_rx.recv() => { self.stepping(); self.on_ctl(ctl) }
+                // Ahead of what may end the damage (a stored compaction, a check that reads whole), so it is not told after its
+                // end. A thread that closes leaves it be: a close that is undone takes it then.
+                () = self.cell.context_unreadable.notified(), if !self.deleting && !self.tombstoned && !self.cell.closed.load(SeqCst) => {
+                    self.stepping();
+                    self.context_unreadable();
+                }
                 go = mark_go(&mut self.delete_mark), if marking => { self.stepping(); self.mark_deleted(go.ok()) }
                 Some(msg) = self.ch.dur_rx.recv() => { self.stepping(); self.on_durability(msg) }
                 Some(done) = self.jobs_rx.recv() => { self.stepping(); self.on_job(done) }
@@ -4227,7 +4233,6 @@ impl SessionActor {
             }
             Ctl::Decide(decision, arbitrated) => self.decided(decision, arbitrated),
             Ctl::RunEnded { turn, outcome, changes } => self.run_ended(turn, outcome, changes),
-            Ctl::ContextUnreadable => self.context_unreadable(),
             Ctl::Repair(tx) => self.repair_requested(tx),
             Ctl::RetryStorage => {
                 let _ = self.ch.dur_tx.try_send(ToDurability::Retry);
