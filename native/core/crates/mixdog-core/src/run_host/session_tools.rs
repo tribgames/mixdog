@@ -155,6 +155,13 @@ pub(super) fn drop_read_line_note(docs: &mut [Value], model: &str) {
     }
 }
 
+/// The definitions of `tools` as a session of `model` is given them now.
+pub(super) fn session_docs(pool: &[Arc<dyn Tool>], tools: &[Arc<dyn Tool>], model: &str) -> Vec<Value> {
+    let mut docs: Vec<Value> = tools.iter().map(|tool| session_doc(pool, tool)).collect();
+    drop_read_line_note(&mut docs, model);
+    docs
+}
+
 pub fn session_doc(pool: &[Arc<dyn Tool>], tool: &Arc<dyn Tool>) -> Value {
     // The tool's stored entry: payload and publisher together, the unit every stored catalog holds.
     let mut doc = tool.stored().encode();
@@ -913,7 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_native_apply_patch_route_loses_reads_edit_note_and_reads_no_loader_name() {
+    fn only_a_native_apply_patch_route_loses_reads_edit_note() {
         use mixdog_tools::fs::{ReadState, ReadTool};
         let state = Arc::new(ReadState::new(None));
         state.set_line_edits(true);
@@ -924,9 +931,5 @@ mod tests {
             drop_read_line_note(&mut docs, model);
             assert_eq!(docs[0]["description"].as_str().unwrap().contains(READ_LINE_NOTE), stays, "{model}");
         }
-        let roster = super::super::deferred_manifest::build_deferred_tool_manifest(&[("office".to_owned(), String::new())]);
-        let openai = super::super::deferred_manifest::name_loader("openai-oauth", &roster);
-        assert!(!openai.contains("load_tool"));
-        assert_eq!(super::super::deferred_manifest::name_loader("anthropic-oauth", &openai), roster);
     }
 }

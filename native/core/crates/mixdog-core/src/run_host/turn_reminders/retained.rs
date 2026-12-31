@@ -118,14 +118,12 @@ pub fn resubmit(
     let Some(notice) = listing::notice(header, &held, current) else { return Ok((message.clone(), revisions)) };
     let net = listing::notice(header, prior, current);
 
-    let mut resent = message.clone();
-    if let Some(meta) = resent.get_mut("meta").and_then(Value::as_object_mut) {
-        meta.shift_remove("agentListing");
-        if let Some(net) = net {
-            meta.insert("agentListing".into(), net.meta);
-        }
-    } else if let Some(net) = net {
-        resent["meta"] = json!({ "agentListing": net.meta });
+    let mut meta: Map<String, Value> = message.get("meta").and_then(Value::as_object).cloned().unwrap_or_default();
+    meta.shift_remove("agentListing");
+    if let Some(net) = net {
+        meta.insert("agentListing".into(), net.meta);
     }
+    let mut resent = message.clone();
+    resent["meta"] = Value::Object(meta);
     Ok((with_suffix(&resent, &notice.content)?, revisions))
 }

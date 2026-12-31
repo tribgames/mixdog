@@ -54,7 +54,7 @@ pub(crate) fn skill_names(manifest: &str) -> Vec<String> {
         .collect()
 }
 
-fn section_text<'a>(sections: &Sections<'a>, key: &str) -> &'a str {
+pub(super) fn section_text<'a>(sections: &Sections<'a>, key: &str) -> &'a str {
     match key {
         "meta" => sections.meta,
         "workflow" => sections.workflow,

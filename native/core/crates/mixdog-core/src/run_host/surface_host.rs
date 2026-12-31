@@ -96,6 +96,7 @@ use super::session_tools::readonly_filesystem_tools;
 use super::session_tools::resolve;
 use super::session_tools::route_rank;
 use super::session_tools::session_doc;
+use super::session_tools::session_docs;
 use super::tool_availability::FEATURE_GATED_TOOL_NAMES;
 use super::tool_availability::Moved;
 use super::tool_availability::missing_definitions_with_harness;
@@ -1563,15 +1564,16 @@ impl TurnSettings for LeadSurfaceHost {
         // an identity has no sections (`settings` undefined).
         let (sections, settings, precomposed) = if identity {
             let (request, denied) = self.rebuild_request(thread, &header).await?;
-            if let Some(sections) = s.prompt.sections(&request).await? {
-                let settings = settings_key(&sections);
-                (Some(sections), settings, None)
-            } else {
-                let composed = s.prompt.rebuild(request).await?;
-                let sections = composed.sections.clone();
-                let settings = settings_key(&sections);
-                (Some(sections), settings, Some((header.clone(), composed, denied)))
-            }
+            let sections = s.prompt.sections(&request).await?;
+            let (sections, precomposed) = match sections {
+                Some(sections) => (sections, None),
+                None => {
+                    let composed = s.prompt.rebuild(request).await?;
+                    (composed.sections.clone(), Some((header.clone(), composed, denied)))
+                }
+            };
+            let settings = settings_key(&sections);
+            (Some(sections), settings, precomposed)
         } else {
             (None, String::new(), None)
         };
@@ -2050,8 +2052,7 @@ impl NewThreadTools for LeadSurfaceHost {
             s.mcp.tools(header_scope(header), &cwd),
             &Resolve { tool_spec: Some(&spec), model: &model, skills_listed, agent_owned: true, schema_allowed: allowed.as_deref(), disallowed: &denied },
         );
-        let mut docs: Vec<Value> = resolved.iter().map(|tool| session_doc(&s.pool, tool)).collect();
-        drop_read_line_note(&mut docs, &model);
+        let docs = session_docs(&s.pool, &resolved, &model);
         let mut seeded = header.clone();
         seeded.insert("toolSpec".to_owned(), spec);
         seeded.insert("tools".to_owned(), Value::Array(finalize_docs(docs, allowed.as_deref(), &denied, Some(&self.agent_defs))));
@@ -2179,9 +2180,7 @@ impl LeadSurfaceHost {
         );
         let omit = rule_omissions(&identified, &omitted_names(&denied, allowed.is_some(), &routing, &resolved));
         let mut session = Value::Object(identified.clone());
-        let mut docs: Vec<Value> = resolved.iter().map(|tool| session_doc(&s.pool, tool)).collect();
-        drop_read_line_note(&mut docs, &model);
-        session["tools"] = Value::Array(docs);
+        session["tools"] = Value::Array(session_docs(&s.pool, &resolved, &model));
         session["disallowedTools"] = json!(denied);
         if !harness_disabled.is_empty() {
             session["harnessDisabledTools"] = json!(harness_disabled);

@@ -26,6 +26,7 @@ use super::settings::SECTIONS;
 use super::settings::Sections;
 use super::settings::hash_of;
 use super::settings::prompt_settings_record;
+use super::settings::section_text;
 use super::settings::skill_names;
 use super::source_files::HeldFiles;
 
@@ -146,7 +147,7 @@ fn rule_id(path: &str) -> &str {
 impl OwnedSections {
     /// The files `text`, a record of section `key`, has in force: over the shipped rules for the custom ones.
     fn in_force(&self, key: &str, text: &str) -> Ordered {
-        let recorded = instruction_files(text);
+        let recorded = parsed_files(text);
         if key != "customRules" {
             return recorded;
         }
@@ -167,7 +168,7 @@ impl OwnedSections {
     /// Where the text of the file at `path` of section `key` stands: the shipped file for a rule the user has no text of.
     fn shown<'a>(&'a self, key: &str, path: &'a str, told: &str) -> &'a str {
         let Some(rule) = self.shipped_rule(path).filter(|_| key == "customRules") else { return path };
-        let text = |record: &str| get(&instruction_files(record), path).map(str::to_owned);
+        let text = |record: &str| get(&parsed_files(record), path).map(str::to_owned);
         let own = match text(&self.custom_rules) {
             Some(now) if now.is_empty() => text(told).is_some_and(|was| !was.is_empty()),
             Some(_) => true,
@@ -208,15 +209,6 @@ impl OwnedSections {
             custom_rules: &self.custom_rules,
             agent_profile: &self.agent_profile,
             style_common: &self.style_common,
-        }
-    }
-
-    fn files(&self, key: &str) -> &str {
-        match key {
-            "projectInstructions" => &self.project_instructions,
-            "customRules" => &self.custom_rules,
-            "agentProfile" => &self.agent_profile,
-            _ => &self.instruction_files,
         }
     }
 
@@ -296,8 +288,8 @@ fn file_heading(line: &str) -> Option<&str> {
     (drive || rest.starts_with('/')).then_some(rest).filter(|rest| plain(rest))
 }
 
-/// `instructionFiles(text)`: `## <path>` to the content of a rendered `# Instruction Files` block.
-fn instruction_files(text: &str) -> Ordered {
+/// `instructionFiles(text)`: `## <path>` to the content of a rendered file section's block.
+fn parsed_files(text: &str) -> Ordered {
     let mut files = Ordered::new();
     let mut path: Option<String> = None;
     let mut lines: Vec<&str> = Vec::new();
@@ -432,7 +424,7 @@ fn files_section(key: &str, known: &Known, sections: &OwnedSections) -> String {
         return format!("# Instruction Files\nThe instruction files mode is now \"{mode}\"; the files apply from the next prompt rebuild.");
     }
     let was = sections.in_force(key, told_text(told, key));
-    let now = sections.in_force(key, sections.files(key));
+    let now = sections.in_force(key, section_text(&sections.borrowed(), key));
     let mut parts: Vec<String> = Vec::new();
     for path in unique_paths(&was, &now) {
         let shown = sections.shown(key, &path, told_text(told, key));
@@ -477,7 +469,7 @@ fn skills_section(told: &Map<String, Value>, sections: &OwnedSections) -> String
 /// The paths of the changed files of section `key`, with how each changed; [`FILE_ORDER`] leads where the order did.
 fn changed_files(key: &str, known: &Known, sections: &OwnedSections) -> Vec<(String, String)> {
     let was = sections.in_force(key, told_text(known.told, key));
-    let now = sections.in_force(key, sections.files(key));
+    let now = sections.in_force(key, section_text(&sections.borrowed(), key));
     let mut out: Vec<(String, String)> = Vec::new();
     for path in unique_paths(&was, &now) {
         let shown = sections.shown(key, &path, told_text(known.told, key));
@@ -528,8 +520,8 @@ pub fn render_files(key: &str, files: &[(String, String)]) -> String {
 
 /// What the model knows of the files of section `key` once `paths` were told.
 fn files_after(key: &str, told_text: &str, now_text: &str, paths: &[String]) -> String {
-    let mut files = instruction_files(told_text);
-    let now = instruction_files(now_text);
+    let mut files = parsed_files(told_text);
+    let now = parsed_files(now_text);
     let place = |path: &str| now.iter().position(|(known, _)| known == path);
     for path in paths.iter().filter(|path| *path != FILE_ORDER) {
         match get(&now, path) {
@@ -878,11 +870,6 @@ fn build_notice(keys: &[String], known: &Known, sections: &OwnedSections, compac
     Built { content, emitted, partial }
 }
 
-/// The notice text alone.
-pub fn notice_content(keys: &[String], sections: &OwnedSections, told: &Map<String, Value>) -> String {
-    build_notice(keys, &Known { told, presented: told, unknown: Vec::new(), restored: Vec::new() }, sections, false).content
-}
-
 /// What the model was last told: an acknowledged notice, else its prompt; a staged working-folder change tells its own
 /// instruction files and core memory (workspace notice), so they count as told. `reached`: only what a turn has carried does.
 fn told_record(session: &Header, presented: &Value, reached: bool) -> Value {
@@ -920,7 +907,7 @@ pub fn held_files(session: &Header) -> HeldFiles {
     let Some(presented) = presented_record(session) else { return HeldFiles::new() };
     let texts = texts_of(&told_record(session, presented, false));
     // A rule switched off holds no text.
-    FILE_SECTIONS.iter().chain(["styleCommon"].iter()).flat_map(|key| instruction_files(told_text(&texts, key))).filter(|(_, text)| !text.is_empty()).collect()
+    FILE_SECTIONS.iter().chain(["styleCommon"].iter()).flat_map(|key| parsed_files(told_text(&texts, key))).filter(|(_, text)| !text.is_empty()).collect()
 }
 
 /// Compare a conversation's settings with `sections` as they stand now.
@@ -1077,8 +1064,8 @@ pub fn acknowledge_pending(session: &mut Header, revision: i64) -> bool {
     let told = told_after(session, &pending);
     session.insert("promptSettingsTold".into(), told);
     let partial = pending.get("partial").and_then(Value::as_object).into_iter().flat_map(Map::keys).map(String::as_str);
-    note_told(session, pending.get("emitted").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).chain(partial));
-    let emitted: Vec<&str> = pending.get("emitted").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let emitted: Vec<&str> = pending.get("emitted").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    note_told(session, emitted.iter().copied().chain(partial));
     if pending.get("fresh").and_then(Value::as_array).is_some_and(|fresh| fresh.iter().filter_map(Value::as_str).any(|key| !emitted.contains(&key))) {
         session.insert("promptSettingsRecheck".into(), Value::Bool(true));
     }

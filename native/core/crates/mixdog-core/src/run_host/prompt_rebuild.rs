@@ -240,21 +240,9 @@ async fn session_core_memory_of(
     Some(memory.load(source.unwrap_or(cwd), agent_id).await)
 }
 
-/// How a notice names the workflow a prompt is composed with.
-struct NamedWorkflow {
-    name: Option<String>,
-    file: String,
-}
-
-impl NamedWorkflow {
-    fn name_in(self, sections: &mut OwnedSections) {
-        sections.workflow_name = self.name;
-        sections.workflow_file = self.file;
-    }
-}
-
 impl ComposedPrompt {
-    async fn prepare_owned(&self, request: RebuildRequest) -> Result<(Arc<Owned>, NamedWorkflow), String> {
+    /// The composition's inputs, and the workflow's name and file as a notice names them.
+    async fn prepare_owned(&self, request: RebuildRequest) -> Result<(Arc<Owned>, Option<String>, String), String> {
         let header = &request.header;
         let text = |key: &str| header.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
         let identity = header.get("promptIdentity").cloned().unwrap_or(Value::Null);
@@ -308,7 +296,7 @@ impl ComposedPrompt {
         let summary = &request.target.summary;
         let name = ["name", "id"].iter().find_map(|key| summary.get(*key).and_then(Value::as_str).filter(|name| !name.is_empty())).map(str::to_owned);
         let paths = WorkflowPaths { root: self.facts.plugin_root.clone(), data: self.facts.data_dir.clone() };
-        let workflow = NamedWorkflow { name, file: paths.file_of(summary).to_string_lossy().into_owned() };
+        let file = paths.file_of(summary).to_string_lossy().into_owned();
         let isolated_worktree_root =
             header.get("isolatedWorktreeRoot").and_then(Value::as_str).map(str::trim).filter(|root| !root.is_empty()).map(str::to_owned);
         let owned = Arc::new(Owned {
@@ -330,7 +318,7 @@ impl ComposedPrompt {
             config,
             request,
         });
-        Ok((owned, workflow))
+        Ok((owned, name, file))
     }
 
     /// The startup observations a composition for `request` reads and records: a preview's is a private copy, so it
@@ -345,7 +333,7 @@ impl PromptRebuild for ComposedPrompt {
     async fn rebuild(&self, request: RebuildRequest) -> Result<SessionPrompt, String> {
         let observed = self.observations(&request);
         let held = held_files(&request.header);
-        let (owned, workflow) = self.prepare_owned(request).await?;
+        let (owned, workflow_name, workflow_file) = self.prepare_owned(request).await?;
         let reads = {
             let owned = owned.clone();
             Arc::new(move |paths: PromptPaths<'_>| read_session_prompt_files(&owned.input(), &paths))
@@ -361,14 +349,15 @@ impl PromptRebuild for ComposedPrompt {
         });
         let job: ComposeJob<SessionPrompt> = ComposeJob { wants, reads, assemble, held };
         let mut composed = compose(&self.io, &self.probes, &observed, self.facts.clone(), &turn_cancel(), job).await?;
-        workflow.name_in(&mut composed.sections);
+        composed.sections.workflow_name = workflow_name;
+        composed.sections.workflow_file = workflow_file;
         Ok(composed)
     }
 
     async fn sections(&self, request: &RebuildRequest) -> Result<Option<OwnedSections>, String> {
         let observed = self.observations(request);
         let base = request.empty;
-        let (owned, workflow) = self.prepare_owned(request.clone()).await?;
+        let (owned, workflow_name, workflow_file) = self.prepare_owned(request.clone()).await?;
         let reads = {
             let owned = owned.clone();
             Arc::new(move |paths: PromptPaths<'_>| read_session_prompt_sections_files(&owned.input(), &paths, base))
@@ -378,7 +367,8 @@ impl PromptRebuild for ComposedPrompt {
             Arc::new(move |paths: PromptPaths<'_>, sources: &RealSources<'_>| compose_session_prompt_sections(&owned.input(), &paths, sources, base));
         let job: ComposeJob<OwnedSections> = ComposeJob { wants, reads, assemble, held: held_files(&request.header) };
         let mut sections = compose(&self.io, &self.probes, &observed, self.facts.clone(), &turn_cancel(), job).await?;
-        workflow.name_in(&mut sections);
+        sections.workflow_name = workflow_name;
+        sections.workflow_file = workflow_file;
         Ok(Some(sections))
     }
 }
