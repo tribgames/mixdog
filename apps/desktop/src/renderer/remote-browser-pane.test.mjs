@@ -9,7 +9,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
   jsdom: { url: 'https://mixdog.test/' },
-  expose: ['HTMLElement', 'KeyboardEvent', 'CustomEvent', 'navigator'],
+  expose: ['Element', 'HTMLElement', 'KeyboardEvent', 'CustomEvent', 'navigator'],
 });
 // React's IE input polyfill runs on focus in this jsdom setup and needs these.
 window.HTMLElement.prototype.attachEvent = function attachEvent(_name, handler) {

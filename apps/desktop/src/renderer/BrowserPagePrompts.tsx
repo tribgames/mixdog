@@ -9,11 +9,8 @@ import { holdsUserFocus } from './surface-input-focus';
 import { DialogFoot } from './ui/dialog';
 import { Button } from './ui/primitives';
 
-/** The person types outside the pane that asks: what its page asks takes no key from them. */
-function typedInElsewhere(card: HTMLElement): boolean {
-  const active = document.activeElement;
-  return holdsUserFocus(active) && !card.closest('.browser-pane')?.contains(active);
-}
+/** What is typed here goes to the page: its area, and the line that takes the keys of a remote pane's page. */
+const PAGE_GROUND = '.browser-pane-content, .browser-remote-keyboard';
 
 /** A sibling of the pixel/input surface, never an event ancestor of it. */
 export function BrowserPagePrompts({
@@ -70,10 +67,14 @@ export function BrowserPagePrompts({
   const remember = siteListFull && chosen === 'site' ? '' : chosen;
   const rememberField = asking && !devices && dialog ? (remember ? { remember } : {}) : {};
   // Like an ordinary browser's page dialog: an opaque card naming the site,
-  // focused on arrival so Enter accepts and Escape dismisses it. Each prompt is a card of its own (`key`).
+  // focused on arrival so Enter accepts and Escape dismisses it, unless the person types outside the page that asks. Each
+  // prompt is a card of its own (`key`).
   const card = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
-    if (card.current && !typedInElsewhere(card.current)) giveKeysTo(card.current);
+    if (!card.current) return;
+    const active = document.activeElement;
+    const typedInPage = active?.closest(PAGE_GROUND) && card.current.closest('.browser-pane')?.contains(active);
+    if (typedInPage || !holdsUserFocus(active)) giveKeysTo(card.current);
   }, []);
   const accept = () => {
     if (dialog) {

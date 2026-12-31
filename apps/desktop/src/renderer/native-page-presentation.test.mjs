@@ -70,8 +70,8 @@ async function pane(t, host = {}) {
     },
     shown: (next) => shown.push(next),
   });
-  t.after(() => {
-    presentation.stop();
+  t.after(async () => {
+    await presentation.end(() => false);
     restore();
   });
   await waitFor(() => cover);

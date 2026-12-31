@@ -316,6 +316,46 @@ test('a comment being written comes back with its conversation', async (t) => {
   assert.deepEqual(notes(), ['wider']);
 });
 
+test('a page that takes the place of the one typed in has its focus, on the same field only as the same file', async (t) => {
+  const panels = await openWindow(t, ['u'], 'real');
+  await panels.show('u', ['f1'], 'f1');
+  await panels.render();
+  await panels.load('f1');
+  let shown = frame('f1');
+  for (const [target, revision, fields] of [
+    ['f1', 1, ['#name']],
+    ['f2', 2, []],
+  ]) {
+    shown.focus();
+    await panels.say('f1', { type: 'focused', selector: '#name' });
+    await act(async () =>
+      applyVisualizeEvent({
+        sessionId: 'u',
+        state: { sessionId: 'u', tabs: [{ ...tab(target, revision), id: 'f1' }], active: 'f1' },
+      })
+    );
+    const next = document.querySelector('.visualize-frame-pending');
+    const sent = [];
+    next.contentWindow.postMessage = (message) => sent.push(message);
+    await act(async () =>
+      window.dispatchEvent(
+        new window.MessageEvent('message', {
+          data: { __mixdogVisualize: 1, type: 'ready' },
+          source: next.contentWindow,
+        })
+      )
+    );
+    assert.equal(shown.isConnected, false);
+    assert.equal(document.activeElement, next);
+    assert.deepEqual(
+      sent.filter(({ type }) => type === 'focus').map(({ selector }) => selector),
+      fields,
+      target
+    );
+    shown = next;
+  }
+});
+
 test('a file that changes under a filled page takes none of its texts', async (t) => {
   const panels = await openWindow(t, ['u'], 'real');
   await panels.show('u', ['c1'], 'c1');

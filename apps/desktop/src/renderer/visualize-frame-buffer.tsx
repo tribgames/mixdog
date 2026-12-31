@@ -27,9 +27,9 @@ import {
 } from './visualize-page-memory';
 
 /** How long a reloaded page may take to run its page script before it is
- *  shown without its scroll position, or the field typed in, restored. */
+ *  shown without its scroll position, or what was typed in it, restored. */
 const SCROLL_RESTORE_WAIT_MS = 1_500;
-/** Lets the restored scroll reach the page and paint before the swap. */
+/** Lets the restored scroll and texts reach the page and paint before the swap. */
 const SCROLL_RESTORE_SETTLE_MS = 60;
 /** How long a document viewer may take to stand at its place again before it is shown without: it told that place itself, so it
  *  can be asked to go there once its file is read, however long. */
@@ -174,6 +174,7 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
       if (fromFront && message.type === 'scrolled' && boxless.current) return;
       if (fromFront) {
         noteVisualizePageMessage(frontFrame.current, message);
+        if (message.type === 'focused') focused.current = message.selector;
         const key = frontKeyRef.current;
         if (message.type === 'ready') placeFront.current();
         else if (key && putBack.current && message.type === 'sounds' && frontFrame.current) {
@@ -188,9 +189,7 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
         else if (key && !putBack.current && message.type === 'scrolled')
           rememberVisualizePage(key, { x: message.x, y: message.y });
       }
-      if (message.type === 'focused') {
-        if (fromFront) focused.current = message.selector;
-      } else if (message.type === 'scrolled' && fromFront) {
+      if (message.type === 'scrolled' && fromFront) {
         scroll.current = { x: message.x, y: message.y };
       } else if (swapOnPageReady && message.type === 'ready' && event.source === frontFrame.current?.contentWindow) {
         setLoadedId(frontIdRef.current);
@@ -241,11 +240,16 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
     for (const data of queued) window.dispatchEvent(new window.MessageEvent('message', { data, source }));
   }, [front.id]);
 
+  /** `focused`, while the user's focus is in the shown page; else null. */
+  const heldFocus = () => (document.activeElement === frontFrame.current ? focused.current : null);
   const swap = (shown: Spec) => {
     clearTimers();
     swapping.current = false;
-    handedOn.current = frontFrame.current && document.activeElement === frontFrame.current ? focused.current : null;
-    if (shown.doc !== front.doc) scroll.current = null;
+    handedOn.current = heldFocus();
+    if (shown.doc !== front.doc) {
+      scroll.current = null;
+      if (handedOn.current) handedOn.current = '';
+    }
     putBack.current = undefined;
     setPlaced(true);
     setFront(shown);
@@ -263,8 +267,8 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
     if (!pending || swapping.current) return;
     swapping.current = true;
     const restore = scroll.current;
-    const typedIn = document.activeElement === frontFrame.current && focused.current;
-    if (!page || !frame || !(restore || typedIn) || pending.doc !== front.doc) {
+    const filled = visualizePageFields(pageKey(pending), pending.revision).length > 0;
+    if (!page || !frame || !(restore || filled || heldFocus()) || pending.doc !== front.doc) {
       swap(pending);
       return;
     }
@@ -272,12 +276,12 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
     // document back where it was, give that a moment, then show the page.
     const place = () => {
       onReady.current = null;
-      if (!restore) {
+      if (!restore && !filled) {
         swap(pending);
         return;
       }
       fillAgain(pending, frame);
-      postToPage(frame, { type: 'scroll-to', x: restore.x, y: restore.y });
+      if (restore) postToPage(frame, { type: 'scroll-to', x: restore.x, y: restore.y });
       timers.current.push(window.setTimeout(() => swap(pending), SCROLL_RESTORE_SETTLE_MS));
     };
     if (pageReady.current) place();

@@ -8,9 +8,9 @@ import { t } from './i18n.ts';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-function render(context) {
+function render(context, body = '<main></main>') {
   const { dom } = installTestDom(null, {
-    html: '<!doctype html><html><body><main></main></body></html>',
+    html: `<!doctype html><html><body>${body}</body></html>`,
     expose: ['Element', 'HTMLElement', 'Node'],
     actEnvironment: false,
   });
@@ -30,6 +30,24 @@ const chooser = (id, devices) => ({
     message: '',
     permission: { origin: 'https://launcher.test', keys: ['hid'], devices },
   },
+});
+
+test('a page’s dialog takes the focus from what is typed into the page, never from its pane’s address', async (context) => {
+  const show = render(
+    context,
+    `<div class="browser-pane"><input id="address"><div class="browser-pane-content"><input id="page"><main></main></div>
+    <div class="browser-remote-keyboard"><input id="line"></div></div>`
+  );
+  for (const [id, taken] of [
+    ['address', false],
+    ['page', true],
+    ['line', true],
+  ]) {
+    const typed = document.getElementById(id);
+    typed.focus();
+    await show({ key: id, frame: chooser(`permission_${id}`, []), control: async () => {} });
+    assert.equal(document.activeElement, taken ? document.querySelector('.browser-page-prompt') : typed, id);
+  }
 });
 
 test('a HID chooser connects only the device a person picks', async (context) => {

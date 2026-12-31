@@ -29,9 +29,10 @@ function subscribeRepairs(listener: () => void): () => void {
   };
 }
 
+const underWay = (repair: Repair | undefined): boolean => repair === 'running' || repair === 'done';
+
 async function repairSession(sessionId: string): Promise<void> {
-  const underWay = repairs.get(sessionId);
-  if (underWay === 'running' || underWay === 'done') return;
+  if (underWay(repairs.get(sessionId))) return;
   setRepair(sessionId, 'running');
   let ended: Repair = 'failed';
   try {
@@ -87,7 +88,7 @@ export function ConversationDamageNotice({
   const read = useCallback(() => repairs.get(sessionId), [sessionId]);
   const repair = useSyncExternalStore(subscribeRepairs, read, read);
   const { repairable } = damage;
-  const busy = repair === 'running' || repair === 'done';
+  const busy = underWay(repair);
   const failed = repairable && repair === 'failed';
 
   // A visit that finds the damage still there after `done` has no repair to wait for: its button works.

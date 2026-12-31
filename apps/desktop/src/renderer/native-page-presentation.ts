@@ -36,7 +36,6 @@ export function presentPageNatively(options: {
 }): {
   recheck(): void;
   giveKeyboard(): void;
-  stop(): void;
   /** Stops and takes the page out; `pictured`, asked once it is: the pane goes on showing its picture. */
   end(pictured: () => boolean): Promise<void>;
 } {
@@ -252,7 +251,6 @@ export function presentPageNatively(options: {
       gives = shown;
       schedule();
     },
-    stop,
     async end(pictured) {
       stop();
       const { focused } = await options.present(null);

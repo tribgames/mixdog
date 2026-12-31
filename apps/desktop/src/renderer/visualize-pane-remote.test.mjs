@@ -195,6 +195,32 @@ test('revoking outside network retires the permissive page at once; allowing it 
   );
 });
 
+test('marks the agent draws load a remote page again with what the user typed in it, never scrolled as it was', async () => {
+  const tab = { id: 'r1e', label: 'a.html', revision: 0, panes: [page] };
+  const field = { selector: '#name', value: 'half a letter' };
+  const say = (frame, data) =>
+    act(async () => window.dispatchEvent(new window.MessageEvent('message', { data, source: frame.contentWindow })));
+  const tell = (frame, message) => say(frame, { __mixdogVisualize: 1, ...message });
+  await withRemotePage(tab, async ({ frame }) => {
+    await say(frame, { type: 'mixdog-preview-painted' });
+    await tell(frame, { type: 'ready' });
+    await tell(frame, { type: 'used', fields: [field] });
+    await act(async () => putTab({ ...tab, annotations: [{ pane: 0, selector: 'h1', label: 'here' }] }));
+    await settle();
+    const next = document.querySelector('.visualize-frame-pending');
+    const sent = [];
+    next.contentWindow.postMessage = (message) => sent.push(message);
+    await say(next, { type: 'mixdog-preview-ready' });
+    await tell(next, { type: 'ready' });
+    await say(next, { type: 'mixdog-preview-painted' });
+    const given = sent.filter(({ type }) => type === 'fill' || type === 'scroll-to');
+    assert.deepEqual(
+      given.map(({ type, fields }) => [type, fields]),
+      [['fill', [field]]]
+    );
+  });
+});
+
 /** The pane index a press of the remote header's Download / Share reads its file from. */
 async function downloadedPane() {
   const original = remote.source;
