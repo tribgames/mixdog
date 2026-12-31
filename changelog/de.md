@@ -50,7 +50,7 @@ Mit diesem Update beantworten Sie jede Abfragekarte in eigenen Worten, behalten 
 - Das App-Symbol kommt jetzt ohne silbernen Rand aus und wirkt in kleinen Größen klarer.
 - Schaltflächen wurden angepasst: Unten auf dem Smartphone teilen sie sich die Breite, Hinzufügen-Schaltflächen in Listen zeigen ein Plus-Symbol, und Löschen/Entfernen bestätigt in vollflächigem Rot.
 - Auf Tablets und PCs mit Touchscreen erscheinen Schaltflächen, die sonst nur per Maus sichtbar sind, nun bei Berührung – etwa zum Entfernen von Anhängen oder Öffnen und Verwerfen geänderter Dateien; Branches erhalten ein `⋯`-Menü.
-- Nachrichten aus einer anderen Sitzung oder von einem Bot zeigen Absender und Uhrzeit jetzt in einer umrandeten Blase; ein Tippen auf den Namen öffnet diese Sitzung.
+- Nachrichten aus einer anderen Sitzung oder von einem Bot zeigen den Namen des Absenders jetzt als Tag über der Nachricht; ein Tippen darauf öffnet diese Unterhaltung.
 - Bilder und Videos, die ein Agent gemeinsam startet, melden sich erst einmalig zurück, wenn alle fertig sind, und sparen so Token; jedes Ergebnis erscheint dennoch sofort nach Fertigstellung.
 - Das Komprimieren von Unterhaltungen arbeitet jetzt effizienter.
 - Standardanweisungen und Tool-Beschreibungen sind jetzt kürzer und sparen in jeder Unterhaltung Token.

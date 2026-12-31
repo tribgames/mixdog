@@ -50,7 +50,7 @@ Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi
 - Biểu tượng ứng dụng được điều chỉnh bỏ viền bạc và hiển thị rõ nét hơn ở kích thước nhỏ.
 - Điều chỉnh các nút để nút ở cạnh dưới trên điện thoại chia đều chiều rộng, nút thêm trong danh sách dùng biểu tượng dấu cộng, còn Xóa/Gỡ xác nhận bằng nút đỏ đặc.
 - Trên máy tính bảng và máy tính màn hình cảm ứng, các nút vốn chỉ hiện khi di chuột (như gỡ tệp đính kèm, mở hoặc hủy tệp đã đổi) nay hiện khi chạm, kèm menu `⋯` cho các nhánh.
-- Tin nhắn từ phiên khác hoặc bot nay hiển thị người gửi và thời gian trong khung bong bóng có viền; nhấn vào tên để mở phiên đó.
+- Tin nhắn từ phiên khác hoặc bot nay hiển thị tên nơi gửi dưới dạng thẻ phía trên tin nhắn; nhấn vào đó để mở cuộc trò chuyện tương ứng.
 - Ảnh và video do agent khởi chạy cùng lúc nay chỉ báo cáo một lần khi tất cả hoàn tất để tiết kiệm token; từng kết quả vẫn hiện ngay khi sẵn sàng.
 - Cải thiện hiệu quả nén cuộc trò chuyện.
 - Rút gọn chỉ dẫn mặc định và mô tả công cụ để tiết kiệm token trong mỗi cuộc trò chuyện.

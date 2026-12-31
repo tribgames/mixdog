@@ -51,7 +51,7 @@ Esta actualización te permite responder con tus propias palabras a cualquier ta
 - Se ajustó el icono de la aplicación para quitar el borde plateado y que se vea más nítido en tamaños pequeños.
 - Se ajustaron los botones para que los inferiores en el teléfono compartan el ancho, los de añadir en listas usen un icono de más y Eliminar/Quitar confirmen en rojo sólido.
 - En tabletas y PC con pantalla táctil, los botones visibles solo al pasar el ratón ahora se muestran al tocar, como quitar un adjunto o abrir y descartar archivos modificados; las ramas tienen un menú `⋯`.
-- Los mensajes de otra sesión o de un bot ahora muestran el remitente y la hora en una burbuja con contorno; pulsa el nombre para abrir esa sesión.
+- Los mensajes de otra sesión o de un bot ahora muestran el nombre del remitente como una etiqueta encima del mensaje; púlsala para abrir esa conversación.
 - Las imágenes y los vídeos que un agente inicia a la vez ahora informan una sola vez cuando terminan todos, ahorrando tokens; cada uno sigue apareciendo en cuanto está listo.
 - Se mejoró la eficiencia de la compactación de conversaciones.
 - Se acortaron las instrucciones predeterminadas y las descripciones de las herramientas para ahorrar tokens en cada conversación.

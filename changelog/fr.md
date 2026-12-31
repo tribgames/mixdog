@@ -51,7 +51,7 @@ Cette mise à jour vous permet de répondre avec vos propres mots sur n’import
 - L’icône de l’application n’a plus de bordure argentée et reste désormais plus nette en petite taille.
 - Les boutons ont été ajustés : en bas sur téléphone ils partagent la largeur, les boutons d’ajout des listes utilisent une icône plus, et Supprimer/Retirer confirment en rouge plein.
 - Sur tablette et PC à écran tactile, les boutons visibles uniquement au survol apparaissent désormais au toucher, comme retirer une pièce jointe ou ouvrir et annuler un fichier modifié ; les branches disposent d’un menu `⋯`.
-- Les messages d’une autre session ou d’un bot affichent désormais l’expéditeur et l’heure dans une bulle encadrée ; appuyez sur le nom pour ouvrir cette session.
+- Les messages d’une autre session ou d’un bot affichent désormais le nom de l’expéditeur sous forme d’étiquette au-dessus du message ; appuyez dessus pour ouvrir cette conversation.
 - Les images et vidéos qu’un agent lance ensemble ne renvoient désormais un compte rendu qu’une seule fois lorsque tout est terminé, ce qui économise des jetons ; chacune continue d’apparaître dès qu’elle est prête.
 - La compaction des conversations est désormais plus efficace.
 - Les instructions par défaut et les descriptions d’outils sont désormais plus courtes, ce qui économise des jetons dans chaque conversation.

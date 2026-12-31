@@ -50,7 +50,7 @@ Questo aggiornamento ti permette di rispondere con parole tue a qualsiasi scheda
 - L’icona dell’app non ha più il bordo argentato ed è ora più nitida alle dimensioni ridotte.
 - I pulsanti sono stati rivisti: quelli in basso sul telefono condividono la larghezza, quelli di aggiunta negli elenchi usano un’icona più ed Elimina/Rimuovi confermano in rosso pieno.
 - Su tablet e PC con schermo touch, i pulsanti visibili solo col mouse ora compaiono al tocco, come rimuovere un allegato o aprire e scartare file modificati; i branch hanno un menu `⋯`.
-- I messaggi provenienti da un’altra sessione o da un bot mostrano ora mittente e orario in un fumetto contornato; tocca il nome per aprire quella sessione.
+- I messaggi provenienti da un’altra sessione o da un bot mostrano ora il nome del mittente come tag sopra il messaggio; toccalo per aprire quella conversazione.
 - Immagini e video avviati insieme da un agente ora inviano un unico report quando sono tutti pronti, risparmiando token; ciascuno compare comunque appena pronto.
 - La compattazione delle conversazioni è ora più efficiente.
 - Le istruzioni predefinite e le descrizioni degli strumenti sono ora più brevi, per risparmiare token in ogni conversazione.

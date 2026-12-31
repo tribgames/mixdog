@@ -50,7 +50,7 @@ Esta atualização permite responder a qualquer cartão de solicitação com sua
 - O ícone do aplicativo foi ajustado para remover a borda prateada e ficar mais nítido em tamanhos pequenos.
 - Os botões foram ajustados para que os da parte inferior no celular dividam a largura, os de adicionar em listas usem um ícone de mais e Excluir/Remover confirmem em vermelho sólido.
 - Em tablets e PCs com tela sensível ao toque, botões que só apareciam com o mouse agora surgem ao tocar — como remover anexos ou abrir e descartar arquivos alterados — com um menu `⋯` para branches.
-- Mensagens de outra sessão ou de um bot agora mostram remetente e horário em um balão contornado; toque no nome para abrir essa sessão.
+- Mensagens de outra sessão ou de um bot agora exibem o nome do remetente como uma tag acima da mensagem; toque nela para abrir essa conversa.
 - Imagens e vídeos iniciados juntos por um agente agora reportam uma única vez quando todos terminam, economizando tokens; cada um continua aparecendo assim que fica pronto.
 - A compactação de conversas ficou mais eficiente.
 - As instruções padrão e as descrições de ferramentas ficaram mais curtas, economizando tokens em todas as conversas.

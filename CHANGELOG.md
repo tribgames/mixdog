@@ -52,7 +52,7 @@ This update lets you answer any prompt card in your own words, keeps your readin
 - Adjusted the app icon to drop the silver rim and look clearer at small sizes.
 - Adjusted buttons so phone bottom buttons share width, list add buttons use a plus icon, and Delete/Remove confirm in solid red.
 - Changed mouse-only buttons on tablets and touch-screen PCs to show on touch—removing attachments, opening or discarding changed files—with a `⋯` menu for branches.
-- Changed messages from another session or bot to show sender and time in an outlined bubble; tap the name to open that session.
+- Changed messages from another session or bot to show the sender's name as a tag above the message; tap it to open that conversation.
 - Changed pictures and videos an agent starts together to report back once when all finish, saving tokens; each still appears as soon as it is ready.
 - Changed conversation compaction to be more efficient.
 - Changed default instructions and tool descriptions to be shorter, saving tokens in every conversation.
