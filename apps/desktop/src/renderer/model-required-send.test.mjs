@@ -81,14 +81,14 @@ test('send with no model opens the picker and keeps the draft, refused by the co
   }
 });
 
-test('Lead: an empty route takes the last new-task model through one conditional write, never a read first', async () => {
+test('Lead: an empty route takes the model picked through one conditional write, never a read first', async () => {
   const { backfillLeadRoute } = await import('./draft-pane-prefs-store.ts');
   // The runtime answers with the route it ends on: the pick when it was empty,
   // the route it already had otherwise.
-  const run = async (last, routeNow) => {
+  const run = async (routeNow) => {
     const set = [];
     const applied = await backfillLeadRoute({
-      last,
+      picked: used,
       setModelRoute: async (selection) => {
         set.push(selection);
         return routeNow.provider ? routeNow : { provider: selection.provider, model: selection.model };
@@ -96,13 +96,10 @@ test('Lead: an empty route takes the last new-task model through one conditional
     });
     return { applied: applied.applied, set };
   };
-  const last = { projectPath: null, workflow: null, modelSelection: used };
-  assert.deepEqual(await run(last, {}), { applied: true, set: [{ ...used, onlyIfEmpty: true }] });
+  assert.deepEqual(await run({}), { applied: true, set: [{ ...used, onlyIfEmpty: true }] });
   // A route set meanwhile is answered back untouched: nothing applied.
   const fable = { provider: 'anthropic-oauth', model: 'claude-fable-5' };
-  assert.deepEqual(await run(last, fable), { applied: false, set: [{ ...used, onlyIfEmpty: true }] });
-  assert.deepEqual(await run(null, {}), { applied: false, set: [] });
-  assert.deepEqual(await run({ ...last, modelSelection: null }, {}), { applied: false, set: [] });
+  assert.deepEqual(await run(fable), { applied: false, set: [{ ...used, onlyIfEmpty: true }] });
 });
 
 test('bot: a prior chat model fills an empty bot route through one conditional write', async () => {
@@ -133,7 +130,7 @@ test('Lead: a skipped backfill makes the unstaged cache follow the Lead route th
   const { backfillLeadRoute, followLeadRoute } = await import('./draft-pane-prefs-store.ts');
   const last = { projectPath: null, workflow: null, modelSelection: used };
   const winner = { provider: 'anthropic-oauth', model: 'claude-fable-5', effort: 'high' };
-  const result = await backfillLeadRoute({ last, setModelRoute: async () => winner });
+  const result = await backfillLeadRoute({ picked: used, setModelRoute: async () => winner });
   assert.deepEqual(result, { applied: false, route: winner });
   // The cache still holding the tried model follows the Lead route: no window
   // or phone keeps showing (and submitting) the stale one.

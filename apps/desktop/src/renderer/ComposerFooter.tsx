@@ -66,7 +66,7 @@ export function useAgentChatRouteApplied(
 ): ModelProps['onRoutePreferenceApplied'] {
   const applyAgentRoute = useCallback<NonNullable<ModelProps['onRoutePreferenceApplied']>>(
     (selection, options) => {
-      onRoutePreferenceApplied?.(selection, options);
+      onRoutePreferenceApplied?.(selection, { ...options, agentChat: true });
       persistAgentChatRoute(String(sessionId || ''), selection).catch((reason) => showLocalizedErrorToast(reason));
     },
     [onRoutePreferenceApplied, sessionId]

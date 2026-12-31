@@ -40,6 +40,8 @@ async function mountComposer() {
       if (request.capability === 'skillsStatus') return { value: { skills: [] } };
       // The agent catalog is the core's `agents` section; the test host serves its first read through this capability.
       if (request.capability === 'listAgents') return { value: [] };
+      // The composer holds the core's model lists for its sends.
+      if (request.capability === 'listProviderModels') return { value: [] };
       calls.push([request.capability, request.args]);
       return { value: {} };
     },

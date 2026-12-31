@@ -69,6 +69,9 @@ import { backfillAgentChatRoute } from './agent-chat-route';
 import { BtwCard, useBtwCard } from './BtwCard';
 import { useNextMessageSuggestion } from './next-message-suggestion';
 import { readCachedModelCatalog } from './model-catalog-cache';
+import { routeModelGone, routeModelStands, useCoreModelLists } from './model-gone';
+import { requestOpenModelPicker } from './model-picker-event';
+import { shownModelSelection } from './use-model-selection';
 import { useAgentRoute } from './acp-agent-status';
 import { modelOffersUltrafast } from './model-route-utils';
 import type { RouteEffortState } from './persistent-effort';
@@ -193,7 +196,11 @@ export type ComposerProps = {
   contextTokens?: number;
   draftMode?: boolean;
   onDraftModelSelection?: (selection: DesktopModelSelection) => void;
-  onRoutePreferenceApplied?: (selection: DesktopModelSelection, options?: { modelChoice?: boolean }) => void;
+  /** `agentChat`: the pick is a bot's own model. */
+  onRoutePreferenceApplied?: (
+    selection: DesktopModelSelection,
+    options?: { modelChoice?: boolean; agentChat?: boolean }
+  ) => void;
   /** A conversation's workflow / delegation rows in the model menu. */
   sessionChoices?: RouteSessionChoice[];
   /** Session readout seated right after the model trigger — the context
@@ -886,7 +893,16 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const pressedStillHoldsRef = useRef(pressedStillHolds);
   pressedStillHoldsRef.current = pressedStillHolds;
   const steer = useContext(SteerContext);
-  // The send waiting for the landing is for the message pressed: an edit or clear drops it.
+  useCoreModelLists();
+  /** The route a message runs on, a pick still on its way included, while its model is not known to be there. A room's
+   *  members run on their own. */
+  const unconfirmedRoute = useRef<() => Pick<DesktopModelSelection, 'provider' | 'model'> | null>(() => null);
+  unconfirmedRoute.current = () => {
+    if (roomMembers) return null;
+    const shown = shownModelSelection(sessionId || '', { provider, model });
+    return routeModelStands(shown.provider, shown.model) ? null : shown;
+  };
+  // The send waiting for the landing, or for word of its model, is for the message pressed: an edit or clear drops it.
   const waitingSend = useRef<{ pressed: PressedMessage } | null>(null);
   /** `pressed`: the message of an Enter press that waited (for the lane, for loads); it goes only while it still holds.
    *  Without it the message is taken now, at the press. */
@@ -907,13 +923,26 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       // The emptied composer would show the hidden suggestion again before the turn starts. A press that waited for
       // loads sends the chips that landed since, and a file too large for a chip lands as its path in the draft.
       const sendsLanded = () => Boolean(draftRef.current.trim()) || attachmentsRef.current.length > 0;
-      if (pressedCarriesMessage(pressed) || sendsLanded()) dropSuggestion();
-      if (!isHeld()) return sendNow(slash, source, submitted, sendWay, pressed);
+      const carries = pressedCarriesMessage(pressed) || sendsLanded();
+      if (carries) dropSuggestion();
+      // `quotes` is null for a slash command, which runs on no model.
+      const doubtedRoute = () => (carries && pressed.quotes !== null ? unconfirmedRoute.current() : null);
+      if (!isHeld() && !doubtedRoute()) return sendNow(slash, source, submitted, sendWay, pressed);
       // Words not in the editor yet wait there, where an edit drops the send.
       submitted?.settle(false);
       const waiting = { pressed };
       waitingSend.current = waiting;
       if (!(await afterLanding()) || waitingSend.current !== waiting) return;
+      const doubted = doubtedRoute();
+      if (doubted) {
+        const scope = activeIdentityScope.current;
+        const gone = await routeModelGone(doubted.provider, doubted.model);
+        if (waitingSend.current !== waiting) return;
+        if (!mountedRef.current || activeIdentityScope.current !== scope || (gone && requestOpenModelPicker())) {
+          waitingSend.current = null;
+          return;
+        }
+      }
       waitingSend.current = null;
       // The link dropped while the lane landed: the words stay in the editor.
       if (sendBlockedRef.current || !pressedStillHoldsRef.current(pressed)) return;

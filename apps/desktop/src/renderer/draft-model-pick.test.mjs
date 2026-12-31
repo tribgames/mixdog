@@ -40,7 +40,7 @@ window.mixdogDesktop = {
       ? { value: { api: [{ id: 'openai', authenticated: true }] }, snapshot: null }
       : { value: null, snapshot: null },
   setModelRoute: async (selection, sessionId) => {
-    routeWrites.push({ model: selection.model, sessionId });
+    routeWrites.push({ model: selection.model, sessionId, onlyIfEmpty: selection.onlyIfEmpty });
     return { provider: selection.provider, model: selection.model };
   },
   sessionStreamPosition: async () => ({ epoch: 'unfed', seq: 1, order: 1 }),
@@ -110,5 +110,10 @@ test('a model picked under a New Task composer replaces an earlier /model pick i
   );
   await act(async () => optionB.click());
   assert.equal(submittedDraftRoute(latest.drafts.resolvedDraftPrefsFor('default'))?.model, modelB.model);
-  assert.deepEqual(routeWrites, [], "a draft's pick is staged, not written to the host route");
+  // This host never says which Lead it holds, so each pick is offered, to an empty one alone.
+  assert.deepEqual(
+    routeWrites,
+    [modelA, modelB].map(({ model }) => ({ model, sessionId: undefined, onlyIfEmpty: true })),
+    "a draft's pick is staged, never written over the host route"
+  );
 });

@@ -4,6 +4,7 @@
 //! row (`catalogPartial`, `catalogMissing`, `catalogRetryAt`); a quick read of a complete catalog is marked
 //! `catalogComplete`. A forced read asks every provider again first.
 
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -85,11 +86,16 @@ struct CatalogRead {
     /// `None` when this read did not ask the providers: it states no failures, and the reason a provider's setup
     /// carries stands.
     failed_providers: Option<Map<String, Value>>,
+    hidden_models: HiddenModels,
 }
+
+/// The ids of the hidden models the picker rows leave out, by provider: a route on one still runs, so its absence from the
+/// rows does not say that it is gone.
+type HiddenModels = BTreeMap<String, Vec<String>>;
 
 impl CatalogRead {
     fn empty() -> Self {
-        Self { models: Vec::new(), complete_providers: Vec::new(), failed_providers: None }
+        Self { models: Vec::new(), complete_providers: Vec::new(), failed_providers: None, hidden_models: HiddenModels::new() }
     }
 }
 
@@ -453,11 +459,7 @@ impl ModelListService {
                     // (`warmProviderModelCache({ loadSecrets: true })`, joining a load already in flight).
                     self.warm_cache(true);
                     let Loaded { agent, providers } = host.loaded().await?;
-                    return Ok(CatalogRead {
-                        models: self.quick_rows(&snapshot, &providers, &agent, &(host.route)()),
-                        complete_providers: Vec::new(),
-                        failed_providers: None,
-                    });
+                    return Ok(CatalogRead { models: self.quick_rows(&snapshot, &providers, &agent, &(host.route)()), ..CatalogRead::empty() });
                 }
                 if quick {
                     ask_in_background(&self.catalog);
@@ -495,8 +497,8 @@ impl ModelListService {
         let developer = config.get("developer").cloned().unwrap_or(Value::Null);
         let client_mode = model_proxy_client_mode(&|name| std::env::var(name).ok());
         let _pass = self.catalog.pass();
-        let cache_rows: Vec<Value> =
-            collect_picker_rows(&self.catalog, &snapshot, |name| provider_available(name, client_mode, &developer)).into_iter().map(Value::Object).collect();
+        let (picker_rows, hidden_models) = collect_picker_rows(&self.catalog, &snapshot, |name| provider_available(name, client_mode, &developer));
+        let cache_rows: Vec<Value> = picker_rows.into_iter().map(Value::Object).collect();
         let mut rows = self.hydrate_cache_rows(&snapshot, &cache_rows, &config, &developer, client_mode, true);
         let (complete_providers, failed_providers) = if authoritative_read {
             (
@@ -533,7 +535,7 @@ impl ModelListService {
                 }
             }
         }
-        CatalogRead { models: rows, complete_providers, failed_providers }
+        CatalogRead { models: rows, complete_providers, failed_providers, hidden_models }
     }
 
     fn has_live_version_source(&self) -> bool {
@@ -563,7 +565,7 @@ impl ModelListService {
     }
     /// The catalog flattened into deduplicated cache rows; a hidden custom model leaves the picker.
     pub fn cache_rows(&self, snapshot: &CatalogSnapshot) -> Vec<Value> {
-        collect_picker_rows(&self.catalog, snapshot, |_| true).into_iter().map(Value::Object).collect()
+        collect_picker_rows(&self.catalog, snapshot, |_| true).0.into_iter().map(Value::Object).collect()
     }
 
     /// `providerModelsFromCacheRows`: availability applied at read time, then hydrated and sorted.
@@ -614,9 +616,10 @@ impl ModelListService {
 /// The picker rows of a snapshot (`rowsForEntry` over every entry, deduplicated by provider and id):
 /// empty ids and non-selectable models are left out; hidden models leave the picker while still
 /// reserving their id against later duplicates and still resolving on demand in the route memo.
-fn collect_picker_rows(catalog: &CatalogService, snapshot: &CatalogSnapshot, mut allow_provider: impl FnMut(&str) -> bool) -> Vec<Obj> {
+fn collect_picker_rows(catalog: &CatalogService, snapshot: &CatalogSnapshot, mut allow_provider: impl FnMut(&str) -> bool) -> (Vec<Obj>, HiddenModels) {
     let mut seen: HashSet<(&str, &str)> = HashSet::new();
     let mut rows = Vec::new();
+    let mut hidden = HiddenModels::new();
     let _pass = catalog.pass();
     for (provider, records) in &snapshot.models {
         let name = provider.as_str();
@@ -633,12 +636,13 @@ fn collect_picker_rows(catalog: &CatalogService, snapshot: &CatalogSnapshot, mut
             }
             seen.insert((name, record.id.as_str()));
             if record.hidden {
+                hidden.entry(name.to_owned()).or_default().push(record.id.clone());
                 continue;
             }
             rows.push(catalog.cache_row_of(name, record, &listing));
         }
     }
-    rows
+    (rows, hidden)
 }
 /// The load's rows go to the route memo while `current` holds (`catalog-load.mjs` `remember`).
 async fn list_due(catalog: &CatalogService, loaded: bool, current: impl FnOnce() -> bool) {
@@ -697,7 +701,12 @@ impl DomainService for ModelListService {
             detail: None,
         })?;
         let value = if params.with_catalog_state == Some(true) {
-            json!({ "models": read.models, "completeProviders": read.complete_providers, "failedProviders": read.failed_providers })
+            json!({
+                "models": read.models,
+                "completeProviders": read.complete_providers,
+                "failedProviders": read.failed_providers,
+                "hiddenModels": read.hidden_models,
+            })
         } else {
             Value::Array(read.models)
         };

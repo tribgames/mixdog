@@ -66,12 +66,20 @@ export function useDraftPanePreferences({
   const lastNewTaskPrefs = useRef<DraftPanePrefs | null>(null);
   const draftSnapshotModelSeeds = useRef(new Map<string, DesktopModelSelection>());
   const snapshotDraftModelSelection = useSnapshotDraftModelSelection(selection.kind, snapshot);
-  const { hostMainRoute, refreshHostMainRoute } = useHostMainRoute({
+  const persistDraftPanePrefs = useCallback(() => {
+    try {
+      writeStoredDraftPanePrefs(draftPanePrefs.current, lastNewTaskPrefs.current);
+    } catch {
+      /* best-effort */
+    }
+  }, []);
+  const { hostMainRoute, refreshHostMainRoute, fillEmptyLead } = useHostMainRoute({
     selectionRef,
     draftPanePrefs,
     lastNewTaskPrefs,
     setNewTaskModelSelection,
     repaintDrafts,
+    persistDraftPanePrefs,
   });
   // biome-ignore lint/correctness/useExhaustiveDependencies: hostMainRoute is useHostMainRoute's ref, read when called
   const inheritedDraftPrefs = useCallback((): ResolvedDraftPrefs => {
@@ -114,13 +122,6 @@ export function useDraftPanePreferences({
     },
     [effectiveDraftProjectPath, preferredDraftProjectPath, snapshotDraftModelSelection]
   );
-  const persistDraftPanePrefs = useCallback(() => {
-    try {
-      writeStoredDraftPanePrefs(draftPanePrefs.current, lastNewTaskPrefs.current);
-    } catch {
-      /* best-effort */
-    }
-  }, []);
   const rememberDraftPanePrefs = useCallback(
     (patch: Partial<DraftPanePrefs>, seedNextTask = true, draftKey = focusedDraftKey(selectionRef.current)) => {
       if (!draftKey) return;
@@ -204,7 +205,6 @@ export function useDraftPanePreferences({
   useHydrateDraftPrefs({
     draftPanePrefs,
     lastNewTaskPrefs,
-    refreshHostMainRoute,
     persistDraftPanePrefs,
     repaintDrafts,
   });
@@ -232,11 +232,12 @@ export function useDraftPanePreferences({
       const remembered = routePreferenceStore.remember(selection);
       if (stagesFocusedDraft(draftKey)) setNewTaskModelSelection(remembered);
       rememberDraftPanePrefs({ modelSelection: remembered }, true, draftKey);
+      fillEmptyLead(remembered);
     },
-    [rememberDraftPanePrefs, setNewTaskModelSelection, stagesFocusedDraft]
+    [fillEmptyLead, rememberDraftPanePrefs, setNewTaskModelSelection, stagesFocusedDraft]
   );
   const rememberSessionRouteForNextTask = useCallback(
-    (selection: DesktopModelSelection, options?: { modelChoice?: boolean }) => {
+    (selection: DesktopModelSelection, options?: { modelChoice?: boolean; agentChat?: boolean }) => {
       const cachedModel = lastNewTaskPrefs.current?.modelSelection;
       if (
         options?.modelChoice !== true &&
@@ -259,8 +260,10 @@ export function useDraftPanePreferences({
       persistDraftPanePrefs();
       // Inheriting (null-model) draft panes render the cache live: repaint them.
       repaintDrafts();
+      // A bot's model is its own, never the Lead's.
+      if (options?.modelChoice === true && options.agentChat !== true) fillEmptyLead(modelSelection);
     },
-    [persistDraftPanePrefs, repaintDrafts, selectionRef, setNewTaskModelSelection]
+    [fillEmptyLead, persistDraftPanePrefs, repaintDrafts, selectionRef, setNewTaskModelSelection]
   );
   const stageNewTaskWorkflow = useCallback(
     (workflow: DesktopWorkflowState, draftKey?: string) => {

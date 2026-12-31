@@ -72,10 +72,11 @@ export function useAppSettingsRouter({
         showSideView('extensions');
         return;
       }
-      if (section === 'model' && requestOpenModelPicker()) {
+      if (section === 'model') {
+        // Closed before the request: with no provider connected the picker answers it by opening Settings itself.
         setSettingsOpen(false);
         setCommandSurface(null);
-        return;
+        if (requestOpenModelPicker()) return;
       }
       if (section === 'workflow' || section === 'websearch' || section === 'model') {
         if (!desktopFeatureEnabled('projects')) return;

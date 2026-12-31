@@ -33,13 +33,19 @@ type AgentRouteSummary = {
   effortAuto?: boolean;
 };
 
+function unpinnedModelLabel(webSearch: boolean, lead: boolean): string {
+  if (lead) return t('Select model');
+  return webSearch ? t('Follows Main') : t('Default');
+}
+
 /** Web Search never runs per-call Auto reasoning: an explicit route sends its
  *  stored effort, and the default route inherits Main's effective effort. So
- *  its row never claims Auto, and the default marker says it follows Main. */
+ *  its row never claims Auto, and the default marker says it follows Main.
+ *  The Lead (`lead`) follows no one: with no model it asks for one. */
 export function agentRouteSummary(
   route: RecordValue,
   models: DesktopModelOption[],
-  { webSearch = false }: { webSearch?: boolean } = {}
+  { webSearch = false, lead = false }: { webSearch?: boolean; lead?: boolean } = {}
 ): AgentRouteSummary {
   const provider = String(route.provider || '');
   const model = String(route.model || '');
@@ -48,8 +54,9 @@ export function agentRouteSummary(
   // with no model — Web Search's default marker or an empty route — says
   // "Default", and a set model shows its name.
   const pinned = model !== '' && !(provider === 'default' && model === 'default');
-  const unpinnedLabel = webSearch ? t('Follows Main') : t('Default');
-  const modelLabel = pinned ? modelDisplayName(model, provider, selected?.display || '') : unpinnedLabel;
+  const modelLabel = pinned
+    ? modelDisplayName(model, provider, selected?.display || '')
+    : unpinnedModelLabel(webSearch, lead);
   const effortValue = String(
     'effectiveEffort' in route
       ? route.effectiveEffort || ''

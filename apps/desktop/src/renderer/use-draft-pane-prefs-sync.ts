@@ -1,7 +1,7 @@
 import { type MutableRefObject, useCallback, useEffect, useMemo, useRef } from 'react';
 import type { DesktopModelSelection } from '../shared/contract';
 import { ensureAutoEffortLoaded } from './auto-effort-store';
-import type { Snapshot } from './desktop-types';
+import type { RecordValue, Snapshot } from './desktop-types';
 import {
   backfillLeadRoute,
   convertDraftPanePrefs,
@@ -19,8 +19,8 @@ import {
   storedDraftPrefsNeedConversion,
 } from './draft-pane-prefs-store';
 import type { NavigationSelection } from './navigation';
-import { subscribeSetupChanges } from './setup-change-refresh';
-import { newestOnly, subscribePresetsPushes } from './sidebar-reference-cache';
+import { announceSetupChange, subscribeSetupChanges } from './setup-change-refresh';
+import { acknowledgeLeadRoute, newestOnly, subscribePresetsPushes } from './sidebar-reference-cache';
 
 type DraftPrefsMap = MutableRefObject<Map<string, DraftPanePrefs>>;
 type LastPrefs = MutableRefObject<DraftPanePrefs | null>;
@@ -52,12 +52,14 @@ export function useSnapshotDraftModelSelection(
   );
 }
 
+/** The Main (Lead) route the host holds, followed; while it holds none, `fillEmptyLead` offers it the model just picked. */
 export function useHostMainRoute({
   selectionRef,
   draftPanePrefs,
   lastNewTaskPrefs,
   setNewTaskModelSelection,
   repaintDrafts,
+  persistDraftPanePrefs,
   active = true,
 }: {
   selectionRef: MutableRefObject<NavigationSelection>;
@@ -65,17 +67,31 @@ export function useHostMainRoute({
   lastNewTaskPrefs: LastPrefs;
   setNewTaskModelSelection(selection: DesktopModelSelection | null): void;
   repaintDrafts(): void;
+  /** Absent in a window that stores no prefs of its own. */
+  persistDraftPanePrefs?(): void;
   /** Off while the window shows no draft and holds none. */
   active?: boolean;
 }) {
   const hostMainRoute = useRef<HostMainRoute>(undefined);
   const newest = useRef<ReturnType<typeof newestOnly> | null>(null);
   newest.current ??= newestOnly();
+  const followLead = useCallback(
+    (tried: DesktopModelSelection | null | undefined, route: DesktopModelSelection | null) => {
+      const next = tried ? followLeadRoute(lastNewTaskPrefs.current, tried, route) : null;
+      if (!next) return;
+      lastNewTaskPrefs.current = next;
+      persistDraftPanePrefs?.();
+    },
+    [lastNewTaskPrefs, persistDraftPanePrefs]
+  );
   const refreshHostMainRoute = useCallback(() => {
     newest
       .current?.(readHostMainRoute(window.mixdogDesktop))
       .then(({ current, value: route }) => {
         if (!current || route === undefined || sameSelection(route, hostMainRoute.current)) return;
+        // The cache is what drafts paint until this first answer: it follows the Lead, or every start would paint an
+        // older pick first.
+        if (hostMainRoute.current === undefined) followLead(lastNewTaskPrefs.current?.modelSelection, route);
         hostMainRoute.current = route;
         const draftKey = focusedDraftKey(selectionRef.current);
         if (draftKey && !draftPanePrefs.current.get(draftKey)?.modelSelection) {
@@ -84,7 +100,7 @@ export function useHostMainRoute({
         repaintDrafts();
       })
       .catch(() => {});
-  }, [draftPanePrefs, lastNewTaskPrefs, repaintDrafts, selectionRef, setNewTaskModelSelection]);
+  }, [draftPanePrefs, followLead, lastNewTaskPrefs, repaintDrafts, selectionRef, setNewTaskModelSelection]);
   useEffect(() => {
     if (!active) return undefined;
     refreshHostMainRoute();
@@ -97,23 +113,44 @@ export function useHostMainRoute({
       window.removeEventListener('focus', refreshHostMainRoute);
     };
   }, [active, refreshHostMainRoute]);
-  return { hostMainRoute, refreshHostMainRoute };
+  /** Called at a pick. The runtime decides whether the Lead is still empty, so a route this window has not heard of is
+   *  kept. A write that fails leaves the Lead to the first message. */
+  const fillEmptyLead = useCallback(
+    (picked: DesktopModelSelection) => {
+      const api = window.mixdogDesktop;
+      if (hostMainRoute.current || !api?.setModelRoute) return;
+      void backfillLeadRoute({
+        picked,
+        setModelRoute: (selection) => api.setModelRoute(selection) as unknown as Promise<Snapshot>,
+      })
+        .then(({ applied, route }) => {
+          if (applied && route) {
+            acknowledgeLeadRoute(api, route as unknown as RecordValue);
+            announceSetupChange('set_route');
+            return;
+          }
+          followLead(picked, route);
+          // The answer can arrive after a Lead published since: the inheriting drafts take the Lead through the
+          // ordered read, never this answer.
+          refreshHostMainRoute();
+        })
+        .catch(() => {});
+    },
+    [followLead, refreshHostMainRoute]
+  );
+  return { hostMainRoute, refreshHostMainRoute, fillEmptyLead };
 }
 
 /** Start-up: the persisted drafts and last-used prefs are read back (legacy
- *  keys rewritten at once), and the cached model is offered to the host as the
- *  Lead route; when another route already is, the inheriting drafts follow it. */
+ *  keys rewritten at once). */
 export function useHydrateDraftPrefs({
   draftPanePrefs,
   lastNewTaskPrefs,
-  refreshHostMainRoute,
   persistDraftPanePrefs,
   repaintDrafts,
 }: {
   draftPanePrefs: DraftPrefsMap;
   lastNewTaskPrefs: LastPrefs;
-  /** useHostMainRoute's ordered read of the published Lead. */
-  refreshHostMainRoute(): void;
   persistDraftPanePrefs(): void;
   repaintDrafts(): void;
 }): void {
@@ -122,29 +159,6 @@ export function useHydrateDraftPrefs({
     // Hydrate BEFORE the focused-draft restore effect (declaration order), so
     // a restored layout's drafts reopen with their saved prefs.
     let cancelled = false;
-    const runBackfill = () => {
-      const api = window.mixdogDesktop;
-      const tried = lastNewTaskPrefs.current?.modelSelection;
-      if (!api?.setModelRoute || !tried) return;
-      void backfillLeadRoute({
-        last: lastNewTaskPrefs.current,
-        setModelRoute: (selection) => api.setModelRoute(selection) as unknown as Promise<Snapshot>,
-      })
-        .then(({ route }) => {
-          if (cancelled) return;
-          // Skipped because another route already is the Lead route: the
-          // last-used cache follows it instead of keeping the tried model.
-          const next = followLeadRoute(lastNewTaskPrefs.current, tried, route);
-          if (next?.modelSelection) {
-            lastNewTaskPrefs.current = next;
-            persistDraftPanePrefs();
-          }
-          // The answer can arrive after a Lead published since: the inheriting
-          // drafts take the Lead through the ordered read, never this answer.
-          refreshHostMainRoute();
-        })
-        .catch(() => {});
-    };
     try {
       const last = readStoredLastNewTaskPrefs();
       const entries = readStoredDraftPaneEntries();
@@ -166,24 +180,19 @@ export function useHydrateDraftPrefs({
         // until then, and if it never is, the entries keep it as stored.
         void ensureAutoEffortLoaded()
           .then((master) => {
-            if (cancelled) return;
-            if (master) {
-              const legacySwitchOn = master.enabled === true;
-              if (lastNewTaskPrefs.current) {
-                lastNewTaskPrefs.current =
-                  convertDraftPanePrefs(lastNewTaskPrefs.current, legacySwitchOn) ?? lastNewTaskPrefs.current;
-              }
-              for (const [key, value] of draftPanePrefs.current) {
-                draftPanePrefs.current.set(key, convertDraftPanePrefs(value, legacySwitchOn) ?? value);
-              }
-              repaintDrafts();
-              persistDraftPanePrefs();
+            if (cancelled || !master) return;
+            const legacySwitchOn = master.enabled === true;
+            if (lastNewTaskPrefs.current) {
+              lastNewTaskPrefs.current =
+                convertDraftPanePrefs(lastNewTaskPrefs.current, legacySwitchOn) ?? lastNewTaskPrefs.current;
             }
-            runBackfill();
+            for (const [key, value] of draftPanePrefs.current) {
+              draftPanePrefs.current.set(key, convertDraftPanePrefs(value, legacySwitchOn) ?? value);
+            }
+            repaintDrafts();
+            persistDraftPanePrefs();
           })
           .catch(() => {});
-      } else {
-        runBackfill();
       }
     } catch {
       /* best-effort */
@@ -191,7 +200,7 @@ export function useHydrateDraftPrefs({
     return () => {
       cancelled = true;
     };
-  }, [persistDraftPanePrefs, refreshHostMainRoute, repaintDrafts]);
+  }, [persistDraftPanePrefs, repaintDrafts]);
 }
 
 /** Once the project catalog is validated, every draft's (and the last-used)

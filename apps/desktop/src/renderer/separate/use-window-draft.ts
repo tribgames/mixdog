@@ -70,7 +70,7 @@ export function useWindowDraft({
     entries.current.set(id, entry);
     return entry;
   };
-  const { hostMainRoute } = useHostMainRoute({
+  const { hostMainRoute, fillEmptyLead } = useHostMainRoute({
     selectionRef,
     draftPanePrefs: entries,
     lastNewTaskPrefs: last,
@@ -155,8 +155,16 @@ export function useWindowDraft({
     },
     [goOn, send]
   );
-  const stageModel = useStableEvent((picked: DesktopModelSelection) =>
-    stage({ modelSelection: routePreferenceStore.remember(picked) })
+  const stageModel = useStableEvent((picked: DesktopModelSelection) => {
+    const remembered = routePreferenceStore.remember(picked);
+    stage({ modelSelection: remembered });
+    fillEmptyLead(remembered);
+  });
+  /** A model picked for the window's session: the Lead takes it while there is none. */
+  const sessionModelApplied = useStableEvent(
+    (picked: DesktopModelSelection, options?: { modelChoice?: boolean; agentChat?: boolean }) => {
+      if (options?.modelChoice === true && options.agentChat !== true) fillEmptyLead(picked);
+    }
   );
-  return { prefs: draftId ? prefsOf(draftId) : null, stage, stageModel, clear, submit };
+  return { prefs: draftId ? prefsOf(draftId) : null, stage, stageModel, sessionModelApplied, clear, submit };
 }

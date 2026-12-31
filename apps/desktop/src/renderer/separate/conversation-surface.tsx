@@ -445,7 +445,7 @@ function ConversationSurface({ part, handover: given, onClose, onGoOn }: Separat
     openSettings: askSettings,
     projects,
     stageNewTaskModelSelection: draft.stageModel,
-    rememberSessionRouteForNextTask: noop,
+    rememberSessionRouteForNextTask: draft.sessionModelApplied,
     stageNewTaskWorkflow: (workflow) => draft.stage({ workflow }),
     stageNewTaskOrchestrationMode: (orchestrationMode) => draft.stage({ orchestrationMode }),
     conversationSelectProject: (path) => draft.stage({ projectPath: path.trim() }),

@@ -64,6 +64,8 @@ export function WorkflowsPane({ api = window.mixdogDesktop, active = true }: { a
   });
   const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
   const [mainRoute, setMainRoute] = useLeadMainRoute(active, api);
+  // Each read of the main route is a new object: until the first one, a Lead without a model is not known to have none.
+  const [unreadRoute] = useState(mainRoute);
   const editors = useWorkflowEditors({ api, active, run, setError, setMainRoute, onDismiss: () => setMenu(null) });
   const { openEditor, openAgentEditor, setAgentEnabled } = editors;
   const busy = Boolean(pending) || loading || editors.loadingEditor !== null;
@@ -248,7 +250,9 @@ export function WorkflowsPane({ api = window.mixdogDesktop, active = true }: { a
                 <AgentRowIcon route={mainRoute} />
                 <span className="schedules-row-copy utilities-row-copy">
                   <b>Lead</b>
-                  <AgentRouteSummaryView summary={agentRouteSummary(mainRoute, models)} />
+                  <AgentRouteSummaryView
+                    summary={agentRouteSummary(mainRoute, models, { lead: mainRoute !== unreadRoute })}
+                  />
                 </span>
                 <ChevronRight className="utilities-row-chevron" size={16} aria-hidden="true" />
               </button>

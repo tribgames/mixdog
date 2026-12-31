@@ -412,7 +412,7 @@ button.session-rail-row[aria-disabled="true"] {
 }
 /* A row that can be pressed answers as the left sidebar's rows do: its wash
    and the active title ink, the open one the selected wash, keyboard focus
-   the neutral inner line. */
+   the neutral inner line. The focus a press leaves behind draws nothing. */
 button.session-rail-row {
   transition: background-color var(--mx-motion-ink);
 }
@@ -427,6 +427,8 @@ button.session-rail-row:is(:not(:disabled):hover, [aria-expanded="true"]) {
 }
 button.session-rail-row:focus-visible {
   outline: none;
+}
+html[data-mx-input="keyboard"] button.session-rail-row:focus-visible {
   box-shadow: var(--mx-list-focus-ring);
 }
 .session-rail-pk {

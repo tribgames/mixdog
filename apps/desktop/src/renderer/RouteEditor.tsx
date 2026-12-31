@@ -1,4 +1,4 @@
-import { type ReactNode, useId } from 'react';
+import { type ReactNode, useEffect, useId } from 'react';
 import { createPortal } from 'react-dom';
 import type { DesktopModelOption } from '../shared/contract';
 import { displayEffortLabel, formatAutoEffortLabel } from './auto-effort-store';
@@ -81,6 +81,9 @@ interface RouteEditorProps {
   onChangeContext(percent: number, tokens?: number): void;
   onChangeModelParameter?(id: string, value: string): void;
   onOpenProviders?: () => void;
+  /** No provider is connected: the trigger and a model picker request open the providers (`onOpenProviders`) instead
+   *  of the sheet. */
+  connectsProvider?: boolean;
   /** The /model picker's "i": opens Settings → Model management. */
   onOpenModelManagement?: (provider?: string) => void;
   /** A /model row's menu saves a favourite / hidden change. */
@@ -216,6 +219,7 @@ export function RouteEditor({
   onChangeContext,
   onChangeModelParameter,
   onOpenProviders,
+  connectsProvider = false,
   onOpenModelManagement,
   onSetModelPreference,
   onOpenModelPane,
@@ -274,9 +278,14 @@ export function RouteEditor({
   const { closing, visible, mounted, pane, setPane, drill, phoneSheet, sheetBox, flyoutBox, refs } = sheetState;
   const { layout, layoutFor, paneDrills, show, toggle, closeAll, closePane } = sheetState;
   const { trigger, sheet, optionFlyout, modelFlyout, rowButtons, morphFrom } = refs;
+  // Opened before the start-up reads told that no provider is connected: the trigger has no sheet from then on.
+  useEffect(() => {
+    if (connectsProvider && visible) closeAll(true);
+  }, [closeAll, connectsProvider, visible]);
   const { modelCatalogReady, openPane, focusPane } = useRoutePaneNavigation({
     tuningDisabled,
     respondsToModelPicker: answersModelPickerRequests && surfaceActive && !modelDisabled,
+    onConnectProvider: connectsProvider ? onOpenProviders : undefined,
     onOpenModelPane,
     setPane,
     layoutFor,
@@ -404,6 +413,7 @@ export function RouteEditor({
         fieldLabel={fieldLabel}
         onShow={show}
         onToggle={toggle}
+        onConnectProvider={connectsProvider ? onOpenProviders : undefined}
       />
       {mounted &&
         panelBox &&

@@ -22,9 +22,14 @@ use mixdog_ai::service::admin_route::{Obj, resolve_route};
 use mixdog_ai::service::effort_configuration::UnsupportedEfforts;
 use mixdog_ai::transport::http::{BodyStream, HttpResponse, HttpSend};
 use mixdog_ai::transport::{Exchange, KeepaliveDialer, KeepaliveSchedule, ReqwestLink};
+use mixdog_core_api::call::{CoreRequest, Reply};
 use mixdog_core_api::domain::provider::{ProviderAdapter, ProviderError, TransportFault, WireRequest};
+use mixdog_core_api::ids::{ConnectionId, Method};
 use mixdog_core_api::mock::MockStatePublisher;
+use mixdog_core_api::service::DomainService as _;
 use mixdog_core_config::config::{Config, ConfigLanes};
+use mixdog_protocol::Origin;
+use mixdog_rt::CancellationToken;
 use serde_json::{Value, json};
 
 use super::model_list::{ListHost, ModelListService};
@@ -439,6 +444,22 @@ async fn a_custom_providers_discovered_models_list_with_the_configured_ones_and_
     rig.service.invalidate();
     assert_eq!(rig.catalog.route_memo_entries(), 0);
     assert!(rig.catalog.snapshot().models.is_empty());
+}
+
+/// A route on a hidden model still runs: the answer that says which lists are whole names the models its rows leave out.
+#[tokio::test]
+async fn the_catalog_state_names_the_hidden_models_the_rows_leave_out() {
+    let rig = rig(&custom_discovery(), &seeds(), false).await;
+    let request = CoreRequest {
+        method: Method("model/list"),
+        params: json!({ "withCatalogState": true }),
+        op: None,
+        ctx: mixdog_core_api::CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new()),
+    };
+    let Reply::Value(answer) = rig.service.call(request).await.unwrap() else { panic!("not a value") };
+    assert_eq!(answer["completeProviders"], json!(["custom-dddd"]));
+    assert_eq!(answer["hiddenModels"], json!({ "custom-dddd": ["disc-b"] }));
+    assert!(answer["models"].as_array().unwrap().iter().all(|row| row["id"] != "disc-b"));
 }
 
 async fn warm_parked() -> Rig {

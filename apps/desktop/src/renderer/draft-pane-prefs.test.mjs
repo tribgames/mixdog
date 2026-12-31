@@ -322,25 +322,144 @@ test('until the host has said whether it holds a Main model, a draft sends no ro
   assert.equal(submittedDraftRoute(resolved(drafts)), null);
 });
 
-test('a startup backfill answered late never replaces the Lead published meanwhile', async (t) => {
-  const host = installHost('high');
+/** A host with the runtime's compare-and-set: the Lead takes a route only while it has none. */
+function installEmptyLead() {
+  const host = installHost();
+  host.main = null;
+  host.writes = [];
+  window.mixdogDesktop.setModelRoute = async (selection, sessionId) => {
+    host.writes.push([selection, sessionId]);
+    const { onlyIfEmpty, ...route } = selection;
+    if (!onlyIfEmpty || !host.main) {
+      host.main = route;
+      host.presets = [{ id: 'workflow-lead', ...route }];
+    }
+    return host.main;
+  };
+  return host;
+}
+
+const NOVA = { provider: 'p', model: 'nova', effort: 'low' };
+
+test('the first model picked, in a new task or in a session, becomes the empty Lead at once and is never replaced', async () => {
+  const { useLeadMainRoute } = await import('./workflows-main-route.ts');
+  for (const [label, pick] of [
+    ['new task', (api, model) => api.stageNewTaskModelSelection(model)],
+    ['session', (api, model) => api.rememberSessionRouteForNextTask(model, { modelChoice: true })],
+  ]) {
+    window.localStorage.clear();
+    const host = installEmptyLead();
+    window.mixdogDesktop.getSnapshot = async () => null;
+    const page = { lead: null };
+    const pageRoot = createRoot(document.createElement('main'));
+    const pageApi = window.mixdogDesktop;
+    function WorkflowPage() {
+      page.lead = useLeadMainRoute(true, pageApi)[0];
+      return null;
+    }
+    const drafts = await mountDrafts(PROJECT);
+    await act(async () => pageRoot.render(React.createElement(WorkflowPage)));
+    await settle();
+    assert.deepEqual(host.writes, [], `${label}: nothing is filled in before a pick`);
+    assert.equal(page.lead.model, undefined);
+
+    await act(async () => pick(drafts.api(), ASTRA));
+    await settle();
+    assert.deepEqual(host.writes, [[{ ...ASTRA, onlyIfEmpty: true }, undefined]], label);
+    assert.equal(page.lead.model, 'astra', `${label}: an open Workflows page shows the new Lead`);
+
+    await act(async () => pick(drafts.api(), NOVA));
+    await settle();
+    assert.equal(host.main.model, 'astra', `${label}: a Lead with a model stands`);
+    assert.equal(host.writes.length, 1, `${label}: and is not asked again`);
+    await drafts.unmount();
+    await act(async () => pageRoot.unmount());
+  }
+});
+
+test("tuning a session's model and picking a bot's leave the empty Lead alone", async (t) => {
+  window.localStorage.clear();
+  const host = installEmptyLead();
+  const drafts = await mountDrafts(PROJECT);
+  t.after(() => drafts.unmount());
+  await settle();
+  await act(async () => drafts.api().rememberSessionRouteForNextTask(ASTRA));
+  await act(async () => drafts.api().rememberSessionRouteForNextTask(ASTRA, { modelChoice: true, agentChat: true }));
+  await settle();
+  assert.deepEqual(host.writes, []);
+});
+
+test('a start fills no empty Lead from the last pick', async (t) => {
+  const host = installEmptyLead();
+  const drafts = await mountInheriting();
+  t.after(() => drafts.unmount());
+  assert.deepEqual(host.writes, []);
+  assert.deepEqual(submittedDraftRoute(resolved(drafts)), CACHED_HIGH, 'the first message still carries it');
+});
+
+test('a pick that loses the race to another window keeps its draft and leaves the winner as the Lead', async (t) => {
+  window.localStorage.clear();
+  const host = installEmptyLead();
+  const drafts = await mountDrafts(PROJECT);
+  t.after(() => drafts.unmount());
+  await settle();
+  // The other window's pick landed; this one has not heard of it yet.
+  host.main = NOVA;
+  await act(async () => drafts.api().stageNewTaskModelSelection(ASTRA));
+  await settle();
+  assert.equal(host.main, NOVA);
+  assert.equal(resolved(drafts).modelSelection.model, 'astra', 'the pick stands for its draft');
+  assert.equal(drafts.api().resolvedDraftPrefsFor('d2').modelSelection.model, 'nova', 'the next draft starts on it');
+  assert.equal(drafts.api().lastNewTaskPrefs.current.modelSelection.model, 'nova');
+});
+
+test('a Lead write that fails leaves the pick to the draft, whose first message carries it', async (t) => {
+  window.localStorage.clear();
+  installEmptyLead();
+  window.mixdogDesktop.setModelRoute = async () => {
+    throw new Error('connection closed');
+  };
+  const drafts = await mountDrafts(PROJECT);
+  t.after(() => drafts.unmount());
+  await settle();
+  await act(async () => drafts.api().stageNewTaskModelSelection(ASTRA));
+  await settle();
+  assert.deepEqual(submittedDraftRoute(resolved(drafts)), ASTRA);
+});
+
+test('a pick answered late never replaces the Lead published meanwhile', async (t) => {
+  window.localStorage.clear();
+  const host = installEmptyLead();
   let answer = null;
   window.mixdogDesktop.setModelRoute = () =>
     new Promise((resolve) => {
       answer = resolve;
     });
-  const drafts = await mountInheriting();
+  const drafts = await mountDrafts(PROJECT);
   t.after(() => drafts.unmount());
-  assert.ok(answer, 'the cached model was offered to the empty Lead');
-  host.main = { provider: 'p', model: 'nova', effort: 'low' };
+  await settle();
+  await act(async () => drafts.api().stageNewTaskModelSelection(ASTRA));
+  assert.ok(answer, 'the pick was offered to the empty Lead');
+  host.main = NOVA;
   await act(async () => announceSetupChange('set_route'));
   await settle();
-  assert.equal(resolved(drafts).modelSelection.model, 'nova');
-  // The backfill's answer is the route the host held when it ran: older than nova.
-  await act(async () => answer({ provider: 'p', model: 'astra', effort: 'high' }));
+  // The answer names a route the host held when it ran: older than nova.
+  await act(async () => answer({ provider: 'p', model: 'sol' }));
   await settle();
-  assert.equal(resolved(drafts).modelSelection.model, 'nova', 'the inheriting draft keeps the published Lead');
-  assert.equal(submittedDraftRoute(resolved(drafts)), null);
+  assert.equal(
+    drafts.api().resolvedDraftPrefsFor('d2').modelSelection.model,
+    'nova',
+    'the inheriting draft keeps the published Lead'
+  );
+  assert.equal(submittedDraftRoute(drafts.api().resolvedDraftPrefsFor('d2')), null);
+});
+
+test('drafts paint the Lead from the next start on, not the older pick the cache held', async (t) => {
+  const host = installHost('high');
+  host.main = NOVA;
+  const drafts = await mountInheriting();
+  t.after(() => drafts.unmount());
+  assert.equal(JSON.parse(window.localStorage.getItem(LAST_PREFS_KEY)).modelSelection.model, 'nova');
 });
 
 test('an explicit model choice replaces the next-task model', async (t) => {

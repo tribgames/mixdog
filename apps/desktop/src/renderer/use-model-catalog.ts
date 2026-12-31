@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { DesktopModelOption } from '../shared/contract';
 import { catalogStorageScope } from './catalog-storage-scope';
 import { isDesktopProvidersUnavailableError, useDesktopProvidersRetry } from './desktop-provider-retry';
+import { noProviderConnected } from './model-catalog';
 import {
   SHARED_MODEL_CATALOG_MAX_AGE_MS,
   cachedModelCatalogUpdatedAt,
@@ -12,6 +13,7 @@ import {
   requestModelCatalog,
   revalidateSharedModelCatalog,
   subscribeModelCatalogInvalidation,
+  writeCachedModelCatalog,
 } from './model-catalog-cache';
 import { t } from './i18n';
 import { record } from './record-utils';
@@ -43,6 +45,9 @@ type CatalogState = {
   /** The live catalog has answered (or failed); the cached seed does not count. */
   liveCatalogSettled: boolean;
   catalogRefreshing: boolean;
+  /** The latest whole read of the catalog, and of the setup, that ended did answer. A read under way changes neither. */
+  catalogAnswered: boolean;
+  setupAnswered: boolean;
 };
 
 /** The window's one provider model catalog, for the desktop API and storage scope it was read through: every route
@@ -87,12 +92,30 @@ function currentCatalogStore(): CatalogStore {
       startupCatalogSettled: false,
       liveCatalogSettled: false,
       catalogRefreshing: false,
+      catalogAnswered: false,
+      setupAnswered: false,
     },
   };
   return catalogStore;
 }
 
 const catalogSnapshot = () => currentCatalogStore().state;
+
+/** The rows route controls show now, for a caller that asks at one moment; undefined unless a live read answered with
+ *  them. */
+export function answeredCatalogModels(): DesktopModelOption[] | undefined {
+  const { models, catalogAnswered } = catalogSnapshot();
+  return catalogAnswered ? models : undefined;
+}
+
+const setupNamesNoProvider = ({ setupAnswered, providerSetup }: CatalogState): boolean =>
+  setupAnswered && noProviderConnected(providerSetup);
+
+/** The catalog and the setup both answered: there is no model, and no provider is connected to bring one. */
+const nothingToRunOn = (state: CatalogState): boolean =>
+  state.catalogAnswered && state.models.length === 0 && setupNamesNoProvider(state);
+
+export const noProviderToRunOn = (): boolean => nothingToRunOn(catalogSnapshot());
 
 function subscribeCatalog(listener: () => void): () => void {
   catalogListeners.add(listener);
@@ -131,7 +154,7 @@ function followSetupRead(target: CatalogStore, read: Promise<unknown>, isCurrent
     (setup) => {
       if (!current()) return;
       target.setupTaken = sequence;
-      updateCatalog(target, () => ({ providerSetup: setup, providerSetupError: '' }));
+      updateCatalog(target, () => ({ providerSetup: setup, providerSetupError: '', setupAnswered: true }));
     },
     (reason) => {
       if (!current()) return;
@@ -139,6 +162,7 @@ function followSetupRead(target: CatalogStore, read: Promise<unknown>, isCurrent
       console.warn('[model-catalog] provider setup refresh failed', reason);
       updateCatalog(target, () => ({
         providerSetupError: 'unavailable',
+        setupAnswered: false,
         desktopProvidersAway: isDesktopProvidersUnavailableError(reason),
       }));
     }
@@ -181,17 +205,24 @@ function loadCatalog(force = false): Promise<void> {
     }));
     const shared = requestModelCatalog(api);
     let fullApplied = false;
+    let listsNothing = false;
     target.setupRequested = true;
     const setupRequest = followSetupRead(target, shared.setup, shared.isCurrent);
     const fullRequest = shared.full
       .then((full) => {
         if (!shared.isCurrent() || !Array.isArray(full)) return;
         fullApplied = true;
+        listsNothing = full.length === 0;
         // An empty answer is a retryable boot miss: keep the list on screen
-        // until the retry brings a real one.
+        // until the retry brings a real one, or the setup below says why it is empty.
         update((state) => ({
           models: full.length === 0 && state.models.length > 0 ? state.models : full,
           catalogError: '',
+          catalogAnswered: true,
+          // With the rows, not after them: a route they no longer name would stand as still loading in between, which
+          // takes its open picker away.
+          startupCatalogSettled: true,
+          liveCatalogSettled: true,
         }));
       })
       .catch((reason) => {
@@ -199,6 +230,7 @@ function loadCatalog(force = false): Promise<void> {
         // The quick or persisted catalog stays usable. A background refresh
         // failure must not become a boot-time error surface.
         console.warn('[model-catalog] full catalog refresh failed', reason);
+        update(() => ({ catalogAnswered: false }));
       })
       .finally(() => {
         if (!shared.isCurrent()) return;
@@ -226,7 +258,12 @@ function loadCatalog(force = false): Promise<void> {
     } finally {
       if (shared.isCurrent()) update(() => ({ catalogLoaded: true }));
     }
-    void Promise.allSettled([fullRequest, setupRequest]);
+    void Promise.allSettled([fullRequest, setupRequest]).then(() => {
+      if (!listsNothing || !shared.isCurrent() || !setupNamesNoProvider(target.state)) return;
+      // The last provider was disconnected: the kept rows, the cached ones too, name models nothing runs any more.
+      if (readCachedModelCatalog().models.length > 0) writeCachedModelCatalog([]);
+      update(() => ({ models: [] }));
+    });
   })().finally(() => {
     if (target.inFlight === request) target.inFlight = null;
   });
@@ -236,10 +273,12 @@ function loadCatalog(force = false): Promise<void> {
 
 /** The provider model catalog and setup a route control shows: the window's one catalog. Setup is read when the first
  *  reader mounts. A reader with `load` set (the model picker, a route the cached catalog cannot name) reads the catalog
- *  at once; every mounted reader — the route it shows comes from the catalog — has it read again every day and whenever
- *  the shared request is invalidated. */
-export function useProviderModelCatalog({ load = true }: { load?: boolean } = {}) {
+ *  at once, and so does any reader once the setup names no connected provider: the cached catalog may still name the
+ *  models of one. Every mounted reader — the route it shows comes from the catalog — has it read again every day and
+ *  whenever the shared request is invalidated. */
+export function useProviderModelCatalog({ load: wanted = true }: { load?: boolean } = {}) {
   const state = useSyncExternalStore(subscribeCatalog, catalogSnapshot, catalogSnapshot);
+  const load = wanted || setupNamesNoProvider(state);
 
   useEffect(() => {
     let cancelled = false;
@@ -300,6 +339,7 @@ export function useProviderModelCatalog({ load = true }: { load?: boolean } = {}
     startupCatalogSettled: state.startupCatalogSettled,
     liveCatalogSettled: state.liveCatalogSettled,
     catalogRefreshing: state.catalogRefreshing,
+    nothingToRunOn: nothingToRunOn(state),
     loadCatalog,
   };
 }

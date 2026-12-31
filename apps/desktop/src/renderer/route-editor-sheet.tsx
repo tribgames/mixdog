@@ -83,6 +83,7 @@ export function RouteTrigger({
   fieldLabel,
   onShow,
   onToggle,
+  onConnectProvider,
 }: {
   /** A form's field, named by `fieldLabel` or by its `Row`, instead of the composer's pill. */
   field?: ControlSize;
@@ -104,22 +105,26 @@ export function RouteTrigger({
   effortLabel: string;
   onShow(focusRow: 'first' | 'last'): void;
   onToggle(): void;
+  /** Set while no provider is connected: a press opens the providers, and the trigger has no menu. */
+  onConnectProvider?(): void;
 }) {
   const toggles = usePressTrigger(() => commitImmediateOverlay(onToggle));
   // The aria-label hides the visible text; with a sign-in label the name
   // must carry it, or two rows of one model sound the same.
   const nameOf = (label: string) => (triggerProvider ? `${label}, ${triggerModel}, ${triggerProvider}` : label);
-  const press: ButtonHTMLAttributes<HTMLButtonElement> = {
-    disabled,
-    'aria-haspopup': 'menu',
-    'aria-controls': visible ? `route-sheet-${sheetId}` : undefined,
-    onKeyDown: (event) => {
-      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-      event.preventDefault();
-      onShow(event.key === 'ArrowDown' ? 'first' : 'last');
-    },
-    ...toggles,
-  };
+  const press: ButtonHTMLAttributes<HTMLButtonElement> = onConnectProvider
+    ? { disabled, onClick: () => onConnectProvider() }
+    : {
+        disabled,
+        'aria-haspopup': 'menu',
+        'aria-controls': visible ? `route-sheet-${sheetId}` : undefined,
+        onKeyDown: (event) => {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+          event.preventDefault();
+          onShow(event.key === 'ArrowDown' ? 'first' : 'last');
+        },
+        ...toggles,
+      };
   const copy = (
     <span className="route-trigger-copy">
       <ModelRouteLabel
@@ -153,7 +158,7 @@ export function RouteTrigger({
       type="button"
       className={rowLabel ? 'session-rail-row session-rail-pick' : 'model-trigger'}
       aria-label={nameOf(tooltip)}
-      aria-expanded={visible}
+      aria-expanded={onConnectProvider ? undefined : visible}
       data-tooltip={tooltip}
       data-tooltip-side="top"
     >

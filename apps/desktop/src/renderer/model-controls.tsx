@@ -631,6 +631,7 @@ export const ModelSelector = memo(function ModelSelector({
     startupCatalogSettled,
     liveCatalogSettled,
     catalogRefreshing,
+    nothingToRunOn,
     loadCatalog,
   } = useProviderModelCatalog({ load: !cachedModelRow(provider, model) });
   // Every route write carries the route's explicit Auto flag, like `fast`.
@@ -743,9 +744,12 @@ export const ModelSelector = memo(function ModelSelector({
     () => catalogProviderNames(catalogModels, customProviderDisplayNames(providerSetup)),
     [catalogModels, providerSetup]
   );
+  // Without a provider there is nothing to select from: the trigger leads to the providers instead of a list.
+  const connectsProvider = !known && !agentRoute && nothingToRunOn;
   // A route the loaded catalog does not know at all stays "Select model": an
   // unknown/retired persisted id must never read as a selectable model.
-  const knownModelName = known ? modelDisplayName(known.model, known.provider, known.display || '') : t('Select model');
+  const unknownModelName = connectsProvider ? t('Connect a provider') : t('Select model');
+  const knownModelName = known ? modelDisplayName(known.model, known.provider, known.display || '') : unknownModelName;
   const triggerModel = agentRoute ? agentRoute.display : knownModelName;
 
   useEffect(() => {
@@ -951,6 +955,7 @@ export const ModelSelector = memo(function ModelSelector({
         onChangeContext={(value, tokens) => void changeContext(value, tokens)}
         onChangeModelParameter={(id, value) => void changeModelParameter(id, value)}
         onOpenProviders={() => onOpenSettings('providers')}
+        connectsProvider={connectsProvider}
         onOpenModelManagement={(target) => {
           // An agent's models are managed where the agent is: its card among the providers.
           if (target && agentProvider(target)) {

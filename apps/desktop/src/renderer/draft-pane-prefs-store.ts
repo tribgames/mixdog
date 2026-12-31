@@ -219,23 +219,21 @@ export const draftModelSelectionFromSnapshot = (
   };
 };
 
-/** An empty Lead (Main) route takes the model last used in a new task, once;
- *  nothing used leaves it empty (the composer then opens the model picker on
- *  send). A route that already has a model is never overwritten: the runtime
+/** An empty Lead (Main) route takes the model just picked for a task or a
+ *  session; with none picked it stays empty (the composer then opens the model
+ *  picker on send). A route that already has a model is never overwritten: the runtime
  *  applies the selection only while the route is still empty (compare-and-set,
  *  no read here to race a pick made meanwhile). Answers whether it applied and
  *  the Lead route in force afterwards (the winner when it was skipped). */
 export async function backfillLeadRoute({
-  last,
+  picked,
   setModelRoute,
 }: {
-  last: DraftPanePrefs | null;
+  picked: DesktopModelSelection;
   setModelRoute(selection: DesktopModelSelection): Promise<Snapshot>;
 }): Promise<{ applied: boolean; route: DesktopModelSelection | null }> {
-  const used = last?.modelSelection;
-  if (!used?.provider || !used.model) return { applied: false, route: null };
-  const route = draftModelSelectionFromSnapshot(await setModelRoute({ ...used, onlyIfEmpty: true }));
-  return { applied: sameRouteModel(route, used), route };
+  const route = draftModelSelectionFromSnapshot(await setModelRoute({ ...picked, onlyIfEmpty: true }));
+  return { applied: sameRouteModel(route, picked), route };
 }
 
 const sameRouteModel = (a: DesktopModelSelection | null | undefined, b: DesktopModelSelection | null | undefined) =>

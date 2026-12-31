@@ -10,7 +10,7 @@ const { dom } = installTestDom(null, {
   jsdom: {
     url: 'https://mixdog.test/',
   },
-  expose: ['HTMLElement', 'Node'],
+  expose: ['HTMLElement', 'Node', 'CustomEvent'],
   actEnvironment: false,
 });
 globalThis.HTMLElement.prototype.scrollIntoView = () => {};
@@ -178,6 +178,149 @@ test('a mounted picker follows model and effort route feeds, not the running ses
     lane.dispose();
     store.clear();
     host.remove();
+  }
+});
+
+test('with no provider connected the trigger and a picker request open the providers, and never before that is known', async () => {
+  const { requestOpenModelPicker } = await import('./model-picker-event.ts');
+  const api = window.mixdogDesktop;
+  const { listProviderModels, invokeCapability } = api;
+  const nothing = { api: [{ id: 'openai', authenticated: false }], oauth: [], local: [] };
+  const turn = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  for (const triggerRowLabel of [undefined, 'Model']) {
+    const catalog = deferred();
+    const setup = deferred();
+    let reads = 0;
+    api.listProviderModels = ({ quick } = {}) => (quick ? Promise.resolve([]) : catalog.promise);
+    api.invokeCapability = async () => {
+      reads += 1;
+      return { value: await setup.promise, snapshot: null };
+    };
+    invalidateSharedModelCatalogRequest();
+    const opened = [];
+    const host = document.createElement('main');
+    document.body.append(host);
+    const root = createRoot(host);
+    const trigger = () => host.querySelector('button');
+    try {
+      await act(async () =>
+        root.render(
+          React.createElement(ModelSelector, {
+            provider: '',
+            model: '',
+            effort: '',
+            fast: false,
+            fastCapable: false,
+            modelDisabled: false,
+            tuningDisabled: false,
+            answersModelPickerRequests: true,
+            triggerRowLabel,
+            invokeResult: (action) => action(),
+            applySnapshot() {},
+            onOpenSettings: (section) => opened.push(section),
+            onDraftModelSelection() {},
+          })
+        )
+      );
+      await turn();
+      assert.doesNotMatch(host.textContent, /Connect a provider/, 'both reads under way');
+      await act(async () => catalog.resolve([]));
+      await turn();
+      assert.match(trigger().textContent, /Select model/, 'the setup is still under way');
+      await act(async () => trigger().click());
+      assert.ok(document.querySelector('.route-sheet'));
+      await act(async () => setup.resolve(nothing));
+      await turn();
+      assert.match(trigger().textContent, /Connect a provider/);
+      await waitFor(() => !document.querySelector('.route-sheet'));
+      assert.ok(reads > 0);
+
+      await act(async () => trigger().click());
+      assert.deepEqual(opened, ['providers']);
+      assert.equal(document.querySelector('.route-sheet'), null, 'no sheet opens');
+      let answered = false;
+      await act(async () => {
+        answered = requestOpenModelPicker();
+      });
+      assert.equal(answered, true, 'a send with no model is answered the same way');
+      assert.deepEqual(opened, ['providers', 'providers']);
+      assert.equal(document.querySelector('.route-sheet, .model-catalog-panel'), null);
+
+      // A phone reconnects: both are read again, and the trigger keeps its words meanwhile.
+      const again = deferred();
+      api.listProviderModels = ({ quick } = {}) => (quick ? Promise.resolve([]) : again.promise);
+      await act(async () => invalidateSharedModelCatalogRequest());
+      await turn();
+      assert.match(trigger().textContent, /Connect a provider/, 'a read under way');
+      api.invokeCapability = async () => {
+        throw new Error('connection closed');
+      };
+      await act(async () => invalidateSharedModelCatalogRequest());
+      await turn();
+      assert.match(trigger().textContent, /Select model/, 'the setup could not be read');
+      await act(async () => again.resolve([]));
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      api.listProviderModels = listProviderModels;
+      api.invokeCapability = invokeCapability;
+      invalidateSharedModelCatalogRequest();
+    }
+  }
+});
+
+test('a trigger with no model keeps Select model and its picker while a provider is connected or the catalog failed', async () => {
+  const api = window.mixdogDesktop;
+  const { listProviderModels } = api;
+  const turn = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  for (const [label, setup, list] of [
+    ['connected', { api: [{ id: 'openai', authenticated: true }] }, async () => [model]],
+    ['connected, its list not filled yet', { api: [{ id: 'openai', authenticated: true }] }, async () => []],
+    ['a setup that names no providers', {}, async () => []],
+    [
+      'the catalog failed',
+      { api: [{ id: 'openai', authenticated: false }] },
+      async () => {
+        throw new Error('connection closed');
+      },
+    ],
+  ]) {
+    providerSetup = setup;
+    api.listProviderModels = list;
+    invalidateSharedModelCatalogRequest();
+    const opened = [];
+    const host = document.createElement('main');
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () =>
+        root.render(
+          React.createElement(ModelSelector, {
+            provider: '',
+            model: '',
+            effort: '',
+            fast: false,
+            fastCapable: false,
+            modelDisabled: false,
+            tuningDisabled: false,
+            invokeResult: (action) => action(),
+            applySnapshot() {},
+            onOpenSettings: (section) => opened.push(section),
+            onDraftModelSelection() {},
+          })
+        )
+      );
+      await turn();
+      const trigger = host.querySelector('.model-trigger');
+      assert.match(trigger.textContent, /Select model/, label);
+      await act(async () => trigger.click());
+      assert.ok(document.querySelector('.route-sheet'), `${label}: the sheet opens`);
+      assert.deepEqual(opened, [], label);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      api.listProviderModels = listProviderModels;
+    }
   }
 });
 

@@ -231,6 +231,7 @@ function useRouteSheetGuards({
 export function useRoutePaneNavigation({
   tuningDisabled,
   respondsToModelPicker,
+  onConnectProvider,
   onOpenModelPane,
   setPane,
   layoutFor,
@@ -239,6 +240,8 @@ export function useRoutePaneNavigation({
 }: {
   tuningDisabled: boolean;
   respondsToModelPicker: boolean;
+  /** Set while no provider is connected: it answers the request in place of the picker. */
+  onConnectProvider?: () => void;
   onOpenModelPane?: () => void;
   setPane: (pane: RouteSheetPane) => void;
   layoutFor: (pane: RouteSheetPane) => void;
@@ -260,6 +263,10 @@ export function useRoutePaneNavigation({
 
   const openModelPicker = useRef(() => {});
   openModelPicker.current = () => {
+    if (onConnectProvider) {
+      onConnectProvider();
+      return;
+    }
     show();
     openPane('model');
   };

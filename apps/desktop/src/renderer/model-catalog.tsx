@@ -94,6 +94,17 @@ export function connectedProviderEntries(
   return providerSetupEntries(providerSetup).filter((entry) => providerEntryUsable(entry, providerSetup));
 }
 
+/** Whether a setup that was read lists its providers and none of them is connected. One whose secrets are still being read
+ *  cannot say. */
+export function noProviderConnected(providerSetup: unknown): boolean {
+  const setup = record(providerSetup);
+  return (
+    setup.pendingSecrets !== true &&
+    ['api', 'oauth', 'local'].some((group) => Array.isArray(setup[group])) &&
+    connectedProviderEntries(providerSetup).length === 0
+  );
+}
+
 /** A connected provider's failed model list as ErrorNotice reads it (the
  *  daemon's `catalogError`: message + provider-kind descriptor). */
 export function providerCatalogFailure(entry: RecordValue): unknown {
