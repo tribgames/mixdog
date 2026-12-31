@@ -23,6 +23,7 @@ const HELPER_CUT: &str = "the daemon restarted while this agent task was running
 /// What the owner of a background tool call the core's end cut reads.
 const CALL_CUT: &str = "the daemon restarted while this tool call was running";
 const SUMMARY: &str = "## Goal\nThe door by the sea.";
+const RECAP: &str = "door|fact\nThe user asked to remember the door, and the assistant noted that it is by the sea.";
 
 /// A command that notes in `file` that it ran, and then goes on for longer than any test.
 fn goes_on(file: &str) -> Value {
@@ -164,6 +165,7 @@ async fn a_compaction_a_kill_cut_leaves_the_conversation_whole_and_one_asked_for
     let machine = Machine::new(settings, move |ask| match ask.last() {
         _ if ask.is_summary() && again.load(SeqCst) => Reply::text(SUMMARY),
         _ if ask.is_summary() => Reply::held("## Goal"),
+        _ if ask.is_recap() => Reply::text(RECAP),
         last if last.contains("tell me") => Reply::held("Half an answer"),
         last if last.contains("remember everything") => Reply::text(&at_length(7)),
         last if last.contains("remember") => Reply::text(&at_length(1)),
@@ -226,6 +228,7 @@ async fn a_compaction_a_kill_cut_leaves_the_conversation_whole_and_one_asked_for
 async fn a_compaction_whose_core_dies_right_after_its_commit_is_not_made_again() {
     let machine = Machine::new(json!({ "compaction": { "precompute": false } }), |ask| match ask.last() {
         _ if ask.is_summary() => Reply::text(SUMMARY),
+        _ if ask.is_recap() => Reply::text(RECAP),
         last if last.contains("remember") => Reply::text(&at_length(1)),
         _ => Reply::text("Noted"),
     });
