@@ -742,32 +742,41 @@ impl Soffice {
             Ok(None) => return Err("Portable Office rendering requires LibreOffice; install LibreOffice or open the document in background mode to render through Microsoft Office".to_owned()),
             Err(Cancelled) => return Err("Office rendering was cancelled".to_owned()),
         };
-        let output_dir = output.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let extension = format.extension();
-        let job = Conversion {
-            to: extension,
-            out_dir: output_dir,
-            cancel,
-            timeout: RENDER_TIMEOUT,
-            timeout_message: format!("LibreOffice rendering timed out after {} seconds", RENDER_TIMEOUT.as_secs()),
-            cancelled_message: "Office rendering was cancelled",
-        };
-        if let RunResult::Failed(error) = self.convert(proof, &program, path, &job)? {
-            return Err(error);
-        }
-        let generated = converted_output_path(output_dir, path, extension);
-        // LibreOffice can exit 0 without writing anything (a missing or unreadable source).
-        if produced_file_size(proof, &generated) == 0 {
-            return Err(format!(
-                "LibreOffice produced no {} from {}; the file may be missing, damaged or password-protected.",
-                extension.to_uppercase(),
-                path.display()
-            ));
-        }
-        if generated != output {
-            mixdog_fsio::rename(proof, &generated, output).map_err(|error| os_message(&error, "rename", &generated))?;
-        }
-        Ok(output.to_path_buf())
+        // LibreOffice names what it writes after the source, so it writes in a folder of its own: in the output's folder
+        // that name may be another file's.
+        let output_dir =
+            make_temp_dir(proof, &self.host.temp_dir, "mixdog-office-render-").map_err(|error| os_message(&error, "mkdtemp", &self.host.temp_dir))?;
+        let outcome = (|| {
+            let job = Conversion {
+                to: extension,
+                out_dir: &output_dir,
+                cancel,
+                timeout: RENDER_TIMEOUT,
+                timeout_message: format!("LibreOffice rendering timed out after {} seconds", RENDER_TIMEOUT.as_secs()),
+                cancelled_message: "Office rendering was cancelled",
+            };
+            if let RunResult::Failed(error) = self.convert(proof, &program, path, &job)? {
+                return Err(error);
+            }
+            let generated = converted_output_path(&output_dir, path, extension);
+            // LibreOffice can exit 0 without writing anything (a missing or unreadable source).
+            if produced_file_size(proof, &generated) == 0 {
+                return Err(format!(
+                    "LibreOffice produced no {} from {}; the file may be missing, damaged or password-protected.",
+                    extension.to_uppercase(),
+                    path.display()
+                ));
+            }
+            let parent = output.parent().filter(|dir| !dir.as_os_str().is_empty());
+            parent
+                .map_or(Ok(()), |dir| mixdog_fsio::create_dir_all(proof, dir))
+                .and_then(|()| mixdog_fsio::copy(proof, &generated, output))
+                .map_err(|error| os_message(&error, "copyfile", output))?;
+            Ok(output.to_path_buf())
+        })();
+        remove_quietly(proof, &output_dir);
+        outcome
     }
 }
 
@@ -837,6 +846,37 @@ mod tests {
             "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" s=\"3\"><f>1+1</f><v>2</v></c></row></sheetData></worksheet>"
         );
         assert!(written.text("xl/workbook.xml").ends_with("<calcPr/></workbook>"));
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "fixtures are read and written directly")]
+    fn a_render_writes_its_output_and_nothing_else_beside_it() {
+        let temp = tempfile::tempdir().expect("a folder");
+        // LibreOffice's stand-in: it writes `<source stem>.pdf` into `--outdir`, the source following it.
+        #[cfg(windows)]
+        let (name, script) =
+            ("fake.cmd", "@echo off\r\n:next\r\nif \"%~1\"==\"--outdir\" goto write\r\nshift\r\ngoto next\r\n:write\r\necho new>\"%~2\\%~n3.pdf\"\r\n");
+        #[cfg(not(windows))]
+        let (name, script) = ("fake.sh", "#!/bin/sh\nwhile [ \"$1\" != --outdir ]; do shift; done\nstem=${3##*/}\necho new > \"$2/${stem%.*}.pdf\"\n");
+        let program = temp.path().join(name);
+        std::fs::write(&program, script).expect("the stand-in");
+        #[cfg(unix)]
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("executable");
+        let driver = Soffice::new(Host::new(Os::Linux, temp.path(), temp.path(), &[]));
+        *lock(&driver.program) = program.display().to_string();
+        let out = temp.path().join("out");
+        std::fs::create_dir(&out).expect("out");
+        std::fs::write(out.join("report.pdf"), "mine").expect("the neighbour");
+        let output = out.join("review.pdf");
+        driver.render(&mixdog_fsio::Unlaned, &temp.path().join("report.docx"), &output, RenderFormat::Pdf, None).expect("rendered");
+        assert_eq!(std::fs::read_to_string(out.join("report.pdf")).expect("kept"), "mine");
+        assert!(std::fs::read_to_string(&output).expect("output").starts_with("new"));
+        // Exit 0 with nothing written: the file of the source's name beside the output is not the result.
+        std::fs::write(&program, if cfg!(windows) { "@exit /b 0\r\n" } else { "#!/bin/sh\nexit 0\n" }).expect("a silent stand-in");
+        let error = driver.render(&mixdog_fsio::Unlaned, &temp.path().join("report.docx"), &output, RenderFormat::Pdf, None).expect_err("nothing");
+        assert!(error.contains("produced no PDF"), "{error}");
+        assert_eq!(std::fs::read_to_string(out.join("report.pdf")).expect("kept"), "mine");
+        assert!(std::fs::read_to_string(&output).expect("output").starts_with("new"));
     }
 
     #[test]

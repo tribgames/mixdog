@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 
 use crate::adapter::{BatchState, OperationSet};
 use crate::document::AnalysisError;
-use crate::edit_document::{edit_error, js_string, load_pdf, page_spin, read_file, resolve_beside, selected_edit_pages, write_sibling};
+use crate::edit_document::{distinct_edit_pages, edit_error, js_string, load_pdf, page_spin, read_file, resolve_beside, selected_edit_pages, write_sibling};
 use crate::flatten::flatten_form;
 use crate::forms::{
     FormError, FormFont, PdfForm, add_form_field, clipped_form_values, field_text, field_widgets, fill_form_values, lint_pdf_form_fields, pdf_number,
@@ -532,7 +532,7 @@ impl ContentOperations {
         let mut rng = SuffixRng::default();
         let font_ref = state.document.store_mut().next_ref();
         let mut pages: Vec<Value> = Vec::new();
-        for selected in selected_edit_pages(&state.document, operation)? {
+        for selected in distinct_edit_pages(&state.document, operation)? {
             // {page} and {pages} number an existing file the way create's pageNumbers does.
             let text = template.replace("{page}", &(selected.index + 1).to_string()).replace("{pages}", &page_count.to_string());
             let mut ink = PageInk::new(&state.document, selected.page);
@@ -665,7 +665,7 @@ impl ContentOperations {
         let (natural_width, natural_height) = (f64::from(placed.width), f64::from(placed.height));
         let mut rng = SuffixRng::default();
         let mut pages: Vec<Value> = Vec::new();
-        for selected in selected_edit_pages(&state.document, operation)? {
+        for selected in distinct_edit_pages(&state.document, operation)? {
             let media = state.document.media_box(selected.page).map_err(edit_error)?;
             // Pixels become points one-to-one, so a photo would run off the page; keep it inside the margins unless sized.
             let width = number_truthy_or(operation, "width", natural_width.min(media.width - 72.0));

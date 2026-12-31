@@ -3,7 +3,7 @@
 //! V8 finds (lazy `[\s\S]`, look-ahead, `\p{L}`).
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use mixdog_js::{JsRegex, is_js_space, js_trim, js_words};
@@ -219,16 +219,63 @@ pub struct Replaced {
     pub count: usize,
 }
 
-/// `replaceAcrossRuns(xml, tag, find, replacement)`: every occurrence of `find` in the joined text of the runs, where a
-/// match may start in one run and end in another; the replacement lands in the first run it touches.
-pub fn replace_across_runs(xml: &str, tag: &str, find: &str, replacement: &str) -> Result<Replaced, String> {
-    if find.is_empty() {
-        return Err("replace_text requires non-empty find".to_owned());
-    }
-    let mut nodes = text_nodes(xml, tag);
-    if nodes.is_empty() {
-        return Ok(Replaced { xml: xml.to_owned(), count: 0 });
-    }
+/// One tag of [`owner_tags`].
+struct OwnerTag<'a> {
+    start: usize,
+    name: &'a str,
+    closing: bool,
+    self_closing: bool,
+}
+
+/// The tags named one of `names`, in order. A byte scan: `ANY_TAG` over every tag of a large part is slow.
+fn owner_tags<'a>(xml: &'a str, names: &'a [&'a str]) -> impl Iterator<Item = OwnerTag<'a>> {
+    xml.match_indices('<').filter_map(move |(start, _)| {
+        let rest = &xml[start + 1..];
+        let closing = rest.starts_with('/');
+        let rest = &rest[usize::from(closing)..];
+        let (name, after) = names.iter().find_map(|name| rest.strip_prefix(name).map(|after| (*name, after)))?;
+        let end = after.find(['<', '>']).filter(|&end| after.as_bytes()[end] == b'>')?;
+        let inside = &after[..end];
+        let named = inside.is_empty() || inside == "/" || inside.starts_with(|c: char| c.is_ascii_whitespace());
+        named.then(|| OwnerTag { start, name, closing, self_closing: inside.ends_with('/') })
+    })
+}
+
+/// The text each node belongs to, by number: the innermost paragraph (`w:p`, `a:p`) or string item (`si`, `is`) around
+/// it, so a text box's paragraph is apart from the one that anchors it. `None` is a phonetic run (`rPh`), which is no part
+/// of its item's text.
+fn text_owners(xml: &str, tag: &str, nodes: &[TextNode]) -> Vec<Option<usize>> {
+    let paragraph = tag.split_once(':').map(|(prefix, _)| format!("{prefix}:p"));
+    let names: &[&str] = match &paragraph {
+        Some(paragraph) => &[paragraph.as_str()],
+        None => &["si", "is", "rPh"],
+    };
+    let mut tags = owner_tags(xml, names).peekable();
+    // What stands outside every block is a text of its own between each two of them.
+    let mut outside = 0;
+    let mut blocks = 0;
+    let mut open: Vec<Option<usize>> = Vec::new();
+    nodes
+        .iter()
+        .map(|node| {
+            while let Some(found) = tags.next_if(|found| found.start < node.start) {
+                blocks += 1;
+                if found.closing {
+                    open.pop();
+                    outside = blocks;
+                } else if found.self_closing {
+                    outside = blocks;
+                } else {
+                    open.push((found.name != "rPh").then_some(blocks));
+                }
+            }
+            open.last().copied().unwrap_or(Some(outside))
+        })
+        .collect()
+}
+
+/// Every occurrence of `find` in the joined text of one paragraph's or string item's nodes; returns how many there were.
+fn replace_in_nodes(nodes: &mut [TextNode], find: &str, replacement: &str) -> usize {
     let joined: String = nodes.iter().map(|node| node.text.as_str()).collect();
     let mut occurrences = Vec::new();
     let mut cursor = 0;
@@ -240,7 +287,7 @@ pub fn replace_across_runs(xml: &str, tag: &str, find: &str, replacement: &str) 
     }
     for occurrence in occurrences.iter().rev() {
         let (Some((start_index, start_offset)), Some((end_index, end_offset))) =
-            (node_at_offset(&nodes, *occurrence, false), node_at_offset(&nodes, occurrence + find.len(), true))
+            (node_at_offset(nodes, *occurrence, false), node_at_offset(nodes, occurrence + find.len(), true))
         else {
             continue;
         };
@@ -257,7 +304,34 @@ pub fn replace_across_runs(xml: &str, tag: &str, find: &str, replacement: &str) 
         let last = nodes[end_index].text.clone();
         nodes[end_index].text = cut(&last, end_offset, last.len()).to_owned();
     }
-    Ok(Replaced { xml: rebuild_text_nodes(xml, tag, &nodes), count: occurrences.len() })
+    occurrences.len()
+}
+
+/// `replaceAcrossRuns(xml, tag, find, replacement)`: every occurrence of `find` in the runs of each paragraph or string
+/// item, where a match may start in one run and end in another; the replacement lands in the first run it touches.
+pub fn replace_across_runs(xml: &str, tag: &str, find: &str, replacement: &str) -> Result<Replaced, String> {
+    if find.is_empty() {
+        return Err("replace_text requires non-empty find".to_owned());
+    }
+    let mut nodes = text_nodes(xml, tag);
+    if nodes.is_empty() {
+        return Ok(Replaced { xml: xml.to_owned(), count: 0 });
+    }
+    let mut texts: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, owner) in text_owners(xml, tag, &nodes).into_iter().enumerate() {
+        if let Some(owner) = owner {
+            texts.entry(owner).or_default().push(index);
+        }
+    }
+    let mut count = 0;
+    for members in texts.values() {
+        let mut part: Vec<TextNode> = members.iter().map(|&index| nodes[index].clone()).collect();
+        count += replace_in_nodes(&mut part, find, replacement);
+        for (&index, node) in members.iter().zip(part) {
+            nodes[index] = node;
+        }
+    }
+    Ok(Replaced { xml: rebuild_text_nodes(xml, tag, &nodes), count })
 }
 
 /// The tags [`replace_in_paragraphs`] walks: the paragraph, its text run and its soft break.

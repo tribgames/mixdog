@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use crate::analysis::layout::{LayoutOptions, PageLayout, PdfLayout, extract_pdf_text_layout};
 use crate::analysis::round2;
 use crate::document::{AnalysisError, PdfSource};
-use crate::edit_document::{SelectedPage, js_string, selected_edit_pages};
+use crate::edit_document::{SelectedPage, distinct_edit_pages, js_string, selected_edit_pages};
 use crate::limits::MAX_PDF_ANALYSIS_PAGES;
 use crate::search::{SearchMatch, SearchOptions, find_pdf_text};
 
@@ -94,7 +94,7 @@ pub fn target_boxes<P: ReadProof>(
     if find.is_empty() {
         return Ok((vec![numbered_box(document, operation, &op)?], measure));
     }
-    let selected = selected_edit_pages(document, operation)?;
+    let selected = distinct_edit_pages(document, operation)?;
     let mut next = match measure {
         Some(held) => held,
         None => Measure { bytes: document.save(SaveOptions::default()), pages: HashMap::new() },

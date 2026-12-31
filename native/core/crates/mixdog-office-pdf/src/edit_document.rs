@@ -2,6 +2,7 @@
 //! the session lists them, the file a split or an extraction writes beside the document, and the quarter turns of a
 //! page. The writing half itself (pages, attachments, bookmarks, the save) is `mixdog_pdf::write`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -120,6 +121,14 @@ pub fn selected_edit_pages(document: &PdfDocument, operation: &Value) -> Result<
             Ok(SelectedPage { page: refs[index], index })
         })
         .collect()
+}
+
+/// [`selected_edit_pages`] with a page named again left out, for the operations that change each page they are given.
+pub fn distinct_edit_pages(document: &PdfDocument, operation: &Value) -> Result<Vec<SelectedPage>, AnalysisError> {
+    let mut pages = selected_edit_pages(document, operation)?;
+    let mut seen = HashSet::new();
+    pages.retain(|page| seen.insert(page.index));
+    Ok(pages)
 }
 
 /// `pdfAttachments(document)`: `{ path, index, name, description }` of each embedded file.

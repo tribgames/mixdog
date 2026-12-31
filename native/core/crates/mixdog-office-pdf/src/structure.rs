@@ -18,7 +18,7 @@ use crate::adapter::{BatchState, OperationSet};
 use crate::analysis::round2;
 use crate::document::AnalysisError;
 use crate::edit_document::{
-    edit_error, js_string, load_pdf, present, read_file, resolve_beside, selected_edit_pages, sibling_target, write_output, write_sibling,
+    distinct_edit_pages, edit_error, js_string, load_pdf, present, read_file, resolve_beside, selected_edit_pages, sibling_target, write_output, write_sibling,
 };
 
 /// The operations this module runs.
@@ -84,7 +84,7 @@ fn rotate_pages<P: WriteProof>(state: &mut BatchState<'_, P>, operation: &Value)
     }
     let absolute = operation.get("absolute").is_some_and(truthy);
     let mut pages = Vec::new();
-    for selected in selected_edit_pages(&state.document, operation)? {
+    for selected in distinct_edit_pages(&state.document, operation)? {
         let current = state.document.rotation(selected.page).map_err(edit_error)?;
         let next = (((if absolute { delta } else { current + delta }) % 360.0) + 360.0) % 360.0;
         state.document.set_rotation(selected.page, next).map_err(edit_error)?;
@@ -131,7 +131,7 @@ fn crop_pages<P: WriteProof>(state: &mut BatchState<'_, P>, operation: &Value) -
         return Err(AnalysisError::plain("crop_pages needs left, right, top, bottom, or margin in points"));
     }
     let mut pages = Vec::new();
-    for selected in selected_edit_pages(&state.document, operation)? {
+    for selected in distinct_edit_pages(&state.document, operation)? {
         let angle = state.document.rotation(selected.page).map_err(edit_error)?;
         let rotation = ((angle % 360.0) + 360.0) % 360.0;
         let sides = displayed_sides(rotation);
@@ -163,7 +163,7 @@ fn crop_pages<P: WriteProof>(state: &mut BatchState<'_, P>, operation: &Value) -
 }
 
 fn delete_pages<P: WriteProof>(state: &mut BatchState<'_, P>, operation: &Value) -> Result<Value, AnalysisError> {
-    let mut indexes: Vec<usize> = selected_edit_pages(&state.document, operation)?.iter().map(|page| page.index).collect();
+    let mut indexes: Vec<usize> = distinct_edit_pages(&state.document, operation)?.iter().map(|page| page.index).collect();
     indexes.sort_by(|a, b| b.cmp(a));
     if indexes.len() >= state.document.page_count() {
         return Err(AnalysisError::plain("delete_pages cannot remove every page; use extract_pages or delete fewer pages"));

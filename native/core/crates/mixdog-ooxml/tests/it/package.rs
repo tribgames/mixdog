@@ -79,3 +79,33 @@ fn a_replacement_matches_across_run_boundaries_and_lands_in_the_first_run() {
     assert!(replaced.xml.contains(">Bye<") && replaced.xml.contains(">!<"), "{}", replaced.xml);
     assert_eq!(replace_across_runs(xml, "w:t", "absent", "x").expect("none").count, 0);
 }
+
+#[test]
+fn a_replacement_never_crosses_a_paragraph_or_a_string_item() {
+    let cells = "<sst><si><t>A</t></si><si><t>B</t><rPh sb=\"0\" eb=\"1\"><t>AB</t></rPh></si></sst>";
+    assert_eq!(replace_across_runs(cells, "t", "AB", "x").expect("cells").count, 0);
+    let paragraphs = "<w:p><w:r><w:t>A</w:t></w:r></w:p><w:p/><w:p><w:r><w:t>B</w:t></w:r></w:p>";
+    assert_eq!(replace_across_runs(paragraphs, "w:t", "AB", "x").expect("paragraphs").count, 0);
+    // A text box's paragraph sits inside the one that anchors it, whose runs on both sides are one text.
+    let boxed = "<w:p><w:r><w:t>Hel</w:t></w:r><w:r><w:txbxContent><w:p><w:r><w:t>box</w:t></w:r></w:p></w:txbxContent></w:r><w:r><w:t>lo</w:t></w:r></w:p>";
+    assert_eq!(replace_across_runs(boxed, "w:t", "lbox", "x").expect("box").count, 0);
+    let replaced = replace_across_runs(boxed, "w:t", "Hello", "Bye").expect("around the box");
+    assert_eq!(replaced.count, 1);
+    assert!(replaced.xml.contains("<w:t>Bye</w:t>") && replaced.xml.contains("<w:t>box</w:t>"), "{}", replaced.xml);
+}
+
+#[test]
+#[ignore = "tmp"]
+fn tmp_bench() {
+    let word = |i: usize| if i % 1000 == 0 { "needle".to_owned() } else { format!("value {i}") };
+    for size in [2_000, 20_000] {
+        let shared: String = (0..size).map(|i| format!("<si><t>{}</t></si>", word(i))).collect();
+        let sheet: String = (0..size).map(|i| format!("<row r=\"{i}\"><c r=\"A{i}\" t=\"inlineStr\"><is><t>{}</t></is></c></row>", word(i))).collect();
+        for (label, xml) in [("shared", format!("<sst>{shared}</sst>")), ("sheet", format!("<worksheet><sheetData>{sheet}</sheetData></worksheet>"))] {
+            let at = std::time::Instant::now();
+            let done = replace_across_runs(&xml, "t", "needle", "pin").expect("replaced");
+            let hash = done.xml.bytes().fold(0u64, |hash, byte| hash.wrapping_mul(1_099_511_628_211) ^ u64::from(byte));
+            println!("BENCH {label} {size}: {:?} count {} hash {hash:x}", at.elapsed(), done.count);
+        }
+    }
+}
