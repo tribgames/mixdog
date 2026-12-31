@@ -190,13 +190,12 @@ test('a page cannot make a pin: unsolicited answers and old-style pins are dropp
 });
 
 const choice = { type: 'choice', group: 'layout', choice: 'b', label: 'Two columns', selected: true, by: 'person' };
+const dark = { ...choice, group: 'theme', choice: 'dark', label: 'Dark' };
 const here = { sessionId: 's1', tabId: 'v1', pane: 0 };
 const queued = () => visualizeFeedbackFor('s1').choices.map((entry) => [entry.group, entry.choice, entry.file]);
 /** The marks the page was last told to show. */
 const marks = (toPage) =>
-  toPage
-    .findLast((message) => message.type === 'state' && message.choices)
-    ?.choices.map((entry) => [entry.group, entry.choice]);
+  toPage.findLast(({ type }) => type === 'state').choices.map((entry) => [entry.group, entry.choice]);
 
 test('desktop: a gesture main saw in that pane queues one choice; one with no gesture puts the page’s marks back', async (t) => {
   const { fromPage, toPage } = await mount(t, false);
@@ -214,7 +213,7 @@ test('desktop: a gesture main saw in that pane queues one choice; one with no ge
   await fromPage(choice);
   assert.deepEqual(queued(), [['layout', 'b', 'site/index.html']]);
 
-  await fromPage({ ...choice, group: 'theme', choice: 'dark', label: 'Dark' });
+  await fromPage(dark);
   await fromPage({ ...choice, selected: false });
   assert.deepEqual(queued(), [['layout', 'b', 'site/index.html']], 'the same gesture is not spent twice');
   assert.deepEqual(marks(toPage), [['layout', 'b']], 'the page shows what is queued');
@@ -245,7 +244,6 @@ test('the page’s marks equal the queued picks, however close an accepted and a
     return [queued().map(([group, id]) => [group, id]), marks(toPage)];
   };
   const one = { ...choice, choice: 'a' };
-  const dark = { ...choice, group: 'theme', choice: 'dark', label: 'Dark' };
   const light = { ...dark, selected: false };
   const first = [['layout', 'b']];
   const both = [...first, ['theme', 'dark']];
@@ -268,7 +266,6 @@ test('a sent pick stays marked until it is picked anew or its page is; a card re
     gestures.push(here);
     return fromPage(message);
   };
-  const dark = { ...choice, group: 'theme', choice: 'dark', label: 'Dark' };
   const b = ['layout', 'b'];
   await pickIt(choice);
   toPage.length = 0;

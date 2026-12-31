@@ -5,7 +5,7 @@ import type { DesktopBrowserCredentialSuggestion, DesktopBrowserHistoryEntry } f
 import { scheduleBrowserForegroundRepaint, watchBrowserForegroundReturns } from './browser-foreground-lifecycle';
 import type { BrowserPageElement } from './browser-page-client';
 import type { BrowserGuestBook } from './browser-pane-page-state';
-import { bindRequestedAddress } from './browser-page-request';
+import { bindRequestedAddress, type RequestedAddress } from './browser-page-request';
 import { useMobileBack } from './mobile-back';
 import { useCoverHeld } from './separate/cover';
 import {
@@ -312,7 +312,7 @@ export function useViewportPresetConfigurator(
 export function useRequestedAddress(
   webviewRef: GuestRef,
   sessionId: string,
-  navigate: (url: string, newTab?: boolean, requestId?: string, agent?: boolean) => boolean
+  navigate: (request: RequestedAddress) => boolean
 ) {
   const binding = useRef<ReturnType<typeof bindRequestedAddress> | null>(null);
   useEffect(() => {

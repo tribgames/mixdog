@@ -4,12 +4,13 @@ import { askBrowserPane, type BrowserStand, standBrowserPart } from './browser-w
  *  the user closed stays closed, and the page takes no focus; the address
  *  still waits for the pane. */
 export type BrowserPageRequest = { sessionId: string; url?: string; agent?: boolean };
+export type RequestedAddress = { url: string; newTab: boolean; requestId?: string; agent?: boolean };
 type RevealListener = (request: BrowserPageRequest) => void;
 type AddressListener = (url: string) => void;
 
 const revealListeners = new Set<RevealListener>();
 const addressListeners = new Map<string, Set<AddressListener>>();
-const pendingAddress = new Map<string, { url: string; newTab: boolean; requestId?: string; agent?: boolean }>();
+const pendingAddress = new Map<string, RequestedAddress>();
 
 /** True while a shell that can reveal a browser pane is mounted. A paired
  *  phone mounts one too: its pane streams the host's browser, so a requested
@@ -194,7 +195,7 @@ type RequestedGuest = {
 export function bindRequestedAddress<G extends RequestedGuest>(
   sessionId: string,
   currentGuest: () => G | null,
-  navigate: (url: string, newTab?: boolean, requestId?: string, agent?: boolean) => boolean
+  navigate: (request: RequestedAddress) => boolean
 ): { sync(): void; dispose(): void } {
   let attached: G | null = null;
   const guestReady = (guest: G) => {
@@ -209,7 +210,7 @@ export function bindRequestedAddress<G extends RequestedGuest>(
     const guest = currentGuest();
     if (!request || !guest || !guestReady(guest)) return;
     // Settle before navigating: a new-tab request must never run twice.
-    if (!navigate(request.url, request.newTab, request.requestId, request.agent)) return;
+    if (!navigate(request)) return;
     if (pendingAddress.get(sessionId) === request) pendingAddress.delete(sessionId);
   };
   const sync = () => {

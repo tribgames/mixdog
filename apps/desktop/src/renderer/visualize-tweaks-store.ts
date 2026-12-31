@@ -160,16 +160,6 @@ function dropTweaks(shouldDrop: (key: string) => boolean): void {
   changed();
 }
 
-/** A tab closed (every pane), a compare pane went away (`fromPane`), or the
- *  session was deleted (no tab): what those panes declared and set goes. */
-export function releaseVisualizeTweaks(sessionId: string, tabId?: string, fromPane = 0): void {
-  dropTweaks((key) => {
-    const [session, tab, pane] = key.split('\0');
-    if (session !== sessionId) return false;
-    return tabId === undefined || (tab === tabId && Number(pane) >= fromPane);
-  });
-}
-
 /** Forgets what the pages of the named sessions declared; their values stay. */
 export function dropVisualizeTweakDefs(drops: (sessionId: string) => boolean): void {
   const next = new Map([...defs].filter(([key]) => !drops(key.slice(0, key.indexOf('\0')))));
@@ -185,10 +175,6 @@ export function visualizeTweakStats(): { defs: number; values: number } {
 /** Reconcile a session's stored tweaks against its surviving `tabs`: drops any
  *  tab absent from `tabs` and any pane index `>= tab.panes.length`. */
 export function pruneVisualizeTweaks(sessionId: string, tabs: readonly Pick<VisualizeTabView, 'id' | 'panes'>[]): void {
-  if (!tabs.length) {
-    releaseVisualizeTweaks(sessionId);
-    return;
-  }
   const paneCounts = new Map(tabs.map((tab) => [tab.id, tab.panes.length]));
   dropTweaks((key) => {
     const [session, tab, pane] = key.split('\0');

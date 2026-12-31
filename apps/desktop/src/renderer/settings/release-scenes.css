@@ -380,7 +380,8 @@ html[data-mixdog-mobile-tabs] .art-effort {
   inset: 42px 0 0 auto;
   width: 238px;
 }
-.is-own > .art-sheet {
+.is-own > .art-sheet,
+.is-stats .art-sheet {
   left: 0;
   border-radius: 0 0 10px 10px;
 }
@@ -437,15 +438,13 @@ html[data-mixdog-mobile-tabs] .art-team {
   height: 36px;
   margin-bottom: 5px;
 }
-.art-ways {
+.release-art .art-ways {
   grid-area: 1 / 2 / span 3;
   align-self: center;
   width: 100%;
   height: 81px;
   color: var(--mx-border-strong);
-}
-/* On a phone the lines lose their start, not their size. */
-.release-art .art-ways {
+  /* On a phone the lines lose their start, not their size. */
   overflow: hidden;
 }
 [data-play] :is(.art-ways, .art-role:not(:first-child)) {
@@ -540,10 +539,6 @@ html[data-mixdog-mobile-tabs] .art-read {
 html[data-mixdog-mobile-tabs] .release-art.is-stats {
   --pitch: 28px;
   --column: 20px;
-}
-.is-stats .art-sheet {
-  left: 0;
-  border-radius: 0 0 10px 10px;
 }
 .art-address {
   position: absolute;

@@ -54,11 +54,10 @@ export async function consumeVisualizeChoiceGesture(
   frame: HTMLIFrameElement
 ): Promise<boolean> {
   const active = navigator.userActivation?.isActive ?? true;
-  const consume = globalThis.window?.mixdogDesktop?.visualizeConsumeGesture;
+  const consume = window.mixdogDesktop?.visualizeConsumeGesture;
   if (!consume) return active && by !== 'script';
   const unheard = by === 'unheard' && active && (document.activeElement === frame || navigator.maxTouchPoints > 0);
-  const spent = await consume(target).catch(() => false);
-  return spent === true || unheard;
+  return (await consume(target).catch(() => false)) || unheard;
 }
 
 const drifted = (a: VisualizeFeedbackRect, b: VisualizeFeedbackRect): boolean =>

@@ -39,6 +39,10 @@ const count = () => document.querySelectorAll('iframe').length;
 const frame = (id) => document.querySelector(`iframe[src$="/${id}.html"]`);
 const names = () => [...document.querySelectorAll('iframe')].map(({ src }) => /([\w-]+)\.html$/.exec(src)[1]).sort();
 
+/** What the script of the page in `frame` tells the window. */
+const tell = ({ contentWindow: source }, message) =>
+  window.dispatchEvent(new window.MessageEvent('message', { data: { __mixdogVisualize: 1, ...message }, source }));
+
 /** A window of Visualize panels, one per session, on a mocked clock unless told; there every page's script runs at once. */
 async function openWindow(t, sessions, clock = 'mocked') {
   const root = createRoot(document.getElementById('root'));
@@ -51,8 +55,7 @@ async function openWindow(t, sessions, clock = 'mocked') {
       for (const page of clock === 'mocked' ? document.querySelectorAll('iframe') : []) {
         if (told.has(page)) continue;
         told.add(page);
-        const ready = { data: { __mixdogVisualize: 1, type: 'ready' }, source: page.contentWindow };
-        window.dispatchEvent(new window.MessageEvent('message', ready));
+        tell(page, { type: 'ready' });
       }
     });
   const render = async (next = {}) => {
@@ -82,15 +85,7 @@ async function openWindow(t, sessions, clock = 'mocked') {
     render,
     show,
     tick: (ms) => act(async () => t.mock.timers.tick(ms)),
-    say: (id, message) =>
-      act(async () =>
-        window.dispatchEvent(
-          new window.MessageEvent('message', {
-            data: { __mixdogVisualize: 1, ...message },
-            source: frame(id).contentWindow,
-          })
-        )
-      ),
+    say: (id, message) => act(async () => tell(frame(id), message)),
     load: (id) => act(async () => frame(id).dispatchEvent(new window.Event('load'))),
   };
 }
@@ -337,14 +332,7 @@ test('a page that takes the place of the one typed in has its focus, on the same
     const next = document.querySelector('.visualize-frame-pending');
     const sent = [];
     next.contentWindow.postMessage = (message) => sent.push(message);
-    await act(async () =>
-      window.dispatchEvent(
-        new window.MessageEvent('message', {
-          data: { __mixdogVisualize: 1, type: 'ready' },
-          source: next.contentWindow,
-        })
-      )
-    );
+    await act(async () => tell(next, { type: 'ready' }));
     assert.equal(shown.isConnected, false);
     assert.equal(document.activeElement, next);
     assert.deepEqual(
@@ -370,14 +358,7 @@ test('a file that changes under a filled page takes none of its texts', async (t
   const next = document.querySelector('.visualize-frame-pending');
   const sent = [];
   next.contentWindow.postMessage = (message) => sent.push(message.type);
-  await act(async () =>
-    window.dispatchEvent(
-      new window.MessageEvent('message', {
-        data: { __mixdogVisualize: 1, type: 'ready' },
-        source: next.contentWindow,
-      })
-    )
-  );
+  await act(async () => tell(next, { type: 'ready' }));
   assert.deepEqual(
     sent.filter((type) => type === 'fill' || type === 'scroll-to'),
     ['scroll-to']

@@ -32,7 +32,7 @@ test('an address requested before the pane exists loads once when the guest appe
   const binding = bindRequestedAddress(
     'early',
     () => guest,
-    (url) => {
+    ({ url }) => {
       loaded.push(url);
       return true;
     }
@@ -48,7 +48,7 @@ test('an address requested before the pane exists loads once when the guest appe
   bindRequestedAddress(
     'early',
     () => guest,
-    (url) => {
+    ({ url }) => {
       again.push(url);
       return true;
     }

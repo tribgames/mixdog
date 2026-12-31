@@ -112,7 +112,7 @@ export function modalDialogPresented(): boolean {
   return presentedModalDialog() !== null;
 }
 
-export function surfaceOwnsKeyboard(target: EventTarget | null): boolean {
+function surfaceOwnsKeyboard(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(SURFACE_KEYBOARD_OWNER_SELECTOR));
 }
 

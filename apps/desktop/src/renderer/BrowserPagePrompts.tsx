@@ -184,7 +184,7 @@ export function BrowserPagePrompts({
                 disabled={busy || (devices !== undefined && !picked)}
                 onClick={accept}
                 // A page dialog puts the focus on its default action.
-                data-initial={dialog.type !== 'prompt' && !asking ? '' : undefined}
+                data-initial={asking ? undefined : ''}
               >
                 {confirmLabel}
               </Button>

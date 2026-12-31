@@ -3,6 +3,7 @@ import type { DesktopBrowserHistoryEntry } from '../shared/contract';
 import { normalizeAddressInput } from './browser-address';
 import { reportBrowserLoadFailure } from './browser-load-failure';
 import type { BrowserPageElement } from './browser-page-client';
+import type { RequestedAddress } from './browser-page-request';
 
 /** Address navigation for the pane's page: `navigate` loads a typed address
  *  into the shown tab (true once handled, false while there is no view yet);
@@ -40,7 +41,7 @@ export function useBrowserNavigation(
   );
 
   const navigateRequested = useCallback(
-    (url: string, newTab?: boolean, requestId?: string, agent?: boolean) => {
+    ({ url, newTab, requestId, agent }: RequestedAddress) => {
       const view = webviewRef.current;
       if (!newTab) return navigate(url, agent);
       if (!view) return false;
